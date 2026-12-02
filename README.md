@@ -1,8 +1,22 @@
 # RptStudio
 
-RptStudio opens Crystal Reports `.rpt` files in a local browser editor. Inspect the report layout, change a static label, and save an edited `.rpt` copy. The application runs on .NET 10 without the SAP runtime.
+RptStudio opens Crystal Reports `.rpt` templates in Visual Studio or a local browser. Inspect the report layout, change a static label, and save a native `.rpt` file. Its report engine runs on .NET 10 without the SAP runtime.
 
-## Run the editor
+## Edit in Visual Studio on Windows
+
+The extension targets x64 Visual Studio 2022 version 17.14 and Visual Studio 2026. Install the x64 .NET 10 runtime if you do not already have the x64 .NET 10 SDK.
+
+1. Download the **RptStudio-VisualStudio-x64** artifact from a successful **Visual Studio editor** workflow run. Extract `RptStudio.vsix`.
+2. Close Visual Studio, open the VSIX, and select the Visual Studio installation you use.
+3. In Visual Studio, open `samples/ReportCustomer.rpt`. If you have another Crystal designer installed, use **Open With… → RptStudio Report Editor**.
+4. Select **Customers List** in the report outline or on the page. Change **Label text**.
+5. Press **Ctrl+S** to save, or use **File → Save As** to write a separate report.
+
+The outline, page and text field are native WPF controls in the document tab. A bundled process runs the .NET 10 report engine. If another program changes the source file while the tab is open, use **Save As** to keep your edits.
+
+To build the installer on Windows, run `./tools/Build-Vsix.ps1` with the .NET 10 SDK and Visual Studio MSBuild installed. The script writes `artifacts/RptStudio.vsix`.
+
+## Run the browser editor
 
 From the repository root, run this command with the .NET 10 SDK.
 

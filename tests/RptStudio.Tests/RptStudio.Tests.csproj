@@ -8,6 +8,7 @@
     <PackageReference Include="xunit" Version="2.9.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" PrivateAssets="all" />
     <ProjectReference Include="../../src/RptStudio.Core/RptStudio.Core.csproj" />
+    <Compile Include="../../src/RptStudio.VisualStudio/EditorFile.cs" Link="EditorFile.cs" />
     <None Include="../../samples/ReportCustomer.rpt" Link="ReportCustomer.rpt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

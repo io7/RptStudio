@@ -1,0 +1,37 @@
+name: Visual Studio editor
+on:
+  pull_request:
+  push:
+    branches: ['release/**']
+permissions:
+  contents: read
+jobs:
+  vsix:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build VSIX
+        run: ./tools/Build-Vsix.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RptStudio-VisualStudio-x64
+          path: artifacts/RptStudio.vsix
+          if-no-files-found: error
+      - name: Install and exercise the document editor
+        shell: powershell
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = (& $vswhere -latest -products Microsoft.VisualStudio.Product.Enterprise -format json | ConvertFrom-Json)[0]
+          $installer = Join-Path $vs.installationPath 'Common7/IDE/VSIXInstaller.exe'
+          $log = Join-Path $env:RUNNER_TEMP 'RptStudio-install.log'
+          $file = (Resolve-Path artifacts/RptStudio.vsix).Path
+          $install = Start-Process $installer -ArgumentList "/quiet /instanceIds:$($vs.instanceId) /logFile:`"$log`" `"$file`"" -Wait -PassThru
+          if ($install.ExitCode -ne 0) {
+            Get-Content $log -Tail 40
+            throw "VSIXInstaller failed with exit code $($install.ExitCode)."
+          }
+          ./tools/Test-VisualStudio.ps1 -VisualStudioMajor ([version]$vs.installationVersion).Major
