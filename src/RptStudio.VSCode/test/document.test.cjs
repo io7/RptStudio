@@ -40,6 +40,34 @@ test('hot-exit backup restores unsaved bytes and its original conflict check', a
   const stale=await Report.open(uri,copy);
   await assert.rejects(stale.save(uri,true),/changed on disk/);
 });
+test('independent editors saving the same revision keep the winner and can recover the other edit', async t => {
+  const {doc, uri} = await fixture(t);
+  const documents = [doc, await Report.open(uri), await Report.open(uri)];
+  const labels = ['First revision', 'Second revision', 'Third revision'];
+  const recovered = await Promise.all(documents.map(async (editor, index) => {
+    editor.change([{group:'labels', id:heading(editor.layout).id, value:labels[index]}], editor.epoch);
+    return Report.open(uri, await editor.backup());
+  }));
+  const saves = await Promise.allSettled(recovered.map(editor => editor.save(uri, true)));
+  const winner = saves.findIndex(result => result.status === 'fulfilled');
+  assert.equal(saves.filter(result => result.status === 'fulfilled').length, 1);
+  for (const [index, result] of saves.entries()) {
+    if (index === winner) continue;
+    assert.match(result.reason.message, /changed on disk/);
+    const copy = {fsPath:uri.fsPath + '.' + index + '.rpt'};
+    await recovered[index].save(copy, false);
+    assert.equal(heading((await Report.open(copy)).layout).text, labels[index]);
+  }
+  assert.equal(heading((await Report.open(uri)).layout).text, labels[winner]);
+  assert.equal((await fs.readdir(path.dirname(uri.fsPath))).length, 3);
+});
+test('Save As to another spelling of the original path checks its revision', async t => {
+  const {doc, uri} = await fixture(t);
+  const alias = {fsPath:path.dirname(uri.fsPath) + path.sep + '.' + path.sep + path.basename(uri.fsPath)};
+  await fs.writeFile(uri.fsPath, 'Changed outside the editor');
+  await assert.rejects(doc.save(alias, false), /changed on disk/);
+  assert.equal(await fs.readFile(uri.fsPath, 'utf8'), 'Changed outside the editor');
+});
 test('revert invalidates stale undo and edit messages', async t => {
   const {doc} = await fixture(t);
   const previous = doc.epoch, patch = [{group:'labels', id:heading(doc.layout).id, value:'Old edit'}];

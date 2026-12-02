@@ -1,12 +1,13 @@
 using System.Buffers.Binary;
 using System.Text.Json;
+using RptStudio;
 using RptStudio.Core;
 
 var jsonOptions = args is [_, "--web"] ? JsonSerializerOptions.Web : JsonSerializerOptions.Default;
 if (args.Length == 0 || args.Length > 2 || (args.Length == 2 && args[1] != "--web") ||
-    args[0] is not ("inspect" or "save" or "save-design" or "preview-grid"))
+    args[0] is not ("inspect" or "save" or "save-design" or "preview-grid" or "commit-file"))
 {
-    Console.Error.WriteLine("Expected inspect, save, save-design or preview-grid.");
+    Console.Error.WriteLine("Expected inspect, save, save-design, preview-grid or commit-file.");
     return 2;
 }
 
@@ -25,7 +26,15 @@ try
             throw new InvalidDataException("Invalid edit list size.");
         json = new byte[count];
         input.ReadExactly(json);
+    }
 
+    if (args[0] == "commit-file")
+    {
+        var commit = Read<FileCommit>();
+        EditorFile.Commit(commit.Destination, commit.StagingId,
+            commit.ExpectedHash == null ? null : Convert.FromHexString(commit.ExpectedHash));
+        JsonSerializer.Serialize(output, true);
+        return 0;
     }
 
     using var file = new MemoryStream();
@@ -51,10 +60,11 @@ try
     T Read<T>() => JsonSerializer.Deserialize<T>(json!, jsonOptions) ?? throw new InvalidDataException("Missing editor request.");
     return 0;
 }
-catch (Exception ex) when (ex is InvalidDataException or ArgumentException or IOException or JsonException)
+catch (Exception ex) when (ex is InvalidDataException or ArgumentException or IOException or JsonException or FormatException or UnauthorizedAccessException)
 {
     Console.Error.WriteLine(ex.Message);
     return 1;
 }
 
 internal sealed record GridRequest(string Id, string Data, int Measure = 0);
+internal sealed record FileCommit(string Destination, Guid StagingId, string? ExpectedHash);

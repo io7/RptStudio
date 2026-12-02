@@ -22,24 +22,24 @@ async function readReport(file) {
     return bytes;
   } finally { await handle.close(); }
 }
-async function writeReport(file, bytes, expected, token) {
-  let target, mode;
+async function resolveTarget(file) {
+  try { return await fs.realpath(file); }
+  catch (err) { if (err.code !== 'ENOENT') throw err; return path.resolve(file); }
+}
+async function writeReport(target, bytes, expected, token) {
+  let mode;
   try {
-    target = await fs.realpath(file);
     mode = (await fs.stat(target)).mode & 0o777;
     await fs.access(target, require('node:fs').constants.W_OK);
-  } catch (err) { if (err.code !== 'ENOENT') throw err; target = path.resolve(file); }
-  const temp = path.join(path.dirname(target), '.rptstudio-' + randomUUID() + '.tmp');
+  } catch (err) { if (err.code !== 'ENOENT') throw err; }
+  const stagingId = randomUUID();
+  const temp = path.join(path.dirname(target), '.rptstudio-' + stagingId + '.tmp');
   const handle = await fs.open(temp, 'wx', mode ?? 0o600);
   try {
     try { await handle.writeFile(bytes); await handle.sync(); } finally { await handle.close(); }
-    if (expected != null) {
-      let disk;
-      try { disk = hash(await readReport(target)); } catch (err) { if (err.code !== 'ENOENT') throw err; }
-      if (disk !== expected) throw new Error('The report changed on disk. Use Save As to keep your edits, or revert to the disk version.');
-    }
     if (token?.isCancellationRequested) throw new Error('Report operation cancelled.');
-    await fs.rename(temp, target);
+    // Once the commit starts, wait for its outcome even if the editor cancels.
+    await run('commit-file', Buffer.alloc(0), {destination:target, stagingId, expectedHash:expected});
   } finally { await fs.rm(temp, {force: true}); }
 }
 class Report {
@@ -101,8 +101,10 @@ class Report {
     const edits = structuredClone(this.edits);
     return this.serial(async () => {
       const bytes = await this.materialize(edits, token);
-      await writeReport(destination.fsPath, bytes, sameFile ? this.expected : null, token);
-      if (sameFile) this.expected = hash(bytes);
+      const target = await resolveTarget(destination.fsPath);
+      const replacesSource = sameFile || path.relative(target, await resolveTarget(this.uri.fsPath)) === '';
+      await writeReport(target, bytes, replacesSource ? this.expected : null, token);
+      if (replacesSource) this.expected = hash(bytes);
     });
   }
   revert(token) {
