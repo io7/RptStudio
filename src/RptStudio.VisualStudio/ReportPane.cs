@@ -22,7 +22,14 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
     internal ReportPane(IServiceProvider site) : base(site)
     {
         this.site = site;
-        Content = surface = new TemplateView(QueryEdit, NotifyDirty);
+        Content = surface = new TemplateView(QueryEdit, NotifyDirty, PreviewGridAsync);
+    }
+
+    private async Task<PreviewTable> PreviewGridAsync(string id, string json)
+    {
+        var edits = surface.Changes();
+        byte[] bytes = edits.Count == 0 ? original : await EngineClient.SaveAsync(original, edits).ConfigureAwait(false);
+        return await EngineClient.PreviewAsync(bytes, id, json).ConfigureAwait(false);
     }
 
     private bool QueryEdit()
@@ -88,15 +95,17 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
             var saved = ThreadHelper.JoinableTaskFactory.Run(async () =>
             {
                 var bytes = edits.Count == 0 ? before : await EngineClient.SaveAsync(before, edits).ConfigureAwait(false);
+                var layout = edits.Count == 0 ? null : await EngineClient.InspectAsync(bytes).ConfigureAwait(false);
                 await Task.Run(() => EditorFile.Write(target, bytes, sameFile ? before : null)).ConfigureAwait(false);
-                return bytes;
+                return (bytes, layout);
             });
             if (sameFile || remember != 0)
             {
                 moniker = target;
-                original = saved;
+                original = saved.bytes;
                 openedReadOnly = false;
-                surface.AcceptChanges();
+                if (saved.layout != null) surface.ShowLayout(saved.layout, false, preserveSelection: true);
+                else surface.MarkWritable();
             }
         });
     }

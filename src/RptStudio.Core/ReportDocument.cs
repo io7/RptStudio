@@ -1,7 +1,16 @@
+using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Parser;
 using OpenMcdf;
 
 namespace RptStudio.Core;
+
+public sealed class DesignChanges
+{
+    public Dictionary<string, string> Labels { get; init; } = new(StringComparer.Ordinal);
+    public Dictionary<string, string> Bindings { get; init; } = new(StringComparer.Ordinal);
+    public Dictionary<string, ObjectBounds> Bounds { get; init; } = new(StringComparer.Ordinal);
+    public Dictionary<string, CrossTabOptions> Grids { get; init; } = new(StringComparer.Ordinal);
+}
 
 /// <summary>An in-memory Crystal report. Each save starts from the original compound file.</summary>
 public sealed class ReportDocument
@@ -9,108 +18,108 @@ public sealed class ReportDocument
     public const int MaxFileSize = 16 * 1024 * 1024;
     public const int MaxLabelLength = 2048;
     private readonly byte[] original;
-    private readonly byte[] contents;
-    private readonly byte[] payload;
-    private readonly Dictionary<string, TextRecord> labels;
-
+    private readonly ReportDefinitionPart rootPart;
+    private readonly Dictionary<string, LayoutObject> controls;
     public ReportLayout Layout { get; }
 
-    private ReportDocument(byte[] original, byte[] contents, byte[] payload, ParseResult parsed)
+    private ReportDocument(byte[] bytes, ReportDefinitionPart part, ReportDefinition report)
     {
-        this.original = original;
-        this.contents = contents;
-        this.payload = payload;
-        var candidates = TextRecord.Find(payload, parsed.RawChunks);
-        Layout = ReportLayout.From(parsed.Report!, candidates);
-        var editable = Layout.Sections.SelectMany(s => s.Objects).Where(o => o.Editable)
-            .Select(o => o.Name).ToHashSet(StringComparer.Ordinal);
-        labels = candidates.Where(kv => editable.Contains(kv.Key)).ToDictionary(StringComparer.Ordinal);
+        original = bytes;
+        rootPart = part;
+        Layout = ReportLayout.From(report, part);
+        controls = Objects(Layout).Where(o => o.Id.Length > 0).ToDictionary(o => o.Id, StringComparer.Ordinal);
     }
+
+    private static IEnumerable<LayoutObject> Objects(ReportLayout layout) =>
+        layout.Sections.SelectMany(s => s.Objects).Concat(layout.Subreports.SelectMany(s => Objects(s.Layout)));
 
     public static ReportDocument Open(ReadOnlySpan<byte> file)
     {
-        if (file.Length > MaxFileSize)
-            throw new InvalidDataException("Choose a report of 16 MiB or less.");
+        if (file.Length > MaxFileSize) throw new InvalidDataException("Choose a report of 16 MiB or less.");
         if (!file.StartsWith(new byte[] { 0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1 }))
             throw new InvalidDataException("Choose a binary Crystal Reports .rpt file.");
-
-        byte[] original = file.ToArray();
-        byte[] contents;
+        byte[] bytes = file.ToArray();
+        using var design = new MemoryStream();
+        ReportDefinitionPart part;
         try
         {
-            using var input = new MemoryStream(original, writable: false);
-            using var root = RootStorage.Open(input);
-            if (!root.TryOpenStream("Contents", out var stream))
-                throw new InvalidDataException("The file has no Crystal Reports Contents stream.");
-            using (stream)
-            {
-                if (stream.Length > file.Length) throw new InvalidDataException("Invalid Contents stream size.");
-                contents = new byte[(int)stream.Length];
-                stream.ReadExactly(contents);
-            }
+            using var input = new MemoryStream(bytes, writable: false);
+            using var source = RootStorage.Open(input);
+            using var projection = RootStorage.Create(design, OpenMcdf.Version.V3, StorageModeFlags.LeaveOpen);
+            int total = 0, count = 0;
+            part = ReportDefinitionPart.Read(source, projection, "", 0, bytes.Length, ref total, ref count);
         }
         catch (Exception ex) when (ex is FileFormatException or IOException or ArgumentException or InvalidOperationException or OverflowException)
         {
             throw new InvalidDataException("The report's compound file could not be read.", ex);
         }
-
-        var payload = ContentsCodec.Decode(contents);
-        TextRecord.ValidateFrames(payload);
-        // The design view needs only the root definition. Give the parser that stream
-        // alone so opening a report never expands its saved data, images or subreports.
-        using var definition = new MemoryStream();
-        using (var root = RootStorage.Create(definition, OpenMcdf.Version.V3, StorageModeFlags.LeaveOpen))
-        using (var stream = root.CreateStream("Contents"))
-            stream.Write(payload);
-        definition.Position = 0;
-        var parsed = RptParser.Parse(definition);
+        design.Position = 0;
+        var parsed = RptParser.Parse(design);
         if (!parsed.Success || parsed.Report is null || parsed.Report.Sections.Count == 0)
             throw new InvalidDataException("No supported report sections could be read.");
-        return new(original, contents, payload, parsed);
+        return new(bytes, part, parsed.Report);
     }
 
-    /// <summary>Replace single-run static labels by object name. An empty edit set returns a byte-identical copy.</summary>
+    public CrossTabPreview PreviewCrossTab(string id, string data, int measure = 0) =>
+        controls.TryGetValue(id, out var obj) && obj.CrossTab is { } grid
+            ? CrossTabPreview.Build(grid, data, measure) : throw new ArgumentException("Choose a cross-tab to preview.");
+
+    /// <summary>Edit a uniquely named single-run label in the main report.</summary>
     public byte[] SaveCopy(IReadOnlyDictionary<string, string> edits)
     {
         ArgumentNullException.ThrowIfNull(edits);
-        var replacements = new List<(TextRecord Record, string Value)>();
+        var names = Layout.Sections.SelectMany(s => s.Objects).Where(o => o.Name.Length > 0).ToLookup(o => o.Name, StringComparer.Ordinal);
+        var changes = new DesignChanges();
         foreach (var (name, value) in edits)
         {
-            if (!labels.TryGetValue(name, out var record))
-                throw new ArgumentException($"'{name}' is not an editable static label.", nameof(edits));
-            if (value is null || !TextRecord.IsSupported(value))
-                throw new ArgumentException($"Use one line of up to {MaxLabelLength} characters. Control characters and supplementary Unicode characters are unsupported.", nameof(edits));
-            if (record.Text != value) replacements.Add((record, value));
+            var matches = names[name].ToArray();
+            if (matches.Length != 1 || !matches[0].Editable) throw new ArgumentException($"'{name}' is not an editable static label.");
+            changes.Labels.Add(matches[0].Id, value);
         }
-        if (replacements.Count == 0) return (byte[])original.Clone();
+        return SaveDesign(changes);
+    }
 
-        using var updated = new MemoryStream();
-        int cursor = 0;
-        foreach (var (record, value) in replacements.OrderBy(pair => pair.Record.Offset))
+    /// <summary>Apply edits using the scoped IDs from the design view, including embedded documents.</summary>
+    public byte[] SaveDesign(DesignChanges changes)
+    {
+        ArgumentNullException.ThrowIfNull(changes);
+        if (changes.Bindings is null || changes.Labels is null || changes.Bounds is null || changes.Grids is null) throw new ArgumentException("Missing edit collection.");
+        var edits = new DesignChanges();
+        foreach (var (id, text) in changes.Labels)
         {
-            updated.Write(payload, cursor, record.Offset - cursor);
-            record.Write(updated, payload, value);
-            cursor = record.End;
-            if (updated.Length > ContentsCodec.MaxPayloadSize)
-                throw new InvalidDataException("The edited report exceeds the supported layout size.");
+            if (!controls.TryGetValue(id, out var obj) || !obj.Editable) throw new ArgumentException("The selected text is not editable.");
+            if (text is null || !TextRecord.IsSupported(text)) throw new ArgumentException($"Use one line of up to {MaxLabelLength} BMP characters.");
+            if (text != obj.Text) edits.Labels.Add(id, text);
         }
-        updated.Write(payload, cursor, payload.Length - cursor);
-        if (updated.Length > ContentsCodec.MaxPayloadSize)
-            throw new InvalidDataException("The edited report exceeds the supported layout size.");
-        byte[] encoded = ContentsCodec.Encode(updated.ToArray(), contents);
-
+        foreach (var (id, source) in changes.Bindings)
+        {
+            if (source is null || !controls.TryGetValue(id, out var obj) || obj.BindingType == null)
+                throw new ArgumentException("Choose a database field that supports rebinding.");
+            if (source == obj.Binding) continue;
+            string scope = id[..id.LastIndexOf(':')];
+            if (!controls.Values.Any(o => o.Binding == source && o.BindingType == obj.BindingType &&
+                o.Id[..o.Id.LastIndexOf(':')] == scope))
+                throw new ArgumentException("Choose a field of the same type in this report.");
+            edits.Bindings[id] = source;
+        }
+        foreach (var (id, bounds) in changes.Bounds)
+        {
+            if (bounds is null || !controls.TryGetValue(id, out var obj) || !obj.CanSetBounds) throw new ArgumentException("This control manages its own layout.");
+            if (obj.VerticalBoundsReadOnly && (bounds.Top != obj.Bounds.Top || bounds.Height != obj.Bounds.Height))
+                throw new ArgumentException("A shape spanning sections has a separate endpoint. Only its horizontal bounds can be changed.");
+            if (bounds != obj.Bounds) edits.Bounds.Add(id, bounds);
+        }
+        foreach (var (id, grid) in changes.Grids)
+        {
+            if (grid is null || !controls.TryGetValue(id, out var obj) || obj.CrossTab is not { CanEditOptions: true }) throw new ArgumentException("Choose a supported cross-tab.");
+            if (grid != obj.CrossTab.Options) edits.Grids.Add(id, grid);
+        }
+        if (edits.Bindings.Count == 0 && edits.Labels.Count == 0 && edits.Bounds.Count == 0 && edits.Grids.Count == 0) return (byte[])original.Clone();
         using var output = new MemoryStream();
         output.Write(original);
         output.Position = 0;
-        using (var root = RootStorage.Open(output, StorageModeFlags.LeaveOpen))
-        using (var stream = root.OpenStream("Contents"))
-        {
-            stream.SetLength(encoded.Length);
-            stream.Position = 0;
-            stream.Write(encoded);
-        }
-        if (output.Length > MaxFileSize)
-            throw new InvalidDataException("The edited report exceeds the 16 MiB file limit.");
+        using (var root = RootStorage.Open(output, StorageModeFlags.LeaveOpen)) rootPart.StoreChanges(root, edits);
+        if (output.Length > MaxFileSize) throw new InvalidDataException("The edited report exceeds the 16 MiB file limit.");
         return output.ToArray();
     }
 }

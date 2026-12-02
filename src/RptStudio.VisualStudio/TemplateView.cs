@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Linq;
 using System.Windows;
 using System.Windows.Automation;
+using System.Threading.Tasks;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -11,7 +12,7 @@ using Microsoft.VisualStudio.PlatformUI;
 
 namespace RptStudio.VisualStudio;
 
-internal sealed class TemplateView : UserControl
+internal sealed partial class TemplateView : UserControl
 {
     private static readonly Dictionary<string, FontFamily> InstalledFonts = Fonts.SystemFontFamilies
         .GroupBy(font => font.Source, StringComparer.OrdinalIgnoreCase).ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
@@ -20,7 +21,16 @@ internal sealed class TemplateView : UserControl
     private readonly TextBox label = new() { MaxLength = 2048, MinWidth = 140, MaxWidth = 640, Padding = new Thickness(4), HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly TextBlock description = new();
     private readonly Dictionary<TemplateObject, (TreeViewItem Node, Border Frame, TextBlock Text)> visuals = new();
-    private readonly Dictionary<string, string> edits = new(StringComparer.Ordinal);
+    private TemplateChanges edits = new();
+    private readonly ComboBox documents = new() { MinWidth = 125, Margin = new Thickness(4) };
+    private readonly Button openSubreport = new() { Content = "Open subreport", HorizontalAlignment = HorizontalAlignment.Left };
+    private readonly WrapPanel geometry = new(), gridOptions = new();
+    private readonly TextBox[] coordinates = new TextBox[4];
+    private readonly CheckBox gridLines = new() { Content = "Grid lines" }, rowTotals = new() { Content = "Row totals" }, columnTotals = new() { Content = "Column totals" };
+    private readonly Func<string, string, Task<PreviewTable>> previewGrid;
+    private readonly Label caption;
+    private readonly ComboBox bindings = new() { MaxWidth = 700, HorizontalAlignment = HorizontalAlignment.Left };
+    private TemplateLayout current = new();
     private readonly Func<bool> canEdit;
     private readonly Action<bool> dirtyChanged;
     private TemplateObject? selected;
@@ -28,10 +38,11 @@ internal sealed class TemplateView : UserControl
     private bool readOnly;
 
     public bool IsDirty => edits.Count != 0;
-    public Dictionary<string, string> Changes() => new(edits, StringComparer.Ordinal);
+    public TemplateChanges Changes() => edits;
 
-    public TemplateView(Func<bool> canEdit, Action<bool> dirtyChanged)
+    public TemplateView(Func<bool> canEdit, Action<bool> dirtyChanged, Func<string, string, Task<PreviewTable>> previewGrid)
     {
+        this.previewGrid = previewGrid;
         this.canEdit = canEdit;
         this.dirtyChanged = dirtyChanged;
         SetResourceReference(BackgroundProperty, EnvironmentColors.ToolWindowBackgroundBrushKey);
@@ -46,6 +57,11 @@ internal sealed class TemplateView : UserControl
         var title = new TextBlock { Text = "Report outline", FontWeight = FontWeights.SemiBold, Margin = new Thickness(4, 4, 0, 8) };
         DockPanel.SetDock(title, Dock.Top);
         outline.Children.Add(title);
+        AutomationProperties.SetName(documents, "Report design");
+        AutomationProperties.SetAutomationId(documents, "RptStudioDocuments");
+        documents.SelectionChanged += (_, _) => { if (!updating && documents.SelectedItem is TemplateSubreport d) Render(d.Layout); };
+        DockPanel.SetDock(documents, Dock.Top);
+        outline.Children.Add(documents);
         tree.BorderThickness = new Thickness(0);
         tree.SetResourceReference(BackgroundProperty, EnvironmentColors.ToolWindowBackgroundBrushKey);
         tree.SetResourceReference(ForegroundProperty, EnvironmentColors.ToolWindowTextBrushKey);
@@ -62,12 +78,13 @@ internal sealed class TemplateView : UserControl
         var inspector = new StackPanel { Margin = new Thickness(12) };
         description.Margin = new Thickness(0, 0, 0, 5);
         inspector.Children.Add(description);
-        var caption = new Label { Content = "_Label text", Target = label, Padding = new Thickness(0, 0, 0, 3) };
+        caption = new Label { Content = "_Label text", Target = label, Padding = new Thickness(0, 0, 0, 3) };
         inspector.Children.Add(caption);
         AutomationProperties.SetName(label, "Label text");
         AutomationProperties.SetAutomationId(label, "RptStudioLabelText");
         label.TextChanged += (_, _) => ChangeText();
         inspector.Children.Add(label);
+        BuildInspector(inspector);
         DockPanel.SetDock(inspector, Dock.Bottom);
         designer.Children.Add(inspector);
         var scroll = new ScrollViewer
@@ -82,36 +99,76 @@ internal sealed class TemplateView : UserControl
         Content = grid;
     }
 
-    public void ShowLayout(TemplateLayout layout, bool isReadOnly)
+    public void ShowLayout(TemplateLayout layout, bool isReadOnly, bool preserveSelection = false)
     {
-        selected = null;
+        string? previousScope = preserveSelection ? (documents.SelectedItem as TemplateSubreport)?.Id : null;
+        string? previousControl = preserveSelection ? selected?.Id : null;
         readOnly = isReadOnly;
-        edits.Clear();
+        edits = new();
+        updating = true;
+        documents.Items.Clear();
+        AddDocument(new TemplateSubreport { Name = "Main report", Layout = layout });
+        var active = documents.Items.Cast<TemplateSubreport>().FirstOrDefault(d => d.Id == previousScope) ?? (TemplateSubreport)documents.Items[0];
+        documents.SelectedItem = active;
+        documents.Visibility = documents.Items.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+        updating = false;
+        Render(active.Layout, active.Layout.Sections.SelectMany(s => s.Objects).FirstOrDefault(o => o.Id == previousControl));
+        dirtyChanged(false);
+    }
+
+    private void AddDocument(TemplateSubreport doc)
+    {
+        documents.Items.Add(doc);
+        foreach (var sub in doc.Layout.Subreports) AddDocument(sub);
+    }
+
+    private TemplateBounds Bounds(TemplateObject obj) => edits.Bounds.TryGetValue(obj.Id, out var b) ? b : obj.Bounds;
+    private string TextOf(TemplateObject obj) => edits.Labels.TryGetValue(obj.Id, out var t) ? t :
+        edits.Bindings.TryGetValue(obj.Id, out var source) ? "{" + source + "}" : obj.Text;
+
+    private void Render(TemplateLayout layout, TemplateObject? keep = null)
+    {
+        current = layout;
+        selected = null;
         visuals.Clear();
         tree.Items.Clear();
         paper.Children.Clear();
         paper.Width = Math.Min(4800, Math.Max(240, layout.WidthTwips / 15d));
-        foreach (var section in layout.Sections)
+        var bands = new Canvas[layout.Sections.Length];
+        var nodes = new TreeViewItem[bands.Length];
+        var starts = new double[bands.Length + 1];
+        for (int i = 0; i < bands.Length; i++)
         {
-            var node = new TreeViewItem { Header = section.Name, IsExpanded = true };
-            tree.Items.Add(node);
+            var section = layout.Sections[i];
+            nodes[i] = new TreeViewItem { Header = section.Name, IsExpanded = true };
+            tree.Items.Add(nodes[i]);
             paper.Children.Add(new TextBlock
             {
                 Text = section.Name + (section.Suppressed ? " (suppressed)" : ""),
                 Background = Brushes.AliceBlue, Foreground = Brushes.DarkSlateGray,
                 Padding = new Thickness(6, 2, 0, 2), FontSize = 11
             });
-            var band = new Canvas { ClipToBounds = true };
             double height = section.HeightTwips;
             foreach (var obj in section.Objects)
             {
-                height = Math.Max(height, (double)obj.Bounds.Top + obj.Bounds.Height);
-                AddObject(node, band, obj);
+                var box = Bounds(obj);
+                height = Math.Max(height, box.Top + (obj.Stroke?.EndSection > i ? 0d : box.Height));
             }
-            band.Height = Math.Max(14, Math.Min(6000, height / 15d));
-            paper.Children.Add(band);
+            bands[i] = new Canvas { ClipToBounds = true, Height = Math.Max(14, Math.Min(6000, height / 15d)) };
+            starts[i+1] = starts[i] + bands[i].Height;
+            paper.Children.Add(bands[i]);
         }
-        var first = visuals.Keys.FirstOrDefault(o => o.Editable) ?? visuals.Keys.FirstOrDefault();
+        var groups = new Dictionary<string, TreeViewItem>();
+        for (int i = 0; i < bands.Length; i++)
+        {
+            foreach (var obj in layout.Sections[i].Objects)
+            {
+                var owner = obj.GridId != null && groups.TryGetValue(obj.GridId, out var group) ? group : nodes[i];
+                AddObject(owner, bands, starts, i, obj);
+                if (obj.CrossTab != null) { groups[obj.Id] = visuals[obj].Node; visuals[obj].Node.IsExpanded = true; }
+            }
+        }
+        var first = keep ?? visuals.Keys.FirstOrDefault(o => o.Editable) ?? visuals.Keys.FirstOrDefault();
         if (first != null) visuals[first].Node.IsSelected = true;
         Select(first);
     }
@@ -123,13 +180,13 @@ internal sealed class TemplateView : UserControl
         return new SolidColorBrush(Color.FromRgb((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb));
     }
 
-    private void AddObject(TreeViewItem section, Canvas band, TemplateObject obj)
+    private void AddObject(TreeViewItem section, Canvas[] bands, double[] starts, int index, TemplateObject obj)
     {
-        var node = new TreeViewItem { Tag = obj, Header = ObjectTitle(obj, obj.Text), ToolTip = obj.Name };
+        var node = new TreeViewItem { Tag = obj, Header = ObjectTitle(obj, TextOf(obj)), ToolTip = obj.Name };
         section.Items.Add(node);
         var text = new TextBlock
         {
-            Text = obj.Text, Foreground = ColorBrush(obj.Color) ?? Brushes.Black,
+            Text = TextOf(obj), Foreground = ColorBrush(obj.Color) ?? Brushes.Black,
             Background = ColorBrush(obj.Background), FontSize = Math.Max(1, Math.Min(400, obj.FontSize ?? 10)) * 96d / 72,
             FontWeight = obj.Bold ? FontWeights.Bold : FontWeights.Normal,
             FontStyle = obj.Italic ? FontStyles.Italic : FontStyles.Normal,
@@ -138,28 +195,53 @@ internal sealed class TemplateView : UserControl
             TextWrapping = obj.Text.Contains("\n") ? TextWrapping.Wrap : TextWrapping.NoWrap
         };
         if (obj.FontName != null && InstalledFonts.TryGetValue(obj.FontName, out var family)) text.FontFamily = family;
+        var box = Bounds(obj);
         var frame = new Border
         {
             Child = text, Background = Brushes.Transparent, BorderBrush = Brushes.SlateGray, ClipToBounds = true,
-            Width = Math.Max(2, obj.Bounds.Width / 15d), Height = Math.Max(2, obj.Bounds.Height / 15d),
+            Width = Math.Max(1, box.Width / 15d), Height = Math.Max(1, box.Height / 15d),
             BorderThickness = Outline(obj), ToolTip = obj.Name
         };
         frame.MouseLeftButtonDown += (_, e) => { node.IsSelected = true; node.BringIntoView(); e.Handled = true; };
-        Canvas.SetLeft(frame, obj.Bounds.Left / 15d);
-        Canvas.SetTop(frame, obj.Bounds.Top / 15d);
-        band.Children.Add(frame);
+        Canvas.SetLeft(frame, box.Left / 15d);
+        Canvas.SetTop(frame, box.Top / 15d);
+        bands[index].Children.Add(frame);
+        if (obj.Stroke != null) DrawShape(obj, node, bands, starts, index, box);
         visuals.Add(obj, (node, frame, text));
     }
 
-    private static Thickness Outline(TemplateObject obj) => obj.Kind switch
+    private Thickness Outline(TemplateObject obj)
     {
-        "Line" => new Thickness(0, 1, 0, 0),
-        "Box" => new Thickness(1),
-        _ => new Thickness(0)
-    };
+        if (obj.GridId != null)
+        {
+            var grid = current.Sections.SelectMany(s => s.Objects).FirstOrDefault(o => o.Id == obj.GridId)?.CrossTab;
+            if ((edits.Grids.TryGetValue(obj.GridId, out var opt) ? opt : grid?.Options)?.ShowGrid == true) return new Thickness(.5);
+        }
+        return new Thickness(0);
+    }
+
+    private void DrawShape(TemplateObject obj, TreeViewItem node, Canvas[] bands, double[] starts, int first, TemplateBounds box)
+    {
+        var stroke = obj.Stroke!;
+        int last = stroke.EndSection is int e && e > first && e < bands.Length ? e : first;
+        double top = starts[first] + box.Top / 15d, width = box.Width / 15d;
+        double height = last == first ? box.Height / 15d : Math.Max(0, starts[last] + stroke.EndBottom / 15d - top);
+        var brush = ColorBrush(stroke.Color) ?? Brushes.Black;
+        for (int i = first; i <= last; i++)
+        {
+            System.Windows.Shapes.Shape mark = obj.Kind == "Box" ?
+                new System.Windows.Shapes.Rectangle { Width = Math.Max(1, width), Height = Math.Max(1, height), Fill = ColorBrush(obj.Background) } :
+                new System.Windows.Shapes.Line { X1 = 0, X2 = width, Y1 = stroke.Rising ? height : 0, Y2 = stroke.Rising ? 0 : height };
+            mark.Stroke = brush; mark.StrokeThickness = Math.Max(.65, stroke.Twips / 15d);
+            mark.MouseLeftButtonDown += (_, ev) => { node.IsSelected = true; ev.Handled = true; };
+            Canvas.SetLeft(mark, box.Left / 15d); Canvas.SetTop(mark, top - starts[i]);
+            bands[i].Children.Add(mark);
+        }
+    }
 
     private static string ObjectTitle(TemplateObject obj, string value) =>
-        obj.Kind == "Text" && !string.IsNullOrWhiteSpace(value) ? value : obj.Name;
+        (obj.Kind == "Text" || obj.Kind == "Field heading" || obj.Name.Length == 0) && !string.IsNullOrWhiteSpace(value) ? value :
+        obj.Name.Length > 0 ? obj.Name : obj.Kind;
 
     private void Select(TemplateObject? obj)
     {
@@ -172,10 +254,13 @@ internal sealed class TemplateView : UserControl
         updating = true;
         label.IsUndoEnabled = false;
         label.IsReadOnly = obj == null || !obj.Editable || readOnly;
-        label.Text = obj == null ? "" : edits.TryGetValue(obj.Name, out var text) ? text : obj.Text;
+        label.Text = obj == null ? "" : TextOf(obj);
         label.IsUndoEnabled = true;
         description.Text = obj == null ? "Select a report object." :
-            obj.Name + " · " + obj.Kind + (label.IsReadOnly ? " (read-only)" : "");
+            (obj.Name.Length == 0 ? obj.Kind : obj.Name + " · " + obj.Kind)
+            + (string.IsNullOrEmpty(obj.Binding) ? "" : "\n" + obj.Binding)
+            + (string.IsNullOrEmpty(obj.Detail) ? "" : "\n" + obj.Detail);
+        UpdateInspector(obj);
         updating = false;
         if (obj != null)
         {
@@ -191,19 +276,16 @@ internal sealed class TemplateView : UserControl
         var obj = selected;
         bool wasDirty = IsDirty;
         if (!wasDirty && label.Text != obj.Text && !canEdit()) { Select(obj); return; }
-        if (label.Text == obj.Text) edits.Remove(obj.Name);
-        else edits[obj.Name] = label.Text;
+        if (label.Text == obj.Text) edits.Labels.Remove(obj.Id);
+        else edits.Labels[obj.Id] = label.Text;
         visuals[obj].Text.Text = label.Text;
         visuals[obj].Node.Header = ObjectTitle(obj, label.Text);
         if (wasDirty != IsDirty) dirtyChanged(IsDirty);
     }
 
-    public void AcceptChanges()
+    public void MarkWritable()
     {
-        foreach (var obj in visuals.Keys.Where(o => o.Editable))
-            if (edits.TryGetValue(obj.Name, out var text)) obj.Text = text;
-        edits.Clear();
-        if (readOnly) { readOnly = false; Select(selected); }
-        dirtyChanged(false);
+        readOnly = false;
+        Select(selected);
     }
 }

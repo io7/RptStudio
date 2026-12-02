@@ -121,7 +121,11 @@ EndGlobal
     $condition = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::AutomationIdProperty), 'RptStudioLabelText'
     function Find-Label([string]$expected) {
         $process.Refresh()
-        foreach ($handle in [RptStudioTestAutomation]::DocumentWindows($process)) {
+        $handles = @([RptStudioTestAutomation]::DocumentWindows($process))
+        foreach ($value in @($ide.MainWindow.HWnd, $ide.ActiveWindow.HWnd, $process.MainWindowHandle)) {
+            if ($value) { $handles += [IntPtr]$value }
+        }
+        foreach ($handle in $handles | Where-Object { $_ -ne [IntPtr]::Zero } | Select-Object -Unique) {
             $window = [Windows.Automation.AutomationElement]::FromHandle($handle)
             foreach ($box in $window.FindAll([Windows.Automation.TreeScope]::Descendants, $condition)) {
                 $field = $box.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
@@ -169,18 +173,19 @@ EndGlobal
     $ide.ExecuteCommand('File.SaveSelectedItems')
     Wait-For { $ide.ActiveDocument.Saved } 'saved report tab' | Out-Null
     Assert-PersistedHeading $report 'Edited in Visual Studio'
-    $ide.ActiveDocument.Close(2) # vsSaveChangesNo
-    Open-Report $report
-    $savedLabel = Wait-For { Find-Label 'Edited in Visual Studio' } 'saved native label'
+    # Save As through the same live WPF control. Closing this tab first lets the
+    # shell put Solution Explorer in front of the editor on a noninteractive runner.
+    if ($label.Current.Value -cne 'Edited in Visual Studio') { throw 'The active editor did not retain the saved heading.' }
     $copy = Join-Path $temp 'Copy.rpt'
-    $savedLabel.SetValue('Saved as a copy')
+    $label.SetValue('Saved as a copy')
+    Wait-For { $ide.ActiveDocument.Saved -eq $false } 'dirty report before Save As' | Out-Null
     $ide.ActiveDocument.Save($copy)
     Wait-For { Test-Path $copy } 'Save As copy' | Out-Null
     $ide.ActiveDocument.Close(2)
     Open-Report $copy -Designer
     Assert-PersistedHeading $ide.ActiveDocument.FullName 'Saved as a copy'
     $ide.ActiveDocument.Close(2)
-    Open-Report $report
+    Open-Report $report -Designer
     Assert-PersistedHeading $ide.ActiveDocument.FullName 'Edited in Visual Studio'
     Write-Host "Verified Visual Studio $($ide.Version): open, edit, dirty state, Save, Save As, close and reopen."
 } catch {

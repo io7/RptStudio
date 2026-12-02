@@ -17,11 +17,12 @@ app.UseStaticFiles();
 app.MapGet("/sample.rpt", () => Results.File(
     Path.Combine(AppContext.BaseDirectory, "samples", "ReportCustomer.rpt"), "application/octet-stream"));
 
-app.MapPost("/api/open", (HttpRequest request) => ProcessReport(request, save: false));
-app.MapPost("/api/save", (HttpRequest request) => ProcessReport(request, save: true));
+app.MapPost("/api/open", (HttpRequest request) => ProcessReport(request, "open"));
+app.MapPost("/api/save", (HttpRequest request) => ProcessReport(request, "save"));
+app.MapPost("/api/preview-grid", (HttpRequest request) => ProcessReport(request, "preview-grid"));
 app.Run();
 
-static async Task<IResult> ProcessReport(HttpRequest request, bool save)
+static async Task<IResult> ProcessReport(HttpRequest request, string action)
 {
     // A custom request header keeps ordinary cross-origin HTML forms from invoking the local parser.
     if (request.Headers["X-RptStudio"] != "1") return Results.BadRequest("Use the RptStudio editor.");
@@ -36,11 +37,22 @@ static async Task<IResult> ProcessReport(HttpRequest request, bool save)
         using var buffer = new MemoryStream((int)file.Length);
         await file.CopyToAsync(buffer, request.HttpContext.RequestAborted);
         var document = ReportDocument.Open(buffer.GetBuffer().AsSpan(0, (int)file.Length));
-        if (!save) return Results.Ok(document.Layout);
-
-        var edits = JsonSerializer.Deserialize<Dictionary<string, string>>(form["edits"].ToString());
-        if (edits is null) return Results.BadRequest("Missing report edits.");
-        var result = document.SaveCopy(edits);
+        if (action == "open") return Results.Ok(document.Layout);
+        byte[] result;
+        if (form.TryGetValue("design", out var design))
+        {
+            var changes = JsonSerializer.Deserialize<DesignChanges>(design.ToString(), JsonSerializerOptions.Web);
+            if (changes is null) return Results.BadRequest("Missing report edits.");
+            result = document.SaveDesign(changes);
+        }
+        else
+        {
+            var edits = JsonSerializer.Deserialize<Dictionary<string, string>>(form["edits"].ToString());
+            if (edits is null) return Results.BadRequest("Missing report edits.");
+            result = document.SaveCopy(edits);
+        }
+        if (action == "preview-grid")
+            return Results.Ok(ReportDocument.Open(result).PreviewCrossTab(form["id"].ToString(), form["data"].ToString()));
         return Results.File(result, "application/octet-stream", "edited.rpt");
     }
     catch (JsonException)

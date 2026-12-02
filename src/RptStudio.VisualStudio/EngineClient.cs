@@ -12,21 +12,34 @@ namespace RptStudio.VisualStudio;
 
 internal static class EngineClient
 {
-    public static async Task<TemplateLayout> InspectAsync(byte[] report)
+    public static async Task<TemplateLayout> InspectAsync(byte[] report) =>
+        Deserialize<TemplateLayout>(await RunAsync(report, "inspect", null).ConfigureAwait(false));
+
+    public static Task<byte[]> SaveAsync(byte[] report, TemplateChanges edits) =>
+        RunAsync(report, "save-design", Serialize(edits));
+
+    public static async Task<PreviewTable> PreviewAsync(byte[] report, string id, string json) =>
+        Deserialize<PreviewTable>(await RunAsync(report, "preview-grid", Serialize(new PreviewRequest { Id = id, Data = json })).ConfigureAwait(false));
+
+    private static byte[] Serialize<T>(T data)
     {
-        var result = await RunAsync(report, null).ConfigureAwait(false);
-        using var json = new MemoryStream(result);
-        return (TemplateLayout)new DataContractJsonSerializer(typeof(TemplateLayout)).ReadObject(json);
+        using var json = new MemoryStream();
+        var settings = new DataContractJsonSerializerSettings { UseSimpleDictionaryFormat = true };
+        new DataContractJsonSerializer(typeof(T), settings).WriteObject(json, data);
+        return json.ToArray();
     }
 
-    public static Task<byte[]> SaveAsync(byte[] report, Dictionary<string, string> edits) =>
-        RunAsync(report, edits);
+    private static T Deserialize<T>(byte[] data)
+    {
+        using var json = new MemoryStream(data);
+        return (T)new DataContractJsonSerializer(typeof(T)).ReadObject(json);
+    }
 
-    private static async Task<byte[]> RunAsync(byte[] report, Dictionary<string, string>? edits)
+    private static async Task<byte[]> RunAsync(byte[] report, string command, byte[]? request)
     {
         string folder = Path.GetDirectoryName(typeof(EngineClient).Assembly.Location);
         var start = new ProcessStartInfo(Path.Combine(folder, "Engine", "RptStudio.EditorHost.exe"),
-            edits == null ? "inspect" : "save")
+            command)
         {
             UseShellExecute = false,
             CreateNoWindow = true,
@@ -51,15 +64,11 @@ internal static class EngineClient
         {
             using (var input = process.StandardInput.BaseStream)
             {
-                if (edits != null)
+                if (request != null)
                 {
-                    using var json = new MemoryStream();
-                    var settings = new DataContractJsonSerializerSettings { UseSimpleDictionaryFormat = true };
-                    new DataContractJsonSerializer(typeof(Dictionary<string, string>), settings).WriteObject(json, edits);
-                    byte[] length = BitConverter.GetBytes(checked((int)json.Length));
-                    await input.WriteAsync(length, 0, length.Length).ConfigureAwait(false);
-                    json.Position = 0;
-                    await json.CopyToAsync(input).ConfigureAwait(false);
+                    byte[] prefix = BitConverter.GetBytes(request.Length);
+                    await input.WriteAsync(prefix, 0, prefix.Length).ConfigureAwait(false);
+                    await input.WriteAsync(request, 0, request.Length).ConfigureAwait(false);
                 }
                 await input.WriteAsync(report, 0, report.Length).ConfigureAwait(false);
             }
@@ -85,6 +94,8 @@ internal static class EngineClient
 [DataContract]
 internal sealed class TemplateLayout
 {
+    [DataMember] public TemplateBinding[] Bindings { get; set; } = Array.Empty<TemplateBinding>();
+    [DataMember] public TemplateSubreport[] Subreports { get; set; } = Array.Empty<TemplateSubreport>();
     [DataMember] public int WidthTwips { get; set; }
     [DataMember] public TemplateSection[] Sections { get; set; } = Array.Empty<TemplateSection>();
 }
@@ -102,6 +113,16 @@ internal sealed class TemplateSection
 internal sealed class TemplateObject
 {
     [DataMember] public string Name { get; set; } = "";
+    [DataMember] public string Id { get; set; } = "";
+    [DataMember] public string? GridId { get; set; }
+    [DataMember] public string? BindingType { get; set; }
+    [DataMember] public string? Binding { get; set; }
+    [DataMember] public string? Detail { get; set; }
+    [DataMember] public string? SubreportId { get; set; }
+    [DataMember] public bool CanSetBounds { get; set; }
+    [DataMember] public bool VerticalBoundsReadOnly { get; set; }
+    [DataMember] public TemplateGrid? CrossTab { get; set; }
+    [DataMember] public TemplateStroke? Stroke { get; set; }
     [DataMember] public string Kind { get; set; } = "";
     [DataMember] public string Text { get; set; } = "";
     [DataMember] public bool Editable { get; set; }
@@ -123,4 +144,69 @@ internal sealed class TemplateBounds
     [DataMember] public int Top { get; set; }
     [DataMember] public int Width { get; set; }
     [DataMember] public int Height { get; set; }
+}
+
+[DataContract]
+internal sealed class TemplateSubreport
+{
+    [DataMember] public string Id { get; set; } = "";
+    [DataMember] public string Name { get; set; } = "";
+    [DataMember] public TemplateLayout Layout { get; set; } = new();
+    public override string ToString() => Name;
+}
+
+[DataContract]
+internal sealed class TemplateGrid
+{
+    [DataMember] public bool CanEditOptions { get; set; }
+    [DataMember] public GridSettings Options { get; set; } = new();
+}
+
+[DataContract]
+internal sealed class GridSettings
+{
+    [DataMember] public bool ShowGrid { get; set; }
+    [DataMember] public bool RowGrandTotals { get; set; }
+    [DataMember] public bool ColumnGrandTotals { get; set; }
+}
+
+[DataContract]
+internal sealed class TemplateStroke
+{
+    [DataMember] public string? Color { get; set; }
+    [DataMember] public int Twips { get; set; }
+    [DataMember] public bool Rising { get; set; }
+    [DataMember] public int? EndSection { get; set; }
+    [DataMember] public int EndBottom { get; set; }
+}
+
+[DataContract]
+internal sealed class TemplateChanges
+{
+    [DataMember] public Dictionary<string, string> Labels { get; } = new(StringComparer.Ordinal);
+    [DataMember] public Dictionary<string, string> Bindings { get; } = new(StringComparer.Ordinal);
+    [DataMember] public Dictionary<string, TemplateBounds> Bounds { get; } = new(StringComparer.Ordinal);
+    [DataMember] public Dictionary<string, GridSettings> Grids { get; } = new(StringComparer.Ordinal);
+    public int Count => Bindings.Count + Labels.Count + Bounds.Count + Grids.Count;
+}
+
+[DataContract]
+internal sealed class PreviewRequest
+{
+    [DataMember] public string Id { get; set; } = "";
+    [DataMember] public string Data { get; set; } = "";
+}
+
+[DataContract]
+internal sealed class PreviewTable
+{
+    [DataMember] public string[] Headers { get; set; } = Array.Empty<string>();
+    [DataMember] public string[][] Rows { get; set; } = Array.Empty<string[]>();
+}
+
+[DataContract]
+internal sealed class TemplateBinding
+{
+    [DataMember] public string Source { get; set; } = "";
+    [DataMember] public string Type { get; set; } = "";
 }
