@@ -9,7 +9,7 @@ const fixtures = ['ComponentGallery.rpt','meridian/ProductCatalog.rpt','meridian
 const families = ['Bar', 'Line', 'Area', 'Pie', 'Doughnut', '3D riser', '3D surface', 'Scatter', 'Radar',
   'Bubble', 'Stock', 'Numeric axis', 'Gauge', 'Gantt', 'Funnel', 'Histogram'];
 
-async function exercise({page, report:sample, openFile}) {
+async function exercise({page, report:sample, openFile, closeFile}) {
   const workspace = path.dirname(sample);
   const report = path.join(workspace, 'ComponentGallery.rpt');
   let view = await openFile(report);
@@ -69,8 +69,7 @@ async function exercise({page, report:sample, openFile}) {
     const disk = await run('inspect', await fs.readFile(report));
     return disk.subreports[0].layout.sections.flatMap(s=>s.objects).some(o=>o.text==='Edited inside subreport');
   }, 'The report and its subreport did not save');
-  await page.keyboard.press(mod + '+w');
-  await until(() => !page.frames().includes(view), 'The gallery did not close');
+  await closeFile(report);
   view = await openFile(report);
   const model = await run('inspect', await fs.readFile(report));
   const objects = model.sections.flatMap(s=>s.objects);
