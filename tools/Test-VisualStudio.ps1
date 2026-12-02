@@ -136,6 +136,9 @@ EndGlobal
             $tab = $ide.ItemOperations.OpenFile($path)
         }
         $tab.Activate()
+        # Opening a loose document may leave Solution Explorer focused on a headless VS 2026 station.
+        $activate = $ide.Commands.Item('Window.ActivateDocumentWindow')
+        if ($activate -and $activate.IsAvailable) { $ide.ExecuteCommand('Window.ActivateDocumentWindow') }
         Wait-For { $ide.ActiveDocument.FullName -eq $path } 'active report document' | Out-Null
     }
     function Assert-PersistedHeading([string]$path, [string]$expected) {
@@ -170,7 +173,7 @@ EndGlobal
     Wait-For { $ide.ActiveDocument.Saved } 'saved report tab' | Out-Null
     Assert-PersistedHeading $report 'Edited in Visual Studio'
     $ide.ActiveDocument.Close(2) # vsSaveChangesNo
-    Open-Report $report
+    Open-Report $report -Designer
     $savedLabel = Wait-For { Find-Label 'Edited in Visual Studio' } 'saved native label'
     $copy = Join-Path $temp 'Copy.rpt'
     $savedLabel.SetValue('Saved as a copy')

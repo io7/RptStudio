@@ -13,6 +13,13 @@ namespace RptStudio.VisualStudio;
 
 internal sealed partial class TemplateView
 {
+    private readonly StackPanel previewPanel = new() { Visibility = Visibility.Collapsed };
+    private readonly TextBox previewRows = new() { AcceptsReturn = true, MaxLength = 1024 * 1024,
+        MinLines = 2, MaxLines = 4, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+    private readonly ListView previewTable = new() { MaxHeight = 150, Visibility = Visibility.Collapsed };
+    private readonly TextBlock previewError = new() { TextWrapping = TextWrapping.Wrap };
+    private readonly Button calculate = new() { Content = "Calculate preview" };
+
     private void BuildInspector(StackPanel inspector)
     {
         openSubreport.Margin = new Thickness(0, 4, 0, 0);
@@ -55,37 +62,67 @@ internal sealed partial class TemplateView
             gridOptions.Children.Add(check);
         }
         var preview = new Button { Content = "Preview with JSON data…" };
-        preview.Click += PreviewClicked;
+        preview.Click += (_, _) =>
+        {
+            previewPanel.Visibility = previewPanel.IsVisible ? Visibility.Collapsed : Visibility.Visible;
+            if (previewPanel.Visibility == Visibility.Visible) previewRows.Focus();
+        };
         gridOptions.Children.Add(preview);
         inspector.Children.Add(gridOptions);
+
+        AutomationProperties.SetAutomationId(previewRows, "RptStudioPreviewRows");
+        previewPanel.Children.Add(new Label { Content = "JSON rows", Target = previewRows });
+        previewPanel.Children.Add(previewRows);
+        var actions = new WrapPanel();
+        var browse = new Button { Content = "Open JSON file…" };
+        browse.Click += (_, _) =>
+        {
+            try
+            {
+                var picker = new OpenFileDialog { Filter = "JSON data (*.json)|*.json", Title = "Choose cross-tab preview rows" };
+                if (picker.ShowDialog() != true) return;
+                if (new FileInfo(picker.FileName).Length > 1024 * 1024) throw new InvalidDataException("Choose a JSON file of 1 MiB or less.");
+                previewRows.Text = File.ReadAllText(picker.FileName);
+                previewError.Text = "";
+            }
+            catch (Exception ex) { previewError.Text = ex.Message; }
+        };
+        calculate.Click += (_, _) => _ = CalculatePreviewAsync();
+        actions.Children.Add(browse);
+        actions.Children.Add(calculate);
+        previewPanel.Children.Add(actions);
+        previewPanel.Children.Add(previewError);
+        AutomationProperties.SetAutomationId(previewTable, "RptStudioPreviewTable");
+        previewPanel.Children.Add(previewTable);
+        inspector.Children.Add(previewPanel);
     }
 
-    private void PreviewClicked(object sender, RoutedEventArgs args) => _ = ShowPreviewAsync();
-
-    private async Task ShowPreviewAsync()
+    private async Task CalculatePreviewAsync()
     {
-        if (selected == null) return;
-        string id = selected.Id;
+        var control = selected;
+        if (control?.CrossTab == null) return;
+        calculate.IsEnabled = false;
+        previewTable.Visibility = Visibility.Collapsed;
+        previewError.Text = "";
         try
         {
-            var picker = new OpenFileDialog { Filter = "JSON data (*.json)|*.json", Title = "Choose cross-tab preview rows" };
-            if (picker.ShowDialog(Window.GetWindow(this)) != true) return;
-            var file = new FileInfo(picker.FileName);
-            if (file.Length > 1024 * 1024) throw new InvalidDataException("Choose a JSON file of 1 MiB or less.");
-            var result = await previewGrid(id, File.ReadAllText(file.FullName));
-            var list = new ListView { ItemsSource = result.Rows };
+            var result = await previewGrid(control.Id, previewRows.Text);
+            if (!ReferenceEquals(control, selected)) return;
             var view = new GridView();
             for (int i = 0; i < result.Headers.Length; i++)
                 view.Columns.Add(new GridViewColumn { Header = result.Headers[i], DisplayMemberBinding = new Binding("[" + i + "]") });
-            list.View = view;
-            new Window { Title = "Cross-tab preview", Content = list, Width = 620, Height = 350,
-                Owner = Window.GetWindow(this), WindowStartupLocation = WindowStartupLocation.CenterOwner }.ShowDialog();
+            previewTable.View = view;
+            previewTable.ItemsSource = result.Rows;
+            previewTable.Visibility = Visibility.Visible;
         }
-        catch (Exception ex) { MessageBox.Show(ex.Message, "Cross-tab preview"); }
+        catch (Exception ex) { if (ReferenceEquals(control, selected)) previewError.Text = ex.Message; }
+        finally { calculate.IsEnabled = true; }
     }
 
     private void UpdateInspector(TemplateObject? obj)
     {
+        previewTable.Visibility = previewPanel.Visibility = Visibility.Collapsed;
+        previewError.Text = "";
         label.Visibility = caption.Visibility = obj?.Editable == true ? Visibility.Visible : Visibility.Collapsed;
         openSubreport.Visibility = obj?.SubreportId != null ? Visibility.Visible : Visibility.Collapsed;
         geometry.Visibility = obj?.CanSetBounds == true ? Visibility.Visible : Visibility.Collapsed;
