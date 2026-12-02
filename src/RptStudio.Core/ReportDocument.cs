@@ -105,6 +105,8 @@ public sealed class ReportDocument
         foreach (var (id, bounds) in changes.Bounds)
         {
             if (bounds is null || !controls.TryGetValue(id, out var obj) || !obj.CanSetBounds) throw new ArgumentException("This control manages its own layout.");
+            if (obj.VerticalBoundsReadOnly && (bounds.Top != obj.Bounds.Top || bounds.Height != obj.Bounds.Height))
+                throw new ArgumentException("A shape spanning sections has a separate endpoint. Only its horizontal bounds can be changed.");
             if (bounds != obj.Bounds) edits.Bounds.Add(id, bounds);
         }
         foreach (var (id, grid) in changes.Grids)

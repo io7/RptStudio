@@ -120,6 +120,7 @@ internal sealed class TemplateObject
     [DataMember] public string? Detail { get; set; }
     [DataMember] public string? SubreportId { get; set; }
     [DataMember] public bool CanSetBounds { get; set; }
+    [DataMember] public bool VerticalBoundsReadOnly { get; set; }
     [DataMember] public TemplateGrid? CrossTab { get; set; }
     [DataMember] public TemplateStroke? Stroke { get; set; }
     [DataMember] public string Kind { get; set; } = "";

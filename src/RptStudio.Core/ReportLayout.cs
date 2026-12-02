@@ -11,6 +11,7 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     public string Id { get; init; } = "";
     public string? GridId { get; init; }
     public bool CanSetBounds { get; init; }
+    public bool VerticalBoundsReadOnly { get; init; }
     public string? BindingType { get; init; }
     public string? Binding { get; init; }
     public string? SubreportId { get; init; }
@@ -61,26 +62,34 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             };
             var candidates = available[(sectionIndex, kind, obj.Bounds)].AsEnumerable();
             if (obj is TextObject) candidates = candidates.Concat(available[(sectionIndex, "Field heading", obj.Bounds)]);
-            var control = candidates.FirstOrDefault(c => !used.Contains(c) && c.Name == obj.Name)
-                ?? candidates.FirstOrDefault(c => !used.Contains(c) && (obj.Name.Length == 0 || c.Name.Length == 0));
+            var matches = candidates.Where(c => !used.Contains(c) && c.Name == obj.Name).Take(2).ToArray();
+            if (matches.Length == 0)
+                matches = candidates.Where(c => !used.Contains(c) && (obj.Name.Length == 0 || c.Name.Length == 0)).Take(2).ToArray();
+            // An ambiguous record can be displayed, but must never receive an edit.
+            var control = matches.Length == 1 ? matches[0] : null;
             if (control is not null) used.Add(control);
-            var display = Make(control, obj.Name, kind, text, obj.Bounds, obj.Format);
+            string name = obj.Name;
+            if (name.Length == 0 && matches.Length > 1 && candidates.Select(c => c.Name).Distinct().Take(2).Count() == 1)
+                name = matches[0].Name;
+            var display = Make(control, name, kind, text, obj.Bounds, obj.Format);
             if (control is { BindingTailAt: >= 0, Reference: { } source } && bindingTypes.TryGetValue(source, out var type))
                 display = display with { BindingType = type };
             if (obj is ShapeObject shape)
             {
                 int tail = Array.IndexOf(sections, shape.EndSection);
                 display = display with { Stroke = new(obj.Format.BorderColor, obj.Format.BorderWidthTwips,
-                    control?.Rising ?? false, tail < 0 ? null : tail, shape.EndBottomTwips) };
+                    control?.Rising ?? false, tail < 0 ? null : tail, shape.EndBottomTwips),
+                    VerticalBoundsReadOnly = tail >= 0,
+                    Detail = tail >= 0 ? "This shape ends in another section. Its vertical endpoints are fixed." : null };
             }
             if (obj is SubreportObject sub)
             {
-                string name = sub.ReportName.Length > 0 ? sub.ReportName : sub.SubreportName;
-                display = display with { Text = name, Detail = string.Join("\n", sub.Links.Select(p => p.Value + " → " + p.Key)) };
+                string reportName = sub.ReportName.Length > 0 ? sub.ReportName : sub.SubreportName;
+                display = display with { Text = reportName, Detail = string.Join("\n", sub.Links.Select(p => p.Value + " → " + p.Key)) };
                 if (sub.Report is not null && part.Children.TryGetValue(sub.SubdocumentIndex, out var child))
                 {
                     if (!children.ContainsKey(sub.SubdocumentIndex))
-                        children.Add(sub.SubdocumentIndex, new(child.Scope, name, From(sub.Report, child)));
+                        children.Add(sub.SubdocumentIndex, new(child.Scope, reportName, From(sub.Report, child)));
                     display = display with { SubreportId = child.Scope };
                 }
                 else display = display with { Detail = "The embedded design is unavailable." };
@@ -107,7 +116,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
         }, section.HeightTwips, section.Suppress, section.Objects.SelectMany(obj => Describe(obj, fileOrder[section])).ToArray())).ToArray();
         var page = report.Page;
         return new(page.WidthTwips - page.LeftMarginTwips - page.RightMarginTwips, bands) { Subreports = children.Values.ToArray(),
-            Bindings = bindingTypes.Select(b => new LayoutBinding(b.Key, b.Value)).ToArray() };
+            Bindings = bands.SelectMany(s => s.Objects).Where(o => o.BindingType != null)
+                .Select(o => new LayoutBinding(o.Binding!, o.BindingType!)).Distinct().ToArray() };
     }
 
     private static LayoutObject Make(ControlRecord? c, string name, string kind, string text, ObjectBounds bounds, ObjectFormat f) =>

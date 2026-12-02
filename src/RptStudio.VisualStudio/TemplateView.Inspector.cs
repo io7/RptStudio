@@ -101,7 +101,11 @@ internal sealed partial class TemplateView
         if (obj == null) return;
         var b = Bounds(obj);
         int[] values = { b.Left, b.Top, b.Width, b.Height };
-        for (int i = 0; i < values.Length; i++) coordinates[i].Text = values[i].ToString(CultureInfo.InvariantCulture);
+        for (int i = 0; i < values.Length; i++)
+        {
+            coordinates[i].Text = values[i].ToString(CultureInfo.InvariantCulture);
+            coordinates[i].IsReadOnly = obj.VerticalBoundsReadOnly && (i == 1 || i == 3);
+        }
         if (obj.CrossTab != null)
         {
             var opt = edits.Grids.TryGetValue(obj.Id, out var changed) ? changed : obj.CrossTab.Options;

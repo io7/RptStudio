@@ -40,7 +40,7 @@ The designer reads the fixed-key compressed `Contents` format used by the sample
 | --- | --- |
 | Text and field headings | Edit a single static text run, move or resize the control, and inspect a heading’s linked field. |
 | Fields | Inspect the reference, move or resize the control, and switch a database field to a compatible placed field in the same report. |
-| Lines and boxes | Change the stored position and size in twips (1,440 per inch). The designer draws shapes that span sections. |
+| Lines and boxes | Change the stored position and size in twips (1,440 per inch). For a shape spanning sections, the designer draws the whole shape and allows horizontal changes while preserving its endpoints in both sections. |
 | Cross-tabs | Inspect row groups, column groups, summaries and individual cells. Edit static cell captions, grid lines and grand-total settings. |
 | Embedded subreports | Select a placement and choose **Open subreport**, or use the report selector. Edit the embedded design and save the parent file. The inspector lists parent-field links. |
 

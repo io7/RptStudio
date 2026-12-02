@@ -77,7 +77,8 @@ internal sealed class ControlRecord
             int afterHeader = 8 + info.Data.Length;
             int end = nextEnds[i];
             if (end < i + 2) continue;
-            string id = scope + ":" + result.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            // Record order survives value edits and the addition of recognizers for other kinds.
+            string id = scope + ":" + i.ToString(System.Globalization.CultureInfo.InvariantCulture);
             var place = chunks[i + 1];
             int width = info.ReadInt32BE(0), height = info.ReadInt32BE(4);
             if (width == int.MinValue || height == int.MinValue) continue;

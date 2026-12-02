@@ -95,6 +95,54 @@ public sealed class ControlTests
     }
 
     [Fact]
+    public void ShapesSpanningSectionsKeepBothVerticalEndpointsOnHorizontalEdits()
+    {
+        var report = ReportDocument.Open(Fixture());
+        var frame = All(report.Layout).Single(o => o.Name == "Frame");
+        Assert.True(frame.VerticalBoundsReadOnly);
+        Assert.NotNull(frame.Stroke!.EndSection);
+        var move = frame.Bounds with { Width = frame.Bounds.Width + 20, Left = frame.Bounds.Left + 5 };
+        var edits = new DesignChanges { Bounds = { [frame.Id] = move } };
+        var after = ReportDocument.Open(report.SaveDesign(edits));
+        var saved = All(after.Layout).Single(o => o.Id == frame.Id);
+        Assert.Equal(move, saved.Bounds);
+        Assert.Equal(frame.Stroke, saved.Stroke);
+        edits.Bounds[frame.Id] = move with { Top = 0 };
+        Assert.Throws<ArgumentException>(() => report.SaveDesign(edits));
+        edits.Bounds[frame.Id] = move with { Height = 0 };
+        Assert.Throws<ArgumentException>(() => report.SaveDesign(edits));
+    }
+
+    [Fact]
+    public void AmbiguousNativeMatchesAreVisibleButCannotReceiveEdits()
+    {
+        var report = ReportDocument.Open(Fixture(duplicateRule: true));
+        var lines = All(report.Layout).Where(o => o.Name == "Rule").ToArray();
+        Assert.Equal(2, lines.Length);
+        Assert.All(lines, line =>
+        {
+            Assert.Empty(line.Id);
+            Assert.False(line.CanSetBounds);
+        });
+        Assert.True(All(report.Layout).Single(o => o.Name == "Frame").CanSetBounds);
+    }
+
+    [Fact]
+    public void ControlIdsUseTheNativeRecordOrderWithinTheirDocument()
+    {
+        var file = Fixture();
+        using var root = RootStorage.Open(new MemoryStream(file));
+        using var contents = root.OpenStream("Contents");
+        var encoded = new byte[(int)contents.Length];
+        contents.ReadExactly(encoded);
+        var records = TslvReader.ReadAll(ContentsCodec.Decode(encoded));
+        int index = records.FindIndex(r => r.Tag == 185);
+        Assert.True(index >= 0);
+        var grid = All(ReportDocument.Open(file).Layout).Single(o => o.Kind == "Cross-tab");
+        Assert.Equal(":" + index, grid.Id);
+    }
+
+    [Fact]
     public void NumericGroupsSortByValueAndStaySeparateFromText()
     {
         var report = ReportDocument.Open(Fixture());
@@ -148,7 +196,7 @@ public sealed class ControlTests
 
     // Build the additional design records from scratch around the project's MIT sample.
     // The child deliberately reuses the sample's object names to exercise scoped edits.
-    private static byte[] Fixture()
+    private static byte[] Fixture(bool duplicateRule = false)
     {
         var sample = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "ReportCustomer.rpt"));
         using var file = new MemoryStream();
@@ -163,18 +211,18 @@ public sealed class ControlTests
             int countAt = section.StreamOffset + 8 + 8 + 6;
             byte mask = 141 ^ 140;
             var count = section.ParseChildren().First(r => r.Tag == 140).ReadInt16BE(6);
-            var length = U16(count + 5);
+            var length = U16(count + (duplicateRule ? 6 : 5));
             payload[countAt] = (byte)(length[0] ^ mask); payload[countAt+1] = (byte)(length[1] ^ mask);
             int at = records.First(r => r.Tag == 142).StreamOffset;
             byte[] place(int x,int y) => Frame(190, [..U16(x), ..U16(y)]);
             byte[] header(string name,int width,int height) => Frame(158, [..I32(width), ..I32(height), ..new byte[8], ..Str(name)]);
             byte[] text(string name) => Frame(165, [..header(name,700,200), ..new byte[16]]);
             byte[] run(string value) => [..Frame(192,new byte[23]), ..Frame(194,[..Str(value),..new byte[4]]), ..Frame(195),..Frame(193)];
-            byte[] shape(int kind,string name,int height) => [..Frame(kind,[..Frame(169,[..header(name,700,height),..U16(0),..U16(740),..U16(height+40),..U16(0)]),..U16(0)]),
+            byte[] shape(int kind,string name,int height,int targetSection = 0) => [..Frame(kind,[..Frame(169,[..header(name,700,height),..U16(targetSection),..U16(740),..U16(height+40),..U16(0)]),..U16(0)]),
                 ..place(40,40),..Frame(kind+1)];
             byte[] controls = [
                 ..Frame(163,[..header("Subreport1",900,220),..I32(7),..U16(1),..U16(0),..new byte[12]]),..place(30,20),..Frame(164),
-                ..shape(170,"Rule",0),..shape(172,"Frame",200),
+                ..shape(170,"Rule",0), ..(duplicateRule ? shape(170,"Rule",0) : []), ..shape(172,"Frame",200,1),
                 ..text("HoursHeading"),..place(40,260),..run("Hours"),..Frame(358,Str("HoursField")),..Frame(166),
                 ..Frame(185,[..Frame(184,[..header("Pivot",1700,600),..U16(1),..new byte[22]]),..new byte[12]]),..place(100,500),
                 ..Frame(206),..Frame(229,[..Str("Work.Date"),0,0,1,4]),..Frame(230),..Frame(207),

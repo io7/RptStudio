@@ -352,6 +352,7 @@ function select(obj, scrollTo = false) {
     const dd = element("dd");
     if (obj.canSetBounds) {
       const input = element("input"); input.type = "number"; input.min = "0"; input.max = "65535";
+      input.readOnly = obj.verticalBoundsReadOnly && (key === "top" || key === "height");
       input.value = bounds[key]; input.setAttribute("aria-label", label + " in twips"); inputs[key] = input; dd.append(input);
     } else dd.textContent = bounds[key] + " twips";
     list.append(dd);
