@@ -34,4 +34,4 @@ jobs:
             Get-Content $log -Tail 40
             throw "VSIXInstaller failed with exit code $($install.ExitCode)."
           }
-          ./tools/Test-VisualStudio.ps1 -VisualStudioMajor ([version]$vs.installationVersion).Major
+          ./tools/Test-VisualStudio.ps1 -InstallationPath $vs.installationPath
