@@ -66,18 +66,24 @@ try {
     Write-Host "Started Visual Studio process $($process.Id)."
     $ide = Wait-For { [RptStudioTestAutomation]::Find($process.Id) } 'Visual Studio automation' 150
     Write-Host "Connected to Visual Studio $($ide.Version)."
-    $handle = Wait-For { $process.Refresh(); if ($process.MainWindowHandle -ne [IntPtr]::Zero) { $process.MainWindowHandle } } 'Visual Studio main window'
-    $window = [Windows.Automation.AutomationElement]::FromHandle($handle)
+    $ide.SuppressUI = $true
+    $processCondition = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::ProcessIdProperty), $process.Id
     $condition = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::AutomationIdProperty), 'RptStudioLabelText'
     function Find-Label {
-        $box = $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
-        if ($box) { return $box.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern) }
+        $windows = [Windows.Automation.AutomationElement]::RootElement.FindAll([Windows.Automation.TreeScope]::Children, $processCondition)
+        foreach ($window in $windows) {
+            $box = $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
+            if ($box) { return $box.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern) }
+        }
     }
     function Open-Report([string]$path) {
         $tab = $ide.ItemOperations.OpenFile($path)
         $tab.Activate()
-        Wait-For { $ide.ActiveDocument.FullName -eq $path } 'active report document' | Out-Null
-        return $tab
+        Wait-For {
+            $doc = $ide.Documents.Item($path)
+            $doc.Activate()
+            $ide.ActiveDocument.FullName -eq $path
+        } 'active report document' | Out-Null
     }
     function Assert-PersistedHeading([string]$path, [string]$expected) {
         $bytes = [IO.File]::ReadAllBytes($path)
@@ -103,7 +109,7 @@ try {
     }
 
     Assert-PersistedHeading $report 'Customers List'
-    $tab = Open-Report $report
+    Open-Report $report
     $label = Wait-For { $field = Find-Label; if ($field.Current.Value -eq 'Customers List') { $field } } 'RptStudio heading'
     $label.SetValue('Edited in Visual Studio')
     Wait-For { $ide.ActiveDocument.Saved -eq $false } 'dirty report tab' | Out-Null
@@ -111,8 +117,8 @@ try {
     Wait-For { $ide.ActiveDocument.Saved } 'saved report tab' | Out-Null
     Assert-PersistedHeading $report 'Edited in Visual Studio'
     $ide.ActiveDocument.Close(2) # vsSaveChangesNo
-    $tab = Open-Report $report
-    Wait-For { $tab.Activate(); (Find-Label).Current.Value -eq 'Edited in Visual Studio' } 'saved native label' | Out-Null
+    Open-Report $report
+    Wait-For { $ide.Documents.Item($report).Activate(); (Find-Label).Current.Value -eq 'Edited in Visual Studio' } 'saved native label' | Out-Null
     $copy = Join-Path $temp 'Copy.rpt'
     (Find-Label).SetValue('Saved as a copy')
     $ide.ActiveDocument.Save($copy)
@@ -120,15 +126,16 @@ try {
     Assert-PersistedHeading $copy 'Saved as a copy'
     Assert-PersistedHeading $report 'Edited in Visual Studio'
     $ide.ActiveDocument.Close(2)
-    $tab = Open-Report $copy
+    Open-Report $copy
     Wait-For { (Find-Label).Current.Value -eq 'Saved as a copy' } 'edited label in copy' | Out-Null
     $ide.ActiveDocument.Close(2)
-    $tab = Open-Report $report
+    Open-Report $report
     Wait-For { (Find-Label).Current.Value -eq 'Edited in Visual Studio' } 'original after Save As' | Out-Null
     Write-Host "Verified Visual Studio $($ide.Version): open, edit, dirty state, Save, Save As, close and reopen."
 } catch {
     if ($process) { $process.Refresh(); Write-Host "Window title: $($process.MainWindowTitle)" }
-    if ($window) { $field = Find-Label; if ($field) { Write-Host "Visible label: $($field.Current.Value)" } }
+    if ($condition) { $field = Find-Label; if ($field) { Write-Host "Visible label: $($field.Current.Value)" } }
+    if ($ide) { Write-Host "Active document: $($ide.ActiveDocument.FullName). Active window: $($ide.ActiveWindow.Caption)." }
     if (Test-Path $activity) {
         ([xml](Get-Content $activity -Raw)).activity.entry | Where-Object type -eq 'Error' | Select-Object -Last 5 source,description | Format-List | Out-Host
     }
