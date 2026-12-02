@@ -80,9 +80,14 @@ async function withWorkbench(input, check, fixtures = []) {
       await page.locator('.explorer-folders-view').getByText(name, {exact:true}).dblclick();
       return editor(name);
     };
+    const closeFile = async file => {
+      const tab = page.getByRole('tab', {name:path.basename(file), exact:true});
+      await tab.getByRole('button', {name:/^Close\b/}).click();
+      await tab.waitFor({state:'detached'});
+    };
     await page.locator('.monaco-workbench').waitFor();
     await openFile(report);
-    await check({page,editor,palette,report,dir,openFile});
+    await check({page,editor,palette,report,dir,openFile,closeFile});
   } finally {
     if(child && child.exitCode === null) {
       child.kill(); await Promise.race([new Promise(r=>child.once('exit',r)),delay(4000)]);
@@ -95,7 +100,7 @@ async function withWorkbench(input, check, fixtures = []) {
 async function smoke(afterSave, fixtures = []) {
   const sample = path.join(root,'samples','ReportCustomer.rpt');
   await withWorkbench(sample, async session => {
-    const {page,editor,palette,report,openFile} = session;
+    const {page,editor,palette,report,openFile,closeFile} = session;
     let view = await editor(path.basename(report));
     const caption = view.getByLabel('Label text');
     assert.equal(await caption.inputValue(),'Customers List');
@@ -109,8 +114,7 @@ async function smoke(afterSave, fixtures = []) {
     await until(async()=>await caption.inputValue()==='Customers List','Workbench undo did not restore the original caption');
     await palette('Redo');
     await until(async()=>await caption.inputValue()==='Edited in VS Code','Workbench redo did not restore the edit');
-    await page.keyboard.press(mod+'+w');
-    await until(()=>!page.frames().some(f=>f===view),'The editor did not close');
+    await closeFile(report);
     view=await openFile(report);
     assert.equal(await view.getByLabel('Label text').inputValue(),'Edited in VS Code');
     await view.getByLabel('Label text').fill('Separate VS Code copy');
@@ -126,9 +130,13 @@ async function smoke(afterSave, fixtures = []) {
     await view.locator('#filename').click();
     await page.keyboard.press(mod+'+Shift+s');
     const destination = path.join(path.dirname(report), 'Edited copy.rpt');
-    const saveAs = page.locator('.quick-input-widget:visible input').first();
+    const saveAs = page.getByRole('textbox', {name:/Save As/i});
+    // The dialog sets its suggested filename asynchronously after it first appears.
+    await until(async () => path.basename(await saveAs.inputValue()) === path.basename(report),
+      'Save As did not finish selecting the source filename');
     await saveAs.fill(destination);
     await saveAs.press('Enter');
+    await saveAs.waitFor({state:'hidden'});
     await until(async()=>await readHeading(destination)==='Separate VS Code copy','Save As did not write the separate report');
     assert.equal(await readHeading(report),'Saved by the other editor');
     console.log('Installed VSIX saved, reopened, reported a concurrent edit and recovered the unsaved edit with Save As.');
