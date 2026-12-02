@@ -6,9 +6,31 @@ Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 Add-Type -TypeDefinition @'
 using System;
+using System.Diagnostics;
+using System.Text;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
 public static class RptStudioTestAutomation {
+    delegate bool WindowCallback(IntPtr window, IntPtr state);
+    [DllImport("user32.dll")] static extern bool EnumThreadWindows(uint thread, WindowCallback callback, IntPtr state);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr window, StringBuilder text, int count);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder text, int count);
+    public static IntPtr MainWindow(Process process) {
+        IntPtr found = IntPtr.Zero;
+        foreach (ProcessThread thread in process.Threads) {
+            EnumThreadWindows((uint)thread.Id, (window, unused) => {
+                var name = new StringBuilder(256);
+                GetClassName(window, name, name.Capacity);
+                if (!name.ToString().StartsWith("HwndWrapper", StringComparison.Ordinal)) return true;
+                GetWindowText(window, name, name.Capacity);
+                if (!name.ToString().Contains("Microsoft Visual Studio")) return true;
+                found = window;
+                return false;
+            }, IntPtr.Zero);
+            if (found != IntPtr.Zero) break;
+        }
+        return found;
+    }
     [DllImport("ole32.dll", PreserveSig=false)]
     static extern void CreateBindCtx(uint reserved, out IBindCtx context);
     public static object Find(int processId) {
@@ -38,6 +60,21 @@ $root = Split-Path $PSScriptRoot
 $temp = New-Item -Type Directory (Join-Path ([IO.Path]::GetTempPath()) ("RptStudioSmoke-" + [guid]::NewGuid()))
 $report = Join-Path $temp 'Smoke.rpt'
 Copy-Item "$root/samples/ReportCustomer.rpt" $report
+$anchor = Join-Path $temp 'Notes.txt'
+Set-Content $anchor 'Report editor test'
+$solution = Join-Path $temp 'Smoke.sln'
+@'
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Reports", "Reports", "{529CDAD1-FC79-43BD-8755-F00A3BCE1227}"
+    ProjectSection(SolutionItems) = preProject
+        Notes.txt = Notes.txt
+        Smoke.rpt = Smoke.rpt
+    EndProjectSection
+EndProject
+Global
+EndGlobal
+'@ | Set-Content -Encoding ASCII $solution
 $engine = Join-Path $temp 'RptStudio.EditorHost.exe'
 $vsix = [IO.Compression.ZipFile]::OpenRead("$root/artifacts/RptStudio.vsix")
 try {
@@ -62,16 +99,22 @@ $process = $null
 try {
     $exe = Join-Path $InstallationPath 'Common7/IDE/devenv.exe'
     $activity = Join-Path $temp 'ActivityLog.xml'
-    $process = Start-Process $exe -ArgumentList "/NoSplash /ResetSettings General /Log `"$activity`" `"$report`"" -PassThru
+    $setup = Start-Process $exe -ArgumentList '/NoSplash /ResetSettings General /Command File.Exit' -PassThru
+    if (!$setup.WaitForExit(150000)) { $setup.Kill(); throw 'Visual Studio did not finish initializing its test profile.' }
+    $process = Start-Process $exe -ArgumentList "/NoSplash /Log `"$activity`" `"$solution`"" -PassThru
     Write-Host "Started Visual Studio process $($process.Id)."
     $ide = Wait-For { [RptStudioTestAutomation]::Find($process.Id) } 'Visual Studio automation' 150
     Write-Host "Connected to Visual Studio $($ide.Version)."
     $ide.SuppressUI = $true
-    $processCondition = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::ProcessIdProperty), $process.Id
+    $ide.MainWindow.Visible = $true
+    Wait-For { $ide.Solution.FullName -eq $solution } 'test solution' | Out-Null
+    [void]$ide.ItemOperations.OpenFile($anchor)
     $condition = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::AutomationIdProperty), 'RptStudioLabelText'
     function Find-Label {
-        $windows = [Windows.Automation.AutomationElement]::RootElement.FindAll([Windows.Automation.TreeScope]::Children, $processCondition)
-        foreach ($window in $windows) {
+        $process.Refresh()
+        $handle = [RptStudioTestAutomation]::MainWindow($process)
+        if ($handle -ne [IntPtr]::Zero) {
+            $window = [Windows.Automation.AutomationElement]::FromHandle($handle)
             $box = $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
             if ($box) { return $box.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern) }
         }
@@ -79,11 +122,7 @@ try {
     function Open-Report([string]$path) {
         $tab = $ide.ItemOperations.OpenFile($path)
         $tab.Activate()
-        Wait-For {
-            $doc = $ide.Documents.Item($path)
-            $doc.Activate()
-            $ide.ActiveDocument.FullName -eq $path
-        } 'active report document' | Out-Null
+        Wait-For { $ide.ActiveDocument.FullName -eq $path } 'active report document' | Out-Null
     }
     function Assert-PersistedHeading([string]$path, [string]$expected) {
         $bytes = [IO.File]::ReadAllBytes($path)
@@ -118,7 +157,7 @@ try {
     Assert-PersistedHeading $report 'Edited in Visual Studio'
     $ide.ActiveDocument.Close(2) # vsSaveChangesNo
     Open-Report $report
-    Wait-For { $ide.Documents.Item($report).Activate(); (Find-Label).Current.Value -eq 'Edited in Visual Studio' } 'saved native label' | Out-Null
+    Wait-For { (Find-Label).Current.Value -eq 'Edited in Visual Studio' } 'saved native label' | Out-Null
     $copy = Join-Path $temp 'Copy.rpt'
     (Find-Label).SetValue('Saved as a copy')
     $ide.ActiveDocument.Save($copy)
