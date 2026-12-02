@@ -2,9 +2,9 @@ using System.Buffers.Binary;
 using System.Text.Json;
 using RptStudio.Core;
 
-if (args is not (["inspect"] or ["save"]))
+if (args is not (["inspect"] or ["save"] or ["save-design"] or ["preview-grid"]))
 {
-    Console.Error.WriteLine("Expected inspect or save.");
+    Console.Error.WriteLine("Expected inspect, save, save-design or preview-grid.");
     return 2;
 }
 
@@ -12,8 +12,8 @@ try
 {
     using var input = Console.OpenStandardInput();
     using var output = Console.OpenStandardOutput();
-    Dictionary<string, string>? edits = null;
-    if (args[0] == "save")
+    byte[]? json = null;
+    if (args[0] != "inspect")
     {
         // A length prefix separates the UTF-8 edit dictionary from the original binary file.
         byte[] prefix = new byte[4];
@@ -21,10 +21,9 @@ try
         int count = BinaryPrimitives.ReadInt32LittleEndian(prefix);
         if (count is < 2 or > 8 * 1024 * 1024)
             throw new InvalidDataException("Invalid edit list size.");
-        var json = new byte[count];
+        json = new byte[count];
         input.ReadExactly(json);
-        edits = JsonSerializer.Deserialize<Dictionary<string, string>>(json)
-            ?? throw new InvalidDataException("Missing edit list.");
+
     }
 
     using var file = new MemoryStream();
@@ -37,8 +36,17 @@ try
         file.Write(buffer, 0, read);
     }
     var report = ReportDocument.Open(file.GetBuffer().AsSpan(0, (int)file.Length));
-    if (edits is null) JsonSerializer.Serialize(output, report.Layout);
-    else output.Write(report.SaveCopy(edits));
+    switch (args[0])
+    {
+        case "inspect": JsonSerializer.Serialize(output, report.Layout); break;
+        case "save": output.Write(report.SaveCopy(Read<Dictionary<string, string>>())); break;
+        case "save-design": output.Write(report.SaveDesign(Read<DesignChanges>())); break;
+        case "preview-grid":
+            var inputGrid = Read<GridRequest>();
+            JsonSerializer.Serialize(output, report.PreviewCrossTab(inputGrid.Id, inputGrid.Data, inputGrid.Measure));
+            break;
+    }
+    T Read<T>() => JsonSerializer.Deserialize<T>(json!) ?? throw new InvalidDataException("Missing editor request.");
     return 0;
 }
 catch (Exception ex) when (ex is InvalidDataException or ArgumentException or IOException or JsonException)
@@ -46,3 +54,5 @@ catch (Exception ex) when (ex is InvalidDataException or ArgumentException or IO
     Console.Error.WriteLine(ex.Message);
     return 1;
 }
+
+internal sealed record GridRequest(string Id, string Data, int Measure = 0);

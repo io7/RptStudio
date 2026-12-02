@@ -100,3 +100,15 @@ select { border: 1px solid #bbc6d6; background: white; color: var(--ink); border
   .canvas-toolbar { padding: 7px 14px; }
   .measurements { max-width: 300px; }
 }
+.binding-detail { white-space: pre-line; overflow-wrap: anywhere; }
+.grid-settings { display: flex; flex-wrap: wrap; gap: .55rem; margin: .5rem 0; }
+#properties .grid-settings label { display: flex; align-items: center; gap: .25rem; }
+.item.drawn-shape { padding: 0; border: 0; }
+.shape-fragment { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+#properties .grid-settings input { width: auto; }
+.item.grid-cell { border: 1px solid #757575; }
+.outline .cell-entry { padding-left: 1.7rem; }
+.measurements input { max-width: 7em; }
+dialog { max-width: 90vw; max-height: 80vh; border: 1px solid #bbc6d6; }
+dialog table { border-collapse: collapse; margin-bottom: 1rem; }
+dialog th, dialog td { border: 1px solid #bbc6d6; padding: .3rem .65rem; }

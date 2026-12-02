@@ -1,6 +1,6 @@
 # RptStudio
 
-RptStudio opens Crystal Reports `.rpt` templates in Visual Studio or a local browser. Inspect the report layout, change a static label, and save a native `.rpt` file. Its report engine runs on .NET 10 without the SAP runtime.
+RptStudio opens Crystal Reports `.rpt` templates in Visual Studio or a local browser. Edit report layouts and embedded subreports, then save a native `.rpt` file. Its report engine runs on .NET 10 without the SAP runtime.
 
 ## Edit in Visual Studio on Windows
 
@@ -34,11 +34,21 @@ Use **Open report…** to try your own file. **Layout preview** hides the design
 
 ## Format support
 
-This first version supports the fixed-key, compressed `Contents` format used by the included Crystal Reports for Visual Studio sample. The layout view shows the main report's sections, text and field positions. It represents charts, images and subreports as objects. Saved rows, formula evaluation and print pagination are outside this version's scope.
+The designer reads the fixed-key compressed `Contents` format used by the sample. Select an object in the outline or on the page.
 
-The editor can change a uniquely named text object that contains one paragraph and one static text run. It accepts a single line of up to 2,048 characters from the Unicode Basic Multilingual Plane. Fields, mixed text, repeated object names and other unsupported objects are read-only. The file limit is 16 MiB and the expanded layout limit is 32 MiB.
+| Control | Designer operations |
+| --- | --- |
+| Text and field headings | Edit a single static text run, move or resize the control, and inspect a heading’s linked field. |
+| Fields | Inspect the reference, move or resize the control, and switch a database field to a compatible placed field in the same report. |
+| Lines and boxes | Change the stored position and size in twips (1,440 per inch). The designer draws shapes that span sections. |
+| Cross-tabs | Inspect row groups, column groups, summaries and individual cells. Edit static cell captions, grid lines and grand-total settings. |
+| Embedded subreports | Select a placement and choose **Open subreport**, or use the report selector. Edit the embedded design and save the parent file. The inspector lists parent-field links. |
 
-Each save starts from the original compound file. The writer replaces the selected text records in the root `Contents` stream. Saving with no edits produces a byte-identical copy.
+**Preview with JSON data…** calculates a cross-tab from local rows. Use the field names shown in the inspector. For a grid grouped by team and date with a sum of hours, example rows are `[{"Team":"A","Date":"2026-01-05","Hours":3},{"Team":"A","Date":"2026-01-20","Hours":5}]`. A monthly column groups both entries in January and displays 8. The preview supports one selected measure, up to 5,000 rows and 4,096 cells. The designer uses the template’s stored grid geometry for its cells.
+
+Static text accepts one line of up to 2,048 BMP characters. Embedded fields and mixed runs retain their original content. The file limit is 16 MiB, with up to 32 MiB of expanded design per stream and 64 MiB across the document. This is a template designer. Database execution, general Crystal formula evaluation and print pagination are outside its current scope.
+
+Each save starts from the original file and rewrites only the design streams with edits. A save without changes produces a byte-identical copy.
 
 ## Use the .NET library
 
@@ -57,6 +67,8 @@ var copy = report.SaveCopy(new Dictionary<string, string> { ["Text1"] = "Custome
 File.WriteAllBytes("Customer-directory.rpt", copy);
 ```
 
+Use `SaveDesign(new DesignChanges { ... })` for scoped edits. Each control has an `Id` within the opened document. A placement’s `SubreportId` identifies its design in `Layout.Subreports`.
+
 ## Verify a change
 
 ```sh
@@ -64,7 +76,7 @@ dotnet build RptStudio.slnx -c Release
 dotnet test RptStudio.slnx -c Release --no-build
 ```
 
-The tests reopen saved files, compare the other compound-file streams, and check the bytes of untouched report records. They cover longer and shorter labels, accented text, empty labels and repeat saves.
+The tests reopen saved files, compare the other compound-file streams, and check the bytes of untouched report records. They cover embedded reports with duplicate object names, field rebinding and geometry, independent cross-tab totals, monthly grouping, static text edits, opaque streams and repeat saves.
 
 For an independent format check, we opened the edited sample with `rpt-rs` 0.4.0 and compared its full report model before and after. Only the edited strings differed. Its PDF renderer printed both updated labels. Compatibility with the SAP desktop designer still needs a vendor round-trip test.
 

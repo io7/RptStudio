@@ -36,50 +36,25 @@ internal sealed record TextRecord(string Name, string Text, int Offset, int Size
         }
     }
 
-    internal static Dictionary<string, TextRecord> Find(byte[] payload, List<TslvRecord> chunks)
+    internal static TextRecord? SingleRun(byte[] payload, List<TslvRecord> chunks, int start, int end, string key)
     {
-        var result = new Dictionary<string, TextRecord>(StringComparer.Ordinal);
-        var usedNames = new HashSet<string>(StringComparer.Ordinal);
-        for (int index = 0; index < chunks.Count; index++)
+        TslvRecord? run = null;
+        int paragraphs = 0;
+        for (int i = start + 1; i < end; i++)
         {
-            if (chunks[index].Tag != 165) continue;
-            var header = chunks[index].ParseChildren().FirstOrDefault(child => child.Tag == 158);
-            string? name = header?.ReadMutf8String(16, out _);
-            if (string.IsNullOrEmpty(name)) continue;
-            if (!usedNames.Add(name))
-            {
-                result.Remove(name);
-                continue;
-            }
-
-            TslvRecord? run = null;
-            int paragraphs = 0;
-            bool complex = false;
-            int end = index + 1;
-            for (; end < chunks.Count && chunks[end].Tag != 166; end++)
-            {
-                var item = chunks[end];
-                if (item.Tag == 165) break;
-                if (item.Tag == 192) paragraphs++;
-                if (item.Tag == 196) complex = true;
-                if (item.Tag == StaticText)
-                {
-                    if (run != null) complex = true;
-                    run = item;
-                }
-            }
-            if (complex || paragraphs != 1 || end == chunks.Count || chunks[end].Tag != 166 || run is null)
-                continue;
-            if (payload[run.StreamOffset] != 0xf8 || run.Data.Length < 5) continue;
-            int size = BinaryPrimitives.ReadInt32BigEndian(run.Data);
-            if (size < 1 || size > run.Data.Length - 4 || run.Data[3 + size] != 0) continue;
-            string? text = run.ReadMutf8String(0, out _);
-            if (text is null || !IsSupported(text)) continue;
-            // Refuse to reinterpret legacy encodings or modify a run with a lossy decode.
-            if (!EncodeText(text).AsSpan().SequenceEqual(run.Data.AsSpan(4, size - 1))) continue;
-            result.Add(name, new(name, text, run.StreamOffset, run.Data.Length, size));
+            var item = chunks[i];
+            if (item.Tag == 192) paragraphs++;
+            if (item.Tag == 196) return null;
+            if (item.Tag != StaticText) continue;
+            if (run != null) return null;
+            run = item;
         }
-        return result;
+        if (paragraphs != 1 || run is null || payload[run.StreamOffset] != 0xf8 || run.Data.Length < 5) return null;
+        int size = BinaryPrimitives.ReadInt32BigEndian(run.Data);
+        if (size < 1 || size > run.Data.Length - 4 || run.Data[3 + size] != 0) return null;
+        string? text = run.ReadMutf8String(0, out _);
+        if (text is null || !IsSupported(text) || !EncodeText(text).AsSpan().SequenceEqual(run.Data.AsSpan(4, size - 1))) return null;
+        return new(key, text, run.StreamOffset, run.Data.Length, size);
     }
 
     internal static bool IsSupported(string text) =>

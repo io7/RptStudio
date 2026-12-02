@@ -1,0 +1,114 @@
+using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Parser.Chunks;
+using OpenMcdf;
+
+namespace RptStudio.Core;
+
+internal sealed class ReportDefinitionPart
+{
+    public required string Scope { get; init; }
+    public required byte[] Envelope { get; init; }
+    public required byte[] Payload { get; init; }
+    public required List<TslvRecord> Records { get; init; }
+    public required List<ControlRecord> Controls { get; init; }
+    public Dictionary<int, ReportDefinitionPart> Children { get; } = [];
+
+    // Only design streams referenced by an actual placement enter the parser's working file.
+    public static ReportDefinitionPart Read(Storage source, Storage projection, string scope, int depth,
+        int maxInput, ref int expanded, ref int parts)
+    {
+        if (++parts > 128) throw new InvalidDataException("The report contains too many embedded designs.");
+        if (!source.TryOpenStream("Contents", out var contents)) throw new InvalidDataException("The file has no Crystal Reports Contents stream.");
+        byte[] encoded;
+        using (contents)
+        {
+            if (contents.Length > maxInput) throw new InvalidDataException("Invalid Contents stream size.");
+            encoded = new byte[(int)contents.Length];
+            contents.ReadExactly(encoded);
+        }
+        var payload = ContentsCodec.Decode(encoded);
+        expanded += payload.Length;
+        if (expanded > 64 * 1024 * 1024) throw new InvalidDataException("The combined report designs exceed 64 MiB.");
+        TextRecord.ValidateFrames(payload);
+        var chunks = TslvReader.ReadAll(payload);
+        var part = new ReportDefinitionPart { Scope = scope, Envelope = encoded, Payload = payload,
+            Records = chunks, Controls = ControlRecord.Read(payload, chunks, scope) };
+        using (var stream = projection.CreateStream("Contents")) stream.Write(payload);
+        if (depth >= 3) return part;
+        foreach (int index in part.Controls.Select(c => c.Subdocument).OfType<int>().Where(i => i >= 0).Distinct())
+        {
+            string name = "Subdocument " + index.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            if (!source.TryOpenStorage(name, out var child) || !child.TryOpenStream("Contents", out var childContents)) continue;
+            // An unrelated or older child format can stay opaque while the parent is edited.
+            using (childContents)
+            {
+                byte[] header = new byte[Math.Min(35L, childContents.Length)];
+                childContents.ReadExactly(header);
+                if (!ContentsCodec.SupportsHeader(header)) continue;
+            }
+            part.Children[index] = Read(child, projection.CreateStorage(name), scope + "/" + index, depth + 1, maxInput, ref expanded, ref parts);
+        }
+        return part;
+    }
+
+    public byte[] EncodeChanges(IReadOnlyDictionary<ControlRecord, ObjectBounds> bounds,
+        IReadOnlyDictionary<ControlRecord, string> labels, IReadOnlyDictionary<ControlRecord, CrossTabOptions> grids, Dictionary<ControlRecord, string> bindings)
+    {
+        byte[] bytes = (byte[])Payload.Clone();
+        foreach (var (control, box) in bounds) control.SetBounds(bytes, box);
+        foreach (var (control, options) in grids) control.SetGrid(bytes, options);
+        using var updated = new MemoryStream();
+        int cursor = 0;
+        var replacements = new SortedDictionary<int, (int End, Action<Stream> Write)>();
+        foreach (var (control, text) in labels)
+        {
+            var run = control.Label!;
+            replacements.Add(run.Offset, (run.End, output => run.Write(output, bytes, text)));
+        }
+        var donors = Controls.Where(c => c.BindingTailAt >= 0).ToLookup(c => c.Reference);
+        foreach (var (control, source) in bindings)
+        {
+            var candidate = donors[source].First();
+            var record = Records[control.Start];
+            var donor = Records[candidate.Start].Data.AsMemory(candidate.BindingTailAt).ToArray();
+            int header = record.StreamOffset;
+            replacements.Add(header, (header + 8 + record.Data.Length, output =>
+            {
+                output.Write(bytes, header, 4);
+                Span<byte> length = stackalloc byte[4];
+                System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(length, control.BindingTailAt + donor.Length);
+                output.Write(length);
+                output.Write(bytes, header + 8, control.BindingTailAt);
+                foreach (byte b in donor) output.WriteByte((byte)(b ^ 159));
+            }));
+        }
+        foreach (var (offset, replacement) in replacements)
+        {
+            updated.Write(bytes, cursor, offset - cursor);
+            replacement.Write(updated);
+            cursor = replacement.End;
+            if (updated.Length > ContentsCodec.MaxPayloadSize) throw new InvalidDataException("The edited report exceeds the supported layout size.");
+        }
+        updated.Write(bytes, cursor, bytes.Length - cursor);
+        if (updated.Length > ContentsCodec.MaxPayloadSize) throw new InvalidDataException("The edited report exceeds the supported layout size.");
+        return ContentsCodec.Encode(updated.ToArray(), Envelope);
+    }
+
+    public void StoreChanges(Storage storage, DesignChanges edits)
+    {
+        var moves = Controls.Where(c => edits.Bounds.ContainsKey(c.Id)).ToDictionary(c => c, c => edits.Bounds[c.Id]);
+        var texts = Controls.Where(c => edits.Labels.ContainsKey(c.Id)).ToDictionary(c => c, c => edits.Labels[c.Id]);
+        var grids = Controls.Where(c => edits.Grids.ContainsKey(c.Id)).ToDictionary(c => c, c => edits.Grids[c.Id]);
+        var bindings = Controls.Where(c => edits.Bindings.ContainsKey(c.Id)).ToDictionary(c => c, c => edits.Bindings[c.Id]);
+        if (bindings.Count > 0 || moves.Count > 0 || texts.Count > 0 || grids.Count > 0)
+        {
+            var bytes = EncodeChanges(moves, texts, grids, bindings);
+            using var target = storage.OpenStream("Contents");
+            target.SetLength(bytes.Length);
+            target.Position = 0;
+            target.Write(bytes);
+        }
+        foreach (var (index, child) in Children)
+            child.StoreChanges(storage.OpenStorage("Subdocument " + index.ToString(System.Globalization.CultureInfo.InvariantCulture)), edits);
+    }
+}

@@ -13,12 +13,16 @@ internal static class ContentsCodec
     private static ReadOnlySpan<byte> Key =>
         [0x11, 0xdd, 0x18, 0x96, 0xbd, 0x4a, 0x15, 0xcd, 0xbf, 0xf2, 0x54, 0x35, 0x03, 0xe6, 0x76, 0x0f];
 
-    internal static byte[] Decode(byte[] stream)
+    internal static bool SupportsHeader(ReadOnlySpan<byte> stream)
     {
         // 0xffff envelope, 24 bytes of metadata, encryption on, version 1.0, fixed key.
         ReadOnlySpan<byte> prefix = [0xfc, 0, 0xff, 0xff, 7, 0, 0, 0, 0, 24, 0xff, 0xfe, 0xfe, 0xff, 0xff, 0xfe];
-        if (stream.Length <= HeaderSize || !stream.AsSpan().StartsWith(prefix)
-            || !stream.AsSpan(32, 2).SequenceEqual(new byte[] { 0xff, 0xfe }))
+        return stream.Length > HeaderSize && stream.StartsWith(prefix) && stream[32] == 0xff && stream[33] == 0xfe;
+    }
+
+    internal static byte[] Decode(byte[] stream)
+    {
+        if (!SupportsHeader(stream))
             throw new InvalidDataException("This report uses an unsupported Crystal Contents header.");
 
         var compressed = Transform(stream.AsSpan(HeaderSize), stream, encrypt: false);

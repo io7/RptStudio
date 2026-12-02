@@ -1,0 +1,192 @@
+using System.Buffers.Binary;
+using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Objects;
+using Majorsilence.Crystal.Parser.Chunks;
+
+namespace RptStudio.Core;
+
+// Coordinates in an object header and in its following placement are in different XOR scopes.
+internal sealed class ControlRecord
+{
+    private readonly record struct Location(int Offset, byte Mask)
+    {
+        public void Set(byte[] bytes, int offset, ReadOnlySpan<byte> value)
+        {
+            for (int i = 0; i < value.Length; i++) bytes[Offset + offset + i] = (byte)(value[i] ^ Mask);
+        }
+    }
+
+    public required int Section { get; init; }
+    public int BindingTailAt { get; private set; } = -1;
+    public required string Id { get; init; }
+    public required string Name { get; init; }
+    public required string Kind { get; init; }
+    public required ObjectBounds Bounds { get; init; }
+    public string? GridId { get; init; }
+    public string? Reference { get; init; }
+    public int? Subdocument { get; init; }
+    public TextRecord? Label { get; init; }
+    public string Display { get; init; } = "";
+    public required int Start { get; init; }
+    public required int End { get; init; }
+    private Location header, placement;
+    private Location? shapeEnd, gridStyle, totalStyle;
+    public bool Rising => (signedWidth < 0) != (signedHeight < 0);
+    public bool SupportsGridOptions => gridStyle.HasValue && totalStyle.HasValue;
+    private int endX, endY, signedWidth, signedHeight;
+
+    public static List<ControlRecord> Read(byte[] bytes, List<TslvRecord> chunks, string scope)
+    {
+        var result = new List<ControlRecord>();
+        var ends = new Dictionary<int, int>();
+        var nextEnds = new int[chunks.Count];
+        for (int i = chunks.Count - 1; i >= 0; i--)
+        {
+            int tag = chunks[i].Tag;
+            if (TslvRecord.IsSectionEnd(tag)) ends.Clear();
+            nextEnds[i] = ends.GetValueOrDefault(tag + 1, -1);
+            ends[tag] = i;
+        }
+        bool section = false;
+        int sectionIndex = -1;
+        string? grid = null;
+        for (int i = 0; i + 1 < chunks.Count; i++)
+        {
+            var wrapper = chunks[i];
+            if (TslvRecord.IsSectionStart(wrapper.Tag)) { section = true; sectionIndex++; }
+            if (TslvRecord.IsSectionEnd(wrapper.Tag)) { section = false; grid = null; }
+            if (wrapper.Tag == 186) grid = null;
+            if (!section || chunks[i + 1].Tag != 190 || chunks[i + 1].Data.Length != 4) continue;
+            string? kind = wrapper.Tag switch
+            {
+                159 or 161 => "Field", 165 or 167 => "Text", 170 => "Line", 172 => "Box",
+                163 => "Subreport", 185 => "Cross-tab", _ => null
+            };
+            if (kind is null) continue;
+            bool cell = wrapper.Tag is 161 or 167;
+            if (cell && grid is null) continue;
+            // Write only the known enhanced, schema-bearing, 32-bit-length record form.
+            if (bytes[wrapper.StreamOffset] != 0xf8 || bytes[chunks[i + 1].StreamOffset] != 0xf8) continue;
+            var inner = wrapper;
+            var location = new Location(wrapper.StreamOffset + 8, (byte)wrapper.Tag);
+            int nested = wrapper.Tag switch { 161 => 159, 167 => 165, 170 or 172 => 169, 185 => 184, _ => 0 };
+            if (nested != 0 && !Descend(ref inner, ref location, nested)) continue;
+            var info = inner;
+            var header = location;
+            if (!Descend(ref info, ref header, 158) || info.Data.Length < 20) continue;
+            int afterHeader = 8 + info.Data.Length;
+            int end = nextEnds[i];
+            if (end < i + 2) continue;
+            string id = scope + ":" + result.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var place = chunks[i + 1];
+            int width = info.ReadInt32BE(0), height = info.ReadInt32BE(4);
+            if (width == int.MinValue || height == int.MinValue) continue;
+            var binding = kind == "Field" ? inner.ReadMutf8String(afterHeader, out _) : null;
+            if (kind == "Text" && !cell)
+            {
+                for (int k = i + 2; k < end; k++)
+                    if (chunks[k].Tag == 358 && chunks[k].ReadMutf8String(0, out _) is { Length: > 0 } linked)
+                    { kind = "Field heading"; binding = linked; break; }
+            }
+            var record = new ControlRecord
+            {
+                Section = sectionIndex, Id = id, Name = info.ReadMutf8String(16, out _) ?? "", Kind = kind,
+                Bounds = new(BinaryPrimitives.ReadUInt16BigEndian(place.Data), BinaryPrimitives.ReadUInt16BigEndian(place.Data.AsSpan(2)),
+                    Math.Abs(width), Math.Abs(height)), signedWidth = width, signedHeight = height,
+                header = header, placement = new(place.StreamOffset + 8, 190), Start = i, End = end,
+                GridId = cell ? grid : null, Reference = binding,
+                Subdocument = kind == "Subreport" && inner.Data.Length >= afterHeader + 4 ? inner.ReadInt32BE(afterHeader) : null,
+                Label = kind is "Text" or "Field heading" ? TextRecord.SingleRun(bytes, chunks, i, end, id) : null,
+                Display = cell && kind == "Text" ? string.Concat(chunks.GetRange(i + 2, end - i - 2)
+                    .Where(c => c.Tag == 194).Select(c => c.ReadMutf8String(0, out _))) : ""
+            };
+            if (wrapper.Tag == 159 && binding is { Length: > 0 })
+            {
+                inner.ReadMutf8String(afterHeader, out int n);
+                int tail = afterHeader + n;
+                // Database binding carries its ordinal twice. Retain the complete reference,
+                // including both ordinals, when switching between compatible placed fields.
+                if (n > 0 && inner.Data.Length - tail == 12 && inner.Data[tail] == 0 && inner.Data[^1] == 0)
+                    record.BindingTailAt = afterHeader;
+            }
+            if (kind is "Line" or "Box" && inner.Data.Length >= afterHeader + 8)
+            {
+                record.shapeEnd = new(location.Offset + afterHeader + 2, location.Mask);
+                record.endX = BinaryPrimitives.ReadUInt16BigEndian(inner.Data.AsSpan(afterHeader + 2));
+                record.endY = BinaryPrimitives.ReadUInt16BigEndian(inner.Data.AsSpan(afterHeader + 4));
+            }
+            if (kind == "Cross-tab" && inner.Data.Length >= afterHeader + 16 &&
+                wrapper.Data.Length >= 8 + inner.Data.Length + 4)
+            {
+                record.gridStyle = new(location.Offset + afterHeader, location.Mask);
+                record.totalStyle = new(wrapper.StreamOffset + 16 + inner.Data.Length, (byte)wrapper.Tag);
+            }
+            result.Add(record);
+            if (kind == "Cross-tab") grid = id;
+        }
+        return result;
+    }
+
+    private static bool Descend(ref TslvRecord record, ref Location location, int tag)
+    {
+        if (record.Data.Length < 8 || record.Data[0] != 0xf8 || record.Data[1] != tag) return false;
+        int n = BinaryPrimitives.ReadInt32BigEndian(record.Data.AsSpan(4));
+        if (n < 0 || n > record.Data.Length - 8) return false;
+        var data = record.Data.AsSpan(8, n).ToArray();
+        for (int i = 0; i < data.Length; i++) data[i] ^= (byte)tag;
+        record = new TslvRecord { Tag = tag, Data = data };
+        location = new(location.Offset + 8, (byte)(location.Mask ^ tag));
+        return true;
+    }
+
+    public ObjectFormat CellFormat(List<TslvRecord> records)
+    {
+        var f = new ObjectFormat();
+        for (int i = Start + 2; i < End; i++)
+        {
+            var r = records[i];
+            if (r.Tag == 8 && r.ReadMutf8String(0, out int n) is { } name && r.Data.Length >= n + 13)
+            {
+                int flags = r.ReadInt32BE(n + 5);
+                f = f with { FontName = name, FontSize = r.Data[n + 4], Bold = r.ReadInt32BE(n + 9) >= 600,
+                    Italic = (flags & 0x10000) != 0, Underline = (flags & 1) != 0 };
+            }
+            if (r.Tag == 257 && r.ParseChildren().FirstOrDefault(c => c.Tag == 256) is { Data.Length: >= 4 } c)
+                f = f with { ForeColor = $"#{c.Data[3]:X2}{c.Data[2]:X2}{c.Data[1]:X2}" };
+        }
+        return f;
+    }
+
+    public void SetGrid(byte[] bytes, CrossTabOptions options)
+    {
+        if (gridStyle is not { } grid || totalStyle is not { } totals) throw new ArgumentException("Unsupported cross-tab settings.");
+        grid.Set(bytes, 0, [0, (byte)(options.ShowGrid ? 1 : 0)]);
+        totals.Set(bytes, 0, [0, (byte)(options.ColumnGrandTotals ? 0 : 1), 0, (byte)(options.RowGrandTotals ? 0 : 1)]);
+    }
+
+    public void SetBounds(byte[] payload, ObjectBounds value)
+    {
+        if (value.Left is < 0 or > 65535 || value.Top is < 0 or > 65535 ||
+            value.Width is < 0 or > 65535 || value.Height is < 0 or > 65535)
+            throw new ArgumentException("Positions and sizes must be between 0 and 65,535 twips.");
+        int dx = signedWidth < 0 ? -value.Width : value.Width;
+        int dy = signedHeight < 0 ? -value.Height : value.Height;
+        Span<byte> sizes = stackalloc byte[8];
+        BinaryPrimitives.WriteInt32BigEndian(sizes, dx);
+        BinaryPrimitives.WriteInt32BigEndian(sizes[4..], dy);
+        header.Set(payload, 0, sizes);
+        PutPair(payload, placement, value.Left, value.Top);
+        if (shapeEnd is { } endpoint)
+            PutPair(payload, endpoint, endX + value.Left - Bounds.Left + dx - signedWidth,
+                endY + value.Top - Bounds.Top + dy - signedHeight);
+    }
+
+    private static void PutPair(byte[] payload, Location loc, int x, int y)
+    {
+        if (x is < 0 or > 65535 || y is < 0 or > 65535) throw new ArgumentException("The shape endpoint falls outside the section.");
+        Span<byte> pair = stackalloc byte[4];
+        BinaryPrimitives.WriteUInt16BigEndian(pair, (ushort)x);
+        BinaryPrimitives.WriteUInt16BigEndian(pair[2..], (ushort)y);
+        loc.Set(payload, 0, pair);
+    }
+}
