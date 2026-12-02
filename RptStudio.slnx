@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="src/RptStudio.Core/RptStudio.Core.csproj" />
+  <Project Path="src/RptStudio.Web/RptStudio.Web.csproj" />
+  <Project Path="tests/RptStudio.Tests/RptStudio.Tests.csproj" />
+</Solution>
