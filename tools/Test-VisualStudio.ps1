@@ -3,6 +3,7 @@
 param([Parameter(Mandatory)][string]$InstallationPath)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+Add-Type -AssemblyName System.IO.Compression.FileSystem
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -37,6 +38,11 @@ $root = Split-Path $PSScriptRoot
 $temp = New-Item -Type Directory (Join-Path ([IO.Path]::GetTempPath()) ("RptStudioSmoke-" + [guid]::NewGuid()))
 $report = Join-Path $temp 'Smoke.rpt'
 Copy-Item "$root/samples/ReportCustomer.rpt" $report
+$engine = Join-Path $temp 'RptStudio.EditorHost.exe'
+$vsix = [IO.Compression.ZipFile]::OpenRead("$root/artifacts/RptStudio.vsix")
+try {
+    [IO.Compression.ZipFileExtensions]::ExtractToFile($vsix.GetEntry('Engine/RptStudio.EditorHost.exe'), $engine)
+} finally { $vsix.Dispose() }
 
 function Wait-For($action, [string]$description, [int]$seconds = 75) {
     $limit = (Get-Date).AddSeconds($seconds)
@@ -67,29 +73,53 @@ try {
         $box = $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
         if ($box) { return $box.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern) }
     }
+    function Open-Report([string]$path) {
+        $tab = $ide.ItemOperations.OpenFile($path)
+        $tab.Activate()
+        Wait-For { $ide.ActiveDocument.FullName -eq $path } 'active report document' | Out-Null
+        return $tab
+    }
+    function Assert-PersistedHeading([string]$path, [string]$expected) {
+        $start = New-Object Diagnostics.ProcessStartInfo $engine,'inspect'
+        $start.UseShellExecute = $false
+        $start.RedirectStandardInput = $start.RedirectStandardOutput = $true
+        $reader = [Diagnostics.Process]::Start($start)
+        $json = $reader.StandardOutput.ReadToEndAsync()
+        $stream = [IO.File]::OpenRead($path)
+        try { $stream.CopyTo($reader.StandardInput.BaseStream) } finally { $stream.Dispose(); $reader.StandardInput.Close() }
+        $reader.WaitForExit()
+        if ($reader.ExitCode) { throw "The engine could not reopen $path." }
+        $layout = $json.Result | ConvertFrom-Json
+        $heading = $layout.Sections.Objects | Where-Object Name -eq 'Text1'
+        if ($heading.Text -cne $expected) { throw "Saved Text1 was '$($heading.Text)'. Expected '$expected'." }
+    }
 
-    Wait-For { $ide.ActiveDocument.FullName -eq $report } 'sample document' | Out-Null
+    $tab = Open-Report $report
     $label = Wait-For { $field = Find-Label; if ($field.Current.Value -eq 'Customers List') { $field } } 'RptStudio heading'
     $label.SetValue('Edited in Visual Studio')
     Wait-For { $ide.ActiveDocument.Saved -eq $false } 'dirty report tab' | Out-Null
-    $ide.ActiveDocument.Save()
+    $ide.ExecuteCommand('File.SaveSelectedItems')
     Wait-For { $ide.ActiveDocument.Saved } 'saved report tab' | Out-Null
+    Assert-PersistedHeading $report 'Edited in Visual Studio'
     $ide.ActiveDocument.Close(2) # vsSaveChangesNo
-    Wait-For { [void]$ide.ItemOperations.OpenFile($report); $ide.ActiveDocument.FullName -eq $report } 'reopened report' | Out-Null
-    Wait-For { (Find-Label).Current.Value -eq 'Edited in Visual Studio' } 'saved native label' | Out-Null
+    $tab = Open-Report $report
+    Wait-For { $tab.Activate(); (Find-Label).Current.Value -eq 'Edited in Visual Studio' } 'saved native label' | Out-Null
     $copy = Join-Path $temp 'Copy.rpt'
     (Find-Label).SetValue('Saved as a copy')
     $ide.ActiveDocument.Save($copy)
     Wait-For { Test-Path $copy } 'Save As copy' | Out-Null
+    Assert-PersistedHeading $copy 'Saved as a copy'
+    Assert-PersistedHeading $report 'Edited in Visual Studio'
     $ide.ActiveDocument.Close(2)
-    [void]$ide.ItemOperations.OpenFile($copy)
+    $tab = Open-Report $copy
     Wait-For { (Find-Label).Current.Value -eq 'Saved as a copy' } 'edited label in copy' | Out-Null
     $ide.ActiveDocument.Close(2)
-    [void]$ide.ItemOperations.OpenFile($report)
+    $tab = Open-Report $report
     Wait-For { (Find-Label).Current.Value -eq 'Edited in Visual Studio' } 'original after Save As' | Out-Null
     Write-Host "Verified Visual Studio $($ide.Version): open, edit, dirty state, Save, Save As, close and reopen."
 } catch {
     if ($process) { $process.Refresh(); Write-Host "Window title: $($process.MainWindowTitle)" }
+    if ($window) { $field = Find-Label; if ($field) { Write-Host "Visible label: $($field.Current.Value)" } }
     if (Test-Path $activity) {
         ([xml](Get-Content $activity -Raw)).activity.entry | Where-Object type -eq 'Error' | Select-Object -Last 5 source,description | Format-List | Out-Host
     }
