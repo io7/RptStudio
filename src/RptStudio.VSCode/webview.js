@@ -17,6 +17,13 @@
       last = state;
       if (patches.length) vscode.postMessage({type:'edit',generation,patches});
     },
+    row(scope, data) {
+      const requestId = ++next;
+      return new Promise((resolve,reject) => {
+        pending.set(requestId, {resolve,reject});
+        vscode.postMessage({type:'row', scope, data, requestId});
+      });
+    },
     preview(id) {
       const requestId = ++next;
       return new Promise((resolve,reject) => {

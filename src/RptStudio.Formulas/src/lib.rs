@@ -1,0 +1,190 @@
+use rpt_formula::eval::{EvalContext, eval};
+use rpt_formula::{RefKind, Syntax, Value, VarScope, parse, parse_date_literal, split_reference};
+use serde::Deserialize;
+use serde_json::{Value as Json, json};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+#[derive(Deserialize)]
+struct Formula {
+    text: String,
+    #[serde(default)]
+    basic: bool,
+}
+
+#[derive(Deserialize)]
+struct Rule {
+    id: String,
+    formula: Formula,
+    current: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Request {
+    values: BTreeMap<String, Json>,
+    definitions: HashMap<String, Formula>,
+    rules: Vec<Rule>,
+}
+
+struct Row<'a> {
+    values: HashMap<(RefKind, String), Value>,
+    definitions: HashMap<String, &'a Formula>,
+    visiting: RefCell<HashSet<String>>,
+    error: RefCell<Option<String>>,
+    current: Option<&'a str>,
+}
+
+impl Row<'_> {
+    fn check_scope(&self, scope: VarScope, name: &str) {
+        if scope != VarScope::Local {
+            self.error.borrow_mut().get_or_insert_with(|| {
+                format!("{scope:?} variable '{name}' needs the report's evaluation order.")
+            });
+        }
+    }
+}
+
+impl EvalContext for Row<'_> {
+    fn var_get(&self, scope: VarScope, name: &str) -> Option<Value> {
+        self.check_scope(scope, name);
+        None
+    }
+
+    fn var_set(&self, scope: VarScope, name: &str, _value: Value) -> bool {
+        self.check_scope(scope, name);
+        false
+    }
+
+    fn resolve(&self, kind: RefKind, name: &str) -> Option<Value> {
+        let key = name.to_lowercase();
+        if kind == RefKind::Formula
+            && let Some(formula) = self.definitions.get(&key)
+        {
+            let mut visiting = self.visiting.borrow_mut();
+            if visiting.len() >= 48 || !visiting.insert(key.clone()) {
+                *self.error.borrow_mut() =
+                    Some(format!("Circular or excessively nested formula: {name}"));
+                return None;
+            }
+            drop(visiting);
+            let result = evaluate(formula, self);
+            self.visiting.borrow_mut().remove(&key);
+            match result {
+                Ok(value) => return Some(value),
+                Err(error) => {
+                    self.error.borrow_mut().get_or_insert(error);
+                    return None;
+                }
+            }
+        }
+        self.values.get(&(kind, key)).cloned()
+    }
+
+    fn special(&self, name: &str) -> Option<Value> {
+        if !name.eq_ignore_ascii_case("currentfieldvalue") {
+            return None;
+        }
+        let (kind, field) = split_reference(self.current?);
+        self.resolve(kind, field)
+    }
+}
+
+fn evaluate(formula: &Formula, row: &Row) -> Result<Value, String> {
+    let syntax = if formula.basic {
+        Syntax::Basic
+    } else {
+        Syntax::Crystal
+    };
+    let (ast, diagnostics) = parse(&formula.text, syntax);
+    if let Some(issue) = diagnostics.first() {
+        return Err(issue.message.clone());
+    }
+    eval(&ast, row).map_err(|e| e.to_string())
+}
+
+fn value(input: &Json) -> Result<Value, String> {
+    Ok(match input {
+        Json::Null => Value::Null,
+        Json::Bool(v) => Value::Bool(*v),
+        Json::Number(v) => Value::Number(v.as_f64().ok_or("Invalid number")?),
+        Json::String(v) => Value::Str(v.clone()),
+        Json::Array(list) => Value::Array(list.iter().map(value).collect::<Result<_, _>>()?),
+        Json::Object(obj) if obj.len() == 1 && obj.get("date").and_then(Json::as_str).is_some() => {
+            parse_date_literal(obj["date"].as_str().unwrap()).map_err(|e| e.to_string())?
+        }
+        Json::Object(_) => {
+            return Err("Use a scalar, array, or an object with a date property.".into());
+        }
+    })
+}
+
+fn result(value: Value) -> Json {
+    match value {
+        Value::Bool(x) => json!(x),
+        Value::Number(x) | Value::Currency(x) => json!(x),
+        Value::Str(x) => json!(x),
+        Value::Array(xs) => Json::Array(xs.into_iter().map(result).collect()),
+        Value::Null => Json::Null,
+        other => json!(other.to_string()),
+    }
+}
+
+fn preview(input: &[u8]) -> Result<Json, String> {
+    let request: Request = serde_json::from_slice(input).map_err(|e| e.to_string())?;
+    let mut values = HashMap::new();
+    for (key, item) in &request.values {
+        let (kind, name) = split_reference(key);
+        if values
+            .insert((kind, name.to_lowercase()), value(item)?)
+            .is_some()
+        {
+            return Err(format!("Duplicate input field: {key}"));
+        }
+    }
+    let mut row = Row {
+        values,
+        definitions: request
+            .definitions
+            .iter()
+            .map(|(name, expr)| (name.to_lowercase(), expr))
+            .collect(),
+        visiting: RefCell::default(),
+        error: RefCell::default(),
+        current: None,
+    };
+    let mut results = BTreeMap::new();
+    for rule in &request.rules {
+        row.current = rule.current.as_deref();
+        let evaluated = evaluate(&rule.formula, &row);
+        let answer = match (evaluated, row.error.take()) {
+            (_, Some(error)) | (Err(error), None) => json!({"error": error}),
+            (Ok(v), None) => json!({"value": result(v)}),
+        };
+        results.insert(&rule.id, answer);
+    }
+    Ok(json!({"results": results}))
+}
+
+// Each .NET preview owns its own Wasm instance. Only these two bounded, linear
+// memory buffers cross the boundary. The module has no host imports.
+thread_local! {
+    static INPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    static OUTPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn input(length: u32) -> u32 {
+    INPUT.with_borrow_mut(|buffer| {
+        buffer.resize(length as usize, 0);
+        buffer.as_mut_ptr() as u32
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn calculate() -> u64 {
+    let answer = INPUT.with_borrow(|bytes| preview(bytes).unwrap_or_else(|e| json!({"error":e})));
+    OUTPUT.with_borrow_mut(|bytes| {
+        *bytes = answer.to_string().into_bytes();
+        ((bytes.as_ptr() as u64) << 32) | bytes.len() as u64
+    })
+}

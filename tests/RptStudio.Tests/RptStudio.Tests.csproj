@@ -10,5 +10,7 @@
     <ProjectReference Include="../../src/RptStudio.Core/RptStudio.Core.csproj" />
     <Compile Include="../../src/Shared/EditorFile.cs" Link="EditorFile.cs" />
     <None Include="../../samples/ReportCustomer.rpt" Link="ReportCustomer.rpt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../fixtures/meridian/ProductCatalog.rpt" Link="ProductCatalog.rpt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../fixtures/meridian/BasicSyntax.rpt" Link="BasicSyntax.rpt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

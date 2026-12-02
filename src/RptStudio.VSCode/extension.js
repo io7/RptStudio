@@ -55,7 +55,12 @@ function activate(context) {
             if (change) events.fire({document:doc, label:'Edit report control',
               undo:async()=>{ change.undo(); await show(doc); }, redo:async()=>{ change.redo(); await show(doc); }});
           } else if (msg?.type === 'flushed' && requests.get(msg.requestId)?.doc === doc) requests.get(msg.requestId).done();
-          else if (msg?.type === 'preview') {
+          else if (msg?.type === 'row') {
+            if (typeof msg.scope !== 'string' || typeof msg.data !== 'string' || Buffer.byteLength(msg.data) > 256*1024)
+              throw new Error('Use a JSON row of 256 KiB or less.');
+            const result = await doc.preview(msg.scope, msg.data, 'preview-row');
+            await web.postMessage({type:'previewResult',requestId:msg.requestId,result});
+          } else if (msg?.type === 'preview') {
             if (!doc.ids.has(msg.id)) throw new Error('Choose a cross-tab.');
             const chosen = await vscode.window.showOpenDialog({canSelectMany:false, filters:{'JSON rows':['json']}, title:'Choose cross-tab preview rows'});
             let result;
@@ -67,7 +72,7 @@ function activate(context) {
             await web.postMessage({type:'previewResult',requestId:msg.requestId,result});
           }
         } catch (err) {
-          if (msg?.type === 'preview') await web.postMessage({type:'previewResult',requestId:msg.requestId,error:err.message});
+          if (msg?.type === 'preview' || msg?.type === 'row') await web.postMessage({type:'previewResult',requestId:msg.requestId,error:err.message});
           else { void vscode.window.showErrorMessage(err.message); await show(doc); }
         }
       });

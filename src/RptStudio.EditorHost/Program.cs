@@ -5,9 +5,9 @@ using RptStudio.Core;
 
 var jsonOptions = args is [_, "--web"] ? JsonSerializerOptions.Web : JsonSerializerOptions.Default;
 if (args.Length == 0 || args.Length > 2 || (args.Length == 2 && args[1] != "--web") ||
-    args[0] is not ("inspect" or "save" or "save-design" or "preview-grid" or "commit-file"))
+    args[0] is not ("inspect" or "save" or "save-design" or "preview-grid" or "preview-row" or "commit-file"))
 {
-    Console.Error.WriteLine("Expected inspect, save, save-design, preview-grid or commit-file.");
+    Console.Error.WriteLine("Expected inspect, save, save-design, preview-grid, preview-row or commit-file.");
     return 2;
 }
 
@@ -55,6 +55,10 @@ try
         case "preview-grid":
             var inputGrid = Read<GridRequest>();
             JsonSerializer.Serialize(output, report.PreviewCrossTab(inputGrid.Id, inputGrid.Data, inputGrid.Measure), jsonOptions);
+            break;
+        case "preview-row":
+            var row = Read<GridRequest>();
+            JsonSerializer.Serialize(output, report.PreviewRow(row.Id, row.Data), jsonOptions);
             break;
     }
     T Read<T>() => JsonSerializer.Deserialize<T>(json!, jsonOptions) ?? throw new InvalidDataException("Missing editor request.");

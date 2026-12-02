@@ -4,7 +4,7 @@ using Majorsilence.Crystal.Parser.Chunks;
 
 namespace RptStudio.Core;
 
-internal sealed record TextRecord(string Name, string Text, int Offset, int Size, int StringSize)
+internal sealed record TextRecord(string Name, string Text, int Offset, int Size, int StringSize, int Prefix = 0, byte Mask = 194)
 {
     private const int HeaderSize = 8;
     private const byte StaticText = 194;
@@ -49,12 +49,22 @@ internal sealed record TextRecord(string Name, string Text, int Offset, int Size
             if (run != null) return null;
             run = item;
         }
-        if (paragraphs != 1 || run is null || payload[run.StreamOffset] != 0xf8 || run.Data.Length < 5) return null;
-        int size = BinaryPrimitives.ReadInt32BigEndian(run.Data);
-        if (size < 1 || size > run.Data.Length - 4 || run.Data[3 + size] != 0) return null;
-        string? text = run.ReadMutf8String(0, out _);
-        if (text is null || !IsSupported(text) || !EncodeText(text).AsSpan().SequenceEqual(run.Data.AsSpan(4, size - 1))) return null;
-        return new(key, text, run.StreamOffset, run.Data.Length, size);
+        return paragraphs == 1 && run is not null ? AtString(payload, run, 0, key) : null;
+    }
+
+    internal static TextRecord? AtString(byte[] payload, TslvRecord record, int prefix, string key)
+    {
+        if (payload[record.StreamOffset] != (0xf8 | record.Tag >> 8) || record.Data.Length - prefix < 4) return null;
+        int size = record.ReadInt32BE(prefix);
+        if (size < 0 || size > record.Data.Length - prefix - 4) return null;
+        string value = "";
+        if (size > 0)
+        {
+            if (record.Data[prefix + 3 + size] != 0) return null;
+            value = record.ReadMutf8String(prefix, out _) ?? "";
+            if (!IsSupported(value) || !EncodeText(value).AsSpan().SequenceEqual(record.Data.AsSpan(prefix + 4, size - 1))) return null;
+        }
+        return new(key, value, record.StreamOffset, record.Data.Length, size, prefix, (byte)record.Tag);
     }
 
     internal static bool IsSupported(string text) =>
@@ -74,11 +84,12 @@ internal sealed record TextRecord(string Name, string Text, int Offset, int Size
         Span<byte> length = stackalloc byte[4];
         BinaryPrimitives.WriteInt32BigEndian(length, newSize);
         output.Write(length);
+        output.Write(payload, Offset + HeaderSize, Prefix);
         BinaryPrimitives.WriteInt32BigEndian(length, text.Length + 1);
-        foreach (byte b in length) output.WriteByte((byte)(b ^ StaticText));
-        foreach (byte b in text) output.WriteByte((byte)(b ^ StaticText));
-        output.WriteByte(StaticText); // masked NUL terminator
-        int tail = Offset + HeaderSize + 4 + StringSize;
+        foreach (byte b in length) output.WriteByte((byte)(b ^ Mask));
+        foreach (byte b in text) output.WriteByte((byte)(b ^ Mask));
+        output.WriteByte(Mask);
+        int tail = Offset + HeaderSize + Prefix + 4 + StringSize;
         output.Write(payload, tail, End - tail);
     }
 }

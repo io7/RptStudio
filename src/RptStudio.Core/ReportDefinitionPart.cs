@@ -12,6 +12,7 @@ internal sealed class ReportDefinitionPart
     public required List<TslvRecord> Records { get; init; }
     public required List<ControlRecord> Controls { get; init; }
     public Dictionary<int, ReportDefinitionPart> Children { get; } = [];
+    public Dictionary<int, PictureResource> Pictures { get; } = [];
 
     // Only design streams referenced by an actual placement enter the parser's working file.
     public static ReportDefinitionPart Read(Storage source, Storage projection, string scope, int depth,
@@ -34,6 +35,11 @@ internal sealed class ReportDefinitionPart
         var part = new ReportDefinitionPart { Scope = scope, Envelope = encoded, Payload = payload,
             Records = chunks, Controls = ControlRecord.Read(payload, chunks, scope) };
         using (var stream = projection.CreateStream("Contents")) stream.Write(payload);
+        foreach (int index in part.Controls.Select(c => c.Embedding).OfType<int>().Where(i => i >= 0).Distinct())
+        {
+            if (source.TryOpenStorage(FormattableString.Invariant($"Embedding {index}"), out var storage))
+                part.Pictures.Add(index, PictureResource.Read(storage, maxInput));
+        }
         if (depth >= 3) return part;
         foreach (int index in part.Controls.Select(c => c.Subdocument).OfType<int>().Where(i => i >= 0).Distinct())
         {
@@ -52,7 +58,8 @@ internal sealed class ReportDefinitionPart
     }
 
     public byte[] EncodeChanges(IReadOnlyDictionary<ControlRecord, ObjectBounds> bounds,
-        IReadOnlyDictionary<ControlRecord, string> labels, IReadOnlyDictionary<ControlRecord, CrossTabOptions> grids, Dictionary<ControlRecord, string> bindings)
+        IReadOnlyDictionary<ControlRecord, string> labels, IReadOnlyDictionary<ControlRecord, CrossTabOptions> grids, Dictionary<ControlRecord, string> bindings,
+        Dictionary<ControlRecord, ReportFont> fonts)
     {
         byte[] bytes = (byte[])Payload.Clone();
         foreach (var (control, box) in bounds) control.SetBounds(bytes, box);
@@ -66,6 +73,9 @@ internal sealed class ReportDefinitionPart
             replacements.Add(run.Offset, (run.End, output => run.Write(output, bytes, text)));
         }
         var donors = Controls.Where(c => c.BindingTailAt >= 0).ToLookup(c => c.Reference);
+        foreach (var (control, style) in fonts)
+            foreach (var font in control.Fonts)
+                replacements.Add(font.Face.Offset, (font.Face.End, output => font.Write(output, bytes, style)));
         foreach (var (control, source) in bindings)
         {
             var candidate = donors[source].First();
@@ -100,9 +110,10 @@ internal sealed class ReportDefinitionPart
         var texts = Controls.Where(c => edits.Labels.ContainsKey(c.Id)).ToDictionary(c => c, c => edits.Labels[c.Id]);
         var grids = Controls.Where(c => edits.Grids.ContainsKey(c.Id)).ToDictionary(c => c, c => edits.Grids[c.Id]);
         var bindings = Controls.Where(c => edits.Bindings.ContainsKey(c.Id)).ToDictionary(c => c, c => edits.Bindings[c.Id]);
-        if (bindings.Count > 0 || moves.Count > 0 || texts.Count > 0 || grids.Count > 0)
+        var fonts = Controls.Where(c => edits.Fonts.ContainsKey(c.Id)).ToDictionary(c => c, c => edits.Fonts[c.Id]);
+        if (bindings.Count > 0 || moves.Count > 0 || texts.Count > 0 || grids.Count > 0 || fonts.Count > 0)
         {
-            var bytes = EncodeChanges(moves, texts, grids, bindings);
+            var bytes = EncodeChanges(moves, texts, grids, bindings, fonts);
             using var target = storage.OpenStream("Contents");
             target.SetLength(bytes.Length);
             target.Position = 0;

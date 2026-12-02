@@ -26,6 +26,10 @@ internal sealed class ControlRecord
     public string? Reference { get; init; }
     public int? Subdocument { get; init; }
     public TextRecord? Label { get; init; }
+    public int? Embedding { get; init; }
+    public ChartDefinition? Chart { get; init; }
+    public List<FontRecord> Fonts { get; } = [];
+    public ReportFont? UniformFont => Fonts.Count > 0 && Fonts.All(f => f.Format == Fonts[0].Format) ? Fonts[0].Format : null;
     public string Display { get; init; } = "";
     public required int Start { get; init; }
     public required int End { get; init; }
@@ -60,7 +64,8 @@ internal sealed class ControlRecord
             string? kind = wrapper.Tag switch
             {
                 159 or 161 => "Field", 165 or 167 => "Text", 170 => "Line", 172 => "Box",
-                163 => "Subreport", 185 => "Cross-tab", _ => null
+                163 => "Subreport", 175 => "Picture", 177 => "BLOB field", 180 => "Chart",
+                182 => "Map", 185 => "Cross-tab", _ => null
             };
             if (kind is null) continue;
             bool cell = wrapper.Tag is 161 or 167;
@@ -69,8 +74,10 @@ internal sealed class ControlRecord
             if (bytes[wrapper.StreamOffset] != 0xf8 || bytes[chunks[i + 1].StreamOffset] != 0xf8) continue;
             var inner = wrapper;
             var location = new Location(wrapper.StreamOffset + 8, (byte)wrapper.Tag);
-            int nested = wrapper.Tag switch { 161 => 159, 167 => 165, 170 or 172 => 169, 185 => 184, _ => 0 };
+            int nested = wrapper.Tag switch { 161 => 159, 167 => 165, 170 or 172 => 169, 175 or 177 => 174,
+                180 or 182 => 179, 185 => 184, _ => 0 };
             if (nested != 0 && !Descend(ref inner, ref location, nested)) continue;
+            if (wrapper.Tag is 180 or 182 && !Descend(ref inner, ref location, 174)) continue;
             var info = inner;
             var header = location;
             if (!Descend(ref info, ref header, 158) || info.Data.Length < 20) continue;
@@ -83,6 +90,22 @@ internal sealed class ControlRecord
             int width = info.ReadInt32BE(0), height = info.ReadInt32BE(4);
             if (width == int.MinValue || height == int.MinValue) continue;
             var binding = kind == "Field" ? inner.ReadMutf8String(afterHeader, out _) : null;
+            if (wrapper.Tag == 177)
+                binding = wrapper.ReadMutf8String(8 + inner.Data.Length, out _);
+            TslvRecord? Child(int tag)
+            {
+                int k = chunks.FindIndex(i + 2, end - i - 2, c => c.Tag == tag);
+                return k < 0 ? null : chunks[k];
+            }
+            TextRecord? title = null;
+            var chart = kind == "Chart" && Child(289) is { } definition
+                ? ChartDefinition.Read(bytes, definition, id, out title) : null;
+            if (kind == "Map")
+            {
+                binding = Child(281)?.ReadMutf8String(0, out _);
+                if (Child(283) is { Data: [0, 0, ..] } mapTitle)
+                    title = TextRecord.AtString(bytes, mapTitle, 2, id);
+            }
             if (kind == "Text" && !cell)
             {
                 for (int k = i + 2; k < end; k++)
@@ -97,7 +120,9 @@ internal sealed class ControlRecord
                 header = header, placement = new(place.StreamOffset + 8, 190), Start = i, End = end,
                 GridId = cell ? grid : null, Reference = binding,
                 Subdocument = kind == "Subreport" && inner.Data.Length >= afterHeader + 4 ? inner.ReadInt32BE(afterHeader) : null,
-                Label = kind is "Text" or "Field heading" ? TextRecord.SingleRun(bytes, chunks, i, end, id) : null,
+                Label = kind is "Text" or "Field heading" ? TextRecord.SingleRun(bytes, chunks, i, end, id) : title,
+                Embedding = kind == "Picture" && Child(189) is { Data.Length: >= 4 } embedding ? embedding.ReadInt32BE(0) : null,
+                Chart = chart,
                 Display = cell && kind == "Text" ? string.Concat(chunks.GetRange(i + 2, end - i - 2)
                     .Where(c => c.Tag == 194).Select(c => c.ReadMutf8String(0, out _))) : ""
             };
@@ -109,6 +134,15 @@ internal sealed class ControlRecord
                 // including both ordinals, when switching between compatible placed fields.
                 if (n > 0 && inner.Data.Length - tail == 12 && inner.Data[tail] == 0 && inner.Data[^1] == 0)
                     record.BindingTailAt = afterHeader;
+            }
+            if (kind is "Text" or "Field heading" or "Field")
+            {
+                for (int k = i + 2; k < end; k++)
+                {
+                    if (chunks[k].Tag != 8) continue;
+                    if (FontRecord.Read(bytes, chunks[k], id) is not { } font) { record.Fonts.Clear(); break; }
+                    record.Fonts.Add(font);
+                }
             }
             if (kind is "Line" or "Box" && inner.Data.Length >= afterHeader + 8)
             {

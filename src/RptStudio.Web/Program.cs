@@ -20,6 +20,7 @@ app.MapGet("/sample.rpt", () => Results.File(
 app.MapPost("/api/open", (HttpRequest request) => ProcessReport(request, "open"));
 app.MapPost("/api/save", (HttpRequest request) => ProcessReport(request, "save"));
 app.MapPost("/api/preview-grid", (HttpRequest request) => ProcessReport(request, "preview-grid"));
+app.MapPost("/api/preview-row", (HttpRequest request) => ProcessReport(request, "preview-row"));
 app.Run();
 
 static async Task<IResult> ProcessReport(HttpRequest request, string action)
@@ -53,6 +54,8 @@ static async Task<IResult> ProcessReport(HttpRequest request, string action)
         }
         if (action == "preview-grid")
             return Results.Ok(ReportDocument.Open(result).PreviewCrossTab(form["id"].ToString(), form["data"].ToString()));
+        if (action == "preview-row")
+            return Results.Ok(ReportDocument.Open(result).PreviewRow(form["id"].ToString(), form["data"].ToString()));
         return Results.File(result, "application/octet-stream", "edited.rpt");
     }
     catch (JsonException)

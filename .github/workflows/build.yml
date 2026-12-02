@@ -3,6 +3,13 @@ on: [push, pull_request]
 permissions:
   contents: read
 jobs:
+  formula-source:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: rustup toolchain install 1.94.1 --profile minimal --target wasm32-unknown-unknown
+      - run: bash tools/build-formulas.sh
+      - run: git diff --binary --exit-code -- src/RptStudio.Formulas/engine.wasm
   test:
     strategy:
       matrix:

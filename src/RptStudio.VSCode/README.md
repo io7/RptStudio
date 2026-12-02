@@ -4,4 +4,6 @@ Open a local Crystal Reports `.rpt` template to see its sections and controls. U
 
 Select a control to change its caption, compatible database field, position or size. Use **Open subreport** to edit an embedded design. Select a cross-tab to inspect its cells, edit totals and preview local JSON rows. **File → Save**, **Save As**, **Undo** and **Redo** operate on the binary template. The designer runs locally.
 
+Use **Font** in the properties pane to set a uniform font family, size and style. **Preview a row…** takes one JSON object and evaluates stored Crystal and Basic suppression formulas. The gallery also supports chart and map titles, graphic placement and embedded picture previews.
+
 Install the packaged extension using **Extensions: Install from VSIX…** or `code --install-extension rptstudio-vscode.vsix`. Build from the source directory with `npm ci` and `npm run package`. The VSIX is written to the repository's `artifacts` directory.

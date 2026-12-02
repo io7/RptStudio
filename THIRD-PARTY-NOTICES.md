@@ -25,3 +25,9 @@ The following terms apply to both MIT-licensed works.
 > SOFTWARE.
 
 The compound-file reader and writer use the unmodified [OpenMcdf 3.1.4](https://github.com/openmcdf/openmcdf/tree/11ffb7cafff6eea99639df6b2b249dcf6bcca3ef) NuGet library. Copyright © 2010–2026 Federico Blaseotto and Jeremy Powell. Its source is available at that revision under [MPL-2.0](https://www.mozilla.org/MPL/2.0/).
+
+The row preview uses the unmodified `rpt-formula` and `rpt-format-value` crates from [rpt-rs 0.4.0, including their source](https://github.com/MrSrsen/rpt-rs/tree/3f5beb51dd34d36c4a4326280d25f473b44889d1/crates), under MPL-2.0. The MIT adapter and Cargo.lock are in `src/RptStudio.Formulas`. [Wasmtime for .NET 50.0.1](https://github.com/bytecodealliance/wasmtime-dotnet/tree/4aac1a5958f4da2dadca4ae84e16004516372dd6) runs the module under the Apache-2.0 license with LLVM exception. Both editor packages include the [formula dependency licenses and notices](src/RptStudio.Formulas/THIRD-PARTY-LICENSES.txt) in the engine directory.
+
+The desktop tests use an unmodified [Meridian fictional product catalog](https://github.com/MrSrsen/rpt-rs/blob/3f5beb51dd34d36c4a4326280d25f473b44889d1/tests/meridian/reports/sales/02_product_catalog.rpt), distributed under the [upstream MPL-2.0 license](tests/fixtures/meridian/LICENSE). SHA-256 `840329b8b059b79ae160a0b757f2637a33852c0014ae462119103d89e7f301fd`. The component gallery extends the MIT ReportCustomer fixture with generated control records and an original two-pixel bitmap.
+
+The [Meridian Basic syntax fixture](https://github.com/MrSrsen/rpt-rs/blob/3f5beb51dd34d36c4a4326280d25f473b44889d1/tests/meridian/reports/probes/20_basic_syntax.rpt) is from the same MPL-2.0 source. SHA-256 `fd1d80064893fb606d20e855fd8c7481df30cd6bd0100cef9c737198caef83d2`.
