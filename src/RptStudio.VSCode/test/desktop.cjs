@@ -126,9 +126,13 @@ async function smoke(afterSave, fixtures = []) {
     await view.locator('#filename').click();
     await page.keyboard.press(mod+'+Shift+s');
     const destination = path.join(path.dirname(report), 'Edited copy.rpt');
-    const saveAs = page.locator('.quick-input-widget:visible input').first();
+    const saveAs = page.getByRole('textbox', {name:/Save As/i});
+    // The dialog sets its suggested filename asynchronously after it first appears.
+    await until(async () => path.basename(await saveAs.inputValue()) === path.basename(report),
+      'Save As did not finish selecting the source filename');
     await saveAs.fill(destination);
     await saveAs.press('Enter');
+    await saveAs.waitFor({state:'hidden'});
     await until(async()=>await readHeading(destination)==='Separate VS Code copy','Save As did not write the separate report');
     assert.equal(await readHeading(report),'Saved by the other editor');
     console.log('Installed VSIX saved, reopened, reported a concurrent edit and recovered the unsaved edit with Save As.');

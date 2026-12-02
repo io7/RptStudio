@@ -115,9 +115,20 @@ EndGlobal
     $ide.SuppressUI = $true
     $ide.MainWindow.Visible = $true
     if ($solution) { Wait-For { $ide.Solution.FullName -eq $solution } 'report solution' | Out-Null }
-    $startTab = $ide.ItemOperations.OpenFile($anchor)
-    $startTab.Activate()
-    Wait-For { $ide.ActiveDocument.FullName -eq $anchor } 'initial document' | Out-Null
+    function Open-Report([string]$path, [switch]$designer) {
+        # DTE can reject OpenFile or Activate while the shell is busy.
+        # Reopening the same path selects its existing document window.
+        Wait-For {
+            if ($designer) {
+                $tab = $ide.ItemOperations.OpenFile($path, '{7651A702-06E5-11D1-8EBD-00A0C90F26EA}')
+            } else {
+                $tab = $ide.ItemOperations.OpenFile($path)
+            }
+            $tab.Activate()
+            return $ide.ActiveDocument.FullName -eq $path
+        } "open report $path" | Out-Null
+    }
+    Open-Report $anchor
     $condition = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::AutomationIdProperty), 'RptStudioLabelText'
     function Find-EditorControls($query) {
         $process.Refresh()
@@ -145,15 +156,6 @@ EndGlobal
     }
     function Invoke-EditorButton([string]$id) {
         (Editor-Control $id).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
-    }
-    function Open-Report([string]$path, [switch]$designer) {
-        if ($designer) {
-            $tab = $ide.ItemOperations.OpenFile($path, '{7651A702-06E5-11D1-8EBD-00A0C90F26EA}')
-        } else {
-            $tab = $ide.ItemOperations.OpenFile($path)
-        }
-        $tab.Activate()
-        Wait-For { $ide.ActiveDocument.FullName -eq $path } 'active report document' | Out-Null
     }
     function Close-Report([string]$path) {
         Wait-For { $ide.ActiveDocument.FullName -eq $path } "active document $path" | Out-Null
