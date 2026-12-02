@@ -371,7 +371,7 @@ function addFontInspector(obj, properties) {
   for (const section of layout.sections) for (const object of section.objects) if (object.fontName) families.add(object.fontName);
   for (const name of [...families].sort()) { const option = element("option"); option.value = name; choices.append(option); }
   family.setAttribute("list", choices.id); family.maxLength = 128; family.value = font.family;
-  size.type = "number"; size.min = 1; size.max = 255; size.step = .05; size.value = font.size;
+  size.type = "number"; size.min = 1; size.max = 255; size.step = obj.wholePointFont ? 1 : .05; size.value = font.size;
   const add = (name, input) => { const label = element("label", name); label.append(input); panel.append(label); };
   add("Font family", family); panel.append(choices); add("Size in points", size);
   const styles = {};

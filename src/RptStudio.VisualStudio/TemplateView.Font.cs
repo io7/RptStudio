@@ -55,6 +55,11 @@ internal sealed partial class TemplateView
             description.Text = "Enter a font family and a size between 1 and 255 points in steps of 0.05.";
             return;
         }
+        if (selected.WholePointFont && size != Math.Truncate(size))
+        {
+            description.Text = "This font record stores only whole point sizes.";
+            return;
+        }
         var obj = selected;
         var font = new TemplateFont { Family = family, Size = size, Bold = bold.IsChecked == true, Italic = italic.IsChecked == true,
             Underline = underline.IsChecked == true, Strikeout = strike.IsChecked == true };

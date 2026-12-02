@@ -137,6 +137,7 @@ internal sealed class TemplateObject
     [DataMember] public TemplateStroke? Stroke { get; set; }
     [DataMember] public string? PictureId { get; set; }
     [DataMember] public TemplateFont? Font { get; set; }
+    [DataMember] public bool WholePointFont { get; set; }
     [DataMember] public string Kind { get; set; } = "";
     [DataMember] public string Text { get; set; } = "";
     [DataMember] public bool Editable { get; set; }

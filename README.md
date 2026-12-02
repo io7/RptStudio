@@ -55,7 +55,7 @@ The designer reads the fixed-key compressed `Contents` format used by the sample
 | Charts | Inspect the saved chart family, subtype and axis labels. Change the chart title and placement. The template canvas shows the title. |
 | Geographic maps | Inspect the geographic field, edit the title and move or resize the map frame. |
 
-Select a control with a uniform font to change its family, point size, bold, italic, underline or strikethrough. Font sizes are stored in twentieths of a point. Mixed-format text retains its original runs.
+Select a control with a uniform font to change its family, point size, bold, italic, underline or strikethrough. Modern records store twentieths of a point. Earlier font records support whole points. Mixed-format text retains its original runs.
 
 **Preview a row…** evaluates field values and the stored **Suppress** formulas on controls and sections. For the fictional product catalog under `tests/fixtures/meridian`, enter `{"product.is_hazardous":"1"}` to see its hazard label. Change the value to `"0"` to hide it. The preview accepts Crystal and Basic formula syntax, named formulas, local row fields and parameter values prefixed with `?`. A condition that needs unavailable data or print context produces a diagnostic and uses the stored visibility setting.
 

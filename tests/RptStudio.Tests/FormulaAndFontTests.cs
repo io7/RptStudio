@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Majorsilence.Crystal.Parser.Chunks;
 using RptStudio.Core;
 using Xunit;
 
@@ -102,5 +103,25 @@ public sealed partial class ControlTests
         var item = All(doc.Layout).First(o => o.Font != null);
         var style = item.Font! with { Family = family, Size = size };
         Assert.Throws<ArgumentException>(() => doc.SaveDesign(new() { Fonts = { [item.Id] = style } }));
+    }
+
+    [Fact]
+    public void ShortFontRecordRetainsWideEnumsAndWholePointSizeEncoding()
+    {
+        byte[] payload = Frame(8, [..Str("Original"), 0x80, 0x82, 0, 1, ..U16(9), ..U16(0), ..U16(0), ..U16(0), ..U16(600)]);
+        var original = FontRecord.Read(payload, Assert.Single(TslvReader.ReadAll(payload)), ":0")!;
+        Assert.False(original.HasTwips);
+        Assert.Equal(new("Original", 9, false, false, false, false), original.Format);
+        var font = new ReportFont("Courier New", 11, true, false, false, true);
+        using var output = new MemoryStream();
+        original.Write(output, payload, font);
+        var result = output.ToArray();
+        var record = Assert.Single(TslvReader.ReadAll(result));
+        var after = FontRecord.Read(result, record, ":0")!;
+        Assert.False(after.HasTwips);
+        Assert.Equal(font, after.Format);
+        int enumOffset = Str(font.Family).Length;
+        Assert.Equal(new byte[]{0x80,0x82,0,1}, record.Data.AsSpan(enumOffset, 4).ToArray());
+        Assert.Throws<ArgumentException>(() => original.Write(output, payload, font with { Size = 11.5 }));
     }
 }

@@ -20,6 +20,7 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     public ChartDefinition? Chart { get; init; }
     public string? PictureId { get; init; }
     public ReportFont? Font { get; init; }
+    public bool WholePointFont { get; init; }
     public bool Suppressed { get; init; }
     public string? SuppressFormula { get; init; }
     public LayoutStroke? Stroke { get; init; }
@@ -201,6 +202,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             bounds, f.FontName, f.FontSize, f.Bold, f.Italic, f.Underline, f.ForeColor, f.BackColor, f.HAlign.ToString())
         {
             Id = c?.Id ?? "", GridId = c?.GridId, Binding = c?.Reference, Font = c?.UniformFont,
+            WholePointFont = c?.Fonts.Any(font => !font.HasTwips) == true,
             CanSetBounds = c is not null && c.Kind != "Cross-tab" && c.GridId is null
         };
 }

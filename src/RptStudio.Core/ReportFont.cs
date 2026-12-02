@@ -14,25 +14,26 @@ public sealed record ReportFont(string Family, double Size, bool Bold, bool Ital
     }
 }
 
-internal sealed record FontRecord(TextRecord Face, ReportFont Format)
+internal sealed record FontRecord(TextRecord Face, ReportFont Format, int SizeOffset, bool HasTwips)
 {
     internal static FontRecord? Read(byte[] payload, TslvRecord record, string id)
     {
         var face = TextRecord.AtString(payload, record, 0, id);
         if (face is null || face.Text.Length == 0) return null;
-        var tail = record.Data.AsSpan(4 + face.StringSize);
-        if (tail.Length != 17 || tail[0] >= 128 || tail[1] >= 128 || tail[2] >= 128) return null;
-        int twips = BinaryPrimitives.ReadInt32BigEndian(tail[13..]);
-        int points = BinaryPrimitives.ReadUInt16BigEndian(tail[3..]);
-        double size = twips > 0 && Math.Abs(twips / 20d - points) < 1 ? twips / 20d : points;
-        return new(face, new(face.Text, size, BinaryPrimitives.ReadUInt16BigEndian(tail[11..]) >= 600,
-            BinaryPrimitives.ReadInt16BigEndian(tail[5..]) != 0, BinaryPrimitives.ReadInt16BigEndian(tail[7..]) != 0,
-            BinaryPrimitives.ReadInt16BigEndian(tail[9..]) != 0));
+        int offset = 4 + face.StringSize;
+        for (int i = 0; i < 3; i++) if (record.ReadOrdinal(ref offset) < 0) return null;
+        var tail = record.Data.AsSpan(offset);
+        if (tail.Length is not (10 or 14)) return null;
+        bool hasTwips = tail.Length == 14;
+        double size = hasTwips ? BinaryPrimitives.ReadInt32BigEndian(tail[10..]) / 20d : BinaryPrimitives.ReadUInt16BigEndian(tail);
+        return new(face, new(face.Text, size, BinaryPrimitives.ReadUInt16BigEndian(tail[8..]) >= 700,
+            BinaryPrimitives.ReadInt16BigEndian(tail[2..]) != 0, BinaryPrimitives.ReadInt16BigEndian(tail[4..]) != 0,
+            BinaryPrimitives.ReadInt16BigEndian(tail[6..]) != 0), offset, hasTwips);
     }
 
     internal void Write(Stream output, byte[] payload, ReportFont font)
     {
-        int tail = Face.Offset + 8 + 4 + Face.StringSize;
+        int tail = Face.Offset + 8 + SizeOffset;
         void Set16(int index, int value)
         {
             payload[tail + index] = (byte)((value >> 8) ^ 8);
@@ -40,15 +41,20 @@ internal sealed record FontRecord(TextRecord Face, ReportFont Format)
         }
         if (font.Size != Format.Size)
         {
-            Set16(3, (int)Math.Round(font.Size, MidpointRounding.AwayFromZero));
-            int twips = (int)Math.Round(font.Size * 20);
-            Set16(13, twips >> 16);
-            Set16(15, twips);
+            if (!HasTwips && font.Size != Math.Truncate(font.Size))
+                throw new ArgumentException("This font record stores only whole point sizes.");
+            Set16(0, (int)Math.Round(font.Size, MidpointRounding.AwayFromZero));
+            if (HasTwips)
+            {
+                int twips = (int)Math.Round(font.Size * 20);
+                Set16(10, twips >> 16);
+                Set16(12, twips);
+            }
         }
-        if (font.Italic != Format.Italic) Set16(5, font.Italic ? 1 : 0);
-        if (font.Underline != Format.Underline) Set16(7, font.Underline ? 1 : 0);
-        if (font.Strikeout != Format.Strikeout) Set16(9, font.Strikeout ? 1 : 0);
-        if (font.Bold != Format.Bold) Set16(11, font.Bold ? 700 : 400);
+        if (font.Italic != Format.Italic) Set16(2, font.Italic ? 1 : 0);
+        if (font.Underline != Format.Underline) Set16(4, font.Underline ? 1 : 0);
+        if (font.Strikeout != Format.Strikeout) Set16(6, font.Strikeout ? 1 : 0);
+        if (font.Bold != Format.Bold) Set16(8, font.Bold ? 700 : 400);
         Face.Write(output, payload, font.Family);
     }
 }
