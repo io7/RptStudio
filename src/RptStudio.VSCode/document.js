@@ -1,0 +1,127 @@
+'use strict';
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const {createHash, randomUUID} = require('node:crypto');
+const {run, MAX_FILE} = require('./engine');
+const groups = ['labels', 'bindings', 'bounds', 'grids'];
+const empty = () => Object.fromEntries(groups.map(g => [g, Object.create(null)]));
+const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+async function readReport(file) {
+  const handle = await fs.open(file, 'r');
+  try {
+    const {size} = await handle.stat();
+    if (size > MAX_FILE) throw new Error('Choose a report of 16 MiB or less.');
+    const bytes = Buffer.alloc(size);
+    let offset = 0;
+    while (offset < size) {
+      const {bytesRead} = await handle.read(bytes, offset, size - offset, offset);
+      if (!bytesRead) throw new Error('The report changed while it was being read.');
+      offset += bytesRead;
+    }
+    if ((await handle.stat()).size !== size) throw new Error('The report changed while it was being read.');
+    return bytes;
+  } finally { await handle.close(); }
+}
+async function resolveTarget(file) {
+  try { return await fs.realpath(file); }
+  catch (err) { if (err.code !== 'ENOENT') throw err; return path.resolve(file); }
+}
+async function writeReport(target, bytes, expected, token) {
+  let mode;
+  try {
+    mode = (await fs.stat(target)).mode & 0o777;
+    await fs.access(target, require('node:fs').constants.W_OK);
+  } catch (err) { if (err.code !== 'ENOENT') throw err; }
+  const stagingId = randomUUID();
+  const temp = path.join(path.dirname(target), '.rptstudio-' + stagingId + '.tmp');
+  const handle = await fs.open(temp, 'wx', mode ?? 0o600);
+  try {
+    try { await handle.writeFile(bytes); await handle.sync(); } finally { await handle.close(); }
+    if (token?.isCancellationRequested) throw new Error('Report operation cancelled.');
+    // Once the commit starts, wait for its outcome even if the editor cancels.
+    await run('commit-file', Buffer.alloc(0), {destination:target, stagingId, expectedHash:expected});
+  } finally { await fs.rm(temp, {force: true}); }
+}
+class Report {
+  constructor(uri, bytes, layout, expected) {
+    this.uri = uri; this.expected = expected; this.epoch = 0; this.queue = Promise.resolve();
+    this.reset(bytes, layout);
+  }
+  static async open(uri, backup, token) {
+    let bytes, expected;
+    if (backup) {
+      if (backup.length < 37 || !backup.subarray(0,4).equals(Buffer.from('RPS1'))) throw new Error('Invalid report backup.');
+      bytes = backup.subarray(36); expected = backup.subarray(4,36).toString('hex');
+    } else { bytes = await readReport(uri.fsPath); expected = hash(bytes); }
+    return new Report(uri, bytes, await run('inspect', bytes, undefined, token), expected);
+  }
+  reset(bytes, layout) {
+    this.bytes = bytes; this.layout = layout; this.edits = empty(); this.epoch++;
+    this.ids = new Set();
+    const collect = doc => {
+      for (const section of doc.sections) for (const obj of section.objects) if (obj.id) this.ids.add(obj.id);
+      for (const sub of doc.subreports) collect(sub.layout);
+    };
+    collect(layout);
+  }
+  serial(operation) {
+    const result = this.queue.then(operation);
+    this.queue = result.catch(() => {});
+    return result;
+  }
+  change(patches, epoch) {
+    if (epoch !== this.epoch || !Array.isArray(patches) || !patches.length) return;
+    const before = [], after = [];
+    for (const patch of patches) {
+      if (!patch || !groups.includes(patch.group) || !this.ids.has(patch.id)) throw new Error('Unknown report edit target.');
+      const value = patch.value ?? null;
+      if (value !== null && ((['labels','bindings'].includes(patch.group) && typeof value !== 'string') ||
+          (['grids','bounds'].includes(patch.group) && (typeof value !== 'object' || Array.isArray(value))))) throw new Error('Invalid report edit.');
+      const previous = this.edits[patch.group][patch.id] ?? null;
+      if (JSON.stringify(value) === JSON.stringify(previous)) continue;
+      before.push({...patch, value: previous}); after.push({...patch, value});
+    }
+    if (!after.length) return;
+    const apply = updates => {
+      if (epoch !== this.epoch) return;
+      for (const {group,id,value} of updates) {
+        if (value === null) delete this.edits[group][id]; else this.edits[group][id] = value;
+      }
+    };
+    apply(after);
+    return {undo: () => apply(before), redo: () => apply(after)};
+  }
+  async materialize(edits, token) {
+    if (!groups.some(g => Object.keys(edits[g]).length)) return this.bytes;
+    const saved = await run('save-design', this.bytes, edits, token);
+    await run('inspect', saved, undefined, token);
+    return saved;
+  }
+  save(destination, sameFile, token) {
+    const edits = structuredClone(this.edits);
+    return this.serial(async () => {
+      const bytes = await this.materialize(edits, token);
+      const target = await resolveTarget(destination.fsPath);
+      const replacesSource = sameFile || path.relative(target, await resolveTarget(this.uri.fsPath)) === '';
+      await writeReport(target, bytes, replacesSource ? this.expected : null, token);
+      if (replacesSource) this.expected = hash(bytes);
+    });
+  }
+  revert(token) {
+    return this.serial(async () => {
+      const bytes = await readReport(this.uri.fsPath);
+      const layout = await run('inspect', bytes, undefined, token);
+      this.expected = hash(bytes); this.reset(bytes, layout);
+    });
+  }
+  backup(token) {
+    const edits = structuredClone(this.edits);
+    return this.serial(async () => Buffer.concat([Buffer.from('RPS1'), Buffer.from(this.expected, 'hex'), await this.materialize(edits, token)]));
+  }
+  async preview(id, data) {
+    const bytes = await this.materialize(structuredClone(this.edits));
+    return run('preview-grid', bytes, {id,data});
+  }
+  dispose() { this.panel = undefined; }
+}
+module.exports = {Report, groups};

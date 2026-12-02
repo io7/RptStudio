@@ -1,6 +1,14 @@
 # RptStudio
 
-RptStudio opens Crystal Reports `.rpt` templates in Visual Studio or a local browser. Edit report layouts and embedded subreports, then save a native `.rpt` file. Its report engine runs on .NET 10 without the SAP runtime.
+RptStudio opens Crystal Reports `.rpt` templates in Visual Studio, Visual Studio Code or a local browser. Edit report layouts and embedded subreports, then save a native `.rpt` file. Its report engine runs on .NET 10 without the SAP runtime.
+
+## Edit in Visual Studio Code
+
+Install the .NET 10 runtime on the machine running VS Code's extension host. Download the **RptStudio-VSCode** artifact from the **VS Code editor** workflow, unzip it and run **Extensions: Install from VSIX…** on `rptstudio-vscode.vsix`.
+
+Open a local `.rpt` file or select **Reopen Editor With… → RptStudio Report Designer**. The extension uses the same designer as the browser and runs the report engine locally over standard input and output. Save, Save As, undo, redo, revert and unsaved-document recovery use VS Code’s document commands.
+
+To build the VS Code package from source, run `npm ci` and `npm run package` in `src/RptStudio.VSCode`.
 
 ## Edit in Visual Studio on Windows
 

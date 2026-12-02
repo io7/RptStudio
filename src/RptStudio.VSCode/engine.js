@@ -1,0 +1,41 @@
+'use strict';
+const {spawn} = require('node:child_process');
+const path = require('node:path');
+const MAX_FILE = 16 * 1024 * 1024;
+function run(command, file, request, token) {
+  if (file.length > MAX_FILE) throw new Error('Choose a report of 16 MiB or less.');
+  if (token?.isCancellationRequested) throw new Error('Report operation cancelled.');
+  const json = request === undefined ? undefined : Buffer.from(JSON.stringify(request));
+  if (json && json.length > 8 * 1024 * 1024) throw new Error('Report edits exceed the 8 MiB request limit.');
+  return new Promise((resolve, reject) => {
+    const child = spawn('dotnet', [path.join(__dirname, 'engine', 'RptStudio.EditorHost.dll'), command, '--web'],
+      {cwd: __dirname, windowsHide: true, shell: false, stdio: ['pipe', 'pipe', 'pipe']});
+    const chunks = [];
+    let bytes = 0, error = '', failure;
+    function stop(message) { failure = new Error(message); child.kill(); }
+    const timer = setTimeout(() => stop('The report engine timed out.'), 60000);
+    const cancellation = token?.onCancellationRequested(() => stop('Report operation cancelled.'));
+    child.on('error', err => { failure = new Error(err.code === 'ENOENT' ? 'Install the .NET 10 runtime and make dotnet available on PATH.' : err.message); });
+    child.stdin.on('error', err => { if (err.code !== 'EPIPE') stop(err.message); });
+    child.stdout.on('data', chunk => {
+      bytes += chunk.length;
+      if (bytes > (command === 'save-design' ? MAX_FILE : 64 * 1024 * 1024)) stop('Report output exceeds the supported size.');
+      else chunks.push(chunk);
+    });
+    child.stderr.on('data', chunk => { if (error.length < 4096) error += chunk.toString('utf8').slice(0, 4096 - error.length); });
+    child.on('close', code => {
+      clearTimeout(timer); cancellation?.dispose();
+      if (failure || code !== 0) return reject(failure ?? new Error(error.trim() || 'The report engine could not process this file.'));
+      try {
+        const data = Buffer.concat(chunks);
+        resolve(command === 'save-design' ? data : JSON.parse(data.toString('utf8')));
+      } catch (err) { reject(err); }
+    });
+    if (json) {
+      const length = Buffer.alloc(4); length.writeUInt32LE(json.length);
+      child.stdin.write(length); child.stdin.write(json);
+    }
+    child.stdin.end(file);
+  });
+}
+module.exports = {run, MAX_FILE};

@@ -1,4 +1,3 @@
-using RptStudio.VisualStudio;
 using Xunit;
 
 namespace RptStudio.Tests;

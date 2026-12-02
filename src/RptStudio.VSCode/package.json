@@ -1,0 +1,65 @@
+{
+  "name": "rptstudio",
+  "displayName": "RptStudio",
+  "description": "Open and edit Crystal Reports templates with the local .NET 10 report engine.",
+  "version": "0.2.0",
+  "publisher": "io7",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/io7/RptStudio.git",
+    "directory": "src/RptStudio.VSCode"
+  },
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Visualization",
+    "Other"
+  ],
+  "main": "./extension.js",
+  "extensionKind": [
+    "workspace"
+  ],
+  "capabilities": {
+    "virtualWorkspaces": false,
+    "untrustedWorkspaces": {
+      "supported": true
+    }
+  },
+  "contributes": {
+    "customEditors": [
+      {
+        "viewType": "rptstudio.design",
+        "displayName": "RptStudio Report Designer",
+        "selector": [
+          {
+            "filenamePattern": "*.rpt"
+          },
+          {
+            "filenamePattern": "*.RPT"
+          }
+        ],
+        "priority": "default"
+      }
+    ],
+    "configurationDefaults": {
+      "workbench.editorAssociations": {
+        "*.rpt": "rptstudio.design",
+        "*.RPT": "rptstudio.design"
+      }
+    }
+  },
+  "scripts": {
+    "build": "node scripts/build.cjs",
+    "vscode:prepublish": "npm run build",
+    "package": "vsce package --no-dependencies --out ../../artifacts/rptstudio-vscode.vsix",
+    "test": "node --test test/document.test.cjs",
+    "test:desktop": "node test/desktop.cjs"
+  },
+  "devDependencies": {
+    "@vscode/test-electron": "3.1.0",
+    "@vscode/vsce": "4.1.1",
+    "playwright-core": "1.65.2"
+  }
+}

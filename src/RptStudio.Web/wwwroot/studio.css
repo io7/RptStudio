@@ -112,3 +112,7 @@ select { border: 1px solid #bbc6d6; background: white; color: var(--ink); border
 dialog { max-width: 90vw; max-height: 80vh; border: 1px solid #bbc6d6; }
 dialog table { border-collapse: collapse; margin-bottom: 1rem; }
 dialog th, dialog td { border: 1px solid #bbc6d6; padding: .3rem .65rem; }
+
+.vscode-editor .appbar { display: none; }
+.vscode-editor { color-scheme: light; }
+.vscode-editor .document-bar { padding-block: 9px; }

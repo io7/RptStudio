@@ -1,0 +1,132 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises'), path = require('node:path'), os = require('node:os'), net = require('node:net');
+const {spawn} = require('node:child_process');
+const {chromium} = require('playwright-core');
+const {downloadAndUnzipVSCode,runVSCodeCommand} = require('@vscode/test-electron');
+const {run} = require('../engine');
+const {Report} = require('../document');
+const root = path.resolve(__dirname, '../../..');
+const version = '1.149.0';
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function until(action, description, timeout = 60000) {
+  const end = Date.now() + timeout; let last;
+  while (Date.now() < end) {
+    try { const value = await action(); if (value) return value; } catch (err) { last = err; }
+    await delay(180);
+  }
+  throw new Error(description + (last ? ' — ' + last.message : ''));
+}
+async function withWorkbench(input, check) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'rptstudio-workbench-'));
+  let child, browser;
+  try {
+    const executable = await downloadAndUnzipVSCode({version});
+    const profile = path.join(dir,'profile'), extensions = path.join(dir,'extensions');
+    const workspace = path.join(dir, 'workspace');
+    await fs.mkdir(workspace);
+    const report = path.join(workspace,path.basename(input));
+    await fs.copyFile(input, report);
+    await fs.mkdir(path.join(profile,'User'), {recursive:true});
+    await fs.writeFile(path.join(profile,'User','settings.json'),JSON.stringify({
+      'workbench.startupEditor':'none','workbench.tips.enabled':false,'telemetry.telemetryLevel':'off',
+      'update.mode':'none','extensions.autoCheckUpdates':false,'extensions.autoUpdate':false,
+      'chat.disableAIFeatures':true,'extensions.ignoreRecommendations':true,'workbench.enableExperiments':false,
+      'workbench.editor.enablePreview':false,'window.dialogStyle':'custom','files.simpleDialog.enable':true
+    }));
+    const common = ['--user-data-dir='+profile,'--extensions-dir='+extensions];
+    await runVSCodeCommand([...common,'--install-extension',path.join(root,'artifacts/rptstudio-vscode.vsix'),'--force'],{version,reuseMachineInstall:true});
+    const server = net.createServer(); await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+    const port = server.address().port; await new Promise(resolve=>server.close(resolve));
+    child = spawn(executable,[...common,'--new-window','--disable-gpu','--proxy-server=http://127.0.0.1:9','--disable-workspace-trust','--skip-welcome','--skip-release-notes',
+      '--disable-updates','--no-sandbox','--remote-debugging-address=127.0.0.1','--remote-debugging-port='+port,workspace],
+      {stdio:'ignore',windowsHide:true, env:{...process.env,HTTPS_PROXY:'http://127.0.0.1:9',HTTP_PROXY:'http://127.0.0.1:9',NO_PROXY:'localhost,127.0.0.1'}});
+    const endpoint = 'http://127.0.0.1:'+port;
+    await until(async()=>{ if(child.exitCode!==null)throw new Error('Desktop exited with '+child.exitCode);return (await fetch(endpoint+'/json/version')).ok;},'VS Code did not open its test endpoint');
+    browser = await chromium.connectOverCDP(endpoint);
+    const page = await until(()=>browser.contexts()[0]?.pages().find(p=>p.url().includes('workbench')), 'VS Code workbench did not load');
+    let choosing = false;
+    const editor = async name => until(async()=>{
+      for(const frame of page.frames()) if(await frame.locator('#filename').textContent({timeout:120}).catch(()=>null)===name) return frame;
+      // A freshly installed extension can register after VS Code has already opened a binary tab.
+      const binary = page.getByText(/The file is not displayed in the text editor/);
+      if (!choosing && await binary.isVisible()) {
+        choosing = true;
+        try {
+          await palette('View: Reopen Editor With...');
+          await page.locator('.quick-input-widget:visible').getByText('RptStudio Report Designer',{exact:true}).click({timeout:6000});
+        } finally { choosing = false; }
+      }
+    },'Report designer did not display '+name).catch(async err=>{
+      const views = await Promise.all(page.frames().map(async f=>[f.name(), f.url().split('?')[0].slice(0,110),
+        await f.locator('#filename,#notice').allTextContents().catch(()=>[])]));
+      const prompts = (await page.locator('body').innerText()).split('\n').filter(s=>/trust|binary|open with|extension|editor|welcome|error|publish|reload|report/i.test(s)).slice(-28);
+      throw new Error(err.message+' '+JSON.stringify({views,prompts}));
+    });
+    const palette = async command => {
+      await page.keyboard.press('F1');
+      const input = page.locator('.quick-input-widget input').first();
+      await input.fill('>'+command);
+      const choice = page.locator('.quick-input-widget:visible .monaco-list-row').filter({
+        has: page.getByText(command, {exact:true})
+      }).first();
+      await choice.click({timeout:6000});
+    };
+    const openFile = async file => {
+      const name = path.basename(file);
+      await page.locator('.explorer-folders-view').getByText(name, {exact:true}).dblclick();
+      return editor(name);
+    };
+    await page.locator('.monaco-workbench').waitFor();
+    await openFile(report);
+    await check({page,editor,palette,report,dir,openFile});
+  } finally {
+    if(browser) await browser.close().catch(()=>{});
+    if(child && child.exitCode === null) {
+      child.kill(); await Promise.race([new Promise(r=>child.once('exit',r)),delay(4000)]);
+    }
+    await fs.rm(dir,{force:true,recursive:true,maxRetries:8,retryDelay:250});
+  }
+}
+async function smoke() {
+  const sample = path.join(root,'samples','ReportCustomer.rpt');
+  await withWorkbench(sample, async ({page,editor,palette,report,openFile,dir}) => {
+    let view = await editor(path.basename(report));
+    const caption = view.getByLabel('Label text');
+    assert.equal(await caption.inputValue(),'Customers List');
+    await caption.fill('Edited in VS Code');
+    await view.locator('#filename').click();
+    const mod = process.platform==='darwin'?'Meta':'Control';
+    await page.keyboard.press(mod+'+s');
+    const readHeading = async file => (await run('inspect',await fs.readFile(file))).sections.flatMap(s=>s.objects).find(o=>o.name==='Text1').text;
+    await until(async()=>await readHeading(report)==='Edited in VS Code','Ctrl+S did not save the binary template');
+    await palette('Undo');
+    await until(async()=>await caption.inputValue()==='Customers List','Workbench undo did not restore the original caption');
+    await palette('Redo');
+    await until(async()=>await caption.inputValue()==='Edited in VS Code','Workbench redo did not restore the edit');
+    await page.keyboard.press(mod+'+w');
+    await until(()=>!page.frames().some(f=>f===view),'The editor did not close');
+    view=await openFile(report);
+    assert.equal(await view.getByLabel('Label text').inputValue(),'Edited in VS Code');
+    await view.getByLabel('Label text').fill('Separate VS Code copy');
+    await view.locator('#filename').click();
+    const uri = {fsPath:report};
+    const other = await Report.open(uri);
+    const heading = other.layout.sections.flatMap(s=>s.objects).find(o=>o.name==='Text1');
+    other.change([{group:'labels', id:heading.id, value:'Saved by the other editor'}], other.epoch);
+    await other.save(uri, true);
+    await page.keyboard.press(mod+'+s');
+    await page.locator('.notifications-toasts').getByText(/report changed on disk/i).first().waitFor();
+    assert.equal(await readHeading(report), 'Saved by the other editor');
+    await view.locator('#filename').click();
+    await page.keyboard.press(mod+'+Shift+s');
+    const destination = path.join(path.dirname(report), 'Edited copy.rpt');
+    const saveAs = page.locator('.quick-input-widget:visible input').first();
+    await saveAs.fill(destination);
+    await saveAs.press('Enter');
+    await until(async()=>await readHeading(destination)==='Separate VS Code copy','Save As did not write the separate report');
+    assert.equal(await readHeading(report),'Saved by the other editor');
+    console.log('Installed VSIX saved, reopened, reported a concurrent edit and recovered the unsaved edit with Save As.');
+  });
+}
+module.exports = {withWorkbench,until};
+if (require.main===module) smoke().catch(err=>{console.error(err);process.exitCode=1;});

@@ -1,0 +1,40 @@
+name: VS Code editor
+on:
+  pull_request:
+  push:
+    branches: ['release/**', 'feature/vscode-*']
+permissions:
+  contents: read
+jobs:
+  extension:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: src/RptStudio.VSCode
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: src/RptStudio.VSCode/package-lock.json
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run package
+      - run: npm test
+      - if: runner.os == 'Linux'
+        run: xvfb-run -a npm run test:desktop
+      - if: runner.os == 'Windows'
+        run: npm run test:desktop
+      - if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: RptStudio-VSCode
+          path: artifacts/rptstudio-vscode.vsix
+          if-no-files-found: error
