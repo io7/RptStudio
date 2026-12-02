@@ -26,7 +26,7 @@
   </ItemGroup>
   <ItemGroup Condition="'$(BuildVsix)' == 'true'">
     <Content Include="$(EnginePayload)\RptStudio.EditorHost.exe" Link="Engine\RptStudio.EditorHost.exe" IncludeInVSIX="true" />
-    <Content Include="../../LICENSE" Link="LICENSE.txt" IncludeInVSIX="true" />
+    <Content Include="$(EnginePayload)\LICENSE.txt" Link="LICENSE.txt" IncludeInVSIX="true" />
     <Content Include="../../THIRD-PARTY-NOTICES.md" Link="THIRD-PARTY-NOTICES.md" IncludeInVSIX="true" />
   </ItemGroup>
   <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />

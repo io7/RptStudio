@@ -10,6 +10,7 @@ if (!$msbuild) { throw 'Install Visual Studio or Build Tools with MSBuild.' }
 
 & dotnet publish "$root/src/RptStudio.EditorHost" -c $Configuration -r win-x64 --self-contained false -o $engine -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None
 if ($LASTEXITCODE) { throw 'Could not publish the .NET 10 report engine.' }
+Copy-Item "$root/LICENSE" "$engine/LICENSE.txt" -Force
 
 & $msbuild "$project/RptStudio.VisualStudio.csproj" -restore '-t:Build;CreateVsixContainer' "-p:Configuration=$Configuration" -p:BuildVsix=true "-p:EnginePayload=$engine" -p:DeployExtension=false -v:minimal
 if ($LASTEXITCODE) { throw 'Could not build the Visual Studio extension.' }
