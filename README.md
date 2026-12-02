@@ -51,12 +51,21 @@ The designer reads the fixed-key compressed `Contents` format used by the sample
 | Lines and boxes | Change the stored position and size in twips (1,440 per inch). For a shape spanning sections, the designer draws the whole shape and allows horizontal changes while preserving its endpoints in both sections. |
 | Cross-tabs | Inspect row groups, column groups, summaries and individual cells. Edit static cell captions, grid lines and grand-total settings. |
 | Embedded subreports | Select a placement and choose **Open subreport**, or use the report selector. Edit the embedded design and save the parent file. The inspector lists parent-field links. |
+| Pictures, OLE objects and BLOB fields | Move and resize the placement. The designer displays a stored BMP, GIF, JPEG or PNG presentation and shows a BLOB field's binding. |
+| Charts | Inspect the saved chart family, subtype and axis labels. Change the chart title and placement. The template canvas shows the title. |
+| Geographic maps | Inspect the geographic field, edit the title and move or resize the map frame. |
+
+Select a control with a uniform font to change its family, point size, bold, italic, underline or strikethrough. Font sizes are stored in twentieths of a point. Mixed-format text retains its original runs.
+
+**Preview a row…** evaluates field values and the stored **Suppress** formulas on controls and sections. For the fictional product catalog under `tests/fixtures/meridian`, enter `{"product.is_hazardous":"1"}` to see its hazard label. Change the value to `"0"` to hide it. The preview accepts Crystal and Basic formula syntax, named formulas, local row fields and parameter values prefixed with `?`. A condition that needs unavailable data or print context produces a diagnostic and uses the stored visibility setting.
 
 **Preview with JSON data…** calculates a cross-tab from local rows. In Visual Studio, paste JSON rows or open a JSON file, then choose **Calculate preview**. Use the field names shown in the inspector. For a grid grouped by team and date with a sum of hours, example rows are `[{"Team":"A","Date":"2026-01-05","Hours":3},{"Team":"A","Date":"2026-01-20","Hours":5}]`. A monthly column groups both entries in January and displays 8. The preview supports one selected measure, up to 5,000 rows and 4,096 cells. The designer uses the template’s stored grid geometry for its cells.
 
-Static text accepts one line of up to 2,048 BMP characters. Embedded fields and mixed runs retain their original content. The file limit is 16 MiB, with up to 32 MiB of expanded design per stream and 64 MiB across the document. This is a template designer. Database execution, general Crystal formula evaluation and print pagination are outside its current scope.
+Static text accepts one line of up to 2,048 BMP characters. Embedded fields and mixed runs retain their original content. The file limit is 16 MiB, with up to 32 MiB of expanded design per stream and 64 MiB across the document. Database execution, chart plotting, map geography, cross-row evaluation and print pagination are outside the template preview's current scope.
 
 Each save starts from the original file and rewrites only the design streams with edits. A save without changes produces a byte-identical copy.
+
+Pre-Unicode MFC archives, including the tested Crystal Reports 8.5 format, open in a read-only view that lists their declared control classes. Save As preserves the original bytes. Rendering the legacy sections and converting them to a newer format remain open work.
 
 ## Use the .NET library
 
@@ -85,6 +94,10 @@ dotnet test RptStudio.slnx -c Release --no-build
 ```
 
 The tests reopen saved files, compare the other compound-file streams, and check the bytes of untouched report records. They cover embedded reports with duplicate object names, field rebinding and geometry, independent cross-tab totals, monthly grouping, static text edits, opaque streams and repeat saves.
+
+The component gallery exercises 16 chart families, pictures, an OLE presentation, a BLOB and a geographic map. Regenerate it with `dotnet run --file tools/Generate-ComponentGallery.cs -- tests/fixtures/ComponentGallery.rpt`. The installed VS Code tests also save fonts, reopen them, and check conditional visibility with both input rows from the product catalog.
+
+To rebuild the embedded formula interpreter, install the Rust 1.94.1 toolchain with the `wasm32-unknown-unknown` target, then run `bash tools/build-formulas.sh`. A regular .NET build uses the embedded copy.
 
 For an independent format check, we opened the edited sample with `rpt-rs` 0.4.0 and compared its full report model before and after. Only the edited strings differed. Its PDF renderer printed both updated labels. Compatibility with the SAP desktop designer still needs a vendor round-trip test.
 

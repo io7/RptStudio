@@ -1,0 +1,20 @@
+[package]
+name = "rptstudio-formulas"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+rpt-formula = { git = "https://github.com/MrSrsen/rpt-rs", rev = "3f5beb51dd34d36c4a4326280d25f473b44889d1" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
+strip = true

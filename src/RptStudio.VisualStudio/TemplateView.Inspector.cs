@@ -22,6 +22,7 @@ internal sealed partial class TemplateView
 
     private void BuildInspector(StackPanel inspector)
     {
+        BuildFontSelector(inspector);
         openSubreport.Margin = new Thickness(0, 4, 0, 0);
         AutomationProperties.SetAutomationId(openSubreport, "RptStudioOpenSubreport");
         openSubreport.Click += (_, _) =>
@@ -121,6 +122,7 @@ internal sealed partial class TemplateView
 
     private void UpdateInspector(TemplateObject? obj)
     {
+        ShowFont(obj);
         previewTable.Visibility = previewPanel.Visibility = Visibility.Collapsed;
         previewError.Text = "";
         label.Visibility = caption.Visibility = obj?.Editable == true ? Visibility.Visible : Visibility.Collapsed;

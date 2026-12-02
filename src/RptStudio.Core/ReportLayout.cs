@@ -17,18 +17,30 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     public string? SubreportId { get; init; }
     public string? Detail { get; init; }
     public CrossTabDefinition? CrossTab { get; init; }
+    public ChartDefinition? Chart { get; init; }
+    public string? PictureId { get; init; }
+    public ReportFont? Font { get; init; }
+    public bool Suppressed { get; init; }
+    public string? SuppressFormula { get; init; }
     public LayoutStroke? Stroke { get; init; }
 }
 
-public sealed record LayoutStroke(string? Color, int Twips, bool Rising, int? EndSection, int EndBottom);
-public sealed record LayoutSection(string Name, int HeightTwips, bool Suppressed, IReadOnlyList<LayoutObject> Objects);
+public sealed record LayoutStroke(string? Color, int Twips, bool Rising, int? EndSection, int EndBottom, int Style = 1);
+public sealed record LayoutSection(string Name, int HeightTwips, bool Suppressed, IReadOnlyList<LayoutObject> Objects)
+{
+    public string? SuppressFormula { get; init; }
+}
 public sealed record LayoutBinding(string Source, string Type);
 public sealed record LayoutSubreport(string Id, string Name, ReportLayout Layout);
 
 public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> Sections)
 {
+    public LegacyArchive? LegacyArchive { get; init; }
     public IReadOnlyList<LayoutBinding> Bindings { get; init; } = [];
     public IReadOnlyList<LayoutSubreport> Subreports { get; init; } = [];
+    public IReadOnlyDictionary<string, PictureResource> Pictures { get; init; } = new Dictionary<string, PictureResource>();
+    public IReadOnlyDictionary<string, ReportFormula> Formulas { get; init; } = new Dictionary<string, ReportFormula>();
+    internal IReadOnlySet<string> BasicConditions { get; init; } = new HashSet<string>();
 
     internal static ReportLayout From(ReportDefinition report, ReportDefinitionPart part)
     {
@@ -50,6 +62,10 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
         var used = new HashSet<ControlRecord>();
         var children = new Dictionary<int, LayoutSubreport>();
         var gridCells = part.Controls.Where(c => c.GridId is not null).ToLookup(c => c.GridId);
+        var graphics = part.Controls.Where(c => c.Kind is "Chart" or "Picture" or "BLOB field" or "Map").ToLookup(c => c.Section);
+        var graphicPositions = graphics.SelectMany(group => group)
+            .ToLookup(c => (c.Section, c.Kind, c.Bounds.Left, c.Bounds.Top));
+        var graphicSources = new Dictionary<ControlRecord, ReportObject>();
 
         IEnumerable<LayoutObject> Describe(ReportObject obj, int sectionIndex)
         {
@@ -57,9 +73,23 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             {
                 TextObject t => ("Text", t.Text), FieldObject f => ("Field", "{" + f.FieldName + "}"),
                 LineObject => ("Line", ""), BoxObject => ("Box", ""), SubreportObject s => ("Subreport", s.SubreportName),
-                ImageObject => ("Image", obj.Name), ChartObject => ("Chart", obj.Name),
+                ImageObject image => (image.Source == ImageSourceKind.Database ? "BLOB field" : "Picture", obj.Name),
+                ChartObject => ("Chart", obj.Name),
                 CrossTabObject => ("Cross-tab", obj.Name), _ => ("Object", obj.Name)
             };
+            // The shared parser can report a BLOB placement with zero size and no
+            // name. Its native wrapper carries the field and the correct dimensions.
+            if (obj is ChartObject or ImageObject)
+            {
+                var placed = graphicPositions[(sectionIndex, kind, obj.Bounds.Left, obj.Bounds.Top)].ToArray();
+                if (placed.Length != 0)
+                {
+                    var matching = placed.Where(c => c.Name == obj.Name).ToArray();
+                    if (matching.Length == 1) graphicSources[matching[0]] = obj;
+                    else if (placed.Length == 1) graphicSources[placed[0]] = obj;
+                    yield break;
+                }
+            }
             var candidates = available[(sectionIndex, kind, obj.Bounds)].AsEnumerable();
             if (obj is TextObject) candidates = candidates.Concat(available[(sectionIndex, "Field heading", obj.Bounds)]);
             var matches = candidates.Where(c => !used.Contains(c) && c.Name == obj.Name).Take(2).ToArray();
@@ -71,14 +101,18 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             string name = obj.Name;
             if (name.Length == 0 && matches.Length > 1 && candidates.Select(c => c.Name).Distinct().Take(2).Count() == 1)
                 name = matches[0].Name;
-            var display = Make(control, name, kind, text, obj.Bounds, obj.Format);
+            var display = Make(control, name, kind, text, obj.Bounds, obj.Format) with {
+                Suppressed = obj.SuppressOverride == true, SuppressFormula = obj.SuppressFormula };
             if (control is { BindingTailAt: >= 0, Reference: { } source } && bindingTypes.TryGetValue(source, out var type))
                 display = display with { BindingType = type };
             if (obj is ShapeObject shape)
             {
                 int tail = Array.IndexOf(sections, shape.EndSection);
-                display = display with { Stroke = new(obj.Format.BorderColor, obj.Format.BorderWidthTwips,
-                    control?.Rising ?? false, tail < 0 ? null : tail, shape.EndBottomTwips),
+                var f = obj.Format;
+                int style = new[] {f.BorderLeft, f.BorderRight, f.BorderTop, f.BorderBottom}.Max();
+                bool hasBorder = control is not null && part.Records.FindIndex(control.Start, control.End - control.Start, r => r.Tag == 237) >= 0;
+                display = display with { Stroke = new(f.BorderColor, f.BorderWidthTwips,
+                    control?.Rising ?? false, tail < 0 ? null : tail, shape.EndBottomTwips, hasBorder ? style : 1),
                     VerticalBoundsReadOnly = tail >= 0,
                     Detail = tail >= 0 ? "This shape ends in another section. Its vertical endpoints are fixed." : null };
             }
@@ -108,14 +142,56 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             else yield return display;
         }
 
+        LayoutObject Graphic(ControlRecord c)
+        {
+            string? imageId = c.Embedding?.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var picture = c.Embedding is int index ? part.Pictures.GetValueOrDefault(index) : null;
+            var text = c.Chart?.Title ?? c.Label?.Text ?? (c.Kind == "BLOB field" ? "{" + c.Reference + "}" : c.Name);
+            var result = Make(c, c.Name, c.Kind, text, c.Bounds, new ObjectFormat());
+            var parsed = graphicSources.GetValueOrDefault(c);
+            return result with { Chart = c.Chart, PictureId = imageId, Kind = picture?.IsOle == true ? "OLE object" : c.Kind,
+                SuppressFormula = parsed?.SuppressFormula, Suppressed = parsed?.SuppressOverride == true,
+                Detail = c.Kind switch
+                {
+                    "Chart" when c.Chart is { } chart => string.Join("\n", new[] { chart.Family + " chart", chart.Subtitle,
+                        chart.CategoryAxis, chart.ValueAxis }.Where(s => s.Length > 0)),
+                    "Map" => c.Reference == null ? null : "Geographic field: " + c.Reference,
+                    "Picture" when picture?.DataUrl == null => "No supported cached picture.",
+                    "BLOB field" => "Image supplied by the database field.", _ => null
+                } };
+        }
+
+        var positions = part.Controls.ToDictionary(c => c.Id, c => c.Start);
+        LayoutObject[] SectionObjects(Section section)
+        {
+            int number = fileOrder[section];
+            var items = section.Objects.SelectMany(obj => Describe(obj, number)).ToList();
+            // Some chart families and maps have no object in the general-purpose reader.
+            // Insert each native placement at its original drawing order.
+            foreach (var control in graphics[number].Where(c => !used.Contains(c)))
+            {
+                int next = items.FindIndex(o => positions.GetValueOrDefault(o.Id, -1) > control.Start);
+                items.Insert(next < 0 ? items.Count : next, Graphic(control));
+            }
+            return items.ToArray();
+        }
+
         var bands = sections.Select(section => new LayoutSection(section.Type switch
         {
             SectionType.ReportHeader => "Report header", SectionType.PageHeader => "Page header",
             SectionType.GroupHeader => $"Group header {section.GroupLevel}", SectionType.GroupFooter => $"Group footer {section.GroupLevel}",
             SectionType.ReportFooter => "Report footer", SectionType.PageFooter => "Page footer", _ => section.Type.ToString()
-        }, section.HeightTwips, section.Suppress, section.Objects.SelectMany(obj => Describe(obj, fileOrder[section])).ToArray())).ToArray();
+        }, section.HeightTwips, section.Suppress, SectionObjects(section)) { SuppressFormula = section.SuppressFormula }).ToArray();
         var page = report.Page;
+        var nativeFormulas = StoredFormula.Read(part.Records).ToArray();
+        var byName = nativeFormulas.ToLookup(f => f.Name, StringComparer.OrdinalIgnoreCase);
         return new(page.WidthTwips - page.LeftMarginTwips - page.RightMarginTwips, bands) { Subreports = children.Values.ToArray(),
+            Pictures = part.Pictures.ToDictionary(p => p.Key.ToString(System.Globalization.CultureInfo.InvariantCulture), p => p.Value),
+            BasicConditions = nativeFormulas.GroupBy(f => f.Formula.Text).Where(g => g.All(f => f.Formula.Basic))
+                .Select(g => g.Key).ToHashSet(StringComparer.Ordinal),
+            Formulas = report.Fields.OfType<FormulaField>().GroupBy(f => f.Name.TrimStart('@'), StringComparer.OrdinalIgnoreCase)
+                .Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => byName[g.Key].FirstOrDefault(f => f.Formula.Text == g.First().FormulaText)?.Formula
+                    ?? new ReportFormula(g.First().FormulaText, g.First().Syntax == FormulaSyntax.Basic), StringComparer.OrdinalIgnoreCase),
             Bindings = bands.SelectMany(s => s.Objects).Where(o => o.BindingType != null)
                 .Select(o => new LayoutBinding(o.Binding!, o.BindingType!)).Distinct().ToArray() };
     }
@@ -124,7 +200,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
         new(c?.Name ?? name, c?.Kind ?? kind, text, c?.Label is { } run && run.Text == text,
             bounds, f.FontName, f.FontSize, f.Bold, f.Italic, f.Underline, f.ForeColor, f.BackColor, f.HAlign.ToString())
         {
-            Id = c?.Id ?? "", GridId = c?.GridId, Binding = c?.Reference,
+            Id = c?.Id ?? "", GridId = c?.GridId, Binding = c?.Reference, Font = c?.UniformFont,
             CanSetBounds = c is not null && c.Kind != "Cross-tab" && c.GridId is null
         };
 }

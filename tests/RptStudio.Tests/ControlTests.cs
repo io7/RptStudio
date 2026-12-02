@@ -8,7 +8,7 @@ using Xunit;
 
 namespace RptStudio.Tests;
 
-public sealed class ControlTests
+public sealed partial class ControlTests
 {
     [Fact]
     public void ParentAndChildWithIdenticalNamesSaveIndependentlyAndKeepTheOtherStreams()
@@ -196,7 +196,7 @@ public sealed class ControlTests
 
     // Build the additional design records from scratch around the project's MIT sample.
     // The child deliberately reuses the sample's object names to exercise scoped edits.
-    private static byte[] Fixture(bool duplicateRule = false)
+    internal static byte[] Fixture(bool duplicateRule = false, bool includeGraphics = false)
     {
         var sample = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "ReportCustomer.rpt"));
         using var file = new MemoryStream();
@@ -211,7 +211,8 @@ public sealed class ControlTests
             int countAt = section.StreamOffset + 8 + 8 + 6;
             byte mask = 141 ^ 140;
             var count = section.ParseChildren().First(r => r.Tag == 140).ReadInt16BE(6);
-            var length = U16(count + (duplicateRule ? 6 : 5));
+            var graphics = includeGraphics ? GraphicRecords(root) : [];
+            var length = U16(count + (duplicateRule ? 6 : 5) + graphics.Length);
             payload[countAt] = (byte)(length[0] ^ mask); payload[countAt+1] = (byte)(length[1] ^ mask);
             int at = records.First(r => r.Tag == 142).StreamOffset;
             byte[] place(int x,int y) => Frame(190, [..U16(x), ..U16(y)]);
@@ -229,10 +230,11 @@ public sealed class ControlTests
                 ..Frame(210),..Frame(229,[..Str("Work.Team"),0,0,1,0]),..Frame(230),..Frame(211),
                 ..Frame(167,text("")),..place(100,700),..run("Total"),..Frame(168),
                 ..Frame(161,Frame(159,[..header("",500,200),..Str("Sum of Work.Hours"),..new byte[15]])),..place(800,700),..Frame(162),..Frame(186)];
-            byte[] modified = [..payload.AsSpan(0,at),..controls,..payload.AsSpan(at)];
+            byte[] modified = [..payload.AsSpan(0,at),..controls,..graphics.SelectMany(item => item),..payload.AsSpan(at)];
             var encoded = ContentsCodec.Encode(modified,envelope);
             contents.SetLength(encoded.Length); contents.Position=0; contents.Write(encoded);
             var child=root.CreateStorage("Subdocument 7");
+            child.CreationTime = child.ModifiedTime = DateTime.FromFileTimeUtc(0);
             using (var childContents=child.CreateStream("Contents")) childContents.Write(envelope);
             using var opaque=child.CreateStream("Opaque"); opaque.WriteByte(123);
         }

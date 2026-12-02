@@ -119,7 +119,7 @@ EndGlobal
     $startTab.Activate()
     Wait-For { $ide.ActiveDocument.FullName -eq $anchor } 'initial document' | Out-Null
     $condition = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::AutomationIdProperty), 'RptStudioLabelText'
-    function Find-Label([string]$expected) {
+    function Find-EditorControls($query) {
         $process.Refresh()
         $handles = @([RptStudioTestAutomation]::DocumentWindows($process))
         foreach ($value in @($ide.MainWindow.HWnd, $ide.ActiveWindow.HWnd, $process.MainWindowHandle)) {
@@ -127,11 +127,24 @@ EndGlobal
         }
         foreach ($handle in $handles | Where-Object { $_ -ne [IntPtr]::Zero } | Select-Object -Unique) {
             $window = [Windows.Automation.AutomationElement]::FromHandle($handle)
-            foreach ($box in $window.FindAll([Windows.Automation.TreeScope]::Descendants, $condition)) {
-                $field = $box.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
-                if (!$PSBoundParameters.ContainsKey('expected') -or $field.Current.Value -ceq $expected) { return $field }
-            }
+            foreach ($box in $window.FindAll([Windows.Automation.TreeScope]::Descendants, $query)) { $box }
         }
+    }
+    function Find-Label([string]$expected) {
+        foreach ($box in Find-EditorControls $condition) {
+            $field = $box.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+            if (!$PSBoundParameters.ContainsKey('expected') -or $field.Current.Value -ceq $expected) { return $field }
+        }
+    }
+    function Editor-Control([string]$id) {
+        $query = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::AutomationIdProperty), $id
+        Wait-For { Find-EditorControls $query | Select-Object -First 1 } $id
+    }
+    function Set-EditorValue([string]$id, [string]$value) {
+        (Editor-Control $id).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($value)
+    }
+    function Invoke-EditorButton([string]$id) {
+        (Editor-Control $id).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
     }
     function Open-Report([string]$path, [switch]$designer) {
         if ($designer) {
@@ -142,7 +155,7 @@ EndGlobal
         $tab.Activate()
         Wait-For { $ide.ActiveDocument.FullName -eq $path } 'active report document' | Out-Null
     }
-    function Assert-PersistedHeading([string]$path, [string]$expected) {
+    function Read-Report([string]$path) {
         $bytes = [IO.File]::ReadAllBytes($path)
         if ($bytes.Length -lt 8 -or [BitConverter]::ToString($bytes, 0, 8) -ne 'D0-CF-11-E0-A1-B1-1A-E1') {
             throw "Unexpected compound file header after saving $($bytes.Length) bytes: $([BitConverter]::ToString($bytes,0,[Math]::Min(8,$bytes.Length)))"
@@ -160,7 +173,10 @@ EndGlobal
         $json = $reader.StandardOutput.ReadToEndAsync()
         $reader.WaitForExit()
         if ($reader.ExitCode) { throw "The engine could not reopen $path." }
-        $layout = $json.Result | ConvertFrom-Json
+        $json.Result | ConvertFrom-Json
+    }
+    function Assert-PersistedHeading([string]$path, [string]$expected) {
+        $layout = Read-Report $path
         $heading = $layout.Sections.Objects | Where-Object Name -eq 'Text1'
         if ($heading.Text -cne $expected) { throw "Saved Text1 was '$($heading.Text)'. Expected '$expected'." }
     }
@@ -187,7 +203,49 @@ EndGlobal
     $ide.ActiveDocument.Close(2)
     Open-Report $report -Designer
     Assert-PersistedHeading $ide.ActiveDocument.FullName 'Edited in Visual Studio'
-    Write-Host "Verified Visual Studio $($ide.Version): open, edit, dirty state, Save, Save As, close and reopen."
+    $ide.ActiveDocument.Close(2)
+    $gallery = Join-Path $temp 'Gallery.rpt'
+    Copy-Item "$root/tests/fixtures/ComponentGallery.rpt" $gallery
+    Open-Report $gallery -Designer
+    $initial = Read-Report $gallery
+    foreach ($control in $initial.Sections.Objects | Where-Object { $_.Id -and !$_.GridId }) {
+        $node = Editor-Control ('RptStudioObject' + $control.Id)
+        $node.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        if ($control.Kind -in @('Chart','Map')) {
+            $title = Wait-For { Find-Label $control.Text } "stored title for $($control.Name)"
+            $title.SetValue('Revised ' + $control.Name)
+        }
+        if ($control.Name -eq 'Text1') {
+            Set-EditorValue 'RptStudioFontFamily' 'Courier New'
+            Set-EditorValue 'RptStudioFontPoints' '14'
+            Invoke-EditorButton 'RptStudioApplyFont'
+        }
+    }
+    $ide.ExecuteCommand('File.SaveSelectedItems')
+    Wait-For { $ide.ActiveDocument.Saved } 'saved component gallery' | Out-Null
+    $ide.ActiveDocument.Close(2)
+    Open-Report $gallery -Designer
+    $saved = Read-Report $gallery
+    $drawings = @($saved.Sections.Objects | Where-Object { $_.Kind -in @('Chart','Map') })
+    if ($drawings.Count -ne 17) { throw 'Missing drawing after saving and reopening.' }
+    foreach ($drawing in $drawings) {
+        if ($drawing.Text -cne ('Revised ' + $drawing.Name)) { throw "Lost title for $($drawing.Name)." }
+    }
+    $font = ($saved.Sections.Objects | Where-Object Name -eq 'Text1').Font
+    if ($font.Family -cne 'Courier New' -or $font.Size -ne 14) { throw 'The saved native font differs.' }
+
+    $ide.ActiveDocument.Close(2)
+    $catalog = Join-Path $temp 'Catalog.rpt'
+    Copy-Item "$root/tests/fixtures/meridian/ProductCatalog.rpt" $catalog
+    Open-Report $catalog -Designer
+    $item = (Read-Report $catalog).Sections.Objects | Where-Object Name -eq 'Text9'
+    (Editor-Control 'RptStudioRowPreview').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    foreach ($entry in @(@('1','Visible in row preview'), @('0','Suppressed in row preview'))) {
+        Set-EditorValue 'RptStudioRowInput' ('{"product.is_hazardous":"' + $entry[0] + '"}')
+        Invoke-EditorButton 'RptStudioCalculateRow'
+        Wait-For { (Editor-Control ('RptStudioObject' + $item.Id)).Current.ItemStatus -eq $entry[1] } $entry[1] | Out-Null
+    }
+    Write-Host "Verified Visual Studio $($ide.Version) saved and reopened the gallery and evaluated both product-catalog rows."
 } catch {
     Write-Host "Smoke test failed at line $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)"
     if ($process) { $process.Refresh(); Write-Host "Window title: $($process.MainWindowTitle)" }

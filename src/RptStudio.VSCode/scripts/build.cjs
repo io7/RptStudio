@@ -13,3 +13,4 @@ fs.copyFileSync(path.join(dir, 'webview.js'), path.join(media, 'host.js'));
 for (const name of ['LICENSE', 'THIRD-PARTY-NOTICES.md']) fs.copyFileSync(path.join(root, name), path.join(dir, name));
 execFileSync('dotnet', ['publish', path.join(root, 'src/RptStudio.EditorHost'), '-c', 'Release',
   '--self-contained', 'false', '-p:UseAppHost=false', '-p:DebugType=None', '-o', path.join(dir, 'engine')], {stdio: 'inherit'});
+fs.copyFileSync(path.join(root, 'src/RptStudio.Formulas/THIRD-PARTY-LICENSES.txt'), path.join(dir, 'engine/THIRD-PARTY-LICENSES.txt'));

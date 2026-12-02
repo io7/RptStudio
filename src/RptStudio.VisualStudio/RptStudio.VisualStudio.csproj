@@ -28,6 +28,7 @@
     <Content Include="$(EnginePayload)\RptStudio.EditorHost.exe" Link="Engine\RptStudio.EditorHost.exe" IncludeInVSIX="true" />
     <Content Include="$(EnginePayload)\LICENSE.txt" Link="LICENSE.txt" IncludeInVSIX="true" />
     <Content Include="../../THIRD-PARTY-NOTICES.md" Link="THIRD-PARTY-NOTICES.md" IncludeInVSIX="true" />
+    <Content Include="../RptStudio.Formulas/THIRD-PARTY-LICENSES.txt" Link="Engine\THIRD-PARTY-LICENSES.txt" IncludeInVSIX="true" />
   </ItemGroup>
   <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
   <!-- The VS packaging targets capture the .NET SDK's evaluated intermediate and output paths. -->

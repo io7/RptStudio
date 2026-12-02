@@ -55,7 +55,7 @@
     "vscode:prepublish": "npm run build",
     "package": "vsce package --no-dependencies --out ../../artifacts/rptstudio-vscode.vsix",
     "test": "node --test test/document.test.cjs",
-    "test:desktop": "node test/desktop.cjs"
+    "test:desktop": "node test/desktop.cjs && node test/components.cjs"
   },
   "devDependencies": {
     "@vscode/test-electron": "3.1.0",

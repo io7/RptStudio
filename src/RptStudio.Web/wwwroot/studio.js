@@ -7,10 +7,10 @@ const element = (tag, text, className) => {
   return node;
 };
 
-let file, layout, selected, busy = false, preview = false;
-const bindings = new Map(), labels = new Map(), boxes = new Map(), grids = new Map(), docs = new Map();
-const editCount = () => bindings.size + labels.size + boxes.size + grids.size;
-const design = () => ({bindings: Object.fromEntries(bindings), labels: Object.fromEntries(labels), bounds: Object.fromEntries(boxes), grids: Object.fromEntries(grids)});
+let file, layout, selected, rowPreview, busy = false, preview = false;
+const bindings = new Map(), labels = new Map(), boxes = new Map(), grids = new Map(), fonts = new Map(), docs = new Map();
+const editCount = () => bindings.size + labels.size + boxes.size + grids.size + fonts.size;
+const design = () => ({bindings: Object.fromEntries(bindings), labels: Object.fromEntries(labels), bounds: Object.fromEntries(boxes), grids: Object.fromEntries(grids), fonts: Object.fromEntries(fonts)});
 const boundsOf = obj => boxes.get(obj.id) ?? obj.bounds;
 const canvasItems = new Map();
 const outlineItems = new Map();
@@ -33,7 +33,8 @@ function updateActions() {
   byId("workspace").inert = busy;
   const changes = editCount() === 1 ? "1 change" : editCount() + " changes";
   if (editorHost && layout) editorHost.changed(design());
-  if (layout) byId("summary").textContent = layout.sections.length + " sections · "
+  if (layout?.legacyArchive) byId("summary").textContent = "Legacy Crystal report · Read-only";
+  else if (layout) byId("summary").textContent = layout.sections.length + " sections · "
     + objectList.length + " objects" + (editCount() ? " · " + changes : "");
 }
 
@@ -71,9 +72,10 @@ async function read(input) {
 }
 
 function setDocument(input, model, selectId, scope = "", changes = {}) {
+  delete byId("row-preview").dataset.row;
   file = input;
-  bindings.clear(); labels.clear(); boxes.clear(); grids.clear(); docs.clear();
-  for (const [key, map] of Object.entries({labels, bounds:boxes, grids, bindings}))
+  bindings.clear(); labels.clear(); boxes.clear(); grids.clear(); fonts.clear(); docs.clear();
+  for (const [key, map] of Object.entries({labels, bounds:boxes, grids, bindings, fonts}))
     for (const [id, value] of Object.entries(changes[key] ?? {})) map.set(id, value);
   const picker = byId("scope"); picker.replaceChildren();
   function add(id, name, page) {
@@ -88,8 +90,10 @@ function setDocument(input, model, selectId, scope = "", changes = {}) {
   showScope(docs.has(scope) ? scope : "", selectId);
 }
 function showScope(id, selectId) {
+  rowPreview = undefined;
   byId("scope").value = id;
   layout = docs.get(id);
+  for (const mode of ["design","preview","row-preview"]) byId(mode).disabled = !!layout.legacyArchive;
   renderReport();
   select(objectList.find(obj => obj.id === selectId) ?? objectList.find(obj => obj.editable) ?? objectList[0]);
   updateActions();
@@ -126,6 +130,7 @@ window.addEventListener("beforeunload", event => {
 });
 
 function setMode(isPreview) {
+  if (!isPreview) rowPreview = undefined;
   preview = isPreview;
   byId("design").setAttribute("aria-pressed", String(!preview));
   byId("preview").setAttribute("aria-pressed", String(preview));
@@ -137,7 +142,33 @@ function setMode(isPreview) {
   }
 }
 byId("design").onclick = () => setMode(false);
-byId("preview").onclick = () => setMode(true);
+byId("preview").onclick = () => { rowPreview = undefined; setMode(true); notify(); };
+byId("row-preview").onclick = () => {
+  const dialog = element("dialog"), heading = element("h2","Preview a row"), input = element("textarea"), label = element("label","JSON row");
+  input.rows = 7; input.cols = 50; input.maxLength = 256 * 1024; input.value = byId("row-preview").dataset.row || "{}";
+  label.append(input);
+  const hint = element("p",'Use report field names, such as {"Orders.Amount": 20, "?ShowPrices": true}.');
+  const apply = element("button","Calculate row"), cancel = element("button","Cancel"), error = element("p");
+  cancel.onclick = () => dialog.close();
+  apply.onclick = async () => {
+    const scope = byId("scope").value, active = layout;
+    apply.disabled = true;
+    try {
+      const data = input.value;
+      const result = editorHost ? await editorHost.row(scope,data)
+        : await (await post("/api/preview-row", file, design(), {id:scope,data})).json();
+      if (layout === active) {
+        byId("row-preview").dataset.row = data;
+        rowPreview = result; setMode(true);
+        notify(result.diagnostics.join("\n"), result.diagnostics.length > 0);
+      }
+      dialog.close();
+    } catch (e) { error.textContent = e.message; } finally { apply.disabled = false; }
+  };
+  dialog.append(heading, hint, label, error, apply, cancel);
+  dialog.onclose = () => dialog.remove();
+  document.body.append(dialog); dialog.showModal(); input.focus();
+};
 byId("zoom").onchange = sizeSheet;
 byId("object-picker").onchange = e => select(objectList[Number(e.target.value)], true);
 
@@ -159,6 +190,12 @@ function renderReport() {
   tree.replaceChildren(); sheet.replaceChildren(); picker.replaceChildren();
   canvasItems.clear(); outlineItems.clear(); sectionsByObject.clear();
   objectList.length = 0;
+  if (layout.legacyArchive) {
+    sheet.style.width = "460px";
+    sheet.append(element("h3", "Legacy Crystal report"), element("p", "This pre-Unicode archive opens for inspection. Saving a copy preserves its original format."));
+    for (const name of layout.legacyArchive.declaredControls) tree.append(element("div", name));
+    return;
+  }
   const width = clamp(layout.widthTwips / 15, 240, 4800);
   sheet.style.width = (width + 48) + "px";
   const ruler = element("div", undefined, "ruler");
@@ -177,18 +214,20 @@ function renderReport() {
     options.label = section.name;
     picker.append(options);
     const band = element("div", undefined, "band");
-    if (!preview || !section.suppressed) {
+    const evaluated = rowPreview?.sections[sectionIndex];
+    const hidden = evaluated?.hidden ?? section.suppressed;
+    if (!preview || !hidden) {
       sheet.append(element("h3", section.name + (section.suppressed ? " (suppressed)" : ""), "bandname"), band);
     }
     const height = Math.max(section.heightTwips, ...section.objects.map(obj => {
       const bounds = boundsOf(obj);
       return bounds.top + (obj.stroke?.endSection > sectionIndex ? 0 : bounds.height);
     }));
-    const bandHeight = preview && section.suppressed ? 0 : clamp(height / 15, preview ? 0 : 12, 6000);
+    const bandHeight = preview && hidden ? 0 : clamp(height / 15, preview ? 0 : 12, 6000);
     band.style.height = bandHeight + "px";
     bands.push(band);
     starts.push(starts[sectionIndex] + bandHeight);
-    for (const obj of section.objects) {
+    for (const [objectIndex, obj] of section.objects.entries()) {
       const index = objectList.push(obj) - 1;
       sectionsByObject.set(obj, section.name);
       const entry = element("button", outlineText(obj));
@@ -201,7 +240,9 @@ function renderReport() {
       const option = element("option", objectLabel(obj));
       option.value = index;
       options.append(option);
-      const item = element(preview ? "span" : "button", currentText(obj), "item " + obj.kind.toLowerCase().replaceAll(" ", "-"));
+      const value = evaluated?.objects[objectIndex];
+      const item = element(preview ? "span" : "button", value?.text ?? currentText(obj), "item " + obj.kind.toLowerCase().replaceAll(" ", "-"));
+      const show = !preview || !(value?.hidden ?? obj.suppressed);
       if (!preview) {
         item.type = "button";
         item.setAttribute("aria-label", "Select " + (obj.name || obj.kind));
@@ -218,18 +259,32 @@ function renderReport() {
         textDecoration: obj.underline ? "underline" : "none", textAlign: obj.alignment.toLowerCase()
       });
       if (obj.color) item.style.color = obj.color;
+      const font = fonts.get(obj.id) ?? obj.font;
+      if (font) {
+        item.style.fontFamily = font.family;
+        item.style.fontSize = font.size + "pt";
+        item.style.fontWeight = font.bold ? "bold" : "normal";
+        item.style.fontStyle = font.italic ? "italic" : "normal";
+        item.style.textDecoration = [font.underline && "underline", font.strikeout && "line-through"].filter(Boolean).join(" ") || "none";
+      }
       if (obj.background) item.style.backgroundColor = obj.background;
       if (obj.gridId) {
         const host = section.objects.find(o => o.id === obj.gridId);
         item.classList.toggle("grid-cell", !!(grids.get(obj.gridId) ?? host?.crossTab?.options)?.showGrid);
         entry.classList.add("cell-entry");
       }
-      if (obj.stroke?.endSection > sectionIndex && obj.stroke.endSection < layout.sections.length)
+      if (show && (!preview || !hidden) && obj.stroke?.endSection > sectionIndex && obj.stroke.endSection < layout.sections.length)
         spanning.push({item, obj, box:b, first:sectionIndex});
       else if (obj.stroke) paintShape(item, obj, b);
+      if (obj.pictureId != null && layout.pictures[obj.pictureId]?.dataUrl) {
+        const picture = element("img");
+        picture.alt = obj.name || "Embedded picture";
+        picture.src = layout.pictures[obj.pictureId].dataUrl;
+        item.replaceChildren(picture);
+      }
       item.title = (obj.name || obj.kind) + (currentText(obj) ? " · " + currentText(obj) : "");
       canvasItems.set(obj, item);
-      band.append(item);
+      if (show) band.append(item);
     }
   }
   // Draw a clipped portion in each section so the rule never paints over a section title.
@@ -265,7 +320,11 @@ function paintShape(item, obj, b) {
     shape.setAttribute("x1","0"); shape.setAttribute("x2", b.width ? "100%" : "0");
     shape.setAttribute("y1", stroke.rising ? "100%" : "0"); shape.setAttribute("y2", !stroke.rising && b.height ? "100%" : "0");
   }
-  shape.setAttribute("stroke", stroke.color || "black"); shape.setAttribute("stroke-width", Math.max(0.65, stroke.twips/15));
+  const width = Math.max(0.65, stroke.twips/15);
+  shape.setAttribute("stroke", stroke.style === 0 ? "none" : stroke.color || "black");
+  shape.setAttribute("stroke-width", width);
+  if (stroke.style === 3) shape.setAttribute("stroke-dasharray", (4 * width) + " " + (2 * width));
+  if (stroke.style === 4) shape.setAttribute("stroke-dasharray", width + " " + (2 * width));
   svg.append(shape); item.replaceChildren(svg); item.classList.add("drawn-shape");
 }
 
@@ -302,6 +361,34 @@ function addGridInspector(obj, properties) {
   properties.append(panel, choose, button);
 }
 
+function addFontInspector(obj, properties) {
+  const font = fonts.get(obj.id) ?? obj.font;
+  const panel = element("fieldset", undefined, "font-settings");
+  panel.append(element("legend", "Font"));
+  const family = element("input"), choices = element("datalist"), size = element("input");
+  choices.id = "report-fonts";
+  const families = new Set(["Arial", "Calibri", "Cambria", "Courier New", "Georgia", "Segoe UI", "Tahoma", "Times New Roman", "Verdana", font.family]);
+  for (const section of layout.sections) for (const object of section.objects) if (object.fontName) families.add(object.fontName);
+  for (const name of [...families].sort()) { const option = element("option"); option.value = name; choices.append(option); }
+  family.setAttribute("list", choices.id); family.maxLength = 128; family.value = font.family;
+  size.type = "number"; size.min = 1; size.max = 255; size.step = .05; size.value = font.size;
+  const add = (name, input) => { const label = element("label", name); label.append(input); panel.append(label); };
+  add("Font family", family); panel.append(choices); add("Size in points", size);
+  const styles = {};
+  for (const [key, name] of Object.entries({bold:"Bold", italic:"Italic", underline:"Underline", strikeout:"Strikethrough"})) {
+    const input = element("input"); input.type = "checkbox"; input.checked = font[key]; styles[key] = input; add(name,input);
+  }
+  const apply = element("button","Apply font");
+  apply.onclick = () => {
+    if (!family.value.trim() || !size.value || !size.reportValidity()) return;
+    const next = {family:family.value.trim(), size:Number(size.value)};
+    for (const [key, input] of Object.entries(styles)) next[key] = input.checked;
+    if (Object.keys(next).every(k=>next[k]===obj.font[k])) fonts.delete(obj.id); else fonts.set(obj.id,next);
+    renderReport(); select(obj); updateActions();
+  };
+  panel.append(apply); properties.append(panel);
+}
+
 function select(obj, scrollTo = false) {
   selected = obj;
   for (const [key, button] of outlineItems) button.setAttribute("aria-current", String(key === obj));
@@ -310,7 +397,10 @@ function select(obj, scrollTo = false) {
   if (scrollTo && obj) canvasItems.get(obj)?.scrollIntoView({ block: "nearest", inline: "nearest" });
   const properties = byId("properties");
   properties.replaceChildren();
-  if (!obj) { properties.append(element("p", "This report has no visible objects.")); return; }
+  if (!obj) {
+    properties.append(element("p", layout.legacyArchive ? "The outline lists control classes declared by the archive. Editing and upgrading this layout are unavailable." : "This report has no visible objects."));
+    return;
+  }
   properties.append(element("h3", obj.name || obj.kind), element("p", sectionsByObject.get(obj) + " · " + obj.kind));
   if (obj.binding) properties.append(element("p", obj.binding));
   if (obj.bindingType) {
@@ -326,15 +416,18 @@ function select(obj, scrollTo = false) {
     properties.append(choices);
   }
   if (obj.detail) properties.append(element("p", obj.detail, "binding-detail"));
+  if (obj.suppressFormula) properties.append(element("p", "Suppress when " + obj.suppressFormula, "binding-detail"));
   if (obj.subreportId) {
     const open = element("button", "Open subreport"); open.onclick = () => showScope(obj.subreportId); properties.append(open);
   }
   if (obj.crossTab) addGridInspector(obj, properties);
+  if (obj.font) addFontInspector(obj, properties);
   if (obj.editable) {
-    const label = element("label", "Label text"), input = element("input");
+    const isTitle = obj.kind === "Chart" || obj.kind === "Map";
+    const label = element("label", isTitle ? obj.kind + " title" : "Label text"), input = element("input");
     label.htmlFor = input.id = "label-text";
     input.type = "text"; input.maxLength = 2048; input.value = currentText(obj);
-    const reset = element("button", "Revert label", "revert");
+    const reset = element("button", isTitle ? "Revert title" : "Revert label", "revert");
     reset.type = "button";
     reset.disabled = !labels.has(obj.id);
     const change = () => {

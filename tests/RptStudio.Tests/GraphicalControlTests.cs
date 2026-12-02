@@ -1,0 +1,130 @@
+using OpenMcdf;
+using RptStudio.Core;
+using Xunit;
+
+namespace RptStudio.Tests;
+
+public sealed partial class ControlTests
+{
+    private static readonly string[] ChartFamilies = ["Bar", "Line", "Area", "Pie", "Doughnut", "3D riser",
+        "3D surface", "Scatter", "Radar", "Bubble", "Stock", "Numeric axis", "Gauge", "Gantt", "Funnel", "Histogram"];
+
+    public static byte[] CreateGallery() => Fixture(includeGraphics: true);
+
+    // The public desktop-test gallery uses the same native records as the focused tests.
+    // Each drawing has a distinct placement, including styles whose subtype takes two bytes.
+    private static byte[][] GraphicRecords(Storage root)
+    {
+        var records = new List<byte[]>();
+        byte[] GraphicHeader(string name) => Frame(174, [..Frame(158, [..I32(1800), ..I32(640), ..new byte[8], ..Str(name)]), ..new byte[4]]);
+        byte[] Position(int index) => Frame(190, [..U16(100 + index % 4 * 2000), ..U16(1100 + index / 4 * 720)]);
+        for (int style = 0; style < ChartFamilies.Length; style++)
+        {
+            int subtype = style * 10;
+            byte[] ordinal = subtype < 128 ? [(byte)subtype] : [(byte)(128 | subtype >> 8), (byte)subtype];
+            byte[] titles = new[] { ChartFamilies[style] + " example", "", "", "", "", "Category", "Value", "" }.SelectMany(Str).ToArray();
+            records.Add([..Frame(180, Frame(179, GraphicHeader("Chart" + style))), ..Position(style),
+                ..Frame(289, [(byte)style, ..ordinal, ..titles, ..new byte[40]]), ..Frame(181)]);
+        }
+        records.Add([..Frame(182, Frame(179, GraphicHeader("RegionMap"))), ..Position(16),
+            ..Frame(281, [..Str("Customer.Region"), 0, 0, 0]), ..Frame(283, [0, 0, ..Str("Customers by region"), ..new byte[17]]), ..Frame(183)]);
+        records.Add([..Frame(177, [..GraphicHeader("CustomerPhoto"), ..Str("Customer.Photo"), ..new byte[16]]), ..Position(17), ..Frame(178)]);
+        // An original 2x1, 24-bit bitmap with one red pixel and one green pixel.
+        byte[] bmp = [0x42,0x4d,62,0,0,0,0,0,0,0,54,0,0,0,40,0,0,0,2,0,0,0,1,0,0,0,1,0,24,0,
+            0,0,0,0,8,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,255,0,255,0,0,0];
+        for (int i = 0; i < 2; i++)
+        {
+            int number = 8 + i;
+            var storage = root.CreateStorage("Embedding " + number);
+            storage.CreationTime = storage.ModifiedTime = DateTime.FromFileTimeUtc(0);
+            var type = new Guid(i == 0 ? "00000316-0000-0000-c000-000000000046" : "00020820-0000-0000-c000-000000000046");
+            if (i == 1) storage.CLSID = type;
+            using (var data = storage.CreateStream("CONTENTS")) data.Write(bmp);
+            using (var info = storage.CreateStream("\u0001CompObj"))
+            {
+                info.Write(new byte[12]);
+                info.Write((i == 0 ? type : Guid.Empty).ToByteArray());
+            }
+            string name = i == 0 ? "Logo" : "EmbeddedSheet";
+            records.Add([..Frame(175, GraphicHeader(name)), ..Position(18+i), ..Frame(189, I32(number)), ..Frame(176)]);
+        }
+        using var opaque = root.CreateStream("Uninterpreted");
+        opaque.Write("FWS"u8);
+        return records.ToArray();
+    }
+
+    [Fact]
+    public void SavingAnotherControlPreservesOpaqueEmbeddedContent()
+    {
+        var doc = ReportDocument.Open(CreateGallery());
+        var item = All(doc.Layout).Single(o => o.Name == "Text1");
+        var saved = doc.SaveDesign(new() { Labels = { [item.Id] = "Edited" } });
+        using var compound = RootStorage.Open(new MemoryStream(saved));
+        using var stream = compound.OpenStream("Uninterpreted");
+        byte[] opaque = new byte[stream.Length];
+        stream.ReadExactly(opaque);
+        Assert.Equal("FWS"u8.ToArray(), opaque);
+    }
+
+    public static TheoryData<int, string> Styles
+    {
+        get
+        {
+            var styles = new TheoryData<int, string>();
+            for (int i = 0; i < ChartFamilies.Length; i++) styles.Add(i, ChartFamilies[i]);
+            return styles;
+        }
+    }
+
+    [Theory, MemberData(nameof(Styles))]
+    public void ChartStyleTitleAndPlacementSurviveIndependentEdits(int code, string family)
+    {
+        byte[] bytes = Fixture(includeGraphics: true);
+        var report = ReportDocument.Open(bytes);
+        var chart = All(report.Layout).Single(c => c.Name == "Chart" + code);
+        Assert.Equal(family, chart.Chart!.Family);
+        Assert.Equal(code * 10, chart.Chart.Subtype);
+        Assert.Equal("Category", chart.Chart.CategoryAxis);
+        Assert.Equal("Value", chart.Chart.ValueAxis);
+        Assert.True(chart.Editable);
+        var changes = new DesignChanges();
+        changes.Labels[chart.Id] = "Révisé " + code;
+        changes.Bounds[chart.Id] = chart.Bounds with { Width = 1950 };
+        var copy = ReportDocument.Open(report.SaveDesign(changes));
+        var saved = All(copy.Layout).Single(c => c.Id == chart.Id);
+        Assert.Equal(chart.Chart with { Title = changes.Labels[chart.Id] }, saved.Chart);
+        Assert.Equal(changes.Bounds[chart.Id], saved.Bounds);
+        Assert.Equal(bytes, report.SaveDesign(new()));
+    }
+
+    [Theory]
+    [InlineData("Picture", "Logo")]
+    [InlineData("OLE object", "EmbeddedSheet")]
+    [InlineData("Map", "RegionMap")]
+    [InlineData("BLOB field", "CustomerPhoto")]
+    public void DrawingRetainsItsSourceWhenMoved(string kind, string name)
+    {
+        var report = ReportDocument.Open(Fixture(includeGraphics: true));
+        var item = All(report.Layout).Single(o => o.Kind == kind);
+        Assert.Equal(name, item.Name);
+        var changes = new DesignChanges();
+        changes.Bounds[item.Id] = item.Bounds with { Left = 150, Height = 700 };
+        if (kind == "Map")
+        {
+            Assert.Equal("Customer.Region", item.Binding);
+            changes.Labels[item.Id] = "Region totals";
+        }
+        if (kind == "BLOB field") Assert.Equal("Customer.Photo", item.Binding);
+        if (item.PictureId is { } picture)
+        {
+            Assert.StartsWith("data:image/bmp;base64,Qk0", report.Layout.Pictures[picture].DataUrl);
+            Assert.Equal(kind == "OLE object", report.Layout.Pictures[picture].IsOle);
+        }
+        var reopened = ReportDocument.Open(report.SaveDesign(changes));
+        var after = All(reopened.Layout).Single(o => o.Id == item.Id);
+        Assert.Equal(changes.Bounds[item.Id], after.Bounds);
+        Assert.Equal(item.Binding, after.Binding);
+        Assert.Equal(kind == "Map" ? "Region totals" : item.Text, after.Text);
+        Assert.Equal(report.Layout.Pictures, reopened.Layout.Pictures);
+    }
+}

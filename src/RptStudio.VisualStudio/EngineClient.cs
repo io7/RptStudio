@@ -20,6 +20,8 @@ internal static class EngineClient
 
     public static async Task<PreviewTable> PreviewAsync(byte[] report, string id, string json) =>
         Deserialize<PreviewTable>(await RunAsync(report, "preview-grid", Serialize(new PreviewRequest { Id = id, Data = json })).ConfigureAwait(false));
+    public static async Task<TemplateRow> PreviewRowAsync(byte[] report, string scope, string json) =>
+        Deserialize<TemplateRow>(await RunAsync(report, "preview-row", Serialize(new PreviewRequest { Id = scope, Data = json })).ConfigureAwait(false));
 
     private static byte[] Serialize<T>(T data)
     {
@@ -32,7 +34,8 @@ internal static class EngineClient
     private static T Deserialize<T>(byte[] data)
     {
         using var json = new MemoryStream(data);
-        return (T)new DataContractJsonSerializer(typeof(T)).ReadObject(json);
+        var settings = new DataContractJsonSerializerSettings { UseSimpleDictionaryFormat = true };
+        return (T)new DataContractJsonSerializer(typeof(T), settings).ReadObject(json);
     }
 
     private static async Task<byte[]> RunAsync(byte[] report, string command, byte[]? request)
@@ -94,10 +97,18 @@ internal static class EngineClient
 [DataContract]
 internal sealed class TemplateLayout
 {
+    [DataMember] public TemplateArchive? LegacyArchive { get; set; }
     [DataMember] public TemplateBinding[] Bindings { get; set; } = Array.Empty<TemplateBinding>();
     [DataMember] public TemplateSubreport[] Subreports { get; set; } = Array.Empty<TemplateSubreport>();
     [DataMember] public int WidthTwips { get; set; }
+    [DataMember] public Dictionary<string, TemplatePicture> Pictures { get; set; } = new();
     [DataMember] public TemplateSection[] Sections { get; set; } = Array.Empty<TemplateSection>();
+}
+
+[DataContract]
+internal sealed class TemplateArchive
+{
+    [DataMember] public string[] DeclaredControls { get; set; } = Array.Empty<string>();
 }
 
 [DataContract]
@@ -118,11 +129,14 @@ internal sealed class TemplateObject
     [DataMember] public string? BindingType { get; set; }
     [DataMember] public string? Binding { get; set; }
     [DataMember] public string? Detail { get; set; }
+    [DataMember] public string? SuppressFormula { get; set; }
     [DataMember] public string? SubreportId { get; set; }
     [DataMember] public bool CanSetBounds { get; set; }
     [DataMember] public bool VerticalBoundsReadOnly { get; set; }
     [DataMember] public TemplateGrid? CrossTab { get; set; }
     [DataMember] public TemplateStroke? Stroke { get; set; }
+    [DataMember] public string? PictureId { get; set; }
+    [DataMember] public TemplateFont? Font { get; set; }
     [DataMember] public string Kind { get; set; } = "";
     [DataMember] public string Text { get; set; } = "";
     [DataMember] public bool Editable { get; set; }
@@ -173,11 +187,32 @@ internal sealed class GridSettings
 [DataContract]
 internal sealed class TemplateStroke
 {
+    [DataMember] public int Style { get; set; }
     [DataMember] public string? Color { get; set; }
     [DataMember] public int Twips { get; set; }
     [DataMember] public bool Rising { get; set; }
     [DataMember] public int? EndSection { get; set; }
     [DataMember] public int EndBottom { get; set; }
+}
+
+[DataContract]
+internal sealed class TemplatePicture
+{
+    [DataMember] public string? DataUrl { get; set; }
+}
+
+[DataContract]
+internal sealed class TemplateFont
+{
+    [DataMember] public string Family { get; set; } = "";
+    [DataMember] public double Size { get; set; }
+    [DataMember] public bool Bold { get; set; }
+    [DataMember] public bool Italic { get; set; }
+    [DataMember] public bool Underline { get; set; }
+    [DataMember] public bool Strikeout { get; set; }
+
+    public bool SameAs(TemplateFont other) => string.Equals(Family, other.Family, StringComparison.Ordinal)
+        && Size == other.Size && Bold == other.Bold && Italic == other.Italic && Underline == other.Underline && Strikeout == other.Strikeout;
 }
 
 [DataContract]
@@ -187,7 +222,8 @@ internal sealed class TemplateChanges
     [DataMember] public Dictionary<string, string> Bindings { get; } = new(StringComparer.Ordinal);
     [DataMember] public Dictionary<string, TemplateBounds> Bounds { get; } = new(StringComparer.Ordinal);
     [DataMember] public Dictionary<string, GridSettings> Grids { get; } = new(StringComparer.Ordinal);
-    public int Count => Bindings.Count + Labels.Count + Bounds.Count + Grids.Count;
+    [DataMember] public Dictionary<string, TemplateFont> Fonts { get; } = new(StringComparer.Ordinal);
+    public int Count => Bindings.Count + Labels.Count + Bounds.Count + Grids.Count + Fonts.Count;
 }
 
 [DataContract]
@@ -202,6 +238,25 @@ internal sealed class PreviewTable
 {
     [DataMember] public string[] Headers { get; set; } = Array.Empty<string>();
     [DataMember] public string[][] Rows { get; set; } = Array.Empty<string[]>();
+}
+
+[DataContract]
+internal sealed class TemplateRow
+{
+    [DataMember] public RowSection[] Sections { get; set; } = Array.Empty<RowSection>();
+    [DataMember] public string[] Diagnostics { get; set; } = Array.Empty<string>();
+}
+[DataContract]
+internal sealed class RowSection
+{
+    [DataMember] public bool Hidden { get; set; }
+    [DataMember] public RowValue[] Objects { get; set; } = Array.Empty<RowValue>();
+}
+[DataContract]
+internal sealed class RowValue
+{
+    [DataMember] public bool Hidden { get; set; }
+    [DataMember] public string? Text { get; set; }
 }
 
 [DataContract]

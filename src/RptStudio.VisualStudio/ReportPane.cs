@@ -22,7 +22,7 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
     internal ReportPane(IServiceProvider site) : base(site)
     {
         this.site = site;
-        Content = surface = new TemplateView(QueryEdit, NotifyDirty, PreviewGridAsync);
+        Content = surface = new TemplateView(QueryEdit, NotifyDirty, PreviewGridAsync, PreviewRowAsync);
     }
 
     private async Task<PreviewTable> PreviewGridAsync(string id, string json)
@@ -30,6 +30,13 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
         var edits = surface.Changes();
         byte[] bytes = edits.Count == 0 ? original : await EngineClient.SaveAsync(original, edits).ConfigureAwait(false);
         return await EngineClient.PreviewAsync(bytes, id, json).ConfigureAwait(false);
+    }
+
+    private async Task<TemplateRow> PreviewRowAsync(string scope, string json)
+    {
+        var edits = surface.Changes();
+        byte[] bytes = edits.Count == 0 ? original : await EngineClient.SaveAsync(original, edits).ConfigureAwait(false);
+        return await EngineClient.PreviewRowAsync(bytes, scope, json).ConfigureAwait(false);
     }
 
     private bool QueryEdit()

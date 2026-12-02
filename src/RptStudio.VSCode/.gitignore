@@ -1,6 +1,6 @@
 node_modules/
 engine/
 media/
-.vscode-test/
+.vscode-test
 LICENSE
 THIRD-PARTY-NOTICES.md

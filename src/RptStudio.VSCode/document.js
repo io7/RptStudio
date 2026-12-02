@@ -3,7 +3,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const {createHash, randomUUID} = require('node:crypto');
 const {run, MAX_FILE} = require('./engine');
-const groups = ['labels', 'bindings', 'bounds', 'grids'];
+const groups = ['labels', 'bindings', 'bounds', 'grids', 'fonts'];
 const empty = () => Object.fromEntries(groups.map(g => [g, Object.create(null)]));
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 async function readReport(file) {
@@ -76,7 +76,7 @@ class Report {
       if (!patch || !groups.includes(patch.group) || !this.ids.has(patch.id)) throw new Error('Unknown report edit target.');
       const value = patch.value ?? null;
       if (value !== null && ((['labels','bindings'].includes(patch.group) && typeof value !== 'string') ||
-          (['grids','bounds'].includes(patch.group) && (typeof value !== 'object' || Array.isArray(value))))) throw new Error('Invalid report edit.');
+          (['grids','bounds','fonts'].includes(patch.group) && (typeof value !== 'object' || Array.isArray(value))))) throw new Error('Invalid report edit.');
       const previous = this.edits[patch.group][patch.id] ?? null;
       if (JSON.stringify(value) === JSON.stringify(previous)) continue;
       before.push({...patch, value: previous}); after.push({...patch, value});
@@ -116,9 +116,9 @@ class Report {
     const edits = structuredClone(this.edits);
     return this.serial(async () => Buffer.concat([Buffer.from('RPS1'), Buffer.from(this.expected, 'hex'), await this.materialize(edits, token)]));
   }
-  async preview(id, data) {
+  async preview(id, data, command = 'preview-grid') {
     const bytes = await this.materialize(structuredClone(this.edits));
-    return run('preview-grid', bytes, {id,data});
+    return run(command, bytes, {id,data});
   }
   dispose() { this.panel = undefined; }
 }

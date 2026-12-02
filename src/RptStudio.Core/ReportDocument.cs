@@ -10,6 +10,7 @@ public sealed class DesignChanges
     public Dictionary<string, string> Bindings { get; init; } = new(StringComparer.Ordinal);
     public Dictionary<string, ObjectBounds> Bounds { get; init; } = new(StringComparer.Ordinal);
     public Dictionary<string, CrossTabOptions> Grids { get; init; } = new(StringComparer.Ordinal);
+    public Dictionary<string, ReportFont> Fonts { get; init; } = new(StringComparer.Ordinal);
 }
 
 /// <summary>An in-memory Crystal report. Each save starts from the original compound file.</summary>
@@ -18,20 +19,33 @@ public sealed class ReportDocument
     public const int MaxFileSize = 16 * 1024 * 1024;
     public const int MaxLabelLength = 2048;
     private readonly byte[] original;
-    private readonly ReportDefinitionPart rootPart;
+    private readonly ReportDefinitionPart? rootPart;
     private readonly Dictionary<string, LayoutObject> controls;
     public ReportLayout Layout { get; }
 
-    private ReportDocument(byte[] bytes, ReportDefinitionPart part, ReportDefinition report)
+    private ReportDocument(byte[] bytes, ReportDefinitionPart? part, ReportLayout layout)
     {
         original = bytes;
         rootPart = part;
-        Layout = ReportLayout.From(report, part);
+        Layout = layout;
         controls = Objects(Layout).Where(o => o.Id.Length > 0).ToDictionary(o => o.Id, StringComparer.Ordinal);
     }
 
     private static IEnumerable<LayoutObject> Objects(ReportLayout layout) =>
         layout.Sections.SelectMany(s => s.Objects).Concat(layout.Subreports.SelectMany(s => Objects(s.Layout)));
+
+    public FormulaPreview PreviewRow(string scope, string data)
+    {
+        if (Layout.LegacyArchive != null) throw new ArgumentException("Row preview needs a decoded section layout.");
+        var layout = Layout;
+        string path = "";
+        foreach (var node in scope.Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            path += "/" + node;
+            layout = layout.Subreports.SingleOrDefault(s => s.Id == path)?.Layout ?? throw new ArgumentException("Unknown subreport.");
+        }
+        return FormulaEngine.Preview(layout, data);
+    }
 
     public static ReportDocument Open(ReadOnlySpan<byte> file)
     {
@@ -45,6 +59,8 @@ public sealed class ReportDocument
         {
             using var input = new MemoryStream(bytes, writable: false);
             using var source = RootStorage.Open(input);
+            if (LegacyArchive.Read(source) is { } legacy)
+                return new(bytes, null, new ReportLayout(0, []) { LegacyArchive = legacy });
             using var projection = RootStorage.Create(design, OpenMcdf.Version.V3, StorageModeFlags.LeaveOpen);
             int total = 0, count = 0;
             part = ReportDefinitionPart.Read(source, projection, "", 0, bytes.Length, ref total, ref count);
@@ -57,7 +73,7 @@ public sealed class ReportDocument
         var parsed = RptParser.Parse(design);
         if (!parsed.Success || parsed.Report is null || parsed.Report.Sections.Count == 0)
             throw new InvalidDataException("No supported report sections could be read.");
-        return new(bytes, part, parsed.Report);
+        return new(bytes, part, ReportLayout.From(parsed.Report, part));
     }
 
     public CrossTabPreview PreviewCrossTab(string id, string data, int measure = 0) =>
@@ -73,7 +89,8 @@ public sealed class ReportDocument
         foreach (var (name, value) in edits)
         {
             var matches = names[name].ToArray();
-            if (matches.Length != 1 || !matches[0].Editable) throw new ArgumentException($"'{name}' is not an editable static label.");
+            if (matches.Length != 1 || !matches[0].Editable || matches[0].Kind is not ("Text" or "Field heading"))
+                throw new ArgumentException($"'{name}' is not an editable static label.");
             changes.Labels.Add(matches[0].Id, value);
         }
         return SaveDesign(changes);
@@ -83,7 +100,7 @@ public sealed class ReportDocument
     public byte[] SaveDesign(DesignChanges changes)
     {
         ArgumentNullException.ThrowIfNull(changes);
-        if (changes.Bindings is null || changes.Labels is null || changes.Bounds is null || changes.Grids is null) throw new ArgumentException("Missing edit collection.");
+        if (changes.Bindings is null || changes.Labels is null || changes.Bounds is null || changes.Grids is null || changes.Fonts is null) throw new ArgumentException("Missing edit collection.");
         var edits = new DesignChanges();
         foreach (var (id, text) in changes.Labels)
         {
@@ -114,7 +131,14 @@ public sealed class ReportDocument
             if (grid is null || !controls.TryGetValue(id, out var obj) || obj.CrossTab is not { CanEditOptions: true }) throw new ArgumentException("Choose a supported cross-tab.");
             if (grid != obj.CrossTab.Options) edits.Grids.Add(id, grid);
         }
-        if (edits.Bindings.Count == 0 && edits.Labels.Count == 0 && edits.Bounds.Count == 0 && edits.Grids.Count == 0) return (byte[])original.Clone();
+        foreach (var (id, font) in changes.Fonts)
+        {
+            if (font is null || !controls.TryGetValue(id, out var obj) || obj.Font == null) throw new ArgumentException("Choose a control with a uniform native font.");
+            font.Validate();
+            if (font != obj.Font) edits.Fonts.Add(id, font);
+        }
+        if (edits.Bindings.Count == 0 && edits.Labels.Count == 0 && edits.Bounds.Count == 0 && edits.Grids.Count == 0 && edits.Fonts.Count == 0) return (byte[])original.Clone();
+        if (rootPart == null) throw new ArgumentException("This report's legacy archive is read-only.");
         using var output = new MemoryStream();
         output.Write(original);
         output.Position = 0;
