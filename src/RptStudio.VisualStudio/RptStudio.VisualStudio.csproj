@@ -1,4 +1,5 @@
-<Project Sdk="Microsoft.NET.Sdk">
+<Project>
+  <Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk" />
   <PropertyGroup>
     <TargetFramework>net48</TargetFramework>
     <LangVersion>latest</LangVersion>
@@ -28,5 +29,7 @@
     <Content Include="../../LICENSE" Link="LICENSE.txt" IncludeInVSIX="true" />
     <Content Include="../../THIRD-PARTY-NOTICES.md" Link="THIRD-PARTY-NOTICES.md" IncludeInVSIX="true" />
   </ItemGroup>
-  <Import Project="$(VSToolsPath)\vssdk\Microsoft.VsSDK.targets" Condition="'$(BuildVsix)' == 'true' and Exists('$(VSToolsPath)\vssdk\Microsoft.VsSDK.targets')" />
+  <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
+  <!-- The VS packaging targets capture the .NET SDK's evaluated intermediate and output paths. -->
+  <Import Project="$(VSToolsPath)\vssdk\Microsoft.VsSDK.targets" Condition="'$(BuildVsix)' == 'true'" />
 </Project>
