@@ -3,6 +3,7 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../Shared/EditorFile.cs" Link="EditorFile.cs" />
     <ProjectReference Include="../RptStudio.Core/RptStudio.Core.csproj" />
   </ItemGroup>
 </Project>
