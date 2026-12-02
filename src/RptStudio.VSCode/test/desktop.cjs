@@ -15,7 +15,7 @@ async function until(action, description, timeout = 60000) {
   }
   throw new Error(description + (last ? ' — ' + last.message : ''));
 }
-async function withWorkbench(input, check) {
+async function withWorkbench(input, check, fixtures = []) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'rptstudio-workbench-'));
   let child, browser;
   try {
@@ -24,7 +24,7 @@ async function withWorkbench(input, check) {
     const workspace = path.join(dir, 'workspace');
     await fs.mkdir(workspace);
     const report = path.join(workspace,path.basename(input));
-    await fs.copyFile(input, report);
+    for (const source of [input, ...fixtures]) await fs.copyFile(source, path.join(workspace, path.basename(source)));
     await fs.mkdir(path.join(profile,'User'), {recursive:true});
     await fs.writeFile(path.join(profile,'User','settings.json'),JSON.stringify({
       'workbench.startupEditor':'none','workbench.tips.enabled':false,'telemetry.telemetryLevel':'off',
@@ -33,7 +33,9 @@ async function withWorkbench(input, check) {
       'workbench.editor.enablePreview':false,'window.dialogStyle':'custom','files.simpleDialog.enable':true
     }));
     const common = ['--user-data-dir='+profile,'--extensions-dir='+extensions];
-    await runVSCodeCommand([...common,'--install-extension',path.join(root,'artifacts/rptstudio-vscode.vsix'),'--force'],{version,reuseMachineInstall:true});
+    await runVSCodeCommand([...common,'--install-extension',path.join(root,'artifacts/rptstudio-vscode.vsix'),'--force'],
+      {version,reuseMachineInstall:true,spawn:{timeout:90000}});
+    console.log('Installed the report designer in the disposable profile.');
     const server = net.createServer(); await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
     const port = server.address().port; await new Promise(resolve=>server.close(resolve));
     child = spawn(executable,[...common,'--new-window','--disable-gpu','--proxy-server=http://127.0.0.1:9','--disable-workspace-trust','--skip-welcome','--skip-release-notes',
@@ -41,8 +43,9 @@ async function withWorkbench(input, check) {
       {stdio:'ignore',windowsHide:true, env:{...process.env,HTTPS_PROXY:'http://127.0.0.1:9',HTTP_PROXY:'http://127.0.0.1:9',NO_PROXY:'localhost,127.0.0.1'}});
     const endpoint = 'http://127.0.0.1:'+port;
     await until(async()=>{ if(child.exitCode!==null)throw new Error('Desktop exited with '+child.exitCode);return (await fetch(endpoint+'/json/version')).ok;},'VS Code did not open its test endpoint');
-    browser = await chromium.connectOverCDP(endpoint);
+    browser = await chromium.connectOverCDP(endpoint, {timeout:20000});
     const page = await until(()=>browser.contexts()[0]?.pages().find(p=>p.url().includes('workbench')), 'VS Code workbench did not load');
+    page.setDefaultTimeout(20000);
     let choosing = false;
     const editor = async name => until(async()=>{
       for(const frame of page.frames()) if(await frame.locator('#filename').textContent({timeout:120}).catch(()=>null)===name) return frame;
@@ -72,6 +75,7 @@ async function withWorkbench(input, check) {
     };
     const openFile = async file => {
       const name = path.basename(file);
+      console.log('Opening ' + name);
       await page.locator('.explorer-folders-view').getByText(name, {exact:true}).dblclick();
       return editor(name);
     };
@@ -79,16 +83,18 @@ async function withWorkbench(input, check) {
     await openFile(report);
     await check({page,editor,palette,report,dir,openFile});
   } finally {
-    if(browser) await browser.close().catch(()=>{});
     if(child && child.exitCode === null) {
       child.kill(); await Promise.race([new Promise(r=>child.once('exit',r)),delay(4000)]);
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     }
+    if(browser) await browser.close().catch(()=>{});
     await fs.rm(dir,{force:true,recursive:true,maxRetries:8,retryDelay:250});
   }
 }
-async function smoke() {
+async function smoke(afterSave, fixtures = []) {
   const sample = path.join(root,'samples','ReportCustomer.rpt');
-  await withWorkbench(sample, async ({page,editor,palette,report,openFile,dir}) => {
+  await withWorkbench(sample, async session => {
+    const {page,editor,palette,report,openFile} = session;
     let view = await editor(path.basename(report));
     const caption = view.getByLabel('Label text');
     assert.equal(await caption.inputValue(),'Customers List');
@@ -116,7 +122,8 @@ async function smoke() {
     await until(async()=>await readHeading(destination)==='Separate VS Code copy','Save As did not write the separate report');
     assert.equal(await readHeading(report),'Edited in VS Code');
     console.log('Installed VSIX passed open, edit, Save, undo, redo, reopen and Save As in the desktop workbench.');
-  });
+    if (afterSave) await afterSave(session);
+  }, fixtures);
 }
-module.exports = {withWorkbench,until};
+module.exports = {withWorkbench,until,smoke};
 if (require.main===module) smoke().catch(err=>{console.error(err);process.exitCode=1;});

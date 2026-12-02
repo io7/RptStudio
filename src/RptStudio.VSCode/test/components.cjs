@@ -2,14 +2,17 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const {run} = require('../engine');
-const {withWorkbench, until} = require('./desktop.cjs');
+const {smoke, until} = require('./desktop.cjs');
 
-const gallery = path.resolve(__dirname, '../../../tests/fixtures/ComponentGallery.rpt');
+const fixtures = ['ComponentGallery.rpt','meridian/ProductCatalog.rpt','meridian/BasicSyntax.rpt','LegacyArchive.rpt']
+  .map(name=>path.resolve(__dirname, '../../../tests/fixtures',name));
 const families = ['Bar', 'Line', 'Area', 'Pie', 'Doughnut', '3D riser', '3D surface', 'Scatter', 'Radar',
   'Bubble', 'Stock', 'Numeric axis', 'Gauge', 'Gantt', 'Funnel', 'Histogram'];
 
-async function exercise({page, editor, report, openFile}) {
-  let view = await editor(path.basename(report));
+async function exercise({page, report:sample, openFile}) {
+  const workspace = path.dirname(sample);
+  const report = path.join(workspace, 'ComponentGallery.rpt');
+  let view = await openFile(report);
   async function select(kind, name) {
     const entry = view.locator('#tree').getByTitle(kind + ' · ' + name, {exact:true});
     if (await entry.isVisible()) await entry.click();
@@ -90,9 +93,7 @@ async function exercise({page, editor, report, openFile}) {
   assert.equal(await view.getByLabel('Label text').inputValue(), 'Revised heading');
   await select('Cross-tab','Pivot');
   assert.equal(await view.getByLabel('Row totals').isChecked(), false);
-  const catalog = path.join(path.dirname(report), 'ProductCatalog.rpt');
-  await fs.copyFile(path.resolve(__dirname,'../../../tests/fixtures/meridian/ProductCatalog.rpt'), catalog);
-  view = await openFile(catalog);
+  view = await openFile(path.join(workspace, 'ProductCatalog.rpt'));
   const warning = view.locator('#sheet .item[title^="Text9 ·"]');
   for (const [value, visible] of [['1',true], ['0',false]]) {
     await view.locator('#row-preview').click();
@@ -103,21 +104,17 @@ async function exercise({page, editor, report, openFile}) {
   }
   await view.locator('#design').click();
   assert.equal(await warning.isVisible(), true);
-  const basic = path.join(path.dirname(report), 'BasicSyntax.rpt');
-  await fs.copyFile(path.resolve(__dirname,'../../../tests/fixtures/meridian/BasicSyntax.rpt'), basic);
-  view = await openFile(basic);
+  view = await openFile(path.join(workspace, 'BasicSyntax.rpt'));
   await view.locator('#row-preview').click();
   await view.getByLabel('JSON row').fill('{"customer.tier":"Strategic","customer.credit_limit":90000}');
   await view.getByRole('button', {name:'Calculate row'}).click();
   await view.getByRole('dialog').waitFor({state:'detached'});
   assert.equal(await view.locator('#sheet .item[title^="DetBasicCreditBand ·"]').textContent(), 'Medium');
   assert.equal(await view.locator('#sheet .item[title^="DetBasicTierLabel ·"]').textContent(), 'Top tier');
-  const archive = path.join(path.dirname(report), 'LegacyArchive.rpt');
-  await fs.copyFile(path.resolve(__dirname,'../../../tests/fixtures/LegacyArchive.rpt'), archive);
-  view = await openFile(archive);
+  view = await openFile(path.join(workspace, 'LegacyArchive.rpt'));
   assert.match(await view.locator('#summary').innerText(), /Read-only/);
   assert.match(await view.locator('#tree').innerText(), /RDCrossTabObject/);
   assert.equal(await view.locator('#row-preview').isDisabled(), true);
   console.log('Installed designer saved and reopened the component gallery, persisted a font, and evaluated a native visibility formula for two rows.');
 }
-withWorkbench(gallery, exercise).catch(error => { console.error(error); process.exitCode = 1; });
+smoke(exercise, fixtures).catch(error => { console.error(error); process.exitCode = 1; });
