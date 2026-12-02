@@ -238,12 +238,17 @@ EndGlobal
     $catalog = Join-Path $temp 'Catalog.rpt'
     Copy-Item "$root/tests/fixtures/meridian/ProductCatalog.rpt" $catalog
     Open-Report $catalog -Designer
-    $item = (Read-Report $catalog).Sections.Objects | Where-Object Name -eq 'Text9'
+    $catalogObjects = (Read-Report $catalog).Sections.Objects
+    $item = $catalogObjects | Where-Object Name -eq 'Text9'
+    $box = $catalogObjects | Where-Object Name -eq 'Box1'
     (Editor-Control 'RptStudioRowPreview').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
     foreach ($entry in @(@('1','Visible in row preview'), @('0','Suppressed in row preview'))) {
-        Set-EditorValue 'RptStudioRowInput' ('{"product.is_hazardous":"' + $entry[0] + '"}')
+        Set-EditorValue 'RptStudioRowInput' ('{"product.is_hazardous":"' + $entry[0] + '","RecordNumber":2}')
         Invoke-EditorButton 'RptStudioCalculateRow'
         Wait-For { (Editor-Control ('RptStudioObject' + $item.Id)).Current.ItemStatus -eq $entry[1] } $entry[1] | Out-Null
+        if ((Editor-Control ('RptStudioObject' + $box.Id)).Current.ItemStatus -ne 'Visible in row preview') {
+            throw 'A row column named RecordNumber suppressed the box without record context.'
+        }
     }
     Write-Host "Verified Visual Studio $($ide.Version) saved and reopened the gallery and evaluated both product-catalog rows."
 } catch {

@@ -97,10 +97,12 @@ async function exercise({page, report:sample, openFile}) {
   const warning = view.locator('#sheet .item[title^="Text9 ·"]');
   for (const [value, visible] of [['1',true], ['0',false]]) {
     await view.locator('#row-preview').click();
-    await view.getByLabel('JSON row').fill(JSON.stringify({'product.is_hazardous':value}));
+    await view.getByLabel('JSON row').fill(JSON.stringify({'product.is_hazardous':value, RecordNumber:2}));
     await view.getByRole('button', {name:'Calculate row'}).click();
     await view.getByRole('dialog').waitFor({state:'detached'});
     assert.equal(await warning.isVisible(), visible, 'Stored hazardous-product label condition');
+    assert.equal(await view.locator('#sheet .box[title="Box1"]').isVisible(), true);
+    assert.match(await view.locator('#notice').textContent(), /Box1 visibility:.*recordnumber.*needs print\/record context/i);
   }
   await view.locator('#design').click();
   assert.equal(await warning.isVisible(), true);

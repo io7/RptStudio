@@ -81,13 +81,11 @@ impl EvalContext for Row<'_> {
     }
 
     fn special(&self, name: &str) -> Option<Value> {
-        if name.eq_ignore_ascii_case("currentfieldvalue") {
-            let (kind, field) = split_reference(self.current?);
-            return self.resolve(kind, field);
+        if !name.eq_ignore_ascii_case("currentfieldvalue") {
+            return None;
         }
-        self.values
-            .get(&(RefKind::Field, name.to_lowercase()))
-            .cloned()
+        let (kind, field) = split_reference(self.current?);
+        self.resolve(kind, field)
     }
 }
 

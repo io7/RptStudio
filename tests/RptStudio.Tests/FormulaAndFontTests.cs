@@ -70,6 +70,24 @@ public sealed partial class ControlTests
         Assert.True(results["local"].Value.GetBoolean());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RowColumnsCannotSupplyPrintOrRecordContext(bool basic)
+    {
+        using var row = JsonDocument.Parse("""{"PageNumber":2,"TotalPageCount":5,"RecordNumber":4,"?PageNumber":9}""");
+        ReportFormula Expression(string text) => new(basic ? "Formula = " + text : text, basic);
+        var results = FormulaEngine.Evaluate(row.RootElement, new Dictionary<string, ReportFormula>(), [
+            new("page", Expression("PageNumber")), new("pages", Expression("TotalPageCount")),
+            new("record", Expression("RecordNumber")), new("column", Expression("{PageNumber}")),
+            new("parameter", Expression("{?PageNumber}")), new("current", Expression("CurrentFieldValue"), "PageNumber")]);
+        foreach (string special in new[] { "page", "pages", "record" })
+            Assert.Contains("needs print/record context", results[special].Error);
+        Assert.Equal(2d, results["column"].Value.GetDouble());
+        Assert.Equal(9d, results["parameter"].Value.GetDouble());
+        Assert.Equal(2d, results["current"].Value.GetDouble());
+    }
+
     [Fact]
     public void MissingInputsAndCircularFormulasReportTheAffectedControl()
     {
