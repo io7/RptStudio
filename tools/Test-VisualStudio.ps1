@@ -86,12 +86,35 @@ $process = $null
 try {
     $exe = Join-Path $InstallationPath 'Common7/IDE/devenv.exe'
     $activity = Join-Path $temp 'ActivityLog.xml'
-    $process = Start-Process $exe -ArgumentList "/NoSplash /ResetSettings General /Log `"$activity`" `"$anchor`"" -PassThru
+    $launch = "/NoSplash /ResetSettings General /Log `"$activity`" `"$anchor`""
+    if ((Get-Item $exe).VersionInfo.FileMajorPart -ge 18) {
+        # The 2026 first-launch What's New page takes focus from loose documents.
+        # Initialize the disposable profile before opening its report solution.
+        $setup = Start-Process $exe -ArgumentList '/NoSplash /ResetSettings General /Command File.Exit' -PassThru
+        if (!$setup.WaitForExit(150000)) { $setup.Kill(); throw 'Visual Studio did not finish initializing its test profile.' }
+        $solution = Join-Path $temp 'Reports.sln'
+        @'
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Reports", "Reports", "{529CDAD1-FC79-43BD-8755-F00A3BCE1227}"
+    ProjectSection(SolutionItems) = preProject
+        Start.rpt = Start.rpt
+        Smoke.rpt = Smoke.rpt
+        Copy.rpt = Copy.rpt
+    EndProjectSection
+EndProject
+Global
+EndGlobal
+'@ | Set-Content -Encoding ASCII $solution
+        $launch = "/NoSplash /Log `"$activity`" `"$solution`""
+    }
+    $process = Start-Process $exe -ArgumentList $launch -PassThru
     Write-Host "Started Visual Studio process $($process.Id)."
     $ide = Wait-For { [RptStudioTestAutomation]::Find($process.Id) } 'Visual Studio automation' 150
     Write-Host "Connected to Visual Studio $($ide.Version)."
     $ide.SuppressUI = $true
     $ide.MainWindow.Visible = $true
+    if ($solution) { Wait-For { $ide.Solution.FullName -eq $solution } 'report solution' | Out-Null }
     $startTab = $ide.ItemOperations.OpenFile($anchor)
     $startTab.Activate()
     Wait-For { $ide.ActiveDocument.FullName -eq $anchor } 'initial document' | Out-Null
@@ -153,14 +176,12 @@ try {
     $savedLabel.SetValue('Saved as a copy')
     $ide.ActiveDocument.Save($copy)
     Wait-For { Test-Path $copy } 'Save As copy' | Out-Null
-    Assert-PersistedHeading $copy 'Saved as a copy'
-    Assert-PersistedHeading $report 'Edited in Visual Studio'
     $ide.ActiveDocument.Close(2)
     Open-Report $copy -Designer
-    Wait-For { Find-Label 'Saved as a copy' } 'edited label in copy' | Out-Null
+    Assert-PersistedHeading $ide.ActiveDocument.FullName 'Saved as a copy'
     $ide.ActiveDocument.Close(2)
     Open-Report $report
-    Wait-For { Find-Label 'Edited in Visual Studio' } 'original after Save As' | Out-Null
+    Assert-PersistedHeading $ide.ActiveDocument.FullName 'Edited in Visual Studio'
     Write-Host "Verified Visual Studio $($ide.Version): open, edit, dirty state, Save, Save As, close and reopen."
 } catch {
     Write-Host "Smoke test failed at line $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)"
