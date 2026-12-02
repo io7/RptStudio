@@ -1,0 +1,44 @@
+'use strict';
+(() => {
+  const vscode = acquireVsCodeApi();
+  const pending = new Map();
+  let generation = 0, last = {}, next = 0, restore;
+  globalThis.rptStudioHost = {
+    start(callback) { restore = callback; vscode.postMessage({type:'ready'}); },
+    changed(state) {
+      if (!generation) return;
+      const patches = [];
+      for (const group of Object.keys(state)) {
+        const prev = last[group] ?? {}, current = state[group];
+        for (const id of new Set([...Object.keys(prev), ...Object.keys(current)])) {
+          if (JSON.stringify(prev[id]) !== JSON.stringify(current[id])) patches.push({group,id,value:current[id] ?? null});
+        }
+      }
+      last = state;
+      if (patches.length) vscode.postMessage({type:'edit',generation,patches});
+    },
+    preview(id) {
+      const requestId = ++next;
+      return new Promise((resolve,reject) => {
+        pending.set(requestId, {resolve,reject});
+        vscode.postMessage({type:'preview', id, requestId});
+      });
+    }
+  };
+  window.addEventListener('message', event => {
+    const msg = event.data;
+    if (msg.type === 'document') {
+      generation = 0; last = msg.edits;
+      restore(msg.name, msg.layout, msg.edits);
+      generation = msg.generation;
+    } else if (msg.type === 'previewResult') {
+      const item = pending.get(msg.requestId);
+      if (item) {
+        pending.delete(msg.requestId);
+        if (msg.error) item.reject(new Error(msg.error)); else item.resolve(msg.result);
+      }
+    } else if (msg.type === 'flush') {
+      vscode.postMessage({type:'flushed', requestId:msg.requestId});
+    }
+  });
+})();

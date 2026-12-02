@@ -1,0 +1,10 @@
+**
+!package.json
+!README.md
+!LICENSE
+!THIRD-PARTY-NOTICES.md
+!extension.js
+!document.js
+!engine.js
+!media/**
+!engine/**

@@ -1,0 +1,98 @@
+'use strict';
+const vscode = require('vscode');
+const path = require('node:path');
+const fs = require('node:fs');
+const {randomBytes} = require('node:crypto');
+const {Report} = require('./document');
+const {MAX_FILE} = require('./engine');
+const viewType = 'rptstudio.design';
+function activate(context) {
+  const events = new vscode.EventEmitter();
+  const media = vscode.Uri.joinPath(context.extensionUri, 'media');
+  const template = fs.readFileSync(path.join(context.extensionPath, 'media', 'index.html'), 'utf8');
+  const requests = new Map();
+  let next = 0;
+  function show(doc) {
+    if (!doc.panel) return;
+    doc.generation = (doc.generation ?? 0) + 1;
+    return doc.panel.webview.postMessage({type:'document', generation:doc.generation, name:path.basename(doc.uri.fsPath),
+      layout:doc.layout, edits:doc.edits});
+  }
+  async function flush(doc) {
+    if (!doc.ready || !doc.panel?.visible) return;
+    const id = ++next;
+    await new Promise((resolve,reject) => {
+      const timer = setTimeout(() => { requests.delete(id); reject(new Error('The report editor did not respond. Try saving again.')); }, 5000);
+      requests.set(id, {doc,done:()=>{clearTimeout(timer); requests.delete(id); resolve();}});
+      doc.panel.webview.postMessage({type:'flush',requestId:id}).then(sent => { if (!sent) requests.get(id)?.done(); }, () => requests.get(id)?.done());
+    });
+  }
+  const provider = {
+    onDidChangeCustomDocument: events.event,
+    async openCustomDocument(uri, info, token) {
+      if (uri.scheme !== 'file') throw new Error('RptStudio opens local files on the extension host.');
+      let backup;
+      if (info.backupId) {
+        const key = vscode.Uri.parse(info.backupId);
+        if ((await vscode.workspace.fs.stat(key)).size > MAX_FILE + 36) throw new Error('Invalid report backup size.');
+        backup = Buffer.from(await vscode.workspace.fs.readFile(key));
+      }
+      return Report.open(uri, backup, token);
+    },
+    async resolveCustomEditor(doc, panel) {
+      doc.panel = panel;
+      const web = panel.webview;
+      const bridge = vscode.Uri.joinPath(media, 'host.js');
+      web.options = {enableScripts:true, localResourceRoots:[media]};
+      const nonce = randomBytes(18).toString('base64');
+      const uri = file => web.asWebviewUri(vscode.Uri.joinPath(media, file)).toString();
+      const policy = "default-src 'none'; style-src " + web.cspSource + " 'unsafe-inline'; script-src 'nonce-" + nonce + "'; img-src data:;";
+      const onMessage = web.onDidReceiveMessage(async msg => {
+        try {
+          if (msg?.type === 'ready') { doc.ready = true; await show(doc); }
+          else if (msg?.type === 'edit' && msg.generation === doc.generation) {
+            const change = doc.change(msg.patches, doc.epoch);
+            if (change) events.fire({document:doc, label:'Edit report control',
+              undo:async()=>{ change.undo(); await show(doc); }, redo:async()=>{ change.redo(); await show(doc); }});
+          } else if (msg?.type === 'flushed' && requests.get(msg.requestId)?.doc === doc) requests.get(msg.requestId).done();
+          else if (msg?.type === 'preview') {
+            if (!doc.ids.has(msg.id)) throw new Error('Choose a cross-tab.');
+            const chosen = await vscode.window.showOpenDialog({canSelectMany:false, filters:{'JSON rows':['json']}, title:'Choose cross-tab preview rows'});
+            let result;
+            if (chosen?.length) {
+              if ((await vscode.workspace.fs.stat(chosen[0])).size > 256*1024) throw new Error('Choose a JSON file of 256 KiB or less.');
+              const data = Buffer.from(await vscode.workspace.fs.readFile(chosen[0])).toString('utf8');
+              result = await doc.preview(msg.id, data);
+            }
+            await web.postMessage({type:'previewResult',requestId:msg.requestId,result});
+          }
+        } catch (err) {
+          if (msg?.type === 'preview') await web.postMessage({type:'previewResult',requestId:msg.requestId,error:err.message});
+          else { void vscode.window.showErrorMessage(err.message); await show(doc); }
+        }
+      });
+      panel.onDidDispose(() => {
+        onMessage.dispose(); doc.panel = undefined; doc.ready = false;
+        for (const item of requests.values()) if (item.doc === doc) item.done();
+      });
+      web.html = template.replace('<head>', '<head><meta http-equiv="Content-Security-Policy" content="' + policy + '">')
+        .replace('href="studio.css"', 'href="' + uri('studio.css') + '"')
+        .replace('<script type="module" src="studio.js"></script>', '<script nonce="' + nonce + '" src="' + web.asWebviewUri(bridge) + '"></script><script nonce="' + nonce + '" type="module" src="' + uri('studio.js') + '"></script>')
+        .replace('<body>', '<body class="vscode-editor">').replace('Opening sample…','Opening report…');
+    },
+    async saveCustomDocument(doc, token) { await flush(doc); await doc.save(doc.uri,true,token); },
+    async saveCustomDocumentAs(doc, target, token) {
+      if (target.scheme !== 'file') throw new Error('Choose a local file on the extension host.');
+      await flush(doc); await doc.save(target,target.toString() === doc.uri.toString(),token);
+    },
+    async revertCustomDocument(doc, token) { await doc.revert(token); await show(doc); },
+    async backupCustomDocument(doc, info, token) {
+      await flush(doc);
+      await vscode.workspace.fs.writeFile(info.destination, await doc.backup(token));
+      return {id:info.destination.toString(), delete:()=>vscode.workspace.fs.delete(info.destination)};
+    }
+  };
+  context.subscriptions.push(events,vscode.window.registerCustomEditorProvider(viewType, provider,
+    {webviewOptions:{retainContextWhenHidden:true},supportsMultipleEditorsPerDocument:false}));
+}
+module.exports = {activate};

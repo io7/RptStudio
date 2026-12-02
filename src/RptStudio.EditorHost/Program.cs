@@ -2,7 +2,9 @@ using System.Buffers.Binary;
 using System.Text.Json;
 using RptStudio.Core;
 
-if (args is not (["inspect"] or ["save"] or ["save-design"] or ["preview-grid"]))
+var jsonOptions = args is [_, "--web"] ? JsonSerializerOptions.Web : JsonSerializerOptions.Default;
+if (args.Length == 0 || args.Length > 2 || (args.Length == 2 && args[1] != "--web") ||
+    args[0] is not ("inspect" or "save" or "save-design" or "preview-grid"))
 {
     Console.Error.WriteLine("Expected inspect, save, save-design or preview-grid.");
     return 2;
@@ -38,15 +40,15 @@ try
     var report = ReportDocument.Open(file.GetBuffer().AsSpan(0, (int)file.Length));
     switch (args[0])
     {
-        case "inspect": JsonSerializer.Serialize(output, report.Layout); break;
+        case "inspect": JsonSerializer.Serialize(output, report.Layout, jsonOptions); break;
         case "save": output.Write(report.SaveCopy(Read<Dictionary<string, string>>())); break;
         case "save-design": output.Write(report.SaveDesign(Read<DesignChanges>())); break;
         case "preview-grid":
             var inputGrid = Read<GridRequest>();
-            JsonSerializer.Serialize(output, report.PreviewCrossTab(inputGrid.Id, inputGrid.Data, inputGrid.Measure));
+            JsonSerializer.Serialize(output, report.PreviewCrossTab(inputGrid.Id, inputGrid.Data, inputGrid.Measure), jsonOptions);
             break;
     }
-    T Read<T>() => JsonSerializer.Deserialize<T>(json!) ?? throw new InvalidDataException("Missing editor request.");
+    T Read<T>() => JsonSerializer.Deserialize<T>(json!, jsonOptions) ?? throw new InvalidDataException("Missing editor request.");
     return 0;
 }
 catch (Exception ex) when (ex is InvalidDataException or ArgumentException or IOException or JsonException)

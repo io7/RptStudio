@@ -1,3 +1,4 @@
+const editorHost = globalThis.rptStudioHost;
 const byId = id => document.getElementById(id);
 const element = (tag, text, className) => {
   const node = document.createElement(tag);
@@ -31,6 +32,7 @@ function updateActions() {
   byId("save").disabled = !file || busy;
   byId("workspace").inert = busy;
   const changes = editCount() === 1 ? "1 change" : editCount() + " changes";
+  if (editorHost && layout) editorHost.changed(design());
   if (layout) byId("summary").textContent = layout.sections.length + " sections · "
     + objectList.length + " objects" + (editCount() ? " · " + changes : "");
 }
@@ -68,9 +70,11 @@ async function read(input) {
   return (await post("/api/open", input)).json();
 }
 
-function setDocument(input, model, selectId, scope = "") {
+function setDocument(input, model, selectId, scope = "", changes = {}) {
   file = input;
   bindings.clear(); labels.clear(); boxes.clear(); grids.clear(); docs.clear();
+  for (const [key, map] of Object.entries({labels, bounds:boxes, grids, bindings}))
+    for (const [id, value] of Object.entries(changes[key] ?? {})) map.set(id, value);
   const picker = byId("scope"); picker.replaceChildren();
   function add(id, name, page) {
     docs.set(id, page);
@@ -118,7 +122,7 @@ byId("save").onclick = () => operation(async () => {
 });
 
 window.addEventListener("beforeunload", event => {
-  if (editCount()) { event.preventDefault(); event.returnValue = ""; }
+  if (!editorHost && editCount()) { event.preventDefault(); event.returnValue = ""; }
 });
 
 function setMode(isPreview) {
@@ -278,18 +282,23 @@ function addGridInspector(obj, properties) {
     };
   }
   const choose = element("input"); choose.type = "file"; choose.accept = ".json"; choose.hidden = true;
-  const button = element("button","Preview with JSON data…"); button.onclick = () => choose.click();
+  const button = element("button","Preview with JSON data…");
+  button.onclick = () => editorHost ? operation(async () => showGrid(await editorHost.preview(obj.id))) : choose.click();
   choose.onchange = () => operation(async () => {
     const input = choose.files[0]; if (!input) return;
     if (input.size > 256 * 1024) throw new Error("Choose a JSON file of 256 KiB or less.");
     const data = await (await post("/api/preview-grid", file, design(), {id:obj.id,data:await input.text()})).json();
+    showGrid(data);
+  });
+  function showGrid(data) {
+    if (!data) return;
     const dialog = element("dialog"), table = element("table"), header = element("tr");
     data.headers.forEach(h => header.append(element("th",h))); table.append(header);
     data.rows.forEach(r => { const tr=element("tr"); r.forEach(v=>tr.append(element("td",v))); table.append(tr); });
     const close = element("button","Close"); close.onclick = () => dialog.close();
     dialog.append(element("h2","Cross-tab preview"),table,close); document.body.append(dialog);
     dialog.onclose = () => dialog.remove(); dialog.showModal();
-  });
+  }
   properties.append(panel, choose, button);
 }
 
@@ -373,7 +382,9 @@ function select(obj, scrollTo = false) {
   measures.append(list); properties.append(measures);
 }
 
-operation(async () => {
+if (editorHost) {
+  editorHost.start((name, model, edits) => setDocument({name}, model, selected?.id, byId("scope").value, edits));
+} else operation(async () => {
   const response = await fetch("/sample.rpt");
   if (!response.ok) throw new Error("The sample is unavailable. Use Open report to choose a file.");
   const sample = new File([await response.blob()], "ReportCustomer.rpt", { type: "application/octet-stream" });

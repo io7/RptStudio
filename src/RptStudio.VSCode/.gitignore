@@ -1,0 +1,6 @@
+node_modules/
+engine/
+media/
+.vscode-test/
+LICENSE
+THIRD-PARTY-NOTICES.md
