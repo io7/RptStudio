@@ -57,6 +57,20 @@ public sealed partial class ControlTests
     }
 
     [Fact]
+    public void ReportLifetimeVariablesCannotSilentlySuppressARowUsingAnAssumedZero()
+    {
+        using var values = JsonDocument.Parse("{}");
+        var results = FormulaEngine.Evaluate(values.RootElement, new Dictionary<string, ReportFormula>(), [
+            new("shared", new("Shared NumberVar seen; seen = 0")),
+            new("global", new("Global NumberVar seen; seen = 0")),
+            new("local", new("Local NumberVar seen; seen = 0"))]);
+        Assert.Contains("report's evaluation order", results["shared"].Error);
+        Assert.Contains("report's evaluation order", results["global"].Error);
+        Assert.Null(results["local"].Error);
+        Assert.True(results["local"].Value.GetBoolean());
+    }
+
+    [Fact]
     public void MissingInputsAndCircularFormulasReportTheAffectedControl()
     {
         var field = All(ReportDocument.Open(Fixture()).Layout).Single(o => o.Name == "CustomerCity1");

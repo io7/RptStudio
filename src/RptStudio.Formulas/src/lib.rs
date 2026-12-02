@@ -1,5 +1,5 @@
 use rpt_formula::eval::{EvalContext, eval};
-use rpt_formula::{RefKind, Syntax, Value, parse, parse_date_literal, split_reference};
+use rpt_formula::{RefKind, Syntax, Value, VarScope, parse, parse_date_literal, split_reference};
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
 use std::cell::RefCell;
@@ -34,7 +34,27 @@ struct Row<'a> {
     current: Option<&'a str>,
 }
 
+impl Row<'_> {
+    fn check_scope(&self, scope: VarScope, name: &str) {
+        if scope != VarScope::Local {
+            self.error.borrow_mut().get_or_insert_with(|| {
+                format!("{scope:?} variable '{name}' needs the report's evaluation order.")
+            });
+        }
+    }
+}
+
 impl EvalContext for Row<'_> {
+    fn var_get(&self, scope: VarScope, name: &str) -> Option<Value> {
+        self.check_scope(scope, name);
+        None
+    }
+
+    fn var_set(&self, scope: VarScope, name: &str, _value: Value) -> bool {
+        self.check_scope(scope, name);
+        false
+    }
+
     fn resolve(&self, kind: RefKind, name: &str) -> Option<Value> {
         let key = name.to_lowercase();
         if kind == RefKind::Formula
