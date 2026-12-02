@@ -5,6 +5,7 @@ const {chromium} = require('playwright-core');
 const {downloadAndUnzipVSCode,runVSCodeCommand} = require('@vscode/test-electron');
 const {run} = require('../engine');
 const root = path.resolve(__dirname, '../../..');
+const version = '1.149.0';
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(action, description, timeout = 60000) {
   const end = Date.now() + timeout; let last;
@@ -18,7 +19,7 @@ async function withWorkbench(input, check) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'rptstudio-workbench-'));
   let child, browser;
   try {
-    const executable = await downloadAndUnzipVSCode({version:'stable'});
+    const executable = await downloadAndUnzipVSCode({version});
     const profile = path.join(dir,'profile'), extensions = path.join(dir,'extensions');
     const workspace = path.join(dir, 'workspace');
     await fs.mkdir(workspace);
@@ -32,7 +33,7 @@ async function withWorkbench(input, check) {
       'workbench.editor.enablePreview':false,'window.dialogStyle':'custom','files.simpleDialog.enable':true
     }));
     const common = ['--user-data-dir='+profile,'--extensions-dir='+extensions];
-    await runVSCodeCommand([...common,'--install-extension',path.join(root,'artifacts/rptstudio-vscode.vsix'),'--force'],{version:'stable',reuseMachineInstall:true});
+    await runVSCodeCommand([...common,'--install-extension',path.join(root,'artifacts/rptstudio-vscode.vsix'),'--force'],{version,reuseMachineInstall:true});
     const server = net.createServer(); await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
     const port = server.address().port; await new Promise(resolve=>server.close(resolve));
     child = spawn(executable,[...common,'--new-window','--disable-gpu','--proxy-server=http://127.0.0.1:9','--disable-workspace-trust','--skip-welcome','--skip-release-notes',
@@ -70,11 +71,7 @@ async function withWorkbench(input, check) {
       await choice.click({timeout:6000});
     };
     const openFile = async file => {
-      await page.keyboard.press(process.platform === 'darwin' ? 'Meta+p' : 'Control+p');
-      const input = page.locator('.quick-input-widget:visible input').first();
-      await input.fill(file);
-      await page.locator('.quick-input-widget:visible .monaco-list-row').filter({hasText:path.basename(file)}).first().waitFor();
-      await page.keyboard.press('Enter');
+      await runVSCodeCommand([...common, '--reuse-window',file],{version,reuseMachineInstall:true});
       return editor(path.basename(file));
     };
     await page.locator('.monaco-workbench').waitFor();

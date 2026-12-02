@@ -2,7 +2,7 @@ name: VS Code editor
 on:
   pull_request:
   push:
-    branches: ['release/**']
+    branches: ['release/**', 'feature/vscode-*']
 permissions:
   contents: read
 jobs:
