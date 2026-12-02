@@ -9,7 +9,7 @@ jobs:
       - uses: actions/checkout@v6
       - run: rustup toolchain install 1.94.1 --profile minimal --target wasm32-unknown-unknown
       - run: bash tools/build-formulas.sh
-      - run: git diff --exit-code -- src/RptStudio.Formulas/engine.wasm
+      - run: git diff --binary --exit-code -- src/RptStudio.Formulas/engine.wasm
   test:
     strategy:
       matrix:
