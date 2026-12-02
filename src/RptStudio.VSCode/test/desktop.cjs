@@ -71,7 +71,11 @@ async function withWorkbench(input, check) {
       await choice.click({timeout:6000});
     };
     const openFile = async file => {
-      await runVSCodeCommand([...common, '--reuse-window',file],{version,reuseMachineInstall:true});
+      await page.keyboard.press(process.platform === 'darwin' ? 'Meta+o' : 'Control+o');
+      const picker = page.locator('.quick-input-widget:visible input').first();
+      await picker.fill(file);
+      await picker.press('Enter');
+      await picker.waitFor({state:'hidden'});
       return editor(path.basename(file));
     };
     await page.locator('.monaco-workbench').waitFor();
