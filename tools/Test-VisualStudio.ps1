@@ -155,6 +155,20 @@ EndGlobal
         $tab.Activate()
         Wait-For { $ide.ActiveDocument.FullName -eq $path } 'active report document' | Out-Null
     }
+    function Close-Report([string]$path) {
+        Wait-For { $ide.ActiveDocument.FullName -eq $path } "active document $path" | Out-Null
+        # Save As can leave DTE busy after the new file appears on disk. Retry
+        # the named tab and verify that the shell actually removed it.
+        Wait-For {
+            foreach ($document in $ide.Documents) {
+                if ($document.FullName -eq $path) {
+                    $null = $document.Close(2)
+                    return $false
+                }
+            }
+            return $true
+        } "close document $path" | Out-Null
+    }
     function Read-Report([string]$path) {
         $bytes = [IO.File]::ReadAllBytes($path)
         if ($bytes.Length -lt 8 -or [BitConverter]::ToString($bytes, 0, 8) -ne 'D0-CF-11-E0-A1-B1-1A-E1') {
@@ -197,13 +211,13 @@ EndGlobal
     Wait-For { $ide.ActiveDocument.Saved -eq $false } 'dirty report before Save As' | Out-Null
     $ide.ActiveDocument.Save($copy)
     Wait-For { Test-Path $copy } 'Save As copy' | Out-Null
-    $ide.ActiveDocument.Close(2)
+    Close-Report $copy
     Open-Report $copy -Designer
     Assert-PersistedHeading $ide.ActiveDocument.FullName 'Saved as a copy'
-    $ide.ActiveDocument.Close(2)
+    Close-Report $copy
     Open-Report $report -Designer
     Assert-PersistedHeading $ide.ActiveDocument.FullName 'Edited in Visual Studio'
-    $ide.ActiveDocument.Close(2)
+    Close-Report $report
     $gallery = Join-Path $temp 'Gallery.rpt'
     Copy-Item "$root/tests/fixtures/ComponentGallery.rpt" $gallery
     Open-Report $gallery -Designer
@@ -223,7 +237,7 @@ EndGlobal
     }
     $ide.ExecuteCommand('File.SaveSelectedItems')
     Wait-For { $ide.ActiveDocument.Saved } 'saved component gallery' | Out-Null
-    $ide.ActiveDocument.Close(2)
+    Close-Report $gallery
     Open-Report $gallery -Designer
     $saved = Read-Report $gallery
     $drawings = @($saved.Sections.Objects | Where-Object { $_.Kind -in @('Chart','Map') })
@@ -234,7 +248,7 @@ EndGlobal
     $font = ($saved.Sections.Objects | Where-Object Name -eq 'Text1').Font
     if ($font.Family -cne 'Courier New' -or $font.Size -ne 14) { throw 'The saved native font differs.' }
 
-    $ide.ActiveDocument.Close(2)
+    Close-Report $gallery
     $catalog = Join-Path $temp 'Catalog.rpt'
     Copy-Item "$root/tests/fixtures/meridian/ProductCatalog.rpt" $catalog
     Open-Report $catalog -Designer
