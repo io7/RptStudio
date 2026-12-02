@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#253f88">
+  <title>RptStudio</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="studio.css">
+  <script type="module" src="studio.js"></script>
+</head>
+<body>
+  <header class="appbar">
+    <a class="brand" href="./" aria-label="RptStudio home"><span class="brandmark" aria-hidden="true"></span>RptStudio</a>
+    <div class="file-actions">
+      <button id="open" type="button">Open report…</button>
+      <input hidden type="file" id="file" accept=".rpt">
+      <button class="primary" id="save" type="button" disabled>Save copy</button>
+    </div>
+  </header>
+  <main>
+    <div class="document-bar">
+      <div class="document-title"><h1 id="filename">Opening sample…</h1><p id="summary"></p></div>
+      <div class="modes" role="group" aria-label="View mode">
+        <button id="design" type="button" aria-pressed="true">Design</button>
+        <button id="preview" type="button" aria-pressed="false">Layout preview</button>
+      </div>
+    </div>
+    <div id="notice" role="status" aria-live="polite"></div>
+    <div class="workspace" id="workspace">
+      <nav class="outline panel" aria-label="Report outline">
+        <h2>Report outline</h2>
+        <div id="tree"></div>
+      </nav>
+      <section class="canvas-panel" aria-label="Report layout">
+        <div class="canvas-toolbar"><h2 id="canvas-title">Section layout</h2>
+          <label>Zoom <select id="zoom"><option value="fit">Fit width</option><option value="0.75">75%</option><option value="1">100%</option><option value="1.25">125%</option></select></label>
+        </div>
+        <div class="canvas-scroll" id="scroll"><div id="sizer"><div id="sheet"></div></div></div>
+      </section>
+      <aside class="inspector panel" aria-label="Selected object">
+        <h2>Object properties</h2>
+        <label class="mobile-picker">Object <select id="object-picker"></select></label>
+        <div id="properties"><p>Select an object in the report.</p></div>
+      </aside>
+    </div>
+  </main>
+  <noscript>Enable JavaScript to open and edit reports.</noscript>
+</body>
+</html>
