@@ -80,13 +80,21 @@ try {
         return $tab
     }
     function Assert-PersistedHeading([string]$path, [string]$expected) {
-        $start = New-Object Diagnostics.ProcessStartInfo $engine,'inspect'
+        $bytes = [IO.File]::ReadAllBytes($path)
+        if ($bytes.Length -lt 8 -or [BitConverter]::ToString($bytes, 0, 8) -ne 'D0-CF-11-E0-A1-B1-1A-E1') {
+            throw "Unexpected compound file header after saving $($bytes.Length) bytes: $([BitConverter]::ToString($bytes,0,[Math]::Min(8,$bytes.Length)))"
+        }
+        # Give the worker the file as its native stdin handle. Windows PowerShell's
+        # text writer can emit an encoding preamble when it opens a redirected pipe.
+        $start = New-Object Diagnostics.ProcessStartInfo
+        $start.FileName = $env:ComSpec
+        $start.Arguments = '/d /s /c ""%RPTSTUDIO_TEST_ENGINE%" inspect < "%RPTSTUDIO_TEST_FILE%""'
+        $start.EnvironmentVariables['RPTSTUDIO_TEST_ENGINE'] = $engine
+        $start.EnvironmentVariables['RPTSTUDIO_TEST_FILE'] = $path
         $start.UseShellExecute = $false
-        $start.RedirectStandardInput = $start.RedirectStandardOutput = $true
+        $start.RedirectStandardOutput = $true
         $reader = [Diagnostics.Process]::Start($start)
         $json = $reader.StandardOutput.ReadToEndAsync()
-        $stream = [IO.File]::OpenRead($path)
-        try { $stream.CopyTo($reader.StandardInput.BaseStream) } finally { $stream.Dispose(); $reader.StandardInput.Close() }
         $reader.WaitForExit()
         if ($reader.ExitCode) { throw "The engine could not reopen $path." }
         $layout = $json.Result | ConvertFrom-Json
@@ -94,6 +102,7 @@ try {
         if ($heading.Text -cne $expected) { throw "Saved Text1 was '$($heading.Text)'. Expected '$expected'." }
     }
 
+    Assert-PersistedHeading $report 'Customers List'
     $tab = Open-Report $report
     $label = Wait-For { $field = Find-Label; if ($field.Current.Value -eq 'Customers List') { $field } } 'RptStudio heading'
     $label.SetValue('Edited in Visual Studio')
