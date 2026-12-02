@@ -1,0 +1,142 @@
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
+using Microsoft.VisualStudio;
+using Microsoft.VisualStudio.Shell;
+using Microsoft.VisualStudio.Shell.Interop;
+
+namespace RptStudio.VisualStudio;
+
+[ComVisible(true), ClassInterface(ClassInterfaceType.None)]
+public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileFormat
+{
+    private readonly IServiceProvider site;
+    private readonly TemplateView surface;
+    private string moniker = "";
+    private byte[] original = Array.Empty<byte>();
+    private uint cookie;
+    private bool busy;
+    private bool openedReadOnly;
+
+    internal ReportPane(IServiceProvider site) : base(site)
+    {
+        this.site = site;
+        Content = surface = new TemplateView(QueryEdit, NotifyDirty);
+    }
+
+    private bool QueryEdit()
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        if (busy || openedReadOnly) return false;
+        if (site.GetService(typeof(SVsQueryEditQuerySave)) is not IVsQueryEditQuerySave2 query) return false;
+        int hr = query.QueryEditFiles(0, 1, new[] { moniker }, null, null, out uint decision, out _);
+        return ErrorHandler.Succeeded(hr) && decision == (uint)tagVSQueryEditResult.QER_EditOK;
+    }
+
+    private void NotifyDirty(bool dirty)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        if (cookie == 0) return;
+        if (site.GetService(typeof(SVsRunningDocumentTable)) is IVsRunningDocumentTable table)
+            table.NotifyDocumentChanged(cookie, (uint)(dirty ? __VSRDTATTRIB.RDTA_DocDataIsDirty : __VSRDTATTRIB.RDTA_DocDataIsNotDirty));
+    }
+
+    private int RunOperation(Action operation)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        if (busy) return VSConstants.E_PENDING;
+        busy = true;
+        surface.IsEnabled = false;
+        try { operation(); return VSConstants.S_OK; }
+        catch (Exception ex) { return Marshal.GetHRForException(ex); }
+        finally { busy = false; surface.IsEnabled = true; }
+    }
+
+    public int Load(string name, uint mode, int readOnly)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        return RunOperation(() =>
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            string path = Path.GetFullPath(string.IsNullOrEmpty(name) ? moniker : name);
+            var result = ThreadHelper.JoinableTaskFactory.Run(async () =>
+            {
+                var bytes = await Task.Run(() => EditorFile.Read(path)).ConfigureAwait(false);
+                var layout = await EngineClient.InspectAsync(bytes).ConfigureAwait(false);
+                return (bytes, layout);
+            });
+            surface.ShowLayout(result.layout, readOnly != 0);
+            moniker = path;
+            original = result.bytes;
+            openedReadOnly = readOnly != 0;
+            NotifyDirty(false);
+        });
+    }
+
+    public int Save(string name, int remember, uint format)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        return RunOperation(() =>
+        {
+            if (format != 0 || original.Length == 0) throw new InvalidOperationException("No report is open.");
+            string target = Path.GetFullPath(string.IsNullOrEmpty(name) ? moniker : name);
+            bool sameFile = string.Equals(moniker, target, StringComparison.OrdinalIgnoreCase);
+            if (sameFile && openedReadOnly) throw new UnauthorizedAccessException("Use Save As to write a read-only report to a new file.");
+            var edits = surface.Changes();
+            var before = original;
+            var saved = ThreadHelper.JoinableTaskFactory.Run(async () =>
+            {
+                var bytes = edits.Count == 0 ? before : await EngineClient.SaveAsync(before, edits).ConfigureAwait(false);
+                await Task.Run(() => EditorFile.Write(target, bytes, sameFile ? before : null)).ConfigureAwait(false);
+                return bytes;
+            });
+            if (sameFile || remember != 0)
+            {
+                moniker = target;
+                original = saved;
+                openedReadOnly = false;
+                surface.AcceptChanges();
+            }
+        });
+    }
+
+    public int SaveDocData(VSSAVEFLAGS flags, out string? newName, out int canceled)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        newName = null;
+        canceled = 0;
+        if (flags is VSSAVEFLAGS.VSSAVE_Save or VSSAVEFLAGS.VSSAVE_SilentSave)
+        {
+            if (site.GetService(typeof(SVsQueryEditQuerySave)) is not IVsQueryEditQuerySave2 query) return VSConstants.E_UNEXPECTED;
+            int hr = query.QuerySaveFile(moniker, 0, null, out uint result);
+            if (ErrorHandler.Failed(hr)) return hr;
+            switch ((tagVSQuerySaveResult)result)
+            {
+                case tagVSQuerySaveResult.QSR_SaveOK: break;
+                case tagVSQuerySaveResult.QSR_ForceSaveAs: flags = VSSAVEFLAGS.VSSAVE_SaveAs; break;
+                case tagVSQuerySaveResult.QSR_NoSave_Continue: return VSConstants.S_OK;
+                case tagVSQuerySaveResult.QSR_NoSave_Cancel: canceled = 1; return VSConstants.S_OK;
+                default: return VSConstants.E_FAIL;
+            }
+        }
+        if (site.GetService(typeof(SVsUIShell)) is not IVsUIShell shell) return VSConstants.E_UNEXPECTED;
+        return shell.SaveDocDataToFile(flags, this, moniker, out newName, out canceled);
+    }
+
+    public int GetClassID(out Guid id) { id = typeof(ReportEditorFactory).GUID; return VSConstants.S_OK; }
+    public int GetGuidEditorType(out Guid id) { id = typeof(ReportEditorFactory).GUID; return VSConstants.S_OK; }
+    public int GetCurFile(out string name, out uint format) { name = moniker; format = 0; return VSConstants.S_OK; }
+    public int GetFormatList(out string formats) { formats = "Crystal Reports (*.rpt)\n*.rpt\n\n"; return VSConstants.S_OK; }
+    public int IsDirty(out int dirty) { dirty = surface.IsDirty ? 1 : 0; return VSConstants.S_OK; }
+    public int IsDocDataDirty(out int dirty) { dirty = surface.IsDirty ? 1 : 0; return VSConstants.S_OK; }
+    public int IsDocDataReloadable(out int reloadable) { reloadable = 1; return VSConstants.S_OK; }
+    public int LoadDocData(string name) { ThreadHelper.ThrowIfNotOnUIThread(); return Load(name, 0, 0); }
+    public int ReloadDocData(uint flags) { ThreadHelper.ThrowIfNotOnUIThread(); return Load(moniker, 0, openedReadOnly ? 1 : 0); }
+    public int OnRegisterDocData(uint docCookie, IVsHierarchy hierarchy, uint item) { cookie = docCookie; return VSConstants.S_OK; }
+    public int RenameDocData(uint flags, IVsHierarchy hierarchy, uint item, string newName) { moniker = Path.GetFullPath(newName); return VSConstants.S_OK; }
+    public int SaveCompleted(string name) => VSConstants.S_OK;
+    public int InitNew(uint format) => VSConstants.E_NOTIMPL;
+    public int SetUntitledDocPath(string name) => VSConstants.E_NOTIMPL;
+    int IVsPersistDocData.Close() { cookie = 0; return VSConstants.S_OK; }
+}
