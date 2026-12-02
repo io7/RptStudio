@@ -122,7 +122,9 @@ EndGlobal
     function Find-Label([string]$expected) {
         $process.Refresh()
         $handles = @([RptStudioTestAutomation]::DocumentWindows($process))
-        $handles += @([IntPtr]$ide.MainWindow.HWnd, [IntPtr]$ide.ActiveWindow.HWnd, $process.MainWindowHandle)
+        foreach ($value in @($ide.MainWindow.HWnd, $ide.ActiveWindow.HWnd, $process.MainWindowHandle)) {
+            if ($value) { $handles += [IntPtr]$value }
+        }
         foreach ($handle in $handles | Where-Object { $_ -ne [IntPtr]::Zero } | Select-Object -Unique) {
             $window = [Windows.Automation.AutomationElement]::FromHandle($handle)
             foreach ($box in $window.FindAll([Windows.Automation.TreeScope]::Descendants, $condition)) {
