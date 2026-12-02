@@ -6,6 +6,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Threading.Tasks;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -50,8 +51,10 @@ internal sealed partial class TemplateView : UserControl
         this.previewRow = previewRow;
         this.canEdit = canEdit;
         this.dirtyChanged = dirtyChanged;
+        ThemedDialogStyleLoader.SetUseDefaultThemedDialogStyles(this, true);
         SetResourceReference(BackgroundProperty, EnvironmentColors.ToolWindowBackgroundBrushKey);
         SetResourceReference(ForegroundProperty, EnvironmentColors.ToolWindowTextBrushKey);
+        TextElement.SetForeground(paper, Brushes.Black);
 
         var grid = new Grid();
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(205), MinWidth = 100 });
@@ -68,13 +71,12 @@ internal sealed partial class TemplateView : UserControl
         DockPanel.SetDock(documents, Dock.Top);
         outline.Children.Add(documents);
         tree.BorderThickness = new Thickness(0);
-        tree.SetResourceReference(BackgroundProperty, EnvironmentColors.ToolWindowBackgroundBrushKey);
-        tree.SetResourceReference(ForegroundProperty, EnvironmentColors.ToolWindowTextBrushKey);
         AutomationProperties.SetName(tree, "Report outline");
         tree.SelectedItemChanged += (_, e) => Select((e.NewValue as TreeViewItem)?.Tag as TemplateObject);
         outline.Children.Add(tree);
         grid.Children.Add(outline);
         var splitter = new GridSplitter { HorizontalAlignment = HorizontalAlignment.Stretch };
+        splitter.SetResourceReference(BackgroundProperty, EnvironmentColors.ToolWindowBorderBrushKey);
         Grid.SetColumn(splitter, 1);
         grid.Children.Add(splitter);
 
