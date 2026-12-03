@@ -1,7 +1,7 @@
 # Verify a native report, its embedded child and the PDF printed from the unsaved design.
 function Test-PrintPreview([string]$template, [string]$dataFile) {
     $printedDesign = Join-Path $temp 'Print gallery.rpt'
-    $pdf = Join-Path $temp 'Verified printout.pdf'
+    $pdf = [IO.Path]::ChangeExtension($printedDesign, '.pdf')
     Copy-Item $template $printedDesign -Force
     $before = (Get-FileHash $printedDesign).Hash
     Open-Report $printedDesign -Designer
@@ -33,13 +33,9 @@ function Test-PrintPreview([string]$template, [string]$dataFile) {
     # The Windows file picker is an owned window. Its UI Automation parent varies between VS shells.
     $dialog = Wait-For {
         $handle = [RptStudioTestAutomation]::FindFileDialog($process, 'Save printed PDF')
-        if ($handle -ne [IntPtr]::Zero) { return [Windows.Automation.AutomationElement]::FromHandle($handle) }
+        if ($handle -ne [IntPtr]::Zero) { return $handle }
     } 'PDF save dialog'
-    $edit = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::ControlTypeProperty), ([Windows.Automation.ControlType]::Edit)
-    $name = Wait-For { $dialog.FindAll([Windows.Automation.TreeScope]::Descendants,$edit) | Where-Object { $_.Current.AutomationId -eq '1001' -or $_.Current.Name -like 'File name*' } | Select-Object -First 1 } 'PDF filename'
-    $name.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($pdf)
-    $ok = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::AutomationIdProperty), '1'
-    $dialog.FindFirst([Windows.Automation.TreeScope]::Descendants,$ok).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    if (![RptStudioTestAutomation]::AcceptFileDialog($dialog)) { throw 'Could not confirm the default PDF destination.' }
     Wait-For { (Test-Path $pdf) -and (Get-Item $pdf).Length -gt 1000 } 'printed PDF on disk' | Out-Null
     if ([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($pdf),0,5) -cne '%PDF-') { throw 'Export did not create a PDF.' }
     Invoke-EditorButton 'RptStudioPrintPrevious'

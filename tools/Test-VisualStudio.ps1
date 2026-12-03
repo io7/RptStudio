@@ -17,6 +17,12 @@ public static class RptStudioTestAutomation {
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr window, StringBuilder text, int count);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder text, int count);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr window, int id);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+    public static bool AcceptFileDialog(IntPtr dialog) {
+        // Activate the real Windows file picker's IDOK command, including its filename validation.
+        return PostMessage(dialog, 0x0111, new IntPtr(1), GetDlgItem(dialog, 1));
+    }
     public static IntPtr FindFileDialog(Process process, string title) {
         foreach (ProcessThread thread in process.Threads) {
             IntPtr dialog = IntPtr.Zero;

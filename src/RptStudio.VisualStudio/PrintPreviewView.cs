@@ -14,6 +14,7 @@ namespace RptStudio.VisualStudio;
 internal sealed class PrintPreviewView : DockPanel
 {
     private readonly Func<string, Task<PrintSnapshot>> render;
+    private readonly string reportPath;
     private readonly Button previous, next, save, back, apply, load;
     private readonly TextBox input = new() { Text = "[]", AcceptsReturn = true, MinLines = 2, MaxLines = 5,
         MaxLength = 8 * 1024 * 1024, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
@@ -27,9 +28,10 @@ internal sealed class PrintPreviewView : DockPanel
     private int page, pages, revision;
     private bool busy;
 
-    public PrintPreviewView(Func<string, Task<PrintSnapshot>> render, Action close)
+    public PrintPreviewView(Func<string, Task<PrintSnapshot>> render, string reportPath, Action close)
     {
         this.render = render;
+        this.reportPath = reportPath;
         Margin = new Thickness(8);
         var bar = new WrapPanel();
         back = AddButton(bar, "Return to design", "RptStudioPrintClose", close);
@@ -141,7 +143,8 @@ internal sealed class PrintPreviewView : DockPanel
     private void SavePdf()
     {
         if (pdf == null || busy) return;
-        var picker = new SaveFileDialog { Filter = "PDF (*.pdf)|*.pdf", DefaultExt = ".pdf", FileName = "Report.pdf", Title = "Save printed PDF" };
+        var picker = new SaveFileDialog { Filter = "PDF (*.pdf)|*.pdf", DefaultExt = ".pdf", Title = "Save printed PDF",
+            InitialDirectory = Path.GetDirectoryName(reportPath), FileName = Path.GetFileNameWithoutExtension(reportPath) + ".pdf" };
         if (picker.ShowDialog() != true) return;
         try
         {

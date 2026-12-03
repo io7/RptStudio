@@ -47,7 +47,8 @@ internal sealed partial class TemplateView : UserControl
     public TemplateChanges Changes() => edits;
 
     public TemplateView(Func<bool> canEdit, Action<bool> dirtyChanged, Func<string, string, Task<PreviewTable>> previewGrid,
-        Func<string, string, Task<TemplateRow>> previewRow, Action<TemplateInsertion> insertControl, Func<string, Task<PrintSnapshot>> print)
+        Func<string, string, Task<TemplateRow>> previewRow, Action<TemplateInsertion> insertControl,
+        Func<string, Task<PrintSnapshot>> print, Func<string> reportPath)
     {
         this.previewGrid = previewGrid;
         this.previewRow = previewRow;
@@ -90,7 +91,7 @@ internal sealed partial class TemplateView : UserControl
         AutomationProperties.SetAutomationId(printButton, "RptStudioPrintPreview");
         printButton.Click += (_, _) =>
         {
-            var preview = new PrintPreviewView(print, ClosePrintPreview);
+            var preview = new PrintPreviewView(print, reportPath(), ClosePrintPreview);
             Content = preview;
             preview.Open();
         };
