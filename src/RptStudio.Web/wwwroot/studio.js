@@ -29,7 +29,11 @@ const authoring = editorHost?.createCanvas({
     else boxes.set(obj.id, bounds);
     renderReport(); select(obj); updateActions();
   },
-  insert: control => operation(() => editorHost.insert(control)),
+  async insert(control) {
+    await operation(() => editorHost.insert(control));
+    if (byId("scope").value === control.scope && selected?.name === control.name)
+      canvasItems.get(selected)?.focus({preventScroll:true});
+  },
   properties(obj) {
     select(obj);
     const panel = byId("properties");
@@ -113,6 +117,7 @@ function showScope(id, selectId, selectName) {
   for (const mode of ["design","preview","row-preview"]) byId(mode).disabled = !!layout.legacyArchive;
   renderReport();
   select((selectName ? objectList.find(obj => obj.name === selectName) : objectList.find(obj => obj.id === selectId)) ?? objectList.find(obj => obj.editable) ?? objectList[0]);
+  if (!busy && selectName && selected?.name === selectName) canvasItems.get(selected)?.focus({preventScroll:true});
   updateActions();
 }
 byId("scope").onchange = e => showScope(e.target.value);

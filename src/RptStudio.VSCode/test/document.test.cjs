@@ -165,3 +165,37 @@ test('taking a pointer for a drag suppresses native gestures and keeps the workb
   assert.equal(drag.scale,.6);
   assert.equal(drag.moved,false);
 });
+
+test('undo interrupts a second placement and redo restores just the original control', async t => {
+  const {doc,uri} = await fixture(t);
+  const first = await doc.insert(insertion('Text','First'),doc.epoch);
+  const pending = doc.insert(insertion('Box','Second'),doc.epoch);
+  await Promise.resolve();
+  const undone = first.undo();
+  await assert.rejects(pending, /changed during placement/);
+  await undone;
+  await doc.save(uri,true);
+  assert.deepEqual(await fs.readFile(uri.fsPath), await fs.readFile(sample));
+  await first.redo();
+  const recovered = (await Report.open(uri,await doc.backup())).layout.sections[0].objects;
+  assert.ok(recovered.some(o => o.name === 'First'));
+  assert.equal(recovered.some(o => o.name === 'Second'),false);
+});
+
+test('a pending structural undo rejects property edits from the outgoing view', async t => {
+  const {doc} = await fixture(t);
+  const first = await doc.insert(insertion('Text','Outgoing'),doc.epoch);
+  const label = heading(doc.layout);
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const previous = doc.serial(() => gate);
+  const undo = first.undo();
+  try {
+    assert.throws(() => doc.change([{group:'labels',id:label.id,value:'Late edit'}],doc.epoch),/undo or redo/i);
+  } finally {
+    release();
+    await previous;
+    await undo;
+  }
+  assert.equal(doc.layout.sections[0].objects.some(o => o.name === 'Outgoing'),false);
+});

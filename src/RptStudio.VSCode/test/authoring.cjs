@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
+const path = require('node:path');
 const {run} = require('../engine');
 const {until} = require('./desktop.cjs');
 
@@ -19,6 +20,10 @@ async function testCanvas({page, palette, openFile, closeFile}, file, binding) {
     if (kind === 'Box') await band.press('Enter');
     else await band.click({position:{x:20,y:4}});
     await until(async()=>await view.locator('#properties h3').textContent()===name, 'New control did not receive selection: '+kind);
+    if (kind === 'Box') {
+      await until(async () => await view.evaluate(() => document.activeElement.getAttribute('aria-label')) === 'Select '+name,
+        'Keyboard placement did not focus the inserted box');
+    }
     if (kind !== 'Text') continue;
     await view.getByLabel('Label text').fill('Native text placed from VS Code');
     const text = view.getByRole('button', {name:'Select '+name, exact:true});
@@ -42,9 +47,22 @@ async function testCanvas({page, palette, openFile, closeFile}, file, binding) {
   await until(async()=>await view.getByRole('button',{name:'Select '+names.Field,exact:true}).count()===0,'Undo did not remove the inserted field');
   await palette('Redo');
   await until(async()=>await view.locator('#properties h3').textContent()===names.Field,'Redo did not restore the selected database field');
-  await view.locator('#filename').click();
+  // Send Save to the active document after the command palette has released focus.
+  // Read its bytes only after the workbench has finished the native file replacement.
+  const tab = page.getByRole('tab', {name:path.basename(file), exact:true});
+  await page.locator('.quick-input-widget:visible').waitFor({state:'hidden'});
+  const isDirty = () => tab.evaluate(node => node.classList.contains('dirty'));
+  await until(isDirty, 'Redo did not mark the active report dirty');
+  await tab.click();
   await page.keyboard.press((process.platform==='darwin'?'Meta':'Control')+'+s');
-  await until(async()=> (await run('inspect',await fs.readFile(file))).sections[section].objects.some(o=>o.name===names.Field),'Ctrl+S did not store the new field');
+  try {
+    await until(async() => !await isDirty(), 'Ctrl+S did not finish saving the active report');
+  } catch (error) {
+    const notices = await page.locator('.notifications-toasts').allTextContents();
+    throw new Error(error.message + ' ' + notices.join(' '));
+  }
+  const committed = await run('inspect', await fs.readFile(file));
+  assert.ok(committed.sections[section].objects.some(o => o.name === names.Field), 'The saved report is missing the redone field');
   await closeFile(file); view = await openFile(file);
   const saved = (await run('inspect',await fs.readFile(file))).sections[section].objects;
   assert.equal(saved.length, initial.sections[section].objects.length+4);

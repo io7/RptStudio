@@ -45,6 +45,7 @@ async function writeReport(target, bytes, expected, token) {
 class Report {
   constructor(uri, bytes, layout, expected) {
     this.uri = uri; this.expected = expected; this.epoch = 0; this.editVersion = 0; this.queue = Promise.resolve();
+    this.pendingHistory = 0;
     this.reset(bytes, layout);
   }
   static async open(uri, backup, token) {
@@ -78,6 +79,7 @@ class Report {
   }
   change(patches, epoch) {
     if (epoch !== this.epoch || !Array.isArray(patches) || !patches.length) return;
+    if (this.pendingHistory) throw new Error('Undo or redo is in progress. Try the edit again.');
     const changes = this.edits;
     const before = [], after = [];
     for (const patch of patches) {
@@ -111,9 +113,16 @@ class Report {
         throw new Error('The report changed during placement. Your current edits have been kept.');
       this.reset(bytes, layout);
       const after = this.snapshot();
-      const switchState = (from, to) => this.serial(() => {
-        if (this.edits === from.edits) this.restore(to);
-      });
+      const switchState = (from, to) => {
+        if (!this.pendingHistory && this.edits !== from.edits) return;
+        // Undo belongs to the edit already registered with the workbench. A newer
+        // placement still awaiting its native writer must not overtake that edit.
+        this.epoch++;
+        this.pendingHistory++;
+        return this.serial(() => {
+          if (this.edits === from.edits) this.restore(to);
+        }).finally(() => { this.pendingHistory--; });
+      };
       return {undo:() => switchState(after, before), redo:() => switchState(before, after)};
     });
   }
