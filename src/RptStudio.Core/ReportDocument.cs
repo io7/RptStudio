@@ -12,6 +12,7 @@ public sealed class DesignChanges
     public Dictionary<string, string> Bindings { get; init; } = new(StringComparer.Ordinal);
     public Dictionary<string, ObjectBounds> Bounds { get; init; } = new(StringComparer.Ordinal);
     public Dictionary<string, CrossTabOptions> Grids { get; init; } = new(StringComparer.Ordinal);
+    public Dictionary<string, string> GroupOrders { get; init; } = new(StringComparer.Ordinal);
     public Dictionary<string, ReportFont> Fonts { get; init; } = new(StringComparer.Ordinal);
 }
 
@@ -23,6 +24,7 @@ public sealed class ReportDocument
     private readonly byte[] original;
     private readonly ReportDefinitionPart? rootPart;
     private readonly Dictionary<string, LayoutObject> controls;
+    private readonly Dictionary<string, LayoutGroup> groups;
     public ReportLayout Layout { get; }
 
     private ReportDocument(byte[] bytes, ReportDefinitionPart? part, ReportLayout layout)
@@ -30,11 +32,13 @@ public sealed class ReportDocument
         original = bytes;
         rootPart = part;
         Layout = layout with { Revision = Convert.ToHexString(SHA256.HashData(bytes)), WriteVersion = NativeEdit.Version };
-        controls = Objects(Layout).Where(o => o.Id.Length > 0).ToDictionary(o => o.Id, StringComparer.Ordinal);
+        var scopes = Layouts(Layout).ToArray();
+        groups = scopes.SelectMany(l => l.Groups).ToDictionary(g => g.Id, StringComparer.Ordinal);
+        controls = scopes.SelectMany(l => l.Sections).SelectMany(s => s.Objects).Where(o => o.Id.Length > 0).ToDictionary(o => o.Id, StringComparer.Ordinal);
     }
 
-    private static IEnumerable<LayoutObject> Objects(ReportLayout layout) =>
-        layout.Sections.SelectMany(s => s.Objects).Concat(layout.Subreports.SelectMany(s => Objects(s.Layout)));
+    private static IEnumerable<ReportLayout> Layouts(ReportLayout layout) =>
+        layout.Subreports.SelectMany(s => Layouts(s.Layout)).Prepend(layout);
 
     public FormulaPreview PreviewRow(string scope, string data)
     {
@@ -141,7 +145,7 @@ public sealed class ReportDocument
     public byte[] SaveDesign(DesignChanges changes)
     {
         ArgumentNullException.ThrowIfNull(changes);
-        if (changes.Bindings is null || changes.Labels is null || changes.Bounds is null || changes.Grids is null || changes.Fonts is null) throw new ArgumentException("Missing edit collection.");
+        if (changes.Bindings is null || changes.Labels is null || changes.Bounds is null || changes.Grids is null || changes.Fonts is null || changes.GroupOrders is null) throw new ArgumentException("Missing edit collection.");
         var edits = new DesignChanges();
         foreach (var (id, text) in changes.Labels)
         {
@@ -172,13 +176,20 @@ public sealed class ReportDocument
             if (grid is null || !controls.TryGetValue(id, out var obj) || obj.CrossTab is not { CanEditOptions: true }) throw new ArgumentException("Choose a supported cross-tab.");
             if (grid != obj.CrossTab.Options) edits.Grids.Add(id, grid);
         }
+        foreach (var (id, order) in changes.GroupOrders)
+        {
+            if (!groups.TryGetValue(id, out var group) || !group.CanEditOrder)
+                throw new ArgumentException("Choose a report group with an editable sort order.");
+            if (order is not ("Ascending" or "Descending")) throw new ArgumentException("Choose ascending or descending group order.");
+            if (order != group.Order) edits.GroupOrders.Add(id, order);
+        }
         foreach (var (id, font) in changes.Fonts)
         {
             if (font is null || !controls.TryGetValue(id, out var obj) || obj.Font == null) throw new ArgumentException("Choose a control with a uniform native font.");
             font.Validate();
             if (font != obj.Font) edits.Fonts.Add(id, font);
         }
-        if (edits.Bindings.Count == 0 && edits.Labels.Count == 0 && edits.Bounds.Count == 0 && edits.Grids.Count == 0 && edits.Fonts.Count == 0) return (byte[])original.Clone();
+        if (edits.Bindings.Count == 0 && edits.Labels.Count == 0 && edits.Bounds.Count == 0 && edits.Grids.Count == 0 && edits.Fonts.Count == 0 && edits.GroupOrders.Count == 0) return (byte[])original.Clone();
         if (rootPart == null) throw new ArgumentException("This report's legacy archive is read-only.");
         return WriteCopy(root => rootPart.StoreChanges(root, edits));
     }

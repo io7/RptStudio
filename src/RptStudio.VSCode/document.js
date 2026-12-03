@@ -3,7 +3,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const {createHash, randomUUID} = require('node:crypto');
 const {run, MAX_FILE} = require('./engine');
-const groups = ['labels', 'bindings', 'bounds', 'grids', 'fonts'];
+const groups = ['labels', 'bindings', 'bounds', 'grids', 'fonts', 'groupOrders'];
 const empty = () => Object.fromEntries(groups.map(g => [g, Object.create(null)]));
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 async function readReport(file) {
@@ -64,20 +64,21 @@ class Report {
     return new Report(uri, sourcePath, bytes, await run('inspect', bytes, undefined, token), expected);
   }
   reset(bytes, layout) {
-    const ids = new Set();
+    const ids = new Set(), editableGroups = new Set();
     const collect = doc => {
       for (const section of doc.sections) for (const obj of section.objects) if (obj.id) ids.add(obj.id);
+      for (const group of doc.groups ?? []) if (group.canEditOrder) editableGroups.add(group.id);
       for (const sub of doc.subreports) collect(sub.layout);
     };
     collect(layout);
-    this.restore({bytes, layout, edits:empty(), ids});
+    this.restore({bytes, layout, edits:empty(), ids, editableGroups});
   }
   restore(state) {
     Object.assign(this, state);
     this.epoch++;
   }
   snapshot() {
-    return {bytes:this.bytes, layout:this.layout, edits:this.edits, ids:this.ids};
+    return {bytes:this.bytes, layout:this.layout, edits:this.edits, ids:this.ids, editableGroups:this.editableGroups};
   }
   serial(operation) {
     const result = this.queue.then(operation);
@@ -90,9 +91,12 @@ class Report {
     const changes = this.edits;
     const before = [], after = [];
     for (const patch of patches) {
-      if (!patch || !groups.includes(patch.group) || !this.ids.has(patch.id)) throw new Error('Unknown report edit target.');
+      if (!patch || !groups.includes(patch.group)) throw new Error('Unknown report edit target.');
+      const targets = patch.group === 'groupOrders' ? this.editableGroups : this.ids;
+      if (!targets.has(patch.id)) throw new Error('Unknown report edit target.');
       const value = patch.value ?? null;
       if (value !== null && ((['labels','bindings'].includes(patch.group) && typeof value !== 'string') ||
+          (patch.group === 'groupOrders' && !['Ascending','Descending'].includes(value)) ||
           (['grids','bounds','fonts'].includes(patch.group) && (typeof value !== 'object' || Array.isArray(value))))) throw new Error('Invalid report edit.');
       const previous = this.edits[patch.group][patch.id] ?? null;
       if (JSON.stringify(value) === JSON.stringify(previous)) continue;

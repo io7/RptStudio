@@ -8,9 +8,10 @@ const element = (tag, text, className) => {
 };
 
 let file, layout, selected, rowPreview, busy = false, preview = false;
-const bindings = new Map(), labels = new Map(), boxes = new Map(), grids = new Map(), fonts = new Map(), docs = new Map();
-const editCount = () => bindings.size + labels.size + boxes.size + grids.size + fonts.size;
-const design = () => ({bindings: Object.fromEntries(bindings), labels: Object.fromEntries(labels), bounds: Object.fromEntries(boxes), grids: Object.fromEntries(grids), fonts: Object.fromEntries(fonts)});
+const bindings = new Map(), labels = new Map(), boxes = new Map(), grids = new Map(), fonts = new Map(), groupOrders = new Map(), docs = new Map();
+const editMaps = {bindings, labels, bounds:boxes, grids, fonts, groupOrders};
+const editCount = () => Object.values(editMaps).reduce((total, map) => total + map.size, 0);
+const design = () => Object.fromEntries(Object.entries(editMaps).map(([key, map]) => [key, Object.fromEntries(map)]));
 const boundsOf = obj => boxes.get(obj.id) ?? obj.bounds;
 const canvasItems = new Map();
 const outlineItems = new Map();
@@ -100,9 +101,11 @@ async function read(input) {
 function setDocument(input, model, selectId, scope = "", changes = {}, selectName) {
   delete byId("row-preview").dataset.row;
   file = input;
-  bindings.clear(); labels.clear(); boxes.clear(); grids.clear(); fonts.clear(); docs.clear();
-  for (const [key, map] of Object.entries({labels, bounds:boxes, grids, bindings, fonts}))
+  docs.clear();
+  for (const [key, map] of Object.entries(editMaps)) {
+    map.clear();
     for (const [id, value] of Object.entries(changes[key] ?? {})) map.set(id, value);
+  }
   const picker = byId("scope"); picker.replaceChildren();
   function add(id, name, page) {
     docs.set(id, page);
@@ -121,7 +124,10 @@ function showScope(id, selectId, selectName) {
   layout = docs.get(id);
   for (const mode of ["design","preview","row-preview"]) byId(mode).disabled = !!layout.legacyArchive;
   renderReport();
-  select((selectName ? objectList.find(obj => obj.name === selectName) : objectList.find(obj => obj.id === selectId)) ?? objectList.find(obj => obj.editable) ?? objectList[0]);
+  const groups = layout.groups ?? [];
+  const target = selectName ? objectList.find(obj => obj.name === selectName)
+    : objectList.find(obj => obj.id === selectId) ?? groups.find(group => group.id === selectId);
+  select(target ?? objectList.find(obj => obj.editable) ?? objectList[0] ?? groups[0]);
   if (!busy && selectName && selected?.name === selectName) canvasItems.get(selected)?.focus({preventScroll:true});
   updateActions();
 }
@@ -197,7 +203,10 @@ byId("row-preview").onclick = () => {
   document.body.append(dialog); dialog.showModal(); input.focus();
 };
 byId("zoom").onchange = sizeSheet;
-byId("object-picker").onchange = e => select(objectList[Number(e.target.value)], true);
+byId("object-picker").onchange = e => {
+  const value = e.target.value;
+  select(value.startsWith("group:") ? layout.groups.find(group => group.id === value.slice(6)) : objectList[Number(value)], true);
+};
 
 function sizeSheet() {
   if (!layout) return;
@@ -232,8 +241,18 @@ function renderReport() {
   sheet.append(ruler);
 
   const bands = [], starts = [0], spanning = [];
+  const reportGroups = layout.groups ?? [];
+  function linkGroup(reportGroup, node, options) {
+    const label = "Group by " + reportGroup.field;
+    node.title = label;
+    node.onclick = () => select(reportGroup, true);
+    authoring?.group(node, reportGroup);
+    outlineItems.set(reportGroup, node);
+    options.append(new Option(label, "group:" + reportGroup.id));
+  }
   for (const [sectionIndex, section] of layout.sections.entries()) {
-    const group = element("details"), heading = element("summary", section.name);
+    const reportGroup = reportGroups.find(g => g.headerSection === sectionIndex);
+    const group = element("details"), heading = element("summary", reportGroup ? section.name + " · " + reportGroup.field : section.name);
     heading.append(element("span", String(section.objects.length)));
     group.append(heading);
     group.open = section.objects.length > 0;
@@ -241,12 +260,15 @@ function renderReport() {
     const options = element("optgroup");
     options.label = section.name;
     picker.append(options);
+    if (reportGroup) linkGroup(reportGroup, heading, options);
     const band = element("div", undefined, "band");
     authoring?.band(band, sectionIndex, heading);
     const evaluated = rowPreview?.sections[sectionIndex];
     const hidden = evaluated?.hidden ?? section.suppressed;
     if (!preview || !hidden) {
-      sheet.append(element("h3", section.name + (section.suppressed ? " (suppressed)" : ""), "bandname"), band);
+      const bandTitle = element("h3", section.name + (section.suppressed ? " (suppressed)" : ""), "bandname");
+      sheet.append(bandTitle, band);
+      if (reportGroup) canvasItems.set(reportGroup, bandTitle);
     }
     const height = Math.max(section.heightTwips, ...section.objects.map(obj => {
       const bounds = boundsOf(obj);
@@ -316,6 +338,12 @@ function renderReport() {
       canvasItems.set(obj, item);
       if (show) band.append(item);
     }
+  }
+  for (const reportGroup of reportGroups) {
+    if (outlineItems.has(reportGroup)) continue;
+    const entry = element("button", "Group by " + reportGroup.field);
+    tree.append(entry);
+    linkGroup(reportGroup, entry, picker);
   }
   // Draw a clipped portion in each section so the rule never paints over a section title.
   for (const {item, obj, box, first} of spanning) {
@@ -419,14 +447,42 @@ function addFontInspector(obj, properties) {
   panel.append(apply); properties.append(panel);
 }
 
+function showGroup(properties, group) {
+  properties.append(element("h3", "Group by " + group.field));
+  if (!group.canEditOrder) {
+    const order = {Formula:"Determined by formula", OriginalOrder:"Original order"}[group.order] ?? group.order;
+    properties.append(element("p", "Group order (read-only): " + order));
+    return;
+  }
+  const panel = element("fieldset", undefined, "group-order");
+  panel.append(element("legend", "Group order"));
+  panel.disabled = preview;
+  const order = groupOrders.get(group.id) ?? group.order;
+  for (const choice of ["Ascending", "Descending"]) {
+    const input = element("input");
+    input.type = "radio"; input.name = "group-order"; input.checked = order === choice;
+    input.onchange = () => {
+      if (choice === group.order) groupOrders.delete(group.id);
+      else groupOrders.set(group.id, choice);
+      updateActions();
+    };
+    const label = element("label");
+    label.append(input, document.createTextNode(choice));
+    panel.append(label);
+  }
+  properties.append(panel);
+}
+
 function select(obj, scrollTo = false) {
   selected = obj;
   for (const [key, button] of outlineItems) button.setAttribute("aria-current", String(key === obj));
   for (const [key, node] of canvasItems) node.classList.toggle("selected", !preview && key === obj);
-  byId("object-picker").value = String(objectList.indexOf(obj));
+  const isGroup = layout.groups?.includes(obj);
+  byId("object-picker").value = isGroup ? "group:" + obj.id : String(objectList.indexOf(obj));
   if (scrollTo && obj) canvasItems.get(obj)?.scrollIntoView({ block: "nearest", inline: "nearest" });
   const properties = byId("properties");
   properties.replaceChildren();
+  if (isGroup) { showGroup(properties, obj); return; }
   if (!obj) {
     properties.append(element("p", layout.legacyArchive ? "The outline lists control classes declared by the archive. Editing and upgrading this layout are unavailable." : "This report has no visible objects."));
     return;
@@ -466,7 +522,7 @@ function select(obj, scrollTo = false) {
       item.textContent = input.value; item.title = obj.name + " · " + input.value;
       outlineItems.get(obj).textContent = outlineText(obj);
       outlineItems.get(obj).setAttribute("aria-label", objectLabel(obj));
-      byId("object-picker").options[objectList.indexOf(obj)].textContent = objectLabel(obj);
+      byId("object-picker").selectedOptions[0].textContent = objectLabel(obj);
       reset.disabled = !labels.has(obj.id);
       notify(); updateActions();
     };

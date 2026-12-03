@@ -135,6 +135,8 @@ internal sealed partial class TemplateView
         {
             if (objectMenu.PlacementTarget is FrameworkElement { Tag: TemplateObject obj } && visuals.TryGetValue(obj, out var entry))
                 entry.Node.IsSelected = true;
+            else if (objectMenu.PlacementTarget is TreeViewItem { Tag: TemplateGroup } node)
+                node.IsSelected = true;
         };
         paper.MouseMove += (_, e) => TrackCanvasMove(e.GetPosition(paper));
         paper.MouseLeftButtonUp += (_, e) =>
@@ -159,8 +161,9 @@ internal sealed partial class TemplateView
             else if (e.Key == Key.Enter && insertKind != null && (tree.IsKeyboardFocusWithin || toolbar.IsKeyboardFocusWithin || paper.IsKeyboardFocused))
             {
                 var node = tree.SelectedItem as TreeViewItem;
-                while (node != null && node.Tag is not int) node = ItemsControl.ItemsControlFromItemContainer(node) as TreeViewItem;
-                if (node?.Tag is int section) { InsertAt(section, new Point()); e.Handled = true; }
+                while (node?.Tag is TemplateObject) node = ItemsControl.ItemsControlFromItemContainer(node) as TreeViewItem;
+                int section = node?.Tag switch { int index => index, TemplateGroup group => group.HeaderSection, _ => -1 };
+                if (section >= 0) { InsertAt(section, new Point()); e.Handled = true; }
             }
         };
     }
@@ -219,6 +222,7 @@ internal sealed partial class TemplateView
         properties.IsExpanded = true;
         properties.UpdateLayout();
         if (label.IsVisible) { label.Focus(); label.SelectAll(); }
+        else if (groupOptions.IsVisible && groupOptions.IsEnabled) (descending.IsChecked == true ? descending : ascending).Focus();
         else if (geometry.IsVisible && geometry.IsEnabled) coordinates[0].Focus();
         else if (!properties.MoveFocus(new TraversalRequest(FocusNavigationDirection.First))) properties.Focus();
     }

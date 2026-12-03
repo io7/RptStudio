@@ -22,6 +22,7 @@ internal sealed partial class TemplateView
 
     private void BuildInspector(StackPanel inspector)
     {
+        BuildGroupInspector(inspector);
         BuildFontSelector(inspector);
         openSubreport.Margin = new Thickness(0, 4, 0, 0);
         AutomationProperties.SetAutomationId(openSubreport, "RptStudioOpenSubreport");
@@ -34,8 +35,10 @@ internal sealed partial class TemplateView
         bindings.SelectionChanged += (_, _) =>
         {
             if (updating || readOnly || selected is not { BindingType: not null } obj || bindings.SelectedItem is not string source) return;
+            if (source == (edits.Bindings.TryGetValue(obj.Id, out var value) ? value : obj.Binding)) return;
             bool dirty = IsDirty;
             if (!dirty && source != obj.Binding && !canEdit()) { Select(obj); return; }
+            ClearGroupHistory();
             if (obj.Binding == source) edits.Bindings.Remove(obj.Id); else edits.Bindings[obj.Id] = source;
             visuals[obj].Text.Text = TextOf(obj);
             if (dirty != IsDirty) dirtyChanged(IsDirty);
@@ -184,6 +187,7 @@ internal sealed partial class TemplateView
         bool wasDirty = IsDirty;
         bool original = bounds.SameAs(obj.Bounds);
         if (!wasDirty && !original && !canEdit()) { Select(obj); return; }
+        ClearGroupHistory();
         if (original) edits.Bounds.Remove(obj.Id);
         else edits.Bounds[obj.Id] = bounds;
         Render(current, obj);
@@ -197,9 +201,12 @@ internal sealed partial class TemplateView
         var b = obj.CrossTab.Options;
         var opt = new GridSettings { ShowGrid = gridLines.IsChecked == true, RowGrandTotals = rowTotals.IsChecked == true,
             ColumnGrandTotals = columnTotals.IsChecked == true };
+        var previous = edits.Grids.TryGetValue(obj.Id, out var change) ? change : b;
+        if (previous.ShowGrid == opt.ShowGrid && previous.RowGrandTotals == opt.RowGrandTotals && previous.ColumnGrandTotals == opt.ColumnGrandTotals) return;
         bool wasDirty = IsDirty;
         bool original = b.ShowGrid == opt.ShowGrid && b.RowGrandTotals == opt.RowGrandTotals && b.ColumnGrandTotals == opt.ColumnGrandTotals;
         if (!wasDirty && !original && !canEdit()) { Select(obj); return; }
+        ClearGroupHistory();
         if (original) edits.Grids.Remove(obj.Id); else edits.Grids[obj.Id] = opt;
         Render(current, obj);
         if (IsDirty != wasDirty) dirtyChanged(IsDirty);
