@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System;
 using System.IO;
 using System.Text;
@@ -11,9 +12,9 @@ using Microsoft.Win32;
 
 namespace RptStudio.VisualStudio;
 
-internal sealed class PrintPreviewView : DockPanel
+internal sealed partial class PrintPreviewView : DockPanel
 {
-    private readonly Func<string, Task<PrintSnapshot>> render;
+    private readonly Func<string, Dictionary<string, PrintInterval[]>, Task<PrintSnapshot>> render;
     private readonly string reportPath;
     private readonly Button previous, next, save, back, apply, load;
     private readonly TextBox input = new() { Text = "[]", AcceptsReturn = true, MinLines = 2, MaxLines = 5,
@@ -31,7 +32,7 @@ internal sealed class PrintPreviewView : DockPanel
     private int page, pages, revision;
     private bool busy;
 
-    public PrintPreviewView(Func<string, Task<PrintSnapshot>> render, string reportPath, Action close)
+    public PrintPreviewView(Func<string, Dictionary<string, PrintInterval[]>, Task<PrintSnapshot>> render, string reportPath, Action close)
     {
         this.render = render;
         this.reportPath = reportPath;
@@ -59,6 +60,7 @@ internal sealed class PrintPreviewView : DockPanel
         var expander = new Expander { Header = "Preview data", Content = data };
         AutomationProperties.SetAutomationId(expander, "RptStudioPrintData");
         AtTop(expander);
+        AtTop(BuildRanges());
         AutomationProperties.SetAutomationId(position, "RptStudioPrintPosition");
         AutomationProperties.SetAutomationId(message, "RptStudioPrintMessage");
         AtTop(message);
@@ -92,8 +94,9 @@ internal sealed class PrintPreviewView : DockPanel
         SetBusy(true);
         try
         {
-            var result = await render(input.Text);
+            var result = await render(input.Text, EditedRanges());
             if (version != revision) return;
+            ShowRanges(result.Ranges);
             tables.Text = result.TableGuide;
             tablePanel.Visibility = tables.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             pdf = Convert.FromBase64String(result.Pdf);
@@ -129,6 +132,7 @@ internal sealed class PrintPreviewView : DockPanel
     private void SetBusy(bool value)
     {
         busy = value;
+        rangePanel.IsEnabled = !busy;
         previous.IsEnabled = !busy && page > 1;
         next.IsEnabled = !busy && page < pages;
         save.IsEnabled = !busy && page > 0;
@@ -145,6 +149,7 @@ internal sealed class PrintPreviewView : DockPanel
             if (stream.Length > 8 * 1024 * 1024) throw new IOException("Choose up to 8 MiB of preview data.");
             using var reader = new StreamReader(stream, new UTF8Encoding(false, true));
             input.Text = reader.ReadToEnd();
+            changedRanges.Clear();
             _ = RenderAsync();
         }
         catch (Exception ex) { message.Text = ex.Message; }

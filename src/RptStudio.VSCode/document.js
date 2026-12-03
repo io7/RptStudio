@@ -152,10 +152,13 @@ class Report {
     return this.serial(async () => Buffer.concat([Buffer.from('RPS1'), Buffer.from(this.expected, 'hex'),
       await this.materialize(structuredClone(this.edits), token)]));
   }
-  print(rawJson) {
+  print(rawJson, ranges = {}) {
     return this.serial(async () => {
       const bytes = await this.materialize(structuredClone(this.edits));
-      return run('print-report', bytes, Buffer.from(rawJson, 'utf8'));
+      if (Object.keys(ranges).length === 0) return run('print-report', bytes, Buffer.from(rawJson, 'utf8'));
+      const edits = JSON.stringify(ranges);
+      if (Buffer.byteLength(edits) > 250*1024) throw new Error('Choose fewer range values.');
+      return run('print-with-ranges', bytes, Buffer.from('{"ranges":'+edits+',"data":'+rawJson+'}', 'utf8'));
     });
   }
   async preview(id, data, command = 'preview-grid') {

@@ -6,9 +6,9 @@ using RptStudio.Printing;
 
 var jsonOptions = args is [_, "--web"] ? JsonSerializerOptions.Web : JsonSerializerOptions.Default;
 if (args.Length == 0 || args.Length > 2 || (args.Length == 2 && args[1] != "--web") ||
-    args[0] is not ("inspect" or "save" or "save-design" or "insert-control" or "preview-grid" or "preview-row" or "print-report" or "print-page" or "commit-file"))
+    args[0] is not ("inspect" or "save" or "save-design" or "insert-control" or "preview-grid" or "preview-row" or "print-report" or "print-with-ranges" or "print-page" or "commit-file"))
 {
-    Console.Error.WriteLine("Expected inspect, save, save-design, insert-control, preview-grid, preview-row, print-report, print-page or commit-file.");
+    Console.Error.WriteLine("Expected inspect, save, save-design, insert-control, preview-grid, preview-row, print-report, print-with-ranges, print-page or commit-file.");
     return 2;
 }
 
@@ -23,7 +23,8 @@ try
         byte[] prefix = new byte[4];
         input.ReadExactly(prefix);
         int count = BinaryPrimitives.ReadInt32LittleEndian(prefix);
-        if (count is < 1 or > 8 * 1024 * 1024)
+        int limit = 8 * 1024 * 1024 + (args[0] == "print-with-ranges" ? 256 * 1024 : 0);
+        if (count < 1 || count > limit)
             throw new InvalidDataException("Invalid edit list size.");
         json = new byte[count];
         input.ReadExactly(json);
@@ -58,8 +59,18 @@ try
     switch (args[0])
     {
         case "print-report":
+        case "print-with-ranges":
             if (report.Layout.LegacyArchive != null) throw new InvalidDataException("Print preview is unavailable for this legacy archive.");
-            var printed = await PrintedReport.RenderAsync(file.ToArray(), Read<JsonElement>());
+            var data = Read<JsonElement>();
+            JsonElement ranges = default;
+            if (args[0] == "print-with-ranges")
+            {
+                if (data.ValueKind != JsonValueKind.Object || data.EnumerateObject().Count() != 2 ||
+                    !data.TryGetProperty("ranges", out ranges) || !data.TryGetProperty("data", out var source))
+                    throw new InvalidDataException("Expected preview data and edited ranges.");
+                data = source;
+            }
+            var printed = await PrintedReport.RenderAsync(file.ToArray(), data, ranges);
             JsonSerializer.Serialize(output, printed, jsonOptions);
             break;
         case "inspect": JsonSerializer.Serialize(output, report.Layout, jsonOptions); break;
@@ -78,7 +89,7 @@ try
     T Read<T>() => JsonSerializer.Deserialize<T>(json!, jsonOptions) ?? throw new InvalidDataException("Missing editor request.");
     return 0;
 }
-catch (Exception ex) when (args[0] is "print-report" or "print-page" && ex is not OutOfMemoryException)
+catch (Exception ex) when (args[0] is "print-report" or "print-with-ranges" or "print-page" && ex is not OutOfMemoryException)
 {
     Console.Error.WriteLine(ex.Message);
     return 1;

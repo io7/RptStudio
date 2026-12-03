@@ -9,7 +9,7 @@ fs.mkdirSync(path.join(root, 'artifacts'), {recursive: true});
 for (const name of ['index.html', 'studio.js', 'studio.css']) {
   fs.copyFileSync(path.join(root, 'src/RptStudio.Web/wwwroot', name), path.join(media, name));
 }
-fs.writeFileSync(path.join(media, 'host.js'), ['canvas.js', 'print-view.js', 'webview.js'].map(name => fs.readFileSync(path.join(dir, name), 'utf8')).join('\n'));
+fs.writeFileSync(path.join(media, 'host.js'), ['canvas.js', 'print-ranges.js', 'print-view.js', 'webview.js'].map(name => fs.readFileSync(path.join(dir, name), 'utf8')).join('\n'));
 fs.appendFileSync(path.join(media, 'studio.css'), '\n' + fs.readFileSync(path.join(dir, 'canvas.css'), 'utf8'));
 for (const name of ['LICENSE', 'THIRD-PARTY-NOTICES.md']) fs.copyFileSync(path.join(root, name), path.join(dir, name));
 execFileSync('dotnet', ['publish', path.join(root, 'src/RptStudio.EditorHost'), '-c', 'Release',

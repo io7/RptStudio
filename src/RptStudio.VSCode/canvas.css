@@ -23,3 +23,9 @@ dialog.print-preview[open] { display: flex; flex-direction: column; gap: 6px; bo
 .print-text pre { overflow: auto; max-height: 14vh; margin: 4px 0; }
 
 .print-tables div { white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; max-height: 9rem; }
+
+.print-ranges .range-fields { max-height: 11rem; overflow: auto; }
+.print-ranges fieldset { border: 1px solid var(--vscode-panel-border, GrayText); margin: 4px 0; }
+.range-row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: baseline; }
+.range-row input { color: var(--vscode-input-foreground, FieldText); background: var(--vscode-input-background, Field); }
+.range-row input[type=text] { width: 9em; }

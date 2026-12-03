@@ -27,11 +27,21 @@ internal static class EngineClient
     public static async Task<TemplateRow> PreviewRowAsync(byte[] report, string scope, string json) =>
         Deserialize<TemplateRow>(await RunAsync(report, "preview-row", Serialize(new PreviewRequest { Id = scope, Data = json })).ConfigureAwait(false));
 
-    public static async Task<PrintSnapshot> PrintAsync(byte[] report, string data)
+    public static async Task<PrintSnapshot> PrintAsync(byte[] report, string data, Dictionary<string, PrintInterval[]> ranges)
     {
         byte[] json = Encoding.UTF8.GetBytes(data);
         if (json.Length > 8 * 1024 * 1024) throw new ArgumentException("Choose up to 8 MiB of preview data.");
-        return Deserialize<PrintSnapshot>(await RunAsync(report, "print-report", json).ConfigureAwait(false));
+        if (ranges.Count == 0) return Deserialize<PrintSnapshot>(await RunAsync(report, "print-report", json).ConfigureAwait(false));
+        using var request = new MemoryStream();
+        void Write(byte[] part) => request.Write(part, 0, part.Length);
+        Write(Encoding.UTF8.GetBytes("{\"ranges\":"));
+        var edits = Serialize(ranges);
+        if (edits.Length > 250 * 1024) throw new ArgumentException("Choose fewer range values.");
+        Write(edits);
+        Write(Encoding.UTF8.GetBytes(",\"data\":"));
+        Write(json);
+        request.WriteByte((byte)'}');
+        return Deserialize<PrintSnapshot>(await RunAsync(report, "print-with-ranges", request.ToArray()).ConfigureAwait(false));
     }
 
     public static async Task<PrintPage> PrintPageAsync(byte[] pdf, int page) =>
@@ -317,6 +327,25 @@ internal sealed class PrintSnapshot
     [DataMember] public string Pdf { get; set; } = "";
     [DataMember] public string TableGuide { get; set; } = "";
     [DataMember] public string[] Warnings { get; set; } = Array.Empty<string>();
+    [DataMember] public PrintRangePrompt[] Ranges { get; set; } = Array.Empty<PrintRangePrompt>();
+}
+
+[DataContract]
+internal sealed class PrintRangePrompt
+{
+    [DataMember] public string Name { get; set; } = "";
+    [DataMember] public string Prompt { get; set; } = "";
+    [DataMember] public string Type { get; set; } = "";
+    [DataMember] public PrintInterval[] Values { get; set; } = Array.Empty<PrintInterval>();
+}
+
+[DataContract]
+internal sealed class PrintInterval
+{
+    [DataMember] public string? Lower { get; set; }
+    [DataMember] public string? Upper { get; set; }
+    [DataMember] public bool IncludeLower { get; set; }
+    [DataMember] public bool IncludeUpper { get; set; }
 }
 
 [DataContract]

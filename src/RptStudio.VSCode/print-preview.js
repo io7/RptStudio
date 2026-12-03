@@ -10,16 +10,18 @@ function printPreview(doc) {
     if (action === 'close') { revision++; pdf = undefined; return; }
     if (action === 'render') {
       if (doc.layout.legacyArchive) throw new Error('Print preview is unavailable for this legacy archive.');
-      if (typeof value !== 'string' || Buffer.byteLength(value) > 8*1024*1024) throw new Error('Choose up to 8 MiB of preview data.');
+      const data = typeof value === 'string' ? value : value?.data;
+      const ranges = typeof value === 'string' ? {} : value?.ranges;
+      if (typeof data !== 'string' || Buffer.byteLength(data) > 8*1024*1024) throw new Error('Choose up to 8 MiB of preview data.');
       const current = ++revision;
       pdf = undefined;
-      const result = await doc.print(value);
+      const result = await doc.print(data,ranges);
       if (current !== revision) return;
       const snapshot = Buffer.from(result.pdf, 'base64');
       const first = await run('print-page', snapshot, 1);
       if (current !== revision) return;
       pdf = snapshot;
-      return {...first, warnings:result.warnings, tableGuide:result.tableGuide};
+      return {...first, warnings:result.warnings, tableGuide:result.tableGuide, ranges:result.ranges};
     }
     if (action === 'load') {
       const chosen = await vscode.window.showOpenDialog({canSelectMany:false, filters:{'JSON data':['json']},

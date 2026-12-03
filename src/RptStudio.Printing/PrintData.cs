@@ -27,6 +27,8 @@ internal static class PrintData
             if (!properties.Add(property.Name)) throw new ArgumentException($"Duplicate preview property '{property.Name}'.");
             switch (property.Name)
             {
+                case "parameters": // Applied after reading the native saved values.
+                    break;
                 case "rows":
                 case "tables":
                     if (result.Data != null) throw new ArgumentException("Choose either rows or tables for the main report.");
@@ -52,7 +54,7 @@ internal static class PrintData
                     }
                     break;
                 default:
-                    throw new ArgumentException($"Use rows or tables and an optional subreports object for preview data. Check '{property.Name}'.");
+                    throw new ArgumentException($"Use rows or tables and optional parameters or subreports for preview data. Check '{property.Name}'.");
             }
         }
         return result;

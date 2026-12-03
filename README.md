@@ -57,6 +57,10 @@ The preview starts with empty data. It uses the supplied rows offline. Charts, c
 
 For separate input tables, expand **Report tables and links** to see the saved aliases, columns and join conditions. Supply each table by alias under `tables`, using an empty array for a table with no rows. The same form works under a named subreport. The local [catalog sample data](tests/fixtures/LinkedProducts.json) exercises the five links in `ProductCatalog.rpt`.
 
+For a main report with a saved date or numeric parameter range, **Print preview** uses the stored bounds when it selects rows. Expand **Report parameters** to change the bounds and whether each endpoint is included. A blank bound leaves that end open. **Apply parameters** recalculates the report. **Reset parameters** restores the values from the preview data or the template. Preview choices last until you close the preview.
+
+Open [RangeCustomers.rpt](tests/fixtures/RangeCustomers.rpt) with [RangeCustomers.json](tests/fixtures/RangeCustomers.json) to try it. The saved interval includes customer 10 and excludes customer 20. Preview JSON can also supply named main-report parameters, for example `"parameters": {"Customer interval": {"lower": 18, "upper": 20, "includeUpper": true}}`. A parameter can take an array of intervals. Scalar parameters accept a number, string or Boolean.
+
 ## Format support
 
 The designer reads the fixed-key compressed `Contents` format used by the sample. Select an object in the outline or on the page.

@@ -10,6 +10,8 @@ The example and test fixture is an unmodified copy of [ReportCustomer.rpt](https
 
 `src/RptStudio.Core/BlankText.tslv` contains the static Text3 object records from that MIT fixture. The text, name and placement were reset. The native insertion writer uses its default object, border and font settings. The field formatting records in `src/RptStudio.Core/FieldFormat.tslv` come from the CustomerCity1 object in the same fixture. They supply the default font, border and field display formats when placing a database field.
 
+The range selection sample in `tests/fixtures/RangeCustomers.rpt` extends the same MIT customer template with fictional parameter records. Its generator is in `tests/RptStudio.Tests/ParameterRangeTests.cs`.
+
 The following terms apply to both MIT-licensed works.
 
 > Permission is hereby granted, free of charge, to any person obtaining a copy

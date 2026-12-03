@@ -48,7 +48,7 @@ internal sealed partial class TemplateView : UserControl
 
     public TemplateView(Func<bool> canEdit, Action<bool> dirtyChanged, Func<string, string, Task<PreviewTable>> previewGrid,
         Func<string, string, Task<TemplateRow>> previewRow, Action<TemplateInsertion> insertControl,
-        Func<string, Task<PrintSnapshot>> print, Func<string> reportPath)
+        Func<string, Dictionary<string, PrintInterval[]>, Task<PrintSnapshot>> print, Func<string> reportPath)
     {
         this.previewGrid = previewGrid;
         this.previewRow = previewRow;

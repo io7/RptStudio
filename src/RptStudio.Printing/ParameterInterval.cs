@@ -1,0 +1,122 @@
+using System.Globalization;
+using System.Text.Json;
+using System.Xml.Linq;
+using Majorsilence.Crystal.Model.Fields;
+
+namespace RptStudio.Printing;
+
+public sealed record ParameterInterval(string? Lower, string? Upper, bool IncludeLower = true, bool IncludeUpper = true)
+{
+    internal static string Kind(ParameterField field) => field.DataType switch
+    {
+        "DateTime" when field.DateOnly => "Date",
+        "DateTime" => "DateTime",
+        "Int16" or "Int32" or "Int64" or "Float32" or "Float64" or "Decimal" or "Currency" => "Number",
+        _ => throw new ArgumentException($"Preview does not support {field.DataType} ranges for '{field.Name}'.")
+    };
+
+    internal static ParameterInterval FromNative(ParameterField field, XElement value)
+    {
+        (string? Value, bool Inclusive) Bound(string element)
+        {
+            string? text = (string?)value.Element(value.Name.Namespace + element);
+            string? kind = (string?)value.Element(value.Name.Namespace + (element + "Type"));
+            return kind switch
+            {
+                "Unbounded" => (null, false),
+                "Inclusive" or "Exclusive" when text != null =>
+                    (Normalize(field, text, true), kind == "Inclusive"),
+                _ => throw new InvalidDataException($"The saved range of '{field.Name}' has an unreadable {element}.")
+            };
+        }
+        var lower = Bound("LBound");
+        var upper = Bound("UBound");
+        return new ParameterInterval(lower.Value, upper.Value, lower.Inclusive, upper.Inclusive).Validate(field);
+    }
+
+    internal static ParameterInterval NativePoint(ParameterField field, string value)
+    {
+        string point = Normalize(field, value, true);
+        return new ParameterInterval(point, point);
+    }
+
+    internal static ParameterInterval FromJson(ParameterField field, JsonElement input)
+    {
+        string? lower = null, upper = null;
+        bool includeLower = true, includeUpper = true;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var prop in input.EnumerateObject())
+        {
+            if (!seen.Add(prop.Name)) throw new ArgumentException($"Duplicate '{prop.Name}' for '{field.Name}'.");
+            switch (prop.Name.ToLowerInvariant())
+            {
+                case "lower": lower = End(prop.Value); break;
+                case "upper": upper = End(prop.Value); break;
+                case "includelower" when prop.Value.ValueKind is JsonValueKind.True or JsonValueKind.False:
+                    includeLower = prop.Value.GetBoolean(); break;
+                case "includeupper" when prop.Value.ValueKind is JsonValueKind.True or JsonValueKind.False:
+                    includeUpper = prop.Value.GetBoolean(); break;
+                default: throw new ArgumentException($"Unknown or invalid range property '{prop.Name}' for '{field.Name}'.");
+            }
+        }
+        if (!seen.Contains("lower") && !seen.Contains("upper"))
+            throw new ArgumentException($"Supply a lower or upper bound for '{field.Name}'. Use null for an open end.");
+        return new ParameterInterval(lower, upper, includeLower, includeUpper).Validate(field);
+
+        string? End(JsonElement e) => e.ValueKind switch
+        {
+            JsonValueKind.Null => null,
+            JsonValueKind.Number or JsonValueKind.String => Normalize(field, e.ToString(), false),
+            _ => throw new ArgumentException($"Invalid bound for '{field.Name}'.")
+        };
+    }
+
+    private static string Normalize(ParameterField field, string text, bool native)
+    {
+        var culture = CultureInfo.InvariantCulture;
+        string kind = Kind(field);
+        if (kind == "Number" && decimal.TryParse(text, NumberStyles.Float, culture, out var number))
+            return number.ToString("G29", culture);
+        if (kind == "Date")
+        {
+            if (native && DateOnly.TryParseExact(text, "'Date('yyyy','MM','dd')'", culture, DateTimeStyles.None, out var date) ||
+                DateOnly.TryParseExact(text, "yyyy-MM-dd", culture, DateTimeStyles.None, out date))
+                return date.ToString("yyyy-MM-dd", culture);
+        }
+        if (kind == "DateTime")
+        {
+            string[] formats = native ? ["'DateTime('yyyy','MM','dd','HH','mm','ss')'", "yyyy-MM-ddTHH:mm:ss"] : ["yyyy-MM-ddTHH:mm:ss", "yyyy-MM-ddTHH:mm"];
+            if (DateTime.TryParseExact(text, formats, culture, DateTimeStyles.None, out var stamp))
+                return stamp.ToString("yyyy-MM-ddTHH:mm:ss", culture);
+        }
+        throw new ArgumentException($"Invalid {kind} bound '{text}' for '{field.Name}'.");
+    }
+
+    private ParameterInterval Validate(ParameterField field)
+    {
+        if (Lower != null && Upper != null)
+        {
+            int order = Kind(field) == "Number" ? decimal.Parse(Lower, NumberStyles.Float, CultureInfo.InvariantCulture)
+                .CompareTo(decimal.Parse(Upper, NumberStyles.Float, CultureInfo.InvariantCulture)) : string.CompareOrdinal(Lower, Upper);
+            if (order > 0) throw new ArgumentException($"The lower bound of '{field.Name}' exceeds its upper bound.");
+        }
+        return this;
+    }
+
+    internal string Contains(string operand, ParameterField field)
+    {
+        var parts = new List<string>();
+        if (Lower != null) parts.Add(operand + (IncludeLower ? " >= " : " > ") + Literal(field, Lower));
+        if (Upper != null) parts.Add(operand + (IncludeUpper ? " <= " : " < ") + Literal(field, Upper));
+        return parts.Count == 0 ? "(Not IsNull(" + operand + "))" : "(" + string.Join(" And ", parts) + ")";
+    }
+
+    internal static string Literal(ParameterField field, string value) => Kind(field) switch
+    {
+        "Date" => "Date(" + value.Replace('-', ',') + ")",
+        "DateTime" => "DateTime(" + value.Replace('-', ',').Replace('T', ',').Replace(':', ',') + ")",
+        _ => value
+    };
+}
+
+public sealed record RangePrompt(string Name, string Prompt, string Type, IReadOnlyList<ParameterInterval> Values);

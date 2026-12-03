@@ -89,4 +89,50 @@ async function testLinkedPrinting({openFile,closeFile,saveFile}, original, input
   await closeFile(file);
   console.log('Verified saved table links, distinct supplier names and native save/reopen in the installed VS Code editor.');
 }
-module.exports = {testPrinting,testLinkedPrinting};
+async function testRangePrinting({openFile,closeFile,saveFile}, original, input) {
+  const file = path.join(path.dirname(original), 'Edited range.rpt');
+  const before = await fs.readFile(original);
+  await fs.writeFile(file, before);
+  let view = await openFile(file);
+  const heading = view.locator('#tree').getByTitle('Text · Text1', {exact:true});
+  if (await heading.isVisible()) await heading.click();
+  else await view.locator('#object-picker').selectOption({label:await heading.getAttribute('aria-label')});
+  await view.getByLabel('Label text').fill('Range review');
+  async function show() {
+    await view.getByRole('button',{name:'Print preview',exact:true}).click();
+    const panel = view.getByRole('dialog',{name:'Print preview'});
+    await panel.getByText('Preview data',{exact:true}).click();
+    await panel.getByLabel('JSON preview data').fill(await fs.readFile(input,'utf8'));
+    await panel.getByRole('button',{name:'Apply data'}).click();
+    await until(async() => /InRange/.test(await panel.locator('.print-text pre').textContent()),'Saved interval did not select its rows');
+    const text = await panel.locator('.print-text pre').textContent();
+    assert.match(text,/AtLower/);
+    assert.doesNotMatch(text,/AtUpper|OutsideBefore|OutsideAfter/);
+    await panel.getByText('Report parameters',{exact:true}).click();
+    return panel;
+  }
+  let panel = await show();
+  const lower = panel.getByLabel('Customer interval lower bound',{exact:true});
+  const upper = panel.getByLabel('Customer interval upper bound',{exact:true});
+  assert.equal(await lower.inputValue(),'10');
+  assert.equal(await upper.inputValue(),'20');
+  await lower.fill('18');
+  await panel.getByLabel('Customer interval include upper bound',{exact:true}).check();
+  await panel.getByRole('button',{name:'Apply parameters'}).click();
+  await until(async()=>/AtUpper/.test(await panel.locator('.print-text pre').textContent()),'Edited upper bound was ignored');
+  const edited = await panel.locator('.print-text pre').textContent();
+  assert.match(edited,/InRange/);
+  assert.doesNotMatch(edited,/AtLower|OutsideBefore|OutsideAfter/);
+  await panel.getByRole('button',{name:'Reset parameters'}).click();
+  await until(async()=>await lower.inputValue()==='10' && /AtLower/.test(await panel.locator('.print-text pre').textContent()),'Reset did not restore the native interval');
+  await panel.getByRole('button',{name:'Return to design'}).press('Enter');
+  assert.deepEqual(await fs.readFile(file),before);
+  await saveFile(file); await closeFile(file); view = await openFile(file);
+  panel = await show();
+  assert.equal(await panel.getByLabel('Customer interval lower bound',{exact:true}).inputValue(),'10');
+  assert.ok((await run('inspect',await fs.readFile(file))).sections.flatMap(s=>s.objects).some(o=>o.text==='Range review'));
+  await panel.getByRole('button',{name:'Return to design'}).press('Enter');
+  await closeFile(file);
+  console.log('Verified saved and edited parameter bounds, reset and native save/reopen in installed VS Code.');
+}
+module.exports = {testPrinting,testLinkedPrinting,testRangePrinting};

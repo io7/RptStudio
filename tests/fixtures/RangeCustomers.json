@@ -1,0 +1,7 @@
+[
+  { "CustomerID": 9, "CustomerName": "OutsideBefore" },
+  { "CustomerID": 10, "CustomerName": "AtLower" },
+  { "CustomerID": 18, "CustomerName": "InRange" },
+  { "CustomerID": 20, "CustomerName": "AtUpper" },
+  { "CustomerID": 21, "CustomerName": "OutsideAfter" }
+]

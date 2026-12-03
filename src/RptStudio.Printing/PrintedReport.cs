@@ -11,9 +11,10 @@ namespace RptStudio.Printing;
 public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
 {
     public string TableGuide { get; init; } = "";
+    public IReadOnlyList<RangePrompt> Ranges { get; init; } = [];
     public const int MaxPdfSize = 32 * 1024 * 1024;
 
-    public static async Task<PrintedReport> RenderAsync(byte[] template, JsonElement data)
+    public static async Task<PrintedReport> RenderAsync(byte[] template, JsonElement data, JsonElement rangeEdits = default)
     {
         using var input = new MemoryStream(template, writable: false);
         var parsed = RptParser.Parse(input);
@@ -22,8 +23,10 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         string guide = PrintData.Describe(parsed.Report);
         if (PlacedFieldBindings.HasSharedColumns(parsed.Report))
             PlacedFieldBindings.Apply(parsed.Report, ReportDocument.Open(template).Layout);
-        var result = await ModelPrinter.RenderAsync(parsed.Report, overrides);
-        return result with { TableGuide = guide };
+        var stored = SavedParameterRanges.Read(template, parsed.Report);
+        var ranges = PrintParameters.Apply(parsed.Report, overrides, stored, data, rangeEdits);
+        var result = await ModelPrinter.RenderAsync(parsed.Report, overrides, stored.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase));
+        return result with { TableGuide = guide, Ranges = ranges };
     }
 
     public static PrintedPage ReadPage(byte[] pdf, int number)

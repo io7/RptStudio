@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -41,8 +42,8 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
     private async Task<TemplateRow> PreviewRowAsync(string scope, string json) =>
         await EngineClient.PreviewRowAsync(await PreviewBytesAsync().ConfigureAwait(false), scope, json).ConfigureAwait(false);
 
-    private async Task<PrintSnapshot> PrintAsync(string json) =>
-        await EngineClient.PrintAsync(await PreviewBytesAsync().ConfigureAwait(false), json).ConfigureAwait(false);
+    private async Task<PrintSnapshot> PrintAsync(string json, Dictionary<string, PrintInterval[]> ranges) =>
+        await EngineClient.PrintAsync(await PreviewBytesAsync().ConfigureAwait(false), json, ranges).ConfigureAwait(false);
 
     private bool QueryEdit()
     {

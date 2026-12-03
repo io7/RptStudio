@@ -3,6 +3,7 @@
 using System.Data;
 using Majorsilence.Crystal.Converter;
 using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Fields;
 using Majorsilence.Crystal.Runtime;
 using Majorsilence.Reporting.Rdl;
 
@@ -14,13 +15,13 @@ internal static class ModelPrinter
 {
     static ModelPrinter() => Majorsilence.Crystal.RptEngine.ReportEngine.Init();
 
-    internal static async Task<PrintedReport> RenderAsync(ReportDefinition report, RuntimeOverrides overrides)
+    internal static async Task<PrintedReport> RenderAsync(ReportDefinition report, RuntimeOverrides overrides, IReadOnlySet<string> rangeNames)
     {
         var warnings = new List<string>();
         var directory = Directory.CreateTempSubdirectory("rptstudio-print-");
         try
         {
-            using var result = await LoadAsync(report, overrides, directory.FullName, warnings);
+            using var result = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames);
             using var output = new MemoryStreamGen();
             await result.RunRender(output, OutputPresentationType.PDF);
             var pdf = (MemoryStream)output.GetStream();
@@ -31,10 +32,13 @@ internal static class ModelPrinter
     }
 
     private static async Task<Report> LoadAsync(ReportDefinition report, RuntimeOverrides overrides, string tempDir,
-        List<string> warnings)
+        List<string> warnings, IReadOnlySet<string> rangeNames)
     {
         warnings.AddRange(RenderPrep.ApplyBakeTimeOverrides(report, overrides));
-        var (parms, parameterWarnings) = ParameterCoercion.Coerce(report, overrides.Parameters);
+        // Interval predicates already have typed bounds. The upstream coercer handles scalars.
+        var scalars = rangeNames.Count == 0 ? report : new ReportDefinition { Fields = report.Fields
+            .Where(f => f is ParameterField && !rangeNames.Contains(f.Name)).ToList() };
+        var (parms, parameterWarnings) = ParameterCoercion.Coerce(scalars, overrides.Parameters);
         warnings.AddRange(parameterWarnings);
         var subreportData = RenderPrep.SubreportDataByCompanion(report, overrides, warnings);
 

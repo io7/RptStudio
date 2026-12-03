@@ -83,3 +83,50 @@ function Test-LinkedPrint([string]$template, [string]$dataFile) {
     Close-Report $file
     Write-Host 'Verified five stored joins, distinct supplier and product names, and native save/reopen in Visual Studio.'
 }
+
+function Test-RangePrint([string]$template, [string]$dataFile) {
+    $file = Join-Path $temp 'Edited range.rpt'
+    Copy-Item $template $file -Force
+    $before = (Get-FileHash $file).Hash
+    function Show-RangePreview {
+        Invoke-EditorButton 'RptStudioPrintPreview'
+        Wait-For { (Editor-Control 'RptStudioPrintPosition').Current.Name -match '^Page 1 of' } 'initial range preview' | Out-Null
+        (Editor-Control 'RptStudioPrintData').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+        Set-EditorValue 'RptStudioPrintInput' (Get-Content $dataFile -Raw)
+        Invoke-EditorButton 'RptStudioPrintApply'
+        (Editor-Control 'RptStudioPrintTextSection').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+        Wait-For {
+            $page = (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+            $page -match 'AtLower' -and $page -match 'InRange' -and $page -notmatch 'AtUpper|OutsideBefore|OutsideAfter'
+        } 'saved exclusive upper bound' | Out-Null
+        (Editor-Control 'RptStudioPrintRanges').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    }
+    Open-Report $file -Designer
+    $heading = (Read-Report $file).Sections.Objects | Where-Object Name -ceq 'Text1' | Select-Object -First 1
+    (Editor-Control ('RptStudioObject' + $heading.Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Set-EditorValue 'RptStudioLabelText' 'Range review'
+    Show-RangePreview
+    Set-EditorValue 'RptStudioRange0Lower' '18'
+    (Editor-Control 'RptStudioRange0UpperInclusive').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
+    Invoke-EditorButton 'RptStudioPrintRangesApply'
+    Wait-For {
+        $page = (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+        $page -match 'InRange' -and $page -match 'AtUpper' -and $page -notmatch 'AtLower|OutsideBefore|OutsideAfter'
+    } 'edited inclusive upper bound' | Out-Null
+    Invoke-EditorButton 'RptStudioPrintRangesReset'
+    Wait-For {
+        $page = (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+        $page -match 'AtLower' -and $page -notmatch 'AtUpper'
+    } 'restored saved parameter bounds' | Out-Null
+    Invoke-EditorButton 'RptStudioPrintClose'
+    if ((Get-FileHash $file).Hash -ne $before) { throw 'Setting a preview parameter changed the native file.' }
+    $ide.ExecuteCommand('File.SaveSelectedItems')
+    Wait-For { $ide.ActiveDocument.Saved } 'saved range design' | Out-Null
+    Close-Report $file
+    Open-Report $file -Designer
+    if ((Read-Report $file).Sections.Objects.Text -notcontains 'Range review') { throw 'Lost the native heading edit.' }
+    Show-RangePreview
+    Invoke-EditorButton 'RptStudioPrintClose'
+    Close-Report $file
+    Write-Host 'Verified saved and edited parameter bounds, reset and native save/reopen in Visual Studio.'
+}

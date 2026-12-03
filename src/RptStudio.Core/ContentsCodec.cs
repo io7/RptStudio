@@ -22,11 +22,16 @@ internal static class ContentsCodec
 
     internal static byte[] Decode(byte[] stream)
     {
+        int budget = MaxPayloadSize;
+        return Decode(stream, ref budget);
+    }
+
+    internal static byte[] Decode(byte[] stream, ref int budget)
+    {
         if (!SupportsHeader(stream))
             throw new InvalidDataException("This report uses an unsupported Crystal Contents header.");
 
         var compressed = Transform(stream.AsSpan(HeaderSize), Key, ContentsIv(stream), encrypt: false);
-        int budget = MaxPayloadSize;
         return Inflate(compressed, ref budget);
     }
 
