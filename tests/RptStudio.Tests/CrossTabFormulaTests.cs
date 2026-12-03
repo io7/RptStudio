@@ -1,0 +1,186 @@
+using System.Globalization;
+using System.Data;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Objects;
+using Majorsilence.Crystal.Parser;
+using RptStudio.Core;
+using RptStudio.Printing;
+using Xunit;
+
+namespace RptStudio.Tests;
+
+public sealed class CrossTabFormulaTests
+{
+    private static readonly byte[] Template = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "InvoiceAging.rpt"));
+    private static readonly string Invoices = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "AgingInvoices.json"));
+
+    private static CrossTabPreview Preview(string data)
+    {
+        var report = ReportDocument.Open(Template);
+        var grid = Assert.Single(report.Layout.Sections.SelectMany(s => s.Objects), o => o.CrossTab != null);
+        return report.PreviewCrossTab(grid.Id, data);
+    }
+
+    [Fact]
+    public void StoredAgingFormulaGroupsRawInvoicesAtTheReportDate()
+    {
+        var preview = Preview(Invoices);
+        Assert.Equal(new[] { "@AgingBucket", "East", "West", "Total" }, preview.Headers);
+        Assert.Collection(preview.Rows,
+            r => Assert.Equal(new[] { "31-60", "0.00", "1,234.50", "1,234.50" }, r),
+            r => Assert.Equal(new[] { "Current", "-2.25", "0.00", "-2.25" }, r),
+            r => Assert.Equal(new[] { "Total", "-2.25", "1,234.50", "1,232.25" }, r));
+    }
+
+    [Theory]
+    [InlineData(-1, "Current")]
+    [InlineData(0, "Current")]
+    [InlineData(1, "1-30")]
+    [InlineData(30, "1-30")]
+    [InlineData(31, "31-60")]
+    [InlineData(60, "31-60")]
+    [InlineData(61, "61-90")]
+    [InlineData(90, "61-90")]
+    [InlineData(91, "90+")]
+    public void StoredCaseBoundariesFollowTheSuppliedClock(int daysLate, string label)
+    {
+        var date = new DateOnly(2024, 3, 1);
+        var data = JsonSerializer.Serialize(new { reportDate = date.AddDays(daysLate), rows = new[] {
+            new { due_date = date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), name = "East", amount_gross = 1 } } });
+        Assert.Equal(label, Preview(data).Rows[0][0]);
+    }
+
+    [Fact]
+    public async Task MissingInputNamesTheFieldInGridAndPdf()
+    {
+        var data = Invoices.Replace("invoice.due_date", "other_date");
+        Assert.Contains("invoice.due_date", Assert.Throws<ArgumentException>(() => Preview(data)).Message);
+        using var json = JsonDocument.Parse(data);
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintedReport.RenderAsync(Template, json.RootElement));
+        Assert.Contains("invoice.due_date", error.Message);
+    }
+
+    [Fact]
+    public async Task ExportedPdfContainsBothFormulaGroupsAndTheirFormattedIntersections()
+    {
+        using var json = JsonDocument.Parse(Invoices);
+        var printed = await PrintedReport.RenderAsync(Template, json.RootElement);
+        string page = PrintedReport.ReadPage(printed.Pdf, 1).Text;
+        foreach (string row in new[] { "East West Total", "31-60 0.00 1,234.50 1,234.50",
+            "Current -2.25 0.00 -2.25", "Total -2.25 1,234.50 1,232.25" })
+            Assert.Contains(row, Regex.Replace(page, @"\s+", " "));
+    }
+
+    [Fact]
+    public async Task SuppliedAndCalculatedGroupsCanShareOneDataset()
+    {
+        const string data = """
+          {"reportDate":"2025-10-31","rows":[
+            {"@AgingBucket":"Historic","name":"East","amount_gross":3,"invoice_id":1},
+            {"due_date":"2025-09-16","name":"East","amount_gross":4,"invoice_id":2}]}
+          """;
+        Assert.Equal(new[] { "31-60", "Historic", "Total" }, Preview(data).Rows.Select(r => r[0]));
+        using var json = JsonDocument.Parse(data);
+        var pdf = await PrintedReport.RenderAsync(Template, json.RootElement);
+        var text = Regex.Replace(PrintedReport.ReadPage(pdf.Pdf, 1).Text, @"\s+", " ");
+        Assert.Contains("Historic 3.00 3.00", text);
+        Assert.Contains("31-60 4.00 4.00", text);
+    }
+
+    [Fact]
+    public void NamedFormulasResolveInTheirOwnScopeForRowsColumnsAndMeasures()
+    {
+        var layout = new ReportLayout(0, []) { Formulas = new Dictionary<string, ReportFormula> {
+            ["Group"] = new("""Uppercase({item.group})"""), ["Units"] = new("{item.units} * 2"),
+            ["Amount"] = new("{@Units} + 1"), ["Column"] = new("""Left({item.column}, 1)""") } };
+        var grid = new CrossTabDefinition([new("@Group", null)], [new("@Column", null)], [new("@Amount", "Sum")], new(true,true,true));
+        const string rows = """[{"item.group":"west","item.units":3,"item.column":"Sales"},{"item.group":"west","@Units":10,"item.column":"Sales"}]""";
+        var result = CrossTabPreview.Build(grid, rows, 0, layout);
+        Assert.Equal(new[] { "@Group", "S", "Total" }, result.Headers);
+        Assert.Equal(new[] { "WEST", "18", "18" }, result.Rows[0]);
+    }
+
+    [Fact]
+    public async Task InvalidReportDateIsRejectedByBothPreviews()
+    {
+        string data = Invoices.Replace("2025-10-31", "2025-02-29");
+        Assert.Contains("reportDate", Assert.Throws<ArgumentException>(() => Preview(data)).Message);
+        using var json = JsonDocument.Parse(data);
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintedReport.RenderAsync(Template, json.RootElement));
+        Assert.Contains("reportDate", error.Message);
+    }
+
+    [Fact]
+    public void RowSuppressionUsesTheSameDateAndKeepsColumnNamesDistinct()
+    {
+        var layout = ReportDocument.Open(Template).Layout with { Sections = [
+            new LayoutSection("Details", 100, false, []) {
+                SuppressFormula = """{@AgingBucket} = "31-60" And {CurrentDate} = "field value" """ }] };
+        const string data = """{"row":{"due_date":"2025-09-16","CurrentDate":"field value"},"reportDate":"2025-10-31"}""";
+        var result = FormulaEngine.Preview(layout, data);
+        Assert.Empty(result.Diagnostics);
+        Assert.True(result.Sections[0].Hidden);
+        Assert.False(FormulaEngine.Preview(layout, data.Replace("2025-10-31", "2025-09-17")).Sections[0].Hidden);
+    }
+
+    [Fact]
+    public void ParentAndChildCrossTabsUseTheirOwnStoredFormulaAndRows()
+    {
+        using var parentStream = new MemoryStream(Template);
+        using var childStream = new MemoryStream(Template);
+        var parent = RptParser.Parse(parentStream).Report!;
+        var child = RptParser.Parse(childStream).Report!;
+        parent.Sections[0].Objects.Add(new SubreportObject { SubreportName = "Orders", Report = child, SubdocumentIndex = 0 });
+        var layout = ReportDocument.Open(Template).Layout;
+        var childLayout = layout with { Formulas = new Dictionary<string,ReportFormula> {
+            ["AgingBucket"] = new("""Formula = "Child " & {region.name}""", Basic: true) } };
+        layout = layout with { Subreports = [new("/0", "Orders", childLayout)] };
+        var input = JsonSerializer.SerializeToElement(new { reportDate = new DateOnly(2025,10,31),
+            rows = new[] { new { due_date = "2025-09-16" } },
+            subreports = new { Orders = new[] { new { name = "East" } } } });
+        var sources = new Dictionary<DataRow, JsonElement>();
+        var data = PrintData.Read(input, parent, sources);
+        PrintGridFormulas.Apply(parent, layout, data, sources, RecordFormulas.ReportDate(input));
+        static string Group(ReportDefinition report) =>
+            report.Sections.SelectMany(s => s.Objects).OfType<CrossTabObject>().Single().RowGroupFields.Single();
+        Assert.Equal("31-60", data.Data!.Rows[0][Group(parent)]);
+        Assert.Equal("Child East", data.SubreportData["Orders"].Rows[0][Group(child)]);
+    }
+
+    [Fact]
+    public void FilteringAnInvoiceDoesNotAssignItsBucketToTheNextRecord()
+    {
+        using var stream = new MemoryStream(Template);
+        var report = RptParser.Parse(stream).Report!;
+        var input = JsonSerializer.Deserialize<JsonElement>(Invoices);
+        var sources = new Dictionary<DataRow, JsonElement>();
+        var data = PrintData.Read(input, report, sources);
+        data.Data!.Rows.RemoveAt(0);
+        PrintGridFormulas.Apply(report, ReportDocument.Open(Template).Layout, data, sources, RecordFormulas.ReportDate(input));
+        var group = report.Sections.SelectMany(s => s.Objects).OfType<CrossTabObject>().Single().RowGroupFields.Single();
+        Assert.Equal("31-60", data.Data.Rows[0][group]);
+    }
+
+    [Fact]
+    public async Task FlatAndSixTableInvoicesProduceIdenticalPdfRows()
+    {
+        const string joined = """
+          {"reportDate":"2025-10-31","tables":{
+            "invoice":[{"invoice_id":1,"customer_id":1,"due_date":"2025-11-01T00:00:00","amount_gross":-2.25},
+                       {"invoice_id":2,"customer_id":2,"due_date":"2025-09-16","amount_gross":1234.50}],
+            "customer":[{"customer_id":1,"city_id":10},{"customer_id":2,"city_id":20}],
+            "city":[{"city_id":20,"province_id":200},{"city_id":10,"province_id":100}],
+            "province":[{"province_id":100,"country_id":11},{"province_id":200,"country_id":12}],
+            "country":[{"country_id":12,"region_id":22},{"country_id":11,"region_id":21}],
+            "region":[{"region_id":22,"name":"West"},{"region_id":21,"name":"East"}]}}
+          """;
+        async Task<string> Page(string json)
+        {
+            var result = await PrintedReport.RenderAsync(Template, JsonSerializer.Deserialize<JsonElement>(json));
+            return PrintedReport.ReadPage(result.Pdf, 1).Text;
+        }
+        Assert.Equal(await Page(Invoices), await Page(joined));
+    }
+}

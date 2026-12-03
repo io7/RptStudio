@@ -53,6 +53,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
     public IReadOnlyDictionary<string, PictureResource> Pictures { get; init; } = new Dictionary<string, PictureResource>();
     public IReadOnlyDictionary<string, ReportFormula> Formulas { get; init; } = new Dictionary<string, ReportFormula>();
     internal IReadOnlySet<string> BasicConditions { get; init; } = new HashSet<string>();
+    internal FormulaInputs? Inputs { get; init; }
 
     internal static ReportLayout From(ReportDefinition report, ReportDefinitionPart part)
     {
@@ -206,6 +207,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 .Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => byName[g.Key].FirstOrDefault(f => f.Formula.Text == g.First().FormulaText)?.Formula
                     ?? new ReportFormula(g.First().FormulaText, g.First().Syntax == FormulaSyntax.Basic), StringComparer.OrdinalIgnoreCase),
             DatabaseFields = part.DatabaseFields.Sources,
+            Inputs = new(report),
             Bindings = bands.SelectMany(s => s.Objects).Where(o => o.BindingType != null)
                 .Select(o => new LayoutBinding(o.Binding!, o.BindingType!)).Distinct().ToArray() };
     }

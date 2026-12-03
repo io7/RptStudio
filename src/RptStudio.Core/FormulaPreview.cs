@@ -25,7 +25,13 @@ internal static class FormulaEngine
     internal static Dictionary<string, Answer> Evaluate(JsonElement values, IReadOnlyDictionary<string, ReportFormula> definitions, List<Rule> rules)
     {
         if (rules.Count == 0) return [];
-        byte[] request = JsonSerializer.SerializeToUtf8Bytes(new { values, definitions, rules }, JsonSerializerOptions.Web);
+        return EvaluateRows([values], definitions, rules, DateOnly.FromDateTime(DateTime.Today), false)[0];
+    }
+
+    internal static Dictionary<string, Answer>[] EvaluateRows(JsonElement[] rows, IReadOnlyDictionary<string, ReportFormula> definitions,
+        List<Rule> rules, DateOnly reportDate, bool preferInputs)
+    {
+        byte[] request = JsonSerializer.SerializeToUtf8Bytes(new { rows, definitions, rules, reportDate, preferInputs }, JsonSerializerOptions.Web);
         if (request.Length > 4 * 1024 * 1024) throw new ArgumentException("The preview formulas and row exceed 4 MiB.");
         try
         {
@@ -43,7 +49,7 @@ internal static class FormulaEngine
             if (size is < 0 or > 4 * 1024 * 1024) throw new InvalidDataException("The formula result exceeds 4 MiB.");
             using var response = JsonDocument.Parse(memory.GetSpan(result >>> 32, size).ToArray());
             if (response.RootElement.TryGetProperty("error", out var error)) throw new ArgumentException(error.GetString());
-            return response.RootElement.GetProperty("results").Deserialize<Dictionary<string, Answer>>(JsonSerializerOptions.Web)!;
+            return response.RootElement.GetProperty("results").Deserialize<Dictionary<string, Answer>[]>(JsonSerializerOptions.Web)!;
         }
         catch (WasmtimeException ex) { throw new InvalidDataException("The formula preview exceeded its execution limits.", ex); }
     }
@@ -53,6 +59,14 @@ internal static class FormulaEngine
         if (Encoding.UTF8.GetByteCount(json) > 256 * 1024) throw new ArgumentException("Use a preview row of 256 KiB or less.");
         using var data = JsonDocument.Parse(json);
         if (data.RootElement.ValueKind != JsonValueKind.Object) throw new ArgumentException("Use one JSON object for the preview row.");
+        var row = data.RootElement;
+        var clock = DateOnly.FromDateTime(DateTime.Today);
+        if (row.TryGetProperty("row", out var wrapped) && wrapped.ValueKind == JsonValueKind.Object &&
+            row.TryGetProperty("reportDate", out _) && row.EnumerateObject().All(p => p.Name is "row" or "reportDate"))
+        {
+            clock = RecordFormulas.ReportDate(row);
+            row = wrapped;
+        }
         var rules = new List<Rule>();
         var diagnostics = new List<string>();
         var byText = layout.Formulas.Values.ToLookup(f => f.Text);
@@ -73,7 +87,7 @@ internal static class FormulaEngine
                     rules.Add(new($"v{i}/{j}", new("{" + field + "}"), field));
             }
         }
-        var results = Evaluate(data.RootElement, layout.Formulas, rules);
+        var results = rules.Count == 0 ? [] : EvaluateRows([layout.Inputs?.Bind(row) ?? row], layout.Formulas, rules, clock, false)[0];
         bool Hidden(string id, string name, bool fallback)
         {
             if (!results.TryGetValue(id, out var answer)) return fallback;

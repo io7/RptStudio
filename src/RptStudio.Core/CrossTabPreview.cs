@@ -36,7 +36,10 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
     }
 
     /// <summary>Evaluate the selected measure against caller-supplied rows. The report is never connected to a database.</summary>
-    public static CrossTabPreview Build(CrossTabDefinition grid, string json, int measureIndex = 0)
+    public static CrossTabPreview Build(CrossTabDefinition grid, string json, int measureIndex = 0) =>
+        Build(grid, json, measureIndex, null);
+
+    internal static CrossTabPreview Build(CrossTabDefinition grid, string json, int measureIndex, ReportLayout? layout)
     {
         if ((uint)measureIndex >= grid.Measures.Count) throw new ArgumentException("Choose an available cross-tab measure.");
         var measure = grid.Measures[measureIndex];
@@ -45,6 +48,8 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
         using var doc = JsonDocument.Parse(json);
         var data = doc.RootElement;
         if (data.ValueKind == JsonValueKind.Object && data.TryGetProperty("input", out var input)) data = input;
+        var reportDate = RecordFormulas.ReportDate(data);
+        if (data.ValueKind == JsonValueKind.Object && data.TryGetProperty("rows", out var supplied)) data = supplied;
         if (data.ValueKind != JsonValueKind.Array || data.GetArrayLength() > 5000)
             throw new ArgumentException("Choose a JSON array of up to 5,000 rows.");
         var rows = new SortedDictionary<Group, int>();
@@ -63,7 +68,9 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
             try { culture = CultureInfo.GetCultureInfo(language); }
             catch (CultureNotFoundException) { /* A runtime with invariant globalization can still preview the grid. */ }
         }
-        foreach (var row in data.EnumerateArray())
+        var formulaFields = grid.Rows.Concat(grid.Columns).Select(axis => axis.Field).Append(measure.Field)
+            .Where(field => field.StartsWith('@')).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        foreach (var row in RecordFormulas.Project(data.EnumerateArray(), layout, formulaFields, reportDate))
         {
             if (row.ValueKind != JsonValueKind.Object) throw new ArgumentException("Every preview row must be a JSON object.");
             int y = Index(rows, Axis(row, grid.Rows));
