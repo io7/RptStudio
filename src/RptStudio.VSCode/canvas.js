@@ -80,7 +80,7 @@ function createGroupForm(toolbar, scroll, openForm, submit) {
   };
 }
 
-function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, properties}) {
+function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, deleteControl, properties}) {
   const tools = document.createElement('div');
   tools.className = 'report-tools';
   tools.setAttribute('role', 'group');
@@ -97,7 +97,11 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, pro
   propertyButton.type = 'button';
   propertyButton.textContent = 'Properties';
   propertyButton.setAttribute('role', 'menuitem');
-  menu.append(propertyButton);
+  const deleteButton = document.createElement('button');
+  deleteButton.type = 'button';
+  deleteButton.textContent = 'Delete';
+  deleteButton.setAttribute('role', 'menuitem');
+  menu.append(propertyButton, deleteButton);
   document.body.append(menu);
   const buttons = new Map();
   const fragments = new WeakMap();
@@ -142,6 +146,7 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, pro
     endDrag();
     select(obj);
     context = {obj, node};
+    deleteButton.hidden = !obj?.canDelete || !deleteControl;
     menu.hidden = false;
     const bounds = node.getBoundingClientRect();
     const x = event.clientX || bounds.left, y = event.clientY || bounds.bottom;
@@ -154,12 +159,21 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, pro
     node.oncontextmenu = event => showProperties(event, obj, node, index);
     node.addEventListener('keydown', event => {
       if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) showProperties(event, obj, node, index);
+      else if (event.key === 'Delete' && obj?.canDelete && deleteControl && tool === 'Select') {
+        event.preventDefault();
+        deleteControl(obj);
+      }
     });
   }
   propertyButton.onclick = () => {
     const obj = context?.obj;
     hideMenu();
     if (obj) properties(obj);
+  };
+  deleteButton.onclick = () => {
+    const obj = context?.obj;
+    hideMenu();
+    if (obj?.canDelete && deleteControl) deleteControl(obj);
   };
   document.addEventListener('pointerdown', event => { if (!menu.contains(event.target)) hideMenu(); }, true);
   menu.addEventListener('focusout', event => { if (!menu.contains(event.relatedTarget)) hideMenu(); });

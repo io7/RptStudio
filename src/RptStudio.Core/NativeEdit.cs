@@ -6,7 +6,7 @@ using Majorsilence.Crystal.Model;
 namespace RptStudio.Core;
 
 /// <summary>A mutation from the layout of one exact native report revision.</summary>
-public sealed record NativeEdit(string Revision, DesignChanges? Changes = null, NewControl? Insert = null, NewGroup? InsertGroup = null)
+public sealed record NativeEdit(string Revision, DesignChanges? Changes = null, NewControl? Insert = null, NewGroup? InsertGroup = null, string? DeleteControl = null)
 {
     public const int Version = 1;
     private static readonly JsonSerializerOptions Current = WriteOptions(true);
@@ -41,13 +41,35 @@ public sealed record NativeEdit(string Revision, DesignChanges? Changes = null, 
     {
         if (!string.Equals(Revision, document.Layout.Revision, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("The edit belongs to a different report revision. Reopen the report and select the control again.");
-        if (Insert != null && InsertGroup != null)
-            throw new ArgumentException("Choose one insertion per edit.");
-        if (Changes == null && Insert == null && InsertGroup == null) throw new InvalidDataException("Missing report edits.");
-        // Apply pending edits against their original IDs before inserting new sections or controls.
-        byte[]? edited = Changes == null ? null : document.SaveDesign(Changes);
-        if (Insert == null && InsertGroup == null) return edited!;
+        int structural = (Insert != null ? 1 : 0) + (InsertGroup != null ? 1 : 0) + (DeleteControl != null ? 1 : 0);
+        if (structural > 1)
+            throw new ArgumentException("Choose one structural edit per save.");
+        if (Changes == null && structural == 0) throw new InvalidDataException("Missing report edits.");
+        // Apply pending edits against their original IDs before inserting or deleting controls.
+        DesignChanges? pending = Changes;
+        if (pending != null && DeleteControl != null)
+            pending = StripDeleted(pending, DeleteControl);
+        byte[]? edited = pending == null ? null : document.SaveDesign(pending);
+        if (structural == 0) return edited!;
         var current = edited == null ? document : ReportDocument.Open(edited);
-        return Insert != null ? current.InsertControl(Insert) : current.InsertGroup(InsertGroup!);
+        if (Insert != null) return current.InsertControl(Insert);
+        if (InsertGroup != null) return current.InsertGroup(InsertGroup);
+        return current.DeleteControl(DeleteControl!);
+    }
+
+    private static DesignChanges StripDeleted(DesignChanges source, string id)
+    {
+        string rulePrefix = id + "#";
+        return new DesignChanges
+        {
+            Labels = source.Labels.Where(p => p.Key != id).ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal),
+            Bindings = source.Bindings.Where(p => p.Key != id).ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal),
+            Bounds = source.Bounds.Where(p => p.Key != id).ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal),
+            Grids = source.Grids.Where(p => p.Key != id).ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal),
+            GroupOrders = new Dictionary<string, string>(source.GroupOrders, StringComparer.Ordinal),
+            Fonts = source.Fonts.Where(p => p.Key != id).ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal),
+            SuppressFormulas = source.SuppressFormulas.Where(p => p.Key != id).ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal),
+            FormatFormulas = source.FormatFormulas.Where(p => !p.Key.StartsWith(rulePrefix, StringComparison.Ordinal)).ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal)
+        };
     }
 }

@@ -119,6 +119,22 @@ public sealed class ReportDocument
         return WriteContents(part, insertion.Write(part, layout, request));
     }
 
+    /// <summary>Delete one native object from a writable section and return a new report revision.</summary>
+    public byte[] DeleteControl(string id)
+    {
+        if (string.IsNullOrEmpty(id) || rootPart == null || !controls.TryGetValue(id, out var obj) || !obj.CanDelete)
+            throw new ArgumentException("Choose a control that RptStudio can delete from this report.");
+        foreach (var part in rootPart.Parts())
+        {
+            var control = part.Controls.FirstOrDefault(c => c.Id == id);
+            if (control == null) continue;
+            if (!part.WritableSections.TryGetValue(control.Section, out var section))
+                throw new ArgumentException("The selected control is not in a writable section.");
+            return WriteContents(part, section.Delete(part, control));
+        }
+        throw new ArgumentException("The selected control could not be found.");
+    }
+
     private (ReportDefinitionPart Part, ReportLayout Layout) WritableScope(string scope)
     {
         var part = rootPart ?? throw new ArgumentException("This legacy archive has no writable sections.");

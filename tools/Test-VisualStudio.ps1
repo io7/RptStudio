@@ -350,6 +350,8 @@ EndGlobal
     Test-SuppressionFormulas "$root/tests/fixtures/meridian/SuppressionDialects.rpt" "$root/tests/fixtures/meridian/SuppressionDialects.json"
     . "$PSScriptRoot/Test-ConditionalFormats.ps1"
     Test-ConditionalFormats "$root/tests/fixtures/meridian/ConditionalFormatDialects.rpt" "$root/tests/fixtures/meridian/CarrierScorecard.json"
+    . "$PSScriptRoot/Test-DeleteControls.ps1"
+    Test-DeleteControls "$root/tests/fixtures/ComponentGallery.rpt" "$root/tests/fixtures/PrintPreview.json"
     Test-PrintPreview "$root/tests/fixtures/ComponentGallery.rpt" "$root/tests/fixtures/PrintPreview.json"
     $aging = Join-Path $temp 'InvoiceAging.rpt'
     Copy-Item "$root/tests/fixtures/meridian/InvoiceAging.rpt" $aging

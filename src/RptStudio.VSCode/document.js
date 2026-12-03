@@ -135,7 +135,10 @@ class Report {
   insertGroup(group, epoch, token) {
     return this.structuralEdit({insertGroup:group}, epoch, token);
   }
-  structuralEdit(operation, epoch, token) {
+  deleteControl(id, scope, epoch, token) {
+    return this.structuralEdit({deleteControl:id}, epoch, token, scope);
+  }
+  structuralEdit(operation, epoch, token, targetScope = '') {
     return this.serial(async () => {
       if (epoch !== this.epoch) throw new Error('The report changed before placement. Select the control again.');
       const before = this.snapshot(), version = this.editVersion;
@@ -150,6 +153,8 @@ class Report {
         const added = groupsInScope(layout, scope).filter(group => !oldIds.has(group.id));
         if (added.length !== 1) throw new Error('The report engine did not return the inserted group.');
         selection = {scope, id:added[0].id};
+      } else if (operation.deleteControl) {
+        selection = {scope:targetScope};
       } else selection = {scope:operation.insert.scope, name:operation.insert.name};
       this.reset(bytes, layout);
       const after = this.snapshot();
