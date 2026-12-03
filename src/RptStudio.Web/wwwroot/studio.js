@@ -357,6 +357,7 @@ function renderReport() {
   for (const {item, obj, box, first} of spanning) {
     const last = obj.stroke.endSection, top = starts[first] + box.top / 15;
     const height = Math.max(1, starts[last] + obj.stroke.endBottom / 15 - top);
+    const parts = [];
     for (let i = first; i <= last; i++) {
       const layer = element("div", undefined, "shape-fragment");
       const part = item.cloneNode(false);
@@ -368,7 +369,13 @@ function renderReport() {
       layer.setAttribute("aria-hidden", "true");
       layer.append(part);
       bands[i].prepend(layer);
+      parts.push(part);
     }
+    authoring?.fragments?.(item, parts);
+    // The visible portions are clipped to the paper. Give the selectable surface
+    // in the starting band the same limits, even for drawings wider than the page.
+    item.style.width = `min(${item.style.width}, calc(100% - ${item.style.left}))`;
+    item.style.height = Math.max(1, starts[first + 1] - top) + "px";
     item.replaceChildren();
     item.style.backgroundColor = "transparent";
     item.classList.add("drawn-shape");
@@ -482,13 +489,15 @@ function showGroup(properties, group) {
 }
 
 function select(obj, scrollTo = false) {
+  const properties = byId("properties");
+  const sameObject = selected === obj || (obj?.id && obj.id === selected?.id);
+  const boundsOpen = sameObject ? properties.querySelector(".measurements")?.open : undefined;
   selected = obj;
   for (const [key, button] of outlineItems) button.setAttribute("aria-current", String(key === obj));
   for (const [key, node] of canvasItems) node.classList.toggle("selected", !preview && key === obj);
   const isGroup = layout.groups?.includes(obj);
   byId("object-picker").value = isGroup ? "group:" + obj.id : String(objectList.indexOf(obj));
   if (scrollTo && obj) canvasItems.get(obj)?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  const properties = byId("properties");
   properties.replaceChildren();
   if (isGroup) { showGroup(properties, obj); return; }
   if (!obj) {
@@ -539,7 +548,7 @@ function select(obj, scrollTo = false) {
     properties.append(label, input, reset);
   }
   const measures = element("details", undefined, "measurements");
-  measures.open = window.innerWidth > 700;
+  measures.open = boundsOpen ?? window.innerWidth > 700;
   measures.append(element("summary", "Position and size"));
   const list = element("dl"), inputs = {};
   const bounds = boundsOf(obj);

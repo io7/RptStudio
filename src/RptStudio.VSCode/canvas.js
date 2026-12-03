@@ -2,19 +2,22 @@
 
 // The paper is laid out at 96 CSS pixels per inch. Native .rpt positions are in twips.
 function movedBounds(original, start, endpoint, horizontalOnly, width, height, dx, dy) {
-  function axis(key, size, end, reversed, limit, delta) {
+  function axis(key, size, end, endpointMax, reversed, limit, delta) {
     const position = start[key];
-    let min = 0, max = Math.max(position, Math.min(32767, Math.floor(limit * 15) - start[size]));
+    const space = Math.floor(limit * 15);
+    // An oversized drawing can still move while its origin lies on the paper.
+    const extent = end != null && start[size] > space ? 1 : start[size];
+    let min = 0, max = Math.max(position, Math.min(32767, space - extent));
     if (end != null) {
       const currentEnd = end + position - original[key] + (reversed ? -1 : 1) * (start[size] - original[size]);
       min = Math.max(0, position - currentEnd);
-      max = Math.min(max, position + 32767 - currentEnd);
+      max = Math.min(max, position + (endpointMax ?? 32767) - currentEnd);
     }
     const twips = Math.sign(delta) * Math.round(Math.abs(delta) * 15);
     return Math.max(min, Math.min(max, position + twips));
   }
-  return {left:axis('left', 'width', endpoint?.x, endpoint?.reversedWidth, width, dx),
-    top:horizontalOnly ? start.top : axis('top', 'height', endpoint?.y, endpoint?.reversedHeight, height, dy),
+  return {left:axis('left', 'width', endpoint?.x, endpoint?.maxX, endpoint?.reversedWidth, width, dx),
+    top:horizontalOnly ? start.top : axis('top', 'height', endpoint?.y, endpoint?.maxY, endpoint?.reversedHeight, height, dy),
     width:start.width, height:start.height};
 }
 
@@ -97,6 +100,7 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, pro
   menu.append(propertyButton);
   document.body.append(menu);
   const buttons = new Map();
+  const fragments = new WeakMap();
   let layout, scope, tool, context, drag, selectedBand = 0;
 
   function choose(kind) {
@@ -127,7 +131,7 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, pro
     if (!drag) return;
     const {item, pointer} = drag;
     drag = undefined;
-    item.style.transform = '';
+    for (const node of [item, ...(fragments.get(item) ?? [])]) node.style.transform = '';
     if (item.hasPointerCapture(pointer)) item.releasePointerCapture(pointer);
   }
   function showProperties(event, obj, node, index) {
@@ -177,13 +181,14 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, pro
     const names = new Set(layout.sections.flatMap(s => s.objects.map(o => o.name.toLowerCase())));
     let i = 1;
     while (names.has((kind + i).toLowerCase())) i++;
-    const left = Math.max(0, Math.min(32767 - (drawing ? width : 0), Math.round(x * 15)));
-    const top = Math.max(0, Math.min(32767 - (drawing ? height : 0), Math.round(y * 15)));
+    const left = Math.max(0, Math.min(32767, Math.round(x * 15)));
+    const top = Math.max(0, Math.min(32767, Math.round(y * 15)));
     choose('Select');
     insert({scope, section:index, kind, name:kind + i, binding, bounds:{left, top, width, height}});
   }
 
   return {
+    fragments(item, parts) { fragments.set(item, parts); },
     group(node, group) { bindProperties(node, group, group.headerSection); },
     reset(current, id, preview) {
       endDrag(); hideMenu();
@@ -229,7 +234,8 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, pro
         drag.moved = true;
         drag.next = movedBounds(obj.bounds, drag.start, obj.endpoint, obj.verticalBoundsReadOnly,
           drag.width, drag.height, dx / drag.scale, dy / drag.scale);
-        item.style.transform = 'translate(' + (drag.next.left - drag.start.left) / 15 + 'px,' + (drag.next.top - drag.start.top) / 15 + 'px)';
+        const transform = 'translate(' + (drag.next.left - drag.start.left) / 15 + 'px,' + (drag.next.top - drag.start.top) / 15 + 'px)';
+        for (const node of [item, ...(fragments.get(item) ?? [])]) node.style.transform = transform;
       }
       item.onpointermove = track;
       item.onpointerup = event => {

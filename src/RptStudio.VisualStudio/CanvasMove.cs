@@ -10,20 +10,28 @@ internal sealed class CanvasMove
     private readonly bool horizontalOnly;
 
     public CanvasMove(int left, int top, int width, int height, double pageWidth, double bandHeight, bool horizontalOnly,
-        (int X, int Y)? endpoint = null)
+        (long X, long Y, int MaxX, int MaxY)? endpoint = null)
     {
         Left = this.left = left;
         Top = this.top = top;
-        maxLeft = Math.Max(left, Math.Min(short.MaxValue, (int)(pageWidth * TwipsPerDip) - width));
-        maxTop = Math.Max(top, Math.Min(short.MaxValue, (int)(bandHeight * TwipsPerDip) - height));
+        maxLeft = MaximumOrigin(left, width, pageWidth, endpoint.HasValue);
+        maxTop = MaximumOrigin(top, height, bandHeight, endpoint.HasValue);
         if (endpoint is { } end)
         {
-            minLeft = Math.Max(0, left - end.X);
-            minTop = Math.Max(0, top - end.Y);
-            maxLeft = Math.Min(maxLeft, left + short.MaxValue - end.X);
-            maxTop = Math.Min(maxTop, top + short.MaxValue - end.Y);
+            minLeft = (int)Math.Max(0, left - end.X);
+            minTop = (int)Math.Max(0, top - end.Y);
+            maxLeft = (int)Math.Min(maxLeft, (long)left + end.MaxX - end.X);
+            maxTop = (int)Math.Min(maxTop, (long)top + end.MaxY - end.Y);
         }
         this.horizontalOnly = horizontalOnly;
+    }
+
+    private static int MaximumOrigin(int origin, int size, double available, bool drawing)
+    {
+        int limit = (int)(available * TwipsPerDip);
+        // A drawing wider than the paper can still move as long as its origin stays on the page.
+        int last = drawing && size > limit ? limit - 1 : limit - size;
+        return Math.Max(origin, Math.Min(short.MaxValue, last));
     }
 
     public int Left { get; private set; }

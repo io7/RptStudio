@@ -55,6 +55,7 @@ internal sealed partial class TemplateView
             geometry.Children.Add(input);
         }
         var apply = new Button { Content = "Apply position and size", Margin = new Thickness(6, 0, 0, 0), ToolTip = "1,440 twips = 1 inch" };
+        AutomationProperties.SetAutomationId(apply, "RptStudioApplyBounds");
         apply.Click += (_, _) => ApplyBounds();
         geometry.Margin = new Thickness(0, 4, 0, 0);
         geometry.Children.Add(apply);
@@ -179,9 +180,9 @@ internal sealed partial class TemplateView
     private void SetBounds(TemplateObject obj, TemplateBounds bounds)
     {
         if (readOnly || !obj.CanSetBounds || bounds.SameAs(Bounds(obj))) return;
-        if (obj.Endpoint?.At(obj.Bounds, bounds) is { } end && ((uint)end.X > short.MaxValue || (uint)end.Y > short.MaxValue))
+        if (obj.Endpoint?.At(obj.Bounds, bounds) is { } end && (end.X < 0 || end.X > end.MaxX || end.Y < 0 || end.Y > end.MaxY))
         {
-            ShowError("The shape endpoint must stay between 0 and 32,767 twips.");
+            ShowError($"The shape endpoint must stay between 0 and {end.MaxX:N0} twips horizontally and 0 and {end.MaxY:N0} twips vertically.");
             return;
         }
         bool wasDirty = IsDirty;

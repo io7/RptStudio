@@ -42,9 +42,27 @@ public sealed class CanvasAuthoringTests
     [Fact]
     public void MovingAShapeKeepsItsSeparatelyStoredEndpointRepresentable()
     {
-        var drag = new CanvasMove(75, 30, 180, 30, 2000, 2000, false, (5, short.MaxValue - 5));
+        var drag = new CanvasMove(75, 30, 180, 30, 2000, 2000, false, (5, short.MaxValue - 5, short.MaxValue, short.MaxValue));
         drag.Track(-50, 50, 4, 4);
         Assert.Equal((70, 35), (drag.Left, drag.Top));
+    }
+
+    [Fact]
+    public void WideDrawingCanMoveHorizontallyOnANarrowerPage()
+    {
+        var drag = new CanvasMove(0, 0, 50000, 300, 700, 25, true, (50000, 300, int.MaxValue, int.MaxValue));
+        drag.Track(16, 55, 4, 4);
+        Assert.Equal((240, 0), (drag.Left, drag.Top));
+        drag.Track(10000, 55, 4, 4);
+        Assert.Equal((10499, 0), (drag.Left, drag.Top));
+    }
+
+    [Fact]
+    public void EndpointClampStaysValidAtTheWideCoordinateLimit()
+    {
+        var drag = new CanvasMove(75, 30, 180, 30, 2000, 2000, false, (int.MaxValue - 5, 10, int.MaxValue, int.MaxValue));
+        drag.Track(50, -50, 4, 4);
+        Assert.Equal((80, 20), (drag.Left, drag.Top));
     }
 
     [Theory]
@@ -118,7 +136,7 @@ public sealed class CanvasAuthoringTests
     }
 
     [Fact]
-    public void CompactCoordinatesCannotBeMistakenForWideValues()
+    public void CompactOriginsCanPlaceAndMoveShapesAcrossTheWideEndpointBoundary()
     {
         var report = ReportDocument.Open(ControlTests.Fixture());
         var valid = new NewControl("", 0, "Box", "AtLimit", new(short.MaxValue - 1, 0, 1, 30));
@@ -126,8 +144,10 @@ public sealed class CanvasAuthoringTests
         var box = revision.Layout.Sections[0].Objects.Single(o => o.Name == valid.Name);
         Assert.Equal(valid.Bounds, box.Bounds);
         var pastEnd = box.Bounds with { Left = short.MaxValue };
-        Assert.Throws<ArgumentException>(() => report.InsertControl(valid with { Bounds = pastEnd }));
-        Assert.Throws<ArgumentException>(() => revision.SaveDesign(new() { Bounds = { [box.Id] = pastEnd } }));
+        var placed = ReportDocument.Open(report.InsertControl(valid with { Bounds = pastEnd }));
+        Assert.Equal(32768, placed.Layout.Sections[0].Objects.Single(o => o.Name == valid.Name).Endpoint?.X);
+        var moved = ReportDocument.Open(revision.SaveDesign(new() { Bounds = { [box.Id] = pastEnd } }));
+        Assert.Equal(32768, moved.Layout.Sections[0].Objects.Single(o => o.Id == box.Id).Endpoint?.X);
         Assert.Throws<ArgumentException>(() => report.InsertControl(valid with { Kind = "Text", Bounds = pastEnd with { Top = 32768 } }));
     }
 

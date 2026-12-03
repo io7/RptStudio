@@ -252,6 +252,17 @@ test('pointer moves respect native twips, page edges, pending shape resizing and
   assert.equal(b.left,67);
 });
 
+test('an oversized shape can be dragged by its origin within native endpoint limits', () => {
+  const {movedBounds} = require('../canvas');
+  const original = {left:0,top:0,width:50000,height:300};
+  const end = {x:50000,y:300,maxX:2147483647,maxY:2147483647};
+  assert.deepEqual(movedBounds(original,original,end,true,700,40,16,30), {...original,left:240});
+  assert.equal(movedBounds(original,original,end,true,700,40,2000,0).left,10499);
+  const resized = {...original,width:50006};
+  assert.equal(movedBounds(original,resized,{...end,x:2147483640},true,700,40,16,0).left,1);
+  assert.equal(movedBounds(original,original,{x:32766,y:300},true,700,40,16,0).left,1);
+});
+
 test('an edit made while a native insertion runs survives a rejected placement', async t => {
   const {doc} = await fixture(t);
   const pending = doc.insert(insertion('Box','InsertRace'),doc.epoch);

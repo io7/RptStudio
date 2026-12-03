@@ -28,7 +28,11 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     public ShapeEndpoint? Endpoint { get; init; }
 }
 
-public sealed record ShapeEndpoint(int X, int Y, bool ReversedWidth, bool ReversedHeight);
+public sealed record ShapeEndpoint(int X, int Y, bool ReversedWidth, bool ReversedHeight)
+{
+    public int MaxX => int.MaxValue;
+    public int MaxY => int.MaxValue;
+}
 public sealed record LayoutStroke(string? Color, int Twips, bool Rising, int? EndSection, int EndBottom, int Style = 1);
 public sealed record LayoutSection(string Name, int HeightTwips, bool Suppressed, IReadOnlyList<LayoutObject> Objects)
 {
@@ -60,10 +64,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
 
     internal static ReportLayout From(ReportDefinition report, ReportDefinitionPart part)
     {
-        var sections = report.Sections.OrderBy(section => section.Type switch
-        {
-            SectionType.ReportFooter => 5, SectionType.PageFooter => 6, _ => (int)section.Type
-        }).ThenBy(section => section.Type == SectionType.GroupFooter ? -section.GroupLevel : section.GroupLevel).ToArray();
+        var sections = NativeShapeModel.PrintOrder(report);
+        var shapes = NativeShapeModel.Apply(report, sections, part.Records);
         var available = part.Controls.Where(c => c.GridId is null).ToLookup(c => (c.Section, c.Kind, c.Bounds));
         var fileOrder = report.Sections.Select((s, i) => (s, i)).ToDictionary(p => p.s, p => p.i);
         var fields = report.Fields.OfType<DatabaseField>().Where(f => !string.IsNullOrEmpty(f.TableName) && !string.IsNullOrEmpty(f.DataType))
@@ -129,8 +131,10 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 bool hasBorder = control is not null && part.Records.FindIndex(control.Start, control.End - control.Start, r => r.Tag == 237) >= 0;
                 display = display with { Stroke = new(f.BorderColor, f.BorderWidthTwips,
                     control?.Rising ?? false, tail < 0 ? null : tail, shape.EndBottomTwips, hasBorder ? style : 1),
+                    CanSetBounds = display.CanSetBounds && shapes.Contains(shape) &&
+                        display.Bounds.Width <= ushort.MaxValue && display.Bounds.Height <= ushort.MaxValue,
                     VerticalBoundsReadOnly = tail >= 0,
-                    Detail = tail >= 0 ? "This shape ends in another section. Its vertical endpoints are fixed." : null };
+                    Detail = tail >= 0 ? $"Ends in {SectionName(sections[tail])} (section {tail + 1}), {shape.EndBottomTwips} twips from the top. Top and height are fixed." : null };
             }
             if (obj is SubreportObject sub)
             {
@@ -192,12 +196,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             return items.ToArray();
         }
 
-        var bands = sections.Select(section => new LayoutSection(section.Type switch
-        {
-            SectionType.ReportHeader => "Report header", SectionType.PageHeader => "Page header",
-            SectionType.GroupHeader => $"Group header {section.GroupLevel}", SectionType.GroupFooter => $"Group footer {section.GroupLevel}",
-            SectionType.ReportFooter => "Report footer", SectionType.PageFooter => "Page footer", _ => section.Type.ToString()
-        }, section.HeightTwips, section.Suppress, SectionObjects(section)) { SuppressFormula = section.SuppressFormula,
+        var bands = sections.Select(section => new LayoutSection(SectionName(section), section.HeightTwips, section.Suppress, SectionObjects(section)) { SuppressFormula = section.SuppressFormula,
             FileIndex = fileOrder[section], CanInsert = part.WritableSections.ContainsKey(fileOrder[section]) }).ToArray();
         part.GroupInsertion = NativeGroupInsertion.Read(part, report, sections);
         var page = report.Page;
@@ -218,6 +217,13 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             Bindings = bands.SelectMany(s => s.Objects).Where(o => o.BindingType != null)
                 .Select(o => new LayoutBinding(o.Binding!, o.BindingType!)).Distinct().ToArray() };
     }
+
+    private static string SectionName(Section section) => section.Type switch
+        {
+            SectionType.ReportHeader => "Report header", SectionType.PageHeader => "Page header",
+            SectionType.GroupHeader => $"Group header {section.GroupLevel}", SectionType.GroupFooter => $"Group footer {section.GroupLevel}",
+            SectionType.ReportFooter => "Report footer", SectionType.PageFooter => "Page footer", _ => section.Type.ToString()
+        };
 
     private static LayoutObject Make(ControlRecord? c, string name, string kind, string text, ObjectBounds bounds, ObjectFormat f) =>
         new(c?.Name ?? name, c?.Kind ?? kind, text, c?.Label is { } run && run.Text == text,

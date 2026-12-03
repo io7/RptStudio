@@ -76,18 +76,9 @@ internal sealed class NativeGroupInsertion
         var targets = new Dictionary<int, ushort>();
         foreach (var r in records.Where(r => r.Tag is 170 or 172))
         {
-            if (!FullFrame(part, r) || !NativeDatabaseFields.Nested(r.Data, 169, out var drawing) || !NativeDatabaseFields.Nested(drawing, 158, out var name)) return null;
-            int at = 8 + name.Length;
-            // The endpoint section comes before two variable-width coordinates and a flag.
-            int coordinate = at + 2;
-            for (int n = 0; n < 2; n++)
-            {
-                if (coordinate > drawing.Length - 2) return null;
-                coordinate += drawing[coordinate] < 0x80 ? 2 : 4;
-            }
-            if (coordinate + 2 != drawing.Length) return null;
-            int old = Word(drawing, at);
-            if (old >= display.Length) return null;
+            if (!FullFrame(part, r) || NativeShapeGeometry.Read(r) is not { } shape ||
+                (uint)shape.Section >= (uint)display.Length) return null;
+            int old = shape.Section;
             int delta = display[old].Type switch
             {
                 SectionType.Details => 1,
@@ -98,7 +89,7 @@ internal sealed class NativeGroupInsertion
             {
                 // Two nested payload masks: shape wrapper and drawing header.
                 ushort mask = (ushort)((r.Tag ^ 169) * 0x0101);
-                targets.Add(r.StreamOffset + 16 + at, (ushort)((old + delta) ^ mask));
+                targets.Add(r.StreamOffset + shape.SectionOffset, (ushort)((old + delta) ^ mask));
             }
         }
 

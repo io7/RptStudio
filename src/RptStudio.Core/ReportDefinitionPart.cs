@@ -69,11 +69,16 @@ internal sealed class ReportDefinitionPart
     {
         byte[] bytes = (byte[])Payload.Clone();
         foreach (var (group, order) in orders) group.Write(bytes, order);
-        foreach (var (control, box) in bounds) control.SetBounds(bytes, box);
+        var replacements = new SortedDictionary<int, (int End, Action<Stream> Write)>();
+        foreach (var (control, box) in bounds)
+        {
+            var wrapper = Records[control.Start];
+            if (control.SetBounds(bytes, wrapper, box) is { } resized)
+                replacements.Add(wrapper.StreamOffset, (wrapper.StreamOffset + 8 + wrapper.Data.Length, output => output.Write(resized)));
+        }
         foreach (var (control, options) in grids) control.SetGrid(bytes, options);
         using var updated = new MemoryStream();
         int cursor = 0;
-        var replacements = new SortedDictionary<int, (int End, Action<Stream> Write)>();
         foreach (var (control, text) in labels)
         {
             var run = control.Label!;

@@ -34,12 +34,13 @@ internal sealed class ControlRecord
     public required int Start { get; init; }
     public required int End { get; init; }
     private Location header, placement;
-    private Location? shapeEnd, gridStyle, totalStyle;
-    public bool HasWritableGeometry => Kind is not ("Line" or "Box") || shapeEnd.HasValue;
+    internal NativeShapeGeometry? Shape { get; private set; }
+    private Location? gridStyle, totalStyle;
+    public bool HasWritableGeometry => Kind is not ("Line" or "Box") || Shape != null;
     public bool Rising => (signedWidth < 0) != (signedHeight < 0);
-    public ShapeEndpoint? Endpoint => shapeEnd.HasValue ? new(endX, endY, signedWidth < 0, signedHeight < 0) : null;
+    public ShapeEndpoint? Endpoint => Shape is { } shape ? new(shape.Right, shape.Bottom, signedWidth < 0, signedHeight < 0) : null;
     public bool SupportsGridOptions => gridStyle.HasValue && totalStyle.HasValue;
-    private int endX, endY, signedWidth, signedHeight;
+    private int signedWidth, signedHeight;
 
     public static List<ControlRecord> Read(byte[] bytes, List<TslvRecord> chunks, string scope)
     {
@@ -148,13 +149,7 @@ internal sealed class ControlRecord
                     record.Fonts.Add(font);
                 }
             }
-            if (kind is "Line" or "Box" && inner.Data.Length >= afterHeader + 8 &&
-                inner.Data[afterHeader + 2] < 0x80 && inner.Data[afterHeader + 4] < 0x80)
-            {
-                record.shapeEnd = new(location.Offset + afterHeader + 2, location.Mask);
-                record.endX = BinaryPrimitives.ReadUInt16BigEndian(inner.Data.AsSpan(afterHeader + 2));
-                record.endY = BinaryPrimitives.ReadUInt16BigEndian(inner.Data.AsSpan(afterHeader + 4));
-            }
+            if (kind is "Line" or "Box") record.Shape = NativeShapeGeometry.Read(wrapper);
             if (kind == "Cross-tab" && inner.Data.Length >= afterHeader + 16 &&
                 wrapper.Data.Length >= 8 + inner.Data.Length + 4)
             {
@@ -204,7 +199,7 @@ internal sealed class ControlRecord
         totals.Set(bytes, 0, [0, (byte)(options.ColumnGrandTotals ? 0 : 1), 0, (byte)(options.RowGrandTotals ? 0 : 1)]);
     }
 
-    public void SetBounds(byte[] payload, ObjectBounds value)
+    public byte[]? SetBounds(byte[] payload, TslvRecord wrapper, ObjectBounds value)
     {
         if ((uint)value.Left > short.MaxValue || (uint)value.Top > short.MaxValue ||
             (uint)value.Width > ushort.MaxValue || (uint)value.Height > ushort.MaxValue)
@@ -216,9 +211,8 @@ internal sealed class ControlRecord
         BinaryPrimitives.WriteInt32BigEndian(sizes[4..], dy);
         header.Set(payload, 0, sizes);
         PutPair(payload, placement, value.Left, value.Top);
-        if (shapeEnd is { } endpoint)
-            PutPair(payload, endpoint, endX + value.Left - Bounds.Left + dx - signedWidth,
-                endY + value.Top - Bounds.Top + dy - signedHeight);
+        return Shape?.Move(payload, wrapper, (long)Shape.Right + value.Left - Bounds.Left + dx - signedWidth,
+            (long)Shape.Bottom + value.Top - Bounds.Top + dy - signedHeight);
     }
 
     private static void PutPair(byte[] payload, Location loc, int x, int y)

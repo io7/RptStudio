@@ -118,8 +118,8 @@ internal sealed partial class TemplateView
         bool drawing = kind is "Line" or "Box";
         int width = drawing ? 720 : 1440;
         int height = drawing ? (kind == "Line" ? 0 : 360) : 240;
-        int left = (int)Math.Max(0, Math.Min(short.MaxValue - (drawing ? width : 0), Math.Round(point.X * CanvasMove.TwipsPerDip)));
-        int top = (int)Math.Max(0, Math.Min(short.MaxValue - (drawing ? height : 0), Math.Round(point.Y * CanvasMove.TwipsPerDip)));
+        int left = (int)Math.Max(0, Math.Min(short.MaxValue, Math.Round(point.X * CanvasMove.TwipsPerDip)));
+        int top = (int)Math.Max(0, Math.Min(short.MaxValue, Math.Round(point.Y * CanvasMove.TwipsPerDip)));
         selectTool.IsChecked = true;
         insertControl(new TemplateInsertion { Scope = ((TemplateSubreport)documents.SelectedItem).Id, Section = section,
             Kind = kind, Binding = source, Name = kind + ordinal.ToString(CultureInfo.InvariantCulture),

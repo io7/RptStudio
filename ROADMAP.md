@@ -66,7 +66,7 @@ The Visual Studio and VS Code toolbars now insert text, lines, boxes and scalar 
 
 | Family | Existing native editor support | Remaining authoring work |
 | --- | --- | --- |
-| Text, lines and boxes | Insert, move and size. Edit single-run text and its uniform font. | Delete, rich text and embedded fields, line and border styles. |
+| Text, lines and boxes | Insert, move and size. Move cross-section drawings horizontally while preserving their destination and vertical offset. Print a box across successive sections of the same header. Edit single-run text and its uniform font. | Print lines and boxes from a group header through repeated details to its footer, including groups that cross a page break. Edit drawing destinations, line and border styles, rich text and embedded fields. Delete objects. |
 | Fields and headings | Place a scalar database field from the saved schema, inspect existing fields, rebind compatible database fields and edit static headings. | Extend native storage type coverage. Place formula, parameter, special, group-name, template and running-total fields. Author their definitions and verify their values. |
 | Groups and summaries | Insert the first group with a live name and optional numeric sum in supported main reports and subreports. Change ordinary group order. Print existing numeric Crystal formula groups and their subtotals. | Insert nested groups, place more summaries in an existing group, add formula and date-interval groupings, and edit formula-driven or specified orders. |
 | Pictures, BLOB fields and OLE | Move existing placements and display supported cached pictures. | Insert pictures, bind BLOB data, and author embedded or linked OLE objects. |
