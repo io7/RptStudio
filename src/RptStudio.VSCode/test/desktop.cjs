@@ -91,7 +91,7 @@ async function withWorkbench(input, check, fixtures = []) {
         const input = picker.getByRole('textbox',{name:/Open File/i});
         await until(async()=>path.isAbsolute(await input.inputValue()),'The Open File dialog did not load its directory');
         await input.fill(file);
-        await input.press('Enter');
+        await picker.getByText(name,{exact:true}).first().click();
         await picker.waitFor({state:'hidden'});
       }
       await page.getByRole('tab',{name,exact:true,selected:true}).waitFor();
