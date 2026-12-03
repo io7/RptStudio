@@ -23,6 +23,7 @@ internal sealed partial class TemplateView
     private void BuildInspector(StackPanel inspector)
     {
         BuildGroupInspector(inspector);
+        BuildSuppressInspector(inspector);
         BuildFontSelector(inspector);
         openSubreport.Margin = new Thickness(0, 4, 0, 0);
         AutomationProperties.SetAutomationId(openSubreport, "RptStudioOpenSubreport");
@@ -130,6 +131,7 @@ internal sealed partial class TemplateView
 
     private void UpdateInspector(TemplateObject? obj)
     {
+        ShowSuppress(obj);
         ShowFont(obj);
         previewTable.Visibility = previewPanel.Visibility = Visibility.Collapsed;
         previewError.Text = "";

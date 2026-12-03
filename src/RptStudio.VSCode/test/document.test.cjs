@@ -359,3 +359,36 @@ test('group insertion atomically preserves pending edits through rejection, undo
   assert.deepEqual(saved.layout.groups, backup.layout.groups);
   assert.equal(label(saved.layout).text, 'Tier balances');
 });
+
+test('suppression formulas validate in their stored dialect, support undo/redo and save cleanly', async t => {
+  const {doc, uri} = await fixture(t);
+  const source = path.resolve(__dirname, '../../../tests/fixtures/meridian/SuppressionDialects.rpt');
+  await fs.copyFile(source, uri.fsPath);
+  await doc.revert();
+  const byName = (layout, name) => layout.sections.flatMap(s => s.objects).find(o => o.name === name);
+  const hazard = byName(doc.layout, 'Text9'), band = byName(doc.layout, 'Box1');
+  assert.equal(hazard.suppressSyntax, 'Crystal');
+  assert.equal(band.suppressSyntax, 'Basic');
+
+  await assert.rejects(doc.checkSuppress(hazard.id, '{product.is_hazardous} ='), /Crystal formula is not valid/i);
+  await assert.rejects(doc.checkSuppress(band.id, 'formula = ('), /Basic formula is not valid/i);
+  await assert.rejects(doc.checkSuppress(hazard.id, '{product.name} = "x"'), /not used by another formula/i);
+
+  const nextHazard = await doc.checkSuppress(hazard.id, '{product.is_hazardous} = "1"');
+  const nextBand = await doc.checkSuppress(band.id, 'formula = {product.unit_price} > 100');
+  const edit = doc.change([
+    {group:'suppressFormulas', id:hazard.id, value:nextHazard},
+    {group:'suppressFormulas', id:band.id, value:nextBand}
+  ], doc.epoch);
+  assert.ok(edit);
+  edit.undo();
+  assert.deepEqual(Object.keys(doc.edits.suppressFormulas), []);
+  edit.redo();
+  await doc.save(uri, true);
+
+  const reopened = await Report.open(uri);
+  assert.equal(byName(reopened.layout, 'Text9').suppressFormula, '{product.is_hazardous} = "1"');
+  assert.equal(byName(reopened.layout, 'Text9').suppressSyntax, 'Crystal');
+  assert.equal(byName(reopened.layout, 'Box1').suppressFormula, 'formula = {product.unit_price} > 100');
+  assert.equal(byName(reopened.layout, 'Box1').suppressSyntax, 'Basic');
+});

@@ -1,6 +1,8 @@
 use rpt_formula::eval::{EvalContext, eval};
+use rpt_formula::refs::{is_aggregation_function, references_with_syntax};
 use rpt_formula::{
-    Node, RefKind, Syntax, Value, VarScope, parse, parse_date_literal, split_reference,
+    Node, RefKind, Severity, Syntax, TokenKind, Value, VarScope, parse, parse_date_literal,
+    split_reference, tokenize,
 };
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
@@ -32,6 +34,8 @@ struct Request {
     report_date: String,
     #[serde(rename = "preferInputs")]
     prefer_inputs: bool,
+    #[serde(default)]
+    checks: Vec<Formula>,
 }
 
 struct Row<'a> {
@@ -112,12 +116,7 @@ fn evaluate(formula: &Formula, row: &Row) -> Result<Value, String> {
     let ast = formula
         .parsed
         .get_or_init(|| {
-            let syntax = if formula.basic {
-                Syntax::Basic
-            } else {
-                Syntax::Crystal
-            };
-            let (ast, diagnostics) = parse(&formula.text, syntax);
+            let (ast, diagnostics) = parse(&formula.text, syntax(formula));
             diagnostics
                 .first()
                 .map_or(Ok(ast), |issue| Err(issue.message.clone()))
@@ -154,8 +153,59 @@ fn result(value: Value) -> Json {
     }
 }
 
+fn syntax(formula: &Formula) -> Syntax {
+    if formula.basic {
+        Syntax::Basic
+    } else {
+        Syntax::Crystal
+    }
+}
+
+fn sigil(kind: RefKind) -> &'static str {
+    match kind {
+        RefKind::Field => "",
+        RefKind::Parameter => "?",
+        RefKind::Formula => "@",
+        RefKind::RunningTotal => "#",
+        RefKind::SqlExpr => "%",
+    }
+}
+
+// A stored formula's dependency list must cover what its body names. A check reports
+// the first syntax error, every {...} reference with the aggregation that encloses it,
+// and the bare identifiers, so the writer can compare them with the original body.
+fn check(formula: &Formula) -> Json {
+    let syntax = syntax(formula);
+    let (_, diagnostics) = parse(&formula.text, syntax);
+    let error = diagnostics
+        .iter()
+        .find(|d| d.severity == Severity::Error)
+        .map(|d| d.message.clone());
+    let references: Vec<Json> = references_with_syntax(&formula.text, syntax)
+        .into_iter()
+        .map(|r| {
+            let summary = r
+                .enclosing_fn
+                .filter(|f| is_aggregation_function(f))
+                .map(|f| f.to_lowercase());
+            json!({"name": format!("{}{}", sigil(r.kind), r.name), "summary": summary})
+        })
+        .collect();
+    let mut identifiers: Vec<String> = tokenize(&formula.text, syntax)
+        .into_iter()
+        .filter(|t| t.kind == TokenKind::Ident)
+        .map(|t| t.text.to_lowercase())
+        .collect();
+    identifiers.sort();
+    identifiers.dedup();
+    json!({"error": error, "references": references, "identifiers": identifiers})
+}
+
 fn preview(input: &[u8]) -> Result<Json, String> {
     let request: Request = serde_json::from_slice(input).map_err(|e| e.to_string())?;
+    if !request.checks.is_empty() {
+        return Ok(json!({"results": [], "checks": request.checks.iter().map(check).collect::<Vec<_>>()}));
+    }
     let definitions = request
         .definitions
         .iter()

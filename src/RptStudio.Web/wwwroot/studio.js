@@ -8,8 +8,8 @@ const element = (tag, text, className) => {
 };
 
 let file, layout, selected, rowPreview, busy = false, preview = false;
-const bindings = new Map(), labels = new Map(), boxes = new Map(), grids = new Map(), fonts = new Map(), groupOrders = new Map(), docs = new Map();
-const editMaps = {bindings, labels, bounds:boxes, grids, fonts, groupOrders};
+const bindings = new Map(), labels = new Map(), boxes = new Map(), grids = new Map(), fonts = new Map(), groupOrders = new Map(), suppressFormulas = new Map(), docs = new Map();
+const editMaps = {bindings, labels, bounds:boxes, grids, fonts, groupOrders, suppressFormulas};
 const editCount = () => Object.values(editMaps).reduce((total, map) => total + map.size, 0);
 const design = () => Object.fromEntries(Object.entries(editMaps).map(([key, map]) => [key, Object.fromEntries(map)]));
 const boundsOf = obj => boxes.get(obj.id) ?? obj.bounds;
@@ -434,6 +434,47 @@ function addGridInspector(obj, properties) {
   properties.append(panel, choose, button);
 }
 
+function addSuppressInspector(obj, properties, summary) {
+  const active = () => suppressFormulas.get(obj.id) ?? obj.suppressFormula ?? "";
+  const panel = element("fieldset", undefined, "suppress-settings");
+  panel.append(element("legend", "Suppress formula (" + obj.suppressSyntax + ")"));
+  const label = element("label", "Suppress formula"), input = element("textarea");
+  label.htmlFor = input.id = "suppress-formula";
+  input.rows = 3; input.maxLength = 65534; input.value = active();
+  const apply = element("button", "Apply suppress formula"); apply.type = "button";
+  const reset = element("button", "Revert formula", "revert"); reset.type = "button";
+  reset.disabled = !suppressFormulas.has(obj.id);
+  const error = element("p", "", "suppress-error"); error.setAttribute("role", "alert");
+  const sync = () => {
+    summary.textContent = "Suppress when (" + obj.suppressSyntax + "): " + active();
+    reset.disabled = !suppressFormulas.has(obj.id);
+  };
+  apply.onclick = async () => {
+    apply.disabled = true; error.textContent = "";
+    try {
+      const normalized = editorHost ? await editorHost.checkSuppress(obj.id, input.value)
+        : await (await post("/api/check-suppress", file, null, {id:obj.id, formula:input.value})).json();
+      if (selected !== obj) return;
+      input.value = normalized;
+      if (normalized === obj.suppressFormula) suppressFormulas.delete(obj.id);
+      else suppressFormulas.set(obj.id, normalized);
+      sync(); updateActions();
+    } catch (e) {
+      if (selected === obj) error.textContent = e.message;
+    } finally {
+      apply.disabled = false;
+    }
+  };
+  reset.onclick = () => {
+    suppressFormulas.delete(obj.id);
+    input.value = obj.suppressFormula ?? "";
+    error.textContent = "";
+    sync(); updateActions(); input.focus();
+  };
+  panel.append(label, input, apply, reset, error);
+  properties.append(panel);
+}
+
 function addFontInspector(obj, properties) {
   const font = fonts.get(obj.id) ?? obj.font;
   const panel = element("fieldset", undefined, "font-settings");
@@ -519,7 +560,14 @@ function select(obj, scrollTo = false) {
     properties.append(choices);
   }
   if (obj.detail) properties.append(element("p", obj.detail, "binding-detail"));
-  if (obj.suppressFormula) properties.append(element("p", "Suppress when " + obj.suppressFormula, "binding-detail"));
+  const activeSuppress = suppressFormulas.get(obj.id) ?? obj.suppressFormula;
+  let suppressSummary;
+  if (activeSuppress) {
+    suppressSummary = element("p", "Suppress when" + (obj.suppressSyntax ? " (" + obj.suppressSyntax + ")" : "") + ": " + activeSuppress, "binding-detail");
+    suppressSummary.id = "suppress-summary";
+    properties.append(suppressSummary);
+  }
+  if (obj.suppressSyntax && suppressSummary) addSuppressInspector(obj, properties, suppressSummary);
   if (obj.subreportId) {
     const open = element("button", "Open subreport"); open.onclick = () => showScope(obj.subreportId); properties.append(open);
   }

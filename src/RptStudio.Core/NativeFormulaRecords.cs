@@ -1,0 +1,247 @@
+using System.Buffers.Binary;
+using System.Text;
+using Majorsilence.Crystal.Parser.Chunks;
+
+namespace RptStudio.Core;
+
+/// <summary>One entry of a stored formula's dependency list: the referenced name, then the
+/// pool it resolves in and its index there. The bytes are kept exactly as stored.</summary>
+internal sealed record FormulaDependency(string Name, byte[] Entry);
+
+/// <summary>
+/// A writable tag-119 formula wrapper. It holds one tag-118 body: a tag-113 definition, the
+/// dependency list, the text and the formula options. Only the 8-byte header form with a
+/// 32-bit length is accepted for the wrapper, the body and the definition.
+/// </summary>
+internal sealed class NativeFormula
+{
+    private const int HeaderSize = 8;
+    private const byte WrapperTag = 119, BodyTag = 118, DefinitionTag = 113;
+    internal const int MaxTextBytes = 65_534;
+
+    public required int Ordinal { get; init; }
+    public required TslvRecord Wrapper { get; init; }
+    public required string Name { get; init; }
+    public required string Text { get; init; }
+    public required bool Basic { get; init; }
+    public required IReadOnlyList<FormulaDependency> Dependencies { get; init; }
+    private int dependenciesAt, textEnd, dialectAt = -1;
+    private byte[] body = [];
+
+    internal int End => Wrapper.StreamOffset + HeaderSize + Wrapper.Data.Length;
+
+    /// <summary>Every tag-119 record takes an ordinal, whether or not this writer accepts it.</summary>
+    internal static List<NativeFormula?> Read(byte[] payload, List<TslvRecord> records)
+    {
+        var result = new List<NativeFormula?>();
+        foreach (var wrapper in records.Where(r => r.Tag == WrapperTag))
+            result.Add(TryRead(payload, wrapper, result.Count));
+        return result;
+    }
+
+    private static NativeFormula? TryRead(byte[] payload, TslvRecord wrapper, int ordinal)
+    {
+        var data = wrapper.Data;
+        if (payload[wrapper.StreamOffset] != 0xf8 || payload[wrapper.StreamOffset + 1] != WrapperTag ||
+            !IsLongHeader(data, 0, BodyTag, out int bodySize)) return null;
+        byte[] body = new byte[bodySize];
+        for (int i = 0; i < bodySize; i++) body[i] = (byte)(data[HeaderSize + i] ^ BodyTag);
+        if (!IsLongHeader(body, 0, DefinitionTag, out int definitionSize)) return null;
+        var record = new TslvRecord { Tag = BodyTag, Data = body };
+        var definition = record.ParseChildren().FirstOrDefault();
+        if (definition is not { Tag: DefinitionTag } || definition.Data.Length != definitionSize ||
+            definition.ReadMutf8String(0, out _) is not { Length: > 0 } name) return null;
+        int offset = HeaderSize + definitionSize, dependenciesAt = offset;
+        if (body.Length - offset < 2) return null;
+        int count = BinaryPrimitives.ReadUInt16BigEndian(body.AsSpan(offset));
+        offset += 2;
+        var dependencies = new List<FormulaDependency>();
+        for (int i = 0; i < count; i++)
+        {
+            int start = offset;
+            if (!ReadString(body, ref offset, out string reference) || record.ReadOrdinal(ref offset) < 0 || body.Length - offset < 2)
+                return null;
+            offset += 2;
+            dependencies.Add(new(reference, body[start..offset]));
+        }
+        if (body.Length - offset < 4) return null;
+        int size = BinaryPrimitives.ReadInt32BigEndian(body.AsSpan(offset));
+        if (size < 1 || size > body.Length - offset - 4 || body[offset + 3 + size] != 0) return null;
+        string text = Encoding.UTF8.GetString(body, offset + 4, size - 1);
+        // MUTF-8 and UTF-8 agree for text without NUL or supplementary characters.
+        if (!IsSupported(text) || !Encoding.UTF8.GetBytes(text).AsSpan().SequenceEqual(body.AsSpan(offset + 4, size - 1))) return null;
+        offset += 4 + size;
+        int textEnd = offset;
+        if (record.ReadOrdinal(ref offset) < 0 || record.ReadOrdinal(ref offset) < 0 || body.Length - offset < 14) return null;
+        offset += 14;
+        int dialectAt = offset < body.Length ? offset : -1;
+        int dialect = dialectAt >= 0 ? record.ReadOrdinal(ref offset) : 0;
+        if (dialect is not (0 or 1)) return null;
+        return new NativeFormula { Ordinal = ordinal, Wrapper = wrapper, Name = name.TrimStart('@'), Text = text, Basic = dialect == 1,
+            Dependencies = dependencies, dependenciesAt = dependenciesAt, textEnd = textEnd, dialectAt = dialectAt, body = body };
+    }
+
+    internal static bool IsSupported(string text) =>
+        text.All(c => c != '\0' && !char.IsSurrogate(c)) && Encoding.UTF8.GetByteCount(text) <= MaxTextBytes;
+
+    private static bool IsLongHeader(byte[] data, int at, byte tag, out int size)
+    {
+        size = 0;
+        if (data.Length - at < HeaderSize || data[at] != 0xf8 || data[at + 1] != tag) return false;
+        size = BinaryPrimitives.ReadInt32BigEndian(data.AsSpan(at + 4));
+        return size >= 0 && size <= data.Length - at - HeaderSize;
+    }
+
+    private static bool ReadString(byte[] data, ref int offset, out string text)
+    {
+        text = "";
+        if (data.Length - offset < 4) return false;
+        int size = BinaryPrimitives.ReadInt32BigEndian(data.AsSpan(offset));
+        if (size < 0 || size > data.Length - offset - 4) return false;
+        if (size > 0) text = Encoding.UTF8.GetString(data, offset + 4, size - 1);
+        offset += 4 + size;
+        return true;
+    }
+
+    // Special fields without braces, such as RecordNumber, also enter the dependency list,
+    // under a localized display name. They can be kept, but not added.
+    private static readonly HashSet<string> SpecialFields = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "pagenumber", "pagenofm", "totalpagecount", "recordnumber", "groupnumber", "groupname", "groupselection",
+        "recordselection", "printdate", "printtime", "datadate", "datatime", "modificationdate", "modificationtime",
+        "reporttitle", "reportcomments", "filename", "fileauthor", "filecreationdate", "printtimezone", "datatimezone",
+        "currentceusername", "currentceuserid", "currentceusertimezone", "contentlocale", "onfirstrecord", "onlastrecord",
+        "drilldowngrouplevel", "rowcounter", "inrepeatedgroupheader"
+    };
+
+    internal static string NormalizeLineBreaks(string text) => text.ReplaceLineEndings("\r\n");
+
+    // The parser treats a condition holding only blanks and comments as no condition.
+    private static bool IsCommentsOnly(string text, bool basic) =>
+        text.Split('\n').Select(line => line.Trim()).All(t => t.Length == 0 || t.StartsWith("//", StringComparison.Ordinal) ||
+            (basic && (t.StartsWith('\'') || t.Equals("rem", StringComparison.OrdinalIgnoreCase) || t.StartsWith("rem ", StringComparison.OrdinalIgnoreCase))));
+
+    /// <summary>
+    /// Validate a replacement body in this formula's own dialect and derive its dependency list.
+    /// Every stored dependency is kept. A new plain reference copies the entry another formula in
+    /// the same design already stores for that name. New summaries and special fields are refused.
+    /// </summary>
+    internal IReadOnlyList<FormulaDependency> Revise(string text, IEnumerable<NativeFormula?> design)
+    {
+        string dialect = Basic ? "Basic" : "Crystal";
+        if (!IsSupported(text)) throw new ArgumentException($"Use a formula of up to {MaxTextBytes} UTF-8 bytes without NUL or unpaired surrogate characters.");
+        if (IsCommentsOnly(text, Basic))
+            throw new ArgumentException("Enter a condition. RptStudio cannot remove a stored condition yet. The saved condition is unchanged.");
+        var checks = FormulaEngine.CheckFormulas([new(text, Basic), new(Text, Basic)]);
+        if (checks[0].Error is { } error) throw new ArgumentException($"The {dialect} formula is not valid: {error.TrimEnd('.')}. The saved condition is unchanged.");
+        var before = checks[1];
+        var summaries = before.References.Where(r => r.Summary != null)
+            .Select(r => (r.Summary!, r.Name.ToLowerInvariant())).ToHashSet();
+        var dependencies = Dependencies.ToList();
+        var known = dependencies.Select(d => d.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var donors = design.OfType<NativeFormula>().SelectMany(f => f.Dependencies)
+            .GroupBy(d => d.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+        foreach (var reference in checks[0].References)
+        {
+            if (reference.Summary != null && !summaries.Contains((reference.Summary, reference.Name.ToLowerInvariant())))
+                throw new ArgumentException($"RptStudio cannot add the summary {reference.Summary}({{{reference.Name}}}) to a stored condition yet. The saved condition is unchanged.");
+            if (known.Contains(reference.Name)) continue;
+            if (!donors.TryGetValue(reference.Name, out var donor))
+                throw new ArgumentException($"{{{reference.Name}}} is not used by another formula in this report. RptStudio can add a reference only when the report already stores it. The saved condition is unchanged.");
+            dependencies.Add(donor);
+            known.Add(donor.Name);
+        }
+        var added = checks[0].Identifiers.Where(SpecialFields.Contains).Except(before.Identifiers, StringComparer.OrdinalIgnoreCase).ToArray();
+        if (added.Length > 0)
+            throw new ArgumentException($"RptStudio cannot add the special field {added[0]} to a stored condition yet. The saved condition is unchanged.");
+        return dependencies;
+    }
+
+    /// <summary>Write the wrapper with new text and dependencies. Definition, options and the
+    /// wrapper's own trailing fields keep their stored bytes.</summary>
+    /// <param name="basic">Test fixtures only: store the other authoring dialect.</param>
+    internal void Write(Stream output, byte[] payload, string text, IReadOnlyList<FormulaDependency> dependencies, bool? basic = null)
+    {
+        if (basic is { } dialect && dialect != Basic && dialectAt < 0) throw new InvalidOperationException("The formula stores no authoring dialect.");
+        if (dependencies.Count > ushort.MaxValue) throw new ArgumentException("The formula refers to too many fields.");
+        using var revised = new MemoryStream();
+        revised.Write(body, 0, dependenciesAt);
+        Span<byte> word = stackalloc byte[4];
+        BinaryPrimitives.WriteUInt16BigEndian(word, (ushort)dependencies.Count);
+        revised.Write(word[..2]);
+        foreach (var dependency in dependencies) revised.Write(dependency.Entry);
+        byte[] encoded = Encoding.UTF8.GetBytes(text);
+        BinaryPrimitives.WriteInt32BigEndian(word, encoded.Length + 1);
+        revised.Write(word);
+        revised.Write(encoded);
+        revised.WriteByte(0);
+        revised.Write(body, textEnd, body.Length - textEnd);
+        byte[] newBody = revised.ToArray();
+        if (basic is { } syntax && syntax != Basic) newBody[newBody.Length - (body.Length - dialectAt)] = syntax ? (byte)1 : (byte)0;
+
+        var data = Wrapper.Data;
+        int oldBody = BinaryPrimitives.ReadInt32BigEndian(data.AsSpan(4));
+        int tail = HeaderSize + oldBody;
+        int wrapperSize = HeaderSize + newBody.Length + data.Length - tail;
+        output.Write(payload, Wrapper.StreamOffset, 4); // tag, flags and schema
+        BinaryPrimitives.WriteInt32BigEndian(word, wrapperSize);
+        output.Write(word);
+        Span<byte> bodyHeader = stackalloc byte[HeaderSize];
+        data.AsSpan(0, 4).CopyTo(bodyHeader);
+        BinaryPrimitives.WriteInt32BigEndian(bodyHeader[4..], newBody.Length);
+        foreach (byte b in bodyHeader) output.WriteByte((byte)(b ^ WrapperTag));
+        foreach (byte b in newBody) output.WriteByte((byte)(b ^ BodyTag ^ WrapperTag));
+        for (int i = tail; i < data.Length; i++) output.WriteByte((byte)(data[i] ^ WrapperTag));
+    }
+}
+
+/// <summary>A conditional formula attached to a property of a placed object.</summary>
+internal static class NativeConditions
+{
+    private const int ObjectProperties = 253, ObjectPropertiesInner = 252, SectionProperties = 255, SectionPropertiesInner = 254;
+
+    /// <summary>The Suppress condition of each control, when its formula record is writable,
+    /// carries the expected name and belongs to no other property.</summary>
+    internal static Dictionary<ControlRecord, NativeFormula> ReadSuppression(List<TslvRecord> records,
+        IEnumerable<ControlRecord> controls, IReadOnlyList<NativeFormula?> formulas)
+    {
+        var uses = new Dictionary<int, int>();
+        foreach (var record in records)
+        {
+            int inner = record.Tag switch { ObjectProperties => ObjectPropertiesInner, SectionProperties => SectionPropertiesInner, _ => -1 };
+            if (inner < 0) continue;
+            foreach (var (_, _, ordinal) in Hooks(record, inner)) uses[ordinal] = uses.GetValueOrDefault(ordinal) + 1;
+        }
+        var result = new Dictionary<ControlRecord, NativeFormula>();
+        foreach (var control in controls)
+        {
+            int at = records.FindIndex(control.Start, Math.Max(0, Math.Min(control.End, records.Count) - control.Start), r => r.Tag == ObjectProperties);
+            if (at < 0) continue;
+            var hooks = Hooks(records[at], ObjectPropertiesInner).ToArray();
+            if (hooks.Length == 0 || hooks[0].Entry != 0) continue;
+            int ordinal = hooks[0].Ordinal;
+            if (ordinal < 0 || ordinal >= formulas.Count || formulas[ordinal] is not { } formula || uses.GetValueOrDefault(ordinal) != 1 ||
+                !string.Equals(formula.Name, hooks[0].Name, StringComparison.OrdinalIgnoreCase)) continue;
+            result[control] = formula;
+        }
+        return result;
+    }
+
+    // See ExtractFormulaHookEntries in the vendored parser: after the inner child, each entry is a
+    // property formula's name and three trailer bytes whose last two give its ordinal.
+    private static IEnumerable<(int Entry, string Name, int Ordinal)> Hooks(TslvRecord properties, int innerTag)
+    {
+        var inner = properties.ParseChildren().FirstOrDefault(c => c.Tag == innerTag);
+        if (inner is null) yield break;
+        int pos = 8 + inner.Data.Length;
+        for (int entry = 0; ; entry++)
+        {
+            string? name = properties.ReadMutf8String(pos, out int consumed);
+            if (consumed <= 0 || name is null) yield break;
+            int trailer = pos + consumed;
+            pos += consumed + 3;
+            if (name.Length == 0 || trailer + 2 >= properties.Data.Length) continue;
+            yield return (entry, name.TrimStart('@'), (short)((properties.Data[trailer + 1] << 8) | properties.Data[trailer + 2]));
+        }
+    }
+}

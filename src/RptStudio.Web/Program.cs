@@ -21,6 +21,7 @@ app.MapPost("/api/open", (HttpRequest request) => ProcessReport(request, "open")
 app.MapPost("/api/save", (HttpRequest request) => ProcessReport(request, "save"));
 app.MapPost("/api/preview-grid", (HttpRequest request) => ProcessReport(request, "preview-grid"));
 app.MapPost("/api/preview-row", (HttpRequest request) => ProcessReport(request, "preview-row"));
+app.MapPost("/api/check-suppress", (HttpRequest request) => ProcessReport(request, "check-suppress"));
 app.Run();
 
 static async Task<IResult> ProcessReport(HttpRequest request, string action)
@@ -41,6 +42,8 @@ static async Task<IResult> ProcessReport(HttpRequest request, string action)
         await file.CopyToAsync(buffer, request.HttpContext.RequestAborted);
         var document = ReportDocument.Open(buffer.GetBuffer().AsSpan(0, (int)file.Length));
         if (action == "open") return Results.Ok(document.Layout);
+        if (action == "check-suppress")
+            return Results.Ok(document.ValidateSuppressFormula(form["id"].ToString(), form["formula"].ToString()));
         byte[] result;
         var options = NativeEdit.JsonOptions(versionedWrite);
         if (versionedWrite)

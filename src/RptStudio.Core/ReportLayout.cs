@@ -24,6 +24,8 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     public bool WholePointFont { get; init; }
     public bool Suppressed { get; init; }
     public string? SuppressFormula { get; init; }
+    /// <summary>"Crystal" or "Basic" when the stored Suppress formula can be edited.</summary>
+    public string? SuppressSyntax { get; init; }
     public LayoutStroke? Stroke { get; init; }
     public ShapeEndpoint? Endpoint { get; init; }
 }
@@ -85,6 +87,10 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             .ToLookup(c => (c.Section, c.Kind, c.Bounds.Left, c.Bounds.Top));
         var graphicSources = new Dictionary<ControlRecord, ReportObject>();
 
+        string? Syntax(ControlRecord? control, string? formula) =>
+            control != null && formula != null && part.Conditions.TryGetValue(control, out var stored) && stored.Text == formula
+                ? stored.Basic ? "Basic" : "Crystal" : null;
+
         IEnumerable<LayoutObject> Describe(ReportObject obj, int sectionIndex)
         {
             var (kind, text) = obj switch
@@ -120,7 +126,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             if (name.Length == 0 && matches.Length > 1 && candidates.Select(c => c.Name).Distinct().Take(2).Count() == 1)
                 name = matches[0].Name;
             var display = Make(control, name, kind, text, obj.Bounds, obj.Format) with {
-                Suppressed = obj.SuppressOverride == true, SuppressFormula = obj.SuppressFormula };
+                Suppressed = obj.SuppressOverride == true, SuppressFormula = obj.SuppressFormula, SuppressSyntax = Syntax(control, obj.SuppressFormula) };
             if (control is { BindingTailAt: >= 0, Reference: { } source } && bindingTypes.TryGetValue(source, out var type))
                 display = display with { BindingType = type };
             if (obj is ShapeObject shape)
@@ -170,7 +176,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             var result = Make(c, c.Name, c.Kind, text, c.Bounds, new ObjectFormat());
             var parsed = graphicSources.GetValueOrDefault(c);
             return result with { Chart = c.Chart, PictureId = imageId, Kind = picture?.IsOle == true ? "OLE object" : c.Kind,
-                SuppressFormula = parsed?.SuppressFormula, Suppressed = parsed?.SuppressOverride == true,
+                SuppressFormula = parsed?.SuppressFormula, Suppressed = parsed?.SuppressOverride == true, SuppressSyntax = Syntax(c, parsed?.SuppressFormula),
                 Detail = c.Kind switch
                 {
                     "Chart" when c.Chart is { } chart => string.Join("\n", new[] { chart.Family + " chart", chart.Subtitle,

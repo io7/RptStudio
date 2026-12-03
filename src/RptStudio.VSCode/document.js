@@ -3,7 +3,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const {createHash, randomUUID} = require('node:crypto');
 const {run, MAX_FILE} = require('./engine');
-const groups = ['labels', 'bindings', 'bounds', 'grids', 'fonts', 'groupOrders'];
+const groups = ['labels', 'bindings', 'bounds', 'grids', 'fonts', 'groupOrders', 'suppressFormulas'];
 const empty = () => Object.fromEntries(groups.map(g => [g, Object.create(null)]));
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 async function readReport(file) {
@@ -105,7 +105,7 @@ class Report {
       const targets = patch.group === 'groupOrders' ? this.editableGroups : this.ids;
       if (!targets.has(patch.id)) throw new Error('Unknown report edit target.');
       const value = patch.value ?? null;
-      if (value !== null && ((['labels','bindings'].includes(patch.group) && typeof value !== 'string') ||
+      if (value !== null && ((['labels','bindings','suppressFormulas'].includes(patch.group) && typeof value !== 'string') ||
           (patch.group === 'groupOrders' && !['Ascending','Descending'].includes(value)) ||
           (['grids','bounds','fonts'].includes(patch.group) && (typeof value !== 'object' || Array.isArray(value))))) throw new Error('Invalid report edit.');
       const previous = this.edits[patch.group][patch.id] ?? null;
@@ -202,6 +202,10 @@ class Report {
       if (Buffer.byteLength(edits) > 250*1024) throw new Error('Choose fewer range values.');
       return run('print-with-ranges', bytes, Buffer.from('{"ranges":'+edits+',"data":'+rawJson+'}', 'utf8'));
     });
+  }
+  async checkSuppress(id, formula) {
+    if (!this.ids.has(id) || typeof formula !== 'string') throw new Error('Choose an object with a stored Suppress formula that RptStudio can edit.');
+    return run('check-suppress', this.bytes, {id, formula});
   }
   async preview(id, data, command = 'preview-grid') {
     const bytes = await this.materialize(structuredClone(this.edits));
