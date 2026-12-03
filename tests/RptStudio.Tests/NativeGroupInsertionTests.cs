@@ -27,7 +27,7 @@ public sealed class NativeGroupInsertionTests
         var layout = ReportDocument.Open(grouped).Layout;
         var group = Assert.Single(layout.Groups);
         Assert.Equal((Group.Field, order, true), (group.Field, group.Order, group.CanEditOrder));
-        Assert.Empty(layout.GroupFields);
+        Assert.Contains("customer.name", layout.GroupFields);
         Assert.Equal("GroupName1", Assert.Single(layout.Sections[group.HeaderSection].Objects).Name);
         Assert.Equal("GroupSum1", Assert.Single(layout.Sections.Single(s => s.Name.StartsWith("Group footer")).Objects).Name);
 
@@ -123,7 +123,7 @@ public sealed class NativeGroupInsertionTests
     }
 
     [Fact]
-    public void ExistingGroupUnboundEndpointOrInvalidCensusDisablesInsertionWithoutChangingSource()
+    public void UnboundEndpointOrInvalidCensusDisablesInsertionWithoutChangingSource()
     {
         var invalidPool = ReplaceContents(Sample(), "", stored =>
         {
@@ -139,7 +139,7 @@ public sealed class NativeGroupInsertionTests
             bytes[setup.StreamOffset + 8 + 42] ^= 1;
             return ContentsCodec.Encode(bytes, stored);
         });
-        foreach (var source in new[] { Sample("ProductCatalog.rpt"), WithBoxEndpoint(500, [0, 35, 0, 60]), invalidPool, invalidAreas })
+        foreach (var source in new[] { WithBoxEndpoint(500, [0, 35, 0, 60]), invalidPool, invalidAreas })
         {
             var doc = ReportDocument.Open(source);
             Assert.Empty(doc.Layout.GroupFields);
@@ -176,7 +176,8 @@ public sealed class NativeGroupInsertionTests
         var saved = ReportDocument.Open(edit.Apply(doc));
         Assert.Equal(bounds, saved.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == moved.Name).Bounds);
         Assert.Throws<InvalidDataException>(() => edit.Apply(saved));
-        Assert.Throws<ArgumentException>(() => saved.InsertGroup(Group));
+        var nested = saved.InsertGroup(Group);
+        Assert.Equal(2, ReportDocument.Open(nested).Layout.Groups.Count);
         foreach (var invalid in new[] { Group with { Field = "tier" }, Group with { SumField = "customer.name" },
             Group with { Field = "{customer.tier}" }, Group with { Scope = "/1" }, Group with { Order = "Specified" } })
             Assert.Throws<ArgumentException>(() => (edit with { InsertGroup = invalid }).Apply(doc));

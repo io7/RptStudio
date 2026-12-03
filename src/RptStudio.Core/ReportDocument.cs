@@ -116,7 +116,7 @@ public sealed class ReportDocument
     {
         ArgumentNullException.ThrowIfNull(request);
         var (part, layout) = WritableScope(request.Scope);
-        var insertion = part.GroupInsertion ?? throw new ArgumentException("This report does not support inserting a first group.");
+        var insertion = part.GroupInsertion ?? throw new ArgumentException("This report does not support inserting a group.");
         return WriteContents(part, insertion.Write(part, layout, request));
     }
 
