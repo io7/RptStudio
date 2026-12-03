@@ -20,6 +20,7 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         using var input = new MemoryStream(template, writable: false);
         var parsed = RptParser.Parse(input);
         if (!parsed.Success || parsed.Report == null) throw new InvalidDataException("This template cannot be printed.");
+        NativeShapeModel.ApplyForPrint(parsed, template);
         var originals = PrintRecordFormulas.HasFormulas(parsed.Report) ? new Dictionary<DataRow, JsonElement>() : null;
         var overrides = PrintData.Read(data, parsed.Report, originals);
         string guide = PrintData.Describe(parsed.Report);

@@ -132,7 +132,7 @@ function Test-RangePrint([string]$template, [string]$dataFile) {
     Write-Host 'Verified saved and edited parameter bounds, reset and native save/reopen in Visual Studio.'
 }
 
-function Assert-ExportedPages([string]$pdf, [hashtable]$pages) {
+function Assert-ExportedPages([string]$pdf, [hashtable]$pages, [scriptblock]$checkPage) {
     Invoke-EditorButton 'RptStudioPrintSave'
     # The Windows file picker is an owned window. Its UI Automation parent varies between VS shells.
     $dialog = Wait-For {
@@ -153,6 +153,7 @@ function Assert-ExportedPages([string]$pdf, [hashtable]$pages) {
             $packet.Write($pdfBytes,0,$pdfBytes.Length)
         } finally { $packet.Dispose() }
         $exported = Invoke-FileReader 'print-page' $request
+        if ($checkPage) { & $checkPage $exported }
         if (($exported.Text -replace '\r\n', "`n") -cne ($pages[$number] -replace '\r\n', "`n")) {
             throw "The exported PDF differs from preview on page $number."
         }

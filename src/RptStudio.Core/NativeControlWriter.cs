@@ -81,7 +81,6 @@ internal static class NativeControlWriter
         var b = control.Bounds;
         if (b == null || (uint)b.Left > short.MaxValue || (uint)b.Top > short.MaxValue
             || (uint)b.Width > ushort.MaxValue || (uint)b.Height > ushort.MaxValue
-            || (control.Kind is ("Line" or "Box") && (b.Left + b.Width > short.MaxValue || b.Top + b.Height > short.MaxValue))
             || (control.Kind == "Line" ? b.Width == 0 && b.Height == 0 : b.Width == 0 || b.Height == 0))
             throw new ArgumentException("Choose a visible control within the native coordinate range.");
         bool text = control.Kind == "Text";
@@ -121,7 +120,7 @@ internal static class NativeControlWriter
         else
         {
             int tag = control.Kind == "Box" ? 172 : 170;
-            var drawing = Frame(169, [..common, ..UInt16(control.Section), ..UInt16(b.Left + b.Width), ..UInt16(b.Top + b.Height), 0, 0]);
+            var drawing = Frame(169, [..common, ..UInt16(control.Section), ..NativeShapeGeometry.Coordinate(b.Left + b.Width), ..NativeShapeGeometry.Coordinate(b.Top + b.Height), 0, 0]);
             result.Write(Frame(tag, [..drawing, 0, 1]));
             result.Write(placement);
             result.Write(Frame(253, Blank.Single(r => r.Tag == 253).Data));

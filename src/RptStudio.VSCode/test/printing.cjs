@@ -67,6 +67,7 @@ async function testPrinting({page, openFile, closeFile, saveFile}, original, inp
   await reopened.getByRole('button',{name:'Apply data'}).click();
   await until(async()=>/\(\$84\)/.test(await reopened.locator('pre').textContent()),'Reopened subreport lost its currency format');
   await reopened.getByRole('button',{name:'Return to design'}).press('Enter');
+  await closeFile(file);
   console.log('Installed VS Code preserved main and subreport credit signs in preview, the exported PDF and a native save and reopen.');
 }
 async function testLinkedPrinting({openFile,closeFile,saveFile}, original, input) {

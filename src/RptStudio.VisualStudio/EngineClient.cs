@@ -210,9 +210,13 @@ internal sealed class TemplateEndpoint
     [DataMember] public bool ReversedWidth { get; set; }
     [DataMember] public bool ReversedHeight { get; set; }
 
-    public (int X, int Y) At(TemplateBounds original, TemplateBounds current) =>
-        (X + current.Left - original.Left + (ReversedWidth ? -1 : 1) * (current.Width - original.Width),
-         Y + current.Top - original.Top + (ReversedHeight ? -1 : 1) * (current.Height - original.Height));
+    [DataMember] public int? MaxX { get; set; }
+    [DataMember] public int? MaxY { get; set; }
+
+    public (long X, long Y, int MaxX, int MaxY) At(TemplateBounds original, TemplateBounds current) =>
+        ((long)X + current.Left - original.Left + (ReversedWidth ? -1 : 1) * (current.Width - original.Width),
+         (long)Y + current.Top - original.Top + (ReversedHeight ? -1 : 1) * (current.Height - original.Height),
+         MaxX ?? short.MaxValue, MaxY ?? short.MaxValue);
 }
 
 [DataContract]
