@@ -136,6 +136,17 @@ async function smoke(afterSave, fixtures = []) {
     const uri = {fsPath:report};
     const other = await Report.open(uri);
     const heading = other.layout.sections.flatMap(s=>s.objects).find(o=>o.name==='Text1');
+    // Simulate a newer Properties panel sending a setting the installed worker cannot write.
+    await view.locator('#filename').evaluate((_,object) => {
+      const {left,top,width,height} = object.bounds;
+      globalThis.rptStudioHost.changed({bounds:{[object.id]:{left,top,width,height,rotation:90}}});
+    }, heading);
+    await page.keyboard.press(mod+'+s');
+    await page.locator('.notifications-toasts').getByText(/rotation/i).first().waitFor();
+    assert.equal(await readHeading(report), 'Edited in VS Code');
+    assert.equal(await view.getByLabel('Label text').inputValue(), 'Separate VS Code copy');
+    await view.locator('#filename').evaluate(() => globalThis.rptStudioHost.changed({bounds:{}}));
+    console.log('The installed editor rejected an unsupported property and kept the pending heading.');
     other.change([{group:'labels', id:heading.id, value:'Saved by the other editor'}], other.epoch);
     await other.save(uri, true);
     const dirtyTab = page.getByRole('tab', {name:path.basename(report), exact:true});

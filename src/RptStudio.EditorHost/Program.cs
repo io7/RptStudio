@@ -6,9 +6,9 @@ using RptStudio.Printing;
 
 var jsonOptions = args is [_, "--web"] ? JsonSerializerOptions.Web : JsonSerializerOptions.Default;
 if (args.Length == 0 || args.Length > 2 || (args.Length == 2 && args[1] != "--web") ||
-    args[0] is not ("inspect" or "save" or "save-design" or "insert-control" or "preview-grid" or "preview-row" or "print-report" or "print-with-ranges" or "print-page" or "commit-file"))
+    args[0] is not ("inspect" or "save" or "save-design" or "insert-control" or "edit-v1" or "preview-grid" or "preview-row" or "print-report" or "print-with-ranges" or "print-page" or "commit-file"))
 {
-    Console.Error.WriteLine("Expected inspect, save, save-design, insert-control, preview-grid, preview-row, print-report, print-with-ranges, print-page or commit-file.");
+    Console.Error.WriteLine("Unknown editor command or protocol version. Expected inspect, save, save-design, insert-control, edit-v1, preview-grid, preview-row, print-report, print-with-ranges, print-page or commit-file.");
     return 2;
 }
 
@@ -32,7 +32,7 @@ try
 
     if (args[0] == "commit-file")
     {
-        var commit = Read<FileCommit>();
+        var commit = ReadWrite<FileCommit>();
         EditorFile.Commit(commit.Destination, commit.StagingId,
             commit.ExpectedHash == null ? null : Convert.FromHexString(commit.ExpectedHash));
         JsonSerializer.Serialize(output, true);
@@ -74,9 +74,10 @@ try
             JsonSerializer.Serialize(output, printed, jsonOptions);
             break;
         case "inspect": JsonSerializer.Serialize(output, report.Layout, jsonOptions); break;
-        case "save": output.Write(report.SaveCopy(Read<Dictionary<string, string>>())); break;
-        case "save-design": output.Write(report.SaveDesign(Read<DesignChanges>())); break;
-        case "insert-control": output.Write(report.InsertControl(Read<NewControl>())); break;
+        case "save": output.Write(report.SaveCopy(ReadWrite<Dictionary<string, string>>())); break;
+        case "save-design": output.Write(report.SaveDesign(ReadWrite<DesignChanges>())); break;
+        case "insert-control": output.Write(report.InsertControl(ReadWrite<NewControl>())); break;
+        case "edit-v1": output.Write(ReadWrite<NativeEdit>().Apply(report)); break;
         case "preview-grid":
             var inputGrid = Read<GridRequest>();
             JsonSerializer.Serialize(output, report.PreviewCrossTab(inputGrid.Id, inputGrid.Data, inputGrid.Measure), jsonOptions);
@@ -87,6 +88,8 @@ try
             break;
     }
     T Read<T>() => JsonSerializer.Deserialize<T>(json!, jsonOptions) ?? throw new InvalidDataException("Missing editor request.");
+    T ReadWrite<T>() => JsonSerializer.Deserialize<T>(json!, NativeEdit.JsonOptions(args[0] == "edit-v1"))
+        ?? throw new InvalidDataException("Missing editor request.");
     return 0;
 }
 catch (Exception ex) when (args[0] is "print-report" or "print-with-ranges" or "print-page" && ex is not OutOfMemoryException)

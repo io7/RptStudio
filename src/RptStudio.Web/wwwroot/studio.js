@@ -62,9 +62,14 @@ function updateActions() {
 async function post(path, input, changes, extra = {}) {
   const form = new FormData();
   form.append("report", input);
-  if (changes) form.append("design", JSON.stringify(changes));
+  if (changes) {
+    const root = docs.get("");
+    if (root?.writeVersion !== 1 || !root.revision)
+      throw new Error("The report engine and editor use different save protocols. Reopen the report with matching versions.");
+    form.append("design", JSON.stringify({revision:root.revision,changes}));
+  }
   for (const [key, value] of Object.entries(extra)) form.append(key, value);
-  const response = await fetch(path, { method: "POST", headers: { "X-RptStudio": "1" }, body: form });
+  const response = await fetch(path, { method: "POST", headers: { "X-RptStudio": changes ? "edit-v1" : "1" }, body: form });
   if (!response.ok) {
     let message = response.status === 413 ? "Choose a report of 16 MiB or less." : "The report could not be processed.";
     try { const value = await response.json(); if (typeof value === "string") message = value; } catch { /* no JSON body */ }

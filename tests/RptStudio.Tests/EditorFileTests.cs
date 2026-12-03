@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Xunit;
 
 namespace RptStudio.Tests;
@@ -50,5 +51,41 @@ public sealed class EditorFileTests : IDisposable
         Assert.Equal(1, accepted);
         Assert.Single(File.ReadAllBytes(path));
         Assert.Single(Directory.EnumerateFiles(folder));
+    }
+
+    [Fact]
+    public void WindowsDirectoryJunctionUsesTheSameRevisionAndSaveLock()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        string physical = Directory.CreateDirectory(PathFor("physical")).FullName;
+        string alias = PathFor("alias");
+        using var command = Process.Start(new ProcessStartInfo("cmd.exe")
+        {
+            Arguments = $"/d /c mklink /J \"{alias}\" \"{physical}\"",
+            UseShellExecute = false
+        })!;
+        command.WaitForExit();
+        Assert.Equal(0, command.ExitCode);
+        try
+        {
+            string path = Path.Combine(physical, "sample.rpt"), linked = Path.Combine(alias, "sample.rpt");
+            Assert.Equal(EditorFile.ResolvePath(path), EditorFile.ResolvePath(linked));
+            byte[] original = [1, 2, 3];
+            File.WriteAllBytes(path, original);
+            Assert.Equal(EditorFile.ResolvePath(path), EditorFile.ResolvePath(linked));
+            string[] targets = [path, linked];
+            int accepted = 0;
+            Parallel.For(0, targets.Length, i =>
+            {
+                try { EditorFile.Write(targets[i], [(byte)i], original); Interlocked.Increment(ref accepted); }
+                catch (IOException) { }
+            });
+            Assert.Equal(1, accepted);
+            Assert.Single(File.ReadAllBytes(path));
+            File.Delete(path);
+            Assert.Throws<IOException>(() => EditorFile.Write(linked, original, original));
+            Assert.Empty(Directory.EnumerateFiles(physical));
+        }
+        finally { Directory.Delete(alias); }
     }
 }

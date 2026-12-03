@@ -1,6 +1,7 @@
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Objects;
 using Majorsilence.Crystal.Model.Fields;
+using System.Text.Json.Serialization;
 
 namespace RptStudio.Core;
 
@@ -40,6 +41,11 @@ public sealed record LayoutSubreport(string Id, string Name, ReportLayout Layout
 
 public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> Sections)
 {
+    // Controls in the main report and its subreports share the root revision.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Revision { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int WriteVersion { get; init; }
     public LegacyArchive? LegacyArchive { get; init; }
     public IReadOnlyList<string> DatabaseFields { get; init; } = [];
     public IReadOnlyList<LayoutBinding> Bindings { get; init; } = [];

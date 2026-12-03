@@ -5,6 +5,46 @@ const {Report} = require('../document');
 const {run} = require('../engine');
 const sample = path.resolve(__dirname, '../../../samples/ReportCustomer.rpt');
 const heading = layout => layout.sections.flatMap(s => s.objects).find(o => o.name === 'Text1');
+
+test('native writes reject unknown edit properties without producing a saved report', async () => {
+  const bytes = await fs.readFile(sample);
+  const id = heading(await run('inspect',bytes)).id;
+  await assert.rejects(run('save-design',bytes,{captions:{[id]:'Lost edit'}}), /captions/i);
+  const bounds = {left:20,top:30,width:200,height:100,rotation:90};
+  await assert.rejects(run('save-design',bytes,{bounds:{[id]:bounds}}), /rotation/i);
+});
+
+test('a rejected save keeps the pending label and supports recovery with Save As', async t => {
+  const {doc,uri} = await fixture(t);
+  const item = heading(doc.layout);
+  doc.change([{group:'labels',id:item.id,value:'Recovered heading'}],doc.epoch);
+  const original = await fs.readFile(uri.fsPath);
+  const {left,top,width,height} = item.bounds;
+  const bad = doc.change([{group:'bounds',id:item.id,value:{left,top,width,height,rotation:90}}],doc.epoch);
+  await assert.rejects(doc.save(uri,true), /rotation/i);
+  assert.deepEqual(await fs.readFile(uri.fsPath),original);
+  assert.equal(doc.edits.labels[item.id],'Recovered heading');
+  bad.undo();
+  const copy = {fsPath:uri.fsPath+'.recovered.rpt'};
+  await doc.save(copy,false);
+  assert.equal(heading((await Report.open(copy)).layout).text,'Recovered heading');
+  assert.deepEqual(await fs.readFile(uri.fsPath),original);
+});
+
+test('an incompatible worker or an obsolete layout cannot apply a pending edit', async t => {
+  const {doc,uri} = await fixture(t);
+  const item = heading(doc.layout);
+  const changed = await run('save-design',doc.bytes,{labels:{[item.id]:'New revision'}});
+  const request = {revision:doc.layout.revision,changes:{labels:{[item.id]:'Stale edit'}}};
+  await assert.rejects(run('edit-v1',changed,request),/different report revision/);
+  await assert.rejects(run('edit-v2',doc.bytes,request),/protocol version/);
+  doc.change([{group:'labels',id:item.id,value:'Keep this edit'}],doc.epoch);
+  doc.layout.writeVersion = 2;
+  await assert.rejects(doc.save(uri,true),/different save protocols/);
+  assert.deepEqual(await fs.readFile(uri.fsPath),await fs.readFile(sample));
+  assert.equal(doc.edits.labels[item.id],'Keep this edit');
+});
+
 async function fixture(t) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'rptstudio-code-'));
   t.after(() => fs.rm(dir, {recursive:true,force:true}));
@@ -67,6 +107,24 @@ test('Save As to another spelling of the original path checks its revision', asy
   await fs.writeFile(uri.fsPath, 'Changed outside the editor');
   await assert.rejects(doc.save(alias, false), /changed on disk/);
   assert.equal(await fs.readFile(uri.fsPath, 'utf8'), 'Changed outside the editor');
+});
+test('Save As through a directory link protects a changed or deleted original', async t => {
+  const {uri} = await fixture(t);
+  const parent = path.dirname(uri.fsPath);
+  const link = path.join(parent,'linked');
+  const physical = path.join(parent,'physical');
+  await fs.mkdir(physical);
+  await fs.symlink(physical,link,'junction');
+  const source = {fsPath:path.join(physical,'invoice.rpt')};
+  const alternate = {fsPath:path.join(link,'invoice.rpt')};
+  await fs.copyFile(sample,source.fsPath);
+  const doc = await Report.open(alternate);
+  await fs.writeFile(source.fsPath,'Another editor saved this');
+  await assert.rejects(doc.save(source,false),/changed on disk/);
+  assert.equal(await fs.readFile(source.fsPath,'utf8'),'Another editor saved this');
+  await fs.unlink(source.fsPath);
+  await assert.rejects(doc.save(source,false),/changed on disk/);
+  await assert.rejects(fs.stat(source.fsPath),{code:'ENOENT'});
 });
 test('revert invalidates stale undo and edit messages', async t => {
   const {doc} = await fixture(t);
