@@ -9,6 +9,7 @@ const {testSubreportNames} = require('./subreport-names.cjs');
 const {testPrinting,testLinkedPrinting,testRangePrinting} = require('./printing.cjs');
 const {testFormulaGroup} = require('./formula-group.cjs');
 const {testInsertGroup} = require('./insert-group.cjs');
+const {testReportFields} = require('./report-fields.cjs');
 const {testWideShape} = require('./wide-shape.cjs');
 const {testDrawingStyles} = require('./drawing-styles.cjs');
 const {testGroupDrawings} = require('./group-drawings.cjs');
@@ -23,7 +24,7 @@ const fixtures = ['RangeCustomers.rpt','RangeCustomers.json','PrintPreview.json'
   'meridian/TransitTime.rpt','meridian/TransitShipments.json','meridian/CustomerGroups.json','meridian/GroupDrawings.rpt',
   'meridian/EmbeddedGroupDrawings.rpt','meridian/EmbeddedGroupDrawings.json',
   'meridian/SuppressionDialects.rpt','meridian/SuppressionDialects.json',
-  'meridian/ConditionalFormatDialects.rpt','meridian/CarrierScorecard.json',
+  'meridian/ConditionalFormatDialects.rpt','meridian/CarrierScorecard.json','meridian/CustomerStatement.rpt','meridian/StatementFields.json',
   'meridian/InvoiceAging.rpt','meridian/AgingInvoices.json']
   .map(name=>path.resolve(__dirname, '../../../tests/fixtures',name));
 const families = ['Bar', 'Line', 'Area', 'Pie', 'Doughnut', '3D riser', '3D surface', 'Scatter', 'Radar',
@@ -42,6 +43,7 @@ async function exercise(session) {
   await testGroupDrawings(session,path.join(workspace,'GroupDrawings.rpt'));
   await testWideShape(session,path.join(workspace,'WideShape.rpt'));
   await testInsertGroup(session,workspace);
+  await testReportFields(session,workspace);
   await testFormulaGroup(session,workspace);
   await testPrinting(session, report, path.join(workspace, 'PrintPreview.json'));
   await testRangePrinting(session,path.join(workspace,'RangeCustomers.rpt'),path.join(workspace,'RangeCustomers.json'));

@@ -19,9 +19,9 @@ internal sealed partial class TemplateView
     private readonly ContextMenu objectMenu = new();
     private readonly ToolBar toolbar = new();
     private readonly RadioButton selectTool = new() { Content = "_Select" };
-    private readonly RadioButton fieldTool = new() { Content = "Database _field" };
+    private readonly RadioButton fieldTool = new() { Content = "_Field" };
     private readonly ComboBox fieldPicker = new() { MinWidth = 155, MaxWidth = 290, IsTextSearchEnabled = true,
-        Visibility = Visibility.Collapsed, ToolTip = "Choose a field from this report's saved database schema" };
+        Visibility = Visibility.Collapsed, ToolTip = "Choose a database or report field" };
     private readonly Action<TemplateInsertion> insertControl;
     private readonly Action<string> deleteControl;
     private readonly MenuItem deleteMenuItem = new() { Header = "_Delete" };
@@ -96,7 +96,7 @@ internal sealed partial class TemplateView
             };
             toolbar.Items.Add(button);
         }
-        AutomationProperties.SetName(fieldPicker, "Database field source");
+        AutomationProperties.SetName(fieldPicker, "Field source");
         AutomationProperties.SetAutomationId(fieldPicker, "RptStudioFieldPicker");
         toolbar.Items.Add(fieldPicker);
         selectTool.IsChecked = true;
@@ -112,7 +112,7 @@ internal sealed partial class TemplateView
     private void InsertAt(int section, Point point)
     {
         if (insertKind is not string kind || readOnly || showingPreview || !current.Sections[section].CanInsert) return;
-        string? source = kind == "Field" ? fieldPicker.SelectedItem as string : null;
+        var source = kind == "Field" ? fieldPicker.SelectedItem as TemplateFieldChoice : null;
         if (kind == "Field" && source == null) return;
         var names = new HashSet<string>(current.Sections.SelectMany(s => s.Objects).Select(o => o.Name), StringComparer.OrdinalIgnoreCase);
         int ordinal = 1;
@@ -124,7 +124,7 @@ internal sealed partial class TemplateView
         int top = (int)Math.Max(0, Math.Min(short.MaxValue, Math.Round(point.Y * CanvasMove.TwipsPerDip)));
         selectTool.IsChecked = true;
         insertControl(new TemplateInsertion { Scope = ((TemplateSubreport)documents.SelectedItem).Id, Section = section,
-            Kind = kind, Binding = source, Name = kind + ordinal.ToString(CultureInfo.InvariantCulture),
+            Kind = kind, Binding = source?.Source, BindingKind = source?.Kind, Name = kind + ordinal.ToString(CultureInfo.InvariantCulture),
             Bounds = new TemplateBounds { Left = left, Top = top, Width = width, Height = height } });
     }
 

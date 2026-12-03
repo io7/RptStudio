@@ -165,7 +165,7 @@ internal sealed partial class TemplateView : UserControl
     {
         var previous = selection ?? (preserveSelection ? Selection : default);
         string? previousGroup = insertedName == null ? previous.Group : null;
-        if (!preserveSelection || insertedName != null) ClearGroupHistory();
+        if (!preserveSelection) ClearGroupHistory();
         ClosePrintPreview();
         printButton.IsEnabled = layout.LegacyArchive == null;
         readOnly = isReadOnly;
@@ -195,9 +195,11 @@ internal sealed partial class TemplateView : UserControl
         selectTool.IsChecked = true;
         newGroupForm.Visibility = Visibility.Collapsed;
         UpdateToolbar(layout);
-        fieldPicker.ItemsSource = layout.DatabaseFields;
-        fieldPicker.SelectedIndex = layout.DatabaseFields.Length > 0 ? 0 : -1;
-        fieldTool.ToolTip = layout.DatabaseFields.Length > 0 ? "Choose a database field and place it in a report section" : "This report has no supported scalar database fields";
+        var fieldChoices = layout.DatabaseFields.Select(source => new TemplateFieldChoice { Source = source })
+            .Concat(layout.ReportFields ?? Array.Empty<TemplateFieldChoice>()).ToArray();
+        fieldPicker.ItemsSource = fieldChoices;
+        fieldPicker.SelectedIndex = fieldChoices.Length > 0 ? 0 : -1;
+        fieldTool.ToolTip = fieldChoices.Length > 0 ? "Choose a field and place it in a report section" : "This report has no supported fields";
         if (keep == null && ReferenceEquals(current, layout)) keepGroup ??= selectedGroup?.Id;
         current = layout;
         selectedGroup = null;

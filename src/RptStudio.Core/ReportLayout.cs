@@ -70,6 +70,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
     public IReadOnlyList<string> GroupFields { get; init; } = [];
     public IReadOnlyList<string> GroupSumFields { get; init; } = [];
     public IReadOnlyList<SummarySource> SummarySources { get; init; } = [];
+    public IReadOnlyList<ReportFieldChoice> ReportFields { get; init; } = [];
     public IReadOnlyList<LayoutGroup> Groups { get; init; } = [];
     public IReadOnlyList<LayoutBinding> Bindings { get; init; } = [];
     public IReadOnlyList<LayoutParameter> Parameters { get; init; } = [];
@@ -273,6 +274,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
         }).ToArray();
         part.GroupInsertion = NativeGroupInsertion.Read(part, report, sections);
         part.SummaryPool = report.Groups.Count > 0 ? NativeGroupSummary.Read(part) : null;
+        part.ReportFields = NativeReportFields.Read(part, report);
         var page = report.Page;
         var nativeFormulas = StoredFormula.Read(part.Records).ToArray();
         var byName = nativeFormulas.ToLookup(f => f.Name, StringComparer.OrdinalIgnoreCase);
@@ -293,6 +295,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             GroupFields = part.GroupInsertion?.Fields ?? [],
             GroupSumFields = part.GroupInsertion?.SumFields ?? [],
             SummarySources = part.SummaryPool?.Sources ?? [],
+            ReportFields = part.ReportFields.Choices,
             Inputs = new(report),
             Bindings = bands.SelectMany(s => s.Objects).Where(o => o.BindingType != null)
                 .Select(o => new LayoutBinding(o.Binding!, o.BindingType!)).Distinct().ToArray() };

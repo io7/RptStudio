@@ -14,8 +14,8 @@ async function testCanvas({page, history, openFile, closeFile, saveFile}, file, 
   for (const kind of ['Text','Line','Box','Field']) {
     let i = 1; while (taken.has((kind+i).toLowerCase())) i++;
     const name = names[kind] = kind+i;
-    await toolbar.getByRole('button',{name:kind === 'Field' ? 'Database field' : kind, exact:true}).click();
-    if (kind === 'Field') await toolbar.getByLabel('Database field source').selectOption(binding);
+    await toolbar.getByRole('button',{name:kind, exact:true}).click();
+    if (kind === 'Field') await toolbar.getByLabel('Field source').selectOption(binding);
     const band = view.locator('#sheet .band').nth(section);
     if (kind === 'Box') await band.press('Enter');
     else await band.click({position:{x:20,y:4}});

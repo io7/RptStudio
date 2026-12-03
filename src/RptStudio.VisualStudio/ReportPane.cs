@@ -108,6 +108,8 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
         int result = RunOperation(() =>
         {
             var revision = Working;
+            var beforeLayout = surface.RootLayout;
+            var beforeSelection = surface.Selection;
             var edits = surface.Changes();
             var inserted = ThreadHelper.JoinableTaskFactory.Run(async () =>
             {
@@ -116,6 +118,9 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
             });
             staged = inserted.bytes;
             surface.ShowLayout(inserted.layout, false, preserveSelection: true, insertedName: insertion.Name);
+            var afterSelection = surface.Selection;
+            surface.RecordGroupEdit(() => RestoreGroupState(revision, beforeLayout, beforeSelection, edits),
+                () => RestoreGroupState(inserted.bytes, inserted.layout, afterSelection, null));
         }, surface.ShowError);
         if (ErrorHandler.Succeeded(result)) surface.FocusProperties();
     }

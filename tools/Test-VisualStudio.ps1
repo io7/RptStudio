@@ -409,6 +409,8 @@ EndGlobal
     Test-LinkedSubreport "$root/tests/fixtures/SubreportNames.rpt" "$root/tests/fixtures/LinkedSubreport.json" -CollidingNames
     Test-RangePrint "$root/tests/fixtures/RangeCustomers.rpt" "$root/tests/fixtures/RangeCustomers.json"
     Test-DatabaseFieldAuthoring $catalog 'product.hs_code'
+    . "$PSScriptRoot/Test-ReportFields.ps1"
+    Test-ReportFields "$root/tests/fixtures/meridian/CustomerStatement.rpt" "$root/tests/fixtures/meridian/StatementFields.json"
 } catch {
     Write-Host "Smoke test failed at line $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)"
     if ($process) { $process.Refresh(); Write-Host "Window title: $($process.MainWindowTitle)" }

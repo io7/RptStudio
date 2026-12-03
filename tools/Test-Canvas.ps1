@@ -133,13 +133,7 @@ public static class RptCanvasMouse {
     Write-Host "Inserted text, line and box, opened properties and reopened the moved text at $movedLeft twips."
 }
 
-function Test-DatabaseFieldAuthoring([string]$path, [string]$source) {
-    $initial = Read-Report $path
-    if ($initial.DatabaseFields -cnotcontains $source) { throw 'Expected database column is missing from the picker model.' }
-    Open-Report $path -Designer
-    $i = 1
-    while (@($initial.Sections.Objects.Name) -contains ('Field' + $i)) { $i++ }
-    $name = 'Field' + $i
+function Select-FieldSource([string]$source) {
     (Editor-Control 'RptStudioToolField').GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     $picker = Editor-Control 'RptStudioFieldPicker'
     $dropdown = $picker.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
@@ -147,9 +141,19 @@ function Test-DatabaseFieldAuthoring([string]$path, [string]$source) {
     $query = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::NameProperty), $source
     $option = Wait-For {
         $picker.FindFirst([Windows.Automation.TreeScope]::Descendants, $query)
-    } 'qualified field in the picker'
+    } 'field in the picker'
     $option.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     if ($dropdown.Current.ExpandCollapseState -eq 'Expanded') { $dropdown.Collapse() }
+}
+
+function Test-DatabaseFieldAuthoring([string]$path, [string]$source) {
+    $initial = Read-Report $path
+    if ($initial.DatabaseFields -cnotcontains $source) { throw 'Expected database column is missing from the picker model.' }
+    Open-Report $path -Designer
+    $i = 1
+    while (@($initial.Sections.Objects.Name) -contains ('Field' + $i)) { $i++ }
+    $name = 'Field' + $i
+    Select-FieldSource $source
     (Editor-Control 'RptStudioBand0').GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
     Wait-For { (Editor-Control 'RptStudioSelection').Current.Name -like ($name + ' *') } 'new database field selection' | Out-Null
     Wait-For { !$ide.ActiveDocument.Saved } 'unsaved database field' | Out-Null

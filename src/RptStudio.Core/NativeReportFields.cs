@@ -1,0 +1,90 @@
+using System.Buffers.Binary;
+using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Fields;
+using Majorsilence.Crystal.Parser.Chunks;
+
+namespace RptStudio.Core;
+
+public sealed record ReportFieldChoice(string Kind, string Source);
+
+// Each kind has its own zero-based slot sequence in the report's field manager.
+// A placement names the field and carries that slot twice. It adds no definition.
+internal sealed class NativeReportFields
+{
+    private sealed record Entry(ReportFieldChoice Choice, byte Pool, int Slot);
+    private readonly Dictionary<string, Entry> fields = new(StringComparer.OrdinalIgnoreCase);
+    public ReportFieldChoice[] Choices => fields.Values.Select(f => f.Choice)
+        .OrderBy(f => f.Kind, StringComparer.Ordinal).ThenBy(f => f.Source, StringComparer.OrdinalIgnoreCase).ToArray();
+
+    public (NativeDatabaseFields.Field Field, byte Pool) Resolve(string kind, string? source)
+    {
+        if (source == null || !fields.TryGetValue(source, out var entry) || entry.Choice.Kind != kind)
+            throw new ArgumentException("Choose a report field from the current report.");
+        return (new(entry.Choice.Source, entry.Slot), entry.Pool);
+    }
+
+    public static NativeReportFields Read(ReportDefinitionPart part, ReportDefinition report)
+    {
+        var result = new NativeReportFields();
+        var records = part.Records;
+        int start = records.FindIndex(r => r.Tag == 111);
+        if (start < 0 || records.Count(r => r.Tag == 111) != 1 || records.Count(r => r.Tag == 112) != 1) return result;
+        int end = records.FindIndex(start + 1, r => r.Tag == 112);
+        var head = records[start];
+        if (end < 0 || head.Schema != 0x700 || part.Payload[head.StreamOffset] != 0xf8 ||
+            !NativeDatabaseFields.Nested(head.Data, 110, out var census) || census.Length != 20) return result;
+        var pools = records.GetRange(start + 1, end - start - 1).ToLookup(r => r.Tag);
+        var formulas = report.Fields.OfType<FormulaField>().Select(f => f.Name.TrimStart('@')).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var parameters = report.Fields.OfType<ParameterField>().Where(f => !f.AllowMultipleValues)
+            .Select(f => f.Name.TrimStart('?')).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var totals = report.Fields.OfType<RunningTotalField>().Select(f => f.Name.TrimStart('#')).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var levels = report.Groups.Select(g => g.Level).ToHashSet();
+        var candidates = new List<Entry>();
+        ReadPool(119, 4, 1, "Formula", r => Named(r, 118, formulas, "@"));
+        ReadPool(120, 6, 3, "Special", Special);
+        ReadPool(121, 10, 4, "Group name", r => GroupName(r, levels));
+        ReadPool(122, 12, 5, "Parameter", r => Named(r, null, parameters, "?"));
+        ReadPool(128, 14, 9, "Running total", r => Named(r, 126, totals, "#"));
+        foreach (var group in candidates.GroupBy(e => e.Choice.Source, StringComparer.OrdinalIgnoreCase))
+            if (group.Count() == 1) result.fields.Add(group.Key, group.First());
+        return result;
+
+        void ReadPool(int tag, int countAt, byte pool, string kind, Func<TslvRecord, string?> sourceOf)
+        {
+            var entries = pools[tag].ToArray();
+            if (entries.Length != BinaryPrimitives.ReadUInt16BigEndian(census.AsSpan(countAt))) return;
+            for (int i = 0; i < entries.Length; i++)
+            {
+                var record = entries[i];
+                bool supported = record.Schema == 0x700 || tag == 122 && record.Schema == 0x701;
+                if (supported && part.Payload[record.StreamOffset] == 0xf8 &&
+                    sourceOf(record) is { Length: > 0 } source && TextRecord.IsSupported(source))
+                    candidates.Add(new(new(kind, source), pool, i));
+            }
+        }
+    }
+
+    private static string? Named(TslvRecord record, int? parentTag, HashSet<string> known, string prefix)
+    {
+        var parent = parentTag is int tag ? record.ParseChildren().FirstOrDefault(c => c.Tag == tag) : record;
+        var name = parent?.ParseChildren().FirstOrDefault(c => c.Tag == 113)?.ReadMutf8String(0, out _)?.TrimStart(prefix[0]);
+        return name != null && known.Contains(name) ? prefix + name : null;
+    }
+
+    private static string? Special(TslvRecord record)
+    {
+        if (!NativeDatabaseFields.Nested(record.Data, 113, out var definition) || record.Data.Length != definition.Length + 9) return null;
+        // These identifiers are stored separately from the slot. For example, Page
+        // Number is identifier 7 at slot 17 in the public reports.
+        return record.Data[^1] switch { 0 => "Print Date", 7 => "Page Number", 10 => "Report Title", 17 => "Page N of M", _ => null };
+    }
+
+    private static string? GroupName(TslvRecord record, HashSet<int> levels)
+    {
+        if (!NativeDatabaseFields.Nested(record.Data, 113, out var definition) || record.Data.Length != definition.Length + 16) return null;
+        var tail = record.Data.AsSpan(definition.Length + 8);
+        int level = BinaryPrimitives.ReadUInt16BigEndian(tail[1..]);
+        return tail[0] == 0 && tail[3..].SequenceEqual(new byte[] { 0, 0, 0, 1, 0 }) && levels.Contains(level)
+            ? NativeGroupRecords.GroupName(level) : null;
+    }
+}
