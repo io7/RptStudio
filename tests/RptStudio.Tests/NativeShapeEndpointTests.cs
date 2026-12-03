@@ -13,6 +13,26 @@ public sealed class NativeShapeEndpointTests
     private static byte[] Sample(string name = "WideShape.rpt") => File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, name));
     private static LayoutObject Box(ReportLayout layout) => layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "ColHeadBar");
 
+    [Theory]
+    [InlineData("Line", 0, 200)]
+    [InlineData("Line", 200, 0)]
+    [InlineData("Box", 200, 200)]
+    public void BoundsEditsKeepDrawingsVisibleAfterReopening(string kind, int width, int height)
+    {
+        var source = ReportDocument.Open(Sample("BasicSyntax.rpt"));
+        var original = source.InsertControl(new("", 0, kind, "Drawing", new(30, 30, 100, 100)));
+        var doc = ReportDocument.Open(original);
+        var drawing = doc.Layout.Sections[0].Objects.Single(o => o.Name == "Drawing");
+        var point = drawing.Bounds with { Width = 0, Height = 0 };
+        Assert.Throws<ArgumentException>(() => doc.SaveDesign(new() { Bounds = { [drawing.Id] = point } }));
+        Assert.Equal(original, doc.SaveDesign(new()));
+
+        var visible = point with { Width = width, Height = height };
+        var saved = doc.SaveDesign(new() { Bounds = { [drawing.Id] = visible } });
+        var reopened = ReportDocument.Open(saved).Layout.Sections[0].Objects.Single(o => o.Id == drawing.Id);
+        Assert.Equal((kind, visible), (reopened.Kind, reopened.Bounds));
+    }
+
     [Fact]
     public void MovingA50000TwipBoxPreservesItsTargetInBothModelsAndChangesOnlyTwoPositionBytes()
     {

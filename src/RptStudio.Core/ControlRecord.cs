@@ -204,6 +204,8 @@ internal sealed class ControlRecord
         if ((uint)value.Left > short.MaxValue || (uint)value.Top > short.MaxValue ||
             (uint)value.Width > ushort.MaxValue || (uint)value.Height > ushort.MaxValue)
             throw new ArgumentException("Use positions up to 32,767 twips and sizes up to 65,535 twips.");
+        if (Kind is ("Line" or "Box") && value.Width == 0 && value.Height == 0)
+            throw new ArgumentException("Give the drawing a nonzero width or height.");
         int dx = signedWidth < 0 ? -value.Width : value.Width;
         int dy = signedHeight < 0 ? -value.Height : value.Height;
         Span<byte> sizes = stackalloc byte[8];
