@@ -53,8 +53,7 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
         var formats = new Dictionary<(int RowLevel, int ColumnLevel), string>();
         foreach (var cell in grid.CellLayouts)
         {
-            if (measureIndex < cell.SummaryFormats.Count
-                && cell.SummaryFormats[measureIndex].FormatString is { Length: > 0 } format
+            if (grid.SummaryFormat(cell, measureIndex)?.FormatString is { Length: > 0 } format
                 && format.IndexOfAny(['0', '#']) >= 0 && !format.Contains(ObjectFormat.CurrencySymbolStandIn))
                 formats.TryAdd((cell.RowLevel, cell.ColumnLevel), format);
         }
@@ -106,9 +105,10 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
             formats.TryGetValue((rowLevel, columnLevel), out var format);
             values.TryGetValue((row, column), out var acc);
             decimal? result = acc?.Result(measure.Function);
-            if (acc == null && row.HasValue && column.HasValue && format != null && measure.Function is "Sum" or "Count")
+            if (result == null && (acc != null || (row.HasValue && column.HasValue))
+                && format != null && measure.Function is "Sum" or "Count")
                 result = 0;
-            return result?.ToString(format ?? "G29", format == null ? CultureInfo.InvariantCulture : culture) ?? "";
+            return result?.ToString(format ?? "G29", culture) ?? "";
         }
     }
 

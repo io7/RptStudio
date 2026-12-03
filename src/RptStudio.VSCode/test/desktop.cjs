@@ -80,6 +80,20 @@ async function withWorkbench(input, check, fixtures = []) {
       await page.locator('.explorer-folders-view').getByText(name, {exact:true}).dblclick();
       return editor(name);
     };
+    const saveFile = async file => {
+      const tab = page.getByRole('tab', {name:path.basename(file), exact:true});
+      const isDirty = () => tab.evaluate(node => node.classList.contains('dirty'));
+      await page.locator('.quick-input-widget:visible').waitFor({state:'hidden'});
+      await until(isDirty, 'The workbench did not mark '+path.basename(file)+' dirty');
+      await tab.click();
+      await page.keyboard.press((process.platform==='darwin'?'Meta':'Control')+'+s');
+      try {
+        await until(async () => !await isDirty(), 'Saving '+path.basename(file)+' did not finish');
+      } catch (error) {
+        const notices = await page.locator('.notifications-toasts').allTextContents();
+        throw new Error(error.message+' '+notices.join(' '));
+      }
+    };
     const closeFile = async file => {
       const tab = page.getByRole('tab', {name:path.basename(file), exact:true});
       await tab.getByRole('button', {name:/^Close\b/}).click();
@@ -87,7 +101,7 @@ async function withWorkbench(input, check, fixtures = []) {
     };
     await page.locator('.monaco-workbench').waitFor();
     await openFile(report);
-    await check({page,editor,palette,report,dir,openFile,closeFile});
+    await check({page,editor,palette,report,dir,openFile,closeFile,saveFile});
   } finally {
     if(child && child.exitCode === null) {
       child.kill(); await Promise.race([new Promise(r=>child.once('exit',r)),delay(4000)]);

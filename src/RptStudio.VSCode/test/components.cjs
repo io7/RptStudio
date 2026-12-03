@@ -12,7 +12,7 @@ const families = ['Bar', 'Line', 'Area', 'Pie', 'Doughnut', '3D riser', '3D surf
   'Bubble', 'Stock', 'Numeric axis', 'Gauge', 'Gantt', 'Funnel', 'Histogram'];
 
 async function exercise(session) {
-  const {page, report:sample, openFile, closeFile} = session;
+  const {page, report:sample, openFile, closeFile, saveFile} = session;
   const workspace = path.dirname(sample);
   const report = path.join(workspace, 'ComponentGallery.rpt');
   let view = await openFile(report);
@@ -65,13 +65,10 @@ async function exercise(session) {
   await view.getByRole('button',{name:'Open subreport'}).click();
   await select('Text','Text1');
   await view.getByLabel('Label text').fill('Edited inside subreport');
-  await view.locator('#filename').click();
-  const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
-  await page.keyboard.press(mod + '+s');
-  await until(async () => {
-    const disk = await run('inspect', await fs.readFile(report));
-    return disk.subreports[0].layout.sections.flatMap(s=>s.objects).some(o=>o.text==='Edited inside subreport');
-  }, 'The report and its subreport did not save');
+  await saveFile(report);
+  const saved = await run('inspect', await fs.readFile(report));
+  assert.ok(saved.subreports[0].layout.sections.flatMap(s=>s.objects).some(o=>o.text==='Edited inside subreport'),
+    'The saved report is missing the subreport edit');
   await closeFile(report);
   view = await openFile(report);
   const model = await run('inspect', await fs.readFile(report));
@@ -113,11 +110,7 @@ async function exercise(session) {
   view = await openFile(aging);
   await select('Cross-tab','CrossTab1');
   await view.getByLabel('Grid lines').uncheck();
-  const tab = page.getByRole('tab', {name:'InvoiceAging.rpt',exact:true});
-  await until(() => tab.evaluate(el => el.classList.contains('dirty')), 'Grid edit did not mark the file dirty');
-  await tab.click();
-  await page.keyboard.press((process.platform === 'darwin' ? 'Meta' : 'Control')+'+s');
-  await until(() => tab.evaluate(el => !el.classList.contains('dirty')), 'Grid edit did not finish saving');
+  await saveFile(aging);
   await closeFile(aging);
   view = await openFile(aging);
   await select('Cross-tab','CrossTab1');
