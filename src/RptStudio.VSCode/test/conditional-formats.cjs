@@ -15,9 +15,13 @@ async function checkColorRegion({encoded, bandY, backRgb, textRgb}) {
   const data = ctx.getImageData(0, 0, width, height).data;
   const close = (p, rgb, tol) =>
     Math.abs(data[p] - rgb[0]) <= tol && Math.abs(data[p + 1] - rgb[1]) <= tol && Math.abs(data[p + 2] - rgb[2]) <= tol;
-  // Check the band fill at x=300pt (clear of text) and the carrier name ink in x=36..115pt.
-  const bx = Math.round(300 * scale), by = Math.round(bandY * scale);
-  const bandOk = close((by * width + bx) * 4, backRgb, 12);
+  // Check the band fill across the row at y=bandY and the carrier name ink in x=34..115pt.
+  const by = Math.round(bandY * scale);
+  let bandHits = 0;
+  for (let x = 0; x < width; x += 4) {
+    if (close((by * width + x) * 4, backRgb, 12)) bandHits++;
+  }
+  const bandOk = bandHits >= 100;
   let textInk = false;
   const x0 = Math.round(34 * scale), x1 = Math.round(115 * scale);
   const y0 = Math.round((bandY - 8) * scale), y1 = Math.round((bandY + 8) * scale);

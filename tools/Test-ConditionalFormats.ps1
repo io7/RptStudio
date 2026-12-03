@@ -8,11 +8,13 @@ function Assert-ConditionalColorPage($page, [double]$bandY, [int[]]$backRgb, [in
             function Close-Rgb($px, [int[]]$rgb, [int]$tol) {
                 [Math]::Abs($px.R - $rgb[0]) -le $tol -and [Math]::Abs($px.G - $rgb[1]) -le $tol -and [Math]::Abs($px.B - $rgb[2]) -le $tol
             }
-            $bx = [int][Math]::Round(300.0 * $scale)
             $by = [int][Math]::Round($bandY * $scale)
-            $bpx = $bitmap.GetPixel($bx, $by)
-            if (!(Close-Rgb $bpx $backRgb 12)) {
-                throw "Band fill at y=$bandY was ($($bpx.R),$($bpx.G),$($bpx.B)); expected ($($backRgb -join ','))."
+            $bandHits = 0
+            for ($x = 0; $x -lt $bitmap.Width; $x += 4) {
+                if (Close-Rgb ($bitmap.GetPixel($x, $by)) $backRgb 12) { $bandHits++ }
+            }
+            if ($bandHits -lt 100) {
+                throw "Band fill at y=$bandY matched only $bandHits sampled pixels for ($($backRgb -join ','))."
             }
             $x0 = [int][Math]::Round(34.0 * $scale); $x1 = [int][Math]::Round(115.0 * $scale)
             $y0 = [int][Math]::Round(($bandY - 8.0) * $scale); $y1 = [int][Math]::Round(($bandY + 8.0) * $scale)
