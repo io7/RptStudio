@@ -5,7 +5,8 @@ const {run} = require('../engine');
 const {smoke, until} = require('./desktop.cjs');
 const {testCanvas} = require('./authoring.cjs');
 
-const fixtures = ['ComponentGallery.rpt','meridian/ProductCatalog.rpt','meridian/BasicSyntax.rpt','LegacyArchive.rpt']
+const fixtures = ['ComponentGallery.rpt','meridian/ProductCatalog.rpt','meridian/BasicSyntax.rpt','LegacyArchive.rpt',
+  'meridian/InvoiceAging.rpt','meridian/AgingPreview.json']
   .map(name=>path.resolve(__dirname, '../../../tests/fixtures',name));
 const families = ['Bar', 'Line', 'Area', 'Pie', 'Doughnut', '3D riser', '3D surface', 'Scatter', 'Radar',
   'Bubble', 'Stock', 'Numeric axis', 'Gauge', 'Gantt', 'Funnel', 'Histogram'];
@@ -108,6 +109,30 @@ async function exercise(session) {
   await view.locator('#design').click();
   assert.equal(await warning.isVisible(), true);
   view = await testCanvas(session,path.join(workspace, 'ProductCatalog.rpt'),'product.hs_code');
+  const aging = path.join(workspace, 'InvoiceAging.rpt');
+  view = await openFile(aging);
+  await select('Cross-tab','CrossTab1');
+  await view.getByLabel('Grid lines').uncheck();
+  const tab = page.getByRole('tab', {name:'InvoiceAging.rpt',exact:true});
+  await until(() => tab.evaluate(el => el.classList.contains('dirty')), 'Grid edit did not mark the file dirty');
+  await tab.click();
+  await page.keyboard.press((process.platform === 'darwin' ? 'Meta' : 'Control')+'+s');
+  await until(() => tab.evaluate(el => !el.classList.contains('dirty')), 'Grid edit did not finish saving');
+  await closeFile(aging);
+  view = await openFile(aging);
+  await select('Cross-tab','CrossTab1');
+  assert.equal(await view.getByLabel('Grid lines').isChecked(), false);
+  await view.getByRole('button',{name:'Preview with JSON data…'}).click();
+  const picker = page.locator('.quick-input-widget:visible input').first();
+  await picker.fill(path.join(workspace,'AgingPreview.json'));
+  await picker.press('Enter');
+  const grid = view.getByRole('dialog').getByRole('table');
+  await grid.waitFor();
+  assert.deepEqual(await grid.getByRole('row').nth(2).getByRole('cell').allTextContents(),
+    ['Late','0.00','1,234.50','1,234.50']);
+  assert.equal(await grid.getByRole('row').last().getByRole('cell').last().textContent(), '1,232.25');
+  await view.getByRole('button',{name:'Close',exact:true}).click();
+  console.log('The reopened invoice cross-tab displayed formatted values, empty sums and totals in installed VS Code.');
   view = await openFile(path.join(workspace, 'BasicSyntax.rpt'));
   await view.locator('#row-preview').click();
   await view.getByLabel('JSON row').fill('{"customer.tier":"Strategic","customer.credit_limit":90000}');

@@ -56,6 +56,7 @@ internal sealed partial class TemplateView
         geometry.Margin = new Thickness(0, 4, 0, 0);
         geometry.Children.Add(apply);
         inspector.Children.Add(geometry);
+        AutomationProperties.SetAutomationId(gridLines, "RptStudioGridLines");
         foreach (var check in new[] { gridLines, rowTotals, columnTotals })
         {
             check.Margin = new Thickness(0, 4, 10, 0);
@@ -64,6 +65,7 @@ internal sealed partial class TemplateView
             gridOptions.Children.Add(check);
         }
         var preview = new Button { Content = "Preview with JSON data…" };
+        AutomationProperties.SetAutomationId(preview, "RptStudioShowGridPreview");
         preview.Click += (_, _) =>
         {
             previewPanel.Visibility = previewPanel.IsVisible ? Visibility.Collapsed : Visibility.Visible;
@@ -89,6 +91,7 @@ internal sealed partial class TemplateView
             }
             catch (Exception ex) { previewError.Text = ex.Message; }
         };
+        AutomationProperties.SetAutomationId(calculate, "RptStudioCalculateGrid");
         calculate.Click += (_, _) => _ = CalculatePreviewAsync();
         actions.Children.Add(browse);
         actions.Children.Add(calculate);

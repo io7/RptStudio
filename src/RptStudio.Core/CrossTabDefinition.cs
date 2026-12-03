@@ -11,6 +11,8 @@ public sealed record CrossTabDefinition(IReadOnlyList<CrossTabAxis> Rows, IReadO
     IReadOnlyList<CrossTabMeasure> Measures, CrossTabOptions Options)
 {
     public bool CanEditOptions { get; init; } = true;
+    internal IReadOnlyList<CrossTabCellLayout> CellLayouts { get; init; } = [];
+    internal string? NumberLanguage { get; init; }
 
     [JsonIgnore]
     public string Description => string.Join("\n", new[] {
@@ -20,7 +22,7 @@ public sealed record CrossTabDefinition(IReadOnlyList<CrossTabAxis> Rows, IReadO
 
     private static string AxisName(CrossTabAxis axis) => axis.Period == null ? axis.Field : axis.Field + " (" + axis.Period + ")";
 
-    internal static CrossTabDefinition Read(List<TslvRecord> records, ControlRecord control, CrossTabObject grid, ControlRecord[] cells)
+    internal static CrossTabDefinition Read(List<TslvRecord> records, ControlRecord control, CrossTabObject grid, ControlRecord[] cells, string? language)
     {
         var rows = new List<CrossTabAxis>();
         var columns = new List<CrossTabAxis>();
@@ -47,6 +49,6 @@ public sealed record CrossTabDefinition(IReadOnlyList<CrossTabAxis> Rows, IReadO
             return new CrossTabMeasure(reference?[prefix.Length..] ?? s.FieldName, fn);
         }).Distinct().ToArray();
         return new(rows, columns, measures, new(grid.ShowGrid, !grid.SuppressRowGrandTotals, !grid.SuppressColumnGrandTotals))
-            { CanEditOptions = control.SupportsGridOptions };
+            { CanEditOptions = control.SupportsGridOptions, CellLayouts = grid.CellLayouts, NumberLanguage = language };
     }
 }
