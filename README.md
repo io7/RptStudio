@@ -57,6 +57,8 @@ To print with local data, expand **Preview data**. Paste a JSON array of main-re
 
 The preview starts with empty data. It uses the supplied rows offline. Charts, cross-tabs, zero-row headers and print-time formulas can differ from SAP output. Pre-Unicode archives currently support inspection and byte-preserving Save As.
 
+To try a formula group, open [TransitTime.rpt](tests/fixtures/meridian/TransitTime.rpt) and apply its [shipment rows](tests/fixtures/meridian/TransitShipments.json). The report calculates transit days from pickup and delivery times. The two-day group contains two shipments with a total freight cost of 15.00. The five-day group contains one with a cost of 13.00.
+
 For separate input tables, expand **Report tables and links** to see the saved aliases, columns and join conditions. Supply each table by alias under `tables`, using an empty array for a table with no rows. The same form works under a named subreport. The local [catalog sample data](tests/fixtures/LinkedProducts.json) exercises the five links in `ProductCatalog.rpt`.
 
 If two placements use the same embedded report, you can supply its rows once. Each placement filters those rows through its own saved link for the current parent. Open [LinkedSubreport.rpt](tests/fixtures/LinkedSubreport.rpt) and apply its [sample orders](tests/fixtures/LinkedSubreport.json). The first parent prints counts of two and one. The second prints zero in both placements.

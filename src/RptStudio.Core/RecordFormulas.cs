@@ -73,7 +73,7 @@ internal static class RecordFormulas
     // Keep supplied values (including null and exact decimals). For missing
     // fields, evaluate the template's named formulas with this record's inputs.
     internal static IEnumerable<JsonElement> Project(IEnumerable<JsonElement> records, ReportLayout? layout,
-        IReadOnlyList<string> fields, DateOnly reportDate)
+        IReadOnlyList<string> fields, DateOnly reportDate, Action<int, string, string>? onFieldError = null)
     {
         if (layout == null || fields.Count == 0) return records;
         return ProjectRows();
@@ -81,6 +81,7 @@ internal static class RecordFormulas
         IEnumerable<JsonElement> ProjectRows()
         {
             var rules = fields.Select(field => new FormulaEngine.Rule(field, new("{" + field + "}"))).ToList();
+            int offset = 0;
             foreach (var batch in records.Chunk(64))
             {
                 var missing = new List<int>();
@@ -100,13 +101,19 @@ internal static class RecordFormulas
                         foreach (var (field, answer) in results[i])
                         {
                             if (row.ContainsKey(field)) continue;
-                            if (answer.Error != null) throw new ArgumentException($"{field}: {answer.Error}");
-                            row.Add(field, answer.Value);
+                            if (answer.Error is { } error)
+                            {
+                                if (onFieldError == null) throw new ArgumentException($"{field}: {error}");
+                                onFieldError(offset + index, field, error);
+                                row.Add(field, JsonSerializer.SerializeToElement<object?>(null));
+                            }
+                            else row.Add(field, answer.Value);
                         }
                         batch[index] = JsonSerializer.SerializeToElement(row);
                     }
                 }
                 foreach (var row in batch) yield return row;
+                offset += batch.Length;
             }
         }
     }
