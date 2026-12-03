@@ -25,6 +25,8 @@ async function readReport(file) {
 async function resolveTarget(file) {
   try { return await fs.realpath(file); }
   catch (err) {
+    // A readable network share or virtual disk may not implement final-path lookup.
+    if (['EPERM','EACCES','EINVAL','ENOSYS','ENOTSUP','EISDIR'].includes(err.code)) return path.resolve(file);
     if (err.code !== 'ENOENT') throw err;
     const full = path.resolve(file), parent = path.dirname(full);
     return parent === full ? full : path.join(await resolveTarget(parent), path.basename(full));

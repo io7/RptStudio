@@ -124,24 +124,24 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
         {
             if (format != 0 || original.Length == 0) throw new InvalidOperationException("No report is open.");
             string target = Path.GetFullPath(string.IsNullOrEmpty(name) ? moniker : name);
-            string resolved = EditorFile.ResolvePath(target);
-            bool sameFile = string.Equals(moniker, target, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(sourcePath, resolved, StringComparison.OrdinalIgnoreCase);
-            if (sameFile && openedReadOnly) throw new UnauthorizedAccessException("Use Save As to write a read-only report to a new file.");
             var edits = surface.Changes();
             var before = original;
             var revision = Working;
             var saved = ThreadHelper.JoinableTaskFactory.Run(async () =>
             {
+                string resolved = await Task.Run(() => EditorFile.ResolvePath(target)).ConfigureAwait(false);
+                bool sameFile = string.Equals(moniker, target, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(sourcePath, resolved, StringComparison.OrdinalIgnoreCase);
+                if (sameFile && openedReadOnly) throw new UnauthorizedAccessException("Use Save As to write a read-only report to a new file.");
                 var bytes = edits.Count == 0 ? revision : await EngineClient.SaveAsync(revision, edits).ConfigureAwait(false);
                 var layout = edits.Count == 0 ? null : await EngineClient.InspectAsync(bytes).ConfigureAwait(false);
                 await Task.Run(() => EditorFile.Write(resolved, bytes, sameFile ? before : null)).ConfigureAwait(false);
-                return (bytes, layout);
+                return (bytes, layout, sameFile, resolved);
             });
-            if (sameFile || remember != 0)
+            if (saved.sameFile || remember != 0)
             {
                 moniker = target;
-                sourcePath = resolved;
+                sourcePath = saved.resolved;
                 original = saved.bytes;
                 staged = null;
                 openedReadOnly = false;

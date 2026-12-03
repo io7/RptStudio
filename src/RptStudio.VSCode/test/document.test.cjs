@@ -134,6 +134,16 @@ test('revert invalidates stale undo and edit messages', async t => {
   assert.equal(doc.change(patch,previous),undefined);
   assert.equal(Object.keys(doc.edits.labels).length,0);
 });
+test('a readable share without final-path lookup can open, save and recover a backup', async t => {
+  const {uri} = await fixture(t);
+  t.mock.method(fs,'realpath',async () => { throw Object.assign(new Error('Unsupported share lookup'),{code:'EPERM'}); });
+  const doc = await Report.open(uri);
+  doc.change([{group:'labels',id:heading(doc.layout).id,value:'Edited on share'}],doc.epoch);
+  const recovered = await Report.open(uri,await doc.backup());
+  await doc.save(uri,true);
+  assert.equal(heading((await Report.open(uri)).layout).text,'Edited on share');
+  await assert.rejects(recovered.save(uri,true),/changed on disk/);
+});
 
 const insertion = (kind, name, scope = '') => ({kind, name, scope, section:0,
   bounds:{left:90, top:60, width:900, height:kind === 'Line' ? 0 : 240}});
