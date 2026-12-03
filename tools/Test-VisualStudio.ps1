@@ -443,6 +443,10 @@ EndGlobal
     Test-BlankReport
     . "$PSScriptRoot/Test-SqlitePreview.ps1"
     Test-SqlitePreview "$root/tests/fixtures/meridian/GroupDrawings.rpt" "$root/tests/fixtures/meridian/PreviewCustomers.sqlite"
+    . "$PSScriptRoot/Test-SavedRows.ps1"
+    $savedFixture = & node "$PSScriptRoot/get-saved-rows-fixture.cjs"
+    if ($LASTEXITCODE -ne 0) { throw 'Could not stage the public synthetic saved-row fixture.' }
+    Test-SavedRows $savedFixture
 } catch {
     Write-Host "Smoke test failed at line $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)"
     if ($process) { $process.Refresh(); Write-Host "Window title: $($process.MainWindowTitle)" }

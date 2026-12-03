@@ -14,13 +14,13 @@ using Microsoft.Win32;
 namespace RptStudio.VisualStudio;
 
 internal delegate Task<PrintSnapshot> RenderPreview(string data, Dictionary<string, PrintInterval[]> ranges,
-    string? sqlitePath, CancellationToken token);
+    string? sqlitePath, bool useSavedRows, CancellationToken token);
 
 internal sealed partial class PrintPreviewView : DockPanel
 {
     private readonly RenderPreview render;
     private readonly string reportPath;
-    private readonly Button previous, next, save, back, apply, load, sqlite, cancel;
+    private readonly Button previous, next, save, back, apply, load, saved, sqlite, cancel;
     private readonly TextBox input = new() { Text = "[]", AcceptsReturn = true, MinLines = 2, MaxLines = 5,
         MaxLength = 8 * 1024 * 1024, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     private readonly TextBlock position = new() { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6) };
@@ -56,6 +56,7 @@ internal sealed partial class PrintPreviewView : DockPanel
         var actions = new WrapPanel();
         load = AddButton(actions, "Open JSON…", "RptStudioPrintLoad", LoadJson);
         apply = AddButton(actions, "Apply data", "RptStudioPrintApply", () => _ = RenderAsync());
+        saved = AddButton(actions, "Use saved rows", "RptStudioPrintSavedRows", () => _ = RenderAsync(useSavedRows: true));
         sqlite = AddButton(actions, "Refresh from SQLite…", "RptStudioPrintSqlite", ChooseSqlite);
         cancel = AddButton(actions, "Cancel refresh", "RptStudioPrintCancel", CancelRefresh);
         cancel.Visibility = Visibility.Collapsed;
@@ -94,17 +95,17 @@ internal sealed partial class PrintPreviewView : DockPanel
     public void Open() { back.Focus(); _ = RenderAsync(); }
     public void Close() { revision++; refresh?.Cancel(); pdf = null; }
 
-    private async Task RenderAsync(string? sqlitePath = null)
+    private async Task RenderAsync(string? sqlitePath = null, bool useSavedRows = false)
     {
         int version = ++revision;
         using var operation = new CancellationTokenSource();
         refresh = operation;
         if (page == 0) position.Text = "Preparing preview…";
-        cancel.Visibility = sqlitePath == null ? Visibility.Collapsed : Visibility.Visible;
+        cancel.Visibility = sqlitePath != null || useSavedRows ? Visibility.Visible : Visibility.Collapsed;
         SetBusy(true);
         try
         {
-            var result = await render(input.Text, EditedRanges(), sqlitePath, operation.Token);
+            var result = await render(input.Text, EditedRanges(), sqlitePath, useSavedRows, operation.Token);
             if (version != revision) return;
             byte[] candidate = Convert.FromBase64String(result.Pdf);
             var first = await EngineClient.PrintPageAsync(candidate, 1, operation.Token);
@@ -116,6 +117,8 @@ internal sealed partial class PrintPreviewView : DockPanel
             tables.Text = result.TableGuide;
             tablePanel.Visibility = tables.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             message.Text = string.Join("\n", result.Warnings);
+            if (result.SavedRowCount is int count)
+                message.Text = ($"Loaded {count} saved " + (count == 1 ? "row." : "rows.") + "\n" + message.Text).TrimEnd();
         }
         catch (Exception ex) { if (version == revision) { if (page == 0) position.Text = ""; message.Text = ex.Message; } }
         finally
@@ -176,7 +179,7 @@ internal sealed partial class PrintPreviewView : DockPanel
         previous.IsEnabled = !busy && page > 1;
         next.IsEnabled = !busy && page < pages;
         save.IsEnabled = !busy && page > 0;
-        apply.IsEnabled = load.IsEnabled = sqlite.IsEnabled = !busy;
+        apply.IsEnabled = load.IsEnabled = sqlite.IsEnabled = saved.IsEnabled = !busy;
         input.IsReadOnly = cancel.Visibility == Visibility.Visible;
     }
 

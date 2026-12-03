@@ -46,11 +46,11 @@ internal static class EngineClient
         Deserialize<string>(await RunAsync(report, "check-format", Serialize(new SuppressCheckRequest { Id = id, Formula = formula })).ConfigureAwait(false));
 
     public static async Task<PrintSnapshot> PrintAsync(byte[] report, string data, Dictionary<string, PrintInterval[]> ranges,
-        string? sqlitePath, CancellationToken token)
+        string? sqlitePath, bool useSavedRows, CancellationToken token)
     {
         byte[] json = Encoding.UTF8.GetBytes(data);
         if (json.Length > 8 * 1024 * 1024) throw new ArgumentException("Choose up to 8 MiB of preview data.");
-        if (sqlitePath == null && ranges.Count == 0) return Deserialize<PrintSnapshot>(await RunAsync(report, "print-report", json, token).ConfigureAwait(false));
+        if (sqlitePath == null && !useSavedRows && ranges.Count == 0) return Deserialize<PrintSnapshot>(await RunAsync(report, "print-report", json, token).ConfigureAwait(false));
         using var request = new MemoryStream();
         void Write(byte[] part) => request.Write(part, 0, part.Length);
         Write(Encoding.UTF8.GetBytes("{\"ranges\":"));
@@ -65,8 +65,8 @@ internal static class EngineClient
         Write(Encoding.UTF8.GetBytes(",\"data\":"));
         Write(json);
         request.WriteByte((byte)'}');
-        return Deserialize<PrintSnapshot>(await RunAsync(report, sqlitePath == null ? "print-with-ranges" : "print-sqlite",
-            request.ToArray(), token).ConfigureAwait(false));
+        string command = useSavedRows ? "print-saved" : sqlitePath == null ? "print-with-ranges" : "print-sqlite";
+        return Deserialize<PrintSnapshot>(await RunAsync(report, command, request.ToArray(), token).ConfigureAwait(false));
     }
 
     public static async Task<PrintPage> PrintPageAsync(byte[] pdf, int page, CancellationToken token = default) =>
@@ -503,6 +503,7 @@ internal sealed class TemplateBinding
 internal sealed class PrintSnapshot
 {
     [DataMember] public string? RefreshedData { get; set; }
+    [DataMember] public int? SavedRowCount { get; set; }
     [DataMember] public string Pdf { get; set; } = "";
     [DataMember] public string TableGuide { get; set; } = "";
     [DataMember] public string[] Warnings { get; set; } = Array.Empty<string>();

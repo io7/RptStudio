@@ -12,6 +12,8 @@ const {testInsertGroup} = require('./insert-group.cjs');
 const {testReportFields} = require('./report-fields.cjs');
 const {testBlankReport} = require('./blank-report.cjs');
 const {testSqlitePreview} = require('./sqlite-preview.cjs');
+const {testSavedRows} = require('./saved-rows.cjs');
+const {getSavedRowsFixture} = require('../../../tools/get-saved-rows-fixture.cjs');
 const {testWideShape} = require('./wide-shape.cjs');
 const {testDrawingStyles} = require('./drawing-styles.cjs');
 const {testGroupDrawings} = require('./group-drawings.cjs');
@@ -38,6 +40,7 @@ async function exercise(session) {
   const report = path.join(workspace, 'ComponentGallery.rpt');
   await testBlankReport(session, workspace);
   await testSqlitePreview(session, workspace);
+  await testSavedRows(session, workspace);
   await testSubreportNames(session,path.join(workspace,'SubreportNames.rpt'),path.join(workspace,'LinkedSubreport.json'));
   await testEmbeddedGroupDrawings(session,path.join(workspace,'EmbeddedGroupDrawings.rpt'),path.join(workspace,'EmbeddedGroupDrawings.json'));
   await testSuppressionFormulas(session,path.join(workspace,'SuppressionDialects.rpt'),path.join(workspace,'SuppressionDialects.json'));
@@ -206,4 +209,4 @@ async function exercise(session) {
   assert.equal(await view.locator('#row-preview').isDisabled(), true);
   console.log('Installed designer saved and reopened the component gallery, persisted a font, and evaluated a native visibility formula for two rows.');
 }
-smoke(exercise, fixtures).catch(error => { console.error(error); process.exitCode = 1; });
+getSavedRowsFixture().then(file => smoke(exercise, [...fixtures,file])).catch(error => { console.error(error); process.exitCode = 1; });
