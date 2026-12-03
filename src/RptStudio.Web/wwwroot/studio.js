@@ -22,6 +22,27 @@ const objectLabel = obj => outlineText(obj) === obj.name || !obj.name
   ? outlineText(obj) : outlineText(obj) + " (" + obj.name + ")";
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
+const authoring = editorHost?.createCanvas({
+  boundsOf, select,
+  move(obj, bounds) {
+    if (Object.keys(bounds).every(k => bounds[k] === obj.bounds[k])) boxes.delete(obj.id);
+    else boxes.set(obj.id, bounds);
+    renderReport(); select(obj); updateActions();
+  },
+  async insert(control) {
+    await operation(() => editorHost.insert(control));
+    if (byId("scope").value === control.scope && selected?.name === control.name)
+      canvasItems.get(selected)?.focus({preventScroll:true});
+  },
+  properties(obj) {
+    select(obj);
+    const panel = byId("properties");
+    panel.tabIndex = -1;
+    panel.focus();
+    panel.scrollIntoView({block:"nearest", inline:"nearest"});
+  }
+});
+
 function notify(message = "", error = false) {
   byId("notice").textContent = message;
   byId("notice").classList.toggle("error", error);
@@ -71,7 +92,7 @@ async function read(input) {
   return (await post("/api/open", input)).json();
 }
 
-function setDocument(input, model, selectId, scope = "", changes = {}) {
+function setDocument(input, model, selectId, scope = "", changes = {}, selectName) {
   delete byId("row-preview").dataset.row;
   file = input;
   bindings.clear(); labels.clear(); boxes.clear(); grids.clear(); fonts.clear(); docs.clear();
@@ -87,15 +108,16 @@ function setDocument(input, model, selectId, scope = "", changes = {}) {
   byId("scope-label").hidden = docs.size < 2;
   byId("filename").textContent = file.name;
   document.title = file.name + " · RptStudio";
-  showScope(docs.has(scope) ? scope : "", selectId);
+  showScope(docs.has(scope) ? scope : "", selectId, selectName);
 }
-function showScope(id, selectId) {
+function showScope(id, selectId, selectName) {
   rowPreview = undefined;
   byId("scope").value = id;
   layout = docs.get(id);
   for (const mode of ["design","preview","row-preview"]) byId(mode).disabled = !!layout.legacyArchive;
   renderReport();
-  select(objectList.find(obj => obj.id === selectId) ?? objectList.find(obj => obj.editable) ?? objectList[0]);
+  select((selectName ? objectList.find(obj => obj.name === selectName) : objectList.find(obj => obj.id === selectId)) ?? objectList.find(obj => obj.editable) ?? objectList[0]);
+  if (!busy && selectName && selected?.name === selectName) canvasItems.get(selected)?.focus({preventScroll:true});
   updateActions();
 }
 byId("scope").onchange = e => showScope(e.target.value);
@@ -190,6 +212,7 @@ function renderReport() {
   tree.replaceChildren(); sheet.replaceChildren(); picker.replaceChildren();
   canvasItems.clear(); outlineItems.clear(); sectionsByObject.clear();
   objectList.length = 0;
+  authoring?.reset(layout, byId("scope").value, preview);
   if (layout.legacyArchive) {
     sheet.style.width = "460px";
     sheet.append(element("h3", "Legacy Crystal report"), element("p", "This pre-Unicode archive opens for inspection. Saving a copy preserves its original format."));
@@ -214,6 +237,7 @@ function renderReport() {
     options.label = section.name;
     picker.append(options);
     const band = element("div", undefined, "band");
+    authoring?.band(band, sectionIndex, heading);
     const evaluated = rowPreview?.sections[sectionIndex];
     const hidden = evaluated?.hidden ?? section.suppressed;
     if (!preview || !hidden) {
@@ -247,6 +271,7 @@ function renderReport() {
         item.type = "button";
         item.setAttribute("aria-label", "Select " + (obj.name || obj.kind));
         item.onclick = () => select(obj);
+        authoring?.object(item, entry, obj, band, sectionIndex);
       }
       const b = boundsOf(obj);
       if (b.height / 15 <= (obj.fontSize || 10) * 2 && !currentText(obj).includes("\n"))
@@ -476,7 +501,8 @@ function select(obj, scrollTo = false) {
 }
 
 if (editorHost) {
-  editorHost.start((name, model, edits) => setDocument({name}, model, selected?.id, byId("scope").value, edits));
+  editorHost.start((name, model, edits, selection) =>
+    setDocument({name}, model, selected?.id, selection?.scope ?? byId("scope").value, edits, selection?.name));
 } else operation(async () => {
   const response = await fetch("/sample.rpt");
   if (!response.ok) throw new Error("The sample is unavailable. Use Open report to choose a file.");

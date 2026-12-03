@@ -1,5 +1,7 @@
 # RptStudio compatibility roadmap
 
+RptStudio aims to give an existing Crystal Reports user a familiar, MIT-licensed designer powered by .NET 10. A user should be able to open a legacy template in its original version, edit controls and formulas, and print the same values in the same positions. An upgrade should be an explicit choice.
+
 The first milestone is to edit an invoice in Visual Studio on Windows, continue in VS Code and reopen the result in Visual Studio. Its main report and subreport must retain their edits. The invoice must show the right fields for each record.
 
 ## Starting point
@@ -48,7 +50,7 @@ OLAP grids need a genuine example before we claim support. A synthetic file can 
 
 ## Control authoring parity
 
-The Visual Studio toolbar now inserts text, lines, boxes and scalar database fields in writable sections, including embedded reports. The scope for the remaining authoring work includes the families below. SAP also exposes groups and summaries on its Insert Tools toolbar. [SAP Crystal Reports Insert Tools](https://help.sap.com/docs/SAP_CRYSTAL_REPORTS/dfc124becfa845ffa91b1e717b20e3ec/4745a0b36e041014910aba7db0e91070.html) · [SAP Crystal Reports 2025 User Guide](https://help.sap.com/doc/37c8938b12384f399940e22b7315979f/2025/en-US/cr2025_usergde_en.pdf)
+The Visual Studio and VS Code toolbars now insert text, lines, boxes and scalar database fields in writable sections, including embedded reports. The scope for the remaining authoring work includes the families below. SAP also exposes groups and summaries on its Insert Tools toolbar. [SAP Crystal Reports Insert Tools](https://help.sap.com/docs/SAP_CRYSTAL_REPORTS/dfc124becfa845ffa91b1e717b20e3ec/4745a0b36e041014910aba7db0e91070.html) · [SAP Crystal Reports 2025 User Guide](https://help.sap.com/doc/37c8938b12384f399940e22b7315979f/2025/en-US/cr2025_usergde_en.pdf)
 
 | Family | Existing native editor support | Remaining authoring work |
 | --- | --- | --- |
@@ -61,5 +63,7 @@ The Visual Studio toolbar now inserts text, lines, boxes and scalar database fie
 | Charts and geographic maps | Inspect stored settings, edit titles and move frames. | Insert, bind and render series or geographic regions. |
 | OLAP grids | A genuine test fixture is still needed. | Read, insert, configure and render an independently verified grid. |
 | Legacy Flash | Preserve the stored bytes on unrelated edits. | Playback and authoring are excluded by project decision. |
+
+Verify each new authoring operation through both installed editors. Save from one, reopen in the other, and compare the native source, geometry and rendered values. Turn each confirmed compatibility or editing bug into a failing regression test before fixing it.
 
 Use redistributable fixtures in public CI. Keep customer reports, renders, data and connection details in private QA. Use a licensed SAP designer on a separate Windows VM to open a saved copy and export a reference page. Tagua can provide a second comparison of a user workflow. Base the compatibility specification on published documentation and observed behavior. Record the product version, input, operation and result.

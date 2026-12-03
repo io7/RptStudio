@@ -76,3 +76,126 @@ test('revert invalidates stale undo and edit messages', async t => {
   assert.equal(doc.change(patch,previous),undefined);
   assert.equal(Object.keys(doc.edits.labels).length,0);
 });
+
+const insertion = (kind, name, scope = '') => ({kind, name, scope, section:0,
+  bounds:{left:90, top:60, width:900, height:kind === 'Line' ? 0 : 240}});
+
+test('insertion keeps edits on the correct revision through undo, redo, queued save and recovery', async t => {
+  const {doc,uri} = await fixture(t);
+  const label = heading(doc.layout);
+  const before = doc.change([{group:'labels', id:label.id, value:'Before insertion'}],doc.epoch);
+  const pending = doc.insert(insertion('Text','AddedText'), doc.epoch);
+  const saving = doc.save(uri, true);
+  const add = await pending;
+  await saving;
+  const objects = layout => layout.sections.flatMap(s => s.objects);
+  const disk = (await Report.open(uri)).layout;
+  assert.equal(heading(disk).text, 'Before insertion');
+  assert.ok(objects(disk).some(o => o.name === 'AddedText'));
+  const newLabel = objects(doc.layout).find(o => o.name === 'AddedText');
+  const after = doc.change([{group:'labels', id:newLabel.id, value:'After insertion'}], doc.epoch);
+  const recovery = await Report.open(uri, await doc.backup());
+  assert.equal(objects(recovery.layout).find(o => o.name === 'AddedText').text, 'After insertion');
+  after.undo(); await add.undo(); before.undo();
+  const pristine = {fsPath:uri.fsPath + '.original'};
+  await doc.save(pristine, false);
+  assert.deepEqual(await fs.readFile(pristine.fsPath), await fs.readFile(sample));
+  before.redo(); await add.redo(); after.redo();
+  await doc.save(uri,true);
+  assert.equal(objects((await Report.open(uri)).layout).find(o => o.name === 'AddedText').text, 'After insertion');
+  await doc.revert(); await add.undo();
+  assert.ok(objects(doc.layout).some(o => o.name === 'AddedText'));
+});
+
+test('native field insertion is scoped, validates its source and keeps both joined names distinct', async t => {
+  const {doc,uri} = await fixture(t);
+  await fs.copyFile(path.resolve(__dirname,'../../../tests/fixtures/meridian/ProductCatalog.rpt'),uri.fsPath);
+  await doc.revert();
+  const epoch = doc.epoch;
+  await assert.rejects(doc.insert({...insertion('Field','Bad'),binding:'name'},epoch),/scalar database field/);
+  assert.equal(doc.epoch,epoch);
+  for (const [i, source] of ['product.name','supplier.name','product.hs_code'].entries())
+    await doc.insert({...insertion('Field','NewField'+i),binding:source},doc.epoch);
+  await assert.rejects(doc.insert(insertion('Text','Stale'),epoch),/changed before placement/);
+  await doc.save(uri,true);
+  const fresh = await Report.open(uri);
+  assert.deepEqual(fresh.layout.sections[0].objects.filter(o => o.name.startsWith('NewField')).map(o => o.binding),
+    ['product.name','supplier.name','product.hs_code']);
+  await fs.copyFile(path.resolve(__dirname,'../../../tests/fixtures/ComponentGallery.rpt'),uri.fsPath);
+  await doc.revert();
+  const child = doc.layout.subreports[0];
+  await doc.insert({...insertion('Field','ChildField',child.id), binding:child.layout.databaseFields[0]},doc.epoch);
+  const layout = (await Report.open(uri, await doc.backup())).layout;
+  assert.equal(layout.sections.flatMap(s=>s.objects).some(o=>o.name==='ChildField'), false);
+  assert.equal(layout.subreports[0].layout.sections[0].objects.find(o=>o.name==='ChildField').binding,child.layout.databaseFields[0]);
+});
+
+test('pointer moves respect native twips, page edges, pending shape resizing and cross-section endpoints', () => {
+  const {movedBounds} = require('../canvas');
+  const start = {left:75, top:150, width:90, height:30};
+  const track = (dx,dy,end=null,fixed=false) => movedBounds(start,start,end,fixed,40,20,dx,dy);
+  assert.deepEqual(track(10,5), {...start,left:225,top:225});
+  assert.deepEqual(track(500,500), {...start,left:510,top:270});
+  assert.deepEqual(track(-500,-500), {...start,left:0,top:0});
+  assert.equal(track(20,10,null,true).top,150);
+  assert.deepEqual(track(-30,50,{x:5,y:32762}), {...start,left:70,top:155});
+  const resized = {...start, width:100};
+  const b = movedBounds(start,resized,{x:18,y:150,reversedWidth:true},false,100,40,-10,0);
+  assert.equal(b.left,67);
+});
+
+test('an edit made while a native insertion runs survives a rejected placement', async t => {
+  const {doc} = await fixture(t);
+  const pending = doc.insert(insertion('Box','InsertRace'),doc.epoch);
+  await Promise.resolve();
+  doc.change([{group:'labels',id:heading(doc.layout).id,value:'Still editing'}],doc.epoch);
+  await assert.rejects(pending,/changed during placement/);
+  assert.equal(heading((await Report.open(doc.uri,await doc.backup())).layout).text,'Still editing');
+  assert.equal(doc.layout.sections[0].objects.some(o=>o.name==='InsertRace'),false);
+});
+
+test('taking a pointer for a drag suppresses native gestures and keeps the workbench scroll position', () => {
+  const {captureControl} = require('../canvas');
+  const calls = [];
+  const event = {pointerId:7, clientX:120, clientY:45, preventDefault:()=>calls.push('prevent')};
+  const item = {focus:options=>calls.push(options), setPointerCapture:id=>calls.push(id)};
+  const band = {offsetWidth:400, offsetHeight:80, getBoundingClientRect:()=>({width:240})};
+  const drag = captureControl(event,item,band,{left:90,top:60,width:900,height:240});
+  assert.deepEqual(calls,['prevent',{preventScroll:true},7]);
+  assert.equal(drag.scale,.6);
+  assert.equal(drag.moved,false);
+});
+
+test('undo interrupts a second placement and redo restores just the original control', async t => {
+  const {doc,uri} = await fixture(t);
+  const first = await doc.insert(insertion('Text','First'),doc.epoch);
+  const pending = doc.insert(insertion('Box','Second'),doc.epoch);
+  await Promise.resolve();
+  const undone = first.undo();
+  await assert.rejects(pending, /changed during placement/);
+  await undone;
+  await doc.save(uri,true);
+  assert.deepEqual(await fs.readFile(uri.fsPath), await fs.readFile(sample));
+  await first.redo();
+  const recovered = (await Report.open(uri,await doc.backup())).layout.sections[0].objects;
+  assert.ok(recovered.some(o => o.name === 'First'));
+  assert.equal(recovered.some(o => o.name === 'Second'),false);
+});
+
+test('a pending structural undo rejects property edits from the outgoing view', async t => {
+  const {doc} = await fixture(t);
+  const first = await doc.insert(insertion('Text','Outgoing'),doc.epoch);
+  const label = heading(doc.layout);
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const previous = doc.serial(() => gate);
+  const undo = first.undo();
+  try {
+    assert.throws(() => doc.change([{group:'labels',id:label.id,value:'Late edit'}],doc.epoch),/undo or redo/i);
+  } finally {
+    release();
+    await previous;
+    await undo;
+  }
+  assert.equal(doc.layout.sections[0].objects.some(o => o.name === 'Outgoing'),false);
+});

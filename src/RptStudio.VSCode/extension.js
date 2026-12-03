@@ -12,11 +12,11 @@ function activate(context) {
   const template = fs.readFileSync(path.join(context.extensionPath, 'media', 'index.html'), 'utf8');
   const requests = new Map();
   let next = 0;
-  function show(doc) {
+  function show(doc, selection) {
     if (!doc.panel) return;
     doc.generation = (doc.generation ?? 0) + 1;
     return doc.panel.webview.postMessage({type:'document', generation:doc.generation, name:path.basename(doc.uri.fsPath),
-      layout:doc.layout, edits:doc.edits});
+      layout:doc.layout, edits:doc.edits, selection});
   }
   async function flush(doc) {
     if (!doc.ready || !doc.panel?.visible) return;
@@ -54,6 +54,15 @@ function activate(context) {
             const change = doc.change(msg.patches, doc.epoch);
             if (change) events.fire({document:doc, label:'Edit report control',
               undo:async()=>{ change.undo(); await show(doc); }, redo:async()=>{ change.redo(); await show(doc); }});
+          } else if (msg?.type === 'insert') {
+            if (msg.generation !== doc.generation) throw new Error('This report view is out of date. Select the control again.');
+            const change = await doc.insert(msg.control, doc.epoch);
+            const selection = {scope:msg.control.scope, name:msg.control.name};
+            events.fire({document:doc, label:'Insert ' + msg.control.kind,
+              undo:async()=>{ await change.undo(); await show(doc); },
+              redo:async()=>{ await change.redo(); await show(doc, selection); }});
+            await show(doc, selection);
+            await web.postMessage({type:'insertResult',requestId:msg.requestId});
           } else if (msg?.type === 'flushed' && requests.get(msg.requestId)?.doc === doc) requests.get(msg.requestId).done();
           else if (msg?.type === 'row') {
             if (typeof msg.scope !== 'string' || typeof msg.data !== 'string' || Buffer.byteLength(msg.data) > 256*1024)
@@ -72,7 +81,8 @@ function activate(context) {
             await web.postMessage({type:'previewResult',requestId:msg.requestId,result});
           }
         } catch (err) {
-          if (msg?.type === 'preview' || msg?.type === 'row') await web.postMessage({type:'previewResult',requestId:msg.requestId,error:err.message});
+          if (msg?.type === 'insert') await web.postMessage({type:'insertResult',requestId:msg.requestId,error:err.message});
+          else if (msg?.type === 'preview' || msg?.type === 'row') await web.postMessage({type:'previewResult',requestId:msg.requestId,error:err.message});
           else { void vscode.window.showErrorMessage(err.message); await show(doc); }
         }
       });

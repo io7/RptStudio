@@ -5,6 +5,7 @@ const MAX_FILE = 16 * 1024 * 1024;
 function run(command, file, request, token) {
   if (file.length > MAX_FILE) throw new Error('Choose a report of 16 MiB or less.');
   if (token?.isCancellationRequested) throw new Error('Report operation cancelled.');
+  const binary = command === 'save-design' || command === 'insert-control';
   const json = request === undefined ? undefined : Buffer.from(JSON.stringify(request));
   if (json && json.length > 8 * 1024 * 1024) throw new Error('Report edits exceed the 8 MiB request limit.');
   return new Promise((resolve, reject) => {
@@ -19,7 +20,7 @@ function run(command, file, request, token) {
     child.stdin.on('error', err => { if (err.code !== 'EPIPE') stop(err.message); });
     child.stdout.on('data', chunk => {
       bytes += chunk.length;
-      if (bytes > (command === 'save-design' ? MAX_FILE : 64 * 1024 * 1024)) stop('Report output exceeds the supported size.');
+      if (bytes > (binary ? MAX_FILE : 64 * 1024 * 1024)) stop('Report output exceeds the supported size.');
       else chunks.push(chunk);
     });
     child.stderr.on('data', chunk => { if (error.length < 4096) error += chunk.toString('utf8').slice(0, 4096 - error.length); });
@@ -28,7 +29,7 @@ function run(command, file, request, token) {
       if (failure || code !== 0) return reject(failure ?? new Error(error.trim() || 'The report engine could not process this file.'));
       try {
         const data = Buffer.concat(chunks);
-        resolve(command === 'save-design' ? data : JSON.parse(data.toString('utf8')));
+        resolve(binary ? data : JSON.parse(data.toString('utf8')));
       } catch (err) { reject(err); }
     });
     if (json) {
