@@ -1,0 +1,214 @@
+using System;
+using System.Globalization;
+using System.Collections.Generic;
+using System.Linq;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using Microsoft.VisualStudio.PlatformUI;
+
+namespace RptStudio.VisualStudio;
+
+internal sealed partial class TemplateView
+{
+    private readonly Expander properties = new() { Header = "_Properties", IsExpanded = true };
+    private readonly ContextMenu objectMenu = new();
+    private readonly ToolBar toolbar = new();
+    private readonly RadioButton selectTool = new() { Content = "_Select" };
+    private readonly Action<TemplateInsertion> insertControl;
+    private string? insertKind;
+    private bool showingPreview;
+    private (TemplateObject Object, TemplateBounds Bounds, CanvasMove Move, Point Start, TranslateTransform Transform)? drag;
+
+    private sealed class ControlFrame : Border
+    {
+        public ControlFrame(TemplateView view, TemplateObject obj) { View = view; Object = obj; }
+        public TemplateView View { get; }
+        public TemplateObject Object { get; }
+        protected override AutomationPeer OnCreateAutomationPeer() => new FramePeer(this);
+    }
+
+    private sealed class FramePeer(ControlFrame frame) : FrameworkElementAutomationPeer(frame), ITransformProvider, IInvokeProvider
+    {
+        public override object GetPattern(PatternInterface pattern) =>
+            pattern is PatternInterface.Transform or PatternInterface.Invoke ? this : base.GetPattern(pattern);
+        public bool CanMove => frame.IsEnabled && !frame.View.readOnly && !frame.View.showingPreview && frame.Object.CanSetBounds;
+        public bool CanResize => false;
+        public bool CanRotate => false;
+        public void Rotate(double degrees) => throw new InvalidOperationException();
+        public void Resize(double width, double height) => throw new InvalidOperationException();
+        public void Move(double x, double y)
+        {
+            if (!CanMove || double.IsNaN(x) || double.IsNaN(y) || double.IsInfinity(x) || double.IsInfinity(y)) throw new InvalidOperationException();
+            var point = ((Canvas)frame.Parent).PointFromScreen(new Point(x, y));
+            var bounds = frame.View.Bounds(frame.Object);
+            var move = frame.View.CreateMove(frame.Object, bounds);
+            move.Track(point.X - bounds.Left / CanvasMove.TwipsPerDip, point.Y - bounds.Top / CanvasMove.TwipsPerDip, 0, 0);
+            frame.View.CommitMove(frame.Object, bounds, move);
+        }
+        public void Invoke()
+        {
+            frame.View.visuals[frame.Object].Node.IsSelected = true;
+            frame.View.FocusProperties();
+        }
+    }
+
+    private sealed class SectionCanvas(TemplateView view) : Canvas
+    {
+        public void Place() => view.InsertAt((int)Tag, new Point());
+        protected override AutomationPeer OnCreateAutomationPeer() => new SectionPeer(this);
+    }
+
+    private sealed class SectionPeer(SectionCanvas section) : FrameworkElementAutomationPeer(section), IInvokeProvider
+    {
+        public override object GetPattern(PatternInterface pattern) => pattern == PatternInterface.Invoke ? this : base.GetPattern(pattern);
+        public void Invoke() => section.Place();
+    }
+
+    private void BuildToolbar()
+    {
+        AutomationProperties.SetName(toolbar, "Report controls");
+        AutomationProperties.SetAutomationId(toolbar, "RptStudioControlsToolbar");
+        toolbar.SetResourceReference(BackgroundProperty, EnvironmentColors.ToolWindowBackgroundBrushKey);
+        toolbar.SetResourceReference(ForegroundProperty, EnvironmentColors.ToolWindowTextBrushKey);
+        ToolBarTray.SetIsLocked(toolbar, true);
+        foreach (var name in new[] { "Select", "Text", "Line", "Box" })
+        {
+            var button = name == "Select" ? selectTool : new RadioButton { Content = "_" + name };
+            button.ToolTip = name == "Select" ? "Select or move an existing control" : "Place a new " + name.ToLowerInvariant() + " in a report section";
+            AutomationProperties.SetAutomationId(button, "RptStudioTool" + name);
+            button.Checked += (_, _) =>
+            {
+                EndCanvasMove();
+                insertKind = button == selectTool ? null : name;
+                paper.Cursor = insertKind == null ? null : Cursors.Cross;
+            };
+            toolbar.Items.Add(button);
+        }
+        selectTool.IsChecked = true;
+    }
+
+    private void PlaceControl(object sender, MouseButtonEventArgs e)
+    {
+        if (insertKind == null || sender is not Canvas band) return;
+        e.Handled = true;
+        InsertAt((int)band.Tag, e.GetPosition(band));
+    }
+
+    private void InsertAt(int section, Point point)
+    {
+        if (insertKind is not string kind || readOnly || showingPreview || !current.Sections[section].CanInsert) return;
+        var names = new HashSet<string>(current.Sections.SelectMany(s => s.Objects).Select(o => o.Name), StringComparer.OrdinalIgnoreCase);
+        int ordinal = 1;
+        while (names.Contains(kind + ordinal.ToString(CultureInfo.InvariantCulture))) ordinal++;
+        int width = kind == "Text" ? 1440 : 720;
+        int height = kind == "Text" ? 240 : kind == "Line" ? 0 : 360;
+        int left = (int)Math.Max(0, Math.Min(ushort.MaxValue - width, Math.Round(point.X * CanvasMove.TwipsPerDip)));
+        int top = (int)Math.Max(0, Math.Min(ushort.MaxValue - height, Math.Round(point.Y * CanvasMove.TwipsPerDip)));
+        selectTool.IsChecked = true;
+        insertControl(new TemplateInsertion { Scope = ((TemplateSubreport)documents.SelectedItem).Id, Section = section,
+            Kind = kind, Name = kind + ordinal.ToString(CultureInfo.InvariantCulture),
+            Bounds = new TemplateBounds { Left = left, Top = top, Width = width, Height = height } });
+    }
+
+    private void WireCanvasInput()
+    {
+        var item = new MenuItem { Header = "_Properties" };
+        AutomationProperties.SetAutomationId(item, "RptStudioObjectProperties");
+        item.Click += (_, _) => FocusProperties();
+        objectMenu.Items.Add(item);
+        objectMenu.Opened += (_, _) =>
+        {
+            if (objectMenu.PlacementTarget is FrameworkElement { Tag: TemplateObject obj } && visuals.TryGetValue(obj, out var entry))
+                entry.Node.IsSelected = true;
+        };
+        paper.MouseMove += (_, e) => TrackCanvasMove(e.GetPosition(paper));
+        paper.MouseLeftButtonUp += (_, e) =>
+        {
+            if (drag is not { } active) return;
+            TrackCanvasMove(e.GetPosition(paper));
+            EndCanvasMove();
+            if (active.Move.Started) CommitMove(active.Object, active.Bounds, active.Move);
+            e.Handled = true;
+        };
+        paper.LostMouseCapture += (_, _) => { if (!paper.IsMouseCaptured) EndCanvasMove(); };
+        Unloaded += (_, _) => EndCanvasMove();
+        PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape && (drag != null || insertKind != null))
+            {
+                EndCanvasMove();
+                selectTool.IsChecked = true;
+                e.Handled = true;
+            }
+            else if (e.Key == Key.Enter && insertKind != null && (tree.IsKeyboardFocusWithin || toolbar.IsKeyboardFocusWithin || paper.IsKeyboardFocused))
+            {
+                var node = tree.SelectedItem as TreeViewItem;
+                while (node != null && node.Tag is not int) node = ItemsControl.ItemsControlFromItemContainer(node) as TreeViewItem;
+                if (node?.Tag is int section) { InsertAt(section, new Point()); e.Handled = true; }
+            }
+        };
+    }
+
+    private void WireObject(FrameworkElement element, TemplateObject obj)
+    {
+        element.Tag = obj;
+        element.ContextMenu = objectMenu;
+        element.MouseLeftButtonDown += BeginCanvasMove;
+    }
+
+    private void BeginCanvasMove(object sender, MouseButtonEventArgs e)
+    {
+        var obj = (TemplateObject)((FrameworkElement)sender).Tag;
+        var visual = visuals[obj];
+        visual.Node.IsSelected = true;
+        visual.Node.BringIntoView();
+        e.Handled = true;
+        if (readOnly || showingPreview || !obj.CanSetBounds) return;
+        EndCanvasMove();
+        paper.Focus();
+        if (!paper.CaptureMouse()) return;
+        var bounds = Bounds(obj);
+        var move = CreateMove(obj, bounds);
+        drag = (obj, bounds, move, e.GetPosition(paper), (TranslateTransform)visual.Frame.RenderTransform);
+    }
+
+    private CanvasMove CreateMove(TemplateObject obj, TemplateBounds bounds) => new(bounds.Left, bounds.Top, bounds.Width,
+        bounds.Height, paper.Width, ((Canvas)visuals[obj].Frame.Parent).Height, obj.VerticalBoundsReadOnly, obj.Endpoint?.At(obj.Bounds, bounds));
+
+    private void CommitMove(TemplateObject obj, TemplateBounds bounds, CanvasMove move) =>
+        SetBounds(obj, new TemplateBounds { Left = move.Left, Top = move.Top, Width = bounds.Width, Height = bounds.Height });
+
+    private void TrackCanvasMove(Point position)
+    {
+        if (drag is not { } active) return;
+        var delta = position - active.Start;
+        active.Move.Track(delta.X, delta.Y, SystemParameters.MinimumHorizontalDragDistance, SystemParameters.MinimumVerticalDragDistance);
+        if (!active.Move.Started) return;
+        active.Transform.X = (active.Move.Left - active.Bounds.Left) / CanvasMove.TwipsPerDip;
+        active.Transform.Y = (active.Move.Top - active.Bounds.Top) / CanvasMove.TwipsPerDip;
+        paper.Cursor = active.Object.VerticalBoundsReadOnly ? Cursors.SizeWE : Cursors.SizeAll;
+    }
+
+    private void EndCanvasMove()
+    {
+        if (drag is not { } active) return;
+        drag = null;
+        active.Transform.X = active.Transform.Y = 0;
+        paper.Cursor = null;
+        if (paper.IsMouseCaptured) paper.ReleaseMouseCapture();
+    }
+
+    private void FocusProperties()
+    {
+        properties.IsExpanded = true;
+        properties.UpdateLayout();
+        if (label.IsVisible) { label.Focus(); label.SelectAll(); }
+        else if (geometry.IsVisible && geometry.IsEnabled) coordinates[0].Focus();
+        else if (!properties.MoveFocus(new TraversalRequest(FocusNavigationDirection.First))) properties.Focus();
+    }
+}

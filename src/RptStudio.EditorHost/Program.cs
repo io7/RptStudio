@@ -5,9 +5,9 @@ using RptStudio.Core;
 
 var jsonOptions = args is [_, "--web"] ? JsonSerializerOptions.Web : JsonSerializerOptions.Default;
 if (args.Length == 0 || args.Length > 2 || (args.Length == 2 && args[1] != "--web") ||
-    args[0] is not ("inspect" or "save" or "save-design" or "preview-grid" or "preview-row" or "commit-file"))
+    args[0] is not ("inspect" or "save" or "save-design" or "insert-control" or "preview-grid" or "preview-row" or "commit-file"))
 {
-    Console.Error.WriteLine("Expected inspect, save, save-design, preview-grid, preview-row or commit-file.");
+    Console.Error.WriteLine("Expected inspect, save, save-design, insert-control, preview-grid, preview-row or commit-file.");
     return 2;
 }
 
@@ -52,6 +52,7 @@ try
         case "inspect": JsonSerializer.Serialize(output, report.Layout, jsonOptions); break;
         case "save": output.Write(report.SaveCopy(Read<Dictionary<string, string>>())); break;
         case "save-design": output.Write(report.SaveDesign(Read<DesignChanges>())); break;
+        case "insert-control": output.Write(report.InsertControl(Read<NewControl>())); break;
         case "preview-grid":
             var inputGrid = Read<GridRequest>();
             JsonSerializer.Serialize(output, report.PreviewCrossTab(inputGrid.Id, inputGrid.Data, inputGrid.Measure), jsonOptions);

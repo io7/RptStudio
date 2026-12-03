@@ -36,6 +36,7 @@ internal sealed class ControlRecord
     private Location header, placement;
     private Location? shapeEnd, gridStyle, totalStyle;
     public bool Rising => (signedWidth < 0) != (signedHeight < 0);
+    public ShapeEndpoint? Endpoint => shapeEnd.HasValue ? new(endX, endY, signedWidth < 0, signedHeight < 0) : null;
     public bool SupportsGridOptions => gridStyle.HasValue && totalStyle.HasValue;
     private int endX, endY, signedWidth, signedHeight;
 

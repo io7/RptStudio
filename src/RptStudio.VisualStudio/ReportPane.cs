@@ -15,6 +15,10 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
     private readonly TemplateView surface;
     private string moniker = "";
     private byte[] original = Array.Empty<byte>();
+    // Structural edits change record ordinals. Subsequent edits address the inspected working revision.
+    private byte[]? staged;
+    private byte[] Working => staged ?? original;
+    private bool HasChanges => surface.IsDirty || staged != null;
     private uint cookie;
     private bool busy;
     private bool openedReadOnly;
@@ -22,20 +26,20 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
     internal ReportPane(IServiceProvider site) : base(site)
     {
         this.site = site;
-        Content = surface = new TemplateView(QueryEdit, NotifyDirty, PreviewGridAsync, PreviewRowAsync);
+        Content = surface = new TemplateView(QueryEdit, NotifyDirty, PreviewGridAsync, PreviewRowAsync, InsertControl);
     }
 
     private async Task<PreviewTable> PreviewGridAsync(string id, string json)
     {
         var edits = surface.Changes();
-        byte[] bytes = edits.Count == 0 ? original : await EngineClient.SaveAsync(original, edits).ConfigureAwait(false);
+        byte[] bytes = edits.Count == 0 ? Working : await EngineClient.SaveAsync(Working, edits).ConfigureAwait(false);
         return await EngineClient.PreviewAsync(bytes, id, json).ConfigureAwait(false);
     }
 
     private async Task<TemplateRow> PreviewRowAsync(string scope, string json)
     {
         var edits = surface.Changes();
-        byte[] bytes = edits.Count == 0 ? original : await EngineClient.SaveAsync(original, edits).ConfigureAwait(false);
+        byte[] bytes = edits.Count == 0 ? Working : await EngineClient.SaveAsync(Working, edits).ConfigureAwait(false);
         return await EngineClient.PreviewRowAsync(bytes, scope, json).ConfigureAwait(false);
     }
 
@@ -43,6 +47,7 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
     {
         ThreadHelper.ThrowIfNotOnUIThread();
         if (busy || openedReadOnly) return false;
+        if (staged != null) return true;
         if (site.GetService(typeof(SVsQueryEditQuerySave)) is not IVsQueryEditQuerySave2 query) return false;
         int hr = query.QueryEditFiles(0, 1, new[] { moniker }, null, null, out uint decision, out _);
         return ErrorHandler.Succeeded(hr) && decision == (uint)tagVSQueryEditResult.QER_EditOK;
@@ -52,19 +57,39 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
     {
         ThreadHelper.ThrowIfNotOnUIThread();
         if (cookie == 0) return;
+        dirty |= staged != null;
         if (site.GetService(typeof(SVsRunningDocumentTable)) is IVsRunningDocumentTable table)
             table.NotifyDocumentChanged(cookie, (uint)(dirty ? __VSRDTATTRIB.RDTA_DocDataIsDirty : __VSRDTATTRIB.RDTA_DocDataIsNotDirty));
     }
 
-    private int RunOperation(Action operation)
+    private int RunOperation(Action operation, Action<string>? reportError = null)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
         if (busy) return VSConstants.E_PENDING;
         busy = true;
         surface.IsEnabled = false;
         try { operation(); return VSConstants.S_OK; }
-        catch (Exception ex) { return Marshal.GetHRForException(ex); }
+        catch (Exception ex) { reportError?.Invoke(ex.Message); return Marshal.GetHRForException(ex); }
         finally { busy = false; surface.IsEnabled = true; }
+    }
+
+    private void InsertControl(TemplateInsertion insertion)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        if (!QueryEdit()) return;
+        RunOperation(() =>
+        {
+            var revision = Working;
+            var edits = surface.Changes();
+            var result = ThreadHelper.JoinableTaskFactory.Run(async () =>
+            {
+                var input = edits.Count == 0 ? revision : await EngineClient.SaveAsync(revision, edits).ConfigureAwait(false);
+                var bytes = await EngineClient.InsertAsync(input, insertion).ConfigureAwait(false);
+                return (bytes, layout: await EngineClient.InspectAsync(bytes).ConfigureAwait(false));
+            });
+            staged = result.bytes;
+            surface.ShowLayout(result.layout, false, preserveSelection: true, insertedName: insertion.Name);
+        }, surface.ShowError);
     }
 
     public int Load(string name, uint mode, int readOnly)
@@ -80,6 +105,7 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
                 var layout = await EngineClient.InspectAsync(bytes).ConfigureAwait(false);
                 return (bytes, layout);
             });
+            staged = null;
             surface.ShowLayout(result.layout, readOnly != 0);
             moniker = path;
             original = result.bytes;
@@ -99,9 +125,10 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
             if (sameFile && openedReadOnly) throw new UnauthorizedAccessException("Use Save As to write a read-only report to a new file.");
             var edits = surface.Changes();
             var before = original;
+            var revision = Working;
             var saved = ThreadHelper.JoinableTaskFactory.Run(async () =>
             {
-                var bytes = edits.Count == 0 ? before : await EngineClient.SaveAsync(before, edits).ConfigureAwait(false);
+                var bytes = edits.Count == 0 ? revision : await EngineClient.SaveAsync(revision, edits).ConfigureAwait(false);
                 var layout = edits.Count == 0 ? null : await EngineClient.InspectAsync(bytes).ConfigureAwait(false);
                 await Task.Run(() => EditorFile.Write(target, bytes, sameFile ? before : null)).ConfigureAwait(false);
                 return (bytes, layout);
@@ -110,9 +137,10 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
             {
                 moniker = target;
                 original = saved.bytes;
+                staged = null;
                 openedReadOnly = false;
                 if (saved.layout != null) surface.ShowLayout(saved.layout, false, preserveSelection: true);
-                else surface.MarkWritable();
+                else { surface.MarkWritable(); NotifyDirty(false); }
             }
         });
     }
@@ -144,8 +172,8 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
     public int GetGuidEditorType(out Guid id) { id = typeof(ReportEditorFactory).GUID; return VSConstants.S_OK; }
     public int GetCurFile(out string name, out uint format) { name = moniker; format = 0; return VSConstants.S_OK; }
     public int GetFormatList(out string formats) { formats = "Crystal Reports (*.rpt)\n*.rpt\n\n"; return VSConstants.S_OK; }
-    public int IsDirty(out int dirty) { dirty = surface.IsDirty ? 1 : 0; return VSConstants.S_OK; }
-    public int IsDocDataDirty(out int dirty) { dirty = surface.IsDirty ? 1 : 0; return VSConstants.S_OK; }
+    public int IsDirty(out int dirty) { dirty = HasChanges ? 1 : 0; return VSConstants.S_OK; }
+    public int IsDocDataDirty(out int dirty) { dirty = HasChanges ? 1 : 0; return VSConstants.S_OK; }
     public int IsDocDataReloadable(out int reloadable) { reloadable = 1; return VSConstants.S_OK; }
     public int LoadDocData(string name) { ThreadHelper.ThrowIfNotOnUIThread(); return Load(name, 0, 0); }
     public int ReloadDocData(uint flags) { ThreadHelper.ThrowIfNotOnUIThread(); return Load(moniker, 0, openedReadOnly ? 1 : 0); }

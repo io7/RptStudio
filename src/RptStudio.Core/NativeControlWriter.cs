@@ -1,0 +1,150 @@
+using System.Buffers.Binary;
+using System.Text;
+using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Parser.Chunks;
+
+namespace RptStudio.Core;
+
+public sealed record NewControl(string Scope, int Section, string Kind, string Name, ObjectBounds Bounds, string? Text = null);
+
+// A writable section has a paired end record and a schema-7 header containing its object count.
+internal sealed record NativeSection(int Header, byte Mask, int End)
+{
+    public static Dictionary<int, NativeSection> Read(byte[] payload, List<TslvRecord> records)
+    {
+        var sections = new Dictionary<int, NativeSection>();
+        TslvRecord? start = null;
+        int index = -1;
+        foreach (var record in records)
+        {
+            if (TslvRecord.IsSectionStart(record.Tag)) { start = record; index++; }
+            if (!TslvRecord.IsSectionEnd(record.Tag)) continue;
+            if (start != null && record.Tag == start.Tag + 1 && start.Schema == 0x0700
+                && payload[start.StreamOffset] == 0xf8 && start.Data.Length >= 16
+                && start.Data.AsSpan(0, 4).SequenceEqual(new byte[] { 0xf8, 140, 7, 0 })
+                && ValidHeaderLength(start.Data))
+                sections.Add(index, new(start.StreamOffset + 16, (byte)(start.Tag ^ 140), record.StreamOffset));
+            start = null;
+        }
+        return sections;
+    }
+
+    private static bool ValidHeaderLength(byte[] data)
+    {
+        int size = BinaryPrimitives.ReadInt32BigEndian(data.AsSpan(4));
+        return size >= 8 && size <= data.Length - 8;
+    }
+
+    public byte[] Insert(ReportDefinitionPart part, NewControl control)
+    {
+        byte[] records = NativeControlWriter.Write(control);
+        var bytes = new byte[checked(part.Payload.Length + records.Length)];
+        if (bytes.Length > ContentsCodec.MaxPayloadSize) throw new InvalidDataException("The inserted control exceeds the report design size limit.");
+        part.Payload.AsSpan(0, End).CopyTo(bytes);
+        records.CopyTo(bytes, End);
+        part.Payload.AsSpan(End).CopyTo(bytes.AsSpan(End + records.Length));
+        var header = bytes.AsSpan(Header, 8);
+        for (int i = 0; i < header.Length; i++) header[i] ^= Mask;
+        int count = BinaryPrimitives.ReadUInt16BigEndian(header[6..]);
+        if (count == ushort.MaxValue) throw new ArgumentException("This section is full.");
+        BinaryPrimitives.WriteUInt16BigEndian(header[6..], (ushort)(count + 1));
+        int height = BinaryPrimitives.ReadInt32BigEndian(header);
+        int bottom = control.Bounds.Top + control.Bounds.Height;
+        if (Math.Abs((long)height) < bottom) BinaryPrimitives.WriteInt32BigEndian(header, height < 0 ? -bottom : bottom);
+        for (int i = 0; i < header.Length; i++) header[i] ^= Mask;
+        TextRecord.ValidateFrames(bytes);
+        return ContentsCodec.Encode(bytes, part.Envelope);
+    }
+}
+
+internal static class NativeControlWriter
+{
+    private static readonly List<TslvRecord> Blank = ReadBlank();
+
+    private static List<TslvRecord> ReadBlank()
+    {
+        using var stream = typeof(NativeControlWriter).Assembly.GetManifestResourceStream("RptStudio.BlankText.tslv")!;
+        using var buffer = new MemoryStream();
+        stream.CopyTo(buffer);
+        return TslvReader.ReadAll(buffer.ToArray());
+    }
+
+    public static byte[] Write(NewControl control)
+    {
+        var b = control.Bounds;
+        if (b == null || b.Left is < 0 or > 65535 || b.Top is < 0 or > 65535
+            || b.Width is < 0 or > 65535 || b.Height is < 0 or > 65535 || b.Left + b.Width > 65535 || b.Top + b.Height > 65535
+            || (control.Kind == "Line" ? b.Width == 0 && b.Height == 0 : b.Width == 0 || b.Height == 0))
+            throw new ArgumentException("Choose a visible control within the native coordinate range.");
+        bool text = control.Kind == "Text";
+        if (!text && control.Kind is not ("Line" or "Box")) throw new ArgumentException("Choose Text, Line or Box.");
+        if (control.Text != null && (!text || !TextRecord.IsSupported(control.Text))) throw new ArgumentException("Invalid text for the new control.");
+        var wrapper = Blank[0];
+        var header = wrapper.ParseChildren()[0];
+        header.ReadMutf8String(16, out int oldNameSize);
+        byte[] common = Frame(158, [..Int32(b.Width), ..Int32(b.Height), ..header.Data.AsSpan(8, 8),
+            ..String(control.Name), ..header.Data.AsSpan(16 + oldNameSize)]);
+        var placement = Frame(190, [..UInt16(b.Left), ..UInt16(b.Top)]);
+        using var result = new MemoryStream();
+        if (text)
+        {
+            result.Write(Frame(165, [..common, ..wrapper.Data.AsSpan(8 + header.Data.Length)]));
+            foreach (var record in Blank.Skip(1))
+            {
+                if (record.Tag == 190) { result.Write(placement); continue; }
+                if (record.Tag == 194)
+                {
+                    record.ReadMutf8String(0, out int oldTextSize);
+                    result.Write(Frame(194, [..String(control.Text ?? "Text"), ..record.Data.AsSpan(oldTextSize)]));
+                }
+                else result.Write(Frame(record.Tag, record.Data));
+            }
+        }
+        else
+        {
+            int tag = control.Kind == "Box" ? 172 : 170;
+            var drawing = Frame(169, [..common, ..UInt16(control.Section), ..UInt16(b.Left + b.Width), ..UInt16(b.Top + b.Height), 0, 0]);
+            result.Write(Frame(tag, [..drawing, 0, 1]));
+            result.Write(placement);
+            result.Write(Frame(253, Blank.Single(r => r.Tag == 253).Data));
+            var border = Blank.Single(r => r.Tag == 237);
+            var edges = border.ParseChildren()[0];
+            edges.Data[2] = 1;
+            if (tag == 172) edges.Data[0] = edges.Data[1] = edges.Data[3] = 1;
+            result.Write(Frame(237, [..Frame(236, edges.Data), ..border.Data.AsSpan(8 + edges.Data.Length)]));
+            result.Write(Frame(tag + 1, []));
+        }
+        return result.ToArray();
+    }
+
+    private static byte[] Frame(int tag, byte[] data)
+    {
+        var result = new byte[(data.Length == 0 ? 4 : 8) + data.Length];
+        result[0] = (byte)((data.Length == 0 ? 0x38 : 0xf8) | tag >> 8);
+        result[1] = (byte)tag;
+        result[2] = 7;
+        if (data.Length > 0) BinaryPrimitives.WriteInt32BigEndian(result.AsSpan(4), data.Length);
+        for (int i = 0; i < data.Length; i++) result[8 + i] = (byte)(data[i] ^ tag);
+        return result;
+    }
+
+    private static byte[] String(string value)
+    {
+        var bytes = Encoding.UTF8.GetBytes(value);
+        return [..Int32(bytes.Length + 1), ..bytes, 0];
+    }
+
+    private static byte[] Int32(int value)
+    {
+        var bytes = new byte[4];
+        BinaryPrimitives.WriteInt32BigEndian(bytes, value);
+        return bytes;
+    }
+
+    private static byte[] UInt16(int value)
+    {
+        var bytes = new byte[2];
+        BinaryPrimitives.WriteUInt16BigEndian(bytes, checked((ushort)value));
+        return bytes;
+    }
+}

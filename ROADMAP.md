@@ -46,4 +46,20 @@ Fix concurrent saves first. In a local Linux test at the reviewed revision, both
 
 OLAP grids need a genuine example before we claim support. A synthetic file can exercise the parser while we look for one. For Flash and other opaque embeddings, the acceptance test compares their stored bytes after an unrelated edit. OLE previews use the stored presentation.
 
+## Control authoring parity
+
+The Visual Studio toolbar now inserts text, lines and boxes in writable sections, including embedded reports. The scope for the remaining authoring work includes the families below. SAP also exposes groups and summaries on its Insert Tools toolbar. [SAP Crystal Reports Insert Tools](https://help.sap.com/docs/SAP_CRYSTAL_REPORTS/dfc124becfa845ffa91b1e717b20e3ec/4745a0b36e041014910aba7db0e91070.html) · [SAP Crystal Reports 2025 User Guide](https://help.sap.com/doc/37c8938b12384f399940e22b7315979f/2025/en-US/cr2025_usergde_en.pdf)
+
+| Family | Existing native editor support | Remaining authoring work |
+| --- | --- | --- |
+| Text, lines and boxes | Insert, move and size. Edit single-run text and its uniform font. | Delete, rich text and embedded fields, line and border styles. |
+| Fields and headings | Inspect placed fields, rebind compatible database fields, edit static headings. | Place database, formula, parameter, special, group-name, template and running-total fields. Author their definitions and verify their values. |
+| Groups and summaries | Read group bands and placed field references. | Insert groups and summaries, configure grouping and evaluate totals. |
+| Pictures, BLOB fields and OLE | Move existing placements and display supported cached pictures. | Insert pictures, bind BLOB data, and author embedded or linked OLE objects. |
+| Subreports | Open and edit a supported child design and its existing placement. | Insert or import a subreport and configure its links and parameters. |
+| Cross-tabs | Inspect axes, edit selected settings and preview one measure. | Insert a grid, edit axes and measures, and lay out the resulting cells. |
+| Charts and geographic maps | Inspect stored settings, edit titles and move frames. | Insert, bind and render series or geographic regions. |
+| OLAP grids | A genuine test fixture is still needed. | Read, insert, configure and render an independently verified grid. |
+| Legacy Flash | Preserve the stored bytes on unrelated edits. | Playback and authoring are excluded by project decision. |
+
 Use redistributable fixtures in public CI. Keep customer reports, renders, data and connection details in private QA. Use a licensed SAP designer on a separate Windows VM to open a saved copy and export a reference page. Tagua can provide a second comparison of a user workflow. Base the compatibility specification on published documentation and observed behavior. Record the product version, input, operation and result.

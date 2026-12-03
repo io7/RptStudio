@@ -1,0 +1,127 @@
+# The hosted Windows runner has a service desktop. Use UI Automation there and real mouse input
+# with -Mouse on a dedicated interactive desktop. Both paths operate on the installed VSIX.
+function Test-CanvasAuthoring([string]$path, [switch]$Mouse) {
+    if ($Mouse) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+public static class RptCanvasMouse {
+    [StructLayout(LayoutKind.Sequential)] public struct Point { public int X,Y; }
+    delegate bool WindowCallback(IntPtr h, IntPtr state);
+    [DllImport("user32.dll")] static extern bool EnumThreadWindows(uint thread, WindowCallback fn, IntPtr state);
+    [DllImport("user32.dll",SetLastError=true)] static extern bool SetCursorPos(int x,int y);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point p);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out int pid);
+    [DllImport("user32.dll")] static extern void mouse_event(uint flags,int dx,int dy,int data,UIntPtr extra);
+    public static List<IntPtr> Windows(Process process) {
+        var result = new List<IntPtr>();
+        foreach (ProcessThread t in process.Threads)
+            EnumThreadWindows((uint)t.Id, (h,s) => { result.Add(h); return true; }, IntPtr.Zero);
+        return result;
+    }
+    public static void Position(int x,int y,int pid) {
+        var hwnd = WindowFromPoint(new Point { X=x, Y=y });
+        int owner; GetWindowThreadProcessId(hwnd,out owner);
+        if(hwnd==IntPtr.Zero || owner!=pid) throw new InvalidOperationException("The report window is not visible at the test point.");
+        if(!SetCursorPos(x,y)) throw new Win32Exception();
+    }
+    public static void Button(uint flag) { mouse_event(flag,0,0,0,UIntPtr.Zero); }
+}
+'@
+    }
+    function ClickCanvas($x, $y, [switch]$right) {
+        [RptCanvasMouse]::Position($x, $y, $process.Id)
+        Start-Sleep -Milliseconds 100
+        if ($right) { [RptCanvasMouse]::Button(8); [RptCanvasMouse]::Button(16) }
+        else { [RptCanvasMouse]::Button(2); [RptCanvasMouse]::Button(4) }
+    }
+    function Coordinate([string]$axis) {
+        [int](Editor-Control ("RptStudioPosition" + $axis)).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+    }
+    function SaveCanvas {
+        Wait-For { !$ide.ActiveDocument.Saved } 'unsaved canvas edit' | Out-Null
+        $ide.ExecuteCommand('File.SaveSelectedItems')
+        Wait-For { $ide.ActiveDocument.Saved } 'saved canvas edit' | Out-Null
+    }
+    Open-Report $path -Designer
+    $initial = Read-Report $path
+    $names = @{}
+    $bandIndex = 0
+    foreach ($kind in 'Text','Line','Box') {
+        $i = 1
+        while (@($initial.Sections.Objects.Name) -contains ($kind + $i)) { $i++ }
+        $names[$kind] = $kind + $i
+        $tool = Editor-Control ("RptStudioTool" + $kind)
+        $tool.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        $band = Editor-Control ("RptStudioBand" + $bandIndex)
+        if ($Mouse) {
+            $r = $band.Current.BoundingRectangle
+            if ($r.IsEmpty -or $r.Height -lt 2) { throw 'First report section is outside the viewport.' }
+            ClickCanvas ([int]$r.Left + 25) ([int]$r.Top + [int][Math]::Min(8, $r.Height / 2))
+        } else {
+            $band.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        }
+        Wait-For { (Editor-Control 'RptStudioSelection').Current.Name -like ($names[$kind] + ' *') } "inserted $kind" | Out-Null
+        if ($kind -eq 'Text') { Set-EditorValue 'RptStudioLabelText' 'Inserted text survived reopening' }
+        SaveCanvas
+        $layout = Read-Report $path
+        $added = @($layout.Sections[$bandIndex].Objects | Where-Object Name -ceq $names[$kind])
+        if ($added.Count -ne 1 -or $added[0].Kind -ne $kind) { throw "Missing native $kind in the selected section." }
+        if ($kind -ne 'Text') { continue }
+
+        $frameId = 'RptStudioCanvas' + $added[0].Id
+        $frame = Editor-Control $frameId
+        $rect = $frame.Current.BoundingRectangle
+        $before = Coordinate 'Left'
+        $top = Coordinate 'Top'
+        if ($Mouse) {
+            $px = [int]$rect.Left + 8
+            $py = [int]$rect.Top + 6
+            [RptCanvasMouse]::Position($px, $py, $process.Id)
+            [RptCanvasMouse]::Button(2)
+            try {
+                Start-Sleep -Milliseconds 120
+                [RptCanvasMouse]::Position(($px+20), $py, $process.Id)
+                Start-Sleep -Milliseconds 120
+            } finally { [RptCanvasMouse]::Button(4) }
+        } else {
+            $frame.GetCurrentPattern([Windows.Automation.TransformPattern]::Pattern).Move($rect.Left+20, $rect.Top)
+        }
+        Wait-For { (Coordinate 'Left') -gt $before } 'canvas move changed Left' | Out-Null
+        $movedLeft = Coordinate 'Left'
+        if ((Coordinate 'Top') -ne $top) { throw 'Horizontal move changed Top.' }
+        SaveCanvas
+        $other = $layout.Sections.Objects | Where-Object { $_.Id -and $_.Name -ne $names.Text } | Select-Object -First 1
+        (Editor-Control ('RptStudioObject' + $other.Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        $expander = (Editor-Control 'RptStudioProperties').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
+        $expander.Collapse()
+        $frame = Editor-Control $frameId
+        if ($Mouse) {
+            $rect = $frame.Current.BoundingRectangle
+            ClickCanvas ([int]$rect.Left + 8) ([int]$rect.Top + 6) -right
+            $query = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::AutomationIdProperty), 'RptStudioObjectProperties'
+            $menu = Wait-For {
+                foreach ($handle in [RptCanvasMouse]::Windows($process)) {
+                    $window = [Windows.Automation.AutomationElement]::FromHandle($handle)
+                    $item = $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $query)
+                    if ($item) { return $item }
+                }
+            } 'canvas Properties menu' 15
+            $menu.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        } else {
+            $frame.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        }
+        Wait-For { $expander.Current.ExpandCollapseState -eq 'Expanded' -and (Editor-Control 'RptStudioSelection').Current.Name -like ($names.Text + ' *') } 'properties for the chosen object' | Out-Null
+    }
+    Close-Report $path
+    Open-Report $path -Designer
+    $section = (Read-Report $path).Sections[$bandIndex]
+    $text = $section.Objects | Where-Object Name -ceq $names.Text
+    if ($text.Bounds.Left -ne $movedLeft -or $text.Text -cne 'Inserted text survived reopening') { throw 'Lost the moved text or its caption.' }
+    if (@($section.Objects).Count -ne $initial.Sections[$bandIndex].Objects.Count + 3) { throw 'Unexpected object count after reopening.' }
+    Close-Report $path
+    Write-Host "Inserted text, line and box, opened properties and reopened the moved text at $movedLeft twips."
+}

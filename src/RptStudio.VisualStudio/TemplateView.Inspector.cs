@@ -47,6 +47,7 @@ internal sealed partial class TemplateView
         {
             var input = coordinates[i] = new TextBox { MinWidth = 52, VerticalContentAlignment = VerticalAlignment.Center };
             AutomationProperties.SetName(input, names[i] + " in twips");
+            AutomationProperties.SetAutomationId(input, "RptStudioPosition" + names[i]);
             geometry.Children.Add(new Label { Content = names[i], Target = input });
             geometry.Children.Add(input);
         }
@@ -165,12 +166,22 @@ internal sealed partial class TemplateView
             coordinates[i].Focus();
             return;
         }
-        var b = obj.Bounds;
+        SetBounds(obj, new TemplateBounds { Left = numbers[0], Top = numbers[1], Width = numbers[2], Height = numbers[3] });
+    }
+
+    private void SetBounds(TemplateObject obj, TemplateBounds bounds)
+    {
+        if (readOnly || !obj.CanSetBounds || bounds.SameAs(Bounds(obj))) return;
+        if (obj.Endpoint?.At(obj.Bounds, bounds) is { } end && ((uint)end.X > ushort.MaxValue || (uint)end.Y > ushort.MaxValue))
+        {
+            ShowError("The shape endpoint must stay between 0 and 65,535 twips.");
+            return;
+        }
         bool wasDirty = IsDirty;
-        bool original = numbers[0] == b.Left && numbers[1] == b.Top && numbers[2] == b.Width && numbers[3] == b.Height;
+        bool original = bounds.SameAs(obj.Bounds);
         if (!wasDirty && !original && !canEdit()) { Select(obj); return; }
         if (original) edits.Bounds.Remove(obj.Id);
-        else edits.Bounds[obj.Id] = new TemplateBounds { Left = numbers[0], Top = numbers[1], Width = numbers[2], Height = numbers[3] };
+        else edits.Bounds[obj.Id] = bounds;
         Render(current, obj);
         if (IsDirty != wasDirty) dirtyChanged(IsDirty);
     }

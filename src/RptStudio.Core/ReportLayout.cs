@@ -24,11 +24,15 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     public bool Suppressed { get; init; }
     public string? SuppressFormula { get; init; }
     public LayoutStroke? Stroke { get; init; }
+    public ShapeEndpoint? Endpoint { get; init; }
 }
 
+public sealed record ShapeEndpoint(int X, int Y, bool ReversedWidth, bool ReversedHeight);
 public sealed record LayoutStroke(string? Color, int Twips, bool Rising, int? EndSection, int EndBottom, int Style = 1);
 public sealed record LayoutSection(string Name, int HeightTwips, bool Suppressed, IReadOnlyList<LayoutObject> Objects)
 {
+    internal int FileIndex { get; init; }
+    public bool CanInsert { get; init; }
     public string? SuppressFormula { get; init; }
 }
 public sealed record LayoutBinding(string Source, string Type);
@@ -182,7 +186,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             SectionType.ReportHeader => "Report header", SectionType.PageHeader => "Page header",
             SectionType.GroupHeader => $"Group header {section.GroupLevel}", SectionType.GroupFooter => $"Group footer {section.GroupLevel}",
             SectionType.ReportFooter => "Report footer", SectionType.PageFooter => "Page footer", _ => section.Type.ToString()
-        }, section.HeightTwips, section.Suppress, SectionObjects(section)) { SuppressFormula = section.SuppressFormula }).ToArray();
+        }, section.HeightTwips, section.Suppress, SectionObjects(section)) { SuppressFormula = section.SuppressFormula,
+            FileIndex = fileOrder[section], CanInsert = part.WritableSections.ContainsKey(fileOrder[section]) }).ToArray();
         var page = report.Page;
         var nativeFormulas = StoredFormula.Read(part.Records).ToArray();
         var byName = nativeFormulas.ToLookup(f => f.Name, StringComparer.OrdinalIgnoreCase);
@@ -201,7 +206,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
         new(c?.Name ?? name, c?.Kind ?? kind, text, c?.Label is { } run && run.Text == text,
             bounds, f.FontName, f.FontSize, f.Bold, f.Italic, f.Underline, f.ForeColor, f.BackColor, f.HAlign.ToString())
         {
-            Id = c?.Id ?? "", GridId = c?.GridId, Binding = c?.Reference, Font = c?.UniformFont,
+            Id = c?.Id ?? "", GridId = c?.GridId, Binding = c?.Reference, Font = c?.UniformFont, Endpoint = c?.Endpoint,
             WholePointFont = c?.Fonts.Any(font => !font.HasTwips) == true,
             CanSetBounds = c is not null && c.Kind != "Cross-tab" && c.GridId is null
         };

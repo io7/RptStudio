@@ -184,12 +184,17 @@ EndGlobal
         $start.EnvironmentVariables['RPTSTUDIO_TEST_ENGINE'] = $engine
         $start.EnvironmentVariables['RPTSTUDIO_TEST_FILE'] = $path
         $start.UseShellExecute = $false
+        $start.CreateNoWindow = $true
         $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = $true
         $reader = [Diagnostics.Process]::Start($start)
-        $json = $reader.StandardOutput.ReadToEndAsync()
-        $reader.WaitForExit()
-        if ($reader.ExitCode) { throw "The engine could not reopen $path." }
-        $json.Result | ConvertFrom-Json
+        try {
+            $json = $reader.StandardOutput.ReadToEndAsync()
+            $errorText = $reader.StandardError.ReadToEndAsync()
+            $reader.WaitForExit()
+            if ($reader.ExitCode) { throw "The engine could not reopen $path (exit $($reader.ExitCode)). $($errorText.Result)" }
+            $json.Result | ConvertFrom-Json
+        } finally { $reader.Dispose() }
     }
     function Assert-PersistedHeading([string]$path, [string]$expected) {
         $layout = Read-Report $path
@@ -197,6 +202,10 @@ EndGlobal
         if ($heading.Text -cne $expected) { throw "Saved Text1 was '$($heading.Text)'. Expected '$expected'." }
     }
 
+    . "$PSScriptRoot/Test-Canvas.ps1"
+    $canvasFile = Join-Path $temp 'Canvas.rpt'
+    Copy-Item $report $canvasFile
+    Test-CanvasAuthoring $canvasFile
     Assert-PersistedHeading $report 'Customers List'
     Open-Report $report
     $label = Wait-For { Find-Label 'Customers List' } 'RptStudio heading'
