@@ -92,8 +92,10 @@ public sealed class FormulaGroupTests
         Assert.False(CrystalExpressions.IsNumericRecordGroup(formula));
     }
 
-    [Fact]
-    public void RepeatedPlacementsShareOneProjectionAndKeepTheirParameterDependentGroup()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RepeatedPlacementsShareTheGroupFieldAcrossTheirDataAndKeepTheirParameterDependentGroup(bool separateData)
     {
         var parentBytes = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "ReportCustomer.rpt"));
         using var mainStream = new MemoryStream(parentBytes);
@@ -104,20 +106,86 @@ public sealed class FormulaGroupTests
         var parameter = new FormulaField { Name = "ByParent", FormulaText = "{?Parent key} + 1", ResultType = "Float64" };
         child.Fields.Add(parameter);
         foreach (string name in new[] { "ByOrigin", "ByDestination" })
-            parent.Sections[0].Objects.Add(new SubreportObject { Name = name, SubreportName = "Freight", Report = child, SubdocumentIndex = 0 });
+            parent.Sections[0].Objects.Add(new SubreportObject { Name = name, SubreportName = name, ReportName = "Freight", Report = child, SubdocumentIndex = 0 });
         var parentLayout = ReportDocument.Open(parentBytes).Layout;
         var childLayout = ReportDocument.Open(Template).Layout;
         var formulas = new Dictionary<string, ReportFormula>(childLayout.Formulas) { ["ByParent"] = new(parameter.FormulaText) };
         parentLayout = parentLayout with { Subreports = [new("/0", "Freight", childLayout with { Formulas = formulas })] };
         using var input = JsonDocument.Parse(Shipments);
-        var data = JsonSerializer.SerializeToElement(new { subreports = new { Freight = input.RootElement.GetProperty("rows") } });
+        var rows = input.RootElement.GetProperty("rows");
+        var second = JsonNode.Parse(rows[1].GetRawText())!;
+        second["RptStudioRecordValue1"] = "keep this source column";
+        var data = separateData
+            ? JsonSerializer.SerializeToElement(new { subreports = new { ByOrigin = rows, ByDestination = new[] { second } } })
+            : JsonSerializer.SerializeToElement(new { subreports = new { Freight = rows } });
         var originalRows = new Dictionary<DataRow,JsonElement>();
         var bindings = PrintData.Read(data, parent, originalRows);
-        var table = bindings.SubreportData["Freight"];
+        var table = bindings.SubreportData[separateData ? "ByOrigin" : "Freight"];
         int beforeCount = table.Columns.Count;
         PrintRecordFormulas.Apply(parent, parentLayout, bindings, originalRows, DateOnly.MinValue);
         Assert.Equal(beforeCount + 1, table.Columns.Count);
+        var field = child.Fields.OfType<FormulaField>().Single(f => f.Name == "TransitDays").FormulaText.Trim('{', '}');
+        Assert.True(table.Columns.Contains(field));
+        Assert.Equal(new[] { 2m, 5m, 2m }, table.Rows.Cast<DataRow>().Select(row => (decimal)row[field]));
+        if (separateData)
+        {
+            var other = bindings.SubreportData["ByDestination"];
+            Assert.Equal(5m, other.Rows[0][field]);
+            Assert.Equal("keep this source column", other.Rows[0]["RptStudioRecordValue1"]);
+        }
         Assert.Equal("{?Parent key} + 1", parameter.FormulaText);
         Assert.Equal(new[] { "@TransitDays", "@ByParent" }, child.Groups.Select(g => g.FieldName));
+    }
+
+    [Fact]
+    public void DeferredErrorsIdentifyTheInputRowAcrossBatchesAndKeepExplicitNullOverrides()
+    {
+        var layout = ReportDocument.Open(Template).Layout with { Formulas = new Dictionary<string, ReportFormula> {
+            ["Ratio"] = new("1 / {denominator}") } };
+        var rows = Enumerable.Range(0, 67).Select(index => index switch
+        {
+            0 or 65 => JsonSerializer.SerializeToElement(new { denominator = 0 }),
+            66 => JsonSerializer.Deserialize<JsonElement>("""{"denominator":0,"@Ratio":null}"""),
+            _ => JsonSerializer.SerializeToElement(new { denominator = 2 })
+        });
+        var errors = new List<int>();
+        var results = RecordFormulas.Project(rows, layout, ["@Ratio"], DateOnly.MinValue, (index, field, message) =>
+        {
+            Assert.Equal("@Ratio", field);
+            Assert.Contains("zero", message);
+            errors.Add(index);
+        }).ToArray();
+        Assert.Equal(new[] { 0, 65 }, errors);
+        Assert.Equal(0.5m, results[64].GetProperty("@Ratio").GetDecimal());
+        Assert.Equal(JsonValueKind.Null, results[66].GetProperty("@Ratio").ValueKind);
+    }
+
+    [Fact]
+    public async Task AnExcludedZeroDivisorDoesNotPreventTheOtherRowsFromPrintingInTheirDateGroups()
+    {
+        using var stream = new MemoryStream(Template);
+        var model = RptParser.Parse(stream).Report!;
+        var field = model.Fields.OfType<FormulaField>().Single(f => f.Name == "TransitDays");
+        field.FormulaText = "(" + field.FormulaText.Trim().TrimEnd(';') + ") / {shipment.volume_m3}";
+        model.RecordSelectionFormula = "{shipment.volume_m3} > 0";
+        var layout = ReportDocument.Open(Template).Layout;
+        layout = layout with { Formulas = new Dictionary<string, ReportFormula>(layout.Formulas) { [field.Name] = new(field.FormulaText) } };
+        var input = JsonNode.Parse(Shipments)!;
+        var rows = input["rows"]!.AsArray();
+        foreach (var row in rows) row!["shipment.volume_m3"] = 1;
+        var excluded = rows[0]!.DeepClone();
+        excluded["shipment.volume_m3"] = 0;
+        excluded["shipment.freight_cost"] = 999;
+        rows.Insert(1, excluded);
+        var originals = new Dictionary<DataRow, JsonElement>();
+        var bindings = PrintData.Read(JsonSerializer.SerializeToElement(input), model, originals);
+        PrintRecordFormulas.Apply(model, layout, bindings, originals, DateOnly.MinValue);
+        var pdf = await ModelPrinter.RenderAsync(model, bindings, new HashSet<string>());
+        string page = PrintedReport.ReadPage(pdf.Pdf, 1).Text;
+        Assert.Contains("Transit days: 2.00", page);
+        Assert.Contains("Transit days: 5.00", page);
+        Assert.Contains("Weight (kg): 11.00 Cost: 15.00", page);
+        Assert.Contains("Weight (kg): 11.00 Cost: 13.00", page);
+        Assert.DoesNotContain("999", page);
     }
 }
