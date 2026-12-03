@@ -15,11 +15,18 @@ internal static class EngineClient
     public static async Task<TemplateLayout> InspectAsync(byte[] report) =>
         Deserialize<TemplateLayout>(await RunAsync(report, "inspect", null).ConfigureAwait(false));
 
-    public static Task<byte[]> SaveAsync(byte[] report, TemplateChanges edits) =>
-        RunAsync(report, "save-design", Serialize(edits));
-
-    public static Task<byte[]> InsertAsync(byte[] report, TemplateInsertion insertion) =>
-        RunAsync(report, "insert-control", Serialize(insertion));
+    public static Task<byte[]> SaveAsync(byte[] report, TemplateChanges edits, TemplateInsertion? insert = null)
+    {
+        if (edits.WriteVersion != 1 || edits.Revision is not { Length: > 0 } revision)
+            throw new InvalidOperationException("The report engine and editor use different save protocols. Reopen the report with matching versions.");
+        var request = new TemplateWrite
+        {
+            Revision = revision,
+            Changes = insert != null && edits.Count == 0 ? null : edits,
+            Insert = insert
+        };
+        return RunAsync(report, "edit-v1", Serialize(request));
+    }
 
     public static async Task<PreviewTable> PreviewAsync(byte[] report, string id, string json) =>
         Deserialize<PreviewTable>(await RunAsync(report, "preview-grid", Serialize(new PreviewRequest { Id = id, Data = json })).ConfigureAwait(false));
@@ -100,6 +107,8 @@ internal static class EngineClient
 [DataContract]
 internal sealed class TemplateLayout
 {
+    [DataMember] public string? Revision { get; set; }
+    [DataMember] public int WriteVersion { get; set; }
     [DataMember] public TemplateArchive? LegacyArchive { get; set; }
     [DataMember] public string[] DatabaseFields { get; set; } = Array.Empty<string>();
     [DataMember] public TemplateBinding[] Bindings { get; set; } = Array.Empty<TemplateBinding>();
@@ -251,12 +260,23 @@ internal sealed class TemplateFont
 [DataContract]
 internal sealed class TemplateChanges
 {
+    // The selection belongs to the root layout, even while a subreport is active.
+    internal string? Revision { get; set; }
+    internal int WriteVersion { get; set; }
     [DataMember] public Dictionary<string, string> Labels { get; } = new(StringComparer.Ordinal);
     [DataMember] public Dictionary<string, string> Bindings { get; } = new(StringComparer.Ordinal);
     [DataMember] public Dictionary<string, TemplateBounds> Bounds { get; } = new(StringComparer.Ordinal);
     [DataMember] public Dictionary<string, GridSettings> Grids { get; } = new(StringComparer.Ordinal);
     [DataMember] public Dictionary<string, TemplateFont> Fonts { get; } = new(StringComparer.Ordinal);
     public int Count => Bindings.Count + Labels.Count + Bounds.Count + Grids.Count + Fonts.Count;
+}
+
+[DataContract]
+internal sealed class TemplateWrite
+{
+    [DataMember] public string Revision { get; set; } = "";
+    [DataMember(EmitDefaultValue = false)] public TemplateChanges? Changes { get; set; }
+    [DataMember(EmitDefaultValue = false)] public TemplateInsertion? Insert { get; set; }
 }
 
 [DataContract]

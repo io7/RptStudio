@@ -125,7 +125,7 @@ internal sealed partial class TemplateView : UserControl
         string? previousControl = preserveSelection ? selected?.Id : null;
         readOnly = isReadOnly;
         if (!preserveSelection) rowInput.Text = "{}";
-        edits = new();
+        edits = new() { Revision = layout.Revision, WriteVersion = layout.WriteVersion };
         updating = true;
         documents.Items.Clear();
         AddDocument(new TemplateSubreport { Name = "Main report", Layout = layout });

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Xunit;
 
 namespace RptStudio.Tests;
@@ -50,5 +51,76 @@ public sealed class EditorFileTests : IDisposable
         Assert.Equal(1, accepted);
         Assert.Single(File.ReadAllBytes(path));
         Assert.Single(Directory.EnumerateFiles(folder));
+    }
+
+    [Fact]
+    public void LateReplacementFailureRestoresThePreviousFileAndKeepsTheEditAvailable()
+    {
+        string target = PathFor("Invoice.rpt"), staged = PathFor("edited.tmp");
+        File.WriteAllText(target, "original");
+        File.WriteAllText(staged, "new edit");
+        Assert.Throws<IOException>(() => EditorFile.ReplaceWithBackup(staged, target, (_, path, backup) =>
+        {
+            File.Move(path, backup);
+            throw new IOException("Simulated late replacement failure.", unchecked((int)0x80070499));
+        }));
+        Assert.Equal("original", File.ReadAllText(target));
+        Assert.Equal("new edit", File.ReadAllText(staged));
+        Assert.False(File.Exists(Path.ChangeExtension(staged, ".bak")));
+    }
+
+    [Fact]
+    public void FailedRollbackKeepsBothTheExternalFileAndTheOriginalForRecovery()
+    {
+        string target = PathFor("Invoice.rpt"), staged = PathFor("edited.tmp");
+        File.WriteAllText(target, "original");
+        File.WriteAllText(staged, "new edit");
+        var error = Assert.Throws<IOException>(() => EditorFile.ReplaceWithBackup(staged, target, (_, path, backup) =>
+        {
+            File.Move(path, backup);
+            File.WriteAllText(path, "external save");
+            throw new IOException("Simulated late replacement failure.", unchecked((int)0x80070499));
+        }));
+        string recovery = Path.ChangeExtension(staged, ".bak");
+        Assert.Contains(recovery, error.Message);
+        Assert.Equal("original", File.ReadAllText(recovery));
+        Assert.Equal("external save", File.ReadAllText(target));
+        Assert.Equal("new edit", File.ReadAllText(staged));
+    }
+
+    [Fact]
+    public void WindowsDirectoryJunctionUsesTheSameRevisionAndSaveLock()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        string physical = Directory.CreateDirectory(PathFor("physical")).FullName;
+        string alias = PathFor("alias");
+        using var command = Process.Start(new ProcessStartInfo("cmd.exe")
+        {
+            Arguments = $"/d /c mklink /J \"{alias}\" \"{physical}\"",
+            UseShellExecute = false
+        })!;
+        command.WaitForExit();
+        Assert.Equal(0, command.ExitCode);
+        try
+        {
+            string path = Path.Combine(physical, "sample.rpt"), linked = Path.Combine(alias, "sample.rpt");
+            Assert.Equal(EditorFile.ResolvePath(path), EditorFile.ResolvePath(linked));
+            byte[] original = [1, 2, 3];
+            File.WriteAllBytes(path, original);
+            Assert.Equal(EditorFile.ResolvePath(path), EditorFile.ResolvePath(linked));
+            string[] targets = [path, linked];
+            int accepted = 0;
+            Parallel.For(0, targets.Length, i =>
+            {
+                try { EditorFile.Write(targets[i], [(byte)i], original); Interlocked.Increment(ref accepted); }
+                catch (IOException) { }
+            });
+            Assert.Equal(1, accepted);
+            Assert.Single(File.ReadAllBytes(path));
+            File.Delete(path);
+            Assert.Throws<IOException>(() => EditorFile.Write(linked, original, original));
+            Assert.Empty(Directory.EnumerateFiles(physical));
+        }
+        finally { Directory.Delete(alias); }
     }
 }

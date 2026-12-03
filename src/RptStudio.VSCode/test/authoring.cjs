@@ -4,7 +4,7 @@ const path = require('node:path');
 const {run} = require('../engine');
 const {until} = require('./desktop.cjs');
 
-async function testCanvas({page, palette, openFile, closeFile}, file, binding) {
+async function testCanvas({page, history, openFile, closeFile}, file, binding) {
   const initial = await run('inspect', await fs.readFile(file));
   const section = initial.sections.findIndex(s => s.canInsert);
   let view = await openFile(file);
@@ -43,9 +43,9 @@ async function testCanvas({page, palette, openFile, closeFile}, file, binding) {
     await view.getByRole('menuitem',{name:'Properties'}).click();
     assert.equal(await view.evaluate(()=>document.activeElement.id),'properties');
   }
-  await palette('Undo');
+  await history('Undo');
   await until(async()=>await view.getByRole('button',{name:'Select '+names.Field,exact:true}).count()===0,'Undo did not remove the inserted field');
-  await palette('Redo');
+  await history('Redo');
   await until(async()=>await view.locator('#properties h3').textContent()===names.Field,'Redo did not restore the selected database field');
   // Send Save to the active document after the command palette has released focus.
   // Read its bytes only after the workbench has finished the native file replacement.

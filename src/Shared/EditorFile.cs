@@ -1,15 +1,61 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
+using Microsoft.Win32.SafeHandles;
 
 namespace RptStudio;
 
 internal static class EditorFile
 {
     private const int MaxFileSize = 16 * 1024 * 1024;
+
+    // The WPF host targets .NET Framework. Ask Windows for the same final path that
+    // VS Code obtains with realpath, including directory junctions and file symlinks.
+    public static string ResolvePath(string path)
+    {
+        string full = Path.GetFullPath(path);
+        if (Environment.OSVersion.Platform != PlatformID.Win32NT) return full;
+        const uint directoryAccess = 0x02000000; // FILE_FLAG_BACKUP_SEMANTICS permits opening directories.
+        using var handle = CreateFile(full, 0, FileShare.ReadWrite | FileShare.Delete, IntPtr.Zero,
+            FileMode.Open, directoryAccess, IntPtr.Zero);
+        if (handle.IsInvalid)
+        {
+            int error = Marshal.GetLastWin32Error();
+            if (error != 2 && error != 3) return full;
+            string? parent = Path.GetDirectoryName(full);
+            return parent == null ? full : Path.Combine(ResolvePath(parent), Path.GetFileName(full));
+        }
+        var name = new StringBuilder(512);
+        uint flags = 0;
+        while (true)
+        {
+            uint length = GetFinalPathNameByHandle(handle, name, (uint)name.Capacity, flags);
+            if (length == 0)
+            {
+                int error = Marshal.GetLastWin32Error();
+                // SMB may allow access to the file but deny normalization of its parent directories.
+                if (error == 5 && flags == 0) { flags = 8; continue; } // FILE_NAME_OPENED
+                // A share or virtual disk can allow reads without supporting final-path lookup.
+                return full;
+            }
+            if (length < name.Capacity) break;
+            name.EnsureCapacity(checked((int)length + 1));
+        }
+        string result = name.ToString();
+        if (result.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) return @"\\" + result.Substring(8);
+        return result.StartsWith(@"\\?\", StringComparison.Ordinal) && result.Length > 5 && result[5] == ':'
+            ? result.Substring(4) : result;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafeFileHandle CreateFile(string path, uint access, FileShare share,
+        IntPtr security, FileMode mode, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern uint GetFinalPathNameByHandle(SafeFileHandle file, StringBuilder path, uint length, uint flags);
 
     public static byte[] Read(string name)
     {
@@ -26,7 +72,7 @@ internal static class EditorFile
 
     public static void Write(string destination, byte[] content, byte[]? expected)
     {
-        destination = Path.GetFullPath(destination);
+        destination = ResolvePath(destination);
         var stagingId = Guid.NewGuid();
         string temporary = StagingPath(destination, stagingId);
         try
@@ -49,9 +95,9 @@ internal static class EditorFile
     // together even when the staged reports were prepared by different processes.
     public static void Commit(string destination, Guid stagingId, byte[]? expectedHash)
     {
-        destination = Path.GetFullPath(destination);
         if (expectedHash != null && expectedHash.Length != 32) throw new ArgumentException("Invalid report revision.");
-        string staged = StagingPath(destination, stagingId);
+        string staged = StagingPath(Path.GetFullPath(destination), stagingId);
+        destination = ResolvePath(destination);
         using var sha = SHA256.Create();
         var key = sha.ComputeHash(Encoding.UTF8.GetBytes(destination.ToUpperInvariant()));
         using var mutex = new Mutex(false, "RptStudio.Save." + BitConverter.ToString(key).Replace("-", ""));
@@ -67,10 +113,34 @@ internal static class EditorFile
             using var guard = new FileStream(destination, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
             if (expectedHash != null && (guard.Length > MaxFileSize || !sha.ComputeHash(guard).SequenceEqual(expectedHash)))
                 throw Changed();
-            File.Replace(staged, destination, null);
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT)
+                ReplaceWithBackup(staged, destination, File.Replace);
+            else File.Replace(staged, destination, null);
         }
         catch (FileNotFoundException) when (expectedHash != null) { throw Changed(); }
         finally { mutex.ReleaseMutex(); }
+    }
+
+    // ReplaceFileW can move the old file before reporting an error. A named backup
+    // keeps that revision reachable even if another writer takes the destination.
+    internal static void ReplaceWithBackup(string staged, string destination, Action<string, string, string> replace)
+    {
+        string backup = Path.ChangeExtension(staged, ".bak");
+        try { replace(staged, destination, backup); }
+        catch (IOException failure) when ((failure.HResult & 0xffff) == 1177 || File.Exists(backup))
+        {
+            try { File.Move(backup, destination); }
+            catch (Exception restore) when (restore is IOException or UnauthorizedAccessException)
+            {
+                throw new IOException($"Could not restore the original report. Its recovery path is '{backup}'.",
+                    new AggregateException(failure, restore));
+            }
+            throw;
+        }
+        // The new revision is already committed. A cleanup failure must not mark the save as failed.
+        try { File.Delete(backup); }
+        catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException)
+        { System.Diagnostics.Debug.WriteLine(cleanup.Message); }
     }
 
     private static IOException Changed() =>

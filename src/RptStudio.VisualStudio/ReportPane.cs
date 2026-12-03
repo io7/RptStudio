@@ -14,6 +14,7 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
     private readonly IServiceProvider site;
     private readonly TemplateView surface;
     private string moniker = "";
+    private string sourcePath = "";
     private byte[] original = Array.Empty<byte>();
     // Structural edits change record ordinals. Subsequent edits address the inspected working revision.
     private byte[]? staged;
@@ -83,8 +84,7 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
             var edits = surface.Changes();
             var inserted = ThreadHelper.JoinableTaskFactory.Run(async () =>
             {
-                var input = edits.Count == 0 ? revision : await EngineClient.SaveAsync(revision, edits).ConfigureAwait(false);
-                var bytes = await EngineClient.InsertAsync(input, insertion).ConfigureAwait(false);
+                var bytes = await EngineClient.SaveAsync(revision, edits, insertion).ConfigureAwait(false);
                 return (bytes, layout: await EngineClient.InspectAsync(bytes).ConfigureAwait(false));
             });
             staged = inserted.bytes;
@@ -102,13 +102,15 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
             string path = Path.GetFullPath(string.IsNullOrEmpty(name) ? moniker : name);
             var result = ThreadHelper.JoinableTaskFactory.Run(async () =>
             {
-                var bytes = await Task.Run(() => EditorFile.Read(path)).ConfigureAwait(false);
+                string resolved = await Task.Run(() => EditorFile.ResolvePath(path)).ConfigureAwait(false);
+                var bytes = await Task.Run(() => EditorFile.Read(resolved)).ConfigureAwait(false);
                 var layout = await EngineClient.InspectAsync(bytes).ConfigureAwait(false);
-                return (bytes, layout);
+                return (bytes, layout, resolved);
             });
             staged = null;
             surface.ShowLayout(result.layout, readOnly != 0);
             moniker = path;
+            sourcePath = result.resolved;
             original = result.bytes;
             openedReadOnly = readOnly != 0;
             NotifyDirty(false);
@@ -122,28 +124,31 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
         {
             if (format != 0 || original.Length == 0) throw new InvalidOperationException("No report is open.");
             string target = Path.GetFullPath(string.IsNullOrEmpty(name) ? moniker : name);
-            bool sameFile = string.Equals(moniker, target, StringComparison.OrdinalIgnoreCase);
-            if (sameFile && openedReadOnly) throw new UnauthorizedAccessException("Use Save As to write a read-only report to a new file.");
             var edits = surface.Changes();
             var before = original;
             var revision = Working;
             var saved = ThreadHelper.JoinableTaskFactory.Run(async () =>
             {
+                string resolved = await Task.Run(() => EditorFile.ResolvePath(target)).ConfigureAwait(false);
+                bool sameFile = string.Equals(moniker, target, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(sourcePath, resolved, StringComparison.OrdinalIgnoreCase);
+                if (sameFile && openedReadOnly) throw new UnauthorizedAccessException("Use Save As to write a read-only report to a new file.");
                 var bytes = edits.Count == 0 ? revision : await EngineClient.SaveAsync(revision, edits).ConfigureAwait(false);
                 var layout = edits.Count == 0 ? null : await EngineClient.InspectAsync(bytes).ConfigureAwait(false);
-                await Task.Run(() => EditorFile.Write(target, bytes, sameFile ? before : null)).ConfigureAwait(false);
-                return (bytes, layout);
+                await Task.Run(() => EditorFile.Write(resolved, bytes, sameFile ? before : null)).ConfigureAwait(false);
+                return (bytes, layout, sameFile, resolved);
             });
-            if (sameFile || remember != 0)
+            if (saved.sameFile || remember != 0)
             {
                 moniker = target;
+                sourcePath = saved.resolved;
                 original = saved.bytes;
                 staged = null;
                 openedReadOnly = false;
                 if (saved.layout != null) surface.ShowLayout(saved.layout, false, preserveSelection: true);
                 else { surface.MarkWritable(); NotifyDirty(false); }
             }
-        });
+        }, surface.ShowError);
     }
 
     public int SaveDocData(VSSAVEFLAGS flags, out string? newName, out int canceled)
@@ -179,7 +184,16 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
     public int LoadDocData(string name) { ThreadHelper.ThrowIfNotOnUIThread(); return Load(name, 0, 0); }
     public int ReloadDocData(uint flags) { ThreadHelper.ThrowIfNotOnUIThread(); return Load(moniker, 0, openedReadOnly ? 1 : 0); }
     public int OnRegisterDocData(uint docCookie, IVsHierarchy hierarchy, uint item) { cookie = docCookie; return VSConstants.S_OK; }
-    public int RenameDocData(uint flags, IVsHierarchy hierarchy, uint item, string newName) { moniker = Path.GetFullPath(newName); return VSConstants.S_OK; }
+    public int RenameDocData(uint flags, IVsHierarchy hierarchy, uint item, string newName)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        return RunOperation(() =>
+        {
+            string path = Path.GetFullPath(newName);
+            sourcePath = EditorFile.ResolvePath(path);
+            moniker = path;
+        });
+    }
     public int SaveCompleted(string name) => VSConstants.S_OK;
     public int InitNew(uint format) => VSConstants.E_NOTIMPL;
     public int SetUntitledDocPath(string name) => VSConstants.E_NOTIMPL;
