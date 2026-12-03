@@ -1,6 +1,6 @@
 # Third-party notices
 
-Print preview uses [Majorsilence.Crystal.RptEngine 0.5.0](https://github.com/majorsilence/majorsilence.crystal/tree/v0.5.0), Majorsilence Reporting and [PdfPig.Rendering.Skia](https://github.com/BobLd/PdfPig.Rendering.Skia) for pagination, export and page display. Both editor packages include the [printing dependency licenses and notices](src/RptStudio.Printing/THIRD-PARTY-LICENSES.txt) as `Engine/PRINTING-LICENSES.txt`. These include the font notices from Majorsilence.Forms.Drawing.Common.
+Print preview uses [Majorsilence.Crystal.RptEngine 0.5.0](https://github.com/majorsilence/majorsilence.crystal/tree/v0.5.0), Majorsilence Reporting and [PdfPig.Rendering.Skia](https://github.com/BobLd/PdfPig.Rendering.Skia) for pagination, export and page display. Both editor packages include the [printing dependency licenses and notices](src/RptStudio.Printing/PRINTING-LICENSES.txt) as `Engine/PRINTING-LICENSES.txt`. These include the font notices from Majorsilence.Forms.Drawing.Common.
 
 The report reader uses [Majorsilence.Crystal.Parser and Model 0.5.0](https://github.com/majorsilence/majorsilence.crystal/tree/3f5598d5326f9ed49ba67c4a4f67a217fe9700e7). RptStudio uses the MIT option of the upstream license. The Contents and QESession stream codecs follow the format documented in the upstream implementation. Copyright (c) 2026 Peter Gill.
 

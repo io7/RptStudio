@@ -15,4 +15,4 @@ for (const name of ['LICENSE', 'THIRD-PARTY-NOTICES.md']) fs.copyFileSync(path.j
 execFileSync('dotnet', ['publish', path.join(root, 'src/RptStudio.EditorHost'), '-c', 'Release',
   '--self-contained', 'false', '-p:UseAppHost=false', '-p:DebugType=None', '-o', path.join(dir, 'engine')], {stdio: 'inherit'});
 fs.copyFileSync(path.join(root, 'src/RptStudio.Formulas/THIRD-PARTY-LICENSES.txt'), path.join(dir, 'engine/THIRD-PARTY-LICENSES.txt'));
-fs.copyFileSync(path.join(root, 'src/RptStudio.Printing/THIRD-PARTY-LICENSES.txt'), path.join(dir, 'engine/PRINTING-LICENSES.txt'));
+fs.copyFileSync(path.join(root, 'src/RptStudio.Printing/PRINTING-LICENSES.txt'), path.join(dir, 'engine/PRINTING-LICENSES.txt'));
