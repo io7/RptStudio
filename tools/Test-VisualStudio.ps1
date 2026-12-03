@@ -336,6 +336,8 @@ EndGlobal
     Write-Host "Verified Visual Studio $($ide.Version) saved and reopened the gallery and evaluated both product-catalog rows."
     Close-Report $catalog
     . "$PSScriptRoot/Test-PrintPreview.ps1"
+    . "$PSScriptRoot/Test-FormulaGroup.ps1"
+    Test-FormulaGroup "$root/tests/fixtures/meridian/TransitTime.rpt" "$root/tests/fixtures/meridian/TransitShipments.json"
     Test-PrintPreview "$root/tests/fixtures/ComponentGallery.rpt" "$root/tests/fixtures/PrintPreview.json"
     $aging = Join-Path $temp 'InvoiceAging.rpt'
     Copy-Item "$root/tests/fixtures/meridian/InvoiceAging.rpt" $aging

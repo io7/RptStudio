@@ -1,0 +1,7 @@
+{
+  "rows": [
+    { "shipment.shipment_id": 1, "shipment.actual_pickup": "2025-10-01T06:00:00", "shipment.actual_delivery": "2025-10-03T12:00:00", "shipment.weight_kg": 5, "shipment.freight_cost": 7, "shipment.volume_m3": 3 },
+    { "shipment.shipment_id": 2, "shipment.actual_pickup": "2025-10-01T06:00:00", "shipment.actual_delivery": "2025-10-06T06:00:00", "shipment.weight_kg": 11, "shipment.freight_cost": -13, "shipment.volume_m3": 7 },
+    { "shipment.shipment_id": 3, "shipment.actual_pickup": "2025-10-03T12:00:00", "shipment.actual_delivery": "2025-10-01T06:00:00", "shipment.weight_kg": 6, "shipment.freight_cost": -8, "shipment.volume_m3": 4 }
+  ]
+}

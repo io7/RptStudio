@@ -9,12 +9,13 @@ using RptStudio.Core;
 
 namespace RptStudio.Printing;
 
-internal static class PrintGridFormulas
+internal static class PrintRecordFormulas
 {
     private static IEnumerable<string> Fields(CrossTabObject grid) =>
         grid.RowGroupFields.Concat(grid.ColumnGroupFields).Concat(grid.Cells.Select(c => c.FieldName)).Where(f => f.StartsWith('@'));
 
     internal static bool HasFormulas(ReportDefinition report) =>
+        report.Groups.Any(g => g.FieldName.StartsWith('@')) ||
         report.Sections.SelectMany(s => s.Objects).Any(o => o is CrossTabObject grid && Fields(grid).Any()
             || o is SubreportObject { Report: { } child } && HasFormulas(child));
 
@@ -23,13 +24,21 @@ internal static class PrintGridFormulas
     {
         long remaining = 2_000_000 - data.SubreportData.Values.Append(data.Data).OfType<DataTable>().Distinct()
             .Sum(t => (long)t.Rows.Count * Math.Max(1, t.Columns.Count));
+        var visited = new HashSet<(ReportDefinition Report, DataTable? Rows)>();
         Visit(report, layout, "", data.Data);
 
         void Visit(ReportDefinition definition, ReportLayout scope, string path, DataTable? table)
         {
+            if (!visited.Add((definition, table))) return;
             var objects = definition.Sections.SelectMany(s => s.Objects);
             var grids = objects.OfType<CrossTabObject>().ToArray();
-            var fields = grids.SelectMany(Fields).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            var groupKeys = definition.Groups.Select(g => g.FieldName).Where(f => f.StartsWith('@'))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var groupFormulas = table is { Rows.Count: > 0 } && !definition.ConvertDatabaseNulls && groupKeys.Count > 0
+                ? definition.Fields.OfType<FormulaField>().Where(f => groupKeys.Contains("@" + f.Name) &&
+                    scope.Formulas.ContainsKey(f.Name) && CrystalExpressions.IsNumericRecordGroup(f)).ToArray() : [];
+            var fields = grids.SelectMany(Fields).Concat(groupFormulas.Select(f => "@" + f.Name))
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             if (table != null && fields.Length > 0)
             {
                 remaining -= (long)fields.Length * table.Rows.Count;
@@ -45,7 +54,7 @@ internal static class PrintGridFormulas
                 }
                 var records = table.Rows.Cast<DataRow>();
                 var projected = RecordFormulas.Project(records.Select(Inputs), scope, fields, reportDate);
-                Bind(definition, grids, table, fields, records.Zip(projected));
+                Bind(definition, grids, groupFormulas, table, fields, records.Zip(projected));
             }
             foreach (var sub in objects.OfType<SubreportObject>())
             {
@@ -58,9 +67,8 @@ internal static class PrintGridFormulas
         }
     }
 
-    // The converter reads matrix cells through RDL dataset fields. Give each
-    // calculated value a distinct field in this render's model and dataset.
-    private static void Bind(ReportDefinition report, CrossTabObject[] grids, DataTable table, string[] fields,
+    // Give the converter a typed field for each calculated value in this render.
+    private static void Bind(ReportDefinition report, CrossTabObject[] grids, FormulaField[] groupFormulas, DataTable table, string[] fields,
         IEnumerable<(DataRow Row, JsonElement Values)> rows)
     {
         var columns = new Dictionary<string, DataColumn>(StringComparer.OrdinalIgnoreCase);
@@ -70,7 +78,7 @@ internal static class PrintGridFormulas
         foreach (string field in fields)
         {
             string name;
-            do { name = "RptStudioGridValue" + (++next).ToString(CultureInfo.InvariantCulture); } while (!used.Add(name));
+            do { name = "RptStudioRecordValue" + (++next).ToString(CultureInfo.InvariantCulture); } while (!used.Add(name));
             var definition = report.Fields.OfType<FormulaField>().FirstOrDefault(f => f.Name.TrimStart('@').Equals(field[1..], StringComparison.OrdinalIgnoreCase));
             string type = definition?.ResultType ?? "String";
             var column = table.Columns.Add(name, type switch {
@@ -89,9 +97,13 @@ internal static class PrintGridFormulas
                     JsonValueKind.Number when value.TryGetDecimal(out var number) => number,
                     JsonValueKind.True or JsonValueKind.False => value.GetBoolean(),
                     JsonValueKind.String => value.GetString()!,
-                    _ => throw new ArgumentException($"Cross-tab formula '{field}' must return a scalar value.") };
+                    _ => throw new ArgumentException($"Report formula '{field}' must return a scalar value.") };
             }
         }
+        // Retain the native group, sorting options, placements and summary scopes.
+        // Only this render's copy of the formula reads the calculated database field.
+        foreach (var formula in groupFormulas)
+            formula.FormulaText = "{" + columns["@" + formula.Name].ColumnName + "}";
         foreach (var grid in grids)
         {
             for (int i = 0; i < grid.RowGroupFields.Count; i++) grid.RowGroupFields[i] = Name(grid.RowGroupFields[i]);

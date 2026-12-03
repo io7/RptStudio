@@ -9,8 +9,6 @@ namespace RptStudio.Printing;
 
 internal static class PrintParameters
 {
-    private static readonly Lazy<LanguageData> Language = new(() => new LanguageData(new CrystalFormulaGrammar()));
-
     internal static IReadOnlyList<RangePrompt> Apply(ReportDefinition report, RuntimeOverrides overrides,
         Dictionary<string, List<ParameterInterval>> ranges, JsonElement data, JsonElement edits = default)
     {
@@ -73,7 +71,7 @@ internal static class PrintParameters
         IReadOnlyDictionary<string, List<ParameterInterval>> ranges, Action<string>? requireParameter = null)
     {
         if (!ranges.Keys.Any(n => formula.Contains("{?" + n + "}", StringComparison.OrdinalIgnoreCase))) return formula;
-        var tree = new Parser(Language.Value).Parse(formula);
+        var tree = CrystalExpressions.Parse(formula);
         if (tree.Root == null || tree.HasErrors()) throw new ArgumentException("The formula using a range could not be parsed.");
         if (requireParameter != null)
             foreach (var token in tree.Tokens.Where(t => t.Terminal.Name == CrystalFormulaGrammar.FieldRefTerm && t.Text.StartsWith("{?", StringComparison.Ordinal)))
