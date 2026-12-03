@@ -238,6 +238,18 @@ EndGlobal
     $copy = Join-Path $temp 'Copy.rpt'
     $label.SetValue('Saved as a copy')
     Wait-For { $ide.ActiveDocument.Saved -eq $false } 'dirty report before Save As' | Out-Null
+    # A reader can deny atomic file replacement. VS must keep the edit available for Save As.
+    $selection = Editor-Control 'RptStudioSelection'
+    $beforeFailure = $selection.Current.Name
+    $guard = [IO.File]::Open($report, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    try {
+        try { $null = $ide.ActiveDocument.Save() } catch { Write-Host 'Visual Studio reported the rejected save.' }
+        Wait-For { $selection.Current.Name -and $selection.Current.Name -cne $beforeFailure } 'save error in the inspector' | Out-Null
+        if ($ide.ActiveDocument.Saved -or $label.Current.Value -cne 'Saved as a copy') {
+            throw 'A failed native save cleared the pending heading.'
+        }
+        Assert-PersistedHeading $report 'Edited in Visual Studio'
+    } finally { $guard.Dispose() }
     $ide.ActiveDocument.Save($copy)
     Wait-For { Test-Path $copy } 'Save As copy' | Out-Null
     Close-Report $copy

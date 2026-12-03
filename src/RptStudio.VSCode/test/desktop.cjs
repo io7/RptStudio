@@ -65,9 +65,14 @@ async function withWorkbench(input, check, fixtures = []) {
       const prompts = (await page.locator('body').innerText()).split('\n').filter(s=>/trust|binary|open with|extension|editor|welcome|error|publish|reload|report/i.test(s)).slice(-28);
       throw new Error(err.message+' '+JSON.stringify({views,prompts}));
     });
+    const history = async command => {
+      const modifier = process.platform === 'darwin' ? 'Meta' : 'Control';
+      const shortcut = command === 'Undo' ? modifier+'+z' : process.platform === 'win32' ? 'Control+y' : modifier+'+Shift+z';
+      await page.getByRole('tab', {selected:true}).last().press(shortcut);
+    };
     const palette = async command => {
       await page.keyboard.press('F1');
-      const input = page.locator('.quick-input-widget input').first();
+      const input = page.locator('.quick-input-widget:visible input').first();
       await input.fill('>'+command);
       const choice = page.locator('.quick-input-widget:visible .monaco-list-row').filter({
         has: page.getByText(command, {exact:true})
@@ -87,7 +92,7 @@ async function withWorkbench(input, check, fixtures = []) {
     };
     await page.locator('.monaco-workbench').waitFor();
     await openFile(report);
-    await check({page,editor,palette,report,dir,openFile,closeFile});
+    await check({page,editor,palette,history,report,dir,openFile,closeFile});
   } finally {
     if(child && child.exitCode === null) {
       child.kill(); await Promise.race([new Promise(r=>child.once('exit',r)),delay(4000)]);
@@ -100,7 +105,7 @@ async function withWorkbench(input, check, fixtures = []) {
 async function smoke(afterSave, fixtures = []) {
   const sample = path.join(root,'samples','ReportCustomer.rpt');
   await withWorkbench(sample, async session => {
-    const {page,editor,palette,report,openFile,closeFile} = session;
+    const {page,editor,history,report,openFile,closeFile} = session;
     let view = await editor(path.basename(report));
     const caption = view.getByLabel('Label text');
     assert.equal(await caption.inputValue(),'Customers List');
@@ -110,9 +115,9 @@ async function smoke(afterSave, fixtures = []) {
     await page.keyboard.press(mod+'+s');
     const readHeading = async file => (await run('inspect',await fs.readFile(file))).sections.flatMap(s=>s.objects).find(o=>o.name==='Text1').text;
     await until(async()=>await readHeading(report)==='Edited in VS Code','Ctrl+S did not save the binary template');
-    await palette('Undo');
+    await history('Undo');
     await until(async()=>await caption.inputValue()==='Customers List','Workbench undo did not restore the original caption');
-    await palette('Redo');
+    await history('Redo');
     await until(async()=>await caption.inputValue()==='Edited in VS Code','Workbench redo did not restore the edit');
     await closeFile(report);
     view=await openFile(report);
