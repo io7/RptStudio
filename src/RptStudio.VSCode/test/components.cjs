@@ -108,7 +108,9 @@ async function exercise(session) {
   assert.equal(await view.getByLabel('Label text').inputValue(), 'Revised heading');
   await select('Cross-tab','Pivot');
   assert.equal(await view.getByLabel('Row totals').isChecked(), false);
-  view = await openFile(path.join(workspace, 'ProductCatalog.rpt'));
+  await closeFile(report);
+  const productCatalog = path.join(workspace,'ProductCatalog.rpt');
+  view = await openFile(productCatalog);
   const warning = view.locator('#sheet .item[title^="Text9 ·"]');
   for (const [value, visible] of [['1',true], ['0',false]]) {
     await view.locator('#row-preview').click();
@@ -121,7 +123,8 @@ async function exercise(session) {
   }
   await view.locator('#design').click();
   assert.equal(await warning.isVisible(), true);
-  view = await testCanvas(session,path.join(workspace, 'ProductCatalog.rpt'),'product.hs_code');
+  view = await testCanvas(session,productCatalog,'product.hs_code');
+  await closeFile(productCatalog);
   const aging = path.join(workspace, 'InvoiceAging.rpt');
   view = await openFile(aging);
   await select('Cross-tab','CrossTab1');
@@ -163,14 +166,17 @@ async function exercise(session) {
   await until(async()=>(await fs.stat(output)).size > 1000, 'Aging PDF was not exported');
   assert.equal((await run('print-page',await fs.readFile(output),1)).text,text);
   await dialog.getByRole('button',{name:'Return to design'}).press('Enter');
+  await closeFile(aging);
   console.log('The reopened invoice grid and exported PDF both calculated the stored aging formula from raw invoices.');
-  view = await openFile(path.join(workspace, 'BasicSyntax.rpt'));
+  const basic = path.join(workspace,'BasicSyntax.rpt');
+  view = await openFile(basic);
   await view.locator('#row-preview').click();
   await view.getByLabel('JSON row').fill('{"customer.tier":"Strategic","customer.credit_limit":90000}');
   await view.getByRole('button', {name:'Calculate row'}).click();
   await view.getByRole('dialog').waitFor({state:'detached'});
   assert.equal(await view.locator('#sheet .item[title^="DetBasicCreditBand ·"]').textContent(), 'Medium');
   assert.equal(await view.locator('#sheet .item[title^="DetBasicTierLabel ·"]').textContent(), 'Top tier');
+  await closeFile(basic);
   view = await openFile(path.join(workspace, 'LegacyArchive.rpt'));
   assert.match(await view.locator('#summary').innerText(), /Read-only/);
   assert.match(await view.locator('#tree').innerText(), /RDCrossTabObject/);
