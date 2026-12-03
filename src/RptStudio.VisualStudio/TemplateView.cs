@@ -50,12 +50,14 @@ internal sealed partial class TemplateView : UserControl
         ((documents.SelectedItem as TemplateSubreport)?.Id ?? "", selected?.Id, selectedGroup?.Id);
 
     public TemplateView(Func<bool> canEdit, Action<bool> dirtyChanged, Func<string, string, Task<PreviewTable>> previewGrid,
-        Func<string, string, Task<TemplateRow>> previewRow, Func<string, string, Task<string>> checkSuppress, Action<TemplateInsertion> insertControl, Action<TemplateNewGroup> insertGroup,
+        Func<string, string, Task<TemplateRow>> previewRow, Func<string, string, Task<string>> checkSuppress,
+        Func<string, string, Task<string>> checkFormat, Action<TemplateInsertion> insertControl, Action<TemplateNewGroup> insertGroup,
         Func<string, Dictionary<string, PrintInterval[]>, Task<PrintSnapshot>> print, Func<string> reportPath)
     {
         this.previewGrid = previewGrid;
         this.previewRow = previewRow;
         this.checkSuppress = checkSuppress;
+        this.checkFormat = checkFormat;
         this.canEdit = canEdit;
         this.dirtyChanged = dirtyChanged;
         this.insertControl = insertControl;
@@ -93,7 +95,10 @@ internal sealed partial class TemplateView : UserControl
         tree.SelectedItemChanged += (_, e) =>
         {
             var tag = (e.NewValue as TreeViewItem)?.Tag;
-            Select(tag as TemplateObject, tag as TemplateGroup);
+            var grp = tag as TemplateGroup;
+            TemplateSection? sec = tag is int idx && idx >= 0 && idx < current.Sections.Length ? current.Sections[idx]
+                : grp != null && grp.HeaderSection >= 0 && grp.HeaderSection < current.Sections.Length ? current.Sections[grp.HeaderSection] : null;
+            Select(tag as TemplateObject, grp, sec);
         };
         outline.Children.Add(tree);
         grid.Children.Add(outline);
@@ -218,6 +223,7 @@ internal sealed partial class TemplateView : UserControl
             var section = layout.Sections[i];
             bool hidden = row?.Sections[i].Hidden == true;
             nodes[i] = new TreeViewItem { Header = section.Name, IsExpanded = true, Tag = i };
+            if (!string.IsNullOrEmpty(section.Id)) AutomationProperties.SetAutomationId(nodes[i], "RptStudioSection" + section.Id);
             tree.Items.Add(nodes[i]);
             paper.Children.Add(new TextBlock
             {
@@ -231,10 +237,12 @@ internal sealed partial class TemplateView : UserControl
                 var box = Bounds(obj);
                 height = Math.Max(height, box.Top + (obj.Stroke?.EndSection > i ? 0d : box.Height));
             }
-            bands[i] = new SectionCanvas(this) { ClipToBounds = true, Background = Brushes.Transparent, Tag = i,
+            string? bandColor = row?.Sections[i].Background ?? section.BackColor;
+            bands[i] = new SectionCanvas(this) { ClipToBounds = true, Background = ColorBrush(bandColor) ?? Brushes.Transparent, Tag = i,
                 Height = Math.Max(14, Math.Min(6000, height / 15d)) };
             AutomationProperties.SetName(bands[i], section.Name);
             AutomationProperties.SetAutomationId(bands[i], "RptStudioBand" + i.ToString(CultureInfo.InvariantCulture));
+            if (row?.Sections[i].Background is { Length: > 0 } evalBg) AutomationProperties.SetItemStatus(bands[i], "Background " + evalBg);
             bands[i].PreviewMouseLeftButtonDown += PlaceControl;
             bands[i].Visibility = hidden ? Visibility.Collapsed : Visibility.Visible;
             starts[i+1] = starts[i] + (hidden ? 0 : bands[i].Height);
@@ -291,15 +299,23 @@ internal sealed partial class TemplateView : UserControl
     {
         var node = new TreeViewItem { Tag = obj, Header = ObjectTitle(obj, TextOf(obj)), ToolTip = obj.Name };
         if (obj.Id.Length > 0) AutomationProperties.SetAutomationId(node, "RptStudioObject" + obj.Id);
-        if (row != null) AutomationProperties.SetItemStatus(node, row.Hidden || bands[index].Visibility != Visibility.Visible
-            ? "Suppressed in row preview" : "Visible in row preview");
+        if (row != null)
+        {
+            string status = row.Hidden || bands[index].Visibility != Visibility.Visible
+                ? "Suppressed in row preview" : "Visible in row preview";
+            if (!string.IsNullOrEmpty(row.Color)) status += " · Color " + row.Color;
+            if (!string.IsNullOrEmpty(row.Background)) status += " · Background " + row.Background;
+            if (row.Bold.HasValue) status += row.Bold.Value ? " · Bold" : " · Regular";
+            if (row.Italic.HasValue) status += row.Italic.Value ? " · Italic" : "";
+            AutomationProperties.SetItemStatus(node, status);
+        }
         section.Items.Add(node);
         var text = new TextBlock
         {
-            Text = row?.Text ?? TextOf(obj), Foreground = ColorBrush(obj.Color) ?? Brushes.Black,
-            Background = ColorBrush(obj.Background), FontSize = Math.Max(1, Math.Min(400, obj.FontSize ?? 10)) * 96d / 72,
-            FontWeight = obj.Bold ? FontWeights.Bold : FontWeights.Normal,
-            FontStyle = obj.Italic ? FontStyles.Italic : FontStyles.Normal,
+            Text = row?.Text ?? TextOf(obj), Foreground = ColorBrush(row?.Color ?? obj.Color) ?? Brushes.Black,
+            Background = ColorBrush(row?.Background ?? obj.Background), FontSize = Math.Max(1, Math.Min(400, obj.FontSize ?? 10)) * 96d / 72,
+            FontWeight = (row?.Bold ?? obj.Bold) ? FontWeights.Bold : FontWeights.Normal,
+            FontStyle = (row?.Italic ?? obj.Italic) ? FontStyles.Italic : FontStyles.Normal,
             TextDecorations = obj.Underline ? TextDecorations.Underline : null,
             TextAlignment = obj.Alignment switch { "Center" => TextAlignment.Center, "Right" => TextAlignment.Right, _ => TextAlignment.Left },
             TextWrapping = obj.Text.Contains("\n") ? TextWrapping.Wrap : TextWrapping.NoWrap
@@ -310,8 +326,8 @@ internal sealed partial class TemplateView : UserControl
         {
             if (InstalledFonts.TryGetValue(font.Family, out var face)) text.FontFamily = face;
             text.FontSize = Math.Max(1, Math.Min(400, font.Size)) * 96d / 72;
-            text.FontWeight = font.Bold ? FontWeights.Bold : FontWeights.Normal;
-            text.FontStyle = font.Italic ? FontStyles.Italic : FontStyles.Normal;
+            text.FontWeight = (row?.Bold ?? font.Bold) ? FontWeights.Bold : FontWeights.Normal;
+            text.FontStyle = (row?.Italic ?? font.Italic) ? FontStyles.Italic : FontStyles.Normal;
             var decorations = new TextDecorationCollection();
             if (font.Underline) decorations.Add(TextDecorations.Underline);
             if (font.Strikeout) decorations.Add(TextDecorations.Strikethrough);
@@ -403,7 +419,7 @@ internal sealed partial class TemplateView : UserControl
         (obj.Kind == "Text" || obj.Kind == "Field heading" || obj.Name.Length == 0) && !string.IsNullOrWhiteSpace(value) ? value :
         obj.Name.Length > 0 ? obj.Name : obj.Kind;
 
-    private void Select(TemplateObject? obj, TemplateGroup? group = null)
+    private void Select(TemplateObject? obj, TemplateGroup? group = null, TemplateSection? section = null)
     {
         if (selected != null && visuals.TryGetValue(selected, out var previous))
         {
@@ -412,6 +428,7 @@ internal sealed partial class TemplateView : UserControl
         }
         selected = obj;
         selectedGroup = group;
+        selectedSection = section;
         updating = true;
         label.IsUndoEnabled = false;
         label.IsReadOnly = obj == null || !obj.Editable || readOnly;
@@ -420,15 +437,19 @@ internal sealed partial class TemplateView : UserControl
         caption.Content = "_" + labelName;
         AutomationProperties.SetName(label, labelName);
         label.IsUndoEnabled = true;
-        description.Text = obj == null ? "Select a report object." :
-            (obj.Name.Length == 0 ? obj.Kind : obj.Name + " · " + obj.Kind)
-            + (string.IsNullOrEmpty(obj.Binding) ? "" : "\n" + obj.Binding)
-            + (string.IsNullOrEmpty(obj.Detail) ? "" : "\n" + obj.Detail);
+        description.Text = obj != null
+            ? (obj.Name.Length == 0 ? obj.Kind : obj.Name + " · " + obj.Kind)
+                + (string.IsNullOrEmpty(obj.Binding) ? "" : "\n" + obj.Binding)
+                + (string.IsNullOrEmpty(obj.Detail) ? "" : "\n" + obj.Detail)
+            : section != null ? section.Name : "Select a report object.";
         string? activeSuppress = ActiveSuppressFormula(obj);
         if (!string.IsNullOrEmpty(activeSuppress))
             description.Text += "\nSuppress when" + (obj!.SuppressSyntax != null ? " (" + obj.SuppressSyntax + ")" : "") + ": " + activeSuppress;
         UpdateInspector(obj);
         ShowGroup(group);
+        ShowFormatRules(obj, section);
+        foreach (var rule in ActiveFormatRules(obj, section))
+            description.Text += "\n" + rule.Label + " (" + rule.Syntax + "): " + ActiveFormatFormula(rule);
         updating = false;
         if (obj != null)
         {
@@ -457,7 +478,7 @@ internal sealed partial class TemplateView : UserControl
     {
         readOnly = false;
         UpdateToolbar(current);
-        Select(selected, selectedGroup);
+        Select(selected, selectedGroup, selectedSection);
     }
 
     public void ShowError(string message) { description.Text = message; properties.IsExpanded = true; }

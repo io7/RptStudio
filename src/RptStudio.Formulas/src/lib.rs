@@ -259,7 +259,11 @@ fn evaluate_row(
         row.current = rule.current.as_deref();
         let evaluated = evaluate(&rule.formula, &row);
         let answer = match (evaluated, row.error.take()) {
-            (_, Some(error)) | (Err(error), None) => json!({"error": error}),
+            (_, Some(error)) => json!({"error": error}),
+            (Err(error), None) if error.eq_ignore_ascii_case("unsupported: defaultattribute") => {
+                json!({"value": null, "default": true})
+            }
+            (Err(error), None) => json!({"error": error}),
             (Ok(v), None) => json!({"value": result(v)}),
         };
         results.insert(&rule.id, answer);

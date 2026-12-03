@@ -13,6 +13,7 @@ const {testWideShape} = require('./wide-shape.cjs');
 const {testGroupDrawings} = require('./group-drawings.cjs');
 const {testEmbeddedGroupDrawings} = require('./embedded-group-drawings.cjs');
 const {testSuppressionFormulas} = require('./suppression-formulas.cjs');
+const {testConditionalFormats} = require('./conditional-formats.cjs');
 
 const fixtures = ['RangeCustomers.rpt','RangeCustomers.json','PrintPreview.json','LinkedProducts.json',
   'LinkedSubreport.rpt','LinkedSubreport.json','SubreportNames.rpt',
@@ -20,6 +21,7 @@ const fixtures = ['RangeCustomers.rpt','RangeCustomers.json','PrintPreview.json'
   'meridian/TransitTime.rpt','meridian/TransitShipments.json','meridian/CustomerGroups.json','meridian/GroupDrawings.rpt',
   'meridian/EmbeddedGroupDrawings.rpt','meridian/EmbeddedGroupDrawings.json',
   'meridian/SuppressionDialects.rpt','meridian/SuppressionDialects.json',
+  'meridian/ConditionalFormatDialects.rpt','meridian/CarrierScorecard.json',
   'meridian/InvoiceAging.rpt','meridian/AgingInvoices.json']
   .map(name=>path.resolve(__dirname, '../../../tests/fixtures',name));
 const families = ['Bar', 'Line', 'Area', 'Pie', 'Doughnut', '3D riser', '3D surface', 'Scatter', 'Radar',
@@ -32,6 +34,7 @@ async function exercise(session) {
   await testSubreportNames(session,path.join(workspace,'SubreportNames.rpt'),path.join(workspace,'LinkedSubreport.json'));
   await testEmbeddedGroupDrawings(session,path.join(workspace,'EmbeddedGroupDrawings.rpt'),path.join(workspace,'EmbeddedGroupDrawings.json'));
   await testSuppressionFormulas(session,path.join(workspace,'SuppressionDialects.rpt'),path.join(workspace,'SuppressionDialects.json'));
+  await testConditionalFormats(session,path.join(workspace,'ConditionalFormatDialects.rpt'),path.join(workspace,'CarrierScorecard.json'));
   await testGroupDrawings(session,path.join(workspace,'GroupDrawings.rpt'));
   await testWideShape(session,path.join(workspace,'WideShape.rpt'));
   await testInsertGroup(session,workspace);

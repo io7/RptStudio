@@ -36,6 +36,8 @@ internal static class EngineClient
         Deserialize<TemplateRow>(await RunAsync(report, "preview-row", Serialize(new PreviewRequest { Id = scope, Data = json })).ConfigureAwait(false));
     public static async Task<string> CheckSuppressAsync(byte[] report, string id, string formula) =>
         Deserialize<string>(await RunAsync(report, "check-suppress", Serialize(new SuppressCheckRequest { Id = id, Formula = formula })).ConfigureAwait(false));
+    public static async Task<string> CheckFormatAsync(byte[] report, string id, string formula) =>
+        Deserialize<string>(await RunAsync(report, "check-format", Serialize(new SuppressCheckRequest { Id = id, Formula = formula })).ConfigureAwait(false));
 
     public static async Task<PrintSnapshot> PrintAsync(byte[] report, string data, Dictionary<string, PrintInterval[]> ranges)
     {
@@ -162,12 +164,26 @@ internal sealed class TemplateArchive
 }
 
 [DataContract]
+internal sealed class TemplateFormatRule
+{
+    [DataMember] public string Id { get; set; } = "";
+    [DataMember] public string Property { get; set; } = "";
+    [DataMember] public string Label { get; set; } = "";
+    [DataMember] public string Formula { get; set; } = "";
+    [DataMember] public string Syntax { get; set; } = "";
+}
+
+[DataContract]
 internal sealed class TemplateSection
 {
+    [DataMember] public string Id { get; set; } = "";
     [DataMember] public bool CanInsert { get; set; }
     [DataMember] public string Name { get; set; } = "";
     [DataMember] public int HeightTwips { get; set; }
     [DataMember] public bool Suppressed { get; set; }
+    [DataMember] public string? BackColor { get; set; }
+    [DataMember] public string? BackColorFormula { get; set; }
+    [DataMember] public TemplateFormatRule[]? FormatRules { get; set; }
     [DataMember] public TemplateObject[] Objects { get; set; } = Array.Empty<TemplateObject>();
 }
 
@@ -182,6 +198,7 @@ internal sealed class TemplateObject
     [DataMember] public string? Detail { get; set; }
     [DataMember] public string? SuppressFormula { get; set; }
     [DataMember] public string? SuppressSyntax { get; set; }
+    [DataMember] public TemplateFormatRule[]? FormatRules { get; set; }
     [DataMember] public string? SubreportId { get; set; }
     [DataMember] public bool CanSetBounds { get; set; }
     [DataMember] public bool VerticalBoundsReadOnly { get; set; }
@@ -331,6 +348,7 @@ internal sealed class TemplateChanges
     [DataMember] public Dictionary<string, TemplateFont> Fonts { get; } = new(StringComparer.Ordinal);
     [DataMember] public Dictionary<string, string> GroupOrders { get; } = new(StringComparer.Ordinal);
     [DataMember] public Dictionary<string, string> SuppressFormulas { get; } = new(StringComparer.Ordinal);
+    [DataMember] public Dictionary<string, string> FormatFormulas { get; } = new(StringComparer.Ordinal);
     // Each edit replaces its value. Keep independent dictionaries when restoring a history entry.
     internal TemplateChanges Copy()
     {
@@ -342,9 +360,10 @@ internal sealed class TemplateChanges
         foreach (var item in Fonts) copy.Fonts.Add(item.Key, item.Value);
         foreach (var item in GroupOrders) copy.GroupOrders.Add(item.Key, item.Value);
         foreach (var item in SuppressFormulas) copy.SuppressFormulas.Add(item.Key, item.Value);
+        foreach (var item in FormatFormulas) copy.FormatFormulas.Add(item.Key, item.Value);
         return copy;
     }
-    public int Count => Bindings.Count + Labels.Count + Bounds.Count + Grids.Count + Fonts.Count + GroupOrders.Count + SuppressFormulas.Count;
+    public int Count => Bindings.Count + Labels.Count + Bounds.Count + Grids.Count + Fonts.Count + GroupOrders.Count + SuppressFormulas.Count + FormatFormulas.Count;
 }
 
 [DataContract]
@@ -387,6 +406,7 @@ internal sealed class TemplateRow
 internal sealed class RowSection
 {
     [DataMember] public bool Hidden { get; set; }
+    [DataMember] public string? Background { get; set; }
     [DataMember] public RowValue[] Objects { get; set; } = Array.Empty<RowValue>();
 }
 [DataContract]
@@ -394,6 +414,10 @@ internal sealed class RowValue
 {
     [DataMember] public bool Hidden { get; set; }
     [DataMember] public string? Text { get; set; }
+    [DataMember] public string? Color { get; set; }
+    [DataMember] public string? Background { get; set; }
+    [DataMember] public bool? Bold { get; set; }
+    [DataMember] public bool? Italic { get; set; }
 }
 
 [DataContract]

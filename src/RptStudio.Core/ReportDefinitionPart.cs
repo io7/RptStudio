@@ -19,6 +19,11 @@ internal sealed class ReportDefinitionPart
     public Dictionary<int, PictureResource> Pictures { get; } = [];
     public List<NativeFormula?> Formulas { get; private init; } = [];
     public Dictionary<ControlRecord, NativeFormula> Conditions { get; private init; } = [];
+    public Dictionary<ControlRecord, List<NativeFormatRule>> ObjectFormatRules { get; private init; } = [];
+    public Dictionary<int, List<NativeFormatRule>> SectionFormatRules { get; private init; } = [];
+
+    internal IEnumerable<NativeFormatRule> AllFormatRules() =>
+        ObjectFormatRules.Values.SelectMany(list => list).Concat(SectionFormatRules.Values.SelectMany(list => list));
 
     internal IEnumerable<ReportDefinitionPart> Parts() => Children.Values.SelectMany(c => c.Parts()).Prepend(this);
 
@@ -43,9 +48,12 @@ internal sealed class ReportDefinitionPart
         var controls = ControlRecord.Read(payload, chunks, scope);
         var schema = SavedDatabaseSchema.Read(source, maxInput, ref schemaBudget);
         var formulas = NativeFormula.Read(payload, chunks);
+        var uses = NativeConditions.CountUses(chunks);
         var part = new ReportDefinitionPart { Scope = scope, Envelope = encoded, Payload = payload,
             Records = chunks, Controls = controls, DatabaseFields = NativeDatabaseFields.Read(payload, chunks, controls, schema), WritableSections = NativeSection.Read(payload, chunks),
-            Formulas = formulas, Conditions = NativeConditions.ReadSuppression(chunks, controls, formulas) };
+            Formulas = formulas, Conditions = NativeConditions.ReadSuppression(chunks, controls, formulas, uses),
+            ObjectFormatRules = NativeConditions.ReadObjectFormatRules(chunks, controls, formulas, uses),
+            SectionFormatRules = NativeConditions.ReadSectionFormatRules(chunks, scope, formulas, uses) };
         using (var stream = projection.CreateStream("Contents")) stream.Write(payload);
         foreach (int index in part.Controls.Select(c => c.Embedding).OfType<int>().Where(i => i >= 0).Distinct())
         {
@@ -135,6 +143,8 @@ internal sealed class ReportDefinitionPart
         var orders = GroupOrders.Where(p => edits.GroupOrders.ContainsKey(p.Key)).ToDictionary(p => p.Value, p => edits.GroupOrders[p.Key]);
         var conditions = Conditions.Where(p => edits.SuppressFormulas.ContainsKey(p.Key.Id))
             .ToDictionary(p => p.Value, p => (edits.SuppressFormulas[p.Key.Id], edits.ConditionDependencies[p.Key.Id]));
+        foreach (var rule in AllFormatRules().Where(r => edits.FormatFormulas.ContainsKey(r.Id)))
+            conditions[rule.Formula] = (edits.FormatFormulas[rule.Id], edits.FormatDependencies[rule.Id]);
         if (bindings.Count > 0 || moves.Count > 0 || texts.Count > 0 || grids.Count > 0 || fonts.Count > 0 || orders.Count > 0 || conditions.Count > 0)
         {
             var bytes = EncodeChanges(moves, texts, grids, bindings, fonts, orders, conditions);

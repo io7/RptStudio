@@ -392,3 +392,38 @@ test('suppression formulas validate in their stored dialect, support undo/redo a
   assert.equal(byName(reopened.layout, 'Box1').suppressFormula, 'formula = {product.unit_price} > 100');
   assert.equal(byName(reopened.layout, 'Box1').suppressSyntax, 'Basic');
 });
+
+test('conditional font and section color rules validate in their stored dialect, support undo/redo and save cleanly', async t => {
+  const {doc, uri} = await fixture(t);
+  const source = path.resolve(__dirname, '../../../tests/fixtures/meridian/ConditionalFormatDialects.rpt');
+  await fs.copyFile(source, uri.fsPath);
+  await doc.revert();
+  const findRule = (layout, id) => layout.sections
+    .flatMap(s => [...(s.formatRules ?? []), ...s.objects.flatMap(o => o.formatRules ?? [])])
+    .find(r => r.id === id);
+  const fontRule = findRule(doc.layout, ':385#FontColor');
+  const secRule = findRule(doc.layout, 's:5#SectionBackColor');
+  assert.equal(fontRule.syntax, 'Crystal');
+  assert.equal(secRule.syntax, 'Basic');
+
+  await assert.rejects(doc.checkFormat(fontRule.id, 'if {@IsUnderperformer} then'), /Crystal formula is not valid/i);
+  await assert.rejects(doc.checkFormat(secRule.id, 'formula = ('), /Basic formula is not valid/i);
+
+  const nextFont = await doc.checkFormat(fontRule.id, 'if {@IsUnderperformer} then crBlue else RGB(0, 128, 0)');
+  const nextSec = await doc.checkFormat(secRule.id, 'formula = IIf({@IsUnderperformer}, RGB(220, 235, 255), RGB(255, 250, 200))');
+  const edit = doc.change([
+    {group:'formatFormulas', id:fontRule.id, value:nextFont},
+    {group:'formatFormulas', id:secRule.id, value:nextSec}
+  ], doc.epoch);
+  assert.ok(edit);
+  edit.undo();
+  assert.deepEqual(Object.keys(doc.edits.formatFormulas), []);
+  edit.redo();
+  await doc.save(uri, true);
+
+  const reopened = await Report.open(uri);
+  assert.equal(findRule(reopened.layout, fontRule.id).formula, 'if {@IsUnderperformer} then crBlue else RGB(0, 128, 0)');
+  assert.equal(findRule(reopened.layout, fontRule.id).syntax, 'Crystal');
+  assert.equal(findRule(reopened.layout, secRule.id).formula, 'formula = IIf({@IsUnderperformer}, RGB(220, 235, 255), RGB(255, 250, 200))');
+  assert.equal(findRule(reopened.layout, secRule.id).syntax, 'Basic');
+});

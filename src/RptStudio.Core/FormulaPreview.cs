@@ -5,8 +5,8 @@ using Wasmtime;
 namespace RptStudio.Core;
 
 public sealed record ReportFormula(string Text, bool Basic = false);
-public sealed record PreviewObject(bool Hidden, string? Text);
-public sealed record PreviewSection(bool Hidden, IReadOnlyList<PreviewObject> Objects);
+public sealed record PreviewObject(bool Hidden, string? Text, string? Color = null, string? Background = null, bool? Bold = null, bool? Italic = null);
+public sealed record PreviewSection(bool Hidden, IReadOnlyList<PreviewObject> Objects, string? Background = null);
 public sealed record FormulaPreview(IReadOnlyList<PreviewSection> Sections, IReadOnlyList<string> Diagnostics);
 
 internal static class FormulaEngine
@@ -20,7 +20,42 @@ internal static class FormulaEngine
     });
 
     internal sealed record Rule(string Id, ReportFormula Formula, string? Current = null);
-    internal sealed record Answer(JsonElement Value, string? Error);
+    internal sealed record Answer(JsonElement Value, string? Error, bool Default = false);
+
+    internal static bool TryDecodeColor(Answer answer, out string? color, out string? error)
+    {
+        color = null; error = null;
+        if (answer.Default) return true;
+        if (answer.Error != null) { error = answer.Error; return false; }
+        if (answer.Value.ValueKind != JsonValueKind.Number || !answer.Value.TryGetDouble(out double raw) || !double.IsFinite(raw))
+        {
+            error = "expected a Crystal color value";
+            return false;
+        }
+        long value = (long)Math.Round(raw);
+        if (value == -1) { color = "transparent"; return true; }
+        if (value < 0 || value > 0xFFFFFF) { error = "expected a Crystal color value"; return false; }
+        int r = (int)(value & 0xFF), g = (int)((value >> 8) & 0xFF), b = (int)((value >> 16) & 0xFF);
+        color = $"#{r:X2}{g:X2}{b:X2}";
+        return true;
+    }
+
+    internal static bool TryDecodeFontStyle(Answer answer, out bool? bold, out bool? italic, out string? error)
+    {
+        bold = null; italic = null; error = null;
+        if (answer.Default) return true;
+        if (answer.Error != null) { error = answer.Error; return false; }
+        if (answer.Value.ValueKind != JsonValueKind.Number || !answer.Value.TryGetDouble(out double raw) || !double.IsFinite(raw))
+        {
+            error = "expected a Crystal font style value";
+            return false;
+        }
+        int style = (int)Math.Round(raw);
+        if (style is < 0 or > 3) { error = "expected a Crystal font style value"; return false; }
+        bold = (style & 1) != 0;
+        italic = (style & 2) != 0;
+        return true;
+    }
 
     internal static Dictionary<string, Answer> Evaluate(JsonElement values, IReadOnlyDictionary<string, ReportFormula> definitions, List<Rule> rules)
     {
@@ -98,11 +133,21 @@ internal static class FormulaEngine
         for (int i = 0; i < layout.Sections.Count; i++)
         {
             var section = layout.Sections[i];
-            Condition($"s{i}", section.SuppressFormula);
+            var sectionSuppress = section.FormatRules?.FirstOrDefault(r => r.Property == "SectionSuppress");
+            if (sectionSuppress != null) rules.Add(new($"s{i}", new(sectionSuppress.Formula, sectionSuppress.Syntax == "Basic")));
+            else Condition($"s{i}", section.SuppressFormula);
+            var sectionBack = section.FormatRules?.FirstOrDefault(r => r.Property == "SectionBackColor");
+            if (sectionBack != null) rules.Add(new($"sb{i}", new(sectionBack.Formula, sectionBack.Syntax == "Basic")));
+            else Condition($"sb{i}", section.BackColorFormula);
             for (int j = 0; j < section.Objects.Count; j++)
             {
                 var obj = section.Objects[j];
-                Condition($"h{i}/{j}", obj.SuppressFormula, obj.Binding);
+                if (!string.IsNullOrWhiteSpace(obj.SuppressFormula))
+                    rules.Add(new($"h{i}/{j}", obj.SuppressSyntax != null
+                        ? new(obj.SuppressFormula, obj.SuppressSyntax == "Basic")
+                        : byText[obj.SuppressFormula].FirstOrDefault() ?? new(obj.SuppressFormula, layout.BasicConditions.Contains(obj.SuppressFormula)), obj.Binding));
+                foreach (var rule in obj.FormatRules ?? [])
+                    rules.Add(new($"f{i}/{j}/{rule.Property}", new(rule.Formula, rule.Syntax == "Basic"), obj.Binding));
                 if (obj.Kind == "Field" && obj.GridId == null && obj.Binding is { Length: > 0 } field)
                     rules.Add(new($"v{i}/{j}", new("{" + field + "}"), field));
             }
@@ -115,6 +160,13 @@ internal static class FormulaEngine
             diagnostics.Add(name + " visibility: " + (answer.Error ?? "expected a Boolean result"));
             return fallback;
         }
+        string? ColorOf(string id, string label)
+        {
+            if (!results.TryGetValue(id, out var answer)) return null;
+            if (TryDecodeColor(answer, out var color, out var error)) return color;
+            diagnostics.Add(label + ": " + error);
+            return null;
+        }
         var sections = layout.Sections.Select((s, i) => new PreviewSection(Hidden($"s{i}", s.Name, s.Suppressed),
             s.Objects.Select((o, j) =>
             {
@@ -124,8 +176,17 @@ internal static class FormulaEngine
                     if (answer.Error == null) text = answer.Value.ToString();
                     else diagnostics.Add((o.Name.Length == 0 ? o.Text : o.Name) + ": " + answer.Error);
                 }
-                return new PreviewObject(Hidden($"h{i}/{j}", o.Name, o.Suppressed), text);
-            }).ToArray())).ToArray();
+                string label = o.Name.Length == 0 ? o.Kind : o.Name;
+                string? color = ColorOf($"f{i}/{j}/FontColor", label + " font color");
+                string? bg = ColorOf($"f{i}/{j}/BackColor", label + " background color");
+                bool? bold = null, italic = null;
+                if (results.TryGetValue($"f{i}/{j}/FontStyle", out var styleAnswer))
+                {
+                    if (!TryDecodeFontStyle(styleAnswer, out bold, out italic, out var err))
+                        diagnostics.Add(label + " font style: " + err);
+                }
+                return new PreviewObject(Hidden($"h{i}/{j}", o.Name, o.Suppressed), text, color, bg, bold, italic);
+            }).ToArray(), ColorOf($"sb{i}", s.Name + " background color"))).ToArray();
         return new(sections, diagnostics.Distinct().ToArray());
     }
 }

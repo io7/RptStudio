@@ -195,34 +195,110 @@ internal sealed class NativeFormula
     }
 }
 
-/// <summary>A conditional formula attached to a property of a placed object.</summary>
+/// <summary>An editable conditional formatting formula on an object or section.</summary>
+public sealed record FormatRule(string Id, string Property, string Label, string Formula, string Syntax);
+
+internal sealed record NativeFormatRule(string Id, string Property, string Label, NativeFormula Formula)
+{
+    internal FormatRule Describe() => new(Id, Property, Label, Formula.Text, Formula.Basic ? "Basic" : "Crystal");
+}
+
+/// <summary>Conditional formulas attached to properties of placed objects and sections.</summary>
 internal static class NativeConditions
 {
-    private const int ObjectProperties = 253, ObjectPropertiesInner = 252, SectionProperties = 255, SectionPropertiesInner = 254;
+    private const int ObjectProperties = 253, ObjectPropertiesInner = 252;
+    private const int SectionProperties = 255, SectionPropertiesInner = 254;
+    private const int FontColorProperties = 257, FontColorPropertiesInner = 256;
+    private const int BorderProperties = 237, BorderPropertiesInner = 236;
 
-    /// <summary>The Suppress condition of each control, when its formula record is writable,
-    /// carries the expected name and belongs to no other property.</summary>
-    internal static Dictionary<ControlRecord, NativeFormula> ReadSuppression(List<TslvRecord> records,
-        IEnumerable<ControlRecord> controls, IReadOnlyList<NativeFormula?> formulas)
+    internal static Dictionary<int, int> CountUses(List<TslvRecord> records)
     {
         var uses = new Dictionary<int, int>();
         foreach (var record in records)
         {
-            int inner = record.Tag switch { ObjectProperties => ObjectPropertiesInner, SectionProperties => SectionPropertiesInner, _ => -1 };
+            int inner = record.Tag switch
+            {
+                ObjectProperties => ObjectPropertiesInner,
+                SectionProperties => SectionPropertiesInner,
+                FontColorProperties => FontColorPropertiesInner,
+                BorderProperties => BorderPropertiesInner,
+                _ => -1
+            };
             if (inner < 0) continue;
             foreach (var (_, _, ordinal) in Hooks(record, inner)) uses[ordinal] = uses.GetValueOrDefault(ordinal) + 1;
         }
+        return uses;
+    }
+
+    private static NativeFormula? Unique(int ordinal, string hookName, IReadOnlyList<NativeFormula?> formulas, Dictionary<int, int> uses) =>
+        ordinal >= 0 && ordinal < formulas.Count && formulas[ordinal] is { } formula && uses.GetValueOrDefault(ordinal) == 1 &&
+        string.Equals(formula.Name, hookName, StringComparison.OrdinalIgnoreCase) ? formula : null;
+
+    /// <summary>The Suppress condition of each control, when its formula record is writable,
+    /// carries the expected name and belongs to no other property.</summary>
+    internal static Dictionary<ControlRecord, NativeFormula> ReadSuppression(List<TslvRecord> records,
+        IEnumerable<ControlRecord> controls, IReadOnlyList<NativeFormula?> formulas, Dictionary<int, int> uses)
+    {
         var result = new Dictionary<ControlRecord, NativeFormula>();
         foreach (var control in controls)
         {
             int at = records.FindIndex(control.Start, Math.Max(0, Math.Min(control.End, records.Count) - control.Start), r => r.Tag == ObjectProperties);
             if (at < 0) continue;
-            var hooks = Hooks(records[at], ObjectPropertiesInner).ToArray();
-            if (hooks.Length == 0 || hooks[0].Entry != 0) continue;
-            int ordinal = hooks[0].Ordinal;
-            if (ordinal < 0 || ordinal >= formulas.Count || formulas[ordinal] is not { } formula || uses.GetValueOrDefault(ordinal) != 1 ||
-                !string.Equals(formula.Name, hooks[0].Name, StringComparison.OrdinalIgnoreCase)) continue;
-            result[control] = formula;
+            var hook = Hooks(records[at], ObjectPropertiesInner).FirstOrDefault(h => h.Entry == 0);
+            if (hook.Name != null && Unique(hook.Ordinal, hook.Name, formulas, uses) is { } formula)
+                result[control] = formula;
+        }
+        return result;
+    }
+
+    /// <summary>Editable font and color conditional formatting rules on placed controls.</summary>
+    internal static Dictionary<ControlRecord, List<NativeFormatRule>> ReadObjectFormatRules(List<TslvRecord> records,
+        IEnumerable<ControlRecord> controls, IReadOnlyList<NativeFormula?> formulas, Dictionary<int, int> uses)
+    {
+        var result = new Dictionary<ControlRecord, List<NativeFormatRule>>();
+        foreach (var control in controls)
+        {
+            var rules = new List<NativeFormatRule>();
+            int end = Math.Min(control.End, records.Count);
+            void Add(int tag, int inner, int slot, string property, string label)
+            {
+                int at = records.FindIndex(control.Start, Math.Max(0, end - control.Start), r => r.Tag == tag);
+                if (at < 0) return;
+                var hook = Hooks(records[at], inner).FirstOrDefault(h => h.Entry == slot);
+                if (hook.Name != null && Unique(hook.Ordinal, hook.Name, formulas, uses) is { } formula)
+                    rules.Add(new(control.Id + "#" + property, property, label, formula));
+            }
+            Add(FontColorProperties, FontColorPropertiesInner, 0, "FontColor", "Font color");
+            Add(FontColorProperties, FontColorPropertiesInner, 4, "FontStyle", "Font style");
+            Add(BorderProperties, BorderPropertiesInner, 8, "BackColor", "Background color");
+            if (rules.Count > 0) result[control] = rules;
+        }
+        return result;
+    }
+
+    /// <summary>Editable section-level suppression and background color rules keyed by section file index.</summary>
+    internal static Dictionary<int, List<NativeFormatRule>> ReadSectionFormatRules(List<TslvRecord> records,
+        string scope, IReadOnlyList<NativeFormula?> formulas, Dictionary<int, int> uses)
+    {
+        var result = new Dictionary<int, List<NativeFormatRule>>();
+        int sectionIndex = -1;
+        bool inSection = false;
+        bool seenProps = false;
+        foreach (var record in records)
+        {
+            if (TslvRecord.IsSectionStart(record.Tag)) { sectionIndex++; inSection = true; seenProps = false; continue; }
+            if (TslvRecord.IsSectionEnd(record.Tag)) { inSection = false; continue; }
+            if (!inSection || seenProps || record.Tag != SectionProperties) continue;
+            seenProps = true;
+            var rules = new List<NativeFormatRule>();
+            string sectionId = "s" + scope + ":" + sectionIndex.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            foreach (var (entry, name, ordinal) in Hooks(record, SectionPropertiesInner))
+            {
+                if (Unique(ordinal, name, formulas, uses) is not { } formula) continue;
+                if (entry == 0) rules.Add(new(sectionId + "#SectionSuppress", "SectionSuppress", "Section suppress", formula));
+                else if (entry == 9) rules.Add(new(sectionId + "#SectionBackColor", "SectionBackColor", "Section background color", formula));
+            }
+            if (rules.Count > 0) result[sectionIndex] = rules;
         }
         return result;
     }
