@@ -4,6 +4,7 @@
   const pending = new Map();
   let generation = 0, last = {}, next = 0, restore;
   globalThis.rptStudioHost = {
+    createCanvas: createAuthoringCanvas,
     start(callback) { restore = callback; vscode.postMessage({type:'ready'}); },
     changed(state) {
       if (!generation) return;
@@ -16,6 +17,13 @@
       }
       last = state;
       if (patches.length) vscode.postMessage({type:'edit',generation,patches});
+    },
+    insert(control) {
+      const requestId = ++next;
+      return new Promise((resolve,reject) => {
+        pending.set(requestId, {resolve,reject});
+        vscode.postMessage({type:'insert', generation, control, requestId});
+      });
     },
     row(scope, data) {
       const requestId = ++next;
@@ -36,9 +44,9 @@
     const msg = event.data;
     if (msg.type === 'document') {
       generation = 0; last = msg.edits;
-      restore(msg.name, msg.layout, msg.edits);
+      restore(msg.name, msg.layout, msg.edits, msg.selection);
       generation = msg.generation;
-    } else if (msg.type === 'previewResult') {
+    } else if (msg.type === 'previewResult' || msg.type === 'insertResult') {
       const item = pending.get(msg.requestId);
       if (item) {
         pending.delete(msg.requestId);

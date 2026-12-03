@@ -3,13 +3,15 @@ const path = require('node:path');
 const fs = require('node:fs/promises');
 const {run} = require('../engine');
 const {smoke, until} = require('./desktop.cjs');
+const {testCanvas} = require('./authoring.cjs');
 
 const fixtures = ['ComponentGallery.rpt','meridian/ProductCatalog.rpt','meridian/BasicSyntax.rpt','LegacyArchive.rpt']
   .map(name=>path.resolve(__dirname, '../../../tests/fixtures',name));
 const families = ['Bar', 'Line', 'Area', 'Pie', 'Doughnut', '3D riser', '3D surface', 'Scatter', 'Radar',
   'Bubble', 'Stock', 'Numeric axis', 'Gauge', 'Gantt', 'Funnel', 'Histogram'];
 
-async function exercise({page, report:sample, openFile, closeFile}) {
+async function exercise(session) {
+  const {page, report:sample, openFile, closeFile} = session;
   const workspace = path.dirname(sample);
   const report = path.join(workspace, 'ComponentGallery.rpt');
   let view = await openFile(report);
@@ -105,6 +107,7 @@ async function exercise({page, report:sample, openFile, closeFile}) {
   }
   await view.locator('#design').click();
   assert.equal(await warning.isVisible(), true);
+  view = await testCanvas(session,path.join(workspace, 'ProductCatalog.rpt'),'product.hs_code');
   view = await openFile(path.join(workspace, 'BasicSyntax.rpt'));
   await view.locator('#row-preview').click();
   await view.getByLabel('JSON row').fill('{"customer.tier":"Strategic","customer.credit_limit":90000}');

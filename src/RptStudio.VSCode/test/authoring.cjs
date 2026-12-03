@@ -1,0 +1,61 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const {run} = require('../engine');
+const {until} = require('./desktop.cjs');
+
+async function testCanvas({page, palette, openFile, closeFile}, file, binding) {
+  const initial = await run('inspect', await fs.readFile(file));
+  const section = initial.sections.findIndex(s => s.canInsert);
+  let view = await openFile(file);
+  const toolbar = view.getByRole('group', {name:'Report controls'});
+  const names = {}, taken = new Set(initial.sections.flatMap(s => s.objects.map(o => o.name.toLowerCase())));
+  let movedLeft;
+  for (const kind of ['Text','Line','Box','Field']) {
+    let i = 1; while (taken.has((kind+i).toLowerCase())) i++;
+    const name = names[kind] = kind+i;
+    await toolbar.getByRole('button',{name:kind === 'Field' ? 'Database field' : kind, exact:true}).click();
+    if (kind === 'Field') await toolbar.getByLabel('Database field source').selectOption(binding);
+    const band = view.locator('#sheet .band').nth(section);
+    if (kind === 'Box') await band.press('Enter');
+    else await band.click({position:{x:20,y:4}});
+    await until(async()=>await view.locator('#properties h3').textContent()===name, 'New control did not receive selection: '+kind);
+    if (kind !== 'Text') continue;
+    await view.getByLabel('Label text').fill('Native text placed from VS Code');
+    const text = view.getByRole('button', {name:'Select '+name, exact:true});
+    if (!await view.getByLabel('Left in twips').isVisible()) await view.getByText('Position and size',{exact:true}).click();
+    const before = Number(await view.getByLabel('Left in twips').inputValue());
+    const top = await view.getByLabel('Top in twips').inputValue();
+    await text.scrollIntoViewIfNeeded();
+    const box = await text.boundingBox();
+    await page.mouse.move(box.x+4,box.y+3);
+    await page.mouse.down();
+    await page.mouse.move(box.x+28,box.y+3,{steps:6});
+    await page.mouse.up();
+    await until(async()=>Number(await view.getByLabel('Left in twips').inputValue())>before,'Dragging did not move Left');
+    movedLeft = Number(await view.getByLabel('Left in twips').inputValue());
+    assert.equal(await view.getByLabel('Top in twips').inputValue(),top);
+    await text.click({button:'right',position:{x:4,y:3}});
+    await view.getByRole('menuitem',{name:'Properties'}).click();
+    assert.equal(await view.evaluate(()=>document.activeElement.id),'properties');
+  }
+  await palette('Undo');
+  await until(async()=>await view.getByRole('button',{name:'Select '+names.Field,exact:true}).count()===0,'Undo did not remove the inserted field');
+  await palette('Redo');
+  await until(async()=>await view.locator('#properties h3').textContent()===names.Field,'Redo did not restore the selected database field');
+  await view.locator('#filename').click();
+  await page.keyboard.press((process.platform==='darwin'?'Meta':'Control')+'+s');
+  await until(async()=> (await run('inspect',await fs.readFile(file))).sections[section].objects.some(o=>o.name===names.Field),'Ctrl+S did not store the new field');
+  await closeFile(file); view = await openFile(file);
+  const saved = (await run('inspect',await fs.readFile(file))).sections[section].objects;
+  assert.equal(saved.length, initial.sections[section].objects.length+4);
+  for (const [kind,name] of Object.entries(names)) {
+    const object = saved.find(o=>o.name===name);
+    assert.equal(object.kind,kind);
+    assert.equal(await view.getByRole('button',{name:'Select '+name,exact:true}).count(),1);
+    if (kind==='Text') { assert.equal(object.bounds.left,movedLeft); assert.equal(object.text,'Native text placed from VS Code'); }
+    if (kind==='Field') assert.equal(object.binding,binding);
+  }
+  console.log('Installed VS Code placed four native object types, dragged a label, opened Properties and saved an undo/redo round trip.');
+  return view;
+}
+module.exports = {testCanvas};

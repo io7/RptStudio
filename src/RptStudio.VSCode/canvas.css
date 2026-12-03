@@ -1,0 +1,10 @@
+.report-tools { display: flex; flex-wrap: wrap; gap: 4px; padding: 5px 12px; align-items: center; background: var(--vscode-editor-background); color: var(--vscode-foreground); border-bottom: 1px solid var(--vscode-panel-border); }
+.report-tools[hidden], .report-tools select[hidden], .control-context-menu[hidden] { display: none; }
+.report-tools button { padding: 3px 8px; background: transparent; color: inherit; border: 1px solid transparent; border-radius: 3px; }
+.report-tools button[aria-pressed=true] { background: var(--vscode-inputOption-activeBackground); border-color: var(--vscode-focusBorder); }
+.report-tools select { max-width: 100%; color: var(--vscode-dropdown-foreground); background: var(--vscode-dropdown-background); }
+.placing-control .band, .placing-control .band .item { cursor: crosshair; }
+.vscode-editor .item { touch-action: none; user-select: none; }
+.control-context-menu { position: fixed; z-index: 100; padding: 3px; background: var(--vscode-menu-background, Canvas); border: 1px solid var(--vscode-menu-border, GrayText); }
+.control-context-menu button { display: block; padding: 4px 16px; border: 0; color: var(--vscode-menu-foreground, CanvasText); background: transparent; }
+.control-context-menu button:focus-visible { color: var(--vscode-menu-selectionForeground); background: var(--vscode-menu-selectionBackground); }

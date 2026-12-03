@@ -88,6 +88,23 @@ public sealed class CanvasAuthoringTests
         Assert.Equal(ReadStream(source, "Subdocument 7", "Contents"), ReadStream(file, "Subdocument 7", "Contents"));
     }
 
+    [Theory]
+    [InlineData("Report footer", "Box")]
+    [InlineData("Page footer", "Line")]
+    public void InsertionUsesPrintOrderForTheEndOfADrawing(string bandName, string kind)
+    {
+        var document = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "ProductCatalog.rpt")));
+        int index = document.Layout.Sections.ToList().FindIndex(s => s.Name == bandName);
+        Assert.NotEqual(index, document.Layout.Sections[index].FileIndex);
+        var revised = ReportDocument.Open(document.InsertControl(new("", index, kind, "FooterDrawing", new(100, 50, 600, 180))));
+        var drawing = Assert.Single(revised.Layout.Sections[index].Objects, o => o.Name == "FooterDrawing");
+        Assert.Null(drawing.Stroke!.EndSection);
+        Assert.False(drawing.VerticalBoundsReadOnly);
+        var changes = new DesignChanges { Bounds = { [drawing.Id] = drawing.Bounds with { Top = 90 } } };
+        var moved = ReportDocument.Open(revised.SaveDesign(changes)).Layout.Sections[index].Objects.Single(o => o.Name == drawing.Name);
+        Assert.Equal(90, moved.Bounds.Top);
+    }
+
     [Fact]
     public void NewDrawingsDeclareTheirShapeInTheBorderRecord()
     {

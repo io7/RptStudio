@@ -44,7 +44,7 @@ async function writeReport(target, bytes, expected, token) {
 }
 class Report {
   constructor(uri, bytes, layout, expected) {
-    this.uri = uri; this.expected = expected; this.epoch = 0; this.queue = Promise.resolve();
+    this.uri = uri; this.expected = expected; this.epoch = 0; this.editVersion = 0; this.queue = Promise.resolve();
     this.reset(bytes, layout);
   }
   static async open(uri, backup, token) {
@@ -56,13 +56,20 @@ class Report {
     return new Report(uri, bytes, await run('inspect', bytes, undefined, token), expected);
   }
   reset(bytes, layout) {
-    this.bytes = bytes; this.layout = layout; this.edits = empty(); this.epoch++;
-    this.ids = new Set();
+    const ids = new Set();
     const collect = doc => {
-      for (const section of doc.sections) for (const obj of section.objects) if (obj.id) this.ids.add(obj.id);
+      for (const section of doc.sections) for (const obj of section.objects) if (obj.id) ids.add(obj.id);
       for (const sub of doc.subreports) collect(sub.layout);
     };
     collect(layout);
+    this.restore({bytes, layout, edits:empty(), ids});
+  }
+  restore(state) {
+    Object.assign(this, state);
+    this.epoch++;
+  }
+  snapshot() {
+    return {bytes:this.bytes, layout:this.layout, edits:this.edits, ids:this.ids};
   }
   serial(operation) {
     const result = this.queue.then(operation);
@@ -71,6 +78,7 @@ class Report {
   }
   change(patches, epoch) {
     if (epoch !== this.epoch || !Array.isArray(patches) || !patches.length) return;
+    const changes = this.edits;
     const before = [], after = [];
     for (const patch of patches) {
       if (!patch || !groups.includes(patch.group) || !this.ids.has(patch.id)) throw new Error('Unknown report edit target.');
@@ -83,13 +91,31 @@ class Report {
     }
     if (!after.length) return;
     const apply = updates => {
-      if (epoch !== this.epoch) return;
+      if (changes !== this.edits) return;
+      this.editVersion++;
       for (const {group,id,value} of updates) {
         if (value === null) delete this.edits[group][id]; else this.edits[group][id] = value;
       }
     };
     apply(after);
     return {undo: () => apply(before), redo: () => apply(after)};
+  }
+  insert(request, epoch, token) {
+    return this.serial(async () => {
+      if (epoch !== this.epoch) throw new Error('The report changed before placement. Select the control again.');
+      const before = this.snapshot(), version = this.editVersion;
+      const staged = await this.materialize(structuredClone(this.edits), token);
+      const bytes = await run('insert-control', staged, request, token);
+      const layout = await run('inspect', bytes, undefined, token);
+      if (epoch !== this.epoch || version !== this.editVersion)
+        throw new Error('The report changed during placement. Your current edits have been kept.');
+      this.reset(bytes, layout);
+      const after = this.snapshot();
+      const switchState = (from, to) => this.serial(() => {
+        if (this.edits === from.edits) this.restore(to);
+      });
+      return {undo:() => switchState(after, before), redo:() => switchState(before, after)};
+    });
   }
   async materialize(edits, token) {
     if (!groups.some(g => Object.keys(edits[g]).length)) return this.bytes;
@@ -98,9 +124,8 @@ class Report {
     return saved;
   }
   save(destination, sameFile, token) {
-    const edits = structuredClone(this.edits);
     return this.serial(async () => {
-      const bytes = await this.materialize(edits, token);
+      const bytes = await this.materialize(structuredClone(this.edits), token);
       const target = await resolveTarget(destination.fsPath);
       const replacesSource = sameFile || path.relative(target, await resolveTarget(this.uri.fsPath)) === '';
       await writeReport(target, bytes, replacesSource ? this.expected : null, token);
@@ -115,8 +140,8 @@ class Report {
     });
   }
   backup(token) {
-    const edits = structuredClone(this.edits);
-    return this.serial(async () => Buffer.concat([Buffer.from('RPS1'), Buffer.from(this.expected, 'hex'), await this.materialize(edits, token)]));
+    return this.serial(async () => Buffer.concat([Buffer.from('RPS1'), Buffer.from(this.expected, 'hex'),
+      await this.materialize(structuredClone(this.edits), token)]));
   }
   async preview(id, data, command = 'preview-grid') {
     const bytes = await this.materialize(structuredClone(this.edits));

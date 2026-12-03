@@ -6,7 +6,7 @@ RptStudio opens Crystal Reports `.rpt` templates in Visual Studio, Visual Studio
 
 Install the .NET 10 runtime on the machine running VS Code's extension host. Download the **RptStudio-VSCode** artifact from the **VS Code editor** workflow, unzip it and run **Extensions: Install from VSIX…** on `rptstudio-vscode.vsix`.
 
-Open a local `.rpt` file or select **Reopen Editor With… → RptStudio Report Designer**. The extension uses the same designer as the browser and runs the report engine locally over standard input and output. Save, Save As, undo, redo, revert and unsaved-document recovery use VS Code’s document commands.
+Open a local `.rpt` file or select **Reopen Editor With… → RptStudio Report Designer**. The extension uses the same designer as the browser and runs the report engine locally over standard input and output. Save, Save As, undo, redo, revert and unsaved-document recovery use VS Code’s document commands. The controls toolbar places text, lines, boxes and scalar database fields in writable sections. Drag a control to move it, or right-click to open its properties.
 
 To build the VS Code package from source, run `npm ci` and `npm run package` in `src/RptStudio.VSCode`.
 

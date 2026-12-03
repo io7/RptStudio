@@ -1,0 +1,194 @@
+'use strict';
+
+// The paper is laid out at 96 CSS pixels per inch. Native .rpt positions are in twips.
+function movedBounds(original, start, endpoint, horizontalOnly, width, height, dx, dy) {
+  function axis(key, size, end, reversed, limit, delta) {
+    const position = start[key];
+    let min = 0, max = Math.max(position, Math.min(32767, Math.floor(limit * 15) - start[size]));
+    if (end != null) {
+      const currentEnd = end + position - original[key] + (reversed ? -1 : 1) * (start[size] - original[size]);
+      min = Math.max(0, position - currentEnd);
+      max = Math.min(max, position + 32767 - currentEnd);
+    }
+    const twips = Math.sign(delta) * Math.round(Math.abs(delta) * 15);
+    return Math.max(min, Math.min(max, position + twips));
+  }
+  return {...start, left:axis('left', 'width', endpoint?.x, endpoint?.reversedWidth, width, dx),
+    top:horizontalOnly ? start.top : axis('top', 'height', endpoint?.y, endpoint?.reversedHeight, height, dy)};
+}
+
+function captureControl(event, item, band, start) {
+  // Let the canvas own this gesture. Moving focus through the inspector during a drag
+  // can scroll a narrow webview out from under the pointer and release its capture.
+  event.preventDefault();
+  item.focus({preventScroll:true});
+  item.setPointerCapture(event.pointerId);
+  return {item, pointer:event.pointerId, x:event.clientX, y:event.clientY, start,
+    scale:band.getBoundingClientRect().width / band.offsetWidth, width:band.offsetWidth,
+    height:band.offsetHeight, moved:false};
+}
+
+function createAuthoringCanvas({boundsOf, select, move, insert, properties}) {
+  const tools = document.createElement('div');
+  tools.className = 'report-tools';
+  tools.setAttribute('role', 'group');
+  tools.setAttribute('aria-label', 'Report controls');
+  const scroll = document.getElementById('scroll');
+  scroll.before(tools);
+  const picker = document.createElement('select');
+  picker.setAttribute('aria-label', 'Database field source');
+  const menu = document.createElement('div');
+  menu.className = 'control-context-menu';
+  menu.hidden = true;
+  menu.setAttribute('role', 'menu');
+  const propertyButton = document.createElement('button');
+  propertyButton.type = 'button';
+  propertyButton.textContent = 'Properties';
+  propertyButton.setAttribute('role', 'menuitem');
+  menu.append(propertyButton);
+  document.body.append(menu);
+  const buttons = new Map();
+  let layout, scope, tool, context, drag, selectedBand = 0;
+
+  function choose(kind) {
+    tool = kind;
+    for (const [key, button] of buttons) button.setAttribute('aria-pressed', String(key === kind));
+    picker.hidden = kind !== 'Field';
+    scroll.classList.toggle('placing-control', kind !== 'Select');
+  }
+  for (const kind of ['Select','Text','Line','Box','Field']) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = kind === 'Field' ? 'Database field' : kind;
+    button.onclick = () => choose(kind);
+    button.onkeydown = event => {
+      if (event.key === 'Enter' && kind === tool && kind !== 'Select') {
+        event.preventDefault();
+        place(selectedBand, 0, 0);
+      }
+    };
+    buttons.set(kind, button);
+    tools.append(button);
+  }
+  tools.append(picker);
+
+  function hideMenu() { menu.hidden = true; context = undefined; }
+  function endDrag() {
+    if (!drag) return;
+    const {item, pointer} = drag;
+    drag = undefined;
+    item.style.transform = '';
+    if (item.hasPointerCapture(pointer)) item.releasePointerCapture(pointer);
+  }
+  function showProperties(event, obj, node, index) {
+    if (tools.hidden) return;
+    event.preventDefault();
+    event.stopPropagation();
+    selectedBand = index;
+    endDrag();
+    select(obj);
+    context = {obj, node};
+    menu.hidden = false;
+    const bounds = node.getBoundingClientRect();
+    const x = event.clientX || bounds.left, y = event.clientY || bounds.bottom;
+    menu.style.left = Math.max(0, Math.min(x, innerWidth - menu.offsetWidth)) + 'px';
+    menu.style.top = Math.max(0, Math.min(y, innerHeight - menu.offsetHeight)) + 'px';
+    propertyButton.focus();
+  }
+  propertyButton.onclick = () => {
+    const obj = context?.obj;
+    hideMenu();
+    if (obj) properties(obj);
+  };
+  document.addEventListener('pointerdown', event => { if (!menu.contains(event.target)) hideMenu(); }, true);
+  menu.addEventListener('focusout', event => { if (!menu.contains(event.relatedTarget)) hideMenu(); });
+  document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return;
+    if (context) { const {node} = context; hideMenu(); node.focus(); }
+    else if (drag) endDrag();
+    else if (tool && tool !== 'Select') { choose('Select'); buttons.get('Select').focus(); }
+    else return;
+    event.preventDefault();
+  });
+
+  function place(index, x, y) {
+    if (tools.hidden || tool === 'Select' || !layout.sections[index]?.canInsert) return;
+    const kind = tool, drawing = kind === 'Line' || kind === 'Box';
+    const width = drawing ? 720 : 1440, height = drawing ? (kind === 'Line' ? 0 : 360) : 240;
+    const binding = kind === 'Field' ? picker.value : undefined;
+    if (kind === 'Field' && !binding) return;
+    const names = new Set(layout.sections.flatMap(s => s.objects.map(o => o.name.toLowerCase())));
+    let i = 1;
+    while (names.has((kind + i).toLowerCase())) i++;
+    const left = Math.max(0, Math.min(32767 - (drawing ? width : 0), Math.round(x * 15)));
+    const top = Math.max(0, Math.min(32767 - (drawing ? height : 0), Math.round(y * 15)));
+    choose('Select');
+    insert({scope, section:index, kind, name:kind + i, binding, bounds:{left, top, width, height}});
+  }
+
+  return {
+    reset(current, id, preview) {
+      endDrag(); hideMenu();
+      if (layout !== current || scope !== id) selectedBand = 0;
+      layout = current; scope = id;
+      tools.hidden = preview || !layout.sections.some(s => s.canInsert);
+      choose('Select');
+      const fields = layout.databaseFields ?? [];
+      const previous = picker.value;
+      picker.replaceChildren(...fields.map(source => new Option(source, source)));
+      if (fields.includes(previous)) picker.value = previous;
+      buttons.get('Field').disabled = !fields.length;
+    },
+    band(node, index, heading) {
+      heading.addEventListener('focus', () => { selectedBand = index; });
+      if (tools.hidden || !layout.sections[index].canInsert) return;
+      node.tabIndex = 0;
+      node.setAttribute('aria-label', layout.sections[index].name + ' section');
+      node.onfocus = () => { selectedBand = index; };
+      node.addEventListener('click', event => {
+        if (tool === 'Select' || event.button !== 0) return;
+        event.preventDefault(); event.stopPropagation();
+        const rect = node.getBoundingClientRect(), scale = rect.width / node.offsetWidth;
+        place(index, (event.clientX - rect.left) / scale, (event.clientY - rect.top) / scale);
+      }, true);
+      node.addEventListener('keydown', event => {
+        if (event.key === 'Enter' && tool !== 'Select') { event.preventDefault(); place(index, 0, 0); }
+      });
+    },
+    object(item, outline, obj, band, index) {
+      if (tools.hidden) return;
+      for (const node of [item, outline]) {
+        node.addEventListener('focus', () => { selectedBand = index; });
+        node.oncontextmenu = event => showProperties(event, obj, node, index);
+        node.addEventListener('keydown', event => {
+          if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) showProperties(event, obj, node, index);
+        });
+      }
+      if (!obj.canSetBounds) return;
+      item.addEventListener('pointerdown', event => {
+        if (!event.isPrimary || event.button !== 0 || tool !== 'Select') return;
+        drag = captureControl(event, item, band, boundsOf(obj));
+      });
+      function track(event) {
+        if (drag?.item !== item || drag.pointer !== event.pointerId) return;
+        const dx = event.clientX - drag.x, dy = obj.verticalBoundsReadOnly ? 0 : event.clientY - drag.y;
+        if (!drag.moved && Math.abs(dx) < 4 && Math.abs(dy) < 4) return;
+        drag.moved = true;
+        drag.next = movedBounds(obj.bounds, drag.start, obj.endpoint, obj.verticalBoundsReadOnly,
+          drag.width, drag.height, dx / drag.scale, dy / drag.scale);
+        item.style.transform = 'translate(' + (drag.next.left - drag.start.left) / 15 + 'px,' + (drag.next.top - drag.start.top) / 15 + 'px)';
+      }
+      item.onpointermove = track;
+      item.onpointerup = event => {
+        if (drag?.item !== item || drag.pointer !== event.pointerId) return;
+        track(event);
+        const {next, start} = drag;
+        endDrag();
+        if (next && (next.left !== start.left || next.top !== start.top)) move(obj, next);
+      };
+      item.onlostpointercapture = item.onpointercancel = event => { if (drag?.pointer === event.pointerId) endDrag(); };
+    }
+  };
+}
+
+if (typeof module !== 'undefined') module.exports = {movedBounds, captureControl};
