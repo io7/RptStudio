@@ -3,6 +3,7 @@ using Irony.Parsing;
 using Majorsilence.Crystal.Converter.Formula;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Fields;
+using Majorsilence.Crystal.Model.Objects;
 using Majorsilence.Crystal.Runtime;
 
 namespace RptStudio.Printing;
@@ -15,6 +16,7 @@ internal static class PrintParameters
         var fields = report.Fields.OfType<ParameterField>().ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase);
         if (data.ValueKind == JsonValueKind.Object && data.TryGetProperty("parameters", out var parameters)) Read(parameters);
         if (edits.ValueKind != JsonValueKind.Undefined) Read(edits);
+        RewriteOptionalParameters(report, overrides, ranges);
         if (ranges.Count == 0) return [];
         if (!string.IsNullOrWhiteSpace(report.GroupSelectionFormula))
             report.GroupSelectionFormula = Rewrite(report.GroupSelectionFormula, fields, ranges);
@@ -47,6 +49,12 @@ internal static class PrintParameters
                     if (items.Length is 0 or > 128 || items.Any(i => i.ValueKind != JsonValueKind.Object))
                         throw new ArgumentException($"Supply one to 128 ranges for '{field.Name}'.");
                     ranges[field.Name] = items.Select(i => ParameterInterval.FromJson(field, i)).ToList();
+                    overrides.Parameters.Remove(field.Name);
+                }
+                else if (v.ValueKind == JsonValueKind.Null)
+                {
+                    // An explicit null omits an optional parameter rather than failing coercion.
+                    ranges.Remove(field.Name);
                     overrides.Parameters.Remove(field.Name);
                 }
                 else
@@ -132,5 +140,152 @@ internal static class PrintParameters
         }
 
         void Replace(ParseTreeNode n, string replacement) => changes.Add((n.Span.Location.Position, n.Span.Length, replacement));
+    }
+
+    // Evaluate HasValue({?param}) against the actual parameter set and prune unreachable branches
+    // referencing omitted optional parameters so RdlConverter does not wrap an entire filter in
+    // IsNothing(Parameters!Optional.Value) OrElse (...) and bypass unrelated required predicates.
+    internal static void RewriteOptionalParameters(ReportDefinition report, RuntimeOverrides overrides,
+        IReadOnlyDictionary<string, List<ParameterInterval>> ranges, IReadOnlySet<string>? linkedParameters = null)
+    {
+        var fields = report.Fields.OfType<ParameterField>().ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase);
+        bool IsAnswered(string name) =>
+            ranges.ContainsKey(name) ||
+            (linkedParameters?.Contains(name) == true) ||
+            (overrides.Parameters.TryGetValue(name, out var value) && value != null) ||
+            (fields.TryGetValue(name, out var field) && !string.IsNullOrEmpty(field.DefaultValue));
+
+        if (!string.IsNullOrWhiteSpace(report.RecordSelectionFormula))
+            report.RecordSelectionFormula = FoldOptional(report.RecordSelectionFormula, fields, IsAnswered);
+        if (!string.IsNullOrWhiteSpace(report.GroupSelectionFormula))
+            report.GroupSelectionFormula = FoldOptional(report.GroupSelectionFormula, fields, IsAnswered);
+        foreach (var formula in report.Fields.OfType<FormulaField>().Where(f => f.Syntax == FormulaSyntax.Crystal))
+            formula.FormulaText = FoldOptional(formula.FormulaText, fields, IsAnswered);
+        foreach (var obj in report.Sections.SelectMany(s => s.Objects).Where(o => o.SuppressFormula != null))
+            obj.SuppressFormula = FoldOptional(obj.SuppressFormula!, fields, IsAnswered);
+        foreach (var sub in report.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>().Where(s => s.Report != null))
+        {
+            var linked = sub.Links.Keys.Select(k => k.TrimStart('?')).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            RewriteOptionalParameters(sub.Report!, overrides, ranges, linked);
+        }
+    }
+
+    internal static string FoldOptional(string formula, IReadOnlyDictionary<string, ParameterField> fields, Func<string, bool> isAnswered)
+    {
+        if (!formula.Contains("HasValue", StringComparison.OrdinalIgnoreCase)) return formula;
+        string current = formula;
+        var edits = new List<(int Start, int Length, string Replacement)>();
+        for (int pass = 0; pass < 8; pass++)
+        {
+            var tree = CrystalExpressions.Parse(current);
+            if (tree.Root == null || tree.HasErrors()) return current;
+            edits.Clear();
+            Visit(tree.Root);
+            if (edits.Count == 0) break;
+            foreach (var edit in edits.OrderByDescending(e => e.Start))
+                current = current.Remove(edit.Start, edit.Length).Insert(edit.Start, edit.Replacement);
+        }
+        return current;
+
+        string Slice(ParseTreeNode n) => current.Substring(n.Span.Location.Position, n.Span.Length);
+        bool? BoolLiteral(ParseTreeNode n)
+        {
+            while (n.Token == null && n.ChildNodes.Count == 1) n = n.ChildNodes[0];
+            var text = n.Token?.Text;
+            if (string.Equals(text, "true", StringComparison.OrdinalIgnoreCase)) return true;
+            if (string.Equals(text, "false", StringComparison.OrdinalIgnoreCase)) return false;
+            return null;
+        }
+        string? ParamName(ParseTreeNode n)
+        {
+            while (n.Token == null && n.ChildNodes.Count == 1) n = n.ChildNodes[0];
+            var t = n.Token;
+            if (t?.Terminal.Name != CrystalFormulaGrammar.FieldRefTerm || !t.Text.StartsWith("{?", StringComparison.Ordinal)) return null;
+            string name = t.Text[2..^1];
+            return fields.ContainsKey(name) ? name : null;
+        }
+        ParseTreeNode Unwrap(ParseTreeNode n)
+        {
+            while (n.Token == null && n.ChildNodes.Count == 1 && n.Term.Name != CrystalFormulaGrammar.FuncCallRule)
+                n = n.ChildNodes[0];
+            return n;
+        }
+        void AddEdit(ParseTreeNode node, string replacement)
+        {
+            int start = node.Span.Location.Position;
+            int end = start + node.Span.Length;
+            // Irony marks '(' and ')' as punctuation, so an inner expression span can stop before
+            // its closing ')' if a child was parenthesized. Consume any unmatched trailing ')'.
+            int depth = 0;
+            for (int i = start; i < end; i++)
+            {
+                if (current[i] == '(') depth++;
+                else if (current[i] == ')') depth--;
+            }
+            while (depth > 0 && end < current.Length)
+            {
+                if (current[end] == ')') depth--;
+                else if (current[end] == '(') depth++;
+                end++;
+            }
+            edits.Add((start, end - start, replacement));
+        }
+        void Visit(ParseTreeNode node)
+        {
+            if (node.Term.Name == CrystalFormulaGrammar.FuncCallRule && node.ChildNodes.Count == 2)
+            {
+                string fn = node.ChildNodes[0].FindTokenAndGetText().ToLowerInvariant();
+                var args = node.ChildNodes[1].ChildNodes;
+                if (fn == "hasvalue" && args.Count == 1 && ParamName(args[0]) is { } p)
+                {
+                    AddEdit(node, isAnswered(p) ? "True" : "False");
+                    return;
+                }
+                if (fn == "iif" && args.Count == 3 && BoolLiteral(args[0]) is { } cond)
+                {
+                    AddEdit(node, "(" + Slice(cond ? args[1] : args[2]) + ")");
+                    return;
+                }
+            }
+            if (node.Term.Name == CrystalFormulaGrammar.IfExprRule && node.ChildNodes.Count >= 2 && BoolLiteral(node.ChildNodes[0]) is { } ifCond)
+            {
+                if (ifCond)
+                {
+                    AddEdit(node, "(" + Slice(node.ChildNodes[1]) + ")");
+                    return;
+                }
+                if (node.ChildNodes.Count >= 3)
+                {
+                    AddEdit(node, "(" + Slice(node.ChildNodes[2]) + ")");
+                    return;
+                }
+            }
+            if (node.Term.Name == CrystalFormulaGrammar.ExprRule && node.ChildNodes.Count == 2 &&
+                string.Equals(node.ChildNodes[0].FindTokenAndGetText(), "not", StringComparison.OrdinalIgnoreCase) &&
+                BoolLiteral(node.ChildNodes[1]) is { } negated)
+            {
+                AddEdit(node, negated ? "False" : "True");
+                return;
+            }
+            if (node.Term.Name == CrystalFormulaGrammar.ExprRule && node.ChildNodes.Count == 3)
+            {
+                var op = node.ChildNodes[1].FindTokenAndGetText()?.ToLowerInvariant();
+                var left = BoolLiteral(node.ChildNodes[0]);
+                var right = BoolLiteral(node.ChildNodes[2]);
+                if (op == "or")
+                {
+                    if (left == true || right == true) { AddEdit(node, "True"); return; }
+                    if (left == false) { AddEdit(node, "(" + Slice(Unwrap(node.ChildNodes[2])) + ")"); return; }
+                    if (right == false) { AddEdit(node, "(" + Slice(Unwrap(node.ChildNodes[0])) + ")"); return; }
+                }
+                else if (op == "and")
+                {
+                    if (left == false || right == false) { AddEdit(node, "False"); return; }
+                    if (left == true) { AddEdit(node, "(" + Slice(Unwrap(node.ChildNodes[2])) + ")"); return; }
+                    if (right == true) { AddEdit(node, "(" + Slice(Unwrap(node.ChildNodes[0])) + ")"); return; }
+                }
+            }
+            foreach (var child in node.ChildNodes) Visit(child);
+        }
     }
 }

@@ -49,7 +49,7 @@ During the follow-up architecture review, Claude identified an error if rows wer
 
 The current print adapter resolves the two placements independently. Keep that rendering path as coverage expands to section and object suppression, optional parameters, group selection and running totals. Render twice with different inputs and check for values carried over from the first run. [SAP report processing](https://help.sap.com/docs/SAP_CRYSTAL_REPORTS/dfc124becfa845ffa91b1e717b20e3ec/4775cbb16e041014910aba7db0e91070.html)
 
-Both editors now provide a properties editor for stored suppression, font color, font style, and object/section background color formulas in Crystal and Basic syntax, preserving the last valid formula and original dialect when an invalid edit is rejected, and verifying both branches in design preview and on printed pages. Next, expand Milestone 3 print and preview context to optional parameters, group selection, and running totals.
+Both editors now provide a properties editor for stored suppression, font color, font style, and object/section background color formulas in Crystal and Basic syntax, preserving the last valid formula and original dialect when an invalid edit is rejected, and verifying both branches in design preview and on printed pages. Optional parameters (`HasValue({?p})` with explicit `null` or omitted values), `GroupSelectionFormula` filtering over record-selected group partitions, running totals (with group reset and evaluation formulas), and repeated multi-run rendering across two linked placements of a shared subreport are now covered in the engine, formula preview, and print adapter.
 
 ## Later milestones
 

@@ -15,13 +15,13 @@ internal static class ModelPrinter
 {
     static ModelPrinter() => Majorsilence.Crystal.RptEngine.ReportEngine.Init();
 
-    internal static async Task<PrintedReport> RenderAsync(ReportDefinition report, RuntimeOverrides overrides, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats = null)
+    internal static async Task<PrintedReport> RenderAsync(ReportDefinition report, RuntimeOverrides overrides, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats = null, DateOnly? reportDate = null)
     {
         var warnings = new List<string>();
         var directory = Directory.CreateTempSubdirectory("rptstudio-print-");
         try
         {
-            var (loaded, drawings) = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames, formats);
+            var (loaded, drawings) = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames, formats, reportDate ?? DateOnly.FromDateTime(DateTime.Today));
             using var result = loaded;
             using var output = new MemoryStreamGen();
             if (drawings is null)
@@ -40,7 +40,7 @@ internal static class ModelPrinter
     }
 
     private static async Task<(Report, GroupDrawingPrint?)> LoadAsync(ReportDefinition report, RuntimeOverrides overrides, string tempDir,
-        List<string> warnings, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats)
+        List<string> warnings, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats, DateOnly reportDate)
     {
         warnings.AddRange(RenderPrep.ApplyBakeTimeOverrides(report, overrides));
         // Interval predicates already have typed bounds. The upstream coercer handles scalars.
@@ -59,13 +59,16 @@ internal static class ModelPrinter
         // Data comes from SetData; a dataset given none renders empty.
         var (mainRdl, subreportRdls) = RenderPrep.ConvertWithSubreports(printModel, omitConnections: true, keyedDescriptions: true, rowSentinel: true);
 
-        // A subreport's top or bottom N, ranked over the rows its own record selection keeps.
+        // A subreport's group selection and top/bottom N run over the rows its own record selection keeps.
         if (subreportData.Count > 0)
         {
             var definitions = RenderPrep.SubreportDefinitionsByCompanion(printModel);
             foreach (var stem in subreportData.Keys.ToList())
                 if (definitions.TryGetValue(stem, out var sub) && subreportRdls.TryGetValue(stem, out var subRdl))
-                    subreportData[stem] = await SelectionProbe.RankAsync(sub, subRdl, subreportData[stem], null);
+                {
+                    var filteredSub = await PrintGroupSelection.FilterAsync(sub, subRdl, subreportData[stem], null, overrides.Parameters, reportDate);
+                    subreportData[stem] = await SelectionProbe.RankAsync(sub, subRdl, filteredSub, null);
+                }
         }
 
         var printRdl = mainRdl;
@@ -73,22 +76,17 @@ internal static class ModelPrinter
         formats?.RewriteRdl(ref printRdl, printSubreports);
         var drawings = GroupDrawingPrint.Mark(printModel, ref printRdl, printSubreports);
 
-        // Subreports are separate companion .rdl files that the engine lazily loads by
-        // name from Folder at render time (Subreport.GetReport) — there's no in-memory
-        // handle to hand it directly, so each one in the tree has to be written to a
-        // scratch directory first.
         foreach (var (name, rdl) in printSubreports ?? subreportRdls)
             File.WriteAllText(Path.Combine(tempDir, name + ".rdl"), rdl);
 
         var rdlp = new RDLParser(printRdl) { Folder = tempDir, SkipDatabaseSchemaValidation = true };
         var engineReport = await rdlp.Parse();
 
-        // The main report's data: per-table data joined here with the file's links, or one
-        // table the caller joined already, given the qualified column names the RDL reads.
         if (overrides.Data is { } data)
         {
             var qualified = TableJoiner.QualifyColumns(report, data);
-            await engineReport.DataSets["DataSet1"].SetData(await SelectionProbe.RankAsync(report, mainRdl, qualified, parms));
+            var groupSelected = await PrintGroupSelection.FilterAsync(report, mainRdl, qualified, parms, overrides.Parameters, reportDate);
+            await engineReport.DataSets["DataSet1"].SetData(await SelectionProbe.RankAsync(report, mainRdl, groupSelected, parms));
         }
 
         // A subreport's data. The engine raises SubreportDataRetrieval as each subreport is

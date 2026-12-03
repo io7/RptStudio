@@ -64,9 +64,10 @@ internal static class FormulaEngine
     }
 
     internal static Dictionary<string, Answer>[] EvaluateRows(JsonElement[] rows, IReadOnlyDictionary<string, ReportFormula> definitions,
-        List<Rule> rules, DateOnly reportDate, bool preferInputs)
+        List<Rule> rules, DateOnly reportDate, bool preferInputs, IReadOnlyList<string>? parameters = null)
     {
-        byte[] request = JsonSerializer.SerializeToUtf8Bytes(new { rows, definitions, rules, reportDate, preferInputs }, JsonSerializerOptions.Web);
+        byte[] request = JsonSerializer.SerializeToUtf8Bytes(new { rows, definitions, rules, reportDate, preferInputs,
+            parameters = parameters ?? [] }, JsonSerializerOptions.Web);
         if (request.Length > 4 * 1024 * 1024) throw new ArgumentException("The preview formulas and row exceed 4 MiB.");
         return Call(request, response => response.GetProperty("results").Deserialize<Dictionary<string, Answer>[]>(JsonSerializerOptions.Web)!);
     }
@@ -152,7 +153,8 @@ internal static class FormulaEngine
                     rules.Add(new($"v{i}/{j}", new("{" + field + "}"), field));
             }
         }
-        var results = rules.Count == 0 ? [] : EvaluateRows([layout.Inputs?.Bind(row) ?? row], layout.Formulas, rules, clock, false)[0];
+        var results = rules.Count == 0 ? [] : EvaluateRows([layout.Inputs?.Bind(row) ?? row], layout.Formulas, rules, clock, false,
+            layout.Parameters.Select(p => p.Name).ToArray())[0];
         bool Hidden(string id, string name, bool fallback)
         {
             if (!results.TryGetValue(id, out var answer)) return fallback;

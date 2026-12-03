@@ -42,6 +42,9 @@ internal static class SelectionProbe
         return TableJoiner.AddGroupRuns(report, TableJoiner.AddTopNRanks(report, data, selected), selected, formulaValues);
     }
 
+    public static async Task<ISet<int>?> SelectedIndicesAsync(string rdl, DataTable data, IDictionary? parms) =>
+        (await SelectedRowsAsync(rdl, data, parms, [])).Selected;
+
     // The selection null when it keeps every row, or cannot be evaluated here: a subreport's
     // selection can read parameters its parent passes per instance. The ranks are then
     // counted over every row. The formula values null when they cannot be evaluated either,
