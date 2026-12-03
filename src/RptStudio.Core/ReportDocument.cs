@@ -13,6 +13,7 @@ public sealed class DesignChanges
     public Dictionary<string, ObjectBounds> Bounds { get; init; } = new(StringComparer.Ordinal);
     public Dictionary<string, CrossTabOptions> Grids { get; init; } = new(StringComparer.Ordinal);
     public Dictionary<string, string> GroupOrders { get; init; } = new(StringComparer.Ordinal);
+    public Dictionary<string, DrawingStyle> DrawingStyles { get; init; } = new(StringComparer.Ordinal);
     public Dictionary<string, ReportFont> Fonts { get; init; } = new(StringComparer.Ordinal);
     /// <summary>Replacement text for an object's stored Suppress condition, in its stored dialect.</summary>
     public Dictionary<string, string> SuppressFormulas { get; init; } = new(StringComparer.Ordinal);
@@ -181,7 +182,7 @@ public sealed class ReportDocument
     public byte[] SaveDesign(DesignChanges changes)
     {
         ArgumentNullException.ThrowIfNull(changes);
-        if (changes.Bindings is null || changes.Labels is null || changes.Bounds is null || changes.Grids is null || changes.Fonts is null || changes.GroupOrders is null || changes.SuppressFormulas is null || changes.FormatFormulas is null) throw new ArgumentException("Missing edit collection.");
+        if (changes.Bindings is null || changes.Labels is null || changes.Bounds is null || changes.Grids is null || changes.Fonts is null || changes.DrawingStyles is null || changes.GroupOrders is null || changes.SuppressFormulas is null || changes.FormatFormulas is null) throw new ArgumentException("Missing edit collection.");
         var edits = new DesignChanges();
         foreach (var (id, text) in changes.Labels)
         {
@@ -225,6 +226,13 @@ public sealed class ReportDocument
             font.Validate();
             if (font != obj.Font) edits.Fonts.Add(id, font);
         }
+        foreach (var (id, style) in changes.DrawingStyles)
+        {
+            if (style == null || !controls.TryGetValue(id, out var obj) || obj.DrawingStyle == null)
+                throw new ArgumentException("Choose a line or box with editable native border settings.");
+            var normalized = style.Validate(obj.Kind == "Box");
+            if (normalized != obj.DrawingStyle) edits.DrawingStyles.Add(id, normalized);
+        }
         foreach (var (id, formula) in changes.SuppressFormulas)
         {
             var (text, dependencies) = CheckSuppress(id, formula);
@@ -243,7 +251,7 @@ public sealed class ReportDocument
                 edits.FormatFormulas[id] = text;
             }
         }
-        if (edits.Bindings.Count == 0 && edits.Labels.Count == 0 && edits.Bounds.Count == 0 && edits.Grids.Count == 0 && edits.Fonts.Count == 0 && edits.GroupOrders.Count == 0 && edits.SuppressFormulas.Count == 0 && edits.FormatFormulas.Count == 0) return (byte[])original.Clone();
+        if (edits.Bindings.Count == 0 && edits.Labels.Count == 0 && edits.Bounds.Count == 0 && edits.Grids.Count == 0 && edits.Fonts.Count == 0 && edits.DrawingStyles.Count == 0 && edits.GroupOrders.Count == 0 && edits.SuppressFormulas.Count == 0 && edits.FormatFormulas.Count == 0) return (byte[])original.Clone();
         if (rootPart == null) throw new ArgumentException("This report's legacy archive is read-only.");
         return WriteCopy(root => rootPart.StoreChanges(root, edits));
     }

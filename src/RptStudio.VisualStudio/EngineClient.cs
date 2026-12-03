@@ -205,6 +205,7 @@ internal sealed class TemplateObject
     [DataMember] public bool CanDelete { get; set; }
     [DataMember] public bool VerticalBoundsReadOnly { get; set; }
     [DataMember] public TemplateGrid? CrossTab { get; set; }
+    [DataMember] public TemplateDrawingStyle? DrawingStyle { get; set; }
     [DataMember] public TemplateStroke? Stroke { get; set; }
     [DataMember] public TemplateEndpoint? Endpoint { get; set; }
     [DataMember] public string? PictureId { get; set; }
@@ -324,6 +325,18 @@ internal sealed class TemplatePicture
 }
 
 [DataContract]
+internal sealed class TemplateDrawingStyle
+{
+    [DataMember] public int Pattern { get; set; }
+    [DataMember] public int WidthTwips { get; set; }
+    [DataMember] public string Color { get; set; } = "";
+    [DataMember] public string? Fill { get; set; }
+
+    public bool SameAs(TemplateDrawingStyle other) => Pattern == other.Pattern && WidthTwips == other.WidthTwips
+        && Color == other.Color && Fill == other.Fill;
+}
+
+[DataContract]
 internal sealed class TemplateFont
 {
     [DataMember] public string Family { get; set; } = "";
@@ -347,6 +360,7 @@ internal sealed class TemplateChanges
     [DataMember] public Dictionary<string, string> Bindings { get; } = new(StringComparer.Ordinal);
     [DataMember] public Dictionary<string, TemplateBounds> Bounds { get; } = new(StringComparer.Ordinal);
     [DataMember] public Dictionary<string, GridSettings> Grids { get; } = new(StringComparer.Ordinal);
+    [DataMember] public Dictionary<string, TemplateDrawingStyle> DrawingStyles { get; } = new(StringComparer.Ordinal);
     [DataMember] public Dictionary<string, TemplateFont> Fonts { get; } = new(StringComparer.Ordinal);
     [DataMember] public Dictionary<string, string> GroupOrders { get; } = new(StringComparer.Ordinal);
     [DataMember] public Dictionary<string, string> SuppressFormulas { get; } = new(StringComparer.Ordinal);
@@ -359,13 +373,14 @@ internal sealed class TemplateChanges
         foreach (var item in Bindings) copy.Bindings.Add(item.Key, item.Value);
         foreach (var item in Bounds) copy.Bounds.Add(item.Key, item.Value);
         foreach (var item in Grids) copy.Grids.Add(item.Key, item.Value);
+        foreach (var item in DrawingStyles) copy.DrawingStyles.Add(item.Key, item.Value);
         foreach (var item in Fonts) copy.Fonts.Add(item.Key, item.Value);
         foreach (var item in GroupOrders) copy.GroupOrders.Add(item.Key, item.Value);
         foreach (var item in SuppressFormulas) copy.SuppressFormulas.Add(item.Key, item.Value);
         foreach (var item in FormatFormulas) copy.FormatFormulas.Add(item.Key, item.Value);
         return copy;
     }
-    public int Count => Bindings.Count + Labels.Count + Bounds.Count + Grids.Count + Fonts.Count + GroupOrders.Count + SuppressFormulas.Count + FormatFormulas.Count;
+    public int Count => Bindings.Count + Labels.Count + Bounds.Count + Grids.Count + DrawingStyles.Count + Fonts.Count + GroupOrders.Count + SuppressFormulas.Count + FormatFormulas.Count;
 }
 
 [DataContract]

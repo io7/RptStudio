@@ -9,7 +9,8 @@ const element = (tag, text, className) => {
 
 let file, layout, selected, rowPreview, busy = false, preview = false;
 const bindings = new Map(), labels = new Map(), boxes = new Map(), grids = new Map(), fonts = new Map(), groupOrders = new Map(), suppressFormulas = new Map(), formatFormulas = new Map(), docs = new Map();
-const editMaps = {bindings, labels, bounds:boxes, grids, fonts, groupOrders, suppressFormulas, formatFormulas};
+const drawingStyles = new Map();
+const editMaps = {bindings, labels, bounds:boxes, grids, fonts, drawingStyles, groupOrders, suppressFormulas, formatFormulas};
 const editCount = () => Object.values(editMaps).reduce((total, map) => total + map.size, 0);
 const design = () => Object.fromEntries(Object.entries(editMaps).map(([key, map]) => [key, Object.fromEntries(map)]));
 const boundsOf = obj => boxes.get(obj.id) ?? obj.bounds;
@@ -343,7 +344,8 @@ function renderReport() {
         item.style.fontStyle = font.italic ? "italic" : "normal";
         item.style.textDecoration = [font.underline && "underline", font.strikeout && "line-through"].filter(Boolean).join(" ") || "none";
       }
-      if (obj.background) item.style.backgroundColor = obj.background;
+      const background = drawingStyles.has(obj.id) ? drawingStyles.get(obj.id).fill : obj.background;
+      if (background) item.style.backgroundColor = background;
       if (value?.color) item.style.color = value.color;
       if (value?.background) item.style.backgroundColor = value.background;
       if (value?.bold != null) item.style.fontWeight = value.bold ? "bold" : "normal";
@@ -354,8 +356,8 @@ function renderReport() {
         entry.classList.add("cell-entry");
       }
       if (show && (!preview || !hidden) && obj.stroke?.endSection > sectionIndex && obj.stroke.endSection < layout.sections.length)
-        spanning.push({item, obj, box:b, first:sectionIndex});
-      else if (obj.stroke) paintShape(item, obj, b);
+        spanning.push({item, obj, box:b, first:sectionIndex, rowFill:value?.background});
+      else if (obj.stroke) paintShape(item, obj, b, value?.background);
       if (obj.pictureId != null && layout.pictures[obj.pictureId]?.dataUrl) {
         const picture = element("img");
         picture.alt = obj.name || "Embedded picture";
@@ -374,7 +376,7 @@ function renderReport() {
     linkGroup(reportGroup, entry, picker);
   }
   // Draw a clipped portion in each section so the rule never paints over a section title.
-  for (const {item, obj, box, first} of spanning) {
+  for (const {item, obj, box, first, rowFill} of spanning) {
     const last = obj.stroke.endSection, top = starts[first] + box.top / 15;
     const height = Math.max(1, starts[last] + obj.stroke.endBottom / 15 - top);
     const parts = [];
@@ -385,7 +387,7 @@ function renderReport() {
       part.tabIndex = -1;
       part.style.top = (top - starts[i]) + "px";
       part.style.height = height + "px";
-      paintShape(part, obj, {...box, height:height * 15});
+      paintShape(part, obj, {...box, height:height * 15}, rowFill);
       layer.setAttribute("aria-hidden", "true");
       layer.append(part);
       bands[i].prepend(layer);
@@ -403,22 +405,46 @@ function renderReport() {
   sizeSheet();
 }
 
-function paintShape(item, obj, b) {
+function paintShape(item, obj, b, rowFill) {
+  const pending = drawingStyles.get(obj.id);
+  const pattern = pending?.pattern ?? obj.stroke.style;
+  const fill = rowFill ?? (pending ? pending.fill : obj.background);
   const stroke = obj.stroke, ns = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(ns, "svg"), shape = document.createElementNS(ns, obj.kind === "Box" ? "rect" : "line");
   svg.setAttribute("width","100%"); svg.setAttribute("height","100%");
   if (obj.kind === "Box") {
-    shape.setAttribute("width","100%"); shape.setAttribute("height","100%"); shape.setAttribute("fill", obj.background || "none");
+    shape.setAttribute("width","100%"); shape.setAttribute("height","100%"); shape.setAttribute("fill", fill || "none");
   } else {
     shape.setAttribute("x1","0"); shape.setAttribute("x2", b.width ? "100%" : "0");
     shape.setAttribute("y1", stroke.rising ? "100%" : "0"); shape.setAttribute("y2", !stroke.rising && b.height ? "100%" : "0");
   }
-  const width = Math.max(0.65, stroke.twips/15);
-  shape.setAttribute("stroke", stroke.style === 0 ? "none" : stroke.color || "black");
+  const width = Math.max(0.65, (pending?.widthTwips ?? stroke.twips)/15);
+  shape.setAttribute("stroke", pattern === 0 ? "none" : pending?.color ?? stroke.color ?? "black");
   shape.setAttribute("stroke-width", width);
-  if (stroke.style === 3) shape.setAttribute("stroke-dasharray", (4 * width) + " " + (2 * width));
-  if (stroke.style === 4) shape.setAttribute("stroke-dasharray", width + " " + (2 * width));
-  svg.append(shape); item.replaceChildren(svg); item.classList.add("drawn-shape");
+  if (pattern === 3) shape.setAttribute("stroke-dasharray", (4 * width) + " " + (2 * width));
+  if (pattern === 4) shape.setAttribute("stroke-dasharray", width + " " + (2 * width));
+  svg.append(shape);
+  if (pattern === 2) {
+    const inner = shape.cloneNode(false);
+    const third = width / 3, w = Math.max(1, b.width / 15), h = Math.max(1, b.height / 15);
+    for (const part of [shape, inner]) part.setAttribute("stroke-width", third);
+    if (obj.kind === "Box") {
+      const inset = (rect, gap) => {
+        rect.setAttribute("x", gap); rect.setAttribute("y", gap);
+        rect.setAttribute("width", Math.max(0, w - 2 * gap)); rect.setAttribute("height", Math.max(0, h - 2 * gap));
+      };
+      inset(shape, third / 2); inset(inner, 2.5 * third);
+      inner.setAttribute("fill", "none");
+    } else {
+      const dx = b.width / 15, dy = (stroke.rising ? -1 : 1) * b.height / 15;
+      const length = Math.hypot(dx, dy) || 1;
+      const x = -dy * third / length, y = dx * third / length;
+      shape.setAttribute("transform", "translate(" + x + " " + y + ")");
+      inner.setAttribute("transform", "translate(" + -x + " " + -y + ")");
+    }
+    svg.append(inner);
+  }
+  item.replaceChildren(svg); item.classList.add("drawn-shape");
 }
 
 function addGridInspector(obj, properties) {
@@ -538,6 +564,41 @@ function addFormatRuleInspector(rule, properties, owner) {
   properties.append(panel);
 }
 
+function addDrawingInspector(obj, properties) {
+  const style = drawingStyles.get(obj.id) ?? obj.drawingStyle;
+  const panel = element("fieldset", undefined, "drawing-settings");
+  panel.append(element("legend", "Drawing style"));
+  const field = (name, input) => {
+    const label = element("label", name);
+    label.append(input); panel.append(label);
+    return input;
+  };
+  const pattern = field("Line pattern", element("select"));
+  for (const [index, name] of ["None", "Solid", "Double", "Dashed", "Dotted"].entries()) {
+    const option = element("option", name);
+    option.value = index; pattern.append(option);
+  }
+  pattern.value = style.pattern;
+  const width = field("Width (twips)", element("input"));
+  width.type = "number"; width.min = 0; width.max = 2147483647; width.step = 1; width.required = true; width.value = style.widthTwips;
+  const color = field("Line color", element("input"));
+  color.type = "color"; color.value = style.color;
+  let fill;
+  if (obj.kind === "Box") {
+    fill = field("Fill (blank for none)", element("input"));
+    fill.maxLength = 7; fill.pattern = "#[0-9a-fA-F]{6}"; fill.placeholder = "#RRGGBB"; fill.value = style.fill ?? "";
+  }
+  const apply = element("button", "Apply drawing style"); apply.type = "button";
+  apply.onclick = () => {
+    if (!width.reportValidity() || (fill && !fill.reportValidity())) return;
+    const next = {pattern:Number(pattern.value), widthTwips:Number(width.value), color:color.value.toUpperCase(), fill:fill?.value.toUpperCase() || null};
+    if (Object.keys(next).every(key => next[key] === obj.drawingStyle[key])) drawingStyles.delete(obj.id);
+    else drawingStyles.set(obj.id, next);
+    renderReport(); select(obj); updateActions();
+  };
+  panel.append(apply); properties.append(panel);
+}
+
 function addFontInspector(obj, properties) {
   const font = fonts.get(obj.id) ?? obj.font;
   const panel = element("fieldset", undefined, "font-settings");
@@ -646,6 +707,7 @@ function select(obj, scrollTo = false) {
   }
   if (obj.crossTab) addGridInspector(obj, properties);
   if (obj.font) addFontInspector(obj, properties);
+  if (obj.drawingStyle) addDrawingInspector(obj, properties);
   if (obj.editable) {
     const isTitle = obj.kind === "Chart" || obj.kind === "Map";
     const label = element("label", isTitle ? obj.kind + " title" : "Label text"), input = element("input");

@@ -10,6 +10,7 @@ const {testPrinting,testLinkedPrinting,testRangePrinting} = require('./printing.
 const {testFormulaGroup} = require('./formula-group.cjs');
 const {testInsertGroup} = require('./insert-group.cjs');
 const {testWideShape} = require('./wide-shape.cjs');
+const {testDrawingStyles} = require('./drawing-styles.cjs');
 const {testGroupDrawings} = require('./group-drawings.cjs');
 const {testEmbeddedGroupDrawings} = require('./embedded-group-drawings.cjs');
 const {testSuppressionFormulas} = require('./suppression-formulas.cjs');
@@ -37,6 +38,7 @@ async function exercise(session) {
   await testSuppressionFormulas(session,path.join(workspace,'SuppressionDialects.rpt'),path.join(workspace,'SuppressionDialects.json'));
   await testConditionalFormats(session,path.join(workspace,'ConditionalFormatDialects.rpt'),path.join(workspace,'CarrierScorecard.json'));
   await testDeleteControls(session,report,path.join(workspace,'PrintPreview.json'));
+  await testDrawingStyles(session,path.join(workspace,'GroupDrawings.rpt'));
   await testGroupDrawings(session,path.join(workspace,'GroupDrawings.rpt'));
   await testWideShape(session,path.join(workspace,'WideShape.rpt'));
   await testInsertGroup(session,workspace);
