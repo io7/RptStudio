@@ -42,6 +42,8 @@ The desktop tests use an unmodified [Meridian fictional product catalog](https:/
 
 The [Meridian Basic syntax fixture](https://github.com/MrSrsen/rpt-rs/blob/3f5beb51dd34d36c4a4326280d25f473b44889d1/tests/meridian/reports/probes/20_basic_syntax.rpt) is from the same MPL-2.0 source. SHA-256 `fd1d80064893fb606d20e855fd8c7481df30cd6bd0100cef9c737198caef83d2`. The derived [WideShape fixture](tests/fixtures/meridian/WideShape.rpt) has two page-header sections and a box with a 50,000-twip right coordinate. RptStudio modified the section and drawing records for its tests. The derivative uses the same [MPL-2.0 license](tests/fixtures/meridian/LICENSE).
 
+[GroupDrawings.rpt](tests/fixtures/meridian/GroupDrawings.rpt) also derives from the Meridian Basic syntax fixture under [MPL-2.0](tests/fixtures/meridian/LICENSE). RptStudio added an ascending customer-tier group, a credit-limit subtotal, and two colored drawings that extend from the group header into the footer. SHA-256 `e60782e15ac0626211e042107fc1c929761f49ff5ae13d9568778c28bb29fcba`.
+
 The unmodified [Meridian invoice-aging cross-tab](https://github.com/MrSrsen/rpt-rs/blob/3f5beb51dd34d36c4a4326280d25f473b44889d1/tests/meridian/reports/sales/05_invoice_aging_crosstab.rpt) is from the same MPL-2.0 source. SHA-256 `f8568d0f321d61cfdc1d8eb2b2f4e24af840bcac13e08cdecf80de7596db6e76`. RptStudio supplies its own two fictional preview rows.
 
 The unmodified [Meridian transit-time report](https://github.com/MrSrsen/rpt-rs/blob/3f5beb51dd34d36c4a4326280d25f473b44889d1/tests/meridian/reports/freight/10_transit_time_analysis.rpt) is from the same MPL-2.0 source. SHA-256 `5b2cde51cf26a59458ebecc02b3879758ac032358869990c1fe84ca0a5b32bb9`. RptStudio supplies the three fictional shipment rows.

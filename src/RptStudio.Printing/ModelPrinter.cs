@@ -21,9 +21,17 @@ internal static class ModelPrinter
         var directory = Directory.CreateTempSubdirectory("rptstudio-print-");
         try
         {
-            using var result = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames);
+            var (loaded, drawings) = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames);
+            using var result = loaded;
             using var output = new MemoryStreamGen();
-            await result.RunRender(output, OutputPresentationType.PDF);
+            if (drawings is null)
+                await result.RunRender(output, OutputPresentationType.PDF);
+            else
+            {
+                using var pages = await result.BuildPages();
+                drawings.ExtendOnSamePage(pages);
+                await result.RunRenderPdf(output, pages);
+            }
             var pdf = (MemoryStream)output.GetStream();
             if (pdf.Length > PrintedReport.MaxPdfSize) throw new InvalidDataException("The printed PDF exceeds 32 MiB. Choose fewer preview rows.");
             return new(pdf.ToArray(), warnings);
@@ -31,7 +39,7 @@ internal static class ModelPrinter
         finally { directory.Delete(recursive: true); }
     }
 
-    private static async Task<Report> LoadAsync(ReportDefinition report, RuntimeOverrides overrides, string tempDir,
+    private static async Task<(Report, GroupDrawingPrint?)> LoadAsync(ReportDefinition report, RuntimeOverrides overrides, string tempDir,
         List<string> warnings, IReadOnlySet<string> rangeNames)
     {
         warnings.AddRange(RenderPrep.ApplyBakeTimeOverrides(report, overrides));
@@ -65,7 +73,9 @@ internal static class ModelPrinter
                     subreportData[stem] = await SelectionProbe.RankAsync(sub, subRdl, subreportData[stem], null);
         }
 
-        var rdlp = new RDLParser(mainRdl) { Folder = tempDir, SkipDatabaseSchemaValidation = true };
+        var printRdl = mainRdl;
+        var drawings = GroupDrawingPrint.Mark(report, ref printRdl);
+        var rdlp = new RDLParser(printRdl) { Folder = tempDir, SkipDatabaseSchemaValidation = true };
         var engineReport = await rdlp.Parse();
 
         // The main report's data: per-table data joined here with the file's links, or one
@@ -97,7 +107,7 @@ internal static class ModelPrinter
         }
 
         await engineReport.RunGetData(parms ?? new System.Collections.Hashtable());
-        return engineReport;
+        return (engineReport, drawings);
     }
 
     // The one row a subreport's sentinel dataset gets (see RdlConverter.RowSentinel).
