@@ -51,6 +51,7 @@ public static class RptCanvasMouse {
     $names = @{}
     $bandIndex = 0
     foreach ($kind in 'Text','Line','Box') {
+        Write-Host "Placing a $kind control."
         $i = 1
         while (@($initial.Sections.Objects.Name) -contains ($kind + $i)) { $i++ }
         $names[$kind] = $kind + $i
@@ -65,7 +66,11 @@ public static class RptCanvasMouse {
             $band.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
         }
         Wait-For { (Editor-Control 'RptStudioSelection').Current.Name -like ($names[$kind] + ' *') } "inserted $kind" | Out-Null
-        if ($kind -eq 'Text') { Set-EditorValue 'RptStudioLabelText' 'Inserted text survived reopening' }
+        if ($kind -eq 'Text') {
+            $inspector = (Editor-Control 'RptStudioProperties').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
+            if ($inspector.Current.ExpandCollapseState -ne 'Expanded') { $inspector.Expand() }
+            Set-EditorValue 'RptStudioLabelText' 'Inserted text survived reopening'
+        }
         SaveCanvas
         $layout = Read-Report $path
         $added = @($layout.Sections[$bandIndex].Objects | Where-Object Name -ceq $names[$kind])
@@ -105,8 +110,10 @@ public static class RptCanvasMouse {
             $query = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::AutomationIdProperty), 'RptStudioObjectProperties'
             $menu = Wait-For {
                 foreach ($handle in [RptCanvasMouse]::Windows($process)) {
-                    $window = [Windows.Automation.AutomationElement]::FromHandle($handle)
-                    $item = $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $query)
+                    try {
+                        $window = [Windows.Automation.AutomationElement]::FromHandle($handle)
+                        $item = $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $query)
+                    } catch { continue }
                     if ($item) { return $item }
                 }
             } 'canvas Properties menu' 15
