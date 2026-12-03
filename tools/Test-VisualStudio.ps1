@@ -392,6 +392,8 @@ EndGlobal
     Close-Report $aging
     Test-CanvasAuthoring $canvasFile
     Test-LinkedPrint $catalog "$root/tests/fixtures/LinkedProducts.json"
+    . "$PSScriptRoot/Test-LinkedSubreport.ps1"
+    Test-LinkedSubreport "$root/tests/fixtures/LinkedSubreport.rpt" "$root/tests/fixtures/LinkedSubreport.json"
     Test-RangePrint "$root/tests/fixtures/RangeCustomers.rpt" "$root/tests/fixtures/RangeCustomers.json"
     Test-DatabaseFieldAuthoring $catalog 'product.hs_code'
 } catch {
