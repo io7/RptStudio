@@ -8,6 +8,8 @@ For a source build, clone with `git clone --recurse-submodules https://github.co
 
 Install the .NET 10 runtime on the machine running VS Code's extension host. Download the **RptStudio-VSCode** artifact from the **VS Code editor** workflow, unzip it and run **Extensions: Install from VSIX…** on `rptstudio-vscode.vsix`.
 
+To start a report, choose **RptStudio: New Blank Report** in the Command Palette and enter a new `.rpt` filename. The designer opens the report header, page header, details, report footer and page footer. Choose **Text** and click a section to place your first label.
+
 Open a local `.rpt` file or select **Reopen Editor With… → RptStudio Report Designer**. The extension uses the same designer as the browser and runs the report engine locally over standard input and output. Save, Save As, undo, redo, revert and unsaved-document recovery use VS Code’s document commands. The controls toolbar places text, lines, boxes and scalar database fields in writable sections. Drag a control to move it, or right-click to open its properties.
 
 To build the VS Code package from source, run `npm ci` and `npm run package` in `src/RptStudio.VSCode`.
@@ -23,6 +25,8 @@ The extension targets x64 Visual Studio 2022 version 17.14 and Visual Studio 202
 5. Press **Ctrl+S** to save, or use **File → Save As** to write a separate report.
 
 The outline, page and text field are native WPF controls in the document tab. A bundled process runs the .NET 10 report engine. If another program changes the source file while the tab is open, use **Save As** to keep your edits.
+
+Choose **File → New → RptStudio Report…** to create the same blank design in Visual Studio. Both editors create the fixed-key Unicode format with schema-7 section records.
 
 To build the installer on Windows, run `./tools/Build-Vsix.ps1` with the .NET 10 SDK and Visual Studio MSBuild installed. The script writes `artifacts/RptStudio.vsix`.
 

@@ -6,9 +6,9 @@ using RptStudio.Printing;
 
 var jsonOptions = args is [_, "--web"] ? JsonSerializerOptions.Web : JsonSerializerOptions.Default;
 if (args.Length == 0 || args.Length > 2 || (args.Length == 2 && args[1] != "--web") ||
-    args[0] is not ("inspect" or "save" or "save-design" or "insert-control" or "edit-v1" or "check-suppress" or "check-format" or "preview-grid" or "preview-row" or "print-report" or "print-with-ranges" or "print-page" or "commit-file"))
+    args[0] is not ("inspect" or "new-report" or "save" or "save-design" or "insert-control" or "edit-v1" or "check-suppress" or "check-format" or "preview-grid" or "preview-row" or "print-report" or "print-with-ranges" or "print-page" or "commit-file"))
 {
-    Console.Error.WriteLine("Unknown editor command or protocol version. Expected inspect, save, save-design, insert-control, edit-v1, check-suppress, check-format, preview-grid, preview-row, print-report, print-with-ranges, print-page or commit-file.");
+    Console.Error.WriteLine("Unknown editor command or protocol version. Expected inspect, new-report, save, save-design, insert-control, edit-v1, check-suppress, check-format, preview-grid, preview-row, print-report, print-with-ranges, print-page or commit-file.");
     return 2;
 }
 
@@ -28,6 +28,16 @@ try
             throw new InvalidDataException("Invalid edit list size.");
         json = new byte[count];
         input.ReadExactly(json);
+    }
+
+    if (args[0] == "new-report")
+    {
+        string target = Read<string>();
+        if (!Path.IsPathFullyQualified(target) || !string.Equals(Path.GetExtension(target), ".rpt", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("Choose a full path ending in .rpt for the new report.");
+        EditorFile.Write(target, ReportDocument.CreateBlank(), null, createNew: true);
+        JsonSerializer.Serialize(output, true);
+        return 0;
     }
 
     if (args[0] == "commit-file")

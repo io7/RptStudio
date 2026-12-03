@@ -57,7 +57,7 @@ Both editors now provide a properties editor for stored suppression, font color,
 | --- | --- |
 | Page fidelity | Compare a zero-row report and a growing, two-page invoice with a SAP export at the same paper size, fonts and input values. Check breaks, repeating sections, page numbers and selected text bounds. Correct preview of cross-section lines and boxes with four-byte coordinates. Native insertion already preserves their section references. Compare chart labels and plotted values separately. |
 | Saved data and refresh | Open stored results offline. Refresh from an explicitly selected local test database and verify the changed rows and totals. Cancelling a refresh must keep the last complete preview. |
-| New designs and controls | Create a blank report for one named format family. Add controls from the table below. Track preserve, inspect, render, edit, insert and delete separately for each family. A toolbar entry alone establishes only that an action is available. |
+| New designs and controls | Both installed editors can create a fixed-key Unicode report with schema-7 design records and five empty sections. A new report prints one blank page. Insert a heading, save, reopen and check the exported PDF. Expand authoring by control family as listed below. |
 | Legacy formats and upgrade | Decode one versioned archive family at a time. **Save** and **Save As** retain the source format. **Upgrade a copy** names the tested target. If conversion would drop a feature, explain the loss and leave the copy unwritten. Verify the source hash, embedded objects, formulas and output in an independent reader. |
 
 ## Control authoring parity

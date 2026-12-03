@@ -7,6 +7,7 @@
     <PackageReference Include="Wasmtime" Version="50.0.1" />
     <EmbeddedResource Include="../RptStudio.Formulas/engine.wasm" LogicalName="RptStudio.Formulas.wasm" />
     <EmbeddedResource Include="BlankText.tslv" LogicalName="RptStudio.BlankText.tslv" />
+    <EmbeddedResource Include="BlankReport.rpt" LogicalName="RptStudio.BlankReport.rpt" />
     <EmbeddedResource Include="FieldFormat.tslv" LogicalName="RptStudio.FieldFormat.tslv" />
   </ItemGroup>
 </Project>

@@ -5,10 +5,23 @@ const fs = require('node:fs');
 const {randomBytes} = require('node:crypto');
 const {Report} = require('./document');
 const {printPreview} = require('./print-preview');
-const {MAX_FILE} = require('./engine');
+const {run, MAX_FILE} = require('./engine');
 const viewType = 'rptstudio.design';
 function activate(context) {
   const events = new vscode.EventEmitter();
+  context.subscriptions.push(vscode.commands.registerCommand('rptstudio.newReport', async () => {
+    const folder = vscode.workspace.workspaceFolders?.find(f => f.uri.scheme === 'file');
+    const target = await vscode.window.showSaveDialog({
+      title:'Create blank report', filters:{'Crystal report':['rpt']},
+      defaultUri:folder && vscode.Uri.joinPath(folder.uri, 'Report.rpt')
+    });
+    if (!target) return;
+    try {
+      if (target.scheme !== 'file') throw new Error('Choose a local file on the extension host.');
+      await run('new-report', Buffer.alloc(0), target.fsPath);
+      await vscode.commands.executeCommand('vscode.openWith', target, viewType);
+    } catch (err) { void vscode.window.showErrorMessage(err.message); }
+  }));
   const media = vscode.Uri.joinPath(context.extensionUri, 'media');
   const template = fs.readFileSync(path.join(context.extensionPath, 'media', 'index.html'), 'utf8');
   const requests = new Map();

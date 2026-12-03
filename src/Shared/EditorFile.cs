@@ -70,9 +70,9 @@ internal static class EditorFile
         return reader.ReadBytes((int)stream.Length);
     }
 
-    public static void Write(string destination, byte[] content, byte[]? expected)
+    public static void Write(string destination, byte[] content, byte[]? expected, bool createNew = false)
     {
-        destination = ResolvePath(destination);
+        destination = createNew ? Path.GetFullPath(destination) : ResolvePath(destination);
         var stagingId = Guid.NewGuid();
         string temporary = StagingPath(destination, stagingId);
         try
@@ -81,6 +81,13 @@ internal static class EditorFile
             {
                 stage.Write(content, 0, content.Length);
                 stage.Flush(flushToDisk: true);
+            }
+            if (createNew)
+            {
+                try { File.Move(temporary, destination); }
+                catch (IOException ex) when (File.Exists(destination))
+                { throw new IOException("A file already has that name. Choose an unused report filename.", ex); }
+                return;
             }
             using var sha = SHA256.Create();
             Commit(destination, stagingId, expected == null ? null : sha.ComputeHash(expected));

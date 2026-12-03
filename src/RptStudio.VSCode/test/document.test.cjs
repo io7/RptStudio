@@ -6,6 +6,23 @@ const {run} = require('../engine');
 const sample = path.resolve(__dirname, '../../../samples/ReportCustomer.rpt');
 const heading = layout => layout.sections.flatMap(s => s.objects).find(o => o.name === 'Text1');
 
+test('new reports require an unused native filename and open in the document editor', async t => {
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(),'rptstudio-new-'));
+  t.after(() => fs.rm(folder,{recursive:true,force:true}));
+  const uri = {fsPath:path.join(folder,'My report.RPT')};
+  const create = target => run('new-report', Buffer.alloc(0), target);
+  assert.equal(await create(uri.fsPath), true);
+  const report = await Report.open(uri);
+  assert.equal(report.layout.sections.length, 5);
+  assert.ok(report.layout.sections.every(s => s.canInsert && s.objects.length === 0));
+  const original = await fs.readFile(uri.fsPath);
+  await assert.rejects(create(uri.fsPath), /unused report filename/);
+  await assert.rejects(create(path.join(folder,'report.pdf')), /ending in .rpt/);
+  await assert.rejects(create('relative.rpt'), /full path/);
+  assert.deepEqual(await fs.readFile(uri.fsPath), original);
+  assert.deepEqual(await fs.readdir(folder), ['My report.RPT']);
+});
+
 test('both editor request formats insert a group against the inspected revision', async () => {
   const bytes = await fs.readFile(path.resolve(__dirname, '../../../tests/fixtures/meridian/BasicSyntax.rpt'));
   const {revision} = await run('inspect', bytes);
