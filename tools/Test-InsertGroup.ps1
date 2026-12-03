@@ -124,6 +124,40 @@ function Test-InsertGroup([string]$template, [string]$dataFile) {
     }
     Assert-ExportedPages (Join-Path $temp 'Nested customer groups.pdf') @{ 1 = $nestedText }
     Invoke-EditorButton 'RptStudioPrintClose'
+    (Editor-Control ('RptStudioGroup' + $nested.Groups[0].Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Select-Choice 'RptStudioSummaryFunction' 'Count'
+    Select-Choice 'RptStudioSummaryField' 'customer.name'
+    Invoke-EditorButton 'RptStudioAddSummary'
+    Wait-For { !$ide.ActiveDocument.Saved -and (Editor-Control 'RptStudioSelection').Current.Name -ceq 'Group by customer.tier' } 'added count to the outer group' | Out-Null
+    $ide.ExecuteCommand('Edit.Undo')
+    Wait-For { $ide.ActiveDocument.Saved } 'undo new count' | Out-Null
+    $ide.ExecuteCommand('Edit.Redo')
+    Wait-For { !$ide.ActiveDocument.Saved -and (Editor-Control 'RptStudioSelection').Current.Name -ceq 'Group by customer.tier' } 'redo the count' | Out-Null
+    $ide.ExecuteCommand('File.SaveSelectedItems')
+    Wait-For { $ide.ActiveDocument.Saved -and (Read-Report $file).Sections.Objects.Name -contains 'GroupSummary1' } 'saved native count' | Out-Null
+    Select-Choice 'RptStudioSummaryFunction' 'Average'
+    Select-Choice 'RptStudioSummaryField' 'customer.credit_limit'
+    Invoke-EditorButton 'RptStudioAddSummary'
+    Wait-For { !$ide.ActiveDocument.Saved } 'added average to outer group' | Out-Null
+    $ide.ExecuteCommand('File.SaveSelectedItems')
+    Wait-For { $ide.ActiveDocument.Saved -and (Read-Report $file).Sections.Objects.Name -contains 'GroupSummary2' } 'saved native average' | Out-Null
     Close-Report $file
-    Write-Host 'Installed Visual Studio reopened the native outer and inner groups and printed their sorted members and subtotals.'
+    Open-Report $file -Designer
+    Invoke-EditorButton 'RptStudioPrintPreview'
+    Wait-For { (Editor-Control 'RptStudioPrintPosition').Current.Name -match '^Page 1 of' } 'group summary preview' | Out-Null
+    (Editor-Control 'RptStudioPrintData').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    Set-EditorValue 'RptStudioPrintInput' (Get-Content $dataFile -Raw)
+    Invoke-EditorButton 'RptStudioPrintApply'
+    (Editor-Control 'RptStudioPrintTextSection').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    $summaryText = Wait-For {
+        $text = (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+        if ($text.Contains('Birch')) { $text }
+    } 'printed rows with added summaries'
+    if ($summaryText -cnotmatch '(?s)Key\s+B02\s+Birch.*?50\.00\s+50\.00\s+1(?:\.00)?\s+50\.00\s+Strategic\s+C03\s+Cedar.*?-25\.00\s+A01\s+Alpha.*?100\.00\s+75\.00\s+2(?:\.00)?\s+37\.50\s*$') {
+        throw 'The exported outer group counts or averages do not match the three customers.'
+    }
+    Assert-ExportedPages (Join-Path $temp 'Customer group summaries.pdf') @{ 1 = $summaryText }
+    Invoke-EditorButton 'RptStudioPrintClose'
+    Close-Report $file
+    Write-Host 'Installed Visual Studio reopened native groups and printed their sorted members, subtotals, counts and averages.'
 }

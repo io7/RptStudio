@@ -4,7 +4,10 @@ using Majorsilence.Crystal.Parser.Chunks;
 
 namespace RptStudio.Core;
 
-public sealed record LayoutGroup(string Id, string Field, string Order, bool CanEditOrder, int HeaderSection);
+public sealed record LayoutGroup(string Id, string Field, string Order, bool CanEditOrder, int HeaderSection)
+{
+    public bool CanAddSummary { get; init; }
+}
 
 internal sealed record NativeGroupOrder(int ConditionOffset, int? SortOffset)
 {
@@ -22,7 +25,7 @@ internal sealed record NativeGroupOrder(int ConditionOffset, int? SortOffset)
         if (SortOffset is int offset) bytes[offset] = (byte)(41 ^ code);
     }
 
-    internal static LayoutGroup[] Describe(ReportDefinition report, ReportDefinitionPart part, Section[] sections)
+    internal static LayoutGroup[] Describe(ReportDefinition report, ReportDefinitionPart part, Section[] sections, LayoutSection[] bands)
     {
         if (report.Groups.Count == 0) return [];
         var conditions = new List<Condition>();
@@ -70,6 +73,8 @@ internal sealed record NativeGroupOrder(int ConditionOffset, int? SortOffset)
             .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
         var headers = sections.Select((s, i) => (s, i)).Where(p => p.s.Type == SectionType.GroupHeader)
             .ToLookup(p => p.s.GroupLevel, p => p.i);
+        var footers = sections.Select((s, i) => (s, i)).Where(p => p.s.Type == SectionType.GroupFooter)
+            .ToLookup(p => p.s.GroupLevel, p => p.i);
         return report.Groups.Select(group =>
         {
             string field = Field(group);
@@ -87,7 +92,13 @@ internal sealed record NativeGroupOrder(int ConditionOffset, int? SortOffset)
             bool writable = c is { Ordinary: true, Order: 0 or 1 } && !formula && !unidentifiedSort && !ambiguousColumn && group.TopN == null &&
                 (companion.Length == 0 || companion is [{ Ordinary: true } sort] && repetitions[field] == 1 && sort.Order == c.Order);
             if (writable) part.GroupOrders.Add(id, new(c!.Offset, companion.FirstOrDefault()?.Offset));
-            return new LayoutGroup(id, field, order, writable, headers[group.Level].FirstOrDefault(-1));
+            int footer = footers[group.Level].LastOrDefault(-1);
+            bool canPlace = c != null && footer >= 0 && group.Level >= 0 && group.Level < ushort.MaxValue &&
+                part.WritableSections.TryGetValue(bands[footer].FileIndex, out var section) &&
+                part.SummaryPool?.CanPlace(section) == true;
+            if (canPlace) part.SummaryTargets.Add(id, (group.Level, footer));
+            return new LayoutGroup(id, field, order, writable, headers[group.Level].FirstOrDefault(-1))
+                { CanAddSummary = canPlace };
         }).ToArray();
     }
 

@@ -12,6 +12,9 @@ namespace RptStudio.VisualStudio;
 internal sealed partial class TemplateView
 {
     private readonly WrapPanel groupOptions = new();
+    private readonly WrapPanel summaryOptions = new();
+    private readonly ComboBox summaryFunction = new(), summaryField = new();
+    private readonly Action<TemplateGroupSummary> insertSummary;
     private readonly RadioButton ascending = new() { Content = "_Ascending", Margin = new Thickness(0, 4, 12, 4) };
     private readonly RadioButton descending = new() { Content = "_Descending", Margin = new Thickness(0, 4, 0, 4) };
     private readonly Stack<(Func<bool> Undo, Func<bool> Redo)> undoGroups = new(), redoGroups = new();
@@ -27,11 +30,51 @@ internal sealed partial class TemplateView
         groupOptions.Children.Add(ascending);
         groupOptions.Children.Add(descending);
         inspector.Children.Add(groupOptions);
+        AddSummaryChoice("Summary function", summaryFunction, "RptStudioSummaryFunction");
+        AddSummaryChoice("Summary field", summaryField, "RptStudioSummaryField");
+        summaryFunction.SelectionChanged += (_, _) => UpdateSummaryFields();
+        var add = new Button { Content = "Add summary" };
+        AutomationProperties.SetAutomationId(add, "RptStudioAddSummary");
+        add.Click += (_, _) =>
+        {
+            if (selectedGroup is { CanAddSummary: true } group && !readOnly && !showingPreview &&
+                summaryFunction.SelectedItem is string function && summaryField.SelectedItem is string field)
+                insertSummary(new TemplateGroupSummary { GroupId = group.Id, Field = field, Function = function });
+        };
+        summaryOptions.Children.Add(add);
+        inspector.Children.Add(summaryOptions);
+
+        void AddSummaryChoice(string text, ComboBox choice, string id)
+        {
+            var label = new Label { Content = text, Target = choice };
+            AutomationProperties.SetLabeledBy(choice, label);
+            AutomationProperties.SetAutomationId(choice, id);
+            choice.MaxWidth = 300;
+            summaryOptions.Children.Add(label);
+            summaryOptions.Children.Add(choice);
+        }
+    }
+
+    private void UpdateSummaryFields()
+    {
+        if (summaryFunction.SelectedItem is not string function) return;
+        var previous = summaryField.SelectedItem as string;
+        var fields = current.SummarySources.Where(f => f.Numeric || function == "Count").Select(f => f.Source).ToArray();
+        summaryField.ItemsSource = fields;
+        summaryField.SelectedIndex = Math.Max(0, Array.IndexOf(fields, previous));
     }
 
     private void ShowGroup(TemplateGroup? group)
     {
         groupOptions.Visibility = group == null ? Visibility.Collapsed : Visibility.Visible;
+        summaryOptions.Visibility = group?.CanAddSummary == true ? Visibility.Visible : Visibility.Collapsed;
+        if (group?.CanAddSummary == true)
+        {
+            summaryOptions.IsEnabled = !readOnly && !showingPreview;
+            summaryFunction.ItemsSource = current.SummarySources.Any(f => f.Numeric)
+                ? new[] { "Sum", "Average", "Count" } : new[] { "Count" };
+            summaryFunction.SelectedIndex = 0;
+        }
         if (group == null) return;
         description.Text = "Group by " + group.Field;
         if (!group.CanEditOrder)

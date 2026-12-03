@@ -7,7 +7,7 @@ namespace RptStudio.Core;
 
 /// <summary>A mutation from the layout of one exact native report revision.</summary>
 public sealed record NativeEdit(string Revision, DesignChanges? Changes = null, NewControl? Insert = null, NewGroup? InsertGroup = null,
-    string? DeleteControl = null, DrawingDestination? SetDrawingDestination = null)
+    string? DeleteControl = null, DrawingDestination? SetDrawingDestination = null, NewGroupSummary? InsertSummary = null)
 {
     public const int Version = 1;
     private static readonly JsonSerializerOptions Current = WriteOptions(true);
@@ -43,7 +43,7 @@ public sealed record NativeEdit(string Revision, DesignChanges? Changes = null, 
         if (!string.Equals(Revision, document.Layout.Revision, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("The edit belongs to a different report revision. Reopen the report and select the control again.");
         int structural = (Insert != null ? 1 : 0) + (InsertGroup != null ? 1 : 0) +
-            (DeleteControl != null ? 1 : 0) + (SetDrawingDestination != null ? 1 : 0);
+            (DeleteControl != null ? 1 : 0) + (SetDrawingDestination != null ? 1 : 0) + (InsertSummary != null ? 1 : 0);
         if (structural > 1)
             throw new ArgumentException("Choose one structural edit per save.");
         if (Changes == null && structural == 0) throw new InvalidDataException("Missing report edits.");
@@ -57,6 +57,7 @@ public sealed record NativeEdit(string Revision, DesignChanges? Changes = null, 
         if (Insert != null) return current.InsertControl(Insert);
         if (InsertGroup != null) return current.InsertGroup(InsertGroup);
         if (SetDrawingDestination != null) return current.SetDrawingDestination(SetDrawingDestination);
+        if (InsertSummary != null) return current.InsertGroupSummary(InsertSummary);
         return current.DeleteControl(DeleteControl!);
     }
 

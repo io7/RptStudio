@@ -31,7 +31,7 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
     {
         this.site = site;
         Content = surface = new TemplateView(QueryEdit, NotifyDirty, PreviewGridAsync, PreviewRowAsync, CheckSuppressAsync, CheckFormatAsync,
-            InsertControl, InsertGroup, DeleteControl, SetDrawingDestination, PrintAsync, () => moniker);
+            InsertControl, InsertGroup, InsertGroupSummary, DeleteControl, SetDrawingDestination, PrintAsync, () => moniker);
     }
 
     protected override void Initialize()
@@ -149,6 +149,12 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
         if (ErrorHandler.Succeeded(result)) surface.FocusOutline();
     }
 
+    private void InsertGroupSummary(TemplateGroupSummary summary)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, summary: summary), null, summary.GroupId);
+    }
+
     private void DeleteControl(string id)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
@@ -161,7 +167,7 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
         ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, destination: destination), destination.Id);
     }
 
-    private void ChangeControl(Func<byte[], TemplateChanges, Task<byte[]>> change, string? selectId)
+    private void ChangeControl(Func<byte[], TemplateChanges, Task<byte[]>> change, string? selectId, string? selectGroup = null)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
         if (!QueryEdit()) return;
@@ -176,7 +182,7 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
                 var bytes = await change(before, pending).ConfigureAwait(false);
                 return (bytes, layout: await EngineClient.InspectAsync(bytes).ConfigureAwait(false));
             });
-            var afterSelection = (beforeSelection.Scope, selectId, (string?)null);
+            var afterSelection = (beforeSelection.Scope, selectId, selectGroup);
             staged = edited.bytes;
             surface.ShowLayout(edited.layout, false, preserveSelection: true, selection: afterSelection);
             surface.RecordGroupEdit(() => RestoreGroupState(before, beforeLayout, beforeSelection, pending),

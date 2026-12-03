@@ -14,6 +14,8 @@ internal sealed class ReportDefinitionPart
     public required Dictionary<int, NativeSection> WritableSections { get; init; }
     public required NativeDatabaseFields DatabaseFields { get; init; }
     public NativeGroupInsertion? GroupInsertion { get; set; }
+    public NativeGroupSummary? SummaryPool { get; set; }
+    public Dictionary<string, (int Level, int FooterSection)> SummaryTargets { get; } = [];
     public Dictionary<string, NativeGroupOrder> GroupOrders { get; } = [];
     public Dictionary<int, ReportDefinitionPart> Children { get; } = [];
     public Dictionary<int, PictureResource> Pictures { get; } = [];

@@ -34,6 +34,7 @@
     },
     insert(control) { return insert({type:'insert', control}); },
     insertGroup(group) { return insert({type:'insertGroup', group}); },
+    insertSummary(summary) { return insert({type:'insertSummary', summary}); },
     deleteControl(id, scope) { return insert({type:'deleteControl', id, scope}); },
     setDrawingDestination(destination) { return insert({type:'setDrawingDestination', destination}); },
     row(scope, data) {

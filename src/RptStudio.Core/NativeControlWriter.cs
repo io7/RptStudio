@@ -41,7 +41,12 @@ internal sealed record NativeSection(int Header, byte Mask, int End)
     public byte[] Insert(ReportDefinitionPart part, NewControl control)
     {
         var field = control.Kind == "Field" ? part.DatabaseFields.Resolve(control.Binding) : null;
-        byte[] records = NativeControlWriter.Write(control, field);
+        return ContentsCodec.Encode(InsertPayload(part, control, field), part.Envelope);
+    }
+
+    internal byte[] InsertPayload(ReportDefinitionPart part, NewControl control, NativeDatabaseFields.Field? field, byte fieldKind = 0)
+    {
+        byte[] records = NativeControlWriter.Write(control, field, fieldKind);
         var definition = field?.Declaration is { } pending ? NativeControlWriter.DatabaseDeclaration(pending) : null;
         var bytes = new byte[checked(part.Payload.Length + records.Length)];
         if ((long)bytes.Length + (definition?.Length ?? 0) > ContentsCodec.MaxPayloadSize) throw new InvalidDataException("The inserted control exceeds the report design size limit.");
@@ -59,7 +64,7 @@ internal sealed record NativeSection(int Header, byte Mask, int End)
         for (int i = 0; i < header.Length; i++) header[i] ^= Mask;
         if (definition != null) bytes = part.DatabaseFields.AppendDeclaration(bytes, field!.Slot, definition, Header);
         TextRecord.ValidateFrames(bytes);
-        return ContentsCodec.Encode(bytes, part.Envelope);
+        return bytes;
     }
 
     public byte[] Delete(ReportDefinitionPart part, ControlRecord control)

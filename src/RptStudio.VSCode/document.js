@@ -135,6 +135,9 @@ class Report {
   insertGroup(group, epoch, token) {
     return this.structuralEdit({insertGroup:group}, epoch, token);
   }
+  insertSummary(summary, epoch, token) {
+    return this.structuralEdit({insertSummary:summary}, epoch, token);
+  }
   deleteControl(id, scope, epoch, token) {
     return this.structuralEdit({deleteControl:id}, epoch, token, scope);
   }
@@ -158,8 +161,8 @@ class Report {
         selection = {scope, id:added[0].id};
       } else if (operation.deleteControl) {
         selection = {scope:targetScope};
-      } else if (operation.setDrawingDestination) {
-        const {id} = operation.setDrawingDestination;
+      } else if (operation.setDrawingDestination || operation.insertSummary) {
+        const id = operation.setDrawingDestination?.id ?? operation.insertSummary.groupId;
         selection = {scope:id.slice(0, id.lastIndexOf(':')), id};
       } else selection = {scope:operation.insert.scope, name:operation.insert.name};
       this.reset(bytes, layout);

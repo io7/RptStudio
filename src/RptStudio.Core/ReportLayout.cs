@@ -69,6 +69,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
     public IReadOnlyList<string> DatabaseFields { get; init; } = [];
     public IReadOnlyList<string> GroupFields { get; init; } = [];
     public IReadOnlyList<string> GroupSumFields { get; init; } = [];
+    public IReadOnlyList<SummarySource> SummarySources { get; init; } = [];
     public IReadOnlyList<LayoutGroup> Groups { get; init; } = [];
     public IReadOnlyList<LayoutBinding> Bindings { get; init; } = [];
     public IReadOnlyList<LayoutParameter> Parameters { get; init; } = [];
@@ -172,6 +173,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             var display = Make(part, control, name, kind, text, obj.Bounds, obj.Format) with {
                 Suppressed = obj.SuppressOverride == true, SuppressFormula = obj.SuppressFormula, SuppressSyntax = Syntax(control, obj.SuppressFormula),
                 FormatRules = ObjectRules(control) };
+            if (obj is FieldObject { SummaryFunction: not null } && control?.Reference is { } summary)
+                display = display with { Detail = summary };
             if (obj is FieldObject fieldObj && fieldObj.FieldName.StartsWith('#') &&
                 runningTotals.TryGetValue(fieldObj.FieldName[1..], out var rt))
                 display = display with { Detail = DescribeRunningTotal(rt) };
@@ -269,6 +272,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             };
         }).ToArray();
         part.GroupInsertion = NativeGroupInsertion.Read(part, report, sections);
+        part.SummaryPool = report.Groups.Count > 0 ? NativeGroupSummary.Read(part) : null;
         var page = report.Page;
         var nativeFormulas = StoredFormula.Read(part.Records).ToArray();
         var byName = nativeFormulas.ToLookup(f => f.Name, StringComparer.OrdinalIgnoreCase);
@@ -279,7 +283,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             Formulas = report.Fields.OfType<FormulaField>().GroupBy(f => f.Name.TrimStart('@'), StringComparer.OrdinalIgnoreCase)
                 .Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => byName[g.Key].FirstOrDefault(f => f.Formula.Text == g.First().FormulaText)?.Formula
                     ?? new ReportFormula(g.First().FormulaText, g.First().Syntax == FormulaSyntax.Basic), StringComparer.OrdinalIgnoreCase),
-            Groups = NativeGroupOrder.Describe(report, part, sections),
+            Groups = NativeGroupOrder.Describe(report, part, sections, bands),
             Parameters = report.Fields.OfType<ParameterField>()
                 .Select(p => new LayoutParameter(p.Name, p.DataType, p.DefaultValue, string.IsNullOrEmpty(p.PromptText) ? null : p.PromptText)).ToArray(),
             RunningTotals = report.Fields.OfType<RunningTotalField>()
@@ -288,6 +292,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             DatabaseFields = part.DatabaseFields.Sources,
             GroupFields = part.GroupInsertion?.Fields ?? [],
             GroupSumFields = part.GroupInsertion?.SumFields ?? [],
+            SummarySources = part.SummaryPool?.Sources ?? [],
             Inputs = new(report),
             Bindings = bands.SelectMany(s => s.Objects).Where(o => o.BindingType != null)
                 .Select(o => new LayoutBinding(o.Binding!, o.BindingType!)).Distinct().ToArray() };
