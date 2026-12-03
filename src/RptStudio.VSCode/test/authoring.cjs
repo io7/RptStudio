@@ -4,7 +4,7 @@ const path = require('node:path');
 const {run} = require('../engine');
 const {until} = require('./desktop.cjs');
 
-async function testCanvas({page, palette, openFile, closeFile, saveFile}, file, binding) {
+async function testCanvas({page, history, openFile, closeFile, saveFile}, file, binding) {
   const initial = await run('inspect', await fs.readFile(file));
   const section = initial.sections.findIndex(s => s.canInsert);
   let view = await openFile(file);
@@ -43,9 +43,9 @@ async function testCanvas({page, palette, openFile, closeFile, saveFile}, file, 
     await view.getByRole('menuitem',{name:'Properties'}).click();
     assert.equal(await view.evaluate(()=>document.activeElement.id),'properties');
   }
-  await palette('Undo');
+  await history('Undo');
   await until(async()=>await view.getByRole('button',{name:'Select '+names.Field,exact:true}).count()===0,'Undo did not remove the inserted field');
-  await palette('Redo');
+  await history('Redo');
   await until(async()=>await view.locator('#properties h3').textContent()===names.Field,'Redo did not restore the selected database field');
   await saveFile(file);
   const committed = await run('inspect', await fs.readFile(file));

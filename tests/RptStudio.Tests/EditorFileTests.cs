@@ -54,6 +54,41 @@ public sealed class EditorFileTests : IDisposable
     }
 
     [Fact]
+    public void LateReplacementFailureRestoresThePreviousFileAndKeepsTheEditAvailable()
+    {
+        string target = PathFor("Invoice.rpt"), staged = PathFor("edited.tmp");
+        File.WriteAllText(target, "original");
+        File.WriteAllText(staged, "new edit");
+        Assert.Throws<IOException>(() => EditorFile.ReplaceWithBackup(staged, target, (_, path, backup) =>
+        {
+            File.Move(path, backup);
+            throw new IOException("Simulated late replacement failure.", unchecked((int)0x80070499));
+        }));
+        Assert.Equal("original", File.ReadAllText(target));
+        Assert.Equal("new edit", File.ReadAllText(staged));
+        Assert.False(File.Exists(Path.ChangeExtension(staged, ".bak")));
+    }
+
+    [Fact]
+    public void FailedRollbackKeepsBothTheExternalFileAndTheOriginalForRecovery()
+    {
+        string target = PathFor("Invoice.rpt"), staged = PathFor("edited.tmp");
+        File.WriteAllText(target, "original");
+        File.WriteAllText(staged, "new edit");
+        var error = Assert.Throws<IOException>(() => EditorFile.ReplaceWithBackup(staged, target, (_, path, backup) =>
+        {
+            File.Move(path, backup);
+            File.WriteAllText(path, "external save");
+            throw new IOException("Simulated late replacement failure.", unchecked((int)0x80070499));
+        }));
+        string recovery = Path.ChangeExtension(staged, ".bak");
+        Assert.Contains(recovery, error.Message);
+        Assert.Equal("original", File.ReadAllText(recovery));
+        Assert.Equal("external save", File.ReadAllText(target));
+        Assert.Equal("new edit", File.ReadAllText(staged));
+    }
+
+    [Fact]
     public void WindowsDirectoryJunctionUsesTheSameRevisionAndSaveLock()
     {
         if (!OperatingSystem.IsWindows()) return;

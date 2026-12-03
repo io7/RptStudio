@@ -1,5 +1,4 @@
 using System;
-using System.ComponentModel;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -26,7 +25,7 @@ internal static class EditorFile
         if (handle.IsInvalid)
         {
             int error = Marshal.GetLastWin32Error();
-            if (error != 2 && error != 3) throw new IOException(new Win32Exception(error).Message);
+            if (error != 2 && error != 3) return full;
             string? parent = Path.GetDirectoryName(full);
             return parent == null ? full : Path.Combine(ResolvePath(parent), Path.GetFileName(full));
         }
@@ -40,7 +39,8 @@ internal static class EditorFile
                 int error = Marshal.GetLastWin32Error();
                 // SMB may allow access to the file but deny normalization of its parent directories.
                 if (error == 5 && flags == 0) { flags = 8; continue; } // FILE_NAME_OPENED
-                throw new IOException(new Win32Exception(error).Message);
+                // A share or virtual disk can allow reads without supporting final-path lookup.
+                return full;
             }
             if (length < name.Capacity) break;
             name.EnsureCapacity(checked((int)length + 1));
@@ -113,10 +113,34 @@ internal static class EditorFile
             using var guard = new FileStream(destination, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
             if (expectedHash != null && (guard.Length > MaxFileSize || !sha.ComputeHash(guard).SequenceEqual(expectedHash)))
                 throw Changed();
-            File.Replace(staged, destination, null);
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT)
+                ReplaceWithBackup(staged, destination, File.Replace);
+            else File.Replace(staged, destination, null);
         }
         catch (FileNotFoundException) when (expectedHash != null) { throw Changed(); }
         finally { mutex.ReleaseMutex(); }
+    }
+
+    // ReplaceFileW can move the old file before reporting an error. A named backup
+    // keeps that revision reachable even if another writer takes the destination.
+    internal static void ReplaceWithBackup(string staged, string destination, Action<string, string, string> replace)
+    {
+        string backup = Path.ChangeExtension(staged, ".bak");
+        try { replace(staged, destination, backup); }
+        catch (IOException failure) when ((failure.HResult & 0xffff) == 1177 || File.Exists(backup))
+        {
+            try { File.Move(backup, destination); }
+            catch (Exception restore) when (restore is IOException or UnauthorizedAccessException)
+            {
+                throw new IOException($"Could not restore the original report. Its recovery path is '{backup}'.",
+                    new AggregateException(failure, restore));
+            }
+            throw;
+        }
+        // The new revision is already committed. A cleanup failure must not mark the save as failed.
+        try { File.Delete(backup); }
+        catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException)
+        { System.Diagnostics.Debug.WriteLine(cleanup.Message); }
     }
 
     private static IOException Changed() =>
