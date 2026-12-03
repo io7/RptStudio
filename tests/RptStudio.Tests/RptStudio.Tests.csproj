@@ -13,6 +13,7 @@
     <Compile Include="../../src/RptStudio.VisualStudio/CanvasMove.cs" Link="CanvasMove.cs" />
     <None Include="../fixtures/LinkedSubreport.rpt" Link="LinkedSubreport.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/LinkedSubreport.json" Link="LinkedSubreport.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../fixtures/SubreportNames.rpt" Link="SubreportNames.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/LinkedProducts.json" Link="LinkedProducts.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/PrintPreview.json" Link="PrintPreview.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../samples/ReportCustomer.rpt" Link="ReportCustomer.rpt" CopyToOutputDirectory="PreserveNewest" />

@@ -48,14 +48,16 @@ internal static class ModelPrinter
             .Where(f => f is ParameterField && !rangeNames.Contains(f.Name)).ToList() };
         var (parms, parameterWarnings) = ParameterCoercion.Coerce(scalars, overrides.Parameters);
         warnings.AddRange(parameterWarnings);
-        var subreportData = RenderPrep.SubreportDataByCompanion(report, overrides, warnings);
+        var companions = SubreportCompanions.Resolve(report);
+        var printModel = companions?.Report ?? report;
+        var subreportData = companions?.Bind(overrides, warnings) ?? RenderPrep.SubreportDataByCompanion(report, overrides, warnings);
 
         // Rendered offline, twice over. The template names its own database, and a host
         // rendering uploaded templates must never open a connection one asks for: the RDL is
         // written without the connection string, and the engine's skip flag below makes its
         // connect path return before opening anything, so neither change alone is load-bearing.
         // Data comes from SetData; a dataset given none renders empty.
-        var (mainRdl, subreportRdls) = RenderPrep.ConvertWithSubreports(report, omitConnections: true, keyedDescriptions: true, rowSentinel: true);
+        var (mainRdl, subreportRdls) = RenderPrep.ConvertWithSubreports(printModel, omitConnections: true, keyedDescriptions: true, rowSentinel: true);
 
         // Subreports are separate companion .rdl files that the engine lazily loads by
         // name from Folder at render time (Subreport.GetReport) — there's no in-memory
@@ -67,14 +69,14 @@ internal static class ModelPrinter
         // A subreport's top or bottom N, ranked over the rows its own record selection keeps.
         if (subreportData.Count > 0)
         {
-            var definitions = RenderPrep.SubreportDefinitionsByCompanion(report);
+            var definitions = RenderPrep.SubreportDefinitionsByCompanion(printModel);
             foreach (var stem in subreportData.Keys.ToList())
                 if (definitions.TryGetValue(stem, out var sub) && subreportRdls.TryGetValue(stem, out var subRdl))
                     subreportData[stem] = await SelectionProbe.RankAsync(sub, subRdl, subreportData[stem], null);
         }
 
         var printRdl = mainRdl;
-        var drawings = GroupDrawingPrint.Mark(report, ref printRdl);
+        var drawings = GroupDrawingPrint.Mark(printModel, ref printRdl);
         var rdlp = new RDLParser(printRdl) { Folder = tempDir, SkipDatabaseSchemaValidation = true };
         var engineReport = await rdlp.Parse();
 

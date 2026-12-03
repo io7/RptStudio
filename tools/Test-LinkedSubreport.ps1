@@ -1,5 +1,18 @@
-function Test-LinkedSubreport([string]$template, [string]$dataFile) {
-    $file = Join-Path $temp 'Linked placements.rpt'
+function Assert-SubreportNamePage([string]$text, [string]$title, [bool]$childRows) {
+    $columns = 'Customer ID Customer Name Customer Email Country'
+    $expected = @('Customers List', "$columns City", '1 ParentA CityA', $title, $columns)
+    if ($childRows) { $expected += '11 LineOne', '12 LineTwo', '2', 'Customer ID', '13', '1' }
+    else { $expected += '0', 'Customer ID', '0' }
+    $expected += '2 ParentB CityB', $title, $columns, '0', 'Customer ID', '0'
+    $lines = @($text -split '\r?\n' | ForEach-Object { ($_.Trim() -replace '\s+', ' ') } | Where-Object { $_ })
+    if (($lines -join "`n") -cne ($expected -join "`n")) {
+        throw "Unexpected rows, heading or clipping in a subreport placement: $text"
+    }
+}
+
+function Test-LinkedSubreport([string]$template, [string]$dataFile, [switch]$CollidingNames) {
+    $file = Join-Path $temp ([IO.Path]::GetFileName($template))
+    $firstName, $secondName, $title = if ($CollidingNames) { 'By-Map', 'By_Map', 'VS lines' } else { 'ByName', 'ByCity', 'Order lines' }
     Copy-Item $template $file
     Open-Report $file -Designer
     $model = Read-Report $file
@@ -13,9 +26,9 @@ function Test-LinkedSubreport([string]$template, [string]$dataFile) {
         Invoke-EditorButton 'RptStudioOpenSubreport'
         Select-ReportObject $childHeading
     }
-    Open-LinkedChild 'ByName'
+    Open-LinkedChild $firstName
     Wait-For { Find-Label 'Customers List' } 'original child heading' | Out-Null
-    Set-EditorValue 'RptStudioLabelText' 'Order lines'
+    Set-EditorValue 'RptStudioLabelText' $title
     Wait-For { !$ide.ActiveDocument.Saved } 'edited child heading' | Out-Null
     $ide.ExecuteCommand('File.SaveSelectedItems')
     Wait-For { $ide.ActiveDocument.Saved } 'saved shared child' | Out-Null
@@ -25,26 +38,42 @@ function Test-LinkedSubreport([string]$template, [string]$dataFile) {
     $childHeading = $model.Subreports[0].Layout.Sections.Objects | Where-Object Name -ceq 'Text1'
     Select-ReportObject ($model.Sections.Objects | Where-Object Name -ceq 'Text1')
     Wait-For { Find-Label 'Customers List' } 'unchanged parent heading' | Out-Null
-    Open-LinkedChild 'ByCity'
-    Wait-For { Find-Label 'Order lines' } 'saved heading in the second placement' | Out-Null
+    Open-LinkedChild $secondName
+    Wait-For { Find-Label $title } 'saved heading in the second placement' | Out-Null
 
     Invoke-EditorButton 'RptStudioPrintPreview'
     Wait-For { (Editor-Control 'RptStudioPrintPosition').Current.Name -match '^Page 1 of \d+$' } 'initial linked-subreport preview' | Out-Null
     (Editor-Control 'RptStudioPrintData').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-    Set-EditorValue 'RptStudioPrintInput' (Get-Content $dataFile -Raw)
-    Invoke-EditorButton 'RptStudioPrintApply'
     (Editor-Control 'RptStudioPrintTextSection').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    $inputJson = Get-Content $dataFile -Raw
+    if ($CollidingNames) {
+        $parentOnly = @{ rows = ($inputJson | ConvertFrom-Json).rows } | ConvertTo-Json -Depth 10
+        Set-EditorValue 'RptStudioPrintInput' $parentOnly
+        Invoke-EditorButton 'RptStudioPrintApply'
+        $empty = Wait-For {
+            $value = (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+            if ($value.Contains('ParentB')) { return $value }
+        } 'two empty child placements for each parent'
+        Assert-SubreportNamePage $empty $title $false
+    }
+    Set-EditorValue 'RptStudioPrintInput' $inputJson
+    Invoke-EditorButton 'RptStudioPrintApply'
     $pageText = Wait-For {
         $value = (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
-        if ($value -cmatch 'ParentB') { return $value }
+        if ($value.Contains('LineTwo')) { return $value }
     } 'linked orders on the printed page'
-    $sections = $pageText -csplit 'Order lines'
-    $counts = [regex]::Matches($pageText, '(?m)^[ \t]*(\d+)[ \t]*\r?$') | ForEach-Object { $_.Groups[1].Value }
-    if ((Editor-Control 'RptStudioPrintPosition').Current.Name -ne 'Page 1 of 1' -or $sections.Count -ne 5 -or
-        $sections[0] -cnotmatch 'ParentA' -or $sections[1] -cnotmatch '(?s)LineOne.*LineTwo' -or
-        $sections[2] -cnotmatch '(?s)LineAlt.*ParentB' -or ($sections[3..4] -join ' ') -cmatch 'LineOne|LineTwo|LineAlt' -or
-        $pageText -cmatch 'Orphan' -or ($counts -join ',') -ne '2,1,0,0') {
-        throw "Wrong child rows or counts in the linked placements: $pageText"
+    if ((Editor-Control 'RptStudioPrintPosition').Current.Name -ne 'Page 1 of 1') { throw 'Unexpected number of printed pages.' }
+    if ($CollidingNames) {
+        Assert-SubreportNamePage $pageText $title $true
+    } else {
+        $sections = $pageText -csplit 'Order lines'
+        $counts = [regex]::Matches($pageText, '(?m)^[ \t]*(\d+)[ \t]*\r?$') | ForEach-Object { $_.Groups[1].Value }
+        if ($sections.Count -ne 5 -or
+            $sections[0] -cnotmatch 'ParentA' -or $sections[1] -cnotmatch '(?s)LineOne.*LineTwo' -or
+            $sections[2] -cnotmatch '(?s)LineAlt.*ParentB' -or ($sections[3..4] -join ' ') -cmatch 'LineOne|LineTwo|LineAlt' -or
+            $pageText -cmatch 'Orphan' -or ($counts -join ',') -ne '2,1,0,0') {
+            throw "Wrong child rows or counts in the linked placements: $pageText"
+        }
     }
     Assert-ExportedPages ([IO.Path]::ChangeExtension($file, '.pdf')) @{ 1 = $pageText }
     Invoke-EditorButton 'RptStudioPrintClose'
