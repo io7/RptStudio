@@ -129,10 +129,12 @@ internal static class PrintData
         // Keep an absent column null in its own table. A bare column from the other side
         // of an outer join must never supply its value when the renderer qualifies fields.
         var declared = Columns(report).ToLookup(c => c.Table, StringComparer.OrdinalIgnoreCase);
+        var supplied = required.SelectMany(n => tables[n].Columns.Cast<DataColumn>().Select(c => c.ColumnName))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var name in required)
         {
             var table = tables[name];
-            var missing = declared[name].Where(c => c.Column.Length > 0 && !table.Columns.Contains(c.Column))
+            var missing = declared[name].Where(c => supplied.Contains(c.Column) && !table.Columns.Contains(c.Column))
                 .DistinctBy(c => c.Column, StringComparer.OrdinalIgnoreCase).ToArray();
             long extraCells = (long)table.Rows.Count * (Math.Max(1, table.Columns.Count + missing.Length) - Math.Max(1, table.Columns.Count));
             if (extraCells > remainingCells)

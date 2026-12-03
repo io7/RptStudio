@@ -130,6 +130,15 @@ public sealed class LinkedPrintTests
         Assert.Throws<ArgumentException>(() => PrintData.Read(Json(data), Orders()));
 
     [Fact]
+    public void SparseNamedRowsDoNotInventNullValuedFieldsOmittedFromEveryTable()
+    {
+        var input = Json("""{"tables":{"Buyers":[{"Id":1}],"Lines":[{"Buyer":1}]}}""");
+        var table = PrintData.Read(input, Orders()).Data!;
+        Assert.False(table.Columns.Contains("Buyers.Stamp"));
+        Assert.False(table.Columns.Contains("Lines.Stamp"));
+    }
+
+    [Fact]
     public void AnExplicitEmptyTablePreservesTheUnmatchedLeftRow()
     {
         var input = Json("""{"tables":{"Buyers":[{"Id":1,"Stamp":"2024-04-03"}],"Lines":[]}}""");
