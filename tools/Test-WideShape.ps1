@@ -59,13 +59,24 @@ function Test-WideShape([string]$template) {
     if ((Editor-Control 'RptStudioPositionTop').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ne '0') {
         throw 'Dragging across sections changed the fixed vertical origin.'
     }
-    # Screen DPI can vary. Use the inspector for an exact 12 pt move in the saved report.
-    Set-EditorValue 'RptStudioPositionLeft' '240'
-    Invoke-EditorButton 'RptStudioApplyBounds'
-    Wait-For { !$ide.ActiveDocument.Saved } 'edited wide box' | Out-Null
+    $dragLeft = [int](Editor-Control 'RptStudioPositionLeft').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+    Wait-For { !$ide.ActiveDocument.Saved } 'unsaved canvas drag' | Out-Null
     if ((Get-FileHash $file).Hash -cne $originalHash) { throw 'An unsaved move changed the native file.' }
     $ide.ExecuteCommand('File.SaveSelectedItems')
-    Wait-For { $ide.ActiveDocument.Saved } 'saved wide box' | Out-Null
+    Wait-For { $ide.ActiveDocument.Saved } 'saved canvas drag' | Out-Null
+    $null = Select-WideBox $dragLeft
+
+    # UI Automation posts the Apply click. Start each edit from a clean document so
+    # its dirty notification confirms that the click reached the editor before Save.
+    $positions = if ($dragLeft -eq 240) { 480,240 } else { 240 }
+    foreach ($left in $positions) {
+        Set-EditorValue 'RptStudioPositionLeft' ([string]$left)
+        Invoke-EditorButton 'RptStudioApplyBounds'
+        Wait-For { !$ide.ActiveDocument.Saved } "applied Left $left" | Out-Null
+        $ide.ExecuteCommand('File.SaveSelectedItems')
+        Wait-For { $ide.ActiveDocument.Saved } "saved Left $left" | Out-Null
+        $null = Select-WideBox $left
+    }
     Close-Report $file
     Open-Report $file -Designer
     $null = Select-WideBox 240

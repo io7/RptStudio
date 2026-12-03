@@ -82,7 +82,19 @@ async function withWorkbench(input, check, fixtures = []) {
     const openFile = async file => {
       const name = path.basename(file);
       console.log('Opening ' + name);
-      await page.locator('.explorer-folders-view').getByText(name, {exact:true}).dblclick();
+      const tab = page.getByRole('tab',{name,exact:true});
+      if (await tab.count()) await tab.click();
+      else {
+        // Saving PDFs adds explorer rows asynchronously and can move a report between the two clicks.
+        await page.keyboard.press((process.platform==='darwin'?'Meta':'Control')+'+o');
+        const picker = page.locator('.quick-input-widget:visible');
+        const input = picker.getByRole('textbox',{name:/Open File/i});
+        await until(async()=>path.isAbsolute(await input.inputValue()),'The Open File dialog did not load its directory');
+        await input.fill(file);
+        await input.press('Enter');
+        await picker.waitFor({state:'hidden'});
+      }
+      await page.getByRole('tab',{name,exact:true,selected:true}).waitFor();
       return editor(name);
     };
     const saveFile = async file => {
@@ -172,6 +184,7 @@ async function smoke(afterSave, fixtures = []) {
     await saveAs.waitFor({state:'hidden'});
     await until(async()=>await readHeading(destination)==='Separate VS Code copy','Save As did not write the separate report');
     assert.equal(await readHeading(report),'Saved by the other editor');
+    await closeFile(destination);
     console.log('Installed VSIX saved, reopened, reported a concurrent edit and recovered the unsaved edit with Save As.');
     if (afterSave) await afterSave(session);
   }, fixtures);
