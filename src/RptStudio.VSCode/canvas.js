@@ -29,7 +29,55 @@ function captureControl(event, item, band, start) {
     height:band.offsetHeight, moved:false};
 }
 
-function createAuthoringCanvas({boundsOf, select, move, insert, properties}) {
+function createGroupForm(toolbar, scroll, openForm, submit) {
+  const open = document.createElement('button');
+  open.type = 'button'; open.textContent = 'Insert group…';
+  open.setAttribute('aria-controls', 'insert-group-form');
+  toolbar.append(open);
+  const form = document.createElement('form');
+  form.id = 'insert-group-form'; form.className = 'report-tools group-form';
+  form.setAttribute('aria-label', 'Insert group');
+  form.innerHTML = `<label>Group by <select name="field" required></select></label>
+    <label>Order <select name="order"><option>Ascending</option><option>Descending</option></select></label>
+    <label>Sum <select name="sum"></select></label>
+    <button type="submit">Insert</button><button type="button">Cancel</button>`;
+  scroll.before(form);
+  const {field, order, sum} = form.elements;
+  let layout, scope;
+  function close(restoreFocus) {
+    form.hidden = true;
+    open.setAttribute('aria-expanded', 'false');
+    if (restoreFocus) open.focus();
+  }
+  close(false);
+  open.onclick = () => {
+    openForm();
+    field.replaceChildren(...layout.groupFields.map(name => new Option(name, name)));
+    sum.replaceChildren(new Option('None', ''), ...(layout.groupSumFields ?? []).map(name => new Option(name, name)));
+    order.value = 'Ascending';
+    form.hidden = false;
+    open.setAttribute('aria-expanded', 'true');
+    field.focus();
+  };
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (!form.hidden && field.value) submit({scope, field:field.value, order:order.value, sumField:sum.value || undefined});
+  };
+  form.querySelector('[type=button]').onclick = () => close(true);
+  form.onkeydown = event => {
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(true); }
+  };
+  return (current, id, preview) => {
+    if (layout !== current || scope !== id || preview) close(false);
+    layout = current; scope = id;
+    open.disabled = !layout.groupFields?.length;
+    open.title = !open.disabled ? '' : layout.groups?.length
+      ? 'Insert group currently adds only the first group in a report.'
+      : 'This report’s stored design does not support inserting a group.';
+  };
+}
+
+function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, properties}) {
   const tools = document.createElement('div');
   tools.className = 'report-tools';
   tools.setAttribute('role', 'group');
@@ -72,6 +120,7 @@ function createAuthoringCanvas({boundsOf, select, move, insert, properties}) {
     tools.append(button);
   }
   tools.append(picker);
+  const resetGroupForm = createGroupForm(tools, scroll, () => choose('Select'), insertGroup);
 
   function hideMenu() { menu.hidden = true; context = undefined; }
   function endDrag() {
@@ -140,7 +189,8 @@ function createAuthoringCanvas({boundsOf, select, move, insert, properties}) {
       endDrag(); hideMenu();
       if (layout !== current || scope !== id) selectedBand = 0;
       layout = current; scope = id;
-      tools.hidden = preview || !layout.sections.some(s => s.canInsert);
+      tools.hidden = preview || (!layout.sections.some(s => s.canInsert) && !layout.groupFields?.length);
+      resetGroupForm(current, id, preview);
       choose('Select');
       const fields = layout.databaseFields ?? [];
       const previous = picker.value;

@@ -16,15 +16,16 @@ internal static class EngineClient
     public static async Task<TemplateLayout> InspectAsync(byte[] report) =>
         Deserialize<TemplateLayout>(await RunAsync(report, "inspect", null).ConfigureAwait(false));
 
-    public static Task<byte[]> SaveAsync(byte[] report, TemplateChanges edits, TemplateInsertion? insert = null)
+    public static Task<byte[]> SaveAsync(byte[] report, TemplateChanges edits, TemplateInsertion? insert = null, TemplateNewGroup? insertGroup = null)
     {
         if (edits.WriteVersion != 1 || edits.Revision is not { Length: > 0 } revision)
             throw new InvalidOperationException("The report engine and editor use different save protocols. Reopen the report with matching versions.");
         var request = new TemplateWrite
         {
             Revision = revision,
-            Changes = insert != null && edits.Count == 0 ? null : edits,
-            Insert = insert
+            Changes = (insert != null || insertGroup != null) && edits.Count == 0 ? null : edits,
+            Insert = insert,
+            InsertGroup = insertGroup
         };
         return RunAsync(report, "edit-v1", Serialize(request));
     }
@@ -136,6 +137,8 @@ internal sealed class TemplateLayout
     [DataMember] public TemplateSubreport[] Subreports { get; set; } = Array.Empty<TemplateSubreport>();
     [DataMember] public int WidthTwips { get; set; }
     [DataMember] public Dictionary<string, TemplatePicture> Pictures { get; set; } = new();
+    [DataMember] public string[] GroupFields { get; set; } = Array.Empty<string>();
+    [DataMember] public string[] GroupSumFields { get; set; } = Array.Empty<string>();
     [DataMember] public TemplateGroup[] Groups { get; set; } = Array.Empty<TemplateGroup>();
     [DataMember] public TemplateSection[] Sections { get; set; } = Array.Empty<TemplateSection>();
 }
@@ -224,6 +227,15 @@ internal sealed class TemplateBounds
 }
 
 [DataContract]
+internal sealed class TemplateNewGroup
+{
+    [DataMember] public string Scope { get; set; } = "";
+    [DataMember] public string Field { get; set; } = "";
+    [DataMember] public string Order { get; set; } = "";
+    [DataMember(EmitDefaultValue = false)] public string? SumField { get; set; }
+}
+
+[DataContract]
 internal sealed class TemplateInsertion
 {
     [DataMember(EmitDefaultValue = false)] public string? Binding { get; set; }
@@ -241,6 +253,16 @@ internal sealed class TemplateSubreport
     [DataMember] public string Name { get; set; } = "";
     [DataMember] public TemplateLayout Layout { get; set; } = new();
     public override string ToString() => Name;
+
+    internal static IEnumerable<TemplateSubreport> All(TemplateLayout root) =>
+        new TemplateSubreport { Name = "Main report", Layout = root }.WithDescendants();
+
+    private IEnumerable<TemplateSubreport> WithDescendants()
+    {
+        yield return this;
+        foreach (var sub in Layout.Subreports)
+            foreach (var document in sub.WithDescendants()) yield return document;
+    }
 }
 
 [DataContract]
@@ -301,6 +323,18 @@ internal sealed class TemplateChanges
     [DataMember] public Dictionary<string, GridSettings> Grids { get; } = new(StringComparer.Ordinal);
     [DataMember] public Dictionary<string, TemplateFont> Fonts { get; } = new(StringComparer.Ordinal);
     [DataMember] public Dictionary<string, string> GroupOrders { get; } = new(StringComparer.Ordinal);
+    // Each edit replaces its value. Keep independent dictionaries when restoring a history entry.
+    internal TemplateChanges Copy()
+    {
+        var copy = new TemplateChanges { Revision = Revision, WriteVersion = WriteVersion };
+        foreach (var item in Labels) copy.Labels.Add(item.Key, item.Value);
+        foreach (var item in Bindings) copy.Bindings.Add(item.Key, item.Value);
+        foreach (var item in Bounds) copy.Bounds.Add(item.Key, item.Value);
+        foreach (var item in Grids) copy.Grids.Add(item.Key, item.Value);
+        foreach (var item in Fonts) copy.Fonts.Add(item.Key, item.Value);
+        foreach (var item in GroupOrders) copy.GroupOrders.Add(item.Key, item.Value);
+        return copy;
+    }
     public int Count => Bindings.Count + Labels.Count + Bounds.Count + Grids.Count + Fonts.Count + GroupOrders.Count;
 }
 
@@ -310,6 +344,7 @@ internal sealed class TemplateWrite
     [DataMember] public string Revision { get; set; } = "";
     [DataMember(EmitDefaultValue = false)] public TemplateChanges? Changes { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplateInsertion? Insert { get; set; }
+    [DataMember(EmitDefaultValue = false)] public TemplateNewGroup? InsertGroup { get; set; }
 }
 
 [DataContract]

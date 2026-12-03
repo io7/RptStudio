@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.ComponentModel.Design;
 using System;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Microsoft.VisualStudio;
@@ -29,7 +30,7 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
     internal ReportPane(IServiceProvider site) : base(site)
     {
         this.site = site;
-        Content = surface = new TemplateView(QueryEdit, NotifyDirty, PreviewGridAsync, PreviewRowAsync, InsertControl, PrintAsync, () => moniker);
+        Content = surface = new TemplateView(QueryEdit, NotifyDirty, PreviewGridAsync, PreviewRowAsync, InsertControl, InsertGroup, PrintAsync, () => moniker);
     }
 
     protected override void Initialize()
@@ -41,9 +42,9 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
 
         void AddHistoryCommand(VSConstants.VSStd97CmdID id, bool redo)
         {
-            var command = new OleMenuCommand((_, _) => surface.StepGroupOrder(redo),
+            var command = new OleMenuCommand((_, _) => surface.StepGroupEdit(redo),
                 new CommandID(VSConstants.GUID_VSStandardCommandSet97, (int)id));
-            command.BeforeQueryStatus += (_, _) => command.Supported = command.Enabled = surface.CanStepGroupOrder(redo);
+            command.BeforeQueryStatus += (_, _) => command.Supported = command.Enabled = surface.CanStepGroupEdit(redo);
             commands.AddCommand(command);
         }
     }
@@ -110,6 +111,55 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
             surface.ShowLayout(inserted.layout, false, preserveSelection: true, insertedName: insertion.Name);
         }, surface.ShowError);
         if (ErrorHandler.Succeeded(result)) surface.FocusProperties();
+    }
+
+    private void InsertGroup(TemplateNewGroup group)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        if (!QueryEdit()) return;
+        int result = RunOperation(() =>
+        {
+            var before = Working;
+            var beforeLayout = surface.RootLayout;
+            var pending = surface.Changes();
+            var beforeSelection = surface.Selection;
+            var inserted = ThreadHelper.JoinableTaskFactory.Run(async () =>
+            {
+                var bytes = await EngineClient.SaveAsync(before, pending, insertGroup: group).ConfigureAwait(false);
+                return (bytes, layout: await EngineClient.InspectAsync(bytes).ConfigureAwait(false));
+            });
+            var scope = TemplateSubreport.All(inserted.layout).FirstOrDefault(d => d.Id == group.Scope);
+            var added = scope?.Layout.Groups.SingleOrDefault(g => g.Field == group.Field && g.Order == group.Order);
+            if (added == null) throw new InvalidDataException("The engine could not reopen the new group in this report.");
+            var afterSelection = (group.Scope, (string?)null, (string?)added.Id);
+            staged = inserted.bytes;
+            surface.ShowLayout(inserted.layout, false, preserveSelection: true, selection: afterSelection);
+            surface.RecordGroupEdit(() => RestoreGroupState(before, beforeLayout, beforeSelection, pending),
+                () => RestoreGroupState(inserted.bytes, inserted.layout, afterSelection, null));
+        }, surface.ShowError);
+        if (ErrorHandler.Succeeded(result)) surface.FocusOutline();
+    }
+
+    private bool RestoreGroupState(byte[] bytes, TemplateLayout layout,
+        (string Scope, string? Control, string? Group) selection, TemplateChanges? pending)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        if (!QueryEdit()) return false;
+        int result = RunOperation(() =>
+        {
+            // A save between Undo and Redo can make an earlier pending state the disk revision.
+            if (pending is { Count: > 0 } && !ReferenceEquals(bytes, original) &&
+                ThreadHelper.JoinableTaskFactory.Run(() => EngineClient.SaveAsync(bytes, pending)).SequenceEqual(original))
+            {
+                bytes = original;
+                layout = ThreadHelper.JoinableTaskFactory.Run(() => EngineClient.InspectAsync(bytes));
+                pending = null;
+            }
+            staged = ReferenceEquals(bytes, original) || bytes.SequenceEqual(original) ? null : bytes;
+            surface.ShowLayout(layout, false, preserveSelection: true, selection: selection, pending: pending);
+        }, surface.ShowError);
+        if (ErrorHandler.Succeeded(result)) surface.FocusOutline();
+        return ErrorHandler.Succeeded(result);
     }
 
     public int Load(string name, uint mode, int readOnly)

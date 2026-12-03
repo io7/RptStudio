@@ -6,6 +6,24 @@ const {run} = require('../engine');
 const sample = path.resolve(__dirname, '../../../samples/ReportCustomer.rpt');
 const heading = layout => layout.sections.flatMap(s => s.objects).find(o => o.name === 'Text1');
 
+test('both editor request formats insert a group against the inspected revision', async () => {
+  const bytes = await fs.readFile(path.resolve(__dirname, '../../../tests/fixtures/meridian/BasicSyntax.rpt'));
+  const {revision} = await run('inspect', bytes);
+  const group = {scope:'', field:'customer.tier', order:'Descending', sumField:'customer.credit_limit'};
+  const requests = [
+    {revision, insertGroup:group},
+    {Revision:revision, InsertGroup:{Scope:'', Field:group.field, Order:group.order, SumField:group.sumField}}
+  ];
+  for (const request of requests) {
+    const edited = await run('edit-v1', bytes, request);
+    const layout = await run('inspect', edited);
+    assert.deepEqual(layout.groups.map(g => [g.field, g.order]), [[group.field, group.order]]);
+    await assert.rejects(run('edit-v1', edited, request), /different report revision/i);
+  }
+  const insert = {scope:'', section:0, kind:'Text', name:'NewLabel', bounds:{left:0, top:0, width:120, height:120}};
+  await assert.rejects(run('edit-v1', bytes, {revision, insert, insertGroup:group}));
+});
+
 test('native writes reject unknown edit properties without producing a saved report', async () => {
   const bytes = await fs.readFile(sample);
   const id = heading(await run('inspect',bytes)).id;
@@ -288,4 +306,45 @@ test('a pending structural undo rejects property edits from the outgoing view', 
     await undo;
   }
   assert.equal(doc.layout.sections[0].objects.some(o => o.name === 'Outgoing'),false);
+});
+
+test('group insertion atomically preserves pending edits through rejection, undo, backup, redo and save', async t => {
+  const {doc, uri} = await fixture(t);
+  const source = path.resolve(__dirname, '../../../tests/fixtures/meridian/BasicSyntax.rpt');
+  await fs.copyFile(source, uri.fsPath);
+  await doc.revert();
+  assert.deepEqual(doc.layout.groups, []);
+  assert.ok(doc.layout.groupFields.includes('customer.tier'));
+  assert.ok(doc.layout.groupSumFields.includes('customer.credit_limit'));
+  assert.ok(!doc.layout.groupSumFields.includes('customer.tier'));
+
+  await doc.insert(insertion('Text','ReviewCaption'), doc.epoch);
+  const label = layout => layout.sections.flatMap(s => s.objects).find(o => o.name === 'ReviewCaption');
+  const id = label(doc.layout).id;
+  doc.change([{group:'labels',id,value:'Tier balances'}], doc.epoch);
+  const initial = doc.bytes, epoch = doc.epoch;
+  const request = {scope:'',field:'customer.tier', order:'Descending', sumField:'customer.credit_limit'};
+  await assert.rejects(doc.insertGroup({...request,sumField:'customer.tier'}, epoch));
+  assert.equal(doc.epoch, epoch);
+  assert.deepEqual(doc.bytes, initial);
+  assert.equal(doc.edits.labels[id], 'Tier balances');
+
+  const edit = await doc.insertGroup(request, epoch);
+  assert.equal(doc.layout.groups.length, 1);
+  assert.deepEqual(edit.selection, {scope:'',id:doc.layout.groups[0].id});
+  assert.equal(doc.layout.groups[0].field, request.field);
+  assert.equal(doc.layout.groups[0].order, request.order);
+  assert.equal(label(doc.layout).text, 'Tier balances');
+  const backup = await Report.open(uri, await doc.backup());
+  assert.deepEqual(backup.layout.groups, doc.layout.groups);
+  assert.equal(label(backup.layout).text, 'Tier balances');
+  await edit.undo();
+  assert.deepEqual(doc.layout.groups, []);
+  assert.equal(doc.bytes, initial);
+  assert.equal(doc.edits.labels[id], 'Tier balances');
+  await edit.redo();
+  await doc.save(uri, true);
+  const saved = await Report.open(uri);
+  assert.deepEqual(saved.layout.groups, backup.layout.groups);
+  assert.equal(label(saved.layout).text, 'Tier balances');
 });

@@ -1,0 +1,7 @@
+{
+  "rows": [
+    { "customer.name": "Alpha", "customer.account_code": "A01", "customer.tier": "Strategic", "customer.credit_limit": 100 },
+    { "customer.name": "Birch", "customer.account_code": "B02", "customer.tier": "Key", "customer.credit_limit": 50 },
+    { "customer.name": "Cedar", "customer.account_code": "C03", "customer.tier": "Strategic", "customer.credit_limit": -25 }
+  ]
+}

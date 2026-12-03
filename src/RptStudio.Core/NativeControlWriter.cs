@@ -76,7 +76,7 @@ internal static class NativeControlWriter
         return buffer.ToArray();
     }
 
-    public static byte[] Write(NewControl control, NativeDatabaseFields.Field? field = null)
+    public static byte[] Write(NewControl control, NativeDatabaseFields.Field? field = null, byte fieldKind = 0)
     {
         var b = control.Bounds;
         if (b == null || (uint)b.Left > short.MaxValue || (uint)b.Top > short.MaxValue
@@ -113,7 +113,7 @@ internal static class NativeControlWriter
         else if (field != null)
         {
             byte[] slot = UInt16(field.Slot);
-            result.Write(Frame(159, [..common, ..String(field.Source), 0, ..slot, 0, 0, 0, 0, 0, 0, ..slot, 0]));
+            result.Write(Frame(159, [..common, ..String(field.Source), fieldKind, ..slot, 0, 0, 0, 0, 0, 0, ..slot, fieldKind]));
             result.Write(placement);
             result.Write(FieldFormat);
             result.Write(Frame(160, []));
@@ -144,7 +144,7 @@ internal static class NativeControlWriter
         return Frame(115, [..Frame(114, descriptor), ..Int32(column.Id), ..new byte[suffix]]);
     }
 
-    private static byte[] Frame(int tag, byte[] data)
+    internal static byte[] Frame(int tag, byte[] data)
     {
         var result = new byte[(data.Length == 0 ? 4 : 8) + data.Length];
         result[0] = (byte)((data.Length == 0 ? 0x38 : 0xf8) | tag >> 8);
@@ -155,20 +155,20 @@ internal static class NativeControlWriter
         return result;
     }
 
-    private static byte[] String(string value)
+    internal static byte[] String(string value)
     {
         var bytes = Encoding.UTF8.GetBytes(value);
         return [..Int32(bytes.Length + 1), ..bytes, 0];
     }
 
-    private static byte[] Int32(int value)
+    internal static byte[] Int32(int value)
     {
         var bytes = new byte[4];
         BinaryPrimitives.WriteInt32BigEndian(bytes, value);
         return bytes;
     }
 
-    private static byte[] UInt16(int value)
+    internal static byte[] UInt16(int value)
     {
         var bytes = new byte[2];
         BinaryPrimitives.WriteUInt16BigEndian(bytes, checked((ushort)value));

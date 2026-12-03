@@ -10,6 +10,13 @@
       vscode.postMessage({type:'print', action, value, requestId});
     });
   }, () => vscode.postMessage({type:'print', action:'close'}));
+  function insert(message) {
+    const requestId = ++next;
+    return new Promise((resolve,reject) => {
+      pending.set(requestId, {resolve,reject});
+      vscode.postMessage({...message, generation, requestId});
+    });
+  }
   globalThis.rptStudioHost = {
     createCanvas: createAuthoringCanvas,
     start(callback) { restore = callback; vscode.postMessage({type:'ready'}); },
@@ -25,13 +32,8 @@
       last = state;
       if (patches.length) vscode.postMessage({type:'edit',generation,patches});
     },
-    insert(control) {
-      const requestId = ++next;
-      return new Promise((resolve,reject) => {
-        pending.set(requestId, {resolve,reject});
-        vscode.postMessage({type:'insert', generation, control, requestId});
-      });
-    },
+    insert(control) { return insert({type:'insert', control}); },
+    insertGroup(group) { return insert({type:'insertGroup', group}); },
     row(scope, data) {
       const requestId = ++next;
       return new Promise((resolve,reject) => {

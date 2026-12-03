@@ -59,6 +59,8 @@ The preview starts with empty data. It uses the supplied rows offline. Charts, c
 
 To try a formula group, open [TransitTime.rpt](tests/fixtures/meridian/TransitTime.rpt) and apply its [shipment rows](tests/fixtures/meridian/TransitShipments.json). The report calculates transit days from pickup and delivery times. The two-day group contains two shipments with a total freight cost of 15.00. The five-day group contains one with a cost of 13.00. Select the group header in the report outline and choose **Descending**. Print preview shows the five-day group first. Save the report and open it in the other editor to see the same order.
 
+To create the first group in an ungrouped report, open [BasicSyntax.rpt](tests/fixtures/meridian/BasicSyntax.rpt). Choose **Insert group…** on the toolbar, select `customer.tier` under **Group by**, and choose `customer.credit_limit` under **Sum**. **Insert** adds a live group name in the header and a subtotal in the footer. Open print preview and apply the [three customer rows](tests/fixtures/meridian/CustomerGroups.json). Key contains Birch and totals 50.00. Strategic contains Alpha and Cedar and totals 75.00. Leave **Sum** at **None** for an empty footer.
+
 For separate input tables, expand **Report tables and links** to see the saved aliases, columns and join conditions. Supply each table by alias under `tables`, using an empty array for a table with no rows. The same form works under a named subreport. The local [catalog sample data](tests/fixtures/LinkedProducts.json) exercises the five links in `ProductCatalog.rpt`.
 
 If two placements use the same embedded report, you can supply its rows once. Each placement filters those rows through its own saved link for the current parent. Open [LinkedSubreport.rpt](tests/fixtures/LinkedSubreport.rpt) and apply its [sample orders](tests/fixtures/LinkedSubreport.json). The first parent prints counts of two and one. The second prints zero in both placements.
@@ -82,7 +84,7 @@ To add a control, choose **Text**, **Line**, **Box** or **Database field** on th
 | Lines and boxes | Change the stored position and size in twips (1,440 per inch). For a shape spanning sections, the designer draws the whole shape and allows horizontal changes while preserving its endpoints in both sections. |
 | Cross-tabs | Inspect row groups, column groups, summaries and individual cells. Edit static cell captions, grid lines and grand-total settings. |
 | Embedded subreports | Select a placement and choose **Open subreport**, or use the report selector. Edit the embedded design and save the parent file. The inspector lists parent-field links. |
-| Groups | Change an existing ordinary group's sort order to ascending or descending, including inside a subreport. The inspector shows the stored order for formula-driven, ranked, specified and original-order groups. |
+| Groups | Create the first group on a supported text or numeric database field, optionally with a numeric sum. Change an existing ordinary group's sort order, including inside a subreport. The inspector shows the stored order for formula-driven, ranked, specified and original-order groups. |
 | Pictures, OLE objects and BLOB fields | Move and resize the placement. The designer displays a stored BMP, GIF, JPEG or PNG presentation and shows a BLOB field's binding. |
 | Charts | Inspect the saved chart family, subtype and axis labels. Change the chart title and placement. The template canvas shows the title. |
 | Geographic maps | Inspect the geographic field, edit the title and move or resize the map frame. |

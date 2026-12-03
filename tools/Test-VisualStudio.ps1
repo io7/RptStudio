@@ -338,6 +338,8 @@ EndGlobal
     . "$PSScriptRoot/Test-PrintPreview.ps1"
     . "$PSScriptRoot/Test-FormulaGroup.ps1"
     Test-FormulaGroup "$root/tests/fixtures/meridian/TransitTime.rpt" "$root/tests/fixtures/meridian/TransitShipments.json"
+    . "$PSScriptRoot/Test-InsertGroup.ps1"
+    Test-InsertGroup "$root/tests/fixtures/meridian/BasicSyntax.rpt" "$root/tests/fixtures/meridian/CustomerGroups.json"
     Test-PrintPreview "$root/tests/fixtures/ComponentGallery.rpt" "$root/tests/fixtures/PrintPreview.json"
     $aging = Join-Path $temp 'InvoiceAging.rpt'
     Copy-Item "$root/tests/fixtures/meridian/InvoiceAging.rpt" $aging

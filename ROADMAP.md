@@ -55,7 +55,7 @@ Add a properties editor for one suppression formula in each native dialect, then
 
 | Workflow | Acceptance test |
 | --- | --- |
-| Page fidelity | Compare a zero-row report and a growing, two-page invoice with a SAP export at the same paper size, fonts and input values. Check breaks, repeating sections, page numbers and selected text bounds. Compare chart labels and plotted values separately. |
+| Page fidelity | Compare a zero-row report and a growing, two-page invoice with a SAP export at the same paper size, fonts and input values. Check breaks, repeating sections, page numbers and selected text bounds. Correct preview of cross-section lines and boxes with four-byte coordinates. Native insertion already preserves their section references. Compare chart labels and plotted values separately. |
 | Saved data and refresh | Open stored results offline. Refresh from an explicitly selected local test database and verify the changed rows and totals. Cancelling a refresh must keep the last complete preview. |
 | New designs and controls | Create a blank report for one named format family. Add controls from the table below. Track preserve, inspect, render, edit, insert and delete separately for each family. A toolbar entry alone establishes only that an action is available. |
 | Legacy formats and upgrade | Decode one versioned archive family at a time. **Save** and **Save As** retain the source format. **Upgrade a copy** names the tested target. If conversion would drop a feature, explain the loss and leave the copy unwritten. Verify the source hash, embedded objects, formulas and output in an independent reader. |
@@ -68,7 +68,7 @@ The Visual Studio and VS Code toolbars now insert text, lines, boxes and scalar 
 | --- | --- | --- |
 | Text, lines and boxes | Insert, move and size. Edit single-run text and its uniform font. | Delete, rich text and embedded fields, line and border styles. |
 | Fields and headings | Place a scalar database field from the saved schema, inspect existing fields, rebind compatible database fields and edit static headings. | Extend native storage type coverage. Place formula, parameter, special, group-name, template and running-total fields. Author their definitions and verify their values. |
-| Groups and summaries | Edit ascending and descending order on ordinary groups in both editors, including child reports. Print supported numeric Crystal group formulas with their saved subtotals. The [freight sample](tests/fixtures/meridian/TransitTime.rpt) groups shipments by elapsed days. | Insert groups and summaries, change the grouping field or interval, and edit formula-driven and specified orders. |
+| Groups and summaries | Insert the first group with a live name and optional numeric sum in supported main reports and subreports. Change ordinary group order. Print existing numeric Crystal formula groups and their subtotals. | Insert nested groups, place more summaries in an existing group, add formula and date-interval groupings, and edit formula-driven or specified orders. |
 | Pictures, BLOB fields and OLE | Move existing placements and display supported cached pictures. | Insert pictures, bind BLOB data, and author embedded or linked OLE objects. |
 | Subreports | Open and edit a supported child design and its existing placement. | Insert or import a subreport and configure its links and parameters. |
 | Cross-tabs | Inspect axes, edit selected settings and preview one measure. | Insert a grid, edit axes, calculate multiple measures and lay out the resulting cells. |

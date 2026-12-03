@@ -86,6 +86,7 @@ internal sealed partial class TemplateView
             AutomationProperties.SetAutomationId(button, "RptStudioTool" + name);
             button.Checked += (_, _) =>
             {
+                newGroupForm.Visibility = Visibility.Collapsed;
                 EndCanvasMove();
                 insertKind = button == selectTool ? null : name;
                 fieldPicker.Visibility = insertKind == "Field" ? Visibility.Visible : Visibility.Collapsed;

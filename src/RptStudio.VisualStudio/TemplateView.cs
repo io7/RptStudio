@@ -45,9 +45,12 @@ internal sealed partial class TemplateView : UserControl
 
     public bool IsDirty => edits.Count != 0;
     public TemplateChanges Changes() => edits;
+    public TemplateLayout RootLayout => ((TemplateSubreport)documents.Items[0]).Layout;
+    public (string Scope, string? Control, string? Group) Selection =>
+        ((documents.SelectedItem as TemplateSubreport)?.Id ?? "", selected?.Id, selectedGroup?.Id);
 
     public TemplateView(Func<bool> canEdit, Action<bool> dirtyChanged, Func<string, string, Task<PreviewTable>> previewGrid,
-        Func<string, string, Task<TemplateRow>> previewRow, Action<TemplateInsertion> insertControl,
+        Func<string, string, Task<TemplateRow>> previewRow, Action<TemplateInsertion> insertControl, Action<TemplateNewGroup> insertGroup,
         Func<string, Dictionary<string, PrintInterval[]>, Task<PrintSnapshot>> print, Func<string> reportPath)
     {
         this.previewGrid = previewGrid;
@@ -55,6 +58,7 @@ internal sealed partial class TemplateView : UserControl
         this.canEdit = canEdit;
         this.dirtyChanged = dirtyChanged;
         this.insertControl = insertControl;
+        this.insertGroup = insertGroup;
         ThemedDialogStyleLoader.SetUseDefaultThemedDialogStyles(this, true);
         SetResourceReference(BackgroundProperty, EnvironmentColors.ToolWindowBackgroundBrushKey);
         SetResourceReference(ForegroundProperty, EnvironmentColors.ToolWindowTextBrushKey);
@@ -102,6 +106,9 @@ internal sealed partial class TemplateView : UserControl
         BuildToolbar();
         DockPanel.SetDock(toolbar, Dock.Top);
         designer.Children.Add(toolbar);
+        BuildInsertGroup();
+        DockPanel.SetDock(newGroupForm, Dock.Top);
+        designer.Children.Add(newGroupForm);
         var inspector = new StackPanel { Margin = new Thickness(12) };
         description.Margin = new Thickness(0, 0, 0, 5);
         AutomationProperties.SetAutomationId(description, "RptStudioSelection");
@@ -143,34 +150,28 @@ internal sealed partial class TemplateView : UserControl
         printButton.Focus();
     }
 
-    public void ShowLayout(TemplateLayout layout, bool isReadOnly, bool preserveSelection = false, string? insertedName = null)
+    public void ShowLayout(TemplateLayout layout, bool isReadOnly, bool preserveSelection = false, string? insertedName = null,
+        (string Scope, string? Control, string? Group)? selection = null, TemplateChanges? pending = null)
     {
-        string? previousScope = preserveSelection ? (documents.SelectedItem as TemplateSubreport)?.Id : null;
-        string? previousControl = preserveSelection ? selected?.Id : null;
-        string? previousGroup = preserveSelection && insertedName == null ? selectedGroup?.Id : null;
+        var previous = selection ?? (preserveSelection ? Selection : default);
+        string? previousGroup = insertedName == null ? previous.Group : null;
         if (!preserveSelection || insertedName != null) ClearGroupHistory();
         ClosePrintPreview();
         printButton.IsEnabled = layout.LegacyArchive == null;
         readOnly = isReadOnly;
         if (!preserveSelection) rowInput.Text = "{}";
-        edits = new() { Revision = layout.Revision, WriteVersion = layout.WriteVersion };
+        edits = pending?.Copy() ?? new() { Revision = layout.Revision, WriteVersion = layout.WriteVersion };
         updating = true;
         documents.Items.Clear();
-        AddDocument(new TemplateSubreport { Name = "Main report", Layout = layout });
-        var active = documents.Items.Cast<TemplateSubreport>().FirstOrDefault(d => d.Id == previousScope) ?? (TemplateSubreport)documents.Items[0];
+        foreach (var document in TemplateSubreport.All(layout)) documents.Items.Add(document);
+        var active = documents.Items.Cast<TemplateSubreport>().FirstOrDefault(d => d.Id == previous.Scope) ?? (TemplateSubreport)documents.Items[0];
         documents.SelectedItem = active;
         documents.Visibility = documents.Items.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
         updating = false;
         var objects = active.Layout.Sections.SelectMany(s => s.Objects);
-        Render(active.Layout, insertedName == null ? objects.FirstOrDefault(o => o.Id == previousControl) :
+        Render(active.Layout, insertedName == null ? objects.FirstOrDefault(o => o.Id == previous.Control) :
             objects.FirstOrDefault(o => o.Name == insertedName), keepGroup: previousGroup);
-        dirtyChanged(false);
-    }
-
-    private void AddDocument(TemplateSubreport doc)
-    {
-        documents.Items.Add(doc);
-        foreach (var sub in doc.Layout.Subreports) AddDocument(sub);
+        dirtyChanged(IsDirty);
     }
 
     private TemplateBounds Bounds(TemplateObject obj) => edits.Bounds.TryGetValue(obj.Id, out var b) ? b : obj.Bounds;
@@ -182,11 +183,11 @@ internal sealed partial class TemplateView : UserControl
         EndCanvasMove();
         showingPreview = row != null;
         selectTool.IsChecked = true;
-        toolbar.IsEnabled = !readOnly && row == null && layout.Sections.Any(s => s.CanInsert);
+        newGroupForm.Visibility = Visibility.Collapsed;
+        UpdateToolbar(layout);
         fieldPicker.ItemsSource = layout.DatabaseFields;
         fieldPicker.SelectedIndex = layout.DatabaseFields.Length > 0 ? 0 : -1;
-        fieldTool.IsEnabled = layout.DatabaseFields.Length > 0;
-        fieldTool.ToolTip = fieldTool.IsEnabled ? "Choose a database field and place it in a report section" : "This report has no supported scalar database fields";
+        fieldTool.ToolTip = layout.DatabaseFields.Length > 0 ? "Choose a database field and place it in a report section" : "This report has no supported scalar database fields";
         if (keep == null && ReferenceEquals(current, layout)) keepGroup ??= selectedGroup?.Id;
         current = layout;
         selectedGroup = null;
@@ -452,7 +453,7 @@ internal sealed partial class TemplateView : UserControl
     public void MarkWritable()
     {
         readOnly = false;
-        toolbar.IsEnabled = current.Sections.Any(s => s.CanInsert) && !showingPreview;
+        UpdateToolbar(current);
         Select(selected, selectedGroup);
     }
 

@@ -13,7 +13,11 @@ internal sealed class NativeDatabaseFields
     }
     private sealed record Declaration(int Id, string Name, StorageType Storage, int Suffix);
     internal sealed record NewDeclaration(SchemaColumn Column, StorageType Type, int Suffix);
-    internal sealed record Field(string Source, int Slot, NewDeclaration? Declaration = null);
+    internal sealed record Field(string Source, int Slot, NewDeclaration? Declaration = null)
+    {
+        public StorageType? NativeType { get; init; }
+    }
+    public IEnumerable<Field> Declared => fields.Values.Where(f => f.NativeType != null);
 
     private readonly Dictionary<string, Field> fields = new(StringComparer.OrdinalIgnoreCase);
     private int countOffset, appendOffset;
@@ -77,7 +81,7 @@ internal sealed class NativeDatabaseFields
                     || !TextRecord.IsSupported(names[0]) || bySource.Contains(names[0]) || placedSlots[names[0]].Any(slot => slot != i)) continue;
                 source = names[0];
             }
-            candidates.Add(new(source, i));
+            candidates.Add(new(source, i) { NativeType = d.Suffix >= 0 ? d.Storage : null });
         }
 
         var suffixes = pool.Select(d => d.Suffix).Distinct().ToArray();
@@ -134,7 +138,7 @@ internal sealed class NativeDatabaseFields
         return new(BinaryPrimitives.ReadInt32BigEndian(tail), name, type, standard ? tail.Length - 4 : -1);
     }
 
-    private static bool Nested(byte[] outer, byte tag, out byte[] body)
+    internal static bool Nested(byte[] outer, byte tag, out byte[] body)
     {
         body = [];
         if (outer.Length < 8 || outer[0] != 0xf8 || outer[1] != tag || outer[2] != 7 || outer[3] != 0) return false;
