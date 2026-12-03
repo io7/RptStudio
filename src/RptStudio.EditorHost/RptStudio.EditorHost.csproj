@@ -5,5 +5,6 @@
   <ItemGroup>
     <Compile Include="../Shared/EditorFile.cs" Link="EditorFile.cs" />
     <ProjectReference Include="../RptStudio.Core/RptStudio.Core.csproj" />
+    <ProjectReference Include="../RptStudio.Printing/RptStudio.Printing.csproj" />
   </ItemGroup>
 </Project>

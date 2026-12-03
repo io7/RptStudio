@@ -4,6 +4,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const {randomBytes} = require('node:crypto');
 const {Report} = require('./document');
+const {printPreview} = require('./print-preview');
 const {MAX_FILE} = require('./engine');
 const viewType = 'rptstudio.design';
 function activate(context) {
@@ -47,6 +48,7 @@ function activate(context) {
       const nonce = randomBytes(18).toString('base64');
       const uri = file => web.asWebviewUri(vscode.Uri.joinPath(media, file)).toString();
       const policy = "default-src 'none'; style-src " + web.cspSource + " 'unsafe-inline'; script-src 'nonce-" + nonce + "'; img-src data:;";
+      const print = printPreview(doc);
       const onMessage = web.onDidReceiveMessage(async msg => {
         try {
           if (msg?.type === 'ready') { doc.ready = true; await show(doc); }
@@ -69,6 +71,9 @@ function activate(context) {
               throw new Error('Use a JSON row of 256 KiB or less.');
             const result = await doc.preview(msg.scope, msg.data, 'preview-row');
             await web.postMessage({type:'previewResult',requestId:msg.requestId,result});
+          } else if (msg?.type === 'print') {
+            const result = await print(msg.action, msg.value);
+            if (msg.action !== 'close') await web.postMessage({type:'previewResult',requestId:msg.requestId,result});
           } else if (msg?.type === 'preview') {
             if (!doc.ids.has(msg.id)) throw new Error('Choose a cross-tab.');
             const chosen = await vscode.window.showOpenDialog({canSelectMany:false, filters:{'JSON rows':['json']}, title:'Choose cross-tab preview rows'});
@@ -82,12 +87,12 @@ function activate(context) {
           }
         } catch (err) {
           if (msg?.type === 'insert') await web.postMessage({type:'insertResult',requestId:msg.requestId,error:err.message});
-          else if (msg?.type === 'preview' || msg?.type === 'row') await web.postMessage({type:'previewResult',requestId:msg.requestId,error:err.message});
+          else if (msg?.type === 'preview' || msg?.type === 'row' || msg?.type === 'print') await web.postMessage({type:'previewResult',requestId:msg.requestId,error:err.message});
           else { void vscode.window.showErrorMessage(err.message); await show(doc); }
         }
       });
       panel.onDidDispose(() => {
-        onMessage.dispose(); doc.panel = undefined; doc.ready = false;
+        void print('close'); onMessage.dispose(); doc.panel = undefined; doc.ready = false;
         for (const item of requests.values()) if (item.doc === doc) item.done();
       });
       web.html = template.replace('<head>', '<head><meta http-equiv="Content-Security-Policy" content="' + policy + '">')

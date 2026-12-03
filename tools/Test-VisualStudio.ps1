@@ -17,6 +17,30 @@ public static class RptStudioTestAutomation {
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr window, StringBuilder text, int count);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder text, int count);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr window, int id);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+    public static bool AcceptFileDialog(IntPtr dialog) {
+        // Activate the real Windows file picker's IDOK command, including its filename validation.
+        return PostMessage(dialog, 0x0111, new IntPtr(1), GetDlgItem(dialog, 1));
+    }
+    public static IntPtr FindFileDialog(Process process, string title) {
+        foreach (ProcessThread thread in process.Threads) {
+            IntPtr dialog = IntPtr.Zero;
+            EnumThreadWindows((uint)thread.Id, (window, unused) => {
+                if (!IsWindowVisible(window)) return true;
+                var name = new StringBuilder(64);
+                GetClassName(window, name, name.Capacity);
+                if (name.ToString() != "#32770") return true;
+                var caption = new StringBuilder(256);
+                GetWindowText(window, caption, caption.Capacity);
+                if (caption.ToString() != title) return true;
+                dialog = window;
+                return false;
+            }, IntPtr.Zero);
+            if (dialog != IntPtr.Zero) return dialog;
+        }
+        return IntPtr.Zero;
+    }
     public static List<IntPtr> DocumentWindows(Process process) {
         var found = new List<IntPtr>();
         foreach (ProcessThread thread in process.Threads) {
@@ -121,7 +145,7 @@ EndGlobal
     $ide = Wait-For { [RptStudioTestAutomation]::Find($process.Id) } 'Visual Studio automation' 150
     Write-Host "Connected to Visual Studio $($ide.Version)."
     $ide.SuppressUI = $true
-    $ide.MainWindow.Visible = $true
+    Wait-For { $ide.MainWindow.Visible = $true; return $true } 'visible Visual Studio window' | Out-Null
     if ($solution) { Wait-For { $ide.Solution.FullName -eq $solution } 'report solution' | Out-Null }
     function Open-Report([string]$path, [switch]$designer) {
         # DTE can reject OpenFile or Activate while the shell is busy.
@@ -194,11 +218,15 @@ EndGlobal
         if ($bytes.Length -lt 8 -or [BitConverter]::ToString($bytes, 0, 8) -ne 'D0-CF-11-E0-A1-B1-1A-E1') {
             throw "Unexpected compound file header after saving $($bytes.Length) bytes: $([BitConverter]::ToString($bytes,0,[Math]::Min(8,$bytes.Length)))"
         }
+        Invoke-FileReader 'inspect' $path
+    }
+    function Invoke-FileReader([ValidateSet('inspect','print-page')][string]$command, [string]$path) {
         # Give the worker the file as its native stdin handle. Windows PowerShell's
         # text writer can emit an encoding preamble when it opens a redirected pipe.
         $start = New-Object Diagnostics.ProcessStartInfo
         $start.FileName = $env:ComSpec
-        $start.Arguments = '/d /s /c ""%RPTSTUDIO_TEST_ENGINE%" inspect < "%RPTSTUDIO_TEST_FILE%""'
+        $start.Arguments = '/d /s /c ""%RPTSTUDIO_TEST_ENGINE%" %RPTSTUDIO_TEST_COMMAND% < "%RPTSTUDIO_TEST_FILE%""'
+        $start.EnvironmentVariables['RPTSTUDIO_TEST_COMMAND'] = $command
         $start.EnvironmentVariables['RPTSTUDIO_TEST_ENGINE'] = $engine
         $start.EnvironmentVariables['RPTSTUDIO_TEST_FILE'] = $path
         $start.UseShellExecute = $false
@@ -307,7 +335,35 @@ EndGlobal
     }
     Write-Host "Verified Visual Studio $($ide.Version) saved and reopened the gallery and evaluated both product-catalog rows."
     Close-Report $catalog
+    . "$PSScriptRoot/Test-PrintPreview.ps1"
+    Test-PrintPreview "$root/tests/fixtures/ComponentGallery.rpt" "$root/tests/fixtures/PrintPreview.json"
+    $aging = Join-Path $temp 'InvoiceAging.rpt'
+    Copy-Item "$root/tests/fixtures/meridian/InvoiceAging.rpt" $aging
+    Open-Report $aging -Designer
+    $crossTab = (Read-Report $aging).Sections.Objects | Where-Object Name -eq 'CrossTab1'
+    (Editor-Control ('RptStudioObject' + $crossTab.Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    (Editor-Control 'RptStudioGridLines').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
+    Wait-For { !$ide.ActiveDocument.Saved } 'dirty grid' | Out-Null
+    $ide.ExecuteCommand('File.SaveSelectedItems')
+    Wait-For { $ide.ActiveDocument.Saved } 'saved grid' | Out-Null
+    Close-Report $aging
+    Open-Report $aging -Designer
+    $crossTab = (Read-Report $aging).Sections.Objects | Where-Object Name -eq 'CrossTab1'
+    if ($crossTab.CrossTab.Options.ShowGrid) { throw 'Grid change did not survive reopening' }
+    (Editor-Control ('RptStudioObject' + $crossTab.Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Invoke-EditorButton 'RptStudioShowGridPreview'
+    Set-EditorValue 'RptStudioPreviewRows' (Get-Content "$root/tests/fixtures/meridian/AgingPreview.json" -Raw)
+    Invoke-EditorButton 'RptStudioCalculateGrid'
+    $table = Editor-Control 'RptStudioPreviewTable'
+    Wait-For {
+        $cells = @($table.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name })
+        return ($cells -contains '1,234.50' -and $cells -contains '0.00' -and $cells -contains '1,232.25')
+    } 'formatted cross-tab amount, empty cell and grand total' | Out-Null
+    Write-Host 'Verified saved invoice cross-tab amounts in the installed Visual Studio editor.'
+    Close-Report $aging
     Test-CanvasAuthoring $canvasFile
+    Test-LinkedPrint $catalog "$root/tests/fixtures/LinkedProducts.json"
+    Test-RangePrint "$root/tests/fixtures/RangeCustomers.rpt" "$root/tests/fixtures/RangeCustomers.json"
     Test-DatabaseFieldAuthoring $catalog 'product.hs_code'
 } catch {
     Write-Host "Smoke test failed at line $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)"

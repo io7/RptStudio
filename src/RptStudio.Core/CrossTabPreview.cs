@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using Majorsilence.Crystal.Model.Objects;
 
 namespace RptStudio.Core;
 
@@ -22,12 +23,15 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
             count++;
         }
 
-        public string Format(string fn) => fn switch
+        public decimal? Result(string fn) => fn switch
         {
-            "Count" => count.ToString(CultureInfo.InvariantCulture),
-            _ when count == 0 => "",
-            _ => (fn switch { "Sum" => sum, "Average" => sum / count, "Minimum" => min, "Maximum" => max,
-                _ => throw new ArgumentException("This summary function is unsupported.") }).ToString("G29", CultureInfo.InvariantCulture)
+            "Count" => count,
+            _ when count == 0 => null,
+            "Sum" => sum,
+            "Average" => sum / count,
+            "Minimum" => min,
+            "Maximum" => max,
+            _ => throw new ArgumentException("This summary function is unsupported.")
         };
     }
 
@@ -46,6 +50,19 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
         var rows = new SortedDictionary<Group, int>();
         var columns = new SortedDictionary<Group, int>();
         var values = new Dictionary<(int? Row, int? Column), Accumulator>();
+        var formats = new Dictionary<(int RowLevel, int ColumnLevel), string>();
+        foreach (var cell in grid.CellLayouts)
+        {
+            if (grid.SummaryFormat(cell, measureIndex)?.FormatString is { Length: > 0 } format
+                && format.IndexOfAny(['0', '#']) >= 0 && !format.Contains(ObjectFormat.CurrencySymbolStandIn))
+                formats.TryAdd((cell.RowLevel, cell.ColumnLevel), format);
+        }
+        var culture = CultureInfo.InvariantCulture;
+        if (grid.NumberLanguage is { } language)
+        {
+            try { culture = CultureInfo.GetCultureInfo(language); }
+            catch (CultureNotFoundException) { /* A runtime with invariant globalization can still preview the grid. */ }
+        }
         foreach (var row in data.EnumerateArray())
         {
             if (row.ValueKind != JsonValueKind.Object) throw new ArgumentException("Every preview row must be a JSON object.");
@@ -81,8 +98,18 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
             if (grid.Options.RowGrandTotals) line.Add(Formatted(row, null));
             return line.ToArray();
         }
-        string Formatted(int? row, int? column) =>
-            values.TryGetValue((row, column), out var acc) ? acc.Format(measure.Function) : "";
+        string Formatted(int? row, int? column)
+        {
+            int rowLevel = row.HasValue ? grid.Rows.Count : 0;
+            int columnLevel = column.HasValue ? grid.Columns.Count : 0;
+            formats.TryGetValue((rowLevel, columnLevel), out var format);
+            values.TryGetValue((row, column), out var acc);
+            decimal? result = acc?.Result(measure.Function);
+            if (result == null && (acc != null || (row.HasValue && column.HasValue))
+                && format != null && measure.Function is "Sum" or "Count")
+                result = 0;
+            return result?.ToString(format ?? "G29", culture) ?? "";
+        }
     }
 
     // Keep typed group values: numeric 2 sorts before 10 and text "2" is a distinct group.

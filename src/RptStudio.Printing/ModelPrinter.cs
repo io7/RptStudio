@@ -1,0 +1,112 @@
+// Adapted from Majorsilence.Crystal.RptEngine v0.5.0 under the MIT license.
+// Copyright (c) 2026 Peter Gill. See PRINTING-LICENSES.txt.
+using System.Data;
+using Majorsilence.Crystal.Converter;
+using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Fields;
+using Majorsilence.Crystal.Runtime;
+using Majorsilence.Reporting.Rdl;
+
+namespace RptStudio.Printing;
+
+// The upstream public export API reparses the binary. Accept the corrected in-memory
+// field placements while retaining its pagination, selection, ranking and subreport behavior.
+internal static class ModelPrinter
+{
+    static ModelPrinter() => Majorsilence.Crystal.RptEngine.ReportEngine.Init();
+
+    internal static async Task<PrintedReport> RenderAsync(ReportDefinition report, RuntimeOverrides overrides, IReadOnlySet<string> rangeNames)
+    {
+        var warnings = new List<string>();
+        var directory = Directory.CreateTempSubdirectory("rptstudio-print-");
+        try
+        {
+            using var result = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames);
+            using var output = new MemoryStreamGen();
+            await result.RunRender(output, OutputPresentationType.PDF);
+            var pdf = (MemoryStream)output.GetStream();
+            if (pdf.Length > PrintedReport.MaxPdfSize) throw new InvalidDataException("The printed PDF exceeds 32 MiB. Choose fewer preview rows.");
+            return new(pdf.ToArray(), warnings);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    private static async Task<Report> LoadAsync(ReportDefinition report, RuntimeOverrides overrides, string tempDir,
+        List<string> warnings, IReadOnlySet<string> rangeNames)
+    {
+        warnings.AddRange(RenderPrep.ApplyBakeTimeOverrides(report, overrides));
+        // Interval predicates already have typed bounds. The upstream coercer handles scalars.
+        var scalars = rangeNames.Count == 0 ? report : new ReportDefinition { Fields = report.Fields
+            .Where(f => f is ParameterField && !rangeNames.Contains(f.Name)).ToList() };
+        var (parms, parameterWarnings) = ParameterCoercion.Coerce(scalars, overrides.Parameters);
+        warnings.AddRange(parameterWarnings);
+        var subreportData = RenderPrep.SubreportDataByCompanion(report, overrides, warnings);
+
+        // Rendered offline, twice over. The template names its own database, and a host
+        // rendering uploaded templates must never open a connection one asks for: the RDL is
+        // written without the connection string, and the engine's skip flag below makes its
+        // connect path return before opening anything, so neither change alone is load-bearing.
+        // Data comes from SetData; a dataset given none renders empty.
+        var (mainRdl, subreportRdls) = RenderPrep.ConvertWithSubreports(report, omitConnections: true, keyedDescriptions: true, rowSentinel: true);
+
+        // Subreports are separate companion .rdl files that the engine lazily loads by
+        // name from Folder at render time (Subreport.GetReport) — there's no in-memory
+        // handle to hand it directly, so each one in the tree has to be written to a
+        // scratch directory first.
+        foreach (var (name, rdl) in subreportRdls)
+            File.WriteAllText(Path.Combine(tempDir, name + ".rdl"), rdl);
+
+        // A subreport's top or bottom N, ranked over the rows its own record selection keeps.
+        if (subreportData.Count > 0)
+        {
+            var definitions = RenderPrep.SubreportDefinitionsByCompanion(report);
+            foreach (var stem in subreportData.Keys.ToList())
+                if (definitions.TryGetValue(stem, out var sub) && subreportRdls.TryGetValue(stem, out var subRdl))
+                    subreportData[stem] = await SelectionProbe.RankAsync(sub, subRdl, subreportData[stem], null);
+        }
+
+        var rdlp = new RDLParser(mainRdl) { Folder = tempDir, SkipDatabaseSchemaValidation = true };
+        var engineReport = await rdlp.Parse();
+
+        // The main report's data: per-table data joined here with the file's links, or one
+        // table the caller joined already, given the qualified column names the RDL reads.
+        if (overrides.Data is { } data)
+        {
+            var qualified = TableJoiner.QualifyColumns(report, data);
+            await engineReport.DataSets["DataSet1"].SetData(await SelectionProbe.RankAsync(report, mainRdl, qualified, parms));
+        }
+
+        // A subreport's data. The engine raises SubreportDataRetrieval as each subreport is
+        // about to fetch its data, with the report switched to that subreport's definition, so
+        // a table set on its dataset then is what it renders from; its Description is the
+        // companion's stem, written for this. Each companion also carries a dataset no data
+        // region reads, given one row here, because the engine draws a subreport's body only
+        // when some dataset of it has a row: Crystal prints a subreport's headers and footers
+        // however few rows it has (#38). With a handler attached the engine stops caching a
+        // subreport's data between its instances, since the handler might change it.
+        if (subreportRdls.Count > 0)
+        {
+            engineReport.SubreportDataRetrieval += (_, e) =>
+            {
+                if (e.Report.DataSets?[RdlConverter.RowSentinelDataSetName] is { } sentinel)
+                    sentinel.SetData(SentinelRow()).GetAwaiter().GetResult();
+                if (e.Report.Description is string stem && subreportData.TryGetValue(stem, out var table)
+                    && e.Report.DataSets?["DataSet1"] is { } dataSet)
+                    dataSet.SetData(table).GetAwaiter().GetResult();
+            };
+        }
+
+        await engineReport.RunGetData(parms ?? new System.Collections.Hashtable());
+        return engineReport;
+    }
+
+    // The one row a subreport's sentinel dataset gets (see RdlConverter.RowSentinel).
+    private static DataTable SentinelRow()
+    {
+        var table = new DataTable();
+        table.Columns.Add("Row", typeof(int));
+        table.Rows.Add(1);
+        return table;
+    }
+
+}

@@ -3,11 +3,13 @@ const {spawn} = require('node:child_process');
 const path = require('node:path');
 const MAX_FILE = 16 * 1024 * 1024;
 function run(command, file, request, token) {
-  if (file.length > MAX_FILE) throw new Error('Choose a report of 16 MiB or less.');
+  const maxInput = command === 'print-page' ? 32 * 1024 * 1024 : MAX_FILE;
+  if (file.length > maxInput) throw new Error(command === 'print-page' ? 'The printed PDF exceeds 32 MiB.' : 'Choose a report of 16 MiB or less.');
   if (token?.isCancellationRequested) throw new Error('Report operation cancelled.');
   const binary = command === 'save-design' || command === 'insert-control' || command === 'edit-v1';
-  const json = request === undefined ? undefined : Buffer.from(JSON.stringify(request));
-  if (json && json.length > 8 * 1024 * 1024) throw new Error('Report edits exceed the 8 MiB request limit.');
+  const json = request === undefined ? undefined : Buffer.isBuffer(request) ? request : Buffer.from(JSON.stringify(request));
+  const requestLimit = 8 * 1024 * 1024 + (command === 'print-with-ranges' ? 256 * 1024 : 0);
+  if (json && json.length > requestLimit) throw new Error('Report edits exceed the 8 MiB request limit.');
   return new Promise((resolve, reject) => {
     const child = spawn('dotnet', [path.join(__dirname, 'engine', 'RptStudio.EditorHost.dll'), command, '--web'],
       {cwd: __dirname, windowsHide: true, shell: false, stdio: ['pipe', 'pipe', 'pipe']});

@@ -2,6 +2,8 @@
 
 RptStudio opens Crystal Reports `.rpt` templates in Visual Studio, Visual Studio Code or a local browser. Edit report layouts and embedded subreports, then save a native `.rpt` file. Its report engine runs on .NET 10 without the SAP runtime.
 
+For a source build, clone with `git clone --recurse-submodules https://github.com/io7/RptStudio.git`. In an existing checkout, run `git submodule update --init vendor/majorsilence.crystal` to get the pinned report parser. Both extension installers bundle the compiled parser.
+
 ## Edit in Visual Studio Code
 
 Install the .NET 10 runtime on the machine running VS Code's extension host. Download the **RptStudio-VSCode** artifact from the **VS Code editor** workflow, unzip it and run **Extensions: Install from VSIX…** on `rptstudio-vscode.vsix`.
@@ -40,6 +42,27 @@ Open http://127.0.0.1:5188 in your browser. The editor opens the included custom
 
 Use **Open report…** to try your own file. **Layout preview** hides the design guides. Database fields appear as placeholders.
 
+## Print preview and PDF export
+
+In Visual Studio or VS Code, choose **Print preview** to paginate the current design, including unsaved edits. Use **Previous page** and **Next page** to review the output. **Page text** exposes each page's text for selection and assistive technology. **Save PDF…** exports the same document shown in the preview. **Return to design** keeps your selection and pending edits.
+
+To print with local data, expand **Preview data**. Paste a JSON array of main-report rows and choose **Apply data**, or choose **Open JSON…**. For a report with embedded subreports, supply a row array for each child under its report or placement name. This example works with `tests/fixtures/ComponentGallery.rpt`.
+
+```json
+{
+  "rows": [{"CustomerID": 7, "CustomerCity": "Mainville"}],
+  "subreports": {"Subreport1": [{"CustomerID": 1001}, {"CustomerID": 1002}]}
+}
+```
+
+The preview starts with empty data. It uses the supplied rows offline. Charts, cross-tabs, zero-row headers and print-time formulas can differ from SAP output. Pre-Unicode archives currently support inspection and byte-preserving Save As.
+
+For separate input tables, expand **Report tables and links** to see the saved aliases, columns and join conditions. Supply each table by alias under `tables`, using an empty array for a table with no rows. The same form works under a named subreport. The local [catalog sample data](tests/fixtures/LinkedProducts.json) exercises the five links in `ProductCatalog.rpt`.
+
+For a main report with a saved date or numeric parameter range, **Print preview** uses the stored bounds when it selects rows. Expand **Report parameters** to change the bounds and whether each endpoint is included. A blank bound leaves that end open. **Apply parameters** recalculates the report. **Reset parameters** restores the values from the preview data or the template. Preview choices last until you close the preview.
+
+Open [RangeCustomers.rpt](tests/fixtures/RangeCustomers.rpt) with [RangeCustomers.json](tests/fixtures/RangeCustomers.json) to try it. The saved interval includes customer 10 and excludes customer 20. Preview JSON can also supply named main-report parameters, for example `"parameters": {"Customer interval": {"lower": 18, "upper": 20, "includeUpper": true}}`. A parameter can take an array of intervals. Scalar parameters accept a number, string or Boolean.
+
 ## Format support
 
 The designer reads the fixed-key compressed `Contents` format used by the sample. Select an object in the outline or on the page.
@@ -63,7 +86,7 @@ Select a control with a uniform font to change its family, point size, bold, ita
 
 **Preview a row…** evaluates field values and the stored **Suppress** formulas on controls and sections. For the fictional product catalog under `tests/fixtures/meridian`, enter `{"product.is_hazardous":"1"}` to see its hazard label. Change the value to `"0"` to hide it. The preview accepts Crystal and Basic formula syntax, named formulas, local row fields and parameter values prefixed with `?`. A condition that needs unavailable data or print context produces a diagnostic and uses the stored visibility setting.
 
-**Preview with JSON data…** calculates a cross-tab from local rows. In Visual Studio, paste JSON rows or open a JSON file, then choose **Calculate preview**. Use the field names shown in the inspector. For a grid grouped by team and date with a sum of hours, example rows are `[{"Team":"A","Date":"2026-01-05","Hours":3},{"Team":"A","Date":"2026-01-20","Hours":5}]`. A monthly column groups both entries in January and displays 8. The preview supports one selected measure, up to 5,000 rows and 4,096 cells. The designer uses the template’s stored grid geometry for its cells.
+**Preview with JSON data…** calculates a cross-tab from local rows. In Visual Studio, paste JSON rows or open a JSON file, then choose **Calculate preview**. Use the field names shown in the inspector. For a grid grouped by team and date with a sum of hours, example rows are `[{"Team":"A","Date":"2026-01-05","Hours":3},{"Team":"A","Date":"2026-01-20","Hours":5}]`. A monthly column groups both entries in January and displays 8. The preview supports one selected measure, up to 5,000 rows and 4,096 cells. The designer uses the template’s stored grid geometry for its cells. Detail cells and totals use their saved number and currency formats. An empty intersection with a formatted sum or count displays its formatted zero.
 
 Static text accepts one line of up to 2,048 BMP characters. Embedded fields and mixed runs retain their original content. The file limit is 16 MiB, with up to 32 MiB of expanded design per stream and 64 MiB across the document. Database execution, chart plotting, map geography, cross-row evaluation and print pagination are outside the template preview's current scope.
 

@@ -1,0 +1,156 @@
+# Verify a native report, its embedded child and the PDF printed from the unsaved design.
+function Test-PrintPreview([string]$template, [string]$dataFile) {
+    $printedDesign = Join-Path $temp 'Print gallery.rpt'
+    $pdf = [IO.Path]::ChangeExtension($printedDesign, '.pdf')
+    Copy-Item $template $printedDesign -Force
+    $before = (Get-FileHash $printedDesign).Hash
+    Open-Report $printedDesign -Designer
+    $heading = (Read-Report $printedDesign).Sections.Objects | Where-Object Name -ceq 'Text1' | Select-Object -First 1
+    (Editor-Control ('RptStudioObject' + $heading.Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Set-EditorValue 'RptStudioLabelText' 'Dispatch preview'
+    Invoke-EditorButton 'RptStudioPrintPreview'
+    Wait-For { (Editor-Control 'RptStudioPrintPosition').Current.Name -match '^Page 1 of \d+$' } 'printed page' | Out-Null
+    (Editor-Control 'RptStudioPrintData').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    Set-EditorValue 'RptStudioPrintInput' (Get-Content $dataFile -Raw)
+    Invoke-EditorButton 'RptStudioPrintApply'
+    (Editor-Control 'RptStudioPrintTextSection').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    function Current-PageText { (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value }
+    Wait-For { (Current-PageText) -match '1,001' } 'subreport data on the first page' | Out-Null
+    $position = (Editor-Control 'RptStudioPrintPosition').Current.Name
+    if ($position -notmatch '^Page 1 of (\d+)$' -or [int]$Matches[1] -lt 2) { throw "Expected a paginated subreport, found '$position'." }
+    $count = [int]$Matches[1]
+    if (!(Editor-Control 'RptStudioPrintedPage').Current.IsEnabled) { throw 'Missing page image.' }
+    $pageText = @(Current-PageText)
+    for ($n = 2; $n -le $count; $n++) {
+        Invoke-EditorButton 'RptStudioPrintNext'
+        Wait-For { (Editor-Control 'RptStudioPrintPosition').Current.Name -eq "Page $n of $count" } 'next printed page' | Out-Null
+        $pageText += Current-PageText
+    }
+    $last = Current-PageText
+    if ($last -notmatch '1,075' -or $last -notmatch 'Mainville') { throw 'Missing child or main values on the final page.' }
+    if (($pageText -join ' ') -notmatch 'Dispatch\s+preview') { throw 'The printed report did not include the pending heading edit.' }
+    if ($pageText[0] -notmatch '\(\$84\)' -or $last -notmatch 'kr\s*-42') { throw 'The main or subreport credit amount uses the wrong sign position.' }
+    Invoke-EditorButton 'RptStudioPrintSave'
+    # The Windows file picker is an owned window. Its UI Automation parent varies between VS shells.
+    $dialog = Wait-For {
+        $handle = [RptStudioTestAutomation]::FindFileDialog($process, 'Save printed PDF')
+        if ($handle -ne [IntPtr]::Zero) { return $handle }
+    } 'PDF save dialog'
+    if (![RptStudioTestAutomation]::AcceptFileDialog($dialog)) { throw 'Could not confirm the default PDF destination.' }
+    Wait-For { (Test-Path $pdf) -and (Get-Item $pdf).Length -gt 1000 } 'printed PDF on disk' | Out-Null
+    $pdfBytes = [IO.File]::ReadAllBytes($pdf)
+    if ([Text.Encoding]::ASCII.GetString($pdfBytes,0,5) -cne '%PDF-') { throw 'Export did not create a PDF.' }
+    foreach ($number in @(1, $count)) {
+        $json = [Text.Encoding]::UTF8.GetBytes($number.ToString([Globalization.CultureInfo]::InvariantCulture))
+        $request = Join-Path $temp 'exported-page.bin'
+        $packet = [IO.File]::Create($request)
+        try {
+            $packet.Write([BitConverter]::GetBytes($json.Length),0,4)
+            $packet.Write($json,0,$json.Length)
+            $packet.Write($pdfBytes,0,$pdfBytes.Length)
+        } finally { $packet.Dispose() }
+        $exported = Invoke-FileReader 'print-page' $request
+        if (($exported.Text -replace '\r\n', "`n") -cne ($pageText[$number-1] -replace '\r\n', "`n")) {
+            throw "The exported PDF differs from preview on page $number."
+        }
+    }
+    Invoke-EditorButton 'RptStudioPrintPrevious'
+    Wait-For { (Editor-Control 'RptStudioPrintPosition').Current.Name -eq "Page $($count-1) of $count" } 'previous printed page' | Out-Null
+    Invoke-EditorButton 'RptStudioPrintClose'
+    if ((Get-FileHash $printedDesign).Hash -ne $before -or $ide.ActiveDocument.Saved) { throw 'Preview changed the native file or cleared its unsaved edit.' }
+    $ide.ExecuteCommand('File.SaveSelectedItems')
+    Wait-For { $ide.ActiveDocument.Saved } 'saved print gallery' | Out-Null
+    Close-Report $printedDesign
+    Open-Report $printedDesign -Designer
+    if ((Read-Report $printedDesign).Sections.Objects.Text -notcontains 'Dispatch preview') { throw 'Native print gallery lost its edited heading.' }
+    Invoke-EditorButton 'RptStudioPrintPreview'
+    Wait-For { (Editor-Control 'RptStudioPrintPosition').Current.Name -match '^Page 1 of' } 'reopened preview' | Out-Null
+    (Editor-Control 'RptStudioPrintData').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    Set-EditorValue 'RptStudioPrintInput' (Get-Content $dataFile -Raw)
+    Invoke-EditorButton 'RptStudioPrintApply'
+    (Editor-Control 'RptStudioPrintTextSection').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    Wait-For { (Current-PageText) -match '\(\$84\)' } 'reopened subreport credit amount' | Out-Null
+    Invoke-EditorButton 'RptStudioPrintClose'
+    Close-Report $printedDesign
+    Write-Host 'Verified native edits, main and subreport credit signs, exported PDF page text and reopen in installed Visual Studio.'
+}
+
+function Test-LinkedPrint([string]$template, [string]$dataFile) {
+    $file = Join-Path $temp 'Linked catalog.rpt'
+    Copy-Item $template $file
+    $before = (Get-FileHash $file).Hash
+    Open-Report $file -Designer
+    $heading = (Read-Report $file).Sections.Objects | Where-Object Name -ceq 'Text3'
+    (Editor-Control ('RptStudioObject' + $heading.Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Set-EditorValue 'RptStudioLabelText' 'Linked catalog'
+    Invoke-EditorButton 'RptStudioPrintPreview'
+    Wait-For { (Editor-Control 'RptStudioPrintPosition').Current.Name -match '^Page 1 of' } 'catalog initial page' | Out-Null
+    (Editor-Control 'RptStudioPrintData').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    (Editor-Control 'RptStudioPrintTablesPanel').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    $guide = (Editor-Control 'RptStudioPrintTables').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+    if (!$guide.Contains('product.supplier_id = supplier.supplier_id (Inner)')) { throw 'The saved supplier link was absent.' }
+    (Editor-Control 'RptStudioPrintTablesPanel').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Collapse()
+    Set-EditorValue 'RptStudioPrintInput' (Get-Content $dataFile -Raw)
+    Invoke-EditorButton 'RptStudioPrintApply'
+    (Editor-Control 'RptStudioPrintTextSection').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    Wait-For {
+        $text = (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+        $text -match 'Birch\s+Works' -and $text -match 'Cedar\s+Supply' -and $text -match 'Linked\s+catalog' -and $text -notmatch 'Unmatched'
+    } 'joined catalog page with the edited heading and both suppliers' | Out-Null
+    Invoke-EditorButton 'RptStudioPrintClose'
+    if ((Get-FileHash $file).Hash -ne $before) { throw 'Printing changed the saved report.' }
+    $ide.ExecuteCommand('File.SaveSelectedItems')
+    Wait-For { $ide.ActiveDocument.Saved } 'saved linked catalog' | Out-Null
+    Close-Report $file
+    Open-Report $file -Designer
+    if ((Read-Report $file).Sections.Objects.Text -notcontains 'Linked catalog') { throw 'Lost the saved catalog edit.' }
+    Close-Report $file
+    Write-Host 'Verified five stored joins, distinct supplier and product names, and native save/reopen in Visual Studio.'
+}
+
+function Test-RangePrint([string]$template, [string]$dataFile) {
+    $file = Join-Path $temp 'Edited range.rpt'
+    Copy-Item $template $file -Force
+    $before = (Get-FileHash $file).Hash
+    function Show-RangePreview {
+        Invoke-EditorButton 'RptStudioPrintPreview'
+        Wait-For { (Editor-Control 'RptStudioPrintPosition').Current.Name -match '^Page 1 of' } 'initial range preview' | Out-Null
+        (Editor-Control 'RptStudioPrintData').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+        Set-EditorValue 'RptStudioPrintInput' (Get-Content $dataFile -Raw)
+        Invoke-EditorButton 'RptStudioPrintApply'
+        (Editor-Control 'RptStudioPrintTextSection').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+        Wait-For {
+            $page = (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+            $page -match 'AtLower' -and $page -match 'InRange' -and $page -notmatch 'AtUpper|OutsideBefore|OutsideAfter'
+        } 'saved exclusive upper bound' | Out-Null
+        (Editor-Control 'RptStudioPrintRanges').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    }
+    Open-Report $file -Designer
+    $heading = (Read-Report $file).Sections.Objects | Where-Object Name -ceq 'Text1' | Select-Object -First 1
+    (Editor-Control ('RptStudioObject' + $heading.Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Set-EditorValue 'RptStudioLabelText' 'Range review'
+    Show-RangePreview
+    Set-EditorValue 'RptStudioRange0Lower' '18'
+    (Editor-Control 'RptStudioRange0UpperInclusive').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
+    Invoke-EditorButton 'RptStudioPrintRangesApply'
+    Wait-For {
+        $page = (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+        $page -match 'InRange' -and $page -match 'AtUpper' -and $page -notmatch 'AtLower|OutsideBefore|OutsideAfter'
+    } 'edited inclusive upper bound' | Out-Null
+    Invoke-EditorButton 'RptStudioPrintRangesReset'
+    Wait-For {
+        $page = (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+        $page -match 'AtLower' -and $page -notmatch 'AtUpper'
+    } 'restored saved parameter bounds' | Out-Null
+    Invoke-EditorButton 'RptStudioPrintClose'
+    if ((Get-FileHash $file).Hash -ne $before) { throw 'Setting a preview parameter changed the native file.' }
+    $ide.ExecuteCommand('File.SaveSelectedItems')
+    Wait-For { $ide.ActiveDocument.Saved } 'saved range design' | Out-Null
+    Close-Report $file
+    Open-Report $file -Designer
+    if ((Read-Report $file).Sections.Objects.Text -notcontains 'Range review') { throw 'Lost the native heading edit.' }
+    Show-RangePreview
+    Invoke-EditorButton 'RptStudioPrintClose'
+    Close-Report $file
+    Write-Host 'Verified saved and edited parameter bounds, reset and native save/reopen in Visual Studio.'
+}

@@ -1,0 +1,4 @@
+[
+  {"@AgingBucket": "Late", "region.name": "West", "invoice.amount_gross": 1234.5},
+  {"@AgingBucket": "Current", "region.name": "East", "invoice.amount_gross": -2.25}
+]

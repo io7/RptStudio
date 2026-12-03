@@ -1,10 +1,16 @@
 # Third-party notices
 
-The report reader uses [Majorsilence.Crystal.Parser and Model 0.5.0](https://github.com/majorsilence/majorsilence.crystal/tree/3f5598d5326f9ed49ba67c4a4f67a217fe9700e7). RptStudio uses the MIT option of the upstream license. The Contents and QESession stream codecs follow the format documented in the upstream implementation. Copyright (c) 2026 Peter Gill.
+Print preview uses [Majorsilence.Crystal.RptEngine 0.5.0](https://github.com/majorsilence/majorsilence.crystal/tree/v0.5.0), Majorsilence Reporting and [PdfPig.Rendering.Skia](https://github.com/BobLd/PdfPig.Rendering.Skia) for pagination, export and page display. Both editor packages include the [printing dependency licenses and notices](src/RptStudio.Printing/PRINTING-LICENSES.txt) as `Engine/PRINTING-LICENSES.txt`. These include the font notices from Majorsilence.Forms.Drawing.Common.
+
+The table join, in-memory print adapter and selection probe in `src/RptStudio.Printing` use code from the [upstream runtime and report engine at v0.5.0](https://github.com/majorsilence/majorsilence.crystal/tree/v0.5.0/src) under its MIT option. Copyright (c) 2026 Peter Gill.
+
+The report reader builds [Majorsilence.Crystal.Parser at 17e8f0b](https://github.com/majorsilence/majorsilence.crystal/commit/17e8f0bb98f06654532804305aec53a907063e76) from source with [Model 0.5.0](https://github.com/majorsilence/majorsilence.crystal/tree/v0.5.0). This revision reads the native sign position for negative currency amounts. RptStudio uses the MIT option of the upstream license. The Contents and QESession stream codecs follow the format documented in the upstream implementation. Copyright (c) 2026 Peter Gill.
 
 The example and test fixture is an unmodified copy of [ReportCustomer.rpt](https://github.com/devistic-dotnet-projects/Crystal-Report-Sample/blob/df77c741e1672ca9d0b031c386ffc36a498d8c6f/CReport/CrystalReport/ReportCustomer.rpt), distributed under the [upstream MIT license](https://github.com/devistic-dotnet-projects/Crystal-Report-Sample/blob/df77c741e1672ca9d0b031c386ffc36a498d8c6f/LICENSE). Copyright (c) 2023 My .Net Projects. SHA-256 `e7ac34d0901e98a8cc68bc790b9d96538f3b4a7a07d9892227748482b52e17bc`.
 
 `src/RptStudio.Core/BlankText.tslv` contains the static Text3 object records from that MIT fixture. The text, name and placement were reset. The native insertion writer uses its default object, border and font settings. The field formatting records in `src/RptStudio.Core/FieldFormat.tslv` come from the CustomerCity1 object in the same fixture. They supply the default font, border and field display formats when placing a database field.
+
+The range selection sample in `tests/fixtures/RangeCustomers.rpt` extends the same MIT customer template with fictional parameter records. Its generator is in `tests/RptStudio.Tests/ParameterRangeTests.cs`.
 
 The following terms apply to both MIT-licensed works.
 
@@ -33,3 +39,5 @@ The row preview uses the unmodified `rpt-formula` and `rpt-format-value` crates 
 The desktop tests use an unmodified [Meridian fictional product catalog](https://github.com/MrSrsen/rpt-rs/blob/3f5beb51dd34d36c4a4326280d25f473b44889d1/tests/meridian/reports/sales/02_product_catalog.rpt), distributed under the [upstream MPL-2.0 license](tests/fixtures/meridian/LICENSE). SHA-256 `840329b8b059b79ae160a0b757f2637a33852c0014ae462119103d89e7f301fd`. The component gallery extends the MIT ReportCustomer fixture with generated control records and an original two-pixel bitmap.
 
 The [Meridian Basic syntax fixture](https://github.com/MrSrsen/rpt-rs/blob/3f5beb51dd34d36c4a4326280d25f473b44889d1/tests/meridian/reports/probes/20_basic_syntax.rpt) is from the same MPL-2.0 source. SHA-256 `fd1d80064893fb606d20e855fd8c7481df30cd6bd0100cef9c737198caef83d2`.
+
+The unmodified [Meridian invoice-aging cross-tab](https://github.com/MrSrsen/rpt-rs/blob/3f5beb51dd34d36c4a4326280d25f473b44889d1/tests/meridian/reports/sales/05_invoice_aging_crosstab.rpt) is from the same MPL-2.0 source. SHA-256 `f8568d0f321d61cfdc1d8eb2b2f4e24af840bcac13e08cdecf80de7596db6e76`. RptStudio supplies its own two fictional preview rows.

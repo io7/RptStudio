@@ -1,0 +1,22 @@
+{
+  "rows": [{"CustomerID": -42, "CustomerName": "Main dispatch", "CustomerCity": "Mainville"}],
+  "subreports": {
+    "Subreport1": [
+      {"CustomerID":1001}, {"CustomerID":-84}, {"CustomerID":1003}, {"CustomerID":1004}, {"CustomerID":1005},
+      {"CustomerID":1006}, {"CustomerID":1007}, {"CustomerID":1008}, {"CustomerID":1009}, {"CustomerID":1010},
+      {"CustomerID":1011}, {"CustomerID":1012}, {"CustomerID":1013}, {"CustomerID":1014}, {"CustomerID":1015},
+      {"CustomerID":1016}, {"CustomerID":1017}, {"CustomerID":1018}, {"CustomerID":1019}, {"CustomerID":1020},
+      {"CustomerID":1021}, {"CustomerID":1022}, {"CustomerID":1023}, {"CustomerID":1024}, {"CustomerID":1025},
+      {"CustomerID":1026}, {"CustomerID":1027}, {"CustomerID":1028}, {"CustomerID":1029}, {"CustomerID":1030},
+      {"CustomerID":1031}, {"CustomerID":1032}, {"CustomerID":1033}, {"CustomerID":1034}, {"CustomerID":1035},
+      {"CustomerID":1036}, {"CustomerID":1037}, {"CustomerID":1038}, {"CustomerID":1039}, {"CustomerID":1040},
+      {"CustomerID":1041}, {"CustomerID":1042}, {"CustomerID":1043}, {"CustomerID":1044}, {"CustomerID":1045},
+      {"CustomerID":1046}, {"CustomerID":1047}, {"CustomerID":1048}, {"CustomerID":1049}, {"CustomerID":1050},
+      {"CustomerID":1051}, {"CustomerID":1052}, {"CustomerID":1053}, {"CustomerID":1054}, {"CustomerID":1055},
+      {"CustomerID":1056}, {"CustomerID":1057}, {"CustomerID":1058}, {"CustomerID":1059}, {"CustomerID":1060},
+      {"CustomerID":1061}, {"CustomerID":1062}, {"CustomerID":1063}, {"CustomerID":1064}, {"CustomerID":1065},
+      {"CustomerID":1066}, {"CustomerID":1067}, {"CustomerID":1068}, {"CustomerID":1069}, {"CustomerID":1070},
+      {"CustomerID":1071}, {"CustomerID":1072}, {"CustomerID":1073}, {"CustomerID":1074}, {"CustomerID":1075}
+    ]
+  }
+}

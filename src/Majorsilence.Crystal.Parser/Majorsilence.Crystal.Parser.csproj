@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Build the upstream parser for our .NET 10 hosts. Its published 0.5.0 model is unchanged. -->
+  <PropertyGroup>
+    <Version>0.5.0</Version>
+    <IsPackable>false</IsPackable>
+    <ParserSource>../../vendor/majorsilence.crystal/src/Majorsilence.Crystal.Parser</ParserSource>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(ParserSource)/**/*.cs" Exclude="$(ParserSource)/bin/**;$(ParserSource)/obj/**" />
+    <PackageReference Include="Majorsilence.Crystal.Model" Version="0.5.0" />
+    <PackageReference Include="OpenMcdf" Version="3.1.4" />
+    <PackageReference Include="System.Drawing.Common" Version="9.0.0" />
+  </ItemGroup>
+  <Target Name="CheckParserSource" BeforeTargets="PrepareForBuild" Condition="!Exists('$(ParserSource)/RptParser.cs')">
+    <Error Text="Initialize the pinned parser source with: git submodule update --init vendor/majorsilence.crystal" />
+  </Target>
+</Project>

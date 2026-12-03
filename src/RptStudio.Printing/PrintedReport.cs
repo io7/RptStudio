@@ -1,0 +1,48 @@
+using System.Text.Json;
+using Majorsilence.Crystal.Parser;
+using RptStudio.Core;
+using SkiaSharp;
+using UglyToad.PdfPig;
+using UglyToad.PdfPig.DocumentLayoutAnalysis.TextExtractor;
+using UglyToad.PdfPig.Rendering.Skia;
+
+namespace RptStudio.Printing;
+
+public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
+{
+    public string TableGuide { get; init; } = "";
+    public IReadOnlyList<RangePrompt> Ranges { get; init; } = [];
+    public const int MaxPdfSize = 32 * 1024 * 1024;
+
+    public static async Task<PrintedReport> RenderAsync(byte[] template, JsonElement data, JsonElement rangeEdits = default)
+    {
+        using var input = new MemoryStream(template, writable: false);
+        var parsed = RptParser.Parse(input);
+        if (!parsed.Success || parsed.Report == null) throw new InvalidDataException("This template cannot be printed.");
+        var overrides = PrintData.Read(data, parsed.Report);
+        string guide = PrintData.Describe(parsed.Report);
+        if (PlacedFieldBindings.HasSharedColumns(parsed.Report))
+            PlacedFieldBindings.Apply(parsed.Report, ReportDocument.Open(template).Layout);
+        var stored = SavedParameterRanges.Read(template, parsed.Report);
+        var ranges = PrintParameters.Apply(parsed.Report, overrides, stored, data, rangeEdits);
+        var result = await ModelPrinter.RenderAsync(parsed.Report, overrides, stored.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase));
+        return result with { TableGuide = guide, Ranges = ranges };
+    }
+
+    public static PrintedPage ReadPage(byte[] pdf, int number)
+    {
+        using var document = PdfDocument.Open(pdf, SkiaRenderingParsingOptions.Instance);
+        if (number < 1 || number > document.NumberOfPages) throw new ArgumentException("Choose a page in the printed report.");
+        document.AddSkiaPageFactory();
+        var page = document.GetPage(number);
+        double longest = Math.Max(page.Width, page.Height);
+        if (!double.IsFinite(longest) || Math.Min(page.Width, page.Height) < 1)
+            throw new InvalidDataException("The printed page has invalid dimensions.");
+        float scale = (float)Math.Min(1.75, 1800 / longest);
+        using var bitmap = document.GetPageAsSKBitmap(number, scale, SKColors.White);
+        using var png = bitmap.Encode(SKEncodedImageFormat.Png, 100);
+        return new(number, document.NumberOfPages, png.ToArray(), ContentOrderTextExtractor.GetText(page));
+    }
+}
+
+public sealed record PrintedPage(int Number, int Count, byte[] Image, string Text);

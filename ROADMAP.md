@@ -11,6 +11,7 @@ The release branch at `4d63766` includes canvas authoring in both editors, scope
 | Native files | Edit supported records in the main report and its subreports. A save without edits returns the original bytes. |
 | Text and formulas | Set uniform fonts on text and fields. Preview stored Crystal and Basic suppression rules with one row. |
 | Data-bound controls | Preview one cross-tab measure at a time. Read chart families and map bindings, edit their titles and display cached pictures. |
+| Print preview | Paginate the current native design with local main and subreport rows or separate tables joined by the saved links in either IDE. Browse page images, inspect page text and export the displayed PDF. |
 | Legacy archives | Inspect declared object classes in recognized pre-Unicode archives, including tested Crystal 8.5 files. Save a byte-identical copy. |
 
 Two earlier failures now have regression tests. Concurrent saves to the same path and revision have one winner. A row can contain a field called `PageNumber`, while the bare page-number special requires print context. On private Windows QA, Visual Studio reopened an invoice saved by VS Code and displayed its four credit amounts. SAP opening and re-saving these native edits remains a separate compatibility check. [Save tests](tests/RptStudio.Tests/EditorFileTests.cs) · [Formula context tests](tests/RptStudio.Tests/FormulaAndFontTests.cs)

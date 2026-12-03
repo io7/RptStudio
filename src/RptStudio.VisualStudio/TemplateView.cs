@@ -35,6 +35,8 @@ internal sealed partial class TemplateView : UserControl
     private readonly ComboBox bindings = new() { MaxWidth = 700, HorizontalAlignment = HorizontalAlignment.Left };
     private TemplateLayout current = new();
     private readonly Expander rowPanel;
+    private readonly Button printButton = new() { Content = "Print preview", Margin = new Thickness(3) };
+    private readonly Grid designSurface = new();
     private readonly Func<bool> canEdit;
     private readonly Action<bool> dirtyChanged;
     private TemplateObject? selected;
@@ -45,7 +47,8 @@ internal sealed partial class TemplateView : UserControl
     public TemplateChanges Changes() => edits;
 
     public TemplateView(Func<bool> canEdit, Action<bool> dirtyChanged, Func<string, string, Task<PreviewTable>> previewGrid,
-        Func<string, string, Task<TemplateRow>> previewRow, Action<TemplateInsertion> insertControl)
+        Func<string, string, Task<TemplateRow>> previewRow, Action<TemplateInsertion> insertControl,
+        Func<string, Dictionary<string, PrintInterval[]>, Task<PrintSnapshot>> print, Func<string> reportPath)
     {
         this.previewGrid = previewGrid;
         this.previewRow = previewRow;
@@ -57,7 +60,7 @@ internal sealed partial class TemplateView : UserControl
         SetResourceReference(ForegroundProperty, EnvironmentColors.ToolWindowTextBrushKey);
         TextElement.SetForeground(paper, Brushes.Black);
 
-        var grid = new Grid();
+        var grid = designSurface;
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(205), MinWidth = 100 });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(5) });
         grid.ColumnDefinitions.Add(new ColumnDefinition());
@@ -71,6 +74,15 @@ internal sealed partial class TemplateView : UserControl
         documents.SelectionChanged += (_, _) => { if (!updating && documents.SelectedItem is TemplateSubreport d) Render(d.Layout); };
         DockPanel.SetDock(documents, Dock.Top);
         outline.Children.Add(documents);
+        AutomationProperties.SetAutomationId(printButton, "RptStudioPrintPreview");
+        printButton.Click += (_, _) =>
+        {
+            var preview = new PrintPreviewView(print, reportPath(), ClosePrintPreview);
+            Content = preview;
+            preview.Open();
+        };
+        DockPanel.SetDock(printButton, Dock.Bottom);
+        outline.Children.Add(printButton);
         tree.BorderThickness = new Thickness(0);
         AutomationProperties.SetName(tree, "Report outline");
         tree.SelectedItemChanged += (_, e) => Select((e.NewValue as TreeViewItem)?.Tag as TemplateObject);
@@ -119,10 +131,20 @@ internal sealed partial class TemplateView : UserControl
         WireCanvasInput();
     }
 
+    private void ClosePrintPreview()
+    {
+        if (Content is not PrintPreviewView preview) return;
+        preview.Close();
+        Content = designSurface;
+        printButton.Focus();
+    }
+
     public void ShowLayout(TemplateLayout layout, bool isReadOnly, bool preserveSelection = false, string? insertedName = null)
     {
         string? previousScope = preserveSelection ? (documents.SelectedItem as TemplateSubreport)?.Id : null;
         string? previousControl = preserveSelection ? selected?.Id : null;
+        ClosePrintPreview();
+        printButton.IsEnabled = layout.LegacyArchive == null;
         readOnly = isReadOnly;
         if (!preserveSelection) rowInput.Text = "{}";
         edits = new() { Revision = layout.Revision, WriteVersion = layout.WriteVersion };
