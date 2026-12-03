@@ -7,6 +7,27 @@ function Test-DrawingStyles([string]$template, [string]$dataFile) {
         (Editor-Control ('RptStudioObject' + $box.Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     }
     Select-Frame
+    function Set-Destination([int]$target, [string]$bottom) {
+        $combo = Editor-Control 'RptStudioEndSection'
+        $drop = $combo.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
+        $drop.Expand()
+        $query = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::AutomationIdProperty), ('RptStudioEndSection' + $target)
+        $item = Wait-For { $combo.FindFirst([Windows.Automation.TreeScope]::Descendants, $query) } "drawing destination $target"
+        $item.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        if ($drop.Current.ExpandCollapseState -eq [Windows.Automation.ExpandCollapseState]::Expanded) { $drop.Collapse() }
+        Set-EditorValue 'RptStudioEndOffset' $bottom
+        Invoke-EditorButton 'RptStudioApplyDestination'
+    }
+    function End-Offset { (Editor-Control 'RptStudioEndOffset').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value }
+    function Fixed-Height { (Editor-Control 'RptStudioPositionHeight').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.IsReadOnly }
+    Set-Destination 2 '160'
+    Wait-For { (End-Offset) -eq '160' -and !(Fixed-Height) } 'frame returned to group header' | Out-Null
+    $ide.ExecuteCommand('Edit.Undo')
+    Wait-For { (End-Offset) -eq '180' -and (Fixed-Height) } 'restored group footer' | Out-Null
+    $ide.ExecuteCommand('Edit.Redo')
+    Wait-For { (End-Offset) -eq '160' -and !(Fixed-Height) } 'restored local frame' | Out-Null
+    Set-Destination 4 '280'
+    Wait-For { (End-Offset) -eq '280' -and (Fixed-Height) } 'frame returned to edited footer offset' | Out-Null
     Set-EditorValue 'RptStudioLineWidth' '40'
     Set-EditorValue 'RptStudioLineColor' '#112233'
     Set-EditorValue 'RptStudioFillColor' '#445566'
@@ -17,6 +38,8 @@ function Test-DrawingStyles([string]$template, [string]$dataFile) {
     Close-Report $file
     Open-Report $file -Designer
     Select-Frame
+    $saved = (Read-Report $file).Sections[2].Objects | Where-Object Name -ceq 'GroupFrame'
+    if ($saved.Stroke.EndSection -ne 4 -or $saved.Endpoint.Y -ne 280) { throw 'The new group footer offset did not reopen.' }
     foreach ($pair in @(@('RptStudioLineWidth', '40'), @('RptStudioLineColor', '#112233'), @('RptStudioFillColor', '#445566'))) {
         $value = (Editor-Control $pair[0]).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
         if ($value -cne $pair[1]) { throw "Unexpected reopened value for $($pair[0]): $value" }
@@ -40,7 +63,7 @@ function Test-DrawingStyles([string]$template, [string]$dataFile) {
             $image = [Drawing.Bitmap]::new($stream)
             try {
                 # The two group frames enclose x = 90..114 points on this A4 fixture.
-                foreach ($y in @(100, 150)) {
+                foreach ($y in @(100, 120, 150, 174)) {
                     $scale = $image.Height / 841.0
                     $ink = $image.GetPixel([int][Math]::Round(102 * $scale), [int][Math]::Round($y * $scale))
                     if ($ink.R -ne 68 -or $ink.G -ne 85 -or $ink.B -ne 102) { throw 'Exported frame fill differs from the edited color.' }

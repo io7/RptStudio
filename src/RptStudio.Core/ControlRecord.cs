@@ -224,6 +224,26 @@ internal sealed class ControlRecord
             (long)Shape.Bottom + value.Top - Bounds.Top + dy - signedHeight);
     }
 
+    internal byte[] SetDestination(ReportDefinitionPart part, int ownSection, DrawingDestination end)
+    {
+        var shape = Shape!;
+        var wrapper = part.Records[Start];
+        byte[] payload = (byte[])part.Payload.Clone();
+        if (end.Section == ownSection)
+        {
+            int height = end.BottomTwips - Bounds.Top;
+            if ((uint)height > ushort.MaxValue || (height == 0 && Bounds.Width == 0))
+                throw new ArgumentException("Choose an endpoint below the top of the drawing, with a height of up to 65,535 twips. A horizontal line must have a width.");
+            header.Set(payload, 4, NativeControlWriter.Int32(height));
+        }
+        if (shape.Move(payload, wrapper, shape.Right, end.BottomTwips, end.Section) is { } frame)
+        {
+            int next = wrapper.StreamOffset + 8 + wrapper.Data.Length;
+            payload = [..payload.AsSpan(0, wrapper.StreamOffset), ..frame, ..payload.AsSpan(next)];
+        }
+        return ContentsCodec.Encode(payload, part.Envelope);
+    }
+
     private static void PutPair(byte[] payload, Location loc, int x, int y)
     {
         if ((uint)x > short.MaxValue || (uint)y > short.MaxValue) throw new ArgumentException("The shape endpoint must be between 0 and 32,767 twips.");

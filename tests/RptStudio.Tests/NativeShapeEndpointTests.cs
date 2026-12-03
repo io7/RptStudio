@@ -169,6 +169,72 @@ public sealed class NativeShapeEndpointTests
         Assert.Equal(300, obj.EndBottomTwips);
     }
 
+    [Theory]
+    [InlineData(3, 50000)]
+    [InlineData(3, 300)]
+    [InlineData(2, 32768)]
+    public void RetargetingTheWideFramePreservesItsOtherNativeFields(int section, int bottom)
+    {
+        var original = Sample();
+        var doc = ReportDocument.Open(original);
+        var box = Box(doc.Layout);
+        Assert.True(box.CanSetDestination);
+        Assert.Equal(original, doc.SetDrawingDestination(new(box.Id, 2, 300)));
+        var saved = doc.SetDrawingDestination(new(box.Id, section, bottom));
+        var reopened = Box(ReportDocument.Open(saved).Layout);
+        Assert.Equal(box.Bounds, reopened.Bounds);
+        Assert.Equal((section, bottom, box.Endpoint!.X), (reopened.Stroke!.EndSection, reopened.Endpoint!.Y, reopened.Endpoint.X));
+        var before = TslvReader.ReadAll(Payload(original));
+        var after = TslvReader.ReadAll(Payload(saved));
+        var changed = Assert.Single(before.Zip(after), pair => !pair.First.Data.SequenceEqual(pair.Second.Data));
+        Assert.Equal(172, changed.First.Tag);
+        var oldTail = DrawingTail(changed.First);
+        var newTail = DrawingTail(changed.Second);
+        Assert.Equal(oldTail[2..6], newTail[2..6]); // Preserve the four-byte horizontal endpoint.
+        Assert.Equal(oldTail[^2..], newTail[^2..]); // Preserve native drawing flags.
+        Assert.Equal(before.Select(r => r.Tag), after.Select(r => r.Tag));
+        Assert.Equal(Payload(original), Payload(ReportDocument.Open(saved).SetDrawingDestination(new(box.Id, 2, 300))));
+    }
+
+    [Fact]
+    public void BringingAGroupFrameBackToItsOwnSectionSetsItsNativeHeight()
+    {
+        var doc = ReportDocument.Open(Sample("GroupDrawings.rpt"));
+        var frame = doc.Layout.Sections[2].Objects.Single(o => o.Name == "GroupFrame");
+        var pending = new DesignChanges { Bounds = { [frame.Id] = frame.Bounds with { Left = 1120 } } };
+        var bytes = new NativeEdit(doc.Layout.Revision!, pending, SetDrawingDestination:new(frame.Id, 2, 160)).Apply(doc);
+        var reopened = ReportDocument.Open(bytes);
+        var local = reopened.Layout.Sections[2].Objects.Single(o => o.Id == frame.Id);
+        Assert.False(local.VerticalBoundsReadOnly);
+        Assert.Null(local.Stroke!.EndSection);
+        Assert.Equal((1120, 40, 480, 120), (local.Bounds.Left, local.Bounds.Top, local.Bounds.Width, local.Bounds.Height));
+        Assert.Equal((1600, 160), (local.Endpoint!.X, local.Endpoint.Y));
+        var cross = ReportDocument.Open(reopened.SetDrawingDestination(new(local.Id, 4, 200)));
+        var moved = cross.Layout.Sections[2].Objects.Single(o => o.Id == local.Id);
+        Assert.True(moved.VerticalBoundsReadOnly);
+        Assert.Equal("Group footer 0", cross.Layout.Sections[moved.Stroke!.EndSection!.Value].Name);
+        Assert.Equal(200, moved.Stroke.EndBottom);
+        Assert.Equal(local.Bounds, moved.Bounds);
+    }
+
+    [Fact]
+    public void EmbeddedDestinationsStayInTheChildAndInvalidTargetsDoNotProduceAReport()
+    {
+        var original = Sample("EmbeddedGroupDrawings.rpt");
+        var doc = ReportDocument.Open(original);
+        var sub = Assert.Single(doc.Layout.Subreports).Layout;
+        var frame = sub.Sections[2].Objects.Single(o => o.Name == "GroupFrame");
+        var saved = doc.SetDrawingDestination(new(frame.Id, 4, 220));
+        Assert.Equal(StreamBytes(original), StreamBytes(saved));
+        Assert.Equal(220, Assert.Single(ReportDocument.Open(saved).Layout.Subreports).Layout.Sections[2]
+            .Objects.Single(o => o.Id == frame.Id).Endpoint!.Y);
+        foreach (var (target, offset) in new[] { (1, 300), (sub.Sections.Count, 20), (4, -1), (2, 39), (2, 70000) })
+            Assert.Throws<ArgumentException>(() => doc.SetDrawingDestination(new(frame.Id, target, offset)));
+        var bad = ReportDocument.Open(SetEndpoint(Sample(), 91, 50000, 50));
+        Assert.False(Box(bad.Layout).CanSetDestination);
+        Assert.Throws<ArgumentException>(() => bad.SetDrawingDestination(new(Box(bad.Layout).Id, 1, 70)));
+    }
+
     private static byte[] DrawingTail(TslvRecord wrapper)
     {
         var drawing = wrapper.ParseChildren()[0];

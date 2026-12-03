@@ -140,6 +140,7 @@ internal sealed partial class TemplateView
         ShowSuppress(obj);
         ShowFont(obj);
         ShowDrawingStyle(obj);
+        ShowDestination(obj);
         previewTable.Visibility = previewPanel.Visibility = Visibility.Collapsed;
         previewError.Text = "";
         label.Visibility = caption.Visibility = obj?.Editable == true ? Visibility.Visible : Visibility.Collapsed;

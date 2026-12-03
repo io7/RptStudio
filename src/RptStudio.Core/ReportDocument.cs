@@ -136,6 +136,22 @@ public sealed class ReportDocument
         throw new ArgumentException("The selected control could not be found.");
     }
 
+    public byte[] SetDrawingDestination(DrawingDestination destination)
+    {
+        ArgumentNullException.ThrowIfNull(destination);
+        if (string.IsNullOrEmpty(destination.Id) || !controls.TryGetValue(destination.Id, out var obj) || !obj.CanSetDestination)
+            throw new ArgumentException("Choose a drawing with an editable section endpoint.");
+        var (part, layout) = WritableScope(destination.Id[..destination.Id.LastIndexOf(':')]);
+        var control = part.Controls.Single(c => c.Id == destination.Id);
+        int first = layout.Sections.Select(s => s.FileIndex).ToList().IndexOf(control.Section);
+        if (first < 0 || destination.Section < first || destination.Section >= layout.Sections.Count ||
+            destination.Section > short.MaxValue || destination.BottomTwips < 0)
+            throw new ArgumentException("Choose the starting section or a later section and a nonnegative offset in twips.");
+        if (control.Shape is { } stored && stored.Section == destination.Section && stored.Bottom == destination.BottomTwips)
+            return (byte[])original.Clone();
+        return WriteContents(part, control.SetDestination(part, first, destination));
+    }
+
     private (ReportDefinitionPart Part, ReportLayout Layout) WritableScope(string scope)
     {
         var part = rootPart ?? throw new ArgumentException("This legacy archive has no writable sections.");

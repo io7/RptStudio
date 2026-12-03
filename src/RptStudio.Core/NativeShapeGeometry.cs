@@ -3,6 +3,8 @@ using Majorsilence.Crystal.Parser.Chunks;
 
 namespace RptStudio.Core;
 
+public sealed record DrawingDestination(string Id, int Section, int BottomTwips);
+
 // The nested DrawingObject starts with ObjectName (including signed width and height).
 // Its tail is a signed section index, two independently narrowing unsigned twips, and a flag.
 internal sealed record NativeShapeGeometry(int Section, int Right, int Bottom, int SignedWidth, int SignedHeight,
@@ -46,16 +48,21 @@ internal sealed record NativeShapeGeometry(int Section, int Right, int Bottom, i
     }
 
     // The common bounds header has already been updated in payload. Keep the native strings,
-    // format extensions, frame flags and section index verbatim. A coordinate may grow or
+    // format extensions and frame flags verbatim. An explicit destination changes the section index. A coordinate may grow or
     // shrink by two bytes; in that case both enclosing record lengths change as well.
-    internal byte[]? Move(byte[] payload, TslvRecord wrapper, long right, long bottom)
+    internal byte[]? Move(byte[] payload, TslvRecord wrapper, long right, long bottom, int? endSection = null)
     {
         if (right < 0 || right > int.MaxValue || bottom < 0 || bottom > int.MaxValue)
             throw new ArgumentException("The shape endpoint must be between 0 and 2,147,483,647 twips.");
+        byte mask = (byte)(wrapper.Tag ^ 169);
+        if (endSection is int section && section != Section)
+        {
+            int atSection = wrapper.StreamOffset + SectionOffset;
+            BinaryPrimitives.WriteUInt16BigEndian(payload.AsSpan(atSection), (ushort)(section ^ (mask * 0x0101)));
+        }
         if (right == Right && bottom == Bottom) return null;
         byte[] coords = [..Coordinate((int)right, right == Right && RightSize == 4),
                          ..Coordinate((int)bottom, bottom == Bottom && BottomSize == 4)];
-        byte mask = (byte)(wrapper.Tag ^ 169);
         for (int i = 0; i < coords.Length; i++) coords[i] ^= mask;
         int at = wrapper.StreamOffset + SectionOffset + 2, oldSize = RightSize + BottomSize;
         int delta = coords.Length - oldSize;

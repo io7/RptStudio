@@ -16,17 +16,19 @@ internal static class EngineClient
     public static async Task<TemplateLayout> InspectAsync(byte[] report) =>
         Deserialize<TemplateLayout>(await RunAsync(report, "inspect", null).ConfigureAwait(false));
 
-    public static Task<byte[]> SaveAsync(byte[] report, TemplateChanges edits, TemplateInsertion? insert = null, TemplateNewGroup? insertGroup = null, string? deleteControl = null)
+    public static Task<byte[]> SaveAsync(byte[] report, TemplateChanges edits, TemplateInsertion? insert = null, TemplateNewGroup? insertGroup = null,
+        string? deleteControl = null, TemplateDestination? destination = null)
     {
         if (edits.WriteVersion != 1 || edits.Revision is not { Length: > 0 } revision)
             throw new InvalidOperationException("The report engine and editor use different save protocols. Reopen the report with matching versions.");
         var request = new TemplateWrite
         {
             Revision = revision,
-            Changes = (insert != null || insertGroup != null || deleteControl != null) && edits.Count == 0 ? null : edits,
+            Changes = (insert != null || insertGroup != null || deleteControl != null || destination != null) && edits.Count == 0 ? null : edits,
             Insert = insert,
             InsertGroup = insertGroup,
-            DeleteControl = deleteControl
+            DeleteControl = deleteControl,
+            SetDrawingDestination = destination
         };
         return RunAsync(report, "edit-v1", Serialize(request));
     }
@@ -202,6 +204,7 @@ internal sealed class TemplateObject
     [DataMember] public TemplateFormatRule[]? FormatRules { get; set; }
     [DataMember] public string? SubreportId { get; set; }
     [DataMember] public bool CanSetBounds { get; set; }
+    [DataMember] public bool CanSetDestination { get; set; }
     [DataMember] public bool CanDelete { get; set; }
     [DataMember] public bool VerticalBoundsReadOnly { get; set; }
     [DataMember] public TemplateGrid? CrossTab { get; set; }
@@ -325,6 +328,14 @@ internal sealed class TemplatePicture
 }
 
 [DataContract]
+internal sealed class TemplateDestination
+{
+    [DataMember] public string Id { get; set; } = "";
+    [DataMember] public int Section { get; set; }
+    [DataMember] public int BottomTwips { get; set; }
+}
+
+[DataContract]
 internal sealed class TemplateDrawingStyle
 {
     [DataMember] public int Pattern { get; set; }
@@ -391,6 +402,7 @@ internal sealed class TemplateWrite
     [DataMember(EmitDefaultValue = false)] public TemplateInsertion? Insert { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplateNewGroup? InsertGroup { get; set; }
     [DataMember(EmitDefaultValue = false)] public string? DeleteControl { get; set; }
+    [DataMember(EmitDefaultValue = false)] public TemplateDestination? SetDrawingDestination { get; set; }
 }
 
 [DataContract]

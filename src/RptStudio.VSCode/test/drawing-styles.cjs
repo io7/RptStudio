@@ -14,7 +14,24 @@ async function testDrawingStyles({page, openFile, closeFile, saveFile, history},
     else await view.locator('#object-picker').selectOption({label:await entry.getAttribute('aria-label')});
   }
   await selectFrame();
-  const panel = view.locator('.drawing-settings');
+  const endSection = view.getByRole('combobox', {name:'End section', exact:true});
+  const offset = view.getByLabel('End offset (twips)');
+  const applyEnd = view.getByRole('button', {name:'Apply drawing destination'});
+  assert.equal(await endSection.inputValue(), '4');
+  await endSection.selectOption('2');
+  await offset.fill('160');
+  await applyEnd.click();
+  const fragments = () => view.locator('.shape-fragment rect').count();
+  await until(async () => await fragments() === 0, 'The local frame still spans sections');
+  await history('Undo');
+  await until(async () => await fragments() > 0 && await offset.inputValue() === '180', 'Undo did not restore the footer');
+  await history('Redo');
+  await until(async () => await fragments() === 0 && await endSection.inputValue() === '2', 'Redo did not restore the local frame');
+  await endSection.selectOption('4');
+  await offset.fill('280');
+  await applyEnd.click();
+  await until(async () => await fragments() > 0 && await offset.inputValue() === '280', 'The frame did not return to the new footer offset');
+  const panel = view.getByRole('group', {name:'Drawing style', exact:true});
   await panel.getByLabel('Line pattern').selectOption({label:'Dashed'});
   await panel.getByLabel('Width (twips)').fill('40');
   await panel.getByLabel('Line color').fill('#112233');
@@ -36,6 +53,7 @@ async function testDrawingStyles({page, openFile, closeFile, saveFile, history},
   assert.equal(await view.getByLabel('Fill (blank for none)').inputValue(), '#445566');
   const layout = await run('inspect', await fs.readFile(file));
   const box = layout.sections.flatMap(s => s.objects).find(o => o.name === 'GroupFrame');
+  assert.deepEqual([box.stroke.endSection, box.endpoint.y], [4, 280]);
   assert.deepEqual(box.drawingStyle, {pattern:3, widthTwips:40, color:'#112233', fill:'#445566'});
   await view.getByRole('button', {name:'Print preview', exact:true}).click();
   const dialog = view.getByRole('dialog', {name:'Print preview'});
@@ -63,9 +81,10 @@ async function testDrawingStyles({page, openFile, closeFile, saveFile, history},
     const scale = bitmap.height / 841;
     ctx.drawImage(bitmap, 0, 0);
     bitmap.close();
-    return [100, 150].map(y => Array.from(ctx.getImageData(Math.round(102 * scale), Math.round(y * scale), 1, 1).data));
+    // Inside each extended frame, including the five points below its original bottom.
+    return [100, 120, 150, 174].map(y => Array.from(ctx.getImageData(Math.round(102 * scale), Math.round(y * scale), 1, 1).data));
   }, printed.image);
-  assert.deepEqual(fills, [[68, 85, 102, 255], [68, 85, 102, 255]]);
+  for (const fill of fills) assert.deepEqual(fill, [68, 85, 102, 255]);
   await dialog.getByRole('button', {name:'Return to design'}).press('Enter');
   await closeFile(file);
 }
