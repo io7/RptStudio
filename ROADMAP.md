@@ -39,9 +39,11 @@ Alongside the save work, test the existing print adapter with two parents and tw
 
 ### 2. Calculate invoice-aging buckets from raw rows
 
-The Meridian invoice-aging report stores a formula that groups invoices by days past due. The designer currently requires callers to supply `@AgingBucket` themselves. The first visible improvement is to preview the report from each invoice's due date, region and amount. [Current fixture and data](https://github.com/io7/RptStudio/tree/9a630b433c27f2940b4284573304aa8a9dd0904a/tests/fixtures/meridian)
+The Meridian invoice-aging report now evaluates its stored bucket formula from each invoice’s due date, region and amount. A fixed report date gives the designer grid and printed cross-tab the same clock. The native-save and print baseline is [release commit 9680ba5](https://github.com/io7/RptStudio/tree/9680ba5495a4d65f9950d67c6c7d3e1affe80eea). [Raw invoice fixture](tests/fixtures/meridian/AgingInvoices.json)
 
-Use a fixed report date and raw invoice rows. Include an invoice due tomorrow and another 45 days overdue. The grid and exported PDF must place the amounts under `Current` and `31-60` respectively. Check each cell, a formatted empty intersection and the grand total after saving and reopening in each IDE. A missing formula input must identify the field. Retain previews that already supply the calculated value.
+An invoice due tomorrow belongs in `Current`. One 45 days overdue belongs in `31-60`. Tests also cover every bucket boundary, missing inputs and rows with previously calculated values. After a native save and reopen in each IDE, compare both buckets, the empty cells and the grand total with the exported PDF. Flat rows and six linked tables must produce identical page text for the same invoices.
+
+During the follow-up architecture review, Claude identified an error if rows were filtered between input and calculation. The print adapter now binds each result to the surviving data row. Agy recommended testing two parents that share one child report before extending group authoring. Use the same .NET worker, formula interpreter and print adapter for that test.
 
 ### 3. Resolve linked subreports and conditional formatting in context
 

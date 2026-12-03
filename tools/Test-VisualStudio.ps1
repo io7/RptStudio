@@ -352,14 +352,37 @@ EndGlobal
     if ($crossTab.CrossTab.Options.ShowGrid) { throw 'Grid change did not survive reopening' }
     (Editor-Control ('RptStudioObject' + $crossTab.Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     Invoke-EditorButton 'RptStudioShowGridPreview'
-    Set-EditorValue 'RptStudioPreviewRows' (Get-Content "$root/tests/fixtures/meridian/AgingPreview.json" -Raw)
+    Set-EditorValue 'RptStudioPreviewRows' (Get-Content "$root/tests/fixtures/meridian/AgingInvoices.json" -Raw)
     Invoke-EditorButton 'RptStudioCalculateGrid'
     $table = Editor-Control 'RptStudioPreviewTable'
     Wait-For {
-        $cells = @($table.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name })
-        return ($cells -contains '1,234.50' -and $cells -contains '0.00' -and $cells -contains '1,232.25')
-    } 'formatted cross-tab amount, empty cell and grand total' | Out-Null
-    Write-Host 'Verified saved invoice cross-tab amounts in the installed Visual Studio editor.'
+        $gridPattern = $table.GetCurrentPattern([Windows.Automation.GridPattern]::Pattern)
+        $expected = @('31-60','0.00','1,234.50','1,234.50','Current','-2.25','0.00','-2.25','Total','-2.25','1,234.50','1,232.25')
+        if ($gridPattern.Current.RowCount -ne 3 -or $gridPattern.Current.ColumnCount -ne 4) { return $false }
+        for ($r = 0; $r -lt 3; $r++) {
+            for ($c = 0; $c -lt 4; $c++) {
+                if ($gridPattern.GetItem($r,$c).Current.Name -cne $expected[$r*4+$c]) { return $false }
+            }
+        }
+        return $true
+    } 'all calculated invoice grid cells' | Out-Null
+    Invoke-EditorButton 'RptStudioPrintPreview'
+    Wait-For { (Editor-Control 'RptStudioPrintPosition').Current.Name -match '^Page 1 of' } 'invoice page' | Out-Null
+    (Editor-Control 'RptStudioPrintData').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    Set-EditorValue 'RptStudioPrintInput' (Get-Content "$root/tests/fixtures/meridian/AgingInvoices.json" -Raw)
+    Invoke-EditorButton 'RptStudioPrintApply'
+    (Editor-Control 'RptStudioPrintTextSection').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    $agingPage = Wait-For {
+        $text = (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+        $line = $text -replace '\s+', ' '
+        foreach ($row in 'East West Total','31-60 0.00 1,234.50 1,234.50','Current -2.25 0.00 -2.25','Total -2.25 1,234.50 1,232.25') {
+            if (!$line.Contains($row)) { return $false }
+        }
+        return $text
+    } 'invoice PDF with all calculated amounts'
+    Assert-ExportedPages ([IO.Path]::ChangeExtension($aging,'.pdf')) @{ 1 = $agingPage }
+    Invoke-EditorButton 'RptStudioPrintClose'
+    Write-Host 'Verified the stored invoice aging formula in the reopened grid and exported PDF.'
     Close-Report $aging
     Test-CanvasAuthoring $canvasFile
     Test-LinkedPrint $catalog "$root/tests/fixtures/LinkedProducts.json"

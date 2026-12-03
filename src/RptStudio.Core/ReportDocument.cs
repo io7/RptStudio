@@ -39,6 +39,11 @@ public sealed class ReportDocument
     public FormulaPreview PreviewRow(string scope, string data)
     {
         if (Layout.LegacyArchive != null) throw new ArgumentException("Row preview needs a decoded section layout.");
+        return FormulaEngine.Preview(FindLayout(scope), data);
+    }
+
+    private ReportLayout FindLayout(string scope)
+    {
         var layout = Layout;
         string path = "";
         foreach (var node in scope.Split('/', StringSplitOptions.RemoveEmptyEntries))
@@ -46,7 +51,7 @@ public sealed class ReportDocument
             path += "/" + node;
             layout = layout.Subreports.SingleOrDefault(s => s.Id == path)?.Layout ?? throw new ArgumentException("Unknown subreport.");
         }
-        return FormulaEngine.Preview(layout, data);
+        return layout;
     }
 
     public static ReportDocument Open(ReadOnlySpan<byte> file)
@@ -80,7 +85,7 @@ public sealed class ReportDocument
 
     public CrossTabPreview PreviewCrossTab(string id, string data, int measure = 0) =>
         controls.TryGetValue(id, out var obj) && obj.CrossTab is { } grid
-            ? CrossTabPreview.Build(grid, data, measure) : throw new ArgumentException("Choose a cross-tab to preview.");
+            ? CrossTabPreview.Build(grid, data, measure, FindLayout(id[..id.LastIndexOf(':')])) : throw new ArgumentException("Choose a cross-tab to preview.");
 
     /// <summary>Insert one native object in a display-order section and return a new report revision.</summary>
     public byte[] InsertControl(NewControl request)

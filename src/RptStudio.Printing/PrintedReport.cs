@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Data;
 using Majorsilence.Crystal.Parser;
 using RptStudio.Core;
 using SkiaSharp;
@@ -19,10 +20,17 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         using var input = new MemoryStream(template, writable: false);
         var parsed = RptParser.Parse(input);
         if (!parsed.Success || parsed.Report == null) throw new InvalidDataException("This template cannot be printed.");
-        var overrides = PrintData.Read(data, parsed.Report);
+        var originals = PrintGridFormulas.HasFormulas(parsed.Report) ? new Dictionary<DataRow, JsonElement>() : null;
+        var overrides = PrintData.Read(data, parsed.Report, originals);
         string guide = PrintData.Describe(parsed.Report);
-        if (PlacedFieldBindings.HasSharedColumns(parsed.Report))
-            PlacedFieldBindings.Apply(parsed.Report, ReportDocument.Open(template).Layout);
+        var reportDate = RecordFormulas.ReportDate(data);
+        bool sharedColumns = PlacedFieldBindings.HasSharedColumns(parsed.Report);
+        if (sharedColumns || originals != null)
+        {
+            var layout = ReportDocument.Open(template).Layout;
+            if (sharedColumns) PlacedFieldBindings.Apply(parsed.Report, layout);
+            if (originals != null) PrintGridFormulas.Apply(parsed.Report, layout, overrides, originals, reportDate);
+        }
         var stored = SavedParameterRanges.Read(template, parsed.Report);
         var ranges = PrintParameters.Apply(parsed.Report, overrides, stored, data, rangeEdits);
         var result = await ModelPrinter.RenderAsync(parsed.Report, overrides, stored.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase));

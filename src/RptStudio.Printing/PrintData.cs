@@ -5,18 +5,19 @@ using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Fields;
 using Majorsilence.Crystal.Model.Objects;
 using Majorsilence.Crystal.Runtime;
+using static RptStudio.Core.FormulaInputs;
 
 namespace RptStudio.Printing;
 
 internal static class PrintData
 {
-    public static RuntimeOverrides Read(JsonElement data, ReportDefinition report)
+    public static RuntimeOverrides Read(JsonElement data, ReportDefinition report, Dictionary<DataRow, JsonElement>? sourceRows = null)
     {
         var result = new RuntimeOverrides();
         long remainingCells = 2_000_000;
         if (data.ValueKind == JsonValueKind.Array)
         {
-            result.Data = Table(data, report, ref remainingCells);
+            result.Data = Table(data, report, ref remainingCells, sourceRows: sourceRows);
             return result;
         }
         if (data.ValueKind != JsonValueKind.Object)
@@ -27,12 +28,13 @@ internal static class PrintData
             if (!properties.Add(property.Name)) throw new ArgumentException($"Duplicate preview property '{property.Name}'.");
             switch (property.Name)
             {
+                case "reportDate": // Read once for the whole printed report.
                 case "parameters": // Applied after reading the native saved values.
                     break;
                 case "rows":
                 case "tables":
                     if (result.Data != null) throw new ArgumentException("Choose either rows or tables for the main report.");
-                    result.Data = property.Name == "rows" ? Table(property.Value, report, ref remainingCells)
+                    result.Data = property.Name == "rows" ? Table(property.Value, report, ref remainingCells, sourceRows: sourceRows)
                         : Joined(property.Value, report, ref remainingCells);
                     break;
                 case "subreports" when property.Value.ValueKind == JsonValueKind.Object:
@@ -46,7 +48,7 @@ internal static class PrintData
                         var child = matches[0].Report!;
                         var value = sub.Value;
                         if (value.ValueKind == JsonValueKind.Array)
-                            result.SubreportData.Add(sub.Name, Table(value, child, ref remainingCells));
+                            result.SubreportData.Add(sub.Name, Table(value, child, ref remainingCells, sourceRows: sourceRows));
                         else if (value.ValueKind == JsonValueKind.Object && value.EnumerateObject().Count() == 1 && value.TryGetProperty("tables", out var tables))
                             result.SubreportData.Add(sub.Name, Joined(tables, child, ref remainingCells));
                         else
@@ -105,11 +107,6 @@ internal static class PrintData
         return string.Join(Environment.NewLine, lines);
     }
 
-    private static IEnumerable<(string Table, string Column, string Type)> Columns(ReportDefinition report) =>
-        report.DataSources.SelectMany(s => s.Tables).SelectMany(t => t.Columns.Select(c =>
-            (Table: t.Alias.Length > 0 ? t.Alias : t.Name, Column: c.Name, Type: c.DataType)))
-            .Concat(report.Fields.OfType<DatabaseField>().Select(f => (f.TableName, f.ColumnName, f.DataType)));
-
     private static DataTable Joined(JsonElement input, ReportDefinition report, ref long remainingCells)
     {
         if (input.ValueKind != JsonValueKind.Object) throw new ArgumentException("Supply tables as an object keyed by saved table alias.");
@@ -153,7 +150,8 @@ internal static class PrintData
         return joined;
     }
 
-    private static DataTable Table(JsonElement rows, ReportDefinition report, ref long remainingCells, string? alias = null)
+    private static DataTable Table(JsonElement rows, ReportDefinition report, ref long remainingCells, string? alias = null,
+        Dictionary<DataRow, JsonElement>? sourceRows = null)
     {
         if (rows.ValueKind != JsonValueKind.Array) throw new ArgumentException("Each dataset must be a JSON array of rows.");
         var dates = Columns(report).Where(c => alias == null || c.Table.Equals(alias, StringComparison.OrdinalIgnoreCase)).SelectMany(c => new[] { (Name: c.Table + "." + c.Column, c.Type), (Name: c.Column, c.Type) })
@@ -205,6 +203,7 @@ internal static class PrintData
                 };
             }
             table.Rows.Add(row);
+            if (sourceRows != null && item.GetPropertyCount() < table.Columns.Count) sourceRows.Add(row, item);
         }
         return table;
     }

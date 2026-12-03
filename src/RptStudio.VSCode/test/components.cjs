@@ -8,7 +8,7 @@ const {testPrinting,testLinkedPrinting,testRangePrinting} = require('./printing.
 
 const fixtures = ['RangeCustomers.rpt','RangeCustomers.json','PrintPreview.json','LinkedProducts.json',
   'ComponentGallery.rpt','meridian/ProductCatalog.rpt','meridian/BasicSyntax.rpt','LegacyArchive.rpt',
-  'meridian/InvoiceAging.rpt','meridian/AgingPreview.json']
+  'meridian/InvoiceAging.rpt','meridian/AgingInvoices.json']
   .map(name=>path.resolve(__dirname, '../../../tests/fixtures',name));
 const families = ['Bar', 'Line', 'Area', 'Pie', 'Doughnut', '3D riser', '3D surface', 'Scatter', 'Radar',
   'Bubble', 'Stock', 'Numeric axis', 'Gauge', 'Gantt', 'Funnel', 'Histogram'];
@@ -123,15 +123,37 @@ async function exercise(session) {
   assert.equal(await view.getByLabel('Grid lines').isChecked(), false);
   await view.getByRole('button',{name:'Preview with JSON data…'}).click();
   const picker = page.locator('.quick-input-widget:visible input').first();
-  await picker.fill(path.join(workspace,'AgingPreview.json'));
+  await picker.fill(path.join(workspace,'AgingInvoices.json'));
   await picker.press('Enter');
   const grid = view.getByRole('dialog').getByRole('table');
   await grid.waitFor();
-  assert.deepEqual(await grid.getByRole('row').nth(2).getByRole('cell').allTextContents(),
-    ['Late','0.00','1,234.50','1,234.50']);
-  assert.equal(await grid.getByRole('row').last().getByRole('cell').last().textContent(), '1,232.25');
+  const expected = [
+    ['@AgingBucket','East','West','Total'],
+    ['31-60','0.00','1,234.50','1,234.50'],
+    ['Current','-2.25','0.00','-2.25'],
+    ['Total','-2.25','1,234.50','1,232.25']
+  ];
+  assert.deepEqual(await grid.getByRole('row').evaluateAll(rows =>
+    rows.map(row => Array.from(row.cells, cell => cell.textContent))), expected);
   await view.getByRole('button',{name:'Close',exact:true}).click();
-  console.log('The reopened invoice cross-tab displayed formatted values, empty sums and totals in installed VS Code.');
+  await view.getByRole('button',{name:'Print preview',exact:true}).click();
+  const dialog = view.getByRole('dialog',{name:'Print preview'});
+  await until(async()=>/Page 1 of/.test(await dialog.locator('.print-position').textContent()), 'Invoice preview did not open');
+  await dialog.getByText('Preview data',{exact:true}).click();
+  await dialog.getByLabel('JSON preview data').fill(await fs.readFile(path.join(workspace,'AgingInvoices.json'),'utf8'));
+  await dialog.getByRole('button',{name:'Apply data'}).click();
+  await until(async()=>/31-60/.test(await dialog.locator('.print-text pre').textContent()), 'Calculated aging buckets did not print');
+  const text = await dialog.locator('.print-text pre').textContent();
+  for (const row of expected.slice(1)) assert.ok(text.replace(/\s+/g,' ').includes(row.join(' ')), row.join(' '));
+  await dialog.getByRole('button',{name:'Save PDF…'}).click();
+  const destination = page.locator('.quick-input-widget:visible input').first();
+  await until(async()=>path.basename(await destination.inputValue()) === 'InvoiceAging.pdf','Aging PDF destination did not appear');
+  const output = path.join(workspace,'Aging export.pdf');
+  await destination.fill(output); await destination.press('Enter');
+  await until(async()=>(await fs.stat(output)).size > 1000, 'Aging PDF was not exported');
+  assert.equal((await run('print-page',await fs.readFile(output),1)).text,text);
+  await dialog.getByRole('button',{name:'Return to design'}).press('Enter');
+  console.log('The reopened invoice grid and exported PDF both calculated the stored aging formula from raw invoices.');
   view = await openFile(path.join(workspace, 'BasicSyntax.rpt'));
   await view.locator('#row-preview').click();
   await view.getByLabel('JSON row').fill('{"customer.tier":"Strategic","customer.credit_limit":90000}');

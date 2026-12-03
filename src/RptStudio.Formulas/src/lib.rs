@@ -1,8 +1,10 @@
 use rpt_formula::eval::{EvalContext, eval};
-use rpt_formula::{RefKind, Syntax, Value, VarScope, parse, parse_date_literal, split_reference};
+use rpt_formula::{
+    Node, RefKind, Syntax, Value, VarScope, parse, parse_date_literal, split_reference,
+};
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Deserialize)]
@@ -10,6 +12,8 @@ struct Formula {
     text: String,
     #[serde(default)]
     basic: bool,
+    #[serde(skip)]
+    parsed: OnceCell<Result<Node, String>>,
 }
 
 #[derive(Deserialize)]
@@ -21,14 +25,20 @@ struct Rule {
 
 #[derive(Deserialize)]
 struct Request {
-    values: BTreeMap<String, Json>,
+    rows: Vec<BTreeMap<String, Json>>,
     definitions: HashMap<String, Formula>,
     rules: Vec<Rule>,
+    #[serde(rename = "reportDate")]
+    report_date: String,
+    #[serde(rename = "preferInputs")]
+    prefer_inputs: bool,
 }
 
 struct Row<'a> {
     values: HashMap<(RefKind, String), Value>,
-    definitions: HashMap<String, &'a Formula>,
+    definitions: &'a HashMap<String, &'a Formula>,
+    report_date: &'a Value,
+    prefer_inputs: bool,
     visiting: RefCell<HashSet<String>>,
     error: RefCell<Option<String>>,
     current: Option<&'a str>,
@@ -57,6 +67,12 @@ impl EvalContext for Row<'_> {
 
     fn resolve(&self, kind: RefKind, name: &str) -> Option<Value> {
         let key = name.to_lowercase();
+        if self.prefer_inputs
+            && kind == RefKind::Formula
+            && let Some(value) = self.values.get(&(kind, key.clone()))
+        {
+            return Some(value.clone());
+        }
         if kind == RefKind::Formula
             && let Some(formula) = self.definitions.get(&key)
         {
@@ -81,6 +97,9 @@ impl EvalContext for Row<'_> {
     }
 
     fn special(&self, name: &str) -> Option<Value> {
+        if name.eq_ignore_ascii_case("currentdate") || name.eq_ignore_ascii_case("today") {
+            return Some(self.report_date.clone());
+        }
         if !name.eq_ignore_ascii_case("currentfieldvalue") {
             return None;
         }
@@ -90,16 +109,22 @@ impl EvalContext for Row<'_> {
 }
 
 fn evaluate(formula: &Formula, row: &Row) -> Result<Value, String> {
-    let syntax = if formula.basic {
-        Syntax::Basic
-    } else {
-        Syntax::Crystal
-    };
-    let (ast, diagnostics) = parse(&formula.text, syntax);
-    if let Some(issue) = diagnostics.first() {
-        return Err(issue.message.clone());
-    }
-    eval(&ast, row).map_err(|e| e.to_string())
+    let ast = formula
+        .parsed
+        .get_or_init(|| {
+            let syntax = if formula.basic {
+                Syntax::Basic
+            } else {
+                Syntax::Crystal
+            };
+            let (ast, diagnostics) = parse(&formula.text, syntax);
+            diagnostics
+                .first()
+                .map_or(Ok(ast), |issue| Err(issue.message.clone()))
+        })
+        .as_ref()
+        .map_err(Clone::clone)?;
+    eval(ast, row).map_err(|e| e.to_string())
 }
 
 fn value(input: &Json) -> Result<Value, String> {
@@ -131,11 +156,40 @@ fn result(value: Value) -> Json {
 
 fn preview(input: &[u8]) -> Result<Json, String> {
     let request: Request = serde_json::from_slice(input).map_err(|e| e.to_string())?;
+    let definitions = request
+        .definitions
+        .iter()
+        .map(|(name, expr)| (name.to_lowercase(), expr))
+        .collect();
+    let report_date = parse_date_literal(&request.report_date).map_err(|e| e.to_string())?;
+    let mut results = Vec::with_capacity(request.rows.len());
+    for record in &request.rows {
+        results.push(evaluate_row(
+            record,
+            &request.rules,
+            &definitions,
+            &report_date,
+            request.prefer_inputs,
+        )?);
+    }
+    Ok(json!({"results": results}))
+}
+
+fn evaluate_row(
+    record: &BTreeMap<String, Json>,
+    rules: &[Rule],
+    definitions: &HashMap<String, &Formula>,
+    report_date: &Value,
+    prefer_inputs: bool,
+) -> Result<Json, String> {
     let mut values = HashMap::new();
-    for (key, item) in &request.values {
+    for (key, item) in record {
         let (kind, name) = split_reference(key);
         if values
-            .insert((kind, name.to_lowercase()), value(item)?)
+            .insert(
+                (kind, name.to_lowercase()),
+                value(item).map_err(|e| format!("{key}: {e}"))?,
+            )
             .is_some()
         {
             return Err(format!("Duplicate input field: {key}"));
@@ -143,17 +197,15 @@ fn preview(input: &[u8]) -> Result<Json, String> {
     }
     let mut row = Row {
         values,
-        definitions: request
-            .definitions
-            .iter()
-            .map(|(name, expr)| (name.to_lowercase(), expr))
-            .collect(),
+        definitions,
+        report_date,
+        prefer_inputs,
         visiting: RefCell::default(),
         error: RefCell::default(),
         current: None,
     };
     let mut results = BTreeMap::new();
-    for rule in &request.rules {
+    for rule in rules {
         row.current = rule.current.as_deref();
         let evaluated = evaluate(&rule.formula, &row);
         let answer = match (evaluated, row.error.take()) {
@@ -162,7 +214,7 @@ fn preview(input: &[u8]) -> Result<Json, String> {
         };
         results.insert(&rule.id, answer);
     }
-    Ok(json!({"results": results}))
+    Ok(json!(results))
 }
 
 // Each .NET preview owns its own Wasm instance. Only these two bounded, linear
