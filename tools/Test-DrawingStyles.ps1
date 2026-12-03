@@ -28,13 +28,23 @@ function Test-DrawingStyles([string]$template, [string]$dataFile) {
     Wait-For { (End-Offset) -eq '160' -and !(Fixed-Height) } 'restored local frame' | Out-Null
     Set-Destination 4 '280'
     Wait-For { (End-Offset) -eq '280' -and (Fixed-Height) } 'frame returned to edited footer offset' | Out-Null
+    $ide.ExecuteCommand('File.SaveSelectedItems')
+    Wait-For {
+        if (!$ide.ActiveDocument.Saved) { return $false }
+        $frame = (Read-Report $file).Sections[2].Objects | Where-Object Name -ceq 'GroupFrame'
+        $frame.Stroke.EndSection -eq 4 -and $frame.Endpoint.Y -eq 280
+    } 'saved drawing destination before styling the frame' | Out-Null
     Set-EditorValue 'RptStudioLineWidth' '40'
     Set-EditorValue 'RptStudioLineColor' '#112233'
     Set-EditorValue 'RptStudioFillColor' '#445566'
     Invoke-EditorButton 'RptStudioApplyDrawingStyle'
     Wait-For { !$ide.ActiveDocument.Saved } 'dirty after changing the box style' | Out-Null
     $ide.ExecuteCommand('File.SaveSelectedItems')
-    Wait-For { $ide.ActiveDocument.Saved } 'saved box style' | Out-Null
+    Wait-For {
+        if (!$ide.ActiveDocument.Saved) { return $false }
+        $frame = (Read-Report $file).Sections[2].Objects | Where-Object Name -ceq 'GroupFrame'
+        $frame.DrawingStyle.WidthTwips -eq 40 -and $frame.DrawingStyle.Color -ceq '#112233' -and $frame.DrawingStyle.Fill -ceq '#445566'
+    } 'saved box line width, color and fill' | Out-Null
     Close-Report $file
     Open-Report $file -Designer
     Select-Frame
