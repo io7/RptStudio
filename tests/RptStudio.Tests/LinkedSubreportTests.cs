@@ -18,7 +18,9 @@ public sealed partial class ControlTests
 
     // Both detail placements refer to the same embedded document. Their native
     // link records feed its parameter from different columns of the parent row.
-    public static byte[] CreateLinkedSubreportSample()
+    public static byte[] CreateLinkedSubreportSample() => CreateLinkedSubreportSample("ByName", "ByCity", 6500);
+
+    internal static byte[] CreateLinkedSubreportSample(string namePlacement, string cityPlacement, int cityWidth)
     {
         byte[] source = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "ReportCustomer.rpt"));
         using var file = new MemoryStream();
@@ -36,13 +38,13 @@ public sealed partial class ControlTests
             int footer = sections.Single(s => s.Name == "Report footer").FileIndex;
             byte[] ObjectHeader(string name, int width, int height) =>
                 Frame(158, [..I32(width), ..I32(height), ..new byte[8], ..Str(name)]);
-            byte[] Placement(string name, string field, int top) => [
-                ..Frame(163, [..ObjectHeader(name, 6500, 500), ..I32(7), ..U16(1), ..new byte[14]]),
+            byte[] Placement(string name, string field, int top, int width) => [
+                ..Frame(163, [..ObjectHeader(name, width, 500), ..I32(7), ..U16(1), ..new byte[14]]),
                 ..Frame(190, [..U16(0), ..U16(top)]),
                 ..Frame(262, [..U16(7), ..Str(CustomerTable + "." + field)]),
                 ..Frame(164)];
             var parent = AddObjects(original, details, 2400, 2,
-                [..Placement("ByName", "CustomerName", 500), ..Placement("ByCity", "CustomerCity", 1400)]);
+                [..Placement(namePlacement, "CustomerName", 500, 6500), ..Placement(cityPlacement, "CustomerCity", 1400, cityWidth)]);
             var edited = ContentsCodec.Encode(parent, envelope);
             contents.SetLength(0);
             contents.Position = 0;

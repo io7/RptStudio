@@ -12,7 +12,7 @@ The example and test fixture is an unmodified copy of [ReportCustomer.rpt](https
 
 The range selection sample in `tests/fixtures/RangeCustomers.rpt` extends the same MIT customer template with fictional parameter records. Its generator is in `tests/RptStudio.Tests/ParameterRangeTests.cs`.
 
-The linked-subreport sample in `tests/fixtures/LinkedSubreport.rpt` extends the same MIT template. Its generator in `tests/RptStudio.Tests/LinkedSubreportTests.cs` creates two placements of one embedded report. The preview JSON contains fictional rows.
+The linked-subreport samples `tests/fixtures/LinkedSubreport.rpt` and `tests/fixtures/SubreportNames.rpt` extend the same MIT template. Their generator in `tests/RptStudio.Tests/LinkedSubreportTests.cs` creates two placements of one embedded report. `SubreportNames.rpt` gives the placements different widths and names that produce the same sanitized filename. The preview JSON contains fictional rows.
 
 The following terms apply to both MIT-licensed works.
 

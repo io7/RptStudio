@@ -5,6 +5,7 @@ const {run} = require('../engine');
 const {smoke, until} = require('./desktop.cjs');
 const {testCanvas} = require('./authoring.cjs');
 const {testLinkedSubreport} = require('./linked-subreport.cjs');
+const {testSubreportNames} = require('./subreport-names.cjs');
 const {testPrinting,testLinkedPrinting,testRangePrinting} = require('./printing.cjs');
 const {testFormulaGroup} = require('./formula-group.cjs');
 const {testInsertGroup} = require('./insert-group.cjs');
@@ -12,7 +13,7 @@ const {testWideShape} = require('./wide-shape.cjs');
 const {testGroupDrawings} = require('./group-drawings.cjs');
 
 const fixtures = ['RangeCustomers.rpt','RangeCustomers.json','PrintPreview.json','LinkedProducts.json',
-  'LinkedSubreport.rpt','LinkedSubreport.json',
+  'LinkedSubreport.rpt','LinkedSubreport.json','SubreportNames.rpt',
   'ComponentGallery.rpt','meridian/ProductCatalog.rpt','meridian/BasicSyntax.rpt','meridian/WideShape.rpt','LegacyArchive.rpt',
   'meridian/TransitTime.rpt','meridian/TransitShipments.json','meridian/CustomerGroups.json','meridian/GroupDrawings.rpt',
   'meridian/InvoiceAging.rpt','meridian/AgingInvoices.json']
@@ -24,6 +25,7 @@ async function exercise(session) {
   const {page, report:sample, openFile, closeFile, saveFile} = session;
   const workspace = path.dirname(sample);
   const report = path.join(workspace, 'ComponentGallery.rpt');
+  await testSubreportNames(session,path.join(workspace,'SubreportNames.rpt'),path.join(workspace,'LinkedSubreport.json'));
   await testGroupDrawings(session,path.join(workspace,'GroupDrawings.rpt'));
   await testWideShape(session,path.join(workspace,'WideShape.rpt'));
   await testInsertGroup(session,workspace);
