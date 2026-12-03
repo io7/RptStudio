@@ -162,7 +162,7 @@ function Test-InsertGroup([string]$template, [string]$dataFile) {
     if ($summaryText -cnotmatch '(?s)Key\s+B02\s+Birch.*?50\.00\s+50\.00\s+1(?:\.00)?\s+50\.00\s+Strategic\s+C03\s+Cedar.*?-25\.00\s+A01\s+Alpha.*?100\.00\s+75\.00\s+2(?:\.00)?\s+37\.50\s*$') {
         throw 'The exported outer group counts or averages do not match the three customers.'
     }
-    Assert-ExportedPages (Join-Path $temp 'Customer group summaries.pdf') @{ 1 = $summaryText }
+    Export-GroupPage $summaryText 'Customer group summaries.pdf'
     Invoke-EditorButton 'RptStudioPrintClose'
     Close-Report $file
     Write-Host 'Installed Visual Studio reopened native groups and printed their sorted members, subtotals, counts and averages.'
