@@ -17,6 +17,7 @@ function createPrintPreview(request, closeSnapshot) {
       <details class="print-data"><summary>Preview data</summary>
         <label>JSON preview data<textarea rows="3" spellcheck="false">[]</textarea></label>
         <button data-action="load">Open JSON…</button><button data-action="apply">Apply data</button>
+        <button data-action="sqlite">Refresh from SQLite…</button><button data-action="cancel" hidden>Cancel refresh</button>
         <details class="print-tables" hidden><summary>Report tables and links</summary><div aria-label="Saved tables, columns and links"></div></details>
       </details><details class="print-ranges" hidden><summary>Report parameters</summary><div class="range-fields"></div>
         <button data-action="apply-ranges">Apply parameters</button><button data-action="reset-ranges">Reset parameters</button>
@@ -30,20 +31,24 @@ function createPrintPreview(request, closeSnapshot) {
     const input = item('textarea'), message = item('.print-message'), position = item('.print-position');
     const image = item('img'), text = item('pre'), sheet = item('.print-sheet');
     const ranges = createRangeInputs(item('.print-ranges'));
-    let page = 0, count = 0, busy = false;
+    let page = 0, count = 0, busy = false, generation = 0;
     function state(value) {
       busy = value;
       previous.disabled = busy || page <= 1;
       next.disabled = busy || page >= count;
       save.disabled = busy || !page;
-      button('apply').disabled = button('load').disabled = busy;
+      button('apply').disabled = button('load').disabled = button('sqlite').disabled = busy;
       for (const control of dialog.querySelectorAll('.print-ranges fieldset, .print-ranges button')) control.disabled = busy;
     }
     async function show(action, arg) {
+      const current = ++generation;
+      button('cancel').hidden = action !== 'sqlite';
+      input.readOnly = action === 'sqlite';
       state(true);
       try {
         const result = await request(action, arg);
-        if (!dialog.open || !result) return;
+        if (!dialog.open || !result || current !== generation) return;
+        if (typeof result.refreshedData === 'string') input.value = result.refreshedData;
         image.src = 'data:image/png;base64,'+result.image;
         page = result.number; count = result.count;
         position.textContent = image.alt = 'Page '+page+' of '+count;
@@ -56,17 +61,29 @@ function createPrintPreview(request, closeSnapshot) {
           item('.print-tables').hidden = !result.tableGuide;
         }
       } catch (error) {
-        if (dialog.open) { message.textContent = error.message; if (!page) position.textContent = ''; }
-      } finally { state(false); }
+        if (dialog.open && current === generation) { message.textContent = error.message; if (!page) position.textContent = ''; }
+      } finally {
+        if (current === generation) { input.readOnly = false; button('cancel').hidden = true; state(false); }
+      }
     }
     async function render(reset = false) {
       const invalid = dialog.querySelector('.range-fields input:invalid');
       if (reset !== true && invalid) { invalid.reportValidity(); return; }
-      page = count = 0;
-      image.hidden = true; image.removeAttribute('src'); text.textContent = message.textContent = '';
-      position.textContent = 'Preparing preview…';
+      if (!page) position.textContent = 'Preparing preview…';
       await show('render', {data:input.value, ranges:ranges.edits()});
     }
+    button('sqlite').onclick = () => {
+      const invalid = dialog.querySelector('.range-fields input:invalid');
+      if (invalid) { invalid.reportValidity(); return; }
+      return show('sqlite', {data:input.value, ranges:ranges.edits()});
+    };
+    button('cancel').onclick = async () => {
+      generation++;
+      input.readOnly = false;
+      button('cancel').hidden = true;
+      try { await request('cancel'); message.textContent = 'Refresh cancelled.'; }
+      finally { state(false); }
+    };
     button('apply').onclick = button('apply-ranges').onclick = render;
     button('reset-ranges').onclick = () => { ranges.reset(); return render(true); };
     button('load').onclick = async () => {

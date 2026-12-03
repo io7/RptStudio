@@ -3,6 +3,7 @@
     <ProjectReference Include="../RptStudio.Core/RptStudio.Core.csproj" />
     <InternalsVisibleTo Include="RptStudio.Tests" />
     <PackageReference Include="Majorsilence.Crystal.RptEngine" Version="0.5.0" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.15" />
     <PackageReference Include="PdfPig.Rendering.Skia" Version="0.1.16.8" />
   </ItemGroup>
 </Project>

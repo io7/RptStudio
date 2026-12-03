@@ -18,6 +18,34 @@ public static class RptStudioTestAutomation {
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder text, int count);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr window, int id);
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, WindowCallback callback, IntPtr state);
+    [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr window);
+    [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr window);
+    [DllImport("user32.dll", EntryPoint="SendMessageW", CharSet=CharSet.Unicode)]
+    static extern IntPtr SendText(IntPtr window, uint message, IntPtr count, string value);
+    [DllImport("user32.dll", EntryPoint="SendMessageW", CharSet=CharSet.Unicode)]
+    static extern IntPtr ReadText(IntPtr window, uint message, IntPtr count, StringBuilder value);
+    public static bool SetFileName(IntPtr dialog, string path) {
+        IntPtr field = IntPtr.Zero;
+        int best = 0;
+        EnumChildWindows(dialog, (window, unused) => {
+            var type = new StringBuilder(128);
+            GetClassName(window, type, type.Capacity);
+            if (!IsWindowVisible(window) || type.ToString() != "Edit") return true;
+            int score = GetDlgCtrlID(window) == 1152 ? 3 : 0;
+            for (var parent=GetParent(window); parent!=IntPtr.Zero && parent!=dialog; parent=GetParent(parent)) {
+                if (GetDlgCtrlID(parent) == 1148) { score=4; break; } // Common-dialog filename combo.
+                GetClassName(parent, type, type.Capacity);
+                if (type.ToString() == "ComboBox" && GetDlgCtrlID(window) == 1001) score=Math.Max(score,2);
+            }
+            if (score > best) { best=score; field=window; }
+            return true;
+        }, IntPtr.Zero);
+        if (field == IntPtr.Zero || SendText(field, 0x000C, IntPtr.Zero, path) == IntPtr.Zero) return false;
+        var actual = new StringBuilder(path.Length + 2);
+        ReadText(field, 0x000D, new IntPtr(actual.Capacity), actual);
+        return actual.ToString() == path;
+    }
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
     public static bool AcceptFileDialog(IntPtr dialog) {
         // Activate the real Windows file picker's IDOK command, including its filename validation.
@@ -413,6 +441,8 @@ EndGlobal
     Test-ReportFields "$root/tests/fixtures/meridian/CustomerStatement.rpt" "$root/tests/fixtures/meridian/StatementFields.json"
     . "$PSScriptRoot/Test-BlankReport.ps1"
     Test-BlankReport
+    . "$PSScriptRoot/Test-SqlitePreview.ps1"
+    Test-SqlitePreview "$root/tests/fixtures/meridian/GroupDrawings.rpt" "$root/tests/fixtures/meridian/PreviewCustomers.sqlite"
 } catch {
     Write-Host "Smoke test failed at line $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)"
     if ($process) { $process.Refresh(); Write-Host "Window title: $($process.MainWindowTitle)" }

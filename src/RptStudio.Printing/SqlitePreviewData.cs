@@ -1,0 +1,126 @@
+using System.Globalization;
+using System.Text.Json;
+using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Fields;
+using Microsoft.Data.Sqlite;
+using RptStudio.Core;
+
+namespace RptStudio.Printing;
+
+internal static class SqlitePreviewData
+{
+    private const int MaxBytes = 8 * 1024 * 1024;
+    private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
+
+    internal static JsonDocument Read(string path, ReportDefinition report, JsonElement previous)
+    {
+        if (!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\", StringComparison.Ordinal) || !File.Exists(path))
+            throw new ArgumentException("Choose an existing local SQLite database.");
+        using var connection = new SqliteConnection(new SqliteConnectionStringBuilder {
+            DataSource = path, Mode = SqliteOpenMode.ReadOnly, Cache = SqliteCacheMode.Private, Pooling = false,
+            DefaultTimeout = 5 }.ToString());
+        connection.Open();
+        SQLitePCL.raw.sqlite3_limit(connection.Handle, SQLitePCL.raw.SQLITE_LIMIT_LENGTH, MaxBytes);
+        using (var configure = connection.CreateCommand())
+        {
+            configure.CommandText = "PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;";
+            configure.ExecuteNonQuery();
+        }
+        using var transaction = connection.BeginTransaction(deferred: true);
+        using var buffer = new MemoryStream();
+        using var json = new Utf8JsonWriter(buffer);
+        json.WriteStartObject();
+        if (previous.ValueKind == JsonValueKind.Object)
+            foreach (var property in previous.EnumerateObject())
+                if (property.Name is "parameters" or "reportDate") property.WriteTo(json);
+        long cells = 0;
+        int tables = WriteTables(report);
+        var children = PrintData.Descendants(report).GroupBy(child =>
+            child.SubreportName.Length > 0 ? child.SubreportName : child.Name, Names);
+        json.WriteStartObject("subreports");
+        foreach (var group in children)
+        {
+            var child = group.First().Report!;
+            if (PrintData.TableAliases(child).Length == 0) continue;
+            json.WriteStartObject(group.Key);
+            tables += WriteTables(child);
+            json.WriteEndObject();
+        }
+        json.WriteEndObject();
+        json.WriteEndObject();
+        json.Flush();
+        if (tables == 0) throw new ArgumentException("This report has no saved table names to refresh.");
+        if (buffer.Length > MaxBytes) throw TooLarge();
+        transaction.Commit();
+        return JsonDocument.Parse(buffer.GetBuffer().AsMemory(0, (int)buffer.Length));
+
+        int WriteTables(ReportDefinition definition)
+        {
+            var aliases = PrintData.TableAliases(definition).Where(definition.ReadsTable).ToArray();
+            if (aliases.Length == 0) return 0;
+            var declared = FormulaInputs.Columns(definition).ToLookup(c => c.Table, Names);
+            json.WriteStartObject("tables");
+            foreach (string alias in aliases)
+            {
+                using var query = connection.CreateCommand();
+                query.Transaction = transaction;
+                query.CommandText = "SELECT 1 FROM pragma_table_list WHERE schema='main' AND type='table' AND name=$alias COLLATE NOCASE";
+                query.Parameters.AddWithValue("$alias", alias);
+                if (query.ExecuteScalar() == null) throw new InvalidDataException($"The selected database needs a table named '{alias}'.");
+                query.CommandText = "SELECT name, type FROM pragma_table_xinfo($alias,'main') WHERE hidden=0";
+                var available = new Dictionary<string, string>(Names);
+                using (var fields = query.ExecuteReader())
+                    while (fields.Read()) available.Add(fields.GetString(0), fields.GetString(1));
+                var required = definition.Fields.OfType<DatabaseField>().Where(f => Names.Equals(f.TableName, alias)).Select(f => f.ColumnName)
+                    .Concat(definition.TableLinks.Where(l => Names.Equals(l.SourceTable, alias)).Select(l => l.SourceColumn))
+                    .Concat(definition.TableLinks.Where(l => Names.Equals(l.TargetTable, alias)).Select(l => l.TargetColumn))
+                    .Where(name => name.Length > 0).ToHashSet(Names);
+                foreach (string name in required)
+                    if (!available.ContainsKey(name)) throw new InvalidDataException($"The selected database needs the report column '{alias}.{name}'.");
+                var columns = declared[alias].Where(c => available.TryGetValue(c.Column, out var type) &&
+                    (required.Contains(c.Column) || !type.Contains("BLOB", StringComparison.OrdinalIgnoreCase)))
+                    .DistinctBy(c => c.Column, Names).ToArray();
+                if (columns.Length == 0) throw new InvalidDataException($"The report has no scalar columns for '{alias}'.");
+                // Qualifying every quoted name makes a missing SQLite column an error, even with DQS enabled.
+                string selection = string.Join(", ", columns.Select(c => "t." + Quote(c.Column)));
+                query.Parameters.Clear();
+                query.CommandText = $"SELECT {selection} FROM main.{Quote(alias)} AS t";
+                using var rows = query.ExecuteReader();
+                json.WriteStartArray(alias);
+                while (rows.Read())
+                {
+                    cells += columns.Length;
+                    if (cells > 2_000_000) throw TooLarge();
+                    json.WriteStartObject();
+                    for (int i = 0; i < columns.Length; i++)
+                    {
+                        var column = columns[i];
+                        if (rows.GetFieldType(i) == typeof(byte[]) && !required.Contains(column.Column)) continue;
+                        json.WritePropertyName(column.Column);
+                        if (rows.IsDBNull(i)) json.WriteNullValue();
+                        else if (column.Type == "Boolean") json.WriteBooleanValue(rows.GetBoolean(i));
+                        else if (column.Type == "DateTime") json.WriteStringValue(rows.GetDateTime(i));
+                        else if (rows.GetFieldType(i) == typeof(string) &&
+                            column.Type is "Int16" or "Int32" or "Int64" or "Float32" or "Float64" or "Decimal" or "Currency")
+                        {
+                            if (!decimal.TryParse(rows.GetString(i), NumberStyles.Float, CultureInfo.InvariantCulture, out decimal value))
+                                throw new InvalidDataException($"The preview needs a number for '{alias}.{column.Column}'.");
+                            json.WriteNumberValue(value);
+                        }
+                        else if (rows.GetFieldType(i) == typeof(byte[]))
+                            throw new InvalidDataException($"The preview needs a scalar value for '{alias}.{column.Column}'.");
+                        else JsonSerializer.Serialize(json, rows.GetValue(i));
+                        if (json.BytesCommitted + json.BytesPending > MaxBytes) throw TooLarge();
+                    }
+                    json.WriteEndObject();
+                }
+                json.WriteEndArray();
+            }
+            json.WriteEndObject();
+            return aliases.Length;
+        }
+    }
+
+    private static string Quote(string name) => "\"" + name.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
+    private static InvalidDataException TooLarge() => new("Choose a smaller test database. Preview data is limited to 8 MiB and two million cells.");
+}

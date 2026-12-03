@@ -13,13 +13,17 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
 {
     public string TableGuide { get; init; } = "";
     public IReadOnlyList<RangePrompt> Ranges { get; init; } = [];
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? RefreshedData { get; init; }
     public const int MaxPdfSize = 32 * 1024 * 1024;
 
-    public static async Task<PrintedReport> RenderAsync(byte[] template, JsonElement data, JsonElement rangeEdits = default)
+    public static async Task<PrintedReport> RenderAsync(byte[] template, JsonElement data, JsonElement rangeEdits = default, string? sqlitePath = null)
     {
         using var input = new MemoryStream(template, writable: false);
         var parsed = RptParser.Parse(input);
         if (!parsed.Success || parsed.Report == null) throw new InvalidDataException("This template cannot be printed.");
+        using var refreshed = sqlitePath == null ? null : SqlitePreviewData.Read(sqlitePath, parsed.Report, data);
+        if (refreshed != null) data = refreshed.RootElement;
         NativeShapeModel.ApplyForPrint(parsed, template);
         var layout = ReportDocument.Open(template).Layout;
         bool hasFormatRules = PrintConditionalFormats.HasRules(layout);
@@ -33,7 +37,7 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         var stored = SavedParameterRanges.Read(template, parsed.Report);
         var ranges = PrintParameters.Apply(parsed.Report, overrides, stored, data, rangeEdits);
         var result = await ModelPrinter.RenderAsync(parsed.Report, overrides, stored.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase), formatPlan, reportDate);
-        return result with { TableGuide = guide, Ranges = ranges };
+        return result with { TableGuide = guide, Ranges = ranges, RefreshedData = refreshed?.RootElement.GetRawText() };
     }
 
     public static PrintedPage ReadPage(byte[] pdf, int number)

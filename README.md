@@ -48,6 +48,8 @@ Use **Open report…** to try your own file. **Layout preview** hides the design
 
 ## Print preview and PDF export
 
+To refresh from a local SQLite test database, open **Print preview → Preview data → Refresh from SQLite…** and choose the file. Supply a table for each alias listed under **Report tables and links**, with the report's scalar column names. The editor reads a snapshot from the selected database and shows its rows in the preview data box. Choose the file again to read later changes. **Cancel refresh** keeps the last complete page and PDF available for export.
+
 In Visual Studio or VS Code, choose **Print preview** to paginate the current design, including unsaved edits. Use **Previous page** and **Next page** to review the output. **Page text** exposes each page's text for selection and assistive technology. **Save PDF…** exports the same document shown in the preview. **Return to design** keeps your selection and pending edits.
 
 To print with local data, expand **Preview data**. Paste a JSON array of main-report rows and choose **Apply data**, or choose **Open JSON…**. For a report with embedded subreports, supply a row array for each child under its report or placement name. This example works with `tests/fixtures/ComponentGallery.rpt`.

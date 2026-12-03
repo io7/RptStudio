@@ -8,7 +8,7 @@ function run(command, file, request, token) {
   if (token?.isCancellationRequested) throw new Error('Report operation cancelled.');
   const binary = command === 'save-design' || command === 'insert-control' || command === 'edit-v1';
   const json = request === undefined ? undefined : Buffer.isBuffer(request) ? request : Buffer.from(JSON.stringify(request));
-  const requestLimit = 8 * 1024 * 1024 + (command === 'print-with-ranges' ? 256 * 1024 : 0);
+  const requestLimit = 8 * 1024 * 1024 + (command === 'print-with-ranges' || command === 'print-sqlite' ? 256 * 1024 : 0);
   if (json && json.length > requestLimit) throw new Error('Report edits exceed the 8 MiB request limit.');
   return new Promise((resolve, reject) => {
     const child = spawn('dotnet', [path.join(__dirname, 'engine', 'RptStudio.EditorHost.dll'), command, '--web'],

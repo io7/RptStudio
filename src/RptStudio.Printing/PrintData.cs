@@ -62,7 +62,7 @@ internal static class PrintData
         return result;
     }
 
-    private static IEnumerable<SubreportObject> Descendants(ReportDefinition report)
+    internal static IEnumerable<SubreportObject> Descendants(ReportDefinition report)
     {
         foreach (var child in report.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>())
         {
@@ -72,7 +72,7 @@ internal static class PrintData
         }
     }
 
-    private static string[] TableAliases(ReportDefinition report)
+    internal static string[] TableAliases(ReportDefinition report)
     {
         var names = report.DataSources.SelectMany(s => s.Tables).Select(t => t.Alias.Length > 0 ? t.Alias : t.Name).ToArray();
         return (names.Length > 0 ? names.AsEnumerable() : report.Fields.OfType<DatabaseField>().Select(f => f.TableName))

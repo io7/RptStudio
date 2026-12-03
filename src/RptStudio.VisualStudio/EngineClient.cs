@@ -45,25 +45,32 @@ internal static class EngineClient
     public static async Task<string> CheckFormatAsync(byte[] report, string id, string formula) =>
         Deserialize<string>(await RunAsync(report, "check-format", Serialize(new SuppressCheckRequest { Id = id, Formula = formula })).ConfigureAwait(false));
 
-    public static async Task<PrintSnapshot> PrintAsync(byte[] report, string data, Dictionary<string, PrintInterval[]> ranges)
+    public static async Task<PrintSnapshot> PrintAsync(byte[] report, string data, Dictionary<string, PrintInterval[]> ranges,
+        string? sqlitePath, CancellationToken token)
     {
         byte[] json = Encoding.UTF8.GetBytes(data);
         if (json.Length > 8 * 1024 * 1024) throw new ArgumentException("Choose up to 8 MiB of preview data.");
-        if (ranges.Count == 0) return Deserialize<PrintSnapshot>(await RunAsync(report, "print-report", json).ConfigureAwait(false));
+        if (sqlitePath == null && ranges.Count == 0) return Deserialize<PrintSnapshot>(await RunAsync(report, "print-report", json, token).ConfigureAwait(false));
         using var request = new MemoryStream();
         void Write(byte[] part) => request.Write(part, 0, part.Length);
         Write(Encoding.UTF8.GetBytes("{\"ranges\":"));
         var edits = Serialize(ranges);
         if (edits.Length > 250 * 1024) throw new ArgumentException("Choose fewer range values.");
         Write(edits);
+        if (sqlitePath != null)
+        {
+            Write(Encoding.UTF8.GetBytes(",\"path\":"));
+            Write(Serialize(sqlitePath));
+        }
         Write(Encoding.UTF8.GetBytes(",\"data\":"));
         Write(json);
         request.WriteByte((byte)'}');
-        return Deserialize<PrintSnapshot>(await RunAsync(report, "print-with-ranges", request.ToArray()).ConfigureAwait(false));
+        return Deserialize<PrintSnapshot>(await RunAsync(report, sqlitePath == null ? "print-with-ranges" : "print-sqlite",
+            request.ToArray(), token).ConfigureAwait(false));
     }
 
-    public static async Task<PrintPage> PrintPageAsync(byte[] pdf, int page) =>
-        Deserialize<PrintPage>(await RunAsync(pdf, "print-page", Serialize(page)).ConfigureAwait(false));
+    public static async Task<PrintPage> PrintPageAsync(byte[] pdf, int page, CancellationToken token = default) =>
+        Deserialize<PrintPage>(await RunAsync(pdf, "print-page", Serialize(page), token).ConfigureAwait(false));
 
     private static byte[] Serialize<T>(T data)
     {
@@ -80,8 +87,9 @@ internal static class EngineClient
         return (T)new DataContractJsonSerializer(typeof(T), settings).ReadObject(json);
     }
 
-    private static async Task<byte[]> RunAsync(byte[] report, string command, byte[]? request)
+    private static async Task<byte[]> RunAsync(byte[] report, string command, byte[]? request, CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         string folder = Path.GetDirectoryName(typeof(EngineClient).Assembly.Location);
         var start = new ProcessStartInfo(Path.Combine(folder, "Engine", "RptStudio.EditorHost.exe"),
             command)
@@ -93,7 +101,8 @@ internal static class EngineClient
             RedirectStandardError = true
         };
         using var process = Process.Start(start) ?? throw new IOException("Could not start the RptStudio report engine.");
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(60));
         using var registration = timeout.Token.Register(() =>
         {
             try { process.Kill(); }
@@ -125,6 +134,7 @@ internal static class EngineClient
             if (process.ExitCode == 0) throw;
         }
         await Task.WhenAll(wait, readOutput, readError).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
         if (timeout.IsCancellationRequested) throw new IOException("The report engine timed out.");
         if (process.ExitCode != 0)
         {
@@ -492,6 +502,7 @@ internal sealed class TemplateBinding
 [DataContract]
 internal sealed class PrintSnapshot
 {
+    [DataMember] public string? RefreshedData { get; set; }
     [DataMember] public string Pdf { get; set; } = "";
     [DataMember] public string TableGuide { get; set; } = "";
     [DataMember] public string[] Warnings { get; set; } = Array.Empty<string>();
