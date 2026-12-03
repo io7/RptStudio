@@ -9,11 +9,12 @@ const {testPrinting,testLinkedPrinting,testRangePrinting} = require('./printing.
 const {testFormulaGroup} = require('./formula-group.cjs');
 const {testInsertGroup} = require('./insert-group.cjs');
 const {testWideShape} = require('./wide-shape.cjs');
+const {testGroupDrawings} = require('./group-drawings.cjs');
 
 const fixtures = ['RangeCustomers.rpt','RangeCustomers.json','PrintPreview.json','LinkedProducts.json',
   'LinkedSubreport.rpt','LinkedSubreport.json',
   'ComponentGallery.rpt','meridian/ProductCatalog.rpt','meridian/BasicSyntax.rpt','meridian/WideShape.rpt','LegacyArchive.rpt',
-  'meridian/TransitTime.rpt','meridian/TransitShipments.json','meridian/CustomerGroups.json',
+  'meridian/TransitTime.rpt','meridian/TransitShipments.json','meridian/CustomerGroups.json','meridian/GroupDrawings.rpt',
   'meridian/InvoiceAging.rpt','meridian/AgingInvoices.json']
   .map(name=>path.resolve(__dirname, '../../../tests/fixtures',name));
 const families = ['Bar', 'Line', 'Area', 'Pie', 'Doughnut', '3D riser', '3D surface', 'Scatter', 'Radar',
@@ -23,6 +24,7 @@ async function exercise(session) {
   const {page, report:sample, openFile, closeFile, saveFile} = session;
   const workspace = path.dirname(sample);
   const report = path.join(workspace, 'ComponentGallery.rpt');
+  await testGroupDrawings(session,path.join(workspace,'GroupDrawings.rpt'));
   await testWideShape(session,path.join(workspace,'WideShape.rpt'));
   await testInsertGroup(session,workspace);
   await testFormulaGroup(session,workspace);
