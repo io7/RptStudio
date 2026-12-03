@@ -30,8 +30,11 @@ function Test-PrintPreview([string]$template, [string]$dataFile) {
     if ($last -notmatch '1,075' -or $last -notmatch 'Mainville') { throw 'Missing child or main values on the final page.' }
     if (($pageText -join ' ') -notmatch 'Dispatch\s+preview') { throw 'The printed report did not include the pending heading edit.' }
     Invoke-EditorButton 'RptStudioPrintSave'
-    $title = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::NameProperty), 'Save printed PDF'
-    $dialog = Wait-For { [Windows.Automation.AutomationElement]::RootElement.FindFirst([Windows.Automation.TreeScope]::Children,$title) } 'PDF save dialog'
+    # The Windows file picker is an owned window. Its UI Automation parent varies between VS shells.
+    $dialog = Wait-For {
+        $handle = [RptStudioTestAutomation]::FindFileDialog($process, 'Save printed PDF')
+        if ($handle -ne [IntPtr]::Zero) { return [Windows.Automation.AutomationElement]::FromHandle($handle) }
+    } 'PDF save dialog'
     $edit = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::ControlTypeProperty), ([Windows.Automation.ControlType]::Edit)
     $name = Wait-For { $dialog.FindAll([Windows.Automation.TreeScope]::Descendants,$edit) | Where-Object { $_.Current.AutomationId -eq '1001' -or $_.Current.Name -like 'File name*' } | Select-Object -First 1 } 'PDF filename'
     $name.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($pdf)

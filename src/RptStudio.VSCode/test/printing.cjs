@@ -48,7 +48,7 @@ async function testPrinting({page, openFile, closeFile}, original, input) {
   assert.match(printed.join('\n'), /Dispatch\s+preview/);
   await preview.getByRole('button',{name:'Previous page'}).click();
   await until(async()=>await position.textContent()==='Page '+(count-1)+' of '+count,'Previous page did not navigate');
-  await preview.getByRole('button',{name:'Return to design'}).click();
+  await preview.getByRole('button',{name:'Return to design'}).press('Enter');
   assert.deepEqual(await fs.readFile(file),initial);
   assert.equal(await view.getByLabel('Label text').inputValue(),'Dispatch preview');
   const tab = page.getByRole('tab',{name:path.basename(file),exact:true});

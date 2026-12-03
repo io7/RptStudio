@@ -17,6 +17,24 @@ public static class RptStudioTestAutomation {
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr window, StringBuilder text, int count);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder text, int count);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+    public static IntPtr FindFileDialog(Process process, string title) {
+        foreach (ProcessThread thread in process.Threads) {
+            IntPtr dialog = IntPtr.Zero;
+            EnumThreadWindows((uint)thread.Id, (window, unused) => {
+                if (!IsWindowVisible(window)) return true;
+                var name = new StringBuilder(64);
+                GetClassName(window, name, name.Capacity);
+                if (name.ToString() != "#32770") return true;
+                var caption = new StringBuilder(256);
+                GetWindowText(window, caption, caption.Capacity);
+                if (caption.ToString() != title) return true;
+                dialog = window;
+                return false;
+            }, IntPtr.Zero);
+            if (dialog != IntPtr.Zero) return dialog;
+        }
+        return IntPtr.Zero;
+    }
     public static List<IntPtr> DocumentWindows(Process process) {
         var found = new List<IntPtr>();
         foreach (ProcessThread thread in process.Threads) {
