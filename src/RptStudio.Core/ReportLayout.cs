@@ -41,6 +41,7 @@ public sealed record LayoutSubreport(string Id, string Name, ReportLayout Layout
 public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> Sections)
 {
     public LegacyArchive? LegacyArchive { get; init; }
+    public IReadOnlyList<string> DatabaseFields { get; init; } = [];
     public IReadOnlyList<LayoutBinding> Bindings { get; init; } = [];
     public IReadOnlyList<LayoutSubreport> Subreports { get; init; } = [];
     public IReadOnlyDictionary<string, PictureResource> Pictures { get; init; } = new Dictionary<string, PictureResource>();
@@ -198,6 +199,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             Formulas = report.Fields.OfType<FormulaField>().GroupBy(f => f.Name.TrimStart('@'), StringComparer.OrdinalIgnoreCase)
                 .Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => byName[g.Key].FirstOrDefault(f => f.Formula.Text == g.First().FormulaText)?.Formula
                     ?? new ReportFormula(g.First().FormulaText, g.First().Syntax == FormulaSyntax.Basic), StringComparer.OrdinalIgnoreCase),
+            DatabaseFields = part.DatabaseFields.Sources,
             Bindings = bands.SelectMany(s => s.Objects).Where(o => o.BindingType != null)
                 .Select(o => new LayoutBinding(o.Binding!, o.BindingType!)).Distinct().ToArray() };
     }

@@ -19,6 +19,9 @@ internal sealed partial class TemplateView
     private readonly ContextMenu objectMenu = new();
     private readonly ToolBar toolbar = new();
     private readonly RadioButton selectTool = new() { Content = "_Select" };
+    private readonly RadioButton fieldTool = new() { Content = "Database _field" };
+    private readonly ComboBox fieldPicker = new() { MinWidth = 155, MaxWidth = 290, IsTextSearchEnabled = true,
+        Visibility = Visibility.Collapsed, ToolTip = "Choose a field from this report's saved database schema" };
     private readonly Action<TemplateInsertion> insertControl;
     private string? insertKind;
     private bool showingPreview;
@@ -76,19 +79,23 @@ internal sealed partial class TemplateView
         toolbar.SetResourceReference(BackgroundProperty, EnvironmentColors.ToolWindowBackgroundBrushKey);
         toolbar.SetResourceReference(ForegroundProperty, EnvironmentColors.ToolWindowTextBrushKey);
         ToolBarTray.SetIsLocked(toolbar, true);
-        foreach (var name in new[] { "Select", "Text", "Line", "Box" })
+        foreach (var name in new[] { "Select", "Text", "Line", "Box", "Field" })
         {
-            var button = name == "Select" ? selectTool : new RadioButton { Content = "_" + name };
+            var button = name switch { "Select" => selectTool, "Field" => fieldTool, _ => new RadioButton { Content = "_" + name } };
             button.ToolTip = name == "Select" ? "Select or move an existing control" : "Place a new " + name.ToLowerInvariant() + " in a report section";
             AutomationProperties.SetAutomationId(button, "RptStudioTool" + name);
             button.Checked += (_, _) =>
             {
                 EndCanvasMove();
                 insertKind = button == selectTool ? null : name;
+                fieldPicker.Visibility = insertKind == "Field" ? Visibility.Visible : Visibility.Collapsed;
                 paper.Cursor = insertKind == null ? null : Cursors.Cross;
             };
             toolbar.Items.Add(button);
         }
+        AutomationProperties.SetName(fieldPicker, "Database field source");
+        AutomationProperties.SetAutomationId(fieldPicker, "RptStudioFieldPicker");
+        toolbar.Items.Add(fieldPicker);
         selectTool.IsChecked = true;
     }
 
@@ -102,16 +109,19 @@ internal sealed partial class TemplateView
     private void InsertAt(int section, Point point)
     {
         if (insertKind is not string kind || readOnly || showingPreview || !current.Sections[section].CanInsert) return;
+        string? source = kind == "Field" ? fieldPicker.SelectedItem as string : null;
+        if (kind == "Field" && source == null) return;
         var names = new HashSet<string>(current.Sections.SelectMany(s => s.Objects).Select(o => o.Name), StringComparer.OrdinalIgnoreCase);
         int ordinal = 1;
         while (names.Contains(kind + ordinal.ToString(CultureInfo.InvariantCulture))) ordinal++;
-        int width = kind == "Text" ? 1440 : 720;
-        int height = kind == "Text" ? 240 : kind == "Line" ? 0 : 360;
-        int left = (int)Math.Max(0, Math.Min(short.MaxValue - (kind == "Text" ? 0 : width), Math.Round(point.X * CanvasMove.TwipsPerDip)));
-        int top = (int)Math.Max(0, Math.Min(short.MaxValue - (kind == "Text" ? 0 : height), Math.Round(point.Y * CanvasMove.TwipsPerDip)));
+        bool drawing = kind is "Line" or "Box";
+        int width = drawing ? 720 : 1440;
+        int height = drawing ? (kind == "Line" ? 0 : 360) : 240;
+        int left = (int)Math.Max(0, Math.Min(short.MaxValue - (drawing ? width : 0), Math.Round(point.X * CanvasMove.TwipsPerDip)));
+        int top = (int)Math.Max(0, Math.Min(short.MaxValue - (drawing ? height : 0), Math.Round(point.Y * CanvasMove.TwipsPerDip)));
         selectTool.IsChecked = true;
         insertControl(new TemplateInsertion { Scope = ((TemplateSubreport)documents.SelectedItem).Id, Section = section,
-            Kind = kind, Name = kind + ordinal.ToString(CultureInfo.InvariantCulture),
+            Kind = kind, Binding = source, Name = kind + ordinal.ToString(CultureInfo.InvariantCulture),
             Bounds = new TemplateBounds { Left = left, Top = top, Width = width, Height = height } });
     }
 
@@ -139,6 +149,7 @@ internal sealed partial class TemplateView
         Unloaded += (_, _) => EndCanvasMove();
         PreviewKeyDown += (_, e) =>
         {
+            if (fieldPicker.IsDropDownOpen) return;
             if (e.Key == Key.Escape && (drag != null || insertKind != null))
             {
                 EndCanvasMove();

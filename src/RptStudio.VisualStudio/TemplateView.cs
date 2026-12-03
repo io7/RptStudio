@@ -155,6 +155,10 @@ internal sealed partial class TemplateView : UserControl
         showingPreview = row != null;
         selectTool.IsChecked = true;
         toolbar.IsEnabled = !readOnly && row == null && layout.Sections.Any(s => s.CanInsert);
+        fieldPicker.ItemsSource = layout.DatabaseFields;
+        fieldPicker.SelectedIndex = layout.DatabaseFields.Length > 0 ? 0 : -1;
+        fieldTool.IsEnabled = layout.DatabaseFields.Length > 0;
+        fieldTool.ToolTip = fieldTool.IsEnabled ? "Choose a database field and place it in a report section" : "This report has no supported scalar database fields";
         current = layout;
         selected = null;
         visuals.Clear();

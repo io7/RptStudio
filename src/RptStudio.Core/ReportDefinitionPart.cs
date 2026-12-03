@@ -12,12 +12,13 @@ internal sealed class ReportDefinitionPart
     public required List<TslvRecord> Records { get; init; }
     public required List<ControlRecord> Controls { get; init; }
     public required Dictionary<int, NativeSection> WritableSections { get; init; }
+    public required NativeDatabaseFields DatabaseFields { get; init; }
     public Dictionary<int, ReportDefinitionPart> Children { get; } = [];
     public Dictionary<int, PictureResource> Pictures { get; } = [];
 
     // Only design streams referenced by an actual placement enter the parser's working file.
     public static ReportDefinitionPart Read(Storage source, Storage projection, string scope, int depth,
-        int maxInput, ref int expanded, ref int parts)
+        int maxInput, ref int expanded, ref int parts, ref int schemaBudget)
     {
         if (++parts > 128) throw new InvalidDataException("The report contains too many embedded designs.");
         if (!source.TryOpenStream("Contents", out var contents)) throw new InvalidDataException("The file has no Crystal Reports Contents stream.");
@@ -33,8 +34,10 @@ internal sealed class ReportDefinitionPart
         if (expanded > 64 * 1024 * 1024) throw new InvalidDataException("The combined report designs exceed 64 MiB.");
         TextRecord.ValidateFrames(payload);
         var chunks = TslvReader.ReadAll(payload);
+        var controls = ControlRecord.Read(payload, chunks, scope);
+        var schema = SavedDatabaseSchema.Read(source, maxInput, ref schemaBudget);
         var part = new ReportDefinitionPart { Scope = scope, Envelope = encoded, Payload = payload,
-            Records = chunks, Controls = ControlRecord.Read(payload, chunks, scope), WritableSections = NativeSection.Read(payload, chunks) };
+            Records = chunks, Controls = controls, DatabaseFields = NativeDatabaseFields.Read(payload, chunks, controls, schema), WritableSections = NativeSection.Read(payload, chunks) };
         using (var stream = projection.CreateStream("Contents")) stream.Write(payload);
         foreach (int index in part.Controls.Select(c => c.Embedding).OfType<int>().Where(i => i >= 0).Distinct())
         {
@@ -53,7 +56,7 @@ internal sealed class ReportDefinitionPart
                 childContents.ReadExactly(header);
                 if (!ContentsCodec.SupportsHeader(header)) continue;
             }
-            part.Children[index] = Read(child, projection.CreateStorage(name), scope + "/" + index, depth + 1, maxInput, ref expanded, ref parts);
+            part.Children[index] = Read(child, projection.CreateStorage(name), scope + "/" + index, depth + 1, maxInput, ref expanded, ref parts, ref schemaBudget);
         }
         return part;
     }

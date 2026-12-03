@@ -5,7 +5,10 @@ using Majorsilence.Crystal.Parser.Chunks;
 
 namespace RptStudio.Core;
 
-public sealed record NewControl(string Scope, int Section, string Kind, string Name, ObjectBounds Bounds, string? Text = null);
+public sealed record NewControl(string Scope, int Section, string Kind, string Name, ObjectBounds Bounds, string? Text = null)
+{
+    public string? Binding { get; init; }
+}
 
 // A writable section has a paired end record and a schema-7 header containing its object count.
 internal sealed record NativeSection(int Header, byte Mask, int End)
@@ -37,9 +40,11 @@ internal sealed record NativeSection(int Header, byte Mask, int End)
 
     public byte[] Insert(ReportDefinitionPart part, NewControl control)
     {
-        byte[] records = NativeControlWriter.Write(control);
+        var field = control.Kind == "Field" ? part.DatabaseFields.Resolve(control.Binding) : null;
+        byte[] records = NativeControlWriter.Write(control, field);
+        var definition = field?.Declaration is { } pending ? NativeControlWriter.DatabaseDeclaration(pending) : null;
         var bytes = new byte[checked(part.Payload.Length + records.Length)];
-        if (bytes.Length > ContentsCodec.MaxPayloadSize) throw new InvalidDataException("The inserted control exceeds the report design size limit.");
+        if ((long)bytes.Length + (definition?.Length ?? 0) > ContentsCodec.MaxPayloadSize) throw new InvalidDataException("The inserted control exceeds the report design size limit.");
         part.Payload.AsSpan(0, End).CopyTo(bytes);
         records.CopyTo(bytes, End);
         part.Payload.AsSpan(End).CopyTo(bytes.AsSpan(End + records.Length));
@@ -52,6 +57,7 @@ internal sealed record NativeSection(int Header, byte Mask, int End)
         int bottom = control.Bounds.Top + control.Bounds.Height;
         if (Math.Abs((long)height) < bottom) BinaryPrimitives.WriteInt32BigEndian(header, height < 0 ? -bottom : bottom);
         for (int i = 0; i < header.Length; i++) header[i] ^= Mask;
+        if (definition != null) bytes = part.DatabaseFields.AppendDeclaration(bytes, field!.Slot, definition, Header);
         TextRecord.ValidateFrames(bytes);
         return ContentsCodec.Encode(bytes, part.Envelope);
     }
@@ -59,26 +65,29 @@ internal sealed record NativeSection(int Header, byte Mask, int End)
 
 internal static class NativeControlWriter
 {
-    private static readonly List<TslvRecord> Blank = ReadBlank();
+    private static readonly List<TslvRecord> Blank = TslvReader.ReadAll(Resource("BlankText"));
+    private static readonly byte[] FieldFormat = Resource("FieldFormat");
 
-    private static List<TslvRecord> ReadBlank()
+    private static byte[] Resource(string name)
     {
-        using var stream = typeof(NativeControlWriter).Assembly.GetManifestResourceStream("RptStudio.BlankText.tslv")!;
+        using var stream = typeof(NativeControlWriter).Assembly.GetManifestResourceStream("RptStudio." + name + ".tslv")!;
         using var buffer = new MemoryStream();
         stream.CopyTo(buffer);
-        return TslvReader.ReadAll(buffer.ToArray());
+        return buffer.ToArray();
     }
 
-    public static byte[] Write(NewControl control)
+    public static byte[] Write(NewControl control, NativeDatabaseFields.Field? field = null)
     {
         var b = control.Bounds;
         if (b == null || (uint)b.Left > short.MaxValue || (uint)b.Top > short.MaxValue
             || (uint)b.Width > ushort.MaxValue || (uint)b.Height > ushort.MaxValue
-            || (control.Kind != "Text" && (b.Left + b.Width > short.MaxValue || b.Top + b.Height > short.MaxValue))
+            || (control.Kind is ("Line" or "Box") && (b.Left + b.Width > short.MaxValue || b.Top + b.Height > short.MaxValue))
             || (control.Kind == "Line" ? b.Width == 0 && b.Height == 0 : b.Width == 0 || b.Height == 0))
             throw new ArgumentException("Choose a visible control within the native coordinate range.");
         bool text = control.Kind == "Text";
-        if (!text && control.Kind is not ("Line" or "Box")) throw new ArgumentException("Choose Text, Line or Box.");
+        if (control.Kind is not ("Text" or "Line" or "Box" or "Field")) throw new ArgumentException("Unknown control kind.");
+        if (control.Kind == "Field" ? field == null : control.Binding != null)
+            throw new ArgumentException("Only a database field takes a field source.");
         if (control.Text != null && (!text || !TextRecord.IsSupported(control.Text))) throw new ArgumentException("Invalid text for the new control.");
         var wrapper = Blank[0];
         var header = wrapper.ParseChildren()[0];
@@ -101,6 +110,14 @@ internal static class NativeControlWriter
                 else result.Write(Frame(record.Tag, record.Data));
             }
         }
+        else if (field != null)
+        {
+            byte[] slot = UInt16(field.Slot);
+            result.Write(Frame(159, [..common, ..String(field.Source), 0, ..slot, 0, 0, 0, 0, 0, 0, ..slot, 0]));
+            result.Write(placement);
+            result.Write(FieldFormat);
+            result.Write(Frame(160, []));
+        }
         else
         {
             int tag = control.Kind == "Box" ? 172 : 170;
@@ -118,6 +135,13 @@ internal static class NativeControlWriter
             result.Write(Frame(tag + 1, []));
         }
         return result.ToArray();
+    }
+
+    internal static byte[] DatabaseDeclaration(NativeDatabaseFields.NewDeclaration declaration)
+    {
+        var (column, type, suffix) = declaration;
+        var descriptor = Frame(113, [..String(column.Name), type.Type, ..UInt16(type.Width), ..String(""), ..Int32(type.ByteLength)]);
+        return Frame(115, [..Frame(114, descriptor), ..Int32(column.Id), ..new byte[suffix]]);
     }
 
     private static byte[] Frame(int tag, byte[] data)

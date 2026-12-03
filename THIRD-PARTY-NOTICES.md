@@ -1,10 +1,10 @@
 # Third-party notices
 
-The report reader uses [Majorsilence.Crystal.Parser and Model 0.5.0](https://github.com/majorsilence/majorsilence.crystal/tree/3f5598d5326f9ed49ba67c4a4f67a217fe9700e7). RptStudio uses the MIT option of the upstream license. The Contents stream codec follows the format documented in the upstream implementation. Copyright (c) 2026 Peter Gill.
+The report reader uses [Majorsilence.Crystal.Parser and Model 0.5.0](https://github.com/majorsilence/majorsilence.crystal/tree/3f5598d5326f9ed49ba67c4a4f67a217fe9700e7). RptStudio uses the MIT option of the upstream license. The Contents and QESession stream codecs follow the format documented in the upstream implementation. Copyright (c) 2026 Peter Gill.
 
 The example and test fixture is an unmodified copy of [ReportCustomer.rpt](https://github.com/devistic-dotnet-projects/Crystal-Report-Sample/blob/df77c741e1672ca9d0b031c386ffc36a498d8c6f/CReport/CrystalReport/ReportCustomer.rpt), distributed under the [upstream MIT license](https://github.com/devistic-dotnet-projects/Crystal-Report-Sample/blob/df77c741e1672ca9d0b031c386ffc36a498d8c6f/LICENSE). Copyright (c) 2023 My .Net Projects. SHA-256 `e7ac34d0901e98a8cc68bc790b9d96538f3b4a7a07d9892227748482b52e17bc`.
 
-`src/RptStudio.Core/BlankText.tslv` contains the static Text3 object records from that MIT fixture. The text, name and placement were reset. The native insertion writer uses its default object, border and font settings.
+`src/RptStudio.Core/BlankText.tslv` contains the static Text3 object records from that MIT fixture. The text, name and placement were reset. The native insertion writer uses its default object, border and font settings. The field formatting records in `src/RptStudio.Core/FieldFormat.tslv` come from the CustomerCity1 object in the same fixture. They supply the default font, border and field display formats when placing a database field.
 
 The following terms apply to both MIT-licensed works.
 

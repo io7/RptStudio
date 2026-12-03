@@ -132,3 +132,38 @@ public static class RptCanvasMouse {
     Close-Report $path
     Write-Host "Inserted text, line and box, opened properties and reopened the moved text at $movedLeft twips."
 }
+
+function Test-DatabaseFieldAuthoring([string]$path, [string]$source) {
+    $initial = Read-Report $path
+    if ($initial.DatabaseFields -cnotcontains $source) { throw 'Expected database column is missing from the picker model.' }
+    Open-Report $path -Designer
+    $i = 1
+    while (@($initial.Sections.Objects.Name) -contains ('Field' + $i)) { $i++ }
+    $name = 'Field' + $i
+    (Editor-Control 'RptStudioToolField').GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    $picker = Editor-Control 'RptStudioFieldPicker'
+    $dropdown = $picker.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
+    $dropdown.Expand()
+    $query = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::NameProperty), $source
+    $option = Wait-For {
+        $picker.FindFirst([Windows.Automation.TreeScope]::Descendants, $query)
+    } 'qualified field in the picker'
+    $option.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    if ($dropdown.Current.ExpandCollapseState -eq 'Expanded') { $dropdown.Collapse() }
+    (Editor-Control 'RptStudioBand0').GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Wait-For { (Editor-Control 'RptStudioSelection').Current.Name -like ($name + ' *') } 'new database field selection' | Out-Null
+    Wait-For { !$ide.ActiveDocument.Saved } 'unsaved database field' | Out-Null
+    $ide.ExecuteCommand('File.SaveSelectedItems')
+    Wait-For { $ide.ActiveDocument.Saved } 'saved database field' | Out-Null
+    Close-Report $path
+    Open-Report $path -Designer
+    $saved = Read-Report $path
+    $added = @($saved.Sections[0].Objects | Where-Object Name -ceq $name)
+    if ($added.Count -ne 1 -or $added[0].Kind -ne 'Field' -or $added[0].Binding -cne $source) {
+        throw 'Reopened native database field has the wrong source or section.'
+    }
+    (Editor-Control ('RptStudioObject' + $added[0].Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Wait-For { (Editor-Control 'RptStudioSelection').Current.Name -like ($name + ' *') } 'reopened field in the designer' | Out-Null
+    Close-Report $path
+    Write-Host 'Selected, placed, saved and reopened a qualified database field in Visual Studio.'
+}

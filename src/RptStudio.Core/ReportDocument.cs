@@ -63,8 +63,8 @@ public sealed class ReportDocument
             if (LegacyArchive.Read(source) is { } legacy)
                 return new(bytes, null, new ReportLayout(0, []) { LegacyArchive = legacy });
             using var projection = RootStorage.Create(design, OpenMcdf.Version.V3, StorageModeFlags.LeaveOpen);
-            int total = 0, count = 0;
-            part = ReportDefinitionPart.Read(source, projection, "", 0, bytes.Length, ref total, ref count);
+            int total = 0, count = 0, schemaBudget = ContentsCodec.MaxPayloadSize;
+            part = ReportDefinitionPart.Read(source, projection, "", 0, bytes.Length, ref total, ref count, ref schemaBudget);
         }
         catch (Exception ex) when (ex is FileFormatException or IOException or ArgumentException or InvalidOperationException or OverflowException)
         {

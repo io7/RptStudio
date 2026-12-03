@@ -48,12 +48,12 @@ OLAP grids need a genuine example before we claim support. A synthetic file can 
 
 ## Control authoring parity
 
-The Visual Studio toolbar now inserts text, lines and boxes in writable sections, including embedded reports. The scope for the remaining authoring work includes the families below. SAP also exposes groups and summaries on its Insert Tools toolbar. [SAP Crystal Reports Insert Tools](https://help.sap.com/docs/SAP_CRYSTAL_REPORTS/dfc124becfa845ffa91b1e717b20e3ec/4745a0b36e041014910aba7db0e91070.html) · [SAP Crystal Reports 2025 User Guide](https://help.sap.com/doc/37c8938b12384f399940e22b7315979f/2025/en-US/cr2025_usergde_en.pdf)
+The Visual Studio toolbar now inserts text, lines, boxes and scalar database fields in writable sections, including embedded reports. The scope for the remaining authoring work includes the families below. SAP also exposes groups and summaries on its Insert Tools toolbar. [SAP Crystal Reports Insert Tools](https://help.sap.com/docs/SAP_CRYSTAL_REPORTS/dfc124becfa845ffa91b1e717b20e3ec/4745a0b36e041014910aba7db0e91070.html) · [SAP Crystal Reports 2025 User Guide](https://help.sap.com/doc/37c8938b12384f399940e22b7315979f/2025/en-US/cr2025_usergde_en.pdf)
 
 | Family | Existing native editor support | Remaining authoring work |
 | --- | --- | --- |
 | Text, lines and boxes | Insert, move and size. Edit single-run text and its uniform font. | Delete, rich text and embedded fields, line and border styles. |
-| Fields and headings | Inspect placed fields, rebind compatible database fields, edit static headings. | Place database, formula, parameter, special, group-name, template and running-total fields. Author their definitions and verify their values. |
+| Fields and headings | Place a scalar database field from the saved schema, inspect existing fields, rebind compatible database fields and edit static headings. | Extend native storage type coverage. Place formula, parameter, special, group-name, template and running-total fields. Author their definitions and verify their values. |
 | Groups and summaries | Read group bands and placed field references. | Insert groups and summaries, configure grouping and evaluate totals. |
 | Pictures, BLOB fields and OLE | Move existing placements and display supported cached pictures. | Insert pictures, bind BLOB data, and author embedded or linked OLE objects. |
 | Subreports | Open and edit a supported child design and its existing placement. | Insert or import a subreport and configure its links and parameters. |
