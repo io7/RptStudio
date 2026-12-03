@@ -4,7 +4,7 @@ An existing Crystal Reports user should be able to edit an invoice in Visual Stu
 
 ## Architecture review, 3 December 2026
 
-The release branch at `4d63766` includes canvas authoring in both editors, scoped native writes and coordinated saves. PR #13 adds stored cross-tab display formats. The tested head of PR #14 includes #13, printed pages and PDF export, joined table data for main reports and subreports, and saved date and numeric ranges. Agy and Claude reviewed that combined revision. [Release baseline](https://github.com/io7/RptStudio/tree/4d63766843875ec0ee4e9f0617ae1e2d1cbe97ea) · [PR #13](https://github.com/io7/RptStudio/pull/13) · [Combined revision of PR #14](https://github.com/io7/RptStudio/tree/9a630b433c27f2940b4284573304aa8a9dd0904a)
+PRs #13–#16 are merged. The release branch includes canvas authoring in both editors, revision-checked native saves, stored cross-tab formats, printed pages and PDF export. It reads joined tables for main reports and subreports and preserves saved date and numeric ranges. Agy and Claude reviewed the save and print changes. [Release baseline](https://github.com/io7/RptStudio/tree/9680ba5495a4d65f9950d67c6c7d3e1affe80eea)
 
 | Area | What the reviewed code can do |
 | --- | --- |
@@ -35,7 +35,7 @@ The review reproduced a silent save failure. The old worker accepted an unknown 
 - Both installed Windows editors opened the same public report. Visual Studio saved its heading first. VS Code refused to overwrite it, kept its pending heading and saved that heading in a separate native copy. Focused tests cover competing saves from the same revision, rejected placements and alternate paths through a directory junction.
 - Carry the same copy through Visual Studio, VS Code and a licensed SAP designer. Change a parent font and a child label with the same control name as a parent label. Check the scoped edits, stored format and untouched streams. Record the SAP version, any expected version-upgrade prompt, whether it requested repair, and the values and positions after SAP re-saves a copy. Repeat for a field rebind and an insertion. Mark each operation **SAP-verified** only after that round trip. Other development can proceed while vendor verification is pending.
 
-Alongside the save work, test the existing print adapter with two parents and two placements of one child. Give each placement a different key, and include a parent with no matching child rows. Capture which rows and totals each placement prints before changing subreport binding.
+The [linked subreport fixture](tests/fixtures/LinkedSubreport.rpt) places one embedded report twice for each parent. Each placement feeds a different field into the same child parameter. The first parent prints counts of two and one. Both counts for the second parent are zero. The engine tests reverse the parents to check that the counts follow them. Each installed editor test edits the child, reopens it through the other placement and compares the exported PDF with preview.
 
 ### 2. Calculate invoice-aging buckets from raw rows
 
@@ -47,7 +47,7 @@ During the follow-up architecture review, Claude identified an error if rows wer
 
 ### 3. Resolve linked subreports and conditional formatting in context
 
-Use the two-parent test to identify which links the RDL adapter already handles. Implement the missing placement-specific behavior. Exercise section and object suppression, optional parameters, group selection and running totals with the values in scope for that row or group. Render twice with different inputs and check for values carried over from the first run. [SAP report processing](https://help.sap.com/docs/SAP_CRYSTAL_REPORTS/dfc124becfa845ffa91b1e717b20e3ec/4775cbb16e041014910aba7db0e91070.html)
+The current print adapter resolves the two placements independently. Keep that rendering path as coverage expands to section and object suppression, optional parameters, group selection and running totals. Render twice with different inputs and check for values carried over from the first run. [SAP report processing](https://help.sap.com/docs/SAP_CRYSTAL_REPORTS/dfc124becfa845ffa91b1e717b20e3ec/4775cbb16e041014910aba7db0e91070.html)
 
 Add a properties editor for one suppression formula in each native dialect, then extend it to font and color rules. Save in one editor, reopen in the other, and compare both branches of the rule in design preview and on the printed page. An invalid edit must keep the last valid formula and its original dialect.
 

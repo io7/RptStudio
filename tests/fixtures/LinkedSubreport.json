@@ -1,0 +1,44 @@
+{
+  "rows": [
+    {
+      "CustomerID": 1,
+      "CustomerName": "ParentA",
+      "CustomerCity": "CityA",
+      "CustomerBalance": 10
+    },
+    {
+      "CustomerID": 2,
+      "CustomerName": "ParentB",
+      "CustomerCity": "CityB",
+      "CustomerBalance": 20
+    }
+  ],
+  "subreports": {
+    "OrderLines": [
+      {
+        "CustomerID": 11,
+        "CustomerName": "LineOne",
+        "CustomerCity": "ParentA",
+        "CustomerBalance": 1
+      },
+      {
+        "CustomerID": 12,
+        "CustomerName": "LineTwo",
+        "CustomerCity": "ParentA",
+        "CustomerBalance": 2
+      },
+      {
+        "CustomerID": 13,
+        "CustomerName": "LineAlt",
+        "CustomerCity": "CityA",
+        "CustomerBalance": 3
+      },
+      {
+        "CustomerID": 14,
+        "CustomerName": "Orphan",
+        "CustomerCity": "Absent",
+        "CustomerBalance": 4
+      }
+    ]
+  }
+}
