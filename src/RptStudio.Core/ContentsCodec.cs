@@ -25,7 +25,22 @@ internal static class ContentsCodec
         if (!SupportsHeader(stream))
             throw new InvalidDataException("This report uses an unsupported Crystal Contents header.");
 
-        var compressed = Transform(stream.AsSpan(HeaderSize), stream, encrypt: false);
+        var compressed = Transform(stream.AsSpan(HeaderSize), Key, ContentsIv(stream), encrypt: false);
+        int budget = MaxPayloadSize;
+        return Inflate(compressed, ref budget);
+    }
+
+    internal static byte[] DecodeQuerySession(byte[] stream, ref int budget)
+    {
+        if (stream.Length <= 38 || !stream.AsSpan().StartsWith("QENG"u8))
+            throw new InvalidDataException("Unsupported saved database schema.");
+        // QESession has its own key, and its IV is stored directly after the 22-byte header.
+        ReadOnlySpan<byte> key = [0x2a,0xbc,0xdf,0x1f,0xd6,0xf8,0xac,0x6c,0x0a,0x50,0x0c,0x65,0x20,0x47,0xba,0xdc];
+        return Inflate(Transform(stream.AsSpan(38), key, stream.AsSpan(22, 16).ToArray(), encrypt: false), ref budget);
+    }
+
+    private static byte[] Inflate(byte[] compressed, ref int budget)
+    {
         using var input = new SingleMemberInput(compressed);
         using var inflater = new ZLibStream(input, CompressionMode.Decompress);
         using var output = new MemoryStream();
@@ -33,8 +48,12 @@ internal static class ContentsCodec
         int count;
         while ((count = inflater.Read(buffer)) != 0)
         {
-            if (output.Length + count > MaxPayloadSize)
-                throw new InvalidDataException("The expanded report layout exceeds 32 MiB.");
+            if (count > budget)
+            {
+                budget = 0;
+                throw new InvalidDataException("The expanded report stream exceeds the size limit.");
+            }
+            budget -= count;
             output.Write(buffer, 0, count);
         }
         if (input.Position != input.Length)
@@ -62,25 +81,29 @@ internal static class ContentsCodec
         using (var deflater = new ZLibStream(compressed, CompressionLevel.Optimal, leaveOpen: true))
             deflater.Write(payload);
 
-        var encrypted = Transform(compressed.GetBuffer().AsSpan(0, (int)compressed.Length), original, encrypt: true);
+        var encrypted = Transform(compressed.GetBuffer().AsSpan(0, (int)compressed.Length), Key, ContentsIv(original), encrypt: true);
         var result = new byte[HeaderSize + encrypted.Length];
         original.AsSpan(0, HeaderSize).CopyTo(result);
         encrypted.CopyTo(result, HeaderSize);
         return result;
     }
 
-    private static byte[] Transform(ReadOnlySpan<byte> source, byte[] header, bool encrypt)
+    private static byte[] ContentsIv(byte[] header)
+    {
+        var iv = header.AsSpan(16, 16).ToArray();
+        for (int i = 0; i < iv.Length; i++) iv[i] ^= 0xff;
+        return iv;
+    }
+
+    private static byte[] Transform(ReadOnlySpan<byte> source, ReadOnlySpan<byte> storedKey, byte[] feedback, bool encrypt)
     {
         using var aes = Aes.Create();
         aes.Mode = CipherMode.ECB;
         aes.Padding = PaddingMode.None;
-        var key = Key.ToArray();
+        var key = storedKey.ToArray();
         ReverseWords(key);
         aes.Key = key;
         using var cipher = aes.CreateEncryptor();
-        var feedback = header.AsSpan(16, 16).ToArray();
-        for (var i = 0; i < feedback.Length; i++)
-            feedback[i] ^= 0xff;
 
         var result = new byte[source.Length];
         var keystream = new byte[16];

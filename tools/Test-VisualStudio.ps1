@@ -293,6 +293,7 @@ EndGlobal
     Write-Host "Verified Visual Studio $($ide.Version) saved and reopened the gallery and evaluated both product-catalog rows."
     Close-Report $catalog
     Test-CanvasAuthoring $canvasFile
+    Test-DatabaseFieldAuthoring $catalog 'product.hs_code'
 } catch {
     Write-Host "Smoke test failed at line $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)"
     if ($process) { $process.Refresh(); Write-Host "Window title: $($process.MainWindowTitle)" }

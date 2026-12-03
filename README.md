@@ -46,12 +46,12 @@ The designer reads the fixed-key compressed `Contents` format used by the sample
 
 In Visual Studio, drag a movable control on the page to reposition it within its section. Press Escape to cancel a drag. Right-click an object on the page or in the outline and choose **Properties** to edit its text, font or exact coordinates. A shape spanning multiple sections moves horizontally. The geometry editor supports compact native positions and shape endpoints up to 32,767 twips (about 22.8 inches).
 
-To add a control, choose **Text**, **Line** or **Box** on the report controls toolbar, then click its position in a writable section. With the keyboard, select a section or object in the outline, choose the tool, then press Enter to place it at the section origin. The new control is selected. Use **Properties** to change its size and **Ctrl+S** to save. These operations also work inside a supported embedded subreport.
+To add a control, choose **Text**, **Line**, **Box** or **Database field** on the report controls toolbar. For a database field, choose the table-qualified column from the picker. Click a writable section to place the control. With the keyboard, select a section or object in the outline, choose the tool, then press Enter to place it at the section origin. The new control is selected. Use **Properties** to change its size and **Ctrl+S** to save. These operations also work inside a supported embedded subreport.
 
 | Control | Designer operations |
 | --- | --- |
 | Text and field headings | Edit a single static text run, move or resize the control, and inspect a heading’s linked field. |
-| Fields | Inspect the reference, move or resize the control, and switch a database field to a compatible placed field in the same report. |
+| Fields | Place a scalar database field from the current report or subreport. The picker reads its saved schema offline and includes previously unused columns when their native storage type is known. Inspect, move, resize or rebind a placed field to a compatible existing placement. |
 | Lines and boxes | Change the stored position and size in twips (1,440 per inch). For a shape spanning sections, the designer draws the whole shape and allows horizontal changes while preserving its endpoints in both sections. |
 | Cross-tabs | Inspect row groups, column groups, summaries and individual cells. Edit static cell captions, grid lines and grand-total settings. |
 | Embedded subreports | Select a placement and choose **Open subreport**, or use the report selector. Edit the embedded design and save the parent file. The inspector lists parent-field links. |
