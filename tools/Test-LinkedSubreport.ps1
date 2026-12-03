@@ -29,6 +29,7 @@ function Test-LinkedSubreport([string]$template, [string]$dataFile) {
     Wait-For { Find-Label 'Order lines' } 'saved heading in the second placement' | Out-Null
 
     Invoke-EditorButton 'RptStudioPrintPreview'
+    Wait-For { (Editor-Control 'RptStudioPrintPosition').Current.Name -match '^Page 1 of \d+$' } 'initial linked-subreport preview' | Out-Null
     (Editor-Control 'RptStudioPrintData').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
     Set-EditorValue 'RptStudioPrintInput' (Get-Content $dataFile -Raw)
     Invoke-EditorButton 'RptStudioPrintApply'
