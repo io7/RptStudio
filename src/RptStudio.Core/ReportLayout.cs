@@ -208,6 +208,6 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
         {
             Id = c?.Id ?? "", GridId = c?.GridId, Binding = c?.Reference, Font = c?.UniformFont, Endpoint = c?.Endpoint,
             WholePointFont = c?.Fonts.Any(font => !font.HasTwips) == true,
-            CanSetBounds = c is not null && c.Kind != "Cross-tab" && c.GridId is null
+            CanSetBounds = c is { HasWritableGeometry: true, GridId: null } && c.Kind != "Cross-tab"
         };
 }

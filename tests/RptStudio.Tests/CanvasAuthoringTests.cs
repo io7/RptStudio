@@ -1,4 +1,5 @@
 using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Parser.Chunks;
 using OpenMcdf;
 using RptStudio.Core;
 using RptStudio.VisualStudio;
@@ -41,7 +42,7 @@ public sealed class CanvasAuthoringTests
     [Fact]
     public void MovingAShapeKeepsItsSeparatelyStoredEndpointRepresentable()
     {
-        var drag = new CanvasMove(75, 30, 180, 30, 2000, 2000, false, (5, 65530));
+        var drag = new CanvasMove(75, 30, 180, 30, 2000, 2000, false, (5, short.MaxValue - 5));
         drag.Track(-50, 50, 4, 4);
         Assert.Equal((70, 35), (drag.Left, drag.Top));
     }
@@ -85,6 +86,32 @@ public sealed class CanvasAuthoringTests
         if (kind == "Text") { Assert.True(changed.Font!.Bold); Assert.Equal("Updated", changed.Text); }
         Assert.Equal(source, old.SaveDesign(new()));
         Assert.Equal(ReadStream(source, "Subdocument 7", "Contents"), ReadStream(file, "Subdocument 7", "Contents"));
+    }
+
+    [Fact]
+    public void NewDrawingsDeclareTheirShapeInTheBorderRecord()
+    {
+        foreach (string kind in new[] { "Line", "Box" })
+        {
+            var records = TslvReader.ReadAll(NativeControlWriter.Write(new("", 0, kind, kind + "1", new(30, 60, 360, 180))));
+            var format = records.Single(r => r.Tag == 237).ParseChildren().Single(r => r.Tag == 236).Data;
+            Assert.Equal(kind == "Box" ? 1 : 2, format[25]);
+            Assert.Equal(kind == "Box" ? new byte[] { 1, 1, 1, 1 } : new byte[] { 0, 0, 1, 0 }, format[..4]);
+        }
+    }
+
+    [Fact]
+    public void CompactCoordinatesCannotBeMistakenForWideValues()
+    {
+        var report = ReportDocument.Open(ControlTests.Fixture());
+        var valid = new NewControl("", 0, "Box", "AtLimit", new(short.MaxValue - 1, 0, 1, 30));
+        var revision = ReportDocument.Open(report.InsertControl(valid));
+        var box = revision.Layout.Sections[0].Objects.Single(o => o.Name == valid.Name);
+        Assert.Equal(valid.Bounds, box.Bounds);
+        var pastEnd = box.Bounds with { Left = short.MaxValue };
+        Assert.Throws<ArgumentException>(() => report.InsertControl(valid with { Bounds = pastEnd }));
+        Assert.Throws<ArgumentException>(() => revision.SaveDesign(new() { Bounds = { [box.Id] = pastEnd } }));
+        Assert.Throws<ArgumentException>(() => report.InsertControl(valid with { Kind = "Text", Bounds = pastEnd with { Top = 32768 } }));
     }
 
     [Fact]

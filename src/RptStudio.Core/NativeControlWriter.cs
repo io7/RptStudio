@@ -72,8 +72,9 @@ internal static class NativeControlWriter
     public static byte[] Write(NewControl control)
     {
         var b = control.Bounds;
-        if (b == null || b.Left is < 0 or > 65535 || b.Top is < 0 or > 65535
-            || b.Width is < 0 or > 65535 || b.Height is < 0 or > 65535 || b.Left + b.Width > 65535 || b.Top + b.Height > 65535
+        if (b == null || (uint)b.Left > short.MaxValue || (uint)b.Top > short.MaxValue
+            || (uint)b.Width > ushort.MaxValue || (uint)b.Height > ushort.MaxValue
+            || (control.Kind != "Text" && (b.Left + b.Width > short.MaxValue || b.Top + b.Height > short.MaxValue))
             || (control.Kind == "Line" ? b.Width == 0 && b.Height == 0 : b.Width == 0 || b.Height == 0))
             throw new ArgumentException("Choose a visible control within the native coordinate range.");
         bool text = control.Kind == "Text";
@@ -110,6 +111,8 @@ internal static class NativeControlWriter
             var border = Blank.Single(r => r.Tag == 237);
             var edges = border.ParseChildren()[0];
             edges.Data[2] = 1;
+            // The native border also identifies the drawing. A box wrapper alone prints as a line in some readers.
+            edges.Data[25] = (byte)(tag == 172 ? 1 : 2);
             if (tag == 172) edges.Data[0] = edges.Data[1] = edges.Data[3] = 1;
             result.Write(Frame(237, [..Frame(236, edges.Data), ..border.Data.AsSpan(8 + edges.Data.Length)]));
             result.Write(Frame(tag + 1, []));

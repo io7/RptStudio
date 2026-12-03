@@ -107,8 +107,8 @@ internal sealed partial class TemplateView
         while (names.Contains(kind + ordinal.ToString(CultureInfo.InvariantCulture))) ordinal++;
         int width = kind == "Text" ? 1440 : 720;
         int height = kind == "Text" ? 240 : kind == "Line" ? 0 : 360;
-        int left = (int)Math.Max(0, Math.Min(ushort.MaxValue - width, Math.Round(point.X * CanvasMove.TwipsPerDip)));
-        int top = (int)Math.Max(0, Math.Min(ushort.MaxValue - height, Math.Round(point.Y * CanvasMove.TwipsPerDip)));
+        int left = (int)Math.Max(0, Math.Min(short.MaxValue - (kind == "Text" ? 0 : width), Math.Round(point.X * CanvasMove.TwipsPerDip)));
+        int top = (int)Math.Max(0, Math.Min(short.MaxValue - (kind == "Text" ? 0 : height), Math.Round(point.Y * CanvasMove.TwipsPerDip)));
         selectTool.IsChecked = true;
         insertControl(new TemplateInsertion { Scope = ((TemplateSubreport)documents.SelectedItem).Id, Section = section,
             Kind = kind, Name = kind + ordinal.ToString(CultureInfo.InvariantCulture),

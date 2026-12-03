@@ -14,14 +14,14 @@ internal sealed class CanvasMove
     {
         Left = this.left = left;
         Top = this.top = top;
-        maxLeft = Math.Max(left, Math.Min(ushort.MaxValue, (int)(pageWidth * TwipsPerDip) - width));
-        maxTop = Math.Max(top, Math.Min(ushort.MaxValue, (int)(bandHeight * TwipsPerDip) - height));
+        maxLeft = Math.Max(left, Math.Min(short.MaxValue, (int)(pageWidth * TwipsPerDip) - width));
+        maxTop = Math.Max(top, Math.Min(short.MaxValue, (int)(bandHeight * TwipsPerDip) - height));
         if (endpoint is { } end)
         {
             minLeft = Math.Max(0, left - end.X);
             minTop = Math.Max(0, top - end.Y);
-            maxLeft = Math.Min(maxLeft, left + ushort.MaxValue - end.X);
-            maxTop = Math.Min(maxTop, top + ushort.MaxValue - end.Y);
+            maxLeft = Math.Min(maxLeft, left + short.MaxValue - end.X);
+            maxTop = Math.Min(maxTop, top + short.MaxValue - end.Y);
         }
         this.horizontalOnly = horizontalOnly;
     }

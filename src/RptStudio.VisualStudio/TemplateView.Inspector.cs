@@ -161,8 +161,9 @@ internal sealed partial class TemplateView
         var numbers = new int[4];
         for (int i = 0; i < numbers.Length; i++)
         {
-            if (int.TryParse(coordinates[i].Text, NumberStyles.None, CultureInfo.InvariantCulture, out numbers[i]) && numbers[i] <= 65535) continue;
-            description.Text = "Use whole twips between 0 and 65,535.";
+            int maximum = i < 2 ? short.MaxValue : ushort.MaxValue;
+            if (int.TryParse(coordinates[i].Text, NumberStyles.None, CultureInfo.InvariantCulture, out numbers[i]) && numbers[i] <= maximum) continue;
+            description.Text = $"Use whole twips between 0 and {maximum:N0}.";
             coordinates[i].Focus();
             return;
         }
@@ -172,9 +173,9 @@ internal sealed partial class TemplateView
     private void SetBounds(TemplateObject obj, TemplateBounds bounds)
     {
         if (readOnly || !obj.CanSetBounds || bounds.SameAs(Bounds(obj))) return;
-        if (obj.Endpoint?.At(obj.Bounds, bounds) is { } end && ((uint)end.X > ushort.MaxValue || (uint)end.Y > ushort.MaxValue))
+        if (obj.Endpoint?.At(obj.Bounds, bounds) is { } end && ((uint)end.X > short.MaxValue || (uint)end.Y > short.MaxValue))
         {
-            ShowError("The shape endpoint must stay between 0 and 65,535 twips.");
+            ShowError("The shape endpoint must stay between 0 and 32,767 twips.");
             return;
         }
         bool wasDirty = IsDirty;

@@ -44,7 +44,7 @@ Use **Open report…** to try your own file. **Layout preview** hides the design
 
 The designer reads the fixed-key compressed `Contents` format used by the sample. Select an object in the outline or on the page.
 
-In Visual Studio, drag a movable control on the page to reposition it within its section. Press Escape to cancel a drag. Right-click an object on the page or in the outline and choose **Properties** to edit its text, font or exact coordinates. A shape spanning multiple sections moves horizontally.
+In Visual Studio, drag a movable control on the page to reposition it within its section. Press Escape to cancel a drag. Right-click an object on the page or in the outline and choose **Properties** to edit its text, font or exact coordinates. A shape spanning multiple sections moves horizontally. The geometry editor supports compact native positions and shape endpoints up to 32,767 twips (about 22.8 inches).
 
 To add a control, choose **Text**, **Line** or **Box** on the report controls toolbar, then click its position in a writable section. With the keyboard, select a section or object in the outline, choose the tool, then press Enter to place it at the section origin. The new control is selected. Use **Properties** to change its size and **Ctrl+S** to save. These operations also work inside a supported embedded subreport.
 

@@ -35,6 +35,7 @@ internal sealed class ControlRecord
     public required int End { get; init; }
     private Location header, placement;
     private Location? shapeEnd, gridStyle, totalStyle;
+    public bool HasWritableGeometry => Kind is not ("Line" or "Box") || shapeEnd.HasValue;
     public bool Rising => (signedWidth < 0) != (signedHeight < 0);
     public ShapeEndpoint? Endpoint => shapeEnd.HasValue ? new(endX, endY, signedWidth < 0, signedHeight < 0) : null;
     public bool SupportsGridOptions => gridStyle.HasValue && totalStyle.HasValue;
@@ -88,6 +89,8 @@ internal sealed class ControlRecord
             // Record order survives value edits and the addition of recognizers for other kinds.
             string id = scope + ":" + i.ToString(System.Globalization.CultureInfo.InvariantCulture);
             var place = chunks[i + 1];
+            // A high bit introduces a four-byte coordinate. The in-place geometry writer handles compact pairs only.
+            if (place.Data[0] >= 0x80 || place.Data[2] >= 0x80) continue;
             int width = info.ReadInt32BE(0), height = info.ReadInt32BE(4);
             if (width == int.MinValue || height == int.MinValue) continue;
             var binding = kind == "Field" ? inner.ReadMutf8String(afterHeader, out _) : null;
@@ -145,7 +148,8 @@ internal sealed class ControlRecord
                     record.Fonts.Add(font);
                 }
             }
-            if (kind is "Line" or "Box" && inner.Data.Length >= afterHeader + 8)
+            if (kind is "Line" or "Box" && inner.Data.Length >= afterHeader + 8 &&
+                inner.Data[afterHeader + 2] < 0x80 && inner.Data[afterHeader + 4] < 0x80)
             {
                 record.shapeEnd = new(location.Offset + afterHeader + 2, location.Mask);
                 record.endX = BinaryPrimitives.ReadUInt16BigEndian(inner.Data.AsSpan(afterHeader + 2));
@@ -202,9 +206,9 @@ internal sealed class ControlRecord
 
     public void SetBounds(byte[] payload, ObjectBounds value)
     {
-        if (value.Left is < 0 or > 65535 || value.Top is < 0 or > 65535 ||
-            value.Width is < 0 or > 65535 || value.Height is < 0 or > 65535)
-            throw new ArgumentException("Positions and sizes must be between 0 and 65,535 twips.");
+        if ((uint)value.Left > short.MaxValue || (uint)value.Top > short.MaxValue ||
+            (uint)value.Width > ushort.MaxValue || (uint)value.Height > ushort.MaxValue)
+            throw new ArgumentException("Use positions up to 32,767 twips and sizes up to 65,535 twips.");
         int dx = signedWidth < 0 ? -value.Width : value.Width;
         int dy = signedHeight < 0 ? -value.Height : value.Height;
         Span<byte> sizes = stackalloc byte[8];
@@ -219,7 +223,7 @@ internal sealed class ControlRecord
 
     private static void PutPair(byte[] payload, Location loc, int x, int y)
     {
-        if (x is < 0 or > 65535 || y is < 0 or > 65535) throw new ArgumentException("The shape endpoint falls outside the section.");
+        if ((uint)x > short.MaxValue || (uint)y > short.MaxValue) throw new ArgumentException("The shape endpoint must be between 0 and 32,767 twips.");
         Span<byte> pair = stackalloc byte[4];
         BinaryPrimitives.WriteUInt16BigEndian(pair, (ushort)x);
         BinaryPrimitives.WriteUInt16BigEndian(pair[2..], (ushort)y);
