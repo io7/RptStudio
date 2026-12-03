@@ -80,6 +80,28 @@ test('hot-exit backup restores unsaved bytes and its original conflict check', a
   const stale=await Report.open(uri,copy);
   await assert.rejects(stale.save(uri,true),/changed on disk/);
 });
+
+test('group order edits survive backup and native save, and support undo back to the original file', async t => {
+  const {uri} = await fixture(t);
+  const original = await fs.readFile(path.resolve(__dirname, '../../../tests/fixtures/meridian/TransitTime.rpt'));
+  await fs.writeFile(uri.fsPath, original);
+  const doc = await Report.open(uri);
+  const group = doc.layout.groups.find(g => g.field === '@TransitDays');
+  assert.equal(group.order, 'Ascending');
+  const patch = {group:'groupOrders', id:group.id, value:'Descending'};
+  const edit = doc.change([patch], doc.epoch);
+  assert.throws(() => doc.change([{...patch, value:'Specified'}],doc.epoch), /Invalid report edit/);
+  const control = doc.layout.sections.flatMap(s=>s.objects).find(o=>o.id);
+  assert.throws(() => doc.change([{...patch, id:control.id}],doc.epoch), /Unknown report edit target/);
+  assert.throws(() => doc.change([{...patch, group:'labels'}],doc.epoch), /Unknown report edit target/);
+  assert.equal((await Report.open(uri, await doc.backup())).layout.groups[0].order, 'Descending');
+  edit.undo();
+  await doc.save(uri, true);
+  assert.deepEqual(await fs.readFile(uri.fsPath), original);
+  edit.redo();
+  await doc.save(uri, true);
+  assert.equal((await Report.open(uri)).layout.groups[0].order, 'Descending');
+});
 test('independent editors saving the same revision keep the winner and can recover the other edit', async t => {
   const {doc, uri} = await fixture(t);
   const documents = [doc, await Report.open(uri), await Report.open(uri)];

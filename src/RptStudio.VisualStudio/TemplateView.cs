@@ -85,7 +85,11 @@ internal sealed partial class TemplateView : UserControl
         outline.Children.Add(printButton);
         tree.BorderThickness = new Thickness(0);
         AutomationProperties.SetName(tree, "Report outline");
-        tree.SelectedItemChanged += (_, e) => Select((e.NewValue as TreeViewItem)?.Tag as TemplateObject);
+        tree.SelectedItemChanged += (_, e) =>
+        {
+            var tag = (e.NewValue as TreeViewItem)?.Tag;
+            Select(tag as TemplateObject, tag as TemplateGroup);
+        };
         outline.Children.Add(tree);
         grid.Children.Add(outline);
         var splitter = new GridSplitter { HorizontalAlignment = HorizontalAlignment.Stretch };
@@ -143,6 +147,8 @@ internal sealed partial class TemplateView : UserControl
     {
         string? previousScope = preserveSelection ? (documents.SelectedItem as TemplateSubreport)?.Id : null;
         string? previousControl = preserveSelection ? selected?.Id : null;
+        string? previousGroup = preserveSelection && insertedName == null ? selectedGroup?.Id : null;
+        if (!preserveSelection || insertedName != null) ClearGroupHistory();
         ClosePrintPreview();
         printButton.IsEnabled = layout.LegacyArchive == null;
         readOnly = isReadOnly;
@@ -157,7 +163,7 @@ internal sealed partial class TemplateView : UserControl
         updating = false;
         var objects = active.Layout.Sections.SelectMany(s => s.Objects);
         Render(active.Layout, insertedName == null ? objects.FirstOrDefault(o => o.Id == previousControl) :
-            objects.FirstOrDefault(o => o.Name == insertedName));
+            objects.FirstOrDefault(o => o.Name == insertedName), keepGroup: previousGroup);
         dirtyChanged(false);
     }
 
@@ -171,7 +177,7 @@ internal sealed partial class TemplateView : UserControl
     private string TextOf(TemplateObject obj) => edits.Labels.TryGetValue(obj.Id, out var t) ? t :
         edits.Bindings.TryGetValue(obj.Id, out var source) ? "{" + source + "}" : obj.Text;
 
-    private void Render(TemplateLayout layout, TemplateObject? keep = null, TemplateRow? row = null)
+    private void Render(TemplateLayout layout, TemplateObject? keep = null, TemplateRow? row = null, string? keepGroup = null)
     {
         EndCanvasMove();
         showingPreview = row != null;
@@ -181,7 +187,9 @@ internal sealed partial class TemplateView : UserControl
         fieldPicker.SelectedIndex = layout.DatabaseFields.Length > 0 ? 0 : -1;
         fieldTool.IsEnabled = layout.DatabaseFields.Length > 0;
         fieldTool.ToolTip = fieldTool.IsEnabled ? "Choose a database field and place it in a report section" : "This report has no supported scalar database fields";
+        if (keep == null && ReferenceEquals(current, layout)) keepGroup ??= selectedGroup?.Id;
         current = layout;
+        selectedGroup = null;
         selected = null;
         visuals.Clear();
         tree.Items.Clear();
@@ -230,6 +238,25 @@ internal sealed partial class TemplateView : UserControl
             starts[i+1] = starts[i] + (hidden ? 0 : bands[i].Height);
             paper.Children.Add(bands[i]);
         }
+        TreeViewItem? previousGroupNode = null;
+        foreach (var group in layout.Groups ?? Array.Empty<TemplateGroup>())
+        {
+            TreeViewItem node;
+            if (group.HeaderSection >= 0 && group.HeaderSection < nodes.Length && nodes[group.HeaderSection].Tag is int)
+            {
+                node = nodes[group.HeaderSection];
+                node.Header = layout.Sections[group.HeaderSection].Name + " · " + group.Field;
+            }
+            else
+            {
+                node = new TreeViewItem { Header = "Group by " + group.Field };
+                tree.Items.Add(node);
+            }
+            node.Tag = group;
+            node.ContextMenu = objectMenu;
+            AutomationProperties.SetAutomationId(node, "RptStudioGroup" + group.Id);
+            if (group.Id == keepGroup) previousGroupNode = node;
+        }
         var groups = new Dictionary<string, TreeViewItem>();
         for (int i = 0; i < bands.Length; i++)
         {
@@ -240,6 +267,11 @@ internal sealed partial class TemplateView : UserControl
                 AddObject(owner, bands, starts, i, obj, row?.Sections[i].Objects[j]);
                 if (obj.CrossTab != null) { groups[obj.Id] = visuals[obj].Node; visuals[obj].Node.IsExpanded = true; }
             }
+        }
+        if (previousGroupNode != null)
+        {
+            previousGroupNode.IsSelected = true;
+            return;
         }
         var first = keep ?? visuals.Keys.FirstOrDefault(o => o.Editable) ?? visuals.Keys.FirstOrDefault();
         if (first != null) visuals[first].Node.IsSelected = true;
@@ -369,7 +401,7 @@ internal sealed partial class TemplateView : UserControl
         (obj.Kind == "Text" || obj.Kind == "Field heading" || obj.Name.Length == 0) && !string.IsNullOrWhiteSpace(value) ? value :
         obj.Name.Length > 0 ? obj.Name : obj.Kind;
 
-    private void Select(TemplateObject? obj)
+    private void Select(TemplateObject? obj, TemplateGroup? group = null)
     {
         if (selected != null && visuals.TryGetValue(selected, out var previous))
         {
@@ -377,6 +409,7 @@ internal sealed partial class TemplateView : UserControl
             previous.Frame.BorderBrush = Brushes.SlateGray;
         }
         selected = obj;
+        selectedGroup = group;
         updating = true;
         label.IsUndoEnabled = false;
         label.IsReadOnly = obj == null || !obj.Editable || readOnly;
@@ -391,6 +424,7 @@ internal sealed partial class TemplateView : UserControl
             + (string.IsNullOrEmpty(obj.Detail) ? "" : "\n" + obj.Detail);
         if (!string.IsNullOrEmpty(obj?.SuppressFormula)) description.Text += "\nSuppress when " + obj!.SuppressFormula;
         UpdateInspector(obj);
+        ShowGroup(group);
         updating = false;
         if (obj != null)
         {
@@ -404,8 +438,10 @@ internal sealed partial class TemplateView : UserControl
     {
         if (updating || selected == null || label.IsReadOnly) return;
         var obj = selected;
+        if (label.Text == TextOf(obj)) return;
         bool wasDirty = IsDirty;
         if (!wasDirty && label.Text != obj.Text && !canEdit()) { Select(obj); return; }
+        ClearGroupHistory();
         if (label.Text == obj.Text) edits.Labels.Remove(obj.Id);
         else edits.Labels[obj.Id] = label.Text;
         visuals[obj].Text.Text = label.Text;
@@ -417,7 +453,7 @@ internal sealed partial class TemplateView : UserControl
     {
         readOnly = false;
         toolbar.IsEnabled = current.Sections.Any(s => s.CanInsert) && !showingPreview;
-        Select(selected);
+        Select(selected, selectedGroup);
     }
 
     public void ShowError(string message) { description.Text = message; properties.IsExpanded = true; }

@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.ComponentModel.Design;
 using System;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -29,6 +30,22 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
     {
         this.site = site;
         Content = surface = new TemplateView(QueryEdit, NotifyDirty, PreviewGridAsync, PreviewRowAsync, InsertControl, PrintAsync, () => moniker);
+    }
+
+    protected override void Initialize()
+    {
+        base.Initialize();
+        if (GetService(typeof(IMenuCommandService)) is not IMenuCommandService commands) return;
+        AddHistoryCommand(VSConstants.VSStd97CmdID.Undo, false);
+        AddHistoryCommand(VSConstants.VSStd97CmdID.Redo, true);
+
+        void AddHistoryCommand(VSConstants.VSStd97CmdID id, bool redo)
+        {
+            var command = new OleMenuCommand((_, _) => surface.StepGroupOrder(redo),
+                new CommandID(VSConstants.GUID_VSStandardCommandSet97, (int)id));
+            command.BeforeQueryStatus += (_, _) => command.Supported = command.Enabled = surface.CanStepGroupOrder(redo);
+            commands.AddCommand(command);
+        }
     }
 
     private Task<byte[]> PreviewBytesAsync()

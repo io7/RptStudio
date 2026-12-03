@@ -96,6 +96,13 @@ function createAuthoringCanvas({boundsOf, select, move, insert, properties}) {
     menu.style.top = Math.max(0, Math.min(y, innerHeight - menu.offsetHeight)) + 'px';
     propertyButton.focus();
   }
+  function bindProperties(node, obj, index) {
+    node.addEventListener('focus', () => { selectedBand = index; });
+    node.oncontextmenu = event => showProperties(event, obj, node, index);
+    node.addEventListener('keydown', event => {
+      if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) showProperties(event, obj, node, index);
+    });
+  }
   propertyButton.onclick = () => {
     const obj = context?.obj;
     hideMenu();
@@ -128,6 +135,7 @@ function createAuthoringCanvas({boundsOf, select, move, insert, properties}) {
   }
 
   return {
+    group(node, group) { bindProperties(node, group, group.headerSection); },
     reset(current, id, preview) {
       endDrag(); hideMenu();
       if (layout !== current || scope !== id) selectedBand = 0;
@@ -158,13 +166,7 @@ function createAuthoringCanvas({boundsOf, select, move, insert, properties}) {
     },
     object(item, outline, obj, band, index) {
       if (tools.hidden) return;
-      for (const node of [item, outline]) {
-        node.addEventListener('focus', () => { selectedBand = index; });
-        node.oncontextmenu = event => showProperties(event, obj, node, index);
-        node.addEventListener('keydown', event => {
-          if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) showProperties(event, obj, node, index);
-        });
-      }
+      for (const node of [item, outline]) bindProperties(node, obj, index);
       if (!obj.canSetBounds) return;
       item.addEventListener('pointerdown', event => {
         if (!event.isPrimary || event.button !== 0 || tool !== 'Select') return;

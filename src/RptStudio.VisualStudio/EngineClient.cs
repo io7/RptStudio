@@ -136,7 +136,18 @@ internal sealed class TemplateLayout
     [DataMember] public TemplateSubreport[] Subreports { get; set; } = Array.Empty<TemplateSubreport>();
     [DataMember] public int WidthTwips { get; set; }
     [DataMember] public Dictionary<string, TemplatePicture> Pictures { get; set; } = new();
+    [DataMember] public TemplateGroup[] Groups { get; set; } = Array.Empty<TemplateGroup>();
     [DataMember] public TemplateSection[] Sections { get; set; } = Array.Empty<TemplateSection>();
+}
+
+[DataContract]
+internal sealed class TemplateGroup
+{
+    [DataMember] public string Id { get; set; } = "";
+    [DataMember] public string Field { get; set; } = "";
+    [DataMember] public string Order { get; set; } = "";
+    [DataMember] public bool CanEditOrder { get; set; }
+    [DataMember] public int HeaderSection { get; set; }
 }
 
 [DataContract]
@@ -289,7 +300,8 @@ internal sealed class TemplateChanges
     [DataMember] public Dictionary<string, TemplateBounds> Bounds { get; } = new(StringComparer.Ordinal);
     [DataMember] public Dictionary<string, GridSettings> Grids { get; } = new(StringComparer.Ordinal);
     [DataMember] public Dictionary<string, TemplateFont> Fonts { get; } = new(StringComparer.Ordinal);
-    public int Count => Bindings.Count + Labels.Count + Bounds.Count + Grids.Count + Fonts.Count;
+    [DataMember] public Dictionary<string, string> GroupOrders { get; } = new(StringComparer.Ordinal);
+    public int Count => Bindings.Count + Labels.Count + Bounds.Count + Grids.Count + Fonts.Count + GroupOrders.Count;
 }
 
 [DataContract]

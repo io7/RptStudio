@@ -13,6 +13,7 @@ internal sealed class ReportDefinitionPart
     public required List<ControlRecord> Controls { get; init; }
     public required Dictionary<int, NativeSection> WritableSections { get; init; }
     public required NativeDatabaseFields DatabaseFields { get; init; }
+    public Dictionary<string, NativeGroupOrder> GroupOrders { get; } = [];
     public Dictionary<int, ReportDefinitionPart> Children { get; } = [];
     public Dictionary<int, PictureResource> Pictures { get; } = [];
 
@@ -63,9 +64,10 @@ internal sealed class ReportDefinitionPart
 
     public byte[] EncodeChanges(IReadOnlyDictionary<ControlRecord, ObjectBounds> bounds,
         IReadOnlyDictionary<ControlRecord, string> labels, IReadOnlyDictionary<ControlRecord, CrossTabOptions> grids, Dictionary<ControlRecord, string> bindings,
-        Dictionary<ControlRecord, ReportFont> fonts)
+        Dictionary<ControlRecord, ReportFont> fonts, Dictionary<NativeGroupOrder, string> orders)
     {
         byte[] bytes = (byte[])Payload.Clone();
+        foreach (var (group, order) in orders) group.Write(bytes, order);
         foreach (var (control, box) in bounds) control.SetBounds(bytes, box);
         foreach (var (control, options) in grids) control.SetGrid(bytes, options);
         using var updated = new MemoryStream();
@@ -115,9 +117,10 @@ internal sealed class ReportDefinitionPart
         var grids = Controls.Where(c => edits.Grids.ContainsKey(c.Id)).ToDictionary(c => c, c => edits.Grids[c.Id]);
         var bindings = Controls.Where(c => edits.Bindings.ContainsKey(c.Id)).ToDictionary(c => c, c => edits.Bindings[c.Id]);
         var fonts = Controls.Where(c => edits.Fonts.ContainsKey(c.Id)).ToDictionary(c => c, c => edits.Fonts[c.Id]);
-        if (bindings.Count > 0 || moves.Count > 0 || texts.Count > 0 || grids.Count > 0 || fonts.Count > 0)
+        var orders = GroupOrders.Where(p => edits.GroupOrders.ContainsKey(p.Key)).ToDictionary(p => p.Value, p => edits.GroupOrders[p.Key]);
+        if (bindings.Count > 0 || moves.Count > 0 || texts.Count > 0 || grids.Count > 0 || fonts.Count > 0 || orders.Count > 0)
         {
-            var bytes = EncodeChanges(moves, texts, grids, bindings, fonts);
+            var bytes = EncodeChanges(moves, texts, grids, bindings, fonts, orders);
             using var target = storage.OpenStream("Contents");
             target.SetLength(bytes.Length);
             target.Position = 0;
