@@ -186,6 +186,7 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
     public int OnRegisterDocData(uint docCookie, IVsHierarchy hierarchy, uint item) { cookie = docCookie; return VSConstants.S_OK; }
     public int RenameDocData(uint flags, IVsHierarchy hierarchy, uint item, string newName)
     {
+        ThreadHelper.ThrowIfNotOnUIThread();
         return RunOperation(() =>
         {
             string path = Path.GetFullPath(newName);
