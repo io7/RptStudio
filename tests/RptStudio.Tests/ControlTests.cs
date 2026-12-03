@@ -205,7 +205,8 @@ public sealed partial class ControlTests
         {
             using var contents = root.OpenStream("Contents");
             var envelope = new byte[(int)contents.Length]; contents.ReadExactly(envelope);
-            var payload = ContentsCodec.Decode(envelope);
+            var original = ContentsCodec.Decode(envelope);
+            var payload = WithCurrencyFormat(original, "kr ", position: 0, negative: 1);
             var records = TslvReader.ReadAll(payload);
             var section = records.First(r => r.Tag == 141);
             int countAt = section.StreamOffset + 8 + 8 + 6;
@@ -235,7 +236,8 @@ public sealed partial class ControlTests
             contents.SetLength(encoded.Length); contents.Position=0; contents.Write(encoded);
             var child=root.CreateStorage("Subdocument 7");
             child.CreationTime = child.ModifiedTime = DateTime.FromFileTimeUtc(0);
-            using (var childContents=child.CreateStream("Contents")) childContents.Write(envelope);
+            using (var childContents=child.CreateStream("Contents"))
+                childContents.Write(ContentsCodec.Encode(WithCurrencyFormat(original, "$", position: 1, negative: 3), envelope));
             using var opaque=child.CreateStream("Opaque"); opaque.WriteByte(123);
         }
         return file.ToArray();

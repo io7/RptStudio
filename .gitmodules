@@ -1,0 +1,3 @@
+[submodule "vendor/majorsilence.crystal"]
+	path = vendor/majorsilence.crystal
+	url = https://github.com/majorsilence/majorsilence.crystal.git

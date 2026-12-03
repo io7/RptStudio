@@ -29,6 +29,7 @@ function Test-PrintPreview([string]$template, [string]$dataFile) {
     $last = Current-PageText
     if ($last -notmatch '1,075' -or $last -notmatch 'Mainville') { throw 'Missing child or main values on the final page.' }
     if (($pageText -join ' ') -notmatch 'Dispatch\s+preview') { throw 'The printed report did not include the pending heading edit.' }
+    if ($pageText[0] -notmatch '\(\$84\)' -or $last -notmatch 'kr\s*-42') { throw 'The main or subreport credit amount uses the wrong sign position.' }
     Invoke-EditorButton 'RptStudioPrintSave'
     # The Windows file picker is an owned window. Its UI Automation parent varies between VS shells.
     $dialog = Wait-For {
@@ -37,7 +38,22 @@ function Test-PrintPreview([string]$template, [string]$dataFile) {
     } 'PDF save dialog'
     if (![RptStudioTestAutomation]::AcceptFileDialog($dialog)) { throw 'Could not confirm the default PDF destination.' }
     Wait-For { (Test-Path $pdf) -and (Get-Item $pdf).Length -gt 1000 } 'printed PDF on disk' | Out-Null
-    if ([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($pdf),0,5) -cne '%PDF-') { throw 'Export did not create a PDF.' }
+    $pdfBytes = [IO.File]::ReadAllBytes($pdf)
+    if ([Text.Encoding]::ASCII.GetString($pdfBytes,0,5) -cne '%PDF-') { throw 'Export did not create a PDF.' }
+    foreach ($number in @(1, $count)) {
+        $json = [Text.Encoding]::UTF8.GetBytes($number.ToString([Globalization.CultureInfo]::InvariantCulture))
+        $request = Join-Path $temp 'exported-page.bin'
+        $packet = [IO.File]::Create($request)
+        try {
+            $packet.Write([BitConverter]::GetBytes($json.Length),0,4)
+            $packet.Write($json,0,$json.Length)
+            $packet.Write($pdfBytes,0,$pdfBytes.Length)
+        } finally { $packet.Dispose() }
+        $exported = Invoke-FileReader 'print-page' $request
+        if (($exported.Text -replace '\r\n', "`n") -cne ($pageText[$number-1] -replace '\r\n', "`n")) {
+            throw "The exported PDF differs from preview on page $number."
+        }
+    }
     Invoke-EditorButton 'RptStudioPrintPrevious'
     Wait-For { (Editor-Control 'RptStudioPrintPosition').Current.Name -eq "Page $($count-1) of $count" } 'previous printed page' | Out-Null
     Invoke-EditorButton 'RptStudioPrintClose'
@@ -47,8 +63,16 @@ function Test-PrintPreview([string]$template, [string]$dataFile) {
     Close-Report $printedDesign
     Open-Report $printedDesign -Designer
     if ((Read-Report $printedDesign).Sections.Objects.Text -notcontains 'Dispatch preview') { throw 'Native print gallery lost its edited heading.' }
+    Invoke-EditorButton 'RptStudioPrintPreview'
+    Wait-For { (Editor-Control 'RptStudioPrintPosition').Current.Name -match '^Page 1 of' } 'reopened preview' | Out-Null
+    (Editor-Control 'RptStudioPrintData').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    Set-EditorValue 'RptStudioPrintInput' (Get-Content $dataFile -Raw)
+    Invoke-EditorButton 'RptStudioPrintApply'
+    (Editor-Control 'RptStudioPrintTextSection').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    Wait-For { (Current-PageText) -match '\(\$84\)' } 'reopened subreport credit amount' | Out-Null
+    Invoke-EditorButton 'RptStudioPrintClose'
     Close-Report $printedDesign
-    Write-Host 'Verified native edits, paginated main and subreport rows, PDF export and reopen in installed Visual Studio.'
+    Write-Host 'Verified native edits, main and subreport credit signs, exported PDF page text and reopen in installed Visual Studio.'
 }
 
 function Test-LinkedPrint([string]$template, [string]$dataFile) {

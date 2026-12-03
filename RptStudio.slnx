@@ -1,4 +1,5 @@
 <Solution>
+  <Project Path="src/Majorsilence.Crystal.Parser/Majorsilence.Crystal.Parser.csproj" />
   <Project Path="src/RptStudio.Core/RptStudio.Core.csproj" />
   <Project Path="src/RptStudio.EditorHost/RptStudio.EditorHost.csproj" />
   <Project Path="src/RptStudio.Printing/RptStudio.Printing.csproj" />

@@ -1,8 +1,8 @@
 {
-  "rows": [{"CustomerID": 7, "CustomerName": "Main dispatch", "CustomerCity": "Mainville"}],
+  "rows": [{"CustomerID": -42, "CustomerName": "Main dispatch", "CustomerCity": "Mainville"}],
   "subreports": {
     "Subreport1": [
-      {"CustomerID":1001}, {"CustomerID":1002}, {"CustomerID":1003}, {"CustomerID":1004}, {"CustomerID":1005},
+      {"CustomerID":1001}, {"CustomerID":-84}, {"CustomerID":1003}, {"CustomerID":1004}, {"CustomerID":1005},
       {"CustomerID":1006}, {"CustomerID":1007}, {"CustomerID":1008}, {"CustomerID":1009}, {"CustomerID":1010},
       {"CustomerID":1011}, {"CustomerID":1012}, {"CustomerID":1013}, {"CustomerID":1014}, {"CustomerID":1015},
       {"CustomerID":1016}, {"CustomerID":1017}, {"CustomerID":1018}, {"CustomerID":1019}, {"CustomerID":1020},

@@ -29,9 +29,11 @@ public sealed class PrintPreviewTests
         Assert.Equal(pdf.NumberOfPages, first.Count);
         Assert.Equal(pdf.NumberOfPages, last.Number);
         Assert.Contains("1,001", first.Text);
+        Assert.Contains("($84)", first.Text);
         Assert.DoesNotContain("1,075", first.Text);
         Assert.Contains("1,075", last.Text);
         Assert.Contains("Mainville", last.Text);
+        Assert.Matches(@"kr\s*-42", last.Text);
         Assert.Contains("Preview dispatch", string.Join(" ",pdf.GetPages().SelectMany(p => p.GetWords()).Select(w => w.Text)));
         Assert.DoesNotContain("Preview dispatch", design.Layout.Sections.SelectMany(s => s.Objects).Select(o => o.Text));
         using var picture = SKBitmap.Decode(first.Image);

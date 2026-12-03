@@ -218,11 +218,15 @@ EndGlobal
         if ($bytes.Length -lt 8 -or [BitConverter]::ToString($bytes, 0, 8) -ne 'D0-CF-11-E0-A1-B1-1A-E1') {
             throw "Unexpected compound file header after saving $($bytes.Length) bytes: $([BitConverter]::ToString($bytes,0,[Math]::Min(8,$bytes.Length)))"
         }
+        Invoke-FileReader 'inspect' $path
+    }
+    function Invoke-FileReader([ValidateSet('inspect','print-page')][string]$command, [string]$path) {
         # Give the worker the file as its native stdin handle. Windows PowerShell's
         # text writer can emit an encoding preamble when it opens a redirected pipe.
         $start = New-Object Diagnostics.ProcessStartInfo
         $start.FileName = $env:ComSpec
-        $start.Arguments = '/d /s /c ""%RPTSTUDIO_TEST_ENGINE%" inspect < "%RPTSTUDIO_TEST_FILE%""'
+        $start.Arguments = '/d /s /c ""%RPTSTUDIO_TEST_ENGINE%" %RPTSTUDIO_TEST_COMMAND% < "%RPTSTUDIO_TEST_FILE%""'
+        $start.EnvironmentVariables['RPTSTUDIO_TEST_COMMAND'] = $command
         $start.EnvironmentVariables['RPTSTUDIO_TEST_ENGINE'] = $engine
         $start.EnvironmentVariables['RPTSTUDIO_TEST_FILE'] = $path
         $start.UseShellExecute = $false

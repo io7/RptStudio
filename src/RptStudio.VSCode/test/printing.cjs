@@ -49,6 +49,8 @@ async function testPrinting({page, openFile, closeFile, saveFile}, original, inp
   const printed = [];
   for (let p=1;p<=count;p++) printed.push((await run('print-page',pdf,p)).text);
   assert.match(printed.join('\n'), /Dispatch\s+preview/);
+  assert.match(printed[0], /\(\$84\)/);
+  assert.match(printed.at(-1), /kr\s*-42/);
   await preview.getByRole('button',{name:'Previous page'}).click();
   await until(async()=>await position.textContent()==='Page '+(count-1)+' of '+count,'Previous page did not navigate');
   await preview.getByRole('button',{name:'Return to design'}).press('Enter');
@@ -58,7 +60,14 @@ async function testPrinting({page, openFile, closeFile, saveFile}, original, inp
   await closeFile(file); view = await openFile(file);
   const disk = await run('inspect', await fs.readFile(file));
   assert.ok(disk.sections.flatMap(s=>s.objects).some(o=>o.text==='Dispatch preview'));
-  console.log('Installed VS Code paginated subreport data, showed and exported the same PDF, then saved and reopened the native design.');
+  await view.getByRole('button',{name:'Print preview',exact:true}).click();
+  const reopened = view.getByRole('dialog',{name:'Print preview'});
+  await reopened.getByText('Preview data',{exact:true}).click();
+  await reopened.getByLabel('JSON preview data').fill(await fs.readFile(input,'utf8'));
+  await reopened.getByRole('button',{name:'Apply data'}).click();
+  await until(async()=>/\(\$84\)/.test(await reopened.locator('pre').textContent()),'Reopened subreport lost its currency format');
+  await reopened.getByRole('button',{name:'Return to design'}).press('Enter');
+  console.log('Installed VS Code preserved main and subreport credit signs in preview, the exported PDF and a native save and reopen.');
 }
 async function testLinkedPrinting({openFile,closeFile,saveFile}, original, input) {
   const file = path.join(path.dirname(original), 'Linked catalog.rpt');
