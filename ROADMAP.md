@@ -1,12 +1,10 @@
 # RptStudio compatibility roadmap
 
-RptStudio aims to give an existing Crystal Reports user a familiar, MIT-licensed designer powered by .NET 10. A user should be able to open a legacy template in its original version, edit controls and formulas, and print the same values in the same positions. An upgrade should be an explicit choice.
+An existing Crystal Reports user should be able to edit an invoice in Visual Studio on Windows, continue in VS Code, and print the same pages as Crystal Reports. The MIT-licensed .NET 10 engine must preserve the source format on ordinary saves. An upgrade writes a separate copy at the user's request.
 
-The first milestone is to edit an invoice in Visual Studio on Windows, continue in VS Code and reopen the result in Visual Studio. Its main report and subreport must retain their edits. The invoice must show the right fields for each record.
+## Architecture review, 3 December 2026
 
-## Starting point
-
-This plan uses the code reviewed on 2 December 2026. The implementation is in [PR #5](https://github.com/io7/RptStudio/pull/5) at [4f641ed](https://github.com/io7/RptStudio/tree/4f641ede44cf48fd709b2202d757b3fd481ffa73).
+The release branch at `4d63766` includes canvas authoring in both editors, scoped native writes and coordinated saves. PR #13 adds stored cross-tab display formats. The tested head of PR #14 includes #13, printed pages and PDF export, joined table data for main reports and subreports, and saved date and numeric ranges. Agy and Claude reviewed that combined revision. [Release baseline](https://github.com/io7/RptStudio/tree/4d63766843875ec0ee4e9f0617ae1e2d1cbe97ea) · [PR #13](https://github.com/io7/RptStudio/pull/13) · [Combined revision of PR #14](https://github.com/io7/RptStudio/tree/9a630b433c27f2940b4284573304aa8a9dd0904a)
 
 | Area | What the reviewed code can do |
 | --- | --- |
@@ -15,42 +13,53 @@ This plan uses the code reviewed on 2 December 2026. The implementation is in [P
 | Data-bound controls | Preview one cross-tab measure at a time. Read chart families and map bindings, edit their titles and display cached pictures. |
 | Legacy archives | Inspect declared object classes in recognized pre-Unicode archives, including tested Crystal 8.5 files. Save a byte-identical copy. |
 
-## What belongs in the engine
+Two earlier failures now have regression tests. Concurrent saves to the same path and revision have one winner. A row can contain a field called `PageNumber`, while the bare page-number special requires print context. On private Windows QA, Visual Studio reopened an invoice saved by VS Code and displayed its four credit amounts. SAP opening and re-saving these native edits remains a separate compatibility check. [Save tests](tests/RptStudio.Tests/EditorFileTests.cs) · [Formula context tests](tests/RptStudio.Tests/FormulaAndFontTests.cs)
 
-Keep the original file and its native records in the .NET 10 core. `ReportDocument.SaveDesign` already applies scoped edits to the stored design. A control ID belongs to one report revision and subreport path. Show which operations a file supports, why a placement is read-only, and which versions the writer can produce.
+## Architecture decisions
 
-Derive preview results from the design. The .NET engine should supply typed fields and parameters, bind subreport links and schedule evaluation as it reads, groups and paginates records. The existing Rust/WASM interpreter should evaluate Crystal and Basic expressions with the supplied context and its existing execution limits. A field called `PageNumber` is valid row data. Only the pagination engine can supply the `PageNumber` special. SAP documents when grouping, summaries and print-time values become available. [Evaluation time functions](https://help.sap.com/docs/SAP_CRYSTAL_REPORTS/dfc124becfa845ffa91b1e717b20e3ec/474ab1d26e041014910aba7db0e91070.html) · [Report processing, pass 1](https://help.sap.com/docs/SAP_CRYSTAL_REPORTS/dfc124becfa845ffa91b1e717b20e3ec/4775cbb16e041014910aba7db0e91070.html)
+| Boundary | Decision |
+| --- | --- |
+| Native files | `ReportDocument` owns the original compound file. `SaveDesign` and `InsertControl` change known native records in a particular main report or subreport. Keep unknown records and streams. Report each file's supported edits and read-only reasons. |
+| Editors | Keep the .NET Framework 4.8 WPF adapter in Visual Studio and the VS Code custom editor. Both package the .NET 10 worker. The host owns gestures, undo, recovery and file dialogs. The worker owns edit validation and file semantics. Keep one process per command until measurements on real reports justify a longer-lived worker. |
+| Evaluation | The row preview uses the Rust/WASM interpreter. The grid preview aggregates supplied rows in C#. Printing translates a report to RDL. Give these paths the same typed field bindings, parameters and report date. Evaluate each formula when its record, group or page context exists. Keep the existing input and execution limits. [SAP evaluation times](https://help.sap.com/docs/SAP_CRYSTAL_REPORTS/dfc124becfa845ffa91b1e717b20e3ec/474ab1d26e041014910aba7db0e91070.html) |
+| Printing | Keep Majorsilence behind the print adapter for offline pagination and PDF export. PR #14 builds the pinned parser with its currency-sign correction and uses print engine 0.5.0. Retain the MIT notices. Use its SAP reference pages to isolate a specific rendering error before changing pagination. [Pinned parser](https://github.com/majorsilence/majorsilence.crystal/commit/17e8f0bb98f06654532804305aec53a907063e76) · [Reference pages](https://github.com/majorsilence/majorsilence.crystal/tree/v0.5.0/tests/reference-renders) |
 
-Visual Studio loads a .NET Framework 4.8 WPF extension. It calls the same .NET 10 engine as VS Code through the editor host. The browser calls the core over local HTTP. Keep undo, recovery and file dialogs in the editor that owns them. Measure preview time on a real report before adding a persistent engine process.
+## Next milestones
 
-## Edit and reopen the first invoice
+### 1. Make every reported save trustworthy
 
-Use a private invoice locally and a separately authored fictional invoice in public CI. Give the public file a parent and child with a same-named control, a stored suppression rule and an opaque embedded object.
+The review reproduced a silent save failure. The old worker accepted an unknown property and returned the original report. A structural edit could also change the meaning of a control ID between selection and save.
 
-1. Open the invoice in Visual Studio. Save an unedited copy and compare its bytes with the original.
-2. Change a parent font and save. Open that file in VS Code, edit the child label, save and close. Reopen it in Visual Studio. Verify both edits in their own scopes, the source format and the contents of every untouched compound-file stream.
-3. Preview two synthetic rows with different reference values. Check the field's visibility and the surrounding text positions in both editors. Open the edited file in an independent reader. Compare the invoice with a reference page at the same paper size and with the same fonts.
-4. Open the same file in two independent editor sessions. Save different edits from the same revision concurrently. Exactly one save must succeed. The other editor must report a conflict, retain its edits for **Save As**, and leave the winning file intact. Exercise two VS Code sessions and a Visual Studio/VS Code pair on Windows.
-5. Give a row a column called `PageNumber`. An explicit field reference must read that column. The bare `PageNumber` expression must report missing print context in row preview. Reopen the report and repeat the check.
+- PR #16 binds each native edit to the inspected report revision. The worker rejects unknown properties, unsupported versions and stale selections. The Windows writer keeps a recovery copy of the original during replacement. All 15 private templates retained their original bytes on an empty save. Edited copies reopened with the expected labels in 14 main reports and 10 embedded reports. An independent Rust reader also decoded the revised heading in a public sample. [Native save PR](https://github.com/io7/RptStudio/pull/16)
+- Both installed Windows editors opened the same public report. Visual Studio saved its heading first. VS Code refused to overwrite it, kept its pending heading and saved that heading in a separate native copy. Focused tests cover competing saves from the same revision, rejected placements and alternate paths through a directory junction.
+- Carry the same copy through Visual Studio, VS Code and a licensed SAP designer. Change a parent font and a child label with the same control name as a parent label. Check the scoped edits, stored format and untouched streams. Record the SAP version, any expected version-upgrade prompt, whether it requested repair, and the values and positions after SAP re-saves a copy. Repeat for a field rebind and an insertion. Mark each operation **SAP-verified** only after that round trip. Other development can proceed while vendor verification is pending.
 
-Fix concurrent saves first. In a local Linux test at the reviewed revision, both VS Code documents reported success in four of six simultaneous saves to the same file. Next, keep print-time values separate from row values. The WASM interpreter accepted a row value as the page number. Then run the full invoice check in both installed editors.
+Alongside the save work, test the existing print adapter with two parents and two placements of one child. Give each placement a different key, and include a parent with no matching child rows. Capture which rows and totals each placement prints before changing subreport binding.
 
-## Work after the first invoice
+### 2. Calculate invoice-aging buckets from raw rows
 
-| Milestone | Implementation | Acceptance test |
-| --- | --- | --- |
-| Conditional formatting | Add a formula editor for suppression on objects and sections, then for font and color properties. Preserve the native dialect and mixed text runs. | Author a rule in each dialect. Reopen it in the other editor. Exercise both branches, an invalid formula and a missing input. Check the saved bytes outside the edited property. |
-| Groups and linked subreports | Build record selection, sorting, groups and summaries over local typed rows. Pass parameters from each parent placement to its child. Add report variables and running totals in verified evaluation order. | Use two groups and two placements of the same child with different parameters. Assert the detail order, child values, group totals and final total. Repeat the preview to catch state carried over from the previous run. |
-| Saved data and refresh | Let users preview a stored result set offline, then refresh it with a chosen data source and parameter values. Feed both sources through the same record evaluation. | Open a public fixture offline. Refresh it from a local test database with a parameter that selects different rows. Verify the new rows and totals. Cancel a second refresh and retain the last complete preview. |
-| Pages and print output | Derive pages from band sizes, fonts, growth, suppression and page breaks. Resolve print-time formulas and page totals from that result. Use the same page layout for the viewers and print output. | Test a zero-row report and a two-page invoice with a growing field, a repeated header and a footer. Compare page count, text, breaks and selected bounds against an independent export with the same fonts. |
-| Controls and authoring | Start with the controls present in real reports. Cover insert, edit and delete for text, fields, lines, boxes and subreports. Create a new report for one supported version. Extend cross-tabs to multiple measures. Draw chart series, map regions and row-supplied BLOB images. | Track preservation, inspection, rendering, editing and creation separately for each control and format family. Each claimed operation gets a focused test and an installed-editor case. Check cross-tab totals, plotted values and map regions against known inputs. |
-| Legacy formats and optional upgrade | Collect versioned fixtures alongside the other milestones. Decode one format family at a time. **Save** and **Save As** retain the source format. Offer **Upgrade a copy** for a named, tested target, even for a read-only source. | Test same-format edits wherever the writer supports them. For an upgrade, open the new copy independently and compare sections, links, formulas and output. Verify the original's hash. If conversion would lose a feature, identify it and refuse the conversion. |
+The Meridian invoice-aging report stores a formula that groups invoices by days past due. The designer currently requires callers to supply `@AgingBucket` themselves. The first visible improvement is to preview the report from each invoice's due date, region and amount. [Current fixture and data](https://github.com/io7/RptStudio/tree/9a630b433c27f2940b4284573304aa8a9dd0904a/tests/fixtures/meridian)
 
-OLAP grids need a genuine example before we claim support. A synthetic file can exercise the parser while we look for one. For Flash and other opaque embeddings, the acceptance test compares their stored bytes after an unrelated edit. OLE previews use the stored presentation.
+Use a fixed report date and raw invoice rows. Include an invoice due tomorrow and another 45 days overdue. The grid and exported PDF must place the amounts under `Current` and `31-60` respectively. Check each cell, a formatted empty intersection and the grand total after saving and reopening in each IDE. A missing formula input must identify the field. Retain previews that already supply the calculated value.
+
+### 3. Resolve linked subreports and conditional formatting in context
+
+Use the two-parent test to identify which links the RDL adapter already handles. Implement the missing placement-specific behavior. Exercise section and object suppression, optional parameters, group selection and running totals with the values in scope for that row or group. Render twice with different inputs and check for values carried over from the first run. [SAP report processing](https://help.sap.com/docs/SAP_CRYSTAL_REPORTS/dfc124becfa845ffa91b1e717b20e3ec/4775cbb16e041014910aba7db0e91070.html)
+
+Add a properties editor for one suppression formula in each native dialect, then extend it to font and color rules. Save in one editor, reopen in the other, and compare both branches of the rule in design preview and on the printed page. An invalid edit must keep the last valid formula and its original dialect.
+
+## Later milestones
+
+| Workflow | Acceptance test |
+| --- | --- |
+| Page fidelity | Compare a zero-row report and a growing, two-page invoice with a SAP export at the same paper size, fonts and input values. Check breaks, repeating sections, page numbers and selected text bounds. Compare chart labels and plotted values separately. |
+| Saved data and refresh | Open stored results offline. Refresh from an explicitly selected local test database and verify the changed rows and totals. Cancelling a refresh must keep the last complete preview. |
+| New designs and controls | Create a blank report for one named format family. Add controls from the table below. Track preserve, inspect, render, edit, insert and delete separately for each family. A toolbar entry alone establishes only that an action is available. |
+| Legacy formats and upgrade | Decode one versioned archive family at a time. **Save** and **Save As** retain the source format. **Upgrade a copy** names the tested target. If conversion would drop a feature, explain the loss and leave the copy unwritten. Verify the source hash, embedded objects, formulas and output in an independent reader. |
 
 ## Control authoring parity
 
-The Visual Studio and VS Code toolbars now insert text, lines, boxes and scalar database fields in writable sections, including embedded reports. The scope for the remaining authoring work includes the families below. SAP also exposes groups and summaries on its Insert Tools toolbar. [SAP Crystal Reports Insert Tools](https://help.sap.com/docs/SAP_CRYSTAL_REPORTS/dfc124becfa845ffa91b1e717b20e3ec/4745a0b36e041014910aba7db0e91070.html) · [SAP Crystal Reports 2025 User Guide](https://help.sap.com/doc/37c8938b12384f399940e22b7315979f/2025/en-US/cr2025_usergde_en.pdf)
+The Visual Studio and VS Code toolbars now insert text, lines, boxes and scalar database fields in writable sections, including embedded reports. SAP also exposes groups and summaries on its Insert Tools toolbar. [SAP Crystal Reports Insert Tools](https://help.sap.com/docs/SAP_CRYSTAL_REPORTS/dfc124becfa845ffa91b1e717b20e3ec/4745a0b36e041014910aba7db0e91070.html) · [SAP Crystal Reports 2025 User Guide](https://help.sap.com/doc/37c8938b12384f399940e22b7315979f/2025/en-US/cr2025_usergde_en.pdf)
 
 | Family | Existing native editor support | Remaining authoring work |
 | --- | --- | --- |
@@ -59,11 +68,13 @@ The Visual Studio and VS Code toolbars now insert text, lines, boxes and scalar 
 | Groups and summaries | Read group bands and placed field references. | Insert groups and summaries, configure grouping and evaluate totals. |
 | Pictures, BLOB fields and OLE | Move existing placements and display supported cached pictures. | Insert pictures, bind BLOB data, and author embedded or linked OLE objects. |
 | Subreports | Open and edit a supported child design and its existing placement. | Insert or import a subreport and configure its links and parameters. |
-| Cross-tabs | Inspect axes, edit selected settings and preview one measure. | Insert a grid, edit axes and measures, and lay out the resulting cells. |
+| Cross-tabs | Inspect axes, edit selected settings and preview one measure. | Insert a grid, edit axes, calculate multiple measures and lay out the resulting cells. |
 | Charts and geographic maps | Inspect stored settings, edit titles and move frames. | Insert, bind and render series or geographic regions. |
 | OLAP grids | A genuine test fixture is still needed. | Read, insert, configure and render an independently verified grid. |
 | Legacy Flash | Preserve the stored bytes on unrelated edits. | Playback and authoring are excluded by project decision. |
 
-Verify each new authoring operation through both installed editors. Save from one, reopen in the other, and compare the native source, geometry and rendered values. Turn each confirmed compatibility or editing bug into a failing regression test before fixing it.
+## How to verify a parity claim
 
-Use redistributable fixtures in public CI. Keep customer reports, renders, data and connection details in private QA. Use a licensed SAP designer on a separate Windows VM to open a saved copy and export a reference page. Tagua can provide a second comparison of a user workflow. Base the compatibility specification on published documentation and observed behavior. Record the product version, input, operation and result.
+Start each new editing operation in Visual Studio on Windows. Repeat the same task in installed VS Code. Keep a focused regression test, a native save and reopen, and a check against the expected output. Record the report family, operation, editor and reference version. A `rpt-rs` readback already corroborates a sample label edit. Extend independent verification as each new write operation lands.
+
+Public CI uses redistributable fixtures and fictional data. Customer originals, exports, data and connection details stay in private QA. Use aggregate results in public review notes. SAP exports establish print behavior. Opening the edited file in SAP establishes native interoperability for the operation tested. Tagua can provide a second observation of an editing workflow.
