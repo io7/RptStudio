@@ -142,10 +142,13 @@ EndGlobal
     }
     $process = Start-Process $exe -ArgumentList $launch -PassThru
     Write-Host "Started Visual Studio process $($process.Id)."
-    $ide = Wait-For { [RptStudioTestAutomation]::Find($process.Id) } 'Visual Studio automation' 150
+    $ide = Wait-For {
+        $instance = [RptStudioTestAutomation]::Find($process.Id)
+        if ($instance -and $instance.MainWindow.HWnd) { return $instance }
+    } 'Visual Studio automation and main window' 150
     Write-Host "Connected to Visual Studio $($ide.Version)."
     $ide.SuppressUI = $true
-    $ide.MainWindow.Visible = $true
+    Wait-For { $ide.MainWindow.Visible = $true; $ide.MainWindow.Visible } 'visible Visual Studio window' | Out-Null
     if ($solution) { Wait-For { $ide.Solution.FullName -eq $solution } 'report solution' | Out-Null }
     function Open-Report([string]$path, [switch]$designer) {
         # DTE can reject OpenFile or Activate while the shell is busy.

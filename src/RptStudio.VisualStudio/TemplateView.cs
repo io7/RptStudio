@@ -74,6 +74,15 @@ internal sealed partial class TemplateView : UserControl
         documents.SelectionChanged += (_, _) => { if (!updating && documents.SelectedItem is TemplateSubreport d) Render(d.Layout); };
         DockPanel.SetDock(documents, Dock.Top);
         outline.Children.Add(documents);
+        AutomationProperties.SetAutomationId(printButton, "RptStudioPrintPreview");
+        printButton.Click += (_, _) =>
+        {
+            var preview = new PrintPreviewView(print, reportPath(), ClosePrintPreview);
+            Content = preview;
+            preview.Open();
+        };
+        DockPanel.SetDock(printButton, Dock.Bottom);
+        outline.Children.Add(printButton);
         tree.BorderThickness = new Thickness(0);
         AutomationProperties.SetName(tree, "Report outline");
         tree.SelectedItemChanged += (_, e) => Select((e.NewValue as TreeViewItem)?.Tag as TemplateObject);
@@ -87,19 +96,8 @@ internal sealed partial class TemplateView : UserControl
         var designer = new DockPanel();
         Grid.SetColumn(designer, 2);
         BuildToolbar();
-        var tools = new DockPanel();
-        AutomationProperties.SetAutomationId(printButton, "RptStudioPrintPreview");
-        printButton.Click += (_, _) =>
-        {
-            var preview = new PrintPreviewView(print, reportPath(), ClosePrintPreview);
-            Content = preview;
-            preview.Open();
-        };
-        DockPanel.SetDock(printButton, Dock.Right);
-        tools.Children.Add(printButton);
-        tools.Children.Add(toolbar);
-        DockPanel.SetDock(tools, Dock.Top);
-        designer.Children.Add(tools);
+        DockPanel.SetDock(toolbar, Dock.Top);
+        designer.Children.Add(toolbar);
         var inspector = new StackPanel { Margin = new Thickness(12) };
         description.Margin = new Thickness(0, 0, 0, 5);
         AutomationProperties.SetAutomationId(description, "RptStudioSelection");

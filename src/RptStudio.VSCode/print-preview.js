@@ -22,7 +22,8 @@ function printPreview(doc) {
       return {...first, warnings:result.warnings};
     }
     if (action === 'load') {
-      const chosen = await vscode.window.showOpenDialog({canSelectMany:false, filters:{'JSON data':['json']}, title:'Open print preview data'});
+      const chosen = await vscode.window.showOpenDialog({canSelectMany:false, filters:{'JSON data':['json']},
+        defaultUri:vscode.Uri.file(path.dirname(doc.uri.fsPath)), title:'Open print preview data'});
       if (!chosen?.length) return;
       if ((await vscode.workspace.fs.stat(chosen[0])).size > 8*1024*1024) throw new Error('Choose up to 8 MiB of preview data.');
       return new TextDecoder('utf-8', {fatal:true}).decode(await vscode.workspace.fs.readFile(chosen[0]));

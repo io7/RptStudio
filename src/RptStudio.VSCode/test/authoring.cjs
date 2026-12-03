@@ -4,7 +4,7 @@ const path = require('node:path');
 const {run} = require('../engine');
 const {until} = require('./desktop.cjs');
 
-async function testCanvas({page, palette, openFile, closeFile}, file, binding) {
+async function testCanvas({page, palette, openFile, closeFile, saveFile}, file, binding) {
   const initial = await run('inspect', await fs.readFile(file));
   const section = initial.sections.findIndex(s => s.canInsert);
   let view = await openFile(file);
@@ -47,20 +47,7 @@ async function testCanvas({page, palette, openFile, closeFile}, file, binding) {
   await until(async()=>await view.getByRole('button',{name:'Select '+names.Field,exact:true}).count()===0,'Undo did not remove the inserted field');
   await palette('Redo');
   await until(async()=>await view.locator('#properties h3').textContent()===names.Field,'Redo did not restore the selected database field');
-  // Send Save to the active document after the command palette has released focus.
-  // Read its bytes only after the workbench has finished the native file replacement.
-  const tab = page.getByRole('tab', {name:path.basename(file), exact:true});
-  await page.locator('.quick-input-widget:visible').waitFor({state:'hidden'});
-  const isDirty = () => tab.evaluate(node => node.classList.contains('dirty'));
-  await until(isDirty, 'Redo did not mark the active report dirty');
-  await tab.click();
-  await page.keyboard.press((process.platform==='darwin'?'Meta':'Control')+'+s');
-  try {
-    await until(async() => !await isDirty(), 'Ctrl+S did not finish saving the active report');
-  } catch (error) {
-    const notices = await page.locator('.notifications-toasts').allTextContents();
-    throw new Error(error.message + ' ' + notices.join(' '));
-  }
+  await saveFile(file);
   const committed = await run('inspect', await fs.readFile(file));
   assert.ok(committed.sections[section].objects.some(o => o.name === names.Field), 'The saved report is missing the redone field');
   await closeFile(file); view = await openFile(file);

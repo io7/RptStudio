@@ -67,8 +67,7 @@ async function exercise(session) {
   await select('Text','Text1');
   await view.getByLabel('Label text').fill('Edited inside subreport');
   await view.locator('#filename').click();
-  const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
-  await page.keyboard.press(mod + '+s');
+  await session.saveFile(report);
   await until(async () => {
     const disk = await run('inspect', await fs.readFile(report));
     return disk.subreports[0].layout.sections.flatMap(s=>s.objects).some(o=>o.text==='Edited inside subreport');

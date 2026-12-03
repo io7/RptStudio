@@ -80,6 +80,20 @@ async function withWorkbench(input, check, fixtures = []) {
       await page.locator('.explorer-folders-view').getByText(name, {exact:true}).dblclick();
       return editor(name);
     };
+    const saveFile = async file => {
+      const tab = page.getByRole('tab', {name:path.basename(file), exact:true});
+      const isDirty = () => tab.evaluate(node => node.classList.contains('dirty'));
+      await page.locator('.quick-input-widget:visible').waitFor({state:'hidden'});
+      await until(isDirty, 'The workbench did not mark '+path.basename(file)+' dirty');
+      await tab.click();
+      await page.keyboard.press((process.platform==='darwin'?'Meta':'Control')+'+s');
+      try {
+        await until(async () => !await isDirty(), 'Saving '+path.basename(file)+' did not finish');
+      } catch (error) {
+        const notices = await page.locator('.notifications-toasts').allTextContents();
+        throw new Error(error.message+' '+notices.join(' '));
+      }
+    };
     const closeFile = async file => {
       const tab = page.getByRole('tab', {name:path.basename(file), exact:true});
       await tab.getByRole('button', {name:/^Close\b/}).click();
@@ -87,7 +101,7 @@ async function withWorkbench(input, check, fixtures = []) {
     };
     await page.locator('.monaco-workbench').waitFor();
     await openFile(report);
-    await check({page,editor,palette,report,dir,openFile,closeFile});
+    await check({page,editor,palette,report,dir,openFile,closeFile,saveFile});
   } finally {
     if(child && child.exitCode === null) {
       child.kill(); await Promise.race([new Promise(r=>child.once('exit',r)),delay(4000)]);
@@ -100,14 +114,14 @@ async function withWorkbench(input, check, fixtures = []) {
 async function smoke(afterSave, fixtures = []) {
   const sample = path.join(root,'samples','ReportCustomer.rpt');
   await withWorkbench(sample, async session => {
-    const {page,editor,palette,report,openFile,closeFile} = session;
+    const {page,editor,palette,report,openFile,closeFile,saveFile} = session;
     let view = await editor(path.basename(report));
     const caption = view.getByLabel('Label text');
     assert.equal(await caption.inputValue(),'Customers List');
     await caption.fill('Edited in VS Code');
     await view.locator('#filename').click();
     const mod = process.platform==='darwin'?'Meta':'Control';
-    await page.keyboard.press(mod+'+s');
+    await saveFile(report);
     const readHeading = async file => (await run('inspect',await fs.readFile(file))).sections.flatMap(s=>s.objects).find(o=>o.name==='Text1').text;
     await until(async()=>await readHeading(report)==='Edited in VS Code','Ctrl+S did not save the binary template');
     await palette('Undo');
@@ -124,6 +138,9 @@ async function smoke(afterSave, fixtures = []) {
     const heading = other.layout.sections.flatMap(s=>s.objects).find(o=>o.name==='Text1');
     other.change([{group:'labels', id:heading.id, value:'Saved by the other editor'}], other.epoch);
     await other.save(uri, true);
+    const dirtyTab = page.getByRole('tab', {name:path.basename(report), exact:true});
+    await until(() => dirtyTab.evaluate(el => el.classList.contains('dirty')), 'The conflicting report did not mark its tab dirty');
+    await dirtyTab.click();
     await page.keyboard.press(mod+'+s');
     await page.locator('.notifications-toasts').getByText(/report changed on disk/i).first().waitFor();
     assert.equal(await readHeading(report), 'Saved by the other editor');

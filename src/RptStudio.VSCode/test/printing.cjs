@@ -4,7 +4,7 @@ const path = require('node:path');
 const {run} = require('../engine');
 const {until} = require('./desktop.cjs');
 
-async function testPrinting({page, openFile, closeFile}, original, input) {
+async function testPrinting({page, openFile, closeFile, saveFile}, original, input) {
   const dir = path.dirname(original), file = path.join(dir, 'Print gallery.rpt');
   const initial = await fs.readFile(original);
   await fs.writeFile(file, initial);
@@ -19,8 +19,11 @@ async function testPrinting({page, openFile, closeFile}, original, input) {
   await until(async()=>/^Page 1 of \d+$/.test(await position.textContent()), 'The unloaded report did not produce a printable page');
   await preview.getByText('Preview data', {exact:true}).click();
   await preview.getByRole('button',{name:'Open JSON…'}).click();
-  const picker = page.locator('.quick-input-widget:visible input').first();
-  await picker.fill(input); await picker.press('Enter');
+  const picker = page.locator('.quick-input-widget:visible');
+  await picker.getByText(path.basename(input), {exact:true}).click();
+  await picker.waitFor({state:'hidden'});
+  await until(async()=>JSON.parse(await preview.getByLabel('JSON preview data').inputValue()).subreports,
+    'The selected data file did not reach the preview');
   await until(async()=>/1,001/.test(await preview.locator('pre').textContent()), 'Child rows did not reach the first printed page');
   const count = Number((await position.textContent()).split(' ').pop());
   assert.ok(count >= 2);
@@ -51,9 +54,7 @@ async function testPrinting({page, openFile, closeFile}, original, input) {
   await preview.getByRole('button',{name:'Return to design'}).press('Enter');
   assert.deepEqual(await fs.readFile(file),initial);
   assert.equal(await view.getByLabel('Label text').inputValue(),'Dispatch preview');
-  const tab = page.getByRole('tab',{name:path.basename(file),exact:true});
-  await tab.click(); await page.keyboard.press((process.platform==='darwin'?'Meta':'Control')+'+s');
-  await until(async()=>!await tab.evaluate(el=>el.classList.contains('dirty')),'The edited gallery did not save');
+  await saveFile(file);
   await closeFile(file); view = await openFile(file);
   const disk = await run('inspect', await fs.readFile(file));
   assert.ok(disk.sections.flatMap(s=>s.objects).some(o=>o.text==='Dispatch preview'));
