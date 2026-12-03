@@ -4,9 +4,11 @@ const fs = require('node:fs/promises');
 const {run} = require('../engine');
 const {smoke, until} = require('./desktop.cjs');
 const {testCanvas} = require('./authoring.cjs');
+const {testLinkedSubreport} = require('./linked-subreport.cjs');
 const {testPrinting,testLinkedPrinting,testRangePrinting} = require('./printing.cjs');
 
 const fixtures = ['RangeCustomers.rpt','RangeCustomers.json','PrintPreview.json','LinkedProducts.json',
+  'LinkedSubreport.rpt','LinkedSubreport.json',
   'ComponentGallery.rpt','meridian/ProductCatalog.rpt','meridian/BasicSyntax.rpt','LegacyArchive.rpt',
   'meridian/InvoiceAging.rpt','meridian/AgingPreview.json']
   .map(name=>path.resolve(__dirname, '../../../tests/fixtures',name));
@@ -20,6 +22,7 @@ async function exercise(session) {
   await testPrinting(session, report, path.join(workspace, 'PrintPreview.json'));
   await testRangePrinting(session,path.join(workspace,'RangeCustomers.rpt'),path.join(workspace,'RangeCustomers.json'));
   await testLinkedPrinting(session,path.join(workspace,'ProductCatalog.rpt'),path.join(workspace,'LinkedProducts.json'));
+  await testLinkedSubreport(session,path.join(workspace,'LinkedSubreport.rpt'),path.join(workspace,'LinkedSubreport.json'));
   let view = await openFile(report);
   async function select(kind, name) {
     const entry = view.locator('#tree').getByTitle(kind + ' · ' + name, {exact:true});

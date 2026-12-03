@@ -30,30 +30,7 @@ function Test-PrintPreview([string]$template, [string]$dataFile) {
     if ($last -notmatch '1,075' -or $last -notmatch 'Mainville') { throw 'Missing child or main values on the final page.' }
     if (($pageText -join ' ') -notmatch 'Dispatch\s+preview') { throw 'The printed report did not include the pending heading edit.' }
     if ($pageText[0] -notmatch '\(\$84\)' -or $last -notmatch 'kr\s*-42') { throw 'The main or subreport credit amount uses the wrong sign position.' }
-    Invoke-EditorButton 'RptStudioPrintSave'
-    # The Windows file picker is an owned window. Its UI Automation parent varies between VS shells.
-    $dialog = Wait-For {
-        $handle = [RptStudioTestAutomation]::FindFileDialog($process, 'Save printed PDF')
-        if ($handle -ne [IntPtr]::Zero) { return $handle }
-    } 'PDF save dialog'
-    if (![RptStudioTestAutomation]::AcceptFileDialog($dialog)) { throw 'Could not confirm the default PDF destination.' }
-    Wait-For { (Test-Path $pdf) -and (Get-Item $pdf).Length -gt 1000 } 'printed PDF on disk' | Out-Null
-    $pdfBytes = [IO.File]::ReadAllBytes($pdf)
-    if ([Text.Encoding]::ASCII.GetString($pdfBytes,0,5) -cne '%PDF-') { throw 'Export did not create a PDF.' }
-    foreach ($number in @(1, $count)) {
-        $json = [Text.Encoding]::UTF8.GetBytes($number.ToString([Globalization.CultureInfo]::InvariantCulture))
-        $request = Join-Path $temp 'exported-page.bin'
-        $packet = [IO.File]::Create($request)
-        try {
-            $packet.Write([BitConverter]::GetBytes($json.Length),0,4)
-            $packet.Write($json,0,$json.Length)
-            $packet.Write($pdfBytes,0,$pdfBytes.Length)
-        } finally { $packet.Dispose() }
-        $exported = Invoke-FileReader 'print-page' $request
-        if (($exported.Text -replace '\r\n', "`n") -cne ($pageText[$number-1] -replace '\r\n', "`n")) {
-            throw "The exported PDF differs from preview on page $number."
-        }
-    }
+    Assert-ExportedPages $pdf @{ 1 = $pageText[0]; $count = $last }
     Invoke-EditorButton 'RptStudioPrintPrevious'
     Wait-For { (Editor-Control 'RptStudioPrintPosition').Current.Name -eq "Page $($count-1) of $count" } 'previous printed page' | Out-Null
     Invoke-EditorButton 'RptStudioPrintClose'
@@ -153,4 +130,31 @@ function Test-RangePrint([string]$template, [string]$dataFile) {
     Invoke-EditorButton 'RptStudioPrintClose'
     Close-Report $file
     Write-Host 'Verified saved and edited parameter bounds, reset and native save/reopen in Visual Studio.'
+}
+
+function Assert-ExportedPages([string]$pdf, [hashtable]$pages) {
+    Invoke-EditorButton 'RptStudioPrintSave'
+    # The Windows file picker is an owned window. Its UI Automation parent varies between VS shells.
+    $dialog = Wait-For {
+        $handle = [RptStudioTestAutomation]::FindFileDialog($process, 'Save printed PDF')
+        if ($handle -ne [IntPtr]::Zero) { return $handle }
+    } 'PDF save dialog'
+    if (![RptStudioTestAutomation]::AcceptFileDialog($dialog)) { throw 'Could not confirm the default PDF destination.' }
+    Wait-For { (Test-Path $pdf) -and (Get-Item $pdf).Length -gt 1000 } 'printed PDF on disk' | Out-Null
+    $pdfBytes = [IO.File]::ReadAllBytes($pdf)
+    if ([Text.Encoding]::ASCII.GetString($pdfBytes,0,5) -cne '%PDF-') { throw 'Export did not create a PDF.' }
+    foreach ($number in @($pages.Keys)) {
+        $json = [Text.Encoding]::UTF8.GetBytes($number.ToString([Globalization.CultureInfo]::InvariantCulture))
+        $request = Join-Path $temp 'exported-page.bin'
+        $packet = [IO.File]::Create($request)
+        try {
+            $packet.Write([BitConverter]::GetBytes($json.Length),0,4)
+            $packet.Write($json,0,$json.Length)
+            $packet.Write($pdfBytes,0,$pdfBytes.Length)
+        } finally { $packet.Dispose() }
+        $exported = Invoke-FileReader 'print-page' $request
+        if (($exported.Text -replace '\r\n', "`n") -cne ($pages[$number] -replace '\r\n', "`n")) {
+            throw "The exported PDF differs from preview on page $number."
+        }
+    }
 }
