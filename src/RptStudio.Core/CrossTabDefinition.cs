@@ -11,6 +11,24 @@ public sealed record CrossTabDefinition(IReadOnlyList<CrossTabAxis> Rows, IReadO
     IReadOnlyList<CrossTabMeasure> Measures, CrossTabOptions Options)
 {
     public bool CanEditOptions { get; init; } = true;
+    internal IReadOnlyList<CrossTabCellLayout> CellLayouts { get; init; } = [];
+    internal string? NumberLanguage { get; init; }
+    private IReadOnlyList<string?> SummaryReferences { get; init; } = [];
+
+    internal ObjectFormat? SummaryFormat(CrossTabCellLayout cell, int index)
+    {
+        // Each native grid intersection repeats the same ordered summary definitions.
+        // The model collapses repeated measures but retains every display format.
+        if (SummaryReferences.Count == cell.SummaryFormats.Count)
+        {
+            var measure = Measures[index];
+            string name = measure.Function + " of " + measure.Field;
+            for (int slot = 0; slot < SummaryReferences.Count; slot++)
+                if (string.Equals(SummaryReferences[slot], name, StringComparison.OrdinalIgnoreCase))
+                    return cell.SummaryFormats[slot];
+        }
+        return cell.SummaryFormats.Count == Measures.Count ? cell.SummaryFormats[index] : null;
+    }
 
     [JsonIgnore]
     public string Description => string.Join("\n", new[] {
@@ -20,14 +38,24 @@ public sealed record CrossTabDefinition(IReadOnlyList<CrossTabAxis> Rows, IReadO
 
     private static string AxisName(CrossTabAxis axis) => axis.Period == null ? axis.Field : axis.Field + " (" + axis.Period + ")";
 
-    internal static CrossTabDefinition Read(List<TslvRecord> records, ControlRecord control, CrossTabObject grid, ControlRecord[] cells)
+    internal static CrossTabDefinition Read(List<TslvRecord> records, ControlRecord control, CrossTabObject grid, ControlRecord[] cells, string? language)
     {
         var rows = new List<CrossTabAxis>();
         var columns = new List<CrossTabAxis>();
         List<CrossTabAxis>? axis = null;
+        var fieldsByStart = cells.ToDictionary(c => c.Start);
+        List<string?>? currentSummaries = null;
+        List<string?> summaryReferences = [];
         for (int i = control.Start + 1; i < control.End; i++)
         {
             var rec = records[i];
+            if (rec.Tag == 215) currentSummaries = [];
+            if (rec.Tag == 161) currentSummaries?.Add(fieldsByStart.GetValueOrDefault(i)?.Reference);
+            if (rec.Tag == 216 && currentSummaries != null)
+            {
+                if (currentSummaries.Count > summaryReferences.Count) summaryReferences = currentSummaries;
+                currentSummaries = null;
+            }
             if (rec.Tag == 206) axis = columns;
             if (rec.Tag == 210) axis = rows;
             if (rec.Tag is 207 or 211) axis = null;
@@ -47,6 +75,6 @@ public sealed record CrossTabDefinition(IReadOnlyList<CrossTabAxis> Rows, IReadO
             return new CrossTabMeasure(reference?[prefix.Length..] ?? s.FieldName, fn);
         }).Distinct().ToArray();
         return new(rows, columns, measures, new(grid.ShowGrid, !grid.SuppressRowGrandTotals, !grid.SuppressColumnGrandTotals))
-            { CanEditOptions = control.SupportsGridOptions };
+            { CanEditOptions = control.SupportsGridOptions, CellLayouts = grid.CellLayouts, NumberLanguage = language, SummaryReferences = summaryReferences };
     }
 }

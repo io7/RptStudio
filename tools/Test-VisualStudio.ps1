@@ -322,6 +322,30 @@ EndGlobal
     Close-Report $catalog
     . "$PSScriptRoot/Test-PrintPreview.ps1"
     Test-PrintPreview "$root/tests/fixtures/ComponentGallery.rpt" "$root/tests/fixtures/PrintPreview.json"
+    $aging = Join-Path $temp 'InvoiceAging.rpt'
+    Copy-Item "$root/tests/fixtures/meridian/InvoiceAging.rpt" $aging
+    Open-Report $aging -Designer
+    $crossTab = (Read-Report $aging).Sections.Objects | Where-Object Name -eq 'CrossTab1'
+    (Editor-Control ('RptStudioObject' + $crossTab.Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    (Editor-Control 'RptStudioGridLines').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
+    Wait-For { !$ide.ActiveDocument.Saved } 'dirty grid' | Out-Null
+    $ide.ExecuteCommand('File.SaveSelectedItems')
+    Wait-For { $ide.ActiveDocument.Saved } 'saved grid' | Out-Null
+    Close-Report $aging
+    Open-Report $aging -Designer
+    $crossTab = (Read-Report $aging).Sections.Objects | Where-Object Name -eq 'CrossTab1'
+    if ($crossTab.CrossTab.Options.ShowGrid) { throw 'Grid change did not survive reopening' }
+    (Editor-Control ('RptStudioObject' + $crossTab.Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Invoke-EditorButton 'RptStudioShowGridPreview'
+    Set-EditorValue 'RptStudioPreviewRows' (Get-Content "$root/tests/fixtures/meridian/AgingPreview.json" -Raw)
+    Invoke-EditorButton 'RptStudioCalculateGrid'
+    $table = Editor-Control 'RptStudioPreviewTable'
+    Wait-For {
+        $cells = @($table.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name })
+        return ($cells -contains '1,234.50' -and $cells -contains '0.00' -and $cells -contains '1,232.25')
+    } 'formatted cross-tab amount, empty cell and grand total' | Out-Null
+    Write-Host 'Verified saved invoice cross-tab amounts in the installed Visual Studio editor.'
+    Close-Report $aging
     Test-CanvasAuthoring $canvasFile
     Test-LinkedPrint $catalog "$root/tests/fixtures/LinkedProducts.json"
     Test-RangePrint "$root/tests/fixtures/RangeCustomers.rpt" "$root/tests/fixtures/RangeCustomers.json"
