@@ -40,6 +40,21 @@ Open http://127.0.0.1:5188 in your browser. The editor opens the included custom
 
 Use **Open report…** to try your own file. **Layout preview** hides the design guides. Database fields appear as placeholders.
 
+## Print preview and PDF export
+
+In Visual Studio or VS Code, choose **Print preview** to paginate the current design, including unsaved edits. Use **Previous page** and **Next page** to review the output. **Page text** exposes each page's text for selection and assistive technology. **Save PDF…** exports the same document shown in the preview. **Return to design** keeps your selection and pending edits.
+
+To print with local data, expand **Preview data**. Paste a JSON array of main-report rows and choose **Apply data**, or choose **Open JSON…**. For a report with embedded subreports, supply a row array for each child under its report or placement name. This example works with `tests/fixtures/ComponentGallery.rpt`.
+
+```json
+{
+  "rows": [{"CustomerID": 7, "CustomerCity": "Mainville"}],
+  "subreports": {"Subreport1": [{"CustomerID": 1001}, {"CustomerID": 1002}]}
+}
+```
+
+The preview starts with empty data. It uses the supplied rows offline. Charts, cross-tabs, zero-row headers and print-time formulas can differ from SAP output. Pre-Unicode archives currently support inspection and byte-preserving Save As.
+
 ## Format support
 
 The designer reads the fixed-key compressed `Contents` format used by the sample. Select an object in the outline or on the page.

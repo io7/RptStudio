@@ -26,22 +26,23 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
     internal ReportPane(IServiceProvider site) : base(site)
     {
         this.site = site;
-        Content = surface = new TemplateView(QueryEdit, NotifyDirty, PreviewGridAsync, PreviewRowAsync, InsertControl);
+        Content = surface = new TemplateView(QueryEdit, NotifyDirty, PreviewGridAsync, PreviewRowAsync, InsertControl, PrintAsync);
     }
 
-    private async Task<PreviewTable> PreviewGridAsync(string id, string json)
+    private Task<byte[]> PreviewBytesAsync()
     {
         var edits = surface.Changes();
-        byte[] bytes = edits.Count == 0 ? Working : await EngineClient.SaveAsync(Working, edits).ConfigureAwait(false);
-        return await EngineClient.PreviewAsync(bytes, id, json).ConfigureAwait(false);
+        return edits.Count == 0 ? Task.FromResult(Working) : EngineClient.SaveAsync(Working, edits);
     }
 
-    private async Task<TemplateRow> PreviewRowAsync(string scope, string json)
-    {
-        var edits = surface.Changes();
-        byte[] bytes = edits.Count == 0 ? Working : await EngineClient.SaveAsync(Working, edits).ConfigureAwait(false);
-        return await EngineClient.PreviewRowAsync(bytes, scope, json).ConfigureAwait(false);
-    }
+    private async Task<PreviewTable> PreviewGridAsync(string id, string json) =>
+        await EngineClient.PreviewAsync(await PreviewBytesAsync().ConfigureAwait(false), id, json).ConfigureAwait(false);
+
+    private async Task<TemplateRow> PreviewRowAsync(string scope, string json) =>
+        await EngineClient.PreviewRowAsync(await PreviewBytesAsync().ConfigureAwait(false), scope, json).ConfigureAwait(false);
+
+    private async Task<PrintSnapshot> PrintAsync(string json) =>
+        await EngineClient.PrintAsync(await PreviewBytesAsync().ConfigureAwait(false), json).ConfigureAwait(false);
 
     private bool QueryEdit()
     {

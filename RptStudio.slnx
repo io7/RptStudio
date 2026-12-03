@@ -1,6 +1,7 @@
 <Solution>
   <Project Path="src/RptStudio.Core/RptStudio.Core.csproj" />
   <Project Path="src/RptStudio.EditorHost/RptStudio.EditorHost.csproj" />
+  <Project Path="src/RptStudio.Printing/RptStudio.Printing.csproj" />
   <Project Path="src/RptStudio.VisualStudio/RptStudio.VisualStudio.csproj" />
   <Project Path="src/RptStudio.Web/RptStudio.Web.csproj" />
   <Project Path="tests/RptStudio.Tests/RptStudio.Tests.csproj" />

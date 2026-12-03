@@ -1,0 +1,82 @@
+'use strict';
+
+function createPrintPreview(request, closeSnapshot) {
+  const launch = document.createElement('button');
+  launch.textContent = 'Print preview';
+  launch.type = 'button';
+  launch.disabled = true;
+  let open;
+  launch.onclick = () => {
+    const dialog = document.createElement('dialog');
+    dialog.className = 'print-preview';
+    dialog.setAttribute('aria-label', 'Print preview');
+    dialog.innerHTML = `<div class="print-toolbar">
+      <button data-action="close">Return to design</button>
+      <button data-action="previous">Previous page</button><span role="status" class="print-position"></span>
+      <button data-action="next">Next page</button><button data-action="export">Save PDF…</button></div>
+      <details class="print-data"><summary>Preview data</summary>
+        <label>JSON preview data<textarea rows="3" spellcheck="false">[]</textarea></label>
+        <button data-action="load">Open JSON…</button><button data-action="apply">Apply data</button>
+      </details><div class="print-message" role="status"></div>
+      <div class="print-sheet"><img hidden alt="Printed page"></div>
+      <details class="print-text"><summary>Page text</summary><pre></pre></details>`;
+    open = dialog;
+    const item = selector => dialog.querySelector(selector);
+    const button = name => item('[data-action="'+name+'"]');
+    const previous = button('previous'), next = button('next'), save = button('export');
+    const input = item('textarea'), message = item('.print-message'), position = item('.print-position');
+    const image = item('img'), text = item('pre'), sheet = item('.print-sheet');
+    let page = 0, count = 0, busy = false;
+    function state(value) {
+      busy = value;
+      previous.disabled = busy || page <= 1;
+      next.disabled = busy || page >= count;
+      save.disabled = busy || !page;
+      button('apply').disabled = button('load').disabled = busy;
+    }
+    async function show(action, arg) {
+      state(true);
+      try {
+        const result = await request(action, arg);
+        if (!dialog.open || !result) return;
+        image.src = 'data:image/png;base64,'+result.image;
+        page = result.number; count = result.count;
+        position.textContent = image.alt = 'Page '+page+' of '+count;
+        text.textContent = result.text;
+        image.hidden = false; sheet.scrollTop = 0;
+        if (result.warnings) message.textContent = result.warnings.join('\n');
+      } catch (error) {
+        if (dialog.open) { message.textContent = error.message; if (!page) position.textContent = ''; }
+      } finally { state(false); }
+    }
+    async function render() {
+      page = count = 0;
+      image.hidden = true; image.removeAttribute('src'); text.textContent = message.textContent = '';
+      position.textContent = 'Preparing preview…';
+      await show('render',input.value);
+    }
+    button('apply').onclick = render;
+    button('load').onclick = async () => {
+      state(true);
+      try {
+        const data = await request('load');
+        if (dialog.open && typeof data === 'string') { input.value = data; await render(); }
+      } catch (error) { if (dialog.open) message.textContent = error.message; }
+      finally { state(false); }
+    };
+    previous.onclick = () => show('page',page-1);
+    next.onclick = () => show('page',page+1);
+    save.onclick = async () => {
+      state(true);
+      try { await request('export'); } catch (error) { message.textContent = error.message; }
+      finally { state(false); }
+    };
+    button('close').onclick = () => dialog.close();
+    dialog.onclose = () => { closeSnapshot(); dialog.remove(); open = undefined; launch.focus(); };
+    document.body.append(dialog); dialog.showModal(); button('close').focus(); void render();
+  };
+  return layout => {
+    if (!launch.isConnected) document.querySelector('.modes').append(launch);
+    open?.close(); launch.disabled = !!layout.legacyArchive;
+  };
+}

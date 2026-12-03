@@ -4,8 +4,9 @@ const fs = require('node:fs/promises');
 const {run} = require('../engine');
 const {smoke, until} = require('./desktop.cjs');
 const {testCanvas} = require('./authoring.cjs');
+const {testPrinting} = require('./printing.cjs');
 
-const fixtures = ['ComponentGallery.rpt','meridian/ProductCatalog.rpt','meridian/BasicSyntax.rpt','LegacyArchive.rpt']
+const fixtures = ['PrintPreview.json','ComponentGallery.rpt','meridian/ProductCatalog.rpt','meridian/BasicSyntax.rpt','LegacyArchive.rpt']
   .map(name=>path.resolve(__dirname, '../../../tests/fixtures',name));
 const families = ['Bar', 'Line', 'Area', 'Pie', 'Doughnut', '3D riser', '3D surface', 'Scatter', 'Radar',
   'Bubble', 'Stock', 'Numeric axis', 'Gauge', 'Gantt', 'Funnel', 'Histogram'];
@@ -14,6 +15,7 @@ async function exercise(session) {
   const {page, report:sample, openFile, closeFile} = session;
   const workspace = path.dirname(sample);
   const report = path.join(workspace, 'ComponentGallery.rpt');
+  await testPrinting(session, report, path.join(workspace, 'PrintPreview.json'));
   let view = await openFile(report);
   async function select(kind, name) {
     const entry = view.locator('#tree').getByTitle(kind + ' · ' + name, {exact:true});

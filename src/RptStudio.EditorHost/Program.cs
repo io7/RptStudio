@@ -2,12 +2,13 @@ using System.Buffers.Binary;
 using System.Text.Json;
 using RptStudio;
 using RptStudio.Core;
+using RptStudio.Printing;
 
 var jsonOptions = args is [_, "--web"] ? JsonSerializerOptions.Web : JsonSerializerOptions.Default;
 if (args.Length == 0 || args.Length > 2 || (args.Length == 2 && args[1] != "--web") ||
-    args[0] is not ("inspect" or "save" or "save-design" or "insert-control" or "preview-grid" or "preview-row" or "commit-file"))
+    args[0] is not ("inspect" or "save" or "save-design" or "insert-control" or "preview-grid" or "preview-row" or "print-report" or "print-page" or "commit-file"))
 {
-    Console.Error.WriteLine("Expected inspect, save, save-design, insert-control, preview-grid, preview-row or commit-file.");
+    Console.Error.WriteLine("Expected inspect, save, save-design, insert-control, preview-grid, preview-row, print-report, print-page or commit-file.");
     return 2;
 }
 
@@ -22,7 +23,7 @@ try
         byte[] prefix = new byte[4];
         input.ReadExactly(prefix);
         int count = BinaryPrimitives.ReadInt32LittleEndian(prefix);
-        if (count is < 2 or > 8 * 1024 * 1024)
+        if (count is < 1 or > 8 * 1024 * 1024)
             throw new InvalidDataException("Invalid edit list size.");
         json = new byte[count];
         input.ReadExactly(json);
@@ -39,16 +40,28 @@ try
 
     using var file = new MemoryStream();
     var buffer = new byte[65536];
+    bool printedPage = args[0] == "print-page";
+    int maxInput = printedPage ? PrintedReport.MaxPdfSize : ReportDocument.MaxFileSize;
     int read;
     while ((read = input.Read(buffer)) != 0)
     {
-        if (file.Length + read > ReportDocument.MaxFileSize)
-            throw new InvalidDataException("Choose a report of 16 MiB or less.");
+        if (file.Length + read > maxInput)
+            throw new InvalidDataException(printedPage ? "The printed PDF exceeds 32 MiB." : "Choose a report of 16 MiB or less.");
         file.Write(buffer, 0, read);
+    }
+    if (printedPage)
+    {
+        JsonSerializer.Serialize(output, PrintedReport.ReadPage(file.ToArray(), Read<int>()), jsonOptions);
+        return 0;
     }
     var report = ReportDocument.Open(file.GetBuffer().AsSpan(0, (int)file.Length));
     switch (args[0])
     {
+        case "print-report":
+            if (report.Layout.LegacyArchive != null) throw new InvalidDataException("Print preview is unavailable for this legacy archive.");
+            var printed = await PrintedReport.RenderAsync(file.ToArray(), Read<JsonElement>());
+            JsonSerializer.Serialize(output, printed, jsonOptions);
+            break;
         case "inspect": JsonSerializer.Serialize(output, report.Layout, jsonOptions); break;
         case "save": output.Write(report.SaveCopy(Read<Dictionary<string, string>>())); break;
         case "save-design": output.Write(report.SaveDesign(Read<DesignChanges>())); break;
@@ -64,6 +77,11 @@ try
     }
     T Read<T>() => JsonSerializer.Deserialize<T>(json!, jsonOptions) ?? throw new InvalidDataException("Missing editor request.");
     return 0;
+}
+catch (Exception ex) when (args[0] is "print-report" or "print-page" && ex is not OutOfMemoryException)
+{
+    Console.Error.WriteLine(ex.Message);
+    return 1;
 }
 catch (Exception ex) when (ex is InvalidDataException or ArgumentException or IOException or JsonException or FormatException or UnauthorizedAccessException)
 {

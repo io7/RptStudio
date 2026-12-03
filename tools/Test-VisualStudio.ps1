@@ -292,6 +292,8 @@ EndGlobal
     }
     Write-Host "Verified Visual Studio $($ide.Version) saved and reopened the gallery and evaluated both product-catalog rows."
     Close-Report $catalog
+    . "$PSScriptRoot/Test-PrintPreview.ps1"
+    Test-PrintPreview "$root/tests/fixtures/ComponentGallery.rpt" "$root/tests/fixtures/PrintPreview.json"
     Test-CanvasAuthoring $canvasFile
     Test-DatabaseFieldAuthoring $catalog 'product.hs_code'
 } catch {

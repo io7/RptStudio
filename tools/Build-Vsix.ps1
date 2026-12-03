@@ -23,7 +23,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $archive = [IO.Compression.ZipFile]::OpenRead("$out/RptStudio.vsix")
 try {
     $entries = $archive.Entries.FullName -replace '\\','/'
-    foreach ($name in 'extension.vsixmanifest','RptStudio.VisualStudio.dll','RptStudio.VisualStudio.pkgdef','Engine/RptStudio.EditorHost.exe','LICENSE.txt','THIRD-PARTY-NOTICES.md') {
+    foreach ($name in 'extension.vsixmanifest','RptStudio.VisualStudio.dll','RptStudio.VisualStudio.pkgdef','Engine/RptStudio.EditorHost.exe','Engine/PRINTING-LICENSES.txt','LICENSE.txt','THIRD-PARTY-NOTICES.md') {
         if ($entries -notcontains $name) { throw "Missing VSIX entry: $name" }
     }
 } finally { $archive.Dispose() }

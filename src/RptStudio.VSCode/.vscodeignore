@@ -6,5 +6,6 @@
 !extension.js
 !document.js
 !engine.js
+!print-preview.js
 !media/**
-!engine/**
+!engine/**/*.{dll,so,dylib,json,txt}

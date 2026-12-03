@@ -152,10 +152,16 @@ class Report {
     return this.serial(async () => Buffer.concat([Buffer.from('RPS1'), Buffer.from(this.expected, 'hex'),
       await this.materialize(structuredClone(this.edits), token)]));
   }
+  print(rawJson) {
+    return this.serial(async () => {
+      const bytes = await this.materialize(structuredClone(this.edits));
+      return run('print-report', bytes, Buffer.from(rawJson, 'utf8'));
+    });
+  }
   async preview(id, data, command = 'preview-grid') {
     const bytes = await this.materialize(structuredClone(this.edits));
     return run(command, bytes, {id,data});
   }
   dispose() { this.panel = undefined; }
 }
-module.exports = {Report, groups};
+module.exports = {Report, groups, writeReport};

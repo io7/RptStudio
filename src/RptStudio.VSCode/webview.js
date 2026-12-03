@@ -3,6 +3,13 @@
   const vscode = acquireVsCodeApi();
   const pending = new Map();
   let generation = 0, last = {}, next = 0, restore;
+  const updatePrint = createPrintPreview((action, value) => {
+    const requestId = ++next;
+    return new Promise((resolve,reject) => {
+      pending.set(requestId, {resolve,reject});
+      vscode.postMessage({type:'print', action, value, requestId});
+    });
+  }, () => vscode.postMessage({type:'print', action:'close'}));
   globalThis.rptStudioHost = {
     createCanvas: createAuthoringCanvas,
     start(callback) { restore = callback; vscode.postMessage({type:'ready'}); },
@@ -43,7 +50,7 @@
   window.addEventListener('message', event => {
     const msg = event.data;
     if (msg.type === 'document') {
-      generation = 0; last = msg.edits;
+      generation = 0; last = msg.edits; updatePrint(msg.layout);
       restore(msg.name, msg.layout, msg.edits, msg.selection);
       generation = msg.generation;
     } else if (msg.type === 'previewResult' || msg.type === 'insertResult') {

@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -25,6 +26,16 @@ internal static class EngineClient
         Deserialize<PreviewTable>(await RunAsync(report, "preview-grid", Serialize(new PreviewRequest { Id = id, Data = json })).ConfigureAwait(false));
     public static async Task<TemplateRow> PreviewRowAsync(byte[] report, string scope, string json) =>
         Deserialize<TemplateRow>(await RunAsync(report, "preview-row", Serialize(new PreviewRequest { Id = scope, Data = json })).ConfigureAwait(false));
+
+    public static async Task<PrintSnapshot> PrintAsync(byte[] report, string data)
+    {
+        byte[] json = Encoding.UTF8.GetBytes(data);
+        if (json.Length > 8 * 1024 * 1024) throw new ArgumentException("Choose up to 8 MiB of preview data.");
+        return Deserialize<PrintSnapshot>(await RunAsync(report, "print-report", json).ConfigureAwait(false));
+    }
+
+    public static async Task<PrintPage> PrintPageAsync(byte[] pdf, int page) =>
+        Deserialize<PrintPage>(await RunAsync(pdf, "print-page", Serialize(page)).ConfigureAwait(false));
 
     private static byte[] Serialize<T>(T data)
     {
@@ -297,4 +308,21 @@ internal sealed class TemplateBinding
 {
     [DataMember] public string Source { get; set; } = "";
     [DataMember] public string Type { get; set; } = "";
+}
+
+
+[DataContract]
+internal sealed class PrintSnapshot
+{
+    [DataMember] public string Pdf { get; set; } = "";
+    [DataMember] public string[] Warnings { get; set; } = Array.Empty<string>();
+}
+
+[DataContract]
+internal sealed class PrintPage
+{
+    [DataMember] public int Number { get; set; }
+    [DataMember] public int Count { get; set; }
+    [DataMember] public string Image { get; set; } = "";
+    [DataMember] public string Text { get; set; } = "";
 }
