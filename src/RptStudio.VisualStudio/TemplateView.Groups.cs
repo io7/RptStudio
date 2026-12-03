@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Windows;
@@ -13,7 +14,7 @@ internal sealed partial class TemplateView
     private readonly WrapPanel groupOptions = new();
     private readonly RadioButton ascending = new() { Content = "_Ascending", Margin = new Thickness(0, 4, 12, 4) };
     private readonly RadioButton descending = new() { Content = "_Descending", Margin = new Thickness(0, 4, 0, 4) };
-    private readonly Stack<(string Scope, string Id, string Before, string After)> undoGroupOrders = new(), redoGroupOrders = new();
+    private readonly Stack<(Func<bool> Undo, Func<bool> Redo)> undoGroups = new(), redoGroups = new();
     private TemplateGroup? selectedGroup;
 
     private void BuildGroupInspector(StackPanel inspector)
@@ -57,35 +58,44 @@ internal sealed partial class TemplateView
         if (updating || !CanChangeGroupOrder || selectedGroup is not { } group) return;
         string before = GroupOrder(group);
         if (before == order || !SetGroupOrder(group, order)) return;
-        var scope = (TemplateSubreport)documents.SelectedItem;
-        undoGroupOrders.Push((scope.Id, group.Id, before, order));
-        redoGroupOrders.Clear();
+        string scope = Selection.Scope, id = group.Id;
+        RecordGroupEdit(() => RestoreGroupOrder(scope, id, before), () => RestoreGroupOrder(scope, id, order));
+    }
+
+    internal void RecordGroupEdit(Func<bool> undo, Func<bool> redo)
+    {
+        undoGroups.Push((undo, redo));
+        redoGroups.Clear();
     }
 
     private void ClearGroupHistory()
     {
-        undoGroupOrders.Clear();
-        redoGroupOrders.Clear();
+        undoGroups.Clear();
+        redoGroups.Clear();
     }
 
     // Navigating the design preserves undo. A text box owns undo while it has focus.
     // Edits outside this history start a new undo boundary.
-    internal bool CanStepGroupOrder(bool redo) => !readOnly && !showingPreview &&
-        IsEnabled && Keyboard.FocusedElement is not TextBoxBase && ReferenceEquals(Content, designSurface) && (redo ? redoGroupOrders : undoGroupOrders).Count > 0;
+    internal bool CanStepGroupEdit(bool redo) => !readOnly && !showingPreview &&
+        IsEnabled && Keyboard.FocusedElement is not TextBoxBase && ReferenceEquals(Content, designSurface) && (redo ? redoGroups : undoGroups).Count > 0;
 
-    internal void StepGroupOrder(bool redo)
+    internal void StepGroupEdit(bool redo)
     {
-        if (!CanStepGroupOrder(redo)) return;
-        var from = redo ? redoGroupOrders : undoGroupOrders;
-        var to = redo ? undoGroupOrders : redoGroupOrders;
+        if (!CanStepGroupEdit(redo)) return;
+        var from = redo ? redoGroups : undoGroups;
+        var to = redo ? undoGroups : redoGroups;
         var edit = from.Peek();
-        var scope = documents.Items.Cast<TemplateSubreport>().First(d => d.Id == edit.Scope);
+        if (redo ? edit.Redo() : edit.Undo()) to.Push(from.Pop());
+    }
+
+    private bool RestoreGroupOrder(string scopeId, string groupId, string order)
+    {
+        var scope = documents.Items.Cast<TemplateSubreport>().First(d => d.Id == scopeId);
         documents.SelectedItem = scope;
-        var node = tree.Items.OfType<TreeViewItem>().First(n => n.Tag is TemplateGroup group && group.Id == edit.Id);
+        var node = tree.Items.OfType<TreeViewItem>().First(n => n.Tag is TemplateGroup group && group.Id == groupId);
         node.IsSelected = true;
         node.BringIntoView();
-        if (!SetGroupOrder((TemplateGroup)node.Tag, redo ? edit.After : edit.Before)) return;
-        to.Push(from.Pop());
+        return SetGroupOrder((TemplateGroup)node.Tag, order);
     }
 
     private bool SetGroupOrder(TemplateGroup group, string order)

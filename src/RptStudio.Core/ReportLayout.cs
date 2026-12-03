@@ -48,6 +48,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
     public int WriteVersion { get; init; }
     public LegacyArchive? LegacyArchive { get; init; }
     public IReadOnlyList<string> DatabaseFields { get; init; } = [];
+    public IReadOnlyList<string> GroupFields { get; init; } = [];
+    public IReadOnlyList<string> GroupSumFields { get; init; } = [];
     public IReadOnlyList<LayoutGroup> Groups { get; init; } = [];
     public IReadOnlyList<LayoutBinding> Bindings { get; init; } = [];
     public IReadOnlyList<LayoutSubreport> Subreports { get; init; } = [];
@@ -197,6 +199,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             SectionType.ReportFooter => "Report footer", SectionType.PageFooter => "Page footer", _ => section.Type.ToString()
         }, section.HeightTwips, section.Suppress, SectionObjects(section)) { SuppressFormula = section.SuppressFormula,
             FileIndex = fileOrder[section], CanInsert = part.WritableSections.ContainsKey(fileOrder[section]) }).ToArray();
+        part.GroupInsertion = NativeGroupInsertion.Read(part, report, sections);
         var page = report.Page;
         var nativeFormulas = StoredFormula.Read(part.Records).ToArray();
         var byName = nativeFormulas.ToLookup(f => f.Name, StringComparer.OrdinalIgnoreCase);
@@ -209,6 +212,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                     ?? new ReportFormula(g.First().FormulaText, g.First().Syntax == FormulaSyntax.Basic), StringComparer.OrdinalIgnoreCase),
             Groups = NativeGroupOrder.Describe(report, part, sections),
             DatabaseFields = part.DatabaseFields.Sources,
+            GroupFields = part.GroupInsertion?.Fields ?? [],
+            GroupSumFields = part.GroupInsertion?.SumFields ?? [],
             Inputs = new(report),
             Bindings = bands.SelectMany(s => s.Objects).Where(o => o.BindingType != null)
                 .Select(o => new LayoutBinding(o.Binding!, o.BindingType!)).Distinct().ToArray() };

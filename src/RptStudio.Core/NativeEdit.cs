@@ -6,7 +6,7 @@ using Majorsilence.Crystal.Model;
 namespace RptStudio.Core;
 
 /// <summary>A mutation from the layout of one exact native report revision.</summary>
-public sealed record NativeEdit(string Revision, DesignChanges? Changes = null, NewControl? Insert = null)
+public sealed record NativeEdit(string Revision, DesignChanges? Changes = null, NewControl? Insert = null, NewGroup? InsertGroup = null)
 {
     public const int Version = 1;
     private static readonly JsonSerializerOptions Current = WriteOptions(true);
@@ -41,14 +41,13 @@ public sealed record NativeEdit(string Revision, DesignChanges? Changes = null, 
     {
         if (!string.Equals(Revision, document.Layout.Revision, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("The edit belongs to a different report revision. Reopen the report and select the control again.");
-        if (Changes == null)
-        {
-            if (Insert == null) throw new InvalidDataException("Missing report edits.");
-            return document.InsertControl(Insert);
-        }
-
-        byte[] edited = document.SaveDesign(Changes);
-        // A placement can follow pending property edits. Publish bytes only after both writes succeed.
-        return Insert == null ? edited : ReportDocument.Open(edited).InsertControl(Insert);
+        if (Insert != null && InsertGroup != null)
+            throw new ArgumentException("Choose one insertion per edit.");
+        if (Changes == null && Insert == null && InsertGroup == null) throw new InvalidDataException("Missing report edits.");
+        // Apply pending edits against their original IDs before inserting new sections or controls.
+        byte[]? edited = Changes == null ? null : document.SaveDesign(Changes);
+        if (Insert == null && InsertGroup == null) return edited!;
+        var current = edited == null ? document : ReportDocument.Open(edited);
+        return Insert != null ? current.InsertControl(Insert) : current.InsertGroup(InsertGroup!);
     }
 }

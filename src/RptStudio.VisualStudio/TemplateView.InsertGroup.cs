@@ -1,0 +1,97 @@
+using System;
+using System.Linq;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Input;
+
+namespace RptStudio.VisualStudio;
+
+internal sealed partial class TemplateView
+{
+    private readonly Action<TemplateNewGroup> insertGroup;
+    private readonly Button newGroupTool = new() { Content = "Insert _group…" };
+    private readonly WrapPanel newGroupForm = new() { Visibility = Visibility.Collapsed, Margin = new Thickness(4) };
+    private readonly ComboBox newGroupField = new(), newGroupOrder = new(), newGroupSum = new();
+
+    private void BuildInsertGroup()
+    {
+        AutomationProperties.SetAutomationId(newGroupTool, "RptStudioToolGroup");
+        toolbar.Items.Add(new Separator());
+        toolbar.Items.Add(newGroupTool);
+        newGroupTool.Click += (_, _) =>
+        {
+            selectTool.IsChecked = true;
+            newGroupField.ItemsSource = current.GroupFields;
+            newGroupField.SelectedIndex = 0;
+            newGroupOrder.SelectedIndex = 0;
+            newGroupSum.ItemsSource = new[] { "None" }.Concat(current.GroupSumFields ?? Array.Empty<string>()).ToArray();
+            newGroupSum.SelectedIndex = 0;
+            newGroupSum.IsEnabled = newGroupSum.Items.Count > 1;
+            newGroupForm.Visibility = Visibility.Visible;
+            newGroupField.Focus();
+        };
+        newGroupOrder.ItemsSource = new[] { "Ascending", "Descending" };
+        AddChoice("_Group by", newGroupField, "RptStudioNewGroupField");
+        AddChoice("_Order", newGroupOrder, "RptStudioNewGroupOrder");
+        AddChoice("_Sum", newGroupSum, "RptStudioNewGroupSum");
+
+        var insert = new Button { Content = "_Insert", Margin = new Thickness(2) };
+        AutomationProperties.SetAutomationId(insert, "RptStudioInsertGroup");
+        insert.Click += (_, _) =>
+        {
+            if (newGroupField.SelectedItem is string field && newGroupOrder.SelectedItem is string order)
+                insertGroup(new TemplateNewGroup { Scope = Selection.Scope, Field = field, Order = order,
+                    SumField = newGroupSum.SelectedIndex > 0 ? newGroupSum.SelectedItem as string : null });
+        };
+        newGroupForm.Children.Add(insert);
+        var cancel = new Button { Content = "_Cancel", Margin = new Thickness(2) };
+        AutomationProperties.SetAutomationId(cancel, "RptStudioCancelGroup");
+        cancel.Click += (_, _) => CloseForm();
+        newGroupForm.Children.Add(cancel);
+        newGroupForm.KeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Escape) return;
+            CloseForm();
+            e.Handled = true;
+        };
+
+        void CloseForm()
+        {
+            newGroupForm.Visibility = Visibility.Collapsed;
+            newGroupTool.Focus();
+        }
+
+        void AddChoice(string text, ComboBox choice, string id)
+        {
+            var pair = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(2) };
+            var label = new Label { Content = text, Target = choice };
+            pair.Children.Add(label);
+            choice.MinWidth = 88;
+            choice.MaxWidth = 300;
+            AutomationProperties.SetLabeledBy(choice, label);
+            AutomationProperties.SetAutomationId(choice, id);
+            pair.Children.Add(choice);
+            newGroupForm.Children.Add(pair);
+        }
+    }
+
+    private void UpdateToolbar(TemplateLayout layout)
+    {
+        bool canPlace = layout.Sections.Any(s => s.CanInsert);
+        bool canGroup = layout.GroupFields is { Length: > 0 };
+        toolbar.IsEnabled = !readOnly && !showingPreview && (canPlace || canGroup);
+        foreach (var button in toolbar.Items.OfType<RadioButton>())
+            button.IsEnabled = button == selectTool || (canPlace && (button != fieldTool || layout.DatabaseFields.Length > 0));
+        newGroupTool.IsEnabled = canGroup;
+        newGroupTool.ToolTip = canGroup ? "Group records in this report by a database field" :
+            layout.Groups is { Length: > 0 } ? "Insert group currently adds only the first group in a report" :
+            "This report’s stored design does not support group insertion";
+        ToolTipService.SetShowOnDisabled(newGroupTool, true);
+    }
+
+    internal void FocusOutline()
+    {
+        if (tree.SelectedItem is TreeViewItem node) { node.Focus(); node.BringIntoView(); }
+    }
+}

@@ -18,6 +18,7 @@
     <None Include="../fixtures/meridian/InvoiceAging.rpt" Link="InvoiceAging.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/AgingPreview.json" Link="AgingPreview.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/AgingInvoices.json" Link="AgingInvoices.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../fixtures/meridian/CustomerGroups.json" Link="CustomerGroups.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/BasicSyntax.rpt" Link="BasicSyntax.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/TransitTime.rpt" Link="TransitTime.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/TransitShipments.json" Link="TransitShipments.json" CopyToOutputDirectory="PreserveNewest" />

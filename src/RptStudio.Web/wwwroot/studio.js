@@ -35,6 +35,14 @@ const authoring = editorHost?.createCanvas({
     if (byId("scope").value === control.scope && selected?.name === control.name)
       canvasItems.get(selected)?.focus({preventScroll:true});
   },
+  async insertGroup(group) {
+    const before = layout;
+    await operation(() => editorHost.insertGroup(group));
+    if (layout !== before && selected && layout.groups.includes(selected) && byId("scope").value === group.scope) {
+      const entry = outlineItems.get(selected);
+      (entry?.offsetWidth ? entry : byId("object-picker")).focus({preventScroll:true});
+    }
+  },
   properties(obj) {
     select(obj);
     const panel = byId("properties");
@@ -563,7 +571,7 @@ function select(obj, scrollTo = false) {
 
 if (editorHost) {
   editorHost.start((name, model, edits, selection) =>
-    setDocument({name}, model, selected?.id, selection?.scope ?? byId("scope").value, edits, selection?.name));
+    setDocument({name}, model, selection?.id ?? selected?.id, selection?.scope ?? byId("scope").value, edits, selection?.name));
 } else operation(async () => {
   const response = await fetch("/sample.rpt");
   if (!response.ok) throw new Error("The sample is unavailable. Use Open report to choose a file.");

@@ -13,6 +13,7 @@ internal sealed class ReportDefinitionPart
     public required List<ControlRecord> Controls { get; init; }
     public required Dictionary<int, NativeSection> WritableSections { get; init; }
     public required NativeDatabaseFields DatabaseFields { get; init; }
+    public NativeGroupInsertion? GroupInsertion { get; set; }
     public Dictionary<string, NativeGroupOrder> GroupOrders { get; } = [];
     public Dictionary<int, ReportDefinitionPart> Children { get; } = [];
     public Dictionary<int, PictureResource> Pictures { get; } = [];

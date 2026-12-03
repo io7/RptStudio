@@ -95,35 +95,49 @@ public sealed class ReportDocument
     public byte[] InsertControl(NewControl request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        var part = rootPart ?? throw new ArgumentException("This legacy archive has no writable sections.");
-        var layout = Layout;
-        var path = new List<int>();
-        if (request.Scope == null) throw new ArgumentException("Missing report scope.");
-        foreach (string segment in request.Scope.Split('/', StringSplitOptions.RemoveEmptyEntries))
-        {
-            if (!int.TryParse(segment, NumberStyles.None, CultureInfo.InvariantCulture, out int index) ||
-                !part.Children.TryGetValue(index, out var child)) throw new ArgumentException("Unknown subreport.");
-            part = child;
-            layout = layout.Subreports.SingleOrDefault(s => s.Id == child.Scope)?.Layout ?? throw new ArgumentException("Unknown subreport.");
-            path.Add(index);
-        }
-        if (request.Scope != part.Scope || (uint)request.Section >= layout.Sections.Count ||
+        var (part, layout) = WritableScope(request.Scope);
+        if ((uint)request.Section >= layout.Sections.Count ||
             !part.WritableSections.TryGetValue(layout.Sections[request.Section].FileIndex, out var section))
             throw new ArgumentException("Choose a writable report section.");
         if (string.IsNullOrWhiteSpace(request.Name) || request.Name.Length > 128 || !TextRecord.IsSupported(request.Name) ||
             layout.Sections.SelectMany(s => s.Objects).Any(o => string.Equals(o.Name, request.Name, StringComparison.OrdinalIgnoreCase)))
             throw new ArgumentException("Choose a unique control name of up to 128 characters in this report.");
-        var bytes = section.Insert(part, request);
-        return WriteCopy(root =>
+        return WriteContents(part, section.Insert(part, request));
+    }
+
+    public byte[] InsertGroup(NewGroup request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var (part, layout) = WritableScope(request.Scope);
+        var insertion = part.GroupInsertion ?? throw new ArgumentException("This report does not support inserting a first group.");
+        return WriteContents(part, insertion.Write(part, layout, request));
+    }
+
+    private (ReportDefinitionPart Part, ReportLayout Layout) WritableScope(string scope)
+    {
+        var part = rootPart ?? throw new ArgumentException("This legacy archive has no writable sections.");
+        var layout = FindLayout(scope ?? throw new ArgumentException("Missing report scope."));
+        foreach (string segment in scope.Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (!int.TryParse(segment, NumberStyles.None, CultureInfo.InvariantCulture, out int index) ||
+                !part.Children.TryGetValue(index, out var child)) throw new ArgumentException("Unknown subreport.");
+            part = child;
+        }
+        if (scope != part.Scope) throw new ArgumentException("Unknown subreport.");
+        return (part, layout);
+    }
+
+    private byte[] WriteContents(ReportDefinitionPart part, byte[] bytes) =>
+        WriteCopy(root =>
         {
             Storage storage = root;
-            foreach (int index in path) storage = storage.OpenStorage("Subdocument " + index.ToString(CultureInfo.InvariantCulture));
+            foreach (string segment in part.Scope.Split('/', StringSplitOptions.RemoveEmptyEntries))
+                storage = storage.OpenStorage("Subdocument " + segment);
             using var target = storage.OpenStream("Contents");
             target.SetLength(bytes.Length);
             target.Position = 0;
             target.Write(bytes);
         });
-    }
 
     /// <summary>Edit a uniquely named single-run label in the main report.</summary>
     public byte[] SaveCopy(IReadOnlyDictionary<string, string> edits)

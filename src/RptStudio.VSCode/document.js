@@ -48,6 +48,16 @@ async function writeReport(target, bytes, expected, token) {
     await run('commit-file', Buffer.alloc(0), {destination:target, stagingId, expectedHash:expected});
   } finally { await fs.rm(temp, {force: true}); }
 }
+function groupsInScope(layout, scope) {
+  if (!scope) return layout.groups ?? [];
+  const children = [...layout.subreports];
+  while (children.length) {
+    const child = children.pop();
+    if (child.id === scope) return child.layout.groups ?? [];
+    children.push(...child.layout.subreports);
+  }
+  throw new Error('The selected report could not be found.');
+}
 class Report {
   constructor(uri, sourcePath, bytes, layout, expected) {
     this.uri = uri; this.sourcePath = sourcePath; this.expected = expected; this.epoch = 0; this.editVersion = 0; this.queue = Promise.resolve();
@@ -113,14 +123,28 @@ class Report {
     apply(after);
     return {undo: () => apply(before), redo: () => apply(after)};
   }
-  insert(request, epoch, token) {
+  insert(control, epoch, token) {
+    return this.structuralEdit({insert:control}, epoch, token);
+  }
+  insertGroup(group, epoch, token) {
+    return this.structuralEdit({insertGroup:group}, epoch, token);
+  }
+  structuralEdit(operation, epoch, token) {
     return this.serial(async () => {
       if (epoch !== this.epoch) throw new Error('The report changed before placement. Select the control again.');
       const before = this.snapshot(), version = this.editVersion;
-      const bytes = await this.writeEdits(structuredClone(this.edits), token, request);
+      const bytes = await this.writeEdits(structuredClone(this.edits), token, operation);
       const layout = await run('inspect', bytes, undefined, token);
       if (epoch !== this.epoch || version !== this.editVersion)
         throw new Error('The report changed during placement. Your current edits have been kept.');
+      let selection;
+      if (operation.insertGroup) {
+        const {scope} = operation.insertGroup;
+        const oldIds = new Set(groupsInScope(before.layout, scope).map(group => group.id));
+        const added = groupsInScope(layout, scope).filter(group => !oldIds.has(group.id));
+        if (added.length !== 1) throw new Error('The report engine did not return the inserted group.');
+        selection = {scope, id:added[0].id};
+      } else selection = {scope:operation.insert.scope, name:operation.insert.name};
       this.reset(bytes, layout);
       const after = this.snapshot();
       const switchState = (from, to) => {
@@ -133,14 +157,14 @@ class Report {
           if (this.edits === from.edits) this.restore(to);
         }).finally(() => { this.pendingHistory--; });
       };
-      return {undo:() => switchState(after, before), redo:() => switchState(before, after)};
+      return {selection, undo:() => switchState(after, before), redo:() => switchState(before, after)};
     });
   }
-  writeEdits(edits, token, insert) {
+  writeEdits(edits, token, operation) {
     const {revision,writeVersion} = this.layout;
     if (writeVersion !== 1 || !revision) throw new Error('The report engine and editor use different save protocols. Reopen the report with matching versions.');
-    const changes = insert && !groups.some(g => Object.keys(edits[g]).length) ? undefined : edits;
-    return run('edit-v1', this.bytes, {revision,changes,insert}, token);
+    const changes = operation && !groups.some(g => Object.keys(edits[g]).length) ? undefined : edits;
+    return run('edit-v1', this.bytes, {revision,changes,...operation}, token);
   }
   async materialize(edits, token) {
     if (!groups.some(g => Object.keys(edits[g]).length)) return this.bytes;
