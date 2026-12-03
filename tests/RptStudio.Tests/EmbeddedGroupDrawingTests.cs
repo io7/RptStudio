@@ -1,0 +1,617 @@
+using System.Data;
+using System.Text.Json;
+using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Fields;
+using Majorsilence.Crystal.Model.Objects;
+using Majorsilence.Crystal.Parser;
+using Majorsilence.Crystal.Parser.Chunks;
+using Majorsilence.Crystal.Runtime;
+using OpenMcdf;
+using RptStudio.Core;
+using RptStudio.Printing;
+using SkiaSharp;
+using UglyToad.PdfPig;
+using UglyToad.PdfPig.Content;
+using UglyToad.PdfPig.Core;
+using Xunit;
+
+namespace RptStudio.Tests;
+
+public sealed partial class ControlTests
+{
+    internal const string BatchParameter = "Batch";
+
+    // Build a redistributable native report with two unequal-width placements of the
+    // grouped drawing template inside Details, linked by customer.account_code.
+    public static byte[] CreateEmbeddedGroupDrawingsSample()
+    {
+        byte[] parentSource = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        byte[] childSource = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "GroupDrawings.rpt"));
+        using var file = new MemoryStream();
+        file.Write(parentSource);
+        file.Position = 0;
+        using (var root = RootStorage.Open(file, StorageModeFlags.LeaveOpen))
+        {
+            using var contents = root.OpenStream("Contents");
+            byte[] envelope = new byte[(int)contents.Length];
+            contents.ReadExactly(envelope);
+            byte[] original = ContentsCodec.Decode(envelope);
+            int details = ReportDocument.Open(parentSource).Layout.Sections.Single(s => s.Name == "Details").FileIndex;
+            byte[] ObjectHeader(string name, int width, int height) =>
+                Frame(158, [..I32(width), ..I32(height), ..new byte[8], ..Str(name)]);
+            byte[] Placement(string name, int left, int top, int width) => [
+                ..Frame(163, [..ObjectHeader(name, width, 500), ..I32(7), ..U16(1), ..new byte[14]]),
+                ..Frame(190, [..U16(left), ..U16(top)]),
+                ..Frame(262, [..U16(7), ..Str("customer.account_code")]),
+                ..Frame(164)];
+            byte[] parent = AddObjects(original, details, 900, 2,
+                [..Placement("WideGroups", 0, 300, 4600), ..Placement("NarrowGroups", 5000, 300, 3600)]);
+            byte[] encodedParent = ContentsCodec.Encode(parent, envelope);
+            contents.SetLength(0);
+            contents.Position = 0;
+            contents.Write(encodedParent);
+
+            using var childRoot = RootStorage.Open(new MemoryStream(childSource));
+            using var childStream = childRoot.OpenStream("Contents");
+            byte[] childEnvelope = new byte[(int)childStream.Length];
+            childStream.ReadExactly(childEnvelope);
+            byte[] childOriginal = ContentsCodec.Decode(childEnvelope);
+            var childRecords = TslvReader.ReadAll(childOriginal);
+            var first = childRecords[0];
+            first.ReadMutf8String(7, out int oldNameLength);
+            byte[] title = Frame(100, [..first.Data.AsSpan(0, 7), ..Str("GroupDrawings.rpt"), ..first.Data.AsSpan(7 + oldNameLength)]);
+            int fieldEnd = childRecords.First(r => r.Tag == 112).StreamOffset;
+            int area = childRecords.First(r => r.Tag is 130 or 132 or 134).StreamOffset;
+            byte[] FieldHeader(string name, byte type) => Frame(113, [..Str(name), type, ..new byte[11]]);
+            byte[] parameter = Frame(122, [..FieldHeader(BatchParameter, 11), ..U16(7), ..Str("Batch code"), ..new byte[72]]);
+            byte[] expression = Frame(118, [..FieldHeader("Record Selection", 8), ..U16(2),
+                ..Str("customer.account_code"), 0, 0, 0, ..Str("?" + BatchParameter), 0, 0, 0,
+                ..Str("{customer.account_code} = {?" + BatchParameter + "}"), ..new byte[20]]);
+            byte[] selection = Frame(119, [..expression, ..new byte[4]]);
+            int next = childRecords[1].StreamOffset;
+            byte[] childDesign = [..title, ..childOriginal.AsSpan(next, fieldEnd - next), ..parameter,
+                ..childOriginal.AsSpan(fieldEnd, area - fieldEnd), ..selection, ..childOriginal.AsSpan(area)];
+
+            var child = root.CreateStorage("Subdocument 7");
+            child.CreationTime = child.ModifiedTime = DateTime.FromFileTimeUtc(0);
+            using var childContents = child.CreateStream("Contents");
+            childContents.Write(ContentsCodec.Encode(childDesign, childEnvelope));
+        }
+        return file.ToArray();
+    }
+}
+
+public sealed class EmbeddedGroupDrawingTests
+{
+    private const int Guide = 0xC000A0, FrameColor = 0x1870B8;
+    private const string BatchParameter = ControlTests.BatchParameter;
+    private static byte[] Fixture(string name) => File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, name));
+
+    [Fact]
+    public async Task NativeFixtureEditsSharedChildAndPrintsExtendedDrawingsInBothUnequalPlacements()
+    {
+        byte[] sample = Fixture("EmbeddedGroupDrawings.rpt");
+        Assert.Equal(ControlTests.CreateEmbeddedGroupDrawingsSample(), sample);
+
+        var native = ReportDocument.Open(sample);
+        var child = Assert.Single(native.Layout.Subreports);
+        var guide = Assert.Single(child.Layout.Sections.SelectMany(s => s.Objects), o => o.Name == "GroupGuide");
+        var frame = Assert.Single(child.Layout.Sections.SelectMany(s => s.Objects), o => o.Name == "GroupFrame");
+        var narrow = Assert.Single(native.Layout.Sections.SelectMany(s => s.Objects), o => o.Name == "NarrowGroups");
+        Assert.Equal(4600, Assert.Single(native.Layout.Sections.SelectMany(s => s.Objects), o => o.Name == "WideGroups").Bounds.Width);
+        Assert.Equal(3600, narrow.Bounds.Width);
+
+        byte[] edited = native.SaveDesign(new DesignChanges
+        {
+            Bounds =
+            {
+                [guide.Id] = guide.Bounds with { Left = guide.Bounds.Left + 60 },
+                [frame.Id] = frame.Bounds with { Left = frame.Bounds.Left + 60 },
+                [narrow.Id] = narrow.Bounds with { Left = narrow.Bounds.Left + 60 }
+            }
+        });
+
+        var reopened = ReportDocument.Open(edited);
+        var reopenedChild = Assert.Single(reopened.Layout.Subreports);
+        var savedGuide = Assert.Single(reopenedChild.Layout.Sections.SelectMany(s => s.Objects), o => o.Name == "GroupGuide");
+        var savedFrame = Assert.Single(reopenedChild.Layout.Sections.SelectMany(s => s.Objects), o => o.Name == "GroupFrame");
+        var savedNarrow = Assert.Single(reopened.Layout.Sections.SelectMany(s => s.Objects), o => o.Name == "NarrowGroups");
+        Assert.Equal(780, savedGuide.Bounds.Left);
+        Assert.Equal(1140, savedFrame.Bounds.Left);
+        Assert.Equal(5060, savedNarrow.Bounds.Left);
+        Assert.Equal(180, savedGuide.Stroke!.EndBottom);
+        Assert.Equal(180, savedFrame.Stroke!.EndBottom);
+
+        using var dataDoc = JsonDocument.Parse(Fixture("EmbeddedGroupDrawings.json"));
+        var printed = await PrintedReport.RenderAsync(edited, dataDoc.RootElement);
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        var page = Assert.Single(pdf.GetPages());
+        AssertNoAnnotations(pdf);
+
+        // Compare glyphs against the same edited model with child shapes removed.
+        var plainModel = ReadModel(edited);
+        foreach (var sub in plainModel.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>())
+            sub.Report!.Sections.Single(s => s.Type == SectionType.GroupHeader).Objects.RemoveAll(o => o is ShapeObject);
+        using var baseline = PdfDocument.Open((await ModelPrinter.RenderAsync(plainModel, PrintData.Read(dataDoc.RootElement, plainModel), new HashSet<string>())).Pdf);
+        AssertIdenticalGlyphs(baseline, pdf);
+
+        // Two parent rows match batch A (2 placements x 2 groups = 8 extended guides).
+        // The third parent row matches zero child rows and retains its 2 fallback 3pt guides.
+        var guides = VerticalPaths(page, Guide);
+        Assert.Equal(10, guides.Length);
+        Assert.Equal(4, guides.Count(g => Near(g.Height, 34)));
+        Assert.Equal(4, guides.Count(g => Near(g.Height, 46)));
+        Assert.Equal(2, guides.Count(g => Near(g.Height, 3)));
+
+        // Left placement: page margin 36pt + placement 0pt + guide 39pt = 75pt.
+        // Right placement: page margin 36pt + placement 253pt + guide 39pt = 328pt.
+        Assert.Equal(5, guides.Count(g => Near(g.Left, 75)));
+        Assert.Equal(5, guides.Count(g => Near(g.Left, 328)));
+        AssertFramesMatchGuides(page, guides, offsetFromGuide: 18, frameWidth: 24);
+    }
+
+    [Fact]
+    public async Task ManyParentRowsAcrossMultiplePagesExtendAllThirtySixGroupsWithoutShiftingGlyphs()
+    {
+        var (parent, overrides) = BuildSynthetic(parentCount: 9, repeatForB: 1, sharedName: false);
+        var plain = StripChildShapes(parent);
+        using var actual = PdfDocument.Open((await ModelPrinter.RenderAsync(parent, overrides, new HashSet<string>())).Pdf);
+        using var expected = PdfDocument.Open((await ModelPrinter.RenderAsync(plain, overrides, new HashSet<string>())).Pdf);
+
+        Assert.Equal(2, actual.NumberOfPages);
+        AssertNoAnnotations(actual);
+        AssertIdenticalGlyphs(expected, actual);
+
+        var guides = actual.GetPages().SelectMany(p => VerticalPaths(p, Guide)).ToArray();
+        Assert.Equal(36, guides.Length);
+        Assert.Equal(18, guides.Count(g => Near(g.Height, 34)));
+        Assert.Equal(18, guides.Count(g => Near(g.Height, 46)));
+        foreach (var page in actual.GetPages())
+            AssertFramesMatchGuides(page, VerticalPaths(page, Guide), offsetFromGuide: 18, frameWidth: 24);
+    }
+
+    [Fact]
+    public async Task CollidingPlacementNamesAndNarrowClippedWidthsExtendOnlySurvivingShapes()
+    {
+        var parent = ReadModel(Fixture("BasicSyntax.rpt"));
+        var child = MakeLinkedChild();
+        parent.Sections.Clear();
+        var band = new Section { Type = SectionType.Details, HeightTwips = 1200 };
+        parent.Sections.Add(band);
+
+        // By-Map (5200 twips): full guide + full 24pt frame.
+        // By_Map (1400 twips, collides with By-Map): full guide + clipped 16pt frame (1400 - 1080 = 320 twips).
+        // By.Map (1000 twips, also collides): guide survives, frame at Left=1080 is clipped away.
+        foreach (var (name, left, width) in new[] { ("By-Map", 0, 5200), ("By_Map", 5400, 1400), ("By.Map", 7000, 1000) })
+        {
+            var sub = new SubreportObject { Name = name, SubreportName = name, Report = child, Bounds = new(left, 0, width, 1200) };
+            sub.Links.Add(BatchParameter, "customer.account_code");
+            band.Objects.Add(sub);
+        }
+
+        var (parentData, childData) = BuildDatasets(child, parentCount: 2, repeatForB: 1);
+        var overrides = new RuntimeOverrides { Data = parentData };
+        foreach (var name in new[] { "By-Map", "By_Map", "By.Map" }) overrides.SubreportData[name] = childData;
+
+        using var pdf = PdfDocument.Open((await ModelPrinter.RenderAsync(parent, overrides, new HashSet<string>())).Pdf);
+        var page = Assert.Single(pdf.GetPages());
+        AssertNoAnnotations(pdf);
+
+        // 2 parent rows x 3 placements x 2 groups = 12 guides (6 x 34pt, 6 x 46pt).
+        var guides = VerticalPaths(page, Guide);
+        Assert.Equal(12, guides.Length);
+        Assert.Equal(6, guides.Count(g => Near(g.Height, 34)));
+        Assert.Equal(6, guides.Count(g => Near(g.Height, 46)));
+
+        // By-Map: 4 full 24pt-wide frames; By_Map: 4 clipped 16pt-wide frames; By.Map: 0 frames.
+        var wideGuides = guides.Where(g => g.Left < 100).ToArray();
+        var clippedGuides = guides.Where(g => g.Left > 200 && g.Left < 360).ToArray();
+        var guideOnly = guides.Where(g => g.Left > 360).ToArray();
+        Assert.Equal(4, wideGuides.Length);
+        Assert.Equal(4, clippedGuides.Length);
+        Assert.Equal(4, guideOnly.Length);
+        AssertFramesMatchGuides(page, wideGuides, offsetFromGuide: 18, frameWidth: 24);
+        AssertFramesMatchGuides(page, clippedGuides, offsetFromGuide: 18, frameWidth: 16);
+        Assert.DoesNotContain(Paths(page, FrameColor), p => p.Left > 380);
+    }
+
+    [Fact]
+    public async Task SplitPlacementFrameRetainsFallbackWhileSamePagePlacementsStillExtend()
+    {
+        var (parent, overrides) = BuildSynthetic(parentCount: 3, repeatForB: 50, sharedName: false);
+        var plain = StripChildShapes(parent);
+        using var actual = PdfDocument.Open((await ModelPrinter.RenderAsync(parent, overrides, new HashSet<string>())).Pdf);
+        using var expected = PdfDocument.Open((await ModelPrinter.RenderAsync(plain, overrides, new HashSet<string>())).Pdf);
+
+        Assert.True(actual.NumberOfPages >= 5);
+        AssertNoAnnotations(actual);
+        AssertIdenticalGlyphs(expected, actual);
+
+        var guides = actual.GetPages().SelectMany(p => VerticalPaths(p, Guide)).ToArray();
+        // Rows 1-2 fit on page 1 (4 placements x 2 groups = 8 extended guides).
+        // Row 3 splits across pages (2 placements x 2 groups = 4 local 3pt fallback guides).
+        Assert.Equal(12, guides.Length);
+        Assert.Equal(4, guides.Count(g => Near(g.Height, 34)));
+        Assert.Equal(4, guides.Count(g => Near(g.Height, 46)));
+        Assert.Equal(4, guides.Count(g => Near(g.Height, 3)));
+    }
+
+    [Fact]
+    public async Task SuppressionOnChildShapeParentPlacementAndChildDetailsRespectsActualPrintedFooters()
+    {
+        // 1. Suppress GroupGuide only for Key group inside child.
+        var (parent1, overrides1) = BuildSynthetic(parentCount: 2, repeatForB: 1, sharedName: false);
+        var child1 = parent1.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>().First().Report!;
+        child1.Sections.Single(s => s.Type == SectionType.GroupHeader).Objects.OfType<LineObject>().Single().SuppressFormula = "{customer.tier} = \"Key\"";
+        using (var pdf = PdfDocument.Open((await ModelPrinter.RenderAsync(parent1, overrides1, new HashSet<string>())).Pdf))
+        {
+            var page = Assert.Single(pdf.GetPages());
+            var guides = VerticalPaths(page, Guide);
+            Assert.Equal(4, guides.Length);
+            Assert.All(guides, g => Assert.True(Near(g.Height, 46)));
+            // All 8 frames (4 x 34pt for Key, 4 x 46pt for Strategic) still extend.
+            var frameSides = VerticalPaths(page, FrameColor);
+            Assert.Equal(8, frameSides.Count(s => Near(s.Height, 34)));
+            Assert.Equal(8, frameSides.Count(s => Near(s.Height, 46)));
+        }
+
+        // 2. Suppress the Right placement when parent account_code = "B".
+        var (parent2, overrides2) = BuildSynthetic(parentCount: 3, repeatForB: 1, sharedName: false);
+        parent2.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>().Single(s => s.Name == "Right").SuppressFormula = "{customer.account_code} = \"B\"";
+        using (var pdf = PdfDocument.Open((await ModelPrinter.RenderAsync(parent2, overrides2, new HashSet<string>())).Pdf))
+        {
+            var page = Assert.Single(pdf.GetPages());
+            // 3 rows for Left (6 groups) + 2 rows for Right (4 groups) = 10 guides.
+            var guides = VerticalPaths(page, Guide);
+            Assert.Equal(10, guides.Length);
+            Assert.Equal(5, guides.Count(g => Near(g.Height, 34)));
+            Assert.Equal(5, guides.Count(g => Near(g.Height, 46)));
+        }
+
+        // 3. Suppress one Strategic detail row inside the child so Strategic shrinks from 46pt to 34pt.
+        var (parent3, overrides3) = BuildSynthetic(parentCount: 2, repeatForB: 1, sharedName: false);
+        var child3 = parent3.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>().First().Report!;
+        int detailIndex = child3.Sections.FindIndex(s => s.Type == SectionType.Details);
+        var detail = child3.Sections[detailIndex];
+        child3.Sections[detailIndex] = new Section
+        {
+            Type = detail.Type, HeightTwips = detail.HeightTwips, Objects = detail.Objects,
+            SuppressFormula = "{customer.name} = \"A-Alpha\""
+        };
+        using (var pdf = PdfDocument.Open((await ModelPrinter.RenderAsync(parent3, overrides3, new HashSet<string>())).Pdf))
+        {
+            var page = Assert.Single(pdf.GetPages());
+            var guides = VerticalPaths(page, Guide);
+            Assert.Equal(8, guides.Length);
+            Assert.All(guides, g => Assert.True(Near(g.Height, 34)));
+        }
+    }
+
+    [Fact]
+    public async Task ZeroParentRowsAndZeroChildRowsPreserveFallbackWithoutLeakingAnnotations()
+    {
+        // Zero parent rows exercises the parent's NoRows pass where the tracking parameter is unsupplied.
+        var (emptyParent, emptyOverrides) = BuildSynthetic(parentCount: 0, repeatForB: 1, sharedName: false);
+        var emptyPlain = StripChildShapes(emptyParent);
+        using (var actual = PdfDocument.Open((await ModelPrinter.RenderAsync(emptyParent, emptyOverrides, new HashSet<string>())).Pdf))
+        using (var expected = PdfDocument.Open((await ModelPrinter.RenderAsync(emptyPlain, emptyOverrides, new HashSet<string>())).Pdf))
+        {
+            AssertNoAnnotations(actual);
+            AssertIdenticalGlyphs(expected, actual);
+            Assert.All(actual.GetPages().SelectMany(p => VerticalPaths(p, Guide)), g => Assert.True(Near(g.Height, 3)));
+        }
+
+        // Parent rows present, but zero child rows supplied.
+        var (parent, overrides) = BuildSynthetic(parentCount: 2, repeatForB: 1, sharedName: false);
+        var noChildData = new RuntimeOverrides { Data = overrides.Data };
+        using (var pdf = PdfDocument.Open((await ModelPrinter.RenderAsync(parent, noChildData, new HashSet<string>())).Pdf))
+        {
+            AssertNoAnnotations(pdf);
+            Assert.All(pdf.GetPages().SelectMany(p => VerticalPaths(p, Guide)), g => Assert.True(Near(g.Height, 3)));
+        }
+    }
+
+    [Fact]
+    public async Task FractionalFooterCoordinatesInsideEmbeddedSubreportExtendEveryGroup()
+    {
+        var (parent, overrides) = BuildSynthetic(parentCount: 2, repeatForB: 1, sharedName: false);
+        var child = parent.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>().First().Report!;
+        var footer = child.Sections.Single(s => s.Type == SectionType.GroupFooter);
+        footer.HeightTwips = 313;
+        var guide = child.Sections.Single(s => s.Type == SectionType.GroupHeader).Objects.OfType<LineObject>().Single(o => o.EndSection == footer);
+        guide.EndBottomTwips = footer.HeightTwips;
+
+        using var pdf = PdfDocument.Open((await ModelPrinter.RenderAsync(parent, overrides, new HashSet<string>())).Pdf);
+        var page = Assert.Single(pdf.GetPages());
+        AssertNoAnnotations(pdf);
+
+        // Guide runs to the bottom of the 15.65pt footer (34 + 6.65 = 40.65pt for 1 row; 46 + 6.65 = 52.65pt for 2 rows).
+        var guides = VerticalPaths(page, Guide);
+        Assert.Equal(8, guides.Length);
+        Assert.Equal(4, guides.Count(g => g.Height is >= 40.55 and <= 40.75));
+        Assert.Equal(4, guides.Count(g => g.Height is >= 52.55 and <= 52.75));
+    }
+
+    [Fact]
+    public async Task FilledBoxInsideEmbeddedSubreportPaintsBehindChildGroupAndDetailText()
+    {
+        var (parent, overrides) = BuildSynthetic(parentCount: 2, repeatForB: 1, sharedName: false);
+        var placements = parent.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>().ToArray();
+        placements[0].Bounds = placements[0].Bounds with { Width = 4600 };
+        var child = placements[0].Report!;
+        var box = child.Sections.Single(s => s.Type == SectionType.GroupHeader).Objects.OfType<BoxObject>().Single(o => o.EndSection != null);
+        box.Bounds = box.Bounds with { Left = 0, Width = 2000, Top = 0 };
+        box.Format = box.Format with { BackColor = "#FFF2A6" };
+
+        var printed = await ModelPrinter.RenderAsync(parent, overrides, new HashSet<string>());
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        var page = Assert.Single(pdf.GetPages());
+        AssertNoAnnotations(pdf);
+
+        var fills = page.Paths
+            .Where(p => p.IsFilled && p.FillColor != null && ColorMatches(p.FillColor.ToRGBValues(), 0xfff2a6))
+            .Select(p => p.GetBoundingRectangle()!.Value)
+            .ToArray();
+        Assert.Equal(8, fills.Length);
+        Assert.Equal(4, fills.Count(f => Near(f.Height, 36)));
+        Assert.Equal(4, fills.Count(f => Near(f.Height, 48)));
+
+        using var raster = SKBitmap.Decode(PrintedReport.ReadPage(printed.Pdf, 1).Image);
+        double scale = raster.Height / page.Height;
+        foreach (string text in new[] { "Key", "A-Birch", "Strategic", "A-Alpha", "A-Cedar" })
+        {
+            var words = page.GetWords().Where(w => w.Text == text
+                && fills.Any(f => w.BoundingBox.Left >= f.Left - 1 && w.BoundingBox.Right <= f.Right + 1
+                    && w.BoundingBox.Bottom >= f.Bottom - 1 && w.BoundingBox.Top <= f.Top + 1)).ToArray();
+            Assert.Equal(4, words.Length);
+            foreach (var word in words)
+            {
+                var bounds = word.BoundingBox;
+                int foreground = 0, background = 0;
+                for (int y = (int)((page.Height - bounds.Top) * scale); y < (int)((page.Height - bounds.Bottom) * scale); y++)
+                    for (int x = (int)(bounds.Left * scale); x < (int)(bounds.Right * scale); x++)
+                    {
+                        var pixel = raster.GetPixel(x, y);
+                        if (pixel.Red < 96 && pixel.Green < 96 && pixel.Blue < 96) foreground++;
+                        if (pixel.Red == 255 && pixel.Green == 242 && pixel.Blue == 166) background++;
+                    }
+                Assert.True(foreground > 8 && background > 8, $"Expected visible {text} over the embedded yellow fill.");
+            }
+        }
+    }
+
+    [Fact]
+    public async Task UnlinkedChildWithoutParametersAndGroupedParentExtendMainAndChildDrawingsTogether()
+    {
+        // Parent is GroupDrawings.rpt (has its own outer group + main-report group drawings),
+        // with an unlinked child (NO ParameterField at all) placed in parent's Details section.
+        var parent = ReadModel(Fixture("GroupDrawings.rpt"));
+        var child = ReadModel(Fixture("GroupDrawings.rpt"));
+        var parentDetails = parent.Sections.Single(s => s.Type == SectionType.Details);
+        parentDetails.HeightTwips = 1400;
+        parentDetails.Objects.Add(new SubreportObject
+        {
+            Name = "UnlinkedChild", SubreportName = "UnlinkedChild", Report = child,
+            Bounds = new(2400, 220, 4800, 1100)
+        });
+
+        using var rows = JsonDocument.Parse(Fixture("CustomerGroups.json"));
+        var table = PrintData.Read(rows.RootElement, child).Data!;
+        var overrides = new RuntimeOverrides { Data = table };
+        overrides.SubreportData["UnlinkedChild"] = table;
+
+        using var pdf = PdfDocument.Open((await ModelPrinter.RenderAsync(parent, overrides, new HashSet<string>())).Pdf);
+        var page = Assert.Single(pdf.GetPages());
+        AssertNoAnnotations(pdf);
+
+        var guides = VerticalPaths(page, Guide);
+        // Main report has 2 outer groups (at x=72pt, much taller because each parent detail row holds the child).
+        var mainGuides = guides.Where(g => Near(g.Left, 72)).ToArray();
+        Assert.Equal(2, mainGuides.Length);
+        Assert.All(mainGuides, g => Assert.True(g.Height > 100, $"Expected extended main guide, observed {g.Height:F2}pt."));
+
+        // 3 parent detail rows x 2 child groups = 6 embedded child guides (3 x 34pt, 3 x 46pt).
+        var childGuides = guides.Where(g => g.Left > 120).ToArray();
+        Assert.Equal(6, childGuides.Length);
+        Assert.Equal(3, childGuides.Count(g => Near(g.Height, 34)));
+        Assert.Equal(3, childGuides.Count(g => Near(g.Height, 46)));
+    }
+
+    [Fact]
+    public async Task DeeperNestedGrandchildRetainsLocalFallbackGeometry()
+    {
+        var grandchild = ReadModel(Fixture("GroupDrawings.rpt"));
+        var child = ReadModel(Fixture("BasicSyntax.rpt"));
+        child.Sections.Clear();
+        var childDetail = new Section { Type = SectionType.Details, HeightTwips = 1200 };
+        childDetail.Objects.Add(new SubreportObject
+        {
+            Name = "Grandchild", SubreportName = "Grandchild", Report = grandchild,
+            Bounds = new(0, 0, 5200, 1200)
+        });
+        child.Sections.Add(childDetail);
+
+        var parent = ReadModel(Fixture("BasicSyntax.rpt"));
+        parent.Sections.Clear();
+        var parentDetail = new Section { Type = SectionType.Details, HeightTwips = 1400 };
+        parentDetail.Objects.Add(new SubreportObject
+        {
+            Name = "Middle", SubreportName = "Middle", Report = child,
+            Bounds = new(0, 0, 5600, 1400)
+        });
+        parent.Sections.Add(parentDetail);
+
+        using var rows = JsonDocument.Parse(Fixture("CustomerGroups.json"));
+        var table = PrintData.Read(rows.RootElement, grandchild).Data!;
+        var oneRow = table.Clone();
+        oneRow.ImportRow(table.Rows[0]);
+        var overrides = new RuntimeOverrides { Data = oneRow };
+        overrides.SubreportData["Middle"] = oneRow;
+        overrides.SubreportData["Grandchild"] = table;
+
+        using var pdf = PdfDocument.Open((await ModelPrinter.RenderAsync(parent, overrides, new HashSet<string>())).Pdf);
+        var guides = pdf.GetPages().SelectMany(p => VerticalPaths(p, Guide)).ToArray();
+        Assert.Equal(2, guides.Length);
+        Assert.All(guides, g => Assert.True(Near(g.Height, 3)));
+    }
+
+    private static ReportDefinition ReadModel(byte[] bytes)
+    {
+        using var input = new MemoryStream(bytes);
+        return RptParser.Parse(input).Report!;
+    }
+
+    private static ReportDefinition MakeLinkedChild()
+    {
+        var child = ReadModel(Fixture("GroupDrawings.rpt"));
+        child.Fields.Add(new ParameterField { Name = BatchParameter, DataType = "String" });
+        child.RecordSelectionFormula = "{customer.account_code} = {?Batch}";
+        return child;
+    }
+
+    private static (DataTable ParentData, DataTable ChildData) BuildDatasets(ReportDefinition child, int parentCount, int repeatForB)
+    {
+        using var rows = JsonDocument.Parse(Fixture("CustomerGroups.json"));
+        var schema = PrintData.Read(rows.RootElement, child).Data!;
+        var childData = schema.Clone();
+        foreach (string key in new[] { "A", "B" })
+        {
+            int copies = key == "B" ? repeatForB : 1;
+            for (int j = 0; j < copies; j++)
+            {
+                foreach (DataRow row in schema.Rows)
+                {
+                    childData.ImportRow(row);
+                    childData.Rows[^1]["customer.account_code"] = key;
+                    childData.Rows[^1]["customer.name"] = $"{key}-{row["customer.name"]}";
+                }
+            }
+        }
+        var parentData = schema.Clone();
+        for (int i = 0; i < parentCount; i++)
+        {
+            parentData.ImportRow(schema.Rows[i % schema.Rows.Count]);
+            parentData.Rows[i]["customer.account_code"] = i < 2 ? "A" : "B";
+        }
+        return (parentData, childData);
+    }
+
+    private static (ReportDefinition Parent, RuntimeOverrides Overrides) BuildSynthetic(int parentCount, int repeatForB, bool sharedName)
+    {
+        var parent = ReadModel(Fixture("BasicSyntax.rpt"));
+        var child = MakeLinkedChild();
+        parent.Sections.Clear();
+        var band = new Section { Type = SectionType.Details, HeightTwips = 1200 };
+        parent.Sections.Add(band);
+        foreach (var (name, x) in new[] { ("Left", 0), ("Right", 5400) })
+        {
+            var sub = new SubreportObject
+            {
+                Name = name, SubreportName = sharedName ? "Shared" : name,
+                Report = child, Bounds = new(x, 0, 5200, 1200)
+            };
+            sub.Links.Add(BatchParameter, "customer.account_code");
+            band.Objects.Add(sub);
+        }
+        var (parentData, childData) = BuildDatasets(child, parentCount, repeatForB);
+        var overrides = new RuntimeOverrides { Data = parentData };
+        foreach (var sub in band.Objects.OfType<SubreportObject>())
+            overrides.SubreportData[sub.SubreportName] = childData;
+        return (parent, overrides);
+    }
+
+    private static ReportDefinition StripChildShapes(ReportDefinition source)
+    {
+        var copy = SubreportCompanions.Resolve(source)?.Report ?? CloneShallow(source);
+        foreach (var sub in copy.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>())
+        {
+            var gh = sub.Report!.Sections.Single(s => s.Type == SectionType.GroupHeader);
+            gh.Objects.RemoveAll(o => o is ShapeObject);
+        }
+        return copy;
+    }
+
+    private static ReportDefinition CloneShallow(ReportDefinition source)
+    {
+        var sections = source.Sections.Select(s => new Section
+        {
+            Type = s.Type, GroupLevel = s.GroupLevel, HeightTwips = s.HeightTwips,
+            Suppress = s.Suppress, SuppressFormula = s.SuppressFormula, SuppressBlank = s.SuppressBlank,
+            Objects = s.Objects.Select(o => o is SubreportObject sub
+                ? new SubreportObject
+                {
+                    Name = sub.Name, SubreportName = sub.SubreportName, Bounds = sub.Bounds, Format = sub.Format,
+                    SuppressOverride = sub.SuppressOverride, SuppressFormula = sub.SuppressFormula,
+                    Report = new ReportDefinition
+                    {
+                        Page = sub.Report!.Page, DataSources = sub.Report.DataSources, TableLinks = sub.Report.TableLinks,
+                        Fields = sub.Report.Fields, Groups = sub.Report.Groups, SortFields = sub.Report.SortFields,
+                        RecordSelectionFormula = sub.Report.RecordSelectionFormula,
+                        Sections = sub.Report.Sections.Select(cs => new Section
+                        {
+                            Type = cs.Type, GroupLevel = cs.GroupLevel, HeightTwips = cs.HeightTwips,
+                            Suppress = cs.Suppress, SuppressFormula = cs.SuppressFormula,
+                            Objects = [.. cs.Objects]
+                        }).ToList()
+                    }
+                }
+                : o).ToList()
+        }).ToList();
+        foreach (var (orig, dup) in source.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>()
+            .Zip(sections.SelectMany(s => s.Objects).OfType<SubreportObject>()))
+            foreach (var link in orig.Links) dup.Links.Add(link.Key, link.Value);
+        return new ReportDefinition
+        {
+            Page = source.Page, DataSources = source.DataSources, TableLinks = source.TableLinks,
+            Fields = source.Fields, Groups = source.Groups, SortFields = source.SortFields, Sections = sections
+        };
+    }
+
+    private static void AssertIdenticalGlyphs(PdfDocument expected, PdfDocument actual)
+    {
+        Assert.Equal(expected.NumberOfPages, actual.NumberOfPages);
+        for (int p = 1; p <= expected.NumberOfPages; p++)
+        {
+            Assert.Equal(
+                expected.GetPage(p).Letters.Select(l => (l.Value, l.StartBaseLine, l.EndBaseLine)),
+                actual.GetPage(p).Letters.Select(l => (l.Value, l.StartBaseLine, l.EndBaseLine)));
+        }
+    }
+
+    private static void AssertNoAnnotations(PdfDocument pdf)
+    {
+        foreach (var page in pdf.GetPages())
+            Assert.Empty(page.GetAnnotations());
+    }
+
+    private static void AssertFramesMatchGuides(Page page, PdfRectangle[] guides, double offsetFromGuide, double frameWidth)
+    {
+        var edges = Paths(page, FrameColor);
+        foreach (var g in guides)
+        {
+            double top = page.Height - g.Top;
+            double bottom = page.Height - g.Bottom;
+            double left = g.Left + offsetFromGuide;
+            double right = left + frameWidth;
+            foreach (double x in new[] { left, right })
+                Assert.Contains(edges, p => Near(p.Left, x) && Near(p.Right, x)
+                    && Near(page.Height - p.Top, top) && Near(page.Height - p.Bottom, bottom));
+            foreach (double y in new[] { top, bottom })
+                Assert.Contains(edges, p => Near(p.Left, left) && Near(p.Right, right)
+                    && Near(page.Height - p.Top, y) && Near(page.Height - p.Bottom, y));
+        }
+    }
+
+    private static PdfRectangle[] VerticalPaths(Page page, int rgb) =>
+        Paths(page, rgb).Where(p => Near(p.Left, p.Right)).ToArray();
+
+    private static PdfRectangle[] Paths(Page page, int rgb) => page.Paths
+        .Where(p => p.IsStroked && p.StrokeColor != null && ColorMatches(p.StrokeColor.ToRGBValues(), rgb))
+        .Select(p => p.GetBoundingRectangle()!.Value).ToArray();
+
+    private static bool Near(double a, double b) => Math.Abs(a - b) <= 0.15;
+
+    private static bool ColorMatches((double R, double G, double B) c, int rgb) =>
+        Math.Abs(c.R * 255 - (rgb >> 16)) < 1 && Math.Abs(c.G * 255 - ((rgb >> 8) & 255)) < 1
+        && Math.Abs(c.B * 255 - (rgb & 255)) < 1;
+}

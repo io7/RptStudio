@@ -24,6 +24,8 @@
     <None Include="../fixtures/meridian/CustomerGroups.json" Link="CustomerGroups.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/BasicSyntax.rpt" Link="BasicSyntax.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/GroupDrawings.rpt" Link="GroupDrawings.rpt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../fixtures/meridian/EmbeddedGroupDrawings.rpt" Link="EmbeddedGroupDrawings.rpt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../fixtures/meridian/EmbeddedGroupDrawings.json" Link="EmbeddedGroupDrawings.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/WideShape.rpt" Link="WideShape.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/TransitTime.rpt" Link="TransitTime.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/TransitShipments.json" Link="TransitShipments.json" CopyToOutputDirectory="PreserveNewest" />

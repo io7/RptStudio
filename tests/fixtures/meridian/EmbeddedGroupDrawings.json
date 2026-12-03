@@ -1,0 +1,19 @@
+{
+  "rows": [
+    { "customer.name": "ParentOne", "customer.account_code": "A", "customer.tier": "Core", "customer.credit_limit": 10 },
+    { "customer.name": "ParentTwo", "customer.account_code": "A", "customer.tier": "Core", "customer.credit_limit": 20 },
+    { "customer.name": "ParentEmpty", "customer.account_code": "Empty", "customer.tier": "Core", "customer.credit_limit": 0 }
+  ],
+  "subreports": {
+    "WideGroups": [
+      { "customer.name": "Alpha", "customer.account_code": "A", "customer.tier": "Strategic", "customer.credit_limit": 100 },
+      { "customer.name": "Birch", "customer.account_code": "A", "customer.tier": "Key", "customer.credit_limit": 50 },
+      { "customer.name": "Cedar", "customer.account_code": "A", "customer.tier": "Strategic", "customer.credit_limit": -25 }
+    ],
+    "NarrowGroups": [
+      { "customer.name": "Alpha", "customer.account_code": "A", "customer.tier": "Strategic", "customer.credit_limit": 100 },
+      { "customer.name": "Birch", "customer.account_code": "A", "customer.tier": "Key", "customer.credit_limit": 50 },
+      { "customer.name": "Cedar", "customer.account_code": "A", "customer.tier": "Strategic", "customer.credit_limit": -25 }
+    ]
+  }
+}
