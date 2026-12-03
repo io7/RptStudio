@@ -1,5 +1,7 @@
 function Test-BlankReport {
-    $file = Join-Path $temp 'Quarterly report.rpt'
+    Open-Report $anchor -Designer
+    $file = Join-Path $temp 'Report.rpt'
+    if (Test-Path $file) { throw 'The blank report test needs an unused filename.' }
     $caption = 'Quarterly totals'
     $command = $ide.Commands.Item('{64C181C2-0A31-4845-9EB6-410694D9C55B}', 0x0100)
     $ide.ExecuteCommand($command.Name)
@@ -7,15 +9,6 @@ function Test-BlankReport {
         $handle = [RptStudioTestAutomation]::FindFileDialog($process, 'Create blank report')
         if ($handle -ne [IntPtr]::Zero) { $handle }
     } 'new report file picker'
-    $window = [Windows.Automation.AutomationElement]::FromHandle($dialog)
-    $query = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::ControlTypeProperty), ([Windows.Automation.ControlType]::Edit)
-    $filename = Wait-For {
-        foreach ($edit in $window.FindAll([Windows.Automation.TreeScope]::Descendants, $query)) {
-            $value = $edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
-            if ($value.Current.Value -like '*Report.rpt') { return $value }
-        }
-    } 'suggested report filename'
-    $filename.SetValue($file)
     if (![RptStudioTestAutomation]::AcceptFileDialog($dialog)) { throw 'Could not create the new report.' }
     Wait-For { (Test-Path $file) -and $ide.ActiveDocument.FullName -eq $file } 'new report in the Visual Studio designer' | Out-Null
     $bands = (Read-Report $file).Sections

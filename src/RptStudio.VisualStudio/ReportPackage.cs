@@ -1,5 +1,6 @@
 using System;
 using System.ComponentModel.Design;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -34,9 +35,12 @@ public sealed class ReportPackage : AsyncPackage
     {
         // Return control to the shell before opening the modal file picker.
         await Task.Yield();
+        var service = await GetServiceAsync(typeof(EnvDTE.DTE));
         await JoinableTaskFactory.SwitchToMainThreadAsync(DisposalToken);
+        string? active = (service as EnvDTE.DTE)?.ActiveDocument?.FullName;
         var picker = new SaveFileDialog { Title = "Create blank report", Filter = "Crystal report (*.rpt)|*.rpt",
             DefaultExt = ".rpt", FileName = "Report.rpt", OverwritePrompt = false };
+        if (active != null && Path.IsPathRooted(active)) picker.InitialDirectory = Path.GetDirectoryName(active);
         if (picker.ShowDialog() != true) return;
         try
         {
