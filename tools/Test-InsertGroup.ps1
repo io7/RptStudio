@@ -17,6 +17,12 @@ function Test-InsertGroup([string]$template, [string]$dataFile) {
         $item.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
         if ($drop.Current.ExpandCollapseState -eq [Windows.Automation.ExpandCollapseState]::Expanded) { $drop.Collapse() }
     }
+    function Export-GroupPage([string]$text, [string]$name) {
+        $defaultPdf = [IO.Path]::ChangeExtension($file, '.pdf')
+        Assert-ExportedPages $defaultPdf @{ 1 = $text }
+        # The next export uses the same real picker default. Keep each verified file separately.
+        Move-Item -LiteralPath $defaultPdf -Destination (Join-Path $temp $name)
+    }
     # This fixture starts with formula column headings. Add a native text label to exercise pending edits.
     (Editor-Control 'RptStudioToolText').GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     Invoke-EditorButton 'RptStudioBand0'
@@ -89,7 +95,7 @@ function Test-InsertGroup([string]$template, [string]$dataFile) {
         ($customerRows -join ',') -cne 'Key,Birch,50.00,Strategic,Alpha,Cedar,75.00') {
         throw "The new group printed incorrect headings, records or subtotals: $page"
     }
-    Assert-ExportedPages ([IO.Path]::ChangeExtension($file, '.pdf')) @{ 1 = $page }
+    Export-GroupPage $page 'Single customer group.pdf'
     Invoke-EditorButton 'RptStudioPrintClose'
     Invoke-EditorButton 'RptStudioToolGroup'
     Select-Choice 'RptStudioNewGroupField' 'customer.account_code'
@@ -122,7 +128,7 @@ function Test-InsertGroup([string]$template, [string]$dataFile) {
     if ($nestedText -cnotmatch '(?s)Key\s+B02\s+Birch.*?50\.00\s+50\.00\s+Strategic\s+C03\s+Cedar.*?-25\.00\s+A01\s+Alpha.*?100\.00\s+75\.00\s*$') {
         throw 'The inner and outer group subtotals did not match their customer records.'
     }
-    Assert-ExportedPages (Join-Path $temp 'Nested customer groups.pdf') @{ 1 = $nestedText }
+    Export-GroupPage $nestedText 'Nested customer groups.pdf'
     Invoke-EditorButton 'RptStudioPrintClose'
     (Editor-Control ('RptStudioGroup' + $nested.Groups[0].Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     Select-Choice 'RptStudioSummaryFunction' 'Count'
