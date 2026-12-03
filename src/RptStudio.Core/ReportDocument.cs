@@ -2,6 +2,7 @@ using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Parser;
 using OpenMcdf;
 using System.Globalization;
+using System.Security.Cryptography;
 
 namespace RptStudio.Core;
 
@@ -28,7 +29,7 @@ public sealed class ReportDocument
     {
         original = bytes;
         rootPart = part;
-        Layout = layout;
+        Layout = layout with { Revision = Convert.ToHexString(SHA256.HashData(bytes)), WriteVersion = NativeEdit.Version };
         controls = Objects(Layout).Where(o => o.Id.Length > 0).ToDictionary(o => o.Id, StringComparer.Ordinal);
     }
 

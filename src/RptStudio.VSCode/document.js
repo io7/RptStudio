@@ -24,7 +24,11 @@ async function readReport(file) {
 }
 async function resolveTarget(file) {
   try { return await fs.realpath(file); }
-  catch (err) { if (err.code !== 'ENOENT') throw err; return path.resolve(file); }
+  catch (err) {
+    if (err.code !== 'ENOENT') throw err;
+    const full = path.resolve(file), parent = path.dirname(full);
+    return parent === full ? full : path.join(await resolveTarget(parent), path.basename(full));
+  }
 }
 async function writeReport(target, bytes, expected, token) {
   let mode;
@@ -43,18 +47,19 @@ async function writeReport(target, bytes, expected, token) {
   } finally { await fs.rm(temp, {force: true}); }
 }
 class Report {
-  constructor(uri, bytes, layout, expected) {
-    this.uri = uri; this.expected = expected; this.epoch = 0; this.editVersion = 0; this.queue = Promise.resolve();
+  constructor(uri, sourcePath, bytes, layout, expected) {
+    this.uri = uri; this.sourcePath = sourcePath; this.expected = expected; this.epoch = 0; this.editVersion = 0; this.queue = Promise.resolve();
     this.pendingHistory = 0;
     this.reset(bytes, layout);
   }
   static async open(uri, backup, token) {
+    const sourcePath = await resolveTarget(uri.fsPath);
     let bytes, expected;
     if (backup) {
       if (backup.length < 37 || !backup.subarray(0,4).equals(Buffer.from('RPS1'))) throw new Error('Invalid report backup.');
       bytes = backup.subarray(36); expected = backup.subarray(4,36).toString('hex');
-    } else { bytes = await readReport(uri.fsPath); expected = hash(bytes); }
-    return new Report(uri, bytes, await run('inspect', bytes, undefined, token), expected);
+    } else { bytes = await readReport(sourcePath); expected = hash(bytes); }
+    return new Report(uri, sourcePath, bytes, await run('inspect', bytes, undefined, token), expected);
   }
   reset(bytes, layout) {
     const ids = new Set();
@@ -106,8 +111,7 @@ class Report {
     return this.serial(async () => {
       if (epoch !== this.epoch) throw new Error('The report changed before placement. Select the control again.');
       const before = this.snapshot(), version = this.editVersion;
-      const staged = await this.materialize(structuredClone(this.edits), token);
-      const bytes = await run('insert-control', staged, request, token);
+      const bytes = await this.writeEdits(structuredClone(this.edits), token, request);
       const layout = await run('inspect', bytes, undefined, token);
       if (epoch !== this.epoch || version !== this.editVersion)
         throw new Error('The report changed during placement. Your current edits have been kept.');
@@ -126,9 +130,15 @@ class Report {
       return {undo:() => switchState(after, before), redo:() => switchState(before, after)};
     });
   }
+  writeEdits(edits, token, insert) {
+    const {revision,writeVersion} = this.layout;
+    if (writeVersion !== 1 || !revision) throw new Error('The report engine and editor use different save protocols. Reopen the report with matching versions.');
+    const changes = insert && !groups.some(g => Object.keys(edits[g]).length) ? undefined : edits;
+    return run('edit-v1', this.bytes, {revision,changes,insert}, token);
+  }
   async materialize(edits, token) {
     if (!groups.some(g => Object.keys(edits[g]).length)) return this.bytes;
-    const saved = await run('save-design', this.bytes, edits, token);
+    const saved = await this.writeEdits(edits, token);
     await run('inspect', saved, undefined, token);
     return saved;
   }
@@ -136,16 +146,18 @@ class Report {
     return this.serial(async () => {
       const bytes = await this.materialize(structuredClone(this.edits), token);
       const target = await resolveTarget(destination.fsPath);
-      const replacesSource = sameFile || path.relative(target, await resolveTarget(this.uri.fsPath)) === '';
+      const replacesSource = sameFile || path.relative(destination.fsPath, this.uri.fsPath) === '' ||
+        path.relative(target, this.sourcePath) === '';
       await writeReport(target, bytes, replacesSource ? this.expected : null, token);
       if (replacesSource) this.expected = hash(bytes);
     });
   }
   revert(token) {
     return this.serial(async () => {
-      const bytes = await readReport(this.uri.fsPath);
+      const sourcePath = await resolveTarget(this.uri.fsPath);
+      const bytes = await readReport(sourcePath);
       const layout = await run('inspect', bytes, undefined, token);
-      this.expected = hash(bytes); this.reset(bytes, layout);
+      this.sourcePath = sourcePath; this.expected = hash(bytes); this.reset(bytes, layout);
     });
   }
   backup(token) {

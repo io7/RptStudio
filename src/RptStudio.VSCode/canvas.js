@@ -13,8 +13,9 @@ function movedBounds(original, start, endpoint, horizontalOnly, width, height, d
     const twips = Math.sign(delta) * Math.round(Math.abs(delta) * 15);
     return Math.max(min, Math.min(max, position + twips));
   }
-  return {...start, left:axis('left', 'width', endpoint?.x, endpoint?.reversedWidth, width, dx),
-    top:horizontalOnly ? start.top : axis('top', 'height', endpoint?.y, endpoint?.reversedHeight, height, dy)};
+  return {left:axis('left', 'width', endpoint?.x, endpoint?.reversedWidth, width, dx),
+    top:horizontalOnly ? start.top : axis('top', 'height', endpoint?.y, endpoint?.reversedHeight, height, dy),
+    width:start.width, height:start.height};
 }
 
 function captureControl(event, item, band, start) {

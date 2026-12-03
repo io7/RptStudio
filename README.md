@@ -69,6 +69,8 @@ Static text accepts one line of up to 2,048 BMP characters. Embedded fields and 
 
 Each save starts from the original file and rewrites only the design streams with edits. A save without changes produces a byte-identical copy.
 
+Both desktop editors check that the document on disk still matches the version they opened. If another editor saves first, use **Save As** to keep your changes in a separate report. If the engine rejects a property, the editor keeps the pending changes so you can correct or undo that edit and save again.
+
 Pre-Unicode MFC archives, including the tested Crystal Reports 8.5 format, open in a read-only view that lists their declared control classes. Save As preserves the original bytes. Rendering the legacy sections and converting them to a newer format remain open work.
 
 ## Use the .NET library

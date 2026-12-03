@@ -216,6 +216,9 @@ EndGlobal
     }
     function Assert-PersistedHeading([string]$path, [string]$expected) {
         $layout = Read-Report $path
+        if ($layout.WriteVersion -ne 1 -or $layout.Revision -cne (Get-FileHash -LiteralPath $path).Hash) {
+            throw 'The inspected save protocol or revision does not match the native file.'
+        }
         $heading = $layout.Sections.Objects | Where-Object Name -eq 'Text1'
         if ($heading.Text -cne $expected) { throw "Saved Text1 was '$($heading.Text)'. Expected '$expected'." }
     }

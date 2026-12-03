@@ -26,7 +26,9 @@ app.Run();
 static async Task<IResult> ProcessReport(HttpRequest request, string action)
 {
     // A custom request header keeps ordinary cross-origin HTML forms from invoking the local parser.
-    if (request.Headers["X-RptStudio"] != "1") return Results.BadRequest("Use the RptStudio editor.");
+    var protocol = request.Headers["X-RptStudio"];
+    bool versionedWrite = protocol == "edit-v1";
+    if (protocol != "1" && !versionedWrite) return Results.BadRequest("Use a supported RptStudio editor protocol.");
     if (!request.HasFormContentType) return Results.BadRequest("Choose a report file.");
 
     try
@@ -40,15 +42,22 @@ static async Task<IResult> ProcessReport(HttpRequest request, string action)
         var document = ReportDocument.Open(buffer.GetBuffer().AsSpan(0, (int)file.Length));
         if (action == "open") return Results.Ok(document.Layout);
         byte[] result;
-        if (form.TryGetValue("design", out var design))
+        var options = NativeEdit.JsonOptions(versionedWrite);
+        if (versionedWrite)
         {
-            var changes = JsonSerializer.Deserialize<DesignChanges>(design.ToString(), JsonSerializerOptions.Web);
+            var edit = JsonSerializer.Deserialize<NativeEdit>(form["design"].ToString(), options);
+            if (edit == null) return Results.BadRequest("Missing report edits.");
+            result = edit.Apply(document);
+        }
+        else if (form.TryGetValue("design", out var design))
+        {
+            var changes = JsonSerializer.Deserialize<DesignChanges>(design.ToString(), options);
             if (changes is null) return Results.BadRequest("Missing report edits.");
             result = document.SaveDesign(changes);
         }
         else
         {
-            var edits = JsonSerializer.Deserialize<Dictionary<string, string>>(form["edits"].ToString());
+            var edits = JsonSerializer.Deserialize<Dictionary<string, string>>(form["edits"].ToString(), options);
             if (edits is null) return Results.BadRequest("Missing report edits.");
             result = document.SaveCopy(edits);
         }
@@ -58,9 +67,9 @@ static async Task<IResult> ProcessReport(HttpRequest request, string action)
             return Results.Ok(ReportDocument.Open(result).PreviewRow(form["id"].ToString(), form["data"].ToString()));
         return Results.File(result, "application/octet-stream", "edited.rpt");
     }
-    catch (JsonException)
+    catch (JsonException ex)
     {
-        return Results.BadRequest("The edit list could not be read.");
+        return Results.BadRequest("The edit list could not be read. " + ex.Message);
     }
     catch (Exception ex) when (ex is InvalidDataException or ArgumentException)
     {

@@ -5,7 +5,7 @@ const MAX_FILE = 16 * 1024 * 1024;
 function run(command, file, request, token) {
   if (file.length > MAX_FILE) throw new Error('Choose a report of 16 MiB or less.');
   if (token?.isCancellationRequested) throw new Error('Report operation cancelled.');
-  const binary = command === 'save-design' || command === 'insert-control';
+  const binary = command === 'save-design' || command === 'insert-control' || command === 'edit-v1';
   const json = request === undefined ? undefined : Buffer.from(JSON.stringify(request));
   if (json && json.length > 8 * 1024 * 1024) throw new Error('Report edits exceed the 8 MiB request limit.');
   return new Promise((resolve, reject) => {
