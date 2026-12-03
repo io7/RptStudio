@@ -18,7 +18,7 @@ function Assert-EmbeddedGroupDrawingPage($page, [int]$childDelta, [int]$narrowDe
                 }
                 return $false
             }
-            $placements = @(72 + $childDelta / 20.0, 322 + ($childDelta + $narrowDelta) / 20.0)
+            $placements = @((72 + ($childDelta / 20.0)), (322 + (($childDelta + $narrowDelta) / 20.0)))
             $spans = @(@(146.1, 180.1), @(188.1, 234.1), @(304.1, 338.1), @(346.1, 392.1))
             $gaps = @(184.1, 342.1, 472.0)
             foreach ($line in $placements) {
