@@ -10,7 +10,11 @@ function Test-DeleteControls([string]$template, [string]$dataFile) {
     $title = $model.Sections.Objects | Where-Object Name -ceq 'Text1'
     $heading = $model.Sections.Objects | Where-Object Name -ceq 'HoursHeading'
 
-    $headingQuery = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::AutomationIdProperty), ('RptStudioObject' + $heading.Id)
+    # Deletion moves the next native record into the old ordinal. Follow the heading in the outline by its visible name.
+    $treeItem = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::TreeItem)
+    $caption = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $heading.Text)
+    $headingQuery = [Windows.Automation.AndCondition]::new($treeItem, $caption)
+    Wait-For { @(Find-EditorControls $headingQuery).Count -gt 0 } 'Hours heading in the outline before deletion' | Out-Null
     Select-Node ('RptStudioObject' + $title.Id)
     Set-EditorValue 'RptStudioLabelText' 'Kept heading'
     Select-Node ('RptStudioObject' + $heading.Id)
