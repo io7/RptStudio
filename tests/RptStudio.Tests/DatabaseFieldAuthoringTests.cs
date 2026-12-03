@@ -149,6 +149,57 @@ public sealed class DatabaseFieldAuthoringTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void StaleSchemaCannotRetargetOrRedeclareAPlacedSource(bool changedId)
+    {
+        byte[] payload = ContentsCodec.Decode(ReadStream(Catalog(), "", "Contents"));
+        var records = TslvReader.ReadAll(payload);
+        var controls = ControlRecord.Read(payload, records, "");
+        var product = new SchemaColumn(55, "product", "name", 11, 322);
+        var supplier = product with { Table = "supplier", Id = changedId ? 9999 : 55 };
+        List<SchemaColumn> schema = changedId ? [product, supplier] : [supplier];
+        var fields = NativeDatabaseFields.Read(payload, records, controls, schema);
+        Assert.DoesNotContain("supplier.name", fields.Sources);
+        Assert.Throws<ArgumentException>(() => fields.Resolve("supplier.name"));
+        if (changedId) Assert.Equal(0, fields.Resolve("product.name").Slot);
+    }
+
+    [Theory]
+    [InlineData(".name", "name")]
+    [InlineData("product.", "")]
+    public void PlacedFallbackNeedsBothATableAndAColumn(string source, string column)
+    {
+        byte[] original = ContentsCodec.Decode(ReadStream(Catalog(), "", "Contents"));
+        var records = TslvReader.ReadAll(original);
+        using var file = new MemoryStream();
+        for (int i = 0; i < records.Count; i++)
+        {
+            var r = records[i];
+            if (r.Tag == 159 && r.ReadMutf8String(8 + r.ParseChildren()[0].Data.Length, out _) == "product.name")
+            {
+                var raw = NativeControlWriter.Write(Insert(source), new(source, 0));
+                file.Write(raw, 0, 8 + BinaryPrimitives.ReadInt32BigEndian(raw.AsSpan(4)));
+            }
+            else if (r.Tag == 115 && r.ReadInt32BE(8 + r.ParseChildren()[0].Data.Length) == 55)
+            {
+                var storage = new NativeDatabaseFields.StorageType(11, 161, 322);
+                file.Write(NativeControlWriter.DatabaseDeclaration(new(new(55, "product", column, 11, 322), storage, 6)));
+            }
+            else
+            {
+                int end = i + 1 < records.Count ? records[i + 1].StreamOffset : original.Length;
+                file.Write(original, r.StreamOffset, end - r.StreamOffset);
+            }
+        }
+        var payload = file.ToArray();
+        var chunks = TslvReader.ReadAll(payload);
+        var fields = NativeDatabaseFields.Read(payload, chunks, ControlRecord.Read(payload, chunks, ""), []);
+        Assert.DoesNotContain(source, fields.Sources);
+        Assert.Contains("supplier.name", fields.Sources);
+    }
+
     private static byte[][] Definitions(List<TslvRecord> records) => records.Where(r => r.Tag == 115).Select(r => r.Data).ToArray();
     private static List<TslvRecord> Records(byte[] file) => TslvReader.ReadAll(ContentsCodec.Decode(ReadStream(file, "", "Contents")));
 

@@ -47,15 +47,17 @@ internal sealed class NativeDatabaseFields
         var byId = schema.ToLookup(c => c.Id);
         var bySource = schema.ToLookup(c => c.Source, StringComparer.OrdinalIgnoreCase);
         var slots = pool.ToLookup(d => d.Id);
-        var placed = controls.Where(c => c.BindingTailAt >= 0)
+        var placements = controls.Where(c => c.BindingTailAt >= 0)
             .Select(c => (Source: c.Reference!, Slot: PlacedSlot(records[c.Start].Data)))
-            .Where(p => p.Slot >= 0).ToLookup(p => p.Slot, p => p.Source);
+            .Where(p => p.Slot >= 0).ToArray();
+        var placed = placements.ToLookup(p => p.Slot, p => p.Source);
+        var placedSlots = placements.ToLookup(p => p.Source, p => p.Slot, StringComparer.OrdinalIgnoreCase);
         var candidates = new List<Field>();
         var storage = new List<(SchemaColumn Column, StorageType Storage)>();
         for (int i = 0; i < pool.Count; i++)
         {
             var d = pool[i];
-            if (!d.Storage.Scalar || slots[d.Id].Count() != 1) continue;
+            if (d.Name.Length == 0 || !d.Storage.Scalar || slots[d.Id].Count() != 1) continue;
             string? source;
             if (byId.Contains(d.Id))
             {
@@ -63,6 +65,7 @@ internal sealed class NativeDatabaseFields
                 var column = byId[d.Id].First();
                 if (!SameName(d.Name, column.Name) || !Valid(column) || bySource[column.Source].Count() != 1) continue;
                 source = column.Source;
+                if (placed[i].Any(name => !SameName(name, source)) || placedSlots[source].Any(slot => slot != i)) continue;
                 storage.Add((column, d.Storage));
             }
             else
@@ -70,8 +73,8 @@ internal sealed class NativeDatabaseFields
                 // A child design can omit QESession. A placed reference provides both the
                 // qualification and the slot, even when two tables have columns named "name".
                 var names = placed[i].Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToArray();
-                if (names.Length != 1 || !names[0].EndsWith("." + d.Name, StringComparison.OrdinalIgnoreCase)
-                    || !TextRecord.IsSupported(names[0]) || bySource.Contains(names[0])) continue;
+                if (names.Length != 1 || names[0].Length <= d.Name.Length + 1 || !names[0].EndsWith("." + d.Name, StringComparison.OrdinalIgnoreCase)
+                    || !TextRecord.IsSupported(names[0]) || bySource.Contains(names[0]) || placedSlots[names[0]].Any(slot => slot != i)) continue;
                 source = names[0];
             }
             candidates.Add(new(source, i));
@@ -85,7 +88,7 @@ internal sealed class NativeDatabaseFields
                 .All(p => WideString(p.Column) == p.Storage);
             foreach (var column in schema)
             {
-                if (slots.Contains(column.Id) || !Valid(column) || byId[column.Id].Count() != 1 || bySource[column.Source].Count() != 1) continue;
+                if (slots.Contains(column.Id) || placedSlots.Contains(column.Source) || !Valid(column) || byId[column.Id].Count() != 1 || bySource[column.Source].Count() != 1) continue;
                 var matching = types[(column.Type, column.Length)].Distinct().Take(2).ToArray();
                 var descriptor = matching.Length == 1 ? matching[0] : wideStrings ? WideString(column) : null;
                 if (descriptor == null) continue;
