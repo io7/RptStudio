@@ -23,6 +23,9 @@ internal sealed class PrintPreviewView : DockPanel
     private readonly Image image = new() { Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly };
     private readonly TextBox pageText = new() { IsReadOnly = true, TextWrapping = TextWrapping.Wrap, MaxHeight = 100,
         VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+    private readonly TextBox tables = new() { IsReadOnly = true, TextWrapping = TextWrapping.Wrap, MaxHeight = 120,
+        VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+    private readonly Expander tablePanel = new() { Header = "Report tables and links", Visibility = Visibility.Collapsed };
     private readonly ScrollViewer scroll;
     private byte[]? pdf;
     private int page, pages, revision;
@@ -48,6 +51,11 @@ internal sealed class PrintPreviewView : DockPanel
         load = AddButton(actions, "Open JSON…", "RptStudioPrintLoad", LoadJson);
         apply = AddButton(actions, "Apply data", "RptStudioPrintApply", () => _ = RenderAsync());
         data.Children.Add(actions);
+        tablePanel.Content = tables;
+        AutomationProperties.SetAutomationId(tablePanel, "RptStudioPrintTablesPanel");
+        AutomationProperties.SetAutomationId(tables, "RptStudioPrintTables");
+        AutomationProperties.SetName(tables, "Saved tables, columns and links");
+        data.Children.Add(tablePanel);
         var expander = new Expander { Header = "Preview data", Content = data };
         AutomationProperties.SetAutomationId(expander, "RptStudioPrintData");
         AtTop(expander);
@@ -86,6 +94,8 @@ internal sealed class PrintPreviewView : DockPanel
         {
             var result = await render(input.Text);
             if (version != revision) return;
+            tables.Text = result.TableGuide;
+            tablePanel.Visibility = tables.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             pdf = Convert.FromBase64String(result.Pdf);
             message.Text = string.Join("\n", result.Warnings);
             await ShowPageAsync(1);

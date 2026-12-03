@@ -19,7 +19,7 @@ function printPreview(doc) {
       const first = await run('print-page', snapshot, 1);
       if (current !== revision) return;
       pdf = snapshot;
-      return {...first, warnings:result.warnings};
+      return {...first, warnings:result.warnings, tableGuide:result.tableGuide};
     }
     if (action === 'load') {
       const chosen = await vscode.window.showOpenDialog({canSelectMany:false, filters:{'JSON data':['json']},

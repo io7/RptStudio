@@ -55,6 +55,8 @@ To print with local data, expand **Preview data**. Paste a JSON array of main-re
 
 The preview starts with empty data. It uses the supplied rows offline. Charts, cross-tabs, zero-row headers and print-time formulas can differ from SAP output. Pre-Unicode archives currently support inspection and byte-preserving Save As.
 
+For separate input tables, expand **Report tables and links** to see the saved aliases, columns and join conditions. Supply each table by alias under `tables`, using an empty array for a table with no rows. The same form works under a named subreport. The local [catalog sample data](tests/fixtures/LinkedProducts.json) exercises the five links in `ProductCatalog.rpt`.
+
 ## Format support
 
 The designer reads the fixed-key compressed `Contents` format used by the sample. Select an object in the outline or on the page.

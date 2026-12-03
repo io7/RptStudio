@@ -13,7 +13,7 @@ This plan uses the code reviewed on 2 December 2026. The implementation is in [P
 | Native files | Edit supported records in the main report and its subreports. A save without edits returns the original bytes. |
 | Text and formulas | Set uniform fonts on text and fields. Preview stored Crystal and Basic suppression rules with one row. |
 | Data-bound controls | Preview one cross-tab measure at a time. Read chart families and map bindings, edit their titles and display cached pictures. |
-| Print preview | Paginate the current native design with local main and subreport rows in either IDE. Browse page images, inspect page text and export the displayed PDF. |
+| Print preview | Paginate the current native design with local main and subreport rows or separate tables joined by the saved links in either IDE. Browse page images, inspect page text and export the displayed PDF. |
 | Legacy archives | Inspect declared object classes in recognized pre-Unicode archives, including tested Crystal 8.5 files. Save a byte-identical copy. |
 
 ## What belongs in the engine

@@ -17,6 +17,7 @@ function createPrintPreview(request, closeSnapshot) {
       <details class="print-data"><summary>Preview data</summary>
         <label>JSON preview data<textarea rows="3" spellcheck="false">[]</textarea></label>
         <button data-action="load">Open JSON…</button><button data-action="apply">Apply data</button>
+        <details class="print-tables" hidden><summary>Report tables and links</summary><div aria-label="Saved tables, columns and links"></div></details>
       </details><div class="print-message" role="status"></div>
       <div class="print-sheet"><img hidden alt="Printed page"></div>
       <details class="print-text"><summary>Page text</summary><pre></pre></details>`;
@@ -45,6 +46,10 @@ function createPrintPreview(request, closeSnapshot) {
         text.textContent = result.text;
         image.hidden = false; sheet.scrollTop = 0;
         if (result.warnings) message.textContent = result.warnings.join('\n');
+        if (typeof result.tableGuide === 'string') {
+          item('.print-tables div').textContent = result.tableGuide;
+          item('.print-tables').hidden = !result.tableGuide;
+        }
       } catch (error) {
         if (dialog.open) { message.textContent = error.message; if (!page) position.textContent = ''; }
       } finally { state(false); }

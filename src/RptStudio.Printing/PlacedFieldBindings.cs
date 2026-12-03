@@ -1,0 +1,72 @@
+using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Fields;
+using Majorsilence.Crystal.Model.Objects;
+using RptStudio.Core;
+
+namespace RptStudio.Printing;
+
+// Crystal stores the table at each placement. The converter sees only FieldObject.FieldName
+// and resolves an ambiguous bare name to the first database field. A qualified Crystal
+// expression uses its existing table-aware path, including type conversion and formatting.
+internal static class PlacedFieldBindings
+{
+    private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
+
+    public static bool HasSharedColumns(ReportDefinition report) =>
+        SharedColumns(report).Count > 0 || report.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>()
+            .Any(sub => sub.Report != null && HasSharedColumns(sub.Report));
+
+    private static HashSet<string> SharedColumns(ReportDefinition report) =>
+        report.DataSources.SelectMany(s => s.Tables).SelectMany(t => t.Columns.Select(c => (Table: t.Alias.Length > 0 ? t.Alias : t.Name, Column: c.Name)))
+            .Concat(report.Fields.OfType<DatabaseField>().Where(f => f.TableName.Length > 0).Select(f => (f.TableName, f.ColumnName)))
+            .GroupBy(p => p.Item2, Names).Where(g => g.Select(p => p.Item1).Distinct(Names).Skip(1).Any())
+            .Select(g => g.Key).ToHashSet(Names);
+
+    public static void Apply(ReportDefinition report, ReportLayout layout)
+    {
+        var shared = SharedColumns(report);
+        var formulas = new Dictionary<string, string>(Names);
+        var taken = report.Fields.Select(f => f.Name.TrimStart('@', '?', '#')).ToHashSet(Names);
+        int next = 0;
+        foreach (var band in layout.Sections)
+        {
+            var objects = report.Sections[band.FileIndex].Objects;
+            for (int i = 0; i < objects.Count; i++)
+            {
+                if (objects[i] is SubreportObject { Report: { } child } sub)
+                {
+                    var placement = band.Objects.FirstOrDefault(o => o.Name == sub.Name && o.Bounds == sub.Bounds && o.SubreportId != null);
+                    var nested = layout.Subreports.FirstOrDefault(s => s.Id == placement?.SubreportId);
+                    if (nested != null) Apply(child, nested.Layout);
+                    continue;
+                }
+                if (objects[i] is not FieldObject { SummaryFunction: null } field || !shared.Contains(field.FieldName)) continue;
+                var matches = band.Objects.Where(o => o.Kind == "Field" && o.Name == field.Name && o.Bounds == field.Bounds && o.Binding != null)
+                    .Select(o => o.Binding!).Distinct(Names).ToArray();
+                if (matches.Length != 1) continue;
+                string source = matches[0], suffix = "." + field.FieldName;
+                if (!source.EndsWith(suffix, StringComparison.OrdinalIgnoreCase) || source.Length <= suffix.Length) continue;
+                string alias = source[..^suffix.Length];
+                var definitions = report.Fields.OfType<DatabaseField>().Where(f => Names.Equals(f.ColumnName, field.FieldName)).ToList();
+                if (definitions.Count > 0 && Names.Equals(definitions[0].TableName, alias)) continue;
+                if (!formulas.TryGetValue(source, out var formula))
+                {
+                    var database = definitions.FirstOrDefault(f => Names.Equals(f.TableName, alias));
+                    if (database == null)
+                    {
+                        var schema = report.DataSources.SelectMany(s => s.Tables).FirstOrDefault(t => Names.Equals(t.Alias.Length > 0 ? t.Alias : t.Name, alias));
+                        var column = schema?.Columns.FirstOrDefault(c => Names.Equals(c.Name, field.FieldName));
+                        if (column == null) continue;
+                        database = new DatabaseField { Name = column.Name, ColumnName = column.Name, TableName = alias, DataType = column.DataType };
+                        report.Fields.Add(database);
+                    }
+                    do { formula = "RptStudioBinding" + ++next; } while (!taken.Add(formula));
+                    formulas.Add(source, formula);
+                    report.Fields.Add(new FormulaField { Name = formula, FormulaText = "{" + source + "}", ResultType = database.DataType, DateOnly = database.DateOnly });
+                }
+                objects[i] = new FieldObject { Name = field.Name, FieldName = "@" + formula, Bounds = field.Bounds,
+                    Format = field.Format, SuppressFormula = field.SuppressFormula, SuppressOverride = field.SuppressOverride };
+            }
+        }
+    }
+}

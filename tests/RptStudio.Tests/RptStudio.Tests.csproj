@@ -11,6 +11,7 @@
     <ProjectReference Include="../../src/RptStudio.Core/RptStudio.Core.csproj" />
     <Compile Include="../../src/Shared/EditorFile.cs" Link="EditorFile.cs" />
     <Compile Include="../../src/RptStudio.VisualStudio/CanvasMove.cs" Link="CanvasMove.cs" />
+    <None Include="../fixtures/LinkedProducts.json" Link="LinkedProducts.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/PrintPreview.json" Link="PrintPreview.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../samples/ReportCustomer.rpt" Link="ReportCustomer.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/ProductCatalog.rpt" Link="ProductCatalog.rpt" CopyToOutputDirectory="PreserveNewest" />

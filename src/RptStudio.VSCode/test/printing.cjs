@@ -60,4 +60,33 @@ async function testPrinting({page, openFile, closeFile, saveFile}, original, inp
   assert.ok(disk.sections.flatMap(s=>s.objects).some(o=>o.text==='Dispatch preview'));
   console.log('Installed VS Code paginated subreport data, showed and exported the same PDF, then saved and reopened the native design.');
 }
-module.exports = {testPrinting};
+async function testLinkedPrinting({openFile,closeFile,saveFile}, original, input) {
+  const file = path.join(path.dirname(original), 'Linked catalog.rpt');
+  const before = await fs.readFile(original);
+  await fs.writeFile(file, before);
+  let view = await openFile(file);
+  const title = view.locator('#tree').getByTitle('Text · Text3', {exact:true});
+  if (await title.isVisible()) await title.click();
+  else await view.locator('#object-picker').selectOption({label:await title.getAttribute('aria-label')});
+  await view.getByLabel('Label text').fill('Linked catalog');
+  await view.getByRole('button', {name:'Print preview',exact:true}).click();
+  const dialog = view.getByRole('dialog', {name:'Print preview'});
+  await dialog.getByText('Preview data', {exact:true}).click();
+  await dialog.getByText('Report tables and links', {exact:true}).click();
+  assert.match(await dialog.getByLabel('Saved tables, columns and links').textContent(), /product\.supplier_id = supplier\.supplier_id \(Inner\)/);
+  await dialog.getByLabel('JSON preview data').fill(await fs.readFile(input,'utf8'));
+  await dialog.getByRole('button', {name:'Apply data'}).click();
+  await until(async()=>/Birch\s+Works/.test(await dialog.locator('.print-text pre').textContent()), 'Supplier name failed to print');
+  const text = await dialog.locator('.print-text pre').textContent();
+  assert.match(text, /Cedar\s+Supply/);
+  assert.match(text, /Linked\s+catalog/);
+  assert.doesNotMatch(text, /Unmatched/);
+  await dialog.getByRole('button', {name:'Return to design'}).press('Enter');
+  assert.deepEqual(await fs.readFile(file), before);
+  await saveFile(file);
+  await closeFile(file); view = await openFile(file);
+  assert.ok((await run('inspect',await fs.readFile(file))).sections.flatMap(s=>s.objects).some(o=>o.text === 'Linked catalog'));
+  await closeFile(file);
+  console.log('Verified saved table links, distinct supplier names and native save/reopen in the installed VS Code editor.');
+}
+module.exports = {testPrinting,testLinkedPrinting};

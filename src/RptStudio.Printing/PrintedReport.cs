@@ -1,6 +1,6 @@
 using System.Text.Json;
 using Majorsilence.Crystal.Parser;
-using Majorsilence.Crystal.RptEngine;
+using RptStudio.Core;
 using SkiaSharp;
 using UglyToad.PdfPig;
 using UglyToad.PdfPig.DocumentLayoutAnalysis.TextExtractor;
@@ -10,8 +10,8 @@ namespace RptStudio.Printing;
 
 public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
 {
+    public string TableGuide { get; init; } = "";
     public const int MaxPdfSize = 32 * 1024 * 1024;
-    private static readonly Lazy<ReportEngine> Engine = new(() => { ReportEngine.Init(); return new ReportEngine(); });
 
     public static async Task<PrintedReport> RenderAsync(byte[] template, JsonElement data)
     {
@@ -19,10 +19,11 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         var parsed = RptParser.Parse(input);
         if (!parsed.Success || parsed.Report == null) throw new InvalidDataException("This template cannot be printed.");
         var overrides = PrintData.Read(data, parsed.Report);
-        input.Position = 0;
-        var result = await Engine.Value.ExportWithWarningsAsync(input, overrides, ExportFormat.Pdf);
-        if (result.Bytes.Length > MaxPdfSize) throw new InvalidDataException("The printed PDF exceeds 32 MiB. Choose fewer preview rows.");
-        return new(result.Bytes, result.Warnings);
+        string guide = PrintData.Describe(parsed.Report);
+        if (PlacedFieldBindings.HasSharedColumns(parsed.Report))
+            PlacedFieldBindings.Apply(parsed.Report, ReportDocument.Open(template).Layout);
+        var result = await ModelPrinter.RenderAsync(parsed.Report, overrides);
+        return result with { TableGuide = guide };
     }
 
     public static PrintedPage ReadPage(byte[] pdf, int number)

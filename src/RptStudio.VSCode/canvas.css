@@ -21,3 +21,5 @@ dialog.print-preview[open] { display: flex; flex-direction: column; gap: 6px; bo
 .print-sheet img { width: min(100%, 920px); height: auto; vertical-align: top; }
 .print-message, .print-text pre { white-space: pre-wrap; }
 .print-text pre { overflow: auto; max-height: 14vh; margin: 4px 0; }
+
+.print-tables div { white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; max-height: 9rem; }

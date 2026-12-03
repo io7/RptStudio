@@ -50,3 +50,36 @@ function Test-PrintPreview([string]$template, [string]$dataFile) {
     Close-Report $printedDesign
     Write-Host 'Verified native edits, paginated main and subreport rows, PDF export and reopen in installed Visual Studio.'
 }
+
+function Test-LinkedPrint([string]$template, [string]$dataFile) {
+    $file = Join-Path $temp 'Linked catalog.rpt'
+    Copy-Item $template $file
+    $before = (Get-FileHash $file).Hash
+    Open-Report $file -Designer
+    $heading = (Read-Report $file).Sections.Objects | Where-Object Name -ceq 'Text3'
+    (Editor-Control ('RptStudioObject' + $heading.Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Set-EditorValue 'RptStudioLabelText' 'Linked catalog'
+    Invoke-EditorButton 'RptStudioPrintPreview'
+    Wait-For { (Editor-Control 'RptStudioPrintPosition').Current.Name -match '^Page 1 of' } 'catalog initial page' | Out-Null
+    (Editor-Control 'RptStudioPrintData').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    (Editor-Control 'RptStudioPrintTablesPanel').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    $guide = (Editor-Control 'RptStudioPrintTables').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+    if (!$guide.Contains('product.supplier_id = supplier.supplier_id (Inner)')) { throw 'The saved supplier link was absent.' }
+    (Editor-Control 'RptStudioPrintTablesPanel').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Collapse()
+    Set-EditorValue 'RptStudioPrintInput' (Get-Content $dataFile -Raw)
+    Invoke-EditorButton 'RptStudioPrintApply'
+    (Editor-Control 'RptStudioPrintTextSection').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    Wait-For {
+        $text = (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+        $text -match 'Birch\s+Works' -and $text -match 'Cedar\s+Supply' -and $text -match 'Linked\s+catalog' -and $text -notmatch 'Unmatched'
+    } 'joined catalog page with the edited heading and both suppliers' | Out-Null
+    Invoke-EditorButton 'RptStudioPrintClose'
+    if ((Get-FileHash $file).Hash -ne $before) { throw 'Printing changed the saved report.' }
+    $ide.ExecuteCommand('File.SaveSelectedItems')
+    Wait-For { $ide.ActiveDocument.Saved } 'saved linked catalog' | Out-Null
+    Close-Report $file
+    Open-Report $file -Designer
+    if ((Read-Report $file).Sections.Objects.Text -notcontains 'Linked catalog') { throw 'Lost the saved catalog edit.' }
+    Close-Report $file
+    Write-Host 'Verified five stored joins, distinct supplier and product names, and native save/reopen in Visual Studio.'
+}

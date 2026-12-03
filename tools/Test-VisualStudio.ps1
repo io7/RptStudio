@@ -319,6 +319,7 @@ EndGlobal
     . "$PSScriptRoot/Test-PrintPreview.ps1"
     Test-PrintPreview "$root/tests/fixtures/ComponentGallery.rpt" "$root/tests/fixtures/PrintPreview.json"
     Test-CanvasAuthoring $canvasFile
+    Test-LinkedPrint $catalog "$root/tests/fixtures/LinkedProducts.json"
     Test-DatabaseFieldAuthoring $catalog 'product.hs_code'
 } catch {
     Write-Host "Smoke test failed at line $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)"

@@ -20,7 +20,7 @@ internal static class PrintData
             return result;
         }
         if (data.ValueKind != JsonValueKind.Object)
-            throw new ArgumentException("Use a JSON array of rows, or an object containing rows and subreports.");
+            throw new ArgumentException("Use a JSON array of rows, or an object containing rows or tables and optional subreports.");
         var properties = new HashSet<string>(StringComparer.Ordinal);
         foreach (var property in data.EnumerateObject())
         {
@@ -28,7 +28,10 @@ internal static class PrintData
             switch (property.Name)
             {
                 case "rows":
-                    result.Data = Table(property.Value, report, ref remainingCells);
+                case "tables":
+                    if (result.Data != null) throw new ArgumentException("Choose either rows or tables for the main report.");
+                    result.Data = property.Name == "rows" ? Table(property.Value, report, ref remainingCells)
+                        : Joined(property.Value, report, ref remainingCells);
                     break;
                 case "subreports" when property.Value.ValueKind == JsonValueKind.Object:
                     var children = Descendants(report).ToArray();
@@ -38,11 +41,18 @@ internal static class PrintData
                         var matches = children.Where(c => c.IsNamed(sub.Name)).ToArray();
                         if (matches.Length == 0) throw new ArgumentException($"No subreport is named '{sub.Name}'.");
                         if (matches.Any(c => !assigned.Add(c))) throw new ArgumentException($"Duplicate data for subreport '{sub.Name}'.");
-                        result.SubreportData.Add(sub.Name, Table(sub.Value, matches[0].Report!, ref remainingCells));
+                        var child = matches[0].Report!;
+                        var value = sub.Value;
+                        if (value.ValueKind == JsonValueKind.Array)
+                            result.SubreportData.Add(sub.Name, Table(value, child, ref remainingCells));
+                        else if (value.ValueKind == JsonValueKind.Object && value.EnumerateObject().Count() == 1 && value.TryGetProperty("tables", out var tables))
+                            result.SubreportData.Add(sub.Name, Joined(tables, child, ref remainingCells));
+                        else
+                            throw new ArgumentException($"Supply a row array or a tables object for subreport '{sub.Name}'.");
                     }
                     break;
                 default:
-                    throw new ArgumentException($"Use rows and a subreports object for preview data. Check '{property.Name}'.");
+                    throw new ArgumentException($"Use rows or tables and an optional subreports object for preview data. Check '{property.Name}'.");
             }
         }
         return result;
@@ -58,13 +68,91 @@ internal static class PrintData
         }
     }
 
-    private static DataTable Table(JsonElement rows, ReportDefinition report, ref long remainingCells)
+    private static string[] TableAliases(ReportDefinition report)
+    {
+        var names = report.DataSources.SelectMany(s => s.Tables).Select(t => t.Alias.Length > 0 ? t.Alias : t.Name).ToArray();
+        return (names.Length > 0 ? names.AsEnumerable() : report.Fields.OfType<DatabaseField>().Select(f => f.TableName))
+            .Where(n => n.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
+    internal static string Describe(ReportDefinition report)
+    {
+        var lines = new List<string>();
+        void DescribeTables(string section, ReportDefinition definition)
+        {
+            var aliases = TableAliases(definition);
+            if (aliases.Length == 0) return;
+            if (lines.Count != 0) lines.Add("");
+            lines.Add(section);
+            var fields = Columns(definition).ToLookup(c => c.Table, StringComparer.OrdinalIgnoreCase);
+            foreach (var alias in aliases)
+            {
+                var columns = fields[alias].Select(c => c.Column).Distinct(StringComparer.OrdinalIgnoreCase);
+                lines.Add($"{alias} ({string.Join(", ", columns)})");
+            }
+            foreach (var link in definition.TableLinks)
+            {
+                string op = link.Operator switch { LinkOperator.GreaterThan => ">", LinkOperator.LessThan => "<",
+                    LinkOperator.GreaterOrEqual => ">=", LinkOperator.LessOrEqual => "<=", LinkOperator.NotEqual => "!=", _ => "=" };
+                lines.Add($"{link.SourceTable}.{link.SourceColumn} {op} {link.TargetTable}.{link.TargetColumn} ({link.JoinType})");
+            }
+        }
+        DescribeTables("Main report", report);
+        foreach (var sub in Descendants(report))
+            DescribeTables("Subreport " + (sub.SubreportName.Length == 0 ? sub.Name : sub.SubreportName), sub.Report!);
+        return string.Join(Environment.NewLine, lines);
+    }
+
+    private static IEnumerable<(string Table, string Column, string Type)> Columns(ReportDefinition report) =>
+        report.DataSources.SelectMany(s => s.Tables).SelectMany(t => t.Columns.Select(c =>
+            (Table: t.Alias.Length > 0 ? t.Alias : t.Name, Column: c.Name, Type: c.DataType)))
+            .Concat(report.Fields.OfType<DatabaseField>().Select(f => (f.TableName, f.ColumnName, f.DataType)));
+
+    private static DataTable Joined(JsonElement input, ReportDefinition report, ref long remainingCells)
+    {
+        if (input.ValueKind != JsonValueKind.Object) throw new ArgumentException("Supply tables as an object keyed by saved table alias.");
+        var aliases = TableAliases(report);
+        var tables = new Dictionary<string, DataTable>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in input.EnumerateObject())
+        {
+            if (!aliases.Contains(entry.Name, StringComparer.OrdinalIgnoreCase)) throw new ArgumentException($"No saved table has the alias '{entry.Name}'.");
+            if (tables.ContainsKey(entry.Name)) throw new ArgumentException($"Duplicate data for table '{entry.Name}'.");
+            tables.Add(entry.Name, Table(entry.Value, report, ref remainingCells, entry.Name));
+        }
+        var required = aliases.Where(report.ReadsTable).ToArray();
+        foreach (var name in required)
+            if (!tables.ContainsKey(name)) throw new ArgumentException($"Supply rows for table '{name}'. Use [] for an empty table.");
+        foreach (var key in report.TableLinks.SelectMany(l => new[] { (Table: l.SourceTable, Column: l.SourceColumn), (Table: l.TargetTable, Column: l.TargetColumn) }).Distinct())
+            if (tables.TryGetValue(key.Table, out var table) && table.Rows.Count > 0 && !table.Columns.Contains(key.Column))
+                throw new ArgumentException($"Table '{key.Table}' needs its link column '{key.Column}'.");
+
+        // Keep an absent column null in its own table. A bare column from the other side
+        // of an outer join must never supply its value when the renderer qualifies fields.
+        var declared = Columns(report).ToLookup(c => c.Table, StringComparer.OrdinalIgnoreCase);
+        foreach (var name in required)
+        {
+            var table = tables[name];
+            var missing = declared[name].Where(c => c.Column.Length > 0 && !table.Columns.Contains(c.Column))
+                .DistinctBy(c => c.Column, StringComparer.OrdinalIgnoreCase).ToArray();
+            long extraCells = (long)table.Rows.Count * (Math.Max(1, table.Columns.Count + missing.Length) - Math.Max(1, table.Columns.Count));
+            if (extraCells > remainingCells)
+                throw new ArgumentException("The saved table columns exceed the print preview limit of two million cells. Choose fewer preview rows.");
+            remainingCells -= extraCells;
+            foreach (var column in missing)
+                table.Columns.Add(column.Column, column.Type switch {
+                    "DateTime" => typeof(DateTime), "Boolean" => typeof(bool),
+                    "Int16" or "Int32" or "Int64" or "Float32" or "Float64" or "Decimal" or "Currency" => typeof(decimal),
+                    _ => typeof(string) });
+        }
+        var joined = LinkedTables.Join(report.TableLinks, required, tables, remainingCells);
+        remainingCells -= (long)joined.Rows.Count * Math.Max(1, joined.Columns.Count);
+        return joined;
+    }
+
+    private static DataTable Table(JsonElement rows, ReportDefinition report, ref long remainingCells, string? alias = null)
     {
         if (rows.ValueKind != JsonValueKind.Array) throw new ArgumentException("Each dataset must be a JSON array of rows.");
-        var declared = report.DataSources.SelectMany(s => s.Tables).SelectMany(t => t.Columns.Select(c =>
-            (Table: string.IsNullOrEmpty(t.Alias) ? t.Name : t.Alias, Column: c.Name, Type: c.DataType)))
-            .Concat(report.Fields.OfType<DatabaseField>().Select(f => (Table: f.TableName, Column: f.ColumnName, Type: f.DataType)));
-        var dates = declared.SelectMany(c => new[] { (Name: c.Table + "." + c.Column, c.Type), (Name: c.Column, c.Type) })
+        var dates = Columns(report).Where(c => alias == null || c.Table.Equals(alias, StringComparison.OrdinalIgnoreCase)).SelectMany(c => new[] { (Name: c.Table + "." + c.Column, c.Type), (Name: c.Column, c.Type) })
             .GroupBy(c => c.Name, StringComparer.OrdinalIgnoreCase).Where(g => g.All(c => c.Type == "DateTime"))
             .Select(g => g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var types = new Dictionary<string, Type?>(StringComparer.OrdinalIgnoreCase);
