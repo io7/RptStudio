@@ -77,19 +77,20 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
     {
         ThreadHelper.ThrowIfNotOnUIThread();
         if (!QueryEdit()) return;
-        RunOperation(() =>
+        int result = RunOperation(() =>
         {
             var revision = Working;
             var edits = surface.Changes();
-            var result = ThreadHelper.JoinableTaskFactory.Run(async () =>
+            var inserted = ThreadHelper.JoinableTaskFactory.Run(async () =>
             {
                 var input = edits.Count == 0 ? revision : await EngineClient.SaveAsync(revision, edits).ConfigureAwait(false);
                 var bytes = await EngineClient.InsertAsync(input, insertion).ConfigureAwait(false);
                 return (bytes, layout: await EngineClient.InspectAsync(bytes).ConfigureAwait(false));
             });
-            staged = result.bytes;
-            surface.ShowLayout(result.layout, false, preserveSelection: true, insertedName: insertion.Name);
+            staged = inserted.bytes;
+            surface.ShowLayout(inserted.layout, false, preserveSelection: true, insertedName: insertion.Name);
         }, surface.ShowError);
+        if (ErrorHandler.Succeeded(result)) surface.FocusProperties();
     }
 
     public int Load(string name, uint mode, int readOnly)

@@ -16,16 +16,21 @@ public static class RptStudioTestAutomation {
     [DllImport("user32.dll")] static extern bool EnumThreadWindows(uint thread, WindowCallback callback, IntPtr state);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr window, StringBuilder text, int count);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder text, int count);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
     public static List<IntPtr> DocumentWindows(Process process) {
         var found = new List<IntPtr>();
         foreach (ProcessThread thread in process.Threads) {
             EnumThreadWindows((uint)thread.Id, (window, unused) => {
+                if (!IsWindowVisible(window)) return true;
                 var name = new StringBuilder(256);
                 GetClassName(window, name, name.Capacity);
                 if (!name.ToString().StartsWith("HwndWrapper", StringComparison.Ordinal)) return true;
                 GetWindowText(window, name, name.Capacity);
                 var title = name.ToString();
-                if (title.Contains("Microsoft Visual Studio") || title.EndsWith(".rpt", StringComparison.OrdinalIgnoreCase)) found.Add(window);
+                // The shell gives a dirty floating document an asterisk and some WPF frames no caption.
+                if (title.Contains("Microsoft Visual Studio") || title.IndexOf(".rpt", StringComparison.OrdinalIgnoreCase) >= 0)
+                    found.Insert(0, window);
+                else found.Add(window);
                 return true;
             }, IntPtr.Zero);
         }
@@ -156,7 +161,13 @@ EndGlobal
     }
     function Editor-Control([string]$id) {
         $query = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::AutomationIdProperty), $id
-        Wait-For { Find-EditorControls $query | Select-Object -First 1 } $id
+        Wait-For {
+            $control = Find-EditorControls $query | Select-Object -First 1
+            if ($control) { return $control }
+            # VS 2026 can activate a tool window after an edit while ActiveDocument still identifies the report.
+            $ide.ActiveDocument.Activate()
+            return $null
+        } $id
     }
     function Set-EditorValue([string]$id, [string]$value) {
         (Editor-Control $id).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($value)
@@ -210,7 +221,6 @@ EndGlobal
     }
 
     . "$PSScriptRoot/Test-Canvas.ps1"
-    Test-CanvasAuthoring $canvasFile
     Assert-PersistedHeading $report 'Customers List'
     Open-Report $report
     $label = Wait-For { Find-Label 'Customers List' } 'RptStudio heading'
@@ -281,6 +291,8 @@ EndGlobal
         }
     }
     Write-Host "Verified Visual Studio $($ide.Version) saved and reopened the gallery and evaluated both product-catalog rows."
+    Close-Report $catalog
+    Test-CanvasAuthoring $canvasFile
 } catch {
     Write-Host "Smoke test failed at line $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)"
     if ($process) { $process.Refresh(); Write-Host "Window title: $($process.MainWindowTitle)" }

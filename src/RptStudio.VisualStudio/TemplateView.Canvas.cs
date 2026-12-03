@@ -203,7 +203,7 @@ internal sealed partial class TemplateView
         if (paper.IsMouseCaptured) paper.ReleaseMouseCapture();
     }
 
-    private void FocusProperties()
+    internal void FocusProperties()
     {
         properties.IsExpanded = true;
         properties.UpdateLayout();
