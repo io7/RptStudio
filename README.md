@@ -105,6 +105,8 @@ To rebuild the embedded formula interpreter, install the Rust 1.94.1 toolchain w
 
 For an independent format check, we opened the edited sample with `rpt-rs` 0.4.0 and compared its full report model before and after. Only the edited strings differed. Its PDF renderer printed both updated labels. Compatibility with the SAP desktop designer still needs a vendor round-trip test.
 
+The .NET test suite also renders a saved native report with Majorsilence.Crystal.RptEngine 0.5.0 and fictional rows. It checks the heading and the position of a newly placed field in the resulting PDF. The renderer shares our report parser. SAP's printed output provides a separate visual reference through the [upstream comparison suite](https://github.com/majorsilence/majorsilence.crystal/tree/3f5598d5326f9ed49ba67c4a4f67a217fe9700e7/tests/reference-renders).
+
 ## License
 
 RptStudio is available under the [MIT license](LICENSE). The reader, compound-file library and sample report have their own [license notices](THIRD-PARTY-NOTICES.md).
