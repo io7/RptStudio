@@ -20,7 +20,7 @@ internal sealed partial class TemplateView : UserControl
     private static readonly Dictionary<string, FontFamily> InstalledFonts = Fonts.SystemFontFamilies
         .GroupBy(font => font.Source, StringComparer.OrdinalIgnoreCase).ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
     private readonly TreeView tree = new();
-    private readonly StackPanel paper = new() { Background = Brushes.White, Margin = new Thickness(18), MinHeight = 350 };
+    private readonly StackPanel paper = new() { Background = Brushes.White, Margin = new Thickness(18), MinHeight = 350, Focusable = true };
     private readonly TextBox label = new() { MaxLength = 2048, MinWidth = 140, MaxWidth = 640, Padding = new Thickness(4), HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly TextBlock description = new();
     private readonly Dictionary<TemplateObject, (TreeViewItem Node, Border Frame, TextBlock Text)> visuals = new();
@@ -45,12 +45,13 @@ internal sealed partial class TemplateView : UserControl
     public TemplateChanges Changes() => edits;
 
     public TemplateView(Func<bool> canEdit, Action<bool> dirtyChanged, Func<string, string, Task<PreviewTable>> previewGrid,
-        Func<string, string, Task<TemplateRow>> previewRow)
+        Func<string, string, Task<TemplateRow>> previewRow, Action<TemplateInsertion> insertControl)
     {
         this.previewGrid = previewGrid;
         this.previewRow = previewRow;
         this.canEdit = canEdit;
         this.dirtyChanged = dirtyChanged;
+        this.insertControl = insertControl;
         ThemedDialogStyleLoader.SetUseDefaultThemedDialogStyles(this, true);
         SetResourceReference(BackgroundProperty, EnvironmentColors.ToolWindowBackgroundBrushKey);
         SetResourceReference(ForegroundProperty, EnvironmentColors.ToolWindowTextBrushKey);
@@ -82,8 +83,12 @@ internal sealed partial class TemplateView : UserControl
 
         var designer = new DockPanel();
         Grid.SetColumn(designer, 2);
+        BuildToolbar();
+        DockPanel.SetDock(toolbar, Dock.Top);
+        designer.Children.Add(toolbar);
         var inspector = new StackPanel { Margin = new Thickness(12) };
         description.Margin = new Thickness(0, 0, 0, 5);
+        AutomationProperties.SetAutomationId(description, "RptStudioSelection");
         inspector.Children.Add(description);
         caption = new Label { Content = "_Label text", Target = label, Padding = new Thickness(0, 0, 0, 3) };
         inspector.Children.Add(caption);
@@ -92,8 +97,12 @@ internal sealed partial class TemplateView : UserControl
         label.TextChanged += (_, _) => ChangeText();
         inspector.Children.Add(label);
         BuildInspector(inspector);
-        DockPanel.SetDock(inspector, Dock.Bottom);
-        designer.Children.Add(inspector);
+        var inspectorScroll = new ScrollViewer { Content = inspector, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        designer.SizeChanged += (_, _) => inspectorScroll.MaxHeight = Math.Max(60, designer.ActualHeight * .45);
+        properties.Content = inspectorScroll;
+        AutomationProperties.SetAutomationId(properties, "RptStudioProperties");
+        DockPanel.SetDock(properties, Dock.Bottom);
+        designer.Children.Add(properties);
         rowPanel = BuildRowPreview();
         DockPanel.SetDock(rowPanel, Dock.Top);
         designer.Children.Add(rowPanel);
@@ -107,9 +116,10 @@ internal sealed partial class TemplateView : UserControl
         designer.Children.Add(scroll);
         grid.Children.Add(designer);
         Content = grid;
+        WireCanvasInput();
     }
 
-    public void ShowLayout(TemplateLayout layout, bool isReadOnly, bool preserveSelection = false)
+    public void ShowLayout(TemplateLayout layout, bool isReadOnly, bool preserveSelection = false, string? insertedName = null)
     {
         string? previousScope = preserveSelection ? (documents.SelectedItem as TemplateSubreport)?.Id : null;
         string? previousControl = preserveSelection ? selected?.Id : null;
@@ -123,7 +133,9 @@ internal sealed partial class TemplateView : UserControl
         documents.SelectedItem = active;
         documents.Visibility = documents.Items.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
         updating = false;
-        Render(active.Layout, active.Layout.Sections.SelectMany(s => s.Objects).FirstOrDefault(o => o.Id == previousControl));
+        var objects = active.Layout.Sections.SelectMany(s => s.Objects);
+        Render(active.Layout, insertedName == null ? objects.FirstOrDefault(o => o.Id == previousControl) :
+            objects.FirstOrDefault(o => o.Name == insertedName));
         dirtyChanged(false);
     }
 
@@ -139,6 +151,10 @@ internal sealed partial class TemplateView : UserControl
 
     private void Render(TemplateLayout layout, TemplateObject? keep = null, TemplateRow? row = null)
     {
+        EndCanvasMove();
+        showingPreview = row != null;
+        selectTool.IsChecked = true;
+        toolbar.IsEnabled = !readOnly && row == null && layout.Sections.Any(s => s.CanInsert);
         current = layout;
         selected = null;
         visuals.Clear();
@@ -165,7 +181,7 @@ internal sealed partial class TemplateView : UserControl
         {
             var section = layout.Sections[i];
             bool hidden = row?.Sections[i].Hidden == true;
-            nodes[i] = new TreeViewItem { Header = section.Name, IsExpanded = true };
+            nodes[i] = new TreeViewItem { Header = section.Name, IsExpanded = true, Tag = i };
             tree.Items.Add(nodes[i]);
             paper.Children.Add(new TextBlock
             {
@@ -179,7 +195,11 @@ internal sealed partial class TemplateView : UserControl
                 var box = Bounds(obj);
                 height = Math.Max(height, box.Top + (obj.Stroke?.EndSection > i ? 0d : box.Height));
             }
-            bands[i] = new Canvas { ClipToBounds = true, Height = Math.Max(14, Math.Min(6000, height / 15d)) };
+            bands[i] = new SectionCanvas(this) { ClipToBounds = true, Background = Brushes.Transparent, Tag = i,
+                Height = Math.Max(14, Math.Min(6000, height / 15d)) };
+            AutomationProperties.SetName(bands[i], section.Name);
+            AutomationProperties.SetAutomationId(bands[i], "RptStudioBand" + i.ToString(CultureInfo.InvariantCulture));
+            bands[i].PreviewMouseLeftButtonDown += PlaceControl;
             bands[i].Visibility = hidden ? Visibility.Collapsed : Visibility.Visible;
             starts[i+1] = starts[i] + (hidden ? 0 : bands[i].Height);
             paper.Children.Add(bands[i]);
@@ -238,11 +258,11 @@ internal sealed partial class TemplateView : UserControl
             text.TextDecorations = decorations;
         }
         var box = Bounds(obj);
-        var frame = new Border
+        var frame = new ControlFrame(this, obj)
         {
             Child = text, Background = Brushes.Transparent, BorderBrush = Brushes.SlateGray, ClipToBounds = true,
             Width = Math.Max(1, box.Width / 15d), Height = Math.Max(1, box.Height / 15d),
-            BorderThickness = Outline(obj), ToolTip = obj.Name
+            BorderThickness = Outline(obj), ToolTip = obj.Name, RenderTransform = new TranslateTransform()
         };
         if (obj.PictureId != null && current.Pictures.TryGetValue(obj.PictureId, out var picture) && picture.DataUrl is string url)
         {
@@ -254,12 +274,15 @@ internal sealed partial class TemplateView : UserControl
                 frame.Child = image;
             }
         }
-        frame.MouseLeftButtonDown += (_, e) => { node.IsSelected = true; node.BringIntoView(); e.Handled = true; };
+        AutomationProperties.SetName(frame, obj.Name.Length > 0 ? obj.Name : obj.Kind);
+        if (obj.Id.Length > 0) AutomationProperties.SetAutomationId(frame, "RptStudioCanvas" + obj.Id);
+        node.ContextMenu = objectMenu;
+        WireObject(frame, obj);
         Canvas.SetLeft(frame, box.Left / 15d);
         Canvas.SetTop(frame, box.Top / 15d);
         frame.Visibility = row?.Hidden == true ? Visibility.Collapsed : Visibility.Visible;
         bands[index].Children.Add(frame);
-        if (obj.Stroke != null && row?.Hidden != true && bands[index].Visibility == Visibility.Visible) DrawShape(obj, node, bands, starts, index, box);
+        if (obj.Stroke != null && row?.Hidden != true && bands[index].Visibility == Visibility.Visible) DrawShape(obj, frame, bands, starts, index, box);
         visuals.Add(obj, (node, frame, text));
     }
 
@@ -294,7 +317,7 @@ internal sealed partial class TemplateView : UserControl
         }
     }
 
-    private void DrawShape(TemplateObject obj, TreeViewItem node, Canvas[] bands, double[] starts, int first, TemplateBounds box)
+    private void DrawShape(TemplateObject obj, Border frame, Canvas[] bands, double[] starts, int first, TemplateBounds box)
     {
         var stroke = obj.Stroke!;
         int last = stroke.EndSection is int e && e > first && e < bands.Length ? e : first;
@@ -309,7 +332,8 @@ internal sealed partial class TemplateView : UserControl
             mark.Stroke = stroke.Style == 0 ? null : brush; mark.StrokeThickness = Math.Max(.65, stroke.Twips / 15d);
             if (stroke.Style == 3) mark.StrokeDashArray = new DoubleCollection { 4, 2 };
             if (stroke.Style == 4) mark.StrokeDashArray = new DoubleCollection { 1, 2 };
-            mark.MouseLeftButtonDown += (_, ev) => { node.IsSelected = true; ev.Handled = true; };
+            mark.RenderTransform = frame.RenderTransform;
+            WireObject(mark, obj);
             Canvas.SetLeft(mark, box.Left / 15d); Canvas.SetTop(mark, top - starts[i]);
             bands[i].Children.Add(mark);
         }
@@ -366,6 +390,9 @@ internal sealed partial class TemplateView : UserControl
     public void MarkWritable()
     {
         readOnly = false;
+        toolbar.IsEnabled = current.Sections.Any(s => s.CanInsert) && !showingPreview;
         Select(selected);
     }
+
+    public void ShowError(string message) { description.Text = message; properties.IsExpanded = true; }
 }

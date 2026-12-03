@@ -11,6 +11,7 @@ internal sealed class ReportDefinitionPart
     public required byte[] Payload { get; init; }
     public required List<TslvRecord> Records { get; init; }
     public required List<ControlRecord> Controls { get; init; }
+    public required Dictionary<int, NativeSection> WritableSections { get; init; }
     public Dictionary<int, ReportDefinitionPart> Children { get; } = [];
     public Dictionary<int, PictureResource> Pictures { get; } = [];
 
@@ -33,7 +34,7 @@ internal sealed class ReportDefinitionPart
         TextRecord.ValidateFrames(payload);
         var chunks = TslvReader.ReadAll(payload);
         var part = new ReportDefinitionPart { Scope = scope, Envelope = encoded, Payload = payload,
-            Records = chunks, Controls = ControlRecord.Read(payload, chunks, scope) };
+            Records = chunks, Controls = ControlRecord.Read(payload, chunks, scope), WritableSections = NativeSection.Read(payload, chunks) };
         using (var stream = projection.CreateStream("Contents")) stream.Write(payload);
         foreach (int index in part.Controls.Select(c => c.Embedding).OfType<int>().Where(i => i >= 0).Distinct())
         {

@@ -1,6 +1,7 @@
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Parser;
 using OpenMcdf;
+using System.Globalization;
 
 namespace RptStudio.Core;
 
@@ -80,6 +81,40 @@ public sealed class ReportDocument
         controls.TryGetValue(id, out var obj) && obj.CrossTab is { } grid
             ? CrossTabPreview.Build(grid, data, measure) : throw new ArgumentException("Choose a cross-tab to preview.");
 
+    /// <summary>Insert one native object in a display-order section and return a new report revision.</summary>
+    public byte[] InsertControl(NewControl request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var part = rootPart ?? throw new ArgumentException("This legacy archive has no writable sections.");
+        var layout = Layout;
+        var path = new List<int>();
+        if (request.Scope == null) throw new ArgumentException("Missing report scope.");
+        foreach (string segment in request.Scope.Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (!int.TryParse(segment, NumberStyles.None, CultureInfo.InvariantCulture, out int index) ||
+                !part.Children.TryGetValue(index, out var child)) throw new ArgumentException("Unknown subreport.");
+            part = child;
+            layout = layout.Subreports.SingleOrDefault(s => s.Id == child.Scope)?.Layout ?? throw new ArgumentException("Unknown subreport.");
+            path.Add(index);
+        }
+        if (request.Scope != part.Scope || (uint)request.Section >= layout.Sections.Count ||
+            !part.WritableSections.TryGetValue(layout.Sections[request.Section].FileIndex, out var section))
+            throw new ArgumentException("Choose a writable report section.");
+        if (string.IsNullOrWhiteSpace(request.Name) || request.Name.Length > 128 || !TextRecord.IsSupported(request.Name) ||
+            layout.Sections.SelectMany(s => s.Objects).Any(o => string.Equals(o.Name, request.Name, StringComparison.OrdinalIgnoreCase)))
+            throw new ArgumentException("Choose a unique control name of up to 128 characters in this report.");
+        var bytes = section.Insert(part, request);
+        return WriteCopy(root =>
+        {
+            Storage storage = root;
+            foreach (int index in path) storage = storage.OpenStorage("Subdocument " + index.ToString(CultureInfo.InvariantCulture));
+            using var target = storage.OpenStream("Contents");
+            target.SetLength(bytes.Length);
+            target.Position = 0;
+            target.Write(bytes);
+        });
+    }
+
     /// <summary>Edit a uniquely named single-run label in the main report.</summary>
     public byte[] SaveCopy(IReadOnlyDictionary<string, string> edits)
     {
@@ -139,10 +174,15 @@ public sealed class ReportDocument
         }
         if (edits.Bindings.Count == 0 && edits.Labels.Count == 0 && edits.Bounds.Count == 0 && edits.Grids.Count == 0 && edits.Fonts.Count == 0) return (byte[])original.Clone();
         if (rootPart == null) throw new ArgumentException("This report's legacy archive is read-only.");
+        return WriteCopy(root => rootPart.StoreChanges(root, edits));
+    }
+
+    private byte[] WriteCopy(Action<RootStorage> apply)
+    {
         using var output = new MemoryStream();
         output.Write(original);
         output.Position = 0;
-        using (var root = RootStorage.Open(output, StorageModeFlags.LeaveOpen)) rootPart.StoreChanges(root, edits);
+        using (var root = RootStorage.Open(output, StorageModeFlags.LeaveOpen)) apply(root);
         if (output.Length > MaxFileSize) throw new InvalidDataException("The edited report exceeds the 16 MiB file limit.");
         return output.ToArray();
     }

@@ -16,16 +16,21 @@ public static class RptStudioTestAutomation {
     [DllImport("user32.dll")] static extern bool EnumThreadWindows(uint thread, WindowCallback callback, IntPtr state);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr window, StringBuilder text, int count);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder text, int count);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
     public static List<IntPtr> DocumentWindows(Process process) {
         var found = new List<IntPtr>();
         foreach (ProcessThread thread in process.Threads) {
             EnumThreadWindows((uint)thread.Id, (window, unused) => {
+                if (!IsWindowVisible(window)) return true;
                 var name = new StringBuilder(256);
                 GetClassName(window, name, name.Capacity);
                 if (!name.ToString().StartsWith("HwndWrapper", StringComparison.Ordinal)) return true;
                 GetWindowText(window, name, name.Capacity);
                 var title = name.ToString();
-                if (title.Contains("Microsoft Visual Studio") || title.EndsWith(".rpt", StringComparison.OrdinalIgnoreCase)) found.Add(window);
+                // The shell gives a dirty floating document an asterisk and some WPF frames no caption.
+                if (title.Contains("Microsoft Visual Studio") || title.IndexOf(".rpt", StringComparison.OrdinalIgnoreCase) >= 0)
+                    found.Insert(0, window);
+                else found.Add(window);
                 return true;
             }, IntPtr.Zero);
         }
@@ -62,6 +67,8 @@ $report = Join-Path $temp 'Smoke.rpt'
 Copy-Item "$root/samples/ReportCustomer.rpt" $report
 $anchor = Join-Path $temp 'Start.rpt'
 Copy-Item $report $anchor
+$canvasFile = Join-Path $temp 'Canvas.rpt'
+Copy-Item $report $canvasFile
 $engine = Join-Path $temp 'RptStudio.EditorHost.exe'
 $vsix = [IO.Compression.ZipFile]::OpenRead("$root/artifacts/RptStudio.vsix")
 try {
@@ -100,6 +107,7 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Reports", "Reports", "{529C
     ProjectSection(SolutionItems) = preProject
         Start.rpt = Start.rpt
         Smoke.rpt = Smoke.rpt
+        Canvas.rpt = Canvas.rpt
         Copy.rpt = Copy.rpt
     EndProjectSection
 EndProject
@@ -137,8 +145,12 @@ EndGlobal
             if ($value) { $handles += [IntPtr]$value }
         }
         foreach ($handle in $handles | Where-Object { $_ -ne [IntPtr]::Zero } | Select-Object -Unique) {
-            $window = [Windows.Automation.AutomationElement]::FromHandle($handle)
-            foreach ($box in $window.FindAll([Windows.Automation.TreeScope]::Descendants, $query)) { $box }
+            # A floating document or shell popup can disappear while UI Automation resolves its handle.
+            try {
+                $window = [Windows.Automation.AutomationElement]::FromHandle($handle)
+                $elements = $window.FindAll([Windows.Automation.TreeScope]::Descendants, $query)
+            } catch { continue }
+            foreach ($box in $elements) { $box }
         }
     }
     function Find-Label([string]$expected) {
@@ -149,7 +161,13 @@ EndGlobal
     }
     function Editor-Control([string]$id) {
         $query = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::AutomationIdProperty), $id
-        Wait-For { Find-EditorControls $query | Select-Object -First 1 } $id
+        Wait-For {
+            $control = Find-EditorControls $query | Select-Object -First 1
+            if ($control) { return $control }
+            # VS 2026 can activate a tool window after an edit while ActiveDocument still identifies the report.
+            $ide.ActiveDocument.Activate()
+            return $null
+        } $id
     }
     function Set-EditorValue([string]$id, [string]$value) {
         (Editor-Control $id).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($value)
@@ -184,12 +202,17 @@ EndGlobal
         $start.EnvironmentVariables['RPTSTUDIO_TEST_ENGINE'] = $engine
         $start.EnvironmentVariables['RPTSTUDIO_TEST_FILE'] = $path
         $start.UseShellExecute = $false
+        $start.CreateNoWindow = $true
         $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = $true
         $reader = [Diagnostics.Process]::Start($start)
-        $json = $reader.StandardOutput.ReadToEndAsync()
-        $reader.WaitForExit()
-        if ($reader.ExitCode) { throw "The engine could not reopen $path." }
-        $json.Result | ConvertFrom-Json
+        try {
+            $json = $reader.StandardOutput.ReadToEndAsync()
+            $errorText = $reader.StandardError.ReadToEndAsync()
+            $reader.WaitForExit()
+            if ($reader.ExitCode) { throw "The engine could not reopen $path (exit $($reader.ExitCode)). $($errorText.Result)" }
+            $json.Result | ConvertFrom-Json
+        } finally { $reader.Dispose() }
     }
     function Assert-PersistedHeading([string]$path, [string]$expected) {
         $layout = Read-Report $path
@@ -197,6 +220,7 @@ EndGlobal
         if ($heading.Text -cne $expected) { throw "Saved Text1 was '$($heading.Text)'. Expected '$expected'." }
     }
 
+    . "$PSScriptRoot/Test-Canvas.ps1"
     Assert-PersistedHeading $report 'Customers List'
     Open-Report $report
     $label = Wait-For { Find-Label 'Customers List' } 'RptStudio heading'
@@ -267,10 +291,19 @@ EndGlobal
         }
     }
     Write-Host "Verified Visual Studio $($ide.Version) saved and reopened the gallery and evaluated both product-catalog rows."
+    Close-Report $catalog
+    Test-CanvasAuthoring $canvasFile
 } catch {
     Write-Host "Smoke test failed at line $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)"
     if ($process) { $process.Refresh(); Write-Host "Window title: $($process.MainWindowTitle)" }
-    if ($condition) { $field = Find-Label; if ($field) { Write-Host "Visible label: $($field.Current.Value)" } }
+    if ($condition) {
+        $field = Find-Label
+        if ($field) { Write-Host "Visible label: $($field.Current.Value)" }
+        foreach ($id in 'RptStudioSelection','RptStudioProperties') {
+            $q = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::AutomationIdProperty), $id
+            foreach ($e in Find-EditorControls $q) { Write-Host "$id '$($e.Current.Name)' at $($e.Current.BoundingRectangle)" }
+        }
+    }
     if ($ide) { Write-Host "Active document: $($ide.ActiveDocument.FullName). Active window: $($ide.ActiveWindow.Caption)." }
     if (Test-Path $activity) {
         ([xml](Get-Content $activity -Raw)).activity.entry | Where-Object type -eq 'Error' | Select-Object -Last 5 source,description | Format-List | Out-Host

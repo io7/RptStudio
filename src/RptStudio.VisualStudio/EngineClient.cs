@@ -18,6 +18,9 @@ internal static class EngineClient
     public static Task<byte[]> SaveAsync(byte[] report, TemplateChanges edits) =>
         RunAsync(report, "save-design", Serialize(edits));
 
+    public static Task<byte[]> InsertAsync(byte[] report, TemplateInsertion insertion) =>
+        RunAsync(report, "insert-control", Serialize(insertion));
+
     public static async Task<PreviewTable> PreviewAsync(byte[] report, string id, string json) =>
         Deserialize<PreviewTable>(await RunAsync(report, "preview-grid", Serialize(new PreviewRequest { Id = id, Data = json })).ConfigureAwait(false));
     public static async Task<TemplateRow> PreviewRowAsync(byte[] report, string scope, string json) =>
@@ -114,6 +117,7 @@ internal sealed class TemplateArchive
 [DataContract]
 internal sealed class TemplateSection
 {
+    [DataMember] public bool CanInsert { get; set; }
     [DataMember] public string Name { get; set; } = "";
     [DataMember] public int HeightTwips { get; set; }
     [DataMember] public bool Suppressed { get; set; }
@@ -135,6 +139,7 @@ internal sealed class TemplateObject
     [DataMember] public bool VerticalBoundsReadOnly { get; set; }
     [DataMember] public TemplateGrid? CrossTab { get; set; }
     [DataMember] public TemplateStroke? Stroke { get; set; }
+    [DataMember] public TemplateEndpoint? Endpoint { get; set; }
     [DataMember] public string? PictureId { get; set; }
     [DataMember] public TemplateFont? Font { get; set; }
     [DataMember] public bool WholePointFont { get; set; }
@@ -153,12 +158,37 @@ internal sealed class TemplateObject
 }
 
 [DataContract]
+internal sealed class TemplateEndpoint
+{
+    [DataMember] public int X { get; set; }
+    [DataMember] public int Y { get; set; }
+    [DataMember] public bool ReversedWidth { get; set; }
+    [DataMember] public bool ReversedHeight { get; set; }
+
+    public (int X, int Y) At(TemplateBounds original, TemplateBounds current) =>
+        (X + current.Left - original.Left + (ReversedWidth ? -1 : 1) * (current.Width - original.Width),
+         Y + current.Top - original.Top + (ReversedHeight ? -1 : 1) * (current.Height - original.Height));
+}
+
+[DataContract]
 internal sealed class TemplateBounds
 {
     [DataMember] public int Left { get; set; }
     [DataMember] public int Top { get; set; }
     [DataMember] public int Width { get; set; }
     [DataMember] public int Height { get; set; }
+
+    public bool SameAs(TemplateBounds other) => Left == other.Left && Top == other.Top && Width == other.Width && Height == other.Height;
+}
+
+[DataContract]
+internal sealed class TemplateInsertion
+{
+    [DataMember] public string Scope { get; set; } = "";
+    [DataMember] public int Section { get; set; }
+    [DataMember] public string Kind { get; set; } = "";
+    [DataMember] public string Name { get; set; } = "";
+    [DataMember] public TemplateBounds Bounds { get; set; } = new();
 }
 
 [DataContract]

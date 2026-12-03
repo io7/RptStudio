@@ -5,5 +5,6 @@
     <PackageReference Include="OpenMcdf" Version="3.1.4" />
     <PackageReference Include="Wasmtime" Version="50.0.1" />
     <EmbeddedResource Include="../RptStudio.Formulas/engine.wasm" LogicalName="RptStudio.Formulas.wasm" />
+    <EmbeddedResource Include="BlankText.tslv" LogicalName="RptStudio.BlankText.tslv" />
   </ItemGroup>
 </Project>
