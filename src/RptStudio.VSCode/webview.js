@@ -37,6 +37,7 @@
     insertSummary(summary) { return insert({type:'insertSummary', summary}); },
     deleteControl(id, scope) { return insert({type:'deleteControl', id, scope}); },
     setDrawingDestination(destination) { return insert({type:'setDrawingDestination', destination}); },
+    setSubreportLink(link) { return insert({type:'setSubreportLink', link}); },
     row(scope, data) {
       const requestId = ++next;
       return new Promise((resolve,reject) => {

@@ -29,7 +29,7 @@ public sealed partial class ControlTests
             string column = textRange ? "CReport_Models_Customer.CustomerName" : "CReport_Models_Customer.CustomerID";
             byte[] named(string title, byte type) => Frame(113, [.. Str(title), type, .. new byte[11]]);
             byte[] parameter = textRange
-                ? StringRangeDefinition(named(name, 11), name)
+                ? StringParameterDefinition(named(name, 11), name, "Customer name range:", CustomerPromptId, true)
                 : Frame(122, [.. named(name, 6), .. U16(7), .. Str("Customer number range:"), .. new byte[72]]);
             byte[] selection = Frame(119, [..Frame(118, [..named("Record Selection",8), ..U16(2),
                 ..Str(column),0,0,0, ..Str("?" + name),0,0,0, ..Str("{" + column + "} = {?" + name + "}"), ..new byte[20]]), ..new byte[4]]);
@@ -48,7 +48,7 @@ public sealed partial class ControlTests
             var xml = System.Text.Encoding.UTF8.GetBytes(value);
             var current = textRange ? StringRangeCurrentValue(lower, upper, points, xml)
                 : Frame(49, [.. I32(7), .. new byte[26], .. I32(xml.Length), .. xml]);
-            if (textRange) WriteStringRangePrompt(root, envelope, name);
+            if (textRange) WriteStringPrompt(root, envelope, name, CustomerPromptId);
             using var stored = root.CreateStream("ReportParametersStream 0l");
             stored.Write(ContentsCodec.Encode([.. Frame(303), .. Frame(59), .. Frame(48), .. current, .. Frame(51), .. Frame(60), .. Frame(304)], envelope));
         }

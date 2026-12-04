@@ -144,6 +144,9 @@ class Report {
   setDrawingDestination(destination, epoch, token) {
     return this.structuralEdit({setDrawingDestination:destination}, epoch, token);
   }
+  setSubreportLink(link, epoch, token) {
+    return this.structuralEdit({setSubreportLink:link}, epoch, token);
+  }
   structuralEdit(operation, epoch, token, targetScope = '') {
     return this.serial(async () => {
       if (epoch !== this.epoch) throw new Error('The report changed before placement. Select the control again.');
@@ -161,8 +164,8 @@ class Report {
         selection = {scope, id:added[0].id};
       } else if (operation.deleteControl) {
         selection = {scope:targetScope};
-      } else if (operation.setDrawingDestination || operation.insertSummary) {
-        const id = operation.setDrawingDestination?.id ?? operation.insertSummary.groupId;
+      } else if (operation.setDrawingDestination || operation.setSubreportLink || operation.insertSummary) {
+        const id = operation.setDrawingDestination?.id ?? operation.setSubreportLink?.id ?? operation.insertSummary.groupId;
         selection = {scope:id.slice(0, id.lastIndexOf(':')), id};
       } else selection = {scope:operation.insert.scope, name:operation.insert.name};
       this.reset(bytes, layout);

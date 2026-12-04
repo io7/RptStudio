@@ -4,7 +4,7 @@ const path = require('node:path');
 const {run} = require('../engine');
 const {until} = require('./desktop.cjs');
 
-async function testLinkedSubreport({page, openFile, closeFile, saveFile}, template, input) {
+async function testLinkedSubreport({page, openFile, closeFile, saveFile, history}, template, input) {
   const file = path.join(path.dirname(template), 'Linked placements.rpt');
   await fs.copyFile(template, file);
   let view = await openFile(file);
@@ -58,8 +58,53 @@ async function testLinkedSubreport({page, openFile, closeFile, saveFile}, templa
   await until(async () => (await fs.stat(pdf)).size > 1000, 'The linked orders were not exported');
   assert.equal((await run('print-page', await fs.readFile(pdf), 1)).text, text);
   await preview.getByRole('button', {name:'Return to design'}).press('Enter');
+
+  const name = 'CReport_Models_Customer.CustomerName', city = 'CReport_Models_Customer.CustomerCity';
+  const parentField = () => view.getByRole('group', {name:'Change subreport link'}).getByLabel('Parent field');
+  const apply = () => view.getByRole('button', {name:'Apply link',exact:true});
+  async function expectSource(expected) {
+    await select('Subreport', 'ByName');
+    await until(async () => await parentField().inputValue() === expected && await apply().isDisabled(),
+      'The stored parent field did not become '+expected);
+  }
+  await expectSource(name);
+  assert.equal(await view.getByLabel('Child parameter', {exact:true}).inputValue(), 'Child key');
+  assert.ok(!(await parentField().locator('option').allTextContents()).some(field => field.endsWith('.CustomerID')));
+  await parentField().selectOption(city);
+  await apply().click();
+  await until(() => apply().isDisabled(), 'The native link change did not finish');
+  await history('Undo');
+  await expectSource(name);
+  await history('Redo');
+  await expectSource(city);
+  await saveFile(file);
   await closeFile(file);
-  console.log('Verified both placements of one saved subreport, four independent counts and the exported PDF in VS Code.');
+  view = await openFile(file);
+  await expectSource(city);
+  await select('Subreport','ByCity');
+  assert.equal(await parentField().inputValue(), city);
+  await view.getByRole('button', {name:'Print preview',exact:true}).click();
+  const updatedPreview = view.getByRole('dialog', {name:'Print preview'});
+  const jsonData = updatedPreview.getByLabel('JSON preview data');
+  if (!await jsonData.isVisible()) await updatedPreview.getByText('Preview data',{exact:true}).click();
+  await jsonData.fill(await fs.readFile(input, 'utf8'));
+  await updatedPreview.getByRole('button', {name:'Apply data'}).click();
+  const updatedPage = updatedPreview.locator('.print-text pre');
+  await until(async () => (await updatedPage.textContent()).includes('LineAlt'), 'The changed link did not print its child rows');
+  const updatedText = await updatedPage.textContent();
+  assert.deepEqual([...updatedText.matchAll(/^[ \t]*(\d+)[ \t]*\r?$/gm)].map(m => m[1]), ['1','1','0','0']);
+  assert.equal(updatedText.match(/LineAlt/g)?.length, 2);
+  assert.doesNotMatch(updatedText, /LineOne|LineTwo|Orphan/);
+  const updatedPdf = path.join(path.dirname(file), 'Changed link.pdf');
+  await updatedPreview.getByRole('button', {name:'Save PDF…'}).click();
+  await until(async () => path.basename(await destination.inputValue()) === path.basename(pdf), 'Missing second PDF filename');
+  await destination.fill(updatedPdf);
+  await destination.press('Enter');
+  await until(async () => (await fs.stat(updatedPdf)).size > 1000, 'The changed link PDF was not exported');
+  assert.equal((await run('print-page', await fs.readFile(updatedPdf), 1)).text, updatedText);
+  await updatedPreview.getByRole('button', {name:'Return to design'}).press('Enter');
+  await closeFile(file);
+  console.log('Verified both placements of one saved subreport, changed one parent field with undo/redo, reopened it and compared both exported PDFs in VS Code.');
 }
 
 module.exports = {testLinkedSubreport};

@@ -49,6 +49,7 @@ internal sealed partial class TemplateView
         };
         inspector.Children.Add(bindings);
         inspector.Children.Add(openSubreport);
+        BuildSubreportLinks(inspector);
         string[] names = { "Left", "Top", "Width", "Height" };
         for (int i = 0; i < names.Length; i++)
         {
@@ -141,6 +142,7 @@ internal sealed partial class TemplateView
         ShowFont(obj);
         ShowDrawingStyle(obj);
         ShowDestination(obj);
+        ShowSubreportLinks(obj);
         previewTable.Visibility = previewPanel.Visibility = Visibility.Collapsed;
         previewError.Text = "";
         label.Visibility = caption.Visibility = obj?.Editable == true ? Visibility.Visible : Visibility.Collapsed;

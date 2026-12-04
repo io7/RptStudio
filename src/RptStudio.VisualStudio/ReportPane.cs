@@ -31,7 +31,7 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
     {
         this.site = site;
         Content = surface = new TemplateView(QueryEdit, NotifyDirty, PreviewGridAsync, PreviewRowAsync, CheckSuppressAsync, CheckFormatAsync,
-            InsertControl, InsertGroup, InsertGroupSummary, DeleteControl, SetDrawingDestination, PrintAsync, () => moniker);
+            InsertControl, InsertGroup, InsertGroupSummary, DeleteControl, SetDrawingDestination, SetSubreportLink, PrintAsync, () => moniker);
     }
 
     protected override void Initialize()
@@ -204,6 +204,12 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
     {
         ThreadHelper.ThrowIfNotOnUIThread();
         ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, destination: destination), destination.Id);
+    }
+
+    private void SetSubreportLink(TemplateSubreportLinkChange link)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, subreportLink: link), link.Id);
     }
 
     private void ChangeControl(Func<byte[], TemplateChanges, Task<byte[]>> change, string? selectId, string? selectGroup = null)

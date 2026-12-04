@@ -18,6 +18,8 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     public string? BindingType { get; init; }
     public string? Binding { get; init; }
     public string? SubreportId { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<SubreportFieldLink>? SubreportLinks { get; init; }
     public string? Detail { get; init; }
     public CrossTabDefinition? CrossTab { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -69,6 +71,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
     public int WriteVersion { get; init; }
     public LegacyArchive? LegacyArchive { get; init; }
     public IReadOnlyList<string> DatabaseFields { get; init; } = [];
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<SubreportLinkField>? SubreportLinkFields { get; init; }
     public IReadOnlyList<string> GroupFields { get; init; } = [];
     public IReadOnlyList<string> GroupDateFields { get; init; } = [];
     public IReadOnlyList<string> GroupDateIntervals => GroupDateFields.Count > 0 ? NativeGroupRecords.CalendarIntervals : [];
@@ -106,6 +110,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             bindingTypes[c.Reference!] = f.DateOnly ? "Date" : f.TimeOnly ? "Time" : f.Currency ? "Currency" : f.DataType;
         }
         var used = new HashSet<ControlRecord>();
+        var linkTypes = new HashSet<byte>();
         var children = new Dictionary<int, LayoutSubreport>();
         var gridCells = part.Controls.Where(c => c.GridId is not null).ToLookup(c => c.GridId);
         var graphics = part.Controls.Where(c => c.Kind is "Chart" or "Picture" or "BLOB field" or "Map").ToLookup(c => c.Section);
@@ -210,7 +215,9 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 {
                     if (!children.ContainsKey(sub.SubdocumentIndex))
                         children.Add(sub.SubdocumentIndex, new(child.Scope, reportName, From(sub.Report, child)));
-                    display = display with { SubreportId = child.Scope };
+                    var links = control == null ? null : NativeSubreportLink.Read(part, control, child, sub.Links);
+                    if (links != null) foreach (var link in links) linkTypes.Add(link.Type);
+                    display = display with { SubreportId = child.Scope, SubreportLinks = links };
                 }
                 else display = display with { Detail = "The embedded design is unavailable." };
             }
@@ -308,6 +315,9 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 .Select(rt => new LayoutRunningTotal(rt.Name.TrimStart('#'), rt.Function.ToString(), rt.SummarizedFieldName, rt.EvaluateOn.ToString(), rt.ResetOn.ToString())).ToArray(),
             GroupSelectionFormula = string.IsNullOrWhiteSpace(report.GroupSelectionFormula) ? null : report.GroupSelectionFormula,
             DatabaseFields = part.DatabaseFields.Sources,
+            SubreportLinkFields = linkTypes.Count == 0 ? null : part.DatabaseFields.Declared
+                .Where(f => linkTypes.Contains(f.NativeType!.Type)).OrderBy(f => f.Source, StringComparer.OrdinalIgnoreCase)
+                .Select(f => new SubreportLinkField(f.Source, f.NativeType!.Type)).ToArray(),
             GroupFields = part.GroupInsertion?.Fields ?? [],
             GroupDateFields = part.GroupInsertion?.DateFields ?? [],
             GroupSumFields = part.GroupInsertion?.SumFields ?? [],

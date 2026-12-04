@@ -53,7 +53,7 @@ internal sealed partial class TemplateView : UserControl
         Func<string, string, Task<TemplateRow>> previewRow, Func<string, string, Task<string>> checkSuppress,
         Func<string, string, Task<string>> checkFormat, Action<TemplateInsertion> insertControl, Action<TemplateNewGroup> insertGroup,
         Action<TemplateGroupSummary> insertSummary, Action<string> deleteControl, Action<TemplateDestination> setDestination,
-        RenderPreview print, Func<string> reportPath)
+        Action<TemplateSubreportLinkChange> setSubreportLink, RenderPreview print, Func<string> reportPath)
     {
         this.previewGrid = previewGrid;
         this.previewRow = previewRow;
@@ -66,6 +66,7 @@ internal sealed partial class TemplateView : UserControl
         this.insertSummary = insertSummary;
         this.deleteControl = deleteControl;
         this.setDestination = setDestination;
+        this.setSubreportLink = setSubreportLink;
         ThemedDialogStyleLoader.SetUseDefaultThemedDialogStyles(this, true);
         SetResourceReference(BackgroundProperty, EnvironmentColors.ToolWindowBackgroundBrushKey);
         SetResourceReference(ForegroundProperty, EnvironmentColors.ToolWindowTextBrushKey);

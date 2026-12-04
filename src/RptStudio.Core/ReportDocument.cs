@@ -201,6 +201,19 @@ public sealed class ReportDocument
         throw new ArgumentException("The selected control could not be found.");
     }
 
+    public byte[] SetSubreportLink(SubreportLinkChange change)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+        if (string.IsNullOrEmpty(change.Id) || !controls.TryGetValue(change.Id, out var obj) ||
+            obj.SubreportLinks?.SingleOrDefault(l => l.Parameter == change.Parameter) is not { } link)
+            throw new ArgumentException("Choose an existing editable subreport link on this placement.");
+        var (part, _) = WritableScope(change.Id[..change.Id.LastIndexOf(':')]);
+        var field = part.DatabaseFields.FindDeclared(change.Source);
+        if (field?.NativeType?.Type != link.Type)
+            throw new ArgumentException("Choose a declared parent database field of the same type as the linked field.");
+        return field.Source == link.Source ? (byte[])original.Clone() : WriteContents(part, NativeSubreportLink.Replace(part, link, field));
+    }
+
     public byte[] SetDrawingDestination(DrawingDestination destination)
     {
         ArgumentNullException.ThrowIfNull(destination);

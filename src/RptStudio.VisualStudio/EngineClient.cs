@@ -19,18 +19,20 @@ internal static class EngineClient
         Deserialize<TemplateLayout>(await RunAsync(report, "inspect", null).ConfigureAwait(false));
 
     public static Task<byte[]> SaveAsync(byte[] report, TemplateChanges edits, TemplateInsertion? insert = null, TemplateNewGroup? insertGroup = null,
-        string? deleteControl = null, TemplateDestination? destination = null, TemplateGroupSummary? summary = null)
+        string? deleteControl = null, TemplateDestination? destination = null, TemplateGroupSummary? summary = null,
+        TemplateSubreportLinkChange? subreportLink = null)
     {
         if (edits.WriteVersion != 1 || edits.Revision is not { Length: > 0 } revision)
             throw new InvalidOperationException("The report engine and editor use different save protocols. Reopen the report with matching versions.");
         var request = new TemplateWrite
         {
             Revision = revision,
-            Changes = (insert != null || insertGroup != null || deleteControl != null || destination != null || summary != null) && edits.Count == 0 ? null : edits,
+            Changes = (insert != null || insertGroup != null || deleteControl != null || destination != null || summary != null || subreportLink != null) && edits.Count == 0 ? null : edits,
             Insert = insert,
             InsertGroup = insertGroup,
             DeleteControl = deleteControl,
             SetDrawingDestination = destination,
+            SetSubreportLink = subreportLink,
             InsertSummary = summary
         };
         return RunAsync(report, "edit-v1", Serialize(request));
@@ -153,6 +155,7 @@ internal sealed class TemplateLayout
     [DataMember] public int WriteVersion { get; set; }
     [DataMember] public TemplateArchive? LegacyArchive { get; set; }
     [DataMember] public string[] DatabaseFields { get; set; } = Array.Empty<string>();
+    [DataMember] public TemplateLinkField[]? SubreportLinkFields { get; set; }
     [DataMember] public TemplateFieldChoice[] ReportFields { get; set; } = Array.Empty<TemplateFieldChoice>();
     [DataMember] public TemplateBinding[] Bindings { get; set; } = Array.Empty<TemplateBinding>();
     [DataMember] public TemplateSubreport[] Subreports { get; set; } = Array.Empty<TemplateSubreport>();
@@ -270,6 +273,7 @@ internal sealed class TemplateObject
     [DataMember] public string? SuppressSyntax { get; set; }
     [DataMember] public TemplateFormatRule[]? FormatRules { get; set; }
     [DataMember] public string? SubreportId { get; set; }
+    [DataMember] public TemplateSubreportFieldLink[]? SubreportLinks { get; set; }
     [DataMember] public bool CanSetBounds { get; set; }
     [DataMember] public bool CanSetDestination { get; set; }
     [DataMember] public bool CanDelete { get; set; }
@@ -409,6 +413,30 @@ internal sealed class TemplatePicture
 }
 
 [DataContract]
+internal sealed class TemplateLinkField
+{
+    [DataMember] public string Source { get; set; } = "";
+    [DataMember] public byte Type { get; set; }
+}
+
+[DataContract]
+internal sealed class TemplateSubreportFieldLink
+{
+    [DataMember] public string Parameter { get; set; } = "";
+    [DataMember] public string Source { get; set; } = "";
+    [DataMember] public byte Type { get; set; }
+    public override string ToString() => Parameter;
+}
+
+[DataContract]
+internal sealed class TemplateSubreportLinkChange
+{
+    [DataMember] public string Id { get; set; } = "";
+    [DataMember] public string Parameter { get; set; } = "";
+    [DataMember] public string Source { get; set; } = "";
+}
+
+[DataContract]
 internal sealed class TemplateDestination
 {
     [DataMember] public string Id { get; set; } = "";
@@ -485,6 +513,7 @@ internal sealed class TemplateWrite
     [DataMember(EmitDefaultValue = false)] public TemplateGroupSummary? InsertSummary { get; set; }
     [DataMember(EmitDefaultValue = false)] public string? DeleteControl { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplateDestination? SetDrawingDestination { get; set; }
+    [DataMember(EmitDefaultValue = false)] public TemplateSubreportLinkChange? SetSubreportLink { get; set; }
 }
 
 [DataContract]
