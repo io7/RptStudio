@@ -1,0 +1,286 @@
+using System.Collections;
+using System.Data;
+using System.Globalization;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Fields;
+using RptStudio.Core;
+
+namespace RptStudio.Printing;
+
+/// <summary>
+/// Filters rows by Crystal's GroupSelectionFormula over the records surviving record selection,
+/// evaluating group aggregates and the predicate with the shared formula engine so optional
+/// parameters, formulas, and subreport groups match design preview semantics.
+/// </summary>
+internal static class PrintGroupSelection
+{
+    private static readonly Regex AggregateCall = new(
+        @"\b(Sum|Count|DistinctCount|Average|Avg|Minimum|Min|Maximum|Max)\s*\(\s*\{([^{}]+)\}(?:\s*,\s*\{([^{}]+)\})?\s*\)",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private sealed record AggregateSpec(string Key, string Function, string ValueField, int GroupLevel);
+
+    internal static async Task<DataTable> FilterAsync(ReportDefinition report, string rdl, DataTable data, IDictionary? parms,
+        IReadOnlyDictionary<string, object?>? rawParameters, DateOnly reportDate)
+    {
+        if (string.IsNullOrWhiteSpace(report.GroupSelectionFormula) || report.Groups.Count == 0 || data.Rows.Count == 0)
+            return data;
+
+        string formula = report.GroupSelectionFormula.Trim();
+        if (formula.Length == 0 || formula.Equals("true", StringComparison.OrdinalIgnoreCase))
+            return data;
+
+        // Record selection runs before group selection. Skip probing when record selection depends
+        // on per-instance parent-linked parameters that are not yet bound at table-prep time.
+        ISet<int>? selected = null;
+        bool hasUnboundLinkParam = parms == null && !string.IsNullOrWhiteSpace(report.RecordSelectionFormula) &&
+            report.RecordSelectionFormula.Contains("{?", StringComparison.Ordinal);
+        if (!hasUnboundLinkParam)
+            selected = await SelectionProbe.SelectedIndicesAsync(rdl, data, parms);
+
+        var groupColumns = new DataColumn?[report.Groups.Count];
+        var groupLevelByField = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < report.Groups.Count; i++)
+        {
+            var g = report.Groups[i];
+            string field = g.FieldName.TrimStart('@');
+            string qualified = string.IsNullOrEmpty(g.TableName) ? field : g.TableName + "." + field;
+            groupColumns[i] = FindColumn(data, qualified) ?? FindColumn(data, field);
+            groupLevelByField.TryAdd(qualified, i);
+            groupLevelByField.TryAdd(field, i);
+            int dot = field.LastIndexOf('.');
+            if (dot >= 0 && dot + 1 < field.Length)
+                groupLevelByField.TryAdd(field[(dot + 1)..], i);
+        }
+
+        int targetLevel = 0;
+        var aggregates = new List<AggregateSpec>();
+        string rewritten = AggregateCall.Replace(formula, match =>
+        {
+            string fn = match.Groups[1].Value;
+            string valueField = match.Groups[2].Value.Trim();
+            string? groupField = match.Groups[3].Success ? match.Groups[3].Value.Trim() : null;
+            int level = 0;
+            if (groupField != null && TryResolveGroupLevel(groupField, groupLevelByField, out int resolved))
+                level = resolved;
+            if (level > targetLevel) targetLevel = level;
+            string key = "__rptstudio_gagg_" + aggregates.Count.ToString(CultureInfo.InvariantCulture);
+            aggregates.Add(new AggregateSpec(key, fn, valueField, level));
+            return "{" + key + "}";
+        });
+
+        // If any group column up to targetLevel is missing from the table, we cannot partition safely.
+        for (int i = 0; i <= targetLevel; i++)
+            if (groupColumns[i] == null)
+                return data;
+
+        // Partition surviving row indices by composite group key at each level 0..targetLevel.
+        var levelPartitions = new Dictionary<string, List<int>>[targetLevel + 1];
+        for (int lvl = 0; lvl <= targetLevel; lvl++)
+            levelPartitions[lvl] = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+
+        var rowKeys = new string[data.Rows.Count];
+        var rowLevelKeys = new string[data.Rows.Count][];
+        for (int r = 0; r < data.Rows.Count; r++)
+        {
+            if (selected != null && !selected.Contains(r)) continue;
+            var keys = new string[targetLevel + 1];
+            string prefix = "";
+            for (int lvl = 0; lvl <= targetLevel; lvl++)
+            {
+                string part = FormatKeyPart(data.Rows[r][groupColumns[lvl]!]);
+                prefix = lvl == 0 ? part : prefix + "\u001f" + part;
+                keys[lvl] = prefix;
+                if (!levelPartitions[lvl].TryGetValue(prefix, out var list))
+                {
+                    list = [];
+                    levelPartitions[lvl][prefix] = list;
+                }
+                list.Add(r);
+            }
+            rowLevelKeys[r] = keys;
+            rowKeys[r] = keys[targetLevel];
+        }
+
+        var targetPartitions = levelPartitions[targetLevel];
+        if (targetPartitions.Count == 0)
+            return data.Clone();
+
+        var partitionKeys = targetPartitions.Keys.ToList();
+        var evalRows = new List<JsonElement>(partitionKeys.Count);
+        var definitions = report.Fields.OfType<FormulaField>()
+            .GroupBy(f => f.Name, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => new ReportFormula(g.First().FormulaText, g.First().Syntax == FormulaSyntax.Basic), StringComparer.OrdinalIgnoreCase);
+        var declaredParameters = report.Fields.OfType<ParameterField>().Select(p => p.Name).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var tables = report.DataSources.SelectMany(s => s.Tables).ToList();
+        string? primaryTable = tables.Count == 1 ? (string.IsNullOrEmpty(tables[0].Alias) ? tables[0].Name : tables[0].Alias) : null;
+
+        foreach (string key in partitionKeys)
+        {
+            var memberRows = targetPartitions[key];
+            int firstRowIndex = memberRows[0];
+            var repRow = data.Rows[firstRowIndex];
+            var values = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (DataColumn col in data.Columns)
+            {
+                object? val = NormalizeValue(repRow[col]);
+                values[col.ColumnName] = val;
+                int dot = col.ColumnName.LastIndexOf('.');
+                if (dot >= 0 && dot + 1 < col.ColumnName.Length)
+                    values.TryAdd(col.ColumnName[(dot + 1)..], val);
+                else if (primaryTable != null)
+                    values.TryAdd(primaryTable + "." + col.ColumnName, val);
+            }
+
+            if (parms != null)
+            {
+                foreach (DictionaryEntry entry in parms)
+                {
+                    if (entry.Key is string name)
+                        values["?" + name] = NormalizeValue(entry.Value);
+                }
+            }
+            if (rawParameters != null)
+            {
+                foreach (var (name, val) in rawParameters)
+                    values["?" + name] = NormalizeValue(val);
+            }
+
+            foreach (var agg in aggregates)
+            {
+                string aggKey = rowLevelKeys[firstRowIndex][agg.GroupLevel];
+                var aggRows = levelPartitions[agg.GroupLevel][aggKey];
+                values[agg.Key] = ComputeAggregate(agg.Function, data, FindColumn(data, agg.ValueField), aggRows);
+            }
+
+            evalRows.Add(JsonSerializer.SerializeToElement(values));
+        }
+
+        var rules = new List<FormulaEngine.Rule> { new("keep", new ReportFormula(rewritten, false)) };
+        var results = FormulaEngine.EvaluateRows(evalRows.ToArray(), definitions, rules, reportDate, preferInputs: false, parameters: declaredParameters);
+
+        var keptPartitions = new HashSet<string>(StringComparer.Ordinal);
+        for (int i = 0; i < partitionKeys.Count; i++)
+        {
+            if (!results[i].TryGetValue("keep", out var answer) || answer.Error != null)
+            {
+                keptPartitions.Add(partitionKeys[i]);
+                continue;
+            }
+            if (IsTruthy(answer.Value))
+                keptPartitions.Add(partitionKeys[i]);
+        }
+
+        if (keptPartitions.Count == partitionKeys.Count)
+            return data;
+
+        var filtered = data.Clone();
+        for (int r = 0; r < data.Rows.Count; r++)
+        {
+            if (selected != null && !selected.Contains(r)) continue;
+            if (rowKeys[r] != null && keptPartitions.Contains(rowKeys[r]))
+                filtered.ImportRow(data.Rows[r]);
+        }
+        return filtered;
+    }
+
+    private static bool TryResolveGroupLevel(string field, Dictionary<string, int> byField, out int level)
+    {
+        string trimmed = field.TrimStart('@');
+        if (byField.TryGetValue(trimmed, out level)) return true;
+        int dot = trimmed.LastIndexOf('.');
+        if (dot >= 0 && dot + 1 < trimmed.Length && byField.TryGetValue(trimmed[(dot + 1)..], out level))
+            return true;
+        level = 0;
+        return false;
+    }
+
+    private static DataColumn? FindColumn(DataTable data, string fieldName)
+    {
+        string trimmed = fieldName.TrimStart('@');
+        foreach (DataColumn col in data.Columns)
+            if (string.Equals(col.ColumnName, trimmed, StringComparison.OrdinalIgnoreCase))
+                return col;
+        string underscored = trimmed.Replace('.', '_');
+        foreach (DataColumn col in data.Columns)
+            if (string.Equals(col.ColumnName, underscored, StringComparison.OrdinalIgnoreCase))
+                return col;
+        int dot = trimmed.LastIndexOf('.');
+        if (dot >= 0 && dot + 1 < trimmed.Length)
+        {
+            string shortName = trimmed[(dot + 1)..];
+            foreach (DataColumn col in data.Columns)
+                if (string.Equals(col.ColumnName, shortName, StringComparison.OrdinalIgnoreCase))
+                    return col;
+        }
+        return null;
+    }
+
+    private static string FormatKeyPart(object? value) =>
+        value == null || value == DBNull.Value ? "\u0000" : Convert.ToString(value, CultureInfo.InvariantCulture) ?? "";
+
+    private static object? NormalizeValue(object? value) => value switch
+    {
+        null or DBNull => null,
+        decimal d => (double)d,
+        DateTime dt => dt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+        DateOnly d => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+        _ => value
+    };
+
+    private static object? ComputeAggregate(string function, DataTable data, DataColumn? column, List<int> rows)
+    {
+        string fn = function.ToLowerInvariant();
+        if (fn == "count")
+        {
+            if (column == null) return rows.Count;
+            int count = 0;
+            foreach (int r in rows)
+                if (data.Rows[r][column] is not null and not DBNull) count++;
+            return count;
+        }
+        if (column == null) return null;
+        if (fn == "distinctcount")
+        {
+            var distinct = new HashSet<string>(StringComparer.Ordinal);
+            foreach (int r in rows)
+            {
+                object? v = data.Rows[r][column];
+                if (v is not null and not DBNull)
+                    distinct.Add(Convert.ToString(v, CultureInfo.InvariantCulture) ?? "");
+            }
+            return distinct.Count;
+        }
+
+        var numbers = new List<double>();
+        foreach (int r in rows)
+        {
+            object? v = data.Rows[r][column];
+            if (v is null or DBNull) continue;
+            if (v is IConvertible && double.TryParse(Convert.ToString(v, CultureInfo.InvariantCulture), NumberStyles.Any, CultureInfo.InvariantCulture, out double d))
+                numbers.Add(d);
+        }
+        if (numbers.Count == 0) return fn == "sum" ? 0d : null;
+        return fn switch
+        {
+            "sum" => numbers.Sum(),
+            "average" or "avg" => numbers.Average(),
+            "minimum" or "min" => numbers.Min(),
+            "maximum" or "max" => numbers.Max(),
+            _ => null
+        };
+    }
+
+    private static bool IsTruthy(JsonElement value) => value.ValueKind switch
+    {
+        JsonValueKind.True => true,
+        JsonValueKind.False or JsonValueKind.Null or JsonValueKind.Undefined => false,
+        JsonValueKind.Number => value.TryGetDouble(out double d) && d != 0,
+        JsonValueKind.String => !string.IsNullOrEmpty(value.GetString()) &&
+            !string.Equals(value.GetString(), "false", StringComparison.OrdinalIgnoreCase),
+        _ => false
+    };
+}

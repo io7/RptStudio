@@ -36,11 +36,14 @@ struct Request {
     prefer_inputs: bool,
     #[serde(default)]
     checks: Vec<Formula>,
+    #[serde(default)]
+    parameters: Vec<String>,
 }
 
 struct Row<'a> {
     values: HashMap<(RefKind, String), Value>,
     definitions: &'a HashMap<String, &'a Formula>,
+    parameters: &'a HashSet<String>,
     report_date: &'a Value,
     prefer_inputs: bool,
     visiting: RefCell<HashSet<String>>,
@@ -97,7 +100,13 @@ impl EvalContext for Row<'_> {
                 }
             }
         }
-        self.values.get(&(kind, key)).cloned()
+        if let Some(value) = self.values.get(&(kind, key.clone())) {
+            return Some(value.clone());
+        }
+        if kind == RefKind::Parameter && self.parameters.contains(&key) {
+            return Some(Value::Null);
+        }
+        None
     }
 
     fn special(&self, name: &str) -> Option<Value> {
@@ -212,12 +221,18 @@ fn preview(input: &[u8]) -> Result<Json, String> {
         .map(|(name, expr)| (name.to_lowercase(), expr))
         .collect();
     let report_date = parse_date_literal(&request.report_date).map_err(|e| e.to_string())?;
+    let parameters: HashSet<String> = request
+        .parameters
+        .iter()
+        .map(|p| p.trim_start_matches('?').to_lowercase())
+        .collect();
     let mut results = Vec::with_capacity(request.rows.len());
     for record in &request.rows {
         results.push(evaluate_row(
             record,
             &request.rules,
             &definitions,
+            &parameters,
             &report_date,
             request.prefer_inputs,
         )?);
@@ -229,6 +244,7 @@ fn evaluate_row(
     record: &BTreeMap<String, Json>,
     rules: &[Rule],
     definitions: &HashMap<String, &Formula>,
+    parameters: &HashSet<String>,
     report_date: &Value,
     prefer_inputs: bool,
 ) -> Result<Json, String> {
@@ -248,6 +264,7 @@ fn evaluate_row(
     let mut row = Row {
         values,
         definitions,
+        parameters,
         report_date,
         prefer_inputs,
         visiting: RefCell::default(),

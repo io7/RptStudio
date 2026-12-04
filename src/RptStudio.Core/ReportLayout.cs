@@ -50,6 +50,8 @@ public sealed record LayoutSection(string Name, int HeightTwips, bool Suppressed
     public IReadOnlyList<FormatRule>? FormatRules { get; init; }
 }
 public sealed record LayoutBinding(string Source, string Type);
+public sealed record LayoutParameter(string Name, string DataType, string? DefaultValue, string? PromptText = null);
+public sealed record LayoutRunningTotal(string Name, string Function, string Field, string EvaluateOn, string ResetOn);
 public sealed record LayoutSubreport(string Id, string Name, ReportLayout Layout);
 
 public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> Sections)
@@ -65,6 +67,10 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
     public IReadOnlyList<string> GroupSumFields { get; init; } = [];
     public IReadOnlyList<LayoutGroup> Groups { get; init; } = [];
     public IReadOnlyList<LayoutBinding> Bindings { get; init; } = [];
+    public IReadOnlyList<LayoutParameter> Parameters { get; init; } = [];
+    public IReadOnlyList<LayoutRunningTotal> RunningTotals { get; init; } = [];
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? GroupSelectionFormula { get; init; }
     public IReadOnlyList<LayoutSubreport> Subreports { get; init; } = [];
     public IReadOnlyDictionary<string, PictureResource> Pictures { get; init; } = new Dictionary<string, PictureResource>();
     public IReadOnlyDictionary<string, ReportFormula> Formulas { get; init; } = new Dictionary<string, ReportFormula>();
@@ -97,6 +103,29 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
         string? Syntax(ControlRecord? control, string? formula) =>
             control != null && formula != null && part.Conditions.TryGetValue(control, out var stored) && stored.Text == formula
                 ? stored.Basic ? "Basic" : "Crystal" : null;
+
+        var runningTotals = report.Fields.OfType<RunningTotalField>()
+            .GroupBy(f => f.Name.TrimStart('#'), StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+
+        static string DescribeRunningTotal(RunningTotalField rt)
+        {
+            string eval = rt.EvaluateOn switch
+            {
+                RunningTotalCondition.OnChangeOfField => "on change of " + rt.EvaluateCondition,
+                RunningTotalCondition.OnChangeOfGroup => "on change of group " + rt.EvaluateGroup,
+                RunningTotalCondition.OnFormula => "when " + rt.EvaluateCondition,
+                _ => "every record"
+            };
+            string reset = rt.ResetOn switch
+            {
+                RunningTotalCondition.OnChangeOfField => "on change of " + rt.ResetCondition,
+                RunningTotalCondition.OnChangeOfGroup => "on change of group " + rt.ResetGroup,
+                RunningTotalCondition.OnFormula => "when " + rt.ResetCondition,
+                _ => "never"
+            };
+            return $"Running {rt.Function} of {{{rt.SummarizedFieldName}}} · Evaluate {eval} · Reset {reset}";
+        }
 
         IReadOnlyList<FormatRule>? ObjectRules(ControlRecord? control) =>
             control != null && part.ObjectFormatRules.TryGetValue(control, out var list) && list.Count > 0
@@ -139,6 +168,9 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             var display = Make(control, name, kind, text, obj.Bounds, obj.Format) with {
                 Suppressed = obj.SuppressOverride == true, SuppressFormula = obj.SuppressFormula, SuppressSyntax = Syntax(control, obj.SuppressFormula),
                 FormatRules = ObjectRules(control) };
+            if (obj is FieldObject fieldObj && fieldObj.FieldName.StartsWith('#') &&
+                runningTotals.TryGetValue(fieldObj.FieldName[1..], out var rt))
+                display = display with { Detail = DescribeRunningTotal(rt) };
             if (control is { BindingTailAt: >= 0, Reference: { } source } && bindingTypes.TryGetValue(source, out var type))
                 display = display with { BindingType = type };
             if (obj is ShapeObject shape)
@@ -243,6 +275,11 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 .Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => byName[g.Key].FirstOrDefault(f => f.Formula.Text == g.First().FormulaText)?.Formula
                     ?? new ReportFormula(g.First().FormulaText, g.First().Syntax == FormulaSyntax.Basic), StringComparer.OrdinalIgnoreCase),
             Groups = NativeGroupOrder.Describe(report, part, sections),
+            Parameters = report.Fields.OfType<ParameterField>()
+                .Select(p => new LayoutParameter(p.Name, p.DataType, p.DefaultValue, string.IsNullOrEmpty(p.PromptText) ? null : p.PromptText)).ToArray(),
+            RunningTotals = report.Fields.OfType<RunningTotalField>()
+                .Select(rt => new LayoutRunningTotal(rt.Name.TrimStart('#'), rt.Function.ToString(), rt.SummarizedFieldName, rt.EvaluateOn.ToString(), rt.ResetOn.ToString())).ToArray(),
+            GroupSelectionFormula = string.IsNullOrWhiteSpace(report.GroupSelectionFormula) ? null : report.GroupSelectionFormula,
             DatabaseFields = part.DatabaseFields.Sources,
             GroupFields = part.GroupInsertion?.Fields ?? [],
             GroupSumFields = part.GroupInsertion?.SumFields ?? [],
