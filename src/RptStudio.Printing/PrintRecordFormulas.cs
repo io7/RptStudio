@@ -20,11 +20,11 @@ internal static class PrintRecordFormulas
             || o is SubreportObject { Report: { } child } && HasFormulas(child));
 
     internal static void Apply(ReportDefinition report, ReportLayout layout, RuntimeOverrides data,
-        IReadOnlyDictionary<DataRow, JsonElement> originals, DateOnly reportDate)
+        IReadOnlyDictionary<DataRow, JsonElement> originals, DateOnly reportDate, Dictionary<ReportDefinition, HashSet<string>>? scripts = null)
     {
         long remaining = PrintData.AvailableCells(data);
         foreach (var (definition, scope) in PrintData.Scopes(report, layout, data))
-            Bind(definition, scope.Layout, scope.Tables, originals, reportDate, Reserve);
+            Bind(definition, scope.Layout, scope.Tables, originals, reportDate, Reserve, scripts?.GetValueOrDefault(definition) ?? [], data.Parameters);
 
         void Reserve(long cells)
         {
@@ -34,16 +34,29 @@ internal static class PrintRecordFormulas
     }
 
     private static void Bind(ReportDefinition report, ReportLayout layout, HashSet<DataTable> tables,
-        IReadOnlyDictionary<DataRow, JsonElement> originals, DateOnly reportDate, Action<long> reserve)
+        IReadOnlyDictionary<DataRow, JsonElement> originals, DateOnly reportDate, Action<long> reserve, HashSet<string> scripts,
+        IReadOnlyDictionary<string, object?> parameters)
     {
-        if (tables.Count == 0) return;
+        var helpers = report.Fields.OfType<FormulaField>().Where(f => scripts.Contains(f.Name) && !layout.Formulas.ContainsKey(f.Name)).ToArray();
+        if (helpers.Length > 0)
+        {
+            var formulas = new Dictionary<string, ReportFormula>(layout.Formulas, StringComparer.OrdinalIgnoreCase);
+            foreach (var helper in helpers) formulas.Add(helper.Name, new(helper.FormulaText));
+            layout = layout with { Formulas = formulas };
+        }
+        if (tables.Count == 0)
+        {
+            PrintScripts.FoldConstants(report, layout, scripts, reportDate, parameters);
+            return;
+        }
         var grids = report.Sections.SelectMany(s => s.Objects).OfType<CrossTabObject>().ToArray();
         var gridKeys = grids.SelectMany(Fields).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var groupKeys = report.Groups.Select(g => g.FieldName).Where(f => f.StartsWith('@')).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var groups = groupKeys.Count > 0 && !report.ConvertDatabaseNulls && tables.Any(t => t.Rows.Count > 0)
             ? report.Fields.OfType<FormulaField>().Where(f => groupKeys.Contains("@" + f.Name) &&
                 layout.Formulas.ContainsKey(f.Name) && CrystalExpressions.IsNumericRecordGroup(f)).ToArray() : [];
-        var fields = gridKeys.Concat(groups.Select(f => "@" + f.Name)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var computed = report.Fields.OfType<FormulaField>().Where(f => scripts.Contains(f.Name)).Concat(groups).Distinct().ToArray();
+        var fields = gridKeys.Concat(computed.Select(f => "@" + f.Name)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         if (fields.Length == 0) return;
 
         var sourceColumns = tables.ToDictionary(t => t, t => t.Columns.Cast<DataColumn>().Select(c => c.ColumnName).ToArray());
@@ -64,7 +77,9 @@ internal static class PrintRecordFormulas
             JsonElement Inputs(DataRow row)
             {
                 var supplied = originals.TryGetValue(row, out var sparse) ? sparse.EnumerateObject().Select(f => f.Name) : names;
-                return JsonSerializer.SerializeToElement(supplied.ToDictionary(name => name, name => row.IsNull(name) ? null : row[name]));
+                var values = supplied.ToDictionary(name => name, name => row.IsNull(name) ? null : row[name]);
+                foreach (var parameter in parameters) values.TryAdd("?" + parameter.Key.TrimStart('?'), parameter.Value);
+                return JsonSerializer.SerializeToElement(values);
             }
             void DeferGroupError(int index, string field, string message)
             {
@@ -90,14 +105,17 @@ internal static class PrintRecordFormulas
                 }
         }
 
-        foreach (var formula in groups)
+        foreach (var formula in computed)
         {
             string field = "@" + formula.Name;
-            string computed = "{" + columns[field] + "}";
+            string value = "{" + columns[field] + "}";
             // A group is read after record selection, including a child's per-placement links.
             // On an unevaluable row let the renderer read the original expression at that point.
             formula.FormulaText = fallbackFlags.TryGetValue(field, out var flag)
-                ? $"If Not {{{flag}}} Then {computed} Else\n{formula.FormulaText}" : computed;
+                ? $"If Not {{{flag}}} Then {value} Else\n{formula.FormulaText}" : value;
+            formula.Syntax = FormulaSyntax.Crystal;
+            if (helpers.Contains(formula) && report.RecordSelectionFormula == "{" + field + "}")
+                report.RecordSelectionFormula = $"{{{columns[field]}}} = True";
         }
         foreach (var grid in grids)
         {

@@ -57,6 +57,7 @@ async function testDrawingStyles({page, openFile, closeFile, saveFile, history},
   assert.deepEqual(box.drawingStyle, {pattern:3, widthTwips:40, color:'#112233', fill:'#445566'});
   await view.getByRole('button', {name:'Print preview', exact:true}).click();
   const dialog = view.getByRole('dialog', {name:'Print preview'});
+  await until(async () => /^Page 1 of/.test(await dialog.locator('.print-position').textContent()), 'Initial drawing print preview did not finish');
   await dialog.getByText('Preview data', {exact:true}).click();
   const data = await fs.readFile(path.join(path.dirname(template), 'CustomerGroups.json'), 'utf8');
   await dialog.getByLabel('JSON preview data').fill(data);

@@ -38,6 +38,8 @@
     deleteControl(id, scope) { return insert({type:'deleteControl', id, scope}); },
     setDrawingDestination(destination) { return insert({type:'setDrawingDestination', destination}); },
     setSubreportLink(link) { return insert({type:'setSubreportLink', link}); },
+    setScript(script) { return insert({type:'setScript', script}); },
+    checkScript(script) { return insert({type:'checkScript', script}); },
     setDatabasePictureField(binding) { return insert({type:'setDatabasePictureField', binding}); },
     row(scope, data) {
       const requestId = ++next;

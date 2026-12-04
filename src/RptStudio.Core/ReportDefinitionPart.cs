@@ -22,6 +22,7 @@ internal sealed class ReportDefinitionPart
     public Dictionary<string, int> GroupIntervals { get; } = [];
     public Dictionary<int, ReportDefinitionPart> Children { get; } = [];
     public Dictionary<int, PictureResource> Pictures { get; } = [];
+    public List<NativeFormula?> CustomFunctions { get; private init; } = [];
     public List<NativeFormula?> Formulas { get; private init; } = [];
     public Dictionary<ControlRecord, NativeFormula> Conditions { get; private init; } = [];
     public Dictionary<ControlRecord, List<NativeFormatRule>> ObjectFormatRules { get; private init; } = [];
@@ -57,7 +58,7 @@ internal sealed class ReportDefinitionPart
         var uses = NativeConditions.CountUses(chunks);
         var part = new ReportDefinitionPart { Scope = scope, Envelope = encoded, Payload = payload,
             Records = chunks, Controls = controls, OlapGrids = olap, DatabaseFields = NativeDatabaseFields.Read(payload, chunks, controls, schema), WritableSections = NativeSection.Read(payload, chunks),
-            Formulas = formulas, Conditions = NativeConditions.ReadSuppression(chunks, controls, formulas, uses),
+            CustomFunctions = NativeFormula.Read(payload, chunks, 335), Formulas = formulas, Conditions = NativeConditions.ReadSuppression(chunks, controls, formulas, uses),
             ObjectFormatRules = NativeConditions.ReadObjectFormatRules(chunks, controls, formulas, uses),
             SectionFormatRules = NativeConditions.ReadSectionFormatRules(chunks, scope, formulas, uses) };
         using (var stream = projection.CreateStream("Contents")) NativeOlapGrid.WriteProjection(stream, payload, chunks, olap);

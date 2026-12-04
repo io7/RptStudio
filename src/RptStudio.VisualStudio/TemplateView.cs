@@ -53,7 +53,8 @@ internal sealed partial class TemplateView : UserControl
         Func<string, string, Task<TemplateRow>> previewRow, Func<string, string, Task<string>> checkSuppress,
         Func<string, string, Task<string>> checkFormat, Action<TemplateInsertion> insertControl, Action<TemplateNewGroup> insertGroup,
         Action<TemplateGroupSummary> insertSummary, Action<string> deleteControl, Action<TemplateDestination> setDestination,
-        Action<TemplateSubreportLinkChange> setSubreportLink, Action<TemplatePictureBinding> setPictureBinding, RenderPreview print, Func<string> reportPath)
+        Action<TemplateSubreportLinkChange> setSubreportLink, Action<TemplatePictureBinding> setPictureBinding,
+        Func<TemplateScript, Task<string>> checkScript, Func<TemplateScript, bool> applyScript, RenderPreview print, Func<string> reportPath)
     {
         this.previewGrid = previewGrid;
         this.previewRow = previewRow;
@@ -97,6 +98,10 @@ internal sealed partial class TemplateView : UserControl
         };
         DockPanel.SetDock(printButton, Dock.Bottom);
         outline.Children.Add(printButton);
+        AutomationProperties.SetAutomationId(scriptsButton, "RptStudioFormulaWorkshop");
+        scriptsButton.Click += (_, _) => OpenWorkshop(checkScript, applyScript);
+        DockPanel.SetDock(scriptsButton, Dock.Bottom);
+        outline.Children.Add(scriptsButton);
         tree.BorderThickness = new Thickness(0);
         AutomationProperties.SetName(tree, "Report outline");
         tree.SelectedItemChanged += (_, e) =>
@@ -227,6 +232,7 @@ internal sealed partial class TemplateView : UserControl
         fieldTool.ToolTip = fieldChoices.Length > 0 ? "Choose a field and place it in a report section" : "This report has no supported fields";
         if (keep == null && ReferenceEquals(current, layout)) keepGroup ??= selectedGroup?.Id;
         current = layout;
+        scriptsButton.IsEnabled = !readOnly && (layout.CanCreateScript || layout.Scripts?.Length > 0);
         selectedGroup = null;
         selected = null;
         visuals.Clear();

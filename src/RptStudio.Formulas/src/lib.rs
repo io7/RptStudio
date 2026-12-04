@@ -1,10 +1,12 @@
+mod functions;
+
 use rpt_formula::eval::{EvalContext, eval};
 use rpt_formula::refs::{is_aggregation_function, references_with_syntax};
 use rpt_formula::{
-    Node, RefKind, Severity, Syntax, TokenKind, Value, VarScope, parse, parse_date_literal,
-    split_reference, tokenize,
+    Node, NodeKind, RefKind, ResultKind, Severity, Syntax, TokenKind, ValidationContext, Value,
+    VarScope, deduce_type, parse, parse_date_literal, split_reference, tokenize, validate,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -12,10 +14,19 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 #[derive(Deserialize)]
 struct Formula {
     text: String,
+    #[serde(default, rename = "functionName")]
+    function_name: Option<String>,
     #[serde(default)]
     basic: bool,
     #[serde(skip)]
     parsed: OnceCell<Result<Node, String>>,
+}
+
+#[derive(Serialize)]
+struct Variable {
+    name: String,
+    kind: u8,
+    scope: u8,
 }
 
 #[derive(Deserialize)]
@@ -29,6 +40,8 @@ struct Rule {
 struct Request {
     rows: Vec<BTreeMap<String, Json>>,
     definitions: HashMap<String, Formula>,
+    #[serde(default)]
+    functions: HashMap<String, Formula>,
     rules: Vec<Rule>,
     #[serde(rename = "reportDate")]
     report_date: String,
@@ -37,12 +50,15 @@ struct Request {
     #[serde(default)]
     checks: Vec<Formula>,
     #[serde(default)]
+    types: Option<HashMap<String, u8>>,
+    #[serde(default)]
     parameters: Vec<String>,
 }
 
 struct Row<'a> {
     values: HashMap<(RefKind, String), Value>,
     definitions: &'a HashMap<String, &'a Formula>,
+    functions: &'a HashMap<String, Formula>,
     parameters: &'a HashSet<String>,
     report_date: &'a Value,
     prefer_inputs: bool,
@@ -121,14 +137,67 @@ impl EvalContext for Row<'_> {
     }
 }
 
+// Basic declares report-wide variables as "Shared n As Number" or "Global n As Number".
+// Parse those declarations through the Basic Dim grammar. Equal-width replacements keep all
+// original spans and diagnostics valid. Restore each scope on its declaration node.
+fn parse_script(
+    text: &str,
+    dialect: Syntax,
+) -> (Node, Vec<rpt_formula::Diagnostic>, HashMap<usize, VarScope>) {
+    let mut scopes = HashMap::new();
+    let mut normalized = std::borrow::Cow::Borrowed(text);
+    if dialect == Syntax::Basic {
+        let mut start = true;
+        let mut tokens = tokenize(text, dialect).into_iter().peekable();
+        while let Some(token) = tokens.next() {
+            if start && token.kind == TokenKind::Ident {
+                let scope = match token.text.to_ascii_lowercase().as_str() {
+                    "shared" => Some(VarScope::Shared),
+                    "global" => Some(VarScope::Global),
+                    _ => None,
+                };
+                if let Some(scope) = scope
+                    && !tokens.peek().is_some_and(|t| {
+                        matches!(
+                            t.text.to_ascii_lowercase().as_str(),
+                            "numbervar"
+                                | "currencyvar"
+                                | "booleanvar"
+                                | "datevar"
+                                | "timevar"
+                                | "datetimevar"
+                                | "stringvar"
+                        )
+                    })
+                {
+                    normalized
+                        .to_mut()
+                        .replace_range(token.start..token.end, "Dim   ");
+                    scopes.insert(token.start, scope);
+                }
+            }
+            start = matches!(
+                token.kind,
+                TokenKind::Newline | TokenKind::Op(rpt_formula::op::SEMI)
+            );
+        }
+    }
+    let (ast, diagnostics) = parse(&normalized, dialect);
+    (ast, diagnostics, scopes)
+}
+
 fn evaluate(formula: &Formula, row: &Row) -> Result<Value, String> {
     let ast = formula
         .parsed
         .get_or_init(|| {
-            let (ast, diagnostics) = parse(&formula.text, syntax(formula));
+            let (ast, diagnostics, scopes) = parse_script(&formula.text, syntax(formula));
             diagnostics
-                .first()
-                .map_or(Ok(ast), |issue| Err(issue.message.clone()))
+                .iter()
+                .find(|d| d.severity == Severity::Error)
+                .map_or_else(
+                    || functions::compile(ast, row.functions, None, None, &scopes),
+                    |issue| Err(issue.message.clone()),
+                )
         })
         .as_ref()
         .map_err(Clone::clone)?;
@@ -183,13 +252,202 @@ fn sigil(kind: RefKind) -> &'static str {
 // A stored formula's dependency list must cover what its body names. A check reports
 // the first syntax error, every {...} reference with the aggregation that encloses it,
 // and the bare identifiers, so the writer can compare them with the original body.
-fn check(formula: &Formula) -> Json {
+fn script_result_type(
+    node: &Node,
+    lookup: &dyn Fn(RefKind, &str) -> Option<ResultKind>,
+    variables: &mut HashMap<String, ResultKind>,
+) -> ResultKind {
+    match &node.kind {
+        NodeKind::Seq(nodes) => nodes.iter().fold(ResultKind::Unknown, |_, n| {
+            script_result_type(n, lookup, variables)
+        }),
+        NodeKind::Declare { names, .. } => {
+            let kind = deduce_type(node, lookup);
+            for name in names {
+                variables.insert(name.to_lowercase(), kind);
+            }
+            kind
+        }
+        NodeKind::Assign { name, value } => {
+            let kind = script_result_type(value, lookup, variables);
+            if kind != ResultKind::Unknown {
+                variables.insert(name.to_lowercase(), kind);
+            }
+            kind
+        }
+        NodeKind::Ident(name) => variables
+            .get(&name.to_lowercase())
+            .copied()
+            .unwrap_or_else(|| deduce_type(node, lookup)),
+        NodeKind::If {
+            then, elifs, els, ..
+        } => {
+            let first = script_result_type(then, lookup, variables);
+            for (_, body) in elifs {
+                script_result_type(body, lookup, variables);
+            }
+            if let Some(body) = els {
+                script_result_type(body, lookup, variables);
+            }
+            first
+        }
+        NodeKind::For { body, .. } | NodeKind::While { body, .. } => {
+            script_result_type(body, lookup, variables);
+            ResultKind::Unknown
+        }
+        _ => deduce_type(node, lookup),
+    }
+}
+
+// Recognize a numeric accumulator followed by a separate display expression. The PDF
+// converter handles the accumulator in actual print order. Return its original source and
+// a display formula that can be wrapped around the resulting running aggregate.
+fn formatted_balance(ast: &Node, formula: &Formula) -> Option<Json> {
+    let ast = if formula.basic {
+        let NodeKind::Seq(wrapper) = &ast.kind else {
+            return None;
+        };
+        let [body, result] = wrapper.as_slice() else {
+            return None;
+        };
+        if !matches!(&result.kind, NodeKind::Ident(name) if name.eq_ignore_ascii_case("formula")) {
+            return None;
+        }
+        body
+    } else {
+        ast
+    };
+    let NodeKind::Seq(statements) = &ast.kind else {
+        return None;
+    };
+    let mut parts = statements
+        .iter()
+        .filter(|n| !matches!(n.kind, NodeKind::Empty));
+    let first = parts.next()?;
+    let declaration = if matches!(&first.kind, NodeKind::Ident(s) if s.eq_ignore_ascii_case("whileprintingrecords"))
+    {
+        parts.next()?
+    } else {
+        first
+    };
+    let NodeKind::Declare {
+        scope,
+        kind,
+        array: false,
+        names,
+        init: None,
+    } = &declaration.kind
+    else {
+        return None;
+    };
+    if *scope == VarScope::Local
+        || names.len() != 1
+        || !matches!(
+            kind,
+            rpt_formula::ast::VarKind::Number | rpt_formula::ast::VarKind::Currency
+        )
+    {
+        return None;
+    }
+    let name = &names[0];
+    let assign = parts.next()?;
+    if !matches!(&assign.kind, NodeKind::Assign { name: target, value } if target.eq_ignore_ascii_case(name) && matches!(&value.kind,
+        NodeKind::Binary { left, op: rpt_formula::op::PLUS, .. } if matches!(&left.kind,NodeKind::Ident(n) if n.eq_ignore_ascii_case(name))))
+    {
+        return None;
+    }
+    let mut output = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    if formula.basic {
+        let NodeKind::Assign {
+            name: target,
+            value,
+        } = &output.kind
+        else {
+            return None;
+        };
+        if !target.eq_ignore_ascii_case("formula") {
+            return None;
+        }
+        output = value;
+    }
+    if matches!(output.kind, NodeKind::Ident(_)) {
+        return None;
+    }
+    let dialect = syntax(formula);
+    let snippet = formula.text.get(output.span.start..output.span.end)?;
+    let tokens = tokenize(snippet, dialect);
+    if tokens
+        .iter()
+        .any(|t| matches!(t.kind, TokenKind::Reference(_)))
+    {
+        return None;
+    }
+    let mut display = snippet.to_owned();
+    let mut seen = false;
+    for token in tokens
+        .iter()
+        .rev()
+        .filter(|t| t.kind == TokenKind::Ident && t.text.eq_ignore_ascii_case(name))
+    {
+        display.replace_range(token.start..token.end, "{@RptStudioCarriedValue}");
+        seen = true;
+    }
+    if !seen {
+        return None;
+    }
+    let mut numeric = formula.text.get(..assign.span.end)?.to_owned();
+    if formula.basic {
+        numeric.push_str(&format!("\r\nFormula = {name}"));
+    }
+    Some(
+        json!({ "source": numeric, "display": display, "currency": matches!(kind, rpt_formula::ast::VarKind::Currency) }),
+    )
+}
+
+fn check(
+    formula: &Formula,
+    types: Option<&HashMap<String, u8>>,
+    functions: &HashMap<String, Formula>,
+) -> Json {
     let syntax = syntax(formula);
-    let (_, diagnostics) = parse(&formula.text, syntax);
+    let custom = formula.function_name.as_deref();
+    let (ast, mut diagnostics, scopes) =
+        parse_script(if custom.is_some() { "" } else { &formula.text }, syntax);
+    let mut variables = Vec::new();
+    let compiled = functions::compile(ast, functions, custom, Some(&mut variables), &scopes);
+    let count = custom
+        .map(|name| functions::parameter_count(name, formula))
+        .transpose();
+    let function_error = compiled.as_ref().err().or(count.as_ref().err()).cloned();
+    let ast = compiled.unwrap_or_else(|_| Node::new(NodeKind::Error, Default::default()));
+    let balance = formatted_balance(&ast, formula);
+    if types.is_some() {
+        diagnostics.extend(validate(
+            &ast,
+            &ValidationContext::new().with_functions(functions.keys().cloned()),
+        ));
+    }
+    let lookup = |kind, name: &str| {
+        types
+            .and_then(|t| t.get(&format!("{}{}", sigil(kind), name.to_lowercase())))
+            .and_then(|code| ResultKind::from_raw(*code))
+    };
+    let result_kind = script_result_type(&ast, &lookup, &mut HashMap::new());
     let error = diagnostics
         .iter()
         .find(|d| d.severity == Severity::Error)
-        .map(|d| d.message.clone());
+        .map(|d| {
+            if types.is_none() {
+                return d.message.clone();
+            }
+            let prefix = formula.text.get(..d.start).unwrap_or("");
+            let line = prefix.bytes().filter(|c| *c == b'\n').count() + 1;
+            let col = prefix.rsplit('\n').next().unwrap_or("").chars().count() + 1;
+            format!("Line {line}, column {col}: {}", d.message)
+        });
     let references: Vec<Json> = references_with_syntax(&formula.text, syntax)
         .into_iter()
         .map(|r| {
@@ -200,20 +458,43 @@ fn check(formula: &Formula) -> Json {
             json!({"name": format!("{}{}", sigil(r.kind), r.name), "summary": summary})
         })
         .collect();
-    let mut identifiers: Vec<String> = tokenize(&formula.text, syntax)
+    let tokens: Vec<_> = tokenize(&formula.text, syntax)
+        .into_iter()
+        .filter(|t| !matches!(t.kind, TokenKind::Comment | TokenKind::Newline))
+        .collect();
+    let mut calls: Vec<_> = tokens
+        .windows(2)
+        .enumerate()
+        .filter_map(|(i, pair)| {
+            (pair[0].kind == TokenKind::Ident
+                && pair[1].kind == TokenKind::Op(rpt_formula::op::LPAREN)
+                && !(i > 0 && tokens[i - 1].text.eq_ignore_ascii_case("function")))
+            .then(|| pair[0].text.to_lowercase())
+        })
+        .collect();
+    calls.sort();
+    calls.dedup();
+    let mut identifiers: Vec<String> = tokens
         .into_iter()
         .filter(|t| t.kind == TokenKind::Ident)
         .map(|t| t.text.to_lowercase())
         .collect();
     identifiers.sort();
     identifiers.dedup();
-    json!({"error": error, "references": references, "identifiers": identifiers})
+    json!({"error": function_error.or(error), "references": references, "identifiers": identifiers, "resultKind": result_kind.raw(), "parameterCount":count.ok().flatten(), "calls":calls, "variables":variables, "balance":balance})
 }
 
 fn preview(input: &[u8]) -> Result<Json, String> {
     let request: Request = serde_json::from_slice(input).map_err(|e| e.to_string())?;
+    let functions: HashMap<_, _> = request
+        .functions
+        .into_iter()
+        .map(|(name, f)| (name.to_lowercase(), f))
+        .collect();
     if !request.checks.is_empty() {
-        return Ok(json!({"results": [], "checks": request.checks.iter().map(check).collect::<Vec<_>>()}));
+        return Ok(
+            json!({"results": [], "checks": request.checks.iter().map(|f| check(f, request.types.as_ref(), &functions)).collect::<Vec<_>>()}),
+        );
     }
     let definitions = request
         .definitions
@@ -232,6 +513,7 @@ fn preview(input: &[u8]) -> Result<Json, String> {
             record,
             &request.rules,
             &definitions,
+            &functions,
             &parameters,
             &report_date,
             request.prefer_inputs,
@@ -244,6 +526,7 @@ fn evaluate_row(
     record: &BTreeMap<String, Json>,
     rules: &[Rule],
     definitions: &HashMap<String, &Formula>,
+    functions: &HashMap<String, Formula>,
     parameters: &HashSet<String>,
     report_date: &Value,
     prefer_inputs: bool,
@@ -264,6 +547,7 @@ fn evaluate_row(
     let mut row = Row {
         values,
         definitions,
+        functions,
         parameters,
         report_date,
         prefer_inputs,

@@ -224,6 +224,21 @@ public sealed class ReportDocument
         throw new ArgumentException("The selected control could not be found.");
     }
 
+    public byte[] SetScript(ScriptChange change)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+        var (part, _) = WritableScope(change.Scope);
+        return WriteContents(part, ReportScripts.Write(part, change));
+    }
+
+    public string CheckScript(ScriptChange change)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+        var (part, _) = WritableScope(change.Scope);
+        ReportScripts.Prepare(part, change);
+        return "Formula checked.";
+    }
+
     public byte[] SetDatabasePictureField(DatabasePictureBinding change)
     {
         ArgumentNullException.ThrowIfNull(change);

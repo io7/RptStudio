@@ -31,7 +31,7 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
     {
         this.site = site;
         Content = surface = new TemplateView(QueryEdit, NotifyDirty, PreviewGridAsync, PreviewRowAsync, CheckSuppressAsync, CheckFormatAsync,
-            InsertControl, InsertGroup, InsertGroupSummary, DeleteControl, SetDrawingDestination, SetSubreportLink, SetPictureBinding, PrintAsync, () => moniker);
+            InsertControl, InsertGroup, InsertGroupSummary, DeleteControl, SetDrawingDestination, SetSubreportLink, SetPictureBinding, s => EngineClient.CheckScriptAsync(Working, s), SetScript, PrintAsync, () => moniker);
     }
 
     protected override void Initialize()
@@ -218,10 +218,16 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
         ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, pictureBinding: binding), null, pictureIndex: binding.PictureIndex);
     }
 
-    private void ChangeControl(Func<byte[], TemplateChanges, Task<byte[]>> change, string? selectId, string? selectGroup = null, int? pictureIndex = null)
+    private bool SetScript(TemplateScript script)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
-        if (!QueryEdit()) return;
+        return ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, script: script), null);
+    }
+
+    private bool ChangeControl(Func<byte[], TemplateChanges, Task<byte[]>> change, string? selectId, string? selectGroup = null, int? pictureIndex = null)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        if (!QueryEdit()) return false;
         int result = RunOperation(() =>
         {
             var before = Working;
@@ -243,6 +249,7 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
                 () => RestoreGroupState(edited.bytes, edited.layout, afterSelection, null));
         }, surface.ShowError);
         if (ErrorHandler.Succeeded(result)) surface.FocusOutline();
+        return ErrorHandler.Succeeded(result);
     }
 
     private bool RestoreGroupState(byte[] bytes, TemplateLayout layout,

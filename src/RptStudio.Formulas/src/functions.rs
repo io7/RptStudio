@@ -1,0 +1,402 @@
+use super::{Formula, syntax};
+use rpt_formula::ast::VarKind;
+use rpt_formula::{
+    Node, NodeKind, Severity, Span, Syntax, Token, TokenKind, VarScope, op, parse, tokenize,
+};
+use std::collections::{HashMap, HashSet};
+
+struct Parameter {
+    name: String,
+    kind: VarKind,
+    array: bool,
+    default: Option<Node>,
+}
+
+struct Function {
+    params: Vec<Parameter>,
+    body: Node,
+}
+
+fn word(token: Option<&Token>, value: &str) -> bool {
+    token.is_some_and(|t| t.kind == TokenKind::Ident && t.text.eq_ignore_ascii_case(value))
+}
+
+fn parse_body(text: &str, dialect: Syntax) -> Result<Node, String> {
+    let (ast, diagnostics) = parse(text, dialect);
+    if let Some(error) = diagnostics.iter().find(|d| d.severity == Severity::Error) {
+        return Err(error.message.clone());
+    }
+    Ok(ast)
+}
+
+fn kind(text: &str) -> Option<VarKind> {
+    match text.to_lowercase().trim_end_matches("var") {
+        "boolean" => Some(VarKind::Boolean),
+        "currency" => Some(VarKind::Currency),
+        "date" => Some(VarKind::Date),
+        "datetime" => Some(VarKind::DateTime),
+        "time" => Some(VarKind::Time),
+        "number" => Some(VarKind::Number),
+        "string" => Some(VarKind::String),
+        _ => None,
+    }
+}
+
+fn parameter(tokens: &[Token], text: &str, dialect: Syntax) -> Result<Parameter, String> {
+    let equal = tokens
+        .iter()
+        .position(|t| matches!(t.kind, TokenKind::Op(op::EQ | op::ASSIGN)))
+        .unwrap_or(tokens.len());
+    let header = &tokens[..equal];
+    let array = header.iter().any(|t| {
+        word(Some(t), "array")
+            || t.kind == TokenKind::Op(op::LBRACKET)
+            || dialect == Syntax::Basic && t.kind == TokenKind::Op(op::LPAREN)
+    });
+    let names: Vec<_> = header
+        .iter()
+        .filter(|t| {
+            t.kind == TokenKind::Ident
+                && !["optional", "byval", "as", "array"]
+                    .iter()
+                    .any(|s| t.text.eq_ignore_ascii_case(s))
+        })
+        .collect();
+    let [first, second] = names.as_slice() else {
+        return Err("Use a typed function parameter.".into());
+    };
+    let (name, type_name) = if dialect == Syntax::Basic {
+        (*first, *second)
+    } else {
+        (*second, *first)
+    };
+    let kind = kind(&type_name.text)
+        .ok_or_else(|| format!("Unknown parameter type '{}'.", type_name.text))?;
+    let default = if equal < tokens.len() {
+        Some(parse_body(
+            &text[tokens[equal].end..tokens.last().unwrap().end],
+            dialect,
+        )?)
+    } else {
+        None
+    };
+    Ok(Parameter {
+        name: name.text.to_lowercase(),
+        kind,
+        array,
+        default,
+    })
+}
+
+fn definition(name: &str, formula: &Formula) -> Result<Function, String> {
+    let dialect = syntax(formula);
+    let text = &formula.text;
+    let tokens: Vec<_> = tokenize(text, dialect)
+        .into_iter()
+        .filter(|t| {
+            !matches!(
+                t.kind,
+                TokenKind::Comment | TokenKind::Newline | TokenKind::Eof
+            ) && !(dialect == Syntax::Basic && t.kind == TokenKind::Ident && t.text == "_")
+        })
+        .collect();
+    if !word(tokens.first(), "function") {
+        return Err("Begin a custom function with Function and its parameter list.".into());
+    }
+    let mut i = 1;
+    if dialect == Syntax::Basic && word(tokens.get(i), name) {
+        i += 1;
+    }
+    if tokens
+        .get(i)
+        .is_none_or(|t| t.kind != TokenKind::Op(op::LPAREN))
+    {
+        return Err(format!("Expected a parameter list for function '{name}'."));
+    }
+    let mut params = Vec::new();
+    let mut start = i + 1;
+    let mut depth = 0;
+    i += 1;
+    loop {
+        let token = tokens
+            .get(i)
+            .ok_or("The function parameter list is missing a closing parenthesis.")?;
+        match token.kind {
+            TokenKind::Op(op::RPAREN | op::COMMA) if depth == 0 => {
+                if i > start {
+                    params.push(parameter(&tokens[start..i], text, dialect)?);
+                } else if token.kind != TokenKind::Op(op::RPAREN) || !params.is_empty() {
+                    return Err("Missing function parameter.".into());
+                }
+                start = i + 1;
+                if token.kind == TokenKind::Op(op::RPAREN) {
+                    break;
+                }
+            }
+            TokenKind::Op(op::LPAREN | op::LBRACKET) => depth += 1,
+            TokenKind::Op(op::RPAREN | op::RBRACKET) => depth -= 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    let mut seen = HashSet::new();
+    if params.len() > 255 || params.iter().any(|p| !seen.insert(&p.name)) {
+        return Err("Use distinct function parameters, up to 255 per function.".into());
+    }
+    if dialect == Syntax::Basic && word(tokens.get(i + 1), "as") {
+        i += 2;
+        if tokens.get(i).and_then(|t| kind(&t.text)).is_none() {
+            return Err("Choose a scalar function return type.".into());
+        }
+        if word(tokens.get(i + 1), "array") {
+            i += 1;
+        }
+    }
+    let end = if dialect == Syntax::Basic {
+        let n = tokens.len();
+        if n < 2 || !word(tokens.get(n - 2), "end") || !word(tokens.last(), "function") {
+            return Err("End the Basic function with End Function.".into());
+        }
+        tokens[n - 2].start
+    } else {
+        text.len()
+    };
+    let body = text
+        .get(tokens[i].end..end)
+        .ok_or("Missing function body.")?
+        .trim();
+    if body.is_empty() {
+        return Err("Enter a function body.".into());
+    }
+    let mut ast = parse_body(body, dialect)?;
+    if dialect == Syntax::Basic {
+        // Basic returns the last assignment to the function's own name.
+        let span = ast.span;
+        ast = Node::new(
+            NodeKind::Seq(vec![
+                ast,
+                Node::new(NodeKind::Ident(name.to_lowercase()), span),
+            ]),
+            span,
+        );
+    }
+    Ok(Function { params, body: ast })
+}
+
+pub(super) fn parameter_count(name: &str, formula: &Formula) -> Result<usize, String> {
+    Ok(definition(name, formula)?.params.len())
+}
+
+pub(super) fn compile(
+    mut node: Node,
+    functions: &HashMap<String, Formula>,
+    checking: Option<&str>,
+    variables: Option<&mut Vec<super::Variable>>,
+    scopes: &HashMap<usize, VarScope>,
+) -> Result<Node, String> {
+    if functions.is_empty() && variables.is_none() && scopes.is_empty() {
+        return Ok(node);
+    }
+    let mut state = Expansion {
+        functions,
+        stack: Vec::new(),
+        nodes: 0,
+        calls: 0,
+        variables,
+        scopes,
+    };
+    if let Some(name) = checking {
+        // A zero-value declaration for each formal lets us check an uncalled function's body.
+        let key = name.to_lowercase();
+        let function = definition(name, functions.get(&key).ok_or("Unknown custom function.")?)?;
+        let args = function
+            .params
+            .iter()
+            .map(|p| {
+                Node::new(
+                    NodeKind::Declare {
+                        scope: VarScope::Local,
+                        kind: p.kind,
+                        array: p.array,
+                        names: vec![format!("\u{1}argument{}", p.name)],
+                        init: None,
+                    },
+                    Span::default(),
+                )
+            })
+            .collect();
+        node = Node::new(NodeKind::Call { name: key, args }, Span::default());
+    }
+    state.expand(&mut node, &mut HashMap::new())?;
+    Ok(node)
+}
+
+struct Expansion<'a, 'b> {
+    functions: &'a HashMap<String, Formula>,
+    stack: Vec<String>,
+    nodes: usize,
+    calls: usize,
+    variables: Option<&'b mut Vec<super::Variable>>,
+    scopes: &'a HashMap<usize, VarScope>,
+}
+
+impl Expansion<'_, '_> {
+    fn expand(
+        &mut self,
+        node: &mut Node,
+        locals: &mut HashMap<String, String>,
+    ) -> Result<(), String> {
+        self.nodes += 1;
+        if self.nodes > 16000 {
+            return Err("The expanded custom functions exceed the formula size limit.".into());
+        }
+        let local = |name: &mut String, vars: &HashMap<String, String>| {
+            if let Some(bound) = vars.get(&name.to_lowercase()) {
+                *name = bound.clone();
+            }
+        };
+        if self.stack.is_empty()
+            && let NodeKind::Declare { scope, .. } = &mut node.kind
+            && let Some(restored) = self.scopes.get(&node.span.start)
+        {
+            *scope = *restored;
+        }
+        if self.stack.is_empty()
+            && let NodeKind::Declare { names, scope, .. } = &node.kind
+            && *scope != VarScope::Local
+            && let Some(variables) = &mut self.variables
+        {
+            let kind = rpt_formula::deduce_type(node, &|_, _| None).raw();
+            let scope = u8::from(*scope == VarScope::Global);
+            variables.extend(names.iter().map(|name| super::Variable {
+                name: name.clone(),
+                kind,
+                scope,
+            }));
+        }
+        match &mut node.kind {
+            NodeKind::Call { name, args } => {
+                for arg in args.iter_mut() {
+                    self.expand(arg, locals)?;
+                }
+                let key = name.to_lowercase();
+                let Some(source) = self.functions.get(&key) else {
+                    return Ok(());
+                };
+                if self.stack.contains(&key) || self.stack.len() >= 24 {
+                    return Err(format!(
+                        "Circular or excessively nested custom function '{name}'."
+                    ));
+                }
+                let function = definition(&key, source).map_err(|e| format!("{name}: {e}"))?;
+                if args.len() > function.params.len() {
+                    return Err(format!("Too many arguments for '{name}'."));
+                }
+                self.calls += 1;
+                let prefix = format!("\u{1}{}_{}", self.calls, key);
+                let mut bindings = HashMap::from([(key.clone(), format!("{prefix}_return"))]);
+                let mut body = function.body;
+                let mut statements = Vec::new();
+                let mut actual = std::mem::take(args).into_iter();
+                for param in function.params {
+                    let argument = actual.next().or(param.default).ok_or_else(|| {
+                        format!("Missing argument '{}' for '{name}'.", param.name)
+                    })?;
+                    let variable = format!("{prefix}_{}", param.name);
+                    bindings.insert(param.name, variable.clone());
+                    statements.push(Node::new(
+                        NodeKind::Declare {
+                            scope: VarScope::Local,
+                            kind: param.kind,
+                            array: param.array,
+                            names: vec![variable],
+                            init: Some(Box::new(argument)),
+                        },
+                        node.span,
+                    ));
+                }
+                self.stack.push(key);
+                self.expand(&mut body, &mut bindings)?;
+                self.stack.pop();
+                statements.push(body);
+                node.kind = NodeKind::Seq(statements);
+            }
+            NodeKind::Ident(name) => local(name, locals),
+            NodeKind::Assign { name, value } => {
+                self.expand(value, locals)?;
+                local(name, locals);
+            }
+            NodeKind::Declare {
+                names, scope, init, ..
+            } => {
+                if let Some(init) = init {
+                    self.expand(init, locals)?;
+                }
+                if !self.stack.is_empty() {
+                    *scope = VarScope::Local;
+                    for name in names.iter_mut() {
+                        let key = name.to_lowercase();
+                        *name = locals
+                            .entry(key.clone())
+                            .or_insert_with(|| format!("\u{1}{}_{}", self.calls, key))
+                            .clone();
+                    }
+                }
+            }
+            NodeKind::Unary { expr, .. } => self.expand(expr, locals)?,
+            NodeKind::Binary { left, right, .. } => {
+                self.expand(left, locals)?;
+                self.expand(right, locals)?;
+            }
+            NodeKind::Index { base, index } => {
+                self.expand(base, locals)?;
+                self.expand(index, locals)?;
+            }
+            NodeKind::Seq(nodes) | NodeKind::Array(nodes) | NodeKind::Unparsed(nodes) => {
+                for child in nodes {
+                    self.expand(child, locals)?;
+                }
+            }
+            NodeKind::If {
+                cond,
+                then,
+                elifs,
+                els,
+            } => {
+                self.expand(cond, locals)?;
+                self.expand(then, locals)?;
+                for (cond, body) in elifs {
+                    self.expand(cond, locals)?;
+                    self.expand(body, locals)?;
+                }
+                if let Some(body) = els {
+                    self.expand(body, locals)?;
+                }
+            }
+            NodeKind::For {
+                var,
+                from,
+                to,
+                step,
+                body,
+            } => {
+                local(var, locals);
+                self.expand(from, locals)?;
+                self.expand(to, locals)?;
+                if let Some(step) = step {
+                    self.expand(step, locals)?;
+                }
+                self.expand(body, locals)?;
+            }
+            NodeKind::While { cond, body, .. } => {
+                self.expand(cond, locals)?;
+                self.expand(body, locals)?;
+            }
+            NodeKind::Reference { .. } if !self.stack.is_empty() => {
+                return Err("Pass a report field to a custom function as an argument.".into());
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}

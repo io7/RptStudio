@@ -1,6 +1,7 @@
 // Adapted from Majorsilence.Crystal.RptEngine v0.5.0 under the MIT license.
 // Copyright (c) 2026 Peter Gill. See PRINTING-LICENSES.txt.
 using System.Data;
+using RptStudio.Core;
 using Majorsilence.Crystal.Converter;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Fields;
@@ -15,13 +16,13 @@ internal static class ModelPrinter
 {
     static ModelPrinter() => Majorsilence.Crystal.RptEngine.ReportEngine.Init();
 
-    internal static async Task<PrintedReport> RenderAsync(ReportDefinition report, RuntimeOverrides overrides, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats = null, DateOnly? reportDate = null)
+    internal static async Task<PrintedReport> RenderAsync(ReportDefinition report, RuntimeOverrides overrides, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats = null, DateOnly? reportDate = null, ReportLayout? layout = null)
     {
         var warnings = new List<string>();
         var directory = Directory.CreateTempSubdirectory("rptstudio-print-");
         try
         {
-            var (loaded, drawings) = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames, formats, reportDate ?? DateOnly.FromDateTime(DateTime.Today));
+            var (loaded, drawings) = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames, formats, reportDate ?? DateOnly.FromDateTime(DateTime.Today), layout);
             using var result = loaded;
             using var output = new MemoryStreamGen();
             if (drawings is null)
@@ -40,7 +41,7 @@ internal static class ModelPrinter
     }
 
     private static async Task<(Report, GroupDrawingPrint?)> LoadAsync(ReportDefinition report, RuntimeOverrides overrides, string tempDir,
-        List<string> warnings, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats, DateOnly reportDate)
+        List<string> warnings, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats, DateOnly reportDate, ReportLayout? layout)
     {
         warnings.AddRange(RenderPrep.ApplyBakeTimeOverrides(report, overrides));
         // Interval predicates already have typed bounds. The upstream coercer handles scalars.
@@ -50,6 +51,7 @@ internal static class ModelPrinter
         warnings.AddRange(parameterWarnings);
         var companions = SubreportCompanions.Resolve(report, overrides.SubreportData.Keys.Any(PrintData.IsScope));
         var printModel = companions?.Report ?? report;
+        var scopes = layout == null ? null : PrintData.Scopes(printModel, layout, overrides);
         PrintParameters.RewriteSubreportOptionalParameters(printModel, overrides, rangeNames);
         PrintSubreportParameters.BindFormulaSources(printModel);
         var subreportData = companions?.Bind(overrides, warnings) ?? RenderPrep.SubreportDataByCompanion(report, overrides, warnings);
@@ -60,6 +62,7 @@ internal static class ModelPrinter
         // connect path return before opening anything, so neither change alone is load-bearing.
         // Data comes from SetData; a dataset given none renders empty.
         var (mainRdl, subreportRdls) = RenderPrep.ConvertWithSubreports(printModel, omitConnections: true, keyedDescriptions: true, rowSentinel: true);
+        PrintBalances.Apply(printModel, ref mainRdl, subreportRdls, warnings);
 
         // A subreport's group selection and top/bottom N run over the rows its own record selection keeps.
         if (subreportData.Count > 0)
@@ -79,7 +82,8 @@ internal static class ModelPrinter
                     if (child.Fields.OfType<ParameterField>().All(p => supplied.ContainsKey(p.Name)))
                         staticValues = ParameterCoercion.Coerce(child, supplied).Values;
                 }
-                var filtered = await PrintGroupSelection.FilterAsync(child, subreportRdls[stem], subreportData[stem], staticValues, childValues, reportDate);
+                var filtered = await PrintGroupSelection.FilterAsync(child, subreportRdls[stem], subreportData[stem], staticValues, childValues, reportDate,
+                    scopes?.GetValueOrDefault(child).Layout?.Functions);
                 subreportData[stem] = await SelectionProbe.RankAsync(child, subreportRdls[stem], filtered, staticValues);
             }
         }
@@ -98,7 +102,7 @@ internal static class ModelPrinter
         if (overrides.Data is { } data)
         {
             var qualified = TableJoiner.QualifyColumns(report, data);
-            var groupSelected = await PrintGroupSelection.FilterAsync(report, mainRdl, qualified, parms, overrides.Parameters, reportDate);
+            var groupSelected = await PrintGroupSelection.FilterAsync(report, mainRdl, qualified, parms, overrides.Parameters, reportDate, layout?.Functions);
             await engineReport.DataSets["DataSet1"].SetData(await SelectionProbe.RankAsync(report, mainRdl, groupSelected, parms));
         }
 

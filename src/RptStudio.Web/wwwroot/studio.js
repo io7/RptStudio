@@ -68,6 +68,7 @@ function notify(message = "", error = false) {
 
 function updateActions() {
   byId("open").disabled = busy;
+  byId("formula-workshop").disabled = busy || !(layout?.canCreateScript || layout?.scripts?.length);
   byId("save").disabled = !file || busy;
   byId("workspace").inert = busy;
   const changes = editCount() === 1 ? "1 change" : editCount() + " changes";
@@ -149,6 +150,76 @@ async function operation(action) {
     updateActions();
   }
 }
+
+function openWorkshop() {
+  const dialog = byId("script-dialog"), list = byId("script-list"), form = byId("script-form");
+  const name = byId("script-name"), syntax = byId("script-syntax"), type = byId("script-type"), source = byId("script-text");
+  const status = byId("script-status"), scope = byId("scope").value, revision = docs.get("").revision;
+  const scripts = new Map((layout.scripts ?? []).map(s => [String(s.ordinal), s]));
+  const drafts = new Map();
+  let active, submitting = false;
+  list.replaceChildren();
+  if (layout.canCreateScript) {
+    list.add(new Option("New formula field", "new"));
+    list.add(new Option("New custom function", "function"));
+  }
+  for (const [id, script] of scripts) {
+    const title = script.kind === "Formula field" ? "@" + script.name : script.kind === "Custom function" ? script.name + "()" : script.kind === "Formatting" ? script.name + " (" + id + ")" : script.kind;
+    list.add(new Option(title, id));
+  }
+  function values() {
+    return {name:name.value, syntax:syntax.value, resultType:type.value, text:source.value};
+  }
+  function selectScript() {
+    if (active != null) drafts.set(active, values());
+    active = list.value;
+    const script = scripts.get(active), draft = drafts.get(active) ?? script;
+    name.value = draft?.name ?? "";
+    name.readOnly = !!script;
+    syntax.value = draft?.syntax ?? "Crystal";
+    syntax.disabled = script?.kind.endsWith("selection") ?? false;
+    type.value = draft?.resultType ?? "Auto";
+    type.disabled = active === "function" || !!script && script.kind !== "Formula field";
+    source.value = draft?.text ?? (active === "function" ? "Function (NumberVar value)\nvalue" : "");
+    status.textContent = "";
+  }
+  async function submit(commit) {
+    if (submitting || !form.reportValidity()) return;
+    const script = {scope, ...values()};
+    if (scripts.has(active)) script.ordinal = Number(active);
+    if (active === "function") script.kind = "Custom function";
+    submitting = true;
+    form.inert = true;
+    status.textContent = "";
+    try {
+      if (docs.get("").revision !== revision) throw new Error("The report changed. Reopen the workshop before applying this draft.");
+      if (!commit) {
+        status.textContent = editorHost ? await editorHost.checkScript(script)
+          : await (await post("/api/check-script", file, null, {script:JSON.stringify(script)})).json();
+      } else {
+        if (editorHost) await editorHost.setScript(script);
+        else {
+          const response = await post("/api/save", file, design(), {}, {setScript:script});
+          const edited = new File([await response.blob()], file.name, {type:file.type});
+          setDocument(edited, await read(edited), undefined, scope);
+        }
+        dialog.close();
+        notify("Applied “" + script.name + "” to the report.");
+      }
+    } catch (error) { status.textContent = error.message; }
+    finally { form.inert = false; submitting = false; }
+  }
+  selectScript();
+  list.onchange = selectScript;
+  form.oninput = () => { status.textContent = ""; };
+  byId("script-check").onclick = () => submit(false);
+  byId("script-close").onclick = () => dialog.close();
+  dialog.oncancel = e => { if (submitting) e.preventDefault(); };
+  form.onsubmit = e => { e.preventDefault(); void submit(true); };
+  dialog.showModal();
+  (active === "new" ? name : source).focus();
+}
+byId("formula-workshop").onclick = openWorkshop;
 
 async function read(input) {
   if (input.size > 16 * 1024 * 1024) throw new Error("Choose a report of 16 MiB or less.");

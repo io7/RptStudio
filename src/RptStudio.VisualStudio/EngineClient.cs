@@ -20,7 +20,7 @@ internal static class EngineClient
 
     public static Task<byte[]> SaveAsync(byte[] report, TemplateChanges edits, TemplateInsertion? insert = null, TemplateNewGroup? insertGroup = null,
         string? deleteControl = null, TemplateDestination? destination = null, TemplateGroupSummary? summary = null,
-        TemplateSubreportLinkChange? subreportLink = null, TemplatePictureBinding? pictureBinding = null)
+        TemplateSubreportLinkChange? subreportLink = null, TemplatePictureBinding? pictureBinding = null, TemplateScript? script = null)
     {
         if (edits.WriteVersion != 1 || edits.Revision is not { Length: > 0 } revision)
             throw new InvalidOperationException("The report engine and editor use different save protocols. Reopen the report with matching versions.");
@@ -28,13 +28,14 @@ internal static class EngineClient
         {
             Revision = revision,
             Changes = edits.Count == 0 && (insert != null || insertGroup != null || deleteControl != null || destination != null ||
-                summary != null || subreportLink != null || pictureBinding != null) ? null : edits,
+                summary != null || subreportLink != null || pictureBinding != null || script != null) ? null : edits,
             Insert = insert,
             InsertGroup = insertGroup,
             DeleteControl = deleteControl,
             SetDrawingDestination = destination,
             SetSubreportLink = subreportLink,
             SetDatabasePictureField = pictureBinding,
+            SetScript = script,
             InsertSummary = summary
         };
         return RunAsync(report, "edit-v1", Serialize(request));
@@ -46,6 +47,8 @@ internal static class EngineClient
         Deserialize<TemplateRow>(await RunAsync(report, "preview-row", Serialize(new PreviewRequest { Id = scope, Data = json })).ConfigureAwait(false));
     public static async Task<string> CheckSuppressAsync(byte[] report, string id, string formula) =>
         Deserialize<string>(await RunAsync(report, "check-suppress", Serialize(new SuppressCheckRequest { Id = id, Formula = formula })).ConfigureAwait(false));
+    public static async Task<string> CheckScriptAsync(byte[] report, TemplateScript script) =>
+        Deserialize<string>(await RunAsync(report, "check-script", Serialize(script)).ConfigureAwait(false));
     public static async Task<string> CheckFormatAsync(byte[] report, string id, string formula) =>
         Deserialize<string>(await RunAsync(report, "check-format", Serialize(new SuppressCheckRequest { Id = id, Formula = formula })).ConfigureAwait(false));
 
@@ -187,6 +190,8 @@ internal sealed class TemplateLayout
     [DataMember] public string? Revision { get; set; }
     [DataMember] public int WriteVersion { get; set; }
     [DataMember] public TemplateArchive? LegacyArchive { get; set; }
+    [DataMember] public TemplateScriptInfo[] Scripts { get; set; } = Array.Empty<TemplateScriptInfo>();
+    [DataMember] public bool CanCreateScript { get; set; }
     [DataMember] public string[] DatabaseFields { get; set; } = Array.Empty<string>();
     [DataMember] public TemplateLinkField[]? SubreportLinkFields { get; set; }
     [DataMember] public TemplateFieldChoice[] ReportFields { get; set; } = Array.Empty<TemplateFieldChoice>();
@@ -570,7 +575,32 @@ internal sealed class TemplateWrite
     [DataMember(EmitDefaultValue = false)] public string? DeleteControl { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplateDestination? SetDrawingDestination { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplateSubreportLinkChange? SetSubreportLink { get; set; }
+    [DataMember(EmitDefaultValue = false)] public TemplateScript? SetScript { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplatePictureBinding? SetDatabasePictureField { get; set; }
+}
+
+[DataContract]
+internal sealed class TemplateScript
+{
+    [DataMember] public string Scope { get; set; } = "";
+    [DataMember(EmitDefaultValue = false)] public int? Ordinal { get; set; }
+    [DataMember] public string Name { get; set; } = "";
+    [DataMember] public string Syntax { get; set; } = "Crystal";
+    [DataMember] public string ResultType { get; set; } = "Auto";
+    [DataMember] public string Kind { get; set; } = "Formula field";
+    [DataMember] public string Text { get; set; } = "";
+}
+
+[DataContract]
+internal sealed class TemplateScriptInfo
+{
+    [DataMember] public int Ordinal { get; set; }
+    [DataMember] public string Name { get; set; } = "";
+    [DataMember] public string Kind { get; set; } = "";
+    [DataMember] public string Syntax { get; set; } = "";
+    [DataMember] public string ResultType { get; set; } = "";
+    [DataMember] public string Text { get; set; } = "";
+    public override string ToString() => Kind == "Formula field" ? "@" + Name : Kind == "Custom function" ? Name + "()" : Kind == "Formatting" ? Name + " (" + Ordinal + ")" : Kind;
 }
 
 [DataContract]

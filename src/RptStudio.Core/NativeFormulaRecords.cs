@@ -24,26 +24,28 @@ internal sealed class NativeFormula
     public required string Name { get; init; }
     public required string Text { get; init; }
     public required bool Basic { get; init; }
+    public required int Purpose { get; init; }
+    public required byte ResultCode { get; init; }
     public bool HasNumberResult { get; private init; }
     public required IReadOnlyList<FormulaDependency> Dependencies { get; init; }
-    private int dependenciesAt, textEnd, dialectAt = -1;
+    private int dependenciesAt, textEnd, dialectAt = -1, typeAt, sizeAt;
     private byte[] body = [];
 
     internal int End => Wrapper.StreamOffset + HeaderSize + Wrapper.Data.Length;
 
     /// <summary>Every tag-119 record takes an ordinal, whether or not this writer accepts it.</summary>
-    internal static List<NativeFormula?> Read(byte[] payload, List<TslvRecord> records)
+    internal static List<NativeFormula?> Read(byte[] payload, List<TslvRecord> records, int tag = WrapperTag)
     {
         var result = new List<NativeFormula?>();
-        foreach (var wrapper in records.Where(r => r.Tag == WrapperTag))
-            result.Add(TryRead(payload, wrapper, result.Count));
+        foreach (var wrapper in records.Where(r => r.Tag == tag))
+            result.Add(TryRead(payload, wrapper, tag == 335 ? ~result.Count : result.Count));
         return result;
     }
 
     private static NativeFormula? TryRead(byte[] payload, TslvRecord wrapper, int ordinal)
     {
         var data = wrapper.Data;
-        if (payload[wrapper.StreamOffset] != 0xf8 || payload[wrapper.StreamOffset + 1] != WrapperTag ||
+        if (payload[wrapper.StreamOffset] != (0xf8 | (wrapper.Tag >> 8)) || payload[wrapper.StreamOffset + 1] != (byte)wrapper.Tag ||
             !IsLongHeader(data, 0, BodyTag, out int bodySize)) return null;
         byte[] body = new byte[bodySize];
         for (int i = 0; i < bodySize; i++) body[i] = (byte)(data[HeaderSize + i] ^ BodyTag);
@@ -68,19 +70,20 @@ internal sealed class NativeFormula
         if (body.Length - offset < 4) return null;
         int size = BinaryPrimitives.ReadInt32BigEndian(body.AsSpan(offset));
         if (size < 1 || size > body.Length - offset - 4 || body[offset + 3 + size] != 0) return null;
-        string text = Encoding.UTF8.GetString(body, offset + 4, size - 1);
-        // MUTF-8 and UTF-8 agree for text without NUL or supplementary characters.
-        if (!IsSupported(text) || !Encoding.UTF8.GetBytes(text).AsSpan().SequenceEqual(body.AsSpan(offset + 4, size - 1))) return null;
+        string? text = record.ReadMutf8String(offset, out _);
+        if (text == null || !FormulaString.Supported(text) || !FormulaString.Encode(text).AsSpan().SequenceEqual(body.AsSpan(offset + 4, size - 1))) return null;
         offset += 4 + size;
         int textEnd = offset;
-        if (record.ReadOrdinal(ref offset) < 0 || record.ReadOrdinal(ref offset) < 0 || body.Length - offset < 14) return null;
+        int purpose = record.ReadOrdinal(ref offset);
+        if (purpose < 0 || nameSize >= definition.Data.Length || record.ReadOrdinal(ref offset) < 0 || body.Length - offset < 14) return null;
         offset += 14;
         int dialectAt = offset < body.Length ? offset : -1;
         int dialect = dialectAt >= 0 ? record.ReadOrdinal(ref offset) : 0;
         if (dialect is not (0 or 1)) return null;
-        return new NativeFormula { Ordinal = ordinal, Wrapper = wrapper, Name = name.TrimStart('@'), Text = text, Basic = dialect == 1,
+        return new NativeFormula { Ordinal = ordinal, Wrapper = wrapper, Purpose = purpose, ResultCode = definition.Data[nameSize], Name = name.TrimStart('@'), Text = text, Basic = dialect == 1,
             // The Number declaration stores type 6, width 8, empty description and byte length 8.
             HasNumberResult = definition.Data.AsSpan(nameSize).SequenceEqual((ReadOnlySpan<byte>)[6, 0, 8, 0, 0, 0, 1, 0, 0, 0, 0, 8]),
+            typeAt = HeaderSize + nameSize, sizeAt = HeaderSize + definitionSize - 4,
             Dependencies = dependencies, dependenciesAt = dependenciesAt, textEnd = textEnd, dialectAt = dialectAt, body = body };
     }
 
@@ -162,10 +165,8 @@ internal sealed class NativeFormula
 
     /// <summary>Write the wrapper with new text and dependencies. Definition, options and the
     /// wrapper's own trailing fields keep their stored bytes.</summary>
-    /// <param name="basic">Test fixtures only: store the other authoring dialect.</param>
-    internal void Write(Stream output, byte[] payload, string text, IReadOnlyList<FormulaDependency> dependencies, bool? basic = null)
+    internal void Write(Stream output, byte[] payload, string text, IReadOnlyList<FormulaDependency> dependencies, bool? basic = null, (byte Code, int Width, int Bytes)? resultType = null, byte[]? wrapperTail = null)
     {
-        if (basic is { } dialect && dialect != Basic && dialectAt < 0) throw new InvalidOperationException("The formula stores no authoring dialect.");
         if (dependencies.Count > ushort.MaxValue) throw new ArgumentException("The formula refers to too many fields.");
         using var revised = new MemoryStream();
         revised.Write(body, 0, dependenciesAt);
@@ -173,28 +174,42 @@ internal sealed class NativeFormula
         BinaryPrimitives.WriteUInt16BigEndian(word, (ushort)dependencies.Count);
         revised.Write(word[..2]);
         foreach (var dependency in dependencies) revised.Write(dependency.Entry);
-        byte[] encoded = Encoding.UTF8.GetBytes(text);
+        byte[] encoded = FormulaString.Encode(text);
         BinaryPrimitives.WriteInt32BigEndian(word, encoded.Length + 1);
         revised.Write(word);
         revised.Write(encoded);
         revised.WriteByte(0);
         revised.Write(body, textEnd, body.Length - textEnd);
         byte[] newBody = revised.ToArray();
-        if (basic is { } syntax && syntax != Basic) newBody[newBody.Length - (body.Length - dialectAt)] = syntax ? (byte)1 : (byte)0;
+        if (resultType is { } result)
+        {
+            // The embedded Value record applies its own XOR mask within the decoded Formula.
+            newBody[typeAt] = (byte)(result.Code ^ DefinitionTag);
+            BinaryPrimitives.WriteUInt16BigEndian(newBody.AsSpan(typeAt + 1), (ushort)(result.Width ^ 0x7171));
+            BinaryPrimitives.WriteInt32BigEndian(newBody.AsSpan(sizeAt), result.Bytes ^ 0x71717171);
+        }
+        if (basic is { } syntax && syntax != Basic)
+        {
+            byte value = syntax ? (byte)1 : (byte)0;
+            if (dialectAt < 0) newBody = [..newBody, value];
+            else newBody[newBody.Length - (body.Length - dialectAt)] = value;
+        }
 
         var data = Wrapper.Data;
         int oldBody = BinaryPrimitives.ReadInt32BigEndian(data.AsSpan(4));
         int tail = HeaderSize + oldBody;
-        int wrapperSize = HeaderSize + newBody.Length + data.Length - tail;
+        var trailer = wrapperTail == null ? data.AsSpan(tail) : wrapperTail.AsSpan();
+        int wrapperSize = HeaderSize + newBody.Length + trailer.Length;
+        byte mask = (byte)Wrapper.Tag;
         output.Write(payload, Wrapper.StreamOffset, 4); // tag, flags and schema
         BinaryPrimitives.WriteInt32BigEndian(word, wrapperSize);
         output.Write(word);
         Span<byte> bodyHeader = stackalloc byte[HeaderSize];
         data.AsSpan(0, 4).CopyTo(bodyHeader);
         BinaryPrimitives.WriteInt32BigEndian(bodyHeader[4..], newBody.Length);
-        foreach (byte b in bodyHeader) output.WriteByte((byte)(b ^ WrapperTag));
-        foreach (byte b in newBody) output.WriteByte((byte)(b ^ BodyTag ^ WrapperTag));
-        for (int i = tail; i < data.Length; i++) output.WriteByte((byte)(data[i] ^ WrapperTag));
+        foreach (byte b in bodyHeader) output.WriteByte((byte)(b ^ mask));
+        foreach (byte b in newBody) output.WriteByte((byte)(b ^ BodyTag ^ mask));
+        foreach (byte b in trailer) output.WriteByte((byte)(b ^ mask));
     }
 }
 

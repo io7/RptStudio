@@ -26,6 +26,7 @@
       <div class="modes" role="group" aria-label="View mode">
         <button id="design" type="button" aria-pressed="true">Design</button>
         <button id="preview" type="button" aria-pressed="false">Layout preview</button>
+        <button id="formula-workshop" type="button" disabled>Formula Workshop</button>
         <button id="row-preview" type="button">Preview a row…</button>
       </div>
     </div>
@@ -49,6 +50,24 @@
       </aside>
     </div>
   </main>
+  <dialog id="script-dialog" aria-labelledby="script-title">
+    <form id="script-form">
+      <h2 id="script-title">Formula Workshop</h2>
+      <label>Script <select aria-label="Script" id="script-list"></select></label>
+      <div class="script-settings">
+        <label>Name <input id="script-name" maxlength="127" required></label>
+        <label>Syntax <select aria-label="Syntax" id="script-syntax"><option>Crystal</option><option>Basic</option></select></label>
+        <label>Result type <select aria-label="Result type" id="script-type"><option>Auto</option><option>Number</option><option>Currency</option><option>Boolean</option><option>Date</option><option>Time</option><option>DateTime</option><option>String</option></select></label>
+      </div>
+      <label>Formula <textarea id="script-text" spellcheck="false" maxlength="65534" rows="10"></textarea></label>
+      <output id="script-status" aria-live="polite"></output>
+      <div class="script-actions">
+        <button id="script-check" type="button">Check formula</button>
+        <button id="script-close" type="button">Cancel</button>
+        <button class="primary" id="script-apply" type="submit">Apply to report</button>
+      </div>
+    </form>
+  </dialog>
   <noscript>Enable JavaScript to open and edit reports.</noscript>
 </body>
 </html>
