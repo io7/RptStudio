@@ -18,6 +18,7 @@
     <None Include="../fixtures/StringRangeCustomers.rpt" Link="StringRangeCustomers.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/StringRangeCustomers.json" Link="StringRangeCustomers.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/LinkedSubreport.rpt" Link="LinkedSubreport.rpt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../fixtures/LinkSources.rpt" Link="LinkSources.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/LinkedSubreport.json" Link="LinkedSubreport.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/SubreportNames.rpt" Link="SubreportNames.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/LinkedProducts.json" Link="LinkedProducts.json" CopyToOutputDirectory="PreserveNewest" />

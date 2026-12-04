@@ -8,13 +8,13 @@ public sealed partial class ControlTests
 {
     private const string CustomerPromptId = "crobj://{e63e3967-5cdc-4a21-9d2e-15b7e953d1f7}";
 
-    private static byte[] StringParameterDefinition(byte[] fieldHeader, string name, string prompt, string id, bool multiple)
+    private static byte[] StringParameterDefinition(byte[] fieldHeader, string name, string prompt, string id, bool multiple, int engineId = 7)
     {
         // Tag 122 joins its prompt by object ID and its current values by engine index.
         byte[] emptyFieldReference = [.. Str(""), 0, .. U16(0xffff)];
         byte[] unsetNumberLimits = [0x47,0xef,0xff,0xff,0xe0,0,0,0, 0xc7,0xef,0xff,0xff,0xe0,0,0,0];
         return Frame(122, [
-            .. fieldHeader, .. U16(7), .. Str(prompt), .. U16(0), .. emptyFieldReference,
+            .. fieldHeader, .. U16(engineId), .. Str(prompt), .. U16(0), .. emptyFieldReference,
             11, .. U16(0), .. U16(0), .. unsetNumberLimits, .. Str(""),
             .. Enumerable.Repeat((byte)0xff, 32), // Unset date/time limits.
             0, .. U16(0), .. U16(0), .. U16(multiple ? 1 : 0), .. new byte[10],

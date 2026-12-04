@@ -11,10 +11,12 @@ public sealed record ReportFieldChoice(string Kind, string Source);
 // A placement names the field and carries that slot twice. It adds no definition.
 internal sealed class NativeReportFields
 {
-    private sealed record Entry(ReportFieldChoice Choice, byte Pool, int Slot);
+    private sealed record Entry(ReportFieldChoice Choice, byte Pool, int Slot, byte? ScalarType);
     private readonly Dictionary<string, Entry> fields = new(StringComparer.OrdinalIgnoreCase);
     public ReportFieldChoice[] Choices => fields.Values.Select(f => f.Choice)
         .OrderBy(f => f.Kind, StringComparer.Ordinal).ThenBy(f => f.Source, StringComparer.OrdinalIgnoreCase).ToArray();
+    internal IEnumerable<SubreportLinkField> LinkSources => fields.Values.Where(f => f.ScalarType.HasValue)
+        .Select(f => new SubreportLinkField(f.Choice.Source, f.ScalarType!.Value) { Pool = f.Pool, Slot = f.Slot });
 
     public (NativeDatabaseFields.Field Field, byte Pool) Resolve(string kind, string? source)
     {
@@ -59,9 +61,20 @@ internal sealed class NativeReportFields
                 bool supported = record.Schema == 0x700 || tag == 122 && record.Schema == 0x701;
                 if (supported && part.Payload[record.StreamOffset] == 0xf8 &&
                     sourceOf(record) is { Length: > 0 } source && TextRecord.IsSupported(source))
-                    candidates.Add(new(new(kind, source), pool, i));
+                {
+                    byte? type = part.Children.Count == 0 ? null : tag switch { 119 => FormulaType(record), 122 => NativeLinkParameter.Read(record)?.ScalarType, _ => null };
+                    candidates.Add(new(new(kind, source), pool, i, type));
+                }
             }
         }
+    }
+
+    private static byte? FormulaType(TslvRecord record)
+    {
+        var header = record.ParseChildren().FirstOrDefault(r => r.Tag == 118)?.ParseChildren().FirstOrDefault(r => r.Tag == 113);
+        if (header == null || header.ReadMutf8String(0, out int used) == null || used >= header.Data.Length) return null;
+        byte type = header.Data[used];
+        return type is 6 or 7 or 8 or 9 or 10 or 11 or 15 ? type : null;
     }
 
     private static string? Named(TslvRecord record, int? parentTag, HashSet<string> known, string prefix)

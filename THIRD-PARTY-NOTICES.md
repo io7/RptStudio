@@ -20,6 +20,8 @@ The range selection sample in `tests/fixtures/RangeCustomers.rpt` extends the sa
 
 The linked-subreport samples `tests/fixtures/LinkedSubreport.rpt` and `tests/fixtures/SubreportNames.rpt` extend the same MIT template. Their generator in `tests/RptStudio.Tests/LinkedSubreportTests.cs` creates two placements of one embedded report. `SubreportNames.rpt` gives the placements different widths and names that produce the same sanitized filename. The preview JSON contains fictional rows.
 
+`tests/fixtures/LinkSources.rpt` extends the same MIT sample with a parent formula and a single-value parameter. Its generator is in `tests/RptStudio.Tests/SubreportLinkSourceTests.cs`.
+
 The following terms apply to both MIT-licensed works.
 
 > Permission is hereby granted, free of charge, to any person obtaining a copy

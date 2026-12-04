@@ -151,14 +151,15 @@ internal static class PrintParameters
     // referencing omitted optional parameters so RdlConverter does not wrap an entire filter in
     // IsNothing(Parameters!Optional.Value) OrElse (...) and bypass unrelated required predicates.
     internal static void RewriteOptionalParameters(ReportDefinition report, RuntimeOverrides overrides,
-        IReadOnlyDictionary<string, List<ParameterInterval>> ranges, IReadOnlySet<string>? linkedParameters = null)
+        IReadOnlyDictionary<string, List<ParameterInterval>> ranges, IReadOnlyDictionary<string, bool>? linkedParameters = null)
     {
         var fields = report.Fields.OfType<ParameterField>().ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase);
-        bool IsAnswered(string name) =>
-            ranges.ContainsKey(name) ||
-            (linkedParameters?.Contains(name) == true) ||
-            (overrides.Parameters.TryGetValue(name, out var value) && value != null) ||
-            (fields.TryGetValue(name, out var field) && !string.IsNullOrEmpty(field.DefaultValue));
+        bool IsAnswered(string name)
+        {
+            if (linkedParameters != null && linkedParameters.TryGetValue(name, out bool answered)) return answered;
+            return ranges.ContainsKey(name) || (overrides.Parameters.TryGetValue(name, out var value) && value != null) ||
+                (fields.TryGetValue(name, out var field) && !string.IsNullOrEmpty(field.DefaultValue));
+        }
 
         if (!string.IsNullOrWhiteSpace(report.RecordSelectionFormula))
             report.RecordSelectionFormula = FoldOptional(report.RecordSelectionFormula, fields, IsAnswered);
@@ -170,7 +171,11 @@ internal static class PrintParameters
             obj.SuppressFormula = FoldOptional(obj.SuppressFormula!, fields, IsAnswered);
         foreach (var sub in report.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>().Where(s => s.Report != null))
         {
-            var linked = sub.Links.Keys.Concat(sub.ParameterValueOverrides.Keys).Select(k => k.TrimStart('?')).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var linked = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (child, source) in sub.Links)
+                linked[child.TrimStart('?')] = !source.StartsWith('?') || IsAnswered(source[1..]);
+            foreach (var (child, value) in sub.ParameterValueOverrides)
+                linked[child.TrimStart('?')] = value != null;
             RewriteOptionalParameters(sub.Report!, overrides, ranges, linked);
         }
     }

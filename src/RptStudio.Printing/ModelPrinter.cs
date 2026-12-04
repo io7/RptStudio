@@ -50,6 +50,7 @@ internal static class ModelPrinter
         warnings.AddRange(parameterWarnings);
         var companions = SubreportCompanions.Resolve(report, overrides.SubreportData.Keys.Any(PrintData.IsScope));
         var printModel = companions?.Report ?? report;
+        PrintSubreportParameters.BindFormulaSources(printModel);
         var subreportData = companions?.Bind(overrides, warnings) ?? RenderPrep.SubreportDataByCompanion(report, overrides, warnings);
 
         // Rendered offline, twice over. The template names its own database, and a host
@@ -62,7 +63,7 @@ internal static class ModelPrinter
         // A subreport's group selection and top/bottom N run over the rows its own record selection keeps.
         if (subreportData.Count > 0)
         {
-            foreach (var (stem, placement) in PrintSubreportParameters.DataPlacements(printModel, mainRdl, subreportRdls, subreportData, companions))
+            foreach (var (stem, placement) in PrintSubreportParameters.DataPlacements(printModel, mainRdl, subreportRdls, subreportData, companions, parms))
             {
                 var child = placement.Report!;
                 var supplied = placement.ParameterValueOverrides;

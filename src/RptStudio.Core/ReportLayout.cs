@@ -116,6 +116,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             bindingTypes[c.Reference!] = f.DateOnly ? "Date" : f.TimeOnly ? "Time" : f.Currency ? "Currency" : f.DataType;
         }
         var used = new HashSet<ControlRecord>();
+        part.ReportFields = NativeReportFields.Read(part, report);
+        var linkSources = NativeSubreportLink.Sources(part);
         var linkTypes = new HashSet<byte>();
         var linkParameterTypes = new HashSet<byte>();
         var children = new Dictionary<int, LayoutSubreport>();
@@ -222,7 +224,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 {
                     if (!children.ContainsKey(sub.SubdocumentIndex))
                         children.Add(sub.SubdocumentIndex, new(child.Scope, reportName, From(sub.Report, child, uniqueParameterIds)));
-                    var links = control == null ? null : NativeSubreportLink.Read(part, control, child, sub.Links, uniqueParameterIds);
+                    var links = control == null ? null : NativeSubreportLink.Read(part, control, child, sub.Links, uniqueParameterIds, linkSources);
                     if (links != null)
                     {
                         linkTypes.UnionWith(links.Existing.Select(link => link.Type));
@@ -310,7 +312,6 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
         }).ToArray();
         part.GroupInsertion = NativeGroupInsertion.Read(part, report, sections);
         part.SummaryPool = report.Groups.Count > 0 ? NativeGroupSummary.Read(part) : null;
-        part.ReportFields = NativeReportFields.Read(part, report);
         var page = report.Page;
         var nativeFormulas = StoredFormula.Read(part.Records).ToArray();
         var byName = nativeFormulas.ToLookup(f => f.Name, StringComparer.OrdinalIgnoreCase);
@@ -328,8 +329,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 .Select(rt => new LayoutRunningTotal(rt.Name.TrimStart('#'), rt.Function.ToString(), rt.SummarizedFieldName, rt.EvaluateOn.ToString(), rt.ResetOn.ToString())).ToArray(),
             GroupSelectionFormula = string.IsNullOrWhiteSpace(report.GroupSelectionFormula) ? null : report.GroupSelectionFormula,
             DatabaseFields = part.DatabaseFields.Sources,
-            SubreportLinkFields = linkTypes.Count == 0 && linkParameterTypes.Count == 0 ? null : part.DatabaseFields.Declared
-                .Select(f => new SubreportLinkField(f.Source, f.NativeType!.Type))
+            SubreportLinkFields = linkTypes.Count == 0 && linkParameterTypes.Count == 0 ? null : linkSources.Values
                 .Where(f => linkTypes.Contains(f.Type) || linkParameterTypes.Contains(f.ParameterType))
                 .OrderBy(f => f.Source, StringComparer.OrdinalIgnoreCase).ToArray(),
             GroupFields = part.GroupInsertion?.Fields ?? [],

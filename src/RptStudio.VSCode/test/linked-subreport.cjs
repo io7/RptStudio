@@ -4,8 +4,8 @@ const path = require('node:path');
 const {run} = require('../engine');
 const {until} = require('./desktop.cjs');
 
-async function testLinkedSubreport({page, openFile, closeFile, saveFile, history}, template, input) {
-  const file = path.join(path.dirname(template), 'Linked placements.rpt');
+async function testLinkedSubreport({page, openFile, closeFile, saveFile, history}, template, input, sourceTemplate) {
+  let file = path.join(path.dirname(template), 'Linked placements.rpt');
   await fs.copyFile(template, file);
   let view = await openFile(file);
 
@@ -53,7 +53,7 @@ async function testLinkedSubreport({page, openFile, closeFile, saveFile, history
     const pdf = path.join(path.dirname(file), filename);
     await dialog.getByRole('button', {name:'Save PDF…'}).click();
     const destination = page.locator('.quick-input-widget:visible input').first();
-    await until(async () => path.basename(await destination.inputValue()) === 'Linked placements.pdf', 'Missing PDF filename');
+    await until(async () => path.basename(await destination.inputValue()) === path.parse(file).name + '.pdf', 'Missing PDF filename');
     await destination.fill(pdf);
     await destination.press('Enter');
     await until(async () => (await fs.stat(pdf)).size > 1000, 'Missing export '+filename);
@@ -63,7 +63,7 @@ async function testLinkedSubreport({page, openFile, closeFile, saveFile, history
   await preview.getByRole('button', {name:'Return to design'}).press('Enter');
 
   const name = 'CReport_Models_Customer.CustomerName', city = 'CReport_Models_Customer.CustomerCity';
-  const parentField = () => view.getByRole('group', {name:'Subreport links'}).getByLabel('Parent field');
+  const parentField = () => view.getByRole('group', {name:'Subreport links'}).getByLabel('Parent source');
   const apply = () => view.getByRole('button', {name:'Apply link',exact:true});
   async function expectSource(expected) {
     await select('Subreport', 'ByName');
@@ -162,6 +162,48 @@ async function testLinkedSubreport({page, openFile, closeFile, saveFile, history
   await restored.getByRole('button', {name:'Return to design'}).press('Enter');
   await closeFile(file);
   console.log('Installed VS Code changed, removed and added a placement link, reopened each state and verified four exported PDFs including a scoped child parameter.');
+
+  file = path.join(path.dirname(template), 'Formula and parameter links.rpt');
+  await fs.copyFile(sourceTemplate, file);
+  view = await openFile(file);
+  await expectSource(name);
+  const values = JSON.stringify({...JSON.parse(rows),parameters:{'Report key':'ParentA'}});
+  let previous = name;
+  for (const [source, counts, output] of [
+    ['@Placement city','1,1,0,0','Formula link.pdf'],
+    ['?Report key','2,1,2,0','Parameter link.pdf']
+  ]) {
+    await parentField().selectOption(source);
+    await apply().click();
+    await expectSource(source);
+    await history('Undo');
+    await expectSource(previous);
+    await history('Redo');
+    await expectSource(source);
+    await saveFile(file);
+    await closeFile(file);
+    view = await openFile(file);
+    await expectSource(source);
+    await select('Subreport','ByCity');
+    assert.equal(await parentField().inputValue(), city);
+    const dialog = await startPreview();
+    if (source === '?Report key') {
+      const before = await dialog.locator('.print-text pre').textContent();
+      await applyRows(dialog, rows);
+      await until(async () => (await dialog.locator('.print-message').textContent()).includes("Supply the parent parameter 'Report key'"),
+        'Missing parent parameter diagnostic');
+      assert.equal(await dialog.locator('.print-text pre').textContent(), before);
+    }
+    await applyRows(dialog, values);
+    const result = await expectCounts(dialog, counts);
+    assert.doesNotMatch(result, /Orphan/);
+    await exportPage(dialog, result, output);
+    await dialog.getByRole('button', {name:'Return to design'}).press('Enter');
+    await expectSource(source);
+    previous = source;
+  }
+  await closeFile(file);
+  console.log('Installed VS Code saved, undid and reopened native formula and parameter subreport links and verified both exported PDFs.');
 }
 
 module.exports = {testLinkedSubreport};

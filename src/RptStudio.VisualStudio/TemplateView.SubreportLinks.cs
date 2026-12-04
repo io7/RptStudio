@@ -20,7 +20,7 @@ internal sealed partial class TemplateView
         var fields = new StackPanel { Margin = new Thickness(4) };
         linkPanel.Content = fields;
         AddChoice("Child _parameter", linkParameter, "RptStudioLinkParameter");
-        AddChoice("Parent _field", linkSource, "RptStudioLinkSource");
+        AddChoice("Parent _source", linkSource, "RptStudioLinkSource");
         AutomationProperties.SetAutomationId(applyLink, "RptStudioApplyLink");
         AutomationProperties.SetAutomationId(removeLink, "RptStudioRemoveLink");
         var buttons = new WrapPanel();

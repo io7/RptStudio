@@ -617,7 +617,7 @@ function addSubreportLinks(obj, properties) {
   const panel = element("fieldset", undefined, "drawing-settings");
   panel.append(element("legend", "Subreport links"));
   const parameter = element("select"), parent = element("select");
-  const parameterLabel = element("label", "Child parameter"), parentLabel = element("label", "Parent field");
+  const parameterLabel = element("label", "Child parameter"), parentLabel = element("label", "Parent source");
   parameter.setAttribute("aria-label", parameterLabel.textContent);
   parent.setAttribute("aria-label", parentLabel.textContent);
   parameterLabel.append(parameter);
@@ -634,7 +634,7 @@ function addSubreportLinks(obj, properties) {
     const link = selectedLink();
     lastLinkParameter = {id:obj.id, name:link.parameter};
     parent.replaceChildren();
-    if (!link.source) parent.add(new Option("Choose a parent field…", ""));
+    if (!link.source) parent.add(new Option("Choose a parent source…", ""));
     for (const field of layout.subreportLinkFields.filter(f => (link.source ? f.type : f.parameterType) === link.type))
       parent.add(new Option(field.source, field.source));
     parent.value = link.source ?? "";
