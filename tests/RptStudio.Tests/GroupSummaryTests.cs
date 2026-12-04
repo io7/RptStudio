@@ -60,6 +60,45 @@ public sealed class GroupSummaryTests
     }
 
     [Fact]
+    public void FourSummaryOperationsReuseTheExactDefinitionsFromTheNativeReference()
+    {
+        byte[] original = Sample("SummaryFunctions.rpt");
+        byte[] saved = original;
+        var expected = new[] {
+            ("Minimum", "shipment.weight_kg", "Min"),
+            ("Maximum", "shipment.weight_kg", "Max"),
+            ("DistinctCount", "shipment.carrier_id", "DistinctCount"),
+            ("StandardDeviation", "shipment.freight_cost", "StdDev")
+        };
+        string id = Assert.Single(ReportDocument.Open(original).Layout.Groups).Id;
+        foreach (var (function, field, _) in expected)
+            saved = ReportDocument.Open(saved).InsertGroupSummary(new(id, field, function));
+        var group = ReportDocument.Open(saved).Layout.Sections.Single(s => s.Name == "Group footer 0");
+        for (int i = 0; i < expected.Length; i++)
+            Assert.Equal(expected[i].Item3 + " of " + expected[i].Item2, group.Objects.Single(o => o.Name == $"GroupSummary{i + 1}").Detail);
+        Assert.Equal(Summaries(original).Select(r => r.Data), Summaries(saved).Select(r => r.Data));
+        Assert.Equal(StreamBytes(original, name: "QESession"), StreamBytes(saved, name: "QESession"));
+    }
+
+    [Fact]
+    public async Task NumericExtremaDistinctNamesAndSampleDeviationFollowEachGroup()
+    {
+        byte[] saved = Sample("GroupDrawings.rpt");
+        var doc = ReportDocument.Open(saved);
+        string group = Assert.Single(doc.Layout.Groups).Id;
+        foreach (string func in new[] { "Minimum", "Maximum", "StandardDeviation" })
+            Assert.Throws<ArgumentException>(() => doc.InsertGroupSummary(new(group, "customer.name", func)));
+        foreach (string func in new[] { "Minimum", "Maximum", "DistinctCount", "StandardDeviation" })
+            saved = ReportDocument.Open(saved).InsertGroupSummary(new(group, func == "DistinctCount" ? "customer.name" : "customer.credit_limit", func));
+        using var rows = JsonDocument.Parse(Sample("SummaryCustomers.json"));
+        var result = await PrintedReport.RenderAsync(saved, rows.RootElement);
+        var page = PrintedReport.ReadPage(result.Pdf, 1);
+        Assert.Equal(1, page.Count);
+        Assert.Matches(@"(?s)North.*?30\.00\s+-10\.00\s+30\.00\s+2(?:\.00)?\s+20\.00\s+South", page.Text);
+        Assert.Matches(@"(?s)South.*?16\.00\s+8\.00\s+8\.00\s+1(?:\.00)?\s+0\.00\s*$", page.Text);
+    }
+
+    [Fact]
     public void CountInAChildScopePreservesParentAndRejectsUnsupportedRequests()
     {
         var original = ControlTests.Fixture();
@@ -78,5 +117,10 @@ public sealed class GroupSummaryTests
         Assert.Equal(StreamBytes(original, "Subdocument 7", "Opaque"), StreamBytes(saved, "Subdocument 7", "Opaque"));
         var reopened = Assert.Single(ReportDocument.Open(saved).Layout.Subreports);
         Assert.Contains(reopened.Layout.Sections.SelectMany(s => s.Objects), o => o.Name == "GroupSummary1");
+        byte[] distinct = ReportDocument.Open(saved).InsertGroupSummary(new(group.Id, country, "DistinctCount"));
+        Assert.Equal(StreamBytes(saved), StreamBytes(distinct));
+        var scoped = Assert.Single(ReportDocument.Open(distinct).Layout.Subreports);
+        Assert.Contains(scoped.Layout.Sections.SelectMany(s => s.Objects),
+            o => o.Name == "GroupSummary2" && o.Detail == "DistinctCount of " + country);
     }
 }

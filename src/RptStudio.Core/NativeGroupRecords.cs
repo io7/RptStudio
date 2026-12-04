@@ -33,13 +33,11 @@ internal static class NativeGroupRecords
         return Frame(121, [..Value("", 11, width, bytes), 0, ..UInt16(level), 0, 0, 0, 1, 0]);
     }
 
-    internal static byte[] Summary(NativeDatabaseFields.Field measure, int level, string function = "Sum")
+    internal static byte[] Summary(NativeDatabaseFields.Field measure, int level, GroupSummaryFunction function)
     {
-        byte operation = function switch { "Sum" => 0, "Average" => 1, "Count" => 6,
-            _ => throw new ArgumentException("Choose Sum, Average or Count.") };
-        // The catalog's Count is an Int32. Sum and Average produce a Number.
-        var resultType = operation == 6 ? Value("", 4, 4, 4) : Value("", 6, 8, 8);
-        var definition = Frame(126, [..resultType, operation, 0, 0, 0, ..Reference(measure.Source, 0, measure.Slot),
+        // SummaryFunctions.rpt stores both counts as Int32 and its five numeric aggregates as Number.
+        var resultType = function.Operation is 6 or 9 ? Value("", 4, 4, 4) : Value("", 6, 8, 8);
+        var definition = Frame(126, [..resultType, function.Operation, 0, 0, 0, ..Reference(measure.Source, 0, measure.Slot),
             ..NoField, ..Int32(0)]);
         return Frame(127, [..definition, ..UInt16(1), ..UInt16(level + 1)]);
     }

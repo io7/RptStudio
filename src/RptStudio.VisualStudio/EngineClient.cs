@@ -161,6 +161,7 @@ internal sealed class TemplateLayout
     [DataMember] public string[] GroupFields { get; set; } = Array.Empty<string>();
     [DataMember] public string[] GroupSumFields { get; set; } = Array.Empty<string>();
     [DataMember] public TemplateSummarySource[] SummarySources { get; set; } = Array.Empty<TemplateSummarySource>();
+    [DataMember] public TemplateSummaryFunction[] SummaryFunctions { get; set; } = Array.Empty<TemplateSummaryFunction>();
     [DataMember] public TemplateGroup[] Groups { get; set; } = Array.Empty<TemplateGroup>();
     [DataMember] public TemplateSection[] Sections { get; set; } = Array.Empty<TemplateSection>();
 }
@@ -181,6 +182,15 @@ internal sealed class TemplateSummarySource
 {
     [DataMember] public string Source { get; set; } = "";
     [DataMember] public bool Numeric { get; set; }
+}
+
+[DataContract]
+internal sealed class TemplateSummaryFunction
+{
+    [DataMember] public string Name { get; set; } = "";
+    [DataMember] public string Label { get; set; } = "";
+    [DataMember] public bool NumericOnly { get; set; }
+    public override string ToString() => Label;
 }
 
 [DataContract]

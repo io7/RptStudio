@@ -1,0 +1,56 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const {run} = require('../engine');
+const {until} = require('./desktop.cjs');
+
+async function testSummaryFunctions({page,openFile,saveFile,closeFile,history}, workspace) {
+  const file = path.join(workspace,'Summary statistics.rpt');
+  await fs.copyFile(path.join(workspace,'GroupDrawings.rpt'),file);
+  let view = await openFile(file);
+  const group = 'Group by customer.tier';
+  await view.locator('#object-picker').selectOption({label:group});
+  const panel = () => view.getByRole('group',{name:'Group summary',exact:true});
+  const field = number => view.locator('#tree').getByTitle('Field · GroupSummary'+number,{exact:true});
+  const entries = [
+    ['Minimum','customer.credit_limit'], ['Maximum','customer.credit_limit'],
+    ['Distinct count','customer.name'], ['Sample standard deviation','customer.credit_limit']
+  ];
+  for (const [i,[label,source]] of entries.entries()) {
+    await panel().getByLabel('Summary function').selectOption({label});
+    const picker = panel().getByLabel('Summary field');
+    assert.equal((await picker.locator('option').allTextContents()).includes('customer.name'),label === 'Distinct count');
+    await picker.selectOption(source);
+    await panel().getByRole('button',{name:'Add summary'}).click();
+    await until(async () => await field(i+1).count() === 1,'Missing native '+label+' placement');
+  }
+  await history('Undo');
+  await until(async () => await field(4).count() === 0,'Undo did not remove the deviation');
+  await history('Redo');
+  await until(async () => await field(4).count() === 1,'Redo did not restore the deviation');
+  await saveFile(file); await closeFile(file); view = await openFile(file);
+  for (let i=1;i<=4;i++) assert.equal(await field(i).count(),1);
+  await view.getByRole('button',{name:'Print preview',exact:true}).click();
+  const preview = view.getByRole('dialog',{name:'Print preview'});
+  await preview.getByText('Preview data',{exact:true}).click();
+  await preview.getByLabel('JSON preview data').fill(await fs.readFile(path.join(workspace,'SummaryCustomers.json'),'utf8'));
+  await preview.getByRole('button',{name:'Apply data'}).click();
+  const text = await until(async () => {
+    const value = await preview.locator('pre').textContent();
+    return value.includes('North') && value.includes('South') && value;
+  },'Missing group statistics in print preview');
+  assert.match(text,/North[\s\S]*?30\.00\s+-10\.00\s+30\.00\s+2(?:\.00)?\s+20\.00\s+South/);
+  assert.match(text,/South[\s\S]*?16\.00\s+8\.00\s+8\.00\s+1(?:\.00)?\s+0\.00\s*$/);
+  await preview.getByRole('button',{name:'Save PDF…'}).click();
+  const destination = page.locator('.quick-input-widget:visible input').first();
+  await until(async () => /\.pdf$/i.test(await destination.inputValue()),'Missing PDF filename');
+  const pdf = path.join(workspace,'Grouped statistics.pdf');
+  await destination.fill(pdf); await destination.press('Enter');
+  const bytes = await until(() => fs.readFile(pdf),'The grouped statistics PDF was not exported');
+  assert.equal((await run('print-page',bytes,1)).text,text);
+  await preview.getByRole('button',{name:'Return to design'}).press('Enter');
+  await closeFile(file);
+  console.log('Installed VS Code saved and reopened Min, Max, DistinctCount and StdDev and exported the four results for both groups.');
+}
+
+module.exports = {testSummaryFunctions};

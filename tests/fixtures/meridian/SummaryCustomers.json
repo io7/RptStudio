@@ -1,0 +1,34 @@
+{
+  "rows": [
+    {
+      "customer.name": "Birch",
+      "customer.account_code": "A01",
+      "customer.tier": "North",
+      "customer.credit_limit": -10
+    },
+    {
+      "customer.name": "Birch",
+      "customer.account_code": "A02",
+      "customer.tier": "North",
+      "customer.credit_limit": 10
+    },
+    {
+      "customer.name": "Cedar",
+      "customer.account_code": "A03",
+      "customer.tier": "North",
+      "customer.credit_limit": 30
+    },
+    {
+      "customer.name": "Pine",
+      "customer.account_code": "B01",
+      "customer.tier": "South",
+      "customer.credit_limit": 8
+    },
+    {
+      "customer.name": "Pine",
+      "customer.account_code": "B02",
+      "customer.tier": "South",
+      "customer.credit_limit": 8
+    }
+  ]
+}
