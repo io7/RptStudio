@@ -88,6 +88,35 @@ public sealed class ReportScriptTests
         Assert.Contains(ReportDocument.Open(modified).PreviewRow("", "{}").Sections.SelectMany(s => s.Objects), o => o.Text == "Net 7");
     }
 
+    [Theory]
+    [InlineData("Crystal", "WhilePrintingRecords; Global NumberVar n; n := n + {customer.credit_limit}; \"Balance \" & ToText(n,0)", 1)]
+    [InlineData("Basic", "WhilePrintingRecords\nShared n As Number\nn = n + {customer.credit_limit}\nFormula = \"Balance \" & ToText(n,0)", 0)]
+    public async Task RunningDisplayKeepsItsNativeVariableAndPrintsEachAccumulatedValue(string syntax, string source, int scope)
+    {
+        var report = ReportDocument.Open(Sample("BasicSyntax.rpt"));
+        var field = report.Layout.Scripts.Single(f => f.Name == "BasicHello");
+        var change = Edit(field, source) with { Syntax = syntax };
+        var saved = report.SetScript(change);
+        var reopened = ReportDocument.Open(saved);
+        Assert.Equal(source.ReplaceLineEndings("\r\n"), reopened.Layout.Scripts.Single(f => f.Name == field.Name).Text);
+        var records = Majorsilence.Crystal.Parser.Chunks.TslvReader.ReadAll(NativeReportFixture.Payload(reopened.SetScript(change)));
+        Assert.Equal(new byte[] { 0, 1 }, Assert.Single(records, r => r.Tag == 278).Data);
+        var variable = Assert.Single(records, r => r.Tag == 280);
+        Assert.Equal("n", variable.ReadMutf8String(0, out int used));
+        Assert.Equal(new[] { (byte)1, (byte)scope }, variable.Data[used..]);
+        Assert.Contains(reopened.PreviewRow("", """{"customer.credit_limit":25}""").Diagnostics,
+            message => message.Contains("evaluation order", StringComparison.OrdinalIgnoreCase));
+        var selection = reopened.Layout.Scripts.Single(s => s.Kind == "Record selection");
+        var filtered = reopened.SetScript(Edit(selection, "{customer.credit_limit} > 0"));
+        using var data = JsonDocument.Parse("""{"rows":[{"customer.name":"Birch","customer.credit_limit":25},{"customer.name":"Excluded","customer.credit_limit":-10},{"customer.name":"Cedar","customer.credit_limit":45}]}""");
+        var printed = await PrintedReport.RenderAsync(filtered, data.RootElement);
+        Assert.Empty(printed.Warnings);
+        var text = PrintedReport.ReadPage(printed.Pdf, 1).Text;
+        Assert.Contains("Balance 25", text);
+        Assert.Contains("Balance 70", text);
+        Assert.DoesNotContain("Excluded", text);
+    }
+
     [Fact]
     public async Task SelectionUsesNativePurposeEvenWhenTheReportStoresUnderscores()
     {

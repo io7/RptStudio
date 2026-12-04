@@ -117,14 +117,14 @@ Open [RangeCustomers.rpt](tests/fixtures/RangeCustomers.rpt) with [RangeCustomer
 
 Open **Formula Workshop** in the report outline. Choose **New formula field** or **New custom function**, give it a name and choose **Crystal** or **Basic** syntax. **Check formula** checks the draft. **Apply to report** adds it to the current report or subreport. Save the report to keep it. To display a formula field, choose **Field** and place it in a section.
 
-For example, create a Crystal custom function named `ReviewLabel` with this source:
+For example, create a Crystal custom function named `ReviewLabel` using the following source.
 
 ```text
 Function (StringVar value)
 "Workshop " & value
 ```
 
-A Basic formula field can call it with `Formula = ReviewLabel({customer.name})`. Supply the customer's name in **Preview a row…** or **Print preview** to see the result. The workshop also opens existing record selection, group selection and formatting formulas. A single-row preview reports when an expression requires print-time state. Pre-Unicode reports support inspection of the stored formula source.
+A Basic formula field can call it with `Formula = ReviewLabel({customer.name})`. Supply the customer's name in **Preview a row…** or **Print preview** to see the result. The workshop also opens existing record selection, group selection and formatting formulas. Print preview evaluates record counters and running balances in print order, including a text label around the calculated amount. A single-row preview reports when an expression requires print-time state. Pre-Unicode reports support inspection of the stored formula source.
 
 ## Format support
 

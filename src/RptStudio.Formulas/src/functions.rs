@@ -191,8 +191,10 @@ pub(super) fn compile(
     mut node: Node,
     functions: &HashMap<String, Formula>,
     checking: Option<&str>,
+    variables: Option<&mut Vec<super::Variable>>,
+    scopes: &HashMap<usize, VarScope>,
 ) -> Result<Node, String> {
-    if functions.is_empty() {
+    if functions.is_empty() && variables.is_none() && scopes.is_empty() {
         return Ok(node);
     }
     let mut state = Expansion {
@@ -200,6 +202,8 @@ pub(super) fn compile(
         stack: Vec::new(),
         nodes: 0,
         calls: 0,
+        variables,
+        scopes,
     };
     if let Some(name) = checking {
         // A zero-value declaration for each formal lets us check an uncalled function's body.
@@ -227,14 +231,16 @@ pub(super) fn compile(
     Ok(node)
 }
 
-struct Expansion<'a> {
+struct Expansion<'a, 'b> {
     functions: &'a HashMap<String, Formula>,
     stack: Vec<String>,
     nodes: usize,
     calls: usize,
+    variables: Option<&'b mut Vec<super::Variable>>,
+    scopes: &'a HashMap<usize, VarScope>,
 }
 
-impl Expansion<'_> {
+impl Expansion<'_, '_> {
     fn expand(
         &mut self,
         node: &mut Node,
@@ -249,6 +255,25 @@ impl Expansion<'_> {
                 *name = bound.clone();
             }
         };
+        if self.stack.is_empty()
+            && let NodeKind::Declare { scope, .. } = &mut node.kind
+            && let Some(restored) = self.scopes.get(&node.span.start)
+        {
+            *scope = *restored;
+        }
+        if self.stack.is_empty()
+            && let NodeKind::Declare { names, scope, .. } = &node.kind
+            && *scope != VarScope::Local
+            && let Some(variables) = &mut self.variables
+        {
+            let kind = rpt_formula::deduce_type(node, &|_, _| None).raw();
+            let scope = u8::from(*scope == VarScope::Global);
+            variables.extend(names.iter().map(|name| super::Variable {
+                name: name.clone(),
+                kind,
+                scope,
+            }));
+        }
         match &mut node.kind {
             NodeKind::Call { name, args } => {
                 for arg in args.iter_mut() {

@@ -7,7 +7,12 @@ function Test-FormulaWorkshop([string]$template) {
         $drop = $control.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
         $drop.Expand()
         $name = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $item)
-        $choice = Wait-For { $control.FindFirst([Windows.Automation.TreeScope]::Descendants, $name) } $item
+        $selectable = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::IsSelectionItemPatternAvailableProperty, $true)
+        $choice = Wait-For {
+            foreach ($candidate in $control.FindAll([Windows.Automation.TreeScope]::Descendants, $selectable)) {
+                if ($candidate.Current.Name -ceq $item -or $candidate.FindFirst([Windows.Automation.TreeScope]::Descendants, $name)) { return $candidate }
+            }
+        } $item
         $choice.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
         if ($drop.Current.ExpandCollapseState -eq [Windows.Automation.ExpandCollapseState]::Expanded) { $drop.Collapse() }
     }

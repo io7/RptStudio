@@ -17,7 +17,7 @@ internal static class ReportScripts
     internal sealed record FormulaPool(int Count, int CountAt, int InsertAt, int FunctionCount, int FunctionsAt);
     internal sealed record Prepared(NativeFormula? Original, string Name, string Text, bool Basic,
         (byte Code, int Width, int Bytes) Type, IReadOnlyList<FormulaDependency> Dependencies,
-        IReadOnlyList<byte[]> Declarations, int LastDatabaseSlot, int? Parameters);
+        IReadOnlyList<byte[]> Declarations, int LastDatabaseSlot, int? Parameters, IReadOnlyList<FormulaEngine.Variable> NewVariables);
     private static readonly string[] Types = ["", "Number", "Currency", "Boolean", "Date", "Time", "DateTime", "String"];
 
     internal static FormulaPool? Pool(ReportDefinitionPart part)
@@ -146,7 +146,7 @@ internal static class ReportScripts
         // Some stored dependencies are implicit, for example a subtotal or a localized print special.
         if (original != null)
             foreach (var dep in original.Dependencies.Where(d => d.Entry[^3] is 2 or 3 or 4 && known.Add(d.Name))) deps.Add(dep);
-        return new(original, name, source, basic, type, deps, declarations, lastDb, check.ParameterCount);
+        return new(original, name, source, basic, type, deps, declarations, lastDb, check.ParameterCount, NativeVariables.New(part, check.Variables));
     }
 
     private static FormulaDependency Dependency(string name, byte pool, int slot) => new(name, [..String(name), pool, ..UInt16(slot)]);
@@ -205,6 +205,6 @@ internal static class ReportScripts
         var payload = output.ToArray();
         if (plan.Declarations.Count > 0)
             payload = part.DatabaseFields.AppendDeclaration(payload, plan.LastDatabaseSlot, plan.Declarations.SelectMany(d => d).ToArray(), at);
-        return ContentsCodec.Encode(payload, part.Envelope);
+        return ContentsCodec.Encode(NativeVariables.Append(payload, plan.NewVariables), part.Envelope);
     }
 }

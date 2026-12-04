@@ -189,7 +189,11 @@ async function smoke(afterSave, fixtures = []) {
     assert.equal(await readHeading(report),'Saved by the other editor');
     await closeFile(destination);
     console.log('Installed VSIX saved, reopened, reported a concurrent edit and recovered the unsaved edit with Save As.');
-    if (afterSave) await afterSave(session);
+    if (afterSave) {
+      // The two expected error toasts can cover controls in the next report on smaller Windows workbenches.
+      if (await page.locator('.notifications-toasts.visible').count()) await session.palette('Notifications: Clear All Notifications');
+      await afterSave(session);
+    }
   }, fixtures);
 }
 module.exports = {withWorkbench,until,smoke};
