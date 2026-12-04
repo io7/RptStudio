@@ -4,21 +4,24 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
+using Microsoft.VisualStudio.Shell;
 
 namespace RptStudio.VisualStudio;
 
 internal sealed partial class TemplateView
 {
     private readonly Action<TemplateNewGroup> insertGroup;
-    private readonly Button newGroupTool = new() { Content = "Insert _group…" };
+    private readonly Button newGroupTool = new();
     private readonly WrapPanel newGroupForm = new() { Visibility = Visibility.Collapsed, Margin = new Thickness(4) };
     private readonly ComboBox newGroupField = new(), newGroupInterval = new(), newGroupOrder = new(), newGroupSum = new();
 
     private void BuildInsertGroup()
     {
         AutomationProperties.SetAutomationId(newGroupTool, "RptStudioToolGroup");
-        toolbar.Items.Add(new Separator());
-        toolbar.Items.Add(newGroupTool);
+        newGroupTool.SetResourceReference(StyleProperty, VsResourceKeys.ThemedDialogButtonStyleKey);
+        SetToolCaption(newGroupTool, "Insert _group…");
+        newGroupTool.Margin = new Thickness(4, 0, 0, 4);
+        toolbar.Children.Add(newGroupTool);
         newGroupTool.Click += (_, _) =>
         {
             selectTool.IsChecked = true;
@@ -92,7 +95,7 @@ internal sealed partial class TemplateView
         // Both panels inherit the disabled state of the surface during a save.
         // Set their local states from the design so they re-enable together.
         toolbar.IsEnabled = placementOptions.IsEnabled = !readOnly && !showingPreview && (canPlace || canGroup);
-        foreach (var button in toolbar.Items.OfType<RadioButton>())
+        foreach (var button in toolbar.Children.OfType<RadioButton>())
             button.IsEnabled = button == selectTool || (canPlace && (button != fieldTool || layout.DatabaseFields.Length > 0 || layout.ReportFields is { Length: > 0 }));
         bool main = documents.SelectedItem is TemplateSubreport { Id.Length: 0 };
         subreportTool.IsEnabled = canPlace && main;

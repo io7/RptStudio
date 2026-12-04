@@ -49,6 +49,7 @@ internal sealed partial class TemplateView
             var revert = new Button { Content = "Revert " + rule.Label.ToLowerInvariant(), Margin = new Thickness(0, 4, 0, 0), IsEnabled = !readOnly && edits.FormatFormulas.ContainsKey(rule.Id) };
             AutomationProperties.SetAutomationId(revert, "RptStudioRevertFormat_" + rule.Property);
             var error = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 3, 0, 0) };
+            UseDesignerTextColor(error);
             AutomationProperties.SetAutomationId(error, "RptStudioFormatError_" + rule.Property);
 
             apply.Click += (_, _) => _ = ApplyFormatRuleAsync(rule, obj, section, input, apply, revert, error);

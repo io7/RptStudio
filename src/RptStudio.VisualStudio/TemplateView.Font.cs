@@ -9,9 +9,9 @@ namespace RptStudio.VisualStudio;
 
 internal sealed partial class TemplateView
 {
-    private readonly WrapPanel fontPanel = new() { Margin = new Thickness(0, 4, 0, 4) };
-    private readonly ComboBox face = new() { IsEditable = true, MinWidth = 135, MaxWidth = 250, MaxDropDownHeight = 250 };
-    private readonly TextBox points = new() { Width = 45 };
+    private readonly WrapPanel fontPanel = new() { Margin = new Thickness(0, 8, 0, 0) };
+    private readonly ComboBox face = new() { IsEditable = true, Width = 144, MaxDropDownHeight = 250 };
+    private readonly TextBox points = new() { Width = 44, VerticalContentAlignment = VerticalAlignment.Center };
     private readonly CheckBox bold = new() { Content = "Bold" }, italic = new() { Content = "Italic" },
         underline = new() { Content = "Underline" }, strike = new() { Content = "Strikethrough" };
 
@@ -22,12 +22,15 @@ internal sealed partial class TemplateView
         AutomationProperties.SetAutomationId(face, "RptStudioFontFamily");
         AutomationProperties.SetName(points, "Size in points");
         AutomationProperties.SetAutomationId(points, "RptStudioFontPoints");
-        fontPanel.Children.Add(new Label { Content = "Font", Target = face });
-        fontPanel.Children.Add(face);
-        fontPanel.Children.Add(new Label { Content = "Points", Target = points });
-        fontPanel.Children.Add(points);
-        foreach (var option in new[] { bold, italic, underline, strike }) fontPanel.Children.Add(option);
-        var apply = new Button { Content = "Apply font" };
+        AddPropertyField(fontPanel, "Font", face);
+        AddPropertyField(fontPanel, "Points", points);
+        foreach (var option in new[] { bold, italic, underline, strike })
+        {
+            option.Margin = new Thickness(0, 0, 12, 4);
+            option.VerticalAlignment = VerticalAlignment.Center;
+            fontPanel.Children.Add(option);
+        }
+        var apply = new Button { Content = "Apply font", Margin = new Thickness(0, 0, 0, 4), VerticalAlignment = VerticalAlignment.Center };
         AutomationProperties.SetAutomationId(apply, "RptStudioApplyFont");
         apply.Click += (_, _) => ApplyFont();
         fontPanel.Children.Add(apply);

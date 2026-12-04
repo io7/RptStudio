@@ -23,7 +23,8 @@ internal sealed partial class TemplateView
         var buttons = new WrapPanel();
         var run = new Button { Content = "Calculate row" };
         var design = new Button { Content = "Return to design" };
-        var expander = new Expander { Header = "Preview a row…", Content = panel };
+        var expander = DesignerExpander("Preview a row…");
+        expander.Content = panel;
         AutomationProperties.SetAutomationId(expander, "RptStudioRowPreview");
         AutomationProperties.SetAutomationId(run, "RptStudioCalculateRow");
         int revision = 0;
@@ -46,6 +47,7 @@ internal sealed partial class TemplateView
         expander.Collapsed += (_, _) => { revision++; Render(current, selected); };
         design.Click += (_, _) => expander.IsExpanded = false;
         buttons.Children.Add(run); buttons.Children.Add(design); panel.Children.Add(buttons);
+        UseDesignerTextColor(rowMessage);
         panel.Children.Add(rowMessage);
         return expander;
     }
