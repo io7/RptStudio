@@ -37,6 +37,8 @@ internal sealed class ControlRecord
     public required int Start { get; init; }
     public required int End { get; init; }
     private Location header, placement;
+    private Location? textLineLimit;
+    internal int? TextMaxLines { get; private set; }
     internal NativeShapeGeometry? Shape { get; private set; }
     internal NativeDrawingStyle? Drawing { get; private set; }
     private Location? gridStyle, totalStyle;
@@ -162,6 +164,17 @@ internal sealed class ControlRecord
                 if (n > 0 && inner.Data.Length - tail == 12 && inner.Data[tail] == 0 && inner.Data[^1] == 0)
                     record.BindingTailAt = afterHeader;
             }
+            // A text object's line count follows its nested object header. A cross-tab
+            // text cell adds an enclosing record with its own XOR mask.
+            if (inner.Tag == 165 && wrapper.Schema == 0x700 && inner.Data.Length >= afterHeader + 8)
+            {
+                int limit = inner.ReadInt32BE(afterHeader + 4);
+                if (limit >= 0)
+                {
+                    record.TextMaxLines = limit;
+                    record.textLineLimit = new(location.Offset + afterHeader + 4, location.Mask);
+                }
+            }
             if (kind is "Text" or "Field heading" or "Field")
             {
                 for (int k = i + 2; k < end; k++)
@@ -218,6 +231,12 @@ internal sealed class ControlRecord
                 f = f with { ForeColor = $"#{c.Data[3]:X2}{c.Data[2]:X2}{c.Data[1]:X2}" };
         }
         return f;
+    }
+
+    internal void SetTextMaxLines(byte[] bytes, int value)
+    {
+        if (textLineLimit is not { } field || value < 0) throw new ArgumentException("Enter a nonnegative line limit.");
+        field.Set(bytes, 0, NativeControlWriter.Int32(value));
     }
 
     public void SetGrid(byte[] bytes, CrossTabOptions options)

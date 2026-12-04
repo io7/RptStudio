@@ -118,6 +118,7 @@ export function showFormatEditor(model, check, apply, restoreFocus, readOnly = f
         input.type = p.input === "boolean" ? "checkbox" : ["size","number","percent"].includes(p.input) ? "number" : p.input === "color" ? "color" : "text";
         if (p.input === "size") { input.min = 1; input.max = 255; input.step = "0.05"; }
         if (p.input === "percent") { input.min = "0.1"; input.step = "0.1"; }
+        if (p.key === "MaxLines") { input.min = "0"; input.step = "1"; }
         if (p.input === "font") input.setAttribute("list","report-fonts");
         if (p.input === "fill") input.placeholder = "Transparent";
       }
@@ -133,6 +134,13 @@ export function showFormatEditor(model, check, apply, restoreFocus, readOnly = f
       }
       panel.append(row);
     }
+  }
+  const grow = panels.querySelector("input#format-value-CanGrow");
+  const maxLines = panels.querySelector("input#format-value-MaxLines");
+  if (grow && maxLines) {
+    const toggleLimit = () => { maxLines.disabled = !grow.checked; };
+    grow.addEventListener("change", toggleLimit);
+    toggleLimit();
   }
   for (const scale of model.properties.filter(p => p.input === "percent" && p.unscaledTwips > 0 && !readOnly)) {
     const size = model.properties.find(p => p.key === scale.key.slice("Scale".length));
