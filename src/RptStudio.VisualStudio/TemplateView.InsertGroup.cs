@@ -94,7 +94,7 @@ internal sealed partial class TemplateView
             button.IsEnabled = button == selectTool || (canPlace && (button != fieldTool || layout.DatabaseFields.Length > 0 || layout.ReportFields is { Length: > 0 }));
         bool main = documents.SelectedItem is TemplateSubreport { Id.Length: 0 };
         subreportTool.IsEnabled = canPlace && main;
-        subreportTool.ToolTip = main ? "Import a local Crystal report into a section" : "Crystal subreports cannot contain another subreport";
+        subreportTool.ToolTip = main ? "Create a blank subreport or import a local Crystal report" : "Crystal subreports cannot contain another subreport";
         ToolTipService.SetShowOnDisabled(subreportTool, true);
         newGroupTool.IsEnabled = canGroup;
         newGroupTool.ToolTip = canGroup ? (layout.Groups.Length > 0 ? "Add a group inside the innermost group" :

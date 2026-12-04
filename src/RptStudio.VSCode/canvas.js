@@ -97,6 +97,18 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
   scroll.before(tools);
   const picker = document.createElement('select');
   picker.setAttribute('aria-label', 'Field source');
+  const subreportSource = document.createElement('select');
+  subreportSource.setAttribute('aria-label', 'Subreport source');
+  subreportSource.add(new Option('Existing report…', 'file'));
+  subreportSource.add(new Option('New blank subreport', 'blank'));
+  const subreportName = document.createElement('input');
+  subreportName.type = 'text';
+  subreportName.maxLength = 255;
+  subreportName.placeholder = 'Automatic';
+  subreportName.setAttribute('aria-label', 'Subreport name');
+  const nameLabel = document.createElement('label');
+  nameLabel.append('Name ', subreportName);
+  subreportSource.onchange = () => { nameLabel.hidden = subreportSource.value !== 'blank'; };
   const menu = document.createElement('div');
   menu.className = 'control-context-menu';
   menu.hidden = true;
@@ -119,6 +131,8 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
     tool = kind;
     for (const [key, button] of buttons) button.setAttribute('aria-pressed', String(key === kind));
     picker.hidden = kind !== 'Field';
+    subreportSource.hidden = kind !== 'Subreport';
+    nameLabel.hidden = kind !== 'Subreport' || subreportSource.value !== 'blank';
     scroll.classList.toggle('placing-control', kind !== 'Select');
   }
   for (const kind of ['Select','Text','Line','Box','Field','Picture','Subreport']) {
@@ -135,7 +149,7 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
     buttons.set(kind, button);
     tools.append(button);
   }
-  tools.append(picker);
+  tools.append(picker, subreportSource, nameLabel);
   const resetGroupForm = createGroupForm(tools, scroll, () => choose('Select'), insertGroup);
 
   function hideMenu() { menu.hidden = true; context = undefined; }
@@ -208,8 +222,11 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
     const width = kind === 'Subreport' ? Math.max(1, Math.min(65535, layout.widthTwips - left))
       : kind === 'Picture' ? 0 : drawing ? 720 : 1440;
     const height = kind === 'Subreport' ? 600 : kind === 'Picture' ? 0 : drawing ? (kind === 'Line' ? 0 : 360) : 240;
+    const blank = kind === 'Subreport' && subreportSource.value === 'blank';
+    const reportName = blank ? subreportName.value.trim() || undefined : undefined;
     choose('Select');
-    insert({scope, section:index, kind, name:kind + i, binding, bindingKind, bounds:{left, top, width, height}});
+    insert({scope, section:index, kind, name:kind + i, binding, bindingKind, createSubreport:blank || undefined, reportName,
+      bounds:{left, top, width, height}});
   }
 
   return {
@@ -217,6 +234,7 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
     group(node, group) { bindProperties(node, group, group.headerSection); },
     reset(current, id, preview) {
       endDrag(); hideMenu();
+      if (layout && scope === id && (current.subreports?.length ?? 0) > (layout.subreports?.length ?? 0)) subreportName.value = '';
       if (layout !== current || scope !== id) selectedBand = 0;
       layout = current; scope = id;
       tools.hidden = preview || (!layout.sections.some(s => s.canInsert) && !layout.groupFields?.length);
@@ -242,7 +260,7 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
       for (const source of fields) addOption(undefined, source);
       for (const field of layout.reportFields ?? []) addOption(field.kind, field.source);
       buttons.get('Subreport').disabled = Boolean(id) || !layout.sections.some(s => s.canInsert);
-      buttons.get('Subreport').title = id ? 'Crystal subreports cannot contain another subreport' : 'Import a local Crystal report into a section';
+      buttons.get('Subreport').title = id ? 'Crystal subreports cannot contain another subreport' : 'Create a blank subreport or import a local Crystal report';
       buttons.get('Field').disabled = !picker.options.length;
     },
     band(node, index, heading) {

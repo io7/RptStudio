@@ -22,6 +22,8 @@ internal sealed partial class TemplateView
     private readonly ToolBar toolbar = new();
     private readonly RadioButton selectTool = new() { Content = "_Select" };
     private readonly RadioButton subreportTool = new() { Content = "S_ubreport" };
+    private readonly ComboBox subreportSource = new() { ItemsSource = new[] { "Existing report…", "New blank subreport" }, SelectedIndex = 0 };
+    private readonly TextBox subreportName = new() { MinWidth = 105, MaxLength = 255, ToolTip = "Leave empty to use the placement name" };
     private readonly RadioButton fieldTool = new() { Content = "_Field" };
     private readonly ComboBox fieldPicker = new() { MinWidth = 155, MaxWidth = 290, IsTextSearchEnabled = true,
         Visibility = Visibility.Collapsed, ToolTip = "Choose a database or report field" };
@@ -92,6 +94,20 @@ internal sealed partial class TemplateView
         toolbar.SetResourceReference(BackgroundProperty, EnvironmentColors.ToolWindowBackgroundBrushKey);
         toolbar.SetResourceReference(ForegroundProperty, EnvironmentColors.ToolWindowTextBrushKey);
         ToolBarTray.SetIsLocked(toolbar, true);
+        var naming = new StackPanel { Orientation = Orientation.Horizontal };
+        var nameLabel = new Label { Content = "_Name", Target = subreportName };
+        naming.Children.Add(nameLabel);
+        naming.Children.Add(subreportName);
+        AutomationProperties.SetLabeledBy(subreportName, nameLabel);
+        AutomationProperties.SetAutomationId(subreportName, "RptStudioSubreportName");
+        AutomationProperties.SetName(subreportSource, "Subreport source");
+        AutomationProperties.SetAutomationId(subreportSource, "RptStudioSubreportSource");
+        void ShowSubreportOptions()
+        {
+            subreportSource.Visibility = insertKind == "Subreport" ? Visibility.Visible : Visibility.Collapsed;
+            naming.Visibility = insertKind == "Subreport" && subreportSource.SelectedIndex == 1 ? Visibility.Visible : Visibility.Collapsed;
+        }
+        subreportSource.SelectionChanged += (_, _) => ShowSubreportOptions();
         foreach (var name in new[] { "Select", "Text", "Line", "Box", "Field", "Picture", "Subreport" })
         {
             var button = name switch { "Select" => selectTool, "Field" => fieldTool, "Subreport" => subreportTool, _ => new RadioButton { Content = "_" + name } };
@@ -103,6 +119,7 @@ internal sealed partial class TemplateView
                 EndCanvasMove();
                 insertKind = button == selectTool ? null : name;
                 fieldPicker.Visibility = insertKind == "Field" ? Visibility.Visible : Visibility.Collapsed;
+                ShowSubreportOptions();
                 paper.Cursor = insertKind == null ? null : Cursors.Cross;
             };
             toolbar.Items.Add(button);
@@ -110,6 +127,8 @@ internal sealed partial class TemplateView
         AutomationProperties.SetName(fieldPicker, "Field source");
         AutomationProperties.SetAutomationId(fieldPicker, "RptStudioFieldPicker");
         toolbar.Items.Add(fieldPicker);
+        toolbar.Items.Add(subreportSource);
+        toolbar.Items.Add(naming);
         selectTool.IsChecked = true;
     }
 
@@ -134,10 +153,15 @@ internal sealed partial class TemplateView
         int width = kind == "Subreport" ? Math.Max(1, Math.Min(ushort.MaxValue, current.WidthTwips - left))
             : kind == "Picture" ? 0 : drawing ? 720 : 1440;
         int height = kind == "Subreport" ? 600 : kind == "Picture" ? 0 : drawing ? (kind == "Line" ? 0 : 360) : 240;
+        bool blank = kind == "Subreport" && subreportSource.SelectedIndex == 1;
+        string? name = blank && !string.IsNullOrWhiteSpace(subreportName.Text) ? subreportName.Text.Trim() : null;
+        int childCount = current.Subreports.Length;
         selectTool.IsChecked = true;
         insertControl(new TemplateInsertion { Scope = ((TemplateSubreport)documents.SelectedItem).Id, Section = section,
             Kind = kind, Binding = source?.Source, BindingKind = source?.Kind, Name = kind + ordinal.ToString(CultureInfo.InvariantCulture),
+            CreateSubreport = blank, ReportName = name,
             Bounds = new TemplateBounds { Left = left, Top = top, Width = width, Height = height } });
+        if (blank && current.Subreports.Length > childCount) subreportName.Clear();
     }
 
     private void WireCanvasInput()
