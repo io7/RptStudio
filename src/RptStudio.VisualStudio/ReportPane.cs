@@ -31,7 +31,7 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
     {
         this.site = site;
         Content = surface = new TemplateView(QueryEdit, NotifyDirty, PreviewGridAsync, PreviewRowAsync, CheckSuppressAsync, CheckFormatAsync,
-            InsertControl, InsertGroup, InsertGroupSummary, DeleteControl, SetDrawingDestination, SetSubreportLink, PrintAsync, () => moniker);
+            InsertControl, InsertGroup, InsertGroupSummary, DeleteControl, SetDrawingDestination, SetSubreportLink, SetPictureBinding, PrintAsync, () => moniker);
     }
 
     protected override void Initialize()
@@ -212,7 +212,13 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
         ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, subreportLink: link), link.Id);
     }
 
-    private void ChangeControl(Func<byte[], TemplateChanges, Task<byte[]>> change, string? selectId, string? selectGroup = null)
+    private void SetPictureBinding(TemplatePictureBinding binding)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, pictureBinding: binding), null, pictureIndex: binding.PictureIndex);
+    }
+
+    private void ChangeControl(Func<byte[], TemplateChanges, Task<byte[]>> change, string? selectId, string? selectGroup = null, int? pictureIndex = null)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
         if (!QueryEdit()) return;
@@ -227,6 +233,9 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
                 var bytes = await change(before, pending).ConfigureAwait(false);
                 return (bytes, layout: await EngineClient.InspectAsync(bytes).ConfigureAwait(false));
             });
+            if (pictureIndex.HasValue)
+                selectId = TemplateSubreport.All(edited.layout).Single(d => d.Id == beforeSelection.Scope).Layout.Sections
+                    .SelectMany(s => s.Objects).Single(o => o.DatabasePictureIndex == pictureIndex).Id;
             var afterSelection = (beforeSelection.Scope, selectId, selectGroup);
             staged = edited.bytes;
             surface.ShowLayout(edited.layout, false, preserveSelection: true, selection: afterSelection);

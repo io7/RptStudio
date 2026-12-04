@@ -28,6 +28,44 @@ function Test-PlaceDatabasePicture([string]$template, [string]$rows) {
     $added = (Read-Report $file).Sections[$band].Objects | Where-Object Name -ceq 'DatabasePicture1'
     if ($added.Binding -cne 'supplier.logo' -or $added.Kind -cne 'BLOB field' -or $added.Bounds.Left -ne 9250 -or
         $added.Bounds.Width -ne 495 -or $added.Bounds.Height -ne 300) { throw 'The supplier picture did not reopen at its chosen position.' }
+    Test-CatalogPictureExport $file $rows 'red,green' 'green,red'
+    Close-Report $file
+    Write-Host 'Installed Visual Studio placed, undid, reopened and exported the supplier logo beside each product photo.'
+
+    $rebound = Join-Path $temp 'Catalog with rebound picture.rpt'
+    Copy-Item $template $rebound
+    $original = (Read-Report $template).Sections[$band].Objects | Where-Object Name -ceq 'image1'
+    Open-Report $rebound -Designer
+    (Editor-Control ('RptStudioObject' + $original.Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Select-GroupChoice 'RptStudioBinding' 'supplier.logo'
+    function Has-PictureSource([string]$source) {
+        $chosen = (Editor-Control 'RptStudioBinding').GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+        $chosen.Count -eq 1 -and $chosen[0].Current.Name -ceq $source
+    }
+    Wait-For { !$ide.ActiveDocument.Saved -and (Has-PictureSource 'supplier.logo') } 'rebind the existing picture' | Out-Null
+    $ide.ExecuteCommand('File.SaveSelectedItems')
+    Wait-For { $ide.ActiveDocument.Saved } 'save the picture field' | Out-Null
+    (Editor-Control 'RptStudioToolSelect').SetFocus()
+    $ide.ExecuteCommand('Edit.Undo')
+    Wait-For { !$ide.ActiveDocument.Saved -and (Has-PictureSource 'product.image') } 'undo the saved field change' | Out-Null
+    (Editor-Control 'RptStudioToolSelect').SetFocus()
+    $ide.ExecuteCommand('Edit.Redo')
+    Wait-For { $ide.ActiveDocument.Saved -and (Has-PictureSource 'supplier.logo') } 'redo the saved field change' | Out-Null
+    Close-Report $rebound
+    Open-Report $rebound -Designer
+    $pictures = @((Read-Report $rebound).Sections[$band].Objects | Where-Object Kind -ceq 'BLOB field')
+    if ($pictures.Count -ne 1 -or $pictures[0].Name -cne 'image1' -or $pictures[0].Binding -cne 'supplier.logo' -or
+        (ConvertTo-Json $pictures[0].Bounds -Compress) -cne (ConvertTo-Json $original.Bounds -Compress)) {
+        throw 'The original picture did not reopen with the supplier field at its original bounds.'
+    }
+    (Editor-Control ('RptStudioObject' + $pictures[0].Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Wait-For { Has-PictureSource 'supplier.logo' } 'reopen the supplier field in Properties' | Out-Null
+    Test-CatalogPictureExport $rebound $rows 'green,red' ''
+    Close-Report $rebound
+    Write-Host 'Installed Visual Studio rebound the original picture, undid and redid it, reopened it and exported both supplier logos.'
+}
+
+function Test-CatalogPictureExport([string]$file, [string]$rows, [string]$leftColors, [string]$rightColors) {
     Invoke-EditorButton 'RptStudioPrintPreview'
     Wait-For { (Editor-Control 'RptStudioPrintPosition').Current.Name -like 'Page 1 of *' } 'catalog preview' | Out-Null
     (Editor-Control 'RptStudioPrintData').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
@@ -45,7 +83,7 @@ function Test-PlaceDatabasePicture([string]$template, [string]$rows) {
         try {
             $bitmap = [Drawing.Bitmap]::new($stream)
             try {
-                foreach ($column in @(@(.089,'red,green'),@(.855,'green,red'))) {
+                foreach ($column in @(@(.089,$leftColors),@(.855,$rightColors))) {
                     $x = [int]($bitmap.Width * $column[0])
                     $colors = @()
                     $previous = -1
@@ -63,6 +101,4 @@ function Test-PlaceDatabasePicture([string]$template, [string]$rows) {
         } finally { $stream.Dispose() }
     }
     Invoke-EditorButton 'RptStudioPrintClose'
-    Close-Report $file
-    Write-Host 'Installed Visual Studio placed, undid, reopened and exported the supplier logo beside each product photo.'
 }

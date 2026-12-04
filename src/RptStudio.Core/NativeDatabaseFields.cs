@@ -25,6 +25,8 @@ internal sealed class NativeDatabaseFields
         .Select(source => new ReportFieldChoice(NativeDatabasePicture.FieldKind, source));
     internal Field ResolvePicture(string? source) => source != null && pictures.TryGetValue(source, out var picture)
         ? picture : throw new ArgumentException("Choose a database picture field from the current report.");
+    internal bool IsDeclaredPicture(NativeDatabasePicture picture) =>
+        pictures.TryGetValue(picture.Source, out var field) && field.Declaration == null && field.Slot == picture.Slot;
 
     private int countOffset, appendOffset;
     public string[] Sources => fields.Values.Select(f => f.Source).Order(StringComparer.OrdinalIgnoreCase).ToArray();

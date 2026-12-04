@@ -68,6 +68,7 @@ function activate(context) {
         insertSummary: msg => ['Add group summary', doc.insertSummary(msg.summary, doc.epoch)],
         deleteControl: msg => ['Delete control', doc.deleteControl(msg.id, msg.scope ?? '', doc.epoch)],
         setSubreportLink: msg => [(msg.link.action ?? 'Change') + ' subreport link', doc.setSubreportLink(msg.link, doc.epoch)],
+        setDatabasePictureField: msg => ['Change picture field', doc.setDatabasePictureField(msg.binding, doc.epoch)],
         setDrawingDestination: msg => ['Change drawing destination', doc.setDrawingDestination(msg.destination, doc.epoch)]
       };
       async function insertControl(control, epoch) {
@@ -111,7 +112,7 @@ function activate(context) {
             if (!change) { await web.postMessage({type:'insertResult',requestId:msg.requestId}); return; }
             const {selection} = change;
             events.fire({document:doc, label,
-              undo:async()=>{ await change.undo(); await show(doc); },
+              undo:async()=>{ await change.undo(); await show(doc, change.undoSelection); },
               redo:async()=>{ await change.redo(); await show(doc, selection); }});
             await show(doc, selection);
             await web.postMessage({type:'insertResult',requestId:msg.requestId});

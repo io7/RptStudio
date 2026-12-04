@@ -28,6 +28,7 @@ internal sealed class ControlRecord
     public TextRecord? Label { get; init; }
     public int? Embedding { get; init; }
     internal NativeDatabasePicture? DatabasePicture { get; init; }
+    internal int? DatabasePictureIndex { get; init; }
     public ChartDefinition? Chart { get; init; }
     public List<FontRecord> Fonts { get; } = [];
     public ReportFont? UniformFont => Fonts.Count > 0 && Fonts.All(f => f.Format == Fonts[0].Format) ? Fonts[0].Format : null;
@@ -67,6 +68,7 @@ internal sealed class ControlRecord
         bool section = false;
         int sectionIndex = -1;
         int nextOlap = 0;
+        int pictureIndex = 0;
         string? grid = null;
         for (int i = 0; i + 1 < chunks.Count; i++)
         {
@@ -141,6 +143,8 @@ internal sealed class ControlRecord
                 header = header, placement = new(place.StreamOffset + 8, 190), Start = i, End = end,
                 GridId = cell ? grid : null, Reference = binding,
                 DatabasePicture = wrapper.Tag == 177 ? NativeDatabasePicture.Read(wrapper) : null,
+                // Field declarations can shift record IDs. The placement order survives a rebind.
+                DatabasePictureIndex = wrapper.Tag == 177 ? pictureIndex++ : null,
                 Subdocument = kind == "Subreport" && inner.Data.Length >= afterHeader + 4 ? inner.ReadInt32BE(afterHeader) : null,
                 Label = kind is "Text" or "Field heading" ? TextRecord.SingleRun(bytes, chunks, i, end, id) : title,
                 Embedding = kind == "Picture" && Child(189) is { Data.Length: >= 4 } embedding ? embedding.ReadInt32BE(0) : null,

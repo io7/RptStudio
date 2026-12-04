@@ -38,6 +38,7 @@
     deleteControl(id, scope) { return insert({type:'deleteControl', id, scope}); },
     setDrawingDestination(destination) { return insert({type:'setDrawingDestination', destination}); },
     setSubreportLink(link) { return insert({type:'setSubreportLink', link}); },
+    setDatabasePictureField(binding) { return insert({type:'setDatabasePictureField', binding}); },
     row(scope, data) {
       const requestId = ++next;
       return new Promise((resolve,reject) => {

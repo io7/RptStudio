@@ -13,6 +13,8 @@ namespace RptStudio.VisualStudio;
 
 internal sealed partial class TemplateView
 {
+    private readonly Action<TemplatePictureBinding> setPictureBinding;
+    private readonly Label pictureFieldLabel = new() { Content = "_Picture field" };
     private readonly StackPanel previewPanel = new() { Visibility = Visibility.Collapsed };
     private readonly ComboBox previewMeasures = new() { HorizontalAlignment = HorizontalAlignment.Left };
     private readonly StackPanel measurePanel = new();
@@ -37,10 +39,26 @@ internal sealed partial class TemplateView
             var target = documents.Items.Cast<TemplateSubreport>().FirstOrDefault(d => d.Id == selected?.SubreportId);
             if (target != null) documents.SelectedItem = target;
         };
-        AutomationProperties.SetName(bindings, "Database field");
+        pictureFieldLabel.Target = bindings;
+        inspector.Children.Add(pictureFieldLabel);
+        AutomationProperties.SetAutomationId(bindings, "RptStudioBinding");
         bindings.SelectionChanged += (_, _) =>
         {
-            if (updating || readOnly || selected is not { BindingType: not null } obj || bindings.SelectedItem is not string source) return;
+            if (updating || readOnly || selected is not { } obj || bindings.SelectedItem is not string source) return;
+            if (obj.DatabasePictureIndex is int index)
+            {
+                if (showingPreview || string.Equals(source, obj.Binding, StringComparison.OrdinalIgnoreCase)) return;
+                setPictureBinding(new TemplatePictureBinding { Scope = Selection.Scope, PictureIndex = index, Source = source });
+                // A declined edit or a writer error leaves the previous source selected.
+                if (ReferenceEquals(selected, obj))
+                {
+                    updating = true;
+                    bindings.SelectedItem = obj.Binding;
+                    updating = false;
+                }
+                return;
+            }
+            if (obj.BindingType == null) return;
             if (source == (edits.Bindings.TryGetValue(obj.Id, out var value) ? value : obj.Binding)) return;
             bool dirty = IsDirty;
             if (!dirty && source != obj.Binding && !canEdit()) { Select(obj); return; }
@@ -177,11 +195,20 @@ internal sealed partial class TemplateView
             previewMeasures.ItemsSource = choiceAvailable ? grid!.Measures.Select(m => m.Label).Concat(new[] { "All summaries" }).ToArray() : null;
             previewMeasures.SelectedIndex = choiceAvailable ? 0 : -1;
         }
-        bindings.Visibility = obj?.BindingType != null ? Visibility.Visible : Visibility.Collapsed;
-        bindings.IsEnabled = !readOnly;
+        bool picture = obj?.DatabasePictureIndex != null;
+        pictureFieldLabel.Visibility = picture ? Visibility.Visible : Visibility.Collapsed;
+        bindings.Visibility = picture || obj?.BindingType != null ? Visibility.Visible : Visibility.Collapsed;
+        bindings.IsEnabled = !readOnly && (!picture || !showingPreview);
+        AutomationProperties.SetName(bindings, picture ? "Picture field" : "Database field");
         deleteControlButton.Visibility = obj?.CanDelete == true ? Visibility.Visible : Visibility.Collapsed;
         deleteControlButton.IsEnabled = !readOnly && !showingPreview && obj?.CanDelete == true;
-        if (obj?.BindingType != null)
+        if (picture)
+        {
+            var fields = current.ReportFields.Where(f => f.Kind == "Database picture").Select(f => f.Source).ToArray();
+            bindings.ItemsSource = fields;
+            bindings.SelectedItem = fields.FirstOrDefault(s => string.Equals(s, obj!.Binding, StringComparison.OrdinalIgnoreCase));
+        }
+        else if (obj?.BindingType != null)
         {
             bindings.ItemsSource = current.Bindings.Where(b => b.Type == obj.BindingType).Select(b => b.Source).OrderBy(s => s).ToArray();
             bindings.SelectedItem = edits.Bindings.TryGetValue(obj.Id, out var source) ? source : obj.Binding;
