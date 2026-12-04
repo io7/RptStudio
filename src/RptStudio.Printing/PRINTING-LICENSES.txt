@@ -3,6 +3,10 @@ Print preview dependencies
 Native report parsing, conversion, PDF generation and page display use the following packages.
 For each license or notice below, the listed distributions share the attached text.
 
+Microsoft.Data.Sqlite and Microsoft.Data.Sqlite.Core 10.0.15 | MIT | © Microsoft Corporation. All rights reserved. | https://github.com/dotnet/efcore
+SQLitePCLRaw.bundle_e_sqlite3, core, lib.e_sqlite3 and provider.e_sqlite3 2.1.13 | Apache-2.0 | Copyright 2014-2024 SourceGear, LLC | https://github.com/ericsink/SQLitePCL.raw
+The SQLite database engine is in the public domain. https://sqlite.org/copyright.html
+
 HarfBuzzSharp/8.3.1.5  |  MIT  |  © Microsoft Corporation. All rights reserved.  |  https://go.microsoft.com/fwlink/?linkid=868515
 HarfBuzzSharp.NativeAssets.Linux/8.3.1.5  |  MIT  |  © Microsoft Corporation. All rights reserved.  |  https://go.microsoft.com/fwlink/?linkid=868515
 HarfBuzzSharp.NativeAssets.macOS/8.3.1.5  |  MIT  |  © Microsoft Corporation. All rights reserved.  |  https://go.microsoft.com/fwlink/?linkid=868515

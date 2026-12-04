@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System;
 using System.IO;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
@@ -12,11 +13,14 @@ using Microsoft.Win32;
 
 namespace RptStudio.VisualStudio;
 
+internal delegate Task<PrintSnapshot> RenderPreview(string data, Dictionary<string, PrintInterval[]> ranges,
+    string? sqlitePath, CancellationToken token);
+
 internal sealed partial class PrintPreviewView : DockPanel
 {
-    private readonly Func<string, Dictionary<string, PrintInterval[]>, Task<PrintSnapshot>> render;
+    private readonly RenderPreview render;
     private readonly string reportPath;
-    private readonly Button previous, next, save, back, apply, load;
+    private readonly Button previous, next, save, back, apply, load, sqlite, cancel;
     private readonly TextBox input = new() { Text = "[]", AcceptsReturn = true, MinLines = 2, MaxLines = 5,
         MaxLength = 8 * 1024 * 1024, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     private readonly TextBlock position = new() { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6) };
@@ -31,8 +35,9 @@ internal sealed partial class PrintPreviewView : DockPanel
     private byte[]? pdf;
     private int page, pages, revision;
     private bool busy;
+    private CancellationTokenSource? refresh;
 
-    public PrintPreviewView(Func<string, Dictionary<string, PrintInterval[]>, Task<PrintSnapshot>> render, string reportPath, Action close)
+    public PrintPreviewView(RenderPreview render, string reportPath, Action close)
     {
         this.render = render;
         this.reportPath = reportPath;
@@ -51,6 +56,9 @@ internal sealed partial class PrintPreviewView : DockPanel
         var actions = new WrapPanel();
         load = AddButton(actions, "Open JSON…", "RptStudioPrintLoad", LoadJson);
         apply = AddButton(actions, "Apply data", "RptStudioPrintApply", () => _ = RenderAsync());
+        sqlite = AddButton(actions, "Refresh from SQLite…", "RptStudioPrintSqlite", ChooseSqlite);
+        cancel = AddButton(actions, "Cancel refresh", "RptStudioPrintCancel", CancelRefresh);
+        cancel.Visibility = Visibility.Collapsed;
         data.Children.Add(actions);
         tablePanel.Content = tables;
         AutomationProperties.SetAutomationId(tablePanel, "RptStudioPrintTablesPanel");
@@ -84,27 +92,54 @@ internal sealed partial class PrintPreviewView : DockPanel
     }
 
     public void Open() { back.Focus(); _ = RenderAsync(); }
-    public void Close() { revision++; pdf = null; }
+    public void Close() { revision++; refresh?.Cancel(); pdf = null; }
 
-    private async Task RenderAsync()
+    private async Task RenderAsync(string? sqlitePath = null)
     {
         int version = ++revision;
-        pdf = null; image.Source = null; pageText.Clear(); page = pages = 0;
-        position.Text = "Preparing preview…"; message.Text = "";
+        using var operation = new CancellationTokenSource();
+        refresh = operation;
+        if (page == 0) position.Text = "Preparing preview…";
+        cancel.Visibility = sqlitePath == null ? Visibility.Collapsed : Visibility.Visible;
         SetBusy(true);
         try
         {
-            var result = await render(input.Text, EditedRanges());
+            var result = await render(input.Text, EditedRanges(), sqlitePath, operation.Token);
             if (version != revision) return;
+            byte[] candidate = Convert.FromBase64String(result.Pdf);
+            var first = await EngineClient.PrintPageAsync(candidate, 1, operation.Token);
+            if (version != revision) return;
+            DisplayPage(first);
+            pdf = candidate;
+            if (result.RefreshedData != null) input.Text = result.RefreshedData;
             ShowRanges(result.Ranges);
             tables.Text = result.TableGuide;
             tablePanel.Visibility = tables.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-            pdf = Convert.FromBase64String(result.Pdf);
             message.Text = string.Join("\n", result.Warnings);
-            await ShowPageAsync(1);
         }
-        catch (Exception ex) { if (version == revision) { position.Text = ""; message.Text = ex.Message; } }
-        finally { if (version == revision) SetBusy(false); }
+        catch (Exception ex) { if (version == revision) { if (page == 0) position.Text = ""; message.Text = ex.Message; } }
+        finally
+        {
+            if (ReferenceEquals(refresh, operation)) refresh = null;
+            if (version == revision) { cancel.Visibility = Visibility.Collapsed; SetBusy(false); }
+        }
+    }
+
+    private void ChooseSqlite()
+    {
+        var picker = new OpenFileDialog { Title = "Refresh from SQLite", Filter = "SQLite databases (*.sqlite;*.sqlite3;*.db)|*.sqlite;*.sqlite3;*.db",
+            InitialDirectory = Path.GetDirectoryName(reportPath) };
+        if (picker.ShowDialog() == true) _ = RenderAsync(picker.FileName);
+    }
+
+    private void CancelRefresh()
+    {
+        revision++;
+        refresh?.Cancel();
+        cancel.Visibility = Visibility.Collapsed;
+        if (page == 0) position.Text = "";
+        message.Text = "Refresh cancelled.";
+        SetBusy(false);
     }
 
     private async Task ShowPageAsync(int number)
@@ -116,17 +151,22 @@ internal sealed partial class PrintPreviewView : DockPanel
         {
             var result = await EngineClient.PrintPageAsync(pdf, number);
             if (version != revision) return;
-            using var bytes = new MemoryStream(Convert.FromBase64String(result.Image));
-            var bitmap = new BitmapImage();
-            bitmap.BeginInit(); bitmap.CacheOption = BitmapCacheOption.OnLoad; bitmap.StreamSource = bytes; bitmap.EndInit(); bitmap.Freeze();
-            image.Source = bitmap; pageText.Text = result.Text;
-            page = result.Number; pages = result.Count;
-            position.Text = $"Page {page} of {pages}";
-            AutomationProperties.SetName(image, position.Text);
-            scroll.ScrollToTop();
+            DisplayPage(result);
         }
         catch (Exception ex) { if (version == revision) { position.Text = page == 0 ? "" : $"Page {page} of {pages}"; message.Text = ex.Message; } }
         finally { if (version == revision) SetBusy(false); }
+    }
+
+    private void DisplayPage(PrintPage result)
+    {
+        using var bytes = new MemoryStream(Convert.FromBase64String(result.Image));
+        var bitmap = new BitmapImage();
+        bitmap.BeginInit(); bitmap.CacheOption = BitmapCacheOption.OnLoad; bitmap.StreamSource = bytes; bitmap.EndInit(); bitmap.Freeze();
+        image.Source = bitmap; pageText.Text = result.Text;
+        page = result.Number; pages = result.Count;
+        position.Text = $"Page {page} of {pages}";
+        AutomationProperties.SetName(image, position.Text);
+        scroll.ScrollToTop();
     }
 
     private void SetBusy(bool value)
@@ -136,7 +176,8 @@ internal sealed partial class PrintPreviewView : DockPanel
         previous.IsEnabled = !busy && page > 1;
         next.IsEnabled = !busy && page < pages;
         save.IsEnabled = !busy && page > 0;
-        apply.IsEnabled = load.IsEnabled = !busy;
+        apply.IsEnabled = load.IsEnabled = sqlite.IsEnabled = !busy;
+        input.IsReadOnly = cancel.Visibility == Visibility.Visible;
     }
 
     private void LoadJson()

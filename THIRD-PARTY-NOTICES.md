@@ -2,6 +2,8 @@
 
 Print preview uses [Majorsilence.Crystal.RptEngine 0.5.0](https://github.com/majorsilence/majorsilence.crystal/tree/v0.5.0), Majorsilence Reporting and [PdfPig.Rendering.Skia](https://github.com/BobLd/PdfPig.Rendering.Skia) for pagination, export and page display. Both editor packages include the [printing dependency licenses and notices](src/RptStudio.Printing/PRINTING-LICENSES.txt) as `Engine/PRINTING-LICENSES.txt`. These include the font notices from Majorsilence.Forms.Drawing.Common.
 
+The optional local database refresh uses Microsoft.Data.Sqlite 10.0.15 (MIT), SQLitePCLRaw 2.1.13 (Apache-2.0) and SQLite (public domain). The printing notices cover these components. RptStudio supplies the three fictional customer rows in `tests/fixtures/meridian/PreviewCustomers.sqlite`.
+
 The table join, in-memory print adapter and selection probe in `src/RptStudio.Printing` use code from the [upstream runtime and report engine at v0.5.0](https://github.com/majorsilence/majorsilence.crystal/tree/v0.5.0/src) under its MIT option. Copyright (c) 2026 Peter Gill.
 
 The report reader builds [Majorsilence.Crystal.Parser at 17e8f0b](https://github.com/majorsilence/majorsilence.crystal/commit/17e8f0bb98f06654532804305aec53a907063e76) from source with [Model 0.5.0](https://github.com/majorsilence/majorsilence.crystal/tree/v0.5.0). This revision reads the native sign position for negative currency amounts. RptStudio uses the MIT option of the upstream license. The Contents and QESession stream codecs follow the format documented in the upstream implementation. Copyright (c) 2026 Peter Gill.
