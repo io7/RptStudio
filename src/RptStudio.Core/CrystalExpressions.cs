@@ -3,7 +3,7 @@ using Majorsilence.Crystal.Converter.Formula;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Fields;
 
-namespace RptStudio.Printing;
+namespace RptStudio.Core;
 
 internal static class CrystalExpressions
 {
@@ -13,20 +13,22 @@ internal static class CrystalExpressions
 
     // A group used by a child placement may read a parent parameter. Only evaluate
     // arithmetic whose entire syntax tree can use this row's database values alone.
-    internal static bool IsNumericRecordGroup(FormulaField formula)
+    internal static bool IsNumericRecordGroup(FormulaField formula, IEnumerable<string>? dependencies = null)
     {
         if (formula.Syntax != FormulaSyntax.Crystal || formula.DefaultValuesForNulls || formula.FormulaText.Length > 4096 ||
             formula.ResultType is not ("Int16" or "Int32" or "Int64" or "Float32" or "Float64" or "Currency" or "Decimal"))
             return false;
         var tree = Parse(formula.FormulaText);
-        return tree.Root != null && !tree.HasErrors() && IsRecordExpression(tree.Root, 0);
+        var used = dependencies == null ? null : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        return tree.Root != null && !tree.HasErrors() && IsRecordExpression(tree.Root, 0, used)
+            && (used == null || used.SetEquals(dependencies!));
     }
 
-    private static bool IsRecordExpression(ParseTreeNode node, int depth)
+    private static bool IsRecordExpression(ParseTreeNode node, int depth, HashSet<string>? fields)
     {
         if (depth > 48) return false;
         var children = node.ChildNodes;
-        bool IsOperand(ParseTreeNode child) => IsRecordExpression(child, depth + 1);
+        bool IsOperand(ParseTreeNode child) => IsRecordExpression(child, depth + 1, fields);
         switch (node.Term.Name)
         {
             case CrystalFormulaGrammar.StmtListRule:
@@ -46,7 +48,9 @@ internal static class CrystalExpressions
                     children[1].ChildNodes.All(IsOperand);
             case CrystalFormulaGrammar.FieldRefTerm:
                 var name = node.Token.Text.AsSpan(1, node.Token.Text.Length - 2).Trim();
-                return name.Length > 0 && name[0] is not ('@' or '?' or '#' or '%');
+                if (name.Length == 0 || name[0] is '@' or '?' or '#' or '%') return false;
+                fields?.Add(name.ToString());
+                return true;
             default:
                 return node.Term.Name is CrystalFormulaGrammar.NumberTerm or CrystalFormulaGrammar.DateLitTerm
                     or CrystalFormulaGrammar.StringDqTerm or CrystalFormulaGrammar.StringSqTerm;

@@ -24,6 +24,7 @@ internal sealed class NativeFormula
     public required string Name { get; init; }
     public required string Text { get; init; }
     public required bool Basic { get; init; }
+    public bool HasNumberResult { get; private init; }
     public required IReadOnlyList<FormulaDependency> Dependencies { get; init; }
     private int dependenciesAt, textEnd, dialectAt = -1;
     private byte[] body = [];
@@ -50,7 +51,7 @@ internal sealed class NativeFormula
         var record = new TslvRecord { Tag = BodyTag, Data = body };
         var definition = record.ParseChildren().FirstOrDefault();
         if (definition is not { Tag: DefinitionTag } || definition.Data.Length != definitionSize ||
-            definition.ReadMutf8String(0, out _) is not { Length: > 0 } name) return null;
+            definition.ReadMutf8String(0, out int nameSize) is not { Length: > 0 } name) return null;
         int offset = HeaderSize + definitionSize, dependenciesAt = offset;
         if (body.Length - offset < 2) return null;
         int count = BinaryPrimitives.ReadUInt16BigEndian(body.AsSpan(offset));
@@ -78,6 +79,8 @@ internal sealed class NativeFormula
         int dialect = dialectAt >= 0 ? record.ReadOrdinal(ref offset) : 0;
         if (dialect is not (0 or 1)) return null;
         return new NativeFormula { Ordinal = ordinal, Wrapper = wrapper, Name = name.TrimStart('@'), Text = text, Basic = dialect == 1,
+            // The Number declaration stores type 6, width 8, empty description and byte length 8.
+            HasNumberResult = definition.Data.AsSpan(nameSize).SequenceEqual((ReadOnlySpan<byte>)[6, 0, 8, 0, 0, 0, 1, 0, 0, 0, 0, 8]),
             Dependencies = dependencies, dependenciesAt = dependenciesAt, textEnd = textEnd, dialectAt = dialectAt, body = body };
     }
 

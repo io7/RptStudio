@@ -7,6 +7,7 @@ const {testCanvas} = require('./authoring.cjs');
 const {testLinkedSubreport} = require('./linked-subreport.cjs');
 const {testSubreportNames} = require('./subreport-names.cjs');
 const {testPrinting,testLinkedPrinting,testRangePrinting} = require('./printing.cjs');
+const {testCreateFormulaGroup} = require('./create-formula-group.cjs');
 const {testFormulaGroup} = require('./formula-group.cjs');
 const {testInsertGroup} = require('./insert-group.cjs');
 const {testReportFields} = require('./report-fields.cjs');
@@ -30,7 +31,7 @@ const fixtures = ['RangeCustomers.rpt','RangeCustomers.json','PrintPreview.json'
   'meridian/TransitTime.rpt','meridian/TransitShipments.json','meridian/CustomerGroups.json','meridian/GroupDrawings.rpt',
   'meridian/EmbeddedGroupDrawings.rpt','meridian/EmbeddedGroupDrawings.json',
   'meridian/SuppressionDialects.rpt','meridian/SuppressionDialects.json',
-  'meridian/ConditionalFormatDialects.rpt','meridian/CarrierScorecard.json','meridian/CustomerStatement.rpt','meridian/StatementFields.json',
+  'meridian/ConditionalFormatDialects.rpt','meridian/CarrierScorecard.rpt','meridian/FormulaScorecards.json','meridian/CarrierScorecard.json','meridian/CustomerStatement.rpt','meridian/StatementFields.json',
   'meridian/InvoiceAging.rpt','meridian/AgingInvoices.json','meridian/PreviewCustomers.sqlite','meridian/SummaryCustomers.json']
   .map(name=>path.resolve(__dirname, '../../../tests/fixtures',name));
 const families = ['Bar', 'Line', 'Area', 'Pie', 'Doughnut', '3D riser', '3D surface', 'Scatter', 'Radar',
@@ -45,6 +46,7 @@ async function exercise(session) {
   await testSqlitePreview(session, workspace);
   await testSavedRows(session, workspace);
   await testSummaryFunctions(session, workspace);
+  await testCreateFormulaGroup(session,workspace);
   await testSubreportNames(session,path.join(workspace,'SubreportNames.rpt'),path.join(workspace,'LinkedSubreport.json'));
   await testEmbeddedGroupDrawings(session,path.join(workspace,'EmbeddedGroupDrawings.rpt'),path.join(workspace,'EmbeddedGroupDrawings.json'));
   await testSuppressionFormulas(session,path.join(workspace,'SuppressionDialects.rpt'),path.join(workspace,'SuppressionDialects.json'));

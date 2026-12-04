@@ -5,6 +5,7 @@ using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Fields;
 using Majorsilence.Crystal.Model.Objects;
 using Majorsilence.Crystal.Runtime;
+using RptStudio.Core;
 
 namespace RptStudio.Printing;
 

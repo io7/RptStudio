@@ -100,7 +100,7 @@ To add a control, choose **Text**, **Line**, **Box** or **Field** on the report 
 | Lines and boxes | Change the stored position and size in twips (1,440 per inch). For a shape spanning sections, the designer draws the whole shape and allows horizontal changes while preserving its endpoints in both sections. |
 | Cross-tabs | Inspect row groups, column groups, summaries and individual cells. Edit static cell captions, grid lines and grand-total settings. |
 | Embedded subreports | Select a placement and choose **Open subreport**, or use the report selector. Edit the embedded design and save the parent file. The inspector lists parent-field links. |
-| Groups | Create and nest groups on supported text or numeric database fields, optionally with a numeric sum. Change an existing ordinary group's sort order, including inside a subreport. The inspector shows the stored order for formula-driven, ranked, specified and original-order groups. |
+| Groups | Create and nest groups on supported database fields or existing numeric Crystal formulas that use record-time database values. Optionally add a numeric sum. Change an existing ordinary group's sort order, including inside a subreport. The inspector shows the stored order for formula-driven, ranked, specified and original-order groups. |
 | Pictures, OLE objects and BLOB fields | Move and resize the placement. The designer displays a stored BMP, GIF, JPEG or PNG presentation and shows a BLOB field's binding. |
 | Charts | Inspect the saved chart family, subtype and axis labels. Change the chart title and placement. The template canvas shows the title. |
 | Geographic maps | Inspect the geographic field, edit the title and move or resize the map frame. |
