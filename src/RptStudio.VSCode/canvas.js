@@ -215,17 +215,18 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
     const bindingKind = kind === 'Field' ? picker.selectedOptions[0]?.dataset.kind : undefined;
     if (kind === 'Field' && !binding) return;
     const names = new Set(layout.sections.flatMap(s => s.objects.map(o => o.name.toLowerCase())));
+    const pictureField = bindingKind === 'Database picture', prefix = pictureField ? 'DatabasePicture' : kind;
     let i = 1;
-    while (names.has((kind + i).toLowerCase())) i++;
+    while (names.has((prefix + i).toLowerCase())) i++;
     const left = Math.max(0, Math.min(32767, Math.round(x * 15)));
     const top = Math.max(0, Math.min(32767, Math.round(y * 15)));
     const width = kind === 'Subreport' ? Math.max(1, Math.min(65535, layout.widthTwips - left))
       : kind === 'Picture' ? 0 : drawing ? 720 : 1440;
-    const height = kind === 'Subreport' ? 600 : kind === 'Picture' ? 0 : drawing ? (kind === 'Line' ? 0 : 360) : 240;
+    const height = kind === 'Subreport' ? 600 : kind === 'Picture' ? 0 : pictureField ? 1440 : drawing ? (kind === 'Line' ? 0 : 360) : 240;
     const blank = kind === 'Subreport' && subreportSource.value === 'blank';
     const reportName = blank ? subreportName.value.trim() || undefined : undefined;
     choose('Select');
-    insert({scope, section:index, kind, name:kind + i, binding, bindingKind, createSubreport:blank || undefined, reportName,
+    insert({scope, section:index, kind, name:prefix + i, binding, bindingKind, createSubreport:blank || undefined, reportName,
       bounds:{left, top, width, height}});
   }
 

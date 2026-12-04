@@ -163,6 +163,12 @@ public sealed class ReportDocument
             });
         }
         if (request.Image != null) throw new ArgumentException("Only a picture placement takes an image.");
+        if (request.Kind == "Field" && request.BindingKind == NativeDatabasePicture.FieldKind)
+        {
+            if (request.Text != null) throw new ArgumentException("A database picture takes a field and a placement.");
+            var field = part.DatabaseFields.ResolvePicture(request.Binding);
+            return WriteContents(part, storage => section.InsertDatabasePicture(part, request, field, NativeDatabasePicture.UnusedCache(part, storage)));
+        }
         return WriteContents(part, section.Insert(part, request));
     }
 

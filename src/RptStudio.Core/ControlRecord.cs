@@ -27,6 +27,7 @@ internal sealed class ControlRecord
     public int? Subdocument { get; init; }
     public TextRecord? Label { get; init; }
     public int? Embedding { get; init; }
+    internal NativeDatabasePicture? DatabasePicture { get; init; }
     public ChartDefinition? Chart { get; init; }
     public List<FontRecord> Fonts { get; } = [];
     public ReportFont? UniformFont => Fonts.Count > 0 && Fonts.All(f => f.Format == Fonts[0].Format) ? Fonts[0].Format : null;
@@ -139,6 +140,7 @@ internal sealed class ControlRecord
                     Math.Abs(width), Math.Abs(height)), signedWidth = width, signedHeight = height,
                 header = header, placement = new(place.StreamOffset + 8, 190), Start = i, End = end,
                 GridId = cell ? grid : null, Reference = binding,
+                DatabasePicture = wrapper.Tag == 177 ? NativeDatabasePicture.Read(wrapper) : null,
                 Subdocument = kind == "Subreport" && inner.Data.Length >= afterHeader + 4 ? inner.ReadInt32BE(afterHeader) : null,
                 Label = kind is "Text" or "Field heading" ? TextRecord.SingleRun(bytes, chunks, i, end, id) : title,
                 Embedding = kind == "Picture" && Child(189) is { Data.Length: >= 4 } embedding ? embedding.ReadInt32BE(0) : null,

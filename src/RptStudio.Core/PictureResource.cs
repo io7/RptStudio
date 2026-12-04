@@ -7,15 +7,16 @@ namespace RptStudio.Core;
 
 public sealed record PictureResource(string? DataUrl, bool IsOle)
 {
-    private (int Width, int Height, int DpiX, int DpiY)? Size { get; init; }
+    internal (int Width, int Height, int DpiX, int DpiY)? Size { get; init; }
 
     internal bool IsStaticBitmap => Size.HasValue;
 
-    // Tag 9 contains the scale of an uncropped static picture in thousandths of natural size.
-    // Match each saved axis against its original bitmap before updating its scale.
-    internal void Resize(byte[] payload, TslvRecord record, ObjectBounds before, ObjectBounds after)
+    // Tag 9 contains the scale of an uncropped picture in thousandths of natural size.
+    // Match each saved axis against its saved natural size before updating its scale.
+    internal static void Resize(byte[] payload, TslvRecord record, ObjectBounds before, ObjectBounds after,
+        (int Width, int Height, int DpiX, int DpiY) size)
     {
-        if (Size is not { } size || record.Schema != 0x0700 || record.Data.Length != 32 ||
+        if (record.Schema != 0x0700 || record.Data.Length != 32 ||
             payload[record.StreamOffset] != 0xf8 || record.Data.AsSpan(0, 8).ContainsAnyExcept((byte)0) ||
             record.Data.AsSpan(16).ContainsAnyExcept((byte)0)) return;
         Update(8, before.Width, after.Width, size.Width, size.DpiX);

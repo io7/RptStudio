@@ -20,6 +20,12 @@ internal sealed class NativeDatabaseFields
     public IEnumerable<Field> Declared => fields.Values.Where(f => f.NativeType != null);
 
     private readonly Dictionary<string, Field> fields = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Field> pictures = new(StringComparer.OrdinalIgnoreCase);
+    internal IEnumerable<ReportFieldChoice> Pictures => pictures.Keys.Order(StringComparer.OrdinalIgnoreCase)
+        .Select(source => new ReportFieldChoice(NativeDatabasePicture.FieldKind, source));
+    internal Field ResolvePicture(string? source) => source != null && pictures.TryGetValue(source, out var picture)
+        ? picture : throw new ArgumentException("Choose a database picture field from the current report.");
+
     private int countOffset, appendOffset;
     public string[] Sources => fields.Values.Select(f => f.Source).Order(StringComparer.OrdinalIgnoreCase).ToArray();
 
@@ -56,7 +62,9 @@ internal sealed class NativeDatabaseFields
         var slots = pool.ToLookup(d => d.Id);
         var placements = controls.Where(c => c.BindingTailAt >= 0)
             .Select(c => (Source: c.Reference!, Slot: PlacedSlot(records[c.Start].Data)))
-            .Where(p => p.Slot >= 0).ToArray();
+            .Where(p => p.Slot >= 0)
+            .Concat(controls.Select(c => c.DatabasePicture).OfType<NativeDatabasePicture>()
+                .Where(p => p.Slot < pool.Count && pool[p.Slot].Storage.Type == 14).Select(p => (p.Source, p.Slot))).ToArray();
         var placed = placements.ToLookup(p => p.Slot, p => p.Source);
         var placedSlots = placements.ToLookup(p => p.Source, p => p.Slot, StringComparer.OrdinalIgnoreCase);
         var candidates = new List<Field>();
@@ -64,13 +72,14 @@ internal sealed class NativeDatabaseFields
         for (int i = 0; i < pool.Count; i++)
         {
             var d = pool[i];
-            if (d.Name.Length == 0 || !d.Storage.Scalar || slots[d.Id].Count() != 1) continue;
+            bool picture = d.Storage.Type == 14;
+            if (d.Name.Length == 0 || !(d.Storage.Scalar || picture && d.Suffix >= 0) || slots[d.Id].Count() != 1) continue;
             string? source;
             if (byId.Contains(d.Id))
             {
                 if (byId[d.Id].Count() != 1) continue;
                 var column = byId[d.Id].First();
-                if (!SameName(d.Name, column.Name) || !Valid(column) || bySource[column.Source].Count() != 1) continue;
+                if ((column.Type == 14) != picture || !SameName(d.Name, column.Name) || !Valid(column) || bySource[column.Source].Count() != 1) continue;
                 source = column.Source;
                 if (placed[i].Any(name => !SameName(name, source)) || placedSlots[source].Any(slot => slot != i)) continue;
                 storage.Add((column, d.Storage));
@@ -97,17 +106,28 @@ internal sealed class NativeDatabaseFields
             {
                 if (slots.Contains(column.Id) || placedSlots.Contains(column.Source) || !Valid(column) || byId[column.Id].Count() != 1 || bySource[column.Source].Count() != 1) continue;
                 var matching = types[(column.Type, column.Length)].Distinct().Take(2).ToArray();
-                var descriptor = matching.Length == 1 ? matching[0] : wideStrings ? WideString(column) : null;
+                var descriptor = matching.Length switch
+                {
+                    1 => matching[0],
+                    0 when column is { Type: 14, Length: -1 } => new StorageType(14, 255, -1),
+                    0 when wideStrings => WideString(column),
+                    _ => null
+                };
                 if (descriptor == null) continue;
                 candidates.Add(new(column.Source, count, new(column, descriptor, suffixes[0])));
             }
         }
         foreach (var group in candidates.GroupBy(f => f.Source, StringComparer.OrdinalIgnoreCase))
-            if (group.Count() == 1) catalog.fields.Add(group.Key, group.First());
+        {
+            if (group.Count() != 1) continue;
+            var field = group.First();
+            var target = (field.NativeType ?? field.Declaration?.Type)?.Type == 14 ? catalog.pictures : catalog.fields;
+            target.Add(group.Key, field);
+        }
         return catalog;
     }
 
-    private static bool Valid(SchemaColumn column) => column.Id >= 0 && column.Type is (>= 0 and <= 11) or 15 or 16
+    private static bool Valid(SchemaColumn column) => column.Id >= 0 && column.Type is (>= 0 and <= 11) or 14 or 15 or 16
         && column.Name.Length > 0 && column.Table.Length > 0 && TextRecord.IsSupported(column.Source);
 
     private static StorageType? WideString(SchemaColumn column) =>

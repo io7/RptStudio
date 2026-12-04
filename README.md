@@ -10,7 +10,7 @@ Install the .NET 10 runtime on the machine running VS Code's extension host. Dow
 
 To start a report, choose **RptStudio: New Blank Report** in the Command Palette and enter a new `.rpt` filename. The designer opens the report header, page header, details, report footer and page footer. Choose **Text** and click a section to place your first label.
 
-Open a local `.rpt` file or select **Reopen Editor With… → RptStudio Report Designer**. The extension uses the same designer as the browser and runs the report engine locally over standard input and output. Save, Save As, undo, redo, revert and unsaved-document recovery use VS Code’s document commands. The controls toolbar places text, lines, boxes and scalar database fields in writable sections. Drag a control to move it, or right-click to open its properties.
+Open a local `.rpt` file or select **Reopen Editor With… → RptStudio Report Designer**. The extension uses the same designer as the browser and runs the report engine locally over standard input and output. Save, Save As, undo, redo, revert and unsaved-document recovery use VS Code’s document commands. The controls toolbar places text, lines, boxes and database fields in writable sections. Drag a control to move it, or right-click to open its properties.
 
 To build the VS Code package from source, run `npm ci` and `npm run package` in `src/RptStudio.VSCode`.
 
@@ -79,6 +79,8 @@ Crystal gives the combined header or footer one **Hide (Drill-Down OK)** setting
 
 Choose **Picture**, click the report section where it belongs and select a PNG, JPEG or BMP. The picker accepts single-frame images up to 4 MiB and 2,097,152 pixels. The report embeds a 96-DPI bitmap. A JPEG keeps its stored orientation and transparent areas print on white. Reopen the report in either editor and move or resize the picture in its properties.
 
+To print a picture from each database row, select **Field**, choose a source under **Database picture** and place it in a section. In the sample product catalog, select `supplier.logo` and open `tests/fixtures/LinkedProducts.json` in print preview. Each product prints with its supplier’s logo.
+
 Select a supported line or box and open its **Drawing style** properties. Choose a line pattern, enter its width in twips (20 twips = 1 point) and set its color. A box also has a fill color. Clear the fill field to make the box transparent. Choose **Apply drawing style** and save the report. You can reopen the native copy in the other editor. The style editor is available for stored line and uniform box border records.
 
 In Visual Studio or VS Code, select an upright line or box with an editable endpoint. Choose the **End section**, enter an **End offset (twips)** measured from the top of that section and choose **Apply drawing destination**. The destination can be the starting section or any section printed after it. Undo restores the previous destination.
@@ -125,7 +127,7 @@ To add a control, choose **Text**, **Line**, **Box** or **Field** on the report 
 | Cross-tabs | Inspect row groups, column groups, summaries and individual cells. Edit static cell captions, grid lines and grand-total settings. |
 | Embedded subreports | Create or import an embedded report, open it from a placement and save the parent file. Inspect the placement’s links or change the parent column on a supported database-field link. |
 | Groups | Create and nest groups on supported database fields or existing numeric Crystal formulas that use record-time database values. Choose daily, weekly, biweekly, semimonthly, monthly, quarterly, semiannual or annual groups on date and date-time fields. Optionally add a numeric sum. Change an existing ordinary group's sort order, including inside a subreport. The inspector shows the stored order for formula-driven, ranked, specified and original-order groups. |
-| Pictures, OLE objects and BLOB fields | Insert a PNG, JPEG or BMP as a native static picture in a main report or subreport. Move and resize the placement. The designer displays a stored BMP, GIF, JPEG or PNG presentation and shows a BLOB field's binding. Print the picture for each row from SQLite or JSON. |
+| Pictures, OLE objects and BLOB fields | Insert a PNG, JPEG or BMP as a native static picture in a main report or subreport. Move and resize the placement. The designer displays a stored BMP, GIF, JPEG or PNG presentation and shows a BLOB field's binding. Place an image field from the report’s database schema. Print each row’s picture from SQLite or JSON. |
 | Charts | Inspect the saved chart family, subtype and axis labels. Change the chart title and placement. The template canvas shows the title. |
 | Geographic maps | Inspect the geographic field, edit the title and move or resize the map frame. |
 

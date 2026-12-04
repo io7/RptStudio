@@ -4,6 +4,15 @@ const path = require('node:path');
 const {run} = require('../engine');
 const {until} = require('./desktop.cjs');
 
+async function exportPdf(dialog, picker, target) {
+  await dialog.getByRole('button',{name:'Save PDF…'}).click();
+  const input = picker.locator('input').first();
+  await until(async () => /\.pdf$/i.test(await input.inputValue()), 'Missing PDF filename');
+  await input.fill(target);
+  await input.press('Enter');
+  return until(() => fs.readFile(target), 'Missing exported PDF');
+}
+
 async function testPrinting({page, openFile, closeFile, saveFile}, original, input) {
   const dir = path.dirname(original), file = path.join(dir, 'Print gallery.rpt');
   const initial = await fs.readFile(original);
@@ -145,4 +154,4 @@ async function testRangePrinting({openFile,closeFile,saveFile}, original, input)
   await closeFile(file);
   console.log('Verified saved and edited parameter bounds, reset and native save/reopen in installed VS Code.');
 }
-module.exports = {testPrinting,testLinkedPrinting,testRangePrinting};
+module.exports = {exportPdf, testPrinting,testLinkedPrinting,testRangePrinting};
