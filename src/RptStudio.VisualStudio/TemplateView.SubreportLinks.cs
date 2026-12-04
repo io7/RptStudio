@@ -27,6 +27,8 @@ internal sealed partial class TemplateView
             if (linkParameter.SelectedItem is not TemplateSubreportFieldLink link) return;
             linkSource.ItemsSource = current.SubreportLinkFields?.Where(f => f.Type == link.Type).Select(f => f.Source).ToArray();
             linkSource.SelectedItem = link.Source;
+            // Reopening the edited model can keep the same selected string without raising SelectionChanged.
+            applyLink.IsEnabled = false;
         };
         linkSource.SelectionChanged += (_, _) => applyLink.IsEnabled =
             linkParameter.SelectedItem is TemplateSubreportFieldLink link && linkSource.SelectedItem is string name && name != link.Source;

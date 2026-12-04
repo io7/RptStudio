@@ -92,7 +92,10 @@ function Test-LinkedSubreport([string]$template, [string]$dataFile, [switch]$Col
         Select-ReportObject $placement
         Wait-For {
             $selectedSource = (Editor-Control 'RptStudioLinkSource').GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
-            $selectedSource.Count -eq 1 -and $selectedSource[0].Current.Name -ceq $expected -and !(Editor-Control 'RptStudioApplyLink').Current.IsEnabled
+            $actual = @($selectedSource | ForEach-Object { $_.Current.Name }) -join ', '
+            $enabled = (Editor-Control 'RptStudioApplyLink').Current.IsEnabled
+            if ($actual -cne $expected -or $enabled) { throw "Selected '$actual', Apply enabled: $enabled." }
+            return $true
         } "$expected on $($placement.Name)" | Out-Null
     }
     Assert-LinkSource $byName $name
