@@ -43,13 +43,21 @@ internal sealed class ControlRecord
     public bool SupportsGridOptions => gridStyle.HasValue && totalStyle.HasValue;
     private int signedWidth, signedHeight;
 
-    public static List<ControlRecord> Read(byte[] bytes, List<TslvRecord> chunks, string scope)
+    public static List<ControlRecord> Read(byte[] bytes, List<TslvRecord> chunks, string scope, List<NativeOlapGrid>? olapGrids = null)
     {
+        olapGrids ??= NativeOlapGrid.Read(chunks);
         var result = new List<ControlRecord>();
         var ends = new Dictionary<int, int>();
         var nextEnds = new int[chunks.Count];
+        int previousOlap = olapGrids.Count - 1;
         for (int i = chunks.Count - 1; i >= 0; i--)
         {
+            if (previousOlap >= 0 && i == olapGrids[previousOlap].End - 1)
+            {
+                ends.Clear();
+                i = olapGrids[previousOlap--].Start;
+                continue;
+            }
             int tag = chunks[i].Tag;
             if (TslvRecord.IsSectionEnd(tag)) ends.Clear();
             nextEnds[i] = ends.GetValueOrDefault(tag + 1, -1);
@@ -57,9 +65,15 @@ internal sealed class ControlRecord
         }
         bool section = false;
         int sectionIndex = -1;
+        int nextOlap = 0;
         string? grid = null;
         for (int i = 0; i + 1 < chunks.Count; i++)
         {
+            if (nextOlap < olapGrids.Count && i == olapGrids[nextOlap].Start)
+            {
+                i = olapGrids[nextOlap++].End - 1;
+                continue;
+            }
             var wrapper = chunks[i];
             if (TslvRecord.IsSectionStart(wrapper.Tag)) { section = true; sectionIndex++; }
             if (TslvRecord.IsSectionEnd(wrapper.Tag)) { section = false; grid = null; }

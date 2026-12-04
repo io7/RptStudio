@@ -46,6 +46,8 @@ Open http://127.0.0.1:5188 in your browser. The editor opens the included custom
 
 Use **Open report…** to try your own file. **Layout preview** hides the design guides. Database fields appear as placeholders.
 
+Select an **OLAP grid** in the outline to inspect its row and column levels, filter dimensions, selected members and data cell definitions. You can edit nearby headings and save the native report. Print preview explains when a report needs cube values that RptStudio cannot display.
+
 ## Print preview and PDF export
 
 To open results stored in a report, choose **Print preview → Preview data → Use saved rows**. Both editors show the row count and print the complete saved main-report data offline. A missing or unreadable cache or a data-bound subreport leaves the previous preview available.

@@ -20,6 +20,8 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     public string? SubreportId { get; init; }
     public string? Detail { get; init; }
     public CrossTabDefinition? CrossTab { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public OlapGridDefinition? OlapGrid { get; init; }
     public ChartDefinition? Chart { get; init; }
     public string? PictureId { get; init; }
     public ReportFont? Font { get; init; }
@@ -83,6 +85,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
     public IReadOnlyDictionary<string, ReportFormula> Formulas { get; init; } = new Dictionary<string, ReportFormula>();
     internal IReadOnlySet<string> BasicConditions { get; init; } = new HashSet<string>();
     internal FormulaInputs? Inputs { get; init; }
+    internal bool HasOlapGrid => Sections.Any(s => s.Objects.Any(o => o.Kind == "OLAP grid")) ||
+        Subreports.Any(s => s.Layout.HasOlapGrid);
 
     internal static ReportLayout From(ReportDefinition report, ReportDefinitionPart part)
     {
@@ -243,6 +247,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
         }
 
         var positions = part.Controls.ToDictionary(c => c.Id, c => c.Start);
+        foreach (var grid in part.OlapGrids) positions.Add(grid.Id(part.Scope), grid.Start);
+        var cubes = part.OlapGrids.ToLookup(g => g.Section);
         LayoutObject[] SectionObjects(Section section)
         {
             int number = fileOrder[section];
@@ -253,6 +259,13 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             {
                 int next = items.FindIndex(o => positions.GetValueOrDefault(o.Id, -1) > control.Start);
                 items.Insert(next < 0 ? items.Count : next, Graphic(control));
+            }
+            foreach (var grid in cubes[number])
+            {
+                int next = items.FindIndex(o => positions.GetValueOrDefault(o.Id, -1) > grid.Start);
+                var item = Make(part, null, grid.Name, "OLAP grid", grid.Name, grid.Bounds, new ObjectFormat());
+                items.Insert(next < 0 ? items.Count : next,
+                    item with { Id = grid.Id(part.Scope), OlapGrid = grid.Definition, Detail = grid.Description });
             }
             return items.ToArray();
         }

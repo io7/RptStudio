@@ -1,0 +1,138 @@
+using Majorsilence.Crystal.Parser.Chunks;
+using RptStudio.Core;
+using RptStudio.Printing;
+using Xunit;
+using static RptStudio.Core.NativeControlWriter;
+using static RptStudio.Tests.NativeReportFixture;
+
+namespace RptStudio.Tests;
+
+public sealed class OlapGridTests
+{
+    // Fictional cube dimensions and data. No original SAP binary data is used in the fixture.
+    public static byte[] CreateSample()
+    {
+        byte[] file = ReportDocument.CreateBlank();
+        foreach (var (name, top) in new[] { ("Heading", 20), ("Cube", 480), ("Footnote", 1560) })
+            file = ReportDocument.Open(file).InsertControl(new("", 0, "Text", name, new(240, top, 2880, 240), name));
+        return ReplaceContents(file, "", encoded =>
+        {
+            byte[] payload = ContentsCodec.Decode(encoded);
+            var records = TslvReader.ReadAll(payload);
+            var cube = ControlRecord.Read(payload, records, "").Single(c => c.Name == "Cube");
+            byte[] name = Frame(158, [..Int32(2880), ..Int32(740), ..new byte[8], ..String("SalesCube")]);
+            byte[] levels = [
+                ..Axis(208, "Sales region", 2), ..Axis(212, "Fiscal year", 0), ..Axis(212, "Quarter", 1),
+                ..Frame(217, Frame(214, new byte[20])), ..Frame(218, []),
+                ..Frame(228, [..String("Scenario"), 6, 0, 1, 0, 0, ..String("[Scenario].[Budget]"), ..new byte[14]]),
+                ..Frame(326, name), ..Frame(333, [..String("Scenario"), 0, 1, 0, 2]),
+                ..Write(new("", 0, "Text", "InternalCaption", new(240, 100, 900, 160), "Budget only")),
+                ..Frame(327, [])];
+            byte[] grid = [..Frame(353, Frame(184, name)), ..Frame(190, [..UInt16(240), ..UInt16(480)]),
+                ..levels, ..Frame(354, [])];
+            int start = records[cube.Start].StreamOffset, end = records[cube.End + 1].StreamOffset;
+            return ContentsCodec.Encode([..payload.AsSpan(0, start), ..grid, ..payload.AsSpan(end)], encoded);
+        });
+
+        static byte[] Axis(int tag, string name, int slot) =>
+            [..Frame(tag, Frame(tag == 208 ? 204 : 205, Frame(203, [..new byte[27], ..String(name)]))),
+                ..Frame(221, [..String(name), 7, ..UInt16(slot)]), ..Frame(222, []), ..Frame(tag + 1, [])];
+    }
+
+    [Fact]
+    public void LayoutKeepsTheNativeCubeAndItsDimensionsAtTheOriginalPosition()
+    {
+        byte[] source = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "OlapGrid.rpt"));
+        Assert.Equal(Payload(CreateSample()), Payload(source));
+        var doc = ReportDocument.Open(source);
+        var objects = doc.Layout.Sections[0].Objects;
+        Assert.Equal(["Heading", "SalesCube", "Footnote"], objects.Select(o => o.Name));
+        var cube = objects[1];
+        Assert.Equal("OLAP grid", cube.Kind);
+        Assert.Equal(new(240, 480, 2880, 740), cube.Bounds);
+        Assert.Equal(["Sales region"], cube.OlapGrid!.Rows);
+        Assert.Equal(["Fiscal year", "Quarter"], cube.OlapGrid.Columns);
+        Assert.Equal([new OlapGridFilter("Scenario","[Scenario].[Budget]")], cube.OlapGrid.Filters);
+        Assert.Equal(1, cube.OlapGrid.DataCells);
+        Assert.False(cube.Editable || cube.CanSetBounds || cube.CanDelete);
+        Assert.Throws<ArgumentException>(() => doc.DeleteControl(cube.Id));
+        Assert.Throws<ArgumentException>(() => doc.SaveCopy(new Dictionary<string, string> { ["InternalCaption"] = "Changed" }));
+        Assert.Throws<ArgumentException>(() => doc.SaveDesign(new() { Bounds = { [cube.Id] = new(0, 0, 1, 1) } }));
+        Assert.Equal(source, doc.SaveDesign(new()));
+        byte[] saved = doc.SaveCopy(new Dictionary<string, string> { ["Heading"] = "Sales", ["Footnote"] = "End of review" });
+        Assert.Equal(GridBytes(source), GridBytes(saved));
+        Assert.Equal("End of review", ReportDocument.Open(saved).Layout.Sections[0].Objects[2].Text);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void IncompleteDimensionsKeepInteriorObjectsOutOfTheLayout(bool removeEnd)
+    {
+        var source = ReplaceContents(CreateSample(), "", encoded =>
+        {
+            var payload = ContentsCodec.Decode(encoded);
+            var records = TslvReader.ReadAll(payload);
+            var record = records.First(r => r.Tag == (removeEnd ? 354 : 221));
+            if (removeEnd) payload[record.StreamOffset + 1] = 0x7e;
+            else payload[record.StreamOffset + 8 + record.Data.Length - 3] ^= 1;
+            return ContentsCodec.Encode(payload, encoded);
+        });
+        var doc = ReportDocument.Open(source);
+        var objects = doc.Layout.Sections[0].Objects;
+        Assert.Null(objects.Single(o => o.Kind == "OLAP grid").OlapGrid);
+        Assert.DoesNotContain(objects, o => o.Name == "InternalCaption");
+        Assert.Equal(!removeEnd, objects.Any(o => o.Name == "Footnote"));
+        Assert.Equal(5, doc.Layout.Sections.Count);
+        Assert.Equal(source, doc.SaveDesign(new()));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnUnrecognizedOrRepeatedMemberKeepsTheDimensionWithoutAssigningAValue(bool duplicate)
+    {
+        var file = ReplaceContents(CreateSample(), "", encoded =>
+        {
+            var bytes = ContentsCodec.Decode(encoded);
+            var records = TslvReader.ReadAll(bytes);
+            int index = records.FindIndex(r => r.Tag == 228);
+            var r = records[index];
+            if (duplicate)
+            {
+                int next = records[index + 1].StreamOffset;
+                bytes = [..bytes.AsSpan(0, next), ..bytes.AsSpan(r.StreamOffset, next - r.StreamOffset), ..bytes.AsSpan(next)];
+            }
+            else
+            {
+                r.ReadMutf8String(0, out int size);
+                bytes[r.StreamOffset + 8 + size] ^= 1;
+            }
+            return ContentsCodec.Encode(bytes, encoded);
+        });
+        var cube = ReportDocument.Open(file).Layout.Sections[0].Objects.Single(o => o.Kind == "OLAP grid");
+        Assert.Equal(new OlapGridFilter("Scenario", null), Assert.Single(cube.OlapGrid!.Filters));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnUnrenderedMainOrChildGridExplainsWhyThereIsNoCompletePdf(bool child)
+    {
+        byte[] cube = CreateSample();
+        byte[] file = child ? ReplaceContents(ControlTests.Fixture(), "Subdocument 7", _ => StreamBytes(cube)) : cube;
+        var report = ReportDocument.Open(file);
+        var layout = child ? Assert.Single(report.Layout.Subreports).Layout : report.Layout;
+        Assert.Single(layout.Sections.SelectMany(s => s.Objects), o => o.OlapGrid != null);
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => PrintedReport.RenderAsync(file, default));
+        Assert.Contains("OLAP grid", error.Message);
+    }
+
+    private static byte[] GridBytes(byte[] file)
+    {
+        var payload = Payload(file);
+        var records = TslvReader.ReadAll(payload);
+        var grid = Assert.Single(NativeOlapGrid.Read(records));
+        return payload[records[grid.Start].StreamOffset..records[grid.End].StreamOffset];
+    }
+}
