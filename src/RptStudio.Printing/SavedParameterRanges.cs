@@ -60,7 +60,7 @@ internal static class SavedParameterRanges
                 string? kind = (string?)value.Attribute(SchemaInstance + "type");
                 if ((string?)value.Element(ReportNamespace + "IsNull") == "true")
                     throw new InvalidDataException($"The saved range of '{name}' contains a null.");
-                if (kind == "RangeValue") intervals.Add(ParameterInterval.FromNative(fields[name], value));
+                if (kind == "RangeValue") intervals.Add(ParameterInterval.FromNative(fields[name], value, report.CaseInsensitiveStrings));
                 else if (kind == "DiscreteValue" && (string?)value.Element(ReportNamespace + "Value") is string discrete)
                     intervals.Add(ParameterInterval.NativePoint(fields[name], discrete));
                 else throw new InvalidDataException($"The saved range of '{name}' contains an unreadable value.");

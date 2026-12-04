@@ -15,6 +15,7 @@ const {testInsertPicture} = require('./insert-picture.cjs');
 const {testBlankReport} = require('./blank-report.cjs');
 const {testSqlitePreview} = require('./sqlite-preview.cjs');
 const {testSavedRows} = require('./saved-rows.cjs');
+const {testStringRange} = require('./string-range.cjs');
 const {testLegacyFields} = require('./legacy-fields.cjs');
 const {testOlapGrid} = require('./olap-grid.cjs');
 const {testSummaryFunctions} = require('./summary-functions.cjs');
@@ -27,7 +28,7 @@ const {testSuppressionFormulas} = require('./suppression-formulas.cjs');
 const {testConditionalFormats} = require('./conditional-formats.cjs');
 const {testDeleteControls} = require('./delete-controls.cjs');
 
-const fixtures = ['RangeCustomers.rpt','RangeCustomers.json','PrintPreview.json','LinkedProducts.json',
+const fixtures = ['StringRangeCustomers.rpt','StringRangeCustomers.json','RangeCustomers.rpt','RangeCustomers.json','PrintPreview.json','LinkedProducts.json',
   'LinkedSubreport.rpt','LinkedSubreport.json','SubreportNames.rpt',
   'ComponentGallery.rpt','PictureMark.png','meridian/ProductCatalog.rpt','meridian/BasicSyntax.rpt','meridian/WideShape.rpt','LegacyArchive.rpt','LegacyFields.rpt','OlapGrid.rpt',
   'meridian/TransitTime.rpt','meridian/TransitShipments.json','meridian/CustomerGroups.json','meridian/GroupDrawings.rpt',
@@ -49,6 +50,7 @@ async function exercise(session) {
   await testInsertPicture(session, workspace);
   await testSqlitePreview(session, workspace);
   await testSavedRows(session, workspace);
+  await testStringRange(session, workspace);
   await testSummaryFunctions(session, workspace);
   await testCarrierGroups(session,workspace);
   await testSubreportNames(session,path.join(workspace,'SubreportNames.rpt'),path.join(workspace,'LinkedSubreport.json'));

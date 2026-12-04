@@ -11,10 +11,10 @@ namespace RptStudio.Tests;
 
 public sealed partial class ControlTests
 {
-    // An MIT customer list with a numeric selection and its last-used interval stored
+    // An MIT customer list with a field selection and its last-used interval stored
     // in the report's separate parameter stream. The native engine index is deliberately nonzero.
     public static byte[] CreateRangeSample(string lower = "10", string upper = "20",
-        string lowerKind = "Inclusive", string upperKind = "Exclusive")
+        string lowerKind = "Inclusive", string upperKind = "Exclusive", bool textRange = false, params string[] points)
     {
         var sample = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "ReportCustomer.rpt"));
         using var file = new MemoryStream();
@@ -26,9 +26,11 @@ public sealed partial class ControlTests
             var native = ContentsCodec.Decode(envelope);
             var records = TslvReader.ReadAll(native);
             const string name = "Customer interval";
-            const string column = "CReport_Models_Customer.CustomerID";
+            string column = textRange ? "CReport_Models_Customer.CustomerName" : "CReport_Models_Customer.CustomerID";
             byte[] named(string title, byte type) => Frame(113, [.. Str(title), type, .. new byte[11]]);
-            byte[] parameter = Frame(122, [.. named(name, 6), .. U16(7), .. Str("Customer number range:"), .. new byte[72]]);
+            byte[] parameter = textRange
+                ? StringRangeDefinition(named(name, 11), name)
+                : Frame(122, [.. named(name, 6), .. U16(7), .. Str("Customer number range:"), .. new byte[72]]);
             byte[] selection = Frame(119, [..Frame(118, [..named("Record Selection",8), ..U16(2),
                 ..Str(column),0,0,0, ..Str("?" + name),0,0,0, ..Str("{" + column + "} = {?" + name + "}"), ..new byte[20]]), ..new byte[4]]);
             int fieldEnd = records.First(r => r.Tag == 112).StreamOffset;
@@ -38,11 +40,15 @@ public sealed partial class ControlTests
             contents.SetLength(edited.Length); contents.Position = 0; contents.Write(edited);
 
             string value = "<CRMetaObjects xmlns=\"http://www.crystaldecisions.com/report\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"><MetaObject><Object xsi:type=\"Values\"><Value xsi:type=\"RangeValue\"><IsNull>false</IsNull>"
-                + (lowerKind == "Unbounded" ? "" : "<LBound>" + lower + "</LBound>")
-                + (upperKind == "Unbounded" ? "" : "<UBound>" + upper + "</UBound>")
-                + "<LBoundType>" + lowerKind + "</LBoundType><UBoundType>" + upperKind + "</UBoundType></Value></Object></MetaObject></CRMetaObjects>";
+                + (lowerKind == "Unbounded" ? "" : "<LBound>" + System.Security.SecurityElement.Escape(lower) + "</LBound>")
+                + (upperKind == "Unbounded" ? "" : "<UBound>" + System.Security.SecurityElement.Escape(upper) + "</UBound>")
+                + "<LBoundType>" + lowerKind + "</LBoundType><UBoundType>" + upperKind + "</UBoundType></Value>"
+                + string.Concat(points.Select(p => "<Value xsi:type=\"DiscreteValue\"><IsNull>false</IsNull><Value>"
+                    + System.Security.SecurityElement.Escape(p) + "</Value></Value>")) + "</Object></MetaObject></CRMetaObjects>";
             var xml = System.Text.Encoding.UTF8.GetBytes(value);
-            var current = Frame(49, [.. I32(7), .. new byte[26], .. I32(xml.Length), .. xml]);
+            var current = textRange ? StringRangeCurrentValue(lower, upper, points, xml)
+                : Frame(49, [.. I32(7), .. new byte[26], .. I32(xml.Length), .. xml]);
+            if (textRange) WriteStringRangePrompt(root, envelope, name);
             using var stored = root.CreateStream("ReportParametersStream 0l");
             stored.Write(ContentsCodec.Encode([.. Frame(303), .. Frame(59), .. Frame(48), .. current, .. Frame(51), .. Frame(60), .. Frame(304)], envelope));
         }

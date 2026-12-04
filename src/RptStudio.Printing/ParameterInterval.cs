@@ -9,13 +9,14 @@ public sealed record ParameterInterval(string? Lower, string? Upper, bool Includ
 {
     internal static string Kind(ParameterField field) => field.DataType switch
     {
+        "String" => "String",
         "DateTime" when field.DateOnly => "Date",
         "DateTime" => "DateTime",
         "Int16" or "Int32" or "Int64" or "Float32" or "Float64" or "Decimal" or "Currency" => "Number",
         _ => throw new ArgumentException($"Preview does not support {field.DataType} ranges for '{field.Name}'.")
     };
 
-    internal static ParameterInterval FromNative(ParameterField field, XElement value)
+    internal static ParameterInterval FromNative(ParameterField field, XElement value, bool caseInsensitive)
     {
         (string? Value, bool Inclusive) Bound(string element)
         {
@@ -31,7 +32,7 @@ public sealed record ParameterInterval(string? Lower, string? Upper, bool Includ
         }
         var lower = Bound("LBound");
         var upper = Bound("UBound");
-        return new ParameterInterval(lower.Value, upper.Value, lower.Inclusive, upper.Inclusive).Validate(field);
+        return new ParameterInterval(lower.Value, upper.Value, lower.Inclusive, upper.Inclusive).Validate(field, caseInsensitive);
     }
 
     internal static ParameterInterval NativePoint(ParameterField field, string value)
@@ -40,7 +41,7 @@ public sealed record ParameterInterval(string? Lower, string? Upper, bool Includ
         return new ParameterInterval(point, point);
     }
 
-    internal static ParameterInterval FromJson(ParameterField field, JsonElement input)
+    internal static ParameterInterval FromJson(ParameterField field, JsonElement input, bool caseInsensitive)
     {
         string? lower = null, upper = null;
         bool includeLower = true, includeUpper = true;
@@ -61,12 +62,13 @@ public sealed record ParameterInterval(string? Lower, string? Upper, bool Includ
         }
         if (!seen.Contains("lower") && !seen.Contains("upper"))
             throw new ArgumentException($"Supply a lower or upper bound for '{field.Name}'. Use null for an open end.");
-        return new ParameterInterval(lower, upper, includeLower, includeUpper).Validate(field);
+        return new ParameterInterval(lower, upper, includeLower, includeUpper).Validate(field, caseInsensitive);
 
         string? End(JsonElement e) => e.ValueKind switch
         {
             JsonValueKind.Null => null,
-            JsonValueKind.Number or JsonValueKind.String => Normalize(field, e.ToString(), false),
+            JsonValueKind.String => Normalize(field, e.GetString()!, false),
+            JsonValueKind.Number when Kind(field) == "Number" => Normalize(field, e.ToString(), false),
             _ => throw new ArgumentException($"Invalid bound for '{field.Name}'.")
         };
     }
@@ -75,6 +77,7 @@ public sealed record ParameterInterval(string? Lower, string? Upper, bool Includ
     {
         var culture = CultureInfo.InvariantCulture;
         string kind = Kind(field);
+        if (kind == "String") return text;
         if (kind == "Number" && decimal.TryParse(text, NumberStyles.Float, culture, out var number))
             return number.ToString("G29", culture);
         if (kind == "Date")
@@ -92,12 +95,17 @@ public sealed record ParameterInterval(string? Lower, string? Upper, bool Includ
         throw new ArgumentException($"Invalid {kind} bound '{text}' for '{field.Name}'.");
     }
 
-    private ParameterInterval Validate(ParameterField field)
+    private ParameterInterval Validate(ParameterField field, bool caseInsensitive)
     {
         if (Lower != null && Upper != null)
         {
-            int order = Kind(field) == "Number" ? decimal.Parse(Lower, NumberStyles.Float, CultureInfo.InvariantCulture)
-                .CompareTo(decimal.Parse(Upper, NumberStyles.Float, CultureInfo.InvariantCulture)) : string.CompareOrdinal(Lower, Upper);
+            int order = Kind(field) switch
+            {
+                "Number" => decimal.Parse(Lower, NumberStyles.Float, CultureInfo.InvariantCulture)
+                    .CompareTo(decimal.Parse(Upper, NumberStyles.Float, CultureInfo.InvariantCulture)),
+                "String" => string.Compare(Lower.TrimEnd(' '), Upper.TrimEnd(' '), caseInsensitive, CultureInfo.CurrentCulture),
+                _ => string.CompareOrdinal(Lower, Upper)
+            };
             if (order > 0) throw new ArgumentException($"The lower bound of '{field.Name}' exceeds its upper bound.");
         }
         return this;
@@ -113,6 +121,7 @@ public sealed record ParameterInterval(string? Lower, string? Upper, bool Includ
 
     internal static string Literal(ParameterField field, string value) => Kind(field) switch
     {
+        "String" => "\"" + value.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"",
         "Date" => "Date(" + value.Replace('-', ',') + ")",
         "DateTime" => "DateTime(" + value.Replace('-', ',').Replace('T', ',').Replace(':', ',') + ")",
         _ => value
