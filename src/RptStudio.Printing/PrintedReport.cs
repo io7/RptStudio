@@ -43,6 +43,7 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         if (layout.HasOlapGrid)
             throw new InvalidDataException("This report contains an OLAP grid. Printing its cube values is not yet supported.");
         if (useSavedRows && sqlitePath != null) throw new ArgumentException("Choose one preview data source.");
+        var scripts = PrintScripts.Configure(parsed.Report, layout, useSavedRows);
         var pictures = DatabasePictures.Sources(parsed.Report, layout);
         SavedSubreportCounts? childCounts = null;
         using var refreshed = useSavedRows ? SavedPreviewData.Read(template, parsed.Report, layout, data, out childCounts)
@@ -50,12 +51,13 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         if (refreshed != null) data = refreshed.RootElement;
         NativeShapeModel.ApplyForPrint(parsed, template);
         bool hasFormatRules = PrintConditionalFormats.HasRules(layout);
-        var originals = PrintRecordFormulas.HasFormulas(parsed.Report) || hasFormatRules ? new Dictionary<DataRow, JsonElement>() : null;
+        bool calculate = scripts.Count != 0 || PrintRecordFormulas.HasFormulas(parsed.Report);
+        var originals = calculate || hasFormatRules ? new Dictionary<DataRow, JsonElement>() : null;
         var overrides = PrintData.Read(data, parsed.Report, originals, pictures);
         string guide = PrintData.Describe(parsed.Report);
         var reportDate = RecordFormulas.ReportDate(data);
         if (PlacedFieldBindings.HasSharedColumns(parsed.Report)) PlacedFieldBindings.Apply(parsed.Report, layout);
-        if (PrintRecordFormulas.HasFormulas(parsed.Report)) PrintRecordFormulas.Apply(parsed.Report, layout, overrides, originals!, reportDate);
+        if (calculate) PrintRecordFormulas.Apply(parsed.Report, layout, overrides, originals!, reportDate, scripts);
         var stored = SavedParameterRanges.Read(template, parsed.Report);
         var ranges = PrintParameters.Apply(parsed.Report, overrides, stored, data, rangeEdits);
         if (pictures.Values.Any(fields => fields.Count > 0)) DatabasePictures.Apply(parsed.Report, layout, overrides);

@@ -84,6 +84,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
     public IReadOnlyList<string> GroupSumFields { get; init; } = [];
     public IReadOnlyList<SummarySource> SummarySources { get; init; } = [];
     public IReadOnlyList<GroupSummaryFunction> SummaryFunctions { get; init; } = [];
+    public bool CanCreateScript { get; init; }
+    public IReadOnlyList<LayoutScript> Scripts { get; init; } = [];
     public IReadOnlyList<ReportFieldChoice> ReportFields { get; init; } = [];
     public IReadOnlyList<LayoutGroup> Groups { get; init; } = [];
     public IReadOnlyList<LayoutBinding> Bindings { get; init; } = [];
@@ -330,7 +332,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 .Select(p => new LayoutParameter(p.Name, p.DataType, p.DefaultValue, string.IsNullOrEmpty(p.PromptText) ? null : p.PromptText)).ToArray(),
             RunningTotals = report.Fields.OfType<RunningTotalField>()
                 .Select(rt => new LayoutRunningTotal(rt.Name.TrimStart('#'), rt.Function.ToString(), rt.SummarizedFieldName, rt.EvaluateOn.ToString(), rt.ResetOn.ToString())).ToArray(),
-            GroupSelectionFormula = string.IsNullOrWhiteSpace(report.GroupSelectionFormula) ? null : report.GroupSelectionFormula,
+            GroupSelectionFormula = !string.IsNullOrWhiteSpace(report.GroupSelectionFormula) ? report.GroupSelectionFormula :
+                part.Formulas.OfType<NativeFormula>().FirstOrDefault(f => f.Purpose == 2 && !string.IsNullOrWhiteSpace(f.Text))?.Text,
             DatabaseFields = part.DatabaseFields.Sources,
             SubreportLinkFields = linkTypes.Count == 0 && linkParameterTypes.Count == 0 ? null : linkSources.Values
                 .Where(f => linkTypes.Contains(f.Type) || linkParameterTypes.Contains(f.ParameterType))
@@ -340,6 +343,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             GroupSumFields = part.GroupInsertion?.SumFields ?? [],
             SummarySources = part.SummaryPool?.Sources ?? [],
             SummaryFunctions = part.SummaryPool?.Functions ?? [],
+            Scripts = ReportScripts.Describe(part), CanCreateScript = ReportScripts.Pool(part) != null,
             ReportFields = part.ReportFields.Choices.Concat(part.DatabaseFields.Pictures).ToArray(),
             Inputs = new(report),
             Bindings = bands.SelectMany(s => s.Objects).Where(o => o.BindingType != null)

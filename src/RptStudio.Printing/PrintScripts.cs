@@ -1,0 +1,88 @@
+using System.Globalization;
+using System.Text.Json;
+using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Fields;
+using Majorsilence.Crystal.Model.Objects;
+using RptStudio.Core;
+
+namespace RptStudio.Printing;
+
+internal static class PrintScripts
+{
+    // The RDL converter handles print-time formulas. Its expression language cannot represent
+    // statement loops. Evaluate those fields with the same interpreter used in row preview.
+    internal static Dictionary<ReportDefinition, HashSet<string>> Configure(ReportDefinition report, ReportLayout layout, bool savedRows)
+    {
+        var needsInterpreter = new Dictionary<ReportDefinition, HashSet<string>>();
+        var visited = new HashSet<ReportDefinition>();
+        Visit(report, layout);
+        return needsInterpreter;
+
+        void Visit(ReportDefinition definition, ReportLayout scope)
+        {
+            if (!visited.Add(definition)) return;
+            foreach (var script in scope.Scripts)
+                switch (script.Kind)
+                {
+                    case "Record selection" when script.Name == "Record_Selection" && !string.IsNullOrWhiteSpace(script.Text):
+                        definition.RecordSelectionFormula = string.IsNullOrWhiteSpace(definition.RecordSelectionFormula)
+                            ? script.Text : $"({definition.RecordSelectionFormula}) And ({script.Text})"; break;
+                    case "Group selection" when script.Name == "Group_Selection" && string.IsNullOrWhiteSpace(definition.GroupSelectionFormula):
+                        definition.GroupSelectionFormula = script.Text; break;
+                }
+            var savedFilter = scope.Scripts.FirstOrDefault(s => s.Kind == "Saved data selection")?.Text;
+            if (savedRows && !string.IsNullOrWhiteSpace(savedFilter))
+                definition.RecordSelectionFormula = string.IsNullOrWhiteSpace(definition.RecordSelectionFormula)
+                    ? savedFilter : $"({definition.RecordSelectionFormula}) And ({savedFilter})";
+            var fields = definition.Fields.OfType<FormulaField>().Where(f => scope.Formulas.ContainsKey(f.Name)).ToArray();
+            foreach (var field in fields)
+                field.Syntax = scope.Formulas[field.Name].Basic ? FormulaSyntax.Basic : FormulaSyntax.Crystal;
+            if (fields.Any(f => new[] { "for", "while", "do" }.Any(word => f.FormulaText.Contains(word, StringComparison.OrdinalIgnoreCase))))
+            {
+                var checks = FormulaEngine.CheckFormulas(fields.Select(f => scope.Formulas[f.Name]).ToArray());
+                var callers = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+                var interpret = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                for (int i = 0; i < fields.Length; i++)
+                {
+                    if (checks[i].Identifiers.Any(t => t is "for" or "while" or "do")) interpret.Add(fields[i].Name);
+                    foreach (var reference in checks[i].References.Where(r => r.Name.StartsWith('@')))
+                    {
+                        if (!callers.TryGetValue(reference.Name[1..], out var names)) callers.Add(reference.Name[1..], names = []);
+                        names.Add(fields[i].Name);
+                    }
+                }
+                var queue = new Queue<string>(interpret);
+                while (queue.TryDequeue(out var name))
+                    if (callers.TryGetValue(name, out var names))
+                        foreach (string caller in names)
+                            if (interpret.Add(caller)) queue.Enqueue(caller);
+                if (interpret.Count > 0) needsInterpreter.Add(definition, interpret);
+            }
+            foreach (var sub in definition.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>())
+                if (sub.Report != null && scope.Subreports.FirstOrDefault(s => s.Id.Split('/')[^1] ==
+                    sub.SubdocumentIndex.ToString(CultureInfo.InvariantCulture)) is { } child) Visit(sub.Report, child.Layout);
+        }
+    }
+
+    internal static void FoldConstants(ReportDefinition report, ReportLayout layout, HashSet<string> names, DateOnly date,
+        IReadOnlyDictionary<string, object?> parameters)
+    {
+        if (names.Count == 0) return;
+        var fields = report.Fields.OfType<FormulaField>().Where(f => names.Contains(f.Name)).ToArray();
+        var row = JsonSerializer.SerializeToElement(parameters.ToDictionary(p => "?" + p.Key.TrimStart('?'), p => p.Value));
+        var rules = fields.Select(f => new FormulaEngine.Rule(f.Name, layout.Formulas[f.Name])).ToList();
+        var answers = FormulaEngine.EvaluateRows([row], layout.Formulas, rules, date, false)[0];
+        foreach (var field in fields)
+        {
+            var answer = answers[field.Name];
+            if (answer.Error != null) continue;
+            string? literal = answer.Value.ValueKind switch {
+                JsonValueKind.True => "True", JsonValueKind.False => "False", JsonValueKind.Number => answer.Value.GetRawText(),
+                JsonValueKind.String when field.ResultType == "String" => "\"" + answer.Value.GetString()!.Replace("\"", "\"\"") + "\"",
+                _ => null };
+            if (literal == null) continue;
+            field.FormulaText = literal;
+            field.Syntax = FormulaSyntax.Crystal;
+        }
+    }
+}

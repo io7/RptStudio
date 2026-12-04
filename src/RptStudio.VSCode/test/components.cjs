@@ -10,6 +10,7 @@ const {testPrinting,testLinkedPrinting,testRangePrinting} = require('./printing.
 const {testCarrierGroups} = require('./carrier-groups.cjs');
 const {testFormulaGroup} = require('./formula-group.cjs');
 const {testInsertGroup} = require('./insert-group.cjs');
+const {testScripts} = require('./report-scripts.cjs');
 const {testReportFields} = require('./report-fields.cjs');
 const {testPlaceDatabasePicture} = require('./database-picture-placement.cjs');
 const {testInsertPicture} = require('./insert-picture.cjs');
@@ -73,6 +74,7 @@ async function exercise(session) {
   await testGroupDrawings(session,path.join(workspace,'GroupDrawings.rpt'));
   await testWideShape(session,path.join(workspace,'WideShape.rpt'));
   await testInsertGroup(session,workspace);
+  await testScripts(session,workspace);
   await testReportFields(session,workspace);
   await testFormulaGroup(session,workspace);
   await testPrinting(session, report, path.join(workspace, 'PrintPreview.json'));

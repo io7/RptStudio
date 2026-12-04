@@ -378,6 +378,8 @@ EndGlobal
     Test-FormulaGroup "$root/tests/fixtures/meridian/TransitTime.rpt" "$root/tests/fixtures/meridian/TransitShipments.json"
     . "$PSScriptRoot/Test-InsertGroup.ps1"
     Test-InsertGroup "$root/tests/fixtures/meridian/BasicSyntax.rpt" "$root/tests/fixtures/meridian/CustomerGroups.json"
+    . "$PSScriptRoot/Test-FormulaWorkshop.ps1"
+    Test-FormulaWorkshop "$root/tests/fixtures/meridian/BasicSyntax.rpt"
     . "$PSScriptRoot/Test-CarrierGroup.ps1"
     Test-CarrierGroup "$root/tests/fixtures/meridian/CarrierScorecard.rpt" "$root/tests/fixtures/meridian/FormulaScorecards.json" '@TargetPct'
     Test-CarrierGroup "$root/tests/fixtures/meridian/CarrierScorecard.rpt" "$root/tests/fixtures/meridian/DateScorecards.json" 'carrier_scorecard.period_month' 'Monthly'

@@ -73,14 +73,14 @@ internal static class FormulaEngine
     }
 
     internal sealed record Reference(string Name, string? Summary);
-    internal sealed record Check(string? Error, IReadOnlyList<Reference> References, IReadOnlyList<string> Identifiers);
+    internal sealed record Check(string? Error, IReadOnlyList<Reference> References, IReadOnlyList<string> Identifiers, int ResultKind);
 
     /// <summary>Parse each formula in its stored dialect without evaluating it.</summary>
-    internal static Check[] CheckFormulas(IReadOnlyList<ReportFormula> checks)
+    internal static Check[] CheckFormulas(IReadOnlyList<ReportFormula> checks, IReadOnlyDictionary<string, int>? types = null)
     {
         if (checks.Count == 0) return [];
         byte[] request = JsonSerializer.SerializeToUtf8Bytes(new { rows = Array.Empty<object>(), definitions = new Dictionary<string, ReportFormula>(),
-            rules = Array.Empty<Rule>(), reportDate = "2000-01-01", preferInputs = false, checks }, JsonSerializerOptions.Web);
+            rules = Array.Empty<Rule>(), reportDate = "2000-01-01", preferInputs = false, checks, types }, JsonSerializerOptions.Web);
         if (request.Length > 4 * 1024 * 1024) throw new ArgumentException("The formulas exceed 4 MiB.");
         var result = Call(request, response => response.GetProperty("checks").Deserialize<Check[]>(JsonSerializerOptions.Web)!);
         if (result.Length != checks.Count) throw new InvalidDataException("The formula engine returned an incomplete check.");

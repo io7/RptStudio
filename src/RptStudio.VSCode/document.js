@@ -152,6 +152,13 @@ class Report {
   setSubreportLink(link, epoch, token) {
     return this.structuralEdit({setSubreportLink:link}, epoch, token);
   }
+  setScript(script, epoch, token) {
+    return this.structuralEdit({setScript:script}, epoch, token);
+  }
+  async checkScript(script) {
+    await this.queue;
+    return run('check-script', this.bytes, script);
+  }
   setDatabasePictureField(binding, epoch, token) {
     return this.structuralEdit({setDatabasePictureField:binding}, epoch, token);
   }
@@ -172,6 +179,8 @@ class Report {
         selection = {scope, id:added[0].id};
       } else if (operation.deleteControl) {
         selection = {scope:targetScope};
+      } else if (operation.setScript) {
+        selection = {scope:operation.setScript.scope};
       } else if (operation.setDatabasePictureField) {
         const {scope, pictureIndex} = operation.setDatabasePictureField;
         selection = {scope, pictureIndex};
@@ -191,7 +200,7 @@ class Report {
           if (this.edits === from.edits) this.restore(to);
         }).finally(() => { this.pendingHistory--; });
       };
-      return {selection, undoSelection:operation.setDatabasePictureField ? selection : undefined,
+      return {selection, undoSelection:operation.setDatabasePictureField || operation.setScript ? selection : undefined,
         undo:() => switchState(after, before), redo:() => switchState(before, after)};
     });
   }

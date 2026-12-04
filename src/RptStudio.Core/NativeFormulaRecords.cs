@@ -24,9 +24,11 @@ internal sealed class NativeFormula
     public required string Name { get; init; }
     public required string Text { get; init; }
     public required bool Basic { get; init; }
+    public required int Purpose { get; init; }
+    public required byte ResultCode { get; init; }
     public bool HasNumberResult { get; private init; }
     public required IReadOnlyList<FormulaDependency> Dependencies { get; init; }
-    private int dependenciesAt, textEnd, dialectAt = -1;
+    private int dependenciesAt, textEnd, dialectAt = -1, typeAt, sizeAt;
     private byte[] body = [];
 
     internal int End => Wrapper.StreamOffset + HeaderSize + Wrapper.Data.Length;
@@ -73,14 +75,16 @@ internal sealed class NativeFormula
         if (!IsSupported(text) || !Encoding.UTF8.GetBytes(text).AsSpan().SequenceEqual(body.AsSpan(offset + 4, size - 1))) return null;
         offset += 4 + size;
         int textEnd = offset;
-        if (record.ReadOrdinal(ref offset) < 0 || record.ReadOrdinal(ref offset) < 0 || body.Length - offset < 14) return null;
+        int purpose = record.ReadOrdinal(ref offset);
+        if (purpose < 0 || nameSize >= definition.Data.Length || record.ReadOrdinal(ref offset) < 0 || body.Length - offset < 14) return null;
         offset += 14;
         int dialectAt = offset < body.Length ? offset : -1;
         int dialect = dialectAt >= 0 ? record.ReadOrdinal(ref offset) : 0;
         if (dialect is not (0 or 1)) return null;
-        return new NativeFormula { Ordinal = ordinal, Wrapper = wrapper, Name = name.TrimStart('@'), Text = text, Basic = dialect == 1,
+        return new NativeFormula { Ordinal = ordinal, Wrapper = wrapper, Purpose = purpose, ResultCode = definition.Data[nameSize], Name = name.TrimStart('@'), Text = text, Basic = dialect == 1,
             // The Number declaration stores type 6, width 8, empty description and byte length 8.
             HasNumberResult = definition.Data.AsSpan(nameSize).SequenceEqual((ReadOnlySpan<byte>)[6, 0, 8, 0, 0, 0, 1, 0, 0, 0, 0, 8]),
+            typeAt = HeaderSize + nameSize, sizeAt = HeaderSize + definitionSize - 4,
             Dependencies = dependencies, dependenciesAt = dependenciesAt, textEnd = textEnd, dialectAt = dialectAt, body = body };
     }
 
@@ -162,10 +166,8 @@ internal sealed class NativeFormula
 
     /// <summary>Write the wrapper with new text and dependencies. Definition, options and the
     /// wrapper's own trailing fields keep their stored bytes.</summary>
-    /// <param name="basic">Test fixtures only: store the other authoring dialect.</param>
-    internal void Write(Stream output, byte[] payload, string text, IReadOnlyList<FormulaDependency> dependencies, bool? basic = null)
+    internal void Write(Stream output, byte[] payload, string text, IReadOnlyList<FormulaDependency> dependencies, bool? basic = null, (byte Code, int Width, int Bytes)? resultType = null)
     {
-        if (basic is { } dialect && dialect != Basic && dialectAt < 0) throw new InvalidOperationException("The formula stores no authoring dialect.");
         if (dependencies.Count > ushort.MaxValue) throw new ArgumentException("The formula refers to too many fields.");
         using var revised = new MemoryStream();
         revised.Write(body, 0, dependenciesAt);
@@ -180,7 +182,19 @@ internal sealed class NativeFormula
         revised.WriteByte(0);
         revised.Write(body, textEnd, body.Length - textEnd);
         byte[] newBody = revised.ToArray();
-        if (basic is { } syntax && syntax != Basic) newBody[newBody.Length - (body.Length - dialectAt)] = syntax ? (byte)1 : (byte)0;
+        if (resultType is { } result)
+        {
+            // The embedded Value record applies its own XOR mask within the decoded Formula.
+            newBody[typeAt] = (byte)(result.Code ^ DefinitionTag);
+            BinaryPrimitives.WriteUInt16BigEndian(newBody.AsSpan(typeAt + 1), (ushort)(result.Width ^ 0x7171));
+            BinaryPrimitives.WriteInt32BigEndian(newBody.AsSpan(sizeAt), result.Bytes ^ 0x71717171);
+        }
+        if (basic is { } syntax && syntax != Basic)
+        {
+            byte value = syntax ? (byte)1 : (byte)0;
+            if (dialectAt < 0) newBody = [..newBody, value];
+            else newBody[newBody.Length - (body.Length - dialectAt)] = value;
+        }
 
         var data = Wrapper.Data;
         int oldBody = BinaryPrimitives.ReadInt32BigEndian(data.AsSpan(4));

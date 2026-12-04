@@ -135,3 +135,19 @@ dialog th, dialog td { border: 1px solid #bbc6d6; padding: .3rem .65rem; }
 .archive-fields li, .archive-fields summary { padding: 3px 0; overflow-wrap: anywhere; }
 .archive-fields summary { cursor: pointer; }
 .archive-fields pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 4px 0 10px 14px; }
+
+#script-dialog { width: min(48rem, calc(100vw - 2rem)); max-height: calc(100dvh - 2rem); overflow: auto;
+  color: var(--vscode-foreground, var(--ink)); background: var(--vscode-editor-background, white);
+  border: 1px solid var(--vscode-panel-border, var(--border)); border-radius: 6px; padding: clamp(1rem, 3vw, 1.7rem); }
+#script-dialog::backdrop { background: rgb(16 24 40 / 45%); }
+#script-form { display: grid; gap: .85rem; }
+#script-form h2 { margin: 0; font-size: 1.2rem; }
+#script-form label { display: grid; gap: .25rem; min-width: 0; }
+#script-form select, #script-form input, #script-form textarea { width: 100%; color: var(--vscode-input-foreground, var(--ink));
+  background: var(--vscode-input-background,white); border: 1px solid var(--vscode-input-border,var(--border)); border-radius: 3px; padding: .4rem; }
+#script-text { min-height: 7rem; max-height: 52vh; width: 100%; resize: vertical; font: .95rem/1.45 var(--vscode-editor-font-family, Consolas, monospace); }
+.script-settings { display: grid; grid-template-columns: minmax(10rem, 1fr) auto auto; gap: .65rem; }
+.script-actions { display: flex; flex-wrap: wrap; gap: .5rem; justify-content: end; }
+#script-check { margin-right: auto; }
+#script-status:empty { display: none; }
+@media (max-width: 580px) { .script-settings { grid-template-columns: 1fr 1fr; } .script-settings label:first-child { grid-column: 1/-1; } }

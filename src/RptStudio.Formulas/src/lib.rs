@@ -1,8 +1,8 @@
 use rpt_formula::eval::{EvalContext, eval};
 use rpt_formula::refs::{is_aggregation_function, references_with_syntax};
 use rpt_formula::{
-    Node, RefKind, Severity, Syntax, TokenKind, Value, VarScope, parse, parse_date_literal,
-    split_reference, tokenize,
+    Node, NodeKind, RefKind, ResultKind, Severity, Syntax, TokenKind, ValidationContext, Value,
+    VarScope, deduce_type, parse, parse_date_literal, split_reference, tokenize, validate,
 };
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
@@ -36,6 +36,8 @@ struct Request {
     prefer_inputs: bool,
     #[serde(default)]
     checks: Vec<Formula>,
+    #[serde(default)]
+    types: Option<HashMap<String, u8>>,
     #[serde(default)]
     parameters: Vec<String>,
 }
@@ -127,7 +129,8 @@ fn evaluate(formula: &Formula, row: &Row) -> Result<Value, String> {
         .get_or_init(|| {
             let (ast, diagnostics) = parse(&formula.text, syntax(formula));
             diagnostics
-                .first()
+                .iter()
+                .find(|d| d.severity == Severity::Error)
                 .map_or(Ok(ast), |issue| Err(issue.message.clone()))
         })
         .as_ref()
@@ -183,13 +186,77 @@ fn sigil(kind: RefKind) -> &'static str {
 // A stored formula's dependency list must cover what its body names. A check reports
 // the first syntax error, every {...} reference with the aggregation that encloses it,
 // and the bare identifiers, so the writer can compare them with the original body.
-fn check(formula: &Formula) -> Json {
+fn script_result_type(
+    node: &Node,
+    lookup: &dyn Fn(RefKind, &str) -> Option<ResultKind>,
+    variables: &mut HashMap<String, ResultKind>,
+) -> ResultKind {
+    match &node.kind {
+        NodeKind::Seq(nodes) => nodes.iter().fold(ResultKind::Unknown, |_, n| {
+            script_result_type(n, lookup, variables)
+        }),
+        NodeKind::Declare { names, .. } => {
+            let kind = deduce_type(node, lookup);
+            for name in names {
+                variables.insert(name.to_lowercase(), kind);
+            }
+            kind
+        }
+        NodeKind::Assign { name, value } => {
+            let kind = script_result_type(value, lookup, variables);
+            if kind != ResultKind::Unknown {
+                variables.insert(name.to_lowercase(), kind);
+            }
+            kind
+        }
+        NodeKind::Ident(name) => variables
+            .get(&name.to_lowercase())
+            .copied()
+            .unwrap_or_else(|| deduce_type(node, lookup)),
+        NodeKind::If {
+            then, elifs, els, ..
+        } => {
+            let first = script_result_type(then, lookup, variables);
+            for (_, body) in elifs {
+                script_result_type(body, lookup, variables);
+            }
+            if let Some(body) = els {
+                script_result_type(body, lookup, variables);
+            }
+            first
+        }
+        NodeKind::For { body, .. } | NodeKind::While { body, .. } => {
+            script_result_type(body, lookup, variables);
+            ResultKind::Unknown
+        }
+        _ => deduce_type(node, lookup),
+    }
+}
+
+fn check(formula: &Formula, types: Option<&HashMap<String, u8>>) -> Json {
     let syntax = syntax(formula);
-    let (_, diagnostics) = parse(&formula.text, syntax);
+    let (ast, mut diagnostics) = parse(&formula.text, syntax);
+    if types.is_some() {
+        diagnostics.extend(validate(&ast, &ValidationContext::new()));
+    }
+    let lookup = |kind, name: &str| {
+        types
+            .and_then(|t| t.get(&format!("{}{}", sigil(kind), name.to_lowercase())))
+            .and_then(|code| ResultKind::from_raw(*code))
+    };
+    let result_kind = script_result_type(&ast, &lookup, &mut HashMap::new());
     let error = diagnostics
         .iter()
         .find(|d| d.severity == Severity::Error)
-        .map(|d| d.message.clone());
+        .map(|d| {
+            if types.is_none() {
+                return d.message.clone();
+            }
+            let prefix = formula.text.get(..d.start).unwrap_or("");
+            let line = prefix.bytes().filter(|c| *c == b'\n').count() + 1;
+            let col = prefix.rsplit('\n').next().unwrap_or("").chars().count() + 1;
+            format!("Line {line}, column {col}: {}", d.message)
+        });
     let references: Vec<Json> = references_with_syntax(&formula.text, syntax)
         .into_iter()
         .map(|r| {
@@ -207,13 +274,15 @@ fn check(formula: &Formula) -> Json {
         .collect();
     identifiers.sort();
     identifiers.dedup();
-    json!({"error": error, "references": references, "identifiers": identifiers})
+    json!({"error": error, "references": references, "identifiers": identifiers, "resultKind": result_kind.raw()})
 }
 
 fn preview(input: &[u8]) -> Result<Json, String> {
     let request: Request = serde_json::from_slice(input).map_err(|e| e.to_string())?;
     if !request.checks.is_empty() {
-        return Ok(json!({"results": [], "checks": request.checks.iter().map(check).collect::<Vec<_>>()}));
+        return Ok(
+            json!({"results": [], "checks": request.checks.iter().map(|f| check(f, request.types.as_ref())).collect::<Vec<_>>()}),
+        );
     }
     let definitions = request
         .definitions
