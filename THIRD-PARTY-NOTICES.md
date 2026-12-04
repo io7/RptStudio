@@ -12,6 +12,8 @@ The example and test fixture is an unmodified copy of [ReportCustomer.rpt](https
 
 The range selection sample in `tests/fixtures/RangeCustomers.rpt` extends the same MIT customer template with fictional parameter records. Its generator is in `tests/RptStudio.Tests/ParameterRangeTests.cs`.
 
+`src/RptStudio.Core/BlankReport.rpt` uses the five empty section layouts and default formatting from the MIT customer template. RptStudio rebuilt the compound file with an empty query session, UTC time zone and no database declarations, objects, reimport source or save history.
+
 The linked-subreport samples `tests/fixtures/LinkedSubreport.rpt` and `tests/fixtures/SubreportNames.rpt` extend the same MIT template. Their generator in `tests/RptStudio.Tests/LinkedSubreportTests.cs` creates two placements of one embedded report. `SubreportNames.rpt` gives the placements different widths and names that produce the same sanitized filename. The preview JSON contains fictional rows.
 
 The following terms apply to both MIT-licensed works.

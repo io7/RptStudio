@@ -34,6 +34,16 @@ public sealed class ReportDocument
     private readonly Dictionary<string, LayoutGroup> groups;
     public ReportLayout Layout { get; }
 
+    /// <summary>Create an empty fixed-key schema-7 report with five writable sections.</summary>
+    public static byte[] CreateBlank()
+    {
+        using var resource = typeof(ReportDocument).Assembly.GetManifestResourceStream("RptStudio.BlankReport.rpt")
+            ?? throw new InvalidDataException("The blank report template is missing.");
+        var bytes = new byte[resource.Length];
+        resource.ReadExactly(bytes);
+        return bytes;
+    }
+
     private ReportDocument(byte[] bytes, ReportDefinitionPart? part, ReportLayout layout)
     {
         original = bytes;

@@ -10,6 +10,28 @@ public sealed class EditorFileTests : IDisposable
     public void Dispose() => Directory.Delete(folder, recursive: true);
 
     [Fact]
+    public async Task OnlyOneCreatorCanPublishANewReport()
+    {
+        string path = PathFor("New.rpt");
+        using var start = new ManualResetEventSlim();
+        Task<bool> Create(byte marker) => Task.Run(() =>
+        {
+            start.Wait();
+            try { EditorFile.Write(path, [marker], null, createNew: true); return true; }
+            catch (IOException) { return false; }
+        });
+        var attempts = new[] { Create(1), Create(2) };
+        start.Set();
+        bool[] results = await Task.WhenAll(attempts);
+        Assert.Single(results, success => success);
+        var original = new byte[] { (byte)(results[0] ? 1 : 2) };
+        Assert.Equal(original, File.ReadAllBytes(path));
+        Assert.Throws<IOException>(() => EditorFile.Write(path, [3], null, createNew: true));
+        Assert.Equal(original, File.ReadAllBytes(path));
+        Assert.Equal(path, Assert.Single(Directory.EnumerateFiles(folder)));
+    }
+
+    [Fact]
     public void WritesNewCopiesAndReplacesAnExistingVersion()
     {
         var original = new byte[] { 1, 2, 3 };

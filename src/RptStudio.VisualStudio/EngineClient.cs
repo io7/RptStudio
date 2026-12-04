@@ -13,6 +13,8 @@ namespace RptStudio.VisualStudio;
 
 internal static class EngineClient
 {
+    public static Task CreateBlankAsync(string path) => RunAsync(Array.Empty<byte>(), "new-report", Serialize(path));
+
     public static async Task<TemplateLayout> InspectAsync(byte[] report) =>
         Deserialize<TemplateLayout>(await RunAsync(report, "inspect", null).ConfigureAwait(false));
 

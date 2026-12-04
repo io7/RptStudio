@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<CommandTable xmlns="http://schemas.microsoft.com/VisualStudio/2005-10-18/CommandTable">
+  <Extern href="vsshlids.h" />
+  <Commands package="RptStudioPackage">
+    <Buttons>
+      <Button guid="RptStudioCommands" id="NewReport" priority="0x0810" type="Button">
+        <Parent guid="guidSHLMainMenu" id="IDG_VS_FILE_NEW_CASCADE" />
+        <Strings>
+          <ButtonText>RptStudio Report…</ButtonText>
+          <CanonicalName>.RptStudio.NewReport</CanonicalName>
+          <LocCanonicalName>.RptStudio.NewReport</LocCanonicalName>
+        </Strings>
+      </Button>
+    </Buttons>
+  </Commands>
+  <Symbols>
+    <GuidSymbol name="RptStudioPackage" value="{42B390AC-042D-4560-AD66-DBEA853084B7}" />
+    <GuidSymbol name="RptStudioCommands" value="{64C181C2-0A31-4845-9EB6-410694D9C55B}">
+      <IDSymbol name="NewReport" value="0x0100" />
+    </GuidSymbol>
+  </Symbols>
+</CommandTable>

@@ -2,7 +2,7 @@
   "name": "rptstudio",
   "displayName": "RptStudio",
   "description": "Open and edit Crystal Reports templates with the local .NET 10 report engine.",
-  "version": "0.3.22",
+  "version": "0.3.23",
   "publisher": "io7",
   "license": "MIT",
   "repository": {
@@ -28,6 +28,9 @@
     }
   },
   "contributes": {
+    "commands": [
+      { "command": "rptstudio.newReport", "category": "RptStudio", "title": "New Blank Report" }
+    ],
     "customEditors": [
       {
         "viewType": "rptstudio.design",
