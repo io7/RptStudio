@@ -61,6 +61,37 @@ internal sealed record NativeSection(int Header, byte Mask, int End)
         TextRecord.ValidateFrames(bytes);
         return ContentsCodec.Encode(bytes, part.Envelope);
     }
+
+    public byte[] Delete(ReportDefinitionPart part, ControlRecord control)
+    {
+        if (control.GridId != null)
+            throw new ArgumentException("Delete the cross-tab rather than an individual cell.");
+        if (control.Start < 0 || control.End <= control.Start || control.End >= part.Records.Count)
+            throw new ArgumentException("The selected control cannot be deleted from this report.");
+        var startRecord = part.Records[control.Start];
+        var endRecord = part.Records[control.End];
+        if (endRecord.Tag != startRecord.Tag + 1)
+            throw new ArgumentException("The selected control does not have a matching native closing record.");
+        int removeStart = startRecord.StreamOffset;
+        int removeEnd = control.End + 1 < part.Records.Count ? part.Records[control.End + 1].StreamOffset : part.Payload.Length;
+        if (removeStart < Header + 8 || removeEnd > End || removeEnd <= removeStart)
+            throw new ArgumentException("The selected control lies outside its writable section.");
+
+        int removedLength = removeEnd - removeStart;
+        var bytes = new byte[part.Payload.Length - removedLength];
+        part.Payload.AsSpan(0, removeStart).CopyTo(bytes);
+        part.Payload.AsSpan(removeEnd).CopyTo(bytes.AsSpan(removeStart));
+
+        var header = bytes.AsSpan(Header, 8);
+        for (int i = 0; i < header.Length; i++) header[i] ^= Mask;
+        int count = BinaryPrimitives.ReadUInt16BigEndian(header[6..]);
+        if (count == 0) throw new ArgumentException("This section already has no recorded objects.");
+        BinaryPrimitives.WriteUInt16BigEndian(header[6..], (ushort)(count - 1));
+        for (int i = 0; i < header.Length; i++) header[i] ^= Mask;
+
+        TextRecord.ValidateFrames(bytes);
+        return ContentsCodec.Encode(bytes, part.Envelope);
+    }
 }
 
 internal static class NativeControlWriter

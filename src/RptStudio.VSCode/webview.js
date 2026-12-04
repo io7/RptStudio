@@ -34,6 +34,7 @@
     },
     insert(control) { return insert({type:'insert', control}); },
     insertGroup(group) { return insert({type:'insertGroup', group}); },
+    deleteControl(id, scope) { return insert({type:'deleteControl', id, scope}); },
     row(scope, data) {
       const requestId = ++next;
       return new Promise((resolve,reject) => {

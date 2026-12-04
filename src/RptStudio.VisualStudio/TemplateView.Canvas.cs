@@ -23,6 +23,8 @@ internal sealed partial class TemplateView
     private readonly ComboBox fieldPicker = new() { MinWidth = 155, MaxWidth = 290, IsTextSearchEnabled = true,
         Visibility = Visibility.Collapsed, ToolTip = "Choose a field from this report's saved database schema" };
     private readonly Action<TemplateInsertion> insertControl;
+    private readonly Action<string> deleteControl;
+    private readonly MenuItem deleteMenuItem = new() { Header = "_Delete" };
     private string? insertKind;
     private bool showingPreview;
     private (TemplateObject Object, TemplateBounds Bounds, CanvasMove Move, Point Start, TranslateTransform Transform)? drag;
@@ -132,12 +134,17 @@ internal sealed partial class TemplateView
         AutomationProperties.SetAutomationId(item, "RptStudioObjectProperties");
         item.Click += (_, _) => FocusProperties();
         objectMenu.Items.Add(item);
+        AutomationProperties.SetAutomationId(deleteMenuItem, "RptStudioObjectDelete");
+        deleteMenuItem.Click += (_, _) => DeleteSelectedControl();
+        objectMenu.Items.Add(deleteMenuItem);
         objectMenu.Opened += (_, _) =>
         {
             if (objectMenu.PlacementTarget is FrameworkElement { Tag: TemplateObject obj } && visuals.TryGetValue(obj, out var entry))
                 entry.Node.IsSelected = true;
             else if (objectMenu.PlacementTarget is TreeViewItem { Tag: TemplateGroup } node)
                 node.IsSelected = true;
+            deleteMenuItem.IsEnabled = !readOnly && !showingPreview && selected is { CanDelete: true };
+            deleteMenuItem.Visibility = selected is { CanDelete: true } ? Visibility.Visible : Visibility.Collapsed;
         };
         paper.MouseMove += (_, e) => TrackCanvasMove(e.GetPosition(paper));
         paper.MouseLeftButtonUp += (_, e) =>
@@ -166,7 +173,20 @@ internal sealed partial class TemplateView
                 int section = node?.Tag switch { int index => index, TemplateGroup group => group.HeaderSection, _ => -1 };
                 if (section >= 0) { InsertAt(section, new Point()); e.Handled = true; }
             }
+            else if (e.Key == Key.Delete && insertKind == null && (tree.IsKeyboardFocusWithin || paper.IsKeyboardFocused) &&
+                !readOnly && !showingPreview && selected is { CanDelete: true })
+            {
+                DeleteSelectedControl();
+                e.Handled = true;
+            }
         };
+    }
+
+    private void DeleteSelectedControl()
+    {
+        if (readOnly || showingPreview || selected is not { CanDelete: true } obj) return;
+        EndCanvasMove();
+        deleteControl(obj.Id);
     }
 
     private void WireObject(FrameworkElement element, TemplateObject obj)

@@ -19,6 +19,7 @@ internal sealed partial class TemplateView
     private readonly ListView previewTable = new() { MaxHeight = 150, Visibility = Visibility.Collapsed };
     private readonly TextBlock previewError = new() { TextWrapping = TextWrapping.Wrap };
     private readonly Button calculate = new() { Content = "Calculate preview" };
+    private readonly Button deleteControlButton = new() { Content = "Delete control", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 6, 0, 0), Visibility = Visibility.Collapsed };
 
     private void BuildInspector(StackPanel inspector)
     {
@@ -106,6 +107,9 @@ internal sealed partial class TemplateView
         AutomationProperties.SetAutomationId(previewTable, "RptStudioPreviewTable");
         previewPanel.Children.Add(previewTable);
         inspector.Children.Add(previewPanel);
+        AutomationProperties.SetAutomationId(deleteControlButton, "RptStudioDeleteControl");
+        deleteControlButton.Click += (_, _) => DeleteSelectedControl();
+        inspector.Children.Add(deleteControlButton);
     }
 
     private async Task CalculatePreviewAsync()
@@ -143,6 +147,8 @@ internal sealed partial class TemplateView
         gridOptions.Visibility = obj?.CrossTab != null ? Visibility.Visible : Visibility.Collapsed;
         bindings.Visibility = obj?.BindingType != null ? Visibility.Visible : Visibility.Collapsed;
         bindings.IsEnabled = !readOnly;
+        deleteControlButton.Visibility = obj?.CanDelete == true ? Visibility.Visible : Visibility.Collapsed;
+        deleteControlButton.IsEnabled = !readOnly && !showingPreview && obj?.CanDelete == true;
         if (obj?.BindingType != null)
         {
             bindings.ItemsSource = current.Bindings.Where(b => b.Type == obj.BindingType).Select(b => b.Source).OrderBy(s => s).ToArray();

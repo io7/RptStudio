@@ -30,7 +30,7 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
     internal ReportPane(IServiceProvider site) : base(site)
     {
         this.site = site;
-        Content = surface = new TemplateView(QueryEdit, NotifyDirty, PreviewGridAsync, PreviewRowAsync, CheckSuppressAsync, CheckFormatAsync, InsertControl, InsertGroup, PrintAsync, () => moniker);
+        Content = surface = new TemplateView(QueryEdit, NotifyDirty, PreviewGridAsync, PreviewRowAsync, CheckSuppressAsync, CheckFormatAsync, InsertControl, InsertGroup, DeleteControl, PrintAsync, () => moniker);
     }
 
     protected override void Initialize()
@@ -142,6 +142,30 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
             surface.ShowLayout(inserted.layout, false, preserveSelection: true, selection: afterSelection);
             surface.RecordGroupEdit(() => RestoreGroupState(before, beforeLayout, beforeSelection, pending),
                 () => RestoreGroupState(inserted.bytes, inserted.layout, afterSelection, null));
+        }, surface.ShowError);
+        if (ErrorHandler.Succeeded(result)) surface.FocusOutline();
+    }
+
+    private void DeleteControl(string id)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        if (!QueryEdit()) return;
+        int result = RunOperation(() =>
+        {
+            var before = Working;
+            var beforeLayout = surface.RootLayout;
+            var pending = surface.Changes();
+            var beforeSelection = surface.Selection;
+            var deleted = ThreadHelper.JoinableTaskFactory.Run(async () =>
+            {
+                var bytes = await EngineClient.SaveAsync(before, pending, deleteControl: id).ConfigureAwait(false);
+                return (bytes, layout: await EngineClient.InspectAsync(bytes).ConfigureAwait(false));
+            });
+            var afterSelection = (beforeSelection.Scope, (string?)null, (string?)null);
+            staged = deleted.bytes;
+            surface.ShowLayout(deleted.layout, false, preserveSelection: true, selection: afterSelection);
+            surface.RecordGroupEdit(() => RestoreGroupState(before, beforeLayout, beforeSelection, pending),
+                () => RestoreGroupState(deleted.bytes, deleted.layout, afterSelection, null));
         }, surface.ShowError);
         if (ErrorHandler.Succeeded(result)) surface.FocusOutline();
     }

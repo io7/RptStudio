@@ -427,3 +427,33 @@ test('conditional font and section color rules validate in their stored dialect,
   assert.equal(findRule(reopened.layout, secRule.id).formula, 'formula = IIf({@IsUnderperformer}, RGB(220, 235, 255), RGB(255, 250, 200))');
   assert.equal(findRule(reopened.layout, secRule.id).syntax, 'Basic');
 });
+
+test('deleting a control preserves pending edits on other controls, supports undo/redo and saves cleanly', async t => {
+  const {doc, uri} = await fixture(t);
+  const source = path.resolve(__dirname, '../../../tests/fixtures/ComponentGallery.rpt');
+  await fs.copyFile(source, uri.fsPath);
+  await doc.revert();
+  const byName = (layout, name) => layout.sections.flatMap(s => s.objects).find(o => o.name === name);
+  const title = byName(doc.layout, 'Text1');
+  const heading = byName(doc.layout, 'HoursHeading');
+  assert.equal(heading.canDelete, true);
+  const cell = doc.layout.sections.flatMap(s => s.objects).find(o => o.gridId);
+  assert.equal(cell.canDelete, false);
+
+  doc.change([{group:'labels', id:title.id, value:'Kept title'}], doc.epoch);
+  const del = await doc.deleteControl(heading.id, '', doc.epoch);
+  assert.equal(byName(doc.layout, 'HoursHeading'), undefined);
+  assert.equal(byName(doc.layout, 'Text1').text, 'Kept title');
+
+  await del.undo();
+  assert.ok(byName(doc.layout, 'HoursHeading'));
+  assert.equal(doc.edits.labels[title.id], 'Kept title');
+
+  await del.redo();
+  assert.equal(byName(doc.layout, 'HoursHeading'), undefined);
+  await doc.save(uri, true);
+
+  const reopened = await Report.open(uri);
+  assert.equal(byName(reopened.layout, 'HoursHeading'), undefined);
+  assert.equal(byName(reopened.layout, 'Text1').text, 'Kept title');
+});

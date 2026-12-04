@@ -12,6 +12,7 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     public string Id { get; init; } = "";
     public string? GridId { get; init; }
     public bool CanSetBounds { get; init; }
+    public bool CanDelete { get; init; }
     public bool VerticalBoundsReadOnly { get; init; }
     public string? BindingType { get; init; }
     public string? Binding { get; init; }
@@ -165,7 +166,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             string name = obj.Name;
             if (name.Length == 0 && matches.Length > 1 && candidates.Select(c => c.Name).Distinct().Take(2).Count() == 1)
                 name = matches[0].Name;
-            var display = Make(control, name, kind, text, obj.Bounds, obj.Format) with {
+            var display = Make(part, control, name, kind, text, obj.Bounds, obj.Format) with {
                 Suppressed = obj.SuppressOverride == true, SuppressFormula = obj.SuppressFormula, SuppressSyntax = Syntax(control, obj.SuppressFormula),
                 FormatRules = ObjectRules(control) };
             if (obj is FieldObject fieldObj && fieldObj.FieldName.StartsWith('#') &&
@@ -206,7 +207,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 foreach (var cell in cells)
                 {
                     string value = cell.Kind == "Text" ? cell.Display : cell.Reference ?? "";
-                    yield return Make(cell, "", cell.Kind, value, cell.Bounds, cell.CellFormat(part.Records));
+                    yield return Make(part, cell, "", cell.Kind, value, cell.Bounds, cell.CellFormat(part.Records));
                 }
             }
             else yield return display;
@@ -217,7 +218,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             string? imageId = c.Embedding?.ToString(System.Globalization.CultureInfo.InvariantCulture);
             var picture = c.Embedding is int index ? part.Pictures.GetValueOrDefault(index) : null;
             var text = c.Chart?.Title ?? c.Label?.Text ?? (c.Kind == "BLOB field" ? "{" + c.Reference + "}" : c.Name);
-            var result = Make(c, c.Name, c.Kind, text, c.Bounds, new ObjectFormat());
+            var result = Make(part, c, c.Name, c.Kind, text, c.Bounds, new ObjectFormat());
             var parsed = graphicSources.GetValueOrDefault(c);
             return result with { Chart = c.Chart, PictureId = imageId, Kind = picture?.IsOle == true ? "OLE object" : c.Kind,
                 SuppressFormula = parsed?.SuppressFormula, Suppressed = parsed?.SuppressOverride == true, SuppressSyntax = Syntax(c, parsed?.SuppressFormula),
@@ -295,12 +296,15 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             SectionType.ReportFooter => "Report footer", SectionType.PageFooter => "Page footer", _ => section.Type.ToString()
         };
 
-    private static LayoutObject Make(ControlRecord? c, string name, string kind, string text, ObjectBounds bounds, ObjectFormat f) =>
+    private static LayoutObject Make(ReportDefinitionPart part, ControlRecord? c, string name, string kind, string text, ObjectBounds bounds, ObjectFormat f) =>
         new(c?.Name ?? name, c?.Kind ?? kind, text, c?.Label is { } run && run.Text == text,
             bounds, f.FontName, f.FontSize, f.Bold, f.Italic, f.Underline, f.ForeColor, f.BackColor, f.HAlign.ToString())
         {
             Id = c?.Id ?? "", GridId = c?.GridId, Binding = c?.Reference, Font = c?.UniformFont, Endpoint = c?.Endpoint,
             WholePointFont = c?.Fonts.Any(font => !font.HasTwips) == true,
-            CanSetBounds = c is { HasWritableGeometry: true, GridId: null } && c.Kind != "Cross-tab"
+            CanSetBounds = c is { HasWritableGeometry: true, GridId: null } && c.Kind != "Cross-tab",
+            CanDelete = c is { GridId: null } && part.WritableSections.ContainsKey(c.Section) &&
+                c.Start >= 0 && c.End > c.Start && c.End < part.Records.Count &&
+                part.Records[c.End].Tag == part.Records[c.Start].Tag + 1
         };
 }

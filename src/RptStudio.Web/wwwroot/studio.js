@@ -43,6 +43,10 @@ const authoring = editorHost?.createCanvas({
       (entry?.offsetWidth ? entry : byId("object-picker")).focus({preventScroll:true});
     }
   },
+  async deleteControl(obj) {
+    if (!obj?.canDelete || !editorHost?.deleteControl) return;
+    await operation(() => editorHost.deleteControl(obj.id, byId("scope").value));
+  },
   properties(obj) {
     select(obj);
     const panel = byId("properties");
@@ -693,6 +697,12 @@ function select(obj, scrollTo = false) {
     measures.append(apply);
   }
   measures.append(list); properties.append(measures);
+  if (editorHost?.deleteControl && obj.canDelete && !preview) {
+    const remove = element("button", "Delete control", "delete-control");
+    remove.type = "button";
+    remove.onclick = () => operation(() => editorHost.deleteControl(obj.id, byId("scope").value));
+    properties.append(remove);
+  }
 }
 
 if (editorHost) {
