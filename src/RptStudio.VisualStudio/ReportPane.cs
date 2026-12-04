@@ -105,16 +105,32 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
     private void InsertControl(TemplateInsertion insertion)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
-        if (insertion.Kind == "Picture")
+        if (insertion.Kind is "Picture" or "Subreport")
         {
-            var picker = new Microsoft.Win32.OpenFileDialog { Title = "Insert picture", Filter = "Pictures (*.png;*.jpg;*.jpeg;*.bmp)|*.png;*.jpg;*.jpeg;*.bmp" };
+            bool subreport = insertion.Kind == "Subreport";
+            var picker = new Microsoft.Win32.OpenFileDialog
+            {
+                Title = subreport ? "Insert subreport" : "Insert picture",
+                Filter = subreport ? "Crystal reports (*.rpt)|*.rpt" : "Pictures (*.png;*.jpg;*.jpeg;*.bmp)|*.png;*.jpg;*.jpeg;*.bmp"
+            };
             if (picker.ShowDialog() != true) return;
             try
             {
                 using var stream = new FileStream(picker.FileName, FileMode.Open, FileAccess.Read, FileShare.Read);
-                if (stream.Length < 1 || stream.Length > 4 * 1024 * 1024) throw new IOException("Choose a picture of 4 MiB or less.");
+                int limit = subreport ? 16 : 4;
+                long size = stream.Length;
+                if (size < 1 || size > limit * 1024 * 1024)
+                    throw new IOException(subreport ? "Choose a report of 16 MiB or less." : "Choose a picture of 4 MiB or less.");
                 using var reader = new BinaryReader(stream);
-                insertion.Image = Convert.ToBase64String(reader.ReadBytes((int)stream.Length));
+                var bytes = reader.ReadBytes((int)size);
+                if (bytes.Length != size) throw new EndOfStreamException("The selected file changed while it was being opened.");
+                string data = Convert.ToBase64String(bytes);
+                if (subreport)
+                {
+                    insertion.Report = data;
+                    insertion.ReportName = Path.GetFileName(picker.FileName);
+                }
+                else insertion.Image = data;
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {

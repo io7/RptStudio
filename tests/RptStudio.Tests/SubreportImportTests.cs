@@ -1,0 +1,241 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Parser.Chunks;
+using OpenMcdf;
+using RptStudio.Core;
+using RptStudio.Printing;
+using Xunit;
+
+namespace RptStudio.Tests;
+
+public sealed class SubreportImportTests
+{
+    private static byte[] Customers => File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "ReportCustomer.rpt"));
+    private static NewControl Placement(byte[] source, string name = "Subreport1") =>
+        new("", 0, "Subreport", name, new ObjectBounds(120, 60, 9000, 600)) { Report = source, ReportName = "Customer list.rpt" };
+
+    [Fact]
+    public async Task ImportsTheNamedDesignConvertsBothPageBandsAndPrintsItsOwnRows()
+    {
+        var blank = ReportDocument.Open(ReportDocument.CreateBlank());
+        var source = Customers;
+        var imported = new NativeEdit(blank.Layout.Revision!, Insert: Placement(source)).Apply(blank);
+        var doc = ReportDocument.Open(imported);
+        var child = Assert.Single(doc.Layout.Subreports);
+        Assert.Equal(("/1", "Customer list.rpt"), (child.Id, child.Name));
+        var placement = Assert.Single(doc.Layout.Sections[0].Objects);
+        Assert.Equal(("Subreport1", child.Id, new ObjectBounds(120, 60, 9000, 600)), (placement.Name, placement.SubreportId, placement.Bounds));
+        Assert.Equal(["Report header", "Report header", "Details", "Report footer", "Report footer"], child.Layout.Sections.Select(s => s.Name));
+        var sourceLayout = ReportDocument.Open(source).Layout;
+        Assert.Equal(sourceLayout.Sections.Select(s => (s.HeightTwips, s.Objects.Count)), child.Layout.Sections.Select(s => (s.HeightTwips, s.Objects.Count)));
+        static IEnumerable<(string, string, string, ObjectBounds)> Objects(ReportLayout l) =>
+            l.Sections.SelectMany(s => s.Objects).Select(o => (o.Kind, o.Name, o.Text, o.Bounds));
+        Assert.Equal(Objects(sourceLayout), Objects(child.Layout));
+        Assert.Equal(imported, doc.SaveDesign(new()));
+        Assert.Equal(source, Customers);
+
+        var input = JsonSerializer.Deserialize<JsonElement>("""
+            {"rows":[{}],"subreports":{"Customer list.rpt":[
+              {"CustomerID":3,"CustomerName":"Alder Cycles","CustomerCity":"Northport"},
+              {"CustomerID":5,"CustomerName":"Beech Sports","CustomerCity":"Southport"}]}}
+            """);
+        var printed = await PrintedReport.RenderAsync(imported, input);
+        var page = PrintedReport.ReadPage(printed.Pdf, 1);
+        Assert.Equal(1, page.Count);
+        foreach (string text in new[] { "Customers List", "Customer ID", "Customer Name", "Alder Cycles", "Beech Sports" })
+            Assert.Contains(text, page.Text);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void KeepsDifferentPageBreakAndNumberResetOnTheLastBandOfTheirOriginalArea(bool pageBreakInPageFooter)
+    {
+        var original = NativeReportFixture.ReplaceContents(Customers, "", envelope =>
+        {
+            var payload = ContentsCodec.Decode(envelope);
+            foreach (var record in TslvReader.ReadAll(payload).Where(r => r.Tag == 255))
+            {
+                var format = record.ParseChildren().First();
+                if (format.Data[0] is not (1 or 2) || format.ReadInt16BE(1) != 0) continue;
+                bool area = format.ReadInt16BE(3) == 0;
+                bool page = format.Data[0] == 1;
+                // Set the two footer areas and clear the individual sections' checkboxes.
+                Set(12, area && page == pageBreakInPageFooter);
+                Set(18, area && page != pageBreakInPageFooter);
+                void Set(int at, bool enabled) =>
+                    payload[record.StreamOffset + 16 + at] ^= (byte)(format.Data[at] ^ (enabled ? 1 : 0));
+            }
+            return ContentsCodec.Encode(payload, envelope);
+        });
+        var child = ReportDocument.Open(ReportDocument.CreateBlank()).InsertControl(Placement(original));
+        var records = TslvReader.ReadAll(ContentsCodec.Decode(NativeReportFixture.StreamBytes(child, "Subdocument 1")));
+        var footers = records.Where(r => r.Tag == 255).Select(r => r.ParseChildren().First())
+            .Where(r => r.Data[0] is 1 or 2 && r.ReadInt16BE(1) == 0).ToArray();
+        var areaFormat = Assert.Single(footers, r => r.ReadInt16BE(3) == 0);
+        Assert.Equal((0, 0), (areaFormat.ReadInt16BE(11), areaFormat.ReadInt16BE(17)));
+        Assert.Equal(new[] { (!pageBreakInPageFooter, pageBreakInPageFooter), (pageBreakInPageFooter, !pageBreakInPageFooter) },
+            footers.Where(r => r.ReadInt16BE(3) != 0).Select(r => (r.ReadInt16BE(11) != 0, r.ReadInt16BE(17) != 0)));
+    }
+
+    [Fact]
+    public void KeepsHiddenAreasWithPermanentlySuppressedPageBandsAndRejectsConflictingDrillDown()
+    {
+        var parent = ReportDocument.Open(ReportDocument.CreateBlank());
+        byte[] Source(bool suppressPageHeader) => NativeReportFixture.ReplaceContents(Customers, "", envelope =>
+        {
+            var payload = ContentsCodec.Decode(envelope);
+            foreach (var record in TslvReader.ReadAll(payload).Where(r => r.Tag == 255))
+            {
+                var f = record.ParseChildren().First();
+                if (f.Data[0] is not (1 or 2) || f.ReadInt16BE(1) == 0) continue;
+                bool area = f.ReadInt16BE(3) == 0;
+                if (area || f.Data[0] == 1)
+                {
+                    int at = area ? 8 : 6;
+                    bool show = area ? f.Data[0] == 1 : !suppressPageHeader;
+                    payload[record.StreamOffset + 16 + at] ^= (byte)(f.Data[at] ^ (show ? 1 : 0));
+                }
+            }
+            return ContentsCodec.Encode(payload, envelope);
+        });
+        var child = parent.InsertControl(Placement(Source(true)));
+        var records = TslvReader.ReadAll(ContentsCodec.Decode(NativeReportFixture.StreamBytes(child, "Subdocument 1")));
+        var header = records.Where(r => r.Tag == 255).Select(r => r.ParseChildren().First())
+            .Where(f => f.Data[0] is 1 or 2 && f.ReadInt16BE(1) != 0).ToArray();
+        Assert.Equal(0, Assert.Single(header, f => f.ReadInt16BE(3) == 0).ReadInt16BE(7));
+        Assert.Equal(0, Assert.Single(header, f => f.Data[0] == 1 && f.ReadInt16BE(3) != 0).ReadInt16BE(5));
+        Assert.Contains("Hide (Drill-Down OK)", Assert.Throws<ArgumentException>(() => parent.InsertControl(Placement(Source(false)))).Message);
+    }
+
+    [Fact]
+    public void PreservesEveryCompanionStreamIncludingPicturesAndUnknownStorage()
+    {
+        var blank = ReportDocument.Open(ReportDocument.CreateBlank());
+        var picture = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "PictureMark.png"));
+        var source = WithStorage(ReportDocument.Open(Customers).InsertControl(
+            new("", 0, "Picture", "Mark", new ObjectBounds(100, 100, 0, 0)) { Image = picture }), root =>
+        {
+            var opaque = root.CreateStorage("Other metadata");
+            opaque.CLSID = new Guid("79fb9248-5078-42de-bf50-5a9ad1221ee8");
+            opaque.StateBits = 17;
+            opaque.CreationTime = new DateTime(2010, 2, 4, 6, 8, 10, DateTimeKind.Utc);
+            opaque.ModifiedTime = new DateTime(2020, 2, 4, 6, 8, 10, DateTimeKind.Utc);
+            using var stream = opaque.CreateStream("Identity");
+            stream.Write("child identity"u8);
+        });
+        var imported = blank.InsertControl(Placement(source));
+        using var original = RootStorage.Open(new MemoryStream(source));
+        using var parent = RootStorage.Open(new MemoryStream(imported));
+        var child = parent.OpenStorage("Subdocument 1");
+        Assert.Equal(Guid.Empty, child.CLSID);
+        var metadata = original.OpenStorage("Other metadata");
+        var copy = child.OpenStorage("Other metadata");
+        Assert.Equal((metadata.CLSID, metadata.StateBits, metadata.CreationTime, metadata.ModifiedTime),
+            (copy.CLSID, copy.StateBits, copy.CreationTime, copy.ModifiedTime));
+        Assert.Equal(original.OpenStorage("Embedding 1").CLSID, child.OpenStorage("Embedding 1").CLSID);
+        var expected = Streams(original);
+        var actual = Streams(child);
+        Assert.NotEqual(expected["Contents"], actual["Contents"]);
+        expected.Remove("Contents"); actual.Remove("Contents");
+        Assert.Equal(expected, actual);
+        Assert.True(actual.ContainsKey("Other metadata/Identity"));
+        Assert.True(actual.ContainsKey("Embedding 1/CONTENTS"));
+    }
+
+    [Fact]
+    public void TheEmbeddedCopyDetachesAnyEarlierAutomaticReimportPath()
+    {
+        var original = NativeReportFixture.ReplaceContents(Customers, "", envelope =>
+        {
+            var payload = ContentsCodec.Decode(envelope);
+            var records = TslvReader.ReadAll(payload);
+            int index = records.FindIndex(r => r.Tag == 322);
+            var record = records[index];
+            record.ReadMutf8String(0, out int size);
+            byte[] data = [..NativeControlWriter.String("Previous source.rpt"), ..record.Data.AsSpan(size, 8),
+                1, ..NativeControlWriter.Int32(2456220), ..NativeControlWriter.Int32(34093)];
+            return ContentsCodec.Encode([..payload.AsSpan(0, record.StreamOffset), ..NativeControlWriter.Frame(322, data),
+                ..payload.AsSpan(records[index + 1].StreamOffset)], envelope);
+        });
+        var embedded = ReportDocument.Open(ReportDocument.CreateBlank()).InsertControl(Placement(original));
+        var contents = NativeReportFixture.StreamBytes(embedded, "Subdocument 1");
+        var source = TslvReader.ReadAll(NativeReportFixture.Payload(original)).Single(r => r.Tag == 322);
+        var copy = TslvReader.ReadAll(ContentsCodec.Decode(contents)).Single(r => r.Tag == 322);
+        Assert.Equal("Previous source.rpt", source.ReadMutf8String(0, out int size));
+        Assert.Equal("", copy.ReadMutf8String(0, out int emptySize));
+        Assert.Equal(source.Data.AsSpan(size, 8).ToArray(), copy.Data.AsSpan(emptySize, 8).ToArray());
+        Assert.Equal(new byte[9], copy.Data[(emptySize + 8)..]);
+    }
+
+    [Fact]
+    public void LeavesUnresolvedReferencesAndUnknownSiblingStorageAlone()
+    {
+        var parent = ReportDocument.Open(ReportDocument.CreateBlank()).InsertControl(Placement(Customers));
+        parent = WithStorage(parent, root =>
+        {
+            root.Delete("Subdocument 1"); // Existing placement still owns slot 1.
+            using var orphan = root.CreateStream("Subdocument 2");
+            orphan.Write("preserve this entry"u8);
+        });
+        var revised = ReportDocument.Open(parent).InsertControl(Placement(Customers, "Subreport2"));
+        using var compound = RootStorage.Open(new MemoryStream(revised));
+        Assert.False(compound.ContainsEntry("Subdocument 1"));
+        Assert.Equal("preserve this entry"u8.ToArray(), NativeReportFixture.StreamBytes(revised, "", "Subdocument 2"));
+        Assert.Equal("/3", Assert.Single(ReportDocument.Open(revised).Layout.Subreports).Id);
+    }
+
+    [Fact]
+    public void RejectsNestingOrADifferentPageAreaConditionWithoutChangingTheParent()
+    {
+        var source = Customers;
+        var parent = ReportDocument.Open(ReportDocument.CreateBlank());
+        var embedded = parent.InsertControl(Placement(source));
+        Assert.Contains("cannot contain", Assert.Throws<ArgumentException>(() => parent.InsertControl(Placement(embedded))).Message);
+        var doc = ReportDocument.Open(embedded);
+        Assert.Throws<ArgumentException>(() => doc.InsertControl(Placement(source) with { Scope = "/1" }));
+        Assert.Throws<ArgumentException>(() => parent.InsertControl(Placement(source) with { ReportName = @"C:\private\report.rpt" }));
+        Assert.Throws<InvalidDataException>(() => parent.InsertControl(Placement([1, 2, 3])));
+        var hiddenPage = NativeReportFixture.ReplaceContents(source, "", envelope =>
+        {
+            byte[] payload = ContentsCodec.Decode(envelope);
+            var r = TslvReader.ReadAll(payload);
+            int start = r.FindIndex(x => x.Tag == 132);
+            var format = r.Skip(start).First(x => x.Tag == 255);
+            payload[format.StreamOffset + 8 + 8 + 6] ^= 1; // Visibility of the whole page area.
+            return ContentsCodec.Encode(payload, envelope);
+        });
+        Assert.Contains("page-area formatting", Assert.Throws<ArgumentException>(() => parent.InsertControl(Placement(hiddenPage))).Message);
+        Assert.Equal(ReportDocument.CreateBlank(), parent.SaveDesign(new()));
+        Assert.Equal(embedded, doc.SaveDesign(new()));
+    }
+
+    private static byte[] WithStorage(byte[] source, Action<RootStorage> change)
+    {
+        using var file = new MemoryStream();
+        file.Write(source);
+        file.Position = 0;
+        using (var root = RootStorage.Open(file, StorageModeFlags.LeaveOpen)) change(root);
+        return file.ToArray();
+    }
+
+    private static SortedDictionary<string, string> Streams(Storage root)
+    {
+        var digests = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        void Visit(Storage parent, string prefix)
+        {
+            foreach (var entry in parent.EnumerateEntries())
+            {
+                if (parent.TryOpenStorage(entry.Name, out var child)) Visit(child, prefix + entry.Name + "/");
+                else
+                {
+                    using var stream = parent.OpenStream(entry.Name);
+                    digests.Add(prefix + entry.Name, Convert.ToHexString(SHA256.HashData(stream)));
+                }
+            }
+        }
+        Visit(root, "");
+        return digests;
+    }
+}

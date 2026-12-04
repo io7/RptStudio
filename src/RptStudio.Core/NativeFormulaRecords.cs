@@ -308,7 +308,7 @@ internal static class NativeConditions
 
     // See ExtractFormulaHookEntries in the vendored parser: after the inner child, each entry is a
     // property formula's name and three trailer bytes whose last two give its ordinal.
-    private static IEnumerable<(int Entry, string Name, int Ordinal)> Hooks(TslvRecord properties, int innerTag)
+    internal static IEnumerable<(int Entry, string Name, int Ordinal)> Hooks(TslvRecord properties, int innerTag)
     {
         var inner = properties.ParseChildren().FirstOrDefault(c => c.Tag == innerTag);
         if (inner is null) yield break;

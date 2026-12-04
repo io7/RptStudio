@@ -10,6 +10,8 @@ public sealed record NewControl(string Scope, int Section, string Kind, string N
     public string? Binding { get; init; }
     public string? BindingKind { get; init; }
     public byte[]? Image { get; init; }
+    public byte[]? Report { get; init; }
+    public string? ReportName { get; init; }
 }
 
 // A writable section has a paired end record and a schema-7 header containing its object count.
@@ -32,6 +34,18 @@ internal sealed record NativeSection(int Header, byte Mask, int End)
             start = null;
         }
         return sections;
+    }
+
+    internal static int AreaCountOffset(TslvRecord setup, int expected)
+    {
+        int at = 0;
+        for (int i = 0; i < 3; i++)
+        {
+            if (at >= setup.Data.Length) return -1;
+            at += setup.Data[at] < 0x80 ? 1 : 2;
+        }
+        at += 38; // Four margins and 22 fixed bytes follow the three variable-width enums.
+        return at <= setup.Data.Length - 2 && BinaryPrimitives.ReadUInt16BigEndian(setup.Data.AsSpan(at)) == expected ? at : -1;
     }
 
     private static bool ValidHeaderLength(byte[] data)
@@ -59,6 +73,9 @@ internal sealed record NativeSection(int Header, byte Mask, int End)
 
     internal byte[] InsertPicture(ReportDefinitionPart part, NewControl control, NativePicture picture, int ordinal) =>
         ContentsCodec.Encode(AddRecords(part, control, NativeControlWriter.Picture(control, picture, ordinal), null), part.Envelope);
+
+    internal byte[] InsertSubreport(ReportDefinitionPart part, NewControl control, int ordinal) =>
+        ContentsCodec.Encode(AddRecords(part, control, NativeControlWriter.Subreport(control, ordinal), null), part.Envelope);
 
     private byte[] AddRecords(ReportDefinitionPart part, NewControl control, byte[] records, NativeDatabaseFields.Field? field)
     {
@@ -192,6 +209,17 @@ internal static class NativeControlWriter
             ..String(control.Name), ..header.Data.AsSpan(16 + oldNameSize)]);
         var placement = Frame(190, [..UInt16(b.Left), ..UInt16(b.Top)]);
         return (common, placement);
+    }
+
+    internal static byte[] Subreport(NewControl control, int ordinal)
+    {
+        var (header, position) = Geometry(control);
+        byte[] noFormula = [..String(""), 0, ..UInt16(ushort.MaxValue)];
+        // An inline placement has two empty caption expressions and an empty link table.
+        return [..Frame(163, [..header, ..Int32(ordinal), ..UInt16(1), ..UInt16(0),
+                ..noFormula, ..noFormula, ..UInt16(0)]), ..position,
+            ..Frame(253, Blank.Single(r => r.Tag == 253).Data), ..Frame(237, Blank.Single(r => r.Tag == 237).Data),
+            ..Frame(260, Frame(259, UInt16(0))), ..Frame(261, []), ..Frame(164, [])];
     }
 
     internal static byte[] Picture(NewControl control, NativePicture picture, int ordinal)

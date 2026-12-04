@@ -282,6 +282,8 @@ EndGlobal
     . "$PSScriptRoot/Test-PrintPreview.ps1"
     . "$PSScriptRoot/Test-InsertPicture.ps1"
     Test-InsertPicture "$root/src/RptStudio.Core/BlankReport.rpt" "$root/tests/fixtures/PictureMark.png"
+    . "$PSScriptRoot/Test-ImportSubreport.ps1"
+    Test-ImportSubreport "$root/src/RptStudio.Core/BlankReport.rpt" "$root/samples/ReportCustomer.rpt"
     . "$PSScriptRoot/Test-Canvas.ps1"
     Assert-PersistedHeading $report 'Customers List'
     Open-Report $report

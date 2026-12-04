@@ -21,6 +21,7 @@ internal sealed partial class TemplateView
     private readonly ContextMenu objectMenu = new();
     private readonly ToolBar toolbar = new();
     private readonly RadioButton selectTool = new() { Content = "_Select" };
+    private readonly RadioButton subreportTool = new() { Content = "S_ubreport" };
     private readonly RadioButton fieldTool = new() { Content = "_Field" };
     private readonly ComboBox fieldPicker = new() { MinWidth = 155, MaxWidth = 290, IsTextSearchEnabled = true,
         Visibility = Visibility.Collapsed, ToolTip = "Choose a database or report field" };
@@ -73,7 +74,7 @@ internal sealed partial class TemplateView
     private sealed class SectionPeer(SectionCanvas section) : FrameworkElementAutomationPeer(section), IInvokeProvider
     {
         public override object GetPattern(PatternInterface pattern) => pattern == PatternInterface.Invoke ? this : base.GetPattern(pattern);
-        // Inserting a picture can open a modal picker. Return the automation call before it opens.
+        // Placing a file opens a modal picker. Return the automation call before it opens.
         public void Invoke() => PlaceAsync().FileAndForget("RptStudio/PlaceControl");
 
         private async Task PlaceAsync()
@@ -91,9 +92,9 @@ internal sealed partial class TemplateView
         toolbar.SetResourceReference(BackgroundProperty, EnvironmentColors.ToolWindowBackgroundBrushKey);
         toolbar.SetResourceReference(ForegroundProperty, EnvironmentColors.ToolWindowTextBrushKey);
         ToolBarTray.SetIsLocked(toolbar, true);
-        foreach (var name in new[] { "Select", "Text", "Line", "Box", "Field", "Picture" })
+        foreach (var name in new[] { "Select", "Text", "Line", "Box", "Field", "Picture", "Subreport" })
         {
-            var button = name switch { "Select" => selectTool, "Field" => fieldTool, _ => new RadioButton { Content = "_" + name } };
+            var button = name switch { "Select" => selectTool, "Field" => fieldTool, "Subreport" => subreportTool, _ => new RadioButton { Content = "_" + name } };
             button.ToolTip = name == "Select" ? "Select or move an existing control" : "Place a new " + name.ToLowerInvariant() + " in a report section";
             AutomationProperties.SetAutomationId(button, "RptStudioTool" + name);
             button.Checked += (_, _) =>
@@ -128,10 +129,11 @@ internal sealed partial class TemplateView
         int ordinal = 1;
         while (names.Contains(kind + ordinal.ToString(CultureInfo.InvariantCulture))) ordinal++;
         bool drawing = kind is "Line" or "Box";
-        int width = kind == "Picture" ? 0 : drawing ? 720 : 1440;
-        int height = kind == "Picture" ? 0 : drawing ? (kind == "Line" ? 0 : 360) : 240;
         int left = (int)Math.Max(0, Math.Min(short.MaxValue, Math.Round(point.X * CanvasMove.TwipsPerDip)));
         int top = (int)Math.Max(0, Math.Min(short.MaxValue, Math.Round(point.Y * CanvasMove.TwipsPerDip)));
+        int width = kind == "Subreport" ? Math.Max(1, Math.Min(ushort.MaxValue, current.WidthTwips - left))
+            : kind == "Picture" ? 0 : drawing ? 720 : 1440;
+        int height = kind == "Subreport" ? 600 : kind == "Picture" ? 0 : drawing ? (kind == "Line" ? 0 : 360) : 240;
         selectTool.IsChecked = true;
         insertControl(new TemplateInsertion { Scope = ((TemplateSubreport)documents.SelectedItem).Id, Section = section,
             Kind = kind, Binding = source?.Source, BindingKind = source?.Kind, Name = kind + ordinal.ToString(CultureInfo.InvariantCulture),

@@ -92,6 +92,10 @@ internal sealed partial class TemplateView
         toolbar.IsEnabled = !readOnly && !showingPreview && (canPlace || canGroup);
         foreach (var button in toolbar.Items.OfType<RadioButton>())
             button.IsEnabled = button == selectTool || (canPlace && (button != fieldTool || layout.DatabaseFields.Length > 0 || layout.ReportFields is { Length: > 0 }));
+        bool main = documents.SelectedItem is TemplateSubreport { Id.Length: 0 };
+        subreportTool.IsEnabled = canPlace && main;
+        subreportTool.ToolTip = main ? "Import a local Crystal report into a section" : "Crystal subreports cannot contain another subreport";
+        ToolTipService.SetShowOnDisabled(subreportTool, true);
         newGroupTool.IsEnabled = canGroup;
         newGroupTool.ToolTip = canGroup ? (layout.Groups.Length > 0 ? "Add a group inside the innermost group" :
             "Group by a database field or stored numeric formula") : "This report’s stored design does not support group insertion";
