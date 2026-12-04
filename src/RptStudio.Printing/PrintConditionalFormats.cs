@@ -23,26 +23,69 @@ internal static class PrintConditionalFormats
     private static readonly Func<string?, double, bool, bool, double> EmPoints =
         typeof(Majorsilence.Crystal.Converter.RdlConverter).GetMethod("EmPointsFor", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
             .CreateDelegate<Func<string?, double, bool, bool, double>>();
+    internal static double FontEmPoints(string? family, double points, bool bold, bool italic) => EmPoints(family, points, bold, italic);
     private static string FontPoints(ObjectFormat font, double points) =>
-        EmPoints(font.FontName, points, font.Bold, font.Italic).ToString("0.###", CultureInfo.InvariantCulture) + "pt";
+        FontEmPoints(font.FontName, points, font.Bold, font.Italic).ToString("0.###", CultureInfo.InvariantCulture) + "pt";
+
+    internal sealed record PrintCondition(string Property, ReportFormula Source, FormulaEngine.Check Check, string? Field);
+    internal sealed record ConditionalCell(string Name, string? OriginalValue, IReadOnlyList<PrintCondition> Rules, string Element = "Textbox");
 
     internal sealed class Plan
     {
-        internal sealed record FormatTarget(string? Foreground, Dictionary<string, string> Columns);
+        internal sealed record FormatTarget(string? Foreground, Dictionary<string, string> Columns)
+        {
+            internal List<PrintCondition> Conditions { get; } = [];
+        }
+        private readonly Dictionary<ReportObject, List<PrintCondition>> shared = [];
+        internal Dictionary<string, List<ConditionalCell>> Cells { get; } = [];
+
+        internal Dictionary<ReportLayout, List<ConditionalCell>> Images { get; } = new(ReferenceEqualityComparer.Instance);
+
+        internal void AddShared(ReportLayout layout, ReportObject obj, PrintCondition condition)
+        {
+            if (obj is ImageObject)
+            {
+                if (!Images.TryGetValue(layout, out var images)) Images.Add(layout, images = []);
+                string name = Majorsilence.Crystal.Converter.RdlConverter.SubreportRdlName("", obj.Name);
+                images.Add(new(name, null, [condition], "Image"));
+            }
+            else
+            {
+                if (!shared.TryGetValue(obj, out var rules)) shared.Add(obj, rules = []);
+                rules.Add(condition);
+            }
+            if (condition.Property == "Suppress") { obj.SuppressFormula = null; obj.SuppressOverride = null; }
+        }
+
+        internal void MarkShared()
+        {
+            foreach (var (obj, rules) in shared)
+            {
+                if (!StyleTokens.TryGetValue(obj.Format.ForeColor ?? "", out var target))
+                {
+                    string token = NextToken();
+                    StyleTokens.Add(token, target = new(obj.Format.ForeColor, []));
+                    obj.Format = obj.Format with { ForeColor = token };
+                }
+                target.Conditions.AddRange(rules);
+            }
+        }
+
+        internal string NextToken() => SentinelPrefix + (StyleTokens.Count + 1).ToString(CultureInfo.InvariantCulture) + "__";
         internal Dictionary<string, FormatTarget> StyleTokens { get; } = new(StringComparer.Ordinal);
 
         internal void RewriteRdl(ref string mainRdl, Dictionary<string, string>? subreportRdls)
         {
             if (StyleTokens.Count == 0) return;
             if (mainRdl.Contains(SentinelPrefix, StringComparison.Ordinal))
-                mainRdl = RewriteOne(mainRdl);
+                mainRdl = RewriteOne("Report", mainRdl);
             if (subreportRdls == null) return;
             foreach (var key in subreportRdls.Keys.ToList())
                 if (subreportRdls[key].Contains(SentinelPrefix, StringComparison.Ordinal))
-                    subreportRdls[key] = RewriteOne(subreportRdls[key]);
+                    subreportRdls[key] = RewriteOne(key, subreportRdls[key]);
         }
 
-        private string RewriteOne(string rdl)
+        private string RewriteOne(string scope, string rdl)
         {
             var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
             XNamespace ns = doc.Root!.Name.Namespace;
@@ -54,6 +97,12 @@ internal static class PrintConditionalFormats
                 foreach (var (token, target) in StyleTokens)
                 {
                     if (!color.Value.Contains(token, StringComparison.Ordinal)) continue;
+                    if (target.Conditions.Count > 0 && style.Ancestors(ns + "Textbox").FirstOrDefault() is { } box &&
+                        (string?)box.Attribute("Name") is { } name && !name.EndsWith("_NoRows", StringComparison.Ordinal))
+                    {
+                        if (!Cells.TryGetValue(scope, out var sites)) Cells.Add(scope, sites = []);
+                        sites.Add(new(name, box.Element(ns + "Value")?.Value, target.Conditions));
+                    }
                     if (color.Value == token && target.Foreground == null) color.Remove();
                     else color.Value = color.Value.Replace(token, target.Foreground ?? "#000000", StringComparison.Ordinal);
                     foreach (var (key, column) in target.Columns)
@@ -122,7 +171,8 @@ internal static class PrintConditionalFormats
         long remaining = PrintData.AvailableCells(data);
         foreach (var (definition, scope) in PrintData.Scopes(report, layout, data))
             Bind(definition, scope.Layout, scope.Tables, data.Parameters, originals, reportDate, plan, Reserve);
-        return plan.StyleTokens.Count > 0 ? plan : null;
+        plan.MarkShared();
+        return plan.StyleTokens.Count > 0 || plan.Images.Count > 0 ? plan : null;
 
         void Reserve(long cells)
         {
@@ -168,6 +218,23 @@ internal static class PrintConditionalFormats
                 }
             }
         }
+        // A Shared variable acquires its value in the selected parent/child print order.
+        // A database-row pass cannot see the child instances or the preceding printed fields.
+        var possible = objectTargets.Where(t => (t.Obj is FieldObject or TextObject ||
+            t.Obj is ImageObject && t.Rule.Property == "Suppress") && t.Rule.Formula.Contains("shared", StringComparison.OrdinalIgnoreCase)).ToArray();
+        var byKey = rules.ToDictionary(r => r.Id);
+        var checks = FormulaEngine.CheckFormulas(possible.Select(t => byKey[t.Key].Formula).ToArray(), functions: layout.Functions);
+        var deferred = new HashSet<string>();
+        for (int i = 0; i < possible.Length; i++)
+        {
+            if (!checks[i].Variables.Any(v => v.Scope == 0)) continue;
+            var (obj, rule, key) = possible[i];
+            var script = byKey[key];
+            plan.AddShared(layout, obj, new(rule.Property, script.Formula, checks[i], script.Current));
+            deferred.Add(key);
+        }
+        rules.RemoveAll(r => deferred.Contains(r.Id));
+        objectTargets.RemoveAll(t => deferred.Contains(t.Key));
         if (rules.Count == 0) return;
         if (!tables.Any(t => t.Rows.Count > 0))
         {
@@ -406,7 +473,7 @@ internal static class PrintConditionalFormats
                 columns["TextDecoration"] = combined;
             }
             if (columns.Count == 0) continue;
-            string token = SentinelPrefix + (plan.StyleTokens.Count + 1).ToString(CultureInfo.InvariantCulture) + "__";
+            string token = plan.NextToken();
             plan.StyleTokens[token] = new(obj.Format.ForeColor, columns);
             obj.Format = obj.Format with { ForeColor = token };
         }

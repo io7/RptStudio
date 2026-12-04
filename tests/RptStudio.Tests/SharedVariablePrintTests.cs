@@ -54,6 +54,45 @@ public sealed class SharedVariablePrintTests
     }
 
     [Fact]
+    public async Task FormatEditorUsesThePlacedSharedValueForSizeAndSuppress()
+    {
+        var doc = ReportDocument.Open(Report());
+        var child = doc.Layout.Subreports.Single();
+        var amount = child.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "SubRunningAcc");
+        var target = new FormatTarget(child.Id, amount.FormatIndex!.Value);
+        var saved = doc.SetObjectFormat(new(target, [
+            new("FontSize", Formula:"WhilePrintingRecords; Shared NumberVar acc; If acc >= 40 Then 20 Else 9", Syntax:"Crystal"),
+            new("Suppress", Formula:"WhilePrintingRecords\nShared acc As Number\nFormula = acc > 80 And CurrentFieldValue > 80", Syntax:"Basic")]));
+        var reopened = ReportDocument.Open(saved);
+        Assert.Equal("Basic", reopened.InspectFormat(target).Properties.Single(p => p.Key == "Suppress").Syntax);
+        var result = await PrintedReport.RenderAsync(saved, JsonSerializer.SerializeToElement(Data()));
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        var words = pdf.GetPages().SelectMany(p => p.GetWords()).ToArray();
+        double small = words.Where(w => w.Text == "17.00").Max(w => w.Letters[0].PointSize);
+        double big = Assert.Single(words, w => w.Text == "46.00").Letters[0].PointSize;
+        Assert.True(big > small * 1.8, $"Running totals printed at {small} and {big} points.");
+        Assert.Single(words, w => w.Text == "87.00"); // The parent footer still sees the final child value.
+    }
+
+    [Fact]
+    public async Task OrdinaryDatabaseFieldUsesEarlierSharedStateAndItsOwnTypedValue()
+    {
+        var doc = ReportDocument.Open(Report());
+        var child = doc.Layout.Subreports.Single();
+        var amount = child.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "SubAmount");
+        var target = new FormatTarget(child.Id, amount.FormatIndex!.Value);
+        var saved = doc.SetObjectFormat(new(target, [
+            new("DisplayString", Formula:"WhilePrintingRecords; Shared NumberVar acc; If acc >= 15 Then \"Amount \" & ToText(CurrentFieldValue, 0) Else DefaultAttribute", Syntax:"Crystal"),
+            new("Suppress", Formula:"WhilePrintingRecords\nShared acc As Number\nFormula = (acc > 40 And CurrentFieldValue = 41)", Syntax:"Basic")]));
+        var text = await Print(saved, Data());
+        Assert.Contains("11 17.00 17.00", text);
+        Assert.Contains("12 Amount 29 46.00", text);
+        Assert.DoesNotContain("Amount 41", text);
+        Assert.Equal(2, Regex.Matches(text, @"\b87\.00").Count);
+    }
+
+    [Fact]
     public async Task RepeatedAndEmptySubreportsKeepIndependentPrintJobs()
     {
         var report = Report();

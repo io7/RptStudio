@@ -77,8 +77,8 @@ internal static class FormulaEngine
         return Call(request, response => response.GetProperty("results").Deserialize<Dictionary<string, Answer>[]>(JsonSerializerOptions.Web)!);
     }
 
-    internal sealed record PrintScript(string Name, ReportFormula Formula, int Scope);
-    internal sealed record PrintEvent(int Script, Dictionary<string, object?> Values);
+    internal sealed record PrintScript(string Name, ReportFormula Formula, int Scope, string? Property = null, string? Current = null);
+    internal sealed record PrintEvent(int Script, Dictionary<string, object?> Values, bool UsePlacedValue = false);
 
     internal static JsonElement[] EvaluatePrintEvents(IReadOnlyList<PrintScript> printScripts,
         IReadOnlyList<IReadOnlyDictionary<string, ReportFormula>> printFunctions, List<PrintEvent> events, DateOnly reportDate)
