@@ -8,9 +8,9 @@ const element = (tag, text, className) => {
 };
 
 let file, layout, selected, rowPreview, lastLinkParameter, busy = false, preview = false;
-const bindings = new Map(), labels = new Map(), boxes = new Map(), grids = new Map(), fonts = new Map(), groupOrders = new Map(), suppressFormulas = new Map(), formatFormulas = new Map(), docs = new Map();
+const bindings = new Map(), labels = new Map(), boxes = new Map(), grids = new Map(), fonts = new Map(), groupOrders = new Map(), groupIntervals = new Map(), suppressFormulas = new Map(), formatFormulas = new Map(), docs = new Map();
 const drawingStyles = new Map();
-const editMaps = {bindings, labels, bounds:boxes, grids, fonts, drawingStyles, groupOrders, suppressFormulas, formatFormulas};
+const editMaps = {bindings, labels, bounds:boxes, grids, fonts, drawingStyles, groupOrders, groupIntervals, suppressFormulas, formatFormulas};
 const editCount = () => Object.values(editMaps).reduce((total, map) => total + map.size, 0);
 const design = () => Object.fromEntries(Object.entries(editMaps).map(([key, map]) => [key, Object.fromEntries(map)]));
 const boundsOf = obj => boxes.get(obj.id) ?? obj.bounds;
@@ -747,7 +747,20 @@ function addGroupSummary(properties, group) {
 
 function showGroup(properties, group) {
   properties.append(element("h3", "Group by " + group.field));
-  if (group.interval) properties.append(element("p", "Interval · " + group.interval));
+  if (group.canEditInterval) {
+    const label = element("label", "Calendar interval"), interval = element("select");
+    interval.id = "group-calendar-interval";
+    label.htmlFor = interval.id;
+    for (const name of layout.groupDateIntervals) interval.append(new Option(name, name));
+    interval.value = groupIntervals.get(group.id) ?? group.interval;
+    interval.disabled = preview;
+    interval.onchange = () => {
+      if (interval.value === group.interval) groupIntervals.delete(group.id);
+      else groupIntervals.set(group.id, interval.value);
+      updateActions();
+    };
+    properties.append(label, interval);
+  } else if (group.interval) properties.append(element("p", "Interval · " + group.interval));
   if (!group.canEditOrder) {
     const order = {Formula:"Determined by formula", OriginalOrder:"Original order"}[group.order] ?? group.order;
     properties.append(element("p", "Group order (read-only): " + order));

@@ -11,7 +11,9 @@ namespace RptStudio.VisualStudio;
 
 internal sealed partial class TemplateView
 {
-    private readonly WrapPanel groupOptions = new();
+    private enum GroupSetting { Order, Interval }
+    private readonly WrapPanel groupOptions = new(), intervalOptions = new();
+    private readonly ComboBox calendarInterval = new();
     private readonly WrapPanel summaryOptions = new();
     private readonly ComboBox summaryFunction = new(), summaryField = new();
     private readonly Action<TemplateGroupSummary> insertSummary;
@@ -25,11 +27,19 @@ internal sealed partial class TemplateView
         groupOptions.Children.Add(new Label { Content = "Group order", Target = ascending });
         AutomationProperties.SetAutomationId(ascending, "RptStudioOrderAscending");
         AutomationProperties.SetAutomationId(descending, "RptStudioOrderDescending");
-        ascending.Checked += (_, _) => ChooseGroupOrder("Ascending");
-        descending.Checked += (_, _) => ChooseGroupOrder("Descending");
+        ascending.Checked += (_, _) => ChooseGroupSetting(GroupSetting.Order, "Ascending");
+        descending.Checked += (_, _) => ChooseGroupSetting(GroupSetting.Order, "Descending");
         groupOptions.Children.Add(ascending);
         groupOptions.Children.Add(descending);
         inspector.Children.Add(groupOptions);
+        intervalOptions.Children.Add(new Label { Content = "Calendar interval", Target = calendarInterval });
+        AutomationProperties.SetAutomationId(calendarInterval, "RptStudioGroupInterval");
+        calendarInterval.SelectionChanged += (_, _) =>
+        {
+            if (calendarInterval.SelectedItem is string value) ChooseGroupSetting(GroupSetting.Interval, value);
+        };
+        intervalOptions.Children.Add(calendarInterval);
+        inspector.Children.Add(intervalOptions);
         AddSummaryChoice("Summary function", summaryFunction, "RptStudioSummaryFunction");
         AddSummaryChoice("Summary field", summaryField, "RptStudioSummaryField");
         summaryFunction.SelectionChanged += (_, _) => UpdateSummaryFields();
@@ -74,9 +84,16 @@ internal sealed partial class TemplateView
             summaryFunction.ItemsSource = current.SummaryFunctions;
             summaryFunction.SelectedIndex = 0;
         }
+        intervalOptions.Visibility = group?.CanEditInterval == true ? Visibility.Visible : Visibility.Collapsed;
         if (group == null) return;
         description.Text = "Group by " + group.Field;
-        if (group.Interval != null) description.Text += "\nInterval · " + group.Interval;
+        if (group.CanEditInterval)
+        {
+            calendarInterval.ItemsSource = current.GroupDateIntervals;
+            calendarInterval.SelectedItem = GroupValue(group, GroupSetting.Interval);
+            intervalOptions.IsEnabled = !readOnly && !showingPreview;
+        }
+        else if (group.Interval != null) description.Text += "\nInterval · " + group.Interval;
         if (!group.CanEditOrder)
         {
             groupOptions.Visibility = Visibility.Collapsed;
@@ -84,25 +101,29 @@ internal sealed partial class TemplateView
             description.Text += "\nGroup order (read-only): " + order;
             return;
         }
-        string activeOrder = GroupOrder(group);
+        string activeOrder = GroupValue(group, GroupSetting.Order);
         ascending.IsChecked = activeOrder == "Ascending";
         descending.IsChecked = activeOrder == "Descending";
         groupOptions.IsEnabled = !readOnly && !showingPreview;
     }
 
-    private string GroupOrder(TemplateGroup group) =>
-        edits.GroupOrders.TryGetValue(group.Id, out var order) ? order : group.Order;
+    private Dictionary<string, string> GroupEdits(GroupSetting setting) =>
+        setting == GroupSetting.Order ? edits.GroupOrders : edits.GroupIntervals;
 
-    private bool CanChangeGroupOrder => selectedGroup?.CanEditOrder == true && !readOnly && !showingPreview
-        && IsEnabled && ReferenceEquals(Content, designSurface);
+    private static string StoredGroupValue(TemplateGroup group, GroupSetting setting) =>
+        setting == GroupSetting.Order ? group.Order : group.Interval!;
 
-    private void ChooseGroupOrder(string order)
+    private string GroupValue(TemplateGroup group, GroupSetting setting) =>
+        GroupEdits(setting).TryGetValue(group.Id, out var value) ? value : StoredGroupValue(group, setting);
+
+    private void ChooseGroupSetting(GroupSetting setting, string value)
     {
-        if (updating || !CanChangeGroupOrder || selectedGroup is not { } group) return;
-        string before = GroupOrder(group);
-        if (before == order || !SetGroupOrder(group, order)) return;
+        if (updating || readOnly || showingPreview || !IsEnabled || !ReferenceEquals(Content, designSurface) || selectedGroup is not { } group) return;
+        if (!(setting == GroupSetting.Order ? group.CanEditOrder : group.CanEditInterval)) return;
+        string before = GroupValue(group, setting);
+        if (before == value || !SetGroupValue(group, setting, value)) return;
         string scope = Selection.Scope, id = group.Id;
-        RecordGroupEdit(() => RestoreGroupOrder(scope, id, before), () => RestoreGroupOrder(scope, id, order));
+        RecordGroupEdit(() => RestoreGroupValue(scope, id, setting, before), () => RestoreGroupValue(scope, id, setting, value));
     }
 
     internal void RecordGroupEdit(Func<bool> undo, Func<bool> redo)
@@ -131,26 +152,28 @@ internal sealed partial class TemplateView
         if (redo ? edit.Redo() : edit.Undo()) to.Push(from.Pop());
     }
 
-    private bool RestoreGroupOrder(string scopeId, string groupId, string order)
+    private bool RestoreGroupValue(string scopeId, string groupId, GroupSetting setting, string value)
     {
         var scope = documents.Items.Cast<TemplateSubreport>().First(d => d.Id == scopeId);
         documents.SelectedItem = scope;
         var node = tree.Items.OfType<TreeViewItem>().First(n => n.Tag is TemplateGroup group && group.Id == groupId);
         node.IsSelected = true;
         node.BringIntoView();
-        return SetGroupOrder((TemplateGroup)node.Tag, order);
+        return SetGroupValue((TemplateGroup)node.Tag, setting, value);
     }
 
-    private bool SetGroupOrder(TemplateGroup group, string order)
+    private bool SetGroupValue(TemplateGroup group, GroupSetting setting, string value)
     {
         bool wasDirty = IsDirty;
-        if (!wasDirty && order != group.Order && !canEdit())
+        string stored = StoredGroupValue(group, setting);
+        if (!wasDirty && value != stored && !canEdit())
         {
             Select(null, group);
             return false;
         }
-        if (group.Order == order) edits.GroupOrders.Remove(group.Id);
-        else edits.GroupOrders[group.Id] = order;
+        var pending = GroupEdits(setting);
+        if (stored == value) pending.Remove(group.Id);
+        else pending[group.Id] = value;
         Select(null, group);
         if (wasDirty != IsDirty) dirtyChanged(IsDirty);
         return true;

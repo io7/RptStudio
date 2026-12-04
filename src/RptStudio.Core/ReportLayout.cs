@@ -78,7 +78,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
     public IReadOnlyList<SubreportLinkField>? SubreportLinkFields { get; init; }
     public IReadOnlyList<string> GroupFields { get; init; } = [];
     public IReadOnlyList<string> GroupDateFields { get; init; } = [];
-    public IReadOnlyList<string> GroupDateIntervals => GroupDateFields.Count > 0 ? NativeGroupRecords.CalendarIntervals : [];
+    public IReadOnlyList<string> GroupDateIntervals => GroupDateFields.Count > 0 || Groups.Any(g => g.CanEditInterval) ? NativeGroupRecords.CalendarIntervals : [];
     public IReadOnlyList<string> GroupSumFields { get; init; } = [];
     public IReadOnlyList<SummarySource> SummarySources { get; init; } = [];
     public IReadOnlyList<GroupSummaryFunction> SummaryFunctions { get; init; } = [];

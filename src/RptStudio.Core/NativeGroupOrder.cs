@@ -7,13 +7,14 @@ namespace RptStudio.Core;
 public sealed record LayoutGroup(string Id, string Field, string Order, bool CanEditOrder, int HeaderSection)
 {
     public bool CanAddSummary { get; init; }
+    public bool CanEditInterval { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? Interval { get; init; }
 }
 
 internal sealed record NativeGroupOrder(int ConditionOffset, int? SortOffset)
 {
-    private sealed record Condition(int Level, string Field, int Order, int Offset, bool HasFormula, bool Ordinary, byte Interval);
+    private sealed record Condition(int Level, string Field, int Order, int Offset, bool HasFormula, bool Ordinary, byte Interval, bool DateField);
     private sealed record RecordSort(string Field, int Order, int Offset, bool Ordinary);
 
     internal void Write(byte[] bytes, string order)
@@ -46,7 +47,13 @@ internal sealed record NativeGroupOrder(int ConditionOffset, int? SortOffset)
                 unidentifiedSort |= r.Tag == 41;
                 continue;
             }
-            if (r.Tag == 229 && ReadCondition(r, field, cursor, start) is { } group) conditions.Add(group);
+            if (r.Tag == 229)
+            {
+                // A chart or grid can use a separate condition on the same column.
+                bool reportGroup = i + 2 < part.Records.Count && part.Records[i + 1].Tag == 230 && part.Records[i + 2].Tag == 137;
+                if (ReadCondition(r, field, cursor, start, reportGroup ? part.DatabaseFields.FindDeclared(field) : null) is { } group)
+                    conditions.Add(group);
+            }
             if (r.Tag == 41)
             {
                 if (cursor + 4 > r.Data.Length)
@@ -99,20 +106,25 @@ internal sealed record NativeGroupOrder(int ConditionOffset, int? SortOffset)
                 part.WritableSections.TryGetValue(bands[footer].FileIndex, out var section) &&
                 part.SummaryPool?.CanPlace(section) == true;
             if (canPlace) part.SummaryTargets.Add(id, (group.Level, footer));
+            string? interval = c != null && c.Interval < NativeGroupRecords.CalendarIntervals.Length &&
+                NativeGroupRecords.CalendarIntervals[c.Interval] == group.Condition.ToString() ? group.Condition.ToString() : null;
+            bool canEditInterval = interval != null && c is { Ordinary: true, Order: 0 or 1, DateField: true } && !formula && group.TopN == null;
+            if (canEditInterval) part.GroupIntervals.Add(id, c!.Offset - 1);
             return new LayoutGroup(id, field, order, writable, headers[group.Level].FirstOrDefault(-1))
             {
                 CanAddSummary = canPlace,
-                Interval = c != null && c.Interval < NativeGroupRecords.CalendarIntervals.Length &&
-                    NativeGroupRecords.CalendarIntervals[c.Interval] == group.Condition.ToString() ? group.Condition.ToString() : null
+                Interval = interval, CanEditInterval = canEditInterval
             };
         }).ToArray();
     }
 
     // Tag 229 also describes chart and cross-tab axes. Read the length-prefixed group
     // order marker in its own slot; the same words may occur in a field or custom label.
-    private static Condition? ReadCondition(TslvRecord r, string field, int cursor, int start)
+    private static Condition? ReadCondition(TslvRecord r, string field, int cursor, int start, NativeDatabaseFields.Field? declared)
     {
         if (cursor + 6 > r.Data.Length) return null;
+        bool dateField = declared?.NativeType?.Type is 9 or 15 && r.Data[cursor] == 0 &&
+            System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(r.Data.AsSpan(cursor + 1)) == declared.Slot;
         int direction = cursor + 4;
         cursor += 6;
         if (ReadString(r, ref cursor) == null || cursor + 4 > r.Data.Length) return null;
@@ -128,7 +140,7 @@ internal sealed record NativeGroupOrder(int ConditionOffset, int? SortOffset)
         bool hasFormula = r.Data.AsSpan().IndexOf("@Group Sort Order Formula"u8) >= 0;
         int order = r.Data[direction] == r.Data[direction + 1] ? r.Data[direction] : -1;
         bool ordinary = r.Schema == 0x700 && n == 0;
-        return new(number - 1, field, order, start + direction, hasFormula, ordinary, r.Data[direction - 1]);
+        return new(number - 1, field, order, start + direction, hasFormula, ordinary, r.Data[direction - 1], dateField);
     }
 
     private static string? ReadString(TslvRecord r, ref int cursor)

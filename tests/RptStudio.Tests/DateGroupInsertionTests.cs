@@ -112,6 +112,124 @@ public sealed class DateGroupInsertionTests
         Assert.Equal(Codes(original.First(r => r.Tag == 229)), Codes(created.Last(r => r.Tag == 229)));
     }
 
+    [Theory]
+    [InlineData("Daily", 0)]
+    [InlineData("Weekly", 1)]
+    [InlineData("Biweekly", 2)]
+    [InlineData("Semimonthly", 3)]
+    [InlineData("Monthly", 4)]
+    [InlineData("Quarterly", 5)]
+    [InlineData("Semiannually", 6)]
+    [InlineData("Annually", 7)]
+    public void EditingACalendarIntervalChangesOnlyTheIntervalByte(string interval, byte ordinal)
+    {
+        var original = ReportDocument.Open(Sample("CarrierScorecard.rpt")).InsertGroup(Monthly);
+        var doc = ReportDocument.Open(original);
+        var group = doc.Layout.Groups.Last();
+        Assert.True(group.CanEditInterval);
+        Assert.False(doc.Layout.Groups.First().CanEditInterval);
+        var edited = doc.SaveDesign(new() { GroupIntervals = { [group.Id] = interval } });
+        if (interval == "Monthly") Assert.Equal(original, edited);
+        var after = ReportDocument.Open(edited);
+        Assert.Equal(group with { Interval = interval }, after.Layout.Groups.Last());
+        Assert.Equal(doc.Layout.Groups.First(), after.Layout.Groups.First());
+        byte[] before = Payload(original), expected = (byte[])before.Clone();
+        var condition = TslvReader.ReadAll(before).Last(r => r.Tag == 229);
+        condition.ReadMutf8String(0, out int used);
+        expected[condition.StreamOffset + 8 + used + 3] = (byte)(229 ^ ordinal);
+        Assert.Equal(expected, Payload(edited));
+        Assert.Equal(before, Payload(after.SaveDesign(new() { GroupIntervals = { [group.Id] = "Monthly" } })));
+    }
+
+    [SavedOrdersTest]
+    public async Task ChangingAnExistingTimestampGroupKeepsItsSeparateGridDimensionAndSavedRows()
+    {
+        var original = Sample("SavedOrders.rpt");
+        var doc = ReportDocument.Open(original);
+        var group = Assert.Single(doc.Layout.Groups);
+        Assert.True(group.CanEditInterval);
+        var edited = doc.SaveDesign(new() { GroupIntervals = { [group.Id] = "Weekly" } });
+        var before = TslvReader.ReadAll(Payload(original)).Where(r => r.Tag == 229).ToArray();
+        var after = TslvReader.ReadAll(Payload(edited)).Where(r => r.Tag == 229).ToArray();
+        Assert.Equal(2, before.Length);
+        Assert.Equal(before[0].Data, after[0].Data);
+        Assert.Single(before[1].Data.Zip(after[1].Data), p => p.First != p.Second);
+        Assert.Equal(group with { Interval = "Weekly" }, Assert.Single(ReportDocument.Open(edited).Layout.Groups));
+        Assert.Equal(StreamBytes(original, name: "QESession"), StreamBytes(edited, name: "QESession"));
+        var monthly = await PrintedReport.RenderAsync(original, default, useSavedRows: true);
+        var weekly = await PrintedReport.RenderAsync(edited, default, useSavedRows: true);
+        Assert.Equal(30, weekly.SavedRowCount);
+        Assert.Equal(monthly.RefreshedData, weekly.RefreshedData);
+    }
+
+    [Fact]
+    public async Task ChangingMonthlyToDailyPrintsEachDatesSubtotalAndPreservesTheOuterGroup()
+    {
+        var doc = ReportDocument.Open(ReportDocument.Open(Sample("CarrierScorecard.rpt")).InsertGroup(Monthly));
+        var group = doc.Layout.Groups.Last();
+        var edited = doc.SaveDesign(new() { GroupIntervals = { [group.Id] = "Daily" } });
+        string text = await PageText(edited, JsonSerializer.Deserialize<JsonElement>(Sample("DateScorecards.json")));
+        Assert.Matches(@"(?s)Apex Freight.*?\s20\.00\s.*?\s19\.00\s.*?\s12\.00\s.*?Claims:\s*51\.00", text);
+        Assert.Matches(@"(?s)Beacon Line.*?\s18\.00\s.*?Claims:\s*18\.00", text);
+        Assert.DoesNotMatch(@"(?m)^\s*31\.00\s*$", text);
+    }
+
+    [Fact]
+    public void IntervalEditsKeepTheirReportScopeAndCombineWithAnOrderEdit()
+    {
+        var source = ReportDocument.Open(Sample("CarrierScorecard.rpt")).InsertGroup(Monthly);
+        var parent = ReportDocument.Open(source);
+        var insertion = new NewControl("", 0, "Subreport", "Scorecards", new(0, 0, 8000, 600)) { Report = source, ReportName = "Carrier periods.rpt" };
+        var original = parent.InsertControl(insertion);
+        var doc = ReportDocument.Open(original);
+        var child = Assert.Single(doc.Layout.Subreports);
+        var parentGroup = doc.Layout.Groups.Last();
+        var group = child.Layout.Groups.Last();
+        Assert.True(group.CanEditInterval);
+        byte[] edited = doc.SaveDesign(new() { GroupIntervals = { [group.Id] = "Quarterly" }, GroupOrders = { [group.Id] = "Ascending" } });
+        var reopened = ReportDocument.Open(edited);
+        Assert.Equal(parentGroup, reopened.Layout.Groups.Last());
+        Assert.Equal(group with { Interval = "Quarterly", Order = "Ascending" }, Assert.Single(reopened.Layout.Subreports).Layout.Groups.Last());
+        Assert.Equal(StreamBytes(original), StreamBytes(edited));
+    }
+
+    [Fact]
+    public void InvalidCalendarEditsCannotSaveAnyOtherPendingChanges()
+    {
+        var bytes = ReportDocument.Open(Sample("CarrierScorecard.rpt")).InsertGroup(Monthly);
+        var doc = ReportDocument.Open(bytes);
+        var outer = doc.Layout.Groups.First();
+        var dated = doc.Layout.Groups.Last();
+        foreach (var (id, interval) in new[] { (outer.Id, "Weekly"), (dated.Id, "ByHour"), ("missing", "Daily") })
+        {
+            var changes = new DesignChanges { GroupIntervals = { [id] = interval }, GroupOrders = { [dated.Id] = "Ascending" } };
+            Assert.Throws<ArgumentException>(() => new NativeEdit(doc.Layout.Revision!, changes).Apply(doc));
+        }
+        Assert.Equal(bytes, doc.SaveDesign(new()));
+    }
+
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(2, 1)]
+    [InlineData(3, 128)]
+    public void AnAmbiguousSourceOrUnknownStoredIntervalIsReadOnly(int handleOffset, int mask)
+    {
+        var original = ReportDocument.Open(Sample("CarrierScorecard.rpt")).InsertGroup(Monthly);
+        var changed = ReplaceContents(original, "", envelope =>
+        {
+            var data = ContentsCodec.Decode(envelope);
+            var group = TslvReader.ReadAll(data).Last(r => r.Tag == 229);
+            group.ReadMutf8String(0, out int n);
+            data[group.StreamOffset + 8 + n + handleOffset] ^= (byte)mask;
+            return ContentsCodec.Encode(data, envelope);
+        });
+        var doc = ReportDocument.Open(changed);
+        var group = doc.Layout.Groups.Last();
+        Assert.False(group.CanEditInterval);
+        Assert.Throws<ArgumentException>(() => doc.SaveDesign(new() { GroupIntervals = { [group.Id] = "Weekly" } }));
+        Assert.Equal(changed, doc.SaveDesign(new()));
+    }
+
     private static async Task<string> PageText(byte[] file, JsonElement data)
     {
         var result = await PrintedReport.RenderAsync(file, data);
