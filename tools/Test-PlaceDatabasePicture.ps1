@@ -61,6 +61,8 @@ function Test-PlaceDatabasePicture([string]$template, [string]$rows) {
     (Editor-Control ('RptStudioObject' + $pictures[0].Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     Wait-For { Has-PictureSource 'supplier.logo' } 'reopen the supplier field in Properties' | Out-Null
     Test-CatalogPictureExport $rebound $rows 'green,red' ''
+    # Keep the first export separately so the second save must produce a new PDF.
+    [IO.File]::Move([IO.Path]::ChangeExtension($rebound,'.pdf'), (Join-Path $temp 'Catalog before conditional formatting.pdf'))
     (Editor-Control ('RptStudioCanvas' + $pictures[0].Id)).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
     InvokeFormat 'RptStudioFormatCondition_Suppress'
     (FormatControl 'RptStudioPropertyFormulaText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('{product.name} = "Fir Desk"')
@@ -115,7 +117,7 @@ function Test-CatalogPictureExport([string]$file, [string]$rows, [string]$leftCo
                         }
                         $previous = $pixel
                     }
-                    if (($colors -join ',') -cne $column[1]) { throw 'The products and supplier logos did not print together in the correct row order.' }
+                    if (($colors -join ',') -cne $column[1]) { throw "Expected $($column[1]) at x=$x in $file, found $($colors -join ',')." }
                 }
             } finally { $bitmap.Dispose() }
         } finally { $stream.Dispose() }
