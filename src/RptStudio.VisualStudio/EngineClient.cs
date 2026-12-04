@@ -141,6 +141,7 @@ internal sealed class TemplateLayout
     [DataMember] public int WriteVersion { get; set; }
     [DataMember] public TemplateArchive? LegacyArchive { get; set; }
     [DataMember] public string[] DatabaseFields { get; set; } = Array.Empty<string>();
+    [DataMember] public TemplateFieldChoice[] ReportFields { get; set; } = Array.Empty<TemplateFieldChoice>();
     [DataMember] public TemplateBinding[] Bindings { get; set; } = Array.Empty<TemplateBinding>();
     [DataMember] public TemplateSubreport[] Subreports { get; set; } = Array.Empty<TemplateSubreport>();
     [DataMember] public int WidthTwips { get; set; }
@@ -284,9 +285,18 @@ internal sealed class TemplateNewGroup
 }
 
 [DataContract]
+internal sealed class TemplateFieldChoice
+{
+    [DataMember] public string? Kind { get; set; }
+    [DataMember] public string Source { get; set; } = "";
+    public override string ToString() => Kind == null ? Source : Kind + " · " + Source;
+}
+
+[DataContract]
 internal sealed class TemplateInsertion
 {
     [DataMember(EmitDefaultValue = false)] public string? Binding { get; set; }
+    [DataMember(EmitDefaultValue = false)] public string? BindingKind { get; set; }
     [DataMember] public string Scope { get; set; } = "";
     [DataMember] public int Section { get; set; }
     [DataMember] public string Kind { get; set; } = "";

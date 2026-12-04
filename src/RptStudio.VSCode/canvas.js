@@ -87,7 +87,7 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
   const scroll = document.getElementById('scroll');
   scroll.before(tools);
   const picker = document.createElement('select');
-  picker.setAttribute('aria-label', 'Database field source');
+  picker.setAttribute('aria-label', 'Field source');
   const menu = document.createElement('div');
   menu.className = 'control-context-menu';
   menu.hidden = true;
@@ -115,7 +115,7 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
   for (const kind of ['Select','Text','Line','Box','Field']) {
     const button = document.createElement('button');
     button.type = 'button';
-    button.textContent = kind === 'Field' ? 'Database field' : kind;
+    button.textContent = kind;
     button.onclick = () => choose(kind);
     button.onkeydown = event => {
       if (event.key === 'Enter' && kind === tool && kind !== 'Select') {
@@ -190,6 +190,7 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
     const kind = tool, drawing = kind === 'Line' || kind === 'Box';
     const width = drawing ? 720 : 1440, height = drawing ? (kind === 'Line' ? 0 : 360) : 240;
     const binding = kind === 'Field' ? picker.value : undefined;
+    const bindingKind = kind === 'Field' ? picker.selectedOptions[0]?.dataset.kind : undefined;
     if (kind === 'Field' && !binding) return;
     const names = new Set(layout.sections.flatMap(s => s.objects.map(o => o.name.toLowerCase())));
     let i = 1;
@@ -197,7 +198,7 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
     const left = Math.max(0, Math.min(32767, Math.round(x * 15)));
     const top = Math.max(0, Math.min(32767, Math.round(y * 15)));
     choose('Select');
-    insert({scope, section:index, kind, name:kind + i, binding, bounds:{left, top, width, height}});
+    insert({scope, section:index, kind, name:kind + i, binding, bindingKind, bounds:{left, top, width, height}});
   }
 
   return {
@@ -211,10 +212,25 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
       resetGroupForm(current, id, preview);
       choose('Select');
       const fields = layout.databaseFields ?? [];
-      const previous = picker.value;
-      picker.replaceChildren(...fields.map(source => new Option(source, source)));
-      if (fields.includes(previous)) picker.value = previous;
-      buttons.get('Field').disabled = !fields.length;
+      const previous = picker.selectedOptions[0];
+      picker.replaceChildren();
+      const categories = new Map();
+      function addOption(kind, source) {
+        const label = kind ?? 'Database';
+        if (!categories.has(label)) {
+          const category = document.createElement('optgroup');
+          category.label = label;
+          categories.set(label, category);
+          picker.append(category);
+        }
+        const option = new Option(source, source);
+        if (kind) option.dataset.kind = kind;
+        categories.get(label).append(option);
+        if (previous?.value === source && previous.dataset.kind === kind) option.selected = true;
+      }
+      for (const source of fields) addOption(undefined, source);
+      for (const field of layout.reportFields ?? []) addOption(field.kind, field.source);
+      buttons.get('Field').disabled = !picker.options.length;
     },
     band(node, index, heading) {
       heading.addEventListener('focus', () => { selectedBand = index; });

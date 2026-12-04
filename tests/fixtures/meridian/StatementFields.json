@@ -1,0 +1,20 @@
+{
+  "reportDate": "2025-10-31",
+  "parameters": { "Customer": 417, "StatementDate": "2025-10-31", "ReportingCurrency": 12.34 },
+  "rows": [
+    {
+      "customer.customer_id": 417, "customer.name": "Juniper QA", "customer.account_code": "JNP",
+      "invoice.customer_id": 417, "invoice.invoice_id": 15, "invoice.amount_gross": 81.25,
+      "invoice.invoice_date": "2025-10-10", "invoice.due_date": "2025-11-20",
+      "invoice_payment_totals.paid_total": 0, "exchange_rate_latest.rate_to_usd": 1,
+      "customer.currency_code": "EUR", "payment_status.code": "OPEN"
+    },
+    {
+      "customer.customer_id": 417, "customer.name": "Juniper QA", "customer.account_code": "JNP",
+      "invoice.customer_id": 417, "invoice.invoice_id": 16, "invoice.amount_gross": 93.50,
+      "invoice.invoice_date": "2025-10-10", "invoice.due_date": "2025-11-20",
+      "invoice_payment_totals.paid_total": 0, "exchange_rate_latest.rate_to_usd": 1,
+      "customer.currency_code": "EUR", "payment_status.code": "OPEN"
+    }
+  ]
+}

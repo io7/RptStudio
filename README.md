@@ -67,6 +67,8 @@ To create the first group in an ungrouped report, open [BasicSyntax.rpt](tests/f
 
 To add another value to a group footer, select the group in the outline. Choose **Count** and `customer.name`, then **Add summary**. Repeat with **Average** and `customer.credit_limit`. With the same three rows, Key prints a count of 1 and an average of 50.00. Strategic prints 2 and 37.50. You can select each new summary on the canvas to move or delete it.
 
+Choose **Field** to place an existing formula, scalar parameter, group name, running total or supported special field. The field picker lists the choices for the current report or subreport. In the [customer statement](tests/fixtures/meridian/CustomerStatement.rpt), place `@Balance`, `?ReportingCurrency`, `Group #1 Name`, `#RTBalance` and `Page N of M` in Details. Apply the [two invoice rows](tests/fixtures/meridian/StatementFields.json) in print preview. The balances are 81.25 and 93.50. The running total reaches 174.75 on the second invoice.
+
 For separate input tables, expand **Report tables and links** to see the saved aliases, columns and join conditions. Supply each table by alias under `tables`, using an empty array for a table with no rows. The same form works under a named subreport. The local [catalog sample data](tests/fixtures/LinkedProducts.json) exercises the five links in `ProductCatalog.rpt`.
 
 If two placements use the same embedded report, you can supply its rows once. Each placement filters those rows through its own saved link for the current parent. Open [LinkedSubreport.rpt](tests/fixtures/LinkedSubreport.rpt) and apply its [sample orders](tests/fixtures/LinkedSubreport.json). The first parent prints counts of two and one. The second prints zero in both placements.
@@ -81,7 +83,7 @@ The designer reads the fixed-key compressed `Contents` format used by the sample
 
 In Visual Studio, drag a movable control on the page to reposition it within its section. Press Escape to cancel a drag. Right-click an object on the page or in the outline and choose **Properties** to edit its text, font or exact coordinates. A shape spanning multiple sections moves horizontally. The geometry editor supports compact native positions and shape endpoints up to 32,767 twips (about 22.8 inches).
 
-To add a control, choose **Text**, **Line**, **Box** or **Database field** on the report controls toolbar. For a database field, choose the table-qualified column from the picker. Click a writable section to place the control. With the keyboard, select a section or object in the outline, choose the tool, then press Enter to place it at the section origin. The new control is selected. Use **Properties** to change its size and **Ctrl+S** to save. These operations also work inside a supported embedded subreport.
+To add a control, choose **Text**, **Line**, **Box** or **Field** on the report controls toolbar. For a database field, choose the table-qualified column from the picker. Click a writable section to place the control. With the keyboard, select a section or object in the outline, choose the tool, then press Enter to place it at the section origin. The new control is selected. Use **Properties** to change its size and **Ctrl+S** to save. These operations also work inside a supported embedded subreport.
 
 | Control | Designer operations |
 | --- | --- |

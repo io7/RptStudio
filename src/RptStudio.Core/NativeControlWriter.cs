@@ -8,6 +8,7 @@ namespace RptStudio.Core;
 public sealed record NewControl(string Scope, int Section, string Kind, string Name, ObjectBounds Bounds, string? Text = null)
 {
     public string? Binding { get; init; }
+    public string? BindingKind { get; init; }
 }
 
 // A writable section has a paired end record and a schema-7 header containing its object count.
@@ -40,6 +41,12 @@ internal sealed record NativeSection(int Header, byte Mask, int End)
 
     public byte[] Insert(ReportDefinitionPart part, NewControl control)
     {
+        if (control.BindingKind is string kind)
+        {
+            if (control.Kind != "Field") throw new ArgumentException("Only a field placement can have a field kind.");
+            var (binding, pool) = part.ReportFields.Resolve(kind, control.Binding);
+            return ContentsCodec.Encode(InsertPayload(part, control, binding, pool), part.Envelope);
+        }
         var field = control.Kind == "Field" ? part.DatabaseFields.Resolve(control.Binding) : null;
         return ContentsCodec.Encode(InsertPayload(part, control, field), part.Envelope);
     }

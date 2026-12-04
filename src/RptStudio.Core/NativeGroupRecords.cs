@@ -6,7 +6,7 @@ namespace RptStudio.Core;
 // its pool and slot. The group's generated display value is a separate field (pool 4).
 internal static class NativeGroupRecords
 {
-    private static string GroupName(int level) => FormattableString.Invariant($"Group #{level + 1} Name");
+    internal static string GroupName(int level) => FormattableString.Invariant($"Group #{level + 1} Name");
     internal static string OrderName(int level) => FormattableString.Invariant($"Group #{level + 1} Order");
     private static readonly byte[] NoField = Reference("", 0, ushort.MaxValue);
     private static readonly byte[] Xml = Frame(337, []);
