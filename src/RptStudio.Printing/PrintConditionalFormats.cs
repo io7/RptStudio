@@ -69,12 +69,8 @@ internal static class PrintConditionalFormats
     {
         if (!HasRules(layout)) return null;
         var plan = new Plan();
-        long remaining = 2_000_000 - data.SubreportData.Values.Append(data.Data).OfType<DataTable>().Distinct()
-            .Sum(t => (long)t.Rows.Count * Math.Max(1, t.Columns.Count));
-        var scopes = new Dictionary<ReportDefinition, (ReportLayout Layout, HashSet<DataTable> Tables)>();
-        var visited = new HashSet<(ReportDefinition Report, DataTable? Rows)>();
-        Collect(report, layout, "", data.Data);
-        foreach (var (definition, scope) in scopes)
+        long remaining = PrintData.AvailableCells(data);
+        foreach (var (definition, scope) in PrintData.Scopes(report, layout, data))
             Bind(definition, scope.Layout, scope.Tables, originals, reportDate, plan, Reserve);
         return plan.StyleTokens.Count > 0 ? plan : null;
 
@@ -82,25 +78,6 @@ internal static class PrintConditionalFormats
         {
             remaining -= cells;
             if (remaining < 0) throw new ArgumentException("Choose fewer rows or conditional rules. Print preview can contain up to two million cells.");
-        }
-
-        void Collect(ReportDefinition definition, ReportLayout scope, string path, DataTable? table)
-        {
-            if (!visited.Add((definition, table))) return;
-            if (!scopes.TryGetValue(definition, out var entry))
-            {
-                entry = (scope, []);
-                scopes.Add(definition, entry);
-            }
-            if (table != null) entry.Tables.Add(table);
-            foreach (var sub in definition.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>())
-            {
-                string childPath = PrintData.ChildScope(path, sub);
-                var child = scope.Subreports.FirstOrDefault(s => s.Id == childPath);
-                if (child == null || sub.Report == null) continue;
-                string? name = data.SubreportData.Keys.FirstOrDefault(key => PrintData.Matches(sub, childPath, key));
-                Collect(sub.Report, child.Layout, childPath, name == null ? null : data.SubreportData[name]);
-            }
         }
     }
 

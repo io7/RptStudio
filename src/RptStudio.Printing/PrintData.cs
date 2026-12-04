@@ -5,13 +5,15 @@ using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Fields;
 using Majorsilence.Crystal.Model.Objects;
 using Majorsilence.Crystal.Runtime;
+using RptStudio.Core;
 using static RptStudio.Core.FormulaInputs;
 
 namespace RptStudio.Printing;
 
 internal static class PrintData
 {
-    public static RuntimeOverrides Read(JsonElement data, ReportDefinition report, Dictionary<DataRow, JsonElement>? sourceRows = null)
+    public static RuntimeOverrides Read(JsonElement data, ReportDefinition report, Dictionary<DataRow, JsonElement>? sourceRows = null,
+        IReadOnlyDictionary<ReportDefinition, HashSet<string>>? pictureFields = null)
     {
         var result = new RuntimeOverrides();
         long remainingCells = 2_000_000;
@@ -38,7 +40,7 @@ internal static class PrintData
                 case "tables":
                     if (result.Data != null) throw new ArgumentException("Choose either rows or tables for the main report.");
                     result.Data = property.Name == "rows" ? Table(property.Value, report, ref remainingCells, sourceRows: sourceRows)
-                        : Joined(property.Value, report, ref remainingCells);
+                        : Joined(property.Value, report, ref remainingCells, pictureFields?.GetValueOrDefault(report));
                     break;
                 case "subreports" when property.Value.ValueKind == JsonValueKind.Object:
                     var children = ScopedSubreports(report).ToArray();
@@ -53,7 +55,7 @@ internal static class PrintData
                         if (value.ValueKind == JsonValueKind.Array)
                             result.SubreportData.Add(sub.Name, Table(value, child, ref remainingCells, sourceRows: sourceRows));
                         else if (value.ValueKind == JsonValueKind.Object && value.EnumerateObject().Count() == 1 && value.TryGetProperty("tables", out var tables))
-                            result.SubreportData.Add(sub.Name, Joined(tables, child, ref remainingCells));
+                            result.SubreportData.Add(sub.Name, Joined(tables, child, ref remainingCells, pictureFields?.GetValueOrDefault(child)));
                         else
                             throw new ArgumentException($"Supply a row array or a tables object for subreport '{sub.Name}'.");
                     }
@@ -64,6 +66,40 @@ internal static class PrintData
         }
         return result;
     }
+
+    internal static Dictionary<ReportDefinition, (ReportLayout Layout, HashSet<DataTable> Tables)> Scopes(
+        ReportDefinition report, ReportLayout layout, RuntimeOverrides data)
+    {
+        var scopes = new Dictionary<ReportDefinition, (ReportLayout Layout, HashSet<DataTable> Tables)>();
+        var visited = new HashSet<(ReportDefinition Report, DataTable? Rows)>();
+        Collect(report, layout, "", data.Data);
+        return scopes;
+
+        // One embedded definition may have several placements with distinct datasets.
+        // Choose its print fields once, after finding all the datasets that must supply them.
+        void Collect(ReportDefinition definition, ReportLayout scope, string path, DataTable? table)
+        {
+            if (!visited.Add((definition, table))) return;
+            if (!scopes.TryGetValue(definition, out var entry))
+            {
+                entry = (scope, []);
+                scopes.Add(definition, entry);
+            }
+            if (table != null) entry.Tables.Add(table);
+            foreach (var sub in definition.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>())
+            {
+                string childPath = ChildScope(path, sub);
+                var child = scope.Subreports.FirstOrDefault(s => s.Id == childPath);
+                if (child == null || sub.Report == null) continue;
+                string? name = data.SubreportData.Keys.FirstOrDefault(key => Matches(sub, childPath, key));
+                Collect(sub.Report, child.Layout, childPath, name == null ? null : data.SubreportData[name]);
+            }
+        }
+    }
+
+    internal static long AvailableCells(RuntimeOverrides data) =>
+        2_000_000 - data.SubreportData.Values.Append(data.Data).OfType<DataTable>().Distinct()
+            .Sum(t => (long)t.Rows.Count * Math.Max(1, t.Columns.Count));
 
     internal static IEnumerable<SubreportObject> Descendants(ReportDefinition report) =>
         ScopedSubreports(report).Select(child => child.Placement);
@@ -123,7 +159,7 @@ internal static class PrintData
         return string.Join(Environment.NewLine, lines);
     }
 
-    private static DataTable Joined(JsonElement input, ReportDefinition report, ref long remainingCells)
+    private static DataTable Joined(JsonElement input, ReportDefinition report, ref long remainingCells, HashSet<string>? pictureFields)
     {
         if (input.ValueKind != JsonValueKind.Object) throw new ArgumentException("Supply tables as an object keyed by saved table alias.");
         var aliases = TableAliases(report);
@@ -134,7 +170,12 @@ internal static class PrintData
             if (tables.ContainsKey(entry.Name)) throw new ArgumentException($"Duplicate data for table '{entry.Name}'.");
             tables.Add(entry.Name, Table(entry.Value, report, ref remainingCells, entry.Name));
         }
-        var required = aliases.Where(report.ReadsTable).ToArray();
+        // Older readers do not count a database picture as a table reference. Include an
+        // otherwise unused alias when the caller actually supplied a picture from it.
+        bool SuppliesPicture(string alias) => pictureFields is { Count: > 0 } && tables.TryGetValue(alias, out var table)
+            && table.Columns.Cast<DataColumn>().Any(c => pictureFields.Contains(alias + "." + c.ColumnName)
+                && table.Rows.Cast<DataRow>().Any(row => !row.IsNull(c)));
+        var required = aliases.Where(alias => report.ReadsTable(alias) || SuppliesPicture(alias)).ToArray();
         foreach (var name in required)
             if (!tables.ContainsKey(name)) throw new ArgumentException($"Supply rows for table '{name}'. Use [] for an empty table.");
         foreach (var key in report.TableLinks.SelectMany(l => new[] { (Table: l.SourceTable, Column: l.SourceColumn), (Table: l.TargetTable, Column: l.TargetColumn) }).Distinct())

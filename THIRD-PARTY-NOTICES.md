@@ -4,7 +4,7 @@ Print preview uses [Majorsilence.Crystal.RptEngine 0.5.0](https://github.com/maj
 
 Static picture import uses SkiaSharp 3.119.4, also included with PDF rendering. Its license is in the printing notices. RptStudio supplies the four-color test image `tests/fixtures/PictureMark.png`.
 
-The optional local database refresh uses Microsoft.Data.Sqlite 10.0.15 (MIT), SQLitePCLRaw 2.1.13 (Apache-2.0) and SQLite (public domain). The printing notices cover these components. RptStudio supplies the three fictional customer rows in `tests/fixtures/meridian/PreviewCustomers.sqlite`.
+The optional local database refresh uses Microsoft.Data.Sqlite 10.0.15 (MIT), SQLitePCLRaw 2.1.13 (Apache-2.0) and SQLite (public domain). The printing notices cover these components. RptStudio supplies the three fictional customer rows in `tests/fixtures/meridian/PreviewCustomers.sqlite`. The fictional products in `tests/fixtures/meridian/ProductPictures.sqlite` come from `LinkedProducts.json` and include two original solid-color PNGs.
 
 The table join, in-memory print adapter and selection probe in `src/RptStudio.Printing` use code from the [upstream runtime and report engine at v0.5.0](https://github.com/majorsilence/majorsilence.crystal/tree/v0.5.0/src) under its MIT option. Copyright (c) 2026 Peter Gill.
 

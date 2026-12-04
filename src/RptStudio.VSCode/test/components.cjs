@@ -15,7 +15,7 @@ const {testInsertPicture} = require('./insert-picture.cjs');
 const {testImportSubreport} = require('./import-subreport.cjs');
 const {testBlankReport, testBlankSubreport} = require('./blank-report.cjs');
 const {testInvoiceAging} = require('./invoice-aging.cjs');
-const {testSqlitePreview} = require('./sqlite-preview.cjs');
+const {testSqlitePreview, testDatabasePictures} = require('./sqlite-preview.cjs');
 const {testSavedRows} = require('./saved-rows.cjs');
 const {testStringRange} = require('./string-range.cjs');
 const {testLegacyFields} = require('./legacy-fields.cjs');
@@ -37,7 +37,7 @@ const fixtures = ['StringRangeCustomers.rpt','StringRangeCustomers.json','RangeC
   'meridian/EmbeddedGroupDrawings.rpt','meridian/EmbeddedGroupDrawings.json',
   'meridian/SuppressionDialects.rpt','meridian/SuppressionDialects.json',
   'meridian/ConditionalFormatDialects.rpt','meridian/CarrierScorecard.rpt','meridian/FormulaScorecards.json','meridian/DateScorecards.json','meridian/CarrierScorecard.json','meridian/CustomerStatement.rpt','meridian/StatementFields.json',
-  'meridian/InvoiceAging.rpt','meridian/AgingInvoices.json','meridian/PreviewCustomers.sqlite','meridian/SummaryCustomers.json']
+  'meridian/InvoiceAging.rpt','meridian/AgingInvoices.json','meridian/PreviewCustomers.sqlite','meridian/ProductPictures.sqlite','meridian/SummaryCustomers.json']
   .map(name=>path.resolve(__dirname, '../../../tests/fixtures',name));
 const families = ['Bar', 'Line', 'Area', 'Pie', 'Doughnut', '3D riser', '3D surface', 'Scatter', 'Radar',
   'Bubble', 'Stock', 'Numeric axis', 'Gauge', 'Gantt', 'Funnel', 'Histogram'];
@@ -53,6 +53,7 @@ async function exercise(session) {
   await testInsertPicture(session, workspace);
   await testImportSubreport(session, workspace);
   await testSqlitePreview(session, workspace);
+  await testDatabasePictures(session, workspace);
   await testSavedRows(session, workspace);
   await testStringRange(session, workspace);
   await testSummaryFunctions(session, workspace);

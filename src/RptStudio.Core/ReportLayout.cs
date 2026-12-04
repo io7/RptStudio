@@ -266,7 +266,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                         chart.CategoryAxis, chart.ValueAxis }.Where(s => s.Length > 0)),
                     "Map" => c.Reference == null ? null : "Geographic field: " + c.Reference,
                     "Picture" when picture?.DataUrl == null => "No supported cached picture.",
-                    "BLOB field" => "Image supplied by the database field.", _ => null
+                    "BLOB field" => "Print preview reads this picture from SQLite or from base64 PNG, JPEG or BMP data in the preview rows.", _ => null
                 } };
         }
 

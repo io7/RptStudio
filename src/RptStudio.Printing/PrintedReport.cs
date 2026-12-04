@@ -43,14 +43,15 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         if (layout.HasOlapGrid)
             throw new InvalidDataException("This report contains an OLAP grid. Printing its cube values is not yet supported.");
         if (useSavedRows && sqlitePath != null) throw new ArgumentException("Choose one preview data source.");
+        var pictures = DatabasePictures.Sources(parsed.Report, layout);
         SavedSubreportCounts? childCounts = null;
         using var refreshed = useSavedRows ? SavedPreviewData.Read(template, parsed.Report, layout, data, out childCounts)
-            : sqlitePath == null ? null : SqlitePreviewData.Read(sqlitePath, parsed.Report, data);
+            : sqlitePath == null ? null : SqlitePreviewData.Read(sqlitePath, parsed.Report, data, pictures);
         if (refreshed != null) data = refreshed.RootElement;
         NativeShapeModel.ApplyForPrint(parsed, template);
         bool hasFormatRules = PrintConditionalFormats.HasRules(layout);
         var originals = PrintRecordFormulas.HasFormulas(parsed.Report) || hasFormatRules ? new Dictionary<DataRow, JsonElement>() : null;
-        var overrides = PrintData.Read(data, parsed.Report, originals);
+        var overrides = PrintData.Read(data, parsed.Report, originals, pictures);
         string guide = PrintData.Describe(parsed.Report);
         var reportDate = RecordFormulas.ReportDate(data);
         if (PlacedFieldBindings.HasSharedColumns(parsed.Report)) PlacedFieldBindings.Apply(parsed.Report, layout);
@@ -58,6 +59,7 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         var formatPlan = hasFormatRules ? PrintConditionalFormats.Apply(parsed.Report, layout, overrides, originals, reportDate) : null;
         var stored = SavedParameterRanges.Read(template, parsed.Report);
         var ranges = PrintParameters.Apply(parsed.Report, overrides, stored, data, rangeEdits);
+        if (pictures.Values.Any(fields => fields.Count > 0)) DatabasePictures.Apply(parsed.Report, layout, overrides);
         var result = await ModelPrinter.RenderAsync(parsed.Report, overrides, stored.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase), formatPlan, reportDate);
         return result with { TableGuide = guide, Ranges = ranges, RefreshedData = refreshed?.RootElement.GetRawText(),
             SavedRowCount = useSavedRows ? data.GetProperty("rows").GetArrayLength() : null, SavedSubreports = childCounts };

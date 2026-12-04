@@ -8,12 +8,12 @@ namespace RptStudio.Core;
 internal sealed record NativePicture(byte[] Bitmap, int Width, int Height)
 {
     // Stay inside the editor's 8 MiB JSON request and 16 MiB compound-file limits.
-    private const int MaxSource = 4 * 1024 * 1024;
+    internal const int MaxSource = 4 * 1024 * 1024;
     private const int MaxPixels = 2 * 1024 * 1024;
     private const int TwipsPerPixel = 15; // Canonical 96-DPI bitmap
     private static readonly Guid StaticDib = new("00000316-0000-0000-c000-000000000046");
 
-    internal static NativePicture FromImage(byte[]? source)
+    internal static SKBitmap Decode(byte[]? source, out SKEncodedOrigin origin)
     {
         if (source == null || source.Length == 0 || source.Length > MaxSource)
             throw new ArgumentException("Choose a PNG, JPEG or BMP image of 4 MiB or less.");
@@ -26,10 +26,21 @@ internal sealed record NativePicture(byte[] Bitmap, int Width, int Height)
             throw new ArgumentException("Choose a picture with at most 2,097,152 pixels.");
         if (codec.FrameCount > 1) throw new ArgumentException("Choose a single-frame picture.");
 
-        using var pixels = new SKBitmap(new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Premul));
-        if (codec.GetPixels(pixels.Info, pixels.GetPixels()) != SKCodecResult.Success)
-            throw new InvalidDataException("The picture could not be decoded completely.");
-        var origin = codec.EncodedOrigin;
+        var pixels = new SKBitmap(new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Premul));
+        try
+        {
+            if (codec.GetPixels(pixels.Info, pixels.GetPixels()) != SKCodecResult.Success)
+                throw new InvalidDataException("The picture could not be decoded completely.");
+            origin = codec.EncodedOrigin;
+            return pixels;
+        }
+        catch { pixels.Dispose(); throw; }
+    }
+
+    internal static NativePicture FromImage(byte[]? source)
+    {
+        using var pixels = Decode(source, out var origin);
+        int width = pixels.Width, height = pixels.Height;
         bool transpose = origin is SKEncodedOrigin.LeftTop or SKEncodedOrigin.RightTop or SKEncodedOrigin.RightBottom or SKEncodedOrigin.LeftBottom;
         int w = transpose ? height : width, h = transpose ? width : height;
         int stride = (3 * w + 3) & ~3;
