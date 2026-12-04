@@ -30,12 +30,14 @@ async function testFormulaGroup({page,openFile,saveFile,closeFile,history}, work
   const radio = order => view.getByRole('radio', {name:order,exact:true});
   assert.equal(await radio(initialOrder).isChecked(), true);
   await radio(newOrder).check();
+  // The radio changes before the extension host records the edit. Printing the
+  // pending order verifies that the host received it before asking VS Code to undo.
+  const pendingPreview = await printGroups();
+  await pendingPreview.getByRole('button',{name:'Return to design'}).press('Enter');
   await history('Undo');
   await until(() => radio(initialOrder).isChecked(), 'Undo did not restore the saved group order');
   await history('Redo');
   await until(() => radio(newOrder).isChecked(), 'Redo did not restore the edited group order');
-  const pendingPreview = await printGroups();
-  await pendingPreview.getByRole('button',{name:'Return to design'}).press('Enter');
   await saveFile(file);
   await closeFile(file);
   view = await openFile(file);
