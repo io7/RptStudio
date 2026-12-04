@@ -274,6 +274,7 @@ internal sealed class TemplateObject
     [DataMember] public TemplateFormatRule[]? FormatRules { get; set; }
     [DataMember] public string? SubreportId { get; set; }
     [DataMember] public TemplateSubreportFieldLink[]? SubreportLinks { get; set; }
+    [DataMember] public TemplateSubreportFieldLink[]? SubreportLinkParameters { get; set; }
     [DataMember] public bool CanSetBounds { get; set; }
     [DataMember] public bool CanSetDestination { get; set; }
     [DataMember] public bool CanDelete { get; set; }
@@ -417,15 +418,17 @@ internal sealed class TemplateLinkField
 {
     [DataMember] public string Source { get; set; } = "";
     [DataMember] public byte Type { get; set; }
+    [DataMember] public byte ParameterType { get; set; }
 }
 
 [DataContract]
 internal sealed class TemplateSubreportFieldLink
 {
     [DataMember] public string Parameter { get; set; } = "";
-    [DataMember] public string Source { get; set; } = "";
+    [DataMember] public string? Source { get; set; }
     [DataMember] public byte Type { get; set; }
-    public override string ToString() => Parameter;
+    [DataMember] public bool CanRemove { get; set; }
+    public override string ToString() => Source == null ? Parameter + " (unlinked)" : Parameter;
 }
 
 [DataContract]
@@ -433,7 +436,8 @@ internal sealed class TemplateSubreportLinkChange
 {
     [DataMember] public string Id { get; set; } = "";
     [DataMember] public string Parameter { get; set; } = "";
-    [DataMember] public string Source { get; set; } = "";
+    [DataMember] public string? Source { get; set; }
+    [DataMember] public string Action { get; set; } = "Change";
 }
 
 [DataContract]

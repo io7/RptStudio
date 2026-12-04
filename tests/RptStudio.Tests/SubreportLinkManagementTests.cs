@@ -1,0 +1,141 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Fields;
+using Majorsilence.Crystal.Model.Objects;
+using Majorsilence.Crystal.Parser;
+using Majorsilence.Crystal.Parser.Chunks;
+using RptStudio.Core;
+using RptStudio.Printing;
+using Xunit;
+
+namespace RptStudio.Tests;
+
+public sealed partial class ControlTests
+{
+    [Fact]
+    public void RemovingAndRestoringADirectLinkRoundTripsTheOriginalNativeRecords()
+    {
+        byte[] original = CreateLinkedSubreportSample();
+        var doc = ReportDocument.Open(original);
+        var byName = Placement(doc, "ByName");
+        var link = Assert.Single(byName.SubreportLinks!);
+        Assert.True(link.CanRemove);
+        Assert.Null(byName.SubreportLinkParameters);
+        var remove = new NativeEdit(doc.Layout.Revision!, new(), SetSubreportLink: new(byName.Id, ChildKey, null, "Remove"));
+        byte[] unlinked = remove.Apply(doc);
+        var reopened = ReportDocument.Open(unlinked);
+        var removed = Placement(reopened, "ByName");
+        Assert.Null(removed.SubreportLinks);
+        var target = Assert.Single(removed.SubreportLinkParameters!);
+        Assert.Equal((ChildKey, (byte)11), (target.Parameter, target.Type));
+        var sibling = Assert.Single(Placement(doc, "ByCity").SubreportLinks!);
+        var savedSibling = Assert.Single(Placement(reopened, "ByCity").SubreportLinks!);
+        Assert.Equal(sibling with { RecordIndex = sibling.RecordIndex - 1 }, savedSibling);
+        foreach (string stream in new[] { "Contents", "PromptManager" })
+            Assert.Equal(NativeReportFixture.StreamBytes(original, "Subdocument 7", stream), NativeReportFixture.StreamBytes(unlinked, "Subdocument 7", stream));
+        Assert.Throws<InvalidDataException>(() => remove.Apply(reopened));
+        var restore = new SubreportLinkChange(removed.Id, ChildKey, link.Source, "Add");
+        Assert.Equal(NativeReportFixture.Payload(original), NativeReportFixture.Payload(reopened.SetSubreportLink(restore)));
+        Assert.Throws<ArgumentException>(() => doc.SetSubreportLink(restore));
+        Assert.Throws<ArgumentException>(() => reopened.SetSubreportLink(restore with { Source = CustomerTable + ".CustomerID" }));
+        Assert.Throws<ArgumentException>(() => reopened.SetSubreportLink(restore with { Parameter = "Missing" }));
+        Assert.Throws<ArgumentException>(() => reopened.SetSubreportLink(restore with { Action = "Remove", Source = null }));
+        var edit = new NativeEdit(reopened.Layout.Revision!, new DesignChanges { Labels = { [Placement(reopened, "Text1").Id] = "Parent orders" } },
+            SetSubreportLink: restore with { Source = CustomerTable + ".CustomerCity" });
+        var together = ReportDocument.Open(edit.Apply(reopened));
+        Assert.Equal("Parent orders", Placement(together, "Text1").Text);
+        Assert.Equal(CustomerTable + ".CustomerCity", Assert.Single(Placement(together, "ByName").SubreportLinks!).Source);
+    }
+
+    [Fact]
+    public async Task AnUnlinkedChildSelectionNeedsAValueOnlyForThePlacementWithRows()
+    {
+        var doc = ReportDocument.Open(CreateLinkedSubreportSample());
+        byte[] saved = doc.SetSubreportLink(new(Placement(doc, "ByName").Id, ChildKey, null, "Remove"));
+        var data = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "LinkedSubreport.json")))!.AsObject();
+        await PrintedReport.RenderAsync(saved, JsonSerializer.SerializeToElement(new { rows = Array.Empty<object>() }));
+        var missing = await Assert.ThrowsAsync<ArgumentException>(() => PrintedReport.RenderAsync(saved, JsonSerializer.SerializeToElement(data)));
+        Assert.Contains("ByName", missing.Message);
+        Assert.Contains(ChildKey, missing.Message);
+        data["subreportParameters"] = JsonNode.Parse("""{"ByName":{"Child key":"ParentA"}}""");
+        var result = await PrintedReport.RenderAsync(saved, JsonSerializer.SerializeToElement(data));
+        string text = PrintedReport.ReadPage(result.Pdf, 1).Text;
+        Assert.Equal(new[] { "2", "1", "2", "0" }, Regex.Matches(text, @"(?m)^[ \t]*(\d+)[ \t]*\r?$").Select(m => m.Groups[1].Value));
+        Assert.DoesNotContain("Orphan", text);
+        data["subreportParameters"] = JsonNode.Parse("""{"ByCity":{"Child key":"ParentA"}}""");
+        var linked = await Assert.ThrowsAsync<ArgumentException>(() => PrintedReport.RenderAsync(saved, JsonSerializer.SerializeToElement(data)));
+        Assert.Contains("parent link", linked.Message);
+    }
+
+    [Theory]
+    [InlineData(23, "2,1,2,0")]
+    [InlineData(24, "0,1,0,0")]
+    public async Task AScopedParameterFiltersChildGroupsOverTheirSelectedRows(int threshold, string counts)
+    {
+        var doc = ReportDocument.Open(CreateLinkedSubreportSample());
+        byte[] saved = doc.SetSubreportLink(new(Placement(doc, "ByName").Id, ChildKey, null, "Remove"));
+        using var file = new MemoryStream(saved);
+        var report = RptParser.Parse(file).Report!;
+        var child = report.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>().Single(s => s.Name == "ByName").Report!;
+        child.Groups.Add(new GroupDefinition { TableName = CustomerTable, FieldName = "CustomerCity" });
+        child.Fields.Add(new ParameterField { Name = "Minimum subtotal", DataType = "Float64" });
+        child.GroupSelectionFormula = $"Sum({{{CustomerTable}.CustomerID}}, {{{CustomerTable}.CustomerCity}}) >= {{?Minimum subtotal}}";
+        var data = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "LinkedSubreport.json")))!.AsObject();
+        data["subreportParameters"] = new JsonObject { ["ByName"] = new JsonObject { [ChildKey] = "ParentA", ["Minimum subtotal"] = threshold } };
+        Assert.Equal(counts, await ChildPrintCounts(report, data));
+    }
+
+    [Fact]
+    public async Task AnUnlinkedChildCanInheritItsDeclaredParentParameter()
+    {
+        var doc = ReportDocument.Open(CreateLinkedSubreportSample());
+        byte[] saved = doc.SetSubreportLink(new(Placement(doc, "ByName").Id, ChildKey, null, "Remove"));
+        using var file = new MemoryStream(saved);
+        var report = RptParser.Parse(file).Report!;
+        report.Fields.Add(new ParameterField { Name = ChildKey, DataType = "String" });
+        var data = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "LinkedSubreport.json")))!.AsObject();
+        data["parameters"] = new JsonObject { [ChildKey] = "ParentA" };
+        Assert.Equal("2,1,2,0", await ChildPrintCounts(report, data));
+    }
+
+    private static async Task<string> ChildPrintCounts(ReportDefinition report, JsonObject data)
+    {
+        var json = JsonSerializer.SerializeToElement(data);
+        var overrides = PrintData.Read(json, report);
+        PrintParameters.Apply(report, overrides, new(StringComparer.OrdinalIgnoreCase), json);
+        var printed = await ModelPrinter.RenderAsync(report, overrides, new HashSet<string>());
+        string text = PrintedReport.ReadPage(printed.Pdf, 1).Text;
+        return string.Join(",", Regex.Matches(text, @"(?m)^[ \t]*(\d+)[ \t]*\r?$").Select(m => m.Groups[1].Value));
+    }
+
+    [Theory]
+    [InlineData("multi")]
+    [InlineData("duplicateId")]
+    public void AmbiguousAndMultipleValueParametersCannotGainOrLoseADirectLink(string reason)
+    {
+        var original = CreateLinkedSubreportSample();
+        byte[] changed = NativeReportFixture.ReplaceContents(original, reason == "multi" ? "Subdocument 7" : "", envelope =>
+        {
+            byte[] data = ContentsCodec.Decode(envelope);
+            var records = TslvReader.ReadAll(data);
+            if (reason == "multi")
+            {
+                var p = records.Single(r => r.Tag == 122);
+                var header = p.ParseChildren()[0];
+                byte[] multiple = StringParameterDefinition(Frame(113, header.Data), ChildKey, "Parent key", CustomerPromptId, true);
+                return ContentsCodec.Encode([..data.AsSpan(0, p.StreamOffset), ..multiple, ..data.AsSpan(p.StreamOffset + 8 + p.Data.Length)], envelope);
+            }
+            var child = TslvReader.ReadAll(ContentsCodec.Decode(NativeReportFixture.StreamBytes(original, "Subdocument 7", "Contents")));
+            var parameter = child.Single(r => r.Tag == 122);
+            var endFields = records.First(r => r.Tag == 112).StreamOffset;
+            return ContentsCodec.Encode([..data.AsSpan(0, endFields), ..Frame(122, parameter.Data), ..data.AsSpan(endFields)], envelope);
+        });
+        var doc = ReportDocument.Open(changed);
+        var byName = Placement(doc, "ByName");
+        Assert.False(Assert.Single(byName.SubreportLinks!).CanRemove);
+        Assert.Null(byName.SubreportLinkParameters);
+        Assert.Throws<ArgumentException>(() => doc.SetSubreportLink(new(byName.Id, ChildKey, null, "Remove")));
+    }
+}

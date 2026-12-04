@@ -117,22 +117,80 @@ function Test-LinkedSubreport([string]$template, [string]$dataFile, [switch]$Col
     Open-Report $changedFile -Designer
     Assert-LinkSource $byName $city
     Assert-LinkSource $byCity $city
-    Invoke-EditorButton 'RptStudioPrintPreview'
-    Wait-For { (Editor-Control 'RptStudioPrintPosition').Current.Name -ceq 'Page 1 of 1' } 'reopened report print preview' | Out-Null
-    (Editor-Control 'RptStudioPrintData').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-    (Editor-Control 'RptStudioPrintTextSection').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-    Set-EditorValue 'RptStudioPrintInput' $inputJson
-    Invoke-EditorButton 'RptStudioPrintApply'
-    $changedPage = Wait-For {
-        $value = (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
-        if ($value.Contains('LineAlt')) { return $value }
-    } 'rows from the new parent field'
-    $counts = [regex]::Matches($changedPage, '(?m)^[ \t]*(\d+)[ \t]*\r?$') | ForEach-Object { $_.Groups[1].Value }
-    if (($counts -join ',') -ne '1,1,0,0' -or [regex]::Matches($changedPage, 'LineAlt').Count -ne 2 -or $changedPage -cmatch 'LineOne|LineTwo|Orphan') {
+    function Open-LinkPreview {
+        Invoke-EditorButton 'RptStudioPrintPreview'
+        Wait-For { (Editor-Control 'RptStudioPrintPosition').Current.Name -ceq 'Page 1 of 1' } 'reopened report print preview' | Out-Null
+        (Editor-Control 'RptStudioPrintData').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+        (Editor-Control 'RptStudioPrintTextSection').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    }
+    function Print-LinkRows([string]$json, [string]$expectedCounts, [string]$export) {
+        Set-EditorValue 'RptStudioPrintInput' $json
+        Invoke-EditorButton 'RptStudioPrintApply'
+        $page = Wait-For {
+            $value = (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+            $counts = [regex]::Matches($value, '(?m)^[ \t]*(\d+)[ \t]*\r?$') | ForEach-Object { $_.Groups[1].Value }
+            if (($counts -join ',') -eq $expectedCounts) { return $value }
+        } "printed counts $expectedCounts"
+        if ($page.Contains('Orphan')) { throw "Unexpected child row: $page" }
+        $defaultPdf = [IO.Path]::ChangeExtension($changedFile, '.pdf')
+        Assert-ExportedPages $defaultPdf @{ 1 = $page }
+        Move-Item -LiteralPath $defaultPdf -Destination (Join-Path $temp $export)
+        Invoke-EditorButton 'RptStudioPrintClose'
+        return $page
+    }
+    function Assert-Unlinked {
+        Select-ReportObject $byName
+        Wait-For {
+            $source = (Editor-Control 'RptStudioLinkSource').GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+            $apply = Editor-Control 'RptStudioApplyLink'
+            $action = $apply.Current.Name.Replace('_', '')
+            if ($source.Count -ne 0 -or $action -cne 'Add link' -or $apply.Current.IsEnabled) {
+                throw "Action '$action', enabled: $($apply.Current.IsEnabled), selected sources: $($source.Count)."
+            }
+            return $true
+        } 'unlinked child parameter on ByName' | Out-Null
+    }
+    Open-LinkPreview
+    $changedPage = Print-LinkRows $inputJson '1,1,0,0' 'Rebound placement.pdf'
+    if ([regex]::Matches($changedPage, 'LineAlt').Count -ne 2 -or $changedPage -cmatch 'LineOne|LineTwo') {
         throw "Unexpected rows after changing the subreport link: $changedPage"
     }
-    Assert-ExportedPages ([IO.Path]::ChangeExtension($changedFile, '.pdf')) @{ 1 = $changedPage }
-    Invoke-EditorButton 'RptStudioPrintClose'
+    Assert-LinkSource $byName $city
+    Invoke-EditorButton 'RptStudioRemoveLink'
+    Assert-Unlinked
+    (Editor-Control 'RptStudioToolSelect').SetFocus()
+    Wait-For { $ide.Commands.Item('Edit.Undo').IsAvailable } 'remove link undo' | Out-Null
+    $ide.ExecuteCommand('Edit.Undo')
+    Assert-LinkSource $byName $city
+    (Editor-Control 'RptStudioToolSelect').SetFocus()
+    Wait-For { $ide.Commands.Item('Edit.Redo').IsAvailable } 'remove link redo' | Out-Null
+    $ide.ExecuteCommand('Edit.Redo')
+    Assert-Unlinked
+    $ide.ExecuteCommand('File.SaveSelectedItems')
+    Wait-For { $ide.ActiveDocument.Saved } 'saved removed link' | Out-Null
     Close-Report $changedFile
-    Write-Host 'Installed Visual Studio changed one native subreport link, undid and restored it, reopened both placements and exported the four new counts.'
+    Open-Report $changedFile -Designer
+    Assert-Unlinked
+    Open-LinkPreview
+    Set-EditorValue 'RptStudioPrintInput' $inputJson
+    Invoke-EditorButton 'RptStudioPrintApply'
+    Wait-For { (Editor-Control 'RptStudioPrintMessage').Current.Name.Contains("needs 'Child key'") } 'missing child parameter diagnostic' | Out-Null
+    $explicit = $inputJson | ConvertFrom-Json
+    $explicit | Add-Member -NotePropertyName 'subreportParameters' -NotePropertyValue @{ ByName = @{ 'Child key' = 'ParentA' } }
+    Print-LinkRows ($explicit | ConvertTo-Json -Depth 10) '2,1,2,0' 'Explicit child parameter.pdf' | Out-Null
+    Assert-Unlinked
+    Select-GroupChoice 'RptStudioLinkSource' $name
+    Invoke-EditorButton 'RptStudioApplyLink'
+    Assert-LinkSource $byName $name
+    $ide.ExecuteCommand('File.SaveSelectedItems')
+    Wait-For { $ide.ActiveDocument.Saved } 'saved added link' | Out-Null
+    Close-Report $changedFile
+    Open-Report $changedFile -Designer
+    Assert-LinkSource $byName $name
+    Assert-LinkSource $byCity $city
+    Open-LinkPreview
+    $restored = Print-LinkRows $inputJson '2,1,0,0' 'Restored placement.pdf'
+    if ($restored -cne $pageText) { throw 'Restoring the link changed the original printed page.' }
+    Close-Report $changedFile
+    Write-Host 'Installed Visual Studio changed, removed and added a placement link, reopened each state and verified four exported PDFs including a scoped child parameter.'
 }

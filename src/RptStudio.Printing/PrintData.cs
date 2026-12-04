@@ -31,6 +31,9 @@ internal static class PrintData
                 case "reportDate": // Read once for the whole printed report.
                 case "parameters": // Applied after reading the native saved values.
                     break;
+                case "subreportParameters":
+                    PrintSubreportParameters.Read(report, property.Value);
+                    break;
                 case "rows":
                 case "tables":
                     if (result.Data != null) throw new ArgumentException("Choose either rows or tables for the main report.");
