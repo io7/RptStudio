@@ -128,6 +128,8 @@ A Basic formula field can call it with `Formula = ReviewLabel({customer.name})`.
 
 Use `BeforeReadingRecords` in a placed Basic or Crystal formula field to set an opening value for a report. A field in Details shows that same result on each row. A `WhilePrintingRecords` formula can then update the variable for each printed row. Each run of a linked subreport initializes its own globals and can read the scalar parameter supplied by its parent.
 
+A main-report `WhileReadingRecords` formula runs on each input row before local record selection, grouping and sorting. It can supply the selection formula or a Format Editor condition. For example, if the second of four input rows is filtered out, the other rows keep their original counts of 1, 3 and 4 when the report sorts them. A print-time formula can read the final counter of 4.
+
 ## Object Properties
 
 In Visual Studio, select a control on the canvas or in the outline to see its values in the dockable **Properties** window. Press **F4** or choose **Properties** from the control’s menu to show the window. Direct edits use the same native report writer as the Format Editor. **Report tools** in the outline opens the group, drawing, link and preview commands.

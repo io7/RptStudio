@@ -16,14 +16,14 @@ internal static class ModelPrinter
 {
     static ModelPrinter() => Majorsilence.Crystal.RptEngine.ReportEngine.Init();
 
-    internal static async Task<PrintedReport> RenderAsync(ReportDefinition report, RuntimeOverrides overrides, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats = null, DateOnly? reportDate = null, ReportLayout? layout = null)
+    internal static async Task<PrintedReport> RenderAsync(ReportDefinition report, RuntimeOverrides overrides, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats = null, DateOnly? reportDate = null, ReportLayout? layout = null, ReadTimeFormulas? reading = null)
     {
         var warnings = new List<string>();
         var directory = Directory.CreateTempSubdirectory("rptstudio-print-");
         try
         {
             var date = reportDate ?? DateOnly.FromDateTime(DateTime.Today);
-            var (loaded, drawings, variables) = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames, formats, date, layout);
+            var (loaded, drawings, variables) = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames, formats, date, layout, reading);
             using var result = loaded;
             using var lineLimits = formats?.HasLineLimits == true ? new PrintLineLimits(result) : null;
             using var output = new MemoryStreamGen();
@@ -44,7 +44,7 @@ internal static class ModelPrinter
     }
 
     private static async Task<(Report, GroupDrawingPrint?, PrintVariables?)> LoadAsync(ReportDefinition report, RuntimeOverrides overrides, string tempDir,
-        List<string> warnings, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats, DateOnly reportDate, ReportLayout? layout)
+        List<string> warnings, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats, DateOnly reportDate, ReportLayout? layout, ReadTimeFormulas? reading)
     {
         warnings.AddRange(RenderPrep.ApplyBakeTimeOverrides(report, overrides));
         // Interval predicates already have typed bounds. The upstream coercer handles scalars.
@@ -96,7 +96,7 @@ internal static class ModelPrinter
         formats?.RewriteRdl(ref printRdl, printSubreports);
         var drawings = GroupDrawingPrint.Mark(printModel, ref printRdl, printSubreports);
 
-        var variables = PrintVariables.Mark(printModel, layout, ref printRdl, printSubreports, formats, warnings);
+        var variables = PrintVariables.Mark(printModel, layout, ref printRdl, printSubreports, formats, warnings, reading);
 
         foreach (var (stem, name) in unresolvedBalances)
             if (variables?.Evaluates(stem, name) != true)

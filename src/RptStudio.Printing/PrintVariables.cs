@@ -42,11 +42,12 @@ internal sealed class PrintVariables
     private readonly Dictionary<int, int[]> initializers = [];
     private readonly HashSet<(string Stem, string Name)> evaluatedFields = [];
     private int mainScope = -1;
+    private ReadTimeFormulas? reading;
 
     internal bool Evaluates(string stem, string name) => evaluatedFields.Contains((stem, name.TrimStart('@').ToUpperInvariant()));
 
     internal static PrintVariables? Mark(ReportDefinition report, ReportLayout? layout, ref string main,
-        Dictionary<string, string>? children, PrintConditionalFormats.Plan? formats, List<string> warnings)
+        Dictionary<string, string>? children, PrintConditionalFormats.Plan? formats, List<string> warnings, ReadTimeFormulas? reading)
     {
         if (layout == null) return null;
         var candidates = new List<Formula>();
@@ -54,18 +55,29 @@ internal sealed class PrintVariables
         var users = candidates.SelectMany(f => Variables(f).Select(variable => (variable, formula: f)))
             .ToLookup(pair => pair.variable, pair => pair.formula);
         var active = users.Where(group => group.Any(f => f.Condition != null) ||
+            ((group.Key.Report == null || group.Key.Report == "Report") && reading?.Uses(group.Key.Report == null, group.Key.Name) == true) ||
             (group.Key.Report == null ? group.Select(f => f.Scope.Stem).Distinct().Skip(1).Any() :
                 group.Any(f => f.Check.Balance == null && f.Check.Identifiers.Contains("whileprintingrecords"))))
             .Select(group => group.Key).ToHashSet();
         var beforeFields = candidates.Where(BeforeRecords).Select(f => (f.Scope, f.Name.ToUpperInvariant())).ToHashSet();
         foreach (var formula in candidates)
             formula.Dependencies = formula.Check.References.Where(r => r.Name.StartsWith('@') &&
-                (r.After || beforeFields.Contains((formula.Scope, r.Name[1..].ToUpperInvariant()))))
+                (r.After || beforeFields.Contains((formula.Scope, r.Name[1..].ToUpperInvariant()))) &&
+                (formula.Scope.Stem != "Report" || reading?.Columns.ContainsKey(r.Name) != true))
                 .Select(r => r.Name[1..]).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        var ordered = candidates.Where(f => f.Dependencies.Length > 0 || BeforeRecords(f)).ToArray();
+        var ordered = candidates.Where(f => f.Dependencies.Length > 0 || BeforeRecords(f) ||
+            f.Scope.Stem == "Report" && f.Check.References.Any(r => r.After && reading?.Columns.ContainsKey(r.Name) == true)).ToArray();
         if (active.Count == 0 && ordered.Length == 0) return null;
 
-        var plan = new PrintVariables();
+        var plan = new PrintVariables { reading = reading };
+        if (reading != null)
+        {
+            // The record pass ran before the renderer grouped or discarded rows. Replay its typed
+            // events only when print-time formulas need to inherit the job's final variable state.
+            plan.libraries.Add(layout.Functions);
+            plan.scripts.AddRange(reading.Scripts);
+            plan.mainScope = 0;
+        }
         var changed = new Dictionary<string, string>();
         try
         {
@@ -91,8 +103,8 @@ internal sealed class PrintVariables
             {
                 var scope = group.Key;
                 var doc = XDocument.Parse(scope.Stem == "Report" ? main : children![scope.Stem], LoadOptions.PreserveWhitespace);
-                int index = plan.libraries.Count;
-                plan.libraries.Add(scope.Layout.Functions);
+                int index = scope.Stem == "Report" && reading != null ? 0 : plan.libraries.Count;
+                if (index == plan.libraries.Count) plan.libraries.Add(scope.Layout.Functions);
                 if (scope.Stem == "Report") plan.mainScope = index;
                 plan.MarkCells(doc, group, index, formats?.Cells.GetValueOrDefault(scope.Stem) ?? []);
                 foreach (var field in group.Where(f => f.Condition == null))
@@ -272,7 +284,7 @@ internal sealed class PrintVariables
         }
     }
 
-    private static Input BindInput(Scope scope, XElement[] fields, XNamespace ns, XDocument doc, string name)
+    private Input BindInput(Scope scope, XElement[] fields, XNamespace ns, XDocument doc, string name)
     {
         if (name.StartsWith('?'))
         {
@@ -282,9 +294,10 @@ internal sealed class PrintVariables
             if (xml == null || xml.Element(ns + "MultiValue")?.Value == "true") throw new NotSupportedException($"Cannot read the scalar parameter {name}.");
             return new(name, "Parameters!" + rdlName + ".Value", xml.Element(ns + "DataType")?.Value ?? "String");
         }
+        string fieldName = scope.Stem == "Report" && reading?.Columns.TryGetValue(name, out var column) == true ? column : name;
         var matches = fields.Where(e => e.Element(ns + "DataField") is { } data &&
-            (data.Value.Equals(name, StringComparison.OrdinalIgnoreCase) || !name.Contains('.') &&
-             data.Value.Split('.')[^1].Equals(name, StringComparison.OrdinalIgnoreCase))).ToArray();
+            (data.Value.Equals(fieldName, StringComparison.OrdinalIgnoreCase) || !fieldName.Contains('.') &&
+             data.Value.Split('.')[^1].Equals(fieldName, StringComparison.OrdinalIgnoreCase))).ToArray();
         if (matches.Length != 1) throw new NotSupportedException($"Cannot resolve {name} to one database field in this report.");
         var field = matches[0];
         return new(name, "Fields!" + (string?)field.Attribute("Name") + ".Value", field.Element(ns + "TypeName")?.Value ?? "String");
@@ -324,7 +337,7 @@ internal sealed class PrintVariables
                 }
             }
             if (occurrences.Count == 0) return;
-            var events = new List<FormulaEngine.PrintEvent>();
+            var events = reading?.Events.ToList() ?? [];
             var cellsToFormat = new List<(PageItem Item, int Start, Placement Site)>();
             var lastValues = new Dictionary<(int Scope, int Instance, string Name), int>();
             var started = new HashSet<(int Scope, int Instance)>();
