@@ -59,13 +59,6 @@ internal static class ModelPrinter
         // Data comes from SetData; a dataset given none renders empty.
         var (mainRdl, subreportRdls) = RenderPrep.ConvertWithSubreports(printModel, omitConnections: true, keyedDescriptions: true, rowSentinel: true);
 
-        // Subreports are separate companion .rdl files that the engine lazily loads by
-        // name from Folder at render time (Subreport.GetReport) — there's no in-memory
-        // handle to hand it directly, so each one in the tree has to be written to a
-        // scratch directory first.
-        foreach (var (name, rdl) in subreportRdls)
-            File.WriteAllText(Path.Combine(tempDir, name + ".rdl"), rdl);
-
         // A subreport's top or bottom N, ranked over the rows its own record selection keeps.
         if (subreportData.Count > 0)
         {
@@ -76,7 +69,16 @@ internal static class ModelPrinter
         }
 
         var printRdl = mainRdl;
-        var drawings = GroupDrawingPrint.Mark(printModel, ref printRdl);
+        var printSubreports = subreportRdls.Count > 0 ? new Dictionary<string, string>(subreportRdls, StringComparer.Ordinal) : null;
+        var drawings = GroupDrawingPrint.Mark(printModel, ref printRdl, printSubreports);
+
+        // Subreports are separate companion .rdl files that the engine lazily loads by
+        // name from Folder at render time (Subreport.GetReport) — there's no in-memory
+        // handle to hand it directly, so each one in the tree has to be written to a
+        // scratch directory first.
+        foreach (var (name, rdl) in printSubreports ?? subreportRdls)
+            File.WriteAllText(Path.Combine(tempDir, name + ".rdl"), rdl);
+
         var rdlp = new RDLParser(printRdl) { Folder = tempDir, SkipDatabaseSchemaValidation = true };
         var engineReport = await rdlp.Parse();
 
