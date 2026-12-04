@@ -75,6 +75,46 @@ public sealed class EditorFileTests : IDisposable
         Assert.Single(Directory.EnumerateFiles(folder));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ATransientWindowsReplacementDenialRechecksTheCurrentRevision(bool externalSave)
+    {
+        byte[] original = [1, 2, 3], edited = [4, 5], external = [6];
+        string path = PathFor("Layout.rpt"), staged = PathFor("staged.tmp");
+        File.WriteAllBytes(path, original);
+        File.WriteAllBytes(staged, edited);
+        int attempts = 0;
+        void Replace(string from, string to)
+        {
+            if (++attempts == 1)
+            {
+                if (externalSave)
+                {
+                    string other = PathFor("other.tmp");
+                    File.WriteAllBytes(other, external);
+                    File.Move(other, to, overwrite: true);
+                }
+                throw new UnauthorizedAccessException("Temporary replacement denial.");
+            }
+            File.Move(from, to, overwrite: true);
+        }
+        void Save() => EditorFile.ReplaceCurrent(staged, path, System.Security.Cryptography.SHA256.HashData(original), Replace);
+        if (externalSave)
+        {
+            Assert.Contains("changed on disk", Assert.Throws<IOException>(Save).Message);
+            Assert.Equal(1, attempts);
+            Assert.Equal(external, File.ReadAllBytes(path));
+            Assert.Equal(edited, File.ReadAllBytes(staged));
+        }
+        else
+        {
+            Save();
+            Assert.Equal(2, attempts);
+            Assert.Equal(edited, File.ReadAllBytes(path));
+        }
+    }
+
     [Fact]
     public void LateReplacementFailureRestoresThePreviousFileAndKeepsTheEditAvailable()
     {

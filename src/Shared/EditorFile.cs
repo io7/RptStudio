@@ -117,15 +117,38 @@ internal static class EditorFile
                 File.Move(staged, destination);
                 return;
             }
-            using var guard = new FileStream(destination, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-            if (expectedHash != null && (guard.Length > MaxFileSize || !sha.ComputeHash(guard).SequenceEqual(expectedHash)))
-                throw Changed();
             if (Environment.OSVersion.Platform == PlatformID.Win32NT)
-                ReplaceWithBackup(staged, destination, File.Replace);
-            else File.Replace(staged, destination, null);
+                ReplaceCurrent(staged, destination, expectedHash, (source, target) => ReplaceWithBackup(source, target, File.Replace));
+            else
+                ReplaceCurrent(staged, destination, expectedHash, (source, target) => File.Replace(source, target, null), retrySharing: false);
         }
         catch (FileNotFoundException) when (expectedHash != null) { throw Changed(); }
         finally { mutex.ReleaseMutex(); }
+    }
+
+    internal static void ReplaceCurrent(string staged, string destination, byte[]? expectedHash,
+        Action<string, string> replace, bool retrySharing = true)
+    {
+        using var sha = SHA256.Create();
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                using var guard = new FileStream(destination, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+                if (expectedHash != null && (guard.Length > MaxFileSize || !sha.ComputeHash(guard).SequenceEqual(expectedHash)))
+                    throw Changed();
+                replace(staged, destination);
+                return;
+            }
+            // Windows can briefly deny replacement while another handle is closing.
+            // Reopen and check the destination revision on every attempt under the same mutex.
+            catch (Exception error) when (retrySharing && attempt < 3 && (error is IOException or UnauthorizedAccessException)
+                && (error.HResult & 0xffff) is 5 or 32 or 33 && File.Exists(staged) && File.Exists(destination)
+                && !File.Exists(Path.ChangeExtension(staged, ".bak")))
+            {
+                Thread.Sleep(25 << attempt);
+            }
+        }
     }
 
     // ReplaceFileW can move the old file before reporting an error. A named backup
@@ -134,7 +157,8 @@ internal static class EditorFile
     {
         string backup = Path.ChangeExtension(staged, ".bak");
         try { replace(staged, destination, backup); }
-        catch (IOException failure) when ((failure.HResult & 0xffff) == 1177 || File.Exists(backup))
+        catch (Exception failure) when ((failure is IOException or UnauthorizedAccessException) &&
+            ((failure.HResult & 0xffff) == 1177 || File.Exists(backup)))
         {
             try { File.Move(backup, destination); }
             catch (Exception restore) when (restore is IOException or UnauthorizedAccessException)
