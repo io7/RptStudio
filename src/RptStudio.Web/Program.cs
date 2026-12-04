@@ -7,7 +7,7 @@ const int requestLimit = ReportDocument.MaxFileSize + 512 * 1024;
 builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = requestLimit);
 builder.Services.Configure<FormOptions>(options =>
 {
-    options.MultipartBodyLengthLimit = ReportDocument.MaxFileSize;
+    options.MultipartBodyLengthLimit = requestLimit;
     options.MemoryBufferThreshold = requestLimit;
     options.ValueLengthLimit = 256 * 1024;
 });

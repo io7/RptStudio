@@ -103,8 +103,8 @@ internal static class EditorFile
     public static void Commit(string destination, Guid stagingId, byte[]? expectedHash)
     {
         if (expectedHash != null && expectedHash.Length != 32) throw new ArgumentException("Invalid report revision.");
-        string staged = StagingPath(Path.GetFullPath(destination), stagingId);
         destination = ResolvePath(destination);
+        string staged = StagingPath(destination, stagingId);
         using var sha = SHA256.Create();
         var key = sha.ComputeHash(Encoding.UTF8.GetBytes(destination.ToUpperInvariant()));
         using var mutex = new Mutex(false, "RptStudio.Save." + BitConverter.ToString(key).Replace("-", ""));

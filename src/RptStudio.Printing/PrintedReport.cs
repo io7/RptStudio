@@ -56,10 +56,10 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         var reportDate = RecordFormulas.ReportDate(data);
         if (PlacedFieldBindings.HasSharedColumns(parsed.Report)) PlacedFieldBindings.Apply(parsed.Report, layout);
         if (PrintRecordFormulas.HasFormulas(parsed.Report)) PrintRecordFormulas.Apply(parsed.Report, layout, overrides, originals!, reportDate);
-        var formatPlan = hasFormatRules ? PrintConditionalFormats.Apply(parsed.Report, layout, overrides, originals, reportDate) : null;
         var stored = SavedParameterRanges.Read(template, parsed.Report);
         var ranges = PrintParameters.Apply(parsed.Report, overrides, stored, data, rangeEdits);
         if (pictures.Values.Any(fields => fields.Count > 0)) DatabasePictures.Apply(parsed.Report, layout, overrides);
+        var formatPlan = hasFormatRules ? PrintConditionalFormats.Apply(parsed.Report, layout, overrides, originals, reportDate) : null;
         var result = await ModelPrinter.RenderAsync(parsed.Report, overrides, stored.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase), formatPlan, reportDate);
         return result with { TableGuide = guide, Ranges = ranges, RefreshedData = refreshed?.RootElement.GetRawText(),
             SavedRowCount = useSavedRows ? data.GetProperty("rows").GetArrayLength() : null, SavedSubreports = childCounts };

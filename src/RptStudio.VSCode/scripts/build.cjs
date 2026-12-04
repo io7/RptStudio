@@ -12,7 +12,24 @@ for (const name of ['index.html', 'studio.js', 'studio.css']) {
 fs.writeFileSync(path.join(media, 'host.js'), ['canvas.js', 'print-ranges.js', 'print-view.js', 'webview.js'].map(name => fs.readFileSync(path.join(dir, name), 'utf8')).join('\n'));
 fs.appendFileSync(path.join(media, 'studio.css'), '\n' + fs.readFileSync(path.join(dir, 'canvas.css'), 'utf8'));
 for (const name of ['LICENSE', 'THIRD-PARTY-NOTICES.md']) fs.copyFileSync(path.join(root, name), path.join(dir, name));
+const engine = path.join(dir, 'engine');
+fs.rmSync(engine, {recursive: true, force: true});
 execFileSync('dotnet', ['publish', path.join(root, 'src/RptStudio.EditorHost'), '-c', 'Release',
-  '--self-contained', 'false', '-p:UseAppHost=false', '-p:DebugType=None', '-o', path.join(dir, 'engine')], {stdio: 'inherit'});
-fs.copyFileSync(path.join(root, 'src/RptStudio.Formulas/THIRD-PARTY-LICENSES.txt'), path.join(dir, 'engine/THIRD-PARTY-LICENSES.txt'));
-fs.copyFileSync(path.join(root, 'src/RptStudio.Printing/PRINTING-LICENSES.txt'), path.join(dir, 'engine/PRINTING-LICENSES.txt'));
+  '--self-contained', 'false', '-p:UseAppHost=false', '-p:DebugType=None', '-o', engine], {stdio: 'inherit'});
+const supportedRids = new Set(['linux', 'linux-x64', 'linux-arm64', 'osx', 'osx-x64', 'osx-arm64', 'win', 'win-x64', 'win-arm64']);
+const runtimes = path.join(engine, 'runtimes');
+if (fs.existsSync(runtimes)) {
+  for (const entry of fs.readdirSync(runtimes)) {
+    if (!supportedRids.has(entry)) fs.rmSync(path.join(runtimes, entry), {recursive: true, force: true});
+  }
+}
+function stripSymbols(folder) {
+  for (const entry of fs.readdirSync(folder, {withFileTypes: true})) {
+    const full = path.join(folder, entry.name);
+    if (entry.isDirectory()) stripSymbols(full);
+    else if (entry.name.endsWith('.pdb')) fs.rmSync(full, {force: true});
+  }
+}
+stripSymbols(engine);
+fs.copyFileSync(path.join(root, 'src/RptStudio.Formulas/THIRD-PARTY-LICENSES.txt'), path.join(engine, 'THIRD-PARTY-LICENSES.txt'));
+fs.copyFileSync(path.join(root, 'src/RptStudio.Printing/PRINTING-LICENSES.txt'), path.join(engine, 'PRINTING-LICENSES.txt'));

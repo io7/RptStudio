@@ -90,7 +90,7 @@ internal static class PrintGroupSelection
             string prefix = "";
             for (int lvl = 0; lvl <= targetLevel; lvl++)
             {
-                string part = FormatKeyPart(data.Rows[r][groupColumns[lvl]!]);
+                string part = FormatKeyPart(data.Rows[r][groupColumns[lvl]!], report.Groups[lvl].Condition);
                 prefix = lvl == 0 ? part : prefix + "\u001f" + part;
                 keys[lvl] = prefix;
                 if (!levelPartitions[lvl].TryGetValue(prefix, out var list))
@@ -126,7 +126,10 @@ internal static class PrintGroupSelection
 
             foreach (DataColumn col in data.Columns)
             {
-                object? val = NormalizeValue(repRow[col]);
+                if (col.DataType == typeof(byte[])) continue;
+                object? cell = repRow[col];
+                if (cell is byte[] || (cell is string text && text.Length > 8192)) continue;
+                object? val = NormalizeValue(cell);
                 values[col.ColumnName] = val;
                 int dot = col.ColumnName.LastIndexOf('.');
                 if (dot >= 0 && dot + 1 < col.ColumnName.Length)
@@ -160,7 +163,9 @@ internal static class PrintGroupSelection
         }
 
         var rules = new List<FormulaEngine.Rule> { new("keep", new ReportFormula(rewritten, false)) };
-        var results = FormulaEngine.EvaluateRows(evalRows.ToArray(), definitions, rules, reportDate, preferInputs: false, parameters: declaredParameters);
+        var results = new List<IReadOnlyDictionary<string, FormulaEngine.Answer>>(evalRows.Count);
+        foreach (var batch in evalRows.Chunk(64))
+            results.AddRange(FormulaEngine.EvaluateRows(batch, definitions, rules, reportDate, preferInputs: false, parameters: declaredParameters));
 
         var keptPartitions = new HashSet<string>(StringComparer.Ordinal);
         for (int i = 0; i < partitionKeys.Count; i++)
@@ -219,15 +224,55 @@ internal static class PrintGroupSelection
         return null;
     }
 
-    private static string FormatKeyPart(object? value) =>
-        value == null || value == DBNull.Value ? "\u0000" : Convert.ToString(value, CultureInfo.InvariantCulture) ?? "";
+    private static string FormatKeyPart(object? value, GroupCondition condition)
+    {
+        if (value == null || value == DBNull.Value) return "\u0000";
+        if (condition != GroupCondition.EachValue && TryToDateTime(value, out var dt))
+        {
+            return condition switch
+            {
+                GroupCondition.Daily => dt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                GroupCondition.Weekly => dt.Date.AddDays(-(int)dt.DayOfWeek).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                GroupCondition.Biweekly => FormatBiweekly(dt),
+                GroupCondition.Semimonthly => FormattableString.Invariant($"{dt.Year:D4}-{dt.Month:D2}-{(dt.Day <= 15 ? 1 : 2)}"),
+                GroupCondition.Monthly => dt.ToString("yyyy-MM", CultureInfo.InvariantCulture),
+                GroupCondition.Quarterly => FormattableString.Invariant($"{dt.Year:D4}-Q{(dt.Month - 1) / 3 + 1}"),
+                GroupCondition.Semiannually => FormattableString.Invariant($"{dt.Year:D4}-H{(dt.Month <= 6 ? 1 : 2)}"),
+                GroupCondition.Annually => dt.Year.ToString("D4", CultureInfo.InvariantCulture),
+                GroupCondition.ByHour => dt.ToString("yyyy-MM-dd HH", CultureInfo.InvariantCulture),
+                GroupCondition.ByMinute => dt.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture),
+                GroupCondition.BySecond => dt.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture),
+                GroupCondition.ByAmPm => dt.ToString("yyyy-MM-dd ", CultureInfo.InvariantCulture) + (dt.Hour < 12 ? "AM" : "PM"),
+                _ => Convert.ToString(value, CultureInfo.InvariantCulture) ?? ""
+            };
+        }
+        return Convert.ToString(value, CultureInfo.InvariantCulture) ?? "";
+    }
+
+    private static string FormatBiweekly(DateTime dt)
+    {
+        var weekStart = dt.Date.AddDays(-(int)dt.DayOfWeek);
+        var epoch = new DateTime(1970, 1, 4); // Sunday
+        int days = (int)(weekStart - epoch).TotalDays;
+        int period = days >= 0 ? days / 14 : (days - 13) / 14;
+        return epoch.AddDays(period * 14).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+    }
+
+    private static bool TryToDateTime(object value, out DateTime dt)
+    {
+        if (value is DateTime d) { dt = d; return true; }
+        if (value is DateOnly o) { dt = o.ToDateTime(TimeOnly.MinValue); return true; }
+        if (value is string s && DateTime.TryParse(s, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out dt)) return true;
+        dt = default;
+        return false;
+    }
 
     private static object? NormalizeValue(object? value) => value switch
     {
         null or DBNull => null,
         decimal d => (double)d,
-        DateTime dt => dt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-        DateOnly d => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+        DateTime dt => new { date = dt.TimeOfDay == TimeSpan.Zero ? dt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : dt.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) },
+        DateOnly d => new { date = d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) },
         _ => value
     };
 

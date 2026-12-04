@@ -33,6 +33,7 @@ async function resolveTarget(file) {
   }
 }
 async function writeReport(target, bytes, expected, token) {
+  target = await resolveTarget(target);
   let mode;
   try {
     mode = (await fs.stat(target)).mode & 0o777;

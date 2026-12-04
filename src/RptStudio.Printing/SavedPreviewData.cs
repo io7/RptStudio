@@ -100,11 +100,23 @@ internal static class SavedPreviewData
         // The saved-row reader opens a compound file at its root. Give it only the streams of this
         // design. Nested reports get their own scope and embedded images are immaterial to the cache.
         using var file = new MemoryStream();
+        long copied = 0;
+        byte[] chunk = new byte[65536];
         using (var target = RootStorage.Create(file, OpenMcdf.Version.V3, StorageModeFlags.LeaveOpen))
             foreach (var entry in child.EnumerateEntries())
                 if (child.TryOpenStream(entry.Name, out var source))
                     using (source)
-                    using (var output = target.CreateStream(entry.Name)) source.CopyTo(output);
+                    using (var output = target.CreateStream(entry.Name))
+                    {
+                        int read;
+                        while ((read = source.Read(chunk, 0, chunk.Length)) > 0)
+                        {
+                            copied += read;
+                            if (copied > ReportDocument.MaxFileSize)
+                                throw new InvalidDataException("The embedded subreport exceeds the supported file size.");
+                            output.Write(chunk, 0, read);
+                        }
+                    }
         return file.ToArray();
     }
 

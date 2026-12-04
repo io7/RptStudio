@@ -98,6 +98,7 @@ internal sealed partial class PrintPreviewView : DockPanel
     private async Task RenderAsync(string? sqlitePath = null, bool useSavedRows = false)
     {
         int version = ++revision;
+        refresh?.Cancel();
         using var operation = new CancellationTokenSource();
         refresh = operation;
         if (page == 0) position.Text = "Preparing preview…";

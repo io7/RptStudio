@@ -41,13 +41,26 @@ internal static class PrintConditionalFormats
             bool changed = false;
             foreach (var color in doc.Descendants(ns + "Color").ToArray())
             {
-                if (!StyleTokens.TryGetValue(color.Value, out var entry) || color.Parent is not { Name.LocalName: "Style" } style)
+                if (color.Parent is not { Name.LocalName: "Style" } style) continue;
+                if (StyleTokens.TryGetValue(color.Value, out var entry))
+                {
+                    if (entry.RealForeColor != null) color.Value = entry.RealForeColor;
+                    else color.Remove();
+                    SetStyleElement(style, ns, "FontWeight", $"=Fields!{entry.WeightColumn}.Value");
+                    SetStyleElement(style, ns, "FontStyle", $"=Fields!{entry.StyleColumn}.Value");
+                    changed = true;
                     continue;
-                if (entry.RealForeColor != null) color.Value = entry.RealForeColor;
-                else color.Remove();
-                SetStyleElement(style, ns, "FontWeight", $"=Fields!{entry.WeightColumn}.Value");
-                SetStyleElement(style, ns, "FontStyle", $"=Fields!{entry.StyleColumn}.Value");
-                changed = true;
+                }
+                if (!color.Value.Contains(SentinelPrefix, StringComparison.Ordinal)) continue;
+                foreach (var (token, embedded) in StyleTokens)
+                {
+                    if (!color.Value.Contains(token, StringComparison.Ordinal)) continue;
+                    color.Value = color.Value.Replace(token, embedded.RealForeColor ?? "#000000", StringComparison.Ordinal);
+                    SetStyleElement(style, ns, "FontWeight", $"=Fields!{embedded.WeightColumn}.Value");
+                    SetStyleElement(style, ns, "FontStyle", $"=Fields!{embedded.StyleColumn}.Value");
+                    changed = true;
+                    break;
+                }
             }
             return changed ? doc.ToString(SaveOptions.DisableFormatting) : rdl;
         }
@@ -71,7 +84,7 @@ internal static class PrintConditionalFormats
         var plan = new Plan();
         long remaining = PrintData.AvailableCells(data);
         foreach (var (definition, scope) in PrintData.Scopes(report, layout, data))
-            Bind(definition, scope.Layout, scope.Tables, originals, reportDate, plan, Reserve);
+            Bind(definition, scope.Layout, scope.Tables, data.Parameters, originals, reportDate, plan, Reserve);
         return plan.StyleTokens.Count > 0 ? plan : null;
 
         void Reserve(long cells)
@@ -82,7 +95,8 @@ internal static class PrintConditionalFormats
     }
 
     private static void Bind(ReportDefinition report, ReportLayout layout, HashSet<DataTable> tables,
-        IReadOnlyDictionary<DataRow, JsonElement>? originals, DateOnly reportDate, Plan plan, Action<long> reserve)
+        IReadOnlyDictionary<string, object?> parameters, IReadOnlyDictionary<DataRow, JsonElement>? originals,
+        DateOnly reportDate, Plan plan, Action<long> reserve)
     {
         if (tables.Count == 0 || !tables.Any(t => t.Rows.Count > 0)) return;
         var rules = new List<FormulaEngine.Rule>();
@@ -118,7 +132,13 @@ internal static class PrintConditionalFormats
         }
         if (rules.Count == 0) return;
 
-        var sourceColumns = tables.ToDictionary(t => t, t => t.Columns.Cast<DataColumn>().Select(c => c.ColumnName).ToArray());
+        var sourceColumns = tables.ToDictionary(t => t, t => t.Columns.Cast<DataColumn>()
+            .Where(c => c.DataType != typeof(byte[])).Select(c => c.ColumnName).ToArray());
+        var pictureFields = layout.Sections.SelectMany(s => s.Objects)
+            .Where(o => o.Kind == "BLOB field" && o.Binding != null)
+            .SelectMany(o => new[] { o.Binding!, o.Binding![(o.Binding!.LastIndexOf('.') + 1)..] })
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var declaredParameters = layout.Parameters.Select(p => p.Name).ToArray();
         var used = report.Fields.Select(f => f.Name.TrimStart('@', '?', '#')).Concat(sourceColumns.Values.SelectMany(names => names))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         long rowCount = tables.Sum(t => (long)t.Rows.Count);
@@ -159,52 +179,67 @@ internal static class PrintConditionalFormats
             sectionColumns.Add((fileIndex, section, rule, key, col));
         }
 
-        // Evaluate all rules per row using the same WASM engine and typed bindings as design preview.
+        // Evaluate all rules per row in bounded batches using the same WASM engine and typed bindings as design preview.
         foreach (var (table, names) in sourceColumns)
         {
             var rows = table.Rows.Cast<DataRow>().ToArray();
             if (rows.Length == 0) continue;
-            var inputs = rows.Select(row =>
+            foreach (var batch in rows.Chunk(64))
             {
-                var supplied = originals != null && originals.TryGetValue(row, out var sparse)
-                    ? sparse.EnumerateObject().Select(f => f.Name) : names;
-                var raw = JsonSerializer.SerializeToElement(supplied.ToDictionary(name => name, name => row.IsNull(name) ? null : row[name]));
-                return layout.Inputs?.Bind(raw) ?? raw;
-            }).ToArray();
-
-            var evaluated = FormulaEngine.EvaluateRows(inputs, layout.Formulas, rules, reportDate, false);
-            for (int r = 0; r < rows.Length; r++)
-            {
-                var row = rows[r];
-                var answers = evaluated[r];
-                foreach (var (obj, rule, key, primary, secondary) in objectColumns)
+                var inputs = batch.Select(row =>
                 {
-                    if (!answers.TryGetValue(key, out var answer)) continue;
-                    if (rule.Property is "FontColor" or "BackColor")
+                    var supplied = originals != null && originals.TryGetValue(row, out var sparse)
+                        ? sparse.EnumerateObject().Select(f => f.Name) : names;
+                    var fields = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var name in supplied)
                     {
-                        if (FormulaEngine.TryDecodeColor(answer, out var color, out _) && color != null)
-                            row[primary] = color == "transparent" ? "Transparent" : color;
+                        if (!table.Columns.Contains(name)) continue;
+                        var column = table.Columns[name]!;
+                        if (column.DataType == typeof(byte[]) || pictureFields.Contains(name)) continue;
+                        object? cell = row.IsNull(column) ? null : row[column];
+                        if (cell is byte[]) continue;
+                        fields[name] = cell;
                     }
-                    else if (rule.Property == "FontStyle")
+                    foreach (var (paramName, paramValue) in parameters)
+                        if (paramValue != null) fields["?" + paramName] = paramValue;
+                    var raw = JsonSerializer.SerializeToElement(fields);
+                    return layout.Inputs?.Bind(raw) ?? raw;
+                }).ToArray();
+
+                var evaluated = FormulaEngine.EvaluateRows(inputs, layout.Formulas, rules, reportDate, false, declaredParameters);
+                for (int r = 0; r < batch.Length; r++)
+                {
+                    var row = batch[r];
+                    var answers = evaluated[r];
+                    foreach (var (obj, rule, key, primary, secondary) in objectColumns)
                     {
-                        if (FormulaEngine.TryDecodeFontStyle(answer, out var bold, out var italic, out _))
+                        if (!answers.TryGetValue(key, out var answer)) continue;
+                        if (rule.Property is "FontColor" or "BackColor")
                         {
-                            if (bold.HasValue) row[primary] = bold.Value ? "Bold" : "Normal";
-                            if (italic.HasValue && secondary != null) row[secondary] = italic.Value ? "Italic" : "Normal";
+                            if (FormulaEngine.TryDecodeColor(answer, out var color, out _) && color != null)
+                                row[primary] = color == "transparent" ? "Transparent" : color;
+                        }
+                        else if (rule.Property == "FontStyle")
+                        {
+                            if (FormulaEngine.TryDecodeFontStyle(answer, out var bold, out var italic, out _))
+                            {
+                                if (bold.HasValue) row[primary] = bold.Value ? "Bold" : "Normal";
+                                if (italic.HasValue && secondary != null) row[secondary] = italic.Value ? "Italic" : "Normal";
+                            }
                         }
                     }
-                }
-                foreach (var (_, _, rule, key, col) in sectionColumns)
-                {
-                    if (!answers.TryGetValue(key, out var answer)) continue;
-                    if (rule.Property == "SectionSuppress")
+                    foreach (var (_, _, rule, key, col) in sectionColumns)
                     {
-                        if (answer.Error == null && answer.Value.ValueKind is JsonValueKind.True or JsonValueKind.False)
-                            row[col] = answer.Value.GetBoolean();
-                    }
-                    else if (FormulaEngine.TryDecodeColor(answer, out var color, out _) && color != null)
-                    {
-                        row[col] = color == "transparent" ? "Transparent" : color;
+                        if (!answers.TryGetValue(key, out var answer)) continue;
+                        if (rule.Property == "SectionSuppress")
+                        {
+                            if (answer.Error == null && answer.Value.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                                row[col] = answer.Value.GetBoolean();
+                        }
+                        else if (FormulaEngine.TryDecodeColor(answer, out var color, out _) && color != null)
+                        {
+                            row[col] = color == "transparent" ? "Transparent" : color;
+                        }
                     }
                 }
             }

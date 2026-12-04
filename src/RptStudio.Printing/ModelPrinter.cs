@@ -50,6 +50,7 @@ internal static class ModelPrinter
         warnings.AddRange(parameterWarnings);
         var companions = SubreportCompanions.Resolve(report, overrides.SubreportData.Keys.Any(PrintData.IsScope));
         var printModel = companions?.Report ?? report;
+        PrintParameters.RewriteSubreportOptionalParameters(printModel, overrides, rangeNames);
         PrintSubreportParameters.BindFormulaSources(printModel);
         var subreportData = companions?.Bind(overrides, warnings) ?? RenderPrep.SubreportDataByCompanion(report, overrides, warnings);
 

@@ -13,6 +13,7 @@ HarfBuzzSharp.NativeAssets.macOS/8.3.1.5  |  MIT  |  © Microsoft Corporation. A
 HarfBuzzSharp.NativeAssets.Win32/8.3.1.5  |  MIT  |  © Microsoft Corporation. All rights reserved.  |  https://go.microsoft.com/fwlink/?linkid=868515
 Irony/1.5.3  |  MIT  |  Irony Project  |  https://github.com/IronyProject/Irony
 Majorsilence.Crystal.Converter/0.5.0  |  MIT  |  Peter Gill  |  https://github.com/majorsilence/majorsilence.crystal
+Majorsilence.Crystal.Model/0.5.0  |  MIT  |  Peter Gill  |  https://github.com/majorsilence/majorsilence.crystal
 Majorsilence.Crystal.Parser/17e8f0b (source build)  |  MIT  |  Peter Gill  |  https://github.com/majorsilence/majorsilence.crystal/commit/17e8f0bb98f06654532804305aec53a907063e76
 Majorsilence.Crystal.RptEngine/0.5.0  |  MIT  |  Peter Gill  |  https://github.com/majorsilence/majorsilence.crystal
 Majorsilence.Crystal.Runtime/0.5.0  |  MIT  |  Peter Gill  |  https://github.com/majorsilence/majorsilence.crystal
@@ -34,12 +35,14 @@ SkiaSharp.HarfBuzz/3.119.4  |  MIT  |  © Microsoft Corporation. All rights rese
 SkiaSharp.NativeAssets.Linux/3.119.4  |  MIT  |  © Microsoft Corporation. All rights reserved.  |  https://go.microsoft.com/fwlink/?linkid=868515
 SkiaSharp.NativeAssets.macOS/3.119.4  |  MIT  |  © Microsoft Corporation. All rights reserved.  |  https://go.microsoft.com/fwlink/?linkid=868515
 SkiaSharp.NativeAssets.Win32/3.119.4  |  MIT  |  © Microsoft Corporation. All rights reserved.  |  https://go.microsoft.com/fwlink/?linkid=868515
+Microsoft.Win32.SystemEvents/9.0.0  |  MIT  |  © Microsoft Corporation. All rights reserved.  |  https://github.com/dotnet/runtime
 System.CodeDom/9.0.5  |  MIT  |  © Microsoft Corporation. All rights reserved.  |  https://github.com/dotnet/runtime
 System.Configuration.ConfigurationManager/8.0.0  |  MIT  |  © Microsoft Corporation. All rights reserved.  |  https://github.com/dotnet/runtime
 System.Data.Odbc/8.0.0  |  MIT  |  © Microsoft Corporation. All rights reserved.  |  https://github.com/dotnet/runtime
 System.Data.OleDb/8.0.0  |  MIT  |  © Microsoft Corporation. All rights reserved.  |  https://github.com/dotnet/runtime
 System.Diagnostics.EventLog/8.0.0  |  MIT  |  © Microsoft Corporation. All rights reserved.  |  https://github.com/dotnet/runtime
 System.Diagnostics.PerformanceCounter/8.0.0  |  MIT  |  © Microsoft Corporation. All rights reserved.  |  https://github.com/dotnet/runtime
+System.Drawing.Common/9.0.0  |  MIT  |  © Microsoft Corporation. All rights reserved.  |  https://github.com/dotnet/runtime
 System.Formats.Nrbf/9.0.0  |  MIT  |  © Microsoft Corporation. All rights reserved.  |  https://github.com/dotnet/runtime
 System.Resources.Extensions/8.0.0  |  MIT  |  © Microsoft Corporation. All rights reserved.  |  https://github.com/dotnet/runtime
 System.Security.Cryptography.Pkcs/8.0.2  |  MIT  |  © Microsoft Corporation. All rights reserved.  |  https://github.com/dotnet/runtime

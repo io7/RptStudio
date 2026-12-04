@@ -102,6 +102,8 @@ internal static class NativeSubreportLink
         int afterHeader = manager.StreamOffset + header.Length;
         byte[] payload = [..part.Payload.AsSpan(0, manager.StreamOffset), ..header, ..part.Payload.AsSpan(afterHeader, offset - afterHeader),
             ..insert, ..part.Payload.AsSpan(offset + remove)];
+        if (payload.Length > ContentsCodec.MaxPayloadSize) throw new InvalidDataException("The subreport link exceeds the report design size limit.");
+        TextRecord.ValidateFrames(payload);
         return ContentsCodec.Encode(payload, part.Envelope);
     }
 
@@ -116,6 +118,8 @@ internal static class NativeSubreportLink
         var replacement = Frame(262, body);
         int start = record.StreamOffset;
         byte[] payload = [..part.Payload.AsSpan(0, start), ..replacement, ..part.Payload.AsSpan(start + 8 + record.Data.Length)];
+        if (payload.Length > ContentsCodec.MaxPayloadSize) throw new InvalidDataException("The subreport link exceeds the report design size limit.");
+        TextRecord.ValidateFrames(payload);
         return ContentsCodec.Encode(payload, part.Envelope);
     }
 }

@@ -39,6 +39,7 @@ async function testPlaceDatabasePicture({page,openFile,closeFile,saveFile,histor
     ['BLOB field','supplier.logo',9250,495,300]);
   await view.getByRole('button',{name:'Print preview',exact:true}).click();
   const dialog = view.getByRole('dialog',{name:'Print preview'});
+  await until(async () => /Page 1 of/.test(await dialog.locator('.print-position').textContent()), 'Catalog preview did not open');
   await dialog.getByText('Preview data',{exact:true}).click();
   await dialog.getByLabel('JSON preview data').fill(await fs.readFile(path.join(workspace,'LinkedProducts.json'),'utf8'));
   await dialog.getByRole('button',{name:'Apply data'}).click();

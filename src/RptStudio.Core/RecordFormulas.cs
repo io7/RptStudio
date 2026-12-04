@@ -93,7 +93,8 @@ internal static class RecordFormulas
                 if (missing.Count > 0)
                 {
                     var bound = missing.Select(i => layout.Inputs?.Bind(batch[i]) ?? batch[i]).ToArray();
-                    var results = FormulaEngine.EvaluateRows(bound, layout.Formulas, rules, reportDate, true);
+                    var parameters = layout.Parameters.Select(p => p.Name).ToArray();
+                    var results = FormulaEngine.EvaluateRows(bound, layout.Formulas, rules, reportDate, true, parameters);
                     for (int i = 0; i < missing.Count; i++)
                     {
                         int index = missing[i];
