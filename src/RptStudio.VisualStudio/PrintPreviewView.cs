@@ -117,8 +117,8 @@ internal sealed partial class PrintPreviewView : DockPanel
             tables.Text = result.TableGuide;
             tablePanel.Visibility = tables.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             message.Text = string.Join("\n", result.Warnings);
-            if (result.SavedRowCount is int count)
-                message.Text = ($"Loaded {count} saved " + (count == 1 ? "row." : "rows.") + "\n" + message.Text).TrimEnd();
+            if (result.SavedRowsMessage is string loaded)
+                message.Text = (loaded + "\n" + message.Text).TrimEnd();
         }
         catch (Exception ex) { if (version == revision) { if (page == 0) position.Text = ""; message.Text = ex.Message; } }
         finally

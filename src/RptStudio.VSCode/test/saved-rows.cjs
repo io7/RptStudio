@@ -4,31 +4,38 @@ const path = require('node:path');
 const {run} = require('../engine');
 const {until} = require('./desktop.cjs');
 
-async function testSavedRows({page, openFile, closeFile}, workspace) {
-  const file = path.join(workspace, 'SavedOrders.rpt');
+async function checkSavedPages({page, openFile, closeFile}, workspace, withSubreport) {
+  const file = path.join(workspace, withSubreport ? 'SavedSubreport.rpt' : 'SavedOrders.rpt');
   const original = await fs.readFile(file);
   const view = await openFile(file);
   await view.getByRole('button',{name:'Print preview',exact:true}).click();
   const dialog = view.getByRole('dialog',{name:'Print preview'});
   await dialog.getByText('Preview data',{exact:true}).click();
   await dialog.getByRole('button',{name:'Use saved rows'}).click();
-  await until(async () => (await dialog.locator('.print-message').textContent()).includes('Loaded 30 saved rows.'),
-    'The installed reader did not finish reading 30 offline rows');
+  const message = withSubreport ? 'Loaded 30 main rows and 3 rows from 1 subreport.' : 'Loaded 30 saved rows.';
+  await until(async () => (await dialog.locator('.print-message').textContent()).includes(message),
+    'The installed reader did not display '+message);
   const data = JSON.parse(await dialog.getByLabel('JSON preview data').inputValue());
   assert.deepEqual(data.rows.map(r => r['orders.id']),Array.from({length:30},(_,i) => i+1));
   assert.equal(data.rows[0]['orders.created_at'],'2024-01-03T00:00:00');
   assert.equal(data.rows.at(-1)['orders.created_at'],'2024-06-29T00:00:00');
+  if (withSubreport) {
+    assert.deepEqual(Object.keys(data.subreports), ['/7']);
+    assert.deepEqual(data.subreports['/7'].map(row => row['underlay_probe1.row_label']), ['R1','R2','R3']);
+  }
+  const total = withSubreport ? 4 : 3;
   const text = dialog.locator('pre');
   const pages = [];
-  for (let number=1; number<=3; number++) {
+  for (let number=1; number<=total; number++) {
     if (number>1) await dialog.getByRole('button',{name:'Next page'}).click();
-    await until(async () => (await dialog.locator('.print-position').textContent()) === 'Page '+number+' of 3', 'Missing saved-data page '+number);
+    await until(async () => (await dialog.locator('.print-position').textContent()) === 'Page '+number+' of '+total, 'Missing saved-data page '+number);
     const value = await text.textContent();
-    assert.ok(value.includes('2024-0'+(number*2-1)) && value.includes('2024-0'+number*2));
+    if (number <= 3) assert.ok(value.includes('2024-0'+(number*2-1)) && value.includes('2024-0'+number*2));
+    else assert.match(value,/R1[\s\S]*R2[\s\S]*R3/);
     pages.push(value);
   }
   await dialog.getByRole('button',{name:'Save PDF…'}).click();
-  const output = path.join(workspace,'Saved orders export.pdf');
+  const output = path.join(workspace,withSubreport ? 'Saved subreport export.pdf' : 'Saved orders export.pdf');
   const destination = page.locator('.quick-input-widget:visible input').first();
   await until(async () => /\.pdf$/i.test(await destination.inputValue()),'Missing export filename');
   await destination.fill(output);
@@ -38,6 +45,12 @@ async function testSavedRows({page, openFile, closeFile}, workspace) {
   await dialog.getByRole('button',{name:'Return to design'}).press('Enter');
   await closeFile(file);
   assert.deepEqual(await fs.readFile(file),original);
+}
+
+async function testSavedRows(session, workspace) {
+  await checkSavedPages(session,workspace,false);
+  await checkSavedPages(session,workspace,true);
+  const {openFile,closeFile} = session;
   const incomplete = path.join(workspace,'ProductCatalog.rpt');
   const catalog = await openFile(incomplete);
   await catalog.getByRole('button',{name:'Print preview',exact:true}).click();
@@ -52,7 +65,7 @@ async function testSavedRows({page, openFile, closeFile}, workspace) {
   assert.equal(await last.locator('.print-sheet img').getAttribute('src'),oldImage);
   await last.getByRole('button',{name:'Return to design'}).press('Enter');
   await closeFile(incomplete);
-  console.log('Installed VS Code opened 30 native saved rows offline and exported all three displayed pages.');
+  console.log('Installed VS Code opened 30 saved orders and 3 embedded lines offline and exported all four displayed pages.');
 }
 
 module.exports = {testSavedRows};

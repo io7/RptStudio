@@ -17,6 +17,20 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
     public string? RefreshedData { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public int? SavedRowCount { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public SavedSubreportCounts? SavedSubreports { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? SavedRowsMessage
+    {
+        get
+        {
+            if (SavedRowCount is not int main) return null;
+            string rows = main == 1 ? "row" : "rows";
+            if (SavedSubreports is not { } children) return $"Loaded {main} saved {rows}.";
+            return $"Loaded {main} main {rows} and {children.Rows} {(children.Rows == 1 ? "row" : "rows")} from " +
+                $"{children.Reports} {(children.Reports == 1 ? "subreport" : "subreports")}.";
+        }
+    }
     public const int MaxPdfSize = 32 * 1024 * 1024;
 
     public static async Task<PrintedReport> RenderAsync(byte[] template, JsonElement data, JsonElement rangeEdits = default, string? sqlitePath = null,
@@ -29,7 +43,8 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         if (layout.HasOlapGrid)
             throw new InvalidDataException("This report contains an OLAP grid. Printing its cube values is not yet supported.");
         if (useSavedRows && sqlitePath != null) throw new ArgumentException("Choose one preview data source.");
-        using var refreshed = useSavedRows ? SavedPreviewData.Read(template, parsed.Report, data)
+        SavedSubreportCounts? childCounts = null;
+        using var refreshed = useSavedRows ? SavedPreviewData.Read(template, parsed.Report, layout, data, out childCounts)
             : sqlitePath == null ? null : SqlitePreviewData.Read(sqlitePath, parsed.Report, data);
         if (refreshed != null) data = refreshed.RootElement;
         NativeShapeModel.ApplyForPrint(parsed, template);
@@ -45,7 +60,7 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         var ranges = PrintParameters.Apply(parsed.Report, overrides, stored, data, rangeEdits);
         var result = await ModelPrinter.RenderAsync(parsed.Report, overrides, stored.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase), formatPlan, reportDate);
         return result with { TableGuide = guide, Ranges = ranges, RefreshedData = refreshed?.RootElement.GetRawText(),
-            SavedRowCount = useSavedRows ? data.GetProperty("rows").GetArrayLength() : null };
+            SavedRowCount = useSavedRows ? data.GetProperty("rows").GetArrayLength() : null, SavedSubreports = childCounts };
     }
 
     public static PrintedPage ReadPage(byte[] pdf, int number)
@@ -63,5 +78,7 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         return new(number, document.NumberOfPages, png.ToArray(), ContentOrderTextExtractor.GetText(page));
     }
 }
+
+public sealed record SavedSubreportCounts(int Reports, int Rows);
 
 public sealed record PrintedPage(int Number, int Count, byte[] Image, string Text);

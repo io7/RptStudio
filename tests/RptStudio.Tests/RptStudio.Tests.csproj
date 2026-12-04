@@ -47,5 +47,6 @@
     <None Include="../fixtures/meridian/SummaryFunctions.rpt" Link="SummaryFunctions.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/SummaryCustomers.json" Link="SummaryCustomers.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../artifacts/test-inputs/SavedOrders.rpt" Condition="Exists('../../artifacts/test-inputs/SavedOrders.rpt')" Link="SavedOrders.rpt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../artifacts/test-inputs/SavedChildLines.rpt" Condition="Exists('../../artifacts/test-inputs/SavedChildLines.rpt')" Link="SavedChildLines.rpt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

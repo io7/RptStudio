@@ -541,7 +541,7 @@ internal sealed class TemplateBinding
 internal sealed class PrintSnapshot
 {
     [DataMember] public string? RefreshedData { get; set; }
-    [DataMember] public int? SavedRowCount { get; set; }
+    [DataMember] public string? SavedRowsMessage { get; set; }
     [DataMember] public string Pdf { get; set; } = "";
     [DataMember] public string TableGuide { get; set; } = "";
     [DataMember] public string[] Warnings { get; set; } = Array.Empty<string>();

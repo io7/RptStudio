@@ -458,6 +458,9 @@ EndGlobal
     $savedFixture = & node "$PSScriptRoot/get-saved-rows-fixture.cjs"
     if ($LASTEXITCODE -ne 0) { throw 'Could not stage the public synthetic saved-row fixture.' }
     Test-SavedRows $savedFixture
+    $embeddedFixture = & node "$PSScriptRoot/get-saved-rows-fixture.cjs" --subreport
+    if ($LASTEXITCODE -ne 0) { throw 'Could not stage the synthetic saved subreport.' }
+    Test-SavedRows $embeddedFixture -WithSubreport
 } catch {
     Write-Host "Smoke test failed at line $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)"
     if ($process) { $process.Refresh(); Write-Host "Window title: $($process.MainWindowTitle)" }

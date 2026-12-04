@@ -1,11 +1,14 @@
 using System.Text.Json;
 using Majorsilence.Crystal.Model;
+using OpenMcdf;
+using RptStudio.Core;
 using Wasmtime;
 
 namespace RptStudio.Printing;
 
 internal static class SavedPreviewData
 {
+    private const int MaxJson = 8 * 1024 * 1024;
     private static readonly Lazy<(Engine Engine, Module Module)> Runtime = new(() =>
     {
         using var config = new Config().WithFuelConsumption(true);
@@ -14,16 +17,105 @@ internal static class SavedPreviewData
         return (engine, Module.FromStream(engine, "saved report rows", wasm));
     });
 
-    internal static JsonDocument Read(byte[] report, ReportDefinition definition, JsonElement previous)
+    internal static JsonDocument Read(byte[] report, ReportDefinition definition, ReportLayout layout, JsonElement previous, out SavedSubreportCounts? counts)
     {
-        if (PrintData.Descendants(definition).Any(child => PrintData.TableAliases(child.Report!).Length != 0))
-            throw new InvalidDataException("Saved rows for data-bound subreports are unavailable in this preview.");
+        counts = null;
+        ulong fuel = 500_000_000;
+        int readBudget = MaxJson;
+        var children = PrintData.ScopedSubreports(definition, includeUnavailable: true).DistinctBy(c => c.Scope).ToArray();
+        var available = AvailableScopes(layout).ToHashSet(StringComparer.Ordinal);
+        foreach (var (placement, scope) in children)
+            if (placement.Report == null || !available.Contains(scope))
+                throw new InvalidDataException($"Cannot read the embedded design for {placement.Name} ({scope}).");
+        var targets = children.Where(c => PrintData.TableAliases(c.Placement.Report!).Length > 0).ToArray();
+        using var buffer = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            if (previous.ValueKind == JsonValueKind.Object)
+                foreach (var property in previous.EnumerateObject())
+                    if (property.Name is "parameters" or "reportDate") property.WriteTo(writer);
+
+            if (targets.Length > 0)
+            {
+                using var root = RootStorage.Open(new MemoryStream(report, writable: false));
+                int total = 0;
+                writer.WriteStartObject("subreports");
+                foreach (var (sub, scope) in targets)
+                {
+                    string name = sub.ReportName.Length > 0 ? sub.ReportName : sub.SubreportName;
+                    try
+                    {
+                        var file = ChildFile(root, scope);
+                        using var rows = ReadRows(file, ref fuel, ref readBudget);
+                        total += rows.RootElement.GetArrayLength();
+                        writer.WritePropertyName(scope);
+                        rows.RootElement.WriteTo(writer);
+                    }
+                    catch (InvalidDataException ex)
+                    {
+                        throw new InvalidDataException($"Saved rows for data-bound subreports are incomplete. {name} ({scope}): {ex.Message}", ex);
+                    }
+                }
+                writer.WriteEndObject();
+                counts = new(targets.Length, total);
+            }
+
+            writer.WritePropertyName("rows");
+            if (targets.Length > 0 && PrintData.TableAliases(definition).Length == 0)
+            {
+                // A cover report can contain only subreports and have no table or cache of its own.
+                writer.WriteStartArray();
+                writer.WriteEndArray();
+            }
+            else
+            {
+                using var main = ReadRows(report, ref fuel, ref readBudget);
+                main.RootElement.WriteTo(writer);
+            }
+            writer.WriteEndObject();
+        }
+        if (buffer.Length > MaxJson) throw new InvalidDataException("The preview data exceeds 8 MiB.");
+        return JsonDocument.Parse(buffer.GetBuffer().AsMemory(0, (int)buffer.Length));
+    }
+
+    private static IEnumerable<string> AvailableScopes(ReportLayout layout)
+    {
+        foreach (var child in layout.Subreports)
+        {
+            yield return child.Id;
+            foreach (var scope in AvailableScopes(child.Layout)) yield return scope;
+        }
+    }
+
+    private static byte[] ChildFile(Storage root, string scope)
+    {
+        Storage child = root;
+        foreach (string slot in scope.Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (!child.TryOpenStorage("Subdocument " + slot, out var next))
+                throw new InvalidDataException("The subreport storage is missing.");
+            child = next;
+        }
+        // The saved-row reader opens a compound file at its root. Give it only the streams of this
+        // design. Nested reports get their own scope and embedded images are immaterial to the cache.
+        using var file = new MemoryStream();
+        using (var target = RootStorage.Create(file, OpenMcdf.Version.V3, StorageModeFlags.LeaveOpen))
+            foreach (var entry in child.EnumerateEntries())
+                if (child.TryOpenStream(entry.Name, out var source))
+                    using (source)
+                    using (var output = target.CreateStream(entry.Name)) source.CopyTo(output);
+        return file.ToArray();
+    }
+
+    private static JsonDocument ReadRows(byte[] report, ref ulong fuel, ref int budget)
+    {
         try
         {
             var runtime = Runtime.Value;
             using var store = new Store(runtime.Engine);
             store.SetLimits(memorySize: 128 * 1024 * 1024);
-            store.Fuel = 500_000_000;
+            store.Fuel = fuel;
             // No directories, environment variables or I/O streams are inherited from the editor.
             store.SetWasiConfiguration(new WasiConfiguration());
             using var linker = new Linker(runtime.Engine);
@@ -33,24 +125,16 @@ internal static class SavedPreviewData
             int start = instance.GetFunction<int, int>("input")!(report.Length);
             report.CopyTo(memory.GetSpan(start, report.Length));
             long result = instance.GetFunction<long>("saved_rows")!();
+            fuel = store.Fuel;
             int length = (int)result;
-            if (length is < 0 or > 8 * 1024 * 1024) throw new InvalidDataException("The saved rows exceed the 8 MiB preview limit.");
-            using var rows = JsonDocument.Parse(memory.GetSpan(result >>> 32, length).ToArray());
-            if (rows.RootElement.ValueKind == JsonValueKind.Object)
-                throw new InvalidDataException(rows.RootElement.GetProperty("error").GetString());
-            using var buffer = new MemoryStream();
-            using (var writer = new Utf8JsonWriter(buffer))
+            if (length < 0 || length > budget) throw new InvalidDataException("The saved rows exceed the 8 MiB preview limit.");
+            budget -= length;
+            var rows = JsonDocument.Parse(memory.GetSpan(result >>> 32, length).ToArray());
+            if (rows.RootElement.ValueKind == JsonValueKind.Array) return rows;
+            using (rows)
             {
-                writer.WriteStartObject();
-                if (previous.ValueKind == JsonValueKind.Object)
-                    foreach (var property in previous.EnumerateObject())
-                        if (property.Name is "parameters" or "reportDate") property.WriteTo(writer);
-                writer.WritePropertyName("rows");
-                rows.RootElement.WriteTo(writer);
-                writer.WriteEndObject();
+                throw new InvalidDataException(rows.RootElement.GetProperty("error").GetString());
             }
-            if (buffer.Length > 8 * 1024 * 1024) throw new InvalidDataException("The preview data exceeds 8 MiB.");
-            return JsonDocument.Parse(buffer.GetBuffer().AsMemory(0, (int)buffer.Length));
         }
         catch (WasmtimeException ex) { throw new InvalidDataException("The saved data exceeded the offline reader's execution limits.", ex); }
     }

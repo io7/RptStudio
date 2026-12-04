@@ -105,9 +105,11 @@ public sealed partial class ControlTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task TwoPlacementsFilterTheSameNamedChildSeparatelyForEachParent(bool reverse)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task TwoPlacementsFilterTheSameNamedChildSeparatelyForEachParent(bool reverse, bool useStorageScope)
     {
         var sample = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "LinkedSubreport.rpt"));
         var native = ReportDocument.Open(sample);
@@ -119,7 +121,9 @@ public sealed partial class ControlTests
         Assert.Equal("Order lines", savedChild.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Id == heading.Id).Text);
         var input = JsonSerializer.Deserialize<JsonElement>(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "LinkedSubreport.json")));
         var rows = input.GetProperty("rows").EnumerateArray();
-        var data = JsonSerializer.SerializeToElement(new { rows = reverse ? rows.Reverse() : rows.AsEnumerable(), subreports = input.GetProperty("subreports") });
+        var children = input.GetProperty("subreports");
+        if (useStorageScope) children = JsonSerializer.SerializeToElement(new Dictionary<string, JsonElement> { ["/7"] = children.GetProperty("OrderLines") });
+        var data = JsonSerializer.SerializeToElement(new { rows = reverse ? rows.Reverse() : rows.AsEnumerable(), subreports = children });
         var printed = await PrintedReport.RenderAsync(template, data);
         var first = PrintedReport.ReadPage(printed.Pdf, 1);
         var pages = Enumerable.Range(1, first.Count).Select(n => n == 1 ? first.Text : PrintedReport.ReadPage(printed.Pdf, n).Text);

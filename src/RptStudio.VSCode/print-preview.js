@@ -38,7 +38,7 @@ function printPreview(doc) {
         if (current !== revision) return;
         pdf = snapshot;
         return {...first, warnings:result.warnings, tableGuide:result.tableGuide, ranges:result.ranges,
-          refreshedData:result.refreshedData, savedRowCount:result.savedRowCount};
+          refreshedData:result.refreshedData, savedRowCount:result.savedRowCount, savedRowsMessage:result.savedRowsMessage};
       } finally {
         if (refreshing === source) refreshing = undefined;
         source.dispose();

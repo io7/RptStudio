@@ -57,8 +57,7 @@ function createPrintPreview(request, closeSnapshot) {
         image.hidden = false; sheet.scrollTop = 0;
         if (Array.isArray(result.ranges)) ranges.display(result.ranges);
         if (result.warnings) {
-          const count = result.savedRowCount;
-          const loaded = Number.isInteger(count) ? ['Loaded '+count+' saved '+(count === 1 ? 'row.' : 'rows.')] : [];
+          const loaded = result.savedRowsMessage ? [result.savedRowsMessage] : [];
           message.textContent = [...loaded,...result.warnings].join('\n');
         }
         if (typeof result.tableGuide === 'string') {
