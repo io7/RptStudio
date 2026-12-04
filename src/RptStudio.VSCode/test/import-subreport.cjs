@@ -1,0 +1,74 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const {run} = require('../engine');
+const {until} = require('./desktop.cjs');
+
+async function testImportSubreport({page,openFile,closeFile,saveFile,history}, workspace) {
+  const file = path.join(workspace,'Embedded customers.rpt');
+  const source = path.join(workspace,'Customer list.rpt');
+  const original = await fs.readFile(path.resolve(__dirname,'../../../samples/ReportCustomer.rpt'));
+  await fs.writeFile(source,original);
+  await run('new-report',Buffer.alloc(0),file);
+  let view = await openFile(file);
+  const picker = page.locator('.quick-input-widget:visible');
+  const tool = () => view.getByRole('group',{name:'Report controls'}).getByRole('button',{name:'Subreport',exact:true});
+  const placement = () => view.locator('#object-picker option').filter({hasText:'Subreport1'});
+  async function chooseFile() {
+    await tool().click();
+    await view.getByLabel('Report header section',{exact:true}).press('Enter');
+    await picker.waitFor({state:'visible'});
+  }
+  await chooseFile();
+  await picker.locator('input').press('Escape');
+  await picker.waitFor({state:'hidden'});
+  assert.equal(await placement().count(),0);
+  await chooseFile();
+  await picker.getByText('Customer list.rpt',{exact:true}).click();
+  await until(async () => await placement().count() === 1,'Subreport was not placed');
+  await history('Undo');
+  await until(async () => await placement().count() === 0,'Undo left the subreport in the parent');
+  await history('Redo');
+  await until(async () => await placement().count() === 1,'Redo did not restore the subreport');
+  await saveFile(file); await closeFile(file);
+  const relocated = path.join(workspace,'Relocated customer source.rpt');
+  await fs.rename(source,relocated);
+  view = await openFile(file);
+  const model = await run('inspect',await fs.readFile(file));
+  assert.deepEqual(model.subreports.map(s => [s.id,s.name]),[['/1','Customer list.rpt']]);
+  async function select(kind,name) {
+    const object = view.locator('#tree').getByTitle(kind+' · '+name,{exact:true});
+    await view.locator('#object-picker').selectOption({label:await object.getAttribute('aria-label')});
+  }
+  await select('Subreport','Subreport1');
+  await view.getByRole('button',{name:'Open subreport'}).click();
+  await until(() => tool().isDisabled(),'Nested subreport tool stayed enabled');
+  await select('Text','Text1');
+  await view.getByLabel('Label text').fill('Imported customer list');
+  await saveFile(file);
+  await view.locator('#scope').selectOption({label:'Main report'});
+  await view.getByRole('button',{name:'Print preview',exact:true}).click();
+  const preview = view.getByRole('dialog',{name:'Print preview'});
+  await preview.getByText('Preview data',{exact:true}).click();
+  await preview.getByLabel('JSON preview data').fill(JSON.stringify({rows:[{}],subreports:{'Customer list.rpt':[
+    {CustomerID:3,CustomerName:'Alder Cycles',CustomerCity:'Northport'},
+    {CustomerID:5,CustomerName:'Beech Sports',CustomerCity:'Southport'}]}}));
+  await preview.getByRole('button',{name:'Apply data'}).click();
+  const shown = await until(async () => {
+    const text = await preview.locator('.print-text pre').textContent();
+    return text.includes('Imported customer list') && text.includes('Alder Cycles') && text.includes('Beech Sports') && text;
+  },'Imported title and both child rows did not print');
+  await preview.getByRole('button',{name:'Save PDF…'}).click();
+  const target = path.join(workspace,'Embedded customers.pdf');
+  const input = picker.locator('input');
+  await input.waitFor(); await input.fill(target); await input.press('Enter');
+  const pdf = await until(() => fs.readFile(target),'The imported report PDF was not saved');
+  const rendered = await run('print-page',pdf,1);
+  assert.equal(rendered.count,1);
+  assert.equal(rendered.text,shown);
+  await preview.getByRole('button',{name:'Return to design'}).press('Enter');
+  await closeFile(file);
+  assert.deepEqual(await fs.readFile(relocated),original);
+  console.log('Installed VS Code imported, undid and reopened the subreport after its source moved, then exported its edited heading and two child rows.');
+}
+module.exports = {testImportSubreport};

@@ -16,6 +16,7 @@ try
 {
     using var input = Console.OpenStandardInput();
     using var output = Console.OpenStandardOutput();
+    const int editBudget = 8 * 1024 * 1024;
     byte[]? json = null;
     if (args[0] != "inspect")
     {
@@ -23,7 +24,12 @@ try
         byte[] prefix = new byte[4];
         input.ReadExactly(prefix);
         int count = BinaryPrimitives.ReadInt32LittleEndian(prefix);
-        int limit = 8 * 1024 * 1024 + (args[0] is "print-with-ranges" or "print-sqlite" or "print-saved" ? 256 * 1024 : 0);
+        int limit = args[0] switch
+        {
+            "edit-v1" or "insert-control" => editBudget + ImportTextBudget(ReportDocument.MaxFileSize),
+            "print-with-ranges" or "print-sqlite" or "print-saved" => editBudget + 256 * 1024,
+            _ => editBudget
+        };
         if (count < 1 || count > limit)
             throw new InvalidDataException("Invalid edit list size.");
         json = new byte[count];
@@ -93,8 +99,16 @@ try
         case "inspect": JsonSerializer.Serialize(output, report.Layout, jsonOptions); break;
         case "save": output.Write(report.SaveCopy(ReadWrite<Dictionary<string, string>>())); break;
         case "save-design": output.Write(report.SaveDesign(ReadWrite<DesignChanges>())); break;
-        case "insert-control": output.Write(report.InsertControl(ReadWrite<NewControl>())); break;
-        case "edit-v1": output.Write(ReadWrite<NativeEdit>().Apply(report)); break;
+        case "insert-control":
+            var control = ReadWrite<NewControl>();
+            CheckEditSize(control);
+            output.Write(report.InsertControl(control));
+            break;
+        case "edit-v1":
+            var edit = ReadWrite<NativeEdit>();
+            CheckEditSize(edit.Insert);
+            output.Write(edit.Apply(report));
+            break;
         case "check-suppress":
             var check = Read<SuppressCheckRequest>();
             JsonSerializer.Serialize(output, report.ValidateSuppressFormula(check.Id, check.Formula), jsonOptions);
@@ -111,6 +125,15 @@ try
             var row = Read<GridRequest>();
             JsonSerializer.Serialize(output, report.PreviewRow(row.Id, row.Data), jsonOptions);
             break;
+    }
+    // DataContractJsonSerializer may escape a slash in base64. Only an embedded report
+    // receives an allowance beyond the ordinary edit budget.
+    static int ImportTextBudget(int length) => ((length + 2) / 3) * 4 * 2;
+    void CheckEditSize(NewControl? insert)
+    {
+        int size = insert is { Kind: "Subreport", Report: { } embedded } ? embedded.Length : 0;
+        if (size > ReportDocument.MaxFileSize || json!.Length > editBudget + ImportTextBudget(size))
+            throw new InvalidDataException("The edit or the embedded report exceeds the supported size.");
     }
     T Read<T>() => JsonSerializer.Deserialize<T>(json!, jsonOptions) ?? throw new InvalidDataException("Missing editor request.");
     T ReadWrite<T>() => JsonSerializer.Deserialize<T>(json!, NativeEdit.JsonOptions(args[0] == "edit-v1"))

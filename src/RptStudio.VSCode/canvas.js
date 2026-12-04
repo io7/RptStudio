@@ -121,7 +121,7 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
     picker.hidden = kind !== 'Field';
     scroll.classList.toggle('placing-control', kind !== 'Select');
   }
-  for (const kind of ['Select','Text','Line','Box','Field','Picture']) {
+  for (const kind of ['Select','Text','Line','Box','Field','Picture','Subreport']) {
     const button = document.createElement('button');
     button.type = 'button';
     button.textContent = kind;
@@ -197,8 +197,6 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
   function place(index, x, y) {
     if (tools.hidden || tool === 'Select' || !layout.sections[index]?.canInsert) return;
     const kind = tool, drawing = kind === 'Line' || kind === 'Box';
-    const width = kind === 'Picture' ? 0 : drawing ? 720 : 1440;
-    const height = kind === 'Picture' ? 0 : drawing ? (kind === 'Line' ? 0 : 360) : 240;
     const binding = kind === 'Field' ? picker.value : undefined;
     const bindingKind = kind === 'Field' ? picker.selectedOptions[0]?.dataset.kind : undefined;
     if (kind === 'Field' && !binding) return;
@@ -207,6 +205,9 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
     while (names.has((kind + i).toLowerCase())) i++;
     const left = Math.max(0, Math.min(32767, Math.round(x * 15)));
     const top = Math.max(0, Math.min(32767, Math.round(y * 15)));
+    const width = kind === 'Subreport' ? Math.max(1, Math.min(65535, layout.widthTwips - left))
+      : kind === 'Picture' ? 0 : drawing ? 720 : 1440;
+    const height = kind === 'Subreport' ? 600 : kind === 'Picture' ? 0 : drawing ? (kind === 'Line' ? 0 : 360) : 240;
     choose('Select');
     insert({scope, section:index, kind, name:kind + i, binding, bindingKind, bounds:{left, top, width, height}});
   }
@@ -240,6 +241,8 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
       }
       for (const source of fields) addOption(undefined, source);
       for (const field of layout.reportFields ?? []) addOption(field.kind, field.source);
+      buttons.get('Subreport').disabled = Boolean(id) || !layout.sections.some(s => s.canInsert);
+      buttons.get('Subreport').title = id ? 'Crystal subreports cannot contain another subreport' : 'Import a local Crystal report into a section';
       buttons.get('Field').disabled = !picker.options.length;
     },
     band(node, index, heading) {

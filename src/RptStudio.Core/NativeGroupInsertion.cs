@@ -51,14 +51,8 @@ internal sealed class NativeGroupInsertion
             records.Count(r => r.Tag == 131) != 1 || records.Count(r => r.Tag == 132) != 1 ||
             records.Count(r => r.Tag == 133) != 1) return null;
         var setup = records.First(r => r.Tag == 102);
-        int cursor = 0;
-        for (int i = 0; i < 3; i++)
-        {
-            if (cursor >= setup.Data.Length) return null;
-            cursor += setup.Data[cursor] < 0x80 ? 1 : 2;
-        }
-        int countAt = cursor + 38;
-        if (!FullFrame(part, setup) || countAt > setup.Data.Length - 2 || Word(setup.Data, countAt) != 3 + level) return null;
+        int countAt = NativeSection.AreaCountOffset(setup, 3 + level);
+        if (!FullFrame(part, setup) || countAt < 0) return null;
         int manager = records.FindIndex(r => r.Tag == 111);
         var header = records[manager];
         if (!FullFrame(part, header) || !NativeDatabaseFields.Nested(header.Data, 110, out var census) || census.Length != 20 ||

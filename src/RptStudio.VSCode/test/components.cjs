@@ -12,6 +12,7 @@ const {testFormulaGroup} = require('./formula-group.cjs');
 const {testInsertGroup} = require('./insert-group.cjs');
 const {testReportFields} = require('./report-fields.cjs');
 const {testInsertPicture} = require('./insert-picture.cjs');
+const {testImportSubreport} = require('./import-subreport.cjs');
 const {testBlankReport} = require('./blank-report.cjs');
 const {testSqlitePreview} = require('./sqlite-preview.cjs');
 const {testSavedRows} = require('./saved-rows.cjs');
@@ -48,6 +49,7 @@ async function exercise(session) {
   await testOlapGrid(session, workspace);
   await testBlankReport(session, workspace);
   await testInsertPicture(session, workspace);
+  await testImportSubreport(session, workspace);
   await testSqlitePreview(session, workspace);
   await testSavedRows(session, workspace);
   await testStringRange(session, workspace);

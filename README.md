@@ -71,6 +71,10 @@ The preview starts with empty data. It uses the supplied rows offline. Charts, c
 
 To try a formula group, open [TransitTime.rpt](tests/fixtures/meridian/TransitTime.rpt) and apply its [shipment rows](tests/fixtures/meridian/TransitShipments.json). The report calculates transit days from pickup and delivery times. The two-day group contains two shipments with a total freight cost of 15.00. The five-day group contains one with a cost of 13.00. Select the group header in the report outline and choose **Descending**. Print preview shows the five-day group first. Save the report and open it in the other editor to see the same order.
 
+Choose **Subreport**, click a section in the main report and select a local `.rpt`. Select the placement and choose **Open subreport** to edit the embedded copy. You can move the source file after saving. Page headers and footers from the source become additional report headers and footers. Try it with the [customer list](samples/ReportCustomer.rpt). The imported placement is unlinked.
+
+Crystal gives the combined header or footer one **Hide (Drill-Down OK)** setting. If the source needs different settings for sections that can appear during drill-down, the editor explains the conflict and leaves the parent as it was.
+
 Choose **Picture**, click the report section where it belongs and select a PNG, JPEG or BMP. The picker accepts single-frame images up to 4 MiB and 2,097,152 pixels. The report embeds a 96-DPI bitmap. A JPEG keeps its stored orientation and transparent areas print on white. Reopen the report in either editor and move or resize the picture in its properties.
 
 Select a supported line or box and open its **Drawing style** properties. Choose a line pattern, enter its width in twips (20 twips = 1 point) and set its color. A box also has a fill color. Clear the fill field to make the box transparent. Choose **Apply drawing style** and save the report. You can reopen the native copy in the other editor. The style editor is available for stored line and uniform box border records.

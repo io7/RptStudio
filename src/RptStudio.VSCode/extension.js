@@ -70,24 +70,30 @@ function activate(context) {
         setDrawingDestination: msg => ['Change drawing destination', doc.setDrawingDestination(msg.destination, doc.epoch)]
       };
       async function insertControl(control, epoch) {
-        if (control.kind !== 'Picture') return doc.insert(control, epoch);
+        const subreport = control.kind === 'Subreport';
+        if (!subreport && control.kind !== 'Picture') return doc.insert(control, epoch);
+        const what = subreport ? 'report' : 'picture';
+        const limit = subreport ? 16 : 4;
         const chosen = await vscode.window.showOpenDialog({canSelectMany:false,
-          filters:{'Pictures':['png','jpg','jpeg','bmp']}, title:'Insert picture'});
+          filters:subreport ? {'Crystal reports':['rpt']} : {'Pictures':['png','jpg','jpeg','bmp']},
+          title:subreport ? 'Insert subreport' : 'Insert picture'});
         if (!chosen?.length) return;
-        if (chosen[0].scheme !== 'file') throw new Error('Choose a local picture on the extension host.');
+        if (chosen[0].scheme !== 'file') throw new Error(`Choose a local ${what} on the extension host.`);
         const handle = await fs.promises.open(chosen[0].fsPath, 'r');
         try {
           const info = await handle.stat();
-          if (!info.isFile() || info.size < 1 || info.size > 4 * 1024 * 1024)
-            throw new Error('Choose a picture of 4 MiB or less.');
+          if (!info.isFile() || info.size < 1 || info.size > limit * 1024 * 1024)
+            throw new Error(`Choose a ${what} of ${limit} MiB or less.`);
           const bytes = Buffer.alloc(info.size);
           let offset = 0;
           while (offset < bytes.length) {
             const {bytesRead} = await handle.read(bytes, offset, bytes.length-offset, offset);
-            if (!bytesRead) throw new Error('The picture changed while it was being opened.');
+            if (!bytesRead) throw new Error(`The ${what} changed while it was being opened.`);
             offset += bytesRead;
           }
-          return doc.insert({...control, image:bytes.toString('base64')}, epoch);
+          const data = bytes.toString('base64');
+          return doc.insert(subreport ? {...control, report:data, reportName:path.basename(chosen[0].fsPath)}
+            : {...control, image:data}, epoch);
         } finally { await handle.close(); }
       }
       const onMessage = web.onDidReceiveMessage(async msg => {

@@ -119,6 +119,28 @@ public sealed class ReportDocument
         if (string.IsNullOrWhiteSpace(request.Name) || request.Name.Length > 128 || !TextRecord.IsSupported(request.Name) ||
             layout.Sections.SelectMany(s => s.Objects).Any(o => string.Equals(o.Name, request.Name, StringComparison.OrdinalIgnoreCase)))
             throw new ArgumentException("Choose a unique control name of up to 128 characters in this report.");
+        if (request.Kind == "Subreport")
+        {
+            if (request.Scope.Length != 0 || request.Binding != null || request.BindingKind != null || request.Text != null || request.Image != null)
+                throw new ArgumentException("Place an imported subreport in a main report section.");
+            if (request.Report is not { Length: > 0 } source)
+                throw new ArgumentException("Choose the report to insert.");
+            var child = Open(source).rootPart ?? throw new ArgumentException("Import needs a supported native section layout.");
+            var contents = NativeSubreport.Prepare(child, request.ReportName ?? request.Name + ".rpt");
+            int slot = 0;
+            var saved = WriteContents(part, storage =>
+            {
+                slot = NativeSubreport.FindSlot(part, storage);
+                var design = section.InsertSubreport(part, request, slot);
+                NativeSubreport.Store(storage, slot, source, contents);
+                return design;
+            });
+            if (Open(saved).rootPart?.Children.ContainsKey(slot) != true)
+                throw new InvalidDataException("The imported report could not be reopened.");
+            return saved;
+        }
+        if (request.Report != null || request.ReportName != null)
+            throw new ArgumentException("Only a subreport placement takes a report file.");
         if (request.Kind == "Picture")
         {
             if (request.Binding != null || request.BindingKind != null || request.Text != null)

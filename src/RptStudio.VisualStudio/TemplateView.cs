@@ -116,6 +116,8 @@ internal sealed partial class TemplateView : UserControl
         BuildToolbar();
         DockPanel.SetDock(toolbar, Dock.Top);
         designer.Children.Add(toolbar);
+        DockPanel.SetDock(placementOptions, Dock.Top);
+        designer.Children.Add(placementOptions);
         BuildInsertGroup();
         DockPanel.SetDock(newGroupForm, Dock.Top);
         designer.Children.Add(newGroupForm);
