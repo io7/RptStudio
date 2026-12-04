@@ -203,6 +203,19 @@ public sealed class GroupDrawingPrintTests
         return await ModelPrinter.RenderAsync(report, PrintData.Read(rows.RootElement, report), new HashSet<string>());
     }
 
+    [Fact]
+    public async Task EditedFooterOffsetMovesBothPrintedFramesByThreePoints()
+    {
+        var doc = ReportDocument.Open(Fixture("GroupDrawings.rpt"));
+        var box = doc.Layout.Sections[2].Objects.Single(o => o.Name == "GroupFrame");
+        var saved = doc.SetDrawingDestination(new(box.Id, 4, 240));
+        using var rows = JsonDocument.Parse(Fixture("CustomerGroups.json"));
+        using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(saved, rows.RootElement)).Pdf);
+        var page = Assert.Single(pdf.GetPages());
+        AssertFrame(page, 84.1, 121.1);
+        AssertFrame(page, 126.1, 175.1);
+    }
+
     private static void AssertGroup(Page page, double top, double bottom)
     {
         Assert.Contains(Paths(page, Guide), p => Near(p.Left, 72) && Near(p.Right, 72)

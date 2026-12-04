@@ -30,7 +30,8 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
     internal ReportPane(IServiceProvider site) : base(site)
     {
         this.site = site;
-        Content = surface = new TemplateView(QueryEdit, NotifyDirty, PreviewGridAsync, PreviewRowAsync, CheckSuppressAsync, CheckFormatAsync, InsertControl, InsertGroup, DeleteControl, PrintAsync, () => moniker);
+        Content = surface = new TemplateView(QueryEdit, NotifyDirty, PreviewGridAsync, PreviewRowAsync, CheckSuppressAsync, CheckFormatAsync,
+            InsertControl, InsertGroup, DeleteControl, SetDrawingDestination, PrintAsync, () => moniker);
     }
 
     protected override void Initialize()
@@ -149,6 +150,18 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
     private void DeleteControl(string id)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
+        ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, deleteControl: id), null);
+    }
+
+    private void SetDrawingDestination(TemplateDestination destination)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, destination: destination), destination.Id);
+    }
+
+    private void ChangeControl(Func<byte[], TemplateChanges, Task<byte[]>> change, string? selectId)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
         if (!QueryEdit()) return;
         int result = RunOperation(() =>
         {
@@ -156,16 +169,16 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
             var beforeLayout = surface.RootLayout;
             var pending = surface.Changes();
             var beforeSelection = surface.Selection;
-            var deleted = ThreadHelper.JoinableTaskFactory.Run(async () =>
+            var edited = ThreadHelper.JoinableTaskFactory.Run(async () =>
             {
-                var bytes = await EngineClient.SaveAsync(before, pending, deleteControl: id).ConfigureAwait(false);
+                var bytes = await change(before, pending).ConfigureAwait(false);
                 return (bytes, layout: await EngineClient.InspectAsync(bytes).ConfigureAwait(false));
             });
-            var afterSelection = (beforeSelection.Scope, (string?)null, (string?)null);
-            staged = deleted.bytes;
-            surface.ShowLayout(deleted.layout, false, preserveSelection: true, selection: afterSelection);
+            var afterSelection = (beforeSelection.Scope, selectId, (string?)null);
+            staged = edited.bytes;
+            surface.ShowLayout(edited.layout, false, preserveSelection: true, selection: afterSelection);
             surface.RecordGroupEdit(() => RestoreGroupState(before, beforeLayout, beforeSelection, pending),
-                () => RestoreGroupState(deleted.bytes, deleted.layout, afterSelection, null));
+                () => RestoreGroupState(edited.bytes, edited.layout, afterSelection, null));
         }, surface.ShowError);
         if (ErrorHandler.Succeeded(result)) surface.FocusOutline();
     }

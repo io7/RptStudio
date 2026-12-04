@@ -564,6 +564,37 @@ function addFormatRuleInspector(rule, properties, owner) {
   properties.append(panel);
 }
 
+function addDrawingDestination(obj, properties) {
+  const panel = element("fieldset", undefined, "drawing-settings");
+  panel.append(element("legend", "Drawing destination"));
+  const first = layout.sections.findIndex(section => section.objects.includes(obj));
+  const section = element("select"), sectionLabel = element("label", "End section");
+  for (let i = first; i < layout.sections.length && i <= 32767; i++) {
+    const option = element("option", (i + 1) + ". " + layout.sections[i].name);
+    option.value = i;
+    section.append(option);
+  }
+  const originalSection = obj.stroke.endSection ?? first;
+  section.value = originalSection;
+  sectionLabel.append(section);
+  const offset = element("input"), offsetLabel = element("label", "End offset (twips)");
+  offset.type = "number"; offset.min = 0; offset.max = 2147483647; offset.step = 1; offset.required = true;
+  const b = boundsOf(obj);
+  const originalBottom = obj.endpoint.y + b.top - obj.bounds.top + b.height - obj.bounds.height;
+  offset.value = originalBottom;
+  offsetLabel.append(offset);
+  const apply = element("button", "Apply drawing destination");
+  apply.type = "button";
+  apply.onclick = () => {
+    if (!offset.reportValidity()) return;
+    const target = Number(section.value), bottom = offset.valueAsNumber;
+    if (target === originalSection && bottom === originalBottom) return;
+    operation(() => editorHost.setDrawingDestination({id:obj.id, section:target, bottomTwips:bottom}));
+  };
+  panel.append(sectionLabel, offsetLabel, apply);
+  properties.append(panel);
+}
+
 function addDrawingInspector(obj, properties) {
   const style = drawingStyles.get(obj.id) ?? obj.drawingStyle;
   const panel = element("fieldset", undefined, "drawing-settings");
@@ -708,6 +739,7 @@ function select(obj, scrollTo = false) {
   if (obj.crossTab) addGridInspector(obj, properties);
   if (obj.font) addFontInspector(obj, properties);
   if (obj.drawingStyle) addDrawingInspector(obj, properties);
+  if (obj.canSetDestination && editorHost?.setDrawingDestination && !preview) addDrawingDestination(obj, properties);
   if (obj.editable) {
     const isTitle = obj.kind === "Chart" || obj.kind === "Map";
     const label = element("label", isTitle ? obj.kind + " title" : "Label text"), input = element("input");

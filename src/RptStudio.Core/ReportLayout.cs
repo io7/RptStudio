@@ -12,6 +12,7 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     public string Id { get; init; } = "";
     public string? GridId { get; init; }
     public bool CanSetBounds { get; init; }
+    public bool CanSetDestination { get; init; }
     public bool CanDelete { get; init; }
     public bool VerticalBoundsReadOnly { get; init; }
     public string? BindingType { get; init; }
@@ -186,6 +187,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                     control?.Rising ?? false, tail < 0 ? null : tail, shape.EndBottomTwips, hasBorder ? style : 1),
                     CanSetBounds = display.CanSetBounds && shapes.Contains(shape) &&
                         display.Bounds.Width <= ushort.MaxValue && display.Bounds.Height <= ushort.MaxValue,
+                    CanSetDestination = control?.Shape is { SignedHeight: >= 0 } && shapes.Contains(shape),
                     VerticalBoundsReadOnly = tail >= 0,
                     Detail = tail >= 0 ? $"Ends in {SectionName(sections[tail])} (section {tail + 1}), {shape.EndBottomTwips} twips from the top. Top and height are fixed." : null };
             }

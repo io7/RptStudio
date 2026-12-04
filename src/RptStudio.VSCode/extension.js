@@ -49,6 +49,12 @@ function activate(context) {
       const uri = file => web.asWebviewUri(vscode.Uri.joinPath(media, file)).toString();
       const policy = "default-src 'none'; style-src " + web.cspSource + " 'unsafe-inline'; script-src 'nonce-" + nonce + "'; img-src data:;";
       const print = printPreview(doc);
+      const nativeCommands = {
+        insert: msg => ['Insert ' + msg.control.kind, doc.insert(msg.control, doc.epoch)],
+        insertGroup: msg => ['Insert group', doc.insertGroup(msg.group, doc.epoch)],
+        deleteControl: msg => ['Delete control', doc.deleteControl(msg.id, msg.scope ?? '', doc.epoch)],
+        setDrawingDestination: msg => ['Change drawing destination', doc.setDrawingDestination(msg.destination, doc.epoch)]
+      };
       const onMessage = web.onDidReceiveMessage(async msg => {
         try {
           if (msg?.type === 'ready') { doc.ready = true; await show(doc); }
@@ -56,15 +62,12 @@ function activate(context) {
             const change = doc.change(msg.patches, doc.epoch);
             if (change) events.fire({document:doc, label:'Edit report control',
               undo:async()=>{ change.undo(); await show(doc); }, redo:async()=>{ change.redo(); await show(doc); }});
-          } else if (msg?.type === 'insert' || msg?.type === 'insertGroup' || msg?.type === 'deleteControl') {
+          } else if (Object.hasOwn(nativeCommands, msg?.type)) {
             if (msg.generation !== doc.generation) throw new Error('This report view is out of date. Select the control again.');
-            const group = msg.type === 'insertGroup';
-            const del = msg.type === 'deleteControl';
-            const change = group ? await doc.insertGroup(msg.group, doc.epoch)
-              : del ? await doc.deleteControl(msg.id, msg.scope ?? '', doc.epoch)
-              : await doc.insert(msg.control, doc.epoch);
+            const [label, pending] = nativeCommands[msg.type](msg);
+            const change = await pending;
             const {selection} = change;
-            events.fire({document:doc, label:group ? 'Insert group' : del ? 'Delete control' : 'Insert ' + msg.control.kind,
+            events.fire({document:doc, label,
               undo:async()=>{ await change.undo(); await show(doc); },
               redo:async()=>{ await change.redo(); await show(doc, selection); }});
             await show(doc, selection);
@@ -100,7 +103,7 @@ function activate(context) {
             await web.postMessage({type:'previewResult',requestId:msg.requestId,result});
           }
         } catch (err) {
-          if (msg?.type === 'insert' || msg?.type === 'insertGroup' || msg?.type === 'deleteControl') await web.postMessage({type:'insertResult',requestId:msg.requestId,error:err.message});
+          if (Object.hasOwn(nativeCommands, msg?.type)) await web.postMessage({type:'insertResult',requestId:msg.requestId,error:err.message});
           else if (msg?.type === 'preview' || msg?.type === 'row' || msg?.type === 'print' || msg?.type === 'checkSuppress' || msg?.type === 'checkFormat') await web.postMessage({type:'previewResult',requestId:msg.requestId,error:err.message});
           else { void vscode.window.showErrorMessage(err.message); await show(doc); }
         }

@@ -15,6 +15,10 @@ internal sealed partial class TemplateView
     private readonly TextBox lineColor = new() { Width = 75, MaxLength = 7 };
     private readonly TextBox fillColor = new() { Width = 75, MaxLength = 7 };
     private readonly Label fillLabel = new() { Content = "Fill (blank for none)" };
+    private readonly Action<TemplateDestination> setDestination;
+    private readonly WrapPanel destinationPanel = new();
+    private readonly ComboBox endSection = new();
+    private readonly TextBox endOffset = new() { Width = 68 };
 
     private void BuildDrawingInspector(Panel inspector)
     {
@@ -36,6 +40,48 @@ internal sealed partial class TemplateView
         apply.Click += (_, _) => ApplyDrawingStyle();
         drawingPanel.Children.Add(apply);
         inspector.Children.Add(drawingPanel);
+        destinationPanel.Children.Add(new Label { Content = "End section", Target = endSection });
+        AutomationProperties.SetAutomationId(endSection, "RptStudioEndSection");
+        destinationPanel.Children.Add(endSection);
+        destinationPanel.Children.Add(new Label { Content = "End offset (twips)", Target = endOffset });
+        AutomationProperties.SetAutomationId(endOffset, "RptStudioEndOffset");
+        destinationPanel.Children.Add(endOffset);
+        var update = new Button { Content = "Apply drawing destination" };
+        AutomationProperties.SetAutomationId(update, "RptStudioApplyDestination");
+        update.Click += (_, _) => ApplyDestination();
+        destinationPanel.Children.Add(update);
+        inspector.Children.Add(destinationPanel);
+    }
+
+    private void ShowDestination(TemplateObject? obj)
+    {
+        destinationPanel.Visibility = obj?.CanSetDestination == true ? Visibility.Visible : Visibility.Collapsed;
+        if (obj?.CanSetDestination != true) return;
+        destinationPanel.IsEnabled = !readOnly && !showingPreview;
+        int first = Array.FindIndex(current.Sections, section => section.Objects.Contains(obj));
+        endSection.Items.Clear();
+        for (int i = first; i >= 0 && i < current.Sections.Length && i <= short.MaxValue; i++)
+        {
+            var item = new ComboBoxItem { Content = (i + 1) + ". " + current.Sections[i].Name, Tag = i };
+            AutomationProperties.SetAutomationId(item, "RptStudioEndSection" + i.ToString(CultureInfo.InvariantCulture));
+            endSection.Items.Add(item);
+        }
+        endSection.SelectedIndex = (obj.Stroke!.EndSection ?? first) - first;
+        endOffset.Text = obj.Endpoint!.At(obj.Bounds, Bounds(obj)).Y.ToString(CultureInfo.CurrentCulture);
+    }
+
+    private void ApplyDestination()
+    {
+        if (readOnly || showingPreview || selected is not { CanSetDestination: true } obj ||
+            endSection.SelectedItem is not ComboBoxItem { Tag: int target }) return;
+        if (!int.TryParse(endOffset.Text, out int bottom) || bottom < 0)
+        {
+            description.Text = "Enter a nonnegative end offset in twips.";
+            return;
+        }
+        int first = Array.FindIndex(current.Sections, section => section.Objects.Contains(obj));
+        if (target == (obj.Stroke!.EndSection ?? first) && bottom == obj.Endpoint!.At(obj.Bounds, Bounds(obj)).Y) return;
+        setDestination(new TemplateDestination { Id = obj.Id, Section = target, BottomTwips = bottom });
     }
 
     private void ShowDrawingStyle(TemplateObject? obj)
