@@ -88,7 +88,7 @@ function createGroupForm(toolbar, scroll, openForm, submit) {
   };
 }
 
-function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, deleteControl, properties}) {
+function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, deleteControl, properties, formatCommand}) {
   const tools = document.createElement('div');
   tools.className = 'report-tools';
   tools.setAttribute('role', 'group');
@@ -115,7 +115,6 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
   menu.setAttribute('role', 'menu');
   const propertyButton = document.createElement('button');
   propertyButton.type = 'button';
-  propertyButton.textContent = 'Properties';
   propertyButton.setAttribute('role', 'menuitem');
   const deleteButton = document.createElement('button');
   deleteButton.type = 'button';
@@ -168,6 +167,7 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
     endDrag();
     select(obj);
     context = {obj, node};
+    propertyButton.textContent = formatCommand(obj) + "…";
     deleteButton.hidden = previewMode || !obj?.canDelete || !deleteControl;
     menu.hidden = false;
     const bounds = node.getBoundingClientRect();

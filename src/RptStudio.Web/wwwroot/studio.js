@@ -30,7 +30,15 @@ const objectLabel = obj => outlineText(obj) === obj.name || !obj.name
   ? outlineText(obj) : outlineText(obj) + " (" + obj.name + ")";
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
+function formatCommand(obj) {
+  if (obj?.formatCommand) return obj.formatCommand;
+  if (layout?.groups?.includes(obj)) return "Format Group";
+  if (layout?.sections?.includes(obj)) return "Format Section";
+  return "Format Object";
+}
+
 const authoring = editorHost?.createCanvas({
+  formatCommand,
   boundsOf, select,
   move(obj, bounds) {
     if (Object.keys(bounds).every(k => bounds[k] === obj.bounds[k])) boxes.delete(obj.id);
@@ -160,7 +168,7 @@ async function openFormat(obj, opener) {
     const node = fromInspector ? byId("open-object-format") : fromOutline ? outlineItems.get(selected) : canvasItems.get(selected);
     (node?.offsetWidth ? node : byId("object-picker"))?.focus({preventScroll:true});
   };
-  const current = () => { if (docs.get("").revision !== revision) throw new Error("The report changed. Reopen Properties."); };
+  const current = () => { if (docs.get("").revision !== revision) throw new Error("The report changed. Reopen the Format Editor."); };
   try {
     const model = editorHost ? await editorHost.inspectFormat(target)
       : await (await post("/api/inspect-format",file,design(),{target:JSON.stringify(target)})).json();
@@ -196,7 +204,7 @@ function bindPropertyMenu(node, obj, sectionIndex) {
 function webPropertiesMenu(event,obj) {
   event.preventDefault(); event.stopPropagation(); select(obj);
   document.querySelector(".web-properties-menu")?.remove();
-  const menu = element("div",undefined,"web-properties-menu"), action = element("button","Properties");
+  const menu = element("div",undefined,"web-properties-menu"), action = element("button",formatCommand(obj) + "…");
   menu.setAttribute("role","menu"); action.setAttribute("role","menuitem");
   const close = () => menu.remove();
   const opener = event.currentTarget;
@@ -1019,7 +1027,7 @@ function showSection(properties, section) {
 }
 
 function addFormatButton(panel, obj) {
-  const format = element("button","Format object…");
+  const format = element("button",formatCommand(obj) + "…");
   format.type = "button"; format.id = "open-object-format";
   format.onclick = () => openFormat(obj, format); panel.append(format);
 }

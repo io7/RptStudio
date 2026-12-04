@@ -85,8 +85,6 @@ public static class RptCanvasMouse {
         }
         Wait-For { (Editor-Control 'RptStudioSelection').Current.Name -like ($names[$kind] + ' *') } "inserted $kind" | Out-Null
         if ($kind -eq 'Text') {
-            $inspector = (Editor-Control 'RptStudioProperties').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
-            if ($inspector.Current.ExpandCollapseState -ne 'Expanded') { $inspector.Expand() }
             Set-EditorValue 'RptStudioLabelText' 'Inserted text survived reopening'
         }
         SaveCanvas
@@ -119,13 +117,11 @@ public static class RptCanvasMouse {
         SaveCanvas
         $other = $layout.Sections.Objects | Where-Object { $_.Id -and $_.Name -ne $names.Text } | Select-Object -First 1
         (Editor-Control ('RptStudioObject' + $other.Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
-        $expander = (Editor-Control 'RptStudioProperties').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
-        $expander.Collapse()
         $frame = Editor-Control $frameId
         if ($Mouse) {
             $rect = $frame.Current.BoundingRectangle
             ClickCanvas ([int]$rect.Left + 8) ([int]$rect.Top + 6) -right
-            $query = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::AutomationIdProperty), 'RptStudioObjectProperties'
+            $query = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::AutomationIdProperty), 'RptStudioObjectFormat'
             $menu = Wait-For {
                 foreach ($handle in [RptCanvasMouse]::Windows($process)) {
                     try {

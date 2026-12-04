@@ -17,7 +17,12 @@ namespace RptStudio.VisualStudio;
 
 internal sealed partial class TemplateView
 {
-    private readonly Expander properties = DesignerExpander("_Properties");
+    private readonly ToggleButton toolsToggle = new() { Content = "Report tools", Margin = new Thickness(3) };
+    private readonly ScrollViewer reportTools = new() { Visibility = Visibility.Collapsed, Width = 330,
+        HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+    internal event Action? PropertySelectionChanged;
+    internal event Action? PropertiesRequested;
+    private string FormatCommand => selected?.FormatCommand ?? (selectedGroup != null ? "Format Group" : selectedSection != null ? "Format Section" : "Format Object");
     private readonly ContextMenu objectMenu = new();
     private readonly PlacementToolbar toolbar = new() { Margin = new Thickness(6, 4, 6, 0) };
     private readonly WrapPanel placementOptions = new() { Margin = new Thickness(4, 0, 4, 0) };
@@ -190,10 +195,14 @@ internal sealed partial class TemplateView
 
     private void WireCanvasInput()
     {
-        var item = new MenuItem { Header = "_Properties" };
-        AutomationProperties.SetAutomationId(item, "RptStudioObjectProperties");
+        var item = new MenuItem();
+        AutomationProperties.SetAutomationId(item, "RptStudioObjectFormat");
         item.Click += (_, _) => _ = OpenObjectFormatAsync();
         objectMenu.Items.Add(item);
+        var showProperties = new MenuItem { Header = "_Properties", InputGestureText = "F4" };
+        AutomationProperties.SetAutomationId(showProperties, "RptStudioObjectProperties");
+        showProperties.Click += (_, _) => PropertiesRequested?.Invoke();
+        objectMenu.Items.Add(showProperties);
         AutomationProperties.SetAutomationId(deleteMenuItem, "RptStudioObjectDelete");
         deleteMenuItem.Click += (_, _) => DeleteSelectedControl();
         objectMenu.Items.Add(deleteMenuItem);
@@ -210,6 +219,7 @@ internal sealed partial class TemplateView
                 if (tree.SelectedItem is TreeViewItem previous) previous.IsSelected = false;
                 Select(null, null, current.Sections[section]);
             }
+            item.Header = "_" + FormatCommand + "…";
             deleteMenuItem.IsEnabled = !readOnly && !showingPreview && selected is { CanDelete: true };
             deleteMenuItem.Visibility = selected is { CanDelete: true } ? Visibility.Visible : Visibility.Collapsed;
         };
@@ -304,15 +314,5 @@ internal sealed partial class TemplateView
         active.Transform.X = active.Transform.Y = 0;
         paper.Cursor = null;
         if (paper.IsMouseCaptured) paper.ReleaseMouseCapture();
-    }
-
-    internal void FocusProperties()
-    {
-        properties.IsExpanded = true;
-        properties.UpdateLayout();
-        if (label.IsVisible) { label.Focus(); label.SelectAll(); }
-        else if (groupOptions.IsVisible && groupOptions.IsEnabled) (descending.IsChecked == true ? descending : ascending).Focus();
-        else if (geometry.IsVisible && geometry.IsEnabled) coordinates[0].Focus();
-        else if (!properties.MoveFocus(new TraversalRequest(FocusNavigationDirection.First))) properties.Focus();
     }
 }

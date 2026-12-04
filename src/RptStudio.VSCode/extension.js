@@ -120,7 +120,7 @@ function activate(context) {
             await web.postMessage({type:'insertResult',requestId:msg.requestId});
           } else if (msg?.type === 'flushed' && requests.get(msg.requestId)?.doc === doc) requests.get(msg.requestId).done();
           else if (msg?.type === 'inspectFormat' || msg?.type === 'checkObjectFormat') {
-            if (msg.generation !== doc.generation) throw new Error('The report changed. Reopen Properties.');
+            if (msg.generation !== doc.generation) throw new Error('The report changed. Reopen the Format Editor.');
             const result = msg.type === 'inspectFormat' ? await doc.queryFormat('inspect-format', msg.target)
               : await doc.queryFormat('check-object-format', msg.format);
             await web.postMessage({type:'previewResult',requestId:msg.requestId,result});

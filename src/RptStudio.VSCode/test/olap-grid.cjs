@@ -15,7 +15,7 @@ async function testOlapGrid({openFile,closeFile,saveFile}, workspace) {
     await select('OLAP grid','SalesCube');
     const cube = view.locator('#sheet').getByRole('button',{name:'Select SalesCube',exact:true});
     await cube.click({button:'right'});
-    await view.getByRole('menuitem',{name:'Properties',exact:true}).click();
+    await view.getByRole('menuitem',{name:'Format OLAP Grid…',exact:true}).click();
     const sheet = view.getByRole('dialog',{name:'Format Editor',exact:true});
     await sheet.getByRole('tab',{name:'OLAP grid',exact:true}).click();
     assert.match(await sheet.getByLabel('Filters',{exact:true}).textContent(), /Scenario.*Budget/);

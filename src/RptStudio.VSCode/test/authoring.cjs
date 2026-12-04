@@ -40,7 +40,7 @@ async function testCanvas({page, history, openFile, closeFile, saveFile}, file, 
     movedLeft = Number(await view.getByLabel('Left in twips').inputValue());
     assert.equal(await view.getByLabel('Top in twips').inputValue(),top);
     await text.click({button:'right',position:{x:4,y:3}});
-    await view.getByRole('menuitem',{name:'Properties'}).click();
+    await view.getByRole('menuitem',{name:'Format Text…'}).click();
     const format = view.getByRole('dialog',{name:'Format Editor',exact:true});
     await format.getByRole('tab',{name:'Common',exact:true}).waitFor();
     await format.getByRole('button',{name:'Add Suppress formula'}).press('Enter');

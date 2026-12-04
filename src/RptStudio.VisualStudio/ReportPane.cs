@@ -12,7 +12,7 @@ using Microsoft.VisualStudio.Shell.Interop;
 namespace RptStudio.VisualStudio;
 
 [ComVisible(true), ClassInterface(ClassInterfaceType.None)]
-public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileFormat
+public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersistFileFormat
 {
     private readonly IServiceProvider site;
     private readonly TemplateView surface;
@@ -36,7 +36,9 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
 
     protected override void Initialize()
     {
+        ThreadHelper.ThrowIfNotOnUIThread();
         base.Initialize();
+        InitializePropertyBrowser();
         if (GetService(typeof(IMenuCommandService)) is not IMenuCommandService commands) return;
         AddHistoryCommand(VSConstants.VSStd97CmdID.Undo, false);
         AddHistoryCommand(VSConstants.VSStd97CmdID.Redo, true);
@@ -156,7 +158,7 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
             surface.RecordGroupEdit(() => RestoreGroupState(revision, beforeLayout, beforeSelection, edits),
                 () => RestoreGroupState(inserted.bytes, inserted.layout, afterSelection, null));
         }, surface.ShowError);
-        if (ErrorHandler.Succeeded(result)) surface.FocusProperties();
+        if (ErrorHandler.Succeeded(result)) surface.FocusOutline();
     }
 
     private void InsertGroup(TemplateNewGroup group)
@@ -227,8 +229,14 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
     private bool SetObjectFormat(TemplateObjectFormat format)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
+        return SetObjectFormat(format, true);
+    }
+
+    private bool SetObjectFormat(TemplateObjectFormat format, bool focusOutline)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
         return ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, format:format), null,
-            selectGroup:format.Target.Group, formatIndex:format.Target.Index >= 0 ? format.Target.Index : null);
+            selectGroup:format.Target.Group, formatIndex:format.Target.Index >= 0 ? format.Target.Index : null, focusOutline:focusOutline);
     }
 
     private bool SetScript(TemplateScript script)
@@ -237,7 +245,7 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
         return ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, script: script), null);
     }
 
-    private bool ChangeControl(Func<byte[], TemplateChanges, Task<byte[]>> change, string? selectId, string? selectGroup = null, int? pictureIndex = null, int? formatIndex = null)
+    private bool ChangeControl(Func<byte[], TemplateChanges, Task<byte[]>> change, string? selectId, string? selectGroup = null, int? pictureIndex = null, int? formatIndex = null, bool focusOutline = true)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
         if (!QueryEdit()) return false;
@@ -264,7 +272,7 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
             surface.RecordGroupEdit(() => RestoreGroupState(before, beforeLayout, beforeSelection, pending),
                 () => RestoreGroupState(edited.bytes, edited.layout, afterSelection, null));
         }, surface.ShowError);
-        if (ErrorHandler.Succeeded(result)) surface.FocusOutline();
+        if (focusOutline && ErrorHandler.Succeeded(result)) surface.FocusOutline();
         return ErrorHandler.Succeeded(result);
     }
 
@@ -394,5 +402,5 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
     public int SaveCompleted(string name) => VSConstants.S_OK;
     public int InitNew(uint format) => VSConstants.E_NOTIMPL;
     public int SetUntitledDocPath(string name) => VSConstants.E_NOTIMPL;
-    int IVsPersistDocData.Close() { cookie = 0; return VSConstants.S_OK; }
+    int IVsPersistDocData.Close() { cookie = 0; ClosePropertyBrowser(); return VSConstants.S_OK; }
 }

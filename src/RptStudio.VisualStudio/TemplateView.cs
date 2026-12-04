@@ -99,6 +99,7 @@ internal sealed partial class TemplateView : UserControl
         {
             var preview = new PrintPreviewView(print, reportPath(), ClosePrintPreview);
             Content = preview;
+            PropertySelectionChanged?.Invoke();
             preview.Open();
         };
         DockPanel.SetDock(printButton, Dock.Bottom);
@@ -107,6 +108,12 @@ internal sealed partial class TemplateView : UserControl
         scriptsButton.Click += (_, _) => OpenWorkshop(checkScript, applyScript);
         DockPanel.SetDock(scriptsButton, Dock.Bottom);
         outline.Children.Add(scriptsButton);
+        AutomationProperties.SetAutomationId(toolsToggle, "RptStudioShowReportTools");
+        toolsToggle.ToolTip = "Open report-specific tools for groups, drawings, subreport links and data previews";
+        toolsToggle.Checked += (_, _) => reportTools.Visibility = Visibility.Visible;
+        toolsToggle.Unchecked += (_, _) => reportTools.Visibility = Visibility.Collapsed;
+        DockPanel.SetDock(toolsToggle, Dock.Bottom);
+        outline.Children.Add(toolsToggle);
         tree.BorderThickness = new Thickness(0);
         AutomationProperties.SetName(tree, "Report outline");
         tree.SelectedItemChanged += (_, e) =>
@@ -150,14 +157,20 @@ internal sealed partial class TemplateView : UserControl
         label.TextChanged += (_, _) => ChangeText();
         inspector.Children.Add(label);
         BuildInspector(inspector);
-        var inspectorScroll = new ScrollViewer { Content = inspectorArea, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-        designer.SizeChanged += (_, _) => inspectorScroll.MaxHeight = Math.Max(60, designer.ActualHeight * .45);
-        properties.Content = inspectorScroll;
-        properties.IsExpanded = true;
-        AutomationProperties.SetAutomationId(properties, "RptStudioProperties");
-        DockPanel.SetDock(properties, Dock.Bottom);
-        designer.Children.Add(properties);
+        reportTools.Content = inspectorArea;
+        reportTools.AddHandler(TextBox.TextChangedEvent, new TextChangedEventHandler((_, _) =>
+        {
+            if (!updating) PropertySelectionChanged?.Invoke();
+        }));
+        reportTools.AddHandler(System.Windows.Controls.Primitives.ButtonBase.ClickEvent, new RoutedEventHandler((_, _) => PropertySelectionChanged?.Invoke()));
+        reportTools.AddHandler(System.Windows.Controls.Primitives.Selector.SelectionChangedEvent, new SelectionChangedEventHandler((_, _) =>
+        {
+            if (!updating) PropertySelectionChanged?.Invoke();
+        }));
+        AutomationProperties.SetName(reportTools, "Report tools");
+        AutomationProperties.SetAutomationId(reportTools, "RptStudioReportTools");
+        DockPanel.SetDock(reportTools, Dock.Right);
+        designer.Children.Add(reportTools);
         rowPanel = BuildRowPreview();
         DockPanel.SetDock(rowPanel, Dock.Top);
         designer.Children.Add(rowPanel);
@@ -192,6 +205,7 @@ internal sealed partial class TemplateView : UserControl
         if (Content is not PrintPreviewView preview) return;
         preview.Close();
         Content = designSurface;
+        PropertySelectionChanged?.Invoke();
         printButton.Focus();
     }
 
@@ -539,6 +553,8 @@ internal sealed partial class TemplateView : UserControl
             frame.BorderBrush = Brushes.RoyalBlue;
             frame.BorderThickness = new Thickness(1);
         }
+        formatObjectButton.Content = FormatCommand + "…";
+        PropertySelectionChanged?.Invoke();
     }
 
     private void ChangeText()
@@ -563,5 +579,5 @@ internal sealed partial class TemplateView : UserControl
         Select(selected, selectedGroup, selectedSection);
     }
 
-    public void ShowError(string message) { description.Text = message; properties.IsExpanded = true; }
+    public void ShowError(string message) { description.Text = message; toolsToggle.IsChecked = true; }
 }

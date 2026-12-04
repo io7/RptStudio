@@ -13,7 +13,7 @@ async function testFormulaGroup({page,openFile,saveFile,closeFile,history}, work
     const header = view.locator('#tree').getByTitle(label, {exact:true});
     if (await header.isVisible()) {
       await header.click({button:'right'});
-      await view.getByRole('menuitem',{name:'Properties',exact:true}).click();
+      await view.getByRole('menuitem',{name:'Format Group…',exact:true}).click();
       const sheet = view.getByRole('dialog',{name:'Format Editor'});
       assert.equal(await sheet.getByLabel('Group field',{exact:true}).textContent(),'@TransitDays');
       await sheet.getByRole('tab',{name:'Group',exact:true}).click();

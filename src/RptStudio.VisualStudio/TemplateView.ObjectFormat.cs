@@ -76,6 +76,12 @@ internal sealed partial class TemplateView
     };
     private bool openingFormat;
 
+    private static readonly Lazy<ResourceDictionary> FormatStyles = new(() =>
+    {
+        using var stream = typeof(TemplateView).Assembly.GetManifestResourceStream("RptStudio.FormatEditorTheme.xaml");
+        return (ResourceDictionary)System.Windows.Markup.XamlReader.Load(stream);
+    });
+
     private static Window FormatWindow(Window? owner, string title, string id, double width, double height)
     {
         var window = new Window
@@ -104,8 +110,10 @@ internal sealed partial class TemplateView
         return b;
     }
 
-    private TemplateFormatTarget? FormatTargetForSelection()
+    internal bool SelectionReadOnly => readOnly || showingPreview;
+    internal TemplateFormatTarget? FormatTargetForSelection()
     {
+        if (documents.Items.Count == 0 || Content is PrintPreviewView) return null;
         string scope = Selection.Scope;
         if (selected?.FormatIndex is int index) return new TemplateFormatTarget { Scope = scope, Index = index };
         if (current.LegacyArchive != null && tree.SelectedItem is TreeViewItem { Tag: string declaration })
@@ -127,7 +135,7 @@ internal sealed partial class TemplateView
     {
         if (openingFormat) return;
         var target = FormatTargetForSelection();
-        if (target == null) { FocusProperties(); return; }
+        if (target == null) return;
         openingFormat = true;
         var selectedObject = selected;
         var sectionAtOpen = selectedSection;
@@ -152,13 +160,18 @@ internal sealed partial class TemplateView
             var status = new TextBlock { TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
             UseDesignerTextColor(status); footer.Children.Add(status);
             DockPanel.SetDock(footer, Dock.Bottom); shell.Children.Add(footer);
-            var tabs = new TabControl();
+            var tabs = new TabControl { Style = (Style)FormatStyles.Value["FormatTabs"] };
+            tabs.SetResourceReference(BackgroundProperty, EnvironmentColors.ToolWindowBackgroundBrushKey);
+            tabs.SetResourceReference(BorderBrushProperty, EnvironmentColors.ToolWindowBorderBrushKey);
+            UseDesignerTextColor(tabs);
             AutomationProperties.SetAutomationId(tabs, "RptStudioFormatTabs");
             var drafts = new Dictionary<string, TemplatePropertyEdit>();
             foreach (var group in model.Properties.GroupBy(p => p.Tab))
             {
                 var page = new StackPanel { Margin = new Thickness(12, 8, 12, 12) };
-                var tab = new TabItem { Header = group.Key, Content = new ScrollViewer { Content = page, VerticalScrollBarVisibility = ScrollBarVisibility.Auto } };
+                var tab = new TabItem { Header = group.Key, Style = (Style)FormatStyles.Value["FormatTab"], Content = new ScrollViewer { Content = page, VerticalScrollBarVisibility = ScrollBarVisibility.Auto } };
+                tab.SetResourceReference(BackgroundProperty, EnvironmentColors.ToolWindowBackgroundBrushKey);
+                UseDesignerTextColor(tab);
                 AutomationProperties.SetAutomationId(tab, "RptStudioFormatTab" + group.Key);
                 tabs.Items.Add(tab);
                 foreach (var p in group)
@@ -265,10 +278,10 @@ internal sealed partial class TemplateView
                 checking = true; shell.IsEnabled = false;
                 try
                 {
-                    if (RootLayout.Revision != revision) throw new InvalidOperationException("The report changed. Reopen Properties.");
+                    if (RootLayout.Revision != revision) throw new InvalidOperationException("The report changed. Reopen the Format Editor.");
                     var request = new TemplateObjectFormat { Target = target, Properties = changes };
                     await validateObjectFormat(request);
-                    if (RootLayout.Revision != revision) throw new InvalidOperationException("The report changed. Reopen Properties.");
+                    if (RootLayout.Revision != revision) throw new InvalidOperationException("The report changed. Reopen the Format Editor.");
                     if (setObjectFormat(request)) { checking = false; dialog.DialogResult = true; }
                 }
                 catch (Exception ex) { status.Text = ex.Message; }

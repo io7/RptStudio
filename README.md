@@ -128,7 +128,9 @@ A Basic formula field can call it with `Formula = ReviewLabel({customer.name})`.
 
 ## Object Properties
 
-Right-click a control on the design canvas or in the outline and choose **Properties**. **Common** identifies the control and its section. **Position** shows its native bounds in twips. Other tabs depend on the control. For example, **Chart** shows its title and axes, **Picture** shows the image or bound field, and **OLAP grid** shows the stored cube levels and filters. Text, fields, cross-tab cells, lines, boxes, maps, OLE objects and embedded subreports use the same menu. The visible continuation of a drawing opens the properties of its original placement.
+In Visual Studio, select a control on the canvas or in the outline to see its values in the dockable **Properties** window. Press **F4** or choose **Properties** from the control’s menu to show the window. Direct edits use the same native report writer as the Format Editor. **Report tools** in the outline opens the group, drawing, link and preview commands.
+
+For detailed formatting in either editor, right-click a control and choose its format command. A database picture uses **Format Graphic…**, a data field uses **Format Field…**, and a text object uses **Format Text…**. These commands open the **Format Editor**. **Common** identifies the control and its section. **Position** shows its native bounds in twips. Other tabs depend on the control. For example, **Chart** shows its title and axes, **Picture** shows the image or bound field, and **OLAP grid** shows the stored cube levels and filters. Text, fields, cross-tab cells, lines, boxes, maps, OLE objects and embedded subreports use the same menu. The visible continuation of a drawing opens the properties of its original placement.
 
 Supported properties can be edited in the dialog. A layout-managed control shows its stored values for inspection. Report sections and group headings also have property sheets. A group with an editable sort order or date interval exposes those settings on **Group**. In a pre-Unicode archive, right-click a class in the outline to inspect its declaration.
 
@@ -138,9 +140,9 @@ Choose **x+2** beside **Suppress** to hide the object when a formula returns Tru
 
 The designer reads the fixed-key compressed `Contents` format used by the sample. Select an object in the outline or on the page.
 
-In Visual Studio, drag a movable control on the page to reposition it within its section. Press Escape to cancel a drag. Select an object to edit its text or coordinates in the Properties pane. Right-click it and choose **Properties** to open the Format Editor. A shape spanning multiple sections moves horizontally. The geometry editor supports compact native positions and shape endpoints up to 32,767 twips (about 22.8 inches).
+In Visual Studio, drag a movable control on the page to reposition it within its section. Press Escape to cancel a drag. Select an object to edit its text or coordinates in the Properties window. Its right-click format command opens the Format Editor. A shape spanning multiple sections moves horizontally. The geometry editor supports compact native positions and shape endpoints up to 32,767 twips (about 22.8 inches).
 
-To add a control, choose **Text**, **Line**, **Box** or **Field** on the report controls toolbar. For a database field, choose the table-qualified column from the picker. Click a writable section to place the control. With the keyboard, select a section or object in the outline, choose the tool, then press Enter to place it at the section origin. The new control is selected. Use **Position and size** in the Properties pane to resize it. Press **Ctrl+S** to save. These operations also work inside a supported embedded subreport.
+To add a control, choose **Text**, **Line**, **Box** or **Field** on the report controls toolbar. For a database field, choose the table-qualified column from the picker. Click a writable section to place the control. With the keyboard, select a section or object in the outline, choose the tool, then press Enter to place it at the section origin. The new control is selected. Use the **Position** properties to resize it. Press **Ctrl+S** to save. These operations also work inside a supported embedded subreport.
 
 | Control | Designer operations |
 | --- | --- |
