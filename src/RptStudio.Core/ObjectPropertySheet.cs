@@ -5,7 +5,7 @@ namespace RptStudio.Core;
 internal static class ObjectPropertySheet
 {
     internal static readonly HashSet<string> EditableKeys =
-        ["Left", "Top", "Width", "Height", "ScaleWidth", "ScaleHeight", "Caption", "SourceField", "StrokePattern", "StrokeWidth", "ShowGrid", "RowTotals", "ColumnTotals"];
+        ["ObjectName", "Left", "Top", "Width", "Height", "ScaleWidth", "ScaleHeight", "Caption", "SourceField", "StrokePattern", "StrokeWidth", "ShowGrid", "RowTotals", "ColumnTotals"];
 
     internal static FormatProperty Row(string key, string tab, string label, string value, string input = "readonly", IReadOnlyList<FormatChoice>? choices = null) =>
         new(key, tab, label, value, input, choices, null, null, null);
@@ -21,7 +21,7 @@ internal static class ObjectPropertySheet
         {
             if (value != null) rows.Add(Row(key, tab, label, value, native ? input : "readonly", native ? choices : null));
         }
-        Add("ObjectName", "Common", "Object name", string.IsNullOrEmpty(obj.Name) ? "Unnamed" : obj.Name);
+        rows.Add(Row("ObjectName", "Common", "Object name", obj.CanRename || obj.Name.Length > 0 ? obj.Name : "Unnamed", obj.CanRename ? "text" : "readonly"));
         Add("ObjectType", "Common", "Object type", obj.Kind);
         Add("SectionName", "Common", "Section", section.Name);
         if (obj.GridId != null)
@@ -88,7 +88,7 @@ internal static class ObjectPropertySheet
         }
         if (obj.Kind == "Subreport")
         {
-            Add("ReportName", tab, "Report name", obj.Text);
+            Add("ReportName", tab, "Report name", string.IsNullOrEmpty(obj.StoredSubreportName) ? "Not stored" : obj.StoredSubreportName);
             if (obj.SubreportLinks is { Count: > 0 } links)
                 Add("Links", tab, "Linked fields", string.Join("\n", links.Select(l => l.Source + " → " + l.Parameter)));
         }

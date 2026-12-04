@@ -107,6 +107,7 @@ public sealed partial class ReportDocument
         var section = layout.Sections.First(s => s.Objects.Contains(obj));
         var sizing = NativePictureFormat.Read(part, control);
         var supported = Describe(layout, section, obj, sizing).ToDictionary(p => p.Key);
+        string? objectName = null;
         int? scaleWidth = null, scaleHeight = null;
         var changes = new DesignChanges();
         var bounds = obj.Bounds;
@@ -125,6 +126,7 @@ public sealed partial class ReportDocument
                 ? n : throw new ArgumentException("Enter a nonnegative whole number for " + property.Label + ".");
             switch (edit.Key)
             {
+                case "ObjectName": objectName = value; break;
                 case "Left": bounds = bounds with {Left = Integer()}; break;
                 case "Top": bounds = bounds with {Top = Integer()}; break;
                 case "Width": bounds = bounds with {Width = Integer()}; break;
@@ -162,6 +164,12 @@ public sealed partial class ReportDocument
             var format = NativePictureFormat.Read(after, selected)!;
             edited = Open(edited.WriteContents(after, format.WithScale(after, selected, scaleWidth, scaleHeight)));
         }
-        return picture == null ? edited : Open(edited.SetDatabasePictureField(picture));
+        if (picture != null) edited = Open(edited.SetDatabasePictureField(picture));
+        if (objectName == null || objectName == obj.Name) return edited;
+        ValidateControlName(layout, objectName, obj);
+        var (renamedPart, _) = edited.WritableScope(target.Scope);
+        var placement = renamedPart.Controls[target.Index];
+        if (placement.ObjectName == null) throw new ArgumentException("The object name is unavailable in this report.");
+        return Open(edited.WriteContents(renamedPart, placement.ObjectName.Rename(renamedPart, placement.Start, objectName, placement.Kind == "Field")));
     }
 }

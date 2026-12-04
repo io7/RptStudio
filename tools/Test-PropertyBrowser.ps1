@@ -23,6 +23,9 @@ function Test-PropertyBrowser([string]$fixture) {
     }
     Select-ForProperties 'CustomerPhoto'
     if ((ShellRow 'Picture field').Current.Value -cne 'Customer.Photo') { throw 'The Properties window shows the wrong picture binding.' }
+    $name = ShellRow 'Object name'
+    $name.SetValue('Customer portrait')
+    Wait-For { !$ide.ActiveDocument.Saved } 'renamed picture in shell Properties' | Out-Null
     Select-ForProperties 'Chart0'
     $title = ShellRow 'Title'
     $title.SetValue('Edited in Visual Studio Properties')
@@ -32,6 +35,12 @@ function Test-PropertyBrowser([string]$fixture) {
     Wait-For { $ide.ActiveDocument.Saved } 'saved property grid edit' | Out-Null
     $saved = (Read-Report $file).Sections.Objects | Where-Object Name -ceq 'Chart0'
     if ($saved.Text -cne 'Edited in Visual Studio Properties') { throw 'The shell property edit did not reach the selected native chart.' }
+    Close-Report $file
+    Open-Report $file -Designer -CanvasOnly
+    $layout = Read-Report $file
+    Select-ForProperties 'Customer portrait'
+    if ((ShellRow 'Object name').Current.Value -cne 'Customer portrait' -or
+        (ShellRow 'Picture field').Current.Value -cne 'Customer.Photo') { throw 'The renamed picture lost its name or field after reopening.' }
     Close-Report $file
     Write-Host 'The dockable Visual Studio Properties window tracked a picture and a chart and saved a native title edit.'
 }

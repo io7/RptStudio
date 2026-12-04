@@ -8,7 +8,7 @@ namespace RptStudio.Core;
 // Coordinates in an object header and in its following placement are in different XOR scopes.
 internal sealed class ControlRecord
 {
-    private readonly record struct Location(int Offset, byte Mask)
+    private readonly record struct Location(int Offset, byte Mask, bool Schema7 = false)
     {
         public void Set(byte[] bytes, int offset, ReadOnlySpan<byte> value)
         {
@@ -21,6 +21,7 @@ internal sealed class ControlRecord
     public int BindingTailAt { get; private set; } = -1;
     public required string Id { get; init; }
     public required string Name { get; init; }
+    internal NativeObjectName? ObjectName { get; init; }
     public required string Kind { get; init; }
     public required ObjectBounds Bounds { get; init; }
     public string? GridId { get; init; }
@@ -50,7 +51,7 @@ internal sealed class ControlRecord
 
     public static List<ControlRecord> Read(byte[] bytes, List<TslvRecord> chunks, string scope, List<NativeOlapGrid>? olapGrids = null)
     {
-        olapGrids ??= NativeOlapGrid.Read(chunks);
+        olapGrids ??= NativeOlapGrid.Read(bytes, chunks);
         var result = new List<ControlRecord>();
         var ends = new Dictionary<int, int>();
         var nextEnds = new int[chunks.Count];
@@ -97,11 +98,10 @@ internal sealed class ControlRecord
             // Write only the known enhanced, schema-bearing, 32-bit-length record form.
             if (bytes[wrapper.StreamOffset] != 0xf8 || bytes[chunks[i + 1].StreamOffset] != 0xf8) continue;
             var inner = wrapper;
-            var location = new Location(wrapper.StreamOffset + 8, (byte)wrapper.Tag);
-            int nested = wrapper.Tag switch { 161 => 159, 167 => 165, 170 or 172 => 169, 175 or 177 => 174,
-                180 or 182 => 179, 185 => 184, _ => 0 };
-            if (nested != 0 && !Descend(ref inner, ref location, nested)) continue;
-            if (wrapper.Tag is 180 or 182 && !Descend(ref inner, ref location, 174)) continue;
+            var location = new Location(wrapper.StreamOffset + 8, (byte)wrapper.Tag, wrapper.Schema == 0x700);
+            var path = NativeObjectName.Children(wrapper.Tag);
+            if (path.Length > 1 && !Descend(ref inner, ref location, path[0])) continue;
+            if (path.Length > 2 && !Descend(ref inner, ref location, path[1])) continue;
             var info = inner;
             var header = location;
             if (!Descend(ref info, ref header, 158) || info.Data.Length < 20) continue;
@@ -138,9 +138,11 @@ internal sealed class ControlRecord
                     if (chunks[k].Tag == 358 && chunks[k].ReadMutf8String(0, out _) is { Length: > 0 } linked)
                     { kind = "Field heading"; binding = linked; break; }
             }
+            var objectName = NativeObjectName.Read(info);
             var record = new ControlRecord
             {
-                FormatIndex = result.Count, Section = sectionIndex, Id = id, Name = info.ReadMutf8String(16, out _) ?? "", Kind = kind,
+                FormatIndex = result.Count, Section = sectionIndex, Id = id, Name = objectName?.Value ?? info.ReadMutf8String(16, out _) ?? "", Kind = kind,
+                ObjectName = header.Schema7 ? objectName : null,
                 Bounds = new(BinaryPrimitives.ReadUInt16BigEndian(place.Data), BinaryPrimitives.ReadUInt16BigEndian(place.Data.AsSpan(2)),
                     Math.Abs(width), Math.Abs(height)), signedWidth = width, signedHeight = height,
                 header = header, placement = new(place.StreamOffset + 8, 190), Start = i, End = end,
@@ -210,8 +212,9 @@ internal sealed class ControlRecord
         if (n < 0 || n > record.Data.Length - 8) return false;
         var data = record.Data.AsSpan(8, n).ToArray();
         for (int i = 0; i < data.Length; i++) data[i] ^= (byte)tag;
+        bool schema7 = location.Schema7 && record.Data[2] == 7 && record.Data[3] == 0;
         record = new TslvRecord { Tag = tag, Data = data };
-        location = new(location.Offset + 8, (byte)(location.Mask ^ tag));
+        location = new(location.Offset + 8, (byte)(location.Mask ^ tag), schema7);
         return true;
     }
 

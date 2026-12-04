@@ -103,6 +103,20 @@ public sealed partial class ReportDocument
     public byte[] SetObjectFormat(ObjectFormatChange change)
     {
         if (change.Target.Group != null) return SetGroupProperties(change);
+        if (change.Target is { Index: -1, Section: int section, Placement: int placement, Declaration: null })
+        {
+            var (part, layout) = WritableScope(change.Target.Scope);
+            if ((uint)section < layout.Sections.Count && (uint)placement < layout.Sections[section].Objects.Count &&
+                layout.Sections[section].Objects[placement] is { FormatIndex: null, CanRename: true } obj &&
+                part.OlapGrids.Find(g => g.Id(part.Scope) == obj.Id) is { ObjectName: { } name } grid &&
+                change.Properties is [{ Key: "ObjectName", Value: { } value, Formula: null }])
+            {
+                if (value == obj.Name) return original;
+                ValidateControlName(layout, value, obj);
+                return WriteContents(part, name.Rename(part, grid.Start, value, false));
+            }
+            throw new ArgumentException("This property is available for inspection only.");
+        }
         if (change.Target.Index < 0 || change.Target.Section != null || change.Target.Placement != null || change.Target.Declaration != null)
             throw new ArgumentException("This item is available for inspection only.");
         if (change.Properties.Count > FormatProperties.Specs.Length + ObjectPropertySheet.EditableKeys.Count || change.Properties.Select(p => p.Key).Distinct().Count() != change.Properties.Count)
