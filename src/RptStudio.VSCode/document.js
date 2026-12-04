@@ -3,7 +3,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const {createHash, randomUUID} = require('node:crypto');
 const {run, MAX_FILE} = require('./engine');
-const groups = ['labels', 'bindings', 'bounds', 'grids', 'fonts', 'groupOrders', 'suppressFormulas', 'formatFormulas'];
+const groups = ['labels', 'bindings', 'bounds', 'grids', 'fonts', 'drawingStyles', 'groupOrders', 'suppressFormulas', 'formatFormulas'];
 const empty = () => Object.fromEntries(groups.map(g => [g, Object.create(null)]));
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 async function readReport(file) {
@@ -113,7 +113,7 @@ class Report {
       const value = patch.value ?? null;
       if (value !== null && ((['labels','bindings','suppressFormulas','formatFormulas'].includes(patch.group) && typeof value !== 'string') ||
           (patch.group === 'groupOrders' && !['Ascending','Descending'].includes(value)) ||
-          (['grids','bounds','fonts'].includes(patch.group) && (typeof value !== 'object' || Array.isArray(value))))) throw new Error('Invalid report edit.');
+          (['grids','bounds','fonts','drawingStyles'].includes(patch.group) && (typeof value !== 'object' || Array.isArray(value))))) throw new Error('Invalid report edit.');
       const previous = this.edits[patch.group][patch.id] ?? null;
       if (JSON.stringify(value) === JSON.stringify(previous)) continue;
       before.push({...patch, value: previous}); after.push({...patch, value});

@@ -359,7 +359,7 @@ internal sealed partial class TemplateView : UserControl
         Canvas.SetTop(frame, box.Top / 15d);
         frame.Visibility = row?.Hidden == true ? Visibility.Collapsed : Visibility.Visible;
         bands[index].Children.Add(frame);
-        if (obj.Stroke != null && row?.Hidden != true && bands[index].Visibility == Visibility.Visible) DrawShape(obj, frame, bands, starts, index, box);
+        if (obj.Stroke != null && row?.Hidden != true && bands[index].Visibility == Visibility.Visible) DrawShape(obj, frame, bands, starts, index, box, row?.Background);
         visuals.Add(obj, (node, frame, text));
     }
 
@@ -394,25 +394,46 @@ internal sealed partial class TemplateView : UserControl
         }
     }
 
-    private void DrawShape(TemplateObject obj, Border frame, Canvas[] bands, double[] starts, int first, TemplateBounds box)
+    private void DrawShape(TemplateObject obj, Border frame, Canvas[] bands, double[] starts, int first, TemplateBounds box, string? rowFill)
     {
         var stroke = obj.Stroke!;
+        edits.DrawingStyles.TryGetValue(obj.Id, out var style);
+        int pattern = style?.Pattern ?? stroke.Style;
+        string? fill = rowFill ?? (style == null ? obj.Background : style.Fill);
         int last = stroke.EndSection is int e && e > first && e < bands.Length ? e : first;
         double top = starts[first] + box.Top / 15d, width = box.Width / 15d;
         double height = last == first ? box.Height / 15d : Math.Max(0, starts[last] + stroke.EndBottom / 15d - top);
-        var brush = ColorBrush(stroke.Color) ?? Brushes.Black;
+        var brush = ColorBrush(style?.Color ?? stroke.Color) ?? Brushes.Black;
+        double thickness = Math.Max(.65, (style?.WidthTwips ?? stroke.Twips) / 15d);
+        double pen = pattern == 2 ? thickness / 3 : thickness;
         for (int i = first; i <= last; i++)
         {
-            System.Windows.Shapes.Shape mark = obj.Kind == "Box" ?
-                new System.Windows.Shapes.Rectangle { Width = Math.Max(1, width), Height = Math.Max(1, height), Fill = ColorBrush(obj.Background) } :
-                new System.Windows.Shapes.Line { X1 = 0, X2 = width, Y1 = stroke.Rising ? height : 0, Y2 = stroke.Rising ? 0 : height };
-            mark.Stroke = stroke.Style == 0 ? null : brush; mark.StrokeThickness = Math.Max(.65, stroke.Twips / 15d);
-            if (stroke.Style == 3) mark.StrokeDashArray = new DoubleCollection { 4, 2 };
-            if (stroke.Style == 4) mark.StrokeDashArray = new DoubleCollection { 1, 2 };
-            mark.RenderTransform = frame.RenderTransform;
-            WireObject(mark, obj);
-            Canvas.SetLeft(mark, box.Left / 15d); Canvas.SetTop(mark, top - starts[i]);
-            bands[i].Children.Add(mark);
+            void AddMark(System.Windows.Shapes.Shape mark, double x, double y)
+            {
+                mark.Stroke = pattern == 0 ? null : brush;
+                mark.StrokeThickness = pen;
+                if (pattern == 3) mark.StrokeDashArray = new DoubleCollection { 4, 2 };
+                if (pattern == 4) mark.StrokeDashArray = new DoubleCollection { 1, 2 };
+                mark.RenderTransform = frame.RenderTransform;
+                WireObject(mark, obj);
+                Canvas.SetLeft(mark, box.Left / 15d + x); Canvas.SetTop(mark, top - starts[i] + y);
+                bands[i].Children.Add(mark);
+            }
+            if (obj.Kind == "Box")
+            {
+                AddMark(new System.Windows.Shapes.Rectangle { Width = Math.Max(1, width), Height = Math.Max(1, height), Fill = ColorBrush(fill) }, 0, 0);
+                if (pattern == 2 && width > 4 * pen && height > 4 * pen)
+                    AddMark(new System.Windows.Shapes.Rectangle { Width = width - 4 * pen, Height = height - 4 * pen }, 2 * pen, 2 * pen);
+            }
+            else
+            {
+                System.Windows.Shapes.Line Line() => new() { X1 = 0, X2 = width, Y1 = stroke.Rising ? height : 0, Y2 = stroke.Rising ? 0 : height };
+                double length = Math.Max(1, Math.Sqrt(width * width + height * height));
+                double dx = pattern == 2 ? (stroke.Rising ? height : -height) * pen / length : 0;
+                double dy = pattern == 2 ? width * pen / length : 0;
+                AddMark(Line(), dx, dy);
+                if (pattern == 2) AddMark(Line(), -dx, -dy);
+            }
         }
     }
 

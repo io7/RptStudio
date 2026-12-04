@@ -80,9 +80,11 @@ internal sealed class ReportDefinitionPart
     public byte[] EncodeChanges(IReadOnlyDictionary<ControlRecord, ObjectBounds> bounds,
         IReadOnlyDictionary<ControlRecord, string> labels, IReadOnlyDictionary<ControlRecord, CrossTabOptions> grids, Dictionary<ControlRecord, string> bindings,
         Dictionary<ControlRecord, ReportFont> fonts, Dictionary<NativeGroupOrder, string> orders,
-        Dictionary<NativeFormula, (string Text, IReadOnlyList<FormulaDependency> Dependencies)>? conditions = null)
+        Dictionary<NativeFormula, (string Text, IReadOnlyList<FormulaDependency> Dependencies)>? conditions = null,
+        Dictionary<ControlRecord, DrawingStyle>? drawingStyles = null)
     {
         byte[] bytes = (byte[])Payload.Clone();
+        foreach (var (control, style) in drawingStyles ?? []) control.Drawing!.Write(bytes, style);
         foreach (var (group, order) in orders) group.Write(bytes, order);
         var replacements = new SortedDictionary<int, (int End, Action<Stream> Write)>();
         foreach (var (control, box) in bounds)
@@ -140,14 +142,15 @@ internal sealed class ReportDefinitionPart
         var grids = Controls.Where(c => edits.Grids.ContainsKey(c.Id)).ToDictionary(c => c, c => edits.Grids[c.Id]);
         var bindings = Controls.Where(c => edits.Bindings.ContainsKey(c.Id)).ToDictionary(c => c, c => edits.Bindings[c.Id]);
         var fonts = Controls.Where(c => edits.Fonts.ContainsKey(c.Id)).ToDictionary(c => c, c => edits.Fonts[c.Id]);
+        var drawingStyles = Controls.Where(c => edits.DrawingStyles.ContainsKey(c.Id)).ToDictionary(c => c, c => edits.DrawingStyles[c.Id]);
         var orders = GroupOrders.Where(p => edits.GroupOrders.ContainsKey(p.Key)).ToDictionary(p => p.Value, p => edits.GroupOrders[p.Key]);
         var conditions = Conditions.Where(p => edits.SuppressFormulas.ContainsKey(p.Key.Id))
             .ToDictionary(p => p.Value, p => (edits.SuppressFormulas[p.Key.Id], edits.ConditionDependencies[p.Key.Id]));
         foreach (var rule in AllFormatRules().Where(r => edits.FormatFormulas.ContainsKey(r.Id)))
             conditions[rule.Formula] = (edits.FormatFormulas[rule.Id], edits.FormatDependencies[rule.Id]);
-        if (bindings.Count > 0 || moves.Count > 0 || texts.Count > 0 || grids.Count > 0 || fonts.Count > 0 || orders.Count > 0 || conditions.Count > 0)
+        if (bindings.Count > 0 || moves.Count > 0 || texts.Count > 0 || grids.Count > 0 || fonts.Count > 0 || drawingStyles.Count > 0 || orders.Count > 0 || conditions.Count > 0)
         {
-            var bytes = EncodeChanges(moves, texts, grids, bindings, fonts, orders, conditions);
+            var bytes = EncodeChanges(moves, texts, grids, bindings, fonts, orders, conditions, drawingStyles);
             using var target = storage.OpenStream("Contents");
             target.SetLength(bytes.Length);
             target.Position = 0;

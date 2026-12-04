@@ -35,6 +35,7 @@ internal sealed class ControlRecord
     public required int End { get; init; }
     private Location header, placement;
     internal NativeShapeGeometry? Shape { get; private set; }
+    internal NativeDrawingStyle? Drawing { get; private set; }
     private Location? gridStyle, totalStyle;
     public bool HasWritableGeometry => Kind is not ("Line" or "Box") || Shape != null;
     public bool Rising => (signedWidth < 0) != (signedHeight < 0);
@@ -149,7 +150,13 @@ internal sealed class ControlRecord
                     record.Fonts.Add(font);
                 }
             }
-            if (kind is "Line" or "Box") record.Shape = NativeShapeGeometry.Read(wrapper);
+            if (kind is "Line" or "Box")
+            {
+                record.Shape = NativeShapeGeometry.Read(wrapper);
+                int border = chunks.FindIndex(i + 2, end - i - 2, r => r.Tag == 237);
+                if (border >= 0 && chunks.FindIndex(border + 1, end - border - 1, r => r.Tag == 237) < 0)
+                    record.Drawing = NativeDrawingStyle.Read(bytes, chunks[border], kind == "Box");
+            }
             if (kind == "Cross-tab" && inner.Data.Length >= afterHeader + 16 &&
                 wrapper.Data.Length >= 8 + inner.Data.Length + 4)
             {

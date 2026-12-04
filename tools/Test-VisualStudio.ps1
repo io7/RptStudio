@@ -342,6 +342,8 @@ EndGlobal
     Test-InsertGroup "$root/tests/fixtures/meridian/BasicSyntax.rpt" "$root/tests/fixtures/meridian/CustomerGroups.json"
     . "$PSScriptRoot/Test-WideShape.ps1"
     Test-WideShape "$root/tests/fixtures/meridian/WideShape.rpt"
+    . "$PSScriptRoot/Test-DrawingStyles.ps1"
+    Test-DrawingStyles "$root/tests/fixtures/meridian/GroupDrawings.rpt" "$root/tests/fixtures/meridian/CustomerGroups.json"
     . "$PSScriptRoot/Test-GroupDrawings.ps1"
     Test-GroupDrawings "$root/tests/fixtures/meridian/GroupDrawings.rpt" "$root/tests/fixtures/meridian/CustomerGroups.json"
     . "$PSScriptRoot/Test-EmbeddedGroupDrawings.ps1"
