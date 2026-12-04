@@ -79,4 +79,60 @@ function Test-LinkedSubreport([string]$template, [string]$dataFile, [switch]$Col
     Invoke-EditorButton 'RptStudioPrintClose'
     Close-Report $file
     Write-Host 'Verified both placements of one saved subreport, four independent counts and the exported PDF in Visual Studio.'
+    if ($CollidingNames) { return }
+
+    $changedFile = Join-Path $temp 'Changed link.rpt'
+    Copy-Item -LiteralPath $file -Destination $changedFile
+    Open-Report $changedFile -Designer
+    $byName = $model.Sections.Objects | Where-Object Name -ceq 'ByName'
+    $byCity = $model.Sections.Objects | Where-Object Name -ceq 'ByCity'
+    $name = 'CReport_Models_Customer.CustomerName'
+    $city = 'CReport_Models_Customer.CustomerCity'
+    function Assert-LinkSource($placement, $expected) {
+        Select-ReportObject $placement
+        Wait-For {
+            $selectedSource = (Editor-Control 'RptStudioLinkSource').GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+            $actual = @($selectedSource | ForEach-Object { $_.Current.Name }) -join ', '
+            $enabled = (Editor-Control 'RptStudioApplyLink').Current.IsEnabled
+            if ($actual -cne $expected -or $enabled) { throw "Selected '$actual', Apply enabled: $enabled." }
+            return $true
+        } "$expected on $($placement.Name)" | Out-Null
+    }
+    Assert-LinkSource $byName $name
+    Select-GroupChoice 'RptStudioLinkSource' $city
+    Invoke-EditorButton 'RptStudioApplyLink'
+    Wait-For { !$ide.ActiveDocument.Saved } 'changed native link' | Out-Null
+    Assert-LinkSource $byName $city
+    (Editor-Control 'RptStudioToolSelect').SetFocus()
+    Wait-For { $ide.Commands.Item('Edit.Undo').IsAvailable } 'link undo' | Out-Null
+    $ide.ExecuteCommand('Edit.Undo')
+    Assert-LinkSource $byName $name
+    (Editor-Control 'RptStudioToolSelect').SetFocus()
+    Wait-For { $ide.Commands.Item('Edit.Redo').IsAvailable } 'link redo' | Out-Null
+    $ide.ExecuteCommand('Edit.Redo')
+    Assert-LinkSource $byName $city
+    $ide.ExecuteCommand('File.SaveSelectedItems')
+    Wait-For { $ide.ActiveDocument.Saved } 'saved native link' | Out-Null
+    Close-Report $changedFile
+    Open-Report $changedFile -Designer
+    Assert-LinkSource $byName $city
+    Assert-LinkSource $byCity $city
+    Invoke-EditorButton 'RptStudioPrintPreview'
+    Wait-For { (Editor-Control 'RptStudioPrintPosition').Current.Name -ceq 'Page 1 of 1' } 'reopened report print preview' | Out-Null
+    (Editor-Control 'RptStudioPrintData').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    (Editor-Control 'RptStudioPrintTextSection').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    Set-EditorValue 'RptStudioPrintInput' $inputJson
+    Invoke-EditorButton 'RptStudioPrintApply'
+    $changedPage = Wait-For {
+        $value = (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+        if ($value.Contains('LineAlt')) { return $value }
+    } 'rows from the new parent field'
+    $counts = [regex]::Matches($changedPage, '(?m)^[ \t]*(\d+)[ \t]*\r?$') | ForEach-Object { $_.Groups[1].Value }
+    if (($counts -join ',') -ne '1,1,0,0' -or [regex]::Matches($changedPage, 'LineAlt').Count -ne 2 -or $changedPage -cmatch 'LineOne|LineTwo|Orphan') {
+        throw "Unexpected rows after changing the subreport link: $changedPage"
+    }
+    Assert-ExportedPages ([IO.Path]::ChangeExtension($changedFile, '.pdf')) @{ 1 = $changedPage }
+    Invoke-EditorButton 'RptStudioPrintClose'
+    Close-Report $changedFile
+    Write-Host 'Installed Visual Studio changed one native subreport link, undid and restored it, reopened both placements and exported the four new counts.'
 }

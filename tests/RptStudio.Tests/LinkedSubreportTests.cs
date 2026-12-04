@@ -18,9 +18,9 @@ public sealed partial class ControlTests
 
     // Both detail placements refer to the same embedded document. Their native
     // link records feed its parameter from different columns of the parent row.
-    public static byte[] CreateLinkedSubreportSample() => CreateLinkedSubreportSample("ByName", "ByCity", 6500);
+    public static byte[] CreateLinkedSubreportSample() => CreateLinkedSubreportSample("ByName", "ByCity", 6500, fullLinks: true);
 
-    internal static byte[] CreateLinkedSubreportSample(string namePlacement, string cityPlacement, int cityWidth)
+    internal static byte[] CreateLinkedSubreportSample(string namePlacement, string cityPlacement, int cityWidth, bool fullLinks = false)
     {
         byte[] source = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "ReportCustomer.rpt"));
         using var file = new MemoryStream();
@@ -41,8 +41,18 @@ public sealed partial class ControlTests
             byte[] Placement(string name, string field, int top, int width) => [
                 ..Frame(163, [..ObjectHeader(name, width, 500), ..I32(7), ..U16(1), ..new byte[14]]),
                 ..Frame(190, [..U16(0), ..U16(top)]),
-                ..Frame(262, [..U16(7), ..Str(CustomerTable + "." + field)]),
+                ..Link(field),
                 ..Frame(164)];
+            byte[] Link(string field)
+            {
+                byte[] reference = [..U16(7), ..Str(CustomerTable + "." + field)];
+                if (!fullLinks) return Frame(262, reference);
+                var declarations = records.Where(r => r.Tag == 115).ToList();
+                int slot = declarations.FindIndex(r => r.ParseChildren()[0].ParseChildren()[0].ReadMutf8String(0, out _) == field);
+                if (slot < 0) throw new InvalidDataException("The source field has no native slot.");
+                return [..Frame(260, Frame(259, U16(1))),
+                    ..Frame(262, [..reference, 0, ..U16(slot), ..U16(1)]), ..Frame(261)];
+            }
             var parent = AddObjects(original, details, 2400, 2,
                 [..Placement(namePlacement, "CustomerName", 500, 6500), ..Placement(cityPlacement, "CustomerCity", 1400, cityWidth)]);
             var edited = ContentsCodec.Encode(parent, envelope);
@@ -56,7 +66,9 @@ public sealed partial class ControlTests
             int fieldEnd = records.First(r => r.Tag == 112).StreamOffset;
             int area = records.First(r => r.Tag is 130 or 132 or 134).StreamOffset;
             byte[] FieldHeader(string name, byte type) => Frame(113, [..Str(name), type, ..new byte[11]]);
-            byte[] parameter = Frame(122, [..FieldHeader(ChildKey, 11), ..U16(7), ..Str("Parent key"), ..new byte[72]]);
+            const string promptId = "crobj://{46832ef1-dfe5-453a-944d-1180533ef44a}";
+            byte[] parameter = fullLinks ? StringParameterDefinition(FieldHeader(ChildKey, 11), ChildKey, "Parent key", promptId, false)
+                : Frame(122, [..FieldHeader(ChildKey, 11), ..U16(7), ..Str("Parent key"), ..new byte[72]]);
             string sourceField = CustomerTable + ".CustomerCity";
             byte[] expression = Frame(118, [..FieldHeader("Record Selection", 8), ..U16(2),
                 ..Str(sourceField), 0, 0, 0, ..Str("?" + ChildKey), 0, 0, 0,
@@ -64,14 +76,21 @@ public sealed partial class ControlTests
             byte[] selection = Frame(119, [..expression, ..new byte[4]]);
             var child = root.CreateStorage("Subdocument 7");
             child.CreationTime = child.ModifiedTime = DateTime.FromFileTimeUtc(0);
-            using var childContents = child.CreateStream("Contents");
             int next = records[1].StreamOffset;
             byte[] childDesign = [..title, ..original.AsSpan(next, fieldEnd - next), ..parameter,
                 ..original.AsSpan(fieldEnd, area - fieldEnd), ..selection, ..original.AsSpan(area)];
+            if (fullLinks)
+            {
+                int manager = records.Single(r => r.Tag == 111).StreamOffset + title.Length - next;
+                // Parameter count in the field manager's nested census (111/110).
+                BinaryPrimitives.WriteUInt16BigEndian(childDesign.AsSpan(manager + 16 + 12), 1 ^ 0x0101);
+            }
             byte[] summary = [..Frame(159, [..ObjectHeader("LineCount", 2600, 300),
                 ..Str("Count of " + CustomerTable + ".CustomerID"), ..new byte[15]]),
                 ..Frame(190, [..U16(0), ..U16(0)]), ..Frame(160)];
-            childContents.Write(ContentsCodec.Encode(AddObjects(childDesign, footer, 350, 1, summary), envelope));
+            using (var childContents = child.CreateStream("Contents"))
+                childContents.Write(ContentsCodec.Encode(AddObjects(childDesign, footer, 350, 1, summary), envelope));
+            if (fullLinks) WriteStringPrompt(child, envelope, ChildKey, promptId);
         }
         return file.ToArray();
     }

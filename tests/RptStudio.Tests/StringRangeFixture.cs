@@ -8,18 +8,18 @@ public sealed partial class ControlTests
 {
     private const string CustomerPromptId = "crobj://{e63e3967-5cdc-4a21-9d2e-15b7e953d1f7}";
 
-    private static byte[] StringRangeDefinition(byte[] fieldHeader, string name)
+    private static byte[] StringParameterDefinition(byte[] fieldHeader, string name, string prompt, string id, bool multiple)
     {
         // Tag 122 joins its prompt by object ID and its current values by engine index.
         byte[] emptyFieldReference = [.. Str(""), 0, .. U16(0xffff)];
         byte[] unsetNumberLimits = [0x47,0xef,0xff,0xff,0xe0,0,0,0, 0xc7,0xef,0xff,0xff,0xe0,0,0,0];
         return Frame(122, [
-            .. fieldHeader, .. U16(7), .. Str("Customer name range:"), .. U16(0), .. emptyFieldReference,
+            .. fieldHeader, .. U16(7), .. Str(prompt), .. U16(0), .. emptyFieldReference,
             11, .. U16(0), .. U16(0), .. unsetNumberLimits, .. Str(""),
             .. Enumerable.Repeat((byte)0xff, 32), // Unset date/time limits.
-            0, .. U16(0), .. U16(0), .. U16(1), .. new byte[10], // Static multiple-value prompt.
+            0, .. U16(0), .. U16(0), .. U16(multiple ? 1 : 0), .. new byte[10],
             .. Str(name), .. U16(0), 0, .. U16(0), 0, .. U16(0),
-            0, .. Str(name), .. Str(CustomerPromptId), .. U16(0), .. U16(0)]);
+            0, .. Str(name), .. Str(id), .. U16(0), .. U16(0)]);
     }
 
     private static byte[] StringRangeCurrentValue(string lower, string upper, string[] points, byte[] xml)
@@ -39,10 +39,10 @@ public sealed partial class ControlTests
         return record;
     }
 
-    private static void WriteStringRangePrompt(Storage root, byte[] envelope, string name)
+    private static void WriteStringPrompt(Storage root, byte[] envelope, string name, string id)
     {
         string xml = $"""
-            <CRMetaObjects xmlns="http://www.crystaldecisions.com/report" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><MetaObject><ID>{CustomerPromptId}</ID><Object xsi:type="Parameter"><Name>{name}</Name><ValueType>String</ValueType></Object></MetaObject></CRMetaObjects>
+            <CRMetaObjects xmlns="http://www.crystaldecisions.com/report" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><MetaObject><ID>{id}</ID><Object xsi:type="Parameter"><Name>{name}</Name><ValueType>String</ValueType></Object></MetaObject></CRMetaObjects>
             """;
         // PromptManager uses the same compression and cipher as Contents, with a zero IV and no header.
         var zeroIv = envelope[..34];

@@ -613,6 +613,35 @@ function addDrawingDestination(obj, properties) {
   properties.append(panel);
 }
 
+function addSubreportLinks(obj, properties) {
+  const panel = element("fieldset", undefined, "drawing-settings");
+  panel.append(element("legend", "Change subreport link"));
+  const parameter = element("select"), parent = element("select");
+  const parameterLabel = element("label", "Child parameter"), parentLabel = element("label", "Parent field");
+  parameter.setAttribute("aria-label", parameterLabel.textContent);
+  parent.setAttribute("aria-label", parentLabel.textContent);
+  parameterLabel.append(parameter);
+  parentLabel.append(parent);
+  for (const link of obj.subreportLinks) parameter.add(new Option(link.parameter, link.parameter));
+  const apply = element("button", "Apply link");
+  apply.type = "button";
+  const selectedLink = () => obj.subreportLinks[parameter.selectedIndex];
+  function showSources() {
+    const link = selectedLink();
+    parent.replaceChildren();
+    for (const field of layout.subreportLinkFields.filter(f => f.type === link.type))
+      parent.add(new Option(field.source, field.source));
+    parent.value = link.source;
+    apply.disabled = true;
+  }
+  parameter.onchange = showSources;
+  parent.onchange = () => { apply.disabled = !parent.value || parent.value === selectedLink().source; };
+  apply.onclick = () => operation(() => editorHost.setSubreportLink({id:obj.id, parameter:parameter.value, source:parent.value}));
+  showSources();
+  panel.append(parameterLabel, parentLabel, apply);
+  properties.append(panel);
+}
+
 function addDrawingInspector(obj, properties) {
   const style = drawingStyles.get(obj.id) ?? obj.drawingStyle;
   const panel = element("fieldset", undefined, "drawing-settings");
@@ -785,6 +814,7 @@ function select(obj, scrollTo = false) {
   for (const rule of obj.formatRules ?? []) addFormatRuleInspector(rule, properties, obj);
   if (obj.subreportId) {
     const open = element("button", "Open subreport"); open.onclick = () => showScope(obj.subreportId); properties.append(open);
+    if (!preview && obj.subreportLinks?.length && editorHost?.setSubreportLink) addSubreportLinks(obj, properties);
   }
   if (obj.crossTab) addGridInspector(obj, properties);
   if (obj.font) addFontInspector(obj, properties);

@@ -26,6 +26,9 @@ internal sealed class NativeDatabaseFields
     public Field Resolve(string? source) => source != null && fields.TryGetValue(source, out var field)
         ? field : throw new ArgumentException("Choose a scalar database field from the current report.");
 
+    public Field? FindDeclared(string? source) => source != null && fields.TryGetValue(source, out var field)
+        && field.NativeType != null ? field : null;
+
     public static NativeDatabaseFields Read(byte[] payload, List<TslvRecord> records, List<ControlRecord> controls, List<SchemaColumn> schema)
     {
         var catalog = new NativeDatabaseFields();
