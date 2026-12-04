@@ -25,6 +25,7 @@ internal static class ModelPrinter
             var date = reportDate ?? DateOnly.FromDateTime(DateTime.Today);
             var (loaded, drawings, shared) = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames, formats, date, layout);
             using var result = loaded;
+            using var lineLimits = formats?.HasLineLimits == true ? new PrintLineLimits(result) : null;
             using var output = new MemoryStreamGen();
             if (drawings is null && shared is null)
                 await result.RunRender(output, OutputPresentationType.PDF);
@@ -95,7 +96,7 @@ internal static class ModelPrinter
         formats?.RewriteRdl(ref printRdl, printSubreports);
         var drawings = GroupDrawingPrint.Mark(printModel, ref printRdl, printSubreports);
 
-        var shared = PrintSharedVariables.Mark(printModel, layout, ref printRdl, printSubreports, warnings);
+        var shared = PrintSharedVariables.Mark(printModel, layout, ref printRdl, printSubreports, formats, warnings);
 
         foreach (var (name, rdl) in printSubreports ?? subreportRdls)
             File.WriteAllText(Path.Combine(tempDir, name + ".rdl"), rdl);

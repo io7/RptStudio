@@ -10,27 +10,29 @@ using RptStudio.Core;
 
 namespace RptStudio.Printing;
 
-// A linked subreport can run zero, one or many times for each parent. Collect the actual
-// fixed-size formula cells after pagination, so selection, sorting and subreport parameters
-// have already taken effect. Only the values in those cells change before PDF export.
+// Collect the placements that survived pagination, including each linked subreport instance.
+// Their value and conditional formatting share a single variable store for this print job.
 internal sealed class PrintSharedVariables
 {
     private sealed record Scope(string Stem, ReportDefinition Definition, ReportLayout Layout);
-    private sealed record Formula(Scope Scope, string Name, ReportFormula Source, FormulaEngine.Check Check);
+    private sealed record Formula(Scope Scope, string Name, ReportFormula Source, FormulaEngine.Check Check,
+        PrintConditionalFormats.ConditionalCell? Cell = null, PrintConditionalFormats.PrintCondition? Condition = null);
+    private sealed record Placement(int[] Scripts, Input[] Inputs);
     private sealed record Input(string Name, string Expression, string Type);
     private readonly string prefix = "RptShared" + Guid.NewGuid().ToString("N") + "|";
     private readonly List<FormulaEngine.PrintScript> scripts = [];
     private readonly List<IReadOnlyDictionary<string, ReportFormula>> libraries = [];
-    private readonly List<Input[]> inputs = [];
+    private readonly List<Placement> placements = [];
 
     internal static PrintSharedVariables? Mark(ReportDefinition report, ReportLayout? layout, ref string main,
-        Dictionary<string, string>? children, List<string> warnings)
+        Dictionary<string, string>? children, PrintConditionalFormats.Plan? formats, List<string> warnings)
     {
-        if (layout == null || children is not { Count: > 0 }) return null;
+        if (layout == null || children is not { Count: > 0 } && formats?.Cells.Count is not > 0 && formats?.Images.Count is not > 0) return null;
         var candidates = new List<Formula>();
         Collect(new("Report", report, layout));
-        var shared = candidates.SelectMany(f => f.Check.Variables.Where(v => v.Scope == 0).Select(v => (v.Name, f.Scope)))
-            .GroupBy(v => v.Name, StringComparer.OrdinalIgnoreCase).Where(g => g.Select(v => v.Scope.Stem).Distinct().Skip(1).Any())
+        var shared = candidates.SelectMany(f => f.Check.Variables.Where(v => v.Scope == 0).Select(v => (v.Name, Formula: f)))
+            .GroupBy(v => v.Name, StringComparer.OrdinalIgnoreCase).Where(g => g.Any(v => v.Formula.Condition != null) ||
+                g.Select(v => v.Formula.Scope.Stem).Distinct().Skip(1).Any())
             .Select(g => g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (shared.Count == 0) return null;
 
@@ -50,10 +52,10 @@ internal sealed class PrintSharedVariables
             foreach (var group in candidates.Where(f => f.Check.Variables.Any(v => v.Scope == 0 && shared.Contains(v.Name))).GroupBy(f => f.Scope))
             {
                 var scope = group.Key;
-                var doc = XDocument.Parse(scope.Stem == "Report" ? main : children[scope.Stem], LoadOptions.PreserveWhitespace);
+                var doc = XDocument.Parse(scope.Stem == "Report" ? main : children![scope.Stem], LoadOptions.PreserveWhitespace);
                 int index = plan.libraries.Count;
                 plan.libraries.Add(scope.Layout.Functions);
-                foreach (var formula in group) plan.MarkCells(doc, formula, index);
+                plan.MarkCells(doc, group, index, formats?.Cells.GetValueOrDefault(scope.Stem) ?? []);
                 changed.Add(scope.Stem, doc.ToString(SaveOptions.DisableFormatting));
             }
         }
@@ -63,7 +65,7 @@ internal sealed class PrintSharedVariables
             return null;
         }
         foreach (var (stem, text) in changed)
-            if (stem == "Report") main = text; else children[stem] = text;
+            if (stem == "Report") main = text; else children![stem] = text;
         return plan;
 
         void Collect(Scope scope)
@@ -74,87 +76,122 @@ internal sealed class PrintSharedVariables
                 f.Value.Text.Contains("shared", StringComparison.OrdinalIgnoreCase)).ToArray();
             var checks = FormulaEngine.CheckFormulas(formulas.Select(f => f.Value).ToArray(), functions: scope.Layout.Functions);
             for (int i = 0; i < formulas.Length; i++) candidates.Add(new(scope, formulas[i].Key, formulas[i].Value, checks[i]));
+            foreach (var site in (formats?.Cells.GetValueOrDefault(scope.Stem) ?? []).Concat(formats?.Images.GetValueOrDefault(scope.Layout) ?? []))
+                foreach (var rule in site.Rules)
+                    candidates.Add(new(scope, site.Name + "." + rule.Property, rule.Source, rule.Check, site, rule));
             foreach (var sub in placed.OfType<SubreportObject>())
             {
                 var stem = RdlConverter.SubreportRdlName(scope.Stem + "_", sub.SubreportName);
-                if (sub.OnDemand || sub.Report == null || !children.ContainsKey(stem)) continue;
+                if (sub.OnDemand || sub.Report == null || children?.ContainsKey(stem) != true) continue;
                 var child = scope.Layout.Subreports.FirstOrDefault(s => s.Id.Split('/')[^1] == sub.SubdocumentIndex.ToString(CultureInfo.InvariantCulture));
                 if (child != null) Collect(new(stem, sub.Report, child.Layout));
             }
         }
     }
 
-    private void MarkCells(XDocument doc, Formula formula, int scope)
+    private void MarkCells(XDocument doc, IEnumerable<Formula> formulas, int scope,
+        IReadOnlyList<PrintConditionalFormats.ConditionalCell> sites)
     {
         XNamespace ns = doc.Root!.Name.Namespace;
-        NotSupportedException Unsupported(string message) => new($"@{formula.Name}: {message}");
-        if (formula.Check.Error != null) throw Unsupported(formula.Check.Error);
-        if (formula.Check.Variables.Any(v => v.Scope != 0) || formula.Check.References.Any(r => r.Summary != null))
-            throw Unsupported("this combination of shared variables, globals or summaries requires another evaluation phase.");
-        var slots = formula.Scope.Definition.Sections.SelectMany(s => s.Objects).OfType<FieldObject>()
-            .Count(o => o.FieldName.Equals("@" + formula.Name.TrimStart('@'), StringComparison.OrdinalIgnoreCase));
-        if (slots != 1) throw Unsupported("the same shared formula has multiple placements in this report.");
+        var cells = doc.Descendants(ns + "Textbox").Where(b =>
+            ((string?)b.Attribute("Name"))?.EndsWith("_NoRows", StringComparison.Ordinal) != true).ToArray();
+        var targets = new Dictionary<XElement, List<Formula>>();
+        foreach (var formula in formulas)
+        {
+            string name = formula.Name;
+            var matches = formula.Cell != null
+                ? doc.Descendants(ns + formula.Cell.Element).Where(b => (string?)b.Attribute("Name") == formula.Cell.Name)
+                : ValueCells();
+            if (matches.Take(2).ToArray() is not [var cell] || cell.Element(ns + "ToolTip") != null ||
+                cell.Element(ns + "CanGrow")?.Value == "true")
+                throw new NotSupportedException($"@{name}: print preview needs one fixed-size field or text object at this placement.");
+            if (!targets.TryGetValue(cell, out var list)) targets.Add(cell, list = []);
+            list.Add(formula);
+
+            IEnumerable<XElement> ValueCells()
+            {
+                string source = "@" + name.TrimStart('@');
+                if (formula.Scope.Definition.Sections.SelectMany(s => s.Objects).OfType<FieldObject>()
+                    .Count(o => o.FieldName.Equals(source, StringComparison.OrdinalIgnoreCase)) != 1)
+                    throw new NotSupportedException($"@{name}: the same shared formula has multiple placements in this report.");
+                var value = FormulaTranspiler.ToRdlExpression(new FormulaField { FormulaText = "{" + source + "}" });
+                return cells.Where(b => string.Equals(b.Element(ns + "Value")?.Value, value, StringComparison.OrdinalIgnoreCase) ||
+                    sites.Any(site => site.Name == (string?)b.Attribute("Name") && string.Equals(site.OriginalValue, value, StringComparison.OrdinalIgnoreCase)));
+            }
+        }
+
         var fields = doc.Root.Element(ns + "DataSets")?.Elements(ns + "DataSet").FirstOrDefault(e => (string?)e.Attribute("Name") == "DataSet1")?
             .Element(ns + "Fields")?.Elements(ns + "Field").ToArray() ?? [];
-        var calculated = FormulaTranspiler.ToRdlExpression(new FormulaField { FormulaText = "{@" + formula.Name.TrimStart('@') + "}" });
-        var boxes = doc.Descendants(ns + "Textbox").Where(b =>
-            string.Equals(b.Element(ns + "Value")?.Value, calculated, StringComparison.OrdinalIgnoreCase) &&
-            ((string?)b.Attribute("Name"))?.EndsWith("_NoRows", StringComparison.Ordinal) != true).ToArray();
-        if (boxes.Length != 1 || boxes[0].Element(ns + "ToolTip") != null || boxes[0].Element(ns + "CanGrow")?.Value == "true")
-            throw Unsupported("print preview needs one fixed-size formula field for this placement.");
-        var bindings = new List<Input>();
-        foreach (var name in formula.Check.References.Select(r => r.Name).Distinct(StringComparer.OrdinalIgnoreCase))
+        foreach (var (cell, sources) in targets)
         {
-            if (name.StartsWith('?'))
+            var bindings = new Dictionary<string, Input>(StringComparer.OrdinalIgnoreCase);
+            var ordered = sources.OrderBy(f => f.Condition != null).ToArray();
+            var ids = new List<int>();
+            foreach (var formula in ordered)
             {
-                var parameter = formula.Scope.Definition.Fields.OfType<ParameterField>().FirstOrDefault(p => p.Name.TrimStart('?').Equals(name[1..], StringComparison.OrdinalIgnoreCase));
-                var rdlName = parameter == null ? null : RdlConverter.ParameterRdlName(parameter);
-                var xml = doc.Descendants(ns + "ReportParameter").FirstOrDefault(e => (string?)e.Attribute("Name") == rdlName);
-                if (xml == null || xml.Element(ns + "MultiValue")?.Value == "true") throw Unsupported($"cannot read the scalar parameter {name}.");
-                bindings.Add(new(name, "Parameters!" + rdlName + ".Value", xml.Element(ns + "DataType")?.Value ?? "String"));
-                continue;
+                if (formula.Check.Error != null) throw new NotSupportedException($"@{formula.Name}: {formula.Check.Error}");
+                if (formula.Check.Variables.Any(v => v.Scope != 0) || formula.Check.References.Any(r => r.Summary != null))
+                    throw new NotSupportedException($"@{formula.Name}: this combination of shared variables, globals or summaries requires another evaluation phase.");
+                string? current = formula.Check.Identifiers.Contains("currentfieldvalue", StringComparer.OrdinalIgnoreCase) ? formula.Condition?.Field : null;
+                var names = formula.Check.References.Select(r => r.Name);
+                if (current != null && ordered[0].Condition != null) names = names.Append(current);
+                foreach (string name in names.Distinct(StringComparer.OrdinalIgnoreCase))
+                    if (!bindings.ContainsKey(name)) bindings.Add(name, BindInput(formula.Scope, fields, ns, doc, name));
+                ids.Add(scripts.Count);
+                scripts.Add(new(formula.Name, formula.Source, scope, formula.Condition?.Property, current));
             }
-            var matches = fields.Where(e => e.Element(ns + "DataField") is { } data &&
-                (data.Value.Equals(name, StringComparison.OrdinalIgnoreCase) || !name.Contains('.') &&
-                 data.Value.Split('.')[^1].Equals(name, StringComparison.OrdinalIgnoreCase))).ToArray();
-            if (matches.Length != 1) throw Unsupported($"cannot resolve {name} to one database field in this report.");
-            var field = matches[0];
-            bindings.Add(new(name, "Fields!" + (string?)field.Attribute("Name") + ".Value", field.Element(ns + "TypeName")?.Value ?? "String"));
+            var inputs = bindings.Values.ToArray();
+            int id = placements.Count;
+            placements.Add(new(ids.ToArray(), inputs));
+            string tag = $"=\"{prefix}{id.ToString(CultureInfo.InvariantCulture)}|\"";
+            foreach (var input in inputs)
+            {
+                string expr = input.Expression;
+                string value = input.Type == "DateTime" ? $"Format({expr}, \"yyyy-MM-ddTHH:mm:ss\")" : $"CStr({expr})";
+                tag += $" & IIf(IsNothing({expr}), \"-1:\", CStr(Len({value})) & \":\" & {value})";
+            }
+            cell.Add(new XElement(ns + "ToolTip", tag));
         }
-        int id = scripts.Count;
-        scripts.Add(new(formula.Name, formula.Source, scope));
-        inputs.Add(bindings.ToArray());
-        // Length-prefix the renderer's scalar inputs. Arbitrary text, including colons,
-        // quotes and newlines, is data and never becomes part of an expression.
-        string tag = $"=\"{prefix}{id.ToString(CultureInfo.InvariantCulture)}|\"";
-        foreach (var binding in bindings)
+    }
+
+    private static Input BindInput(Scope scope, XElement[] fields, XNamespace ns, XDocument doc, string name)
+    {
+        if (name.StartsWith('?'))
         {
-            string expr = binding.Expression;
-            string value = binding.Type == "DateTime" ? $"Format({expr}, \"yyyy-MM-ddTHH:mm:ss\")" : $"CStr({expr})";
-            tag += $" & IIf(IsNothing({expr}), \"-1:\", CStr(Len({value})) & \":\" & {value})";
+            var parameter = scope.Definition.Fields.OfType<ParameterField>().FirstOrDefault(p => p.Name.TrimStart('?').Equals(name[1..], StringComparison.OrdinalIgnoreCase));
+            var rdlName = parameter == null ? null : RdlConverter.ParameterRdlName(parameter);
+            var xml = doc.Descendants(ns + "ReportParameter").FirstOrDefault(e => (string?)e.Attribute("Name") == rdlName);
+            if (xml == null || xml.Element(ns + "MultiValue")?.Value == "true") throw new NotSupportedException($"Cannot read the scalar parameter {name}.");
+            return new(name, "Parameters!" + rdlName + ".Value", xml.Element(ns + "DataType")?.Value ?? "String");
         }
-        boxes[0].Add(new XElement(ns + "ToolTip", tag));
+        var matches = fields.Where(e => e.Element(ns + "DataField") is { } data &&
+            (data.Value.Equals(name, StringComparison.OrdinalIgnoreCase) || !name.Contains('.') &&
+             data.Value.Split('.')[^1].Equals(name, StringComparison.OrdinalIgnoreCase))).ToArray();
+        if (matches.Length != 1) throw new NotSupportedException($"Cannot resolve {name} to one database field in this report.");
+        var field = matches[0];
+        return new(name, "Fields!" + (string?)field.Attribute("Name") + ".Value", field.Element(ns + "TypeName")?.Value ?? "String");
     }
 
     internal void Apply(Pages pages, DateOnly date, List<string> warnings)
     {
         var events = new List<FormulaEngine.PrintEvent>();
-        var placements = new List<PageText>();
+        var cellsToFormat = new List<(PageItem Item, int Start, Placement Site)>();
         try
         {
             for (int n = 0; n < pages.Count; n++)
             {
-                var cells = pages[n].OfType<PageText>().Where(p => p.Tooltip?.StartsWith(prefix, StringComparison.Ordinal) == true)
+                var cells = pages[n].Cast<PageItem>().Where(p => p.Tooltip?.StartsWith(prefix, StringComparison.Ordinal) == true)
                     .OrderBy(p => p.Y).ThenBy(p => p.X).ThenBy(p => p.ItemNumber);
                 foreach (var cell in cells)
                 {
                     var tag = cell.Tooltip.AsSpan(prefix.Length);
                     int separator = tag.IndexOf('|');
-                    if (separator < 0 || !int.TryParse(tag[..separator], NumberStyles.None, CultureInfo.InvariantCulture, out int id) || (uint)id >= (uint)inputs.Count)
+                    if (separator < 0 || !int.TryParse(tag[..separator], NumberStyles.None, CultureInfo.InvariantCulture, out int id) || (uint)id >= (uint)placements.Count)
                         throw new FormatException("The renderer could not identify a shared formula placement.");
                     tag = tag[(separator + 1)..];
                     var values = new Dictionary<string, object?>();
-                    foreach (var input in inputs[id])
+                    var site = placements[id];
+                    foreach (var input in site.Inputs)
                     {
                         int colon = tag.IndexOf(':');
                         if (colon < 0 || !int.TryParse(tag[..colon], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int length)
@@ -164,14 +201,27 @@ internal sealed class PrintSharedVariables
                         if (length >= 0) tag = tag[length..];
                     }
                     if (!tag.IsEmpty) throw new FormatException("The renderer returned unexpected shared formula inputs.");
-                    events.Add(new(id, values));
-                    placements.Add(cell);
+                    cellsToFormat.Add((cell, events.Count, site));
+                    bool hasValue = scripts[site.Scripts[0]].Property == null;
+                    foreach (int script in site.Scripts)
+                        events.Add(new(script, values, hasValue && scripts[script].Current != null));
                 }
             }
             if (events.Count == 0) return;
             var results = FormulaEngine.EvaluatePrintEvents(scripts, libraries, events, date);
-            var text = results.Select((v, i) => Format(v, placements[i])).ToArray();
-            for (int i = 0; i < text.Length; i++) placements[i].Text = text[i];
+            var changes = new List<Action>();
+            foreach (var (cell, start, site) in cellsToFormat)
+            {
+                var format = new PrintedCellFormat(cell);
+                for (int i = 0; i < site.Scripts.Length; i++)
+                {
+                    var property = scripts[site.Scripts[i]].Property;
+                    if (property == null) format.Text = Format(results[start + i], (PageText)cell);
+                    else format.Set(property, results[start + i]);
+                }
+                changes.Add(format.Apply);
+            }
+            foreach (var change in changes) change();
         }
         catch (Exception ex) when (ex is ArgumentException or FormatException or InvalidDataException or OverflowException)
         {

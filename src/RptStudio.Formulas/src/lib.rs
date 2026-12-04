@@ -41,12 +41,16 @@ struct PrintScript {
     name: String,
     formula: Formula,
     scope: usize,
+    property: Option<String>,
+    current: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct PrintEvent {
     script: usize,
     values: BTreeMap<String, Json>,
+    #[serde(default, rename = "usePlacedValue")]
+    use_placed_value: bool,
 }
 
 #[derive(Deserialize)]
@@ -579,14 +583,27 @@ fn preview(input: &[u8]) -> Result<Json, String> {
             })
             .collect();
         let mut results = Vec::with_capacity(request.events.len());
+        let mut placed_value: Option<Value> = None;
         for event in request.events {
             let script = request
                 .print_scripts
                 .get(event.script)
                 .ok_or("Unknown print formula.")?;
             let library = libraries.get(script.scope).ok_or("Unknown print scope.")?;
+            let mut values = row_values(&event.values)?;
+            if event.use_placed_value {
+                let current = script
+                    .current
+                    .as_deref()
+                    .ok_or("No current field for this condition.")?;
+                let (kind, name) = split_reference(current);
+                let value = placed_value
+                    .as_ref()
+                    .ok_or("No printed field value for this condition.")?;
+                values.insert((kind, name.to_lowercase()), value.clone());
+            }
             let row = Row {
-                values: row_values(&event.values)?,
+                values,
                 shared: Some(&shared),
                 definitions: &definitions,
                 functions: library,
@@ -595,16 +612,25 @@ fn preview(input: &[u8]) -> Result<Json, String> {
                 prefer_inputs: true,
                 visiting: RefCell::default(),
                 error: RefCell::default(),
-                current: None,
+                current: script.current.as_deref(),
             };
             let answer = evaluate(&script.formula, &row);
-            let value = row
-                .error
-                .take()
-                .map_or(answer, Err)
-                .and_then(print_result)
-                .map_err(|e| format!("@{}: {e}", script.name))?;
-            results.push(value);
+            let result = match row.error.take().map_or(answer, Err) {
+                Ok(value) => {
+                    if script.property.is_none() {
+                        placed_value = Some(value.clone());
+                    }
+                    print_result(value)
+                }
+                Err(error)
+                    if script.property.is_some()
+                        && error.eq_ignore_ascii_case("unsupported: defaultattribute") =>
+                {
+                    Ok(json!({"default": true}))
+                }
+                Err(error) => Err(error),
+            };
+            results.push(result.map_err(|e| format!("@{}: {e}", script.name))?);
         }
         return Ok(json!({"results": results}));
     }
