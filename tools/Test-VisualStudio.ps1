@@ -364,6 +364,8 @@ EndGlobal
     Write-Host "Verified Visual Studio $($ide.Version) saved and reopened the gallery and evaluated both product-catalog rows."
     Close-Report $catalog
     . "$PSScriptRoot/Test-PrintPreview.ps1"
+    . "$PSScriptRoot/Test-LegacyFields.ps1"
+    Test-LegacyFields "$root/tests/fixtures/LegacyFields.rpt"
     . "$PSScriptRoot/Test-FormulaGroup.ps1"
     Test-FormulaGroup "$root/tests/fixtures/meridian/TransitTime.rpt" "$root/tests/fixtures/meridian/TransitShipments.json"
     . "$PSScriptRoot/Test-InsertGroup.ps1"

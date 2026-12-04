@@ -1,0 +1,38 @@
+function Test-LegacyFields([string]$fixture) {
+    $file = Join-Path $temp 'Legacy field inspection.rpt'
+    $copy = Join-Path $temp 'Legacy inspection copy.rpt'
+    Copy-Item $fixture $file
+    $original = (Get-FileHash $file -Algorithm SHA256).Hash
+    $cafe = 'Caf' + [char]0x00e9
+    $expected = '// ' + $cafe + ' ' + [char]0x20ac + [char]10 + '{orders.total} * 1.25'
+    function Inspect-LegacyFields {
+        $group = Editor-Control 'RptStudioLegacyFormula0'
+        $group.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+        $source = (Editor-Control 'RptStudioLegacySource0').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+        if (!$source.Current.IsReadOnly -or $source.Current.Value.Replace("`r`n","`n") -cne $expected) {
+            throw 'The original ANSI formula text did not reopen read-only.'
+        }
+        $long = Editor-Control 'RptStudioLegacyFormula1'
+        $long.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+        $text = (Editor-Control 'RptStudioLegacySource1').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+        if ($text.Replace("`r`n","`n") -cne ('// ' + ('x' * 250) + [char]10 + '"' + $cafe + '"')) {
+            throw 'The long legacy title formula was truncated or changed.'
+        }
+        foreach ($field in @('orders.total','orders.day')) {
+            $type = if ($field -eq 'orders.total') { 'Number' } else { 'Date' }
+            $name = $field + ' ' + [char]0x00b7 + ' ' + $type
+            $query = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::NameProperty), $name
+            Wait-For { Find-EditorControls $query | Select-Object -First 1 } $field | Out-Null
+        }
+    }
+    Open-Report $file -Designer
+    Inspect-LegacyFields
+    $ide.ActiveDocument.Save($copy)
+    Wait-For { (Test-Path $copy) -and (Get-FileHash $copy -Algorithm SHA256).Hash -ceq $original } 'byte-identical legacy Save As' | Out-Null
+    if ((Get-FileHash $file -Algorithm SHA256).Hash -cne $original) { throw 'Legacy Save As changed the source file.' }
+    Close-Report $copy
+    Open-Report $copy -Designer
+    Inspect-LegacyFields
+    Close-Report $copy
+    Write-Host 'Installed Visual Studio inspected the legacy database fields and formula source and reopened a byte-identical 8.5 copy.'
+}

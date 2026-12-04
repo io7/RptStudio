@@ -126,3 +126,10 @@ dialog th, dialog td { border: 1px solid #bbc6d6; padding: .3rem .65rem; }
 .vscode-editor .appbar { display: none; }
 .vscode-editor { color-scheme: light; }
 .vscode-editor .document-bar { padding-block: 9px; }
+
+.archive-fields { padding: 0 12px 12px; }
+.archive-fields h4 { margin: 16px 0 6px; }
+.archive-fields ul { list-style: none; padding: 0; margin: 0; }
+.archive-fields li, .archive-fields summary { padding: 3px 0; overflow-wrap: anywhere; }
+.archive-fields summary { cursor: pointer; }
+.archive-fields pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 4px 0 10px 14px; }

@@ -246,6 +246,24 @@ function renderReport() {
     sheet.style.width = "460px";
     sheet.append(element("h3", "Legacy Crystal report"), element("p", "This pre-Unicode archive opens for inspection. Saving a copy preserves its original format."));
     for (const name of layout.legacyArchive.declaredControls) tree.append(element("div", name));
+    const fields = layout.legacyArchive.fields;
+    if (fields) {
+      const section = element("div", undefined, "archive-fields");
+      section.append(element("h4", "Database fields"));
+      const list = element("ul");
+      for (const field of fields.database) list.append(element("li", field.source + " · " + field.type));
+      section.append(list, element("h4", "Formulas"));
+      if (fields.formulas == null) section.append(element("p", "The formula records use an unsupported format."));
+      else if (fields.formulas.length === 0) section.append(element("p", "No stored formulas."));
+      else for (const formula of fields.formulas) {
+        const entry = element("details");
+        entry.ontoggle = sizeSheet;
+        entry.append(element("summary", "@" + formula.name + " · " + formula.type), element("pre", formula.text));
+        section.append(entry);
+      }
+      sheet.append(section);
+    }
+    sizeSheet();
     return;
   }
   const width = clamp(layout.widthTwips / 15, 240, 4800);
@@ -737,7 +755,7 @@ function select(obj, scrollTo = false) {
   if (isGroup) { showGroup(properties, obj); return; }
   if (isSection) { showSection(properties, obj); return; }
   if (!obj) {
-    properties.append(element("p", layout.legacyArchive ? "The outline lists control classes declared by the archive. Editing and upgrading this layout are unavailable." : "This report has no visible objects."));
+    properties.append(element("p", layout.legacyArchive ? "The outline lists the control classes declared in this archive." : "This report has no visible objects."));
     return;
   }
   properties.append(element("h3", obj.name || obj.kind), element("p", sectionsByObject.get(obj) + " · " + obj.kind));
