@@ -37,16 +37,31 @@ internal static class SqlitePreviewData
                 if (property.Name is "parameters" or "subreportParameters" or "reportDate") property.WriteTo(json);
         long cells = 0;
         int tables = WriteTables(report);
-        var children = PrintData.Descendants(report).GroupBy(child =>
-            child.SubreportName.Length > 0 ? child.SubreportName : child.Name, Names);
+        var children = PrintData.ScopedSubreports(report).GroupBy(child =>
+            child.Placement.SubreportName.Length > 0 ? child.Placement.SubreportName : child.Placement.Name, Names);
         json.WriteStartObject("subreports");
         foreach (var group in children)
         {
-            var child = group.First().Report!;
-            if (PrintData.TableAliases(child).Length == 0) continue;
-            json.WriteStartObject(group.Key);
-            tables += WriteTables(child);
-            json.WriteEndObject();
+            var distinct = group.DistinctBy(c => c.Scope, StringComparer.Ordinal).ToArray();
+            if (distinct.Length == 1)
+            {
+                var child = distinct[0].Placement.Report!;
+                if (PrintData.TableAliases(child).Length == 0) continue;
+                json.WriteStartObject(group.Key);
+                tables += WriteTables(child);
+                json.WriteEndObject();
+            }
+            else
+            {
+                foreach (var (placement, scope) in distinct)
+                {
+                    var child = placement.Report!;
+                    if (PrintData.TableAliases(child).Length == 0) continue;
+                    json.WriteStartObject(scope);
+                    tables += WriteTables(child);
+                    json.WriteEndObject();
+                }
+            }
         }
         json.WriteEndObject();
         json.WriteEndObject();

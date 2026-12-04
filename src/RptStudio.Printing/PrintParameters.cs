@@ -17,7 +17,7 @@ internal static class PrintParameters
         var fields = report.Fields.OfType<ParameterField>().ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase);
         if (data.ValueKind == JsonValueKind.Object && data.TryGetProperty("parameters", out var parameters)) Read(parameters);
         if (edits.ValueKind != JsonValueKind.Undefined) Read(edits);
-        RewriteOptionalParameters(report, overrides, ranges);
+        RewriteOptionalParameters(report, overrides, ranges, recurseSubreports: false);
         if (ranges.Count == 0) return [];
         if (!string.IsNullOrWhiteSpace(report.GroupSelectionFormula))
             report.GroupSelectionFormula = Rewrite(report.GroupSelectionFormula, fields, ranges);
@@ -25,6 +25,28 @@ internal static class PrintParameters
             formula.FormulaText = Rewrite(formula.FormulaText, fields, ranges);
         foreach (var obj in report.Sections.SelectMany(s => s.Objects).Where(o => o.SuppressFormula != null))
             obj.SuppressFormula = Rewrite(obj.SuppressFormula!, fields, ranges);
+        for (int i = 0; i < report.Sections.Count; i++)
+        {
+            var section = report.Sections[i];
+            string? suppress = section.SuppressFormula != null ? Rewrite(section.SuppressFormula, fields, ranges) : null;
+            string? backColor = section.BackColorFormula != null ? Rewrite(section.BackColorFormula, fields, ranges) : null;
+            if (suppress == section.SuppressFormula && backColor == section.BackColorFormula) continue;
+            var replacement = new Section
+            {
+                Type = section.Type, GroupLevel = section.GroupLevel, HeightTwips = section.HeightTwips,
+                Suppress = section.Suppress, SuppressFormula = suppress, SuppressBlank = section.SuppressBlank,
+                NewPageBefore = section.NewPageBefore, NewPageBeforeFormula = section.NewPageBeforeFormula,
+                NewPageAfter = section.NewPageAfter, NewPageAfterFormula = section.NewPageAfterFormula,
+                NewPageAfterRecords = section.NewPageAfterRecords, NewPageAfterRecordsFormula = section.NewPageAfterRecordsFormula,
+                ResetPageNumber = section.ResetPageNumber, PrintAtBottomOfPage = section.PrintAtBottomOfPage,
+                Underlay = section.Underlay, KeepTogether = section.KeepTogether, RepeatGroupHeader = section.RepeatGroupHeader,
+                BackColor = section.BackColor, BackColorFormula = backColor
+            };
+            foreach (var obj in section.Objects) replacement.Objects.Add(obj);
+            report.Sections[i] = replacement;
+            foreach (var shape in report.Sections.SelectMany(s => s.Objects).OfType<ShapeObject>())
+                if (ReferenceEquals(shape.EndSection, section)) shape.EndSection = replacement;
+        }
         if (!string.IsNullOrWhiteSpace(report.RecordSelectionFormula))
             report.RecordSelectionFormula = Rewrite(report.RecordSelectionFormula, fields, ranges, name =>
             {
@@ -147,16 +169,42 @@ internal static class PrintParameters
         void Replace(ParseTreeNode n, string replacement) => changes.Add((n.Span.Location.Position, n.Span.Length, replacement));
     }
 
+    internal static void RewriteSubreportOptionalParameters(ReportDefinition report, RuntimeOverrides overrides,
+        IReadOnlySet<string> rangeNames)
+    {
+        var fields = report.Fields.OfType<ParameterField>().ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase);
+        bool ParentAnswered(string name) =>
+            rangeNames.Contains(name) || (overrides.Parameters.TryGetValue(name, out var value) && value != null) ||
+            (fields.TryGetValue(name, out var field) && !string.IsNullOrEmpty(field.DefaultValue));
+        foreach (var sub in report.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>().Where(s => s.Report != null))
+            RewriteChild(sub, ParentAnswered);
+    }
+
+    private static void RewriteChild(SubreportObject sub, Func<string, bool> parentAnswered)
+    {
+        var linked = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (child, source) in sub.Links)
+            linked[child.TrimStart('?')] = !source.StartsWith('?') || parentAnswered(source[1..]);
+        foreach (var (child, value) in sub.ParameterValueOverrides)
+            linked[child.TrimStart('?')] = value != null;
+        RewriteOptionalParameters(sub.Report!, new RuntimeOverrides(), new Dictionary<string, List<ParameterInterval>>(), linked, recurseSubreports: true);
+    }
+
     // Evaluate HasValue({?param}) against the actual parameter set and prune unreachable branches
     // referencing omitted optional parameters so RdlConverter does not wrap an entire filter in
     // IsNothing(Parameters!Optional.Value) OrElse (...) and bypass unrelated required predicates.
     internal static void RewriteOptionalParameters(ReportDefinition report, RuntimeOverrides overrides,
-        IReadOnlyDictionary<string, List<ParameterInterval>> ranges, IReadOnlyDictionary<string, bool>? linkedParameters = null)
+        IReadOnlyDictionary<string, List<ParameterInterval>> ranges, IReadOnlyDictionary<string, bool>? linkedParameters = null,
+        bool recurseSubreports = true)
     {
         var fields = report.Fields.OfType<ParameterField>().ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase);
         bool IsAnswered(string name)
         {
-            if (linkedParameters != null && linkedParameters.TryGetValue(name, out bool answered)) return answered;
+            if (linkedParameters != null)
+            {
+                if (linkedParameters.TryGetValue(name, out bool answered)) return answered;
+                return fields.TryGetValue(name, out var childField) && !string.IsNullOrEmpty(childField.DefaultValue);
+            }
             return ranges.ContainsKey(name) || (overrides.Parameters.TryGetValue(name, out var value) && value != null) ||
                 (fields.TryGetValue(name, out var field) && !string.IsNullOrEmpty(field.DefaultValue));
         }
@@ -169,15 +217,9 @@ internal static class PrintParameters
             formula.FormulaText = FoldOptional(formula.FormulaText, fields, IsAnswered);
         foreach (var obj in report.Sections.SelectMany(s => s.Objects).Where(o => o.SuppressFormula != null))
             obj.SuppressFormula = FoldOptional(obj.SuppressFormula!, fields, IsAnswered);
+        if (!recurseSubreports) return;
         foreach (var sub in report.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>().Where(s => s.Report != null))
-        {
-            var linked = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
-            foreach (var (child, source) in sub.Links)
-                linked[child.TrimStart('?')] = !source.StartsWith('?') || IsAnswered(source[1..]);
-            foreach (var (child, value) in sub.ParameterValueOverrides)
-                linked[child.TrimStart('?')] = value != null;
-            RewriteOptionalParameters(sub.Report!, overrides, ranges, linked);
-        }
+            RewriteChild(sub, IsAnswered);
     }
 
     internal static string FoldOptional(string formula, IReadOnlyDictionary<string, ParameterField> fields, Func<string, bool> isAnswered)
@@ -227,16 +269,28 @@ internal static class PrintParameters
             // Irony marks '(' and ')' as punctuation, so an inner expression span can stop before
             // its closing ')' if a child was parenthesized. Consume any unmatched trailing ')'.
             int depth = 0;
-            for (int i = start; i < end; i++)
+            char quote = '\0';
+            void Step(char ch, ref int index)
             {
-                if (current[i] == '(') depth++;
-                else if (current[i] == ')') depth--;
+                if (quote != '\0')
+                {
+                    if (ch == quote)
+                    {
+                        if (index + 1 < current.Length && current[index + 1] == quote) index++;
+                        else quote = '\0';
+                    }
+                    return;
+                }
+                if (ch is '"' or '\'') quote = ch;
+                else if (ch == '(') depth++;
+                else if (ch == ')') depth--;
             }
+            for (int i = start; i < end; i++) Step(current[i], ref i);
             while (depth > 0 && end < current.Length)
             {
-                if (current[end] == ')') depth--;
-                else if (current[end] == '(') depth++;
-                end++;
+                int i = end;
+                Step(current[i], ref i);
+                end = i + 1;
             }
             edits.Add((start, end - start, replacement));
         }

@@ -11,6 +11,7 @@ jobs:
     strategy:
       matrix:
         os: [ubuntu-latest, windows-latest]
+        shard: ['1/2', '2/2']
     timeout-minutes: 15
     defaults:
       run:
@@ -31,10 +32,14 @@ jobs:
       - run: npm run package
       - run: npm test
       - if: runner.os == 'Linux'
+        env:
+          RPTSTUDIO_DESKTOP_SHARD: ${{ matrix.shard }}
         run: xvfb-run -a npm run test:desktop
       - if: runner.os == 'Windows'
+        env:
+          RPTSTUDIO_DESKTOP_SHARD: ${{ matrix.shard }}
         run: npm run test:desktop
-      - if: runner.os == 'Linux'
+      - if: runner.os == 'Linux' && matrix.shard == '1/2'
         uses: actions/upload-artifact@v4
         with:
           name: RptStudio-VSCode

@@ -140,12 +140,7 @@ try
         ?? throw new InvalidDataException("Missing editor request.");
     return 0;
 }
-catch (Exception ex) when (args[0] is "print-report" or "print-with-ranges" or "print-sqlite" or "print-saved" or "print-page" && ex is not OutOfMemoryException)
-{
-    Console.Error.WriteLine(ex.Message);
-    return 1;
-}
-catch (Exception ex) when (ex is InvalidDataException or ArgumentException or IOException or JsonException or FormatException or UnauthorizedAccessException)
+catch (Exception ex) when (ex is not OutOfMemoryException)
 {
     Console.Error.WriteLine(ex.Message);
     return 1;

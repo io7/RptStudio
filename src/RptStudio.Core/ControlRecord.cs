@@ -255,8 +255,11 @@ internal sealed class ControlRecord
         if (shape.Move(payload, wrapper, shape.Right, end.BottomTwips, end.Section) is { } frame)
         {
             int next = wrapper.StreamOffset + 8 + wrapper.Data.Length;
+            if ((long)payload.Length - (next - wrapper.StreamOffset) + frame.Length > ContentsCodec.MaxPayloadSize)
+                throw new InvalidDataException("The edited drawing exceeds the report design size limit.");
             payload = [..payload.AsSpan(0, wrapper.StreamOffset), ..frame, ..payload.AsSpan(next)];
         }
+        TextRecord.ValidateFrames(payload);
         return ContentsCodec.Encode(payload, part.Envelope);
     }
 

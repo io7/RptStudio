@@ -38,16 +38,17 @@ internal sealed class SubreportCompanions
     internal static SubreportCompanions? Resolve(ReportDefinition source, bool scopedData = false)
     {
         var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        return scopedData || Collides(source, "Report", used) ? new(source) : null;
+        var seenReports = new HashSet<ReportDefinition>(ReferenceEqualityComparer.Instance);
+        return scopedData || Collides(source, "Report", used, seenReports) ? new(source) : null;
     }
 
-    private static bool Collides(ReportDefinition report, string parent, HashSet<string> used)
+    private static bool Collides(ReportDefinition report, string parent, HashSet<string> used, HashSet<ReportDefinition> seenReports)
     {
         foreach (var sub in report.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>())
         {
             if (sub.Report is null) continue;
             string stem = RdlConverter.SubreportRdlName(parent + "_", sub.SubreportName);
-            if (!used.Add(stem) || Collides(sub.Report, stem, used)) return true;
+            if (!used.Add(stem) || !seenReports.Add(sub.Report) || Collides(sub.Report, stem, used, seenReports)) return true;
         }
         return false;
     }
@@ -106,7 +107,14 @@ internal sealed class SubreportCompanions
         {
             ReportTitle = source.ReportTitle, Author = source.Author, ReportComments = source.ReportComments,
             CrVersion = source.CrVersion, Language = source.Language, Page = source.Page, PrinterName = source.PrinterName,
-            DataSources = source.DataSources, TableLinks = source.TableLinks, Fields = source.Fields,
+            DataSources = source.DataSources, TableLinks = source.TableLinks,
+            Fields = source.Fields.Select(f => f is Majorsilence.Crystal.Model.Fields.FormulaField ff
+                ? new Majorsilence.Crystal.Model.Fields.FormulaField
+                {
+                    Name = ff.Name, FormulaText = ff.FormulaText, Syntax = ff.Syntax,
+                    ResultType = ff.ResultType, DateOnly = ff.DateOnly, DefaultValuesForNulls = ff.DefaultValuesForNulls
+                }
+                : f).ToList(),
             Groups = source.Groups, SortFields = source.SortFields, Sections = source.Sections.Select(s => sections[s]).ToList(),
             RecordSelectionFormula = source.RecordSelectionFormula, GroupSelectionFormula = source.GroupSelectionFormula,
             ConvertDatabaseNulls = source.ConvertDatabaseNulls, ConvertOtherNulls = source.ConvertOtherNulls,

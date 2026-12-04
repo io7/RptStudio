@@ -103,7 +103,7 @@ public sealed record ParameterInterval(string? Lower, string? Upper, bool Includ
             {
                 "Number" => decimal.Parse(Lower, NumberStyles.Float, CultureInfo.InvariantCulture)
                     .CompareTo(decimal.Parse(Upper, NumberStyles.Float, CultureInfo.InvariantCulture)),
-                "String" => string.Compare(Lower.TrimEnd(' '), Upper.TrimEnd(' '), caseInsensitive, CultureInfo.CurrentCulture),
+                "String" => string.Compare(Lower.TrimEnd(' '), Upper.TrimEnd(' '), caseInsensitive, CultureInfo.InvariantCulture),
                 _ => string.CompareOrdinal(Lower, Upper)
             };
             if (order > 0) throw new ArgumentException($"The lower bound of '{field.Name}' exceeds its upper bound.");

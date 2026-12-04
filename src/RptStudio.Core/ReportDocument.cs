@@ -91,8 +91,8 @@ public sealed class ReportDocument
             if (LegacyArchive.Read(source) is { } legacy)
                 return new(bytes, null, new ReportLayout(0, []) { LegacyArchive = legacy });
             using var projection = RootStorage.Create(design, OpenMcdf.Version.V3, StorageModeFlags.LeaveOpen);
-            int total = 0, count = 0, schemaBudget = ContentsCodec.MaxPayloadSize;
-            part = ReportDefinitionPart.Read(source, projection, "", 0, bytes.Length, ref total, ref count, ref schemaBudget);
+            int total = 0, count = 0, schemaBudget = ContentsCodec.MaxPayloadSize, pictureBudget = 32 * 1024 * 1024;
+            part = ReportDefinitionPart.Read(source, projection, "", 0, bytes.Length, ref total, ref count, ref schemaBudget, ref pictureBudget);
         }
         catch (Exception ex) when (ex is FileFormatException or IOException or ArgumentException or InvalidOperationException or OverflowException)
         {
@@ -201,12 +201,25 @@ public sealed class ReportDocument
             if (!part.WritableSections.TryGetValue(control.Section, out var section))
                 throw new ArgumentException("The selected control is not in a writable section.");
             var design = section.Delete(part, control);
-            if (control.Embedding is not int slot) return WriteContents(part, design);
-            return WriteContents(part, storage =>
+            if (control.Embedding is int slot)
             {
-                NativePicture.RemoveUnused(storage, part, slot);
-                return design;
-            });
+                return WriteContents(part, storage =>
+                {
+                    NativePicture.RemoveUnused(storage, part, slot);
+                    return design;
+                });
+            }
+            if (control.Subdocument is int subSlot &&
+                part.Controls.Count(c => c.Subdocument == subSlot) == 1)
+            {
+                return WriteContents(part, storage =>
+                {
+                    string subName = FormattableString.Invariant($"Subdocument {subSlot}");
+                    if (storage.ContainsEntry(subName)) storage.Delete(subName);
+                    return design;
+                });
+            }
+            return WriteContents(part, design);
         }
         throw new ArgumentException("The selected control could not be found.");
     }

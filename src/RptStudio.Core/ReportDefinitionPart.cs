@@ -34,7 +34,7 @@ internal sealed class ReportDefinitionPart
 
     // Only design streams referenced by an actual placement enter the parser's working file.
     public static ReportDefinitionPart Read(Storage source, Storage projection, string scope, int depth,
-        int maxInput, ref int expanded, ref int parts, ref int schemaBudget)
+        int maxInput, ref int expanded, ref int parts, ref int schemaBudget, ref int pictureBudget)
     {
         if (++parts > 128) throw new InvalidDataException("The report contains too many embedded designs.");
         if (!source.TryOpenStream("Contents", out var contents)) throw new InvalidDataException("The file has no Crystal Reports Contents stream.");
@@ -64,7 +64,13 @@ internal sealed class ReportDefinitionPart
         foreach (int index in part.Controls.Select(c => c.Embedding).OfType<int>().Where(i => i >= 0).Distinct())
         {
             if (source.TryOpenStorage(FormattableString.Invariant($"Embedding {index}"), out var storage))
-                part.Pictures.Add(index, PictureResource.Read(storage, maxInput));
+            {
+                if (pictureBudget <= 0) throw new InvalidDataException("The combined embedded pictures exceed 32 MiB.");
+                var resource = PictureResource.Read(storage, Math.Min(maxInput, pictureBudget));
+                pictureBudget -= resource.DataUrl?.Length ?? 0;
+                if (pictureBudget < 0) throw new InvalidDataException("The combined embedded pictures exceed 32 MiB.");
+                part.Pictures.Add(index, resource);
+            }
         }
         if (depth >= 3) return part;
         foreach (int index in part.Controls.Select(c => c.Subdocument).OfType<int>().Where(i => i >= 0).Distinct())
@@ -78,7 +84,7 @@ internal sealed class ReportDefinitionPart
                 childContents.ReadExactly(header);
                 if (!ContentsCodec.SupportsHeader(header)) continue;
             }
-            part.Children[index] = Read(child, projection.CreateStorage(name), scope + "/" + index, depth + 1, maxInput, ref expanded, ref parts, ref schemaBudget);
+            part.Children[index] = Read(child, projection.CreateStorage(name), scope + "/" + index, depth + 1, maxInput, ref expanded, ref parts, ref schemaBudget, ref pictureBudget);
         }
         return part;
     }
@@ -149,7 +155,9 @@ internal sealed class ReportDefinitionPart
         }
         updated.Write(bytes, cursor, bytes.Length - cursor);
         if (updated.Length > ContentsCodec.MaxPayloadSize) throw new InvalidDataException("The edited report exceeds the supported layout size.");
-        return ContentsCodec.Encode(updated.ToArray(), Envelope);
+        byte[] finalPayload = updated.ToArray();
+        TextRecord.ValidateFrames(finalPayload);
+        return ContentsCodec.Encode(finalPayload, Envelope);
     }
 
     public void StoreChanges(Storage storage, DesignChanges edits)
