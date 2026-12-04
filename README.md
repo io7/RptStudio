@@ -63,7 +63,7 @@ To print with local data, expand **Preview data**. Paste a JSON array of main-re
 }
 ```
 
-The preview starts with empty data. It uses the supplied rows offline. Charts, cross-tabs, zero-row headers and print-time formulas can differ from SAP output. Pre-Unicode archives currently support inspection and byte-preserving Save As.
+The preview starts with empty data. It uses the supplied rows offline. Charts, cross-tabs, zero-row headers and print-time formulas can differ from SAP output. Pre-Unicode archives support inspection and byte-preserving Save As.
 
 To try a formula group, open [TransitTime.rpt](tests/fixtures/meridian/TransitTime.rpt) and apply its [shipment rows](tests/fixtures/meridian/TransitShipments.json). The report calculates transit days from pickup and delivery times. The two-day group contains two shipments with a total freight cost of 15.00. The five-day group contains one with a cost of 13.00. Select the group header in the report outline and choose **Descending**. Print preview shows the five-day group first. Save the report and open it in the other editor to see the same order.
 
@@ -119,7 +119,7 @@ Each save starts from the original file and rewrites only the design streams wit
 
 Both desktop editors check that the document on disk still matches the version they opened. If another editor saves first, use **Save As** to keep your changes in a separate report. If the engine rejects a property, the editor keeps the pending changes so you can correct or undo that edit and save again.
 
-Pre-Unicode MFC archives, including the tested Crystal Reports 8.5 format, open in a read-only view that lists their declared control classes. Save As preserves the original bytes. Rendering the legacy sections and converting them to a newer format remain open work.
+Pre-Unicode MFC archives open for read-only inspection. Both editors list the declared control classes. In supported Crystal Reports 8.5 archives, the report sheet also lists qualified database fields and their types. Expand a formula to read its stored source. Save As preserves the original bytes. Rendering legacy sections and converting them to a newer format remain open work.
 
 ## Use the .NET library
 

@@ -205,6 +205,29 @@ internal sealed class TemplateGroupSummary
 internal sealed class TemplateArchive
 {
     [DataMember] public string[] DeclaredControls { get; set; } = Array.Empty<string>();
+    [DataMember] public TemplateLegacyFields? Fields { get; set; }
+}
+
+[DataContract]
+internal sealed class TemplateLegacyFields
+{
+    [DataMember] public TemplateLegacyDatabaseField[] Database { get; set; } = Array.Empty<TemplateLegacyDatabaseField>();
+    [DataMember] public TemplateLegacyFormula[]? Formulas { get; set; }
+}
+
+[DataContract]
+internal sealed class TemplateLegacyDatabaseField
+{
+    [DataMember] public string Source { get; set; } = "";
+    [DataMember] public string Type { get; set; } = "";
+}
+
+[DataContract]
+internal sealed class TemplateLegacyFormula
+{
+    [DataMember] public string Name { get; set; } = "";
+    [DataMember] public string Type { get; set; } = "";
+    [DataMember] public string Text { get; set; } = "";
 }
 
 [DataContract]

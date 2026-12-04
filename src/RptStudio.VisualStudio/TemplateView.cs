@@ -216,8 +216,9 @@ internal sealed partial class TemplateView : UserControl
             paper.Children.Add(new TextBlock { Text = "This pre-Unicode archive opens for inspection. Saving a copy preserves its original format.",
                 TextWrapping = TextWrapping.Wrap, Margin = new Thickness(8) });
             foreach (string name in archive.DeclaredControls) tree.Items.Add(name);
+            if (archive.Fields is { } fields) ShowLegacyFields(fields);
             Select(null);
-            description.Text = "The outline lists control classes declared by the archive. Editing and upgrading this layout are unavailable.";
+            description.Text = "The outline lists the control classes declared in this archive.";
             return;
         }
         paper.Width = Math.Min(4800, Math.Max(240, layout.WidthTwips / 15d));
