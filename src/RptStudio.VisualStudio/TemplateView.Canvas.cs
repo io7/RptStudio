@@ -20,6 +20,7 @@ internal sealed partial class TemplateView
     private readonly Expander properties = new() { Header = "_Properties", IsExpanded = true };
     private readonly ContextMenu objectMenu = new();
     private readonly ToolBar toolbar = new();
+    private readonly WrapPanel placementOptions = new() { Margin = new Thickness(4, 0, 4, 0) };
     private readonly RadioButton selectTool = new() { Content = "_Select" };
     private readonly RadioButton subreportTool = new() { Content = "S_ubreport" };
     private readonly RadioButton fieldTool = new() { Content = "_Field" };
@@ -109,7 +110,7 @@ internal sealed partial class TemplateView
         }
         AutomationProperties.SetName(fieldPicker, "Field source");
         AutomationProperties.SetAutomationId(fieldPicker, "RptStudioFieldPicker");
-        toolbar.Items.Add(fieldPicker);
+        placementOptions.Children.Add(fieldPicker);
         selectTool.IsChecked = true;
     }
 
@@ -178,7 +179,8 @@ internal sealed partial class TemplateView
                 selectTool.IsChecked = true;
                 e.Handled = true;
             }
-            else if (e.Key == Key.Enter && insertKind != null && (tree.IsKeyboardFocusWithin || toolbar.IsKeyboardFocusWithin || paper.IsKeyboardFocused))
+            else if (e.Key == Key.Enter && insertKind != null &&
+                (tree.IsKeyboardFocusWithin || toolbar.IsKeyboardFocusWithin || placementOptions.IsKeyboardFocusWithin || paper.IsKeyboardFocused))
             {
                 var node = tree.SelectedItem as TreeViewItem;
                 while (node?.Tag is TemplateObject) node = ItemsControl.ItemsControlFromItemContainer(node) as TreeViewItem;

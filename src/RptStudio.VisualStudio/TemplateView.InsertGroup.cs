@@ -90,6 +90,7 @@ internal sealed partial class TemplateView
         bool canPlace = layout.Sections.Any(s => s.CanInsert);
         bool canGroup = layout.GroupFields is { Length: > 0 };
         toolbar.IsEnabled = !readOnly && !showingPreview && (canPlace || canGroup);
+        placementOptions.IsEnabled = toolbar.IsEnabled;
         foreach (var button in toolbar.Items.OfType<RadioButton>())
             button.IsEnabled = button == selectTool || (canPlace && (button != fieldTool || layout.DatabaseFields.Length > 0 || layout.ReportFields is { Length: > 0 }));
         bool main = documents.SelectedItem is TemplateSubreport { Id.Length: 0 };
