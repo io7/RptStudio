@@ -137,12 +137,12 @@ public static class RptCanvasMouse {
         }
         $null = FormatControl 'RptStudioFormatEditor'
         $grow = (FormatControl 'RptStudioFormatValue_CanGrow').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
-        $limit = FormatControl 'RptStudioFormatValue_MaxLines'
+        $lineLimitControl = FormatControl 'RptStudioFormatValue_MaxLines'
         if ($grow.Current.ToggleState -eq 'On') { $grow.Toggle() }
-        Wait-For { !$limit.Current.IsEnabled } 'disabled line limit for fixed text' | Out-Null
+        Wait-For { !$lineLimitControl.Current.IsEnabled } 'disabled line limit for fixed text' | Out-Null
         $grow.Toggle()
-        Wait-For { $limit.Current.IsEnabled } 'enabled line limit for growing text' | Out-Null
-        $limit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('2')
+        Wait-For { $lineLimitControl.Current.IsEnabled } 'enabled line limit for growing text' | Out-Null
+        $lineLimitControl.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('2')
         InvokeFormat 'RptStudioFormatCondition_Suppress'
         (FormatControl 'RptStudioPropertyFormulaText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('False')
         InvokeFormat 'RptStudioPropertyFormulaOK'
