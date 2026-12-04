@@ -175,7 +175,7 @@ EndGlobal
     $ide.SuppressUI = $true
     Wait-For { $ide.MainWindow.Visible = $true; return $true } 'visible Visual Studio window' | Out-Null
     if ($solution) { Wait-For { $ide.Solution.FullName -eq $solution } 'report solution' | Out-Null }
-    function Open-Report([string]$path, [switch]$designer) {
+    function Open-Report([string]$path, [switch]$designer, [switch]$canvasOnly) {
         # DTE can reject OpenFile or Activate while the shell is busy.
         # Reopening the same path selects its existing document window.
         Wait-For {
@@ -187,8 +187,12 @@ EndGlobal
             $tab.Activate()
             return $ide.ActiveDocument.FullName -eq $path
         } "open report $path" | Out-Null
+        if (!$canvasOnly) {
+            $tools = (Editor-Control 'RptStudioShowReportTools').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+            if ($tools.Current.ToggleState -eq [Windows.Automation.ToggleState]::Off) { $tools.Toggle() }
+        }
     }
-    Open-Report $anchor
+    Open-Report $anchor -CanvasOnly
     $condition = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::AutomationIdProperty), 'RptStudioLabelText'
     function Find-EditorControls($query) {
         $process.Refresh()
@@ -285,6 +289,8 @@ EndGlobal
     . "$PSScriptRoot/Test-ImportSubreport.ps1"
     Test-ImportSubreport "$root/src/RptStudio.Core/BlankReport.rpt" "$root/samples/ReportCustomer.rpt"
     . "$PSScriptRoot/Test-Canvas.ps1"
+    . "$PSScriptRoot/Test-PropertyBrowser.ps1"
+    Test-PropertyBrowser "$root/tests/fixtures/ComponentGallery.rpt"
     Assert-PersistedHeading $report 'Customers List'
     Open-Report $report
     $label = Wait-For { Find-Label 'Customers List' } 'RptStudio heading'
@@ -494,7 +500,7 @@ EndGlobal
     if ($condition) {
         $field = Find-Label
         if ($field) { Write-Host "Visible label: $($field.Current.Value)" }
-        foreach ($id in 'RptStudioSelection','RptStudioProperties') {
+        foreach ($id in 'RptStudioSelection','RptStudioReportTools') {
             $q = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::AutomationIdProperty), $id
             foreach ($e in Find-EditorControls $q) { Write-Host "$id '$($e.Current.Name)' at $($e.Current.BoundingRectangle)" }
         }

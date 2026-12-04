@@ -72,6 +72,35 @@ async function testPlaceDatabasePicture({page,openFile,closeFile,saveFile,histor
   assert.deepEqual([pictures[0].name,pictures[0].bounds.left,pictures[0].bounds.top,pictures[0].bounds.width,pictures[0].bounds.height],
     ['image1',120,0,495,300]);
   await verifyCatalogPictures(view,page,workspace,'Rebound catalog.pdf',[[green,red],[]]);
+
+  const openFormat = async () => {
+    await view.locator('#sheet').getByRole('button',{name:'Select image1',exact:true}).click({button:'right'});
+    await view.getByRole('menuitem',{name:'Format Graphic…',exact:true}).click();
+    return view.getByRole('dialog',{name:'Format Editor',exact:true});
+  };
+  let sheet = await openFormat();
+  await sheet.getByRole('button',{name:'Add Suppress formula'}).click();
+  const formula = view.getByRole('dialog',{name:'Suppress formula'});
+  await formula.getByRole('textbox').fill('{product.name} = "Fir Desk"');
+  await formula.getByRole('button',{name:'OK',exact:true}).click();
+  await sheet.getByRole('tab',{name:'Picture',exact:true}).click();
+  const scale = sheet.getByLabel('Scale width (%)',{exact:true});
+  const width = sheet.getByLabel('Width (twips)',{exact:true});
+  assert.equal(await scale.inputValue(),'825');
+  await width.fill('600');
+  assert.equal(await scale.inputValue(),'1000');
+  await scale.fill('1100.1');
+  assert.equal(await width.inputValue(),'660');
+  await sheet.getByRole('button',{name:'OK',exact:true}).click();
+  await saveFile(rebound);
+  await closeFile(rebound);
+  view = await openFile(rebound);
+  sheet = await openFormat();
+  await sheet.getByRole('tab',{name:'Picture',exact:true}).click();
+  assert.equal(await sheet.getByLabel('Scale width (%)',{exact:true}).inputValue(),'1100.1');
+  await sheet.getByRole('button',{name:'Cancel'}).click();
+  await verifyCatalogPictures(view,page,workspace,'Formatted supplier logo.pdf',[[red],[]]);
+  console.log('Installed VS Code saved a precise picture scale and printed only the second supplier logo.');
   await closeFile(rebound);
   console.log('Installed VS Code rebound the original product picture, undid and redid it, reopened it and exported both supplier logos.');
 }

@@ -16,6 +16,7 @@ internal sealed class ControlRecord
         }
     }
 
+    public int FormatIndex { get; init; }
     public required int Section { get; init; }
     public int BindingTailAt { get; private set; } = -1;
     public required string Id { get; init; }
@@ -137,7 +138,7 @@ internal sealed class ControlRecord
             }
             var record = new ControlRecord
             {
-                Section = sectionIndex, Id = id, Name = info.ReadMutf8String(16, out _) ?? "", Kind = kind,
+                FormatIndex = result.Count, Section = sectionIndex, Id = id, Name = info.ReadMutf8String(16, out _) ?? "", Kind = kind,
                 Bounds = new(BinaryPrimitives.ReadUInt16BigEndian(place.Data), BinaryPrimitives.ReadUInt16BigEndian(place.Data.AsSpan(2)),
                     Math.Abs(width), Math.Abs(height)), signedWidth = width, signedHeight = height,
                 header = header, placement = new(place.StreamOffset + 8, 190), Start = i, End = end,

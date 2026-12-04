@@ -105,15 +105,7 @@ internal sealed class ReportDefinitionPart
         {
             var wrapper = Records[control.Start];
             if (box.Width != control.Bounds.Width || box.Height != control.Bounds.Height)
-            {
-                var natural = control.DatabasePicture is { Width: > 0, Height: > 0 } blob ? (blob.Width, blob.Height, 1440, 1440)
-                    : control.Embedding is int index ? Pictures.GetValueOrDefault(index)?.Size : null;
-                if (natural.HasValue)
-                {
-                    int scale = Records.FindIndex(control.Start + 1, control.End - control.Start - 1, r => r.Tag == 9);
-                    if (scale >= 0) PictureResource.Resize(bytes, Records[scale], control.Bounds, box, natural.Value);
-                }
-            }
+                NativePictureFormat.Read(this, control)?.Resize(bytes, control.Bounds, box);
             if (control.SetBounds(bytes, wrapper, box) is { } resized)
                 replacements.Add(wrapper.StreamOffset, (wrapper.StreamOffset + 8 + wrapper.Data.Length, output => output.Write(resized)));
         }

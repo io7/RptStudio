@@ -54,7 +54,9 @@ internal sealed partial class TemplateView : UserControl
         Func<string, string, Task<string>> checkFormat, Action<TemplateInsertion> insertControl, Action<TemplateNewGroup> insertGroup,
         Action<TemplateGroupSummary> insertSummary, Action<string> deleteControl, Action<TemplateDestination> setDestination,
         Action<TemplateSubreportLinkChange> setSubreportLink, Action<TemplatePictureBinding> setPictureBinding,
-        Func<TemplateScript, Task<string>> checkScript, Func<TemplateScript, bool> applyScript, RenderPreview print, Func<string> reportPath)
+        Func<TemplateScript, Task<string>> checkScript, Func<TemplateScript, bool> applyScript,
+        Func<TemplateFormatTarget, Task<TemplatePropertySheet>> inspectFormat, Func<TemplateObjectFormat, Task<string>> validateObjectFormat,
+        Func<TemplateObjectFormat, bool> setObjectFormat, RenderPreview print, Func<string> reportPath)
     {
         this.previewGrid = previewGrid;
         this.previewRow = previewRow;
@@ -69,6 +71,9 @@ internal sealed partial class TemplateView : UserControl
         this.setDestination = setDestination;
         this.setSubreportLink = setSubreportLink;
         this.setPictureBinding = setPictureBinding;
+        this.inspectFormat = inspectFormat;
+        this.validateObjectFormat = validateObjectFormat;
+        this.setObjectFormat = setObjectFormat;
         ThemedDialogStyleLoader.SetUseDefaultThemedDialogStyles(this, true);
         SetResourceReference(BackgroundProperty, EnvironmentColors.ToolWindowBackgroundBrushKey);
         SetResourceReference(ForegroundProperty, EnvironmentColors.ToolWindowTextBrushKey);
@@ -94,6 +99,7 @@ internal sealed partial class TemplateView : UserControl
         {
             var preview = new PrintPreviewView(print, reportPath(), ClosePrintPreview);
             Content = preview;
+            PropertySelectionChanged?.Invoke();
             preview.Open();
         };
         DockPanel.SetDock(printButton, Dock.Bottom);
@@ -102,6 +108,12 @@ internal sealed partial class TemplateView : UserControl
         scriptsButton.Click += (_, _) => OpenWorkshop(checkScript, applyScript);
         DockPanel.SetDock(scriptsButton, Dock.Bottom);
         outline.Children.Add(scriptsButton);
+        AutomationProperties.SetAutomationId(toolsToggle, "RptStudioShowReportTools");
+        toolsToggle.ToolTip = "Open report-specific tools for groups, drawings, subreport links and data previews";
+        toolsToggle.Checked += (_, _) => reportTools.Visibility = Visibility.Visible;
+        toolsToggle.Unchecked += (_, _) => reportTools.Visibility = Visibility.Collapsed;
+        DockPanel.SetDock(toolsToggle, Dock.Bottom);
+        outline.Children.Add(toolsToggle);
         tree.BorderThickness = new Thickness(0);
         AutomationProperties.SetName(tree, "Report outline");
         tree.SelectedItemChanged += (_, e) =>
@@ -145,14 +157,20 @@ internal sealed partial class TemplateView : UserControl
         label.TextChanged += (_, _) => ChangeText();
         inspector.Children.Add(label);
         BuildInspector(inspector);
-        var inspectorScroll = new ScrollViewer { Content = inspectorArea, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-        designer.SizeChanged += (_, _) => inspectorScroll.MaxHeight = Math.Max(60, designer.ActualHeight * .45);
-        properties.Content = inspectorScroll;
-        properties.IsExpanded = true;
-        AutomationProperties.SetAutomationId(properties, "RptStudioProperties");
-        DockPanel.SetDock(properties, Dock.Bottom);
-        designer.Children.Add(properties);
+        reportTools.Content = inspectorArea;
+        reportTools.AddHandler(TextBox.TextChangedEvent, new TextChangedEventHandler((_, _) =>
+        {
+            if (!updating) PropertySelectionChanged?.Invoke();
+        }));
+        reportTools.AddHandler(System.Windows.Controls.Primitives.ButtonBase.ClickEvent, new RoutedEventHandler((_, _) => PropertySelectionChanged?.Invoke()));
+        reportTools.AddHandler(System.Windows.Controls.Primitives.Selector.SelectionChangedEvent, new SelectionChangedEventHandler((_, _) =>
+        {
+            if (!updating) PropertySelectionChanged?.Invoke();
+        }));
+        AutomationProperties.SetName(reportTools, "Report tools");
+        AutomationProperties.SetAutomationId(reportTools, "RptStudioReportTools");
+        DockPanel.SetDock(reportTools, Dock.Right);
+        designer.Children.Add(reportTools);
         rowPanel = BuildRowPreview();
         DockPanel.SetDock(rowPanel, Dock.Top);
         designer.Children.Add(rowPanel);
@@ -187,6 +205,7 @@ internal sealed partial class TemplateView : UserControl
         if (Content is not PrintPreviewView preview) return;
         preview.Close();
         Content = designSurface;
+        PropertySelectionChanged?.Invoke();
         printButton.Focus();
     }
 
@@ -246,7 +265,12 @@ internal sealed partial class TemplateView : UserControl
             paper.Children.Add(new TextBlock { Text = "Legacy Crystal report", FontSize = 22, Margin = new Thickness(8) });
             paper.Children.Add(new TextBlock { Text = "This pre-Unicode archive opens for inspection. Saving a copy preserves its original format.",
                 TextWrapping = TextWrapping.Wrap, Margin = new Thickness(8) });
-            foreach (string name in archive.DeclaredControls) tree.Items.Add(name);
+            foreach (string name in archive.DeclaredControls)
+            {
+                var declaration = new TreeViewItem { Header = name, Tag = name, ContextMenu = objectMenu };
+                AutomationProperties.SetAutomationId(declaration, "RptStudioClass" + name);
+                tree.Items.Add(declaration);
+            }
             if (archive.Fields is { } fields) ShowLegacyFields(fields);
             Select(null);
             description.Text = "The outline lists the control classes declared in this archive.";
@@ -260,12 +284,12 @@ internal sealed partial class TemplateView : UserControl
         {
             var section = layout.Sections[i];
             bool hidden = row?.Sections[i].Hidden == true;
-            nodes[i] = new TreeViewItem { Header = section.Name, IsExpanded = true, Tag = i };
+            nodes[i] = new TreeViewItem { Header = section.Name, IsExpanded = true, Tag = i, ContextMenu = objectMenu };
             if (!string.IsNullOrEmpty(section.Id)) AutomationProperties.SetAutomationId(nodes[i], "RptStudioSection" + section.Id);
             tree.Items.Add(nodes[i]);
             paper.Children.Add(new TextBlock
             {
-                Text = section.Name + (section.Suppressed ? " (suppressed)" : ""),
+                Text = section.Name + (section.Suppressed ? " (suppressed)" : ""), Tag = i, ContextMenu = objectMenu,
                 Background = Brushes.AliceBlue, Foreground = Brushes.DarkSlateGray,
                 Padding = new Thickness(6, 2, 0, 2), FontSize = 11, Visibility = hidden ? Visibility.Collapsed : Visibility.Visible
             });
@@ -276,7 +300,7 @@ internal sealed partial class TemplateView : UserControl
                 height = Math.Max(height, box.Top + (obj.Stroke?.EndSection > i ? 0d : box.Height));
             }
             string? bandColor = row?.Sections[i].Background ?? section.BackColor;
-            bands[i] = new SectionCanvas(this) { ClipToBounds = true, Background = ColorBrush(bandColor) ?? Brushes.Transparent, Tag = i,
+            bands[i] = new SectionCanvas(this) { ContextMenu = objectMenu, ClipToBounds = true, Background = ColorBrush(bandColor) ?? Brushes.Transparent, Tag = i,
                 Height = Math.Max(14, Math.Min(6000, height / 15d)) };
             AutomationProperties.SetName(bands[i], section.Name);
             AutomationProperties.SetAutomationId(bands[i], "RptStudioBand" + i.ToString(CultureInfo.InvariantCulture));
@@ -371,6 +395,18 @@ internal sealed partial class TemplateView : UserControl
             if (font.Strikeout) decorations.Add(TextDecorations.Strikethrough);
             text.TextDecorations = decorations;
         }
+        string? FormatValue(string key) => row?.Styles != null && row.Styles.TryGetValue(key, out var v) ? v : null;
+        if (double.TryParse(FormatValue("FontSize"), NumberStyles.Float, CultureInfo.InvariantCulture, out double points)) text.FontSize=points*96d/72;
+        if (FormatValue("FontName") is string familyName && InstalledFonts.TryGetValue(familyName,out var rowFace)) text.FontFamily=rowFace;
+        if (FormatValue("Alignment") is string alignment && Enum.TryParse<TextAlignment>(alignment,out var a)) text.TextAlignment=a;
+        if (FormatValue("VerticalAlignment") is string vertical) text.VerticalAlignment=vertical=="Bottom" ? VerticalAlignment.Bottom : vertical=="Middle" ? VerticalAlignment.Center : VerticalAlignment.Top;
+        if (FormatValue("Underline") != null || FormatValue("Strikeout") != null)
+        {
+            var lines=new TextDecorationCollection();
+            if (FormatValue("Underline") is string u ? u=="true" : font?.Underline??obj.Underline) lines.Add(TextDecorations.Underline);
+            if (FormatValue("Strikeout") is string st ? st=="true" : font?.Strikeout==true) lines.Add(TextDecorations.Strikethrough);
+            text.TextDecorations=lines;
+        }
         var box = Bounds(obj);
         var frame = new ControlFrame(this, obj)
         {
@@ -445,12 +481,12 @@ internal sealed partial class TemplateView : UserControl
         double pen = pattern == 2 ? thickness / 3 : thickness;
         for (int i = first; i <= last; i++)
         {
-            void AddMark(System.Windows.Shapes.Shape mark, double x, double y)
+            void AddMark(System.Windows.Shapes.Shape mark, double x, double y, bool hitTarget = false)
             {
-                mark.Stroke = pattern == 0 ? null : brush;
-                mark.StrokeThickness = pen;
-                if (pattern == 3) mark.StrokeDashArray = new DoubleCollection { 4, 2 };
-                if (pattern == 4) mark.StrokeDashArray = new DoubleCollection { 1, 2 };
+                mark.Stroke = hitTarget ? Brushes.Transparent : pattern == 0 ? null : brush;
+                mark.StrokeThickness = hitTarget ? Math.Max(7, thickness) : pen;
+                if (!hitTarget && pattern == 3) mark.StrokeDashArray = new DoubleCollection { 4, 2 };
+                if (!hitTarget && pattern == 4) mark.StrokeDashArray = new DoubleCollection { 1, 2 };
                 mark.RenderTransform = frame.RenderTransform;
                 WireObject(mark, obj);
                 Canvas.SetLeft(mark, box.Left / 15d + x); Canvas.SetTop(mark, top - starts[i] + y);
@@ -468,6 +504,7 @@ internal sealed partial class TemplateView : UserControl
                 double length = Math.Max(1, Math.Sqrt(width * width + height * height));
                 double dx = pattern == 2 ? (stroke.Rising ? height : -height) * pen / length : 0;
                 double dy = pattern == 2 ? width * pen / length : 0;
+                if (!showingPreview) AddMark(Line(), 0, 0, hitTarget:true);
                 AddMark(Line(), dx, dy);
                 if (pattern == 2) AddMark(Line(), -dx, -dy);
             }
@@ -516,6 +553,8 @@ internal sealed partial class TemplateView : UserControl
             frame.BorderBrush = Brushes.RoyalBlue;
             frame.BorderThickness = new Thickness(1);
         }
+        formatObjectButton.Content = FormatCommand + "…";
+        PropertySelectionChanged?.Invoke();
     }
 
     private void ChangeText()
@@ -540,5 +579,5 @@ internal sealed partial class TemplateView : UserControl
         Select(selected, selectedGroup, selectedSection);
     }
 
-    public void ShowError(string message) { description.Text = message; properties.IsExpanded = true; }
+    public void ShowError(string message) { description.Text = message; toolsToggle.IsChecked = true; }
 }

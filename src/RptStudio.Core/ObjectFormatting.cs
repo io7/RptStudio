@@ -1,0 +1,176 @@
+using System.Globalization;
+using static RptStudio.Core.FormatProperties;
+using static RptStudio.Core.NativeControlWriter;
+
+namespace RptStudio.Core;
+
+internal sealed class ObjectFormatting
+{
+    internal sealed record Entry(PropertySpec Spec, Block Block, FormatProperty Property, NativeFormula? Stored);
+    internal ControlRecord Control { get; }
+    internal List<Entry> Entries { get; } = [];
+    internal ObjectFormatting(ReportDefinitionPart part, int index)
+    {
+        Control = part.Controls.ElementAtOrDefault(index) ?? throw new ArgumentException("Select an object in this report.");
+        var control = Control;
+        bool text = control.Kind is "Text" or "Field" or "Field heading";
+        byte? type = part.DatabaseFields.FindDeclared(control.Reference)?.NativeType?.Type;
+        if (control.Reference?.StartsWith('@') == true)
+            type = part.Formulas.OfType<NativeFormula>().FirstOrDefault(f => f.Purpose == 0 && f.Name.Equals(control.Reference[1..], StringComparison.OrdinalIgnoreCase))?.ResultCode;
+        if (type == null && control.Reference != null)
+            type = part.ReportFields.LinkSources.FirstOrDefault(f => f.Source.Equals(control.Reference, StringComparison.OrdinalIgnoreCase))?.Type;
+        var records = part.Records.Skip(control.Start + 1).Take(control.End - control.Start - 1)
+            .TakeWhile(r => r.Tag is not (159 or 161 or 163 or 165 or 167 or 170 or 172 or 175 or 177 or 180 or 182 or 185))
+            .ToLookup(r => r.Tag);
+        var blocks = Specs.Select(s => s.Tag).Distinct().ToDictionary(tag => tag, tag =>
+        {
+            var group = records[tag].ToArray();
+            // A scalar field stores Currency first and Number second. Several text runs have independent fonts.
+            var r = tag == 249 && group.Length == 2 ? group[type == 7 ? 0 : 1] : group.Length == 1 ? group[0] : null;
+            if (r != null) return Block.Read(part, r);
+            if (group.Length == 0 && tag is 253 or 237 && NativePictureFormat.InsertAt(part, control, tag) is int at)
+                return Block.Read(NativeControlWriter.PictureFormatTemplate(tag), at, 0);
+            return null;
+        });
+        bool canCreate = ReportScripts.Pool(part) is { Count: < short.MaxValue };
+        foreach (var spec in Specs)
+        {
+            if (blocks[spec.Tag] is not { } block) continue;
+            if (spec.Tag == 251 && type != 11 || spec.Tag == 249 && type is not <= 7 ||
+                spec.Tag == 239 && type != 8 || spec.Tag == 243 && type is not (9 or 15) ||
+                spec.Tag == 247 && type is not (10 or 15) || spec.Tag == 245 && type != 15 ||
+                spec.Key == "DisplayString" && control.Kind != "Field" ||
+                !text && spec.Key is ("Alignment" or "VerticalAlignment" or "Rotation" or "CanGrow")) continue;
+            var cell = block.Cells.ElementAtOrDefault(spec.Field);
+            string? value = cell?.Value;
+            if (spec.Tag == 257 && spec.Field < 0 && control.UniformFont is { } font) value = FontValue(font, spec.Key);
+            if (spec.Input is "boolean" or "inverse" && cell != null)
+                value = (spec.Input == "inverse" ? value == "0" : value != "0") ? "true" : "false";
+            bool hasSlot = (uint)spec.Slot < (uint)block.Slots.Count;
+            var slot = hasSlot ? block.Slots[spec.Slot] : default;
+            NativeFormula? stored = hasSlot && slot.Ordinal >= 0 && slot.Pool == 1 ? part.Formulas.ElementAtOrDefault(slot.Ordinal) : null;
+            if (stored != null && (stored.Purpose != 6 || !stored.Name.Equals(slot.Name, StringComparison.OrdinalIgnoreCase))) stored = null;
+            bool canFormula = hasSlot && (stored != null || canCreate && slot.Name.Length == 0 && slot.Ordinal == -1);
+            if (value == null && !canFormula) continue;
+            Entries.Add(new(spec, block, new(spec.Key, spec.Tab == "Field" ? FieldTab(type) : spec.Tab, spec.Label, value,
+                spec.Options != null ? "choice" : spec.Input == "inverse" ? "boolean" : spec.Input, spec.Choices,
+                canFormula ? spec.Result : null, stored?.Text, stored == null ? null : stored.Basic ? "Basic" : "Crystal"), stored));
+        }
+    }
+
+    private static string FieldTab(byte? type) => type switch
+    {
+        <= 7 => "Number",
+        8 => "Boolean",
+        9 => "Date",
+        10 => "Time",
+        15 => "Date and time",
+        _ => "Paragraph"
+    };
+
+    internal Entry Get(string key) => Entries.FirstOrDefault(e => e.Spec.Key == key) ??
+        throw new ArgumentException("This property is unavailable on the selected object.");
+
+    private static string? FontValue(ReportFont font, string key) => key switch
+    {
+        "FontName" => font.Family,
+        "FontSize" => font.Size.ToString(CultureInfo.InvariantCulture),
+        "FontStyle" => ((font.Bold ? 1 : 0) + (font.Italic ? 2 : 0)).ToString(CultureInfo.InvariantCulture),
+        "Underline" => font.Underline ? "true" : "false",
+        "Strikeout" => font.Strikeout ? "true" : "false",
+        _ => null
+    };
+
+    internal static ReportFont ChangeFont(ReportFont font, string key, string value) => key switch
+    {
+        "FontName" => font with { Family = value },
+        "FontSize" when double.TryParse(value, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var size) => font with { Size = size },
+        "FontStyle" => font with { Bold = value is "1" or "3", Italic = value is "2" or "3" },
+        "Underline" => font with { Underline = value == "true" },
+        "Strikeout" => font with { Strikeout = value == "true" },
+        _ => throw new ArgumentException("Enter a valid font setting.")
+    };
+}
+
+public sealed partial class ReportDocument
+{
+    public byte[] SetObjectFormat(ObjectFormatChange change)
+    {
+        if (change.Target.Group != null) return SetGroupProperties(change);
+        if (change.Target.Index < 0 || change.Target.Section != null || change.Target.Placement != null || change.Target.Declaration != null)
+            throw new ArgumentException("This item is available for inspection only.");
+        if (change.Properties.Count > FormatProperties.Specs.Length + ObjectPropertySheet.EditableKeys.Count || change.Properties.Select(p => p.Key).Distinct().Count() != change.Properties.Count)
+            throw new ArgumentException("Specify each format property once.");
+        // Build the transaction entirely in memory. New declarations can shift the following records;
+        // resolve the selected placement by its stable ordinal after each structural change.
+        var objectEdits = change.Properties.Where(p => ObjectPropertySheet.EditableKeys.Contains(p.Key)).ToArray();
+        var current = objectEdits.Length == 0 ? this : ApplyPlacementProperties(change.Target, objectEdits);
+        foreach (var edit in change.Properties.Where(p => !ObjectPropertySheet.EditableKeys.Contains(p.Key)))
+        {
+            if (edit.Value != null) current = current.ChangeFormat(change.Target, edit, formula: false);
+            if (edit.Formula != null) current = current.ChangeFormat(change.Target, edit, formula: true);
+        }
+        return current.original;
+    }
+
+    private ReportDocument ChangeFormat(FormatTarget target, PropertyEdit edit, bool formula)
+    {
+        var (part, _) = WritableScope(target.Scope);
+        var editor = new ObjectFormatting(part, target.Index);
+        var entry = editor.Get(edit.Key);
+        var spec = entry.Spec;
+        byte[] ReplaceBlock(byte[] replacement)
+        {
+            var block = entry.Block;
+            byte[] payload = [..part.Payload.AsSpan(0, block.Offset), ..replacement,
+                ..part.Payload.AsSpan(block.Offset + block.StoredLength)];
+            return WriteContents(part, ContentsCodec.Encode(payload, part.Envelope));
+        }
+        if (!formula)
+        {
+            var value = edit.Value!;
+            if (entry.Property.Value == null) throw new ArgumentException("This property requires a formula.");
+            if (entry.Property.Value == value) return this;
+            if (entry.Property.Choices != null && !entry.Property.Choices.Any(c => c.Value == value) ||
+                entry.Property.Input == "boolean" && value is not ("true" or "false") ||
+                entry.Property.Input == "color" && value.Length == 0) throw new ArgumentException("Choose a valid " + spec.Label.ToLowerInvariant() + ".");
+            if (spec.Tag == 257 && spec.Field < 0)
+            {
+                var font = ObjectFormatting.ChangeFont(editor.Control.UniformFont!, spec.Key, value);
+                return Open(SaveDesign(new DesignChanges { Fonts = { [editor.Control.Id] = font } }));
+            }
+            if (spec.Input is "boolean" or "inverse") value = (value == "true") != (spec.Input == "inverse") ? "1" : "0";
+            return Open(ReplaceBlock(entry.Block.SetValue(entry.Block.Cells[spec.Field], value)));
+        }
+        if (entry.Property.ResultType == null) throw new ArgumentException("This property has no writable conditional formula.");
+        var old = entry.Stored;
+        var uses = NativeConditions.CountUses(part.Records);
+        if (string.IsNullOrWhiteSpace(edit.Formula))
+        {
+            if (old == null) return this;
+            // Other references keep their ordinal. A cleared private slot can be reused on the next edit.
+            var detached = Open(ReplaceBlock(entry.Block.SetHook(spec.Slot, "", -1)));
+            if (uses.GetValueOrDefault(old.Ordinal) != 1) return detached;
+            var (after, _) = detached.WritableScope(target.Scope);
+            var orphan = after.Formulas[old.Ordinal]!;
+            using var stream = new MemoryStream();
+            stream.Write(after.Payload.AsSpan(0, orphan.Wrapper.StreamOffset));
+            orphan.Write(stream, after.Payload, "", []);
+            stream.Write(after.Payload.AsSpan(orphan.End));
+            return Open(detached.WriteContents(after, ContentsCodec.Encode(stream.ToArray(), after.Envelope)));
+        }
+        string syntax = edit.Syntax ?? entry.Property.Syntax ?? "Crystal";
+        if (old != null && old.Basic == (syntax == "Basic") && old.Text == NativeFormula.NormalizeLineBreaks(edit.Formula!)) return this;
+        string name = old?.Name ?? spec.Hook!;
+        var write = old != null && uses.GetValueOrDefault(old.Ordinal) == 1 ? old :
+            part.Formulas.OfType<NativeFormula>().FirstOrDefault(f => f.Purpose == 6 && f.Name == name && f.Text.Length == 0 && !uses.ContainsKey(f.Ordinal));
+        var script = new ScriptChange(target.Scope, name, syntax, entry.Property.ResultType, edit.Formula!) { Ordinal = write?.Ordinal, Kind = "Formatting" };
+        int ordinal = write?.Ordinal ?? ReportScripts.Pool(part)!.Count;
+        if (ordinal > short.MaxValue) throw new ArgumentException("The conditional formula pool is full.");
+        var updated = Open(WriteContents(part, ReportScripts.Write(part, script, formatProperty: true)));
+        if (old != null && old.Ordinal == ordinal) return updated;
+        (part, _) = updated.WritableScope(target.Scope);
+        entry = new ObjectFormatting(part, target.Index).Get(edit.Key);
+        return Open(ReplaceBlock(entry.Block.SetHook(spec.Slot, name, ordinal)));
+    }
+}

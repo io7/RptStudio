@@ -55,7 +55,7 @@ internal static class ReportScripts
         .ToDictionary(g => g.Key, g => new ReportFormula(g.First().Text, g.First().Basic), StringComparer.OrdinalIgnoreCase);
 
     internal static LayoutScript[] Describe(ReportDefinitionPart part) => part.Formulas.OfType<NativeFormula>()
-        .Where(f => Kind(f) != null && ResultKind(f.ResultCode) != 0)
+        .Where(f => Kind(f) != null && ResultKind(f.ResultCode) != 0 && (f.Purpose != 6 || f.Text.Length > 0))
         .Select(f => new LayoutScript(f.Ordinal, f.Name, Kind(f)!, f.Basic ? "Basic" : "Crystal", Types[ResultKind(f.ResultCode)], f.Text))
         .Concat(part.CustomFunctions.OfType<NativeFormula>().Where(f => f.Purpose == 11)
             .Select(f => new LayoutScript(f.Ordinal, f.Name, "Custom function", f.Basic ? "Basic" : "Crystal", "Auto", f.Text))).ToArray();
@@ -67,14 +67,14 @@ internal static class ReportScripts
         _ => throw new ArgumentException("Choose the result type for this formula.")
     };
 
-    internal static Prepared Prepare(ReportDefinitionPart part, ScriptChange change)
+    internal static Prepared Prepare(ReportDefinitionPart part, ScriptChange change, bool formatProperty = false)
     {
         var original = change.Ordinal is int id ? (id < 0 ? part.CustomFunctions.ElementAtOrDefault(~id) : part.Formulas.ElementAtOrDefault(id)) ??
             throw new ArgumentException("Select an existing script in this report.") : null;
         if (original != null && ((Kind(original) == null && original.Purpose != 11) || original.Name != change.Name))
             throw new ArgumentException("This script no longer matches the selection. Reopen the workshop.");
         bool function = original?.Purpose == 11 || original == null && change.Kind == "Custom function";
-        if (original == null && change.Kind is not ("Custom function" or "Formula field")) throw new ArgumentException("Choose a formula field or a custom function.");
+        if (!formatProperty && original == null && change.Kind is not ("Custom function" or "Formula field")) throw new ArgumentException("Choose a formula field or a custom function.");
         string name = change.Name.Trim();
         if (original == null)
         {
@@ -84,7 +84,7 @@ internal static class ReportScripts
                 throw new ArgumentException("Enter a formula name of 1 to 127 characters without braces, control characters or a leading field prefix.");
             if (function && (!(char.IsAsciiLetter(name[0]) || name[0] == '_') || name.Any(c => !(char.IsAsciiLetterOrDigit(c) || c == '_'))))
                 throw new ArgumentException("Use a function identifier with letters, numbers or underscores.");
-            if (part.Formulas.Concat(part.CustomFunctions).OfType<NativeFormula>().Any(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
+            if (!formatProperty && part.Formulas.Concat(part.CustomFunctions).OfType<NativeFormula>().Any(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
                 throw new ArgumentException($"A script named '{name}' already exists in this report.");
         }
         bool basic = change.Syntax switch { "Crystal" => false, "Basic" => true, _ => throw new ArgumentException("Choose Crystal or Basic syntax.") };
@@ -167,9 +167,9 @@ internal static class ReportScripts
         return false;
     }
 
-    internal static byte[] Write(ReportDefinitionPart part, ScriptChange change)
+    internal static byte[] Write(ReportDefinitionPart part, ScriptChange change, bool formatProperty = false)
     {
-        var plan = Prepare(part, change);
+        var plan = Prepare(part, change, formatProperty);
         using var output = new MemoryStream();
         int at;
         if (plan.Original is { } original)
@@ -198,7 +198,7 @@ internal static class ReportScripts
             var value = function ? Frame(113, [..String(plan.Name), 0x80, 0xff, ..UInt16(0), ..String(""), ..Int32(0)]) :
                 Frame(113, [..String(plan.Name), code, ..UInt16(width), ..String(""), ..Int32(bytes)]);
             var formula = Frame(118, [..value, ..UInt16(plan.Dependencies.Count), ..plan.Dependencies.SelectMany(d => d.Entry),
-                ..FormulaString.Native(plan.Text), (byte)(function ? 11 : 0), 0, ..new byte[14], (byte)(plan.Basic ? 1 : 0), 0, 0, 0]);
+                ..FormulaString.Native(plan.Text), (byte)(function ? 11 : formatProperty ? 6 : 0), 0, ..new byte[14], (byte)(plan.Basic ? 1 : 0), 0, 0, 0]);
             output.Write(function ? Frame(335, [..formula, ..NativeFunction.Options(null, plan.Parameters!.Value)]) : Frame(119, [..formula, ..Int32(0)]));
             output.Write(part.Payload.AsSpan(at));
         }

@@ -19,9 +19,17 @@ internal static class PrintConditionalFormats
 {
     private const string SentinelPrefix = "__RPTSTUDIO_FMT_";
 
+    // Use the pinned converter's GDI cell-to-em conversion for the same points as a static font.
+    private static readonly Func<string?, double, bool, bool, double> EmPoints =
+        typeof(Majorsilence.Crystal.Converter.RdlConverter).GetMethod("EmPointsFor", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
+            .CreateDelegate<Func<string?, double, bool, bool, double>>();
+    private static string FontPoints(ObjectFormat font, double points) =>
+        EmPoints(font.FontName, points, font.Bold, font.Italic).ToString("0.###", CultureInfo.InvariantCulture) + "pt";
+
     internal sealed class Plan
     {
-        internal Dictionary<string, (string? RealForeColor, string WeightColumn, string StyleColumn)> StyleTokens { get; } = new(StringComparer.Ordinal);
+        internal sealed record FormatTarget(string? Foreground, Dictionary<string, string> Columns);
+        internal Dictionary<string, FormatTarget> StyleTokens { get; } = new(StringComparer.Ordinal);
 
         internal void RewriteRdl(ref string mainRdl, Dictionary<string, string>? subreportRdls)
         {
@@ -42,28 +50,57 @@ internal static class PrintConditionalFormats
             foreach (var color in doc.Descendants(ns + "Color").ToArray())
             {
                 if (color.Parent is not { Name.LocalName: "Style" } style) continue;
-                if (StyleTokens.TryGetValue(color.Value, out var entry))
-                {
-                    if (entry.RealForeColor != null) color.Value = entry.RealForeColor;
-                    else color.Remove();
-                    SetStyleElement(style, ns, "FontWeight", $"=Fields!{entry.WeightColumn}.Value");
-                    SetStyleElement(style, ns, "FontStyle", $"=Fields!{entry.StyleColumn}.Value");
-                    changed = true;
-                    continue;
-                }
                 if (!color.Value.Contains(SentinelPrefix, StringComparison.Ordinal)) continue;
-                foreach (var (token, embedded) in StyleTokens)
+                foreach (var (token, target) in StyleTokens)
                 {
                     if (!color.Value.Contains(token, StringComparison.Ordinal)) continue;
-                    color.Value = color.Value.Replace(token, embedded.RealForeColor ?? "#000000", StringComparison.Ordinal);
-                    SetStyleElement(style, ns, "FontWeight", $"=Fields!{embedded.WeightColumn}.Value");
-                    SetStyleElement(style, ns, "FontStyle", $"=Fields!{embedded.StyleColumn}.Value");
+                    if (color.Value == token && target.Foreground == null) color.Remove();
+                    else color.Value = color.Value.Replace(token, target.Foreground ?? "#000000", StringComparison.Ordinal);
+                    foreach (var (key, column) in target.Columns)
+                    {
+                        string expr = $"=Fields!{column}.Value";
+                        if (key == "Suppress")
+                        {
+                            var item = style.Ancestors(ns + "Textbox").FirstOrDefault();
+                            if (item != null)
+                            {
+                                var visibility = item.Element(ns + "Visibility");
+                                if (visibility == null) { visibility = new XElement(ns + "Visibility"); item.Add(visibility); }
+                                var old = visibility.Element(ns + "Hidden")?.Value;
+                                SetStyleElement(visibility, ns, "Hidden", old is null or "false" ? expr :
+                                    "=(" + old.TrimStart('=') + ") Or " + expr[1..]);
+                                // The table-cell PDF path in the RDL engine can still render a hidden textbox's value.
+                                if (item.Element(ns + "Value") is { } value)
+                                    value.Value = $"=IIF({expr[1..]}, Nothing, {ValueExpression(value)})";
+                            }
+                        }
+                        else if (key == "DisplayString")
+                        {
+                            var value = style.Ancestors(ns + "Textbox").FirstOrDefault()?.Element(ns + "Value");
+                            if (value != null)
+                            {
+                                string fallback = ValueExpression(value);
+                                value.Value = $"=IIF(IsNothing(Fields!{column}.Value), {fallback}, Fields!{column}.Value)";
+                            }
+                        }
+                        else if (key == "BorderColor") SetChild("BorderColor", "Default", expr);
+                        else if (key.EndsWith("Line", StringComparison.Ordinal)) SetChild("BorderStyle", key[..^4], expr);
+                        else SetStyleElement(style, ns, key, expr);
+                    }
                     changed = true;
                     break;
+                }
+                void SetChild(string parent, string name, string expression)
+                {
+                    var group = style.Element(ns + parent);
+                    if (group == null) { group = new XElement(ns + parent); style.Add(group); }
+                    SetStyleElement(group, ns, name, expression);
                 }
             }
             return changed ? doc.ToString(SaveOptions.DisableFormatting) : rdl;
         }
+
+        private static string ValueExpression(XElement value) => value.Value.StartsWith('=') ? value.Value[1..] : "\"" + value.Value.Replace("\"", "\"\"") + "\"";
 
         private static void SetStyleElement(XElement style, XNamespace ns, string name, string value)
         {
@@ -74,7 +111,7 @@ internal static class PrintConditionalFormats
     }
 
     internal static bool HasRules(ReportLayout layout) =>
-        layout.Sections.Any(s => s.FormatRules is { Count: > 0 } || s.Objects.Any(o => o.FormatRules is { Count: > 0 })) ||
+        layout.Sections.Any(s => s.FormatRules is { Count: > 0 } || s.Objects.Any(o => o.FormatRules is { Count: > 0 } || o.SuppressSyntax != null)) ||
         layout.Subreports.Any(sub => HasRules(sub.Layout));
 
     internal static Plan? Apply(ReportDefinition report, ReportLayout layout, RuntimeOverrides data,
@@ -98,7 +135,6 @@ internal static class PrintConditionalFormats
         IReadOnlyDictionary<string, object?> parameters, IReadOnlyDictionary<DataRow, JsonElement>? originals,
         DateOnly reportDate, Plan plan, Action<long> reserve)
     {
-        if (tables.Count == 0 || !tables.Any(t => t.Rows.Count > 0)) return;
         var rules = new List<FormulaEngine.Rule>();
         var objectTargets = new List<(ReportObject Obj, FormatRule Rule, string Key)>();
         var sectionTargets = new List<(int FileIndex, Section Section, FormatRule Rule, string Key)>();
@@ -116,14 +152,16 @@ internal static class PrintConditionalFormats
                 rules.Add(new(key, new(rule.Formula, rule.Syntax == "Basic")));
                 sectionTargets.Add((fileIndex, section, rule, key));
             }
-            foreach (var layoutObj in layoutSection.Objects.Where(o => o.FormatRules is { Count: > 0 }))
+            foreach (var layoutObj in layoutSection.Objects.Where(o => o.FormatRules is { Count: > 0 } || o.SuppressSyntax != null))
             {
                 var matches = section.Objects.Where(o => o.Name == layoutObj.Name && o.Bounds == layoutObj.Bounds).Take(2).ToArray();
                 if (matches.Length != 1) continue;
                 var modelObj = matches[0];
-                foreach (var rule in layoutObj.FormatRules!)
+                IEnumerable<FormatRule> objectRules = layoutObj.FormatRules ?? [];
+                if (layoutObj.SuppressSyntax != null && layoutObj.SuppressFormula != null)
+                    objectRules = objectRules.Append(new FormatRule("", "Suppress", "Suppress", layoutObj.SuppressFormula, layoutObj.SuppressSyntax));
+                foreach (var rule in objectRules)
                 {
-                    if (rule.Property is not ("FontColor" or "FontStyle" or "BackColor")) continue;
                     string key = "obj_" + rules.Count.ToString(CultureInfo.InvariantCulture);
                     rules.Add(new(key, new(rule.Formula, rule.Syntax == "Basic"), layoutObj.Binding));
                     objectTargets.Add((modelObj, rule, key));
@@ -131,6 +169,40 @@ internal static class PrintConditionalFormats
             }
         }
         if (rules.Count == 0) return;
+        if (!tables.Any(t => t.Rows.Count > 0))
+        {
+            // Report and page headers may still print on an empty dataset. Apply expressions
+            // that resolve without a record, keeping native defaults for unresolved fields.
+            var raw = JsonSerializer.SerializeToElement(parameters.ToDictionary(p => "?" + p.Key, p => p.Value));
+            var values = layout.Inputs?.Bind(raw) ?? raw;
+            var answers = FormulaEngine.EvaluateRows([values], layout.Formulas, rules, reportDate, false,
+                layout.Parameters.Select(p => p.Name).ToArray(), layout.Functions)[0];
+            foreach (var (obj, rule, key) in objectTargets)
+            {
+                if (!answers.TryGetValue(key, out var answer) || answer.Default || answer.Error != null) continue;
+                if (rule.Property == "FontStyle")
+                {
+                    if (FormulaEngine.TryDecodeFontStyle(answer, out var bold, out var italic, out _))
+                        obj.Format = obj.Format with { Bold = bold ?? obj.Format.Bold, Italic = italic ?? obj.Format.Italic };
+                    continue;
+                }
+                string? value;
+                try { value = FormatResult.Value(rule.Property, answer); }
+                catch (ArgumentException) { continue; }
+                if (value == null) continue;
+                switch (rule.Property)
+                {
+                    case "Suppress": obj.SuppressOverride = value == "true"; break;
+                    case "FontSize": obj.Format = obj.Format with { FontSize = double.Parse(value, CultureInfo.InvariantCulture) }; break;
+                    case "FontName": obj.Format = obj.Format with { FontName = value }; break;
+                    case "Underline": obj.Format = obj.Format with { Underline = value == "true" }; break;
+                    case "FontColor": obj.Format = obj.Format with { ForeColor = value }; break;
+                    case "BackColor": obj.Format = obj.Format with { BackColor = value }; break;
+                    case "BorderColor": obj.Format = obj.Format with { BorderColor = value }; break;
+                }
+            }
+            return;
+        }
 
         var sourceColumns = tables.ToDictionary(t => t, t => t.Columns.Cast<DataColumn>()
             .Where(c => c.DataType != typeof(byte[])).Select(c => c.ColumnName).ToArray());
@@ -168,6 +240,27 @@ internal static class PrintConditionalFormats
                 objectColumns.Add((obj, rule, key,
                     AddColumn("String", obj.Format.Bold ? "Bold" : "Normal"),
                     AddColumn("String", obj.Format.Italic ? "Italic" : "Normal")));
+            else if (rule.Property == "Suppress")
+                objectColumns.Add((obj, rule, key, AddColumn("Boolean", obj.SuppressOverride == true), null));
+            else
+            {
+                object fallback = rule.Property switch
+                {
+                    "FontSize" => FontPoints(obj.Format, obj.Format.FontSize ?? 10),
+                    "FontName" => obj.Format.FontName ?? "Arial",
+                    "Underline" => obj.Format.Underline ? "Underline" : "None",
+                    "Strikeout" => "None",
+                    "Alignment" => obj.Format.HAlign == HorizontalAlignment.Default ? "General" : obj.Format.HAlign.ToString(),
+                    "VerticalAlignment" => "Top",
+                    "BorderColor" => obj.Format.BorderColor ?? "#000000",
+                    "LeftLine" => Line(obj.Format.BorderLeft),
+                    "RightLine" => Line(obj.Format.BorderRight),
+                    "TopLine" => Line(obj.Format.BorderTop),
+                    "BottomLine" => Line(obj.Format.BorderBottom),
+                    _ => DBNull.Value
+                };
+                objectColumns.Add((obj, rule, key, AddColumn("String", fallback), null));
+            }
         }
 
         var sectionColumns = new List<(int FileIndex, Section Section, FormatRule Rule, string Key, string Column)>();
@@ -179,6 +272,7 @@ internal static class PrintConditionalFormats
             sectionColumns.Add((fileIndex, section, rule, key, col));
         }
 
+        var resolved = new HashSet<string>(StringComparer.Ordinal);
         // Evaluate all rules per row in bounded batches using the same WASM engine and typed bindings as design preview.
         foreach (var (table, names) in sourceColumns)
         {
@@ -217,15 +311,34 @@ internal static class PrintConditionalFormats
                         if (rule.Property is "FontColor" or "BackColor")
                         {
                             if (FormulaEngine.TryDecodeColor(answer, out var color, out _) && color != null)
+                            {
                                 row[primary] = color == "transparent" ? "Transparent" : color;
+                                resolved.Add(key);
+                            }
                         }
                         else if (rule.Property == "FontStyle")
                         {
                             if (FormulaEngine.TryDecodeFontStyle(answer, out var bold, out var italic, out _))
                             {
+                                if (bold.HasValue || italic.HasValue) resolved.Add(key);
                                 if (bold.HasValue) row[primary] = bold.Value ? "Bold" : "Normal";
                                 if (italic.HasValue && secondary != null) row[secondary] = italic.Value ? "Italic" : "Normal";
                             }
+                        }
+                        else
+                        {
+                            string? value;
+                            try { value = FormatResult.Value(rule.Property, answer); } catch (ArgumentException) { continue; }
+                            if (value == null) continue;
+                            resolved.Add(key);
+                            row[primary] = rule.Property switch
+                            {
+                                "FontSize" => FontPoints(obj.Format, double.Parse(value, CultureInfo.InvariantCulture)),
+                                "Underline" => value == "true" ? "Underline" : "None",
+                                "Strikeout" => value == "true" ? "LineThrough" : "None",
+                                "Suppress" => value == "true",
+                                _ => value
+                            };
                         }
                     }
                     foreach (var (_, _, rule, key, col) in sectionColumns)
@@ -245,6 +358,8 @@ internal static class PrintConditionalFormats
             }
         }
 
+        // Preserve the converter's own print-time handling if no row supplied a usable result.
+        objectColumns.RemoveAll(column => !resolved.Contains(column.Key));
         // Bind synthetic columns onto model objects (apply colors first, then style tokens).
         foreach (var (obj, rule, _, primary, _) in objectColumns)
         {
@@ -253,13 +368,50 @@ internal static class PrintConditionalFormats
             else if (rule.Property == "BackColor")
                 obj.Format = obj.Format with { BackColor = $"=Fields!{primary}.Value" };
         }
-        foreach (var (obj, rule, _, primary, secondary) in objectColumns)
+        foreach (var group in objectColumns.GroupBy(c => c.Obj))
         {
-            if (rule.Property != "FontStyle" || secondary == null) continue;
+            var columns = new Dictionary<string, string>();
+            var obj = group.Key;
+            foreach (var (_, rule, _, primary, secondary) in group)
+            {
+                switch (rule.Property)
+                {
+                    case "Suppress":
+                        obj.SuppressOverride = null; obj.SuppressFormula = "{" + primary + "}";
+                        if (obj is FieldObject or TextObject) columns["Suppress"] = primary;
+                        break;
+                    case "FontColor": case "BackColor": break;
+                    case "FontStyle": columns["FontWeight"] = primary; columns["FontStyle"] = secondary!; break;
+                    case "FontName": columns["FontFamily"] = primary; break;
+                    case "Alignment": columns["TextAlign"] = primary; break;
+                    case "VerticalAlignment": columns["VerticalAlign"] = primary; break;
+                    case "Underline": case "Strikeout": break;
+                    default: columns[rule.Property] = primary; break;
+                }
+            }
+            var decorations = group.Where(c => c.Rule.Property is "Underline" or "Strikeout").ToArray();
+            if (decorations.Length == 1 && (decorations[0].Rule.Property == "Underline" || !obj.Format.Underline))
+                columns["TextDecoration"] = decorations[0].Primary;
+            else if (decorations.Length > 0)
+            {
+                string? underline = decorations.FirstOrDefault(c => c.Rule.Property == "Underline").Primary;
+                string? strike = decorations.FirstOrDefault(c => c.Rule.Property == "Strikeout").Primary;
+                string combined = AddColumn("String", obj.Format.Underline ? "Underline" : "None");
+                foreach (var table in tables)
+                    foreach (DataRow row in table.Rows)
+                    {
+                        bool underlined = underline == null ? obj.Format.Underline : Equals(row[underline], "Underline");
+                        row[combined] = strike != null && Equals(row[strike], "LineThrough") ? "LineThrough" : underlined ? "Underline" : "None";
+                    }
+                columns["TextDecoration"] = combined;
+            }
+            if (columns.Count == 0) continue;
             string token = SentinelPrefix + (plan.StyleTokens.Count + 1).ToString(CultureInfo.InvariantCulture) + "__";
-            plan.StyleTokens[token] = (obj.Format.ForeColor, primary, secondary);
+            plan.StyleTokens[token] = new(obj.Format.ForeColor, columns);
             obj.Format = obj.Format with { ForeColor = token };
         }
+
+        static string Line(byte code) => code switch { 1 => "Solid", 2 => "Double", 3 => "Dashed", 4 => "Dotted", _ => "None" };
 
         // Bind synthetic section rules onto cloned Section instances, preserving ShapeObject.EndSection links.
         foreach (var group in sectionColumns.GroupBy(x => x.FileIndex))
@@ -275,14 +427,25 @@ internal static class PrintConditionalFormats
             }
             var replacement = new Section
             {
-                Type = oldSection.Type, GroupLevel = oldSection.GroupLevel, HeightTwips = oldSection.HeightTwips,
-                Suppress = oldSection.Suppress, SuppressFormula = suppressFormula, SuppressBlank = oldSection.SuppressBlank,
-                NewPageBefore = oldSection.NewPageBefore, NewPageBeforeFormula = oldSection.NewPageBeforeFormula,
-                NewPageAfter = oldSection.NewPageAfter, NewPageAfterFormula = oldSection.NewPageAfterFormula,
-                NewPageAfterRecords = oldSection.NewPageAfterRecords, NewPageAfterRecordsFormula = oldSection.NewPageAfterRecordsFormula,
-                ResetPageNumber = oldSection.ResetPageNumber, PrintAtBottomOfPage = oldSection.PrintAtBottomOfPage,
-                Underlay = oldSection.Underlay, KeepTogether = oldSection.KeepTogether, RepeatGroupHeader = oldSection.RepeatGroupHeader,
-                BackColor = oldSection.BackColor, BackColorFormula = backFormula
+                Type = oldSection.Type,
+                GroupLevel = oldSection.GroupLevel,
+                HeightTwips = oldSection.HeightTwips,
+                Suppress = oldSection.Suppress,
+                SuppressFormula = suppressFormula,
+                SuppressBlank = oldSection.SuppressBlank,
+                NewPageBefore = oldSection.NewPageBefore,
+                NewPageBeforeFormula = oldSection.NewPageBeforeFormula,
+                NewPageAfter = oldSection.NewPageAfter,
+                NewPageAfterFormula = oldSection.NewPageAfterFormula,
+                NewPageAfterRecords = oldSection.NewPageAfterRecords,
+                NewPageAfterRecordsFormula = oldSection.NewPageAfterRecordsFormula,
+                ResetPageNumber = oldSection.ResetPageNumber,
+                PrintAtBottomOfPage = oldSection.PrintAtBottomOfPage,
+                Underlay = oldSection.Underlay,
+                KeepTogether = oldSection.KeepTogether,
+                RepeatGroupHeader = oldSection.RepeatGroupHeader,
+                BackColor = oldSection.BackColor,
+                BackColorFormula = backFormula
             };
             foreach (var obj in oldSection.Objects) replacement.Objects.Add(obj);
             report.Sections[idx] = replacement;

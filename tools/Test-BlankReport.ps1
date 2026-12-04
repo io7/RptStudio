@@ -11,6 +11,7 @@ function Test-BlankReport {
     } 'new report file picker'
     if (![RptStudioTestAutomation]::AcceptFileDialog($dialog)) { throw 'Could not create the new report.' }
     Wait-For { (Test-Path $file) -and $ide.ActiveDocument.FullName -eq $file } 'new report in the Visual Studio designer' | Out-Null
+    Open-Report $file -Designer
     $bands = (Read-Report $file).Sections
     if (($bands.Name -join ',') -cne 'Report header,Page header,Details,Report footer,Page footer' -or
         @($bands | Where-Object { !$_.CanInsert -or $_.Objects.Count -gt 0 }).Count) { throw 'New report has unexpected sections or objects.' }

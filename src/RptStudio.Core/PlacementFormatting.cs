@@ -1,0 +1,167 @@
+using System.Globalization;
+using static RptStudio.Core.ObjectPropertySheet;
+
+namespace RptStudio.Core;
+
+public sealed partial class ReportDocument
+{
+    public ObjectFormatEditor InspectFormat(FormatTarget target)
+    {
+        if (target.Group != null)
+        {
+            var (groupLayout, group) = PropertyGroup(target);
+            IEnumerable<FormatChoice> Choices(IEnumerable<string> source) => source.Select(s => new FormatChoice(s, s));
+            var rows = new List<FormatProperty> { Row("GroupField", "Common", "Group field", group.Field) };
+            if ((uint)group.HeaderSection < groupLayout.Sections.Count) rows.Add(Row("SectionName", "Common", "Section", groupLayout.Sections[group.HeaderSection].Name));
+            rows.Add(Row("Order", "Group", "Group order", group.Order, group.CanEditOrder ? "choice" : "readonly",
+                group.CanEditOrder ? Choices(["Ascending", "Descending"]).ToArray() : null));
+            if (group.Interval != null) rows.Add(Row("Interval", "Group", "Group interval", group.Interval,
+                group.CanEditInterval ? "choice" : "readonly", group.CanEditInterval ? Choices(groupLayout.GroupDateIntervals).ToArray() : null));
+            return new("Group by " + group.Field, rows);
+        }
+        if (target.Declaration != null)
+        {
+            if (target.Scope != "" || target.Index != -1 || target.Section != null || target.Placement != null ||
+                Layout.LegacyArchive?.DeclaredControls.Contains(target.Declaration, StringComparer.Ordinal) != true)
+                throw new ArgumentException("Choose a declared class in this archive.");
+            return new(target.Declaration, [
+                Row("ClassName", "Common", "Declared class", target.Declaration),
+                Row("ArchiveFormat", "Common", "Archive format", "Pre-Unicode Crystal report"),
+                Row("PlacementData", "Common", "Individual placements", "Unavailable in this archive format")]);
+        }
+        var (part, layout) = WritableScope(target.Scope);
+        if (target.Index == -1 && target.Section is int number && (uint)number < layout.Sections.Count)
+        {
+            var section = layout.Sections[number];
+            if (target.Placement == null)
+            {
+                var values = new List<FormatProperty> {
+                    Row("SectionName", "Common", "Section", section.Name),
+                    Row("Height", "Common", "Height (twips)", Number(section.HeightTwips)),
+                    Row("ObjectCount", "Common", "Controls", Number(section.Objects.Count)),
+                    Row("Suppressed", "Common", "Suppressed", YesNo(section.Suppressed)) };
+                if (section.BackColor != null) values.Add(Row("BackColor", "Common", "Background color", section.BackColor));
+                if (!string.IsNullOrWhiteSpace(section.SuppressFormula)) values.Add(Row("SuppressFormula", "Common", "Suppress formula", section.SuppressFormula));
+                if (!string.IsNullOrWhiteSpace(section.BackColorFormula)) values.Add(Row("BackColorFormula", "Common", "Background formula", section.BackColorFormula));
+                return new(section.Name, values);
+            }
+            if (target.Placement is int place && (uint)place < section.Objects.Count && section.Objects[place] is { FormatIndex: null } obj)
+                return DescribePlacement(layout, section, obj, []);
+        }
+        if (target.Index < 0 || target.Section != null || target.Placement != null)
+            throw new ArgumentException("Select a control in this report.");
+        var native = new ObjectFormatting(part, target.Index);
+        var formats = native.Entries.Select(e => e.Property).ToArray();
+        foreach (var section in layout.Sections)
+            foreach (var obj in section.Objects)
+                if (obj.FormatIndex == target.Index) return DescribePlacement(layout, section, obj, formats, NativePictureFormat.Read(part, native.Control));
+        return new(native.Control.Name, formats);
+    }
+
+    private (ReportLayout Layout, LayoutGroup Group) PropertyGroup(FormatTarget target)
+    {
+        var (_, groupLayout) = WritableScope(target.Scope);
+        if (target.Index != -1 || target.Section != null || target.Placement != null || target.Declaration != null ||
+            groupLayout.Groups.FirstOrDefault(g => g.Id == target.Group) is not { } group)
+            throw new ArgumentException("Select a group in this report.");
+        return (groupLayout, group);
+    }
+
+    private byte[] SetGroupProperties(ObjectFormatChange change)
+    {
+        var (_, group) = PropertyGroup(change.Target);
+        var edits = new DesignChanges();
+        foreach (var p in change.Properties)
+        {
+            if (p.Formula != null || p.Value == null) throw new ArgumentException("Choose a group setting.");
+            if (p.Key == "Order" && edits.GroupOrders.TryAdd(group.Id, p.Value)) continue;
+            if (p.Key == "Interval" && edits.GroupIntervals.TryAdd(group.Id, p.Value)) continue;
+            throw new ArgumentException("Specify each writable group property once.");
+        }
+        return SaveDesign(edits);
+    }
+
+    private static ObjectFormatEditor DescribePlacement(ReportLayout layout, LayoutSection section, LayoutObject obj, IReadOnlyList<FormatProperty> formats, NativePictureFormat? picture = null)
+    {
+        var rows = Describe(layout, section, obj, picture);
+        if (!formats.Any(p => p.Key == "Suppress"))
+        {
+            rows.Add(Row("Visibility", "Common", "Suppressed", YesNo(obj.Suppressed)));
+            if (!string.IsNullOrWhiteSpace(obj.SuppressFormula)) rows.Add(Row("StoredSuppress", "Common", "Suppress formula", obj.SuppressFormula));
+        }
+        if (!formats.Any(p => p.Tab == "Font") && obj.Kind is "Text" or "Field" or "Field heading")
+        {
+            if (obj.FontName is { Length: > 0 } font) rows.Add(Row("StoredFace", "Font", "Font", font));
+            if (obj.FontSize is double size) rows.Add(Row("StoredSize", "Font", "Size (points)", size.ToString(CultureInfo.InvariantCulture)));
+            if (obj.Color != null) rows.Add(Row("StoredColor", "Font", "Font color", obj.Color));
+        }
+        return new(string.IsNullOrEmpty(obj.Name) ? obj.Kind : obj.Name,
+            [.. rows.Where(p => p.Tab == "Common"), .. formats, .. rows.Where(p => p.Tab != "Common")]);
+    }
+
+    private ReportDocument ApplyPlacementProperties(FormatTarget target, IReadOnlyList<PropertyEdit> edits)
+    {
+        var (part, layout) = WritableScope(target.Scope);
+        var control = part.Controls.ElementAtOrDefault(target.Index) ?? throw new ArgumentException("Select a control in this report.");
+        if (!controls.TryGetValue(control.Id, out var obj)) throw new ArgumentException("This placement is unavailable.");
+        var section = layout.Sections.First(s => s.Objects.Contains(obj));
+        var sizing = NativePictureFormat.Read(part, control);
+        var supported = Describe(layout, section, obj, sizing).ToDictionary(p => p.Key);
+        int? scaleWidth = null, scaleHeight = null;
+        var changes = new DesignChanges();
+        var bounds = obj.Bounds;
+        var drawing = obj.DrawingStyle;
+        var grid = obj.CrossTab?.Options;
+        DatabasePictureBinding? picture = null;
+        foreach (var edit in edits)
+        {
+            if (edit.Formula != null || edit.Value == null || !supported.TryGetValue(edit.Key, out var property) ||
+                property.Input == "readonly") throw new ArgumentException("This property is available for inspection only.");
+            string value = edit.Value;
+            if (property.Choices != null && !property.Choices.Any(c => c.Value == value) ||
+                property.Input == "boolean" && value is not ("true" or "false"))
+                throw new ArgumentException("Choose a valid " + property.Label.ToLowerInvariant() + ".");
+            int Integer() => int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var n)
+                ? n : throw new ArgumentException("Enter a nonnegative whole number for " + property.Label + ".");
+            switch (edit.Key)
+            {
+                case "Left": bounds = bounds with {Left = Integer()}; break;
+                case "Top": bounds = bounds with {Top = Integer()}; break;
+                case "Width": bounds = bounds with {Width = Integer()}; break;
+                case "Height": bounds = bounds with {Height = Integer()}; break;
+                case "ScaleWidth": scaleWidth = sizing!.Width!.ParsePercent(value); break;
+                case "ScaleHeight": scaleHeight = sizing!.Height!.ParsePercent(value); break;
+                case "Caption": changes.Labels.Add(obj.Id, value); break;
+                case "SourceField" when obj.DatabasePictureIndex is int index: picture = new(target.Scope, index, value); break;
+                case "SourceField": changes.Bindings.Add(obj.Id, value); break;
+                case "StrokePattern": drawing = drawing! with {Pattern = Integer()}; break;
+                case "StrokeWidth": drawing = drawing! with {WidthTwips = Integer()}; break;
+                case "ShowGrid": grid = grid! with {ShowGrid = value == "true"}; break;
+                case "RowTotals": grid = grid! with {RowGrandTotals = value == "true"}; break;
+                case "ColumnTotals": grid = grid! with {ColumnGrandTotals = value == "true"}; break;
+            }
+        }
+        void CheckSize(int? scale, NativePictureFormat.Axis? axis, string key, int size)
+        {
+            if (scale.HasValue && edits.Any(e => e.Key == key) && axis!.Dimension(scale.Value) != size)
+                throw new ArgumentException("The picture size and scale disagree. Enter one value for each axis.");
+        }
+        CheckSize(scaleWidth, sizing?.Width, "Width", bounds.Width);
+        CheckSize(scaleHeight, sizing?.Height, "Height", bounds.Height);
+        // The scale edit writes the exact percentage and its rounded frame dimension together.
+        if (scaleWidth.HasValue) bounds = bounds with { Width = obj.Bounds.Width };
+        if (scaleHeight.HasValue) bounds = bounds with { Height = obj.Bounds.Height };
+        if (bounds != obj.Bounds) changes.Bounds.Add(obj.Id, bounds);
+        if (drawing != null && drawing != obj.DrawingStyle) changes.DrawingStyles.Add(obj.Id, drawing);
+        if (grid != null && grid != obj.CrossTab?.Options) changes.Grids.Add(obj.Id, grid);
+        var edited = Open(SaveDesign(changes));
+        if (scaleWidth.HasValue && scaleWidth != sizing?.Width?.Scale || scaleHeight.HasValue && scaleHeight != sizing?.Height?.Scale)
+        {
+            var (after, _) = edited.WritableScope(target.Scope);
+            var selected = after.Controls[target.Index];
+            var format = NativePictureFormat.Read(after, selected)!;
+            edited = Open(edited.WriteContents(after, format.WithScale(after, selected, scaleWidth, scaleHeight)));
+        }
+        return picture == null ? edited : Open(edited.SetDatabasePictureField(picture));
+    }
+}

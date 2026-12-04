@@ -1,0 +1,37 @@
+# The shell owns these rows. Leave the in-document Report tools closed throughout the check.
+function Test-PropertyBrowser([string]$fixture) {
+    $file = Join-Path $temp 'Native properties.rpt'
+    Copy-Item $fixture $file
+    Open-Report $file -Designer -CanvasOnly
+    $tools = (Editor-Control 'RptStudioShowReportTools').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+    if ($tools.Current.ToggleState -ne [Windows.Automation.ToggleState]::Off) { throw 'Report selection opened an in-document inspector.' }
+    $layout = Read-Report $file
+    function Select-ForProperties([string]$name) {
+        $ide.ActiveDocument.Activate()
+        $control = $layout.Sections.Objects | Where-Object Name -ceq $name
+        (Editor-Control ('RptStudioObject' + $control.Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        $ide.ExecuteCommand('View.PropertiesWindow')
+    }
+    function ShellRow([string]$caption) {
+        $name = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::NameProperty), $caption
+        Wait-For {
+            foreach ($row in Find-EditorControls $name) {
+                $value = $null
+                if ($row.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$value)) { return $value }
+            }
+        } "Visual Studio Properties row $caption" 35
+    }
+    Select-ForProperties 'CustomerPhoto'
+    if ((ShellRow 'Picture field').Current.Value -cne 'Customer.Photo') { throw 'The Properties window shows the wrong picture binding.' }
+    Select-ForProperties 'Chart0'
+    $title = ShellRow 'Title'
+    $title.SetValue('Edited in Visual Studio Properties')
+    Wait-For { !$ide.ActiveDocument.Saved } 'an edit from the Properties window' | Out-Null
+    $ide.ActiveDocument.Activate()
+    $ide.ExecuteCommand('File.SaveSelectedItems')
+    Wait-For { $ide.ActiveDocument.Saved } 'saved property grid edit' | Out-Null
+    $saved = (Read-Report $file).Sections.Objects | Where-Object Name -ceq 'Chart0'
+    if ($saved.Text -cne 'Edited in Visual Studio Properties') { throw 'The shell property edit did not reach the selected native chart.' }
+    Close-Report $file
+    Write-Host 'The dockable Visual Studio Properties window tracked a picture and a chart and saved a native title edit.'
+}

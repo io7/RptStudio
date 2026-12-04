@@ -4,7 +4,7 @@ function Test-DesignerLayout {
     $caption = $field.LabeledBy.Current.BoundingRectangle
     $input = $field.BoundingRectangle
     $selection = (Editor-Control 'RptStudioSelection').Current.BoundingRectangle
-    $properties = (Editor-Control 'RptStudioProperties').Current.BoundingRectangle
+    $properties = (Editor-Control 'RptStudioReportTools').Current.BoundingRectangle
     if ($input.IsEmpty -or $caption.IsEmpty -or [Math]::Abs($input.Left - $caption.Left) -gt 3 -or
         [Math]::Abs($input.Left - $selection.Left) -gt 3 -or $input.Top -lt $caption.Bottom - 1 -or
         $input.Right -gt $properties.Right + 1) {

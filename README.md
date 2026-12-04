@@ -81,7 +81,7 @@ Choose **Picture**, click the report section where it belongs and select a PNG, 
 
 To print a picture from each database row, select **Field**, choose a source under **Database picture** and place it in a section. In the sample product catalog, select `supplier.logo` and open `tests/fixtures/LinkedProducts.json` in print preview. Each product prints with its supplier’s logo.
 
-To change an existing database picture, select it and choose **Picture field** in Properties. In the product catalog, changing `image1` from `product.image` to `supplier.logo` prints the supplier logo in the original photo’s position and size. Undo restores the previous field.
+To change an existing database picture, select it and choose **Picture field** in Properties. In the product catalog, changing `image1` from `product.image` to `supplier.logo` prints the supplier logo in the original photo’s position and size. Undo restores the previous field. Open **Format Graphic… → Picture** to set its width and height in twips (1,440 per inch). For an uncropped bitmap or database picture with a known original size, enter a scale percentage for either axis. The other measure updates as you type. **Common → Suppress → x+2** controls which rows show the picture. The Format Editor also supports pictures saved without an explicit Common or Border record.
 
 Select a supported line or box and open its **Drawing style** properties. Choose a line pattern, enter its width in twips (20 twips = 1 point) and set its color. A box also has a fill color. Clear the fill field to make the box transparent. Choose **Apply drawing style** and save the report. You can reopen the native copy in the other editor. The style editor is available for stored line and uniform box border records.
 
@@ -126,13 +126,23 @@ Function (StringVar value)
 
 A Basic formula field can call it with `Formula = ReviewLabel({customer.name})`. Supply the customer's name in **Preview a row…** or **Print preview** to see the result. The workshop also opens existing record selection, group selection and formatting formulas. Print preview evaluates record counters and running balances in print order, including a text label around the calculated amount. A single-row preview reports when an expression requires print-time state. Pre-Unicode reports support inspection of the stored formula source.
 
+## Object Properties
+
+In Visual Studio, select a control on the canvas or in the outline to see its values in the dockable **Properties** window. Press **F4** or choose **Properties** from the control’s menu to show the window. Direct edits use the same native report writer as the Format Editor. **Report tools** in the outline opens the group, drawing, link and preview commands.
+
+For detailed formatting in either editor, right-click a control and choose its format command. A database picture uses **Format Graphic…**, a data field uses **Format Field…**, and a text object uses **Format Text…**. These commands open the **Format Editor**. **Common** identifies the control and its section. **Position** shows its native bounds in twips. Other tabs depend on the control. For example, **Chart** shows its title and axes, **Picture** shows the image or bound field, and **OLAP grid** shows the stored cube levels and filters. Text, fields, cross-tab cells, lines, boxes, maps, OLE objects and embedded subreports use the same menu. The visible continuation of a drawing opens the properties of its original placement.
+
+Supported properties can be edited in the dialog. A layout-managed control shows its stored values for inspection. Report sections and group headings also have property sheets. A group with an editable sort order or date interval exposes those settings on **Group**. In a pre-Unicode archive, right-click a class in the outline to inspect its declaration.
+
+Choose **x+2** beside **Suppress** to hide the object when a formula returns True. On **Font**, the button beside **Size (points)** takes a numeric result. For example, use `If {customer.credit_limit} > 20000 Then 18 Else 9`. The formula editor accepts Crystal or Basic syntax and can check or remove a condition. Its **OK** returns to the property sheet. The outer **OK** applies the whole sheet as one undoable change. **Cancel** discards the sheet. Save the report to keep the changes.
+
 ## Format support
 
 The designer reads the fixed-key compressed `Contents` format used by the sample. Select an object in the outline or on the page.
 
-In Visual Studio, drag a movable control on the page to reposition it within its section. Press Escape to cancel a drag. Right-click an object on the page or in the outline and choose **Properties** to edit its text, font or exact coordinates. A shape spanning multiple sections moves horizontally. The geometry editor supports compact native positions and shape endpoints up to 32,767 twips (about 22.8 inches).
+In Visual Studio, drag a movable control on the page to reposition it within its section. Press Escape to cancel a drag. Select an object to edit its text or coordinates in the Properties window. Its right-click format command opens the Format Editor. A shape spanning multiple sections moves horizontally. The geometry editor supports compact native positions and shape endpoints up to 32,767 twips (about 22.8 inches).
 
-To add a control, choose **Text**, **Line**, **Box** or **Field** on the report controls toolbar. For a database field, choose the table-qualified column from the picker. Click a writable section to place the control. With the keyboard, select a section or object in the outline, choose the tool, then press Enter to place it at the section origin. The new control is selected. Use **Properties** to change its size and **Ctrl+S** to save. These operations also work inside a supported embedded subreport.
+To add a control, choose **Text**, **Line**, **Box** or **Field** on the report controls toolbar. For a database field, choose the table-qualified column from the picker. Click a writable section to place the control. With the keyboard, select a section or object in the outline, choose the tool, then press Enter to place it at the section origin. The new control is selected. Use the **Position** properties to resize it. Press **Ctrl+S** to save. These operations also work inside a supported embedded subreport.
 
 | Control | Designer operations |
 | --- | --- |

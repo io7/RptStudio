@@ -20,7 +20,7 @@ internal static class EngineClient
 
     public static Task<byte[]> SaveAsync(byte[] report, TemplateChanges edits, TemplateInsertion? insert = null, TemplateNewGroup? insertGroup = null,
         string? deleteControl = null, TemplateDestination? destination = null, TemplateGroupSummary? summary = null,
-        TemplateSubreportLinkChange? subreportLink = null, TemplatePictureBinding? pictureBinding = null, TemplateScript? script = null)
+        TemplateSubreportLinkChange? subreportLink = null, TemplatePictureBinding? pictureBinding = null, TemplateScript? script = null, TemplateObjectFormat? format = null)
     {
         if (edits.WriteVersion != 1 || edits.Revision is not { Length: > 0 } revision)
             throw new InvalidOperationException("The report engine and editor use different save protocols. Reopen the report with matching versions.");
@@ -28,7 +28,7 @@ internal static class EngineClient
         {
             Revision = revision,
             Changes = edits.Count == 0 && (insert != null || insertGroup != null || deleteControl != null || destination != null ||
-                summary != null || subreportLink != null || pictureBinding != null || script != null) ? null : edits,
+                summary != null || subreportLink != null || pictureBinding != null || script != null || format != null) ? null : edits,
             Insert = insert,
             InsertGroup = insertGroup,
             DeleteControl = deleteControl,
@@ -36,6 +36,7 @@ internal static class EngineClient
             SetSubreportLink = subreportLink,
             SetDatabasePictureField = pictureBinding,
             SetScript = script,
+            SetObjectFormat = format,
             InsertSummary = summary
         };
         return RunAsync(report, "edit-v1", Serialize(request));
@@ -47,6 +48,10 @@ internal static class EngineClient
         Deserialize<TemplateRow>(await RunAsync(report, "preview-row", Serialize(new PreviewRequest { Id = scope, Data = json })).ConfigureAwait(false));
     public static async Task<string> CheckSuppressAsync(byte[] report, string id, string formula) =>
         Deserialize<string>(await RunAsync(report, "check-suppress", Serialize(new SuppressCheckRequest { Id = id, Formula = formula })).ConfigureAwait(false));
+    public static async Task<TemplatePropertySheet> InspectFormatAsync(byte[] report, TemplateFormatTarget target) =>
+        Deserialize<TemplatePropertySheet>(await RunAsync(report, "inspect-format", Serialize(target)).ConfigureAwait(false));
+    public static async Task<string> CheckObjectFormatAsync(byte[] report, TemplateObjectFormat format) =>
+        Deserialize<string>(await RunAsync(report, "check-object-format", Serialize(format)).ConfigureAwait(false));
     public static async Task<string> CheckScriptAsync(byte[] report, TemplateScript script) =>
         Deserialize<string>(await RunAsync(report, "check-script", Serialize(script)).ConfigureAwait(false));
     public static async Task<string> CheckFormatAsync(byte[] report, string id, string formula) =>
@@ -302,6 +307,7 @@ internal sealed class TemplateSection
 [DataContract]
 internal sealed class TemplateObject
 {
+    [DataMember] public int? FormatIndex { get; set; }
     [DataMember] public string Name { get; set; } = "";
     [DataMember] public string Id { get; set; } = "";
     [DataMember] public string? GridId { get; set; }
@@ -326,6 +332,7 @@ internal sealed class TemplateObject
     [DataMember] public string? PictureId { get; set; }
     [DataMember] public TemplateFont? Font { get; set; }
     [DataMember] public bool WholePointFont { get; set; }
+    [DataMember] public string? FormatCommand { get; set; }
     [DataMember] public string Kind { get; set; } = "";
     [DataMember] public string Text { get; set; } = "";
     [DataMember] public bool Editable { get; set; }
@@ -575,6 +582,7 @@ internal sealed class TemplateWrite
     [DataMember(EmitDefaultValue = false)] public string? DeleteControl { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplateDestination? SetDrawingDestination { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplateSubreportLinkChange? SetSubreportLink { get; set; }
+    [DataMember(EmitDefaultValue = false)] public TemplateObjectFormat? SetObjectFormat { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplateScript? SetScript { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplatePictureBinding? SetDatabasePictureField { get; set; }
 }
@@ -641,6 +649,7 @@ internal sealed class RowSection
 [DataContract]
 internal sealed class RowValue
 {
+    [DataMember] public Dictionary<string,string>? Styles { get; set; }
     [DataMember] public bool Hidden { get; set; }
     [DataMember] public string? Text { get; set; }
     [DataMember] public string? Color { get; set; }

@@ -9,7 +9,8 @@ public sealed record ReportFormula(string Text, bool Basic = false)
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? FunctionName { get; init; }
 }
-public sealed record PreviewObject(bool Hidden, string? Text, string? Color = null, string? Background = null, bool? Bold = null, bool? Italic = null);
+public sealed record PreviewObject(bool Hidden, string? Text, string? Color = null, string? Background = null, bool? Bold = null, bool? Italic = null,
+    IReadOnlyDictionary<string,string>? Styles = null);
 public sealed record PreviewSection(bool Hidden, IReadOnlyList<PreviewObject> Objects, string? Background = null);
 public sealed record FormulaPreview(IReadOnlyList<PreviewSection> Sections, IReadOnlyList<string> Diagnostics);
 
@@ -166,6 +167,7 @@ internal static class FormulaEngine
         bool Hidden(string id, string name, bool fallback)
         {
             if (!results.TryGetValue(id, out var answer)) return fallback;
+            if (answer.Default) return fallback;
             if (answer.Value.ValueKind is JsonValueKind.True or JsonValueKind.False) return answer.Value.GetBoolean();
             diagnostics.Add(name + " visibility: " + (answer.Error ?? "expected a Boolean result"));
             return fallback;
@@ -195,7 +197,20 @@ internal static class FormulaEngine
                     if (!TryDecodeFontStyle(styleAnswer, out bold, out italic, out var err))
                         diagnostics.Add(label + " font style: " + err);
                 }
-                return new PreviewObject(Hidden($"h{i}/{j}", o.Name, o.Suppressed), text, color, bg, bold, italic);
+                var styles = new Dictionary<string,string>();
+                foreach (var rule in o.FormatRules ?? [])
+                {
+                    if (rule.Property is "FontStyle" or "FontColor" or "BackColor" || !results.TryGetValue($"f{i}/{j}/{rule.Property}", out var result)) continue;
+                    try
+                    {
+                        var decoded = FormatResult.Value(rule.Property,result);
+                        if (decoded == null) continue;
+                        if (rule.Property == "DisplayString") text = decoded;
+                        else styles[rule.Property] = decoded;
+                    }
+                    catch (ArgumentException ex) { diagnostics.Add(label + " " + rule.Label + ": " + ex.Message); }
+                }
+                return new PreviewObject(Hidden($"h{i}/{j}", o.Name, o.Suppressed), text, color, bg, bold, italic, styles.Count > 0 ? styles : null);
             }).ToArray(), ColorOf($"sb{i}", s.Name + " background color"))).ToArray();
         return new(sections, diagnostics.Distinct().ToArray());
     }

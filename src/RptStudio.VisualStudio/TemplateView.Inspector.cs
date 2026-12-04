@@ -27,6 +27,9 @@ internal sealed partial class TemplateView
 
     private void BuildInspector(StackPanel inspector)
     {
+        formatObjectButton.Click += (_, _) => _ = OpenObjectFormatAsync();
+        AutomationProperties.SetAutomationId(formatObjectButton, "RptStudioFormatObject");
+        inspector.Children.Add(formatObjectButton);
         BuildGroupInspector(inspector);
         BuildSuppressInspector(inspector);
         BuildFormatRulesInspector(inspector);

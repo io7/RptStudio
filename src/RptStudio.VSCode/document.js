@@ -49,16 +49,17 @@ async function writeReport(target, bytes, expected, token) {
     await run('commit-file', Buffer.alloc(0), {destination:target, stagingId, expectedHash:expected});
   } finally { await fs.rm(temp, {force: true}); }
 }
-function groupsInScope(layout, scope) {
-  if (!scope) return layout.groups ?? [];
+function layoutInScope(layout, scope) {
+  if (!scope) return layout;
   const children = [...layout.subreports];
   while (children.length) {
     const child = children.pop();
-    if (child.id === scope) return child.layout.groups ?? [];
+    if (child.id === scope) return child.layout;
     children.push(...child.layout.subreports);
   }
   throw new Error('The selected report could not be found.');
 }
+function groupsInScope(layout, scope) { return layoutInScope(layout, scope).groups ?? []; }
 class Report {
   constructor(uri, sourcePath, bytes, layout, expected) {
     this.uri = uri; this.sourcePath = sourcePath; this.expected = expected; this.epoch = 0; this.editVersion = 0; this.queue = Promise.resolve();
@@ -152,6 +153,12 @@ class Report {
   setSubreportLink(link, epoch, token) {
     return this.structuralEdit({setSubreportLink:link}, epoch, token);
   }
+  queryFormat(command, request) {
+    return this.serial(async () => run(command, await this.materialize(structuredClone(this.edits)), request));
+  }
+  setObjectFormat(format, epoch, token) {
+    return this.structuralEdit({setObjectFormat:format}, epoch, token);
+  }
   setScript(script, epoch, token) {
     return this.structuralEdit({setScript:script}, epoch, token);
   }
@@ -170,7 +177,7 @@ class Report {
       const layout = await run('inspect', bytes, undefined, token);
       if (epoch !== this.epoch || version !== this.editVersion)
         throw new Error('The report changed during placement. Your current edits have been kept.');
-      let selection;
+      let selection, undoSelection;
       if (operation.insertGroup) {
         const {scope} = operation.insertGroup;
         const oldIds = new Set(groupsInScope(before.layout, scope).map(group => group.id));
@@ -179,6 +186,11 @@ class Report {
         selection = {scope, id:added[0].id};
       } else if (operation.deleteControl) {
         selection = {scope:targetScope};
+      } else if (operation.setObjectFormat) {
+        const {scope,index,group} = operation.setObjectFormat.target;
+        const idIn = model => group ?? layoutInScope(model, scope).sections.flatMap(s => s.objects).find(o => o.formatIndex === index)?.id;
+        selection = {scope,id:idIn(layout)};
+        undoSelection = {scope,id:idIn(before.layout)};
       } else if (operation.setScript) {
         selection = {scope:operation.setScript.scope};
       } else if (operation.setDatabasePictureField) {
@@ -200,7 +212,7 @@ class Report {
           if (this.edits === from.edits) this.restore(to);
         }).finally(() => { this.pendingHistory--; });
       };
-      return {selection, undoSelection:operation.setDatabasePictureField || operation.setScript ? selection : undefined,
+      return {selection, undoSelection:undoSelection ?? (operation.setDatabasePictureField || operation.setScript ? selection : undefined),
         undo:() => switchState(after, before), redo:() => switchState(before, after)};
     });
   }

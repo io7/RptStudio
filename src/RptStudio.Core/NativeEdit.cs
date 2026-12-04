@@ -9,7 +9,7 @@ namespace RptStudio.Core;
 public sealed record NativeEdit(string Revision, DesignChanges? Changes = null, NewControl? Insert = null, NewGroup? InsertGroup = null,
     string? DeleteControl = null, DrawingDestination? SetDrawingDestination = null, NewGroupSummary? InsertSummary = null,
     SubreportLinkChange? SetSubreportLink = null, DatabasePictureBinding? SetDatabasePictureField = null,
-    ScriptChange? SetScript = null)
+    ScriptChange? SetScript = null, ObjectFormatChange? SetObjectFormat = null)
 {
     public const int Version = 1;
     private static readonly JsonSerializerOptions Current = WriteOptions(true);
@@ -46,7 +46,7 @@ public sealed record NativeEdit(string Revision, DesignChanges? Changes = null, 
             throw new InvalidDataException("The edit belongs to a different report revision. Reopen the report and select the control again.");
         int structural = (Insert != null ? 1 : 0) + (InsertGroup != null ? 1 : 0) +
             (DeleteControl != null ? 1 : 0) + (SetDrawingDestination != null ? 1 : 0) + (InsertSummary != null ? 1 : 0) +
-            (SetSubreportLink != null ? 1 : 0) + (SetDatabasePictureField != null ? 1 : 0) + (SetScript != null ? 1 : 0);
+            (SetSubreportLink != null ? 1 : 0) + (SetDatabasePictureField != null ? 1 : 0) + (SetScript != null ? 1 : 0) + (SetObjectFormat != null ? 1 : 0);
         if (structural > 1)
             throw new ArgumentException("Choose one structural edit per save.");
         if (Changes == null && structural == 0) throw new InvalidDataException("Missing report edits.");
@@ -64,6 +64,7 @@ public sealed record NativeEdit(string Revision, DesignChanges? Changes = null, 
         if (SetSubreportLink != null) return current.SetSubreportLink(SetSubreportLink);
         if (SetDatabasePictureField != null) return current.SetDatabasePictureField(SetDatabasePictureField);
         if (SetScript != null) return current.SetScript(SetScript);
+        if (SetObjectFormat != null) return current.SetObjectFormat(SetObjectFormat);
         return current.DeleteControl(DeleteControl!);
     }
 

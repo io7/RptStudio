@@ -10,6 +10,17 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     bool Underline, string? Color, string? Background, string Alignment)
 {
     public string Id { get; init; } = "";
+    public int? FormatIndex { get; init; }
+    public string FormatCommand => Kind switch
+    {
+        "Field" => "Format Field",
+        "Text" or "Field heading" => "Format Text",
+        "Picture" or "BLOB field" or "OLE object" => "Format Graphic",
+        "Cross-tab" => "Format Cross-Tab",
+        "OLAP grid" => "Format OLAP Grid",
+        "Line" or "Box" or "Chart" or "Map" or "Subreport" => "Format " + Kind,
+        _ => "Format Object"
+    };
     public string? GridId { get; init; }
     public bool CanSetBounds { get; init; }
     public bool CanSetDestination { get; init; }
@@ -262,9 +273,15 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             var text = c.Chart?.Title ?? c.Label?.Text ?? (c.Kind == "BLOB field" ? "{" + c.Reference + "}" : c.Name);
             var result = Make(part, c, c.Name, c.Kind, text, c.Bounds, new ObjectFormat());
             var parsed = graphicSources.GetValueOrDefault(c);
+            // A sparse database picture can be absent from the general parser's placements.
+            // Its own native object properties still control visibility in row preview.
+            string? condition = parsed?.SuppressFormula ?? part.Conditions.GetValueOrDefault(c)?.Text;
+            int props = part.Records.FindIndex(c.Start + 2, c.End - c.Start - 2, r => r.Tag == 253);
+            bool suppressed = parsed?.SuppressOverride == true || props >= 0 &&
+                part.Records[props].ParseChildren().FirstOrDefault(r => r.Tag == 252)?.Data is [0, 0, ..];
             return result with { Chart = c.Chart, PictureId = imageId, Kind = picture?.IsOle == true ? "OLE object" : c.Kind,
                 DatabasePictureIndex = c.DatabasePicture is { } blob && part.DatabaseFields.IsDeclaredPicture(blob) ? c.DatabasePictureIndex : null,
-                SuppressFormula = parsed?.SuppressFormula, Suppressed = parsed?.SuppressOverride == true, SuppressSyntax = Syntax(c, parsed?.SuppressFormula),
+                SuppressFormula = condition, Suppressed = suppressed, SuppressSyntax = Syntax(c, condition),
                 FormatRules = ObjectRules(c),
                 Detail = c.Kind switch
                 {
@@ -363,7 +380,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
         new(c?.Name ?? name, c?.Kind ?? kind, text, c?.Label is { } run && run.Text == text,
             bounds, f.FontName, f.FontSize, f.Bold, f.Italic, f.Underline, f.ForeColor, f.BackColor, f.HAlign.ToString())
         {
-            Id = c?.Id ?? "", GridId = c?.GridId, Binding = c?.Reference, Font = c?.UniformFont, Endpoint = c?.Endpoint, DrawingStyle = c?.Drawing?.Original,
+            Id = c?.Id ?? "", FormatIndex = c?.FormatIndex, GridId = c?.GridId, Binding = c?.Reference, Font = c?.UniformFont, Endpoint = c?.Endpoint, DrawingStyle = c?.Drawing?.Original,
             WholePointFont = c?.Fonts.Any(font => !font.HasTwips) == true,
             CanSetBounds = c is { HasWritableGeometry: true, GridId: null } && c.Kind != "Cross-tab",
             CanDelete = c is { GridId: null } && part.WritableSections.ContainsKey(c.Section) &&

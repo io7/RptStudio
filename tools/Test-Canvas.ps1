@@ -1,3 +1,21 @@
+# A WPF modal owns its own window. DTE.ActiveWindow can be busy while the dialog is open.
+function FindFormatControl([string]$id) {
+    $query = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::AutomationIdProperty), $id
+    foreach ($handle in [RptStudioTestAutomation]::DocumentWindows($process)) {
+        try {
+            $window = [Windows.Automation.AutomationElement]::FromHandle($handle)
+            $found = $window.FindFirst([Windows.Automation.TreeScope]::Subtree, $query)
+            if ($found) { return $found }
+        } catch { continue }
+    }
+}
+function FormatControl([string]$id) {
+    Wait-For { FindFormatControl $id } "Format Editor control $id" 20
+}
+function InvokeFormat([string]$id) {
+    (FormatControl $id).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+}
+
 # The hosted Windows runner has a service desktop. Use UI Automation there and real mouse input
 # with -Mouse on a dedicated interactive desktop. Both paths operate on the installed VSIX.
 function Test-CanvasAuthoring([string]$path, [switch]$Mouse) {
@@ -67,8 +85,6 @@ public static class RptCanvasMouse {
         }
         Wait-For { (Editor-Control 'RptStudioSelection').Current.Name -like ($names[$kind] + ' *') } "inserted $kind" | Out-Null
         if ($kind -eq 'Text') {
-            $inspector = (Editor-Control 'RptStudioProperties').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
-            if ($inspector.Current.ExpandCollapseState -ne 'Expanded') { $inspector.Expand() }
             Set-EditorValue 'RptStudioLabelText' 'Inserted text survived reopening'
         }
         SaveCanvas
@@ -101,13 +117,11 @@ public static class RptCanvasMouse {
         SaveCanvas
         $other = $layout.Sections.Objects | Where-Object { $_.Id -and $_.Name -ne $names.Text } | Select-Object -First 1
         (Editor-Control ('RptStudioObject' + $other.Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
-        $expander = (Editor-Control 'RptStudioProperties').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
-        $expander.Collapse()
         $frame = Editor-Control $frameId
         if ($Mouse) {
             $rect = $frame.Current.BoundingRectangle
             ClickCanvas ([int]$rect.Left + 8) ([int]$rect.Top + 6) -right
-            $query = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::AutomationIdProperty), 'RptStudioObjectProperties'
+            $query = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::AutomationIdProperty), 'RptStudioObjectFormat'
             $menu = Wait-For {
                 foreach ($handle in [RptCanvasMouse]::Windows($process)) {
                     try {
@@ -121,7 +135,26 @@ public static class RptCanvasMouse {
         } else {
             $frame.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
         }
-        Wait-For { $expander.Current.ExpandCollapseState -eq 'Expanded' -and (Editor-Control 'RptStudioSelection').Current.Name -like ($names.Text + ' *') } 'properties for the chosen object' | Out-Null
+        $null = FormatControl 'RptStudioFormatEditor'
+        InvokeFormat 'RptStudioFormatCondition_Suppress'
+        (FormatControl 'RptStudioPropertyFormulaText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('False')
+        InvokeFormat 'RptStudioPropertyFormulaOK'
+        Wait-For { -not (FindFormatControl 'RptStudioPropertyFormula') } 'return from Suppress formula' | Out-Null
+        (FormatControl 'RptStudioFormatTabFont').GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        InvokeFormat 'RptStudioFormatCondition_FontSize'
+        (FormatControl 'RptStudioPropertyFormulaText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('18')
+        InvokeFormat 'RptStudioPropertyFormulaCheck'
+        Wait-For { (FormatControl 'RptStudioPropertyFormulaStatus').Current.Name -eq 'Formula checked.' } 'valid font size formula' | Out-Null
+        InvokeFormat 'RptStudioPropertyFormulaOK'
+        Wait-For { -not (FindFormatControl 'RptStudioPropertyFormula') } 'return from size formula' | Out-Null
+        InvokeFormat 'RptStudioFormatOK'
+        Wait-For { -not (FindFormatControl 'RptStudioFormatEditor') } 'apply the object format' | Out-Null
+        SaveCanvas
+        $changed = (Read-Report $path).Sections.Objects | Where-Object Name -ceq $names.Text
+        if ($changed.SuppressFormula -cne 'False' -or ($changed.FormatRules | Where-Object Property -eq 'FontSize').Formula -cne '18') {
+            throw 'The native format dialog did not persist both conditions.'
+        }
+        Write-Host 'Installed Visual Studio saved both modal property formulas to the selected object.'
     }
     Close-Report $path
     Open-Report $path -Designer

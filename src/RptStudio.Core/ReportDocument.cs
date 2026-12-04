@@ -25,7 +25,7 @@ public sealed class DesignChanges
 }
 
 /// <summary>An in-memory Crystal report. Each save starts from the original compound file.</summary>
-public sealed class ReportDocument
+public sealed partial class ReportDocument
 {
     public const int MaxFileSize = 16 * 1024 * 1024;
     public const int MaxLabelLength = 2048;
