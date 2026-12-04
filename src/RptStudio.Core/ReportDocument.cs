@@ -122,11 +122,14 @@ public sealed class ReportDocument
         if (request.Kind == "Subreport")
         {
             if (request.Scope.Length != 0 || request.Binding != null || request.BindingKind != null || request.Text != null || request.Image != null)
-                throw new ArgumentException("Place an imported subreport in a main report section.");
-            if (request.Report is not { Length: > 0 } source)
-                throw new ArgumentException("Choose the report to insert.");
+                throw new ArgumentException("Place a subreport in a main report section.");
+            if (request.CreateSubreport && request.Report != null)
+                throw new ArgumentException("Choose either a new blank subreport or an existing report.");
+            var source = request.CreateSubreport ? CreateBlank() : request.Report;
+            if (source is not { Length: > 0 }) throw new ArgumentException("Choose the report to insert.");
             var child = Open(source).rootPart ?? throw new ArgumentException("Import needs a supported native section layout.");
-            var contents = NativeSubreport.Prepare(child, request.ReportName ?? request.Name + ".rpt");
+            string name = request.ReportName ?? (request.CreateSubreport ? request.Name : request.Name + ".rpt");
+            var contents = NativeSubreport.Prepare(child, name, request.CreateSubreport);
             int slot = 0;
             var saved = WriteContents(part, storage =>
             {
@@ -136,11 +139,11 @@ public sealed class ReportDocument
                 return design;
             });
             if (Open(saved).rootPart?.Children.ContainsKey(slot) != true)
-                throw new InvalidDataException("The imported report could not be reopened.");
+                throw new InvalidDataException("The embedded report could not be reopened.");
             return saved;
         }
-        if (request.Report != null || request.ReportName != null)
-            throw new ArgumentException("Only a subreport placement takes a report file.");
+        if (request.Report != null || request.ReportName != null || request.CreateSubreport)
+            throw new ArgumentException("Only a subreport placement takes a report source.");
         if (request.Kind == "Picture")
         {
             if (request.Binding != null || request.BindingKind != null || request.Text != null)

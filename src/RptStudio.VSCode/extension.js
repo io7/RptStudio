@@ -70,7 +70,7 @@ function activate(context) {
         setDrawingDestination: msg => ['Change drawing destination', doc.setDrawingDestination(msg.destination, doc.epoch)]
       };
       async function insertControl(control, epoch) {
-        const subreport = control.kind === 'Subreport';
+        const subreport = control.kind === 'Subreport' && !control.createSubreport;
         if (!subreport && control.kind !== 'Picture') return doc.insert(control, epoch);
         const what = subreport ? 'report' : 'picture';
         const limit = subreport ? 16 : 4;

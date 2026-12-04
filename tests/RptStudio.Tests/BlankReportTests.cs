@@ -41,6 +41,54 @@ public class BlankReportTests
     }
 
     [Fact]
+    public async Task CreatesANamedBlankSubreportAndPrintsItsHeadingWithoutADataSource()
+    {
+        var template = ReportDocument.CreateBlank();
+        var parent = ReportDocument.Open(template);
+        var childRequest = new NewControl("", 0, "Subreport", "Subreport1", new(0, 320, 7200, 600))
+            { CreateSubreport = true, ReportName = "Packing slip" };
+        var withChild = new NativeEdit(parent.Layout.Revision!, Insert: childRequest).Apply(parent);
+        var opened = ReportDocument.Open(withChild);
+        var child = Assert.Single(opened.Layout.Subreports);
+        Assert.Equal(("/1", "Packing slip"), (child.Id, child.Name));
+        Assert.Equal(new[] { "Report header", "Details", "Report footer" }, child.Layout.Sections.Select(s => s.Name));
+        Assert.All(child.Layout.Sections, s => { Assert.True(s.CanInsert); Assert.Empty(s.Objects); Assert.False(s.Suppressed); });
+        Assert.Empty(child.Layout.DatabaseFields);
+        Assert.Empty(child.Layout.Parameters);
+        Assert.Equal(withChild, opened.SaveDesign(new()));
+
+        var text = new NewControl("", 0, "Text", "Heading", new(0, 0, 4800, 300), "Parent title");
+        var edited = ReportDocument.Open(opened.InsertControl(text)).InsertControl(text with { Scope = child.Id, Text = "Packing instructions" });
+        var reopened = ReportDocument.Open(edited);
+        Assert.Equal("Parent title", reopened.Layout.Sections[0].Objects.Single(o => o.Name == "Heading").Text);
+        Assert.Equal("Packing instructions", Assert.Single(Assert.Single(reopened.Layout.Subreports).Layout.Sections[0].Objects).Text);
+        using var data = JsonDocument.Parse("{}");
+        var pdf = await PrintedReport.RenderAsync(edited, data.RootElement);
+        var page = PrintedReport.ReadPage(pdf.Pdf, 1);
+        Assert.Equal(1, page.Count);
+        Assert.Contains("Parent title", page.Text);
+        Assert.Contains("Packing instructions", page.Text);
+        Assert.Equal(template, parent.SaveDesign(new()));
+    }
+
+    [Fact]
+    public void BlankSubreportUsesThePlacementNameByDefaultAndRejectsMixedSourcesAndNestedCreation()
+    {
+        var blank = ReportDocument.CreateBlank();
+        var parent = ReportDocument.Open(blank);
+        var request = new NewControl("", 0, "Subreport", "Subreport1", new(0, 0, 7200, 540)) { CreateSubreport = true };
+        var copy = ReportDocument.Open(parent.InsertControl(request));
+        Assert.Equal("Subreport1", Assert.Single(copy.Layout.Subreports).Name);
+        Assert.Throws<ArgumentException>(() => copy.InsertControl(request with { Scope = "/1" }));
+        Assert.Throws<ArgumentException>(() => parent.InsertControl(request with { Kind = "Text" }));
+        Assert.Throws<ArgumentException>(() => parent.InsertControl(request with { Report = blank }));
+        Assert.Throws<ArgumentException>(() => parent.InsertControl(request with { ReportName = "../another.rpt" }));
+        Assert.Throws<ArgumentException>(() => parent.InsertControl(request with { CreateSubreport = false }));
+        var second = ReportDocument.Open(copy.InsertControl(request with { Name = "Subreport2" }));
+        Assert.Equal(new[] { ("/1", "Subreport1"), ("/2", "Subreport2") }, second.Layout.Subreports.Select(s => (s.Id, s.Name)));
+    }
+
+    [Fact]
     public async Task PrintsOneEmptyPageAndReopensAnInsertedHeadingAndPageNumber()
     {
         byte[] blank = ReportDocument.CreateBlank();

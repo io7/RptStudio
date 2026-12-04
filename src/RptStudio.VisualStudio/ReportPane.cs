@@ -105,9 +105,9 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
     private void InsertControl(TemplateInsertion insertion)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
-        if (insertion.Kind is "Picture" or "Subreport")
+        bool subreport = insertion.Kind == "Subreport" && !insertion.CreateSubreport;
+        if (insertion.Kind == "Picture" || subreport)
         {
-            bool subreport = insertion.Kind == "Subreport";
             var picker = new Microsoft.Win32.OpenFileDialog
             {
                 Title = subreport ? "Insert subreport" : "Insert picture",

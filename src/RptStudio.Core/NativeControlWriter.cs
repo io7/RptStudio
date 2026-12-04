@@ -12,6 +12,7 @@ public sealed record NewControl(string Scope, int Section, string Kind, string N
     public byte[]? Image { get; init; }
     public byte[]? Report { get; init; }
     public string? ReportName { get; init; }
+    public bool CreateSubreport { get; init; }
 }
 
 // A writable section has a paired end record and a schema-7 header containing its object count.

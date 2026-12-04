@@ -44,4 +44,59 @@ async function testBlankReport({page, palette, editor, saveFile, closeFile, open
   console.log('Installed VS Code created a blank report, saved its first heading, reopened it and exported one page.');
 }
 
-module.exports = {testBlankReport};
+async function testBlankSubreport({page, openFile, closeFile, saveFile, history}, workspace) {
+  const file = path.join(workspace, 'Packing sheet.rpt');
+  await run('new-report', Buffer.alloc(0), file);
+  let view = await openFile(file);
+  const tool = name => view.getByRole('group',{name:'Report controls'}).getByRole('button',{name,exact:true});
+  const placed = () => view.locator('#object-picker option').filter({hasText:'Subreport1'});
+  await tool('Subreport').click();
+  await view.getByLabel('Subreport source').selectOption('blank');
+  await view.getByLabel('Subreport name').fill('Shipping/notes');
+  await view.getByLabel('Report header section',{exact:true}).press('Enter');
+  await until(async () => (await view.locator('#notice').textContent()).includes('without a path'), 'Invalid subreport name went unreported');
+  assert.equal(await placed().count(),0);
+  await tool('Subreport').click();
+  assert.equal(await view.getByLabel('Subreport name').inputValue(),'Shipping/notes');
+  await view.getByLabel('Subreport name').fill('Shipping notes');
+  await view.getByLabel('Report header section',{exact:true}).press('Enter');
+  await until(async () => await placed().count() === 1, 'New subreport placement missing');
+  await history('Undo');
+  await until(async () => await placed().count() === 0, 'Undo kept the blank subreport');
+  await history('Redo');
+  await until(async () => await placed().count() === 1, 'Redo did not restore the blank subreport');
+  await saveFile(file);
+  await closeFile(file);
+  view = await openFile(file);
+  const {subreports:[child]} = await run('inspect', await fs.readFile(file));
+  assert.equal(child.name,'Shipping notes');
+  assert.deepEqual(child.layout.sections.map(s => s.name),['Report header','Details','Report footer']);
+  assert.ok(child.layout.sections.every(s => s.canInsert && !s.objects.length));
+  const object = view.locator('#tree').getByTitle('Subreport · Subreport1',{exact:true});
+  await view.locator('#object-picker').selectOption({label:await object.getAttribute('aria-label')});
+  await view.getByRole('button',{name:'Open subreport'}).click();
+  await until(() => tool('Subreport').isDisabled(), 'The designer did not enter the child');
+  await tool('Text').click();
+  await view.getByLabel('Report header section',{exact:true}).press('Enter');
+  await view.getByLabel('Label text').fill('Keep upright');
+  await view.locator('#filename').click();
+  await saveFile(file);
+  await closeFile(file);
+  view = await openFile(file);
+  await view.getByRole('button',{name:'Print preview',exact:true}).click();
+  const preview = view.getByRole('dialog',{name:'Print preview'});
+  await until(async () => (await preview.locator('.print-text pre').textContent()).includes('Keep upright'), 'Blank child heading did not print');
+  await preview.getByRole('button',{name:'Save PDF…'}).click();
+  const target = path.join(workspace,'Packing sheet.pdf');
+  const picker = page.locator('.quick-input-widget:visible input').first();
+  await picker.waitFor(); await picker.fill(target); await picker.press('Enter');
+  const pdf = await until(() => fs.readFile(target), 'Blank subreport PDF missing');
+  const first = await run('print-page',pdf,1);
+  assert.equal(first.count,1);
+  assert.match(first.text,/Keep upright/);
+  await preview.getByRole('button',{name:'Return to design'}).press('Enter');
+  await closeFile(file);
+  console.log('Installed VS Code created, undid and reopened a named blank subreport, added its first heading and exported it without supplying data.');
+}
+
+module.exports = {testBlankReport, testBlankSubreport};

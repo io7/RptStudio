@@ -54,11 +54,11 @@ internal static class NativeSubreport
         }
     }
 
-    internal static byte[] Prepare(ReportDefinitionPart source, string name)
+    internal static byte[] Prepare(ReportDefinitionPart source, string name, bool fromBlank)
     {
         if (string.IsNullOrWhiteSpace(name) || name.Length > 255 || name.IndexOfAny(['/', '\\', ':']) >= 0 ||
             name.Any(char.IsControl) || !TextRecord.IsSupported(name))
-            throw new ArgumentException("Choose a subreport file name of up to 255 characters.");
+            throw new ArgumentException("Use a subreport name of up to 255 characters, without a path or control characters.");
         if (source.Records.Any(r => r.Tag == 163))
             throw new ArgumentException("Crystal subreports cannot contain another subreport.");
 
@@ -85,7 +85,7 @@ internal static class NativeSubreport
                 ..new byte[8], ..record.Data.AsSpan(setting + settingSize + 8)]);
         }
         var pages = source.Records.FindIndex(r => r.Tag == 132);
-        if (pages >= 0) ConvertPageBands(source, replacements, pages);
+        if (pages >= 0) ConvertPageBands(source, replacements, pages, fromBlank);
         else if (source.Records.Any(r => r.Tag is 133 or 145 or 146 or 147 or 148))
             throw UnsupportedBands();
 
@@ -102,7 +102,7 @@ internal static class NativeSubreport
 
     // Crystal appends page bands to the corresponding report area when it embeds a report.
     // The displayed order stays the same, including the section ordinals used by spanning drawings.
-    private static void ConvertPageBands(ReportDefinitionPart source, Dictionary<int, byte[]> edits, int pages)
+    private static void ConvertPageBands(ReportDefinitionPart source, Dictionary<int, byte[]> edits, int pages, bool fromBlank)
     {
         var records = source.Records;
         int report = records.FindIndex(r => r.Tag == 130);
@@ -121,6 +121,9 @@ internal static class NativeSubreport
         int at = NativeSection.AreaCountOffset(setup, expected);
         if (at < 0) throw UnsupportedBands();
         edits[setupIndex] = WithWord(setup, at, expected - 1);
+        // A new embedded design starts with just a report header, details and report footer.
+        // The built-in template's empty page bands can be omitted.
+        if (fromBlank) return;
 
         for (int side = 0; side < pageAreas.Length; side++)
         {
