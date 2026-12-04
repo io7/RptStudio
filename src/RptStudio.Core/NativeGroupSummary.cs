@@ -6,11 +6,30 @@ namespace RptStudio.Core;
 public sealed record NewGroupSummary(string GroupId, string Field, string Function);
 public sealed record SummarySource(string Source, bool Numeric);
 
+public sealed record GroupSummaryFunction(string Name, string Label, bool NumericOnly)
+{
+    internal byte Operation { get; init; }
+    internal string Prefix { get; init; } = Name;
+
+    internal static readonly GroupSummaryFunction Sum = new("Sum", "Sum", true);
+    internal static readonly GroupSummaryFunction[] All = [
+        Sum,
+        new("Average", "Average", true) { Operation = 1, Prefix = "Avg" },
+        new("Count", "Count", false) { Operation = 6 },
+        new("Minimum", "Minimum", true) { Operation = 5, Prefix = "Min" },
+        new("Maximum", "Maximum", true) { Operation = 4, Prefix = "Max" },
+        new("DistinctCount", "Distinct count", false) { Operation = 9 },
+        new("StandardDeviation", "Sample standard deviation", true) { Operation = 3, Prefix = "StdDev" }
+    ];
+}
+
 // Native groups refer to summary definitions through field pool 2. Append new
 // definitions after its final slot to preserve every existing field reference.
 internal sealed class NativeGroupSummary(int countOffset, int appendOffset, TslvRecord[] definitions, SummarySource[] sources)
 {
     internal SummarySource[] Sources { get; } = sources;
+    internal GroupSummaryFunction[] Functions { get; } = GroupSummaryFunction.All
+        .Where(f => !f.NumericOnly || sources.Any(s => s.Numeric)).ToArray();
 
     internal static NativeGroupSummary? Read(ReportDefinitionPart part)
     {
@@ -44,10 +63,11 @@ internal sealed class NativeGroupSummary(int countOffset, int appendOffset, Tslv
     internal byte[] Insert(ReportDefinitionPart part, ReportLayout layout, (int Level, int FooterSection) group, NewGroupSummary request)
     {
         var source = Sources.SingleOrDefault(s => s.Source == request.Field);
-        if (source == null || (!source.Numeric && request.Function != "Count"))
-            throw new ArgumentException("Choose a declared field for Count or a numeric field for Sum and Average.");
+        var function = Functions.FirstOrDefault(f => f.Name == request.Function);
+        if (function == null || source == null || function.NumericOnly && !source.Numeric)
+            throw new ArgumentException("Choose a supported summary function and a compatible report field.");
         var measure = part.DatabaseFields.Resolve(source.Source);
-        var definition = NativeGroupRecords.Summary(measure, group.Level, request.Function);
+        var definition = NativeGroupRecords.Summary(measure, group.Level, function);
         int slot = Array.FindIndex(definitions, r => part.Payload.AsSpan(r.StreamOffset, 8 + r.Data.Length).SequenceEqual(definition));
         bool append = slot < 0;
         if (append && definitions.Length == ushort.MaxValue) throw new ArgumentException("The summary field pool is full.");
@@ -63,9 +83,7 @@ internal sealed class NativeGroupSummary(int countOffset, int appendOffset, Tslv
         do { name = FormattableString.Invariant($"GroupSummary{n++}"); } while (names.Contains(name));
         var placement = new NewControl(part.Scope, group.FooterSection, "Field", name,
             new(0, (int)top, Math.Clamp(layout.WidthTwips, 1, 3600), 240));
-        // Crystal's placement spelling is "Avg of" in CarrierScorecard.rpt.
-        var prefix = request.Function == "Average" ? "Avg" : request.Function;
-        var bytes = section.InsertPayload(part, placement, new(prefix + " of " + source.Source, slot), 2);
+        var bytes = section.InsertPayload(part, placement, new(function.Prefix + " of " + source.Source, slot), 2);
         if (append)
         {
             if ((long)bytes.Length + definition.Length > ContentsCodec.MaxPayloadSize)

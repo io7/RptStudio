@@ -13,6 +13,7 @@ const {testReportFields} = require('./report-fields.cjs');
 const {testBlankReport} = require('./blank-report.cjs');
 const {testSqlitePreview} = require('./sqlite-preview.cjs');
 const {testSavedRows} = require('./saved-rows.cjs');
+const {testSummaryFunctions} = require('./summary-functions.cjs');
 const {getSavedRowsFixture} = require('../../../tools/get-saved-rows-fixture.cjs');
 const {testWideShape} = require('./wide-shape.cjs');
 const {testDrawingStyles} = require('./drawing-styles.cjs');
@@ -29,7 +30,7 @@ const fixtures = ['RangeCustomers.rpt','RangeCustomers.json','PrintPreview.json'
   'meridian/EmbeddedGroupDrawings.rpt','meridian/EmbeddedGroupDrawings.json',
   'meridian/SuppressionDialects.rpt','meridian/SuppressionDialects.json',
   'meridian/ConditionalFormatDialects.rpt','meridian/CarrierScorecard.json','meridian/CustomerStatement.rpt','meridian/StatementFields.json',
-  'meridian/InvoiceAging.rpt','meridian/AgingInvoices.json','meridian/PreviewCustomers.sqlite']
+  'meridian/InvoiceAging.rpt','meridian/AgingInvoices.json','meridian/PreviewCustomers.sqlite','meridian/SummaryCustomers.json']
   .map(name=>path.resolve(__dirname, '../../../tests/fixtures',name));
 const families = ['Bar', 'Line', 'Area', 'Pie', 'Doughnut', '3D riser', '3D surface', 'Scatter', 'Radar',
   'Bubble', 'Stock', 'Numeric axis', 'Gauge', 'Gantt', 'Funnel', 'Histogram'];
@@ -41,6 +42,7 @@ async function exercise(session) {
   await testBlankReport(session, workspace);
   await testSqlitePreview(session, workspace);
   await testSavedRows(session, workspace);
+  await testSummaryFunctions(session, workspace);
   await testSubreportNames(session,path.join(workspace,'SubreportNames.rpt'),path.join(workspace,'LinkedSubreport.json'));
   await testEmbeddedGroupDrawings(session,path.join(workspace,'EmbeddedGroupDrawings.rpt'),path.join(workspace,'EmbeddedGroupDrawings.json'));
   await testSuppressionFormulas(session,path.join(workspace,'SuppressionDialects.rpt'),path.join(workspace,'SuppressionDialects.json'));

@@ -38,8 +38,8 @@ internal sealed partial class TemplateView
         add.Click += (_, _) =>
         {
             if (selectedGroup is { CanAddSummary: true } group && !readOnly && !showingPreview &&
-                summaryFunction.SelectedItem is string function && summaryField.SelectedItem is string field)
-                insertSummary(new TemplateGroupSummary { GroupId = group.Id, Field = field, Function = function });
+                summaryFunction.SelectedItem is TemplateSummaryFunction function && summaryField.SelectedItem is string field)
+                insertSummary(new TemplateGroupSummary { GroupId = group.Id, Field = field, Function = function.Name });
         };
         summaryOptions.Children.Add(add);
         inspector.Children.Add(summaryOptions);
@@ -57,9 +57,9 @@ internal sealed partial class TemplateView
 
     private void UpdateSummaryFields()
     {
-        if (summaryFunction.SelectedItem is not string function) return;
+        if (summaryFunction.SelectedItem is not TemplateSummaryFunction function) return;
         var previous = summaryField.SelectedItem as string;
-        var fields = current.SummarySources.Where(f => f.Numeric || function == "Count").Select(f => f.Source).ToArray();
+        var fields = current.SummarySources.Where(f => f.Numeric || !function.NumericOnly).Select(f => f.Source).ToArray();
         summaryField.ItemsSource = fields;
         summaryField.SelectedIndex = Math.Max(0, Array.IndexOf(fields, previous));
     }
@@ -71,8 +71,7 @@ internal sealed partial class TemplateView
         if (group?.CanAddSummary == true)
         {
             summaryOptions.IsEnabled = !readOnly && !showingPreview;
-            summaryFunction.ItemsSource = current.SummarySources.Any(f => f.Numeric)
-                ? new[] { "Sum", "Average", "Count" } : new[] { "Count" };
+            summaryFunction.ItemsSource = current.SummaryFunctions;
             summaryFunction.SelectedIndex = 0;
         }
         if (group == null) return;

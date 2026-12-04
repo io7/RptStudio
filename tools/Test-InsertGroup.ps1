@@ -1,3 +1,15 @@
+function Select-GroupChoice([string]$id, [string]$name) {
+    $control = Editor-Control $id
+    $drop = $control.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
+    $drop.Expand()
+    $query = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::NameProperty), $name
+    $item = Wait-For {
+        $control.FindFirst([Windows.Automation.TreeScope]::Descendants, $query)
+    } "$name in $id"
+    $item.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    if ($drop.Current.ExpandCollapseState -eq [Windows.Automation.ExpandCollapseState]::Expanded) { $drop.Collapse() }
+}
+
 function Test-InsertGroup([string]$template, [string]$dataFile) {
     $file = Join-Path $temp 'Customer groups.rpt'
     Copy-Item $template $file
@@ -5,17 +17,6 @@ function Test-InsertGroup([string]$template, [string]$dataFile) {
 
     function Order-Selected([string]$order) {
         (Editor-Control ('RptStudioOrder' + $order)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected
-    }
-    function Select-Choice([string]$id, [string]$name) {
-        $control = Editor-Control $id
-        $drop = $control.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
-        $drop.Expand()
-        $query = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::NameProperty), $name
-        $item = Wait-For {
-            $control.FindFirst([Windows.Automation.TreeScope]::Descendants, $query)
-        } "$name in $id"
-        $item.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
-        if ($drop.Current.ExpandCollapseState -eq [Windows.Automation.ExpandCollapseState]::Expanded) { $drop.Collapse() }
     }
     function Export-GroupPage([string]$text, [string]$name) {
         $defaultPdf = [IO.Path]::ChangeExtension($file, '.pdf')
@@ -45,9 +46,9 @@ function Test-InsertGroup([string]$template, [string]$dataFile) {
     if ($ide.ActiveDocument.Saved -or !(Find-Label 'Customers by tier')) { throw 'Cancel lost the pending label.' }
 
     Invoke-EditorButton 'RptStudioToolGroup'
-    Select-Choice 'RptStudioNewGroupField' 'customer.tier'
-    Select-Choice 'RptStudioNewGroupOrder' 'Ascending'
-    Select-Choice 'RptStudioNewGroupSum' 'customer.credit_limit'
+    Select-GroupChoice 'RptStudioNewGroupField' 'customer.tier'
+    Select-GroupChoice 'RptStudioNewGroupOrder' 'Ascending'
+    Select-GroupChoice 'RptStudioNewGroupSum' 'customer.credit_limit'
     Invoke-EditorButton 'RptStudioInsertGroup'
     Wait-For { (Editor-Control 'RptStudioSelection').Current.Name -ceq 'Group by customer.tier' -and (Order-Selected 'Ascending') } 'inserted group selected' | Out-Null
     if (!(Editor-Control 'RptStudioToolGroup').Current.IsEnabled) { throw 'The report should allow a nested group.' }
@@ -98,9 +99,9 @@ function Test-InsertGroup([string]$template, [string]$dataFile) {
     Export-GroupPage $page 'Single customer group.pdf'
     Invoke-EditorButton 'RptStudioPrintClose'
     Invoke-EditorButton 'RptStudioToolGroup'
-    Select-Choice 'RptStudioNewGroupField' 'customer.account_code'
-    Select-Choice 'RptStudioNewGroupOrder' 'Descending'
-    Select-Choice 'RptStudioNewGroupSum' 'customer.credit_limit'
+    Select-GroupChoice 'RptStudioNewGroupField' 'customer.account_code'
+    Select-GroupChoice 'RptStudioNewGroupOrder' 'Descending'
+    Select-GroupChoice 'RptStudioNewGroupSum' 'customer.credit_limit'
     Invoke-EditorButton 'RptStudioInsertGroup'
     Wait-For { (Editor-Control 'RptStudioSelection').Current.Name -ceq 'Group by customer.account_code' } 'selected inner account group' | Out-Null
     $ide.ExecuteCommand('Edit.Undo')
@@ -131,8 +132,8 @@ function Test-InsertGroup([string]$template, [string]$dataFile) {
     Export-GroupPage $nestedText 'Nested customer groups.pdf'
     Invoke-EditorButton 'RptStudioPrintClose'
     (Editor-Control ('RptStudioGroup' + $nested.Groups[0].Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
-    Select-Choice 'RptStudioSummaryFunction' 'Count'
-    Select-Choice 'RptStudioSummaryField' 'customer.name'
+    Select-GroupChoice 'RptStudioSummaryFunction' 'Count'
+    Select-GroupChoice 'RptStudioSummaryField' 'customer.name'
     Invoke-EditorButton 'RptStudioAddSummary'
     Wait-For { !$ide.ActiveDocument.Saved -and (Editor-Control 'RptStudioSelection').Current.Name -ceq 'Group by customer.tier' } 'added count to the outer group' | Out-Null
     $ide.ExecuteCommand('Edit.Undo')
@@ -141,8 +142,8 @@ function Test-InsertGroup([string]$template, [string]$dataFile) {
     Wait-For { !$ide.ActiveDocument.Saved -and (Editor-Control 'RptStudioSelection').Current.Name -ceq 'Group by customer.tier' } 'redo the count' | Out-Null
     $ide.ExecuteCommand('File.SaveSelectedItems')
     Wait-For { $ide.ActiveDocument.Saved -and (Read-Report $file).Sections.Objects.Name -contains 'GroupSummary1' } 'saved native count' | Out-Null
-    Select-Choice 'RptStudioSummaryFunction' 'Average'
-    Select-Choice 'RptStudioSummaryField' 'customer.credit_limit'
+    Select-GroupChoice 'RptStudioSummaryFunction' 'Average'
+    Select-GroupChoice 'RptStudioSummaryField' 'customer.credit_limit'
     Invoke-EditorButton 'RptStudioAddSummary'
     Wait-For { !$ide.ActiveDocument.Saved } 'added average to outer group' | Out-Null
     $ide.ExecuteCommand('File.SaveSelectedItems')

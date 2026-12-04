@@ -664,12 +664,16 @@ function addGroupSummary(properties, group) {
   const operationLabel = element("label", "Summary function"), functionSelect = element("select");
   const fieldLabel = element("label", "Summary field"), field = element("select");
   const sources = layout.summarySources;
-  for (const name of sources.some(s => s.numeric) ? ["Sum", "Average", "Count"] : ["Count"])
-    functionSelect.append(element("option", name));
+  for (const fn of layout.summaryFunctions) {
+    const option = element("option", fn.label);
+    option.value = fn.name;
+    functionSelect.append(option);
+  }
   const refreshFields = () => {
     const previous = field.value;
     field.replaceChildren();
-    for (const source of sources.filter(s => s.numeric || functionSelect.value === "Count"))
+    const fn = layout.summaryFunctions[functionSelect.selectedIndex];
+    for (const source of sources.filter(s => s.numeric || !fn.numericOnly))
       field.append(element("option", source.source));
     if (Array.from(field.options).some(o => o.value === previous)) field.value = previous;
   };

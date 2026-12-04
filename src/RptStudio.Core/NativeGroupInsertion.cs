@@ -208,7 +208,7 @@ internal sealed class NativeGroupInsertion
         result.Write(bytes.AsSpan(0, FormulaEnd));
         result.Write(NativeGroupRecords.OrderFormula(field, Level));
         result.Write(bytes.AsSpan(FormulaEnd, SummaryEnd - FormulaEnd));
-        if (sum != null) result.Write(NativeGroupRecords.Summary(sum, Level));
+        if (sum != null) result.Write(NativeGroupRecords.Summary(sum, Level, GroupSummaryFunction.Sum));
         result.Write(bytes.AsSpan(SummaryEnd, ManagerEnd - SummaryEnd));
         result.Write(NativeGroupRecords.NameField(field, Level));
         result.Write(bytes.AsSpan(ManagerEnd, DetailStart - ManagerEnd));

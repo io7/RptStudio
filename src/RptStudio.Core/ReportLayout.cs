@@ -70,6 +70,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
     public IReadOnlyList<string> GroupFields { get; init; } = [];
     public IReadOnlyList<string> GroupSumFields { get; init; } = [];
     public IReadOnlyList<SummarySource> SummarySources { get; init; } = [];
+    public IReadOnlyList<GroupSummaryFunction> SummaryFunctions { get; init; } = [];
     public IReadOnlyList<ReportFieldChoice> ReportFields { get; init; } = [];
     public IReadOnlyList<LayoutGroup> Groups { get; init; } = [];
     public IReadOnlyList<LayoutBinding> Bindings { get; init; } = [];
@@ -295,6 +296,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             GroupFields = part.GroupInsertion?.Fields ?? [],
             GroupSumFields = part.GroupInsertion?.SumFields ?? [],
             SummarySources = part.SummaryPool?.Sources ?? [],
+            SummaryFunctions = part.SummaryPool?.Functions ?? [],
             ReportFields = part.ReportFields.Choices,
             Inputs = new(report),
             Bindings = bands.SelectMany(s => s.Objects).Where(o => o.BindingType != null)
