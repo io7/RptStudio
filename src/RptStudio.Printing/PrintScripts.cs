@@ -10,8 +10,8 @@ namespace RptStudio.Printing;
 
 internal static partial class PrintScripts
 {
-    // The RDL converter handles print-time formulas. Its expression language cannot represent
-    // statement loops. Evaluate those fields with the same interpreter used in row preview.
+    // Use the row-preview interpreter for record-level loops, custom functions and calendar conversions.
+    // The print engine supplies values that depend on a page, summary or linked subreport.
     internal static Dictionary<ReportDefinition, HashSet<string>> Configure(ReportDefinition report, ReportLayout layout, bool savedRows)
     {
         var needsInterpreter = new Dictionary<ReportDefinition, HashSet<string>>();
@@ -48,15 +48,25 @@ internal static partial class PrintScripts
                     field.DateOnly = script.ResultType == "Date";
                 }
             }
+            bool NeedsRecordInterpreter(FormulaEngine.Check check)
+            {
+                if (check.Identifiers.Any(t => t is "for" or "while" or "do") || check.Calls.Any(scope.Functions.ContainsKey)) return true;
+                // Linked parameters, summaries and page state acquire their values later.
+                return check.Variables.Count == 0 &&
+                    check.Calls.Any(t => t is "date" or "time" or "datetime" or "cdate" or "ctime" or "cdatetime" or "datevalue" or "timevalue" or "datetimevalue") &&
+                    !check.Identifiers.Any(t => t is "whileprintingrecords" or "recordnumber" or "pagenumber" or "totalpagecount") &&
+                    !check.References.Any(r => r.Summary != null || r.Name.StartsWith('#') || definition != report && r.Name.StartsWith('?'));
+            }
             string selection = definition.RecordSelectionFormula ?? "";
-            if (scope.Functions.Count != 0 || fields.Select(f => f.FormulaText).Append(selection).Any(text => LoopToken().Matches(text).Any(m => m.Groups[1].Success)))
+            if (scope.Functions.Count != 0 || fields.Select(f => f.FormulaText).Append(selection).Any(text => InterpreterToken().Matches(text).Any(m => m.Groups[1].Success)))
             {
                 var checks = FormulaEngine.CheckFormulas(fields.Select(f => scope.Formulas[f.Name]).ToArray(), functions: scope.Functions);
                 var callers = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
                 var interpret = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 for (int i = 0; i < fields.Length; i++)
                 {
-                    if (checks[i].Identifiers.Any(t => t is "for" or "while" or "do") || checks[i].Calls.Any(scope.Functions.ContainsKey)) interpret.Add(fields[i].Name);
+                    if (checks[i].Variables.Count == 0 && NeedsRecordInterpreter(checks[i]))
+                        interpret.Add(fields[i].Name);
                     foreach (var reference in checks[i].References.Where(r => r.Name.StartsWith('@')))
                     {
                         if (!callers.TryGetValue(reference.Name[1..], out var names)) callers.Add(reference.Name[1..], names = []);
@@ -71,7 +81,7 @@ internal static partial class PrintScripts
                 if (selection.Length != 0)
                 {
                     var filter = FormulaEngine.CheckFormulas([new(selection)], functions: scope.Functions)[0];
-                    if (filter.Identifiers.Any(t => t is "for" or "while" or "do") || filter.Calls.Any(scope.Functions.ContainsKey))
+                    if (NeedsRecordInterpreter(filter))
                     {
                         string name = "RptStudioRecordSelection";
                         while (definition.Fields.Any(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase))) name += "_";
@@ -89,9 +99,9 @@ internal static partial class PrintScripts
     }
 
     // Skip quoted literals, comments and field references before starting a WASM parser for print.
-    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|\b(for|while|do)\b""",
+    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|\b(for|while|do|(?:c?date(?:time)?|c?time|date(?:time)?value|timevalue)(?=\s*\())\b""",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex LoopToken();
+    private static partial Regex InterpreterToken();
 
     internal static void FoldConstants(ReportDefinition report, ReportLayout layout, HashSet<string> names, DateOnly date,
         IReadOnlyDictionary<string, object?> parameters)

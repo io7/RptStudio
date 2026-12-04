@@ -37,7 +37,26 @@ struct Rule {
 }
 
 #[derive(Deserialize)]
+struct PrintScript {
+    name: String,
+    formula: Formula,
+    scope: usize,
+}
+
+#[derive(Deserialize)]
+struct PrintEvent {
+    script: usize,
+    values: BTreeMap<String, Json>,
+}
+
+#[derive(Deserialize)]
 struct Request {
+    #[serde(default, rename = "printScripts")]
+    print_scripts: Vec<PrintScript>,
+    #[serde(default, rename = "printFunctions")]
+    print_functions: Vec<HashMap<String, Formula>>,
+    #[serde(default)]
+    events: Vec<PrintEvent>,
     rows: Vec<BTreeMap<String, Json>>,
     definitions: HashMap<String, Formula>,
     #[serde(default)]
@@ -56,6 +75,7 @@ struct Request {
 }
 
 struct Row<'a> {
+    shared: Option<&'a RefCell<HashMap<String, Value>>>,
     values: HashMap<(RefKind, String), Value>,
     definitions: &'a HashMap<String, &'a Formula>,
     functions: &'a HashMap<String, Formula>,
@@ -79,11 +99,22 @@ impl Row<'_> {
 
 impl EvalContext for Row<'_> {
     fn var_get(&self, scope: VarScope, name: &str) -> Option<Value> {
+        if scope == VarScope::Shared
+            && let Some(store) = self.shared
+        {
+            return store.borrow().get(&name.to_lowercase()).cloned();
+        }
         self.check_scope(scope, name);
         None
     }
 
-    fn var_set(&self, scope: VarScope, name: &str, _value: Value) -> bool {
+    fn var_set(&self, scope: VarScope, name: &str, value: Value) -> bool {
+        if scope == VarScope::Shared
+            && let Some(store) = self.shared
+        {
+            store.borrow_mut().insert(name.to_lowercase(), value);
+            return true;
+        }
         self.check_scope(scope, name);
         false
     }
@@ -195,7 +226,7 @@ fn evaluate(formula: &Formula, row: &Row) -> Result<Value, String> {
                 .iter()
                 .find(|d| d.severity == Severity::Error)
                 .map_or_else(
-                    || functions::compile(ast, row.functions, None, None, &scopes),
+                    || functions::compile(ast, row.functions, syntax(formula), None, None, &scopes),
                     |issue| Err(issue.message.clone()),
                 )
         })
@@ -229,6 +260,26 @@ fn result(value: Value) -> Json {
         Value::Null => Json::Null,
         other => json!(other.to_string()),
     }
+}
+
+// Keep civil dates typed until the fixed-size cell has applied its native print format.
+fn print_result(value: Value) -> Result<Json, String> {
+    let iso = match &value {
+        Value::Date(d) => format!("{:04}-{:02}-{:02}T00:00:00", d.year, d.month, d.day),
+        Value::Time(t) => format!("0001-01-01T{:02}:{:02}:{:02}", t.hour, t.minute, t.second),
+        Value::DateTime(d, t) => format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
+            d.year, d.month, d.day, t.hour, t.minute, t.second
+        ),
+        Value::Array(_) | Value::Bytes(_) | Value::Range { .. } => {
+            return Err("A placed shared formula must return a scalar value.".into());
+        }
+        Value::Number(n) | Value::Currency(n) if !n.is_finite() => {
+            return Err("The shared formula produced a non-finite number.".into());
+        }
+        _ => return Ok(result(value)),
+    };
+    Ok(json!({"iso":iso, "display":value.to_string()}))
 }
 
 fn syntax(formula: &Formula) -> Syntax {
@@ -417,7 +468,14 @@ fn check(
     let (ast, mut diagnostics, scopes) =
         parse_script(if custom.is_some() { "" } else { &formula.text }, syntax);
     let mut variables = Vec::new();
-    let compiled = functions::compile(ast, functions, custom, Some(&mut variables), &scopes);
+    let compiled = functions::compile(
+        ast,
+        functions,
+        syntax,
+        custom,
+        Some(&mut variables),
+        &scopes,
+    );
     let count = custom
         .map(|name| functions::parameter_count(name, formula))
         .transpose();
@@ -507,30 +565,71 @@ fn preview(input: &[u8]) -> Result<Json, String> {
         .iter()
         .map(|p| p.trim_start_matches('?').to_lowercase())
         .collect();
+    if !request.print_scripts.is_empty() {
+        // The PDF renderer supplies only the events that actually printed, across all
+        // linked subreport instances. A new request owns a new shared variable store.
+        let shared = RefCell::new(HashMap::new());
+        let libraries: Vec<HashMap<_, _>> = request
+            .print_functions
+            .into_iter()
+            .map(|lib| {
+                lib.into_iter()
+                    .map(|(n, f)| (n.to_lowercase(), f))
+                    .collect()
+            })
+            .collect();
+        let mut results = Vec::with_capacity(request.events.len());
+        for event in request.events {
+            let script = request
+                .print_scripts
+                .get(event.script)
+                .ok_or("Unknown print formula.")?;
+            let library = libraries.get(script.scope).ok_or("Unknown print scope.")?;
+            let row = Row {
+                values: row_values(&event.values)?,
+                shared: Some(&shared),
+                definitions: &definitions,
+                functions: library,
+                parameters: &parameters,
+                report_date: &report_date,
+                prefer_inputs: true,
+                visiting: RefCell::default(),
+                error: RefCell::default(),
+                current: None,
+            };
+            let answer = evaluate(&script.formula, &row);
+            let value = row
+                .error
+                .take()
+                .map_or(answer, Err)
+                .and_then(print_result)
+                .map_err(|e| format!("@{}: {e}", script.name))?;
+            results.push(value);
+        }
+        return Ok(json!({"results": results}));
+    }
     let mut results = Vec::with_capacity(request.rows.len());
     for record in &request.rows {
-        results.push(evaluate_row(
-            record,
-            &request.rules,
-            &definitions,
-            &functions,
-            &parameters,
-            &report_date,
-            request.prefer_inputs,
-        )?);
+        let mut row = Row {
+            values: row_values(record)?,
+            shared: None,
+            definitions: &definitions,
+            functions: &functions,
+            parameters: &parameters,
+            report_date: &report_date,
+            prefer_inputs: request.prefer_inputs,
+            visiting: RefCell::default(),
+            error: RefCell::default(),
+            current: None,
+        };
+        results.push(evaluate_rules(&mut row, &request.rules));
     }
     Ok(json!({"results": results}))
 }
 
-fn evaluate_row(
+fn row_values(
     record: &BTreeMap<String, Json>,
-    rules: &[Rule],
-    definitions: &HashMap<String, &Formula>,
-    functions: &HashMap<String, Formula>,
-    parameters: &HashSet<String>,
-    report_date: &Value,
-    prefer_inputs: bool,
-) -> Result<Json, String> {
+) -> Result<HashMap<(RefKind, String), Value>, String> {
     let mut values = HashMap::new();
     for (key, item) in record {
         let (kind, name) = split_reference(key);
@@ -544,21 +643,14 @@ fn evaluate_row(
             return Err(format!("Duplicate input field: {key}"));
         }
     }
-    let mut row = Row {
-        values,
-        definitions,
-        functions,
-        parameters,
-        report_date,
-        prefer_inputs,
-        visiting: RefCell::default(),
-        error: RefCell::default(),
-        current: None,
-    };
+    Ok(values)
+}
+
+fn evaluate_rules<'a>(row: &mut Row<'a>, rules: &'a [Rule]) -> Json {
     let mut results = BTreeMap::new();
     for rule in rules {
         row.current = rule.current.as_deref();
-        let evaluated = evaluate(&rule.formula, &row);
+        let evaluated = evaluate(&rule.formula, row);
         let answer = match (evaluated, row.error.take()) {
             (_, Some(error)) => json!({"error": error}),
             (Err(error), None) if error.eq_ignore_ascii_case("unsupported: defaultattribute") => {
@@ -569,7 +661,7 @@ fn evaluate_row(
         };
         results.insert(&rule.id, answer);
     }
-    Ok(json!(results))
+    json!(results)
 }
 
 // Each .NET preview owns its own Wasm instance. Only these two bounded, linear

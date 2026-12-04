@@ -1,0 +1,118 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using RptStudio.Core;
+using RptStudio.Printing;
+using UglyToad.PdfPig;
+using UglyToad.PdfPig.DocumentLayoutAnalysis.TextExtractor;
+using Xunit;
+
+namespace RptStudio.Tests;
+
+public sealed class SharedVariablePrintTests
+{
+    private static byte[] Report() => File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "SharedInvoices.rpt"));
+    private static JsonObject Data() => JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "SharedInvoices.json")))!.AsObject();
+
+    private static async Task<string> Print(byte[] report, JsonObject rows)
+    {
+        var result = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(rows));
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        return string.Join("\n", pdf.GetPages().Select(p => ContentOrderTextExtractor.GetText(p)));
+    }
+
+    private static byte[] Change(byte[] report, string scope, string name, string syntax, string type, string text)
+    {
+        var doc = ReportDocument.Open(report);
+        var layout = scope.Length == 0 ? doc.Layout : doc.Layout.Subreports.Single(s => s.Id == scope).Layout;
+        var script = layout.Scripts.Single(s => s.Name == name);
+        return doc.SetScript(new(scope, name, syntax, type, text) { Ordinal = script.Ordinal });
+    }
+
+    [Fact]
+    public async Task NativeAndBasicSharedFormulasRunInSelectedLinkedPrintOrder()
+    {
+        var original = Report();
+        var basic = Change(original, "/1", "SharedAccumulate", "Basic", "Number",
+            "WhilePrintingRecords\nShared acc As Number\nacc = acc + {invoice.amount_gross}\nFormula = acc");
+        var report = ReportDocument.Open(basic);
+        Assert.Equal("Basic", report.Layout.Subreports.Single().Layout.Scripts.Single(s => s.Name == "SharedAccumulate").Syntax);
+        Assert.Contains(report.PreviewRow("/1", """{"invoice.amount_gross":11}""").Diagnostics, d => d.Contains("evaluation order"));
+
+        foreach (var bytes in new[] { original, basic })
+        {
+            var text = await Print(bytes, Data());
+            Assert.Contains("11 17.00 17.00", text);
+            Assert.Contains("12 29.00 46.00", text);
+            Assert.Contains("21 41.00 87.00", text);
+            Assert.Equal(2, Regex.Matches(text, @"\b87\.00").Count);
+            Assert.DoesNotContain("Filtered Workshop", text);
+            Assert.DoesNotContain("520.00", text);
+            Assert.DoesNotContain("900.00", text);
+        }
+    }
+
+    [Fact]
+    public async Task RepeatedAndEmptySubreportsKeepIndependentPrintJobs()
+    {
+        var report = Report();
+        var repeated = Data();
+        var rows = repeated["rows"]!.AsArray();
+        rows.Insert(1, rows[0]!.DeepClone());
+        rows.Add(new JsonObject { ["customer.customer_id"] = 4, ["customer.name"] = "Empty Workshop" });
+        var empty = Data();
+        empty["subreports"]!["/1"] = new JsonArray();
+        var results = await Task.WhenAll(Print(report, repeated), Print(report, empty));
+        Assert.Contains("11 17.00 63.00", results[0]);
+        Assert.Contains("12 29.00 92.00", results[0]);
+        Assert.Equal(2, Regex.Matches(results[0], @"\b133\.00").Count);
+        Assert.Contains("Empty Workshop", results[0]);
+        Assert.Matches(@"\b0\.00", results[1]);
+        Assert.DoesNotContain("17.00", results[1]);
+    }
+
+    [Fact]
+    public async Task SharedFormulaReadsTheCurrentLinkedParameterAndRunsItsLoopAtPrintTime()
+    {
+        var report = Change(Report(), "/1", "SharedAccumulate", "Crystal", "Number",
+            "WhilePrintingRecords; Shared NumberVar acc; Local NumberVar i; For i := 1 To 2 Do (acc := acc + {?Pm-customer.customer_id}); acc");
+        var text = await Print(report, Data());
+        Assert.Contains("11 17.00 2.00", text);
+        Assert.Contains("12 29.00 4.00", text);
+        Assert.Contains("21 41.00 8.00", text);
+        Assert.Equal(2, Regex.Matches(text, @"\b8\.00").Count);
+    }
+
+    [Fact]
+    public async Task SharedStringUsesTheExactDatabaseTextAcrossDialects()
+    {
+        var report = Change(Report(), "", "SharedInit", "Crystal", "String",
+            "WhilePrintingRecords; Shared StringVar label := {customer.account_code}; \"\"");
+        report = Change(report, "/1", "SharedAccumulate", "Basic", "String",
+            "WhilePrintingRecords\nShared label As String\nlabel = label & \"!\"\nFormula = label");
+        report = Change(report, "", "SharedRead", "Crystal", "String", "WhilePrintingRecords; Shared StringVar label; label");
+        var data = Data();
+        data["rows"]![0]!["customer.account_code"] = "A:|Ø";
+        var text = await Print(report, data);
+        Assert.Contains("17.00 A:|Ø!", text);
+        Assert.Contains("29.00 A:|Ø!!", text);
+        Assert.Equal(2, Regex.Matches(text, Regex.Escape("A:|Ø!!!")).Count);
+    }
+
+    [Fact]
+    public async Task SharedStoreSurvivesPageBreaks()
+    {
+        var data = Data();
+        var rows = data["rows"]!.AsArray();
+        var repeated = rows[0]!.DeepClone();
+        rows.Clear();
+        for (int i = 0; i < 24; i++) rows.Add(repeated.DeepClone());
+        var result = await PrintedReport.RenderAsync(Report(), JsonSerializer.SerializeToElement(data));
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        Assert.True(pdf.NumberOfPages > 1);
+        var text = ContentOrderTextExtractor.GetText(pdf.GetPage(pdf.NumberOfPages));
+        Assert.Equal(2, Regex.Matches(text, @"1,104\.00").Count);
+    }
+}

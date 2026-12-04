@@ -22,15 +22,17 @@ internal static class ModelPrinter
         var directory = Directory.CreateTempSubdirectory("rptstudio-print-");
         try
         {
-            var (loaded, drawings) = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames, formats, reportDate ?? DateOnly.FromDateTime(DateTime.Today), layout);
+            var date = reportDate ?? DateOnly.FromDateTime(DateTime.Today);
+            var (loaded, drawings, shared) = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames, formats, date, layout);
             using var result = loaded;
             using var output = new MemoryStreamGen();
-            if (drawings is null)
+            if (drawings is null && shared is null)
                 await result.RunRender(output, OutputPresentationType.PDF);
             else
             {
                 using var pages = await result.BuildPages();
-                drawings.ExtendOnSamePage(pages);
+                drawings?.ExtendOnSamePage(pages);
+                shared?.Apply(pages, date, warnings);
                 await result.RunRenderPdf(output, pages);
             }
             var pdf = (MemoryStream)output.GetStream();
@@ -40,7 +42,7 @@ internal static class ModelPrinter
         finally { directory.Delete(recursive: true); }
     }
 
-    private static async Task<(Report, GroupDrawingPrint?)> LoadAsync(ReportDefinition report, RuntimeOverrides overrides, string tempDir,
+    private static async Task<(Report, GroupDrawingPrint?, PrintSharedVariables?)> LoadAsync(ReportDefinition report, RuntimeOverrides overrides, string tempDir,
         List<string> warnings, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats, DateOnly reportDate, ReportLayout? layout)
     {
         warnings.AddRange(RenderPrep.ApplyBakeTimeOverrides(report, overrides));
@@ -93,6 +95,8 @@ internal static class ModelPrinter
         formats?.RewriteRdl(ref printRdl, printSubreports);
         var drawings = GroupDrawingPrint.Mark(printModel, ref printRdl, printSubreports);
 
+        var shared = PrintSharedVariables.Mark(printModel, layout, ref printRdl, printSubreports, warnings);
+
         foreach (var (name, rdl) in printSubreports ?? subreportRdls)
             File.WriteAllText(Path.Combine(tempDir, name + ".rdl"), rdl);
 
@@ -127,7 +131,7 @@ internal static class ModelPrinter
         }
 
         await engineReport.RunGetData(parms ?? new System.Collections.Hashtable());
-        return (engineReport, drawings);
+        return (engineReport, drawings, shared);
     }
 
     // The one row a subreport's sentinel dataset gets (see RdlConverter.RowSentinel).

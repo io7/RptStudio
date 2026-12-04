@@ -1,0 +1,16 @@
+{
+  "rows": [
+    { "customer.customer_id": 1, "customer.name": "Alder Workshop", "customer.account_code": "AL-1" },
+    { "customer.customer_id": 2, "customer.name": "Birch Workshop", "customer.account_code": "BI-2" },
+    { "customer.customer_id": 12, "customer.name": "Filtered Workshop", "customer.account_code": "FI-12" }
+  ],
+  "subreports": {
+    "/1": [
+      { "invoice.invoice_id": 11, "invoice.customer_id": 1, "invoice.amount_gross": 17 },
+      { "invoice.invoice_id": 12, "invoice.customer_id": 1, "invoice.amount_gross": 29 },
+      { "invoice.invoice_id": 21, "invoice.customer_id": 2, "invoice.amount_gross": 41 },
+      { "invoice.invoice_id": 81, "invoice.customer_id": 12, "invoice.amount_gross": 520 },
+      { "invoice.invoice_id": 99, "invoice.customer_id": 99, "invoice.amount_gross": 900 }
+    ]
+  }
+}
