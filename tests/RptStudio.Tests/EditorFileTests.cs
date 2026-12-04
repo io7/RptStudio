@@ -93,11 +93,11 @@ public sealed class EditorFileTests : IDisposable
                 {
                     string other = PathFor("other.tmp");
                     File.WriteAllBytes(other, external);
-                    File.Move(other, to, overwrite: true);
+                    EditorFile.ReplaceWithBackup(other, to, File.Replace);
                 }
                 throw new UnauthorizedAccessException("Temporary replacement denial.");
             }
-            File.Move(from, to, overwrite: true);
+            EditorFile.ReplaceWithBackup(from, to, File.Replace);
         }
         void Save() => EditorFile.ReplaceCurrent(staged, path, System.Security.Cryptography.SHA256.HashData(original), Replace);
         if (externalSave)
