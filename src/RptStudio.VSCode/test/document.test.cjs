@@ -360,6 +360,28 @@ test('group insertion atomically preserves pending edits through rejection, undo
   assert.equal(label(saved.layout).text, 'Tier balances');
 });
 
+test('group summaries preserve selection, pending order and disk bytes across rejection, undo and redo', async t => {
+  const {doc, uri} = await fixture(t);
+  await fs.copyFile(path.resolve(__dirname, '../../../tests/fixtures/meridian/GroupDrawings.rpt'), uri.fsPath);
+  await doc.revert();
+  const {id} = doc.layout.groups[0];
+  doc.change([{group:'groupOrders',id,value:'Descending'}], doc.epoch);
+  const initial = await fs.readFile(uri.fsPath);
+  await assert.rejects(doc.insertSummary({groupId:id,field:'customer.name',function:'Average'},doc.epoch));
+  const edit = await doc.insertSummary({groupId:id,field:'customer.name',function:'Count'},doc.epoch);
+  assert.deepEqual(edit.selection,{scope:'',id});
+  const total = layout => layout.sections.flatMap(s => s.objects).find(o => o.name === 'GroupSummary1');
+  assert.equal(total(doc.layout).detail, 'Count of customer.name');
+  assert.equal(doc.layout.groups[0].order, 'Descending');
+  await edit.undo();
+  assert.equal(total(doc.layout), undefined);
+  assert.equal(doc.edits.groupOrders[id], 'Descending');
+  assert.deepEqual(await fs.readFile(uri.fsPath), initial);
+  await edit.redo();
+  await doc.save(uri, true);
+  assert.equal(total((await Report.open(uri)).layout).detail, 'Count of customer.name');
+});
+
 test('suppression formulas validate in their stored dialect, support undo/redo and save cleanly', async t => {
   const {doc, uri} = await fixture(t);
   const source = path.resolve(__dirname, '../../../tests/fixtures/meridian/SuppressionDialects.rpt');

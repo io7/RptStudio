@@ -52,6 +52,7 @@ function activate(context) {
       const nativeCommands = {
         insert: msg => ['Insert ' + msg.control.kind, doc.insert(msg.control, doc.epoch)],
         insertGroup: msg => ['Insert group', doc.insertGroup(msg.group, doc.epoch)],
+        insertSummary: msg => ['Add group summary', doc.insertSummary(msg.summary, doc.epoch)],
         deleteControl: msg => ['Delete control', doc.deleteControl(msg.id, msg.scope ?? '', doc.epoch)],
         setDrawingDestination: msg => ['Change drawing destination', doc.setDrawingDestination(msg.destination, doc.epoch)]
       };

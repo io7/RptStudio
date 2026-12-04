@@ -120,6 +120,15 @@ public sealed class ReportDocument
         return WriteContents(part, insertion.Write(part, layout, request));
     }
 
+    public byte[] InsertGroupSummary(NewGroupSummary request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (string.IsNullOrEmpty(request.GroupId) || !groups.TryGetValue(request.GroupId, out var group) || !group.CanAddSummary)
+            throw new ArgumentException("Choose a group with a writable footer and a native summary field pool.");
+        var (part, layout) = WritableScope(request.GroupId[..request.GroupId.LastIndexOf(':')]);
+        return WriteContents(part, part.SummaryPool!.Insert(part, layout, part.SummaryTargets[group.Id], request));
+    }
+
     /// <summary>Delete one native object from a writable section and return a new report revision.</summary>
     public byte[] DeleteControl(string id)
     {

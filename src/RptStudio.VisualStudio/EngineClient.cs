@@ -17,18 +17,19 @@ internal static class EngineClient
         Deserialize<TemplateLayout>(await RunAsync(report, "inspect", null).ConfigureAwait(false));
 
     public static Task<byte[]> SaveAsync(byte[] report, TemplateChanges edits, TemplateInsertion? insert = null, TemplateNewGroup? insertGroup = null,
-        string? deleteControl = null, TemplateDestination? destination = null)
+        string? deleteControl = null, TemplateDestination? destination = null, TemplateGroupSummary? summary = null)
     {
         if (edits.WriteVersion != 1 || edits.Revision is not { Length: > 0 } revision)
             throw new InvalidOperationException("The report engine and editor use different save protocols. Reopen the report with matching versions.");
         var request = new TemplateWrite
         {
             Revision = revision,
-            Changes = (insert != null || insertGroup != null || deleteControl != null || destination != null) && edits.Count == 0 ? null : edits,
+            Changes = (insert != null || insertGroup != null || deleteControl != null || destination != null || summary != null) && edits.Count == 0 ? null : edits,
             Insert = insert,
             InsertGroup = insertGroup,
             DeleteControl = deleteControl,
-            SetDrawingDestination = destination
+            SetDrawingDestination = destination,
+            InsertSummary = summary
         };
         return RunAsync(report, "edit-v1", Serialize(request));
     }
@@ -146,6 +147,7 @@ internal sealed class TemplateLayout
     [DataMember] public Dictionary<string, TemplatePicture> Pictures { get; set; } = new();
     [DataMember] public string[] GroupFields { get; set; } = Array.Empty<string>();
     [DataMember] public string[] GroupSumFields { get; set; } = Array.Empty<string>();
+    [DataMember] public TemplateSummarySource[] SummarySources { get; set; } = Array.Empty<TemplateSummarySource>();
     [DataMember] public TemplateGroup[] Groups { get; set; } = Array.Empty<TemplateGroup>();
     [DataMember] public TemplateSection[] Sections { get; set; } = Array.Empty<TemplateSection>();
 }
@@ -157,7 +159,23 @@ internal sealed class TemplateGroup
     [DataMember] public string Field { get; set; } = "";
     [DataMember] public string Order { get; set; } = "";
     [DataMember] public bool CanEditOrder { get; set; }
+    [DataMember] public bool CanAddSummary { get; set; }
     [DataMember] public int HeaderSection { get; set; }
+}
+
+[DataContract]
+internal sealed class TemplateSummarySource
+{
+    [DataMember] public string Source { get; set; } = "";
+    [DataMember] public bool Numeric { get; set; }
+}
+
+[DataContract]
+internal sealed class TemplateGroupSummary
+{
+    [DataMember] public string GroupId { get; set; } = "";
+    [DataMember] public string Field { get; set; } = "";
+    [DataMember] public string Function { get; set; } = "";
 }
 
 [DataContract]
@@ -401,6 +419,7 @@ internal sealed class TemplateWrite
     [DataMember(EmitDefaultValue = false)] public TemplateChanges? Changes { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplateInsertion? Insert { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplateNewGroup? InsertGroup { get; set; }
+    [DataMember(EmitDefaultValue = false)] public TemplateGroupSummary? InsertSummary { get; set; }
     [DataMember(EmitDefaultValue = false)] public string? DeleteControl { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplateDestination? SetDrawingDestination { get; set; }
 }

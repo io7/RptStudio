@@ -658,6 +658,32 @@ function addFontInspector(obj, properties) {
   panel.append(apply); properties.append(panel);
 }
 
+function addGroupSummary(properties, group) {
+  const panel = element("fieldset", undefined, "drawing-settings");
+  panel.append(element("legend", "Group summary"));
+  const operationLabel = element("label", "Summary function"), functionSelect = element("select");
+  const fieldLabel = element("label", "Summary field"), field = element("select");
+  const sources = layout.summarySources;
+  for (const name of sources.some(s => s.numeric) ? ["Sum", "Average", "Count"] : ["Count"])
+    functionSelect.append(element("option", name));
+  const refreshFields = () => {
+    const previous = field.value;
+    field.replaceChildren();
+    for (const source of sources.filter(s => s.numeric || functionSelect.value === "Count"))
+      field.append(element("option", source.source));
+    if (Array.from(field.options).some(o => o.value === previous)) field.value = previous;
+  };
+  functionSelect.onchange = refreshFields;
+  refreshFields();
+  operationLabel.append(functionSelect);
+  fieldLabel.append(field);
+  const add = element("button", "Add summary");
+  add.type = "button";
+  add.onclick = () => operation(() => editorHost.insertSummary({groupId:group.id, field:field.value, function:functionSelect.value}));
+  panel.append(operationLabel, fieldLabel, add);
+  properties.append(panel);
+}
+
 function showGroup(properties, group) {
   properties.append(element("h3", "Group by " + group.field));
   if (!group.canEditOrder) {
@@ -682,6 +708,7 @@ function showGroup(properties, group) {
     }
     properties.append(panel);
   }
+  if (group.canAddSummary && editorHost?.insertSummary && !preview) addGroupSummary(properties, group);
   const header = group.headerSection >= 0 ? layout.sections[group.headerSection] : undefined;
   for (const rule of header?.formatRules ?? []) addFormatRuleInspector(rule, properties, group);
 }
