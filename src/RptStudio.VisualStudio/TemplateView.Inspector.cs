@@ -14,6 +14,8 @@ namespace RptStudio.VisualStudio;
 internal sealed partial class TemplateView
 {
     private readonly StackPanel previewPanel = new() { Visibility = Visibility.Collapsed };
+    private readonly ComboBox previewMeasures = new() { HorizontalAlignment = HorizontalAlignment.Left };
+    private readonly StackPanel measurePanel = new();
     private readonly TextBox previewRows = new() { AcceptsReturn = true, MaxLength = 1024 * 1024,
         MinLines = 2, MaxLines = 4, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     private readonly ListView previewTable = new() { MaxHeight = 150, Visibility = Visibility.Collapsed };
@@ -83,6 +85,13 @@ internal sealed partial class TemplateView
         gridOptions.Children.Add(preview);
         inspector.Children.Add(gridOptions);
 
+        AutomationProperties.SetAutomationId(previewMeasures, "RptStudioPreviewMeasures");
+        AutomationProperties.SetName(previewMeasures, "Preview summaries");
+        measurePanel.Children.Add(new Label { Content = "Preview summaries", Target = previewMeasures });
+        measurePanel.Children.Add(previewMeasures);
+        previewPanel.Children.Add(measurePanel);
+        previewMeasures.SelectionChanged += (_, _) => ClearGridResult();
+        previewRows.TextChanged += (_, _) => ClearGridResult();
         AutomationProperties.SetAutomationId(previewRows, "RptStudioPreviewRows");
         previewPanel.Children.Add(new Label { Content = "JSON rows", Target = previewRows });
         previewPanel.Children.Add(previewRows);
@@ -114,17 +123,26 @@ internal sealed partial class TemplateView
         inspector.Children.Add(deleteControlButton);
     }
 
+    private void ClearGridResult()
+    {
+        previewTable.Visibility = Visibility.Collapsed;
+        previewError.Text = "";
+    }
+
     private async Task CalculatePreviewAsync()
     {
         var control = selected;
         if (control?.CrossTab == null) return;
+        int choice = previewMeasures.SelectedIndex;
+        int? measure = choice == control.CrossTab.Measures.Length ? (int?)null : Math.Max(0, choice);
+        string data = previewRows.Text;
+        bool IsCurrent() => ReferenceEquals(control, selected) && choice == previewMeasures.SelectedIndex && data == previewRows.Text;
         calculate.IsEnabled = false;
-        previewTable.Visibility = Visibility.Collapsed;
-        previewError.Text = "";
+        ClearGridResult();
         try
         {
-            var result = await previewGrid(control.Id, previewRows.Text);
-            if (!ReferenceEquals(control, selected)) return;
+            var result = await previewGrid(control.Id, data, measure);
+            if (!IsCurrent()) return;
             var view = new GridView();
             for (int i = 0; i < result.Headers.Length; i++)
                 view.Columns.Add(new GridViewColumn { Header = result.Headers[i], DisplayMemberBinding = new Binding("[" + i + "]") });
@@ -132,7 +150,7 @@ internal sealed partial class TemplateView
             previewTable.ItemsSource = result.Rows;
             previewTable.Visibility = Visibility.Visible;
         }
-        catch (Exception ex) { if (ReferenceEquals(control, selected)) previewError.Text = ex.Message; }
+        catch (Exception ex) { if (IsCurrent()) previewError.Text = ex.Message; }
         finally { calculate.IsEnabled = true; }
     }
 
@@ -150,6 +168,15 @@ internal sealed partial class TemplateView
         geometry.Visibility = obj?.CanSetBounds == true ? Visibility.Visible : Visibility.Collapsed;
         geometry.IsEnabled = !readOnly;
         gridOptions.Visibility = obj?.CrossTab != null ? Visibility.Visible : Visibility.Collapsed;
+        var grid = obj?.CrossTab;
+        bool choiceAvailable = grid?.Measures.Length > 1;
+        measurePanel.Visibility = choiceAvailable ? Visibility.Visible : Visibility.Collapsed;
+        if (!ReferenceEquals(previewMeasures.Tag, grid))
+        {
+            previewMeasures.Tag = grid;
+            previewMeasures.ItemsSource = choiceAvailable ? grid!.Measures.Select(m => m.Label).Concat(new[] { "All summaries" }).ToArray() : null;
+            previewMeasures.SelectedIndex = choiceAvailable ? 0 : -1;
+        }
         bindings.Visibility = obj?.BindingType != null ? Visibility.Visible : Visibility.Collapsed;
         bindings.IsEnabled = !readOnly;
         deleteControlButton.Visibility = obj?.CanDelete == true ? Visibility.Visible : Visibility.Collapsed;

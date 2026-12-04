@@ -151,6 +151,6 @@ catch (Exception ex) when (ex is InvalidDataException or ArgumentException or IO
     return 1;
 }
 
-internal sealed record GridRequest(string Id, string Data, int Measure = 0);
+internal sealed record GridRequest(string Id, string Data, int? Measure = 0);
 internal sealed record SuppressCheckRequest(string Id, string Formula);
 internal sealed record FileCommit(string Destination, Guid StagingId, string? ExpectedHash);

@@ -59,11 +59,11 @@
         vscode.postMessage({type:'checkFormat', id, formula, requestId});
       });
     },
-    preview(id) {
+    preview(id, measure) {
       const requestId = ++next;
       return new Promise((resolve,reject) => {
         pending.set(requestId, {resolve,reject});
-        vscode.postMessage({type:'preview', id, requestId});
+        vscode.postMessage({type:'preview', id, measure, requestId});
       });
     }
   };

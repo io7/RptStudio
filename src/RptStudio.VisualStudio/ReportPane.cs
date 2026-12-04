@@ -56,8 +56,8 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
         return edits.Count == 0 ? Task.FromResult(Working) : EngineClient.SaveAsync(Working, edits);
     }
 
-    private async Task<PreviewTable> PreviewGridAsync(string id, string json) =>
-        await EngineClient.PreviewAsync(await PreviewBytesAsync().ConfigureAwait(false), id, json).ConfigureAwait(false);
+    private async Task<PreviewTable> PreviewGridAsync(string id, string json, int? measure) =>
+        await EngineClient.PreviewAsync(await PreviewBytesAsync().ConfigureAwait(false), id, json, measure).ConfigureAwait(false);
 
     private async Task<TemplateRow> PreviewRowAsync(string scope, string json) =>
         await EngineClient.PreviewRowAsync(await PreviewBytesAsync().ConfigureAwait(false), scope, json).ConfigureAwait(false);

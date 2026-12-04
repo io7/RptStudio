@@ -412,19 +412,34 @@ EndGlobal
     (Editor-Control ('RptStudioObject' + $crossTab.Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     Invoke-EditorButton 'RptStudioShowGridPreview'
     Set-EditorValue 'RptStudioPreviewRows' (Get-Content "$root/tests/fixtures/meridian/AgingInvoices.json" -Raw)
-    Invoke-EditorButton 'RptStudioCalculateGrid'
-    $table = Editor-Control 'RptStudioPreviewTable'
-    Wait-For {
-        $gridPattern = $table.GetCurrentPattern([Windows.Automation.GridPattern]::Pattern)
-        $expected = @('31-60','0.00','1,234.50','1,234.50','Current','-2.25','0.00','-2.25','Total','-2.25','1,234.50','1,232.25')
-        if ($gridPattern.Current.RowCount -ne 3 -or $gridPattern.Current.ColumnCount -ne 4) { return $false }
-        for ($r = 0; $r -lt 3; $r++) {
-            for ($c = 0; $c -lt 4; $c++) {
-                if ($gridPattern.GetItem($r,$c).Current.Name -cne $expected[$r*4+$c]) { return $false }
+    function Assert-AgingGrid([string[][]]$expected) {
+        Invoke-EditorButton 'RptStudioCalculateGrid'
+        Wait-For {
+            $table = Editor-Control 'RptStudioPreviewTable'
+            $gridPattern = $table.GetCurrentPattern([Windows.Automation.GridPattern]::Pattern)
+            if ($gridPattern.Current.RowCount -ne $expected.Length -or $gridPattern.Current.ColumnCount -ne $expected[0].Length) { return $false }
+            for ($r = 0; $r -lt $expected.Length; $r++) {
+                for ($c = 0; $c -lt $expected[$r].Length; $c++) {
+                    if ($gridPattern.GetItem($r,$c).Current.Name -cne $expected[$r][$c]) { return $false }
+                }
             }
-        }
-        return $true
-    } 'all calculated invoice grid cells' | Out-Null
+            return $true
+        } 'all invoice grid cells' | Out-Null
+    }
+    $amounts = @(@('31-60','0.00','1,234.50','1,234.50'),@('Current','-2.25','0.00','-2.25'),@('Total','-2.25','1,234.50','1,232.25'))
+    $counts = @(@('31-60','0','1','1'),@('Current','1','0','1'),@('Total','1','1','2'))
+    $sum = 'Sum of invoice.amount_gross'
+    $count = 'Distinct count of invoice.invoice_id'
+    Assert-AgingGrid $amounts
+    Select-GroupChoice 'RptStudioPreviewMeasures' $count
+    Assert-AgingGrid $counts
+    Select-GroupChoice 'RptStudioPreviewMeasures' 'All summaries'
+    $combined = for ($i = 0; $i -lt $amounts.Length; $i++) {
+        ,(@($amounts[$i][0],$sum) + $amounts[$i][1..3])
+        ,(@($counts[$i][0],$count) + $counts[$i][1..3])
+    }
+    Assert-AgingGrid $combined
+    if (!$ide.ActiveDocument.Saved) { throw 'Choosing preview summaries changed the native report' }
     Invoke-EditorButton 'RptStudioPrintPreview'
     Wait-For { (Editor-Control 'RptStudioPrintPosition').Current.Name -match '^Page 1 of' } 'invoice page' | Out-Null
     (Editor-Control 'RptStudioPrintData').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
@@ -434,14 +449,14 @@ EndGlobal
     $agingPage = Wait-For {
         $text = (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
         $line = $text -replace '\s+', ' '
-        foreach ($row in 'East West Total','31-60 0.00 1,234.50 1,234.50','Current -2.25 0.00 -2.25','Total -2.25 1,234.50 1,232.25') {
+        foreach ($row in 'East West Total','31-60 0.00 1,234.50 1,234.50 0 1 1','Current -2.25 0.00 -2.25 1 0 1','Total -2.25 1,234.50 1,232.25 1 1 2') {
             if (!$line.Contains($row)) { return $false }
         }
         return $text
     } 'invoice PDF with all calculated amounts'
     Assert-ExportedPages ([IO.Path]::ChangeExtension($aging,'.pdf')) @{ 1 = $agingPage }
     Invoke-EditorButton 'RptStudioPrintClose'
-    Write-Host 'Verified the stored invoice aging formula in the reopened grid and exported PDF.'
+    Write-Host 'Verified all six rows of amounts and distinct invoice counts in the reopened grid and exported PDF.'
     Close-Report $aging
     Test-CanvasAuthoring $canvasFile
     Test-LinkedPrint $catalog "$root/tests/fixtures/LinkedProducts.json"

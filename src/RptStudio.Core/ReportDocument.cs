@@ -105,7 +105,10 @@ public sealed class ReportDocument
         return new(bytes, part, ReportLayout.From(parsed.Report, part));
     }
 
-    public CrossTabPreview PreviewCrossTab(string id, string data, int measure = 0) =>
+    public CrossTabPreview PreviewCrossTab(string id, string data, int measure = 0) => PreviewCrossTab(id, data, (int?)measure);
+
+    /// <summary>A null measure previews all stored summaries in their native arrangement.</summary>
+    public CrossTabPreview PreviewCrossTab(string id, string data, int? measure) =>
         controls.TryGetValue(id, out var obj) && obj.CrossTab is { } grid
             ? CrossTabPreview.Build(grid, data, measure, FindLayout(id[..id.LastIndexOf(':')])) : throw new ArgumentException("Choose a cross-tab to preview.");
 

@@ -241,9 +241,9 @@ class Report {
     if (!this.formatRuleIds.has(id) || typeof formula !== 'string') throw new Error('Choose a stored conditional formatting rule that RptStudio can edit.');
     return run('check-format', this.bytes, {id, formula});
   }
-  async preview(id, data, command = 'preview-grid') {
+  async preview(id, data, command = 'preview-grid', measure = 0) {
     const bytes = await this.materialize(structuredClone(this.edits));
-    return run(command, bytes, {id,data});
+    return run(command, bytes, {id, data, measure});
   }
   dispose() { this.panel = undefined; }
 }

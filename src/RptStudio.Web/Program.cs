@@ -68,7 +68,16 @@ static async Task<IResult> ProcessReport(HttpRequest request, string action)
             result = document.SaveCopy(edits);
         }
         if (action == "preview-grid")
-            return Results.Ok(ReportDocument.Open(result).PreviewCrossTab(form["id"].ToString(), form["data"].ToString()));
+        {
+            int? measure = 0;
+            if (form.TryGetValue("measure", out var choice))
+            {
+                if (choice == "all") measure = null;
+                else if (int.TryParse(choice, out int index)) measure = index;
+                else return Results.BadRequest("Choose an available cross-tab measure.");
+            }
+            return Results.Ok(ReportDocument.Open(result).PreviewCrossTab(form["id"].ToString(), form["data"].ToString(), measure));
+        }
         if (action == "preview-row")
             return Results.Ok(ReportDocument.Open(result).PreviewRow(form["id"].ToString(), form["data"].ToString()));
         return Results.File(result, "application/octet-stream", "edited.rpt");
