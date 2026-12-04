@@ -76,6 +76,7 @@ internal sealed partial class TemplateView
         }
         if (group == null) return;
         description.Text = "Group by " + group.Field;
+        if (group.Interval != null) description.Text += "\nInterval · " + group.Interval;
         if (!group.CanEditOrder)
         {
             groupOptions.Visibility = Visibility.Collapsed;

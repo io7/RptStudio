@@ -708,6 +708,7 @@ function addGroupSummary(properties, group) {
 
 function showGroup(properties, group) {
   properties.append(element("h3", "Group by " + group.field));
+  if (group.interval) properties.append(element("p", "Interval · " + group.interval));
   if (!group.canEditOrder) {
     const order = {Formula:"Determined by formula", OriginalOrder:"Original order"}[group.order] ?? group.order;
     properties.append(element("p", "Group order (read-only): " + order));

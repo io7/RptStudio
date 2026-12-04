@@ -59,8 +59,10 @@ public sealed class FormulaGroupInsertionTests
         Assert.Matches(@"(?s)Beacon Line\s+85\.0+\s.*?18\.00\s+Avg.*?Claims:\s*18\.00", text);
     }
 
-    [Fact]
-    public void ChildFormulaAndDatabaseReferencesResolveInsideTheSelectedChild()
+    [Theory]
+    [InlineData("@TargetPct", null)]
+    [InlineData("carrier_scorecard.period_month", "Monthly")]
+    public void GroupReferencesResolveInsideTheSelectedChild(string field, string? interval)
     {
         using var file = new MemoryStream();
         file.Write(ControlTests.Fixture());
@@ -80,11 +82,11 @@ public sealed class FormulaGroupInsertionTests
         var original = file.ToArray();
         var parent = ReportDocument.Open(original);
         var scope = Assert.Single(parent.Layout.Subreports);
-        Assert.Contains(Target.Field, scope.Layout.GroupFields);
-        Assert.DoesNotContain(Target.Field, parent.Layout.GroupFields);
-        var saved = parent.InsertGroup(Target with { Scope = scope.Id });
+        Assert.Contains(field, scope.Layout.GroupFields);
+        Assert.DoesNotContain(field, parent.Layout.GroupFields);
+        var saved = parent.InsertGroup(Target with { Scope = scope.Id, Field = field, Interval = interval });
         var childGroup = ReportDocument.Open(saved).Layout.Subreports.Single().Layout.Groups.Last();
-        Assert.Equal((Target.Field, "Descending"), (childGroup.Field, childGroup.Order));
+        Assert.Equal((field, "Descending", interval), (childGroup.Field, childGroup.Order, childGroup.Interval));
         Assert.Equal(StreamBytes(original), StreamBytes(saved));
         Assert.Equal(StreamBytes(original, "Subdocument 7", "Opaque"), StreamBytes(saved, "Subdocument 7", "Opaque"));
     }

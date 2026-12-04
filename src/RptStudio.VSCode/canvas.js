@@ -41,12 +41,18 @@ function createGroupForm(toolbar, scroll, openForm, submit) {
   form.id = 'insert-group-form'; form.className = 'report-tools group-form';
   form.setAttribute('aria-label', 'Insert group');
   form.innerHTML = `<label>Group by <select name="field" required></select></label>
+    <label hidden>Interval <select name="interval"></select></label>
     <label>Order <select name="order"><option>Ascending</option><option>Descending</option></select></label>
     <label>Sum <select name="sum"></select></label>
     <button type="submit">Insert</button><button type="button">Cancel</button>`;
   scroll.before(form);
-  const {field, order, sum} = form.elements;
+  const {field, interval, order, sum} = form.elements;
   let layout, scope;
+  function showInterval() {
+    interval.disabled = !layout.groupDateFields?.includes(field.value);
+    interval.parentElement.hidden = interval.disabled;
+  }
+  field.onchange = showInterval;
   function close(restoreFocus) {
     form.hidden = true;
     open.setAttribute('aria-expanded', 'false');
@@ -56,6 +62,8 @@ function createGroupForm(toolbar, scroll, openForm, submit) {
   open.onclick = () => {
     openForm();
     field.replaceChildren(...layout.groupFields.map(name => new Option(name, name)));
+    interval.replaceChildren(...(layout.groupDateIntervals ?? []).map(name => new Option(name, name)));
+    showInterval();
     sum.replaceChildren(new Option('None', ''), ...(layout.groupSumFields ?? []).map(name => new Option(name, name)));
     order.value = 'Ascending';
     form.hidden = false;
@@ -64,7 +72,8 @@ function createGroupForm(toolbar, scroll, openForm, submit) {
   };
   form.onsubmit = event => {
     event.preventDefault();
-    if (!form.hidden && field.value) submit({scope, field:field.value, order:order.value, sumField:sum.value || undefined});
+    if (!form.hidden && field.value) submit({scope, field:field.value, order:order.value,
+      sumField:sum.value || undefined, interval:interval.disabled ? undefined : interval.value});
   };
   form.querySelector('[type=button]').onclick = () => close(true);
   form.onkeydown = event => {

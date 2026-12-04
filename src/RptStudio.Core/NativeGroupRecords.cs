@@ -1,14 +1,16 @@
+using System.Collections.Immutable;
 using static RptStudio.Core.NativeControlWriter;
 
 namespace RptStudio.Core;
 
 // A group condition and the dependency in its generated order formula must name the same field and native pool.
-internal sealed record NativeGroupField(string Source, byte Pool, int Slot, int NameWidth, int NameBytes)
+internal sealed record NativeGroupField(string Source, byte Pool, int Slot, int NameWidth, int NameBytes, bool IsDate = false)
 {
     internal static NativeGroupField Database(NativeDatabaseFields.Field field)
     {
         var type = field.NativeType!;
-        return new(field.Source, 0, field.Slot, type.Type == 11 ? type.Width : 64, type.Type == 11 ? type.ByteLength : 128);
+        return new(field.Source, 0, field.Slot, type.Type == 11 ? type.Width : 64, type.Type == 11 ? type.ByteLength : 128,
+            type.Type is 9 or 15);
     }
 }
 
@@ -16,6 +18,9 @@ internal sealed record NativeGroupField(string Source, byte Pool, int Slot, int 
 // its pool and slot. The group's generated display value is a separate field (pool 4).
 internal static class NativeGroupRecords
 {
+    // Ordinals in the schema-7 group condition. Date and DateTime share the eight calendar intervals.
+    internal static readonly ImmutableArray<string> CalendarIntervals =
+        ["Daily", "Weekly", "Biweekly", "Semimonthly", "Monthly", "Quarterly", "Semiannually", "Annually"];
     internal static string GroupName(int level) => FormattableString.Invariant($"Group #{level + 1} Name");
     internal static string OrderName(int level) => FormattableString.Invariant($"Group #{level + 1} Order");
     private static readonly byte[] NoField = Reference("", 0, ushort.MaxValue);
@@ -49,11 +54,11 @@ internal static class NativeGroupRecords
         return Frame(127, [..definition, ..UInt16(1), ..UInt16(level + 1)]);
     }
 
-    private static byte[] Condition(NativeGroupField field, int level, int formulaSlot, byte direction)
+    private static byte[] Condition(NativeGroupField field, int level, int formulaSlot, byte direction, byte interval)
     {
         // The optional final Top-N cache is omitted for a group with no ranking. Preserve the
         // empty name/parent/instance references and empty specified-order array before it.
-        return Frame(229, [..Reference(field.Source, field.Pool, field.Slot), 0, direction, direction,
+        return Frame(229, [..Reference(field.Source, field.Pool, field.Slot), interval, direction, direction,
             ..String("Others"), ..UInt16(0), ..UInt16(1), ..String("Others"),
             ..Reference(GroupName(level), 4, level), ..Reference("@" + OrderName(level), 1, formulaSlot),
             ..UInt16(ushort.MaxValue), ..new byte[10], ..NoField, ..UInt16(0), ..NoField, ..NoField,
@@ -61,7 +66,7 @@ internal static class NativeGroupRecords
     }
 
     internal static void WriteBands(Stream output, ReportLayout layout, NativeGroupField field,
-        NativeDatabaseFields.Field? sum, int level, int formulaSlot, int summarySlot, byte direction)
+        NativeDatabaseFields.Field? sum, int level, int formulaSlot, int summarySlot, byte direction, byte interval)
     {
         var names = layout.Sections.SelectMany(s => s.Objects).Select(o => o.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
         string Unique(string stem)
@@ -79,7 +84,7 @@ internal static class NativeGroupRecords
         output.Write(owner);
         Area(header: true, GroupName(level), 4, level, Unique("GroupName"));
         Area(header: false, sum == null ? null : "Sum of " + sum.Source, 2, summarySlot, sum == null ? "" : Unique("GroupSum"));
-        output.Write(Condition(field, level, formulaSlot, direction));
+        output.Write(Condition(field, level, formulaSlot, direction, interval));
         output.Write(Frame(230, []));
         output.Write(Frame(137, []));
 
