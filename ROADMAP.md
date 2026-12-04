@@ -75,7 +75,7 @@ The Visual Studio and VS Code toolbars now insert text, lines, boxes and scalar 
 | Subreports | Open and edit a supported child design and its existing placement. Print two differently sized placements of the same child with their own links, even when their names map to the same internal filename. | Insert or import a subreport and configure its links and parameters. |
 | Cross-tabs | Inspect axes, edit selected settings and preview one measure. | Insert a grid, edit axes, calculate multiple measures and lay out the resulting cells. |
 | Charts and geographic maps | Inspect stored settings, edit titles and move frames. | Insert, bind and render series or geographic regions. |
-| OLAP grids | A genuine test fixture is still needed. | Read, insert, configure and render an independently verified grid. |
+| OLAP grids | Inspect the stored placement, row and column levels, filters and data cell definitions. The SAP OLAP Cube Report has one row level and two column levels. Its grid and native cache survive edits to surrounding headings. [SAP Feature Examples](https://userapps.support.sap.com/sap/support/knowledge/en/1231843) | Read the saved cube values and render them. Insert a grid and configure its dimensions and filters. |
 | Legacy Flash | Preserve the stored bytes on unrelated edits. | Playback and authoring are excluded by project decision. |
 
 ### Drawing positions on printed pages
