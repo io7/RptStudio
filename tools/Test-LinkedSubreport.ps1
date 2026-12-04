@@ -10,7 +10,7 @@ function Assert-SubreportNamePage([string]$text, [string]$title, [bool]$childRow
     }
 }
 
-function Test-LinkedSubreport([string]$template, [string]$dataFile, [switch]$CollidingNames) {
+function Test-LinkedSubreport([string]$template, [string]$dataFile, [switch]$CollidingNames, [string]$LinkSources) {
     $file = Join-Path $temp ([IO.Path]::GetFileName($template))
     $firstName, $secondName, $title = if ($CollidingNames) { 'By-Map', 'By_Map', 'VS lines' } else { 'ByName', 'ByCity', 'Order lines' }
     Copy-Item $template $file
@@ -193,4 +193,49 @@ function Test-LinkedSubreport([string]$template, [string]$dataFile, [switch]$Col
     if ($restored -cne $pageText) { throw 'Restoring the link changed the original printed page.' }
     Close-Report $changedFile
     Write-Host 'Installed Visual Studio changed, removed and added a placement link, reopened each state and verified four exported PDFs including a scoped child parameter.'
+    if (!$LinkSources) { return }
+
+    $changedFile = Join-Path $temp 'Formula and parameter links.rpt'
+    Copy-Item -LiteralPath $LinkSources -Destination $changedFile
+    Open-Report $changedFile -Designer
+    $model = Read-Report $changedFile
+    $byName = $model.Sections.Objects | Where-Object Name -ceq 'ByName'
+    $byCity = $model.Sections.Objects | Where-Object Name -ceq 'ByCity'
+    $values = $inputJson | ConvertFrom-Json
+    $values | Add-Member -NotePropertyName 'parameters' -NotePropertyValue @{ 'Report key' = 'ParentA' }
+    $sourceData = $values | ConvertTo-Json -Depth 10
+    $previous = $name
+    foreach ($case in @(
+        @{ Source = '@Placement city'; Counts = '1,1,0,0'; Pdf = 'Formula link.pdf' }
+        @{ Source = '?Report key'; Counts = '2,1,2,0'; Pdf = 'Parameter link.pdf' }
+    )) {
+        Assert-LinkSource $byName $previous
+        Select-GroupChoice 'RptStudioLinkSource' $case.Source
+        Invoke-EditorButton 'RptStudioApplyLink'
+        Assert-LinkSource $byName $case.Source
+        (Editor-Control 'RptStudioToolSelect').SetFocus()
+        Wait-For { $ide.Commands.Item('Edit.Undo').IsAvailable } 'source change undo' | Out-Null
+        $ide.ExecuteCommand('Edit.Undo')
+        Assert-LinkSource $byName $previous
+        (Editor-Control 'RptStudioToolSelect').SetFocus()
+        Wait-For { $ide.Commands.Item('Edit.Redo').IsAvailable } 'source change redo' | Out-Null
+        $ide.ExecuteCommand('Edit.Redo')
+        Assert-LinkSource $byName $case.Source
+        $ide.ExecuteCommand('File.SaveSelectedItems')
+        Wait-For { $ide.ActiveDocument.Saved } 'saved source change' | Out-Null
+        Close-Report $changedFile
+        Open-Report $changedFile -Designer
+        Assert-LinkSource $byName $case.Source
+        Assert-LinkSource $byCity $city
+        Open-LinkPreview
+        if ($case.Source -ceq '?Report key') {
+            Set-EditorValue 'RptStudioPrintInput' $inputJson
+            Invoke-EditorButton 'RptStudioPrintApply'
+            Wait-For { (Editor-Control 'RptStudioPrintMessage').Current.Name.Contains("Supply the parent parameter 'Report key'") } 'missing parent parameter diagnostic' | Out-Null
+        }
+        Print-LinkRows $sourceData $case.Counts $case.Pdf | Out-Null
+        $previous = $case.Source
+    }
+    Close-Report $changedFile
+    Write-Host 'Installed Visual Studio saved, undid and reopened native formula and parameter subreport links and verified both exported PDFs.'
 }

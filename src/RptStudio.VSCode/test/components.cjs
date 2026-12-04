@@ -30,7 +30,7 @@ const {testConditionalFormats} = require('./conditional-formats.cjs');
 const {testDeleteControls} = require('./delete-controls.cjs');
 
 const fixtures = ['StringRangeCustomers.rpt','StringRangeCustomers.json','RangeCustomers.rpt','RangeCustomers.json','PrintPreview.json','LinkedProducts.json',
-  'LinkedSubreport.rpt','LinkedSubreport.json','SubreportNames.rpt',
+  'LinkedSubreport.rpt','LinkedSubreport.json','SubreportNames.rpt','LinkSources.rpt',
   'ComponentGallery.rpt','PictureMark.png','meridian/ProductCatalog.rpt','meridian/BasicSyntax.rpt','meridian/WideShape.rpt','LegacyArchive.rpt','LegacyFields.rpt','OlapGrid.rpt',
   'meridian/TransitTime.rpt','meridian/TransitShipments.json','meridian/CustomerGroups.json','meridian/GroupDrawings.rpt',
   'meridian/EmbeddedGroupDrawings.rpt','meridian/EmbeddedGroupDrawings.json',
@@ -70,7 +70,7 @@ async function exercise(session) {
   await testPrinting(session, report, path.join(workspace, 'PrintPreview.json'));
   await testRangePrinting(session,path.join(workspace,'RangeCustomers.rpt'),path.join(workspace,'RangeCustomers.json'));
   await testLinkedPrinting(session,path.join(workspace,'ProductCatalog.rpt'),path.join(workspace,'LinkedProducts.json'));
-  await testLinkedSubreport(session,path.join(workspace,'LinkedSubreport.rpt'),path.join(workspace,'LinkedSubreport.json'));
+  await testLinkedSubreport(session,path.join(workspace,'LinkedSubreport.rpt'),path.join(workspace,'LinkedSubreport.json'),path.join(workspace,'LinkSources.rpt'));
   let view = await openFile(report);
   async function select(kind, name) {
     const entry = view.locator('#tree').getByTitle(kind + ' · ' + name, {exact:true});

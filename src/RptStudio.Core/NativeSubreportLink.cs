@@ -8,6 +8,8 @@ public sealed record SubreportLinkChange(string Id, string Parameter, string? So
 public sealed record SubreportLinkField(string Source, byte Type)
 {
     public byte ParameterType => NativeSubreportLink.ParameterType(Type);
+    internal byte Pool { get; init; }
+    internal int Slot { get; init; }
 }
 public sealed record SubreportLinkParameter(string Parameter, byte Type)
 {
@@ -26,8 +28,16 @@ internal static class NativeSubreportLink
     // Crystal stores an Int32 source field feeding a Number child parameter in the Boyum reports.
     internal static byte ParameterType(byte fieldType) => fieldType == 4 ? (byte)6 : fieldType;
 
+    internal static Dictionary<string, SubreportLinkField> Sources(ReportDefinitionPart part)
+    {
+        if (part.Children.Count == 0) return new(StringComparer.OrdinalIgnoreCase);
+        var database = part.DatabaseFields.Declared.Select(f => new SubreportLinkField(f.Source, f.NativeType!.Type) { Slot = f.Slot });
+        return database.Concat(part.ReportFields.LinkSources).GroupBy(f => f.Source, StringComparer.OrdinalIgnoreCase)
+            .Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => g.Single(), StringComparer.OrdinalIgnoreCase);
+    }
+
     internal static Table? Read(ReportDefinitionPart part, ControlRecord placement, ReportDefinitionPart child,
-        IReadOnlyDictionary<string, string> links, HashSet<int> uniqueIds)
+        IReadOnlyDictionary<string, string> links, HashSet<int> uniqueIds, IReadOnlyDictionary<string, SubreportLinkField> sources)
     {
         if (!part.WritableSections.ContainsKey(placement.Section)) return null;
         var records = part.Records;
@@ -53,30 +63,28 @@ internal static class NativeSubreportLink
             string? name = r.ReadMutf8String(2, out int used);
             if (name == null || used < 1 || used > r.Data.Length - 7) continue;
             var tail = r.Data.AsSpan(2 + used);
-            // Kind zero references a database field. A zero flag adds a child field handle,
-            // while a direct link to the child parameter ends at the flag.
+            // A direct link ends at the flag. A filtered link also carries a child field handle.
             bool direct = tail.Length == 5 && tail[3] == 0 && tail[4] == 1;
             bool filtered = tail.Length == 8 && tail[3] == 0 && tail[4] == 0 && tail[5] is 0 or 1 or 5;
-            if (tail[0] != 0 || !(direct || filtered)) continue;
-            var field = part.DatabaseFields.FindDeclared(name);
-            if (field?.NativeType == null || field.Slot != BinaryPrimitives.ReadUInt16BigEndian(tail[1..])) continue;
+            if (!(direct || filtered) || !sources.TryGetValue(name, out var field) || field.Pool != tail[0] ||
+                field.Slot != BinaryPrimitives.ReadUInt16BigEndian(tail[1..])) continue;
             var matches = byId[BinaryPrimitives.ReadUInt16BigEndian(r.Data)].Take(2).ToArray();
             if (matches.Length != 1 || !links.TryGetValue(matches[0].Name, out var parent) ||
                 !string.Equals(parent, name, StringComparison.OrdinalIgnoreCase)) continue;
-            found.Add(new(matches[0].Name, field.Source, field.NativeType.Type) { RecordIndex = i,
-                CanRemove = direct && targets.TryGetValue(matches[0].Name, out var target) && target.ScalarType == ParameterType(field.NativeType.Type) });
+            found.Add(new(matches[0].Name, field.Source, field.Type) { RecordIndex = i,
+                CanRemove = direct && targets.TryGetValue(matches[0].Name, out var target) && target.ScalarType == field.ParameterType });
         }
         var unique = found.GroupBy(link => link.Parameter, StringComparer.OrdinalIgnoreCase)
             .Where(group => group.Count() == 1).Select(group => group.First()).ToArray();
-        var fieldTypes = part.DatabaseFields.Declared.Select(f => ParameterType(f.NativeType!.Type)).ToHashSet();
+        var fieldTypes = sources.Values.Select(f => f.ParameterType).ToHashSet();
         var available = targets.Values.Where(p => length < ushort.MaxValue && !links.ContainsKey(p.Name) && fieldTypes.Contains(p.ScalarType!.Value))
             .OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase).Select(p => new SubreportLinkParameter(p.Name, p.ScalarType!.Value) { EngineId = p.Id }).ToArray();
         return unique.Length == 0 && available.Length == 0 ? null : new(start, end, unique, available);
     }
 
-    internal static byte[] Add(ReportDefinitionPart part, Table table, SubreportLinkParameter target, NativeDatabaseFields.Field field)
+    internal static byte[] Add(ReportDefinitionPart part, Table table, SubreportLinkParameter target, SubreportLinkField field)
     {
-        byte[] row = Frame(262, [..UInt16(target.EngineId), ..String(field.Source), 0, ..UInt16(field.Slot), ..UInt16(1)]);
+        byte[] row = Frame(262, [..UInt16(target.EngineId), ..String(field.Source), field.Pool, ..UInt16(field.Slot), ..UInt16(1)]);
         return Resize(part, table, part.Records[table.End].StreamOffset, 0, row, 1);
     }
 
@@ -97,12 +105,13 @@ internal static class NativeSubreportLink
         return ContentsCodec.Encode(payload, part.Envelope);
     }
 
-    internal static byte[] Replace(ReportDefinitionPart part, SubreportFieldLink link, NativeDatabaseFields.Field field)
+    internal static byte[] Replace(ReportDefinitionPart part, SubreportFieldLink link, SubreportLinkField field)
     {
         var record = part.Records[link.RecordIndex];
         record.ReadMutf8String(2, out int used);
         var name = String(field.Source);
         byte[] body = [..record.Data.AsSpan(0, 2), ..name, ..record.Data.AsSpan(2 + used)];
+        body[2 + name.Length] = field.Pool;
         BinaryPrimitives.WriteUInt16BigEndian(body.AsSpan(3 + name.Length), checked((ushort)field.Slot));
         var replacement = Frame(262, body);
         int start = record.StreamOffset;

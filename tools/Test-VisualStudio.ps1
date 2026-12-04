@@ -446,7 +446,7 @@ EndGlobal
     Test-CanvasAuthoring $canvasFile
     Test-LinkedPrint $catalog "$root/tests/fixtures/LinkedProducts.json"
     . "$PSScriptRoot/Test-LinkedSubreport.ps1"
-    Test-LinkedSubreport "$root/tests/fixtures/LinkedSubreport.rpt" "$root/tests/fixtures/LinkedSubreport.json"
+    Test-LinkedSubreport "$root/tests/fixtures/LinkedSubreport.rpt" "$root/tests/fixtures/LinkedSubreport.json" -LinkSources "$root/tests/fixtures/LinkSources.rpt"
     Test-LinkedSubreport "$root/tests/fixtures/SubreportNames.rpt" "$root/tests/fixtures/LinkedSubreport.json" -CollidingNames
     Test-RangePrint "$root/tests/fixtures/RangeCustomers.rpt" "$root/tests/fixtures/RangeCustomers.json"
     . "$PSScriptRoot/Test-StringRange.ps1"

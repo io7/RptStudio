@@ -13,6 +13,37 @@ namespace RptStudio.Printing;
 
 internal static class PrintSubreportParameters
 {
+    // The converter splits a dotted source as Table.Column and trims field
+    // markers. Keep those characters literal when the source is a named formula.
+    internal static void BindFormulaSources(ReportDefinition report)
+    {
+        var aliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        HashSet<string>? taken = null;
+        int next = 0;
+        foreach (var sub in report.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>())
+        {
+            foreach (var (parameter, source) in sub.Links.ToArray())
+            {
+                if (!source.StartsWith('@')) continue;
+                string name = source[1..];
+                if (!name.Contains('.') && name.Trim('@', '?', '$', '[', ']') == name) continue;
+                if (!aliases.TryGetValue(name, out var alias))
+                {
+                    var formulas = report.Fields.OfType<FormulaField>().Where(f => string.Equals(f.Name, name, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+                    if (formulas.Length != 1) continue;
+                    var formula = formulas[0];
+                    taken ??= report.Fields.Select(f => f.Name.TrimStart('@', '?', '#')).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    do { alias = "RptStudioLinkFormula" + ++next; } while (!taken.Add(alias));
+                    report.Fields.Add(new FormulaField { Name = alias, FormulaText = formula.FormulaText, Syntax = formula.Syntax,
+                        ResultType = formula.ResultType, DateOnly = formula.DateOnly, DefaultValuesForNulls = formula.DefaultValuesForNulls });
+                    aliases.Add(name, alias);
+                }
+                sub.Links[parameter] = "@" + alias;
+            }
+            if (sub.Report is { } child) BindFormulaSources(child);
+        }
+    }
+
     internal static void Read(ReportDefinition report, JsonElement input)
     {
         if (input.ValueKind != JsonValueKind.Object) throw new ArgumentException("Supply subreportParameters as an object keyed by placement or report name.");
@@ -50,45 +81,66 @@ internal static class PrintSubreportParameters
         }
     }
 
-    // An unanswered record-selection parameter makes the converter's entire filter pass.
-    // Check the emitted placement bindings because a report can inherit a parent parameter by name.
-    internal static IEnumerable<(string Stem, SubreportObject Placement)> DataPlacements(ReportDefinition parent, string parentRdl, IReadOnlyDictionary<string, string> childRdls,
-        IReadOnlyDictionary<string, DataTable> data, SubreportCompanions? companions, string parentStem = "Report")
+    // The converter lets every row through when a selection parameter is unanswered.
+    // Follow the emitted bindings through nested placements, including same-name inheritance.
+    internal static IEnumerable<(string Stem, SubreportObject Placement)> DataPlacements(ReportDefinition report, string mainRdl,
+        IReadOnlyDictionary<string, string> childRdls, IReadOnlyDictionary<string, DataTable> data, SubreportCompanions? companions,
+        System.Collections.IDictionary? rootValues)
     {
-        XDocument? document = null;
-        foreach (var sub in parent.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>())
+        string? MissingRootValue(ParameterField field)
         {
-            if (sub.OnDemand || sub.Report is not { } child) continue;
-            string stem = RdlConverter.SubreportRdlName(parentStem + "_", sub.SubreportName);
-            if (!childRdls.TryGetValue(stem, out var childRdl)) continue;
-            if (data.TryGetValue(stem, out var table))
-            {
-                if (table.Rows.Count > 0 && MissingBinding(sub, stem) is { } missing)
-                    throw new ArgumentException($"The record selection for '{companions?.PlacementName(stem) ?? sub.SubreportName}' needs '{missing}'. Add a parent link or supply its value in subreportParameters.");
-                yield return (stem, sub);
-            }
-            foreach (var nested in DataPlacements(child, childRdl, childRdls, data, companions, stem))
-                yield return nested;
+            string key = RdlConverter.ParameterRdlName(field);
+            return rootValues?.Contains(key) == true && rootValues[key] == null
+                ? $"Supply the parent parameter '{field.Name}' in parameters." : null;
         }
+        return Visit(report, mainRdl, "Report", MissingRootValue);
 
-        string? MissingBinding(SubreportObject sub, string stem)
+        IEnumerable<(string Stem, SubreportObject Placement)> Visit(ReportDefinition parent, string parentRdl, string parentStem,
+            Func<ParameterField, string?> missingParentValue)
         {
-            var child = sub.Report!;
-            if (child.RecordSelectionFormula is not { } formula || !formula.Contains("{?", StringComparison.Ordinal)) return null;
-            var fields = child.Fields.OfType<ParameterField>().Where(p => string.IsNullOrEmpty(p.DefaultValue) &&
-                !sub.Links.ContainsKey(p.Name) && !sub.ParameterValueOverrides.ContainsKey(p.Name)).ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase);
-            if (fields.Count == 0) return null;
-            document ??= XDocument.Parse(parentRdl);
-            XNamespace ns = document.Root!.Name.Namespace;
-            var placement = document.Descendants(ns + "Subreport").FirstOrDefault(p => (string?)p.Element(ns + "ReportName") == stem);
-            if (placement == null) return null;
-            var bound = (placement.Element(ns + "Parameters")?.Elements(ns + "Parameter") ?? [])
-                .Select(p => (string?)p.Attribute("Name")).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            foreach (var token in CrystalExpressions.Parse(formula).Tokens)
-                if (token.Terminal.Name == CrystalFormulaGrammar.FieldRefTerm && token.Text.StartsWith("{?", StringComparison.Ordinal) &&
-                    fields.TryGetValue(token.Text[2..^1], out var field) && !bound.Contains(RdlConverter.ParameterRdlName(field)))
-                    return field.Name;
-            return null;
+            XDocument? document = null;
+            foreach (var sub in parent.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>())
+            {
+                if (sub.OnDemand || sub.Report is not { } child) continue;
+                string stem = RdlConverter.SubreportRdlName(parentStem + "_", sub.SubreportName);
+                if (!childRdls.TryGetValue(stem, out var childRdl)) continue;
+
+                string? MissingValue(ParameterField field)
+                {
+                    if (sub.ParameterValueOverrides.ContainsKey(field.Name)) return null;
+                    document ??= XDocument.Parse(parentRdl);
+                    XNamespace ns = document.Root!.Name.Namespace;
+                    var placement = document.Descendants(ns + "Subreport").FirstOrDefault(p => (string?)p.Element(ns + "ReportName") == stem);
+                    if (placement == null) return null;
+                    var binding = placement.Element(ns + "Parameters")?.Elements(ns + "Parameter")
+                        .FirstOrDefault(p => (string?)p.Attribute("Name") == RdlConverter.ParameterRdlName(field))?.Element(ns + "Value")?.Value;
+                    if (binding != null)
+                    {
+                        if (!binding.StartsWith("=Parameters!", StringComparison.Ordinal)) return null;
+                        var source = parent.Fields.OfType<ParameterField>().FirstOrDefault(p => binding == $"=Parameters!{RdlConverter.ParameterRdlName(p)}.Value");
+                        if (source != null) return missingParentValue(source);
+                    }
+                    if (!string.IsNullOrEmpty(field.DefaultValue)) return null;
+                    return sub.Links.TryGetValue(field.Name, out var linked)
+                        ? $"The parent link '{linked}' has no printable source."
+                        : $"Add a parent link or supply '{field.Name}' for '{companions?.PlacementName(stem) ?? sub.SubreportName}' in subreportParameters.";
+                }
+
+                if (data.TryGetValue(stem, out var table))
+                {
+                    if (table.Rows.Count > 0 && child.RecordSelectionFormula is { } formula && formula.Contains("{?", StringComparison.Ordinal))
+                    {
+                        var fields = child.Fields.OfType<ParameterField>().ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase);
+                        foreach (var token in CrystalExpressions.Parse(formula).Tokens)
+                            if (token.Terminal.Name == CrystalFormulaGrammar.FieldRefTerm && token.Text.StartsWith("{?", StringComparison.Ordinal) &&
+                                fields.TryGetValue(token.Text[2..^1], out var field) && MissingValue(field) is { } remedy)
+                                throw new ArgumentException($"The record selection for '{companions?.PlacementName(stem) ?? sub.SubreportName}' needs '{field.Name}'. {remedy}");
+                    }
+                    yield return (stem, sub);
+                }
+                foreach (var nested in Visit(child, childRdl, stem, MissingValue))
+                    yield return nested;
+            }
         }
     }
 }

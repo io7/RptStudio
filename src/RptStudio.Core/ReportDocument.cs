@@ -206,13 +206,13 @@ public sealed class ReportDocument
         ArgumentNullException.ThrowIfNull(change);
         if (string.IsNullOrEmpty(change.Id) || !controls.TryGetValue(change.Id, out var obj) || obj.LinkTable is not { } table)
             throw new ArgumentException("Choose a placement with editable subreport links.");
-        var (part, _) = WritableScope(change.Id[..change.Id.LastIndexOf(':')]);
-        var field = part.DatabaseFields.FindDeclared(change.Source);
+        var (part, layout) = WritableScope(change.Id[..change.Id.LastIndexOf(':')]);
+        var field = layout.SubreportLinkFields?.SingleOrDefault(f => string.Equals(f.Source, change.Source, StringComparison.OrdinalIgnoreCase));
         if (change.Action == "Add")
         {
             var target = table.Available.SingleOrDefault(p => p.Parameter == change.Parameter);
-            if (target == null || field?.NativeType == null || NativeSubreportLink.ParameterType(field.NativeType.Type) != target.Type)
-                throw new ArgumentException("Choose an unlinked child parameter and a compatible parent database field.");
+            if (target == null || field?.ParameterType != target.Type)
+                throw new ArgumentException("Choose an unlinked child parameter and a compatible parent source.");
             return WriteContents(part, NativeSubreportLink.Add(part, table, target, field));
         }
         var link = table.Existing.SingleOrDefault(l => l.Parameter == change.Parameter)
@@ -220,8 +220,8 @@ public sealed class ReportDocument
         if (change.Action == "Remove" && change.Source == null && link.CanRemove)
             return WriteContents(part, NativeSubreportLink.Remove(part, table, link));
         if (change.Action != "Change") throw new ArgumentException("Choose an available action for this subreport link.");
-        if (field?.NativeType?.Type != link.Type)
-            throw new ArgumentException("Choose a declared parent database field of the same type as the linked field.");
+        if (field?.Type != link.Type)
+            throw new ArgumentException("Choose a declared parent source of the same type as the current source.");
         return field.Source == link.Source ? (byte[])original.Clone() : WriteContents(part, NativeSubreportLink.Replace(part, link, field));
     }
 
