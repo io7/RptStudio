@@ -17,6 +17,10 @@ internal sealed class ReportDefinitionPart
     public Dictionary<string, NativeGroupOrder> GroupOrders { get; } = [];
     public Dictionary<int, ReportDefinitionPart> Children { get; } = [];
     public Dictionary<int, PictureResource> Pictures { get; } = [];
+    public List<NativeFormula?> Formulas { get; private init; } = [];
+    public Dictionary<ControlRecord, NativeFormula> Conditions { get; private init; } = [];
+
+    internal IEnumerable<ReportDefinitionPart> Parts() => Children.Values.SelectMany(c => c.Parts()).Prepend(this);
 
     // Only design streams referenced by an actual placement enter the parser's working file.
     public static ReportDefinitionPart Read(Storage source, Storage projection, string scope, int depth,
@@ -38,8 +42,10 @@ internal sealed class ReportDefinitionPart
         var chunks = TslvReader.ReadAll(payload);
         var controls = ControlRecord.Read(payload, chunks, scope);
         var schema = SavedDatabaseSchema.Read(source, maxInput, ref schemaBudget);
+        var formulas = NativeFormula.Read(payload, chunks);
         var part = new ReportDefinitionPart { Scope = scope, Envelope = encoded, Payload = payload,
-            Records = chunks, Controls = controls, DatabaseFields = NativeDatabaseFields.Read(payload, chunks, controls, schema), WritableSections = NativeSection.Read(payload, chunks) };
+            Records = chunks, Controls = controls, DatabaseFields = NativeDatabaseFields.Read(payload, chunks, controls, schema), WritableSections = NativeSection.Read(payload, chunks),
+            Formulas = formulas, Conditions = NativeConditions.ReadSuppression(chunks, controls, formulas) };
         using (var stream = projection.CreateStream("Contents")) stream.Write(payload);
         foreach (int index in part.Controls.Select(c => c.Embedding).OfType<int>().Where(i => i >= 0).Distinct())
         {
@@ -65,7 +71,8 @@ internal sealed class ReportDefinitionPart
 
     public byte[] EncodeChanges(IReadOnlyDictionary<ControlRecord, ObjectBounds> bounds,
         IReadOnlyDictionary<ControlRecord, string> labels, IReadOnlyDictionary<ControlRecord, CrossTabOptions> grids, Dictionary<ControlRecord, string> bindings,
-        Dictionary<ControlRecord, ReportFont> fonts, Dictionary<NativeGroupOrder, string> orders)
+        Dictionary<ControlRecord, ReportFont> fonts, Dictionary<NativeGroupOrder, string> orders,
+        Dictionary<NativeFormula, (string Text, IReadOnlyList<FormulaDependency> Dependencies)>? conditions = null)
     {
         byte[] bytes = (byte[])Payload.Clone();
         foreach (var (group, order) in orders) group.Write(bytes, order);
@@ -104,6 +111,8 @@ internal sealed class ReportDefinitionPart
                 foreach (byte b in donor) output.WriteByte((byte)(b ^ 159));
             }));
         }
+        foreach (var (formula, (text, dependencies)) in conditions ?? [])
+            replacements.Add(formula.Wrapper.StreamOffset, (formula.End, output => formula.Write(output, bytes, text, dependencies)));
         foreach (var (offset, replacement) in replacements)
         {
             updated.Write(bytes, cursor, offset - cursor);
@@ -124,9 +133,11 @@ internal sealed class ReportDefinitionPart
         var bindings = Controls.Where(c => edits.Bindings.ContainsKey(c.Id)).ToDictionary(c => c, c => edits.Bindings[c.Id]);
         var fonts = Controls.Where(c => edits.Fonts.ContainsKey(c.Id)).ToDictionary(c => c, c => edits.Fonts[c.Id]);
         var orders = GroupOrders.Where(p => edits.GroupOrders.ContainsKey(p.Key)).ToDictionary(p => p.Value, p => edits.GroupOrders[p.Key]);
-        if (bindings.Count > 0 || moves.Count > 0 || texts.Count > 0 || grids.Count > 0 || fonts.Count > 0 || orders.Count > 0)
+        var conditions = Conditions.Where(p => edits.SuppressFormulas.ContainsKey(p.Key.Id))
+            .ToDictionary(p => p.Value, p => (edits.SuppressFormulas[p.Key.Id], edits.ConditionDependencies[p.Key.Id]));
+        if (bindings.Count > 0 || moves.Count > 0 || texts.Count > 0 || grids.Count > 0 || fonts.Count > 0 || orders.Count > 0 || conditions.Count > 0)
         {
-            var bytes = EncodeChanges(moves, texts, grids, bindings, fonts, orders);
+            var bytes = EncodeChanges(moves, texts, grids, bindings, fonts, orders, conditions);
             using var target = storage.OpenStream("Contents");
             target.SetLength(bytes.Length);
             target.Position = 0;

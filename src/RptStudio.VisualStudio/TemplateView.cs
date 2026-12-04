@@ -50,11 +50,12 @@ internal sealed partial class TemplateView : UserControl
         ((documents.SelectedItem as TemplateSubreport)?.Id ?? "", selected?.Id, selectedGroup?.Id);
 
     public TemplateView(Func<bool> canEdit, Action<bool> dirtyChanged, Func<string, string, Task<PreviewTable>> previewGrid,
-        Func<string, string, Task<TemplateRow>> previewRow, Action<TemplateInsertion> insertControl, Action<TemplateNewGroup> insertGroup,
+        Func<string, string, Task<TemplateRow>> previewRow, Func<string, string, Task<string>> checkSuppress, Action<TemplateInsertion> insertControl, Action<TemplateNewGroup> insertGroup,
         Func<string, Dictionary<string, PrintInterval[]>, Task<PrintSnapshot>> print, Func<string> reportPath)
     {
         this.previewGrid = previewGrid;
         this.previewRow = previewRow;
+        this.checkSuppress = checkSuppress;
         this.canEdit = canEdit;
         this.dirtyChanged = dirtyChanged;
         this.insertControl = insertControl;
@@ -423,7 +424,9 @@ internal sealed partial class TemplateView : UserControl
             (obj.Name.Length == 0 ? obj.Kind : obj.Name + " · " + obj.Kind)
             + (string.IsNullOrEmpty(obj.Binding) ? "" : "\n" + obj.Binding)
             + (string.IsNullOrEmpty(obj.Detail) ? "" : "\n" + obj.Detail);
-        if (!string.IsNullOrEmpty(obj?.SuppressFormula)) description.Text += "\nSuppress when " + obj!.SuppressFormula;
+        string? activeSuppress = ActiveSuppressFormula(obj);
+        if (!string.IsNullOrEmpty(activeSuppress))
+            description.Text += "\nSuppress when" + (obj!.SuppressSyntax != null ? " (" + obj.SuppressSyntax + ")" : "") + ": " + activeSuppress;
         UpdateInspector(obj);
         ShowGroup(group);
         updating = false;

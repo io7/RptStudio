@@ -6,9 +6,9 @@ using RptStudio.Printing;
 
 var jsonOptions = args is [_, "--web"] ? JsonSerializerOptions.Web : JsonSerializerOptions.Default;
 if (args.Length == 0 || args.Length > 2 || (args.Length == 2 && args[1] != "--web") ||
-    args[0] is not ("inspect" or "save" or "save-design" or "insert-control" or "edit-v1" or "preview-grid" or "preview-row" or "print-report" or "print-with-ranges" or "print-page" or "commit-file"))
+    args[0] is not ("inspect" or "save" or "save-design" or "insert-control" or "edit-v1" or "check-suppress" or "preview-grid" or "preview-row" or "print-report" or "print-with-ranges" or "print-page" or "commit-file"))
 {
-    Console.Error.WriteLine("Unknown editor command or protocol version. Expected inspect, save, save-design, insert-control, edit-v1, preview-grid, preview-row, print-report, print-with-ranges, print-page or commit-file.");
+    Console.Error.WriteLine("Unknown editor command or protocol version. Expected inspect, save, save-design, insert-control, edit-v1, check-suppress, preview-grid, preview-row, print-report, print-with-ranges, print-page or commit-file.");
     return 2;
 }
 
@@ -78,6 +78,10 @@ try
         case "save-design": output.Write(report.SaveDesign(ReadWrite<DesignChanges>())); break;
         case "insert-control": output.Write(report.InsertControl(ReadWrite<NewControl>())); break;
         case "edit-v1": output.Write(ReadWrite<NativeEdit>().Apply(report)); break;
+        case "check-suppress":
+            var check = Read<SuppressCheckRequest>();
+            JsonSerializer.Serialize(output, report.ValidateSuppressFormula(check.Id, check.Formula), jsonOptions);
+            break;
         case "preview-grid":
             var inputGrid = Read<GridRequest>();
             JsonSerializer.Serialize(output, report.PreviewCrossTab(inputGrid.Id, inputGrid.Data, inputGrid.Measure), jsonOptions);
@@ -104,4 +108,5 @@ catch (Exception ex) when (ex is InvalidDataException or ArgumentException or IO
 }
 
 internal sealed record GridRequest(string Id, string Data, int Measure = 0);
+internal sealed record SuppressCheckRequest(string Id, string Formula);
 internal sealed record FileCommit(string Destination, Guid StagingId, string? ExpectedHash);

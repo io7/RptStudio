@@ -1,0 +1,15 @@
+{
+  "tables": {
+    "product": [
+      {"product_id": 1, "name": "Fir Desk", "sku": "DESK-A", "supplier_id": 20, "category_id": 40, "uom_id": 7, "is_active": "1", "is_hazardous": "0", "currency_code": "USD", "unit_price": 180},
+      {"product_id": 2, "name": "Solvent Kit", "sku": "CHAIR-B", "supplier_id": 10, "category_id": 40, "uom_id": 7, "is_active": "1", "is_hazardous": "1", "currency_code": "USD", "unit_price": 95},
+      {"product_id": 3, "name": "Reading Lamp", "sku": "LAMP-C", "supplier_id": 20, "category_id": 40, "uom_id": 7, "is_active": "1", "is_hazardous": "0", "currency_code": "USD", "unit_price": 40},
+      {"product_id": 4, "name": "Battery Safe", "sku": "SAFE-D", "supplier_id": 10, "category_id": 40, "uom_id": 7, "is_active": "1", "is_hazardous": "1", "currency_code": "USD", "unit_price": 250}
+    ],
+    "supplier": [{"supplier_id": 10, "name": "Cedar Supply"}, {"supplier_id": 20, "name": "Birch Works"}],
+    "cat_class": [{"category_id": 40, "parent_id": 30, "name": "Furniture"}],
+    "cat_group": [{"category_id": 30, "parent_id": 25, "name": "Interior"}],
+    "cat_division": [{"category_id": 25, "name": "Home"}],
+    "uom": [{"uom_id": 7, "code": "EA", "name": "Each"}]
+  }
+}

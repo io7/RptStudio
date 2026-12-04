@@ -33,6 +33,26 @@ internal static class FormulaEngine
     {
         byte[] request = JsonSerializer.SerializeToUtf8Bytes(new { rows, definitions, rules, reportDate, preferInputs }, JsonSerializerOptions.Web);
         if (request.Length > 4 * 1024 * 1024) throw new ArgumentException("The preview formulas and row exceed 4 MiB.");
+        return Call(request, response => response.GetProperty("results").Deserialize<Dictionary<string, Answer>[]>(JsonSerializerOptions.Web)!);
+    }
+
+    internal sealed record Reference(string Name, string? Summary);
+    internal sealed record Check(string? Error, IReadOnlyList<Reference> References, IReadOnlyList<string> Identifiers);
+
+    /// <summary>Parse each formula in its stored dialect without evaluating it.</summary>
+    internal static Check[] CheckFormulas(IReadOnlyList<ReportFormula> checks)
+    {
+        if (checks.Count == 0) return [];
+        byte[] request = JsonSerializer.SerializeToUtf8Bytes(new { rows = Array.Empty<object>(), definitions = new Dictionary<string, ReportFormula>(),
+            rules = Array.Empty<Rule>(), reportDate = "2000-01-01", preferInputs = false, checks }, JsonSerializerOptions.Web);
+        if (request.Length > 4 * 1024 * 1024) throw new ArgumentException("The formulas exceed 4 MiB.");
+        var result = Call(request, response => response.GetProperty("checks").Deserialize<Check[]>(JsonSerializerOptions.Web)!);
+        if (result.Length != checks.Count) throw new InvalidDataException("The formula engine returned an incomplete check.");
+        return result;
+    }
+
+    private static T Call<T>(byte[] request, Func<JsonElement, T> read)
+    {
         try
         {
             var runtime = Runtime.Value;
@@ -49,7 +69,7 @@ internal static class FormulaEngine
             if (size is < 0 or > 4 * 1024 * 1024) throw new InvalidDataException("The formula result exceeds 4 MiB.");
             using var response = JsonDocument.Parse(memory.GetSpan(result >>> 32, size).ToArray());
             if (response.RootElement.TryGetProperty("error", out var error)) throw new ArgumentException(error.GetString());
-            return response.RootElement.GetProperty("results").Deserialize<Dictionary<string, Answer>[]>(JsonSerializerOptions.Web)!;
+            return read(response.RootElement);
         }
         catch (WasmtimeException ex) { throw new InvalidDataException("The formula preview exceeded its execution limits.", ex); }
     }

@@ -41,6 +41,13 @@
         vscode.postMessage({type:'row', scope, data, requestId});
       });
     },
+    checkSuppress(id, formula) {
+      const requestId = ++next;
+      return new Promise((resolve,reject) => {
+        pending.set(requestId, {resolve,reject});
+        vscode.postMessage({type:'checkSuppress', id, formula, requestId});
+      });
+    },
     preview(id) {
       const requestId = ++next;
       return new Promise((resolve,reject) => {

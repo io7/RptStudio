@@ -34,6 +34,8 @@ internal static class EngineClient
         Deserialize<PreviewTable>(await RunAsync(report, "preview-grid", Serialize(new PreviewRequest { Id = id, Data = json })).ConfigureAwait(false));
     public static async Task<TemplateRow> PreviewRowAsync(byte[] report, string scope, string json) =>
         Deserialize<TemplateRow>(await RunAsync(report, "preview-row", Serialize(new PreviewRequest { Id = scope, Data = json })).ConfigureAwait(false));
+    public static async Task<string> CheckSuppressAsync(byte[] report, string id, string formula) =>
+        Deserialize<string>(await RunAsync(report, "check-suppress", Serialize(new SuppressCheckRequest { Id = id, Formula = formula })).ConfigureAwait(false));
 
     public static async Task<PrintSnapshot> PrintAsync(byte[] report, string data, Dictionary<string, PrintInterval[]> ranges)
     {
@@ -179,6 +181,7 @@ internal sealed class TemplateObject
     [DataMember] public string? Binding { get; set; }
     [DataMember] public string? Detail { get; set; }
     [DataMember] public string? SuppressFormula { get; set; }
+    [DataMember] public string? SuppressSyntax { get; set; }
     [DataMember] public string? SubreportId { get; set; }
     [DataMember] public bool CanSetBounds { get; set; }
     [DataMember] public bool VerticalBoundsReadOnly { get; set; }
@@ -327,6 +330,7 @@ internal sealed class TemplateChanges
     [DataMember] public Dictionary<string, GridSettings> Grids { get; } = new(StringComparer.Ordinal);
     [DataMember] public Dictionary<string, TemplateFont> Fonts { get; } = new(StringComparer.Ordinal);
     [DataMember] public Dictionary<string, string> GroupOrders { get; } = new(StringComparer.Ordinal);
+    [DataMember] public Dictionary<string, string> SuppressFormulas { get; } = new(StringComparer.Ordinal);
     // Each edit replaces its value. Keep independent dictionaries when restoring a history entry.
     internal TemplateChanges Copy()
     {
@@ -337,9 +341,10 @@ internal sealed class TemplateChanges
         foreach (var item in Grids) copy.Grids.Add(item.Key, item.Value);
         foreach (var item in Fonts) copy.Fonts.Add(item.Key, item.Value);
         foreach (var item in GroupOrders) copy.GroupOrders.Add(item.Key, item.Value);
+        foreach (var item in SuppressFormulas) copy.SuppressFormulas.Add(item.Key, item.Value);
         return copy;
     }
-    public int Count => Bindings.Count + Labels.Count + Bounds.Count + Grids.Count + Fonts.Count + GroupOrders.Count;
+    public int Count => Bindings.Count + Labels.Count + Bounds.Count + Grids.Count + Fonts.Count + GroupOrders.Count + SuppressFormulas.Count;
 }
 
 [DataContract]
@@ -356,6 +361,13 @@ internal sealed class PreviewRequest
 {
     [DataMember] public string Id { get; set; } = "";
     [DataMember] public string Data { get; set; } = "";
+}
+
+[DataContract]
+internal sealed class SuppressCheckRequest
+{
+    [DataMember] public string Id { get; set; } = "";
+    [DataMember] public string Formula { get; set; } = "";
 }
 
 [DataContract]

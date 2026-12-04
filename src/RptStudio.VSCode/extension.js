@@ -67,7 +67,12 @@ function activate(context) {
             await show(doc, selection);
             await web.postMessage({type:'insertResult',requestId:msg.requestId});
           } else if (msg?.type === 'flushed' && requests.get(msg.requestId)?.doc === doc) requests.get(msg.requestId).done();
-          else if (msg?.type === 'row') {
+          else if (msg?.type === 'checkSuppress') {
+            if (typeof msg.id !== 'string' || typeof msg.formula !== 'string' || Buffer.byteLength(msg.formula) > 65534)
+              throw new Error('Use a formula of up to 65534 UTF-8 bytes.');
+            const result = await doc.checkSuppress(msg.id, msg.formula);
+            await web.postMessage({type:'previewResult',requestId:msg.requestId,result});
+          } else if (msg?.type === 'row') {
             if (typeof msg.scope !== 'string' || typeof msg.data !== 'string' || Buffer.byteLength(msg.data) > 256*1024)
               throw new Error('Use a JSON row of 256 KiB or less.');
             const result = await doc.preview(msg.scope, msg.data, 'preview-row');
@@ -88,7 +93,7 @@ function activate(context) {
           }
         } catch (err) {
           if (msg?.type === 'insert' || msg?.type === 'insertGroup') await web.postMessage({type:'insertResult',requestId:msg.requestId,error:err.message});
-          else if (msg?.type === 'preview' || msg?.type === 'row' || msg?.type === 'print') await web.postMessage({type:'previewResult',requestId:msg.requestId,error:err.message});
+          else if (msg?.type === 'preview' || msg?.type === 'row' || msg?.type === 'print' || msg?.type === 'checkSuppress') await web.postMessage({type:'previewResult',requestId:msg.requestId,error:err.message});
           else { void vscode.window.showErrorMessage(err.message); await show(doc); }
         }
       });

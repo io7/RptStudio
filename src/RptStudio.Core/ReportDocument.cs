@@ -14,6 +14,9 @@ public sealed class DesignChanges
     public Dictionary<string, CrossTabOptions> Grids { get; init; } = new(StringComparer.Ordinal);
     public Dictionary<string, string> GroupOrders { get; init; } = new(StringComparer.Ordinal);
     public Dictionary<string, ReportFont> Fonts { get; init; } = new(StringComparer.Ordinal);
+    /// <summary>Replacement text for an object's stored Suppress condition, in its stored dialect.</summary>
+    public Dictionary<string, string> SuppressFormulas { get; init; } = new(StringComparer.Ordinal);
+    internal Dictionary<string, IReadOnlyList<FormulaDependency>> ConditionDependencies { get; } = new(StringComparer.Ordinal);
 }
 
 /// <summary>An in-memory Crystal report. Each save starts from the original compound file.</summary>
@@ -159,7 +162,7 @@ public sealed class ReportDocument
     public byte[] SaveDesign(DesignChanges changes)
     {
         ArgumentNullException.ThrowIfNull(changes);
-        if (changes.Bindings is null || changes.Labels is null || changes.Bounds is null || changes.Grids is null || changes.Fonts is null || changes.GroupOrders is null) throw new ArgumentException("Missing edit collection.");
+        if (changes.Bindings is null || changes.Labels is null || changes.Bounds is null || changes.Grids is null || changes.Fonts is null || changes.GroupOrders is null || changes.SuppressFormulas is null) throw new ArgumentException("Missing edit collection.");
         var edits = new DesignChanges();
         foreach (var (id, text) in changes.Labels)
         {
@@ -203,9 +206,31 @@ public sealed class ReportDocument
             font.Validate();
             if (font != obj.Font) edits.Fonts.Add(id, font);
         }
-        if (edits.Bindings.Count == 0 && edits.Labels.Count == 0 && edits.Bounds.Count == 0 && edits.Grids.Count == 0 && edits.Fonts.Count == 0 && edits.GroupOrders.Count == 0) return (byte[])original.Clone();
+        foreach (var (id, formula) in changes.SuppressFormulas)
+        {
+            var (text, dependencies) = CheckSuppress(id, formula);
+            if (dependencies != null)
+            {
+                edits.ConditionDependencies[id] = dependencies;
+                edits.SuppressFormulas[id] = text;
+            }
+        }
+        if (edits.Bindings.Count == 0 && edits.Labels.Count == 0 && edits.Bounds.Count == 0 && edits.Grids.Count == 0 && edits.Fonts.Count == 0 && edits.GroupOrders.Count == 0 && edits.SuppressFormulas.Count == 0) return (byte[])original.Clone();
         if (rootPart == null) throw new ArgumentException("This report's legacy archive is read-only.");
         return WriteCopy(root => rootPart.StoreChanges(root, edits));
+    }
+
+    /// <summary>Validate a replacement Suppress condition in its stored dialect without writing the report.</summary>
+    public string ValidateSuppressFormula(string id, string formula) => CheckSuppress(id, formula).Text;
+
+    private (string Text, IReadOnlyList<FormulaDependency>? Dependencies) CheckSuppress(string id, string? formula)
+    {
+        if (formula is null || !controls.TryGetValue(id, out var obj) || obj.SuppressSyntax == null || rootPart == null ||
+            rootPart.Parts().SelectMany(p => p.Conditions.Select(c => (Part: p, Control: c.Key, Formula: c.Value)))
+                .FirstOrDefault(c => c.Control.Id == id) is not { Part: { } part } condition)
+            throw new ArgumentException("Choose an object with a stored Suppress formula that RptStudio can edit.");
+        string text = NativeFormula.NormalizeLineBreaks(formula);
+        return text == condition.Formula.Text ? (text, null) : (text, condition.Formula.Revise(text, part.Formulas));
     }
 
     private byte[] WriteCopy(Action<RootStorage> apply)

@@ -30,7 +30,7 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
     internal ReportPane(IServiceProvider site) : base(site)
     {
         this.site = site;
-        Content = surface = new TemplateView(QueryEdit, NotifyDirty, PreviewGridAsync, PreviewRowAsync, InsertControl, InsertGroup, PrintAsync, () => moniker);
+        Content = surface = new TemplateView(QueryEdit, NotifyDirty, PreviewGridAsync, PreviewRowAsync, CheckSuppressAsync, InsertControl, InsertGroup, PrintAsync, () => moniker);
     }
 
     protected override void Initialize()
@@ -60,6 +60,9 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
 
     private async Task<TemplateRow> PreviewRowAsync(string scope, string json) =>
         await EngineClient.PreviewRowAsync(await PreviewBytesAsync().ConfigureAwait(false), scope, json).ConfigureAwait(false);
+
+    private Task<string> CheckSuppressAsync(string id, string formula) =>
+        EngineClient.CheckSuppressAsync(Working, id, formula);
 
     private async Task<PrintSnapshot> PrintAsync(string json, Dictionary<string, PrintInterval[]> ranges) =>
         await EngineClient.PrintAsync(await PreviewBytesAsync().ConfigureAwait(false), json, ranges).ConfigureAwait(false);
