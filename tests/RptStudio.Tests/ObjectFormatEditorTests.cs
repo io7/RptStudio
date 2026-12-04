@@ -62,6 +62,60 @@ public class ObjectFormatEditorTests
         Assert.NotEqual(baseline, await Points(original));
     }
 
+    [Theory]
+    [InlineData("DetName", true)]
+    [InlineData("DetName", false)]
+    [InlineData("Text1", false)]
+    public async Task CommonLineLimitSurvivesReopenAndCapsThePrintedPlacement(string name, bool explicitBreaks)
+    {
+        string[] lines = ["GreenLine", "RedLine", "BlueLine", "PinkLine", "AmberLine"];
+        string value = string.Join(explicitBreaks ? "\r\n" : " ", lines);
+        bool field = name == "DetName";
+        var doc = ReportDocument.Open(field ? Example : File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "ReportCustomer.rpt")));
+        var target = Target(doc, name);
+        if (!field)
+        {
+            var label = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == name);
+            doc = ReportDocument.Open(doc.SaveDesign(new DesignChanges { Labels = { [label.Id] = value } }));
+        }
+        var rows = JsonSerializer.SerializeToElement(new[] { new Dictionary<string, string> { ["customer.name"] = value } });
+        Assert.Equal("Common", Property(doc, target, "MaxLines").Tab);
+        Assert.Throws<ArgumentException>(() => doc.SetObjectFormat(new(target, [new("MaxLines", "-1")])));
+        foreach (int limit in new[] { 1, 2, 0 })
+        {
+            var saved = doc.SetObjectFormat(new(target, [new("CanGrow", "true"), new("Width", "1010"), new("MaxLines", limit.ToString())]));
+            var reopened = ReportDocument.Open(saved);
+            Assert.Equal(limit.ToString(), Property(reopened, target, "MaxLines").Value);
+            Assert.Equal(saved, reopened.SetObjectFormat(new(target, [new("MaxLines", limit.ToString())])));
+            var print = await PrintedReport.RenderAsync(saved, rows);
+            using var pdf = PdfDocument.Open(print.Pdf);
+            var words = pdf.GetPages().SelectMany(p => p.GetWords()).Select(w => w.Text).ToHashSet();
+            Assert.Equal(lines.Take(limit == 0 ? lines.Length : limit), lines.Where(words.Contains));
+        }
+    }
+
+    [Fact]
+    public async Task LinkedSubreportPlacementsKeepTheirLineLimitAcrossSimultaneousPrints()
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "LinkedSubreport.rpt")));
+        var child = doc.Layout.Subreports.Single();
+        var field = child.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "CustomerName1");
+        var target = new FormatTarget(child.Id, field.FormatIndex!.Value);
+        using var rows = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "LinkedSubreport.json"))
+            .Replace("LineOne", "GreenLine\\r\\nRedLine\\r\\nBlueLine\\r\\nPinkLine"));
+        async Task<string> Render(int limit)
+        {
+            byte[] report = doc.SetObjectFormat(new(target, [new("CanGrow", "true"), new("Width", "1100"), new("MaxLines", limit.ToString())]));
+            var printed = await PrintedReport.RenderAsync(report, rows.RootElement);
+            using var pdf = PdfDocument.Open(printed.Pdf);
+            return string.Join(" ", pdf.GetPages().SelectMany(p => p.GetWords()).Select(w => w.Text));
+        }
+        var output = await Task.WhenAll(Render(1), Render(2));
+        Assert.All(output, page => { Assert.Contains("GreenLine", page); Assert.Contains("ParentA", page); Assert.DoesNotContain("BlueLine", page); });
+        Assert.DoesNotContain("RedLine", output[0]);
+        Assert.Contains("RedLine", output[1]);
+    }
+
     [Fact]
     public void ExistingHooksAndClearedSlotsAreIndependentEvenWithTheSameReservedName()
     {

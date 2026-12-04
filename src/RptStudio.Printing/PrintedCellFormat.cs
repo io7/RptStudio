@@ -1,0 +1,75 @@
+using System.Drawing;
+using System.Globalization;
+using System.Runtime.CompilerServices;
+using System.Text.Json;
+using Majorsilence.Reporting.Rdl;
+using RptStudio.Core;
+
+namespace RptStudio.Printing;
+
+// Keep a row's style independent of every other placement that uses the same RDL style.
+// Commit the prepared changes only after every formula in the print job has succeeded.
+internal sealed class PrintedCellFormat(PageItem cell)
+{
+    private StyleInfo? style;
+    private bool suppress;
+    private double? fontPoints;
+    private bool? underline, strikeout;
+
+    internal string Text { get; set; } = (cell as PageText)?.Text ?? "";
+
+    internal void Set(string property, JsonElement value)
+    {
+        if (value.ValueKind == JsonValueKind.Object && value.TryGetProperty("default", out _)) return;
+        var answer = new FormulaEngine.Answer(value, null);
+        var format = style ??= (StyleInfo)cell.SI.Clone();
+        if (property == "FontStyle")
+        {
+            if (!FormulaEngine.TryDecodeFontStyle(answer, out bool? bold, out bool? italic, out var error))
+                throw new ArgumentException(error);
+            format.FontWeight = bold == true ? FontWeightEnum.Bold : FontWeightEnum.Normal;
+            format.FontStyle = italic == true ? FontStyleEnum.Italic : FontStyleEnum.Normal;
+            return;
+        }
+        string? result = FormatResult.Value(property, answer);
+        if (result == null) return;
+        switch (property)
+        {
+            case "Suppress": suppress = result == "true"; break;
+            case "FontSize": fontPoints = double.Parse(result, CultureInfo.InvariantCulture); break;
+            case "DisplayString": Text = result; break;
+            case "FontName": format.FontFamily = result; break;
+            case "Underline": underline = result == "true"; break;
+            case "Strikeout": strikeout = result == "true"; break;
+            case "Alignment": format.TextAlign = StyleInfo.GetTextAlign(result, format.TextAlign); break;
+            case "VerticalAlignment": format.VerticalAlign = StyleInfo.GetVerticalAlign(result, format.VerticalAlign); break;
+            case "FontColor": format.Color = ToColor(result); format.ColorText = result; break;
+            case "BackColor": format.BackgroundColor = ToColor(result); format.BackgroundColorText = result; break;
+            case "BorderColor": format.BColorLeft = format.BColorRight = format.BColorTop = format.BColorBottom = ToColor(result); break;
+            case "LeftLine": format.BStyleLeft = Enum.Parse<BorderStyleEnum>(result); break;
+            case "RightLine": format.BStyleRight = Enum.Parse<BorderStyleEnum>(result); break;
+            case "TopLine": format.BStyleTop = Enum.Parse<BorderStyleEnum>(result); break;
+            case "BottomLine": format.BStyleBottom = Enum.Parse<BorderStyleEnum>(result); break;
+            default: throw new ArgumentException($"Unsupported shared formatting property {property}.");
+        }
+    }
+
+    private static Color ToColor(string value) => value == "transparent" ? Color.Transparent :
+        Color.FromArgb(255, Color.FromArgb(int.Parse(value.AsSpan(1), NumberStyles.HexNumber, CultureInfo.InvariantCulture)));
+
+    internal void Apply()
+    {
+        if (suppress) { RemoveObject(cell.Page, cell); return; }
+        if (cell is PageText field) field.Text = Text;
+        if (style == null) return;
+        if (fontPoints is double points)
+            style.FontSize = (float)PrintConditionalFormats.FontEmPoints(style.FontFamily, points, style.IsFontBold(), style.FontStyle == FontStyleEnum.Italic);
+        if (underline.HasValue || strikeout.HasValue)
+            style.TextDecoration = (strikeout ?? style.TextDecoration == TextDecorationEnum.LineThrough) ? TextDecorationEnum.LineThrough :
+                (underline ?? style.TextDecoration == TextDecorationEnum.Underline) ? TextDecorationEnum.Underline : TextDecorationEnum.None;
+        cell.SI = style;
+    }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "RemoveObject")]
+    private static extern void RemoveObject(Page page, PageItem item);
+}

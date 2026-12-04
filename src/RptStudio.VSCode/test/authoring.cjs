@@ -43,6 +43,15 @@ async function testCanvas({page, history, openFile, closeFile, saveFile}, file, 
     await view.getByRole('menuitem',{name:'Format Text…'}).click();
     const format = view.getByRole('dialog',{name:'Format Editor',exact:true});
     await format.getByRole('tab',{name:'Common',exact:true}).waitFor();
+    const grow = format.getByLabel('Can grow', {exact:true});
+    const limit = format.getByRole('spinbutton', {name:'Maximum number of lines (0 for no limit)'});
+    await grow.uncheck();
+    assert.ok(await limit.isDisabled());
+    await grow.check();
+    await limit.fill('2');
+    await grow.uncheck();
+    await grow.check();
+    assert.equal(await limit.inputValue(), '2');
     await format.getByRole('button',{name:'Add Suppress formula'}).press('Enter');
     const condition = view.getByRole('dialog',{name:'Suppress formula'});
     await condition.getByRole('textbox',{name:'Suppress formula'}).fill('True');
@@ -68,6 +77,7 @@ async function testCanvas({page, history, openFile, closeFile, saveFile}, file, 
     const sheet=await run('inspect-format',bytes,{scope:'',index:target.formatIndex});
     assert.equal(sheet.properties.find(p=>p.key==='FontSize').formula,'Formula = 18');
     assert.equal(sheet.properties.find(p=>p.key==='Suppress').formula,'True');
+    assert.equal(sheet.properties.find(p=>p.key==='MaxLines' && p.tab==='Common').value, '2');
   }
   await history('Undo');
   await until(async()=>await view.getByRole('button',{name:'Select '+names.Field,exact:true}).count()===0,'Undo did not remove the inserted field');

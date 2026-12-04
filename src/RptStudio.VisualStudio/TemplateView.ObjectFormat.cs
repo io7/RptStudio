@@ -169,6 +169,8 @@ internal sealed partial class TemplateView
             AutomationProperties.SetAutomationId(tabs, "RptStudioFormatTabs");
             var drafts = new Dictionary<string, TemplatePropertyEdit>();
             var dimensions = new Dictionary<string, TextBox>();
+            CheckBox? canGrow = null;
+            TextBox? maxLines = null;
             foreach (var group in model.Properties.GroupBy(p => p.Tab))
             {
                 var page = new StackPanel { Margin = new Thickness(12, 8, 12, 12) };
@@ -212,7 +214,10 @@ internal sealed partial class TemplateView
                     else if (p.Input == "boolean" && p.Value != null)
                     {
                         var flag = new CheckBox { IsChecked = p.Value == "true", VerticalAlignment = VerticalAlignment.Center };
-                        flag.Click += (_, _) => Update(flag.IsChecked == true ? "true" : "false"); input = flag;
+                        flag.Checked += (_, _) => Update("true");
+                        flag.Unchecked += (_, _) => Update("false");
+                        input = flag;
+                        if (p.Key == "CanGrow") canGrow = flag;
                     }
                     else if (p.Input == "font" && p.Value != null)
                     {
@@ -230,6 +235,7 @@ internal sealed partial class TemplateView
                         var field = new TextBox { Text = p.Value, MaxLength = 4096, ToolTip = p.Input is "fill" or "color" ? "#RRGGBB" : null };
                         field.TextChanged += (_, _) => Update(field.Text); input = field;
                         if (p.Key is "Width" or "Height" or "ScaleWidth" or "ScaleHeight") dimensions[p.Key] = field;
+                        if (p.Key == "MaxLines") maxLines = field;
                     }
                     if (input != null)
                     {
@@ -272,6 +278,8 @@ internal sealed partial class TemplateView
                     page.Children.Add(row);
                 }
             }
+            if (canGrow != null && maxLines != null)
+                maxLines.SetBinding(IsEnabledProperty, new System.Windows.Data.Binding(nameof(CheckBox.IsChecked)) { Source = canGrow });
             LinkPictureDimensions(model, dimensions, drafts);
             shell.Children.Add(tabs); dialog.Content = shell;
             bool checking = false;
