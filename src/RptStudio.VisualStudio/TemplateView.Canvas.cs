@@ -146,20 +146,22 @@ internal sealed partial class TemplateView
         var source = kind == "Field" ? fieldPicker.SelectedItem as TemplateFieldChoice : null;
         if (kind == "Field" && source == null) return;
         var names = new HashSet<string>(current.Sections.SelectMany(s => s.Objects).Select(o => o.Name), StringComparer.OrdinalIgnoreCase);
+        bool pictureField = source?.Kind == "Database picture";
+        string prefix = pictureField ? "DatabasePicture" : kind;
         int ordinal = 1;
-        while (names.Contains(kind + ordinal.ToString(CultureInfo.InvariantCulture))) ordinal++;
+        while (names.Contains(prefix + ordinal.ToString(CultureInfo.InvariantCulture))) ordinal++;
         bool drawing = kind is "Line" or "Box";
         int left = (int)Math.Max(0, Math.Min(short.MaxValue, Math.Round(point.X * CanvasMove.TwipsPerDip)));
         int top = (int)Math.Max(0, Math.Min(short.MaxValue, Math.Round(point.Y * CanvasMove.TwipsPerDip)));
         int width = kind == "Subreport" ? Math.Max(1, Math.Min(ushort.MaxValue, current.WidthTwips - left))
             : kind == "Picture" ? 0 : drawing ? 720 : 1440;
-        int height = kind == "Subreport" ? 600 : kind == "Picture" ? 0 : drawing ? (kind == "Line" ? 0 : 360) : 240;
+        int height = kind == "Subreport" ? 600 : kind == "Picture" ? 0 : pictureField ? 1440 : drawing ? (kind == "Line" ? 0 : 360) : 240;
         bool blank = kind == "Subreport" && subreportSource.SelectedIndex == 1;
         string? name = blank && !string.IsNullOrWhiteSpace(subreportName.Text) ? subreportName.Text.Trim() : null;
         int childCount = current.Subreports.Length;
         selectTool.IsChecked = true;
         insertControl(new TemplateInsertion { Scope = ((TemplateSubreport)documents.SelectedItem).Id, Section = section,
-            Kind = kind, Binding = source?.Source, BindingKind = source?.Kind, Name = kind + ordinal.ToString(CultureInfo.InvariantCulture),
+            Kind = kind, Binding = source?.Source, BindingKind = source?.Kind, Name = prefix + ordinal.ToString(CultureInfo.InvariantCulture),
             CreateSubreport = blank, ReportName = name,
             Bounds = new TemplateBounds { Left = left, Top = top, Width = width, Height = height } });
         if (blank && current.Subreports.Length > childCount) subreportName.Clear();

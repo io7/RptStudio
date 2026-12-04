@@ -75,6 +75,9 @@ internal sealed record NativeSection(int Header, byte Mask, int End)
     internal byte[] InsertPicture(ReportDefinitionPart part, NewControl control, NativePicture picture, int ordinal) =>
         ContentsCodec.Encode(AddRecords(part, control, NativeControlWriter.Picture(control, picture, ordinal), null), part.Envelope);
 
+    internal byte[] InsertDatabasePicture(ReportDefinitionPart part, NewControl control, NativeDatabaseFields.Field field, int cache) =>
+        ContentsCodec.Encode(AddRecords(part, control, NativeControlWriter.DatabasePicture(control, field, cache), field), part.Envelope);
+
     internal byte[] InsertSubreport(ReportDefinitionPart part, NewControl control, int ordinal) =>
         ContentsCodec.Encode(AddRecords(part, control, NativeControlWriter.Subreport(control, ordinal), null), part.Envelope);
 
@@ -234,6 +237,17 @@ internal static class NativeControlWriter
             ..Frame(9, [..new byte[8], ..Int32(NativePicture.Scale(control.Bounds.Width, picture.Width)),
                 ..Int32(NativePicture.Scale(control.Bounds.Height, picture.Height)), ..new byte[16]]),
             ..Frame(189, [..Int32(ordinal), 0, 0, 0, 0, 0, 1, 0, 0]), ..Frame(176, [])];
+    }
+
+    internal static byte[] DatabasePicture(NewControl control, NativeDatabaseFields.Field field, int cache)
+    {
+        var (header, position) = Geometry(control);
+        int natural = NativeDatabasePicture.InitialSize;
+        return [..Frame(177, [..Frame(174, [..header, ..new byte[4]]), ..String(field.Source), 0, ..UInt16(field.Slot),
+                ..UInt16(natural), ..UInt16(natural), ..Int32(cache), ..UInt16(1), ..Int32(cache)]), ..position,
+            ..Frame(253, Blank.Single(r => r.Tag == 253).Data), ..Frame(237, Blank.Single(r => r.Tag == 237).Data),
+            ..Frame(9, [..new byte[8], ..Int32(NativePicture.Scale(control.Bounds.Width, natural, 1440)),
+                ..Int32(NativePicture.Scale(control.Bounds.Height, natural, 1440)), ..new byte[16]]), ..Frame(178, [])];
     }
 
     internal static byte[] DatabaseDeclaration(NativeDatabaseFields.NewDeclaration declaration)

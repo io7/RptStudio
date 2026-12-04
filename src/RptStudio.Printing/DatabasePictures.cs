@@ -118,9 +118,20 @@ internal static class DatabasePictures
                 .ToLookup(p => (p.Image.Bounds.Left, p.Image.Bounds.Top));
             foreach (var group in section.Objects.Where(BoundPicture).GroupBy(o => (o.Bounds.Left, o.Bounds.Top)))
             {
-                foreach (var native in group)
+                var atOrigin = pictures[group.Key].ToArray();
+                // Both readers enumerate the band's pictures in their stored drawing order.
+                // Repeated uses of the same source can be stacked exactly on top of each other.
+                var natives = group.ToArray();
+                if (natives.Length > 1 && atOrigin.Length == natives.Length && natives.Select(n => n.Binding).Distinct(Names).Count() == 1 &&
+                    atOrigin.All(p => p.Image.Name.Length == 0 && Matches(p.Image, natives[0])))
                 {
-                    var matches = pictures[group.Key].Where(p => Matches(p.Image, native)).ToArray();
+                    for (int i = 0; i < natives.Length; i++)
+                        yield return new(objects, atOrigin[i].index, atOrigin[i].Image, natives[i]);
+                    continue;
+                }
+                foreach (var native in natives)
+                {
+                    var matches = atOrigin.Where(p => Matches(p.Image, native)).ToArray();
                     if (matches.Length != 1) continue;
                     var (image, index) = matches[0];
                     if (group.Count(o => Matches(image, o)) == 1)

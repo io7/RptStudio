@@ -97,11 +97,15 @@ internal sealed class ReportDefinitionPart
         foreach (var (control, box) in bounds)
         {
             var wrapper = Records[control.Start];
-            if (control.Embedding is int index && Pictures.TryGetValue(index, out var picture) &&
-                (box.Width != control.Bounds.Width || box.Height != control.Bounds.Height))
+            if (box.Width != control.Bounds.Width || box.Height != control.Bounds.Height)
             {
-                int scale = Records.FindIndex(control.Start + 1, control.End - control.Start - 1, r => r.Tag == 9);
-                if (scale >= 0) picture.Resize(bytes, Records[scale], control.Bounds, box);
+                var natural = control.DatabasePicture is { Width: > 0, Height: > 0 } blob ? (blob.Width, blob.Height, 1440, 1440)
+                    : control.Embedding is int index ? Pictures.GetValueOrDefault(index)?.Size : null;
+                if (natural.HasValue)
+                {
+                    int scale = Records.FindIndex(control.Start + 1, control.End - control.Start - 1, r => r.Tag == 9);
+                    if (scale >= 0) PictureResource.Resize(bytes, Records[scale], control.Bounds, box, natural.Value);
+                }
             }
             if (control.SetBounds(bytes, wrapper, box) is { } resized)
                 replacements.Add(wrapper.StreamOffset, (wrapper.StreamOffset + 8 + wrapper.Data.Length, output => output.Write(resized)));

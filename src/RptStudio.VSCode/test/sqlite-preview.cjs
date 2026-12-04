@@ -5,14 +5,7 @@ const {DatabaseSync} = require('node:sqlite');
 const {run} = require('../engine');
 const {until} = require('./desktop.cjs');
 
-async function exportPdf(dialog, picker, target) {
-  await dialog.getByRole('button',{name:'Save PDF…'}).click();
-  const input = picker.locator('input').first();
-  await until(async () => /\.pdf$/i.test(await input.inputValue()), 'Missing PDF filename');
-  await input.fill(target);
-  await input.press('Enter');
-  return until(() => fs.readFile(target), 'Missing exported SQLite PDF');
-}
+const {exportPdf} = require('./printing.cjs');
 
 async function testSqlitePreview({page, openFile, closeFile}, workspace) {
   const file = path.join(workspace,'SQLite group preview.rpt');

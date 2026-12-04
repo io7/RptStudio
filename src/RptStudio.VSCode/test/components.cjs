@@ -11,6 +11,7 @@ const {testCarrierGroups} = require('./carrier-groups.cjs');
 const {testFormulaGroup} = require('./formula-group.cjs');
 const {testInsertGroup} = require('./insert-group.cjs');
 const {testReportFields} = require('./report-fields.cjs');
+const {testPlaceDatabasePicture} = require('./database-picture-placement.cjs');
 const {testInsertPicture} = require('./insert-picture.cjs');
 const {testImportSubreport} = require('./import-subreport.cjs');
 const {testBlankReport, testBlankSubreport} = require('./blank-report.cjs');
@@ -54,6 +55,7 @@ async function exercise(session) {
   await testImportSubreport(session, workspace);
   await testSqlitePreview(session, workspace);
   await testDatabasePictures(session, workspace);
+  await testPlaceDatabasePicture(session, workspace);
   await testSavedRows(session, workspace);
   await testStringRange(session, workspace);
   await testSummaryFunctions(session, workspace);
