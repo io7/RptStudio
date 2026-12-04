@@ -34,6 +34,7 @@ internal static class PrintConditionalFormats
     {
         internal sealed record FormatTarget(string? Foreground, Dictionary<string, string> Columns)
         {
+            internal int MaxLines { get; set; }
             internal List<PrintCondition> Conditions { get; } = [];
         }
         private readonly Dictionary<ReportObject, List<PrintCondition>> shared = [];
@@ -60,16 +61,19 @@ internal static class PrintConditionalFormats
         internal void MarkShared()
         {
             foreach (var (obj, rules) in shared)
-            {
-                if (!StyleTokens.TryGetValue(obj.Format.ForeColor ?? "", out var target))
-                {
-                    string token = NextToken();
-                    StyleTokens.Add(token, target = new(obj.Format.ForeColor, []));
-                    obj.Format = obj.Format with { ForeColor = token };
-                }
-                target.Conditions.AddRange(rules);
-            }
+                Target(obj).Conditions.AddRange(rules);
         }
+
+        internal FormatTarget Target(ReportObject obj)
+        {
+            if (StyleTokens.TryGetValue(obj.Format.ForeColor ?? "", out var target)) return target;
+            string token = NextToken();
+            StyleTokens.Add(token, target = new(obj.Format.ForeColor, []));
+            obj.Format = obj.Format with { ForeColor = token };
+            return target;
+        }
+
+        internal bool HasLineLimits => StyleTokens.Values.Any(target => target.MaxLines > 0);
 
         internal string NextToken() => SentinelPrefix + (StyleTokens.Count + 1).ToString(CultureInfo.InvariantCulture) + "__";
         internal Dictionary<string, FormatTarget> StyleTokens { get; } = new(StringComparer.Ordinal);
@@ -136,6 +140,8 @@ internal static class PrintConditionalFormats
                         else if (key.EndsWith("Line", StringComparison.Ordinal)) SetChild("BorderStyle", key[..^4], expr);
                         else SetStyleElement(style, ns, key, expr);
                     }
+                    if (target.MaxLines > 0 && style.Parent is { Name.LocalName: "Textbox" } textbox)
+                        PrintLineLimits.Apply(textbox, style, target.MaxLines);
                     changed = true;
                     break;
                 }
