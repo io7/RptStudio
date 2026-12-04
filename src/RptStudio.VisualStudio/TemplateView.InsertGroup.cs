@@ -84,9 +84,8 @@ internal sealed partial class TemplateView
         foreach (var button in toolbar.Items.OfType<RadioButton>())
             button.IsEnabled = button == selectTool || (canPlace && (button != fieldTool || layout.DatabaseFields.Length > 0));
         newGroupTool.IsEnabled = canGroup;
-        newGroupTool.ToolTip = canGroup ? "Group records in this report by a database field" :
-            layout.Groups is { Length: > 0 } ? "Insert group currently adds only the first group in a report" :
-            "This report’s stored design does not support group insertion";
+        newGroupTool.ToolTip = canGroup ? (layout.Groups.Length > 0 ? "Add a group inside the innermost group" :
+            "Group records in this report by a database field") : "This report’s stored design does not support group insertion";
         ToolTipService.SetShowOnDisabled(newGroupTool, true);
     }
 

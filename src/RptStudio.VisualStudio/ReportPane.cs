@@ -136,7 +136,9 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
                 return (bytes, layout: await EngineClient.InspectAsync(bytes).ConfigureAwait(false));
             });
             var scope = TemplateSubreport.All(inserted.layout).FirstOrDefault(d => d.Id == group.Scope);
-            var added = scope?.Layout.Groups.SingleOrDefault(g => g.Field == group.Field && g.Order == group.Order);
+            var previous = TemplateSubreport.All(beforeLayout).Single(d => d.Id == group.Scope);
+            var oldIds = new HashSet<string>(previous.Layout.Groups.Select(g => g.Id), StringComparer.Ordinal);
+            var added = scope?.Layout.Groups.SingleOrDefault(g => !oldIds.Contains(g.Id) && g.Field == group.Field && g.Order == group.Order);
             if (added == null) throw new InvalidDataException("The engine could not reopen the new group in this report.");
             var afterSelection = (group.Scope, (string?)null, (string?)added.Id);
             staged = inserted.bytes;

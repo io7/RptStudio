@@ -17,6 +17,12 @@ function Test-InsertGroup([string]$template, [string]$dataFile) {
         $item.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
         if ($drop.Current.ExpandCollapseState -eq [Windows.Automation.ExpandCollapseState]::Expanded) { $drop.Collapse() }
     }
+    function Export-GroupPage([string]$text, [string]$name) {
+        $defaultPdf = [IO.Path]::ChangeExtension($file, '.pdf')
+        Assert-ExportedPages $defaultPdf @{ 1 = $text }
+        # The next export uses the same real picker default. Keep each verified file separately.
+        Move-Item -LiteralPath $defaultPdf -Destination (Join-Path $temp $name)
+    }
     # This fixture starts with formula column headings. Add a native text label to exercise pending edits.
     (Editor-Control 'RptStudioToolText').GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     Invoke-EditorButton 'RptStudioBand0'
@@ -44,7 +50,7 @@ function Test-InsertGroup([string]$template, [string]$dataFile) {
     Select-Choice 'RptStudioNewGroupSum' 'customer.credit_limit'
     Invoke-EditorButton 'RptStudioInsertGroup'
     Wait-For { (Editor-Control 'RptStudioSelection').Current.Name -ceq 'Group by customer.tier' -and (Order-Selected 'Ascending') } 'inserted group selected' | Out-Null
-    if ((Editor-Control 'RptStudioToolGroup').Current.IsEnabled) { throw 'Insert group should be unavailable after adding the first group.' }
+    if (!(Editor-Control 'RptStudioToolGroup').Current.IsEnabled) { throw 'The report should allow a nested group.' }
     (Editor-Control 'RptStudioOrderDescending').GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     $ide.ExecuteCommand('Edit.Undo')
     Wait-For { (Order-Selected 'Ascending') } 'undo order before insertion' | Out-Null
@@ -89,8 +95,41 @@ function Test-InsertGroup([string]$template, [string]$dataFile) {
         ($customerRows -join ',') -cne 'Key,Birch,50.00,Strategic,Alpha,Cedar,75.00') {
         throw "The new group printed incorrect headings, records or subtotals: $page"
     }
-    Assert-ExportedPages ([IO.Path]::ChangeExtension($file, '.pdf')) @{ 1 = $page }
+    Export-GroupPage $page 'Single customer group.pdf'
+    Invoke-EditorButton 'RptStudioPrintClose'
+    Invoke-EditorButton 'RptStudioToolGroup'
+    Select-Choice 'RptStudioNewGroupField' 'customer.account_code'
+    Select-Choice 'RptStudioNewGroupOrder' 'Descending'
+    Select-Choice 'RptStudioNewGroupSum' 'customer.credit_limit'
+    Invoke-EditorButton 'RptStudioInsertGroup'
+    Wait-For { (Editor-Control 'RptStudioSelection').Current.Name -ceq 'Group by customer.account_code' } 'selected inner account group' | Out-Null
+    $ide.ExecuteCommand('Edit.Undo')
+    Wait-For { $ide.ActiveDocument.Saved } 'undo only the new inner group' | Out-Null
+    $ide.ExecuteCommand('Edit.Redo')
+    Wait-For { !$ide.ActiveDocument.Saved -and (Editor-Control 'RptStudioSelection').Current.Name -ceq 'Group by customer.account_code' } 'restore inner account group' | Out-Null
+    $ide.ExecuteCommand('File.SaveSelectedItems')
+    Wait-For { $ide.ActiveDocument.Saved } 'saved nested groups' | Out-Null
+    Close-Report $file
+    Open-Report $file -Designer
+    $nested = Read-Report $file
+    if (($nested.Groups.Field -join ',') -cne 'customer.tier,customer.account_code' -or ($nested.Groups.Order -join ',') -cne 'Ascending,Descending') {
+        throw 'The native groups reopened with incorrect levels or orders.'
+    }
+    Invoke-EditorButton 'RptStudioPrintPreview'
+    Wait-For { (Editor-Control 'RptStudioPrintPosition').Current.Name -match '^Page 1 of' } 'nested group preview' | Out-Null
+    (Editor-Control 'RptStudioPrintData').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    Set-EditorValue 'RptStudioPrintInput' (Get-Content $dataFile -Raw)
+    Invoke-EditorButton 'RptStudioPrintApply'
+    (Editor-Control 'RptStudioPrintTextSection').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    $nestedText = Wait-For {
+        $text = (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+        if ($text.Contains('Birch')) { $text }
+    } 'printed nested group members'
+    if ($nestedText -cnotmatch '(?s)Key\s+B02\s+Birch.*?50\.00\s+50\.00\s+Strategic\s+C03\s+Cedar.*?-25\.00\s+A01\s+Alpha.*?100\.00\s+75\.00\s*$') {
+        throw 'The inner and outer group subtotals did not match their customer records.'
+    }
+    Export-GroupPage $nestedText 'Nested customer groups.pdf'
     Invoke-EditorButton 'RptStudioPrintClose'
     Close-Report $file
-    Write-Host 'Installed Visual Studio inserted, undid, redid, saved and printed a customer group with native subtotals.'
+    Write-Host 'Installed Visual Studio reopened the native outer and inner groups and printed their sorted members and subtotals.'
 }

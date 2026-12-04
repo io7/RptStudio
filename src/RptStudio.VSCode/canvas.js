@@ -74,9 +74,8 @@ function createGroupForm(toolbar, scroll, openForm, submit) {
     if (layout !== current || scope !== id || preview) close(false);
     layout = current; scope = id;
     open.disabled = !layout.groupFields?.length;
-    open.title = !open.disabled ? '' : layout.groups?.length
-      ? 'Insert group currently adds only the first group in a report.'
-      : 'This report’s stored design does not support inserting a group.';
+    open.title = open.disabled ? 'This report’s stored design does not support inserting a group.' :
+      (layout.groups?.length ? 'Add a group inside the innermost group.' : 'Group records in this report by a database field.');
   };
 }
 

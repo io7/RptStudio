@@ -62,8 +62,7 @@ async function testInsertGroup({page, openFile, saveFile, closeFile, history}, w
   assert.equal(await view.getByRole('radio',{name:'Descending'}).isChecked(), true);
   assert.equal(await form().count(), 0);
   const add = toolbar().getByRole('button',{name:'Insert group…'});
-  assert.ok(await add.isDisabled());
-  assert.equal(await add.getAttribute('title'), 'Insert group currently adds only the first group in a report.');
+  assert.ok(await add.isEnabled());
   await history('Undo');
   await until(async () => await inserted().count() === 0, 'Undo did not remove the inserted group');
   assert.equal(await view.locator('#tree').getByText(caption,{exact:true}).count(), 1);
@@ -80,10 +79,27 @@ async function testInsertGroup({page, openFile, saveFile, closeFile, history}, w
   assert.equal(await view.getByRole('radio',{name:'Descending'}).isChecked(), true);
   assert.equal(await view.locator('#tree').getByText(caption,{exact:true}).count(), 1);
   await printBalances(true);
+  await toolbar().getByRole('button', {name:'Insert group…'}).click();
+  await form().getByLabel('Group by').selectOption('customer.account_code');
+  await form().getByLabel('Order').selectOption('Descending');
+  await form().getByLabel('Sum').selectOption('customer.credit_limit');
+  await form().getByRole('button', {name:'Insert',exact:true}).click();
+  const innerTitle = 'Group by customer.account_code';
+  const inner = () => view.locator('#tree').getByTitle(innerTitle, {exact:true});
+  await until(async () => await view.locator('#properties h3').textContent() === innerTitle, 'The inner group was not selected');
+  await history('Undo');
+  await until(async () => await inner().count() === 0 && await inserted().count() === 1, 'Undo removed the wrong group');
+  await history('Redo');
+  await until(async () => await inner().count() === 1, 'Redo did not restore the inner group');
+  await saveFile(file);
   await closeFile(file);
-  console.log('Installed VS Code inserted a native customer group, preserved a pending label, and verified PDF memberships and balances before and after save.');
+  view = await openFile(file);
+  assert.equal(await inner().count(), 1);
+  await printBalances(true, true);
+  await closeFile(file);
+  console.log('Installed VS Code reopened both native groups and verified their independent memberships, orders and subtotals in the exported PDF.');
 
-  async function printBalances(exportPdf) {
+  async function printBalances(exportPdf, nested = false) {
     await view.getByRole('button', {name:'Print preview',exact:true}).click();
     const preview = view.getByRole('dialog',{name:'Print preview'});
     await preview.getByText('Preview data',{exact:true}).click();
@@ -94,12 +110,14 @@ async function testInsertGroup({page, openFile, saveFile, closeFile, history}, w
     const text = await printed.textContent();
     assert.equal(await preview.locator('.print-position').textContent(), 'Page 1 of 1');
     assert.ok(text.includes(caption));
-    assertCustomerGroups(text, 'Descending');
+    if (nested) {
+      assert.match(text, /Strategic\s+C03\s+Cedar[\s\S]*?-25\.00\s+A01\s+Alpha[\s\S]*?100\.00\s+75\.00\s+Key\s+B02\s+Birch[\s\S]*?50\.00\s+50\.00\s*$/);
+    } else assertCustomerGroups(text, 'Descending');
     if (exportPdf) {
-      const output = path.join(workspace,'BasicSyntax.pdf');
+      const output = path.join(workspace, nested ? 'Nested customer groups.pdf' : 'BasicSyntax.pdf');
       await preview.getByRole('button',{name:'Save PDF…'}).click();
       const destination = page.locator('.quick-input-widget:visible input').first();
-      await until(async () => path.basename(await destination.inputValue()) === path.basename(output), 'Missing customer PDF filename');
+      await until(async () => /\.pdf$/i.test(await destination.inputValue()), 'Missing customer PDF filename');
       await destination.fill(output); await destination.press('Enter');
       await until(async () => (await fs.stat(output)).size > 1000, 'Missing customer PDF');
       assert.equal((await run('print-page',await fs.readFile(output),1)).text, text);
