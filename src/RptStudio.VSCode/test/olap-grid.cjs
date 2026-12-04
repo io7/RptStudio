@@ -13,6 +13,14 @@ async function testOlapGrid({openFile,closeFile,saveFile}, workspace) {
   }
   async function inspect() {
     await select('OLAP grid','SalesCube');
+    const cube = view.locator('#sheet').getByRole('button',{name:'Select SalesCube',exact:true});
+    await cube.click({button:'right'});
+    await view.getByRole('menuitem',{name:'Properties',exact:true}).click();
+    const sheet = view.getByRole('dialog',{name:'Format Editor',exact:true});
+    await sheet.getByRole('tab',{name:'OLAP grid',exact:true}).click();
+    assert.match(await sheet.getByLabel('Filters',{exact:true}).textContent(), /Scenario.*Budget/);
+    assert.equal(await sheet.getByLabel('Data cell definitions').textContent(),'1');
+    await sheet.getByRole('button',{name:'Close',exact:true}).click();
     const detail = await view.locator('#properties .binding-detail').textContent();
     for (const name of ['Sales region','Fiscal year','Quarter','Scenario = [Scenario].[Budget]','Data cell definitions · 1'])
       assert.ok(detail.includes(name),name);

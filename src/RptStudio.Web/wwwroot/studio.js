@@ -22,6 +22,7 @@ const boundsOf = obj => boxes.get(obj.id) ?? obj.bounds;
 const canvasItems = new Map();
 const outlineItems = new Map();
 const sectionsByObject = new Map();
+const formatTargets = new Map();
 const objectList = [];
 const currentText = obj => labels.get(obj.id) ?? (bindings.has(obj.id) ? "{" + bindings.get(obj.id) + "}" : obj.text);
 const outlineText = obj => ((obj.kind === "Text" || obj.kind === "Field heading" || !obj.name) && currentText(obj).trim()) || obj.name || obj.kind;
@@ -55,11 +56,7 @@ const authoring = editorHost?.createCanvas({
   },
   properties(obj, opener) {
     select(obj);
-    if (obj.formatIndex != null) { openFormat(obj, opener); return; }
-    const panel = byId("properties");
-    panel.tabIndex = -1;
-    panel.focus();
-    panel.scrollIntoView({block:"nearest", inline:"nearest"});
+    openFormat(obj, opener);
   }
 });
 
@@ -154,8 +151,9 @@ async function operation(action) {
 }
 
 async function openFormat(obj, opener) {
-  if (busy || preview || obj.formatIndex == null) return;
-  const scope = byId("scope").value, revision = docs.get("").revision, target = {scope,index:obj.formatIndex};
+  if (busy || !formatTargets.has(obj)) return;
+  const scope = byId("scope").value, revision = docs.get("").revision;
+  const target = {scope,...formatTargets.get(obj)};
   const fromOutline = opener === outlineItems.get(obj);
   const fromInspector = opener?.id === "open-object-format";
   const restoreFocus = () => {
@@ -167,11 +165,7 @@ async function openFormat(obj, opener) {
     const model = editorHost ? await editorHost.inspectFormat(target)
       : await (await post("/api/inspect-format",file,design(),{target:JSON.stringify(target)})).json();
     current();
-    if (!model.properties.length) {
-      byId("properties").tabIndex = -1;
-      byId("properties").focus();
-      return;
-    }
+    if (selected !== obj || scope !== byId("scope").value || !formatTargets.has(obj)) return;
     showFormatEditor(model, async draft => {
       current();
       const format = {target,properties:[draft]};
@@ -185,14 +179,22 @@ async function openFormat(obj, opener) {
         const response = await post("/api/save",file,design(),{},{setObjectFormat:format});
         const edited = new File([await response.blob()],file.name,{type:file.type});
         setDocument(edited,await read(edited),undefined,scope);
-        select(objectList.find(o => o.formatIndex === target.index));
+        select(target.group ? layout.groups.find(g => g.id === target.group) : objectList.find(o => o.formatIndex === target.index));
       }
-    }, restoreFocus);
+    }, restoreFocus, preview);
   } catch (error) { notify(error.message,true); }
 }
 
+function bindPropertyMenu(node, obj, sectionIndex) {
+  if (authoring) { authoring.context(node, obj, sectionIndex); return; }
+  node.oncontextmenu = e => webPropertiesMenu(e, obj);
+  node.addEventListener("keydown", e => {
+    if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) webPropertiesMenu(e, obj);
+  });
+}
+
 function webPropertiesMenu(event,obj) {
-  event.preventDefault(); select(obj);
+  event.preventDefault(); event.stopPropagation(); select(obj);
   document.querySelector(".web-properties-menu")?.remove();
   const menu = element("div",undefined,"web-properties-menu"), action = element("button","Properties");
   menu.setAttribute("role","menu"); action.setAttribute("role","menuitem");
@@ -414,13 +416,20 @@ new ResizeObserver(sizeSheet).observe(byId("scroll"));
 function renderReport() {
   const tree = byId("tree"), sheet = byId("sheet"), picker = byId("object-picker");
   tree.replaceChildren(); sheet.replaceChildren(); picker.replaceChildren();
-  canvasItems.clear(); outlineItems.clear(); sectionsByObject.clear();
+  canvasItems.clear(); outlineItems.clear(); sectionsByObject.clear(); formatTargets.clear();
   objectList.length = 0;
   authoring?.reset(layout, byId("scope").value, preview);
   if (layout.legacyArchive) {
     sheet.style.width = "460px";
     sheet.append(element("h3", "Legacy Crystal report"), element("p", "This pre-Unicode archive opens for inspection. Saving a copy preserves its original format."));
-    for (const name of layout.legacyArchive.declaredControls) tree.append(element("div", name));
+    for (const name of layout.legacyArchive.declaredControls) {
+      const declaration = {name, kind:"Declared control class"};
+      const entry = element("button", name);
+      entry.type = "button"; entry.onclick = () => select(declaration);
+      formatTargets.set(declaration, {declaration:name});
+      outlineItems.set(declaration, entry); bindPropertyMenu(entry, declaration, 0);
+      tree.append(entry);
+    }
     const fields = layout.legacyArchive.fields;
     if (fields) {
       const section = element("div", undefined, "archive-fields");
@@ -454,7 +463,8 @@ function renderReport() {
     const label = "Group by " + reportGroup.field;
     node.title = label;
     node.onclick = () => select(reportGroup, true);
-    authoring?.group(node, reportGroup);
+    formatTargets.set(reportGroup, {group:reportGroup.id});
+    bindPropertyMenu(node, reportGroup, reportGroup.headerSection);
     outlineItems.set(reportGroup, node);
     options.append(new Option(label, "group:" + reportGroup.id));
   }
@@ -468,8 +478,10 @@ function renderReport() {
     const options = element("optgroup");
     options.label = section.name;
     picker.append(options);
+    formatTargets.set(section, {section:sectionIndex});
     if (reportGroup) linkGroup(reportGroup, heading, options);
-    else if (section.formatRules?.length) {
+    else {
+      bindPropertyMenu(heading, section, sectionIndex);
       heading.title = section.name;
       heading.onclick = () => select(section, true);
       outlineItems.set(section, heading);
@@ -477,6 +489,7 @@ function renderReport() {
     }
     const band = element("div", undefined, "band");
     band.dataset.section = section.name;
+    bindPropertyMenu(band, section, sectionIndex);
     authoring?.band(band, sectionIndex, heading);
     const evaluated = rowPreview?.sections[sectionIndex];
     const hidden = evaluated?.hidden ?? section.suppressed;
@@ -485,8 +498,8 @@ function renderReport() {
     if (!preview || !hidden) {
       const bandTitle = element("h3", section.name + (section.suppressed ? " (suppressed)" : ""), "bandname");
       sheet.append(bandTitle, band);
-      if (reportGroup) canvasItems.set(reportGroup, bandTitle);
-      else if (section.formatRules?.length) canvasItems.set(section, bandTitle);
+      canvasItems.set(reportGroup ?? section, bandTitle);
+      bindPropertyMenu(bandTitle, section, sectionIndex);
     }
     const height = Math.max(section.heightTwips, ...section.objects.map(obj => {
       const bounds = boundsOf(obj);
@@ -499,6 +512,7 @@ function renderReport() {
     for (const [objectIndex, obj] of section.objects.entries()) {
       const index = objectList.push(obj) - 1;
       sectionsByObject.set(obj, section.name);
+      formatTargets.set(obj, obj.formatIndex == null ? {section:sectionIndex,placement:objectIndex} : {index:obj.formatIndex});
       const entry = element("button", outlineText(obj));
       entry.type = "button";
       entry.title = obj.kind + " · " + (obj.name || "Unnamed");
@@ -517,11 +531,8 @@ function renderReport() {
         item.setAttribute("aria-label", "Select " + (obj.name || obj.kind));
         item.onclick = () => select(obj);
         authoring?.object(item, entry, obj, band, sectionIndex);
-        if (!authoring && obj.formatIndex != null) for (const control of [item,entry]) {
-          control.oncontextmenu = e => webPropertiesMenu(e,obj);
-          control.onkeydown = e => { if (e.key === "ContextMenu" || e.shiftKey && e.key === "F10") webPropertiesMenu(e,obj); };
-        }
       }
+      for (const control of [item,entry]) bindPropertyMenu(control, obj, sectionIndex);
       const b = boundsOf(obj);
       if (b.height / 15 <= (obj.fontSize || 10) * 2 && !currentText(obj).includes("\n"))
         item.classList.add("single-line");
@@ -598,6 +609,8 @@ function renderReport() {
       part.style.top = (top - starts[i]) + "px";
       part.style.height = height + "px";
       paintShape(part, obj, {...box, height:height * 15}, rowFill);
+      bindPropertyMenu(part, obj, first);
+      part.onclick = () => select(obj);
       layer.setAttribute("aria-hidden", "true");
       layer.append(part);
       bands[i].prepend(layer);
@@ -633,6 +646,11 @@ function paintShape(item, obj, b, rowFill) {
   shape.setAttribute("stroke-width", width);
   if (pattern === 3) shape.setAttribute("stroke-dasharray", (4 * width) + " " + (2 * width));
   if (pattern === 4) shape.setAttribute("stroke-dasharray", width + " " + (2 * width));
+  if (obj.kind === "Line" && !preview) {
+    const hit = shape.cloneNode(false);
+    hit.setAttribute("stroke", "transparent"); hit.setAttribute("stroke-width", Math.max(width, 7));
+    hit.removeAttribute("stroke-dasharray"); svg.append(hit);
+  }
   svg.append(shape);
   if (pattern === 2) {
     const inner = shape.cloneNode(false);
@@ -1000,6 +1018,12 @@ function showSection(properties, section) {
   for (const rule of section.formatRules ?? []) addFormatRuleInspector(rule, properties, section);
 }
 
+function addFormatButton(panel, obj) {
+  const format = element("button","Format object…");
+  format.type = "button"; format.id = "open-object-format";
+  format.onclick = () => openFormat(obj, format); panel.append(format);
+}
+
 function select(obj, scrollTo = false) {
   const properties = byId("properties");
   const sameObject = selected === obj || (obj?.id && obj.id === selected?.id);
@@ -1012,17 +1036,16 @@ function select(obj, scrollTo = false) {
   byId("object-picker").value = isGroup ? "group:" + obj.id : isSection ? "section:" + obj.id : String(objectList.indexOf(obj));
   if (scrollTo && obj) canvasItems.get(obj)?.scrollIntoView({ block: "nearest", inline: "nearest" });
   properties.replaceChildren();
-  if (isGroup) { showGroup(properties, obj); return; }
-  if (isSection) { showSection(properties, obj); return; }
+  if (isGroup) { showGroup(properties, obj); addFormatButton(properties, obj); return; }
+  if (isSection) { showSection(properties, obj); addFormatButton(properties, obj); return; }
   if (!obj) {
     properties.append(element("p", layout.legacyArchive ? "The outline lists the control classes declared in this archive." : "This report has no visible objects."));
     return;
   }
-  properties.append(element("h3", obj.name || obj.kind), element("p", sectionsByObject.get(obj) + " · " + obj.kind));
-  if (obj.formatIndex != null && !preview) {
-    const format = element("button","Format object…");
-    format.type = "button"; format.id = "open-object-format"; format.onclick = () => openFormat(obj, format); properties.append(format);
-  }
+  const section = sectionsByObject.get(obj);
+  properties.append(element("h3", obj.name || obj.kind), element("p", section ? section + " · " + obj.kind : obj.kind));
+  addFormatButton(properties, obj);
+  if (layout.legacyArchive) return;
   if (obj.databasePictureIndex != null && !preview) {
     const label = element("label", "Picture field");
     const field = element("select");

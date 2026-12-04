@@ -251,7 +251,12 @@ internal sealed partial class TemplateView : UserControl
             paper.Children.Add(new TextBlock { Text = "Legacy Crystal report", FontSize = 22, Margin = new Thickness(8) });
             paper.Children.Add(new TextBlock { Text = "This pre-Unicode archive opens for inspection. Saving a copy preserves its original format.",
                 TextWrapping = TextWrapping.Wrap, Margin = new Thickness(8) });
-            foreach (string name in archive.DeclaredControls) tree.Items.Add(name);
+            foreach (string name in archive.DeclaredControls)
+            {
+                var declaration = new TreeViewItem { Header = name, Tag = name, ContextMenu = objectMenu };
+                AutomationProperties.SetAutomationId(declaration, "RptStudioClass" + name);
+                tree.Items.Add(declaration);
+            }
             if (archive.Fields is { } fields) ShowLegacyFields(fields);
             Select(null);
             description.Text = "The outline lists the control classes declared in this archive.";
@@ -265,12 +270,12 @@ internal sealed partial class TemplateView : UserControl
         {
             var section = layout.Sections[i];
             bool hidden = row?.Sections[i].Hidden == true;
-            nodes[i] = new TreeViewItem { Header = section.Name, IsExpanded = true, Tag = i };
+            nodes[i] = new TreeViewItem { Header = section.Name, IsExpanded = true, Tag = i, ContextMenu = objectMenu };
             if (!string.IsNullOrEmpty(section.Id)) AutomationProperties.SetAutomationId(nodes[i], "RptStudioSection" + section.Id);
             tree.Items.Add(nodes[i]);
             paper.Children.Add(new TextBlock
             {
-                Text = section.Name + (section.Suppressed ? " (suppressed)" : ""),
+                Text = section.Name + (section.Suppressed ? " (suppressed)" : ""), Tag = i, ContextMenu = objectMenu,
                 Background = Brushes.AliceBlue, Foreground = Brushes.DarkSlateGray,
                 Padding = new Thickness(6, 2, 0, 2), FontSize = 11, Visibility = hidden ? Visibility.Collapsed : Visibility.Visible
             });
@@ -281,7 +286,7 @@ internal sealed partial class TemplateView : UserControl
                 height = Math.Max(height, box.Top + (obj.Stroke?.EndSection > i ? 0d : box.Height));
             }
             string? bandColor = row?.Sections[i].Background ?? section.BackColor;
-            bands[i] = new SectionCanvas(this) { ClipToBounds = true, Background = ColorBrush(bandColor) ?? Brushes.Transparent, Tag = i,
+            bands[i] = new SectionCanvas(this) { ContextMenu = objectMenu, ClipToBounds = true, Background = ColorBrush(bandColor) ?? Brushes.Transparent, Tag = i,
                 Height = Math.Max(14, Math.Min(6000, height / 15d)) };
             AutomationProperties.SetName(bands[i], section.Name);
             AutomationProperties.SetAutomationId(bands[i], "RptStudioBand" + i.ToString(CultureInfo.InvariantCulture));
@@ -462,12 +467,12 @@ internal sealed partial class TemplateView : UserControl
         double pen = pattern == 2 ? thickness / 3 : thickness;
         for (int i = first; i <= last; i++)
         {
-            void AddMark(System.Windows.Shapes.Shape mark, double x, double y)
+            void AddMark(System.Windows.Shapes.Shape mark, double x, double y, bool hitTarget = false)
             {
-                mark.Stroke = pattern == 0 ? null : brush;
-                mark.StrokeThickness = pen;
-                if (pattern == 3) mark.StrokeDashArray = new DoubleCollection { 4, 2 };
-                if (pattern == 4) mark.StrokeDashArray = new DoubleCollection { 1, 2 };
+                mark.Stroke = hitTarget ? Brushes.Transparent : pattern == 0 ? null : brush;
+                mark.StrokeThickness = hitTarget ? Math.Max(7, thickness) : pen;
+                if (!hitTarget && pattern == 3) mark.StrokeDashArray = new DoubleCollection { 4, 2 };
+                if (!hitTarget && pattern == 4) mark.StrokeDashArray = new DoubleCollection { 1, 2 };
                 mark.RenderTransform = frame.RenderTransform;
                 WireObject(mark, obj);
                 Canvas.SetLeft(mark, box.Left / 15d + x); Canvas.SetTop(mark, top - starts[i] + y);
@@ -485,6 +490,7 @@ internal sealed partial class TemplateView : UserControl
                 double length = Math.Max(1, Math.Sqrt(width * width + height * height));
                 double dx = pattern == 2 ? (stroke.Rising ? height : -height) * pen / length : 0;
                 double dy = pattern == 2 ? width * pen / length : 0;
+                if (!showingPreview) AddMark(Line(), 0, 0, hitTarget:true);
                 AddMark(Line(), dx, dy);
                 if (pattern == 2) AddMark(Line(), -dx, -dy);
             }

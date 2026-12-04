@@ -16,7 +16,11 @@ namespace RptStudio.VisualStudio;
 internal sealed class TemplateFormatTarget
 {
     [DataMember] public string Scope { get; set; } = "";
-    [DataMember] public int Index { get; set; }
+    [DataMember] public int Index { get; set; } = -1;
+    [DataMember(EmitDefaultValue = false)] public int? Section { get; set; }
+    [DataMember(EmitDefaultValue = false)] public int? Placement { get; set; }
+    [DataMember(EmitDefaultValue = false)] public string? Declaration { get; set; }
+    [DataMember(EmitDefaultValue = false)] public string? Group { get; set; }
 }
 [DataContract]
 internal sealed class TemplatePropertySheet
@@ -100,27 +104,50 @@ internal sealed partial class TemplateView
         return b;
     }
 
+    private TemplateFormatTarget? FormatTargetForSelection()
+    {
+        string scope = Selection.Scope;
+        if (selected?.FormatIndex is int index) return new TemplateFormatTarget { Scope = scope, Index = index };
+        if (current.LegacyArchive != null && tree.SelectedItem is TreeViewItem { Tag: string declaration })
+            return new TemplateFormatTarget { Scope = scope, Declaration = declaration };
+        if (selectedGroup != null) return new TemplateFormatTarget { Scope = scope, Group = selectedGroup.Id };
+        for (int section = 0; section < current.Sections.Length; section++)
+        {
+            var band = current.Sections[section];
+            if (selected == null && selectedSection == band)
+                return new TemplateFormatTarget { Scope = scope, Section = section };
+            if (selected == null) continue;
+            int placement = Array.IndexOf(band.Objects, selected);
+            if (placement >= 0) return new TemplateFormatTarget { Scope = scope, Section = section, Placement = placement };
+        }
+        return null;
+    }
+
     private async Task OpenObjectFormatAsync()
     {
-        if (selected?.FormatIndex is not int index || readOnly || showingPreview) { FocusProperties(); return; }
         if (openingFormat) return;
+        var target = FormatTargetForSelection();
+        if (target == null) { FocusProperties(); return; }
         openingFormat = true;
         var selectedObject = selected;
+        var sectionAtOpen = selectedSection;
+        var originalNode = tree.SelectedItem as TreeViewItem;
         var revision = RootLayout.Revision;
-        var target = new TemplateFormatTarget { Scope = Selection.Scope, Index = index };
         try
         {
             var model = await inspectFormat(target);
-            if (RootLayout.Revision != revision || selectedObject != selected) return;
-            if (model.Properties.Length == 0) { FocusProperties(); return; }
+            if (RootLayout.Revision != revision || selectedObject != selected || sectionAtOpen != selectedSection ||
+                target.Scope != Selection.Scope || target.Group != selectedGroup?.Id || (target.Declaration != null && originalNode != tree.SelectedItem)) return;
+            bool viewOnly = readOnly || showingPreview || model.Properties.All(p => p.Input == "readonly");
             var dialog = FormatWindow(Window.GetWindow(this), "Format Editor — " + model.Name, "RptStudioFormatEditor", 580, 465);
             var shell = new DockPanel { Margin = new Thickness(14) };
             var footer = new DockPanel { Margin = new Thickness(0, 12, 0, 0) };
             var buttons = new StackPanel { Orientation = Orientation.Horizontal };
-            var ok = DialogButton("OK", "RptStudioFormatOK");
+            var ok = DialogButton(viewOnly ? "Close" : "OK", "RptStudioFormatOK");
             ok.IsDefault = true;
             buttons.Children.Add(ok);
-            buttons.Children.Add(DialogButton("Cancel", "RptStudioFormatCancel", true));
+            if (!viewOnly) buttons.Children.Add(DialogButton("Cancel", "RptStudioFormatCancel", true));
+            else ok.IsCancel = true;
             DockPanel.SetDock(buttons, Dock.Right); footer.Children.Add(buttons);
             var status = new TextBlock { TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
             UseDesignerTextColor(status); footer.Children.Add(status);
@@ -146,6 +173,19 @@ internal sealed partial class TemplateView
                     UseDesignerTextColor(label); row.Children.Add(label);
                     void Update(string? value) { draft.Value = value == p.Value ? null : value; status.Text = ""; }
                     Control? input = null;
+                    if (viewOnly || p.Input == "readonly")
+                    {
+                        string? value = p.Choices?.FirstOrDefault(c => c.Value == p.Value)?.Label ??
+                            (p.Input == "boolean" && p.Value != null ? (p.Value == "true" ? "Yes" : "No") : p.Value);
+                        string text = string.Join("\n", new[] { value, p.Formula }.Where(v => !string.IsNullOrEmpty(v)));
+                        var fact = new TextBox { Text = text.Length == 0 ? "—" : text, IsReadOnly = true,
+                            Background = Brushes.Transparent, BorderThickness = new Thickness(0), TextWrapping = TextWrapping.Wrap };
+                        UseDesignerTextColor(fact);
+                        label.Target = fact; AutomationProperties.SetName(fact, p.Label);
+                        AutomationProperties.SetAutomationId(fact, "RptStudioFormatValue_" + p.Key);
+                        Grid.SetColumn(fact, 1); Grid.SetColumnSpan(fact, 2); row.Children.Add(fact); page.Children.Add(row);
+                        continue;
+                    }
                     if (p.Value != null && p.Choices != null)
                     {
                         var values = p.Choices.ToList();
@@ -237,6 +277,7 @@ internal sealed partial class TemplateView
             ok.Click += (_, _) => _ = ApplyAsync();
             dialog.ShowDialog();
             if (selected != null && visuals.TryGetValue(selected, out var visual)) visual.Node.Focus();
+            else originalNode?.Focus();
         }
         catch (Exception ex) { ShowError(ex.Message); }
         finally { openingFormat = false; }

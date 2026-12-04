@@ -27,7 +27,7 @@ internal sealed partial class TemplateView
 
     private void ShowFormatRules(TemplateObject? obj, TemplateSection? section)
     {
-        formatObjectButton.Visibility = obj?.FormatIndex != null && !readOnly && !showingPreview ? Visibility.Visible : Visibility.Collapsed;
+        formatObjectButton.Visibility = obj != null || section != null || selectedGroup != null || (current.LegacyArchive != null && tree.SelectedItem is TreeViewItem { Tag: string }) ? Visibility.Visible : Visibility.Collapsed;
         formatRulesPanel.Children.Clear();
         var rules = ActiveFormatRules(obj, section).ToArray();
         formatRulesPanel.Visibility = rules.Length == 0 ? Visibility.Collapsed : Visibility.Visible;

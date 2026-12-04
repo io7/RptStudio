@@ -1,5 +1,5 @@
 // Object Properties shares one draft across all tabs. A nested formula dialog edits that draft.
-export function showFormatEditor(model, check, apply, restoreFocus) {
+export function showFormatEditor(model, check, apply, restoreFocus, readOnly = false) {
   const node = (tag, text, cls) => {
     const item = document.createElement(tag);
     if (cls) item.className = cls;
@@ -76,7 +76,7 @@ export function showFormatEditor(model, check, apply, restoreFocus) {
     b.title = b.getAttribute("aria-label");
   }
   const pages = new Map();
-  const order = ["Common","Border","Font","Paragraph","Number","Date","Time","Date and time","Boolean","Hyperlink"];
+  const order = new Set(model.properties.map(p => p.tab));
   function activate(name, focus) {
     for (const [tab,entry] of pages) {
       const active = tab === name;
@@ -101,6 +101,13 @@ export function showFormatEditor(model, check, apply, restoreFocus) {
     for (const p of list) {
       const row = node("div",null,"format-row"), label = node("label",p.label), id = "format-value-" + p.key;
       row.append(label);
+      if (readOnly || p.input === "readonly") {
+        const value = p.choices?.find(c => c.value === p.value)?.label ??
+          (p.input === "boolean" && p.value != null ? (p.value === "true" ? "Yes" : "No") : p.value);
+        const output = node("output", [value, p.formula].filter(v => v != null && v !== "").join("\n") || "—", "format-fact");
+        output.id = id; label.htmlFor = id;
+        row.append(output); panel.append(row); continue;
+      }
       let input;
       if (p.choices) {
         input = node("select");
@@ -127,7 +134,10 @@ export function showFormatEditor(model, check, apply, restoreFocus) {
     }
   }
   activate(pages.keys().next().value,false);
-  const footer = node("footer"); footer.append(notice,button("Cancel",()=>dialog.close()),button("OK",async()=>{
+  const footer = node("footer"); footer.append(notice);
+  if (readOnly || model.properties.every(p => p.input === "readonly"))
+    footer.append(button("Close",()=>dialog.close(),"primary"));
+  else footer.append(button("Cancel",()=>dialog.close()),button("OK",async()=>{
     if (working) return;
     working = true; panels.inert = tabs.inert = footer.inert = true;
     try {

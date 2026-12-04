@@ -128,7 +128,9 @@ A Basic formula field can call it with `Formula = ReviewLabel({customer.name})`.
 
 ## Object Properties
 
-Right-click a placed object on the canvas or in the outline and choose **Properties**. The Format Editor opens on **Common**. The selected object determines the available tabs, including **Border**, **Font**, **Paragraph**, **Hyperlink** and the field’s number, Boolean or date/time settings.
+Right-click a control on the design canvas or in the outline and choose **Properties**. **Common** identifies the control and its section. **Position** shows its native bounds in twips. Other tabs depend on the control. For example, **Chart** shows its title and axes, **Picture** shows the image or bound field, and **OLAP grid** shows the stored cube levels and filters. Text, fields, cross-tab cells, lines, boxes, maps, OLE objects and embedded subreports use the same menu. The visible continuation of a drawing opens the properties of its original placement.
+
+Supported properties can be edited in the dialog. A layout-managed control shows its stored values for inspection. Report sections and group headings also have property sheets. A group with an editable sort order or date interval exposes those settings on **Group**. In a pre-Unicode archive, right-click a class in the outline to inspect its declaration.
 
 Choose **x+2** beside **Suppress** to hide the object when a formula returns True. On **Font**, the button beside **Size (points)** takes a numeric result. For example, use `If {customer.credit_limit} > 20000 Then 18 Else 9`. The formula editor accepts Crystal or Basic syntax and can check or remove a condition. Its **OK** returns to the property sheet. The outer **OK** applies the whole sheet as one undoable change. **Cancel** discards the sheet. Save the report to keep the changes.
 

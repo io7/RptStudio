@@ -160,15 +160,15 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
     for (const node of [item, ...(fragments.get(item) ?? [])]) node.style.transform = '';
     if (item.hasPointerCapture(pointer)) item.releasePointerCapture(pointer);
   }
+  let previewMode = false;
   function showProperties(event, obj, node, index) {
-    if (tools.hidden) return;
     event.preventDefault();
     event.stopPropagation();
     selectedBand = index;
     endDrag();
     select(obj);
     context = {obj, node};
-    deleteButton.hidden = !obj?.canDelete || !deleteControl;
+    deleteButton.hidden = previewMode || !obj?.canDelete || !deleteControl;
     menu.hidden = false;
     const bounds = node.getBoundingClientRect();
     const x = event.clientX || bounds.left, y = event.clientY || bounds.bottom;
@@ -181,7 +181,7 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
     node.oncontextmenu = event => showProperties(event, obj, node, index);
     node.addEventListener('keydown', event => {
       if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) showProperties(event, obj, node, index);
-      else if (event.key === 'Delete' && obj?.canDelete && deleteControl && tool === 'Select') {
+      else if (event.key === 'Delete' && !previewMode && obj?.canDelete && deleteControl && tool === 'Select') {
         event.preventDefault();
         deleteControl(obj);
       }
@@ -231,13 +231,13 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
   }
 
   return {
+    context: bindProperties,
     fragments(item, parts) { fragments.set(item, parts); },
-    group(node, group) { bindProperties(node, group, group.headerSection); },
     reset(current, id, preview) {
       endDrag(); hideMenu();
       if (layout && scope === id && (current.subreports?.length ?? 0) > (layout.subreports?.length ?? 0)) subreportName.value = '';
       if (layout !== current || scope !== id) selectedBand = 0;
-      layout = current; scope = id;
+      layout = current; scope = id; previewMode = preview;
       tools.hidden = preview || (!layout.sections.some(s => s.canInsert) && !layout.groupFields?.length);
       resetGroupForm(current, id, preview);
       choose('Select');
@@ -282,7 +282,6 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
     },
     object(item, outline, obj, band, index) {
       if (tools.hidden) return;
-      for (const node of [item, outline]) bindProperties(node, obj, index);
       if (!obj.canSetBounds) return;
       item.addEventListener('pointerdown', event => {
         if (!event.isPrimary || event.button !== 0 || tool !== 'Select') return;

@@ -91,21 +91,18 @@ internal sealed class ObjectFormatting
 
 public sealed partial class ReportDocument
 {
-    public ObjectFormatEditor InspectFormat(FormatTarget target)
-    {
-        var (part, _) = WritableScope(target.Scope);
-        var editor = new ObjectFormatting(part, target.Index);
-        return new(editor.Control.Name, editor.Entries.Select(e => e.Property).ToArray());
-    }
-
     public byte[] SetObjectFormat(ObjectFormatChange change)
     {
-        if (change.Properties.Count > FormatProperties.Specs.Length || change.Properties.Select(p => p.Key).Distinct().Count() != change.Properties.Count)
+        if (change.Target.Group != null) return SetGroupProperties(change);
+        if (change.Target.Index < 0 || change.Target.Section != null || change.Target.Placement != null || change.Target.Declaration != null)
+            throw new ArgumentException("This item is available for inspection only.");
+        if (change.Properties.Count > FormatProperties.Specs.Length + ObjectPropertySheet.EditableKeys.Count || change.Properties.Select(p => p.Key).Distinct().Count() != change.Properties.Count)
             throw new ArgumentException("Specify each format property once.");
         // Build the transaction entirely in memory. New declarations can shift the following records;
         // resolve the selected placement by its stable ordinal after each structural change.
-        var current = this;
-        foreach (var edit in change.Properties)
+        var objectEdits = change.Properties.Where(p => ObjectPropertySheet.EditableKeys.Contains(p.Key)).ToArray();
+        var current = objectEdits.Length == 0 ? this : ApplyPlacementProperties(change.Target, objectEdits);
+        foreach (var edit in change.Properties.Where(p => !ObjectPropertySheet.EditableKeys.Contains(p.Key)))
         {
             if (edit.Value != null) current = current.ChangeFormat(change.Target, edit, formula: false);
             if (edit.Formula != null) current = current.ChangeFormat(change.Target, edit, formula: true);

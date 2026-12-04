@@ -227,7 +227,8 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
     private bool SetObjectFormat(TemplateObjectFormat format)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
-        return ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, format:format), null, formatIndex:format.Target.Index);
+        return ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, format:format), null,
+            selectGroup:format.Target.Group, formatIndex:format.Target.Index >= 0 ? format.Target.Index : null);
     }
 
     private bool SetScript(TemplateScript script)

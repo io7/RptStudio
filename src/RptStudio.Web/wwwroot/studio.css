@@ -116,6 +116,9 @@ select { border: 1px solid #bbc6d6; background: white; color: var(--ink); border
 #properties .group-order input { width: auto; }
 .font-settings label, #properties .drawing-settings label { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
 .font-settings input:not([type=checkbox]) { min-width: 0; width: 55%; }
+#workspace:not(.preview) .drawn-shape.line:has(svg), #workspace:not(.preview) .drawn-shape.line svg { overflow: visible; pointer-events: none; }
+#workspace:not(.preview) .drawn-shape.line svg line { pointer-events: stroke; }
+.shape-fragment svg :is(line, rect) { pointer-events: visiblePainted; }
 .shape-fragment { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
 #properties .grid-settings input { width: auto; }
 .item.grid-cell { border: 1px solid #757575; }
@@ -172,6 +175,7 @@ dialog th, dialog td { border: 1px solid #bbc6d6; padding: .3rem .65rem; }
 .format-dialog .format-tabs [aria-selected=true] { border-bottom-color: var(--dialog-accent); font-weight: 650; }
 .format-panels { padding: 10px 20px 18px; overflow: auto; min-height: min(19rem, 38vh); }
 .format-row { display: grid; grid-template-columns: minmax(8rem, 1fr) minmax(0,1.2fr) 3rem; column-gap: 12px; align-items: center; min-height: 38px; }
+.format-fact { grid-column: 2 / -1; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .format-row label { font-size: inherit; margin: 0; color: inherit; }
 .format-dialog input:not([type=checkbox]), .format-dialog select, .format-dialog textarea {
   min-width: 0; width: 100%; border: 1px solid var(--vscode-input-border, var(--dialog-edge)); border-radius: 3px;

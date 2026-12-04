@@ -200,9 +200,16 @@ internal sealed partial class TemplateView
         objectMenu.Opened += (_, _) =>
         {
             if (objectMenu.PlacementTarget is FrameworkElement { Tag: TemplateObject obj } && visuals.TryGetValue(obj, out var entry))
+            {
                 entry.Node.IsSelected = true;
-            else if (objectMenu.PlacementTarget is TreeViewItem { Tag: TemplateGroup } node)
-                node.IsSelected = true;
+                Select(obj);
+            }
+            else if (objectMenu.PlacementTarget is TreeViewItem node) node.IsSelected = true;
+            else if (objectMenu.PlacementTarget is FrameworkElement { Tag: int section } && (uint)section < current.Sections.Length)
+            {
+                if (tree.SelectedItem is TreeViewItem previous) previous.IsSelected = false;
+                Select(null, null, current.Sections[section]);
+            }
             deleteMenuItem.IsEnabled = !readOnly && !showingPreview && selected is { CanDelete: true };
             deleteMenuItem.Visibility = selected is { CanDelete: true } ? Visibility.Visible : Visibility.Collapsed;
         };

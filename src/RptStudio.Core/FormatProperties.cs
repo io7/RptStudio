@@ -5,7 +5,7 @@ using static RptStudio.Core.NativeControlWriter;
 
 namespace RptStudio.Core;
 
-public sealed record FormatTarget(string Scope, int Index);
+public sealed record FormatTarget(string Scope, int Index = -1, int? Section = null, int? Placement = null, string? Declaration = null, string? Group = null);
 public sealed record PropertyEdit(string Key, string? Value = null, string? Formula = null, string? Syntax = null);
 public sealed record ObjectFormatChange(FormatTarget Target, IReadOnlyList<PropertyEdit> Properties);
 public sealed record FormatChoice(string Value, string Label);

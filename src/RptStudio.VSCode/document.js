@@ -187,8 +187,8 @@ class Report {
       } else if (operation.deleteControl) {
         selection = {scope:targetScope};
       } else if (operation.setObjectFormat) {
-        const {scope,index} = operation.setObjectFormat.target;
-        const idIn = model => layoutInScope(model, scope).sections.flatMap(s => s.objects).find(o => o.formatIndex === index)?.id;
+        const {scope,index,group} = operation.setObjectFormat.target;
+        const idIn = model => group ?? layoutInScope(model, scope).sections.flatMap(s => s.objects).find(o => o.formatIndex === index)?.id;
         selection = {scope,id:idIn(layout)};
         undoSelection = {scope,id:idIn(before.layout)};
       } else if (operation.setScript) {

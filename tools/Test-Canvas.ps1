@@ -1,3 +1,21 @@
+# A WPF modal owns its own window. DTE.ActiveWindow can be busy while the dialog is open.
+function FindFormatControl([string]$id) {
+    $query = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::AutomationIdProperty), $id
+    foreach ($handle in [RptStudioTestAutomation]::DocumentWindows($process)) {
+        try {
+            $window = [Windows.Automation.AutomationElement]::FromHandle($handle)
+            $found = $window.FindFirst([Windows.Automation.TreeScope]::Subtree, $query)
+            if ($found) { return $found }
+        } catch { continue }
+    }
+}
+function FormatControl([string]$id) {
+    Wait-For { FindFormatControl $id } "Format Editor control $id" 20
+}
+function InvokeFormat([string]$id) {
+    (FormatControl $id).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+}
+
 # The hosted Windows runner has a service desktop. Use UI Automation there and real mouse input
 # with -Mouse on a dedicated interactive desktop. Both paths operate on the installed VSIX.
 function Test-CanvasAuthoring([string]$path, [switch]$Mouse) {
@@ -120,23 +138,6 @@ public static class RptCanvasMouse {
             $menu.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
         } else {
             $frame.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
-        }
-        # A WPF modal owns its own window. DTE.ActiveWindow can be busy while the dialog is open.
-        function FindFormatControl([string]$id) {
-            $query = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::AutomationIdProperty), $id
-            foreach ($handle in [RptStudioTestAutomation]::DocumentWindows($process)) {
-                try {
-                    $window = [Windows.Automation.AutomationElement]::FromHandle($handle)
-                    $found = $window.FindFirst([Windows.Automation.TreeScope]::Subtree, $query)
-                    if ($found) { return $found }
-                } catch { continue }
-            }
-        }
-        function FormatControl([string]$id) {
-            Wait-For { FindFormatControl $id } "Format Editor control $id" 20
-        }
-        function InvokeFormat([string]$id) {
-            (FormatControl $id).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
         }
         $null = FormatControl 'RptStudioFormatEditor'
         InvokeFormat 'RptStudioFormatCondition_Suppress'
