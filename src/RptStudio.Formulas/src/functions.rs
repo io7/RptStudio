@@ -190,15 +190,14 @@ pub(super) fn parameter_count(name: &str, formula: &Formula) -> Result<usize, St
 pub(super) fn compile(
     mut node: Node,
     functions: &HashMap<String, Formula>,
+    dialect: Syntax,
     checking: Option<&str>,
     variables: Option<&mut Vec<super::Variable>>,
     scopes: &HashMap<usize, VarScope>,
 ) -> Result<Node, String> {
-    if functions.is_empty() && variables.is_none() && scopes.is_empty() {
-        return Ok(node);
-    }
     let mut state = Expansion {
         functions,
+        dialect,
         stack: Vec::new(),
         nodes: 0,
         calls: 0,
@@ -232,6 +231,7 @@ pub(super) fn compile(
 }
 
 struct Expansion<'a, 'b> {
+    dialect: Syntax,
     functions: &'a HashMap<String, Formula>,
     stack: Vec<String>,
     nodes: usize,
@@ -281,7 +281,7 @@ impl Expansion<'_, '_> {
                 }
                 let key = name.to_lowercase();
                 let Some(source) = self.functions.get(&key) else {
-                    return Ok(());
+                    return calendar_call(node, self.dialect, self.nodes);
                 };
                 if self.stack.contains(&key) || self.stack.len() >= 24 {
                     return Err(format!(
@@ -316,7 +316,9 @@ impl Expansion<'_, '_> {
                     ));
                 }
                 self.stack.push(key);
+                let caller = std::mem::replace(&mut self.dialect, syntax(source));
                 self.expand(&mut body, &mut bindings)?;
+                self.dialect = caller;
                 self.stack.pop();
                 statements.push(body);
                 node.kind = NodeKind::Seq(statements);
@@ -399,4 +401,81 @@ impl Expansion<'_, '_> {
         }
         Ok(())
     }
+}
+
+// SAP exposes Date/Time/DateTime as constructors only in Crystal syntax. Both dialects
+// accept the C-prefixed conversions. The native source stays intact in the report.
+fn calendar_call(node: &mut Node, dialect: Syntax, sequence: usize) -> Result<(), String> {
+    let NodeKind::Call { name, args } = &mut node.kind else {
+        return Ok(());
+    };
+    let key = name.to_ascii_lowercase();
+    let (canonical, allowed) = match key.as_str() {
+        "date" | "cdate" | "datevalue" => ("CDate", matches!(args.len(), 1 | 3)),
+        "time" | "ctime" | "timevalue" => ("CTime", matches!(args.len(), 1 | 3)),
+        "datetime" | "cdatetime" | "datetimevalue" => {
+            ("CDateTime", matches!(args.len(), 1 | 2 | 3 | 6))
+        }
+        _ => return Ok(()),
+    };
+    if dialect == Syntax::Basic && matches!(key.as_str(), "date" | "time" | "datetime") {
+        return Err(format!("Use {canonical} in Basic syntax."));
+    }
+    if !allowed {
+        return Err(format!("Invalid number of arguments for {name}."));
+    }
+    *name = canonical.to_owned();
+    if args.len() != 1 || canonical == "CDateTime" {
+        return Ok(());
+    }
+    let span = node.span;
+    let argument = args.pop().unwrap();
+    let arg_kind = rpt_formula::deduce_type(&argument, &|_, _| None);
+    let call = |func: &str, arg: Node| {
+        Node::new(
+            NodeKind::Call {
+                name: func.to_owned(),
+                args: vec![arg],
+            },
+            span,
+        )
+    };
+    let serial = |arg| {
+        if canonical == "CDate" {
+            // A fractional date serial is truncated toward zero, including before 1899-12-30.
+            call("CDate", call("Fix", arg))
+        } else {
+            // A numeric time is measured in days. CDateTime extracts its fraction as a clock.
+            call("CTime", call("CDateTime", arg))
+        }
+    };
+    use rpt_formula::ResultKind;
+    *node = match arg_kind {
+        ResultKind::Number | ResultKind::Currency => serial(argument),
+        ResultKind::Unknown => {
+            // An untyped field or function argument can be a number, string or date-time.
+            // Bind once because a statement expression can change report variables.
+            let temp = format!("\u{1}calendar{sequence}");
+            let read = || Node::new(NodeKind::Ident(temp.clone()), span);
+            let assign = Node::new(
+                NodeKind::Assign {
+                    name: temp.clone(),
+                    value: Box::new(argument),
+                },
+                span,
+            );
+            let choose = Node::new(
+                NodeKind::If {
+                    cond: Box::new(call("IsNumeric", read())),
+                    then: Box::new(serial(read())),
+                    elifs: vec![],
+                    els: Some(Box::new(call(canonical, read()))),
+                },
+                span,
+            );
+            Node::new(NodeKind::Seq(vec![assign, choose]), span)
+        }
+        _ => call(canonical, argument),
+    };
+    Ok(())
 }

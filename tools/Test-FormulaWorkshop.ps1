@@ -45,7 +45,7 @@ function Test-FormulaWorkshop([string]$template) {
     Invoke-EditorButton 'RptStudioFormulaWorkshop'
     Select-WorkshopItem 'RptStudioScriptList' '@BasicHello'
     Select-WorkshopItem 'RptStudioScriptSyntax' 'Crystal'
-    Set-EditorValue 'RptStudioScriptText' '{@WorkshopCredit}'
+    Set-EditorValue 'RptStudioScriptText' '{@WorkshopCredit} & " " & ToText(Date(2024, 2, 29), "yyyy-MM-dd")'
     Invoke-EditorButton 'RptStudioScriptApply'
     Editor-Control 'RptStudioFormulaWorkshop' | Out-Null
     $ide.ExecuteCommand('File.SaveSelectedItems')
@@ -58,7 +58,7 @@ function Test-FormulaWorkshop([string]$template) {
     Set-EditorValue 'RptStudioPrintInput' '{"rows":[{"customer.name":"Example","customer.tier":"Strategic","customer.credit_limit":90000}]}'
     Invoke-EditorButton 'RptStudioPrintApply'
     (Editor-Control 'RptStudioPrintTextSection').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-    Wait-For { (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value.Contains('Workshop approved') } 'printed Basic script through its Crystal caller' | Out-Null
+    Wait-For { (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value.Contains('Workshop approved 2024-02-29') } 'printed Basic script through its Crystal caller' | Out-Null
     Invoke-EditorButton 'RptStudioPrintClose'
     Close-Report $file
     Write-Host 'Installed Visual Studio checked, applied, undid, redid, reopened and printed cross-dialect scripts.'

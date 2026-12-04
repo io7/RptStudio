@@ -226,7 +226,7 @@ fn evaluate(formula: &Formula, row: &Row) -> Result<Value, String> {
                 .iter()
                 .find(|d| d.severity == Severity::Error)
                 .map_or_else(
-                    || functions::compile(ast, row.functions, None, None, &scopes),
+                    || functions::compile(ast, row.functions, syntax(formula), None, None, &scopes),
                     |issue| Err(issue.message.clone()),
                 )
         })
@@ -468,7 +468,14 @@ fn check(
     let (ast, mut diagnostics, scopes) =
         parse_script(if custom.is_some() { "" } else { &formula.text }, syntax);
     let mut variables = Vec::new();
-    let compiled = functions::compile(ast, functions, custom, Some(&mut variables), &scopes);
+    let compiled = functions::compile(
+        ast,
+        functions,
+        syntax,
+        custom,
+        Some(&mut variables),
+        &scopes,
+    );
     let count = custom
         .map(|name| functions::parameter_count(name, formula))
         .transpose();

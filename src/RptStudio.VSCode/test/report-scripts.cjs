@@ -45,7 +45,7 @@ async function testScripts(session, workspace) {
   source = dialog.getByLabel('Formula', {exact:true});
   await dialog.getByLabel('Script', {exact:true}).selectOption({label:'@BasicHello'});
   await dialog.getByLabel('Syntax', {exact:true}).selectOption('Crystal');
-  await source.fill('{@WorkshopCredit}');
+  await source.fill('{@WorkshopCredit} & " " & ToText(Date(2024, 2, 29), "yyyy-MM-dd")');
   await dialog.getByRole('button', {name:'Apply to report'}).press('Enter');
   await dialog.waitFor({state:'hidden'});
   await saveFile(file);
@@ -62,7 +62,7 @@ async function testScripts(session, workspace) {
   await print.getByText('Preview data',{exact:true}).click();
   await print.getByLabel('JSON preview data').fill(JSON.stringify({rows:[{'customer.name':'Example','customer.tier':'Strategic','customer.credit_limit':90000}]}));
   await print.getByRole('button',{name:'Apply data'}).click();
-  await until(async () => (await print.locator('pre').textContent()).includes('Workshop approved'), 'Expected saved formula on the printed page');
+  await until(async () => (await print.locator('pre').textContent()).includes('Workshop approved 2024-02-29'), 'Expected saved formula on the printed page');
   await print.getByRole('button',{name:'Return to design'}).click();
   await closeFile(file);
   console.log('Installed VS Code checked, applied, undid, redid, reopened and printed cross-dialect scripts.');
