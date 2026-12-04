@@ -8,8 +8,8 @@ const element = (tag, text, className) => {
 };
 
 let file, layout, selected, rowPreview, busy = false, preview = false;
-const bindings = new Map(), labels = new Map(), boxes = new Map(), grids = new Map(), fonts = new Map(), groupOrders = new Map(), suppressFormulas = new Map(), docs = new Map();
-const editMaps = {bindings, labels, bounds:boxes, grids, fonts, groupOrders, suppressFormulas};
+const bindings = new Map(), labels = new Map(), boxes = new Map(), grids = new Map(), fonts = new Map(), groupOrders = new Map(), suppressFormulas = new Map(), formatFormulas = new Map(), docs = new Map();
+const editMaps = {bindings, labels, bounds:boxes, grids, fonts, groupOrders, suppressFormulas, formatFormulas};
 const editCount = () => Object.values(editMaps).reduce((total, map) => total + map.size, 0);
 const design = () => Object.fromEntries(Object.entries(editMaps).map(([key, map]) => [key, Object.fromEntries(map)]));
 const boundsOf = obj => boxes.get(obj.id) ?? obj.bounds;
@@ -213,7 +213,9 @@ byId("row-preview").onclick = () => {
 byId("zoom").onchange = sizeSheet;
 byId("object-picker").onchange = e => {
   const value = e.target.value;
-  select(value.startsWith("group:") ? layout.groups.find(group => group.id === value.slice(6)) : objectList[Number(value)], true);
+  select(value.startsWith("group:") ? layout.groups.find(group => group.id === value.slice(6))
+    : value.startsWith("section:") ? layout.sections.find(sec => sec.id === value.slice(8))
+    : objectList[Number(value)], true);
 };
 
 function sizeSheet() {
@@ -269,14 +271,24 @@ function renderReport() {
     options.label = section.name;
     picker.append(options);
     if (reportGroup) linkGroup(reportGroup, heading, options);
+    else if (section.formatRules?.length) {
+      heading.title = section.name;
+      heading.onclick = () => select(section, true);
+      outlineItems.set(section, heading);
+      options.append(new Option(section.name, "section:" + section.id));
+    }
     const band = element("div", undefined, "band");
+    band.dataset.section = section.name;
     authoring?.band(band, sectionIndex, heading);
     const evaluated = rowPreview?.sections[sectionIndex];
     const hidden = evaluated?.hidden ?? section.suppressed;
+    const bandBg = evaluated?.background ?? section.backColor;
+    if (bandBg) band.style.backgroundColor = bandBg;
     if (!preview || !hidden) {
       const bandTitle = element("h3", section.name + (section.suppressed ? " (suppressed)" : ""), "bandname");
       sheet.append(bandTitle, band);
       if (reportGroup) canvasItems.set(reportGroup, bandTitle);
+      else if (section.formatRules?.length) canvasItems.set(section, bandTitle);
     }
     const height = Math.max(section.heightTwips, ...section.objects.map(obj => {
       const bounds = boundsOf(obj);
@@ -328,6 +340,10 @@ function renderReport() {
         item.style.textDecoration = [font.underline && "underline", font.strikeout && "line-through"].filter(Boolean).join(" ") || "none";
       }
       if (obj.background) item.style.backgroundColor = obj.background;
+      if (value?.color) item.style.color = value.color;
+      if (value?.background) item.style.backgroundColor = value.background;
+      if (value?.bold != null) item.style.fontWeight = value.bold ? "bold" : "normal";
+      if (value?.italic != null) item.style.fontStyle = value.italic ? "italic" : "normal";
       if (obj.gridId) {
         const host = section.objects.find(o => o.id === obj.gridId);
         item.classList.toggle("grid-cell", !!(grids.get(obj.gridId) ?? host?.crossTab?.options)?.showGrid);
@@ -475,6 +491,49 @@ function addSuppressInspector(obj, properties, summary) {
   properties.append(panel);
 }
 
+function addFormatRuleInspector(rule, properties, owner) {
+  const active = () => formatFormulas.get(rule.id) ?? rule.formula;
+  const panel = element("fieldset", undefined, "suppress-settings format-rule");
+  panel.dataset.property = rule.property;
+  panel.append(element("legend", rule.label + " formula (" + rule.syntax + ")"));
+  const summary = element("p", rule.label + " (" + rule.syntax + "): " + active(), "binding-detail format-summary");
+  const label = element("label", rule.label + " formula"), input = element("textarea");
+  label.htmlFor = input.id = "format-formula-" + rule.property;
+  input.rows = 3; input.maxLength = 65534; input.value = active();
+  const apply = element("button", "Apply " + rule.label.toLowerCase()); apply.type = "button";
+  const reset = element("button", "Revert " + rule.label.toLowerCase(), "revert"); reset.type = "button";
+  reset.disabled = !formatFormulas.has(rule.id);
+  const error = element("p", "", "suppress-error format-error"); error.setAttribute("role", "alert");
+  const sync = () => {
+    summary.textContent = rule.label + " (" + rule.syntax + "): " + active();
+    reset.disabled = !formatFormulas.has(rule.id);
+  };
+  apply.onclick = async () => {
+    apply.disabled = true; error.textContent = "";
+    try {
+      const normalized = editorHost ? await editorHost.checkFormat(rule.id, input.value)
+        : await (await post("/api/check-format", file, null, {id:rule.id, formula:input.value})).json();
+      if (selected !== owner) return;
+      input.value = normalized;
+      if (normalized === rule.formula) formatFormulas.delete(rule.id);
+      else formatFormulas.set(rule.id, normalized);
+      sync(); updateActions();
+    } catch (e) {
+      if (selected === owner) error.textContent = e.message;
+    } finally {
+      apply.disabled = false;
+    }
+  };
+  reset.onclick = () => {
+    formatFormulas.delete(rule.id);
+    input.value = rule.formula;
+    error.textContent = "";
+    sync(); updateActions(); input.focus();
+  };
+  panel.append(summary, label, input, apply, reset, error);
+  properties.append(panel);
+}
+
 function addFontInspector(obj, properties) {
   const font = fonts.get(obj.id) ?? obj.font;
   const panel = element("fieldset", undefined, "font-settings");
@@ -508,25 +567,32 @@ function showGroup(properties, group) {
   if (!group.canEditOrder) {
     const order = {Formula:"Determined by formula", OriginalOrder:"Original order"}[group.order] ?? group.order;
     properties.append(element("p", "Group order (read-only): " + order));
-    return;
+  } else {
+    const panel = element("fieldset", undefined, "group-order");
+    panel.append(element("legend", "Group order"));
+    panel.disabled = preview;
+    const order = groupOrders.get(group.id) ?? group.order;
+    for (const choice of ["Ascending", "Descending"]) {
+      const input = element("input");
+      input.type = "radio"; input.name = "group-order"; input.checked = order === choice;
+      input.onchange = () => {
+        if (choice === group.order) groupOrders.delete(group.id);
+        else groupOrders.set(group.id, choice);
+        updateActions();
+      };
+      const label = element("label");
+      label.append(input, document.createTextNode(choice));
+      panel.append(label);
+    }
+    properties.append(panel);
   }
-  const panel = element("fieldset", undefined, "group-order");
-  panel.append(element("legend", "Group order"));
-  panel.disabled = preview;
-  const order = groupOrders.get(group.id) ?? group.order;
-  for (const choice of ["Ascending", "Descending"]) {
-    const input = element("input");
-    input.type = "radio"; input.name = "group-order"; input.checked = order === choice;
-    input.onchange = () => {
-      if (choice === group.order) groupOrders.delete(group.id);
-      else groupOrders.set(group.id, choice);
-      updateActions();
-    };
-    const label = element("label");
-    label.append(input, document.createTextNode(choice));
-    panel.append(label);
-  }
-  properties.append(panel);
+  const header = group.headerSection >= 0 ? layout.sections[group.headerSection] : undefined;
+  for (const rule of header?.formatRules ?? []) addFormatRuleInspector(rule, properties, group);
+}
+
+function showSection(properties, section) {
+  properties.append(element("h3", section.name));
+  for (const rule of section.formatRules ?? []) addFormatRuleInspector(rule, properties, section);
 }
 
 function select(obj, scrollTo = false) {
@@ -537,10 +603,12 @@ function select(obj, scrollTo = false) {
   for (const [key, button] of outlineItems) button.setAttribute("aria-current", String(key === obj));
   for (const [key, node] of canvasItems) node.classList.toggle("selected", !preview && key === obj);
   const isGroup = layout.groups?.includes(obj);
-  byId("object-picker").value = isGroup ? "group:" + obj.id : String(objectList.indexOf(obj));
+  const isSection = !isGroup && layout.sections?.includes(obj);
+  byId("object-picker").value = isGroup ? "group:" + obj.id : isSection ? "section:" + obj.id : String(objectList.indexOf(obj));
   if (scrollTo && obj) canvasItems.get(obj)?.scrollIntoView({ block: "nearest", inline: "nearest" });
   properties.replaceChildren();
   if (isGroup) { showGroup(properties, obj); return; }
+  if (isSection) { showSection(properties, obj); return; }
   if (!obj) {
     properties.append(element("p", layout.legacyArchive ? "The outline lists control classes declared by the archive. Editing and upgrading this layout are unavailable." : "This report has no visible objects."));
     return;
@@ -568,6 +636,7 @@ function select(obj, scrollTo = false) {
     properties.append(suppressSummary);
   }
   if (obj.suppressSyntax && suppressSummary) addSuppressInspector(obj, properties, suppressSummary);
+  for (const rule of obj.formatRules ?? []) addFormatRuleInspector(rule, properties, obj);
   if (obj.subreportId) {
     const open = element("button", "Open subreport"); open.onclick = () => showScope(obj.subreportId); properties.append(open);
   }

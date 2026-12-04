@@ -24,6 +24,7 @@ internal sealed partial class TemplateView
     {
         BuildGroupInspector(inspector);
         BuildSuppressInspector(inspector);
+        BuildFormatRulesInspector(inspector);
         BuildFontSelector(inspector);
         openSubreport.Margin = new Thickness(0, 4, 0, 0);
         AutomationProperties.SetAutomationId(openSubreport, "RptStudioOpenSubreport");

@@ -9,7 +9,7 @@ PRs #13–#16 are merged. The release branch includes canvas authoring in both e
 | Area | What the reviewed code can do |
 | --- | --- |
 | Native files | Edit supported records in the main report and its subreports. A save without edits returns the original bytes. |
-| Text and formulas | Set uniform fonts on text and fields. Preview and edit stored Crystal and Basic object suppression formulas while keeping the last valid formula and original dialect on invalid edits. |
+| Text and formulas | Set uniform fonts on text and fields. Preview, print and edit stored Crystal and Basic object suppression, font color, font style, object background color, and section suppression/background color formulas while keeping the last valid formula and original dialect on invalid edits. |
 | Data-bound controls | Preview one cross-tab measure at a time. Read chart families and map bindings, edit their titles and display cached pictures. |
 | Print preview | Paginate the current native design with local main and subreport rows or separate tables joined by the saved links in either IDE. Browse page images, inspect page text and export the displayed PDF. |
 | Legacy archives | Inspect declared object classes in recognized pre-Unicode archives, including tested Crystal 8.5 files. Save a byte-identical copy. |
@@ -49,7 +49,7 @@ During the follow-up architecture review, Claude identified an error if rows wer
 
 The current print adapter resolves the two placements independently. Keep that rendering path as coverage expands to section and object suppression, optional parameters, group selection and running totals. Render twice with different inputs and check for values carried over from the first run. [SAP report processing](https://help.sap.com/docs/SAP_CRYSTAL_REPORTS/dfc124becfa845ffa91b1e717b20e3ec/4775cbb16e041014910aba7db0e91070.html)
 
-Both editors now provide a properties editor for stored object suppression formulas in Crystal and Basic syntax, preserving the last valid formula and original dialect when an invalid edit is rejected, and verifying both branches in design preview and on printed pages. Next, extend this properties editor to conditional font and color formatting rules (and section suppression).
+Both editors now provide a properties editor for stored suppression, font color, font style, and object/section background color formulas in Crystal and Basic syntax, preserving the last valid formula and original dialect when an invalid edit is rejected, and verifying both branches in design preview and on printed pages. Next, expand Milestone 3 print and preview context to optional parameters, group selection, and running totals.
 
 ## Later milestones
 

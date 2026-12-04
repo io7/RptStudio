@@ -26,6 +26,8 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     public string? SuppressFormula { get; init; }
     /// <summary>"Crystal" or "Basic" when the stored Suppress formula can be edited.</summary>
     public string? SuppressSyntax { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<FormatRule>? FormatRules { get; init; }
     public LayoutStroke? Stroke { get; init; }
     public ShapeEndpoint? Endpoint { get; init; }
 }
@@ -38,9 +40,14 @@ public sealed record ShapeEndpoint(int X, int Y, bool ReversedWidth, bool Revers
 public sealed record LayoutStroke(string? Color, int Twips, bool Rising, int? EndSection, int EndBottom, int Style = 1);
 public sealed record LayoutSection(string Name, int HeightTwips, bool Suppressed, IReadOnlyList<LayoutObject> Objects)
 {
+    public string Id { get; init; } = "";
     internal int FileIndex { get; init; }
     public bool CanInsert { get; init; }
     public string? SuppressFormula { get; init; }
+    public string? BackColor { get; init; }
+    public string? BackColorFormula { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<FormatRule>? FormatRules { get; init; }
 }
 public sealed record LayoutBinding(string Source, string Type);
 public sealed record LayoutSubreport(string Id, string Name, ReportLayout Layout);
@@ -91,6 +98,10 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             control != null && formula != null && part.Conditions.TryGetValue(control, out var stored) && stored.Text == formula
                 ? stored.Basic ? "Basic" : "Crystal" : null;
 
+        IReadOnlyList<FormatRule>? ObjectRules(ControlRecord? control) =>
+            control != null && part.ObjectFormatRules.TryGetValue(control, out var list) && list.Count > 0
+                ? list.Select(r => r.Describe()).ToArray() : null;
+
         IEnumerable<LayoutObject> Describe(ReportObject obj, int sectionIndex)
         {
             var (kind, text) = obj switch
@@ -126,7 +137,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             if (name.Length == 0 && matches.Length > 1 && candidates.Select(c => c.Name).Distinct().Take(2).Count() == 1)
                 name = matches[0].Name;
             var display = Make(control, name, kind, text, obj.Bounds, obj.Format) with {
-                Suppressed = obj.SuppressOverride == true, SuppressFormula = obj.SuppressFormula, SuppressSyntax = Syntax(control, obj.SuppressFormula) };
+                Suppressed = obj.SuppressOverride == true, SuppressFormula = obj.SuppressFormula, SuppressSyntax = Syntax(control, obj.SuppressFormula),
+                FormatRules = ObjectRules(control) };
             if (control is { BindingTailAt: >= 0, Reference: { } source } && bindingTypes.TryGetValue(source, out var type))
                 display = display with { BindingType = type };
             if (obj is ShapeObject shape)
@@ -177,6 +189,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             var parsed = graphicSources.GetValueOrDefault(c);
             return result with { Chart = c.Chart, PictureId = imageId, Kind = picture?.IsOle == true ? "OLE object" : c.Kind,
                 SuppressFormula = parsed?.SuppressFormula, Suppressed = parsed?.SuppressOverride == true, SuppressSyntax = Syntax(c, parsed?.SuppressFormula),
+                FormatRules = ObjectRules(c),
                 Detail = c.Kind switch
                 {
                     "Chart" when c.Chart is { } chart => string.Join("\n", new[] { chart.Family + " chart", chart.Subtitle,
@@ -202,8 +215,22 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             return items.ToArray();
         }
 
-        var bands = sections.Select(section => new LayoutSection(SectionName(section), section.HeightTwips, section.Suppress, SectionObjects(section)) { SuppressFormula = section.SuppressFormula,
-            FileIndex = fileOrder[section], CanInsert = part.WritableSections.ContainsKey(fileOrder[section]) }).ToArray();
+        var bands = sections.Select(section =>
+        {
+            int idx = fileOrder[section];
+            var rules = part.SectionFormatRules.TryGetValue(idx, out var list) && list.Count > 0
+                ? list.Select(r => r.Describe()).ToArray() : null;
+            return new LayoutSection(SectionName(section), section.HeightTwips, section.Suppress, SectionObjects(section))
+            {
+                Id = "s" + part.Scope + ":" + idx.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                SuppressFormula = section.SuppressFormula,
+                BackColor = section.BackColor,
+                BackColorFormula = section.BackColorFormula,
+                FormatRules = rules,
+                FileIndex = idx,
+                CanInsert = part.WritableSections.ContainsKey(idx)
+            };
+        }).ToArray();
         part.GroupInsertion = NativeGroupInsertion.Read(part, report, sections);
         var page = report.Page;
         var nativeFormulas = StoredFormula.Read(part.Records).ToArray();

@@ -15,13 +15,13 @@ internal static class ModelPrinter
 {
     static ModelPrinter() => Majorsilence.Crystal.RptEngine.ReportEngine.Init();
 
-    internal static async Task<PrintedReport> RenderAsync(ReportDefinition report, RuntimeOverrides overrides, IReadOnlySet<string> rangeNames)
+    internal static async Task<PrintedReport> RenderAsync(ReportDefinition report, RuntimeOverrides overrides, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats = null)
     {
         var warnings = new List<string>();
         var directory = Directory.CreateTempSubdirectory("rptstudio-print-");
         try
         {
-            var (loaded, drawings) = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames);
+            var (loaded, drawings) = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames, formats);
             using var result = loaded;
             using var output = new MemoryStreamGen();
             if (drawings is null)
@@ -40,7 +40,7 @@ internal static class ModelPrinter
     }
 
     private static async Task<(Report, GroupDrawingPrint?)> LoadAsync(ReportDefinition report, RuntimeOverrides overrides, string tempDir,
-        List<string> warnings, IReadOnlySet<string> rangeNames)
+        List<string> warnings, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats)
     {
         warnings.AddRange(RenderPrep.ApplyBakeTimeOverrides(report, overrides));
         // Interval predicates already have typed bounds. The upstream coercer handles scalars.
@@ -70,6 +70,7 @@ internal static class ModelPrinter
 
         var printRdl = mainRdl;
         var printSubreports = subreportRdls.Count > 0 ? new Dictionary<string, string>(subreportRdls, StringComparer.Ordinal) : null;
+        formats?.RewriteRdl(ref printRdl, printSubreports);
         var drawings = GroupDrawingPrint.Mark(printModel, ref printRdl, printSubreports);
 
         // Subreports are separate companion .rdl files that the engine lazily loads by

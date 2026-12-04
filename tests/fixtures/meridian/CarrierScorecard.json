@@ -1,0 +1,15 @@
+{
+  "tables": {
+    "carrier": [
+      {"carrier_id": 1, "name": "Apex Freight", "scac": "APXF", "primary_mode_id": 1, "is_own_fleet": "0"},
+      {"carrier_id": 2, "name": "Beacon Line", "scac": "BCNL", "primary_mode_id": 1, "is_own_fleet": "1"}
+    ],
+    "carrier_scorecard": [
+      {"scorecard_id": 1, "carrier_id": 1, "period_month": "2026-01-01", "on_time_pct": 81.5, "damage_rate": 2.4, "cost_index": 1.12, "capacity_utilization": 76.0, "claims_count": 40},
+      {"scorecard_id": 2, "carrier_id": 2, "period_month": "2026-01-01", "on_time_pct": 97.2, "damage_rate": 0.3, "cost_index": 0.94, "capacity_utilization": 88.5, "claims_count": 5}
+    ],
+    "service_level": [
+      {"level_id": 1, "code": "STD", "name": "Standard", "target_transit_days": 3}
+    ]
+  }
+}

@@ -48,6 +48,13 @@
         vscode.postMessage({type:'checkSuppress', id, formula, requestId});
       });
     },
+    checkFormat(id, formula) {
+      const requestId = ++next;
+      return new Promise((resolve,reject) => {
+        pending.set(requestId, {resolve,reject});
+        vscode.postMessage({type:'checkFormat', id, formula, requestId});
+      });
+    },
     preview(id) {
       const requestId = ++next;
       return new Promise((resolve,reject) => {

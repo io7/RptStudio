@@ -21,20 +21,18 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         var parsed = RptParser.Parse(input);
         if (!parsed.Success || parsed.Report == null) throw new InvalidDataException("This template cannot be printed.");
         NativeShapeModel.ApplyForPrint(parsed, template);
-        var originals = PrintRecordFormulas.HasFormulas(parsed.Report) ? new Dictionary<DataRow, JsonElement>() : null;
+        var layout = ReportDocument.Open(template).Layout;
+        bool hasFormatRules = PrintConditionalFormats.HasRules(layout);
+        var originals = PrintRecordFormulas.HasFormulas(parsed.Report) || hasFormatRules ? new Dictionary<DataRow, JsonElement>() : null;
         var overrides = PrintData.Read(data, parsed.Report, originals);
         string guide = PrintData.Describe(parsed.Report);
         var reportDate = RecordFormulas.ReportDate(data);
-        bool sharedColumns = PlacedFieldBindings.HasSharedColumns(parsed.Report);
-        if (sharedColumns || originals != null)
-        {
-            var layout = ReportDocument.Open(template).Layout;
-            if (sharedColumns) PlacedFieldBindings.Apply(parsed.Report, layout);
-            if (originals != null) PrintRecordFormulas.Apply(parsed.Report, layout, overrides, originals, reportDate);
-        }
+        if (PlacedFieldBindings.HasSharedColumns(parsed.Report)) PlacedFieldBindings.Apply(parsed.Report, layout);
+        if (PrintRecordFormulas.HasFormulas(parsed.Report)) PrintRecordFormulas.Apply(parsed.Report, layout, overrides, originals!, reportDate);
+        var formatPlan = hasFormatRules ? PrintConditionalFormats.Apply(parsed.Report, layout, overrides, originals, reportDate) : null;
         var stored = SavedParameterRanges.Read(template, parsed.Report);
         var ranges = PrintParameters.Apply(parsed.Report, overrides, stored, data, rangeEdits);
-        var result = await ModelPrinter.RenderAsync(parsed.Report, overrides, stored.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase));
+        var result = await ModelPrinter.RenderAsync(parsed.Report, overrides, stored.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase), formatPlan);
         return result with { TableGuide = guide, Ranges = ranges };
     }
 
