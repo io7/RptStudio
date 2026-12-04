@@ -63,12 +63,33 @@ function activate(context) {
       const policy = "default-src 'none'; style-src " + web.cspSource + " 'unsafe-inline'; script-src 'nonce-" + nonce + "'; img-src data:;";
       const print = printPreview(doc);
       const nativeCommands = {
-        insert: msg => ['Insert ' + msg.control.kind, doc.insert(msg.control, doc.epoch)],
+        insert: msg => ['Insert ' + msg.control.kind, insertControl(msg.control, doc.epoch)],
         insertGroup: msg => ['Insert group', doc.insertGroup(msg.group, doc.epoch)],
         insertSummary: msg => ['Add group summary', doc.insertSummary(msg.summary, doc.epoch)],
         deleteControl: msg => ['Delete control', doc.deleteControl(msg.id, msg.scope ?? '', doc.epoch)],
         setDrawingDestination: msg => ['Change drawing destination', doc.setDrawingDestination(msg.destination, doc.epoch)]
       };
+      async function insertControl(control, epoch) {
+        if (control.kind !== 'Picture') return doc.insert(control, epoch);
+        const chosen = await vscode.window.showOpenDialog({canSelectMany:false,
+          filters:{'Pictures':['png','jpg','jpeg','bmp']}, title:'Insert picture'});
+        if (!chosen?.length) return;
+        if (chosen[0].scheme !== 'file') throw new Error('Choose a local picture on the extension host.');
+        const handle = await fs.promises.open(chosen[0].fsPath, 'r');
+        try {
+          const info = await handle.stat();
+          if (!info.isFile() || info.size < 1 || info.size > 4 * 1024 * 1024)
+            throw new Error('Choose a picture of 4 MiB or less.');
+          const bytes = Buffer.alloc(info.size);
+          let offset = 0;
+          while (offset < bytes.length) {
+            const {bytesRead} = await handle.read(bytes, offset, bytes.length-offset, offset);
+            if (!bytesRead) throw new Error('The picture changed while it was being opened.');
+            offset += bytesRead;
+          }
+          return doc.insert({...control, image:bytes.toString('base64')}, epoch);
+        } finally { await handle.close(); }
+      }
       const onMessage = web.onDidReceiveMessage(async msg => {
         try {
           if (msg?.type === 'ready') { doc.ready = true; await show(doc); }
@@ -80,6 +101,7 @@ function activate(context) {
             if (msg.generation !== doc.generation) throw new Error('This report view is out of date. Select the control again.');
             const [label, pending] = nativeCommands[msg.type](msg);
             const change = await pending;
+            if (!change) { await web.postMessage({type:'insertResult',requestId:msg.requestId}); return; }
             const {selection} = change;
             events.fire({document:doc, label,
               undo:async()=>{ await change.undo(); await show(doc); },

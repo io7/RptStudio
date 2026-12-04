@@ -69,6 +69,8 @@ The preview starts with empty data. It uses the supplied rows offline. Charts, c
 
 To try a formula group, open [TransitTime.rpt](tests/fixtures/meridian/TransitTime.rpt) and apply its [shipment rows](tests/fixtures/meridian/TransitShipments.json). The report calculates transit days from pickup and delivery times. The two-day group contains two shipments with a total freight cost of 15.00. The five-day group contains one with a cost of 13.00. Select the group header in the report outline and choose **Descending**. Print preview shows the five-day group first. Save the report and open it in the other editor to see the same order.
 
+Choose **Picture**, click the report section where it belongs and select a PNG, JPEG or BMP. The picker accepts single-frame images up to 4 MiB and 2,097,152 pixels. The report embeds a 96-DPI bitmap. A JPEG keeps its stored orientation and transparent areas print on white. Reopen the report in either editor and move or resize the picture in its properties.
+
 Select a supported line or box and open its **Drawing style** properties. Choose a line pattern, enter its width in twips (20 twips = 1 point) and set its color. A box also has a fill color. Clear the fill field to make the box transparent. Choose **Apply drawing style** and save the report. You can reopen the native copy in the other editor. The style editor is available for stored line and uniform box border records.
 
 In Visual Studio or VS Code, select an upright line or box with an editable endpoint. Choose the **End section**, enter an **End offset (twips)** measured from the top of that section and choose **Apply drawing destination**. The destination can be the starting section or any section printed after it. Undo restores the previous destination.
@@ -105,7 +107,7 @@ To add a control, choose **Text**, **Line**, **Box** or **Field** on the report 
 | Cross-tabs | Inspect row groups, column groups, summaries and individual cells. Edit static cell captions, grid lines and grand-total settings. |
 | Embedded subreports | Select a placement and choose **Open subreport**, or use the report selector. Edit the embedded design and save the parent file. The inspector lists parent-field links. |
 | Groups | Create and nest groups on supported database fields or existing numeric Crystal formulas that use record-time database values. Choose daily, weekly, biweekly, semimonthly, monthly, quarterly, semiannual or annual groups on date and date-time fields. Optionally add a numeric sum. Change an existing ordinary group's sort order, including inside a subreport. The inspector shows the stored order for formula-driven, ranked, specified and original-order groups. |
-| Pictures, OLE objects and BLOB fields | Move and resize the placement. The designer displays a stored BMP, GIF, JPEG or PNG presentation and shows a BLOB field's binding. |
+| Pictures, OLE objects and BLOB fields | Insert a PNG, JPEG or BMP as a native static picture in a main report or subreport. Move and resize the placement. The designer displays a stored BMP, GIF, JPEG or PNG presentation and shows a BLOB field's binding. |
 | Charts | Inspect the saved chart family, subtype and axis labels. Change the chart title and placement. The template canvas shows the title. |
 | Geographic maps | Inspect the geographic field, edit the title and move or resize the map frame. |
 

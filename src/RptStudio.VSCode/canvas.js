@@ -121,7 +121,7 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
     picker.hidden = kind !== 'Field';
     scroll.classList.toggle('placing-control', kind !== 'Select');
   }
-  for (const kind of ['Select','Text','Line','Box','Field']) {
+  for (const kind of ['Select','Text','Line','Box','Field','Picture']) {
     const button = document.createElement('button');
     button.type = 'button';
     button.textContent = kind;
@@ -197,7 +197,8 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
   function place(index, x, y) {
     if (tools.hidden || tool === 'Select' || !layout.sections[index]?.canInsert) return;
     const kind = tool, drawing = kind === 'Line' || kind === 'Box';
-    const width = drawing ? 720 : 1440, height = drawing ? (kind === 'Line' ? 0 : 360) : 240;
+    const width = kind === 'Picture' ? 0 : drawing ? 720 : 1440;
+    const height = kind === 'Picture' ? 0 : drawing ? (kind === 'Line' ? 0 : 360) : 240;
     const binding = kind === 'Field' ? picker.value : undefined;
     const bindingKind = kind === 'Field' ? picker.selectedOptions[0]?.dataset.kind : undefined;
     if (kind === 'Field' && !binding) return;

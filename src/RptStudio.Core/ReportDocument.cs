@@ -119,6 +119,21 @@ public sealed class ReportDocument
         if (string.IsNullOrWhiteSpace(request.Name) || request.Name.Length > 128 || !TextRecord.IsSupported(request.Name) ||
             layout.Sections.SelectMany(s => s.Objects).Any(o => string.Equals(o.Name, request.Name, StringComparison.OrdinalIgnoreCase)))
             throw new ArgumentException("Choose a unique control name of up to 128 characters in this report.");
+        if (request.Kind == "Picture")
+        {
+            if (request.Binding != null || request.BindingKind != null || request.Text != null)
+                throw new ArgumentException("A static picture takes an image and a placement.");
+            var picture = NativePicture.FromImage(request.Image);
+            var placement = request with { Bounds = picture.Fit(request.Bounds, layout.WidthTwips) };
+            return WriteContents(part, storage =>
+            {
+                int ordinal = NativePicture.FindSlot(part, storage);
+                var design = section.InsertPicture(part, placement, picture, ordinal);
+                picture.Store(storage, ordinal);
+                return design;
+            });
+        }
+        if (request.Image != null) throw new ArgumentException("Only a picture placement takes an image.");
         return WriteContents(part, section.Insert(part, request));
     }
 
@@ -150,7 +165,13 @@ public sealed class ReportDocument
             if (control == null) continue;
             if (!part.WritableSections.TryGetValue(control.Section, out var section))
                 throw new ArgumentException("The selected control is not in a writable section.");
-            return WriteContents(part, section.Delete(part, control));
+            var design = section.Delete(part, control);
+            if (control.Embedding is not int slot) return WriteContents(part, design);
+            return WriteContents(part, storage =>
+            {
+                NativePicture.RemoveUnused(storage, part, slot);
+                return design;
+            });
         }
         throw new ArgumentException("The selected control could not be found.");
     }
@@ -185,12 +206,15 @@ public sealed class ReportDocument
         return (part, layout);
     }
 
-    private byte[] WriteContents(ReportDefinitionPart part, byte[] bytes) =>
+    private byte[] WriteContents(ReportDefinitionPart part, byte[] bytes) => WriteContents(part, _ => bytes);
+
+    private byte[] WriteContents(ReportDefinitionPart part, Func<Storage, byte[]> edit) =>
         WriteCopy(root =>
         {
             Storage storage = root;
             foreach (string segment in part.Scope.Split('/', StringSplitOptions.RemoveEmptyEntries))
                 storage = storage.OpenStorage("Subdocument " + segment);
+            byte[] bytes = edit(storage);
             using var target = storage.OpenStream("Contents");
             target.SetLength(bytes.Length);
             target.Position = 0;

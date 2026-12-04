@@ -344,6 +344,7 @@ internal sealed class TemplateFieldChoice
 [DataContract]
 internal sealed class TemplateInsertion
 {
+    [DataMember(EmitDefaultValue = false)] public string? Image { get; set; }
     [DataMember(EmitDefaultValue = false)] public string? Binding { get; set; }
     [DataMember(EmitDefaultValue = false)] public string? BindingKind { get; set; }
     [DataMember] public string Scope { get; set; } = "";
