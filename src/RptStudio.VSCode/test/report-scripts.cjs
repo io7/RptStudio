@@ -79,6 +79,17 @@ async function testSharedInvoices({page, openFile, closeFile, saveFile}, workspa
   await workshop.getByLabel('Formula', {exact:true}).fill('WhilePrintingRecords\nShared acc As Number\nFormula = acc + 1');
   await workshop.getByRole('button', {name:'Apply to report'}).press('Enter');
   await workshop.waitFor({state:'hidden'});
+  const label = view.getByRole('button', {name:'Select SharedReadLbl', exact:true});
+  await label.click({button:'right'});
+  await view.getByRole('menuitem', {name:/^Format /}).click();
+  const format = view.getByRole('dialog', {name:'Format Editor', exact:true});
+  await format.getByRole('button', {name:'Add Suppress formula'}).press('Enter');
+  const condition = view.getByRole('dialog', {name:'Suppress formula'});
+  await condition.getByRole('textbox').fill('WhilePrintingRecords; Shared NumberVar acc; acc >= 85');
+  await condition.getByRole('button', {name:'OK', exact:true}).press('Enter');
+  await condition.waitFor({state:'hidden'});
+  await format.getByRole('button', {name:'OK', exact:true}).press('Enter');
+  await format.waitFor({state:'hidden'});
   await saveFile(file);
   await closeFile(file);
   view = await openFile(file);
@@ -96,7 +107,7 @@ async function testSharedInvoices({page, openFile, closeFile, saveFile}, workspa
   assert.match(printed.text, /12 29\.00 46\.00/);
   assert.match(printed.text, /21 41\.00 87\.00/);
   assert.match(printed.text, /88\.00/);
-  assert.doesNotMatch(printed.text, /Filtered Workshop|900\.00|520\.00/);
+  assert.doesNotMatch(printed.text, /Grand total|Filtered Workshop|900\.00|520\.00/);
   await preview.getByRole('button', {name:'Return to design'}).click();
   await closeFile(file);
   console.log('Installed VS Code reopened a Basic parent formula and exported 17, 46 and 87 from its Crystal subreport, with 88 in the edited footer.');

@@ -16,7 +16,9 @@ public sealed class ReportPropertySelection : CustomTypeDescriptor
     {
         name = sheet.Name;
         kind = sheet.Properties.FirstOrDefault(p => p.Key == "ObjectType")?.Value ?? "Report";
-        properties = new PropertyDescriptorCollection(sheet.Properties.Select(p => (PropertyDescriptor)new Entry(p, readOnly, apply)).ToArray(), true);
+        bool growOff = sheet.Properties.Any(p => p.Key == "CanGrow" && p.Value == "false");
+        properties = new PropertyDescriptorCollection(sheet.Properties.Select(p =>
+            (PropertyDescriptor)new Entry(p, readOnly || p.Key == "MaxLines" && growOff, apply)).ToArray(), true);
     }
 
     public override string GetComponentName() => name;

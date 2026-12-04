@@ -23,16 +23,17 @@ internal static class ModelPrinter
         try
         {
             var date = reportDate ?? DateOnly.FromDateTime(DateTime.Today);
-            var (loaded, drawings, shared) = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames, formats, date, layout);
+            var (loaded, drawings, variables) = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames, formats, date, layout);
             using var result = loaded;
+            using var lineLimits = formats?.HasLineLimits == true ? new PrintLineLimits(result) : null;
             using var output = new MemoryStreamGen();
-            if (drawings is null && shared is null)
+            if (drawings is null && variables is null)
                 await result.RunRender(output, OutputPresentationType.PDF);
             else
             {
                 using var pages = await result.BuildPages();
                 drawings?.ExtendOnSamePage(pages);
-                shared?.Apply(pages, date, warnings);
+                variables?.Apply(pages, date, warnings);
                 await result.RunRenderPdf(output, pages);
             }
             var pdf = (MemoryStream)output.GetStream();
@@ -42,7 +43,7 @@ internal static class ModelPrinter
         finally { directory.Delete(recursive: true); }
     }
 
-    private static async Task<(Report, GroupDrawingPrint?, PrintSharedVariables?)> LoadAsync(ReportDefinition report, RuntimeOverrides overrides, string tempDir,
+    private static async Task<(Report, GroupDrawingPrint?, PrintVariables?)> LoadAsync(ReportDefinition report, RuntimeOverrides overrides, string tempDir,
         List<string> warnings, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats, DateOnly reportDate, ReportLayout? layout)
     {
         warnings.AddRange(RenderPrep.ApplyBakeTimeOverrides(report, overrides));
@@ -95,7 +96,7 @@ internal static class ModelPrinter
         formats?.RewriteRdl(ref printRdl, printSubreports);
         var drawings = GroupDrawingPrint.Mark(printModel, ref printRdl, printSubreports);
 
-        var shared = PrintSharedVariables.Mark(printModel, layout, ref printRdl, printSubreports, warnings);
+        var variables = PrintVariables.Mark(printModel, layout, ref printRdl, printSubreports, formats, warnings);
 
         foreach (var (name, rdl) in printSubreports ?? subreportRdls)
             File.WriteAllText(Path.Combine(tempDir, name + ".rdl"), rdl);
@@ -120,10 +121,12 @@ internal static class ModelPrinter
         // subreport's data between its instances, since the handler might change it.
         if (subreportRdls.Count > 0)
         {
+            // The sentinel value identifies this child even when consecutive parent rows have the same link.
+            int instance = 0;
             engineReport.SubreportDataRetrieval += (_, e) =>
             {
                 if (e.Report.DataSets?[RdlConverter.RowSentinelDataSetName] is { } sentinel)
-                    sentinel.SetData(SentinelRow()).GetAwaiter().GetResult();
+                    sentinel.SetData(SentinelRow(++instance)).GetAwaiter().GetResult();
                 if (e.Report.Description is string stem && subreportData.TryGetValue(stem, out var table)
                     && e.Report.DataSets?["DataSet1"] is { } dataSet)
                     dataSet.SetData(table).GetAwaiter().GetResult();
@@ -131,15 +134,15 @@ internal static class ModelPrinter
         }
 
         await engineReport.RunGetData(parms ?? new System.Collections.Hashtable());
-        return (engineReport, drawings, shared);
+        return (engineReport, drawings, variables);
     }
 
     // The one row a subreport's sentinel dataset gets (see RdlConverter.RowSentinel).
-    private static DataTable SentinelRow()
+    private static DataTable SentinelRow(int instance)
     {
         var table = new DataTable();
         table.Columns.Add("Row", typeof(int));
-        table.Rows.Add(1);
+        table.Rows.Add(instance);
         return table;
     }
 
