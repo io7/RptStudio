@@ -93,6 +93,80 @@ public sealed class SharedVariablePrintTests
         Assert.Contains("Read 2", text);
     }
 
+    [Theory]
+    [InlineData("Basic", "WhilePrintingRecords\nEvaluateAfter({@BasicTierLabel})\nGlobal visits As Number\nFormula = \"Seen \" & ToText(visits, 0)")]
+    [InlineData("Crystal", "WhilePrintingRecords; EvaluateAfter({@BasicTierLabel}); NumberVar visits; \"Seen \" & ToText(visits, 0)")]
+    public async Task EvaluateAfterRunsTheRightHandWriterBeforeTheLeftHandReaderForEachRecord(string syntax, string source)
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicTierLabel", "Crystal", "String",
+            "WhilePrintingRecords; NumberVar visits; visits := visits + 1; \"Set \" & ToText(visits, 0)");
+        report = Change(report, "", "BasicHello", syntax, "String", source);
+        var doc = ReportDocument.Open(report);
+        Assert.Equal(source.Split('\n'), doc.Layout.Scripts.Single(s => s.Name == "BasicHello").Text.Replace("\r\n", "\n").Split('\n'));
+        Assert.Contains(doc.PreviewRow("", """{"customer.name":"QA"}""").Diagnostics, d => d.Contains("evaluation order"));
+        var text = await Print(report, new JsonObject { ["rows"] = Data()["rows"]!.DeepClone() });
+        Assert.Contains("Seen 1", text);
+        Assert.Contains("Seen 2", text);
+        Assert.DoesNotContain("Seen 0", text);
+        Assert.Contains("Set 2", text);
+    }
+
+    [Fact]
+    public async Task EvaluateAfterReturnsTheAlreadyPrintedValueWithoutRunningItsWriterTwice()
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicTierLabel", "Crystal", "String",
+            "WhilePrintingRecords; NumberVar visits; visits := visits + 1; \"Set \" & ToText(visits, 0)");
+        report = Change(report, "", "BasicHello", "Basic", "String",
+            "WhilePrintingRecords\nEvaluateAfter({@BasicTierLabel})\nFormula = \"Got \" & {@BasicTierLabel}");
+        var rows = new JsonObject { ["rows"] = Data()["rows"]!.DeepClone() };
+        var text = await Print(report, rows);
+        Assert.Contains("Got Set 1", text);
+        Assert.Contains("Got Set 2", text);
+        Assert.DoesNotContain("Got Set 4", text);
+    }
+
+    [Fact]
+    public async Task ALinkedFieldsFormatWaitsForALaterPlacedFormulaInEachInstance()
+    {
+        var report = Change(Report(), "/1", "SharedAccumulate", "Crystal", "Number",
+            "WhilePrintingRecords; NumberVar visits; Shared NumberVar acc; visits := visits + 1; acc := acc + visits; visits");
+        var doc = ReportDocument.Open(report);
+        var child = doc.Layout.Subreports.Single();
+        var field = child.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "SubAmount");
+        var target = new FormatTarget(child.Id, field.FormatIndex!.Value);
+        const string formula = "WhilePrintingRecords; EvaluateAfter({@SharedAccumulate}); NumberVar visits; \"After \" & ToText(visits,0) & \":\" & ToText(CurrentFieldValue,0)";
+        var saved = doc.SetObjectFormat(new(target, [new("DisplayString", Formula: formula, Syntax: "Crystal")]));
+        Assert.Equal(formula, ReportDocument.Open(saved).InspectFormat(target).Properties.Single(p => p.Key == "DisplayString").Formula);
+        var repeated = Data();
+        repeated["rows"]!.AsArray().Insert(1, repeated["rows"]![0]!.DeepClone());
+        var text = await Print(saved, repeated);
+        Assert.Equal(2, Regex.Matches(text, "After 1:17").Count);
+        Assert.Equal(2, Regex.Matches(text, "After 2:29").Count);
+        Assert.Contains("After 1:41", text);
+    }
+
+    [Fact]
+    public void WorkshopRejectsCircularEvaluationOrderBeforeSaving()
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicHello", "Crystal", "String",
+            "WhilePrintingRecords; EvaluateAfter({@BasicTierLabel}); \"First\"");
+        var error = Assert.Throws<ArgumentException>(() => Change(report, "", "BasicTierLabel", "Basic", "String",
+            "WhilePrintingRecords\nEvaluateAfter({@BasicHello})\nFormula = \"Second\""));
+        Assert.Contains("Circular formula reference", error.Message);
+    }
+
+    [Fact]
+    public void EvaluateAfterChecksTheFormulaFieldArgument()
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var error = Assert.Throws<ArgumentException>(() => Change(original, "", "BasicHello", "Crystal", "String",
+            "WhilePrintingRecords; EvaluateAfter({customer.name}); \"Done\""));
+        Assert.Contains("takes one formula field", error.Message);
+    }
+
     [Fact]
     public async Task FormatEditorReadsTheCurrentLinkedReportsGlobal()
     {

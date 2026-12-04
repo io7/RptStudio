@@ -77,8 +77,10 @@ internal static class FormulaEngine
         return Call(request, response => response.GetProperty("results").Deserialize<Dictionary<string, Answer>[]>(JsonSerializerOptions.Web)!);
     }
 
-    internal sealed record PrintScript(string Name, ReportFormula Formula, int Scope, string? Property = null, string? Current = null);
-    internal sealed record PrintEvent(int Script, int Instance, Dictionary<string, object?> Values, bool UsePlacedValue = false);
+    internal sealed record PrintScript(string Name, ReportFormula Formula, int Scope, string? Property = null, string? Current = null,
+        [property: System.Text.Json.Serialization.JsonIgnore] string[]? OrderedInputs = null);
+    internal sealed record PrintEvent(int Script, int Instance, Dictionary<string, object?> Values, bool UsePlacedValue = false,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Dictionary<string, int>? EarlierValues = null);
 
     internal static JsonElement[] EvaluatePrintEvents(IReadOnlyList<PrintScript> printScripts,
         IReadOnlyList<IReadOnlyDictionary<string, ReportFormula>> printFunctions, List<PrintEvent> events, DateOnly reportDate)
@@ -91,7 +93,7 @@ internal static class FormulaEngine
         return values;
     }
 
-    internal sealed record Reference(string Name, string? Summary);
+    internal sealed record Reference(string Name, string? Summary, bool After = false);
     internal sealed record Variable(string Name, byte Kind, byte Scope);
     internal sealed record Balance(string Source, string Display, bool Currency);
     internal sealed record Check(string? Error, IReadOnlyList<Reference> References, IReadOnlyList<string> Identifiers, int ResultKind, int? ParameterCount,

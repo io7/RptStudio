@@ -49,6 +49,8 @@ struct PrintScript {
 struct PrintEvent {
     script: usize,
     instance: usize,
+    #[serde(rename = "earlierValues")]
+    earlier_values: Option<HashMap<String, usize>>,
     values: BTreeMap<String, Json>,
     #[serde(default, rename = "usePlacedValue")]
     use_placed_value: bool,
@@ -223,11 +225,44 @@ fn parse_script(
     (ast, diagnostics, scopes)
 }
 
+// EvaluateAfter names a scheduling dependency. Evaluating its argument here would run the
+// referenced formula again and could increment a print variable twice.
+fn order_directives(ast: &mut Node, print_order: bool) -> Result<(), String> {
+    match &mut ast.kind {
+        NodeKind::Seq(parts) => {
+            for part in parts {
+                order_directives(part, print_order)?;
+            }
+        }
+        NodeKind::Call { name, args } if name.eq_ignore_ascii_case("evaluateafter") => {
+            if !matches!(
+                args.as_slice(),
+                [Node {
+                    kind: NodeKind::Reference {
+                        kind: RefKind::Formula,
+                        ..
+                    },
+                    ..
+                }]
+            ) {
+                return Err("EvaluateAfter takes one formula field, for example EvaluateAfter({@SetVariable}).".into());
+            }
+            if !print_order {
+                return Err("EvaluateAfter needs the report's evaluation order.".into());
+            }
+            ast.kind = NodeKind::Empty;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 fn evaluate(formula: &Formula, row: &Row) -> Result<Value, String> {
     let ast = formula
         .parsed
         .get_or_init(|| {
-            let (ast, diagnostics, scopes) = parse_script(&formula.text, syntax(formula));
+            let (mut ast, diagnostics, scopes) = parse_script(&formula.text, syntax(formula));
+            order_directives(&mut ast, row.globals.is_some())?;
             diagnostics
                 .iter()
                 .find(|d| d.severity == Severity::Error)
@@ -471,17 +506,19 @@ fn check(
 ) -> Json {
     let syntax = syntax(formula);
     let custom = formula.function_name.as_deref();
-    let (ast, mut diagnostics, scopes) =
+    let (mut ast, mut diagnostics, scopes) =
         parse_script(if custom.is_some() { "" } else { &formula.text }, syntax);
     let mut variables = Vec::new();
-    let compiled = functions::compile(
-        ast,
-        functions,
-        syntax,
-        custom,
-        Some(&mut variables),
-        &scopes,
-    );
+    let compiled = order_directives(&mut ast, true).and_then(|_| {
+        functions::compile(
+            ast,
+            functions,
+            syntax,
+            custom,
+            Some(&mut variables),
+            &scopes,
+        )
+    });
     let count = custom
         .map(|name| functions::parameter_count(name, formula))
         .transpose();
@@ -515,11 +552,12 @@ fn check(
     let references: Vec<Json> = references_with_syntax(&formula.text, syntax)
         .into_iter()
         .map(|r| {
+            let after = r.enclosing_fn.as_deref().is_some_and(|name| name.eq_ignore_ascii_case("evaluateafter"));
             let summary = r
                 .enclosing_fn
                 .filter(|f| is_aggregation_function(f))
                 .map(|f| f.to_lowercase());
-            json!({"name": format!("{}{}", sigil(r.kind), r.name), "summary": summary})
+            json!({"name": format!("{}{}", sigil(r.kind), r.name), "summary": summary, "after": after})
         })
         .collect();
     let tokens: Vec<_> = tokenize(&formula.text, syntax)
@@ -587,13 +625,26 @@ fn preview(input: &[u8]) -> Result<Json, String> {
             .collect();
         let mut results = Vec::with_capacity(request.events.len());
         let mut placed_value: Option<Value> = None;
-        for event in request.events {
+        let needed: HashSet<usize> = request
+            .events
+            .iter()
+            .filter_map(|e| e.earlier_values.as_ref())
+            .flat_map(|m| m.values().copied())
+            .collect();
+        let mut printed_values = HashMap::<usize, Value>::new();
+        for (index, event) in request.events.into_iter().enumerate() {
             let script = request
                 .print_scripts
                 .get(event.script)
                 .ok_or("Unknown print formula.")?;
             let library = libraries.get(script.scope).ok_or("Unknown print scope.")?;
             let mut values = row_values(&event.values)?;
+            for (name, earlier) in event.earlier_values.into_iter().flatten() {
+                let value = printed_values
+                    .get(&earlier)
+                    .ok_or("A referenced print formula has not run.")?;
+                values.insert((RefKind::Formula, name.to_lowercase()), value.clone());
+            }
             if event.use_placed_value {
                 let current = script
                     .current
@@ -626,6 +677,9 @@ fn preview(input: &[u8]) -> Result<Json, String> {
             let result = match row.error.take().map_or(answer, Err) {
                 Ok(value) => {
                     if script.property.is_none() {
+                        if needed.contains(&index) {
+                            printed_values.insert(index, value.clone());
+                        }
                         placed_value = Some(value.clone());
                     }
                     print_result(value)

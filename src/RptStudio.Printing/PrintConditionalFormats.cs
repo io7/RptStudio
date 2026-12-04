@@ -27,7 +27,7 @@ internal static class PrintConditionalFormats
     private static string FontPoints(ObjectFormat font, double points) =>
         FontEmPoints(font.FontName, points, font.Bold, font.Italic).ToString("0.###", CultureInfo.InvariantCulture) + "pt";
 
-    internal sealed record PrintCondition(string Property, ReportFormula Source, FormulaEngine.Check Check, string? Field);
+    internal sealed record PrintCondition(string Property, ReportFormula Source, FormulaEngine.Check Check, string? Field, int Section);
     internal sealed record ConditionalCell(string Name, string? OriginalValue, IReadOnlyList<PrintCondition> Rules, string Element = "Textbox");
 
     internal sealed class Plan
@@ -227,16 +227,16 @@ internal static class PrintConditionalFormats
         // A printed field's condition sees the report or shared variables at that placement.
         // A database-row pass cannot see the child instances or the preceding printed fields.
         var possible = objectTargets.Where(t => (t.Obj is FieldObject or TextObject ||
-            t.Obj is ImageObject && t.Rule.Property == "Suppress") && PrintVariables.MayDeclareVariable(t.Rule.Formula)).ToArray();
+            t.Obj is ImageObject && t.Rule.Property == "Suppress") && PrintVariables.MayUsePrintState(t.Rule.Formula)).ToArray();
         var byKey = rules.ToDictionary(r => r.Id);
         var checks = FormulaEngine.CheckFormulas(possible.Select(t => byKey[t.Key].Formula).ToArray(), functions: layout.Functions);
         var deferred = new HashSet<string>();
         for (int i = 0; i < possible.Length; i++)
         {
-            if (checks[i].Variables.Count == 0) continue;
+            if (checks[i].Variables.Count == 0 && !checks[i].References.Any(r => r.After)) continue;
             var (obj, rule, key) = possible[i];
             var script = byKey[key];
-            plan.AddPrintCondition(layout, obj, new(rule.Property, script.Formula, checks[i], script.Current));
+            plan.AddPrintCondition(layout, obj, new(rule.Property, script.Formula, checks[i], script.Current, report.Sections.FindIndex(section => section.Objects.Contains(obj))));
             deferred.Add(key);
         }
         rules.RemoveAll(r => deferred.Contains(r.Id));
