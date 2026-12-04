@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Fields;
 using Majorsilence.Crystal.Parser.Chunks;
 
 namespace RptStudio.Core;
@@ -21,7 +22,9 @@ internal sealed class NativeGroupInsertion
     private int Level { get; init; }
     private Dictionary<int, ushort> ShapeTargets { get; init; } = [];
 
-    internal required string[] Fields { get; init; }
+    private Dictionary<string, NativeGroupField> Bindings { get; init; } = new(StringComparer.Ordinal);
+    internal string[] Fields => Bindings.Values.OrderBy(f => f.Pool)
+        .ThenBy(f => f.Source, StringComparer.OrdinalIgnoreCase).Select(f => f.Source).ToArray();
     internal required string[] SumFields { get; init; }
 
     internal static NativeGroupInsertion? Read(ReportDefinitionPart part, ReportDefinition report, Section[] display)
@@ -107,16 +110,49 @@ internal sealed class NativeGroupInsertion
         var known = part.DatabaseFields.Declared.Where(f => f.NativeType is
             { Type: 4, Width: 4, ByteLength: 4 } or { Type: 6, Width: 8, ByteLength: 8 } or { Type: 11, Width: > 0, ByteLength: > 0 } &&
             f.Source.IndexOfAny(['{', '}', '\r', '\n']) < 0).OrderBy(f => f.Source, StringComparer.OrdinalIgnoreCase).ToArray();
-        if (known.Length == 0) return null;
+        var bindings = known.Select(NativeGroupField.Database).Concat(FormulaGroups(part, report, formulaStart, formulas))
+            .GroupBy(f => f.Source, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() == 1)
+            .ToDictionary(g => g.First().Source, g => g.First(), StringComparer.Ordinal);
+        if (bindings.Count == 0) return null;
         return new()
         {
-            Fields = known.Select(f => f.Source).ToArray(),
+            Bindings = bindings,
             SumFields = known.Where(f => f.NativeType!.Type is 4 or 6).Select(f => f.Source).ToArray(),
             AreaCount = setup.StreamOffset + 8 + countAt, Census = header.StreamOffset + 16, FormulaEnd = records[formulaEnd].StreamOffset,
             SummaryEnd = records[sumEnd].StreamOffset, ManagerEnd = records[end].StreamOffset, Level = level,
             FormulaSlot = formulas, SummarySlot = sums, DetailStart = records[detailStart].StreamOffset,
             ShapeTargets = targets
         };
+    }
+
+    private static IEnumerable<NativeGroupField> FormulaGroups(ReportDefinitionPart part, ReportDefinition report, int start, int count)
+    {
+        if (report.ConvertDatabaseNulls || count == 0) yield break;
+        var modeled = report.Fields.OfType<FormulaField>().ToLookup(f => f.Name.TrimStart('@'), StringComparer.OrdinalIgnoreCase);
+        // Selection and chart formulas can also occur outside this manager. Only its own records have local pool slots.
+        var records = part.Records.GetRange(start, count);
+        var native = part.Formulas.OfType<NativeFormula>().ToDictionary(f => f.Wrapper.StreamOffset);
+        var names = records.Select(r => r.ParseChildren().FirstOrDefault(c => c.Tag == 118)?.ParseChildren()
+            .FirstOrDefault(c => c.Tag == 113)?.ReadMutf8String(0, out _)?.TrimStart('@')).ToArray();
+        if (names.Any(string.IsNullOrEmpty)) yield break;
+        var nativeNames = names.ToLookup(n => n, StringComparer.OrdinalIgnoreCase);
+        var database = part.DatabaseFields.Declared.ToDictionary(f => f.Source, StringComparer.OrdinalIgnoreCase);
+        for (int slot = 0; slot < count; slot++)
+        {
+            if (native.GetValueOrDefault(records[slot].StreamOffset) is not { Basic: false, HasNumberResult: true } field ||
+                nativeNames[field.Name].Count() != 1 ||
+                field.Name.IndexOfAny(['.', '{', '}', '\r', '\n']) >= 0 || field.Dependencies.Count == 0) continue;
+            var matches = modeled[field.Name];
+            if (matches.Count() != 1) continue;
+            var formula = matches.First();
+            if (formula.FormulaText != field.Text || !field.Dependencies.All(DeclaredDatabaseReference) ||
+                !CrystalExpressions.IsNumericRecordGroup(formula, field.Dependencies.Select(d => d.Name))) continue;
+            yield return new("@" + field.Name, 1, slot, 64, 128);
+        }
+
+        bool DeclaredDatabaseReference(FormulaDependency reference) => reference.Entry[^3] == 0 &&
+            database.TryGetValue(reference.Name, out var field) &&
+            BinaryPrimitives.ReadUInt16BigEndian(reference.Entry.AsSpan(^2)) == field.Slot;
     }
 
     // A malformed area that happens to contain a Details opener must not receive sibling
@@ -190,10 +226,9 @@ internal sealed class NativeGroupInsertion
         {
             "Ascending" => 0, "Descending" => 1, _ => throw new ArgumentException("Choose ascending or descending group order.")
         };
-        if (!Fields.Contains(request.Field, StringComparer.Ordinal) ||
+        if (request.Field == null || !Bindings.TryGetValue(request.Field, out var field) ||
             request.SumField != null && !SumFields.Contains(request.SumField, StringComparer.Ordinal))
             throw new ArgumentException("Choose a group field and optional numeric sum from this report.");
-        var field = part.DatabaseFields.Resolve(request.Field);
         var sum = request.SumField == null ? null : part.DatabaseFields.Resolve(request.SumField);
         var bytes = (byte[])part.Payload.Clone();
         BinaryPrimitives.WriteUInt16BigEndian(bytes.AsSpan(AreaCount), (ushort)((4 + Level) ^ 0x6666)); // PageSetup (102) XOR mask

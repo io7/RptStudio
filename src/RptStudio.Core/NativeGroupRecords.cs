@@ -2,7 +2,17 @@ using static RptStudio.Core.NativeControlWriter;
 
 namespace RptStudio.Core;
 
-// Schema 7.0 ordinary database groups. Each generated field reference identifies
+// A group condition and the dependency in its generated order formula must name the same field and native pool.
+internal sealed record NativeGroupField(string Source, byte Pool, int Slot, int NameWidth, int NameBytes)
+{
+    internal static NativeGroupField Database(NativeDatabaseFields.Field field)
+    {
+        var type = field.NativeType!;
+        return new(field.Source, 0, field.Slot, type.Type == 11 ? type.Width : 64, type.Type == 11 ? type.ByteLength : 128);
+    }
+}
+
+// Schema 7.0 ordinary groups. Each generated field reference identifies
 // its pool and slot. The group's generated display value is a separate field (pool 4).
 internal static class NativeGroupRecords
 {
@@ -15,22 +25,19 @@ internal static class NativeGroupRecords
     private static byte[] Value(string name, byte type, int width, int bytes) =>
         Frame(113, [..String(name), type, ..UInt16(width), ..String(""), ..Int32(bytes)]);
 
-    internal static byte[] OrderFormula(NativeDatabaseFields.Field field, int level)
+    internal static byte[] OrderFormula(NativeGroupField field, int level)
     {
         // Crystal records one field dependency in its generated order formula. Both possible
         // results are 2 for an ordinary group: the direction itself is in the group condition.
         string formula = $"if IsNull ({{{field.Source}}})\r\nthen 2\r\nelse 2";
-        var body = Frame(118, [..Value(OrderName(level), 6, 8, 8), ..UInt16(1), ..Reference(field.Source, 0, field.Slot),
+        var body = Frame(118, [..Value(OrderName(level), 6, 8, 8), ..UInt16(1), ..Reference(field.Source, field.Pool, field.Slot),
             ..String(formula), 5, 0, ..UInt16(1), ..new byte[16]]);
         return Frame(119, [..body, ..Int32(0)]);
     }
 
-    internal static byte[] NameField(NativeDatabaseFields.Field field, int level)
+    internal static byte[] NameField(NativeGroupField field, int level)
     {
-        var type = field.NativeType!;
-        int width = type.Type == 11 ? type.Width : 64;
-        int bytes = type.Type == 11 ? type.ByteLength : 128;
-        return Frame(121, [..Value("", 11, width, bytes), 0, ..UInt16(level), 0, 0, 0, 1, 0]);
+        return Frame(121, [..Value("", 11, field.NameWidth, field.NameBytes), 0, ..UInt16(level), 0, 0, 0, 1, 0]);
     }
 
     internal static byte[] Summary(NativeDatabaseFields.Field measure, int level, GroupSummaryFunction function)
@@ -42,18 +49,18 @@ internal static class NativeGroupRecords
         return Frame(127, [..definition, ..UInt16(1), ..UInt16(level + 1)]);
     }
 
-    private static byte[] Condition(NativeDatabaseFields.Field field, int level, int formulaSlot, byte direction)
+    private static byte[] Condition(NativeGroupField field, int level, int formulaSlot, byte direction)
     {
         // The optional final Top-N cache is omitted for a group with no ranking. Preserve the
         // empty name/parent/instance references and empty specified-order array before it.
-        return Frame(229, [..Reference(field.Source, 0, field.Slot), 0, direction, direction,
+        return Frame(229, [..Reference(field.Source, field.Pool, field.Slot), 0, direction, direction,
             ..String("Others"), ..UInt16(0), ..UInt16(1), ..String("Others"),
             ..Reference(GroupName(level), 4, level), ..Reference("@" + OrderName(level), 1, formulaSlot),
             ..UInt16(ushort.MaxValue), ..new byte[10], ..NoField, ..UInt16(0), ..NoField, ..NoField,
             0, ..new byte[8], ..UInt16(0), ..UInt16(0), ..NoField, ..UInt16(0), ..NoField]);
     }
 
-    internal static void WriteBands(Stream output, ReportLayout layout, NativeDatabaseFields.Field field,
+    internal static void WriteBands(Stream output, ReportLayout layout, NativeGroupField field,
         NativeDatabaseFields.Field? sum, int level, int formulaSlot, int summarySlot, byte direction)
     {
         var names = layout.Sections.SelectMany(s => s.Objects).Select(o => o.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);

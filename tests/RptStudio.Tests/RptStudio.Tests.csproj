@@ -31,6 +31,7 @@
     <None Include="../fixtures/meridian/SuppressionDialects.rpt" Link="SuppressionDialects.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/SuppressionDialects.json" Link="SuppressionDialects.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/CarrierScorecard.rpt" Link="CarrierScorecard.rpt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../fixtures/meridian/FormulaScorecards.json" Link="FormulaScorecards.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/CarrierScorecard.json" Link="CarrierScorecard.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/ConditionalFormatDialects.rpt" Link="ConditionalFormatDialects.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/WideShape.rpt" Link="WideShape.rpt" CopyToOutputDirectory="PreserveNewest" />
