@@ -95,7 +95,13 @@ For separate input tables, expand **Report tables and links** to see the saved a
 
 If two placements use the same embedded report, you can supply its rows once. Each placement filters those rows through its own saved link for the current parent. Open [LinkedSubreport.rpt](tests/fixtures/LinkedSubreport.rpt) and apply its [sample orders](tests/fixtures/LinkedSubreport.json). The first parent prints counts of two and one. The second prints zero in both placements.
 
-To change which parent field supplies an existing link, select the subreport placement. Under **Change subreport link**, choose the child parameter and a parent database field of the same type, then choose **Apply link**. The picker lists fields already declared in the parent. In the sample, change the **ByName** placement from **CustomerName** to **CustomerCity**. Both placements now print one matching row for the first parent. Undo restores the original link.
+Select a subreport placement and open **Subreport links**. To connect it to the parent, select a child parameter marked **(unlinked)**, choose a compatible parent database field and select **Add link**. To change the source of an existing link, choose another field of the same type and select **Apply link**. **Remove link** clears a direct link to an existing single-value parameter. Each placement keeps its own links. Undo restores the previous setting.
+
+In the [linked placements sample](tests/fixtures/LinkedSubreport.rpt), remove the **ByName** link and apply its [order rows](tests/fixtures/LinkedSubreport.json). The child still filters on **Child key**, so preview asks for its value. Add the following property to the same JSON object and apply it again. **ByName** now shows the two matching lines for each parent. **ByCity** continues to use each parent's city.
+
+```json
+{"subreportParameters": {"ByName": {"Child key": "ParentA"}}}
+```
 
 For a main report with a saved date or numeric parameter range, **Print preview** uses the stored bounds when it selects rows. Expand **Report parameters** to change the bounds and whether each endpoint is included. A blank bound leaves that end open. **Apply parameters** recalculates the report. **Reset parameters** restores the values from the preview data or the template. Preview choices last until you close the preview.
 

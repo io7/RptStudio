@@ -83,6 +83,8 @@ public sealed partial class ControlTests
             return ContentsCodec.Encode([..payload.AsSpan(0, link.StreamOffset), ..withHandle, ..payload.AsSpan(link.StreamOffset + 8 + link.Data.Length)], envelope);
         });
         var doc = ReportDocument.Open(source);
+        Assert.False(Assert.Single(Placement(doc, "ByName").SubreportLinks!).CanRemove);
+        Assert.Throws<ArgumentException>(() => doc.SetSubreportLink(new(Placement(doc, "ByName").Id, ChildKey, null, "Remove")));
         var saved = doc.SetSubreportLink(new(Placement(doc, "ByName").Id, ChildKey, CustomerTable + ".CustomerCountry"));
         var before = TslvReader.ReadAll(NativeReportFixture.Payload(source));
         var after = TslvReader.ReadAll(NativeReportFixture.Payload(saved));

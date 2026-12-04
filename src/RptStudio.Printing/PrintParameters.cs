@@ -170,7 +170,7 @@ internal static class PrintParameters
             obj.SuppressFormula = FoldOptional(obj.SuppressFormula!, fields, IsAnswered);
         foreach (var sub in report.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>().Where(s => s.Report != null))
         {
-            var linked = sub.Links.Keys.Select(k => k.TrimStart('?')).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var linked = sub.Links.Keys.Concat(sub.ParameterValueOverrides.Keys).Select(k => k.TrimStart('?')).ToHashSet(StringComparer.OrdinalIgnoreCase);
             RewriteOptionalParameters(sub.Report!, overrides, ranges, linked);
         }
     }

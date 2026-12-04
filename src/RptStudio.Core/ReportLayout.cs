@@ -20,6 +20,9 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     public string? SubreportId { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<SubreportFieldLink>? SubreportLinks { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<SubreportLinkParameter>? SubreportLinkParameters { get; init; }
+    internal NativeSubreportLink.Table? LinkTable { get; init; }
     public string? Detail { get; init; }
     public CrossTabDefinition? CrossTab { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -94,7 +97,10 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
     internal bool HasOlapGrid => Sections.Any(s => s.Objects.Any(o => o.Kind == "OLAP grid")) ||
         Subreports.Any(s => s.Layout.HasOlapGrid);
 
-    internal static ReportLayout From(ReportDefinition report, ReportDefinitionPart part)
+    internal static ReportLayout From(ReportDefinition report, ReportDefinitionPart part) =>
+        From(report, part, NativeLinkParameter.UniqueIds(part));
+
+    private static ReportLayout From(ReportDefinition report, ReportDefinitionPart part, HashSet<int> uniqueParameterIds)
     {
         var sections = NativeShapeModel.PrintOrder(report);
         var shapes = NativeShapeModel.Apply(report, sections, part.Records);
@@ -111,6 +117,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
         }
         var used = new HashSet<ControlRecord>();
         var linkTypes = new HashSet<byte>();
+        var linkParameterTypes = new HashSet<byte>();
         var children = new Dictionary<int, LayoutSubreport>();
         var gridCells = part.Controls.Where(c => c.GridId is not null).ToLookup(c => c.GridId);
         var graphics = part.Controls.Where(c => c.Kind is "Chart" or "Picture" or "BLOB field" or "Map").ToLookup(c => c.Section);
@@ -214,10 +221,16 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 if (sub.Report is not null && part.Children.TryGetValue(sub.SubdocumentIndex, out var child))
                 {
                     if (!children.ContainsKey(sub.SubdocumentIndex))
-                        children.Add(sub.SubdocumentIndex, new(child.Scope, reportName, From(sub.Report, child)));
-                    var links = control == null ? null : NativeSubreportLink.Read(part, control, child, sub.Links);
-                    if (links != null) foreach (var link in links) linkTypes.Add(link.Type);
-                    display = display with { SubreportId = child.Scope, SubreportLinks = links };
+                        children.Add(sub.SubdocumentIndex, new(child.Scope, reportName, From(sub.Report, child, uniqueParameterIds)));
+                    var links = control == null ? null : NativeSubreportLink.Read(part, control, child, sub.Links, uniqueParameterIds);
+                    if (links != null)
+                    {
+                        linkTypes.UnionWith(links.Existing.Select(link => link.Type));
+                        linkParameterTypes.UnionWith(links.Available.Select(parameter => parameter.Type));
+                    }
+                    display = display with { SubreportId = child.Scope, LinkTable = links,
+                        SubreportLinks = links?.Existing.Count > 0 ? links.Existing : null,
+                        SubreportLinkParameters = links?.Available.Count > 0 ? links.Available : null };
                 }
                 else display = display with { Detail = "The embedded design is unavailable." };
             }
@@ -315,9 +328,10 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 .Select(rt => new LayoutRunningTotal(rt.Name.TrimStart('#'), rt.Function.ToString(), rt.SummarizedFieldName, rt.EvaluateOn.ToString(), rt.ResetOn.ToString())).ToArray(),
             GroupSelectionFormula = string.IsNullOrWhiteSpace(report.GroupSelectionFormula) ? null : report.GroupSelectionFormula,
             DatabaseFields = part.DatabaseFields.Sources,
-            SubreportLinkFields = linkTypes.Count == 0 ? null : part.DatabaseFields.Declared
-                .Where(f => linkTypes.Contains(f.NativeType!.Type)).OrderBy(f => f.Source, StringComparer.OrdinalIgnoreCase)
-                .Select(f => new SubreportLinkField(f.Source, f.NativeType!.Type)).ToArray(),
+            SubreportLinkFields = linkTypes.Count == 0 && linkParameterTypes.Count == 0 ? null : part.DatabaseFields.Declared
+                .Select(f => new SubreportLinkField(f.Source, f.NativeType!.Type))
+                .Where(f => linkTypes.Contains(f.Type) || linkParameterTypes.Contains(f.ParameterType))
+                .OrderBy(f => f.Source, StringComparer.OrdinalIgnoreCase).ToArray(),
             GroupFields = part.GroupInsertion?.Fields ?? [],
             GroupDateFields = part.GroupInsertion?.DateFields ?? [],
             GroupSumFields = part.GroupInsertion?.SumFields ?? [],

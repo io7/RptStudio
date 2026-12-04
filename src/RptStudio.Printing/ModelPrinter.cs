@@ -62,13 +62,24 @@ internal static class ModelPrinter
         // A subreport's group selection and top/bottom N run over the rows its own record selection keeps.
         if (subreportData.Count > 0)
         {
-            var definitions = RenderPrep.SubreportDefinitionsByCompanion(printModel);
-            foreach (var stem in subreportData.Keys.ToList())
-                if (definitions.TryGetValue(stem, out var sub) && subreportRdls.TryGetValue(stem, out var subRdl))
+            foreach (var (stem, placement) in PrintSubreportParameters.DataPlacements(printModel, mainRdl, subreportRdls, subreportData, companions))
+            {
+                var child = placement.Report!;
+                var supplied = placement.ParameterValueOverrides;
+                var childValues = overrides.Parameters;
+                System.Collections.IDictionary? staticValues = null;
+                if (supplied.Count > 0)
                 {
-                    var filteredSub = await PrintGroupSelection.FilterAsync(sub, subRdl, subreportData[stem], null, overrides.Parameters, reportDate);
-                    subreportData[stem] = await SelectionProbe.RankAsync(sub, subRdl, filteredSub, null);
+                    childValues = new(overrides.Parameters, StringComparer.OrdinalIgnoreCase);
+                    foreach (var pair in supplied) childValues[pair.Key] = pair.Value;
+                    // Linked parameters can vary for each parent row. Probe the child filter
+                    // once only when every parameter has an explicit value for this placement.
+                    if (child.Fields.OfType<ParameterField>().All(p => supplied.ContainsKey(p.Name)))
+                        staticValues = ParameterCoercion.Coerce(child, supplied).Values;
                 }
+                var filtered = await PrintGroupSelection.FilterAsync(child, subreportRdls[stem], subreportData[stem], staticValues, childValues, reportDate);
+                subreportData[stem] = await SelectionProbe.RankAsync(child, subreportRdls[stem], filtered, staticValues);
+            }
         }
 
         var printRdl = mainRdl;

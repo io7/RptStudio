@@ -67,7 +67,7 @@ function activate(context) {
         insertGroup: msg => ['Insert group', doc.insertGroup(msg.group, doc.epoch)],
         insertSummary: msg => ['Add group summary', doc.insertSummary(msg.summary, doc.epoch)],
         deleteControl: msg => ['Delete control', doc.deleteControl(msg.id, msg.scope ?? '', doc.epoch)],
-        setSubreportLink: msg => ['Change subreport link', doc.setSubreportLink(msg.link, doc.epoch)],
+        setSubreportLink: msg => [(msg.link.action ?? 'Change') + ' subreport link', doc.setSubreportLink(msg.link, doc.epoch)],
         setDrawingDestination: msg => ['Change drawing destination', doc.setDrawingDestination(msg.destination, doc.epoch)]
       };
       async function insertControl(control, epoch) {

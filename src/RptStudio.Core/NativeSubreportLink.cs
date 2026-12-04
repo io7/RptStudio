@@ -4,27 +4,46 @@ using static RptStudio.Core.NativeControlWriter;
 
 namespace RptStudio.Core;
 
-public sealed record SubreportLinkChange(string Id, string Parameter, string Source);
-public sealed record SubreportLinkField(string Source, byte Type);
+public sealed record SubreportLinkChange(string Id, string Parameter, string? Source, string Action = "Change");
+public sealed record SubreportLinkField(string Source, byte Type)
+{
+    public byte ParameterType => NativeSubreportLink.ParameterType(Type);
+}
+public sealed record SubreportLinkParameter(string Parameter, byte Type)
+{
+    internal int EngineId { get; init; }
+}
 public sealed record SubreportFieldLink(string Parameter, string Source, byte Type)
 {
+    public bool CanRemove { get; init; }
     internal int RecordIndex { get; init; }
 }
 
 internal static class NativeSubreportLink
 {
-    internal static IReadOnlyList<SubreportFieldLink>? Read(ReportDefinitionPart part, ControlRecord placement,
-        ReportDefinitionPart child, IReadOnlyDictionary<string, string> links)
+    internal sealed record Table(int Start, int End, IReadOnlyList<SubreportFieldLink> Existing, IReadOnlyList<SubreportLinkParameter> Available);
+
+    // Crystal stores an Int32 source field feeding a Number child parameter in the Boyum reports.
+    internal static byte ParameterType(byte fieldType) => fieldType == 4 ? (byte)6 : fieldType;
+
+    internal static Table? Read(ReportDefinitionPart part, ControlRecord placement, ReportDefinitionPart child,
+        IReadOnlyDictionary<string, string> links, HashSet<int> uniqueIds)
     {
-        if (links.Count == 0 || !part.WritableSections.ContainsKey(placement.Section)) return null;
+        if (!part.WritableSections.ContainsKey(placement.Section)) return null;
         var records = part.Records;
         int start = records.FindIndex(placement.Start + 1, placement.End - placement.Start - 1, r => r.Tag == 260);
         if (start < 0 || records[start] is not { Schema: 0x0700, Data.Length: 10 } manager ||
             manager.ParseChildren().FirstOrDefault() is not { Tag: 259, Schema: 0x0700, Data.Length: 2 } count) return null;
         int length = BinaryPrimitives.ReadUInt16BigEndian(count.Data);
         int end = start + length + 1;
-        if (length != links.Count || end >= placement.End || records[end] is not { Tag: 261, Data.Length: 0 }) return null;
-        var parameters = child.Records.Where(r => r.Tag == 122).Select(Parameter).OfType<(int Id, string Name)>().ToLookup(p => p.Id);
+        if (length != links.Count || end >= placement.End || records[end] is not { Tag: 261, Schema: 0x0700, Data.Length: 0 } ||
+            part.Payload[manager.StreamOffset] != 0xf9 || !manager.Data.AsSpan().SequenceEqual(Frame(259, count.Data))) return null;
+        var parameters = child.Records.Where(r => r.Tag == 122).Select(NativeLinkParameter.Read).OfType<NativeLinkParameter>().ToArray();
+        var byId = parameters.ToLookup(p => p.Id);
+        var scalarNames = child.ReportFields.Choices.Where(f => f.Kind == "Parameter").Select(f => f.Source).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var targets = parameters.GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() == 1)
+            .Select(g => g.First()).Where(p => p.ScalarType.HasValue && uniqueIds.Contains(p.Id) && scalarNames.Contains("?" + p.Name))
+            .ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase);
         var found = new List<SubreportFieldLink>();
         for (int i = start + 1; i < end; i++)
         {
@@ -41,21 +60,41 @@ internal static class NativeSubreportLink
             if (tail[0] != 0 || !(direct || filtered)) continue;
             var field = part.DatabaseFields.FindDeclared(name);
             if (field?.NativeType == null || field.Slot != BinaryPrimitives.ReadUInt16BigEndian(tail[1..])) continue;
-            var matches = parameters[BinaryPrimitives.ReadUInt16BigEndian(r.Data)].Take(2).ToArray();
+            var matches = byId[BinaryPrimitives.ReadUInt16BigEndian(r.Data)].Take(2).ToArray();
             if (matches.Length != 1 || !links.TryGetValue(matches[0].Name, out var parent) ||
                 !string.Equals(parent, name, StringComparison.OrdinalIgnoreCase)) continue;
-            found.Add(new(matches[0].Name, field.Source, field.NativeType.Type) { RecordIndex = i });
+            found.Add(new(matches[0].Name, field.Source, field.NativeType.Type) { RecordIndex = i,
+                CanRemove = direct && targets.TryGetValue(matches[0].Name, out var target) && target.ScalarType == ParameterType(field.NativeType.Type) });
         }
         var unique = found.GroupBy(link => link.Parameter, StringComparer.OrdinalIgnoreCase)
             .Where(group => group.Count() == 1).Select(group => group.First()).ToArray();
-        return unique.Length > 0 ? unique : null;
+        var fieldTypes = part.DatabaseFields.Declared.Select(f => ParameterType(f.NativeType!.Type)).ToHashSet();
+        var available = targets.Values.Where(p => length < ushort.MaxValue && !links.ContainsKey(p.Name) && fieldTypes.Contains(p.ScalarType!.Value))
+            .OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase).Select(p => new SubreportLinkParameter(p.Name, p.ScalarType!.Value) { EngineId = p.Id }).ToArray();
+        return unique.Length == 0 && available.Length == 0 ? null : new(start, end, unique, available);
     }
 
-    private static (int Id, string Name)? Parameter(TslvRecord record)
+    internal static byte[] Add(ReportDefinitionPart part, Table table, SubreportLinkParameter target, NativeDatabaseFields.Field field)
     {
-        if (record.ParseChildren().FirstOrDefault() is not { Tag: 113 } header ||
-            header.ReadMutf8String(0, out _) is not { Length: > 0 } name || record.Data.Length < header.Data.Length + 10) return null;
-        return (BinaryPrimitives.ReadUInt16BigEndian(record.Data.AsSpan(8 + header.Data.Length)), name.TrimStart('?'));
+        byte[] row = Frame(262, [..UInt16(target.EngineId), ..String(field.Source), 0, ..UInt16(field.Slot), ..UInt16(1)]);
+        return Resize(part, table, part.Records[table.End].StreamOffset, 0, row, 1);
+    }
+
+    internal static byte[] Remove(ReportDefinitionPart part, Table table, SubreportFieldLink link)
+    {
+        var record = part.Records[link.RecordIndex];
+        return Resize(part, table, record.StreamOffset, 8 + record.Data.Length, [], -1);
+    }
+
+    private static byte[] Resize(ReportDefinitionPart part, Table table, int offset, int remove, byte[] insert, int delta)
+    {
+        var manager = part.Records[table.Start];
+        int count = table.End - table.Start - 1 + delta;
+        var header = Frame(260, Frame(259, UInt16(count)));
+        int afterHeader = manager.StreamOffset + header.Length;
+        byte[] payload = [..part.Payload.AsSpan(0, manager.StreamOffset), ..header, ..part.Payload.AsSpan(afterHeader, offset - afterHeader),
+            ..insert, ..part.Payload.AsSpan(offset + remove)];
+        return ContentsCodec.Encode(payload, part.Envelope);
     }
 
     internal static byte[] Replace(ReportDefinitionPart part, SubreportFieldLink link, NativeDatabaseFields.Field field)

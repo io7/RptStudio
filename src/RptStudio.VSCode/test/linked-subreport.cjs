@@ -49,18 +49,21 @@ async function testLinkedSubreport({page, openFile, closeFile, saveFile, history
   assert.doesNotMatch(text, /Orphan/);
   assert.deepEqual([...text.matchAll(/^[ \t]*(\d+)[ \t]*\r?$/gm)].map(m => m[1]), ['2','1','0','0']);
 
-  const pdf = path.join(path.dirname(file), 'Linked placements.pdf');
-  await preview.getByRole('button', {name:'Save PDF…'}).click();
-  const destination = page.locator('.quick-input-widget:visible input').first();
-  await until(async () => path.basename(await destination.inputValue()) === path.basename(pdf), 'Missing PDF filename');
-  await destination.fill(pdf);
-  await destination.press('Enter');
-  await until(async () => (await fs.stat(pdf)).size > 1000, 'The linked orders were not exported');
-  assert.equal((await run('print-page', await fs.readFile(pdf), 1)).text, text);
+  async function exportPage(dialog, expectedText, filename) {
+    const pdf = path.join(path.dirname(file), filename);
+    await dialog.getByRole('button', {name:'Save PDF…'}).click();
+    const destination = page.locator('.quick-input-widget:visible input').first();
+    await until(async () => path.basename(await destination.inputValue()) === 'Linked placements.pdf', 'Missing PDF filename');
+    await destination.fill(pdf);
+    await destination.press('Enter');
+    await until(async () => (await fs.stat(pdf)).size > 1000, 'Missing export '+filename);
+    assert.equal((await run('print-page', await fs.readFile(pdf), 1)).text, expectedText);
+  }
+  await exportPage(preview, text, 'Linked placements.pdf');
   await preview.getByRole('button', {name:'Return to design'}).press('Enter');
 
   const name = 'CReport_Models_Customer.CustomerName', city = 'CReport_Models_Customer.CustomerCity';
-  const parentField = () => view.getByRole('group', {name:'Change subreport link'}).getByLabel('Parent field');
+  const parentField = () => view.getByRole('group', {name:'Subreport links'}).getByLabel('Parent field');
   const apply = () => view.getByRole('button', {name:'Apply link',exact:true});
   async function expectSource(expected) {
     await select('Subreport', 'ByName');
@@ -83,28 +86,82 @@ async function testLinkedSubreport({page, openFile, closeFile, saveFile, history
   await expectSource(city);
   await select('Subreport','ByCity');
   assert.equal(await parentField().inputValue(), city);
-  await view.getByRole('button', {name:'Print preview',exact:true}).click();
-  const updatedPreview = view.getByRole('dialog', {name:'Print preview'});
-  const jsonData = updatedPreview.getByLabel('JSON preview data');
-  if (!await jsonData.isVisible()) await updatedPreview.getByText('Preview data',{exact:true}).click();
-  await jsonData.fill(await fs.readFile(input, 'utf8'));
-  await updatedPreview.getByRole('button', {name:'Apply data'}).click();
-  const updatedPage = updatedPreview.locator('.print-text pre');
-  await until(async () => (await updatedPage.textContent()).includes('LineAlt'), 'The changed link did not print its child rows');
-  const updatedText = await updatedPage.textContent();
-  assert.deepEqual([...updatedText.matchAll(/^[ \t]*(\d+)[ \t]*\r?$/gm)].map(m => m[1]), ['1','1','0','0']);
+  async function startPreview() {
+    await view.getByRole('button', {name:'Print preview',exact:true}).click();
+    const dialog = view.getByRole('dialog', {name:'Print preview'});
+    await until(async () => (await dialog.locator('.print-position').textContent()) === 'Page 1 of 1', 'Missing initial preview');
+    if (!await dialog.getByLabel('JSON preview data').isVisible())
+      await dialog.getByText('Preview data',{exact:true}).click();
+    return dialog;
+  }
+  async function applyRows(dialog, json) {
+    await dialog.getByLabel('JSON preview data').fill(json);
+    await dialog.getByRole('button', {name:'Apply data'}).click();
+  }
+  async function expectCounts(dialog, expected) {
+    const output = dialog.locator('.print-text pre');
+    await until(async () => {
+      const matches = [...(await output.textContent()).matchAll(/^[ \t]*(\d+)[ \t]*\r?$/gm)];
+      return matches.map(m => m[1]).join(',') === expected;
+    }, 'The printed counts did not become '+expected);
+    return output.textContent();
+  }
+  const rows = await fs.readFile(input, 'utf8');
+  const updatedPreview = await startPreview();
+  await applyRows(updatedPreview, rows);
+  const updatedText = await expectCounts(updatedPreview, '1,1,0,0');
   assert.equal(updatedText.match(/LineAlt/g)?.length, 2);
   assert.doesNotMatch(updatedText, /LineOne|LineTwo|Orphan/);
-  const updatedPdf = path.join(path.dirname(file), 'Changed link.pdf');
-  await updatedPreview.getByRole('button', {name:'Save PDF…'}).click();
-  await until(async () => path.basename(await destination.inputValue()) === path.basename(pdf), 'Missing second PDF filename');
-  await destination.fill(updatedPdf);
-  await destination.press('Enter');
-  await until(async () => (await fs.stat(updatedPdf)).size > 1000, 'The changed link PDF was not exported');
-  assert.equal((await run('print-page', await fs.readFile(updatedPdf), 1)).text, updatedText);
+  await exportPage(updatedPreview, updatedText, 'Changed link.pdf');
   await updatedPreview.getByRole('button', {name:'Return to design'}).press('Enter');
+
+  const add = () => view.getByRole('button', {name:'Add link',exact:true});
+  async function expectUnlinked() {
+    await select('Subreport', 'ByName');
+    await until(async () => await add().isVisible() && await add().isDisabled() && await parentField().inputValue() === '',
+      'Missing unlinked child parameter');
+    assert.equal(await view.getByLabel('Child parameter', {exact:true}).locator('option:checked').textContent(), 'Child key (unlinked)');
+    assert.equal(await view.getByRole('button', {name:'Remove link',exact:true}).isVisible(), false);
+  }
+  await expectSource(city);
+  await view.getByRole('button', {name:'Remove link',exact:true}).click();
+  await expectUnlinked();
+  await history('Undo');
+  await expectSource(city);
+  await history('Redo');
+  await expectUnlinked();
+  await saveFile(file);
   await closeFile(file);
-  console.log('Verified both placements of one saved subreport, changed one parent field with undo/redo, reopened it and compared both exported PDFs in VS Code.');
+  view = await openFile(file);
+  await expectUnlinked();
+  const unlinkedPreview = await startPreview();
+  const previousText = await unlinkedPreview.locator('.print-text pre').textContent();
+  await applyRows(unlinkedPreview, rows);
+  await until(async () => (await unlinkedPreview.locator('.print-message').textContent()).includes("needs 'Child key'"), 'Missing child parameter diagnostic');
+  assert.equal(await unlinkedPreview.locator('.print-text pre').textContent(), previousText);
+  await applyRows(unlinkedPreview, JSON.stringify({...JSON.parse(rows),subreportParameters:{ByName:{'Child key':'ParentA'}}}));
+  const supplied = await expectCounts(unlinkedPreview, '2,1,2,0');
+  assert.doesNotMatch(supplied, /Orphan/);
+  await exportPage(unlinkedPreview, supplied, 'Child parameter.pdf');
+  await unlinkedPreview.getByRole('button', {name:'Return to design'}).press('Enter');
+
+  await expectUnlinked();
+  await parentField().selectOption(name);
+  await add().click();
+  await expectSource(name);
+  await saveFile(file);
+  await closeFile(file);
+  view = await openFile(file);
+  await expectSource(name);
+  await select('Subreport','ByCity');
+  assert.equal(await parentField().inputValue(), city);
+  const restored = await startPreview();
+  await applyRows(restored, rows);
+  assert.equal(await expectCounts(restored, '2,1,0,0'), text);
+  await exportPage(restored, text, 'Restored link.pdf');
+  await restored.getByRole('button', {name:'Return to design'}).press('Enter');
+  await closeFile(file);
+  console.log('Installed VS Code changed, removed and added a placement link, reopened each state and verified four exported PDFs including a scoped child parameter.');
 }
 
 module.exports = {testLinkedSubreport};
