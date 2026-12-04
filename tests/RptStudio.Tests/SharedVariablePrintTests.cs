@@ -54,6 +54,67 @@ public sealed class SharedVariablePrintTests
     }
 
     [Fact]
+    public async Task PrintGlobalsAreLocalToEachLinkedReportAndSharedValuesCrossReports()
+    {
+        var report = Change(Report(), "", "SharedInit", "Crystal", "Number",
+            "WhilePrintingRecords; NumberVar ledger := 500; Shared NumberVar acc := 0; ledger");
+        report = Change(report, "/1", "SharedAccumulate", "Basic", "Number",
+            "WhilePrintingRecords\nGlobal ledger As Number\nShared acc As Number\nledger = ledger + {invoice.amount_gross}\nacc = acc + {invoice.amount_gross}\nFormula = ledger");
+        report = Change(report, "", "SharedRead", "Basic", "Number",
+            "WhilePrintingRecords\nGlobal LEDGER As Number\nShared acc As Number\nFormula = LEDGER + acc");
+        var repeated = Data();
+        var rows = repeated["rows"]!.AsArray();
+        rows.Insert(1, rows[0]!.DeepClone());
+        var texts = await Task.WhenAll(Print(report, Data()), Print(report, repeated));
+        foreach (var text in texts)
+        {
+            Assert.Contains("11 17.00 17.00", text);
+            Assert.Contains("12 29.00 46.00", text);
+            Assert.Contains("21 41.00 41.00", text);
+        }
+        Assert.Contains("587.00", texts[0]);
+        Assert.Equal(2, Regex.Matches(texts[1], @"11 17\.00 17\.00").Count);
+        Assert.Contains("633.00", texts[1]);
+    }
+
+    [Fact]
+    public async Task TwoPlacedFormulasUseTheSameGlobalInAStandaloneReport()
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicHello", "Crystal", "String",
+            "WhilePrintingRecords; NumberVar visits; visits := visits + 1; \"Visit \" & ToText(visits, 0)");
+        report = Change(report, "", "BasicTierLabel", "Basic", "String",
+            "WhilePrintingRecords\nGlobal VISITS As Number\nFormula = \"Read \" & ToText(VISITS, 0)");
+        var rows = new JsonObject { ["rows"] = Data()["rows"]!.DeepClone() };
+        var text = await Print(report, rows);
+        Assert.Contains("Visit 1", text);
+        Assert.Contains("Read 1", text);
+        Assert.Contains("Visit 2", text);
+        Assert.Contains("Read 2", text);
+    }
+
+    [Fact]
+    public async Task FormatEditorReadsTheCurrentLinkedReportsGlobal()
+    {
+        var report = Change(Report(), "/1", "SharedAccumulate", "Crystal", "Number",
+            "WhilePrintingRecords; NumberVar ledger; Shared NumberVar acc; ledger := ledger + {invoice.amount_gross}; acc := acc + ledger; ledger");
+        var doc = ReportDocument.Open(report);
+        var child = doc.Layout.Subreports.Single();
+        var amount = child.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "SubRunningAcc");
+        var target = new FormatTarget(child.Id, amount.FormatIndex!.Value);
+        var saved = doc.SetObjectFormat(new(target, [
+            new("FontSize", Formula:"WhilePrintingRecords\nGlobal LEDGER As Number\nIf LEDGER > 45 And CurrentFieldValue > 45 Then\nFormula = 20\nElse\nFormula = 9\nEnd If", Syntax:"Basic")]));
+        var result = await PrintedReport.RenderAsync(saved, JsonSerializer.SerializeToElement(Data()));
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        var words = pdf.GetPages().SelectMany(p => p.GetWords()).ToArray();
+        var small = words.Where(w => w.Text == "41.00").Max(w => w.Letters[0].PointSize);
+        var large = Assert.Single(words, w => w.Text == "46.00").Letters[0].PointSize;
+        Assert.True(large > small * 1.8);
+        Assert.Contains(words, w => w.Text == "104.00");
+    }
+
+    [Fact]
     public async Task FormatEditorUsesThePlacedSharedValueForSizeAndSuppress()
     {
         var doc = ReportDocument.Open(Report());

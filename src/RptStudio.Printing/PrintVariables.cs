@@ -11,45 +11,50 @@ using RptStudio.Core;
 namespace RptStudio.Printing;
 
 // Collect the placements that survived pagination, including each linked subreport instance.
-// Their value and conditional formatting share a single variable store for this print job.
-internal sealed class PrintSharedVariables
+// Shared variables span the print job. Globals belong to one main report or linked child invocation.
+internal sealed class PrintVariables
 {
     private sealed record Scope(string Stem, ReportDefinition Definition, ReportLayout Layout);
     private sealed record Formula(Scope Scope, string Name, ReportFormula Source, FormulaEngine.Check Check,
         PrintConditionalFormats.ConditionalCell? Cell = null, PrintConditionalFormats.PrintCondition? Condition = null);
-    private sealed record Placement(int[] Scripts, Input[] Inputs);
+    private sealed record VariableKey(string? Report, string Name);
+    private sealed record Placement(int[] Scripts, Input[] Inputs, bool ChildGlobals);
+    private static IEnumerable<VariableKey> Variables(Formula formula) => formula.Check.Variables.Select(v =>
+        new VariableKey(v.Scope == 0 ? null : formula.Scope.Stem, v.Name.ToUpperInvariant()));
+
+    internal static bool MayDeclareVariable(string source) => source.Contains("var", StringComparison.OrdinalIgnoreCase) ||
+        source.Contains("global", StringComparison.OrdinalIgnoreCase) || source.Contains("shared", StringComparison.OrdinalIgnoreCase);
     private sealed record Input(string Name, string Expression, string Type);
-    private readonly string prefix = "RptShared" + Guid.NewGuid().ToString("N") + "|";
+    private readonly string prefix = "RptVariable" + Guid.NewGuid().ToString("N") + "|";
     private readonly List<FormulaEngine.PrintScript> scripts = [];
     private readonly List<IReadOnlyDictionary<string, ReportFormula>> libraries = [];
     private readonly List<Placement> placements = [];
 
-    internal static PrintSharedVariables? Mark(ReportDefinition report, ReportLayout? layout, ref string main,
+    internal static PrintVariables? Mark(ReportDefinition report, ReportLayout? layout, ref string main,
         Dictionary<string, string>? children, PrintConditionalFormats.Plan? formats, List<string> warnings)
     {
-        if (layout == null || children is not { Count: > 0 } && formats?.Cells.Count is not > 0 && formats?.Images.Count is not > 0) return null;
+        if (layout == null) return null;
         var candidates = new List<Formula>();
         Collect(new("Report", report, layout));
-        var shared = candidates.SelectMany(f => f.Check.Variables.Where(v => v.Scope == 0).Select(v => (v.Name, Formula: f)))
-            .GroupBy(v => v.Name, StringComparer.OrdinalIgnoreCase).Where(g => g.Any(v => v.Formula.Condition != null) ||
-                g.Select(v => v.Formula.Scope.Stem).Distinct().Skip(1).Any())
-            .Select(g => g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        if (shared.Count == 0) return null;
+        var users = candidates.SelectMany(f => Variables(f).Select(variable => (variable, formula: f)))
+            .ToLookup(pair => pair.variable, pair => pair.formula);
+        var active = users.Where(group => group.Any(f => f.Condition != null) ||
+            (group.Key.Report == null ? group.Select(f => f.Scope.Stem).Distinct().Skip(1).Any() :
+                group.Any(f => f.Check.Balance == null && f.Check.Identifiers.Contains("whileprintingrecords"))))
+            .Select(group => group.Key).ToHashSet();
+        if (active.Count == 0) return null;
 
-        // Include a helper variable used by a participating formula, even when its own
-        // initializer and other readers are all in the same report.
-        var users = candidates.SelectMany(f => f.Check.Variables.Where(v => v.Scope == 0).Select(v => (v.Name, Formula: f)))
-            .ToLookup(v => v.Name, v => v.Formula, StringComparer.OrdinalIgnoreCase);
-        var pending = new Queue<string>(shared);
-        while (pending.TryDequeue(out string? name))
-            foreach (var variable in users[name].SelectMany(f => f.Check.Variables).Where(v => v.Scope == 0))
-                if (shared.Add(variable.Name)) pending.Enqueue(variable.Name);
+        // Pull in other writers and readers of each participating formula's helper variables.
+        var pending = new Queue<VariableKey>(active);
+        while (pending.TryDequeue(out var key))
+            foreach (var variable in users[key].SelectMany(Variables))
+                if (active.Add(variable)) pending.Enqueue(variable);
 
-        var plan = new PrintSharedVariables();
+        var plan = new PrintVariables();
         var changed = new Dictionary<string, string>();
         try
         {
-            foreach (var group in candidates.Where(f => f.Check.Variables.Any(v => v.Scope == 0 && shared.Contains(v.Name))).GroupBy(f => f.Scope))
+            foreach (var group in candidates.Where(f => Variables(f).Any(active.Contains)).GroupBy(f => f.Scope))
             {
                 var scope = group.Key;
                 var doc = XDocument.Parse(scope.Stem == "Report" ? main : children![scope.Stem], LoadOptions.PreserveWhitespace);
@@ -61,7 +66,7 @@ internal sealed class PrintSharedVariables
         }
         catch (NotSupportedException ex)
         {
-            warnings.Add("Shared print variables: " + ex.Message);
+            warnings.Add("Print variables: " + ex.Message);
             return null;
         }
         foreach (var (stem, text) in changed)
@@ -73,7 +78,7 @@ internal sealed class PrintSharedVariables
             var placed = scope.Definition.Sections.SelectMany(s => s.Objects).ToArray();
             var fields = placed.OfType<FieldObject>().Select(o => o.FieldName).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var formulas = scope.Layout.Formulas.Where(f => fields.Contains("@" + f.Key.TrimStart('@')) &&
-                f.Value.Text.Contains("shared", StringComparison.OrdinalIgnoreCase)).ToArray();
+                MayDeclareVariable(f.Value.Text)).ToArray();
             var checks = FormulaEngine.CheckFormulas(formulas.Select(f => f.Value).ToArray(), functions: scope.Layout.Functions);
             for (int i = 0; i < formulas.Length; i++) candidates.Add(new(scope, formulas[i].Key, formulas[i].Value, checks[i]));
             foreach (var site in (formats?.Cells.GetValueOrDefault(scope.Stem) ?? []).Concat(formats?.Images.GetValueOrDefault(scope.Layout) ?? []))
@@ -113,7 +118,7 @@ internal sealed class PrintSharedVariables
                 string source = "@" + name.TrimStart('@');
                 if (formula.Scope.Definition.Sections.SelectMany(s => s.Objects).OfType<FieldObject>()
                     .Count(o => o.FieldName.Equals(source, StringComparison.OrdinalIgnoreCase)) != 1)
-                    throw new NotSupportedException($"@{name}: the same shared formula has multiple placements in this report.");
+                    throw new NotSupportedException($"@{name}: the same print formula has multiple placements in this report.");
                 var value = FormulaTranspiler.ToRdlExpression(new FormulaField { FormulaText = "{" + source + "}" });
                 return cells.Where(b => string.Equals(b.Element(ns + "Value")?.Value, value, StringComparison.OrdinalIgnoreCase) ||
                     sites.Any(site => site.Name == (string?)b.Attribute("Name") && string.Equals(site.OriginalValue, value, StringComparison.OrdinalIgnoreCase)));
@@ -130,8 +135,8 @@ internal sealed class PrintSharedVariables
             foreach (var formula in ordered)
             {
                 if (formula.Check.Error != null) throw new NotSupportedException($"@{formula.Name}: {formula.Check.Error}");
-                if (formula.Check.Variables.Any(v => v.Scope != 0) || formula.Check.References.Any(r => r.Summary != null))
-                    throw new NotSupportedException($"@{formula.Name}: this combination of shared variables, globals or summaries requires another evaluation phase.");
+                if (formula.Check.References.Any(r => r.Summary != null) || formula.Check.Identifiers.Any(id => id is "whilereadingrecords" or "beforereadingrecords"))
+                    throw new NotSupportedException($"@{formula.Name}: this script needs a record or summary evaluation phase before printing.");
                 string? current = formula.Check.Identifiers.Contains("currentfieldvalue", StringComparer.OrdinalIgnoreCase) ? formula.Condition?.Field : null;
                 var names = formula.Check.References.Select(r => r.Name);
                 if (current != null && ordered[0].Condition != null) names = names.Append(current);
@@ -142,8 +147,14 @@ internal sealed class PrintSharedVariables
             }
             var inputs = bindings.Values.ToArray();
             int id = placements.Count;
-            placements.Add(new(ids.ToArray(), inputs));
+            bool childGlobals = ordered.Any(f => f.Scope.Stem != "Report" && f.Check.Variables.Any(v => v.Scope == 1));
+            placements.Add(new(ids.ToArray(), inputs, childGlobals));
             string tag = $"=\"{prefix}{id.ToString(CultureInfo.InvariantCulture)}|\"";
+            if (childGlobals)
+            {
+                string sentinel = RdlConverter.RowSentinelDataSetName;
+                tag += $" & CStr(First(Fields!{sentinel}.Value, \"{sentinel}\")) & \"|\"";
+            }
             foreach (var input in inputs)
             {
                 string expr = input.Expression;
@@ -187,10 +198,18 @@ internal sealed class PrintSharedVariables
                     var tag = cell.Tooltip.AsSpan(prefix.Length);
                     int separator = tag.IndexOf('|');
                     if (separator < 0 || !int.TryParse(tag[..separator], NumberStyles.None, CultureInfo.InvariantCulture, out int id) || (uint)id >= (uint)placements.Count)
-                        throw new FormatException("The renderer could not identify a shared formula placement.");
+                        throw new FormatException("The renderer could not identify a print formula placement.");
                     tag = tag[(separator + 1)..];
                     var values = new Dictionary<string, object?>();
                     var site = placements[id];
+                    int instance = 0;
+                    if (site.ChildGlobals)
+                    {
+                        int end = tag.IndexOf('|');
+                        if (end < 0 || !int.TryParse(tag[..end], NumberStyles.None, CultureInfo.InvariantCulture, out instance) || instance < 1)
+                            throw new FormatException("The renderer could not identify this subreport instance.");
+                        tag = tag[(end + 1)..];
+                    }
                     foreach (var input in site.Inputs)
                     {
                         int colon = tag.IndexOf(':');
@@ -200,11 +219,11 @@ internal sealed class PrintSharedVariables
                         values.Add(input.Name, length < 0 ? null : Scalar(tag[..length].ToString(), input.Type));
                         if (length >= 0) tag = tag[length..];
                     }
-                    if (!tag.IsEmpty) throw new FormatException("The renderer returned unexpected shared formula inputs.");
+                    if (!tag.IsEmpty) throw new FormatException("The renderer returned unexpected print formula inputs.");
                     cellsToFormat.Add((cell, events.Count, site));
                     bool hasValue = scripts[site.Scripts[0]].Property == null;
                     foreach (int script in site.Scripts)
-                        events.Add(new(script, values, hasValue && scripts[script].Current != null));
+                        events.Add(new(script, instance, values, hasValue && scripts[script].Current != null));
                 }
             }
             if (events.Count == 0) return;
@@ -225,7 +244,7 @@ internal sealed class PrintSharedVariables
         }
         catch (Exception ex) when (ex is ArgumentException or FormatException or InvalidDataException or OverflowException)
         {
-            warnings.Add("Shared print variables: " + ex.Message);
+            warnings.Add("Print variables: " + ex.Message);
         }
         finally
         {
@@ -243,7 +262,7 @@ internal sealed class PrintSharedVariables
         "Boolean" => bool.Parse(value),
         "DateTime" => new { date = value.Replace('T', ' ') },
         "String" => value,
-        _ => throw new FormatException($"Unsupported shared formula input type {type}.")
+        _ => throw new FormatException($"Unsupported print formula input type {type}.")
     };
 
     private static string Format(JsonElement value, PageText cell)
@@ -259,7 +278,7 @@ internal sealed class PrintSharedVariables
             JsonValueKind.True => bool.TrueString,
             JsonValueKind.False => bool.FalseString,
             JsonValueKind.Null => "",
-            _ => throw new FormatException("The placed shared formula must return a scalar value.")
+            _ => throw new FormatException("The placed print formula must return a scalar value.")
         };
     }
 }

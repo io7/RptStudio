@@ -37,12 +37,12 @@ internal static class PrintConditionalFormats
             internal int MaxLines { get; set; }
             internal List<PrintCondition> Conditions { get; } = [];
         }
-        private readonly Dictionary<ReportObject, List<PrintCondition>> shared = [];
+        private readonly Dictionary<ReportObject, List<PrintCondition>> printConditions = [];
         internal Dictionary<string, List<ConditionalCell>> Cells { get; } = [];
 
         internal Dictionary<ReportLayout, List<ConditionalCell>> Images { get; } = new(ReferenceEqualityComparer.Instance);
 
-        internal void AddShared(ReportLayout layout, ReportObject obj, PrintCondition condition)
+        internal void AddPrintCondition(ReportLayout layout, ReportObject obj, PrintCondition condition)
         {
             if (obj is ImageObject)
             {
@@ -52,15 +52,15 @@ internal static class PrintConditionalFormats
             }
             else
             {
-                if (!shared.TryGetValue(obj, out var rules)) shared.Add(obj, rules = []);
+                if (!printConditions.TryGetValue(obj, out var rules)) printConditions.Add(obj, rules = []);
                 rules.Add(condition);
             }
             if (condition.Property == "Suppress") { obj.SuppressFormula = null; obj.SuppressOverride = null; }
         }
 
-        internal void MarkShared()
+        internal void MarkPrintConditions()
         {
-            foreach (var (obj, rules) in shared)
+            foreach (var (obj, rules) in printConditions)
                 Target(obj).Conditions.AddRange(rules);
         }
 
@@ -177,7 +177,7 @@ internal static class PrintConditionalFormats
         long remaining = PrintData.AvailableCells(data);
         foreach (var (definition, scope) in PrintData.Scopes(report, layout, data))
             Bind(definition, scope.Layout, scope.Tables, data.Parameters, originals, reportDate, plan, Reserve);
-        plan.MarkShared();
+        plan.MarkPrintConditions();
         return plan.StyleTokens.Count > 0 || plan.Images.Count > 0 ? plan : null;
 
         void Reserve(long cells)
@@ -224,19 +224,19 @@ internal static class PrintConditionalFormats
                 }
             }
         }
-        // A Shared variable acquires its value in the selected parent/child print order.
+        // A printed field's condition sees the report or shared variables at that placement.
         // A database-row pass cannot see the child instances or the preceding printed fields.
         var possible = objectTargets.Where(t => (t.Obj is FieldObject or TextObject ||
-            t.Obj is ImageObject && t.Rule.Property == "Suppress") && t.Rule.Formula.Contains("shared", StringComparison.OrdinalIgnoreCase)).ToArray();
+            t.Obj is ImageObject && t.Rule.Property == "Suppress") && PrintVariables.MayDeclareVariable(t.Rule.Formula)).ToArray();
         var byKey = rules.ToDictionary(r => r.Id);
         var checks = FormulaEngine.CheckFormulas(possible.Select(t => byKey[t.Key].Formula).ToArray(), functions: layout.Functions);
         var deferred = new HashSet<string>();
         for (int i = 0; i < possible.Length; i++)
         {
-            if (!checks[i].Variables.Any(v => v.Scope == 0)) continue;
+            if (checks[i].Variables.Count == 0) continue;
             var (obj, rule, key) = possible[i];
             var script = byKey[key];
-            plan.AddShared(layout, obj, new(rule.Property, script.Formula, checks[i], script.Current));
+            plan.AddPrintCondition(layout, obj, new(rule.Property, script.Formula, checks[i], script.Current));
             deferred.Add(key);
         }
         rules.RemoveAll(r => deferred.Contains(r.Id));

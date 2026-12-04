@@ -48,6 +48,7 @@ struct PrintScript {
 #[derive(Deserialize)]
 struct PrintEvent {
     script: usize,
+    instance: usize,
     values: BTreeMap<String, Json>,
     #[serde(default, rename = "usePlacedValue")]
     use_placed_value: bool,
@@ -80,6 +81,7 @@ struct Request {
 
 struct Row<'a> {
     shared: Option<&'a RefCell<HashMap<String, Value>>>,
+    globals: Option<&'a RefCell<HashMap<String, Value>>>,
     values: HashMap<(RefKind, String), Value>,
     definitions: &'a HashMap<String, &'a Formula>,
     functions: &'a HashMap<String, Formula>,
@@ -92,34 +94,34 @@ struct Row<'a> {
 }
 
 impl Row<'_> {
-    fn check_scope(&self, scope: VarScope, name: &str) {
-        if scope != VarScope::Local {
+    fn variables(&self, scope: VarScope, name: &str) -> Option<&RefCell<HashMap<String, Value>>> {
+        let store = match scope {
+            VarScope::Local => return None,
+            VarScope::Shared => self.shared,
+            VarScope::Global => self.globals,
+        };
+        if store.is_none() {
             self.error.borrow_mut().get_or_insert_with(|| {
                 format!("{scope:?} variable '{name}' needs the report's evaluation order.")
             });
         }
+        store
     }
 }
 
 impl EvalContext for Row<'_> {
     fn var_get(&self, scope: VarScope, name: &str) -> Option<Value> {
-        if scope == VarScope::Shared
-            && let Some(store) = self.shared
-        {
-            return store.borrow().get(&name.to_lowercase()).cloned();
-        }
-        self.check_scope(scope, name);
-        None
+        self.variables(scope, name)?
+            .borrow()
+            .get(&name.to_lowercase())
+            .cloned()
     }
 
     fn var_set(&self, scope: VarScope, name: &str, value: Value) -> bool {
-        if scope == VarScope::Shared
-            && let Some(store) = self.shared
-        {
+        if let Some(store) = self.variables(scope, name) {
             store.borrow_mut().insert(name.to_lowercase(), value);
             return true;
         }
-        self.check_scope(scope, name);
         false
     }
 
@@ -276,10 +278,10 @@ fn print_result(value: Value) -> Result<Json, String> {
             d.year, d.month, d.day, t.hour, t.minute, t.second
         ),
         Value::Array(_) | Value::Bytes(_) | Value::Range { .. } => {
-            return Err("A placed shared formula must return a scalar value.".into());
+            return Err("A placed print formula must return a scalar value.".into());
         }
         Value::Number(n) | Value::Currency(n) if !n.is_finite() => {
-            return Err("The shared formula produced a non-finite number.".into());
+            return Err("The print formula produced a non-finite number.".into());
         }
         _ => return Ok(result(value)),
     };
@@ -573,6 +575,7 @@ fn preview(input: &[u8]) -> Result<Json, String> {
         // The PDF renderer supplies only the events that actually printed, across all
         // linked subreport instances. A new request owns a new shared variable store.
         let shared = RefCell::new(HashMap::new());
+        let mut report_globals = HashMap::new();
         let libraries: Vec<HashMap<_, _>> = request
             .print_functions
             .into_iter()
@@ -605,6 +608,11 @@ fn preview(input: &[u8]) -> Result<Json, String> {
             let row = Row {
                 values,
                 shared: Some(&shared),
+                globals: Some(
+                    report_globals
+                        .entry((script.scope, event.instance))
+                        .or_default(),
+                ),
                 definitions: &definitions,
                 functions: library,
                 parameters: &parameters,
@@ -639,6 +647,7 @@ fn preview(input: &[u8]) -> Result<Json, String> {
         let mut row = Row {
             values: row_values(record)?,
             shared: None,
+            globals: None,
             definitions: &definitions,
             functions: &functions,
             parameters: &parameters,
