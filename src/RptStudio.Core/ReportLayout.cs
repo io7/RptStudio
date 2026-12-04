@@ -10,6 +10,7 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     bool Underline, string? Color, string? Background, string Alignment)
 {
     public string Id { get; init; } = "";
+    public int? FormatIndex { get; init; }
     public string? GridId { get; init; }
     public bool CanSetBounds { get; init; }
     public bool CanSetDestination { get; init; }
@@ -363,7 +364,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
         new(c?.Name ?? name, c?.Kind ?? kind, text, c?.Label is { } run && run.Text == text,
             bounds, f.FontName, f.FontSize, f.Bold, f.Italic, f.Underline, f.ForeColor, f.BackColor, f.HAlign.ToString())
         {
-            Id = c?.Id ?? "", GridId = c?.GridId, Binding = c?.Reference, Font = c?.UniformFont, Endpoint = c?.Endpoint, DrawingStyle = c?.Drawing?.Original,
+            Id = c?.Id ?? "", FormatIndex = c?.FormatIndex, GridId = c?.GridId, Binding = c?.Reference, Font = c?.UniformFont, Endpoint = c?.Endpoint, DrawingStyle = c?.Drawing?.Original,
             WholePointFont = c?.Fonts.Any(font => !font.HasTwips) == true,
             CanSetBounds = c is { HasWritableGeometry: true, GridId: null } && c.Kind != "Cross-tab",
             CanDelete = c is { GridId: null } && part.WritableSections.ContainsKey(c.Section) &&

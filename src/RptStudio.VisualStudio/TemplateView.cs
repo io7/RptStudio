@@ -54,7 +54,9 @@ internal sealed partial class TemplateView : UserControl
         Func<string, string, Task<string>> checkFormat, Action<TemplateInsertion> insertControl, Action<TemplateNewGroup> insertGroup,
         Action<TemplateGroupSummary> insertSummary, Action<string> deleteControl, Action<TemplateDestination> setDestination,
         Action<TemplateSubreportLinkChange> setSubreportLink, Action<TemplatePictureBinding> setPictureBinding,
-        Func<TemplateScript, Task<string>> checkScript, Func<TemplateScript, bool> applyScript, RenderPreview print, Func<string> reportPath)
+        Func<TemplateScript, Task<string>> checkScript, Func<TemplateScript, bool> applyScript,
+        Func<TemplateFormatTarget, Task<TemplatePropertySheet>> inspectFormat, Func<TemplateObjectFormat, Task<string>> validateObjectFormat,
+        Func<TemplateObjectFormat, bool> setObjectFormat, RenderPreview print, Func<string> reportPath)
     {
         this.previewGrid = previewGrid;
         this.previewRow = previewRow;
@@ -69,6 +71,9 @@ internal sealed partial class TemplateView : UserControl
         this.setDestination = setDestination;
         this.setSubreportLink = setSubreportLink;
         this.setPictureBinding = setPictureBinding;
+        this.inspectFormat = inspectFormat;
+        this.validateObjectFormat = validateObjectFormat;
+        this.setObjectFormat = setObjectFormat;
         ThemedDialogStyleLoader.SetUseDefaultThemedDialogStyles(this, true);
         SetResourceReference(BackgroundProperty, EnvironmentColors.ToolWindowBackgroundBrushKey);
         SetResourceReference(ForegroundProperty, EnvironmentColors.ToolWindowTextBrushKey);
@@ -370,6 +375,18 @@ internal sealed partial class TemplateView : UserControl
             if (font.Underline) decorations.Add(TextDecorations.Underline);
             if (font.Strikeout) decorations.Add(TextDecorations.Strikethrough);
             text.TextDecorations = decorations;
+        }
+        string? FormatValue(string key) => row?.Styles != null && row.Styles.TryGetValue(key, out var v) ? v : null;
+        if (double.TryParse(FormatValue("FontSize"), NumberStyles.Float, CultureInfo.InvariantCulture, out double points)) text.FontSize=points*96d/72;
+        if (FormatValue("FontName") is string familyName && InstalledFonts.TryGetValue(familyName,out var rowFace)) text.FontFamily=rowFace;
+        if (FormatValue("Alignment") is string alignment && Enum.TryParse<TextAlignment>(alignment,out var a)) text.TextAlignment=a;
+        if (FormatValue("VerticalAlignment") is string vertical) text.VerticalAlignment=vertical=="Bottom" ? VerticalAlignment.Bottom : vertical=="Middle" ? VerticalAlignment.Center : VerticalAlignment.Top;
+        if (FormatValue("Underline") != null || FormatValue("Strikeout") != null)
+        {
+            var lines=new TextDecorationCollection();
+            if (FormatValue("Underline") is string u ? u=="true" : font?.Underline??obj.Underline) lines.Add(TextDecorations.Underline);
+            if (FormatValue("Strikeout") is string st ? st=="true" : font?.Strikeout==true) lines.Add(TextDecorations.Strikethrough);
+            text.TextDecorations=lines;
         }
         var box = Bounds(obj);
         var frame = new ControlFrame(this, obj)

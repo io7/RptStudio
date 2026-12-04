@@ -1,0 +1,313 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Runtime.Serialization;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using Microsoft.VisualStudio.PlatformUI;
+
+namespace RptStudio.VisualStudio;
+
+[DataContract]
+internal sealed class TemplateFormatTarget
+{
+    [DataMember] public string Scope { get; set; } = "";
+    [DataMember] public int Index { get; set; }
+}
+[DataContract]
+internal sealed class TemplatePropertySheet
+{
+    [DataMember] public string Name { get; set; } = "";
+    [DataMember] public TemplateProperty[] Properties { get; set; } = Array.Empty<TemplateProperty>();
+}
+[DataContract]
+internal sealed class TemplateProperty
+{
+    [DataMember] public string Key { get; set; } = "";
+    [DataMember] public string Tab { get; set; } = "";
+    [DataMember] public string Label { get; set; } = "";
+    [DataMember] public string? Value { get; set; }
+    [DataMember] public string Input { get; set; } = "";
+    [DataMember] public TemplateFormatChoice[]? Choices { get; set; }
+    [DataMember] public string? ResultType { get; set; }
+    [DataMember] public string? Formula { get; set; }
+    [DataMember] public string? Syntax { get; set; }
+}
+[DataContract]
+internal sealed class TemplateFormatChoice
+{
+    [DataMember] public string Label { get; set; } = "";
+    [DataMember] public string Value { get; set; } = "";
+}
+[DataContract]
+internal sealed class TemplatePropertyEdit
+{
+    [DataMember] public string Key { get; set; } = "";
+    [DataMember(EmitDefaultValue = false)] public string? Value { get; set; }
+    [DataMember(EmitDefaultValue = false)] public string? Formula { get; set; }
+    [DataMember(EmitDefaultValue = false)] public string? Syntax { get; set; }
+}
+[DataContract]
+internal sealed class TemplateObjectFormat
+{
+    [DataMember] public TemplateFormatTarget Target { get; set; } = new();
+    [DataMember] public TemplatePropertyEdit[] Properties { get; set; } = Array.Empty<TemplatePropertyEdit>();
+}
+
+internal sealed partial class TemplateView
+{
+    private readonly Func<TemplateFormatTarget, Task<TemplatePropertySheet>> inspectFormat;
+    private readonly Func<TemplateObjectFormat, Task<string>> validateObjectFormat;
+    private readonly Func<TemplateObjectFormat, bool> setObjectFormat;
+    private readonly Button formatObjectButton = new()
+    {
+        Content = "Format object…",
+        HorizontalAlignment = HorizontalAlignment.Left,
+        Visibility = Visibility.Collapsed,
+        Margin = new Thickness(0, 0, 0, 8)
+    };
+    private bool openingFormat;
+
+    private static Window FormatWindow(Window? owner, string title, string id, double width, double height)
+    {
+        var window = new Window
+        {
+            Title = title,
+            Owner = owner,
+            Width = Math.Min(width, SystemParameters.WorkArea.Width),
+            Height = Math.Min(height, SystemParameters.WorkArea.Height),
+            MinWidth = 300,
+            MinHeight = 220,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            ShowInTaskbar = false,
+            UseLayoutRounding = true
+        };
+        AutomationProperties.SetAutomationId(window, id);
+        ThemedDialogStyleLoader.SetUseDefaultThemedDialogStyles(window, true);
+        window.SetResourceReference(BackgroundProperty, EnvironmentColors.ToolWindowBackgroundBrushKey);
+        UseDesignerTextColor(window);
+        return window;
+    }
+
+    private static Button DialogButton(string text, string id, bool cancel = false)
+    {
+        var b = new Button { Content = text, Padding = new Thickness(10, 3, 10, 3), MinWidth = 58, Margin = new Thickness(6, 0, 0, 0), IsCancel = cancel };
+        AutomationProperties.SetAutomationId(b, id);
+        return b;
+    }
+
+    private async Task OpenObjectFormatAsync()
+    {
+        if (selected?.FormatIndex is not int index || readOnly || showingPreview) { FocusProperties(); return; }
+        if (openingFormat) return;
+        openingFormat = true;
+        var selectedObject = selected;
+        var revision = RootLayout.Revision;
+        var target = new TemplateFormatTarget { Scope = Selection.Scope, Index = index };
+        try
+        {
+            var model = await inspectFormat(target);
+            if (RootLayout.Revision != revision || selectedObject != selected) return;
+            if (model.Properties.Length == 0) { FocusProperties(); return; }
+            var dialog = FormatWindow(Window.GetWindow(this), "Format Editor — " + model.Name, "RptStudioFormatEditor", 580, 465);
+            var shell = new DockPanel { Margin = new Thickness(14) };
+            var footer = new DockPanel { Margin = new Thickness(0, 12, 0, 0) };
+            var buttons = new StackPanel { Orientation = Orientation.Horizontal };
+            var ok = DialogButton("OK", "RptStudioFormatOK");
+            ok.IsDefault = true;
+            buttons.Children.Add(ok);
+            buttons.Children.Add(DialogButton("Cancel", "RptStudioFormatCancel", true));
+            DockPanel.SetDock(buttons, Dock.Right); footer.Children.Add(buttons);
+            var status = new TextBlock { TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+            UseDesignerTextColor(status); footer.Children.Add(status);
+            DockPanel.SetDock(footer, Dock.Bottom); shell.Children.Add(footer);
+            var tabs = new TabControl();
+            AutomationProperties.SetAutomationId(tabs, "RptStudioFormatTabs");
+            var drafts = new Dictionary<string, TemplatePropertyEdit>();
+            foreach (var group in model.Properties.GroupBy(p => p.Tab))
+            {
+                var page = new StackPanel { Margin = new Thickness(12, 8, 12, 12) };
+                var tab = new TabItem { Header = group.Key, Content = new ScrollViewer { Content = page, VerticalScrollBarVisibility = ScrollBarVisibility.Auto } };
+                AutomationProperties.SetAutomationId(tab, "RptStudioFormatTab" + group.Key);
+                tabs.Items.Add(tab);
+                foreach (var p in group)
+                {
+                    var draft = new TemplatePropertyEdit { Key = p.Key };
+                    drafts.Add(p.Key, draft);
+                    var row = new Grid { MinHeight = 32, Margin = new Thickness(0, 1, 0, 1) };
+                    row.ColumnDefinitions.Add(new ColumnDefinition());
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.15, GridUnitType.Star) });
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(50) });
+                    var label = new Label { Content = p.Label, Padding = new Thickness(0, 2, 8, 2), VerticalAlignment = VerticalAlignment.Center };
+                    UseDesignerTextColor(label); row.Children.Add(label);
+                    void Update(string? value) { draft.Value = value == p.Value ? null : value; status.Text = ""; }
+                    Control? input = null;
+                    if (p.Value != null && p.Choices != null)
+                    {
+                        var values = p.Choices.ToList();
+                        if (!values.Any(v => v.Value == p.Value)) values.Add(new TemplateFormatChoice { Value = p.Value, Label = "Stored value " + p.Value });
+                        var choice = new ComboBox { ItemsSource = values, DisplayMemberPath = "Label", SelectedValuePath = "Value", SelectedValue = p.Value };
+                        choice.SelectionChanged += (_, _) => Update(choice.SelectedValue as string); input = choice;
+                    }
+                    else if (p.Input == "boolean" && p.Value != null)
+                    {
+                        var flag = new CheckBox { IsChecked = p.Value == "true", VerticalAlignment = VerticalAlignment.Center };
+                        flag.Click += (_, _) => Update(flag.IsChecked == true ? "true" : "false"); input = flag;
+                    }
+                    else if (p.Input == "font" && p.Value != null)
+                    {
+                        var face = new ComboBox
+                        {
+                            IsEditable = true,
+                            Text = p.Value,
+                            ItemsSource = InstalledFonts.Keys.OrderBy(n => n, StringComparer.CurrentCultureIgnoreCase).ToArray()
+                        };
+                        face.AddHandler(TextBox.TextChangedEvent, new TextChangedEventHandler((_, _) => Update(face.Text)));
+                        input = face;
+                    }
+                    else if (p.Value != null)
+                    {
+                        var field = new TextBox { Text = p.Value, MaxLength = 4096, ToolTip = p.Input is "fill" or "color" ? "#RRGGBB" : null };
+                        field.TextChanged += (_, _) => Update(field.Text); input = field;
+                    }
+                    if (input != null)
+                    {
+                        input.VerticalAlignment = VerticalAlignment.Center; label.Target = input;
+                        AutomationProperties.SetName(input, p.Label); AutomationProperties.SetAutomationId(input, "RptStudioFormatValue_" + p.Key);
+                        Grid.SetColumn(input, 1); row.Children.Add(input);
+                    }
+                    if (p.ResultType != null)
+                    {
+                        var b = new Button
+                        {
+                            Content = "x+2",
+                            MinWidth = 36,
+                            FontStyle = FontStyles.Italic,
+                            Padding = new Thickness(2),
+                            VerticalAlignment = VerticalAlignment.Center,
+                            HorizontalAlignment = HorizontalAlignment.Right
+                        };
+                        AutomationProperties.SetAutomationId(b, "RptStudioFormatCondition_" + p.Key);
+                        void Mark()
+                        {
+                            bool has = !string.IsNullOrWhiteSpace(draft.Formula ?? p.Formula);
+                            b.FontWeight = has ? FontWeights.Bold : FontWeights.Normal;
+                            b.ToolTip = (has ? "Edit " : "Add ") + p.Label + " formula"; AutomationProperties.SetName(b, (string)b.ToolTip);
+                        }
+                        async Task OpenChildAsync()
+                        {
+                            // Allow the invoking menu or automation callback to return before showing the owned dialog.
+                            await Task.Yield();
+                            try
+                            {
+                                OpenFormatFormula(dialog, target, p, draft);
+                                Mark();
+                            }
+                            catch (Exception ex) { status.Text = ex.Message; }
+                        }
+                        b.Click += (_, _) => _ = OpenChildAsync();
+                        Mark(); Grid.SetColumn(b, 2); row.Children.Add(b);
+                    }
+                    page.Children.Add(row);
+                }
+            }
+            shell.Children.Add(tabs); dialog.Content = shell;
+            bool checking = false;
+            dialog.Closing += (_, e) => { if (checking) e.Cancel = true; };
+            async Task ApplyAsync()
+            {
+                var changes = drafts.Values.Where(d => d.Value != null || d.Formula != null).ToArray();
+                if (changes.Length == 0) { dialog.DialogResult = true; return; }
+                checking = true; shell.IsEnabled = false;
+                try
+                {
+                    if (RootLayout.Revision != revision) throw new InvalidOperationException("The report changed. Reopen Properties.");
+                    var request = new TemplateObjectFormat { Target = target, Properties = changes };
+                    await validateObjectFormat(request);
+                    if (RootLayout.Revision != revision) throw new InvalidOperationException("The report changed. Reopen Properties.");
+                    if (setObjectFormat(request)) { checking = false; dialog.DialogResult = true; }
+                }
+                catch (Exception ex) { status.Text = ex.Message; }
+                finally { checking = false; shell.IsEnabled = true; }
+            }
+            ok.Click += (_, _) => _ = ApplyAsync();
+            dialog.ShowDialog();
+            if (selected != null && visuals.TryGetValue(selected, out var visual)) visual.Node.Focus();
+        }
+        catch (Exception ex) { ShowError(ex.Message); }
+        finally { openingFormat = false; }
+    }
+
+    private void OpenFormatFormula(Window owner, TemplateFormatTarget target, TemplateProperty property, TemplatePropertyEdit draft)
+    {
+        var window = FormatWindow(owner, property.Label + " formula", "RptStudioPropertyFormula", 510, 335);
+        var panel = new DockPanel { Margin = new Thickness(14) };
+        var top = new StackPanel();
+        var language = new ComboBox { ItemsSource = new[] { "Crystal", "Basic" }, SelectedItem = draft.Syntax ?? property.Syntax ?? "Crystal", MinWidth = 110 };
+        var languages = new WrapPanel();
+        AddPropertyField(languages, "Syntax", language); top.Children.Add(languages);
+        top.Children.Add(new TextBlock
+        {
+            Text = property.Key == "Suppress" ? "Return True to hide this object." :
+            "Return " + property.ResultType + (property.Key == "FontSize" ? " in points." : "."),
+            Margin = new Thickness(0, 3, 0, 8)
+        });
+        DockPanel.SetDock(top, Dock.Top); panel.Children.Add(top);
+        var bottom = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
+        var message = new TextBlock { TextWrapping = TextWrapping.Wrap }; UseDesignerTextColor(message); bottom.Children.Add(message);
+        var actions = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
+        var check = DialogButton("Check", "RptStudioPropertyFormulaCheck");
+        var ok = DialogButton("OK", "RptStudioPropertyFormulaOK");
+        var remove = DialogButton("Remove formula", "RptStudioPropertyFormulaRemove");
+        remove.Visibility = string.IsNullOrEmpty(draft.Formula ?? property.Formula) ? Visibility.Collapsed : Visibility.Visible;
+        actions.Children.Add(remove); actions.Children.Add(check); actions.Children.Add(ok);
+        actions.Children.Add(DialogButton("Cancel", "RptStudioPropertyFormulaCancel", true));
+        bottom.Children.Add(actions); DockPanel.SetDock(bottom, Dock.Bottom); panel.Children.Add(bottom);
+        var source = new TextBox
+        {
+            AcceptsReturn = true,
+            Text = draft.Formula ?? property.Formula ?? "",
+            MaxLength = 65534,
+            FontFamily = new FontFamily("Consolas"),
+            TextWrapping = TextWrapping.Wrap,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+        };
+        AutomationProperties.SetName(source, property.Label + " formula"); AutomationProperties.SetAutomationId(source, "RptStudioPropertyFormulaText");
+        AutomationProperties.SetAutomationId(language, "RptStudioPropertyFormulaSyntax");
+        AutomationProperties.SetAutomationId(message, "RptStudioPropertyFormulaStatus");
+        panel.Children.Add(source); window.Content = panel;
+        bool working = false;
+        window.Closing += (_, e) => { if (working) e.Cancel = true; };
+        void Finish(string text, string dialect)
+        {
+            bool same = text == (property.Formula ?? "") && (text == "" || dialect == (property.Syntax ?? "Crystal"));
+            draft.Formula = same ? null : text; draft.Syntax = same ? null : dialect; working = false; window.DialogResult = true;
+        }
+        async Task SubmitAsync(bool save)
+        {
+            string text = source.Text, dialect = language.SelectedItem as string ?? "Crystal";
+            working = true; panel.IsEnabled = false;
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(text)) message.Text = await validateObjectFormat(new TemplateObjectFormat
+                {
+                    Target = target,
+                    Properties = new[] { new TemplatePropertyEdit { Key = property.Key, Formula = text, Syntax = dialect } }
+                });
+                else message.Text = "No formula.";
+                if (save) Finish(text, dialect);
+            }
+            catch (Exception ex) { message.Text = ex.Message; }
+            finally { working = false; panel.IsEnabled = true; }
+        }
+        check.Click += (_, _) => _ = SubmitAsync(false);
+        ok.Click += (_, _) => _ = SubmitAsync(true);
+        remove.Click += (_, _) => Finish("", language.SelectedItem as string ?? "Crystal");
+        window.Loaded += (_, _) => Keyboard.Focus(source);
+        window.ShowDialog();
+    }
+}

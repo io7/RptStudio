@@ -76,7 +76,7 @@ internal sealed partial class TemplateView
         public void Invoke()
         {
             frame.View.visuals[frame.Object].Node.IsSelected = true;
-            frame.View.FocusProperties();
+            _ = frame.View.OpenObjectFormatAsync();
         }
     }
 
@@ -192,7 +192,7 @@ internal sealed partial class TemplateView
     {
         var item = new MenuItem { Header = "_Properties" };
         AutomationProperties.SetAutomationId(item, "RptStudioObjectProperties");
-        item.Click += (_, _) => FocusProperties();
+        item.Click += (_, _) => _ = OpenObjectFormatAsync();
         objectMenu.Items.Add(item);
         AutomationProperties.SetAutomationId(deleteMenuItem, "RptStudioObjectDelete");
         deleteMenuItem.Click += (_, _) => DeleteSelectedControl();

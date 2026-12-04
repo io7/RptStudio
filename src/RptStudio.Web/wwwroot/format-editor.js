@@ -1,0 +1,143 @@
+// Object Properties shares one draft across all tabs. A nested formula dialog edits that draft.
+export function showFormatEditor(model, check, apply, restoreFocus) {
+  const node = (tag, text, cls) => {
+    const item = document.createElement(tag);
+    if (cls) item.className = cls;
+    if (text != null) item.textContent = text;
+    return item;
+  };
+  const button = (text, action, cls) => {
+    const b = node("button", text, cls);
+    b.type = "button"; b.onclick = action; return b;
+  };
+  const dialog = node("dialog", null, "format-dialog");
+  dialog.setAttribute("aria-labelledby", "format-title");
+  const heading = node("h2", "Format Editor");
+  heading.id = "format-title";
+  const header = node("header");
+  header.append(heading, node("span", model.name, "format-object"));
+  const tabs = node("div", null, "format-tabs");
+  tabs.setAttribute("role", "tablist"); tabs.setAttribute("aria-label", "Format properties");
+  const panels = node("div", null, "format-panels");
+  const notice = node("output", null, "format-status");
+  notice.setAttribute("aria-live", "polite");
+  const edits = new Map();
+  let working = false;
+  function update(prop, fields) {
+    const entry = {...edits.get(prop.key), key:prop.key, ...fields};
+    if (entry.value === prop.value) delete entry.value;
+    if ((entry.formula ?? "") === (prop.formula ?? "") && (!entry.formula || entry.syntax === (prop.syntax ?? "Crystal"))) {
+      delete entry.formula; delete entry.syntax;
+    }
+    if (Object.keys(entry).length > 1) edits.set(prop.key,entry); else edits.delete(prop.key);
+    notice.textContent = "";
+  }
+  function formula(prop, owner) {
+    const child = node("dialog", null, "format-dialog formula-dialog");
+    child.setAttribute("aria-labelledby","format-formula-title");
+    const title = node("h2", prop.label + " formula"); title.id = "format-formula-title";
+    const titlebar = node("header"); titlebar.append(title);
+    const body = node("div", null, "formula-body");
+    const lang = node("select"), label = node("label","Syntax"), source = node("textarea");
+    for (const value of ["Crystal","Basic"]) lang.append(node("option",value));
+    label.append(lang);
+    const edit = edits.get(prop.key);
+    lang.value = edit?.syntax ?? prop.syntax ?? "Crystal";
+    source.value = edit?.formula ?? prop.formula ?? "";
+    source.rows = 8; source.maxLength = 65534; source.spellcheck = false;
+    source.setAttribute("aria-label",prop.label + " formula");
+    const hint = prop.key === "Suppress" ? "Return True to hide this object." : "Return " + prop.resultType + (prop.key === "FontSize" ? " in points." : ".");
+    body.append(label,node("p",hint,"format-hint"),source);
+    const message = node("output",null,"format-status"); message.setAttribute("aria-live","polite");
+    const footer = node("footer"); footer.append(message);
+    let checking = false;
+    async function submit(save) {
+      if (checking) return;
+      checking = true; footer.inert = body.inert = true;
+      try {
+        const draft = {key:prop.key,formula:source.value,syntax:lang.value};
+        if (draft.formula.trim()) await check(draft);
+        if (save) { update(prop,draft); mark(owner,prop); child.close(); }
+        else message.textContent = draft.formula.trim() ? "Formula checked." : "No formula.";
+      } catch (error) { message.textContent = error.message; }
+      finally { checking = false; footer.inert = body.inert = false; }
+    }
+    footer.append(button("Check",()=>submit(false)), button("Cancel",()=>child.close()),button("OK",()=>submit(true),"primary"));
+    const remove = button("Remove formula",()=>{ update(prop,{formula:"",syntax:lang.value}); mark(owner,prop); child.close(); });
+    if (edit?.formula || prop.formula) body.append(remove);
+    child.oncancel = e => { if (checking) e.preventDefault(); };
+    child.onclose = () => { child.remove(); owner.focus(); };
+    child.append(titlebar,body,footer); document.body.append(child); child.showModal(); source.focus();
+  }
+  function mark(b,p) {
+    const exists = Boolean((edits.get(p.key)?.formula ?? p.formula)?.trim());
+    b.classList.toggle("has-formula",exists);
+    b.setAttribute("aria-label",(exists ? "Edit " : "Add ") + p.label + " formula");
+    b.title = b.getAttribute("aria-label");
+  }
+  const pages = new Map();
+  const order = ["Common","Border","Font","Paragraph","Number","Date","Time","Date and time","Boolean","Hyperlink"];
+  function activate(name, focus) {
+    for (const [tab,entry] of pages) {
+      const active = tab === name;
+      entry.panel.hidden = !active; entry.tab.tabIndex = active ? 0 : -1;
+      entry.tab.setAttribute("aria-selected",String(active));
+      if (active && focus) entry.tab.focus();
+    }
+  }
+  for (const name of order) {
+    const list = model.properties.filter(p => p.tab === name);
+    if (!list.length) continue;
+    const tab = button(name,()=>activate(name,true));
+    tab.id = "format-tab-" + pages.size; tab.setAttribute("role","tab");
+    const panel = node("div",null,"format-page"); panel.id = "format-page-" + pages.size;
+    panel.setAttribute("role","tabpanel"); panel.setAttribute("aria-labelledby",tab.id);
+    tab.setAttribute("aria-controls",panel.id); pages.set(name,{tab,panel}); tabs.append(tab); panels.append(panel);
+    tab.onkeydown = e => {
+      const names = [...pages.keys()], i = names.indexOf(name);
+      const next = {ArrowLeft:(i+names.length-1)%names.length,ArrowRight:(i+1)%names.length,Home:0,End:names.length-1}[e.key];
+      if (next != null) { e.preventDefault(); activate(names[next],true); }
+    };
+    for (const p of list) {
+      const row = node("div",null,"format-row"), label = node("label",p.label), id = "format-value-" + p.key;
+      row.append(label);
+      let input;
+      if (p.choices) {
+        input = node("select");
+        if (!p.choices.some(c=>c.value===p.value)) input.append(new Option("Stored value " + p.value,p.value));
+        for (const c of p.choices) input.append(new Option(c.label,c.value));
+      } else if (p.value != null) {
+        input = node("input");
+        input.type = p.input === "boolean" ? "checkbox" : ["size","number"].includes(p.input) ? "number" : p.input === "color" ? "color" : "text";
+        if (p.input === "size") { input.min = 1; input.max = 255; input.step = "0.05"; }
+        if (p.input === "font") input.setAttribute("list","report-fonts");
+        if (p.input === "fill") input.placeholder = "Transparent";
+      }
+      if (input) {
+        input.id = id; label.htmlFor = id;
+        if (input.type === "checkbox") input.checked = p.value === "true";
+        else input.value = p.value ?? "";
+        input.oninput = input.onchange = () => update(p,{value:input.type === "checkbox" ? String(input.checked) : input.value});
+        row.append(input);
+      } else row.append(node("span"));
+      if (p.resultType) {
+        const b = button("x+2",()=>formula(p,b),"formula-button"); mark(b,p); row.append(b);
+      }
+      panel.append(row);
+    }
+  }
+  activate(pages.keys().next().value,false);
+  const footer = node("footer"); footer.append(notice,button("Cancel",()=>dialog.close()),button("OK",async()=>{
+    if (working) return;
+    working = true; panels.inert = tabs.inert = footer.inert = true;
+    try {
+      if (edits.size) await apply([...edits.values()]);
+      dialog.close();
+    } catch (error) { notice.textContent = error.message; }
+    finally { working = false; panels.inert = tabs.inert = footer.inert = false; }
+  },"primary"));
+  dialog.oncancel = e => { if (working) e.preventDefault(); };
+  dialog.onclose = () => { dialog.remove(); restoreFocus(); };
+  dialog.append(header,tabs,panels,footer); document.body.append(dialog); dialog.showModal();
+  pages.values().next().value?.tab.focus();
+}

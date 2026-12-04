@@ -68,6 +68,7 @@ function activate(context) {
         insertSummary: msg => ['Add group summary', doc.insertSummary(msg.summary, doc.epoch)],
         deleteControl: msg => ['Delete control', doc.deleteControl(msg.id, msg.scope ?? '', doc.epoch)],
         setSubreportLink: msg => [(msg.link.action ?? 'Change') + ' subreport link', doc.setSubreportLink(msg.link, doc.epoch)],
+        setObjectFormat: msg => ['Format object', doc.setObjectFormat(msg.format, doc.epoch)],
         setScript: msg => ['Edit report script', doc.setScript(msg.script, doc.epoch)],
         setDatabasePictureField: msg => ['Change picture field', doc.setDatabasePictureField(msg.binding, doc.epoch)],
         setDrawingDestination: msg => ['Change drawing destination', doc.setDrawingDestination(msg.destination, doc.epoch)]
@@ -118,6 +119,12 @@ function activate(context) {
             await show(doc, selection);
             await web.postMessage({type:'insertResult',requestId:msg.requestId});
           } else if (msg?.type === 'flushed' && requests.get(msg.requestId)?.doc === doc) requests.get(msg.requestId).done();
+          else if (msg?.type === 'inspectFormat' || msg?.type === 'checkObjectFormat') {
+            if (msg.generation !== doc.generation) throw new Error('The report changed. Reopen Properties.');
+            const result = msg.type === 'inspectFormat' ? await doc.queryFormat('inspect-format', msg.target)
+              : await doc.queryFormat('check-object-format', msg.format);
+            await web.postMessage({type:'previewResult',requestId:msg.requestId,result});
+          }
           else if (msg?.type === 'checkScript') {
             if (msg.generation !== doc.generation) throw new Error('Reopen the workshop for the current report.');
             const result = await doc.checkScript(msg.script);
@@ -154,7 +161,7 @@ function activate(context) {
           }
         } catch (err) {
           if (Object.hasOwn(nativeCommands, msg?.type)) await web.postMessage({type:'insertResult',requestId:msg.requestId,error:err.message});
-          else if (msg?.type === 'preview' || msg?.type === 'row' || msg?.type === 'print' || msg?.type === 'checkSuppress' || msg?.type === 'checkFormat' || msg?.type === 'checkScript') await web.postMessage({type:'previewResult',requestId:msg.requestId,error:err.message});
+          else if (msg?.type === 'preview' || msg?.type === 'row' || msg?.type === 'print' || msg?.type === 'checkSuppress' || msg?.type === 'checkFormat' || msg?.type === 'checkScript' || msg?.type === 'inspectFormat' || msg?.type === 'checkObjectFormat') await web.postMessage({type:'previewResult',requestId:msg.requestId,error:err.message});
           else { void vscode.window.showErrorMessage(err.message); await show(doc); }
         }
       });

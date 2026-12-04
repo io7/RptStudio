@@ -6,9 +6,9 @@ using RptStudio.Printing;
 
 var jsonOptions = args is [_, "--web"] ? JsonSerializerOptions.Web : JsonSerializerOptions.Default;
 if (args.Length == 0 || args.Length > 2 || (args.Length == 2 && args[1] != "--web") ||
-    args[0] is not ("inspect" or "new-report" or "save" or "save-design" or "insert-control" or "edit-v1" or "check-suppress" or "check-format" or "check-script" or "preview-grid" or "preview-row" or "print-report" or "print-with-ranges" or "print-sqlite" or "print-saved" or "print-page" or "commit-file"))
+    args[0] is not ("inspect" or "new-report" or "save" or "save-design" or "insert-control" or "edit-v1" or "inspect-format" or "check-object-format" or "check-suppress" or "check-format" or "check-script" or "preview-grid" or "preview-row" or "print-report" or "print-with-ranges" or "print-sqlite" or "print-saved" or "print-page" or "commit-file"))
 {
-    Console.Error.WriteLine("Unknown editor command or protocol version. Expected inspect, new-report, save, save-design, insert-control, edit-v1, check-suppress, check-format, check-script, preview-grid, preview-row, print-report, print-with-ranges, print-sqlite, print-saved, print-page or commit-file.");
+    Console.Error.WriteLine("Unknown editor command or protocol version. Expected inspect, new-report, save, save-design, insert-control, edit-v1, inspect-format, check-object-format, check-suppress, check-format, check-script, preview-grid, preview-row, print-report, print-with-ranges, print-sqlite, print-saved, print-page or commit-file.");
     return 2;
 }
 
@@ -112,6 +112,13 @@ try
         case "check-suppress":
             var check = Read<SuppressCheckRequest>();
             JsonSerializer.Serialize(output, report.ValidateSuppressFormula(check.Id, check.Formula), jsonOptions);
+            break;
+        case "inspect-format":
+            JsonSerializer.Serialize(output, report.InspectFormat(Read<FormatTarget>()), jsonOptions);
+            break;
+        case "check-object-format":
+            report.SetObjectFormat(Read<ObjectFormatChange>());
+            JsonSerializer.Serialize(output, "Formula checked.", jsonOptions);
             break;
         case "check-script":
             JsonSerializer.Serialize(output, report.CheckScript(Read<ScriptChange>()), jsonOptions);

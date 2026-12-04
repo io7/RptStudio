@@ -126,13 +126,19 @@ Function (StringVar value)
 
 A Basic formula field can call it with `Formula = ReviewLabel({customer.name})`. Supply the customer's name in **Preview a row…** or **Print preview** to see the result. The workshop also opens existing record selection, group selection and formatting formulas. Print preview evaluates record counters and running balances in print order, including a text label around the calculated amount. A single-row preview reports when an expression requires print-time state. Pre-Unicode reports support inspection of the stored formula source.
 
+## Object Properties
+
+Right-click a placed object on the canvas or in the outline and choose **Properties**. The Format Editor opens on **Common**. The selected object determines the available tabs, including **Border**, **Font**, **Paragraph**, **Hyperlink** and the field’s number, Boolean or date/time settings.
+
+Choose **x+2** beside **Suppress** to hide the object when a formula returns True. On **Font**, the button beside **Size (points)** takes a numeric result. For example, use `If {customer.credit_limit} > 20000 Then 18 Else 9`. The formula editor accepts Crystal or Basic syntax and can check or remove a condition. Its **OK** returns to the property sheet. The outer **OK** applies the whole sheet as one undoable change. **Cancel** discards the sheet. Save the report to keep the changes.
+
 ## Format support
 
 The designer reads the fixed-key compressed `Contents` format used by the sample. Select an object in the outline or on the page.
 
-In Visual Studio, drag a movable control on the page to reposition it within its section. Press Escape to cancel a drag. Right-click an object on the page or in the outline and choose **Properties** to edit its text, font or exact coordinates. A shape spanning multiple sections moves horizontally. The geometry editor supports compact native positions and shape endpoints up to 32,767 twips (about 22.8 inches).
+In Visual Studio, drag a movable control on the page to reposition it within its section. Press Escape to cancel a drag. Select an object to edit its text or coordinates in the Properties pane. Right-click it and choose **Properties** to open the Format Editor. A shape spanning multiple sections moves horizontally. The geometry editor supports compact native positions and shape endpoints up to 32,767 twips (about 22.8 inches).
 
-To add a control, choose **Text**, **Line**, **Box** or **Field** on the report controls toolbar. For a database field, choose the table-qualified column from the picker. Click a writable section to place the control. With the keyboard, select a section or object in the outline, choose the tool, then press Enter to place it at the section origin. The new control is selected. Use **Properties** to change its size and **Ctrl+S** to save. These operations also work inside a supported embedded subreport.
+To add a control, choose **Text**, **Line**, **Box** or **Field** on the report controls toolbar. For a database field, choose the table-qualified column from the picker. Click a writable section to place the control. With the keyboard, select a section or object in the outline, choose the tool, then press Enter to place it at the section origin. The new control is selected. Use **Position and size** in the Properties pane to resize it. Press **Ctrl+S** to save. These operations also work inside a supported embedded subreport.
 
 | Control | Designer operations |
 | --- | --- |

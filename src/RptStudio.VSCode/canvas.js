@@ -188,9 +188,9 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
     });
   }
   propertyButton.onclick = () => {
-    const obj = context?.obj;
+    const opener = context;
     hideMenu();
-    if (obj) properties(obj);
+    if (opener?.obj) properties(opener.obj, opener.node);
   };
   deleteButton.onclick = () => {
     const obj = context?.obj;

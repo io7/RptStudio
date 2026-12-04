@@ -1,3 +1,4 @@
+import {showFormatEditor} from "./format-editor.js";
 const editorHost = globalThis.rptStudioHost;
 const byId = id => document.getElementById(id);
 const element = (tag, text, className) => {
@@ -52,8 +53,9 @@ const authoring = editorHost?.createCanvas({
     if (!obj?.canDelete || !editorHost?.deleteControl) return;
     await operation(() => editorHost.deleteControl(obj.id, byId("scope").value));
   },
-  properties(obj) {
+  properties(obj, opener) {
     select(obj);
+    if (obj.formatIndex != null) { openFormat(obj, opener); return; }
     const panel = byId("properties");
     panel.tabIndex = -1;
     panel.focus();
@@ -149,6 +151,61 @@ async function operation(action) {
     if (!layout) byId("filename").textContent = "Open a report";
     updateActions();
   }
+}
+
+async function openFormat(obj, opener) {
+  if (busy || preview || obj.formatIndex == null) return;
+  const scope = byId("scope").value, revision = docs.get("").revision, target = {scope,index:obj.formatIndex};
+  const fromOutline = opener === outlineItems.get(obj);
+  const fromInspector = opener?.id === "open-object-format";
+  const restoreFocus = () => {
+    const node = fromInspector ? byId("open-object-format") : fromOutline ? outlineItems.get(selected) : canvasItems.get(selected);
+    (node?.offsetWidth ? node : byId("object-picker"))?.focus({preventScroll:true});
+  };
+  const current = () => { if (docs.get("").revision !== revision) throw new Error("The report changed. Reopen Properties."); };
+  try {
+    const model = editorHost ? await editorHost.inspectFormat(target)
+      : await (await post("/api/inspect-format",file,design(),{target:JSON.stringify(target)})).json();
+    current();
+    if (!model.properties.length) {
+      byId("properties").tabIndex = -1;
+      byId("properties").focus();
+      return;
+    }
+    showFormatEditor(model, async draft => {
+      current();
+      const format = {target,properties:[draft]};
+      if (editorHost) await editorHost.checkObjectFormat(format);
+      else await post("/api/check-object-format",file,design(),{format:JSON.stringify(format)});
+    }, async properties => {
+      current();
+      const format = {target,properties};
+      if (editorHost) await editorHost.setObjectFormat(format);
+      else {
+        const response = await post("/api/save",file,design(),{},{setObjectFormat:format});
+        const edited = new File([await response.blob()],file.name,{type:file.type});
+        setDocument(edited,await read(edited),undefined,scope);
+        select(objectList.find(o => o.formatIndex === target.index));
+      }
+    }, restoreFocus);
+  } catch (error) { notify(error.message,true); }
+}
+
+function webPropertiesMenu(event,obj) {
+  event.preventDefault(); select(obj);
+  document.querySelector(".web-properties-menu")?.remove();
+  const menu = element("div",undefined,"web-properties-menu"), action = element("button","Properties");
+  menu.setAttribute("role","menu"); action.setAttribute("role","menuitem");
+  const close = () => menu.remove();
+  const opener = event.currentTarget;
+  action.onclick = () => { close(); openFormat(obj, opener); };
+  menu.onfocusout = close;
+  menu.onkeydown = e => { if (e.key === "Escape") { close(); opener.focus(); } };
+  menu.append(action); document.body.append(menu);
+  const b = event.currentTarget.getBoundingClientRect();
+  menu.style.left = Math.max(0,Math.min(event.clientX || b.left,innerWidth-menu.offsetWidth)) + "px";
+  menu.style.top = Math.max(0,Math.min(event.clientY || b.bottom,innerHeight-menu.offsetHeight)) + "px";
+  action.focus();
 }
 
 function openWorkshop() {
@@ -460,6 +517,10 @@ function renderReport() {
         item.setAttribute("aria-label", "Select " + (obj.name || obj.kind));
         item.onclick = () => select(obj);
         authoring?.object(item, entry, obj, band, sectionIndex);
+        if (!authoring && obj.formatIndex != null) for (const control of [item,entry]) {
+          control.oncontextmenu = e => webPropertiesMenu(e,obj);
+          control.onkeydown = e => { if (e.key === "ContextMenu" || e.shiftKey && e.key === "F10") webPropertiesMenu(e,obj); };
+        }
       }
       const b = boundsOf(obj);
       if (b.height / 15 <= (obj.fontSize || 10) * 2 && !currentText(obj).includes("\n"))
@@ -482,6 +543,19 @@ function renderReport() {
       }
       const background = drawingStyles.has(obj.id) ? drawingStyles.get(obj.id).fill : obj.background;
       if (background) item.style.backgroundColor = background;
+      const fx = value?.styles ?? {};
+      if (fx.FontSize) item.style.fontSize = fx.FontSize + "pt";
+      if (fx.FontName) item.style.fontFamily = fx.FontName;
+      if (fx.Alignment) item.style.textAlign = fx.Alignment === "General" ? "start" : fx.Alignment.toLowerCase();
+      if (fx.VerticalAlignment) { item.style.alignContent = {Middle:"center",Bottom:"end",Top:"start"}[fx.VerticalAlignment]; }
+      if (fx.Underline != null || fx.Strikeout != null) item.style.textDecoration = [
+        (fx.Underline == null ? font?.underline ?? obj.underline : fx.Underline === "true") && "underline",
+        (fx.Strikeout == null ? font?.strikeout : fx.Strikeout === "true") && "line-through"].filter(Boolean).join(" ") || "none";
+      for (const side of ["Left","Right","Top","Bottom"]) if (fx[side+"Line"]) {
+        item.style["border"+side+"Style"] = fx[side+"Line"].toLowerCase();
+        item.style["border"+side+"Width"] = "1px";
+      }
+      if (fx.BorderColor) item.style.borderColor = fx.BorderColor;
       if (value?.color) item.style.color = value.color;
       if (value?.background) item.style.backgroundColor = value.background;
       if (value?.bold != null) item.style.fontWeight = value.bold ? "bold" : "normal";
@@ -945,6 +1019,10 @@ function select(obj, scrollTo = false) {
     return;
   }
   properties.append(element("h3", obj.name || obj.kind), element("p", sectionsByObject.get(obj) + " · " + obj.kind));
+  if (obj.formatIndex != null && !preview) {
+    const format = element("button","Format object…");
+    format.type = "button"; format.id = "open-object-format"; format.onclick = () => openFormat(obj, format); properties.append(format);
+  }
   if (obj.databasePictureIndex != null && !preview) {
     const label = element("label", "Picture field");
     const field = element("select");

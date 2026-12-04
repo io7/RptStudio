@@ -31,7 +31,7 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
     {
         this.site = site;
         Content = surface = new TemplateView(QueryEdit, NotifyDirty, PreviewGridAsync, PreviewRowAsync, CheckSuppressAsync, CheckFormatAsync,
-            InsertControl, InsertGroup, InsertGroupSummary, DeleteControl, SetDrawingDestination, SetSubreportLink, SetPictureBinding, s => EngineClient.CheckScriptAsync(Working, s), SetScript, PrintAsync, () => moniker);
+            InsertControl, InsertGroup, InsertGroupSummary, DeleteControl, SetDrawingDestination, SetSubreportLink, SetPictureBinding, s => EngineClient.CheckScriptAsync(Working, s), SetScript, InspectFormatAsync, CheckObjectFormatAsync, SetObjectFormat, PrintAsync, () => moniker);
     }
 
     protected override void Initialize()
@@ -218,13 +218,25 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
         ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, pictureBinding: binding), null, pictureIndex: binding.PictureIndex);
     }
 
+    private async Task<TemplatePropertySheet> InspectFormatAsync(TemplateFormatTarget target) =>
+        await EngineClient.InspectFormatAsync(await PreviewBytesAsync().ConfigureAwait(false), target).ConfigureAwait(false);
+
+    private async Task<string> CheckObjectFormatAsync(TemplateObjectFormat change) =>
+        await EngineClient.CheckObjectFormatAsync(await PreviewBytesAsync().ConfigureAwait(false), change).ConfigureAwait(false);
+
+    private bool SetObjectFormat(TemplateObjectFormat format)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        return ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, format:format), null, formatIndex:format.Target.Index);
+    }
+
     private bool SetScript(TemplateScript script)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
         return ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, script: script), null);
     }
 
-    private bool ChangeControl(Func<byte[], TemplateChanges, Task<byte[]>> change, string? selectId, string? selectGroup = null, int? pictureIndex = null)
+    private bool ChangeControl(Func<byte[], TemplateChanges, Task<byte[]>> change, string? selectId, string? selectGroup = null, int? pictureIndex = null, int? formatIndex = null)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
         if (!QueryEdit()) return false;
@@ -242,6 +254,9 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
             if (pictureIndex.HasValue)
                 selectId = TemplateSubreport.All(edited.layout).Single(d => d.Id == beforeSelection.Scope).Layout.Sections
                     .SelectMany(s => s.Objects).Single(o => o.DatabasePictureIndex == pictureIndex).Id;
+            if (formatIndex.HasValue)
+                selectId = TemplateSubreport.All(edited.layout).Single(d => d.Id == beforeSelection.Scope).Layout.Sections
+                    .SelectMany(s => s.Objects).Single(o => o.FormatIndex == formatIndex).Id;
             var afterSelection = (beforeSelection.Scope, selectId, selectGroup);
             staged = edited.bytes;
             surface.ShowLayout(edited.layout, false, preserveSelection: true, selection: afterSelection);

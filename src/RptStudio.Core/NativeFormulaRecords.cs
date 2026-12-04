@@ -240,6 +240,7 @@ internal static class NativeConditions
                 SectionProperties => SectionPropertiesInner,
                 FontColorProperties => FontColorPropertiesInner,
                 BorderProperties => BorderPropertiesInner,
+                239 or 241 or 243 or 245 or 247 or 249 or 251 => record.Tag - 1,
                 _ => -1
             };
             if (inner < 0) continue;
@@ -286,9 +287,8 @@ internal static class NativeConditions
                 if (hook.Name != null && Unique(hook.Ordinal, hook.Name, formulas, uses) is { } formula)
                     rules.Add(new(control.Id + "#" + property, property, label, formula));
             }
-            Add(FontColorProperties, FontColorPropertiesInner, 0, "FontColor", "Font color");
-            Add(FontColorProperties, FontColorPropertiesInner, 4, "FontStyle", "Font style");
-            Add(BorderProperties, BorderPropertiesInner, 8, "BackColor", "Background color");
+            foreach (var property in FormatProperties.Specs.Where(p => p.Slot >= 0 && p.Key != "Suppress"))
+                Add(property.Tag, property.Tag - 1, property.Slot, property.Key, property.Label == "Style" ? "Font style" : property.Label);
             if (rules.Count > 0) result[control] = rules;
         }
         return result;

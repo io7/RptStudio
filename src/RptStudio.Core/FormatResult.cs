@@ -1,0 +1,43 @@
+using System.Globalization;
+using System.Text.Json;
+
+namespace RptStudio.Core;
+
+// Per-row property values used by both designers and the print renderer. Null selects the stored setting.
+internal static class FormatResult
+{
+    internal static string? Value(string key, FormulaEngine.Answer answer)
+    {
+        if (answer.Default) return null;
+        if (answer.Error != null) throw new ArgumentException(answer.Error);
+        var v = answer.Value;
+        if (key is "BorderColor" or "FontColor" or "BackColor")
+        {
+            if (FormulaEngine.TryDecodeColor(answer, out var color, out var error)) return color;
+            throw new ArgumentException(error);
+        }
+        if (key is "Underline" or "Strikeout" or "Suppress")
+            return v.ValueKind is JsonValueKind.True or JsonValueKind.False ? (v.GetBoolean() ? "true" : "false") : throw new ArgumentException("Expected True or False.");
+        if (key is "DisplayString" or "FontName")
+            return v.ValueKind == JsonValueKind.String ? v.GetString() : throw new ArgumentException("Expected a string.");
+        if (!v.TryGetDoubleSafe(out double n)) throw new ArgumentException("Expected a number.");
+        if (key == "FontSize" && n is >= 1 and <= 255) return n.ToString("0.##", CultureInfo.InvariantCulture);
+        int index = (int)n;
+        string[] choices = key switch
+        {
+            "Alignment" => ["General", "Left", "Center", "Right", "Justify"],
+            "VerticalAlignment" => ["Top", "Middle", "Bottom"],
+            "LeftLine" or "RightLine" or "TopLine" or "BottomLine" => ["None", "Solid", "Double", "Dashed", "Dotted"],
+            _ => []
+        };
+        if (key == "VerticalAlignment") index -= 6;
+        if (Math.Truncate(n) == n && (uint)index < (uint)choices.Length) return choices[index];
+        throw new ArgumentException("The result is outside this property's range.");
+    }
+
+    private static bool TryGetDoubleSafe(this JsonElement value, out double number)
+    {
+        number = 0;
+        return value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out number) && double.IsFinite(number);
+    }
+}

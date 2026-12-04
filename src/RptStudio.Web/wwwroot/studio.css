@@ -151,3 +151,59 @@ dialog th, dialog td { border: 1px solid #bbc6d6; padding: .3rem .65rem; }
 #script-check { margin-right: auto; }
 #script-status:empty { display: none; }
 @media (max-width: 580px) { .script-settings { grid-template-columns: 1fr 1fr; } .script-settings label:first-child { grid-column: 1/-1; } }
+
+.format-dialog {
+  --dialog-bg: var(--vscode-editorWidget-background, #fff);
+  --dialog-fg: var(--vscode-editorWidget-foreground, var(--vscode-foreground, #202938));
+  --dialog-edge: var(--vscode-widget-border, var(--vscode-contrastBorder, #aab5c4));
+  --dialog-accent: var(--vscode-focusBorder, #375da8);
+  color: var(--dialog-fg); background: var(--dialog-bg); border: 1px solid var(--dialog-edge);
+  border-radius: 8px; padding: 0; width: min(42rem, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px); font: 14px/1.45 var(--vscode-font-family, "Segoe UI", system-ui, sans-serif);
+}
+.format-dialog[open] { display: flex; flex-direction: column; }
+.format-dialog::backdrop { background: rgb(12 18 28 / 46%); }
+.format-dialog > header { display: flex; align-items: baseline; gap: 14px; padding: 17px 20px 12px; }
+.format-dialog h2 { margin: 0; font-size: 1.35rem; color: inherit; }
+.format-object, .format-hint { color: var(--vscode-descriptionForeground, #526174); }
+.format-object { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.format-tabs { display: flex; gap: 2px; align-items: stretch; overflow-x: auto; padding: 0 16px; border-bottom: 1px solid var(--dialog-edge); }
+.format-dialog .format-tabs button { background: transparent; color: inherit; border: 0; border-radius: 0; border-bottom: 2px solid transparent; white-space: nowrap; font: inherit; padding: 8px 9px; }
+.format-dialog .format-tabs [aria-selected=true] { border-bottom-color: var(--dialog-accent); font-weight: 650; }
+.format-panels { padding: 10px 20px 18px; overflow: auto; min-height: min(19rem, 38vh); }
+.format-row { display: grid; grid-template-columns: minmax(8rem, 1fr) minmax(0,1.2fr) 3rem; column-gap: 12px; align-items: center; min-height: 38px; }
+.format-row label { font-size: inherit; margin: 0; color: inherit; }
+.format-dialog input:not([type=checkbox]), .format-dialog select, .format-dialog textarea {
+  min-width: 0; width: 100%; border: 1px solid var(--vscode-input-border, var(--dialog-edge)); border-radius: 3px;
+  background: var(--vscode-input-background, #fff); color: var(--vscode-input-foreground, #202938); padding: 4px 7px; font: inherit;
+}
+.format-dialog input[type=checkbox] { justify-self: start; width: 16px; height: 16px; margin: 0; accent-color: var(--dialog-accent); }
+.format-dialog input[type=color] { height: 27px; padding: 2px; }
+.format-dialog button { border-radius: 3px; font-family: inherit; }
+.format-dialog button:not([role=tab]):not(.primary) {
+  color: var(--vscode-button-secondaryForeground, #253352);
+  background: var(--vscode-button-secondaryBackground, #fff); border-color: var(--dialog-edge);
+}
+.format-dialog button:not([role=tab]):not(.primary):hover:enabled { background: var(--vscode-button-secondaryHoverBackground, #f1f5fd); }
+.format-dialog button.primary {
+  color: var(--vscode-button-foreground, #fff); background: var(--vscode-button-background, var(--accent));
+  border-color: var(--vscode-button-border, transparent);
+}
+.format-dialog button.primary:hover:enabled { background: var(--vscode-button-hoverBackground, #203c80); }
+.format-dialog .formula-button { justify-self: end; min-width: 40px; padding: 2px 6px; font: italic 600 14px Georgia, serif; }
+.format-dialog .has-formula { outline: 1px solid var(--dialog-accent); outline-offset: -1px; box-shadow: inset 0 -2px var(--dialog-accent); }
+.format-dialog > footer { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 12px 20px; border-top: 1px solid var(--dialog-edge); }
+.format-dialog > footer button { min-width: 65px; }
+.format-status { margin: 0 auto 0 0; flex: 1 1 110px; overflow-wrap: anywhere; color: inherit; }
+.format-dialog :focus-visible { outline: 2px solid var(--dialog-accent); outline-offset: 1px; }
+.formula-body { overflow: auto; padding: 0 20px 16px; }
+.formula-body label { display: flex; align-items: center; gap: 8px; }
+.formula-body select { max-width: 12rem; }
+.formula-body .format-hint { margin: 10px 0 6px; }
+.formula-body textarea { font-family: var(--vscode-editor-font-family, Consolas, monospace); }
+.web-properties-menu { position: fixed; z-index: 10; padding: 3px; background: white; border: 1px solid var(--border); }
+@media (max-width: 460px) {
+  .format-tabs { flex-wrap: wrap; padding-inline: 9px; }
+  .format-panels { padding-inline: 12px; }
+  .format-row { grid-template-columns: minmax(6rem,1fr) minmax(0,1fr) 40px; column-gap: 6px; }
+}

@@ -23,6 +23,8 @@ app.MapPost("/api/preview-grid", (HttpRequest request) => ProcessReport(request,
 app.MapPost("/api/preview-row", (HttpRequest request) => ProcessReport(request, "preview-row"));
 app.MapPost("/api/check-suppress", (HttpRequest request) => ProcessReport(request, "check-suppress"));
 app.MapPost("/api/check-format", (HttpRequest request) => ProcessReport(request, "check-format"));
+app.MapPost("/api/inspect-format", (HttpRequest request) => ProcessReport(request, "inspect-format"));
+app.MapPost("/api/check-object-format", (HttpRequest request) => ProcessReport(request, "check-object-format"));
 app.MapPost("/api/check-script", (HttpRequest request) => ProcessReport(request, "check-script"));
 app.Run();
 
@@ -70,6 +72,16 @@ static async Task<IResult> ProcessReport(HttpRequest request, string action)
             var edits = JsonSerializer.Deserialize<Dictionary<string, string>>(form["edits"].ToString(), options);
             if (edits is null) return Results.BadRequest("Missing report edits.");
             result = document.SaveCopy(edits);
+        }
+        if (action is "inspect-format" or "check-object-format")
+        {
+            var effective = ReportDocument.Open(result);
+            if (action == "inspect-format")
+                return Results.Ok(effective.InspectFormat(JsonSerializer.Deserialize<FormatTarget>(form["target"].ToString(), options)
+                    ?? throw new ArgumentException("Select an object.")));
+            effective.SetObjectFormat(JsonSerializer.Deserialize<ObjectFormatChange>(form["format"].ToString(), options)
+                ?? throw new ArgumentException("Choose a format property."));
+            return Results.Ok("Formula checked.");
         }
         if (action == "preview-grid")
         {
