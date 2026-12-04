@@ -13,11 +13,18 @@ function Test-InsertPicture([string]$template, [string]$mark) {
     Wait-For { [RptStudioTestAutomation]::SetFileName($dialog, $image) } 'picture filename in the Windows picker' | Out-Null
     if (![RptStudioTestAutomation]::AcceptFileDialog($dialog)) { throw 'Could not select the test picture.' }
     Wait-For { [RptStudioTestAutomation]::FindFileDialog($process, 'Insert picture') -eq [IntPtr]::Zero } 'Windows picker to accept the picture path' | Out-Null
-    Wait-For { !$ide.ActiveDocument.Saved } 'inserted picture' | Out-Null
+    Wait-For { $ide.ActiveDocument.FullName -eq $file -and $ide.ActiveDocument.Saved -eq $false -and
+        (Editor-Control 'RptStudioSelection').Current.Name -like 'Picture1 *' } 'selected picture in the active report' | Out-Null
+    # The size box has its own edit history. Focus the designer toolbar to undo the placement.
+    (Editor-Control 'RptStudioToolSelect').SetFocus()
+    Wait-For { $ide.Commands.Item('Edit.Undo').IsAvailable } 'designer undo command' | Out-Null
     $ide.ExecuteCommand('Edit.Undo')
-    Wait-For { $ide.ActiveDocument.Saved } 'undo picture' | Out-Null
+    Wait-For { $ide.ActiveDocument.FullName -eq $file -and $ide.ActiveDocument.Saved } 'undo picture' | Out-Null
+    (Editor-Control 'RptStudioToolSelect').SetFocus()
+    Wait-For { $ide.Commands.Item('Edit.Redo').IsAvailable } 'designer redo command' | Out-Null
     $ide.ExecuteCommand('Edit.Redo')
-    Wait-For { !$ide.ActiveDocument.Saved } 'redo picture' | Out-Null
+    Wait-For { $ide.ActiveDocument.Saved -eq $false -and
+        (Editor-Control 'RptStudioSelection').Current.Name -like 'Picture1 *' } 'redo picture' | Out-Null
     $ide.ExecuteCommand('File.SaveSelectedItems')
     Wait-For { $ide.ActiveDocument.Saved -and (Read-Report $file).Sections[0].Objects[0].Name -ceq 'Picture1' } 'saved picture' | Out-Null
     Close-Report $file
