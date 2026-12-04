@@ -5,7 +5,7 @@ namespace RptStudio.Core;
 internal static class ObjectPropertySheet
 {
     internal static readonly HashSet<string> EditableKeys =
-        ["Left", "Top", "Width", "Height", "Caption", "SourceField", "StrokePattern", "StrokeWidth", "ShowGrid", "RowTotals", "ColumnTotals"];
+        ["Left", "Top", "Width", "Height", "ScaleWidth", "ScaleHeight", "Caption", "SourceField", "StrokePattern", "StrokeWidth", "ShowGrid", "RowTotals", "ColumnTotals"];
 
     internal static FormatProperty Row(string key, string tab, string label, string value, string input = "readonly", IReadOnlyList<FormatChoice>? choices = null) =>
         new(key, tab, label, value, input, choices, null, null, null);
@@ -13,7 +13,7 @@ internal static class ObjectPropertySheet
     internal static string Number(int value) => value.ToString(CultureInfo.InvariantCulture);
     internal static string YesNo(bool value) => value ? "Yes" : "No";
 
-    internal static List<FormatProperty> Describe(ReportLayout layout, LayoutSection section, LayoutObject obj)
+    internal static List<FormatProperty> Describe(ReportLayout layout, LayoutSection section, LayoutObject obj, NativePictureFormat? picture = null)
     {
         bool native = obj.FormatIndex.HasValue;
         var rows = new List<FormatProperty>();
@@ -31,8 +31,16 @@ internal static class ObjectPropertySheet
         string vertical = obj.VerticalBoundsReadOnly ? "readonly" : horizontal;
         Add("Left", "Position", "Left (twips)", Number(box.Left), horizontal);
         Add("Top", "Position", "Top (twips)", Number(box.Top), vertical);
-        Add("Width", "Position", "Width (twips)", Number(box.Width), horizontal);
-        Add("Height", "Position", "Height (twips)", Number(box.Height), vertical);
+        string sizeTab = obj.Kind is "Picture" or "BLOB field" or "OLE object" ? "Picture" : "Position";
+        Add("Width", sizeTab, "Width (twips)", Number(box.Width), horizontal);
+        Add("Height", sizeTab, "Height (twips)", Number(box.Height), vertical);
+        void Scale(string key, string label, NativePictureFormat.Axis? axis, string access)
+        {
+            if (axis != null) rows.Add(Row(key, "Picture", label, axis.Percent, access == "readonly" ? access : "percent")
+                with { UnscaledTwips = axis.UnscaledTwips });
+        }
+        Scale("ScaleWidth", "Scale width (%)", picture?.Width, horizontal);
+        Scale("ScaleHeight", "Scale height (%)", picture?.Height, vertical);
 
         string tab = obj.Kind switch { "BLOB field" => "Picture", "OLE object" => "OLE", "Field heading" => "Text", _ => obj.Kind };
         bool caption = obj.Kind is "Text" or "Field heading" or "Map" or "Chart";

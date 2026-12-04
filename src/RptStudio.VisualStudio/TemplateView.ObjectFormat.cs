@@ -1,3 +1,4 @@
+using System.Globalization;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -36,6 +37,7 @@ internal sealed class TemplateProperty
     [DataMember] public string Label { get; set; } = "";
     [DataMember] public string? Value { get; set; }
     [DataMember] public string Input { get; set; } = "";
+    [DataMember] public decimal? UnscaledTwips { get; set; }
     [DataMember] public TemplateFormatChoice[]? Choices { get; set; }
     [DataMember] public string? ResultType { get; set; }
     [DataMember] public string? Formula { get; set; }
@@ -166,6 +168,7 @@ internal sealed partial class TemplateView
             UseDesignerTextColor(tabs);
             AutomationProperties.SetAutomationId(tabs, "RptStudioFormatTabs");
             var drafts = new Dictionary<string, TemplatePropertyEdit>();
+            var dimensions = new Dictionary<string, TextBox>();
             foreach (var group in model.Properties.GroupBy(p => p.Tab))
             {
                 var page = new StackPanel { Margin = new Thickness(12, 8, 12, 12) };
@@ -226,6 +229,7 @@ internal sealed partial class TemplateView
                     {
                         var field = new TextBox { Text = p.Value, MaxLength = 4096, ToolTip = p.Input is "fill" or "color" ? "#RRGGBB" : null };
                         field.TextChanged += (_, _) => Update(field.Text); input = field;
+                        if (p.Key is "Width" or "Height" or "ScaleWidth" or "ScaleHeight") dimensions[p.Key] = field;
                     }
                     if (input != null)
                     {
@@ -268,6 +272,7 @@ internal sealed partial class TemplateView
                     page.Children.Add(row);
                 }
             }
+            LinkPictureDimensions(model, dimensions, drafts);
             shell.Children.Add(tabs); dialog.Content = shell;
             bool checking = false;
             dialog.Closing += (_, e) => { if (checking) e.Cancel = true; };
@@ -294,6 +299,37 @@ internal sealed partial class TemplateView
         }
         catch (Exception ex) { ShowError(ex.Message); }
         finally { openingFormat = false; }
+    }
+
+    private static void LinkPictureDimensions(TemplatePropertySheet sheet, Dictionary<string, TextBox> fields,
+        Dictionary<string, TemplatePropertyEdit> drafts)
+    {
+        foreach (var scale in sheet.Properties.Where(p => p.UnscaledTwips > 0 && p.Input == "percent"))
+        {
+            var size = sheet.Properties.Single(p => p.Key == scale.Key.Substring("Scale".Length));
+            if (!fields.TryGetValue(scale.Key, out var scaleBox) || !fields.TryGetValue(size.Key, out var sizeBox)) continue;
+            decimal natural = scale.UnscaledTwips!.Value;
+            bool syncing = false;
+            void Link(TemplateProperty from, TextBox source, TemplateProperty to, TextBox target, Func<decimal, decimal> convert)
+            {
+                source.TextChanged += (_, _) =>
+                {
+                    if (syncing) return;
+                    syncing = true;
+                    try
+                    {
+                        string value = source.Text;
+                        target.Text = value == from.Value ? to.Value ?? "" :
+                            decimal.TryParse(value, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var n)
+                            && n > 0 && n <= int.MaxValue ? convert(n).ToString("0.#", CultureInfo.InvariantCulture) : "";
+                        drafts[to.Key].Value = null;
+                    }
+                    finally { syncing = false; }
+                };
+            }
+            Link(scale, scaleBox, size, sizeBox, n => decimal.Round(n * natural / 100m, 0, MidpointRounding.AwayFromZero));
+            Link(size, sizeBox, scale, scaleBox, n => decimal.Round(n * 100m / natural, 1, MidpointRounding.AwayFromZero));
+        }
     }
 
     private void OpenFormatFormula(Window owner, TemplateFormatTarget target, TemplateProperty property, TemplatePropertyEdit draft)

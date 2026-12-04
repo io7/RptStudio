@@ -61,6 +61,26 @@ function Test-PlaceDatabasePicture([string]$template, [string]$rows) {
     (Editor-Control ('RptStudioObject' + $pictures[0].Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     Wait-For { Has-PictureSource 'supplier.logo' } 'reopen the supplier field in Properties' | Out-Null
     Test-CatalogPictureExport $rebound $rows 'green,red' ''
+    (Editor-Control ('RptStudioCanvas' + $pictures[0].Id)).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    InvokeFormat 'RptStudioFormatCondition_Suppress'
+    (FormatControl 'RptStudioPropertyFormulaText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('{product.name} = "Fir Desk"')
+    InvokeFormat 'RptStudioPropertyFormulaOK'
+    Wait-For { -not (FindFormatControl 'RptStudioPropertyFormula') } 'picture visibility formula' | Out-Null
+    (FormatControl 'RptStudioFormatTabPicture').GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    $scale = (FormatControl 'RptStudioFormatValue_ScaleWidth').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+    $width = (FormatControl 'RptStudioFormatValue_Width').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+    $scale.SetValue('1100.1')
+    if ($width.Current.Value -cne '660') { throw 'Picture scale did not update the displayed width.' }
+    InvokeFormat 'RptStudioFormatOK'
+    Wait-For { !$ide.ActiveDocument.Saved } 'picture scale and visibility edit' | Out-Null
+    $ide.ExecuteCommand('File.SaveSelectedItems')
+    Wait-For { $ide.ActiveDocument.Saved } 'saved graphic format' | Out-Null
+    Close-Report $rebound
+    Open-Report $rebound -Designer
+    $picture = (Read-Report $rebound).Sections[$band].Objects | Where-Object Name -ceq 'image1'
+    if ($picture.Bounds.Width -ne 660 -or $picture.Binding -cne 'supplier.logo') { throw 'Saved graphic size or source differs.' }
+    Test-CatalogPictureExport $rebound $rows 'red' ''
+    Write-Host 'The native Format Graphic dialog scaled a database picture and suppressed only the first row in the exported PDF.'
     Close-Report $rebound
     Write-Host 'Installed Visual Studio rebound the original picture, undid and redid it, reopened it and exported both supplier logos.'
 }

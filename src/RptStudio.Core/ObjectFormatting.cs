@@ -27,7 +27,10 @@ internal sealed class ObjectFormatting
             var group = records[tag].ToArray();
             // A scalar field stores Currency first and Number second. Several text runs have independent fonts.
             var r = tag == 249 && group.Length == 2 ? group[type == 7 ? 0 : 1] : group.Length == 1 ? group[0] : null;
-            return r == null ? null : Block.Read(part, r);
+            if (r != null) return Block.Read(part, r);
+            if (group.Length == 0 && tag is 253 or 237 && NativePictureFormat.InsertAt(part, control, tag) is int at)
+                return Block.Read(NativeControlWriter.PictureFormatTemplate(tag), at, 0);
+            return null;
         });
         bool canCreate = ReportScripts.Pool(part) is { Count: < short.MaxValue };
         foreach (var spec in Specs)
@@ -118,9 +121,9 @@ public sealed partial class ReportDocument
         var spec = entry.Spec;
         byte[] ReplaceBlock(byte[] replacement)
         {
-            var record = entry.Block.Record;
-            byte[] payload = [..part.Payload.AsSpan(0,record.StreamOffset), ..replacement,
-                ..part.Payload.AsSpan(record.StreamOffset + 8 + record.Data.Length)];
+            var block = entry.Block;
+            byte[] payload = [..part.Payload.AsSpan(0, block.Offset), ..replacement,
+                ..part.Payload.AsSpan(block.Offset + block.StoredLength)];
             return WriteContents(part, ContentsCodec.Encode(payload, part.Envelope));
         }
         if (!formula)

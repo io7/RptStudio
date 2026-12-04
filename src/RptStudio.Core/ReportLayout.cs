@@ -273,9 +273,15 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             var text = c.Chart?.Title ?? c.Label?.Text ?? (c.Kind == "BLOB field" ? "{" + c.Reference + "}" : c.Name);
             var result = Make(part, c, c.Name, c.Kind, text, c.Bounds, new ObjectFormat());
             var parsed = graphicSources.GetValueOrDefault(c);
+            // A sparse database picture can be absent from the general parser's placements.
+            // Its own native object properties still control visibility in row preview.
+            string? condition = parsed?.SuppressFormula ?? part.Conditions.GetValueOrDefault(c)?.Text;
+            int props = part.Records.FindIndex(c.Start + 2, c.End - c.Start - 2, r => r.Tag == 253);
+            bool suppressed = parsed?.SuppressOverride == true || props >= 0 &&
+                part.Records[props].ParseChildren().FirstOrDefault(r => r.Tag == 252)?.Data is [0, 0, ..];
             return result with { Chart = c.Chart, PictureId = imageId, Kind = picture?.IsOle == true ? "OLE object" : c.Kind,
                 DatabasePictureIndex = c.DatabasePicture is { } blob && part.DatabaseFields.IsDeclaredPicture(blob) ? c.DatabasePictureIndex : null,
-                SuppressFormula = parsed?.SuppressFormula, Suppressed = parsed?.SuppressOverride == true, SuppressSyntax = Syntax(c, parsed?.SuppressFormula),
+                SuppressFormula = condition, Suppressed = suppressed, SuppressSyntax = Syntax(c, condition),
                 FormatRules = ObjectRules(c),
                 Detail = c.Kind switch
                 {

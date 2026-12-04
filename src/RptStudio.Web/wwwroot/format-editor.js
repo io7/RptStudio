@@ -115,8 +115,9 @@ export function showFormatEditor(model, check, apply, restoreFocus, readOnly = f
         for (const c of p.choices) input.append(new Option(c.label,c.value));
       } else if (p.value != null) {
         input = node("input");
-        input.type = p.input === "boolean" ? "checkbox" : ["size","number"].includes(p.input) ? "number" : p.input === "color" ? "color" : "text";
+        input.type = p.input === "boolean" ? "checkbox" : ["size","number","percent"].includes(p.input) ? "number" : p.input === "color" ? "color" : "text";
         if (p.input === "size") { input.min = 1; input.max = 255; input.step = "0.05"; }
+        if (p.input === "percent") { input.min = "0.1"; input.step = "0.1"; }
         if (p.input === "font") input.setAttribute("list","report-fonts");
         if (p.input === "fill") input.placeholder = "Transparent";
       }
@@ -132,6 +133,24 @@ export function showFormatEditor(model, check, apply, restoreFocus, readOnly = f
       }
       panel.append(row);
     }
+  }
+  for (const scale of model.properties.filter(p => p.input === "percent" && p.unscaledTwips > 0 && !readOnly)) {
+    const size = model.properties.find(p => p.key === scale.key.slice("Scale".length));
+    const sizeBox = panels.querySelector("#format-value-" + size.key);
+    const scaleBox = panels.querySelector("#format-value-" + scale.key);
+    function link(from, source, to, target, convert) {
+      const sync = () => {
+        const value = source.valueAsNumber;
+        target.value = source.value === from.value ? to.value :
+          Number.isFinite(value) && value > 0 ? String(convert(value)) : "";
+        edits.delete(to.key);
+      };
+      source.addEventListener("input", sync);
+      source.addEventListener("change", sync);
+    }
+    const natural = scale.unscaledTwips;
+    link(scale, scaleBox, size, sizeBox, percent => Math.round(natural * percent / 100));
+    link(size, sizeBox, scale, scaleBox, twips => Math.round(twips * 1000 / natural) / 10);
   }
   activate(pages.keys().next().value,false);
   const footer = node("footer"); footer.append(notice);

@@ -54,7 +54,7 @@ public sealed partial class ReportDocument
         var formats = native.Entries.Select(e => e.Property).ToArray();
         foreach (var section in layout.Sections)
             foreach (var obj in section.Objects)
-                if (obj.FormatIndex == target.Index) return DescribePlacement(layout, section, obj, formats);
+                if (obj.FormatIndex == target.Index) return DescribePlacement(layout, section, obj, formats, NativePictureFormat.Read(part, native.Control));
         return new(native.Control.Name, formats);
     }
 
@@ -81,9 +81,9 @@ public sealed partial class ReportDocument
         return SaveDesign(edits);
     }
 
-    private static ObjectFormatEditor DescribePlacement(ReportLayout layout, LayoutSection section, LayoutObject obj, IReadOnlyList<FormatProperty> formats)
+    private static ObjectFormatEditor DescribePlacement(ReportLayout layout, LayoutSection section, LayoutObject obj, IReadOnlyList<FormatProperty> formats, NativePictureFormat? picture = null)
     {
-        var rows = Describe(layout, section, obj);
+        var rows = Describe(layout, section, obj, picture);
         if (!formats.Any(p => p.Key == "Suppress"))
         {
             rows.Add(Row("Visibility", "Common", "Suppressed", YesNo(obj.Suppressed)));
@@ -105,7 +105,9 @@ public sealed partial class ReportDocument
         var control = part.Controls.ElementAtOrDefault(target.Index) ?? throw new ArgumentException("Select a control in this report.");
         if (!controls.TryGetValue(control.Id, out var obj)) throw new ArgumentException("This placement is unavailable.");
         var section = layout.Sections.First(s => s.Objects.Contains(obj));
-        var supported = Describe(layout, section, obj).ToDictionary(p => p.Key);
+        var sizing = NativePictureFormat.Read(part, control);
+        var supported = Describe(layout, section, obj, sizing).ToDictionary(p => p.Key);
+        int? scaleWidth = null, scaleHeight = null;
         var changes = new DesignChanges();
         var bounds = obj.Bounds;
         var drawing = obj.DrawingStyle;
@@ -127,6 +129,8 @@ public sealed partial class ReportDocument
                 case "Top": bounds = bounds with {Top = Integer()}; break;
                 case "Width": bounds = bounds with {Width = Integer()}; break;
                 case "Height": bounds = bounds with {Height = Integer()}; break;
+                case "ScaleWidth": scaleWidth = sizing!.Width!.ParsePercent(value); break;
+                case "ScaleHeight": scaleHeight = sizing!.Height!.ParsePercent(value); break;
                 case "Caption": changes.Labels.Add(obj.Id, value); break;
                 case "SourceField" when obj.DatabasePictureIndex is int index: picture = new(target.Scope, index, value); break;
                 case "SourceField": changes.Bindings.Add(obj.Id, value); break;
@@ -137,10 +141,27 @@ public sealed partial class ReportDocument
                 case "ColumnTotals": grid = grid! with {ColumnGrandTotals = value == "true"}; break;
             }
         }
+        void CheckSize(int? scale, NativePictureFormat.Axis? axis, string key, int size)
+        {
+            if (scale.HasValue && edits.Any(e => e.Key == key) && axis!.Dimension(scale.Value) != size)
+                throw new ArgumentException("The picture size and scale disagree. Enter one value for each axis.");
+        }
+        CheckSize(scaleWidth, sizing?.Width, "Width", bounds.Width);
+        CheckSize(scaleHeight, sizing?.Height, "Height", bounds.Height);
+        // The scale edit writes the exact percentage and its rounded frame dimension together.
+        if (scaleWidth.HasValue) bounds = bounds with { Width = obj.Bounds.Width };
+        if (scaleHeight.HasValue) bounds = bounds with { Height = obj.Bounds.Height };
         if (bounds != obj.Bounds) changes.Bounds.Add(obj.Id, bounds);
         if (drawing != null && drawing != obj.DrawingStyle) changes.DrawingStyles.Add(obj.Id, drawing);
         if (grid != null && grid != obj.CrossTab?.Options) changes.Grids.Add(obj.Id, grid);
         var edited = Open(SaveDesign(changes));
+        if (scaleWidth.HasValue && scaleWidth != sizing?.Width?.Scale || scaleHeight.HasValue && scaleHeight != sizing?.Height?.Scale)
+        {
+            var (after, _) = edited.WritableScope(target.Scope);
+            var selected = after.Controls[target.Index];
+            var format = NativePictureFormat.Read(after, selected)!;
+            edited = Open(edited.WriteContents(after, format.WithScale(after, selected, scaleWidth, scaleHeight)));
+        }
         return picture == null ? edited : Open(edited.SetDatabasePictureField(picture));
     }
 }

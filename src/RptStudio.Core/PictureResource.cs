@@ -1,6 +1,4 @@
 using System.Buffers.Binary;
-using Majorsilence.Crystal.Model;
-using Majorsilence.Crystal.Parser.Chunks;
 using OpenMcdf;
 
 namespace RptStudio.Core;
@@ -10,25 +8,6 @@ public sealed record PictureResource(string? DataUrl, bool IsOle)
     internal (int Width, int Height, int DpiX, int DpiY)? Size { get; init; }
 
     internal bool IsStaticBitmap => Size.HasValue;
-
-    // Tag 9 contains the scale of an uncropped picture in thousandths of natural size.
-    // Match each saved axis against its saved natural size before updating its scale.
-    internal static void Resize(byte[] payload, TslvRecord record, ObjectBounds before, ObjectBounds after,
-        (int Width, int Height, int DpiX, int DpiY) size)
-    {
-        if (record.Schema != 0x0700 || record.Data.Length != 32 ||
-            payload[record.StreamOffset] != 0xf8 || record.Data.AsSpan(0, 8).ContainsAnyExcept((byte)0) ||
-            record.Data.AsSpan(16).ContainsAnyExcept((byte)0)) return;
-        Update(8, before.Width, after.Width, size.Width, size.DpiX);
-        Update(12, before.Height, after.Height, size.Height, size.DpiY);
-        void Update(int at, int from, int to, int pixels, int dpi)
-        {
-            int original = record.ReadInt32BE(at);
-            if (from == to || from == 0 || Math.Abs((long)original - NativePicture.Scale(from, pixels, dpi)) > 1) return;
-            int scale = NativePicture.Scale(to, pixels, dpi);
-            BinaryPrimitives.WriteInt32BigEndian(payload.AsSpan(record.StreamOffset + 8 + at), scale ^ 0x09090909);
-        }
-    }
 
     private static (int, int, int, int)? BitmapSize(byte[] bytes)
     {

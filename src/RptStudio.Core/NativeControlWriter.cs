@@ -141,6 +141,8 @@ internal static class NativeControlWriter
     private static readonly TslvRecord BlankHeader = Blank[0].ParseChildren()[0];
     private static readonly byte[] FieldFormat = Resource("FieldFormat");
 
+    internal static TslvRecord PictureFormatTemplate(int tag) => Blank.Single(r => r.Tag == tag);
+
     private static byte[] Resource(string name)
     {
         using var stream = typeof(NativeControlWriter).Assembly.GetManifestResourceStream("RptStudio." + name + ".tslv")!;

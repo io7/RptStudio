@@ -10,7 +10,11 @@ public sealed record PropertyEdit(string Key, string? Value = null, string? Form
 public sealed record ObjectFormatChange(FormatTarget Target, IReadOnlyList<PropertyEdit> Properties);
 public sealed record FormatChoice(string Value, string Label);
 public sealed record FormatProperty(string Key, string Tab, string Label, string? Value, string Input,
-    IReadOnlyList<FormatChoice>? Choices, string? ResultType, string? Formula, string? Syntax);
+    IReadOnlyList<FormatChoice>? Choices, string? ResultType, string? Formula, string? Syntax)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public decimal? UnscaledTwips { get; init; }
+}
 public sealed record ObjectFormatEditor(string Name, IReadOnlyList<FormatProperty> Properties);
 
 internal sealed record PropertySpec(string Key, string Tab, string Label, int Tag, int Field, int Slot = -1,
@@ -114,10 +118,16 @@ internal static class FormatProperties
         public List<Cell> Cells { get; } = [];
         public List<(int Start, int End, string Name, int Ordinal, byte Pool)> Slots { get; } = [];
 
-        internal static Block? Read(ReportDefinitionPart part, TslvRecord record)
+        internal required int Offset { get; init; }
+        internal required int StoredLength { get; init; }
+
+        internal static Block? Read(ReportDefinitionPart part, TslvRecord record) =>
+            record.Schema == 0x700 && part.Payload[record.StreamOffset] == (0xf8 | (record.Tag >> 8))
+                ? Read(record, record.StreamOffset, 8 + record.Data.Length) : null;
+
+        internal static Block? Read(TslvRecord record, int offset, int storedLength)
         {
             int tag = record.Tag;
-            if (record.Schema != 0x700 || part.Payload[record.StreamOffset] != (0xf8 | (tag >> 8))) return null;
             int prefix = 0;
             byte[] data = record.Data;
             if (tag != 192)
@@ -127,7 +137,7 @@ internal static class FormatProperties
                 data = inner.Data;
                 prefix = 8 + data.Length;
             }
-            var block = new Block { Record = record, Data = data, Prefix = prefix };
+            var block = new Block { Record = record, Data = data, Prefix = prefix, Offset = offset, StoredLength = storedLength };
             var leaf = new TslvRecord { Tag = tag - 1, Data = data };
             int p = 0;
             foreach (char type in Schema(tag))
