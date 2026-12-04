@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Fields;
+using Majorsilence.Crystal.Runtime;
 using Microsoft.Data.Sqlite;
 using RptStudio.Core;
 
@@ -12,7 +13,8 @@ internal static class SqlitePreviewData
     private const int MaxBytes = 8 * 1024 * 1024;
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
 
-    internal static JsonDocument Read(string path, ReportDefinition report, JsonElement previous)
+    internal static JsonDocument Read(string path, ReportDefinition report, JsonElement previous,
+        IReadOnlyDictionary<ReportDefinition, HashSet<string>>? pictures = null)
     {
         if (!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\", StringComparison.Ordinal) || !File.Exists(path))
             throw new ArgumentException("Choose an existing local SQLite database.");
@@ -56,17 +58,26 @@ internal static class SqlitePreviewData
 
         int WriteTables(ReportDefinition definition)
         {
-            var aliases = PrintData.TableAliases(definition).Where(definition.ReadsTable).ToArray();
+            var pictureFields = pictures?.GetValueOrDefault(definition);
+            var aliases = PrintData.TableAliases(definition);
             if (aliases.Length == 0) return 0;
             var declared = FormulaInputs.Columns(definition).ToLookup(c => c.Table, Names);
+            int count = 0;
             json.WriteStartObject("tables");
             foreach (string alias in aliases)
             {
+                bool used = definition.ReadsTable(alias);
+                bool IsPicture(string name) => pictureFields?.Contains(alias + "." + name) == true;
+                if (!used && !declared[alias].Any(c => IsPicture(c.Column))) continue;
                 using var query = connection.CreateCommand();
                 query.Transaction = transaction;
                 query.CommandText = "SELECT 1 FROM pragma_table_list WHERE schema='main' AND type='table' AND name=$alias COLLATE NOCASE";
                 query.Parameters.AddWithValue("$alias", alias);
-                if (query.ExecuteScalar() == null) throw new InvalidDataException($"The selected database needs a table named '{alias}'.");
+                if (query.ExecuteScalar() == null)
+                {
+                    if (!used) continue;
+                    throw new InvalidDataException($"The selected database needs a table named '{alias}'.");
+                }
                 query.CommandText = "SELECT name, type FROM pragma_table_xinfo($alias,'main') WHERE hidden=0";
                 var available = new Dictionary<string, string>(Names);
                 using (var fields = query.ExecuteReader())
@@ -76,16 +87,18 @@ internal static class SqlitePreviewData
                     .Concat(definition.TableLinks.Where(l => Names.Equals(l.TargetTable, alias)).Select(l => l.TargetColumn))
                     .Where(name => name.Length > 0).ToHashSet(Names);
                 foreach (string name in required)
-                    if (!available.ContainsKey(name)) throw new InvalidDataException($"The selected database needs the report column '{alias}.{name}'.");
+                    if (used && !available.ContainsKey(name)) throw new InvalidDataException($"The selected database needs the report column '{alias}.{name}'.");
                 var columns = declared[alias].Where(c => available.TryGetValue(c.Column, out var type) &&
-                    (required.Contains(c.Column) || !type.Contains("BLOB", StringComparison.OrdinalIgnoreCase)))
+                    (IsPicture(c.Column) || used && (required.Contains(c.Column) || !type.Contains("BLOB", StringComparison.OrdinalIgnoreCase))))
                     .DistinctBy(c => c.Column, Names).ToArray();
+                if (!used && columns.Length == 0) continue;
                 if (columns.Length == 0) throw new InvalidDataException($"The report has no scalar columns for '{alias}'.");
                 // Qualifying every quoted name makes a missing SQLite column an error, even with DQS enabled.
                 string selection = string.Join(", ", columns.Select(c => "t." + Quote(c.Column)));
                 query.Parameters.Clear();
                 query.CommandText = $"SELECT {selection} FROM main.{Quote(alias)} AS t";
                 using var rows = query.ExecuteReader();
+                count++;
                 json.WriteStartArray(alias);
                 while (rows.Read())
                 {
@@ -95,9 +108,17 @@ internal static class SqlitePreviewData
                     for (int i = 0; i < columns.Length; i++)
                     {
                         var column = columns[i];
-                        if (rows.GetFieldType(i) == typeof(byte[]) && !required.Contains(column.Column)) continue;
+                        if (rows.GetFieldType(i) == typeof(byte[]) && !required.Contains(column.Column) && !IsPicture(column.Column)) continue;
                         json.WritePropertyName(column.Column);
                         if (rows.IsDBNull(i)) json.WriteNullValue();
+                        else if (rows.GetFieldType(i) == typeof(byte[]) && IsPicture(column.Column))
+                        {
+                            if (rows.GetBytes(i, 0, null, 0, 0) > NativePicture.MaxSource)
+                                throw new InvalidDataException($"The picture in '{alias}.{column.Column}' exceeds 4 MiB.");
+                            json.WriteBase64StringValue((byte[])rows.GetValue(i));
+                        }
+                        else if (rows.GetFieldType(i) == typeof(byte[]))
+                            throw new InvalidDataException($"The preview needs a scalar value for '{alias}.{column.Column}'.");
                         else if (column.Type == "Boolean") json.WriteBooleanValue(rows.GetBoolean(i));
                         else if (column.Type == "DateTime") json.WriteStringValue(rows.GetDateTime(i));
                         else if (rows.GetFieldType(i) == typeof(string) &&
@@ -107,8 +128,6 @@ internal static class SqlitePreviewData
                                 throw new InvalidDataException($"The preview needs a number for '{alias}.{column.Column}'.");
                             json.WriteNumberValue(value);
                         }
-                        else if (rows.GetFieldType(i) == typeof(byte[]))
-                            throw new InvalidDataException($"The preview needs a scalar value for '{alias}.{column.Column}'.");
                         else JsonSerializer.Serialize(json, rows.GetValue(i));
                         if (json.BytesCommitted + json.BytesPending > MaxBytes) throw TooLarge();
                     }
@@ -117,7 +136,7 @@ internal static class SqlitePreviewData
                 json.WriteEndArray();
             }
             json.WriteEndObject();
-            return aliases.Length;
+            return count;
         }
     }
 

@@ -474,6 +474,7 @@ EndGlobal
     Test-BlankSubreport "$root/src/RptStudio.Core/BlankReport.rpt"
     . "$PSScriptRoot/Test-SqlitePreview.ps1"
     Test-SqlitePreview "$root/tests/fixtures/meridian/GroupDrawings.rpt" "$root/tests/fixtures/meridian/PreviewCustomers.sqlite"
+    Test-DatabasePictures "$root/tests/fixtures/meridian/ProductCatalog.rpt" "$root/tests/fixtures/meridian/ProductPictures.sqlite"
     . "$PSScriptRoot/Test-SavedRows.ps1"
     $savedFixture = & node "$PSScriptRoot/get-saved-rows-fixture.cjs"
     if ($LASTEXITCODE -ne 0) { throw 'Could not stage the public synthetic saved-row fixture.' }

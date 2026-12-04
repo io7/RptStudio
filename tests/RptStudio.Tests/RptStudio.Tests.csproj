@@ -47,6 +47,7 @@
     <None Include="../fixtures/meridian/CustomerStatement.rpt" Link="CustomerStatement.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/StatementFields.json" Link="StatementFields.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/PreviewCustomers.sqlite" Link="PreviewCustomers.sqlite" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../fixtures/meridian/ProductPictures.sqlite" Link="ProductPictures.sqlite" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/SummaryFunctions.rpt" Link="SummaryFunctions.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/SummaryCustomers.json" Link="SummaryCustomers.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../artifacts/test-inputs/SavedOrders.rpt" Condition="Exists('../../artifacts/test-inputs/SavedOrders.rpt')" Link="SavedOrders.rpt" CopyToOutputDirectory="PreserveNewest" />
