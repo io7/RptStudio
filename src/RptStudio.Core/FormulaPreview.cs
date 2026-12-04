@@ -77,6 +77,20 @@ internal static class FormulaEngine
         return Call(request, response => response.GetProperty("results").Deserialize<Dictionary<string, Answer>[]>(JsonSerializerOptions.Web)!);
     }
 
+    internal sealed record PrintScript(string Name, ReportFormula Formula, int Scope);
+    internal sealed record PrintEvent(int Script, Dictionary<string, object?> Values);
+
+    internal static JsonElement[] EvaluatePrintEvents(IReadOnlyList<PrintScript> printScripts,
+        IReadOnlyList<IReadOnlyDictionary<string, ReportFormula>> printFunctions, List<PrintEvent> events, DateOnly reportDate)
+    {
+        byte[] request = JsonSerializer.SerializeToUtf8Bytes(new { rows = Array.Empty<object>(), definitions = new Dictionary<string, ReportFormula>(),
+            rules = Array.Empty<Rule>(), reportDate, preferInputs = true, printScripts, printFunctions, events }, JsonSerializerOptions.Web);
+        if (request.Length > 4 * 1024 * 1024) throw new ArgumentException("The shared print formulas and their inputs exceed 4 MiB. Choose fewer preview rows.");
+        var values = Call(request, response => response.GetProperty("results").Deserialize<JsonElement[]>()!);
+        if (values.Length != events.Count) throw new InvalidDataException("The formula engine returned incomplete shared values.");
+        return values;
+    }
+
     internal sealed record Reference(string Name, string? Summary);
     internal sealed record Variable(string Name, byte Kind, byte Scope);
     internal sealed record Balance(string Source, string Display, bool Currency);

@@ -15,6 +15,29 @@ internal static class PrintSubreportParameters
 {
     // The converter splits a dotted source as Table.Column and trims field
     // markers. Keep those characters literal when the source is a named formula.
+    // A parameter such as {?Pm-customer.customer_id} names the parent. The parser's
+    // bare-column inference can assign that table to the child's customer_id. Recover
+    // its saved child table only when the child's own schema identifies a unique owner.
+    internal static void ResolveLinkedFieldTables(ReportDefinition report)
+    {
+        foreach (var sub in report.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>())
+        {
+            if (sub.Report is not { } child) continue;
+            var sources = sub.Links.Values.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var tables = child.DataSources.SelectMany(s => s.Tables).ToArray();
+            foreach (var field in child.Fields.OfType<DatabaseField>())
+            {
+                if (!sources.Contains(field.TableName + "." + field.ColumnName) ||
+                    tables.Any(t => t.Name.Equals(field.TableName, StringComparison.OrdinalIgnoreCase) ||
+                                    t.Alias.Equals(field.TableName, StringComparison.OrdinalIgnoreCase))) continue;
+                var owners = tables.Where(t => t.Columns.Any(c => c.Name.Equals(field.ColumnName, StringComparison.OrdinalIgnoreCase)))
+                    .Select(t => t.Alias.Length == 0 ? t.Name : t.Alias).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                if (owners.Length == 1) field.TableName = owners[0];
+            }
+            ResolveLinkedFieldTables(child);
+        }
+    }
+
     internal static void BindFormulaSources(ReportDefinition report)
     {
         var aliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);

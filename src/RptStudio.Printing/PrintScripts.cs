@@ -56,7 +56,9 @@ internal static partial class PrintScripts
                 var interpret = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 for (int i = 0; i < fields.Length; i++)
                 {
-                    if (checks[i].Identifiers.Any(t => t is "for" or "while" or "do") || checks[i].Calls.Any(scope.Functions.ContainsKey)) interpret.Add(fields[i].Name);
+                    if (checks[i].Variables.Count == 0 &&
+                        (checks[i].Identifiers.Any(t => t is "for" or "while" or "do") || checks[i].Calls.Any(scope.Functions.ContainsKey)))
+                        interpret.Add(fields[i].Name);
                     foreach (var reference in checks[i].References.Where(r => r.Name.StartsWith('@')))
                     {
                         if (!callers.TryGetValue(reference.Name[1..], out var names)) callers.Add(reference.Name[1..], names = []);

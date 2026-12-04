@@ -124,7 +124,7 @@ Function (StringVar value)
 "Workshop " & value
 ```
 
-A Basic formula field can call it with `Formula = ReviewLabel({customer.name})`. Supply the customer's name in **Preview a row…** or **Print preview** to see the result. The workshop also opens existing record selection, group selection and formatting formulas. Print preview evaluates record counters and running balances in print order, including a text label around the calculated amount. A single-row preview reports when an expression requires print-time state. Pre-Unicode reports support inspection of the stored formula source.
+A Basic formula field can call it with `Formula = ReviewLabel({customer.name})`. Supply the customer's name in **Preview a row…** or **Print preview** to see the result. The workshop also opens existing record selection, group selection and formatting formulas. Print preview evaluates record counters and running balances in print order, including a text label around the calculated amount. Placed Crystal and Basic formulas can share values between a parent and its inline subreports. Open `tests/fixtures/meridian/SharedInvoices.rpt` and apply the matching JSON in Print preview. The invoices accumulate to 17, 46 and 87, and the report footer shows 87. This works for fixed-size formula fields that use database columns or scalar parameters. A single-row preview reports when an expression requires print-time state. Pre-Unicode reports support inspection of the stored formula source.
 
 ## Object Properties
 

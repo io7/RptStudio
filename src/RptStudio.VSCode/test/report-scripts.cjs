@@ -3,8 +3,10 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const {run} = require('../engine');
 const {until} = require('./desktop.cjs');
+const {exportPdf} = require('./printing.cjs');
 
-async function testScripts({page, openFile, closeFile, saveFile, history}, workspace) {
+async function testScripts(session, workspace) {
+  const {page, openFile, closeFile, saveFile, history} = session;
   const file = path.join(workspace, 'Workshop report.rpt');
   await fs.copyFile(path.join(workspace, 'BasicSyntax.rpt'), file);
   let view = await openFile(file);
@@ -64,5 +66,39 @@ async function testScripts({page, openFile, closeFile, saveFile, history}, works
   await print.getByRole('button',{name:'Return to design'}).click();
   await closeFile(file);
   console.log('Installed VS Code checked, applied, undid, redid, reopened and printed cross-dialect scripts.');
+  await testSharedInvoices(session, workspace);
 }
-module.exports = {testScripts};
+
+async function testSharedInvoices({page, openFile, closeFile, saveFile}, workspace) {
+  const file = path.join(workspace, 'SharedInvoices.rpt');
+  let view = await openFile(file);
+  await view.getByRole('button', {name:'Formula Workshop', exact:true}).click();
+  const workshop = view.getByRole('dialog', {name:'Formula Workshop'});
+  await workshop.getByLabel('Script', {exact:true}).selectOption({label:'@SharedRead'});
+  await workshop.getByLabel('Syntax', {exact:true}).selectOption('Basic');
+  await workshop.getByLabel('Formula', {exact:true}).fill('WhilePrintingRecords\nShared acc As Number\nFormula = acc + 1');
+  await workshop.getByRole('button', {name:'Apply to report'}).press('Enter');
+  await workshop.waitFor({state:'hidden'});
+  await saveFile(file);
+  await closeFile(file);
+  view = await openFile(file);
+  await view.getByRole('button', {name:'Print preview', exact:true}).click();
+  const preview = view.getByRole('dialog', {name:'Print preview'});
+  await until(async () => /^Page 1 of/.test(await preview.locator('.print-position').textContent()), 'Shared report did not open');
+  await preview.getByText('Preview data', {exact:true}).click();
+  await preview.getByLabel('JSON preview data').fill(await fs.readFile(path.join(workspace, 'SharedInvoices.json'), 'utf8'));
+  await preview.getByRole('button', {name:'Apply data'}).click();
+  await until(async () => (await preview.locator('pre').textContent()).includes('88.00'), 'Parent did not receive the linked invoices');
+  const target = path.join(workspace, 'Shared invoices verified.pdf');
+  const pdf = await exportPdf(preview, page.locator('.quick-input-widget:visible'), target);
+  const printed = await run('print-page', pdf, 1);
+  assert.match(printed.text, /11 17\.00 17\.00/);
+  assert.match(printed.text, /12 29\.00 46\.00/);
+  assert.match(printed.text, /21 41\.00 87\.00/);
+  assert.match(printed.text, /88\.00/);
+  assert.doesNotMatch(printed.text, /Filtered Workshop|900\.00|520\.00/);
+  await preview.getByRole('button', {name:'Return to design'}).click();
+  await closeFile(file);
+  console.log('Installed VS Code reopened a Basic parent formula and exported 17, 46 and 87 from its Crystal subreport, with 88 in the edited footer.');
+}
+module.exports = {testScripts, testSharedInvoices};

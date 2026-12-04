@@ -62,4 +62,37 @@ function Test-FormulaWorkshop([string]$template) {
     Invoke-EditorButton 'RptStudioPrintClose'
     Close-Report $file
     Write-Host 'Installed Visual Studio checked, applied, undid, redid, reopened and printed cross-dialect scripts.'
+    $shared = Join-Path $temp 'Shared invoices.rpt'
+    $source = Split-Path $template
+    Copy-Item (Join-Path $source 'SharedInvoices.rpt') $shared
+    Open-Report $shared -Designer
+    Invoke-EditorButton 'RptStudioFormulaWorkshop'
+    Select-WorkshopItem 'RptStudioScriptList' '@SharedRead'
+    Select-WorkshopItem 'RptStudioScriptSyntax' 'Basic'
+    Set-EditorValue 'RptStudioScriptText' (('WhilePrintingRecords','Shared acc As Number','Formula = acc + 1') -join [Environment]::NewLine)
+    Invoke-EditorButton 'RptStudioScriptApply'
+    Editor-Control 'RptStudioFormulaWorkshop' | Out-Null
+    $ide.ExecuteCommand('File.SaveSelectedItems')
+    Wait-For { (Read-Report $shared).Scripts | Where-Object { $_.Name -ceq 'SharedRead' -and $_.Syntax -ceq 'Basic' } } 'saved shared formula' | Out-Null
+    Close-Report $shared
+    Open-Report $shared -Designer
+    Invoke-EditorButton 'RptStudioPrintPreview'
+    Wait-For { (Editor-Control 'RptStudioPrintPosition').Current.Name -match '^Page 1 of' } 'shared invoice preview' | Out-Null
+    (Editor-Control 'RptStudioPrintData').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    Set-EditorValue 'RptStudioPrintInput' (Get-Content (Join-Path $source 'SharedInvoices.json') -Raw)
+    Invoke-EditorButton 'RptStudioPrintApply'
+    (Editor-Control 'RptStudioPrintTextSection').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    $text = Wait-For {
+        $value = (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+        if ($value.Contains('88.00')) { $value }
+    } 'the updated parent total'
+    foreach ($expected in '11 17.00 17.00','12 29.00 46.00','21 41.00 87.00') {
+        if (!$text.Contains($expected)) { throw "Missing linked invoice $expected in the printed report." }
+    }
+    if ($text -match 'Filtered Workshop|900\.00|520\.00') { throw 'An excluded invoice contributed to the shared report.' }
+    Assert-ExportedPages ([IO.Path]::ChangeExtension($shared,'.pdf')) @{1=$text}
+    Invoke-EditorButton 'RptStudioPrintClose'
+    Close-Report $shared
+    Write-Host 'Installed Visual Studio reopened a Basic parent formula and exported 17, 46 and 87 from its Crystal subreport, with 88 in the edited footer.'
+
 }
