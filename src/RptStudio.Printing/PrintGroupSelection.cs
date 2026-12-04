@@ -23,7 +23,7 @@ internal static class PrintGroupSelection
     private sealed record AggregateSpec(string Key, string Function, string ValueField, int GroupLevel);
 
     internal static async Task<DataTable> FilterAsync(ReportDefinition report, string rdl, DataTable data, IDictionary? parms,
-        IReadOnlyDictionary<string, object?>? rawParameters, DateOnly reportDate)
+        IReadOnlyDictionary<string, object?>? rawParameters, DateOnly reportDate, IReadOnlyDictionary<string, ReportFormula>? functions = null)
     {
         if (string.IsNullOrWhiteSpace(report.GroupSelectionFormula) || report.Groups.Count == 0 || data.Rows.Count == 0)
             return data;
@@ -165,7 +165,7 @@ internal static class PrintGroupSelection
         var rules = new List<FormulaEngine.Rule> { new("keep", new ReportFormula(rewritten, false)) };
         var results = new List<IReadOnlyDictionary<string, FormulaEngine.Answer>>(evalRows.Count);
         foreach (var batch in evalRows.Chunk(64))
-            results.AddRange(FormulaEngine.EvaluateRows(batch, definitions, rules, reportDate, preferInputs: false, parameters: declaredParameters));
+            results.AddRange(FormulaEngine.EvaluateRows(batch, definitions, rules, reportDate, preferInputs: false, parameters: declaredParameters, functions: functions));
 
         var keptPartitions = new HashSet<string>(StringComparer.Ordinal);
         for (int i = 0; i < partitionKeys.Count; i++)

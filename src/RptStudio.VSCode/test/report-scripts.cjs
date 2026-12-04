@@ -10,6 +10,14 @@ async function testScripts({page, openFile, closeFile, saveFile, history}, works
   let view = await openFile(file);
   const workshop = () => view.getByRole('button', {name:'Formula Workshop', exact:true}).click();
   await workshop();
+  const functions = view.getByRole('dialog', {name:'Formula Workshop'});
+  await functions.getByLabel('Script', {exact:true}).selectOption('function');
+  await functions.getByLabel('Name', {exact:true}).fill('ReviewLabel');
+  await functions.getByLabel('Formula', {exact:true}).fill('Function (StringVar value)\n"Workshop " & value');
+  await functions.getByRole('button', {name:'Apply to report'}).click();
+  await functions.waitFor({state:'hidden'});
+  await saveFile(file);
+  await workshop();
   let dialog = view.getByRole('dialog', {name:'Formula Workshop'});
   await dialog.getByLabel('Name', {exact:true}).fill('WorkshopCredit');
   await dialog.getByLabel('Syntax', {exact:true}).selectOption('Basic');
@@ -17,7 +25,7 @@ async function testScripts({page, openFile, closeFile, saveFile, history}, works
   await source.fill('Formula = (');
   await dialog.getByRole('button', {name:'Check formula'}).click();
   await until(async () => (await dialog.locator('output').textContent()).includes('Line 1'), 'Missing source diagnostic');
-  await source.fill('Formula = "Workshop approved"');
+  await source.fill('Formula = ReviewLabel("approved")');
   await dialog.getByRole('button', {name:'Check formula'}).click();
   await until(async () => (await dialog.locator('output').textContent()) === 'Formula checked.', 'Valid script was not checked');
   await dialog.getByRole('button', {name:'Apply to report'}).click();
@@ -42,11 +50,13 @@ async function testScripts({page, openFile, closeFile, saveFile, history}, works
   await closeFile(file);
   const bytes = await fs.readFile(file);
   const layout = await run('inspect', bytes);
+  assert.equal(layout.scripts.find(s => s.name === 'ReviewLabel').kind,'Custom function');
   assert.equal(layout.scripts.find(s => s.name === 'WorkshopCredit').syntax,'Basic');
   assert.equal(layout.scripts.find(s => s.name === 'BasicHello').syntax,'Crystal');
   view = await openFile(file);
   await view.getByRole('button',{name:'Print preview',exact:true}).click();
   const print = view.getByRole('dialog',{name:'Print preview'});
+  await until(async () => /^Page 1 of/.test(await print.locator('.print-position').textContent()), 'Initial script print preview did not finish');
   await print.getByText('Preview data',{exact:true}).click();
   await print.getByLabel('JSON preview data').fill(JSON.stringify({rows:[{'customer.name':'Example','customer.tier':'Strategic','customer.credit_limit':90000}]}));
   await print.getByRole('button',{name:'Apply data'}).click();

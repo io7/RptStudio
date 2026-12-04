@@ -2,24 +2,8 @@ function Test-FormulaWorkshop([string]$template) {
     $file = Join-Path $temp 'Workshop report.rpt'
     Copy-Item $template $file
     Open-Report $file -Designer
-    function Workshop-Window {
-        $name = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, 'Formula Workshop')
-        $pidCondition = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty, $process.Id)
-        $both = [Windows.Automation.AndCondition]::new($name, $pidCondition)
-        [Windows.Automation.AutomationElement]::RootElement.FindFirst([Windows.Automation.TreeScope]::Children, $both)
-    }
-    function Workshop-Control([string]$id) {
-        $query = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::AutomationIdProperty, $id)
-        Wait-For { $window = Workshop-Window; if ($window) { $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $query) } } $id
-    }
-    function Set-WorkshopText([string]$id, [string]$value) {
-        (Workshop-Control $id).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($value)
-    }
-    function Workshop-Button([string]$id) {
-        (Workshop-Control $id).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
-    }
     function Select-WorkshopItem([string]$id, [string]$item) {
-        $control = Workshop-Control $id
+        $control = Editor-Control $id
         $drop = $control.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
         $drop.Expand()
         $name = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $item)
@@ -29,14 +13,22 @@ function Test-FormulaWorkshop([string]$template) {
     }
 
     Invoke-EditorButton 'RptStudioFormulaWorkshop'
-    Set-WorkshopText 'RptStudioScriptName' 'WorkshopCredit'
+    Select-WorkshopItem 'RptStudioScriptList' 'New custom function'
+    Set-EditorValue 'RptStudioScriptName' 'ReviewLabel'
+    Set-EditorValue 'RptStudioScriptText' ('Function (StringVar value)' + [Environment]::NewLine + '"Workshop " & value')
+    Invoke-EditorButton 'RptStudioScriptApply'
+    Editor-Control 'RptStudioFormulaWorkshop' | Out-Null
+    $ide.ExecuteCommand('File.SaveSelectedItems')
+    Wait-For { (Read-Report $file).Scripts | Where-Object { $_.Name -ceq 'ReviewLabel' -and $_.Kind -ceq 'Custom function' } } 'saved custom function' | Out-Null
+    Invoke-EditorButton 'RptStudioFormulaWorkshop'
+    Set-EditorValue 'RptStudioScriptName' 'WorkshopCredit'
     Select-WorkshopItem 'RptStudioScriptSyntax' 'Basic'
-    Set-WorkshopText 'RptStudioScriptText' 'Formula = ('
-    Workshop-Button 'RptStudioScriptCheck'
-    Wait-For { (Workshop-Control 'RptStudioScriptStatus').Current.Name -match 'Line 1' } 'invalid draft diagnostic' | Out-Null
-    Set-WorkshopText 'RptStudioScriptText' 'Formula = "Workshop approved"'
-    Workshop-Button 'RptStudioScriptApply'
-    Wait-For { !(Workshop-Window) } 'formula applied' | Out-Null
+    Set-EditorValue 'RptStudioScriptText' 'Formula = ('
+    Invoke-EditorButton 'RptStudioScriptCheck'
+    Wait-For { (Editor-Control 'RptStudioScriptStatus').Current.Name -match 'Line 1' } 'invalid draft diagnostic' | Out-Null
+    Set-EditorValue 'RptStudioScriptText' 'Formula = ReviewLabel("approved")'
+    Invoke-EditorButton 'RptStudioScriptApply'
+    Editor-Control 'RptStudioFormulaWorkshop' | Out-Null
     $ide.ExecuteCommand('Edit.Undo')
     Wait-For { $ide.ActiveDocument.Saved } 'undo formula creation' | Out-Null
     $ide.ExecuteCommand('Edit.Redo')
@@ -48,9 +40,9 @@ function Test-FormulaWorkshop([string]$template) {
     Invoke-EditorButton 'RptStudioFormulaWorkshop'
     Select-WorkshopItem 'RptStudioScriptList' '@BasicHello'
     Select-WorkshopItem 'RptStudioScriptSyntax' 'Crystal'
-    Set-WorkshopText 'RptStudioScriptText' '{@WorkshopCredit}'
-    Workshop-Button 'RptStudioScriptApply'
-    Wait-For { !(Workshop-Window) } 'Crystal caller applied' | Out-Null
+    Set-EditorValue 'RptStudioScriptText' '{@WorkshopCredit}'
+    Invoke-EditorButton 'RptStudioScriptApply'
+    Editor-Control 'RptStudioFormulaWorkshop' | Out-Null
     $ide.ExecuteCommand('File.SaveSelectedItems')
     Wait-For { (Read-Report $file).Scripts | Where-Object { $_.Name -ceq 'BasicHello' -and $_.Syntax -ceq 'Crystal' } } 'saved Crystal caller' | Out-Null
     Close-Report $file

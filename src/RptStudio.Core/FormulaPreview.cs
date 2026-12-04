@@ -4,7 +4,11 @@ using Wasmtime;
 
 namespace RptStudio.Core;
 
-public sealed record ReportFormula(string Text, bool Basic = false);
+public sealed record ReportFormula(string Text, bool Basic = false)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? FunctionName { get; init; }
+}
 public sealed record PreviewObject(bool Hidden, string? Text, string? Color = null, string? Background = null, bool? Bold = null, bool? Italic = null);
 public sealed record PreviewSection(bool Hidden, IReadOnlyList<PreviewObject> Objects, string? Background = null);
 public sealed record FormulaPreview(IReadOnlyList<PreviewSection> Sections, IReadOnlyList<string> Diagnostics);
@@ -64,23 +68,24 @@ internal static class FormulaEngine
     }
 
     internal static Dictionary<string, Answer>[] EvaluateRows(JsonElement[] rows, IReadOnlyDictionary<string, ReportFormula> definitions,
-        List<Rule> rules, DateOnly reportDate, bool preferInputs, IReadOnlyList<string>? parameters = null)
+        List<Rule> rules, DateOnly reportDate, bool preferInputs, IReadOnlyList<string>? parameters = null, IReadOnlyDictionary<string, ReportFormula>? functions = null)
     {
         byte[] request = JsonSerializer.SerializeToUtf8Bytes(new { rows, definitions, rules, reportDate, preferInputs,
-            parameters = parameters ?? [] }, JsonSerializerOptions.Web);
+            parameters = parameters ?? [], functions = functions ?? new Dictionary<string, ReportFormula>() }, JsonSerializerOptions.Web);
         if (request.Length > 4 * 1024 * 1024) throw new ArgumentException("The preview formulas and row exceed 4 MiB.");
         return Call(request, response => response.GetProperty("results").Deserialize<Dictionary<string, Answer>[]>(JsonSerializerOptions.Web)!);
     }
 
     internal sealed record Reference(string Name, string? Summary);
-    internal sealed record Check(string? Error, IReadOnlyList<Reference> References, IReadOnlyList<string> Identifiers, int ResultKind);
+    internal sealed record Check(string? Error, IReadOnlyList<Reference> References, IReadOnlyList<string> Identifiers, int ResultKind, int? ParameterCount, IReadOnlyList<string> Calls);
 
     /// <summary>Parse each formula in its stored dialect without evaluating it.</summary>
-    internal static Check[] CheckFormulas(IReadOnlyList<ReportFormula> checks, IReadOnlyDictionary<string, int>? types = null)
+    internal static Check[] CheckFormulas(IReadOnlyList<ReportFormula> checks, IReadOnlyDictionary<string, int>? types = null,
+        IReadOnlyDictionary<string, ReportFormula>? functions = null)
     {
         if (checks.Count == 0) return [];
         byte[] request = JsonSerializer.SerializeToUtf8Bytes(new { rows = Array.Empty<object>(), definitions = new Dictionary<string, ReportFormula>(),
-            rules = Array.Empty<Rule>(), reportDate = "2000-01-01", preferInputs = false, checks, types }, JsonSerializerOptions.Web);
+            rules = Array.Empty<Rule>(), reportDate = "2000-01-01", preferInputs = false, checks, types, functions = functions ?? new Dictionary<string, ReportFormula>() }, JsonSerializerOptions.Web);
         if (request.Length > 4 * 1024 * 1024) throw new ArgumentException("The formulas exceed 4 MiB.");
         var result = Call(request, response => response.GetProperty("checks").Deserialize<Check[]>(JsonSerializerOptions.Web)!);
         if (result.Length != checks.Count) throw new InvalidDataException("The formula engine returned an incomplete check.");
@@ -154,7 +159,7 @@ internal static class FormulaEngine
             }
         }
         var results = rules.Count == 0 ? [] : EvaluateRows([layout.Inputs?.Bind(row) ?? row], layout.Formulas, rules, clock, false,
-            layout.Parameters.Select(p => p.Name).ToArray())[0];
+            layout.Parameters.Select(p => p.Name).ToArray(), layout.Functions)[0];
         bool Hidden(string id, string name, bool fallback)
         {
             if (!results.TryGetValue(id, out var answer)) return fallback;

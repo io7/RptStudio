@@ -37,6 +37,13 @@ internal static class PrintRecordFormulas
         IReadOnlyDictionary<DataRow, JsonElement> originals, DateOnly reportDate, Action<long> reserve, HashSet<string> scripts,
         IReadOnlyDictionary<string, object?> parameters)
     {
+        var helpers = report.Fields.OfType<FormulaField>().Where(f => scripts.Contains(f.Name) && !layout.Formulas.ContainsKey(f.Name)).ToArray();
+        if (helpers.Length > 0)
+        {
+            var formulas = new Dictionary<string, ReportFormula>(layout.Formulas, StringComparer.OrdinalIgnoreCase);
+            foreach (var helper in helpers) formulas.Add(helper.Name, new(helper.FormulaText));
+            layout = layout with { Formulas = formulas };
+        }
         if (tables.Count == 0)
         {
             PrintScripts.FoldConstants(report, layout, scripts, reportDate, parameters);
@@ -107,6 +114,8 @@ internal static class PrintRecordFormulas
             formula.FormulaText = fallbackFlags.TryGetValue(field, out var flag)
                 ? $"If Not {{{flag}}} Then {value} Else\n{formula.FormulaText}" : value;
             formula.Syntax = FormulaSyntax.Crystal;
+            if (helpers.Contains(formula) && report.RecordSelectionFormula == "{" + field + "}")
+                report.RecordSelectionFormula = $"{{{columns[field]}}} = True";
         }
         foreach (var grid in grids)
         {

@@ -1,3 +1,5 @@
+mod functions;
+
 use rpt_formula::eval::{EvalContext, eval};
 use rpt_formula::refs::{is_aggregation_function, references_with_syntax};
 use rpt_formula::{
@@ -12,6 +14,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 #[derive(Deserialize)]
 struct Formula {
     text: String,
+    #[serde(default, rename = "functionName")]
+    function_name: Option<String>,
     #[serde(default)]
     basic: bool,
     #[serde(skip)]
@@ -29,6 +33,8 @@ struct Rule {
 struct Request {
     rows: Vec<BTreeMap<String, Json>>,
     definitions: HashMap<String, Formula>,
+    #[serde(default)]
+    functions: HashMap<String, Formula>,
     rules: Vec<Rule>,
     #[serde(rename = "reportDate")]
     report_date: String,
@@ -45,6 +51,7 @@ struct Request {
 struct Row<'a> {
     values: HashMap<(RefKind, String), Value>,
     definitions: &'a HashMap<String, &'a Formula>,
+    functions: &'a HashMap<String, Formula>,
     parameters: &'a HashSet<String>,
     report_date: &'a Value,
     prefer_inputs: bool,
@@ -131,7 +138,10 @@ fn evaluate(formula: &Formula, row: &Row) -> Result<Value, String> {
             diagnostics
                 .iter()
                 .find(|d| d.severity == Severity::Error)
-                .map_or(Ok(ast), |issue| Err(issue.message.clone()))
+                .map_or_else(
+                    || functions::compile(ast, row.functions, None),
+                    |issue| Err(issue.message.clone()),
+                )
         })
         .as_ref()
         .map_err(Clone::clone)?;
@@ -233,11 +243,25 @@ fn script_result_type(
     }
 }
 
-fn check(formula: &Formula, types: Option<&HashMap<String, u8>>) -> Json {
+fn check(
+    formula: &Formula,
+    types: Option<&HashMap<String, u8>>,
+    functions: &HashMap<String, Formula>,
+) -> Json {
     let syntax = syntax(formula);
-    let (ast, mut diagnostics) = parse(&formula.text, syntax);
+    let custom = formula.function_name.as_deref();
+    let (ast, mut diagnostics) = parse(if custom.is_some() { "" } else { &formula.text }, syntax);
+    let compiled = functions::compile(ast, functions, custom);
+    let count = custom
+        .map(|name| functions::parameter_count(name, formula))
+        .transpose();
+    let function_error = compiled.as_ref().err().or(count.as_ref().err()).cloned();
+    let ast = compiled.unwrap_or_else(|_| Node::new(NodeKind::Error, Default::default()));
     if types.is_some() {
-        diagnostics.extend(validate(&ast, &ValidationContext::new()));
+        diagnostics.extend(validate(
+            &ast,
+            &ValidationContext::new().with_functions(functions.keys().cloned()),
+        ));
     }
     let lookup = |kind, name: &str| {
         types
@@ -267,21 +291,42 @@ fn check(formula: &Formula, types: Option<&HashMap<String, u8>>) -> Json {
             json!({"name": format!("{}{}", sigil(r.kind), r.name), "summary": summary})
         })
         .collect();
-    let mut identifiers: Vec<String> = tokenize(&formula.text, syntax)
+    let tokens: Vec<_> = tokenize(&formula.text, syntax)
+        .into_iter()
+        .filter(|t| !matches!(t.kind, TokenKind::Comment | TokenKind::Newline))
+        .collect();
+    let mut calls: Vec<_> = tokens
+        .windows(2)
+        .enumerate()
+        .filter_map(|(i, pair)| {
+            (pair[0].kind == TokenKind::Ident
+                && pair[1].kind == TokenKind::Op(rpt_formula::op::LPAREN)
+                && !(i > 0 && tokens[i - 1].text.eq_ignore_ascii_case("function")))
+            .then(|| pair[0].text.to_lowercase())
+        })
+        .collect();
+    calls.sort();
+    calls.dedup();
+    let mut identifiers: Vec<String> = tokens
         .into_iter()
         .filter(|t| t.kind == TokenKind::Ident)
         .map(|t| t.text.to_lowercase())
         .collect();
     identifiers.sort();
     identifiers.dedup();
-    json!({"error": error, "references": references, "identifiers": identifiers, "resultKind": result_kind.raw()})
+    json!({"error": function_error.or(error), "references": references, "identifiers": identifiers, "resultKind": result_kind.raw(), "parameterCount":count.ok().flatten(), "calls":calls})
 }
 
 fn preview(input: &[u8]) -> Result<Json, String> {
     let request: Request = serde_json::from_slice(input).map_err(|e| e.to_string())?;
+    let functions: HashMap<_, _> = request
+        .functions
+        .into_iter()
+        .map(|(name, f)| (name.to_lowercase(), f))
+        .collect();
     if !request.checks.is_empty() {
         return Ok(
-            json!({"results": [], "checks": request.checks.iter().map(|f| check(f, request.types.as_ref())).collect::<Vec<_>>()}),
+            json!({"results": [], "checks": request.checks.iter().map(|f| check(f, request.types.as_ref(), &functions)).collect::<Vec<_>>()}),
         );
     }
     let definitions = request
@@ -301,6 +346,7 @@ fn preview(input: &[u8]) -> Result<Json, String> {
             record,
             &request.rules,
             &definitions,
+            &functions,
             &parameters,
             &report_date,
             request.prefer_inputs,
@@ -313,6 +359,7 @@ fn evaluate_row(
     record: &BTreeMap<String, Json>,
     rules: &[Rule],
     definitions: &HashMap<String, &Formula>,
+    functions: &HashMap<String, Formula>,
     parameters: &HashSet<String>,
     report_date: &Value,
     prefer_inputs: bool,
@@ -333,6 +380,7 @@ fn evaluate_row(
     let mut row = Row {
         values,
         definitions,
+        functions,
         parameters,
         report_date,
         prefer_inputs,

@@ -206,7 +206,7 @@ internal static class PrintConditionalFormats
                     return layout.Inputs?.Bind(raw) ?? raw;
                 }).ToArray();
 
-                var evaluated = FormulaEngine.EvaluateRows(inputs, layout.Formulas, rules, reportDate, false, declaredParameters);
+                var evaluated = FormulaEngine.EvaluateRows(inputs, layout.Formulas, rules, reportDate, false, declaredParameters, layout.Functions);
                 for (int r = 0; r < batch.Length; r++)
                 {
                     var row = batch[r];

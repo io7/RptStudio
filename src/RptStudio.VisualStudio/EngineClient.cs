@@ -587,6 +587,7 @@ internal sealed class TemplateScript
     [DataMember] public string Name { get; set; } = "";
     [DataMember] public string Syntax { get; set; } = "Crystal";
     [DataMember] public string ResultType { get; set; } = "Auto";
+    [DataMember] public string Kind { get; set; } = "Formula field";
     [DataMember] public string Text { get; set; } = "";
 }
 
@@ -599,7 +600,7 @@ internal sealed class TemplateScriptInfo
     [DataMember] public string Syntax { get; set; } = "";
     [DataMember] public string ResultType { get; set; } = "";
     [DataMember] public string Text { get; set; } = "";
-    public override string ToString() => Kind == "Formula field" ? "@" + Name : Kind == "Formatting" ? Name + " (" + Ordinal + ")" : Kind;
+    public override string ToString() => Kind == "Formula field" ? "@" + Name : Kind == "Custom function" ? Name + "()" : Kind == "Formatting" ? Name + " (" + Ordinal + ")" : Kind;
 }
 
 [DataContract]

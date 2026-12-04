@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Fields;
 using Majorsilence.Crystal.Model.Objects;
@@ -7,7 +8,7 @@ using RptStudio.Core;
 
 namespace RptStudio.Printing;
 
-internal static class PrintScripts
+internal static partial class PrintScripts
 {
     // The RDL converter handles print-time formulas. Its expression language cannot represent
     // statement loops. Evaluate those fields with the same interpreter used in row preview.
@@ -35,16 +36,27 @@ internal static class PrintScripts
                 definition.RecordSelectionFormula = string.IsNullOrWhiteSpace(definition.RecordSelectionFormula)
                     ? savedFilter : $"({definition.RecordSelectionFormula}) And ({savedFilter})";
             var fields = definition.Fields.OfType<FormulaField>().Where(f => scope.Formulas.ContainsKey(f.Name)).ToArray();
+            var scripts = scope.Scripts.Where(s => s.Kind == "Formula field").ToLookup(s => s.Name, StringComparer.OrdinalIgnoreCase);
             foreach (var field in fields)
-                field.Syntax = scope.Formulas[field.Name].Basic ? FormulaSyntax.Basic : FormulaSyntax.Crystal;
-            if (fields.Any(f => new[] { "for", "while", "do" }.Any(word => f.FormulaText.Contains(word, StringComparison.OrdinalIgnoreCase))))
             {
-                var checks = FormulaEngine.CheckFormulas(fields.Select(f => scope.Formulas[f.Name]).ToArray());
+                field.Syntax = scope.Formulas[field.Name].Basic ? FormulaSyntax.Basic : FormulaSyntax.Crystal;
+                if (scripts[field.Name].FirstOrDefault() is { } script)
+                {
+                    field.ResultType = script.ResultType switch {
+                        "Number" => "Float64", "Currency" => "Currency", "Boolean" => "Boolean", "String" => "String",
+                        "Date" or "Time" or "DateTime" => "DateTime", _ => field.ResultType };
+                    field.DateOnly = script.ResultType == "Date";
+                }
+            }
+            string selection = definition.RecordSelectionFormula ?? "";
+            if (scope.Functions.Count != 0 || fields.Select(f => f.FormulaText).Append(selection).Any(text => LoopToken().Matches(text).Any(m => m.Groups[1].Success)))
+            {
+                var checks = FormulaEngine.CheckFormulas(fields.Select(f => scope.Formulas[f.Name]).ToArray(), functions: scope.Functions);
                 var callers = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
                 var interpret = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 for (int i = 0; i < fields.Length; i++)
                 {
-                    if (checks[i].Identifiers.Any(t => t is "for" or "while" or "do")) interpret.Add(fields[i].Name);
+                    if (checks[i].Identifiers.Any(t => t is "for" or "while" or "do") || checks[i].Calls.Any(scope.Functions.ContainsKey)) interpret.Add(fields[i].Name);
                     foreach (var reference in checks[i].References.Where(r => r.Name.StartsWith('@')))
                     {
                         if (!callers.TryGetValue(reference.Name[1..], out var names)) callers.Add(reference.Name[1..], names = []);
@@ -56,6 +68,18 @@ internal static class PrintScripts
                     if (callers.TryGetValue(name, out var names))
                         foreach (string caller in names)
                             if (interpret.Add(caller)) queue.Enqueue(caller);
+                if (selection.Length != 0)
+                {
+                    var filter = FormulaEngine.CheckFormulas([new(selection)], functions: scope.Functions)[0];
+                    if (filter.Identifiers.Any(t => t is "for" or "while" or "do") || filter.Calls.Any(scope.Functions.ContainsKey))
+                    {
+                        string name = "RptStudioRecordSelection";
+                        while (definition.Fields.Any(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase))) name += "_";
+                        definition.Fields.Add(new FormulaField { Name = name, FormulaText = selection, ResultType = "Boolean" });
+                        definition.RecordSelectionFormula = "{@" + name + "}";
+                        interpret.Add(name);
+                    }
+                }
                 if (interpret.Count > 0) needsInterpreter.Add(definition, interpret);
             }
             foreach (var sub in definition.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>())
@@ -64,6 +88,11 @@ internal static class PrintScripts
         }
     }
 
+    // Skip quoted literals, comments and field references before starting a WASM parser for print.
+    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|\b(for|while|do)\b""",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex LoopToken();
+
     internal static void FoldConstants(ReportDefinition report, ReportLayout layout, HashSet<string> names, DateOnly date,
         IReadOnlyDictionary<string, object?> parameters)
     {
@@ -71,7 +100,7 @@ internal static class PrintScripts
         var fields = report.Fields.OfType<FormulaField>().Where(f => names.Contains(f.Name)).ToArray();
         var row = JsonSerializer.SerializeToElement(parameters.ToDictionary(p => "?" + p.Key.TrimStart('?'), p => p.Value));
         var rules = fields.Select(f => new FormulaEngine.Rule(f.Name, layout.Formulas[f.Name])).ToList();
-        var answers = FormulaEngine.EvaluateRows([row], layout.Formulas, rules, date, false)[0];
+        var answers = FormulaEngine.EvaluateRows([row], layout.Formulas, rules, date, false, functions: layout.Functions)[0];
         foreach (var field in fields)
         {
             var answer = answers[field.Name];

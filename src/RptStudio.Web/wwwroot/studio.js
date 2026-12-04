@@ -159,9 +159,12 @@ function openWorkshop() {
   const drafts = new Map();
   let active, submitting = false;
   list.replaceChildren();
-  if (layout.canCreateScript) list.add(new Option("New formula field", "new"));
+  if (layout.canCreateScript) {
+    list.add(new Option("New formula field", "new"));
+    list.add(new Option("New custom function", "function"));
+  }
   for (const [id, script] of scripts) {
-    const title = script.kind === "Formula field" ? "@" + script.name : script.kind === "Formatting" ? script.name + " (" + id + ")" : script.kind;
+    const title = script.kind === "Formula field" ? "@" + script.name : script.kind === "Custom function" ? script.name + "()" : script.kind === "Formatting" ? script.name + " (" + id + ")" : script.kind;
     list.add(new Option(title, id));
   }
   function values() {
@@ -176,14 +179,15 @@ function openWorkshop() {
     syntax.value = draft?.syntax ?? "Crystal";
     syntax.disabled = script?.kind.endsWith("selection") ?? false;
     type.value = draft?.resultType ?? "Auto";
-    type.disabled = !!script && script.kind !== "Formula field";
-    source.value = draft?.text ?? "";
+    type.disabled = active === "function" || !!script && script.kind !== "Formula field";
+    source.value = draft?.text ?? (active === "function" ? "Function (NumberVar value)\nvalue" : "");
     status.textContent = "";
   }
   async function submit(commit) {
     if (submitting || !form.reportValidity()) return;
     const script = {scope, ...values()};
-    if (active !== "new") script.ordinal = Number(active);
+    if (scripts.has(active)) script.ordinal = Number(active);
+    if (active === "function") script.kind = "Custom function";
     submitting = true;
     form.inert = true;
     status.textContent = "";

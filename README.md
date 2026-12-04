@@ -113,6 +113,19 @@ For a main report with a saved date or numeric parameter range, **Print preview*
 
 Open [RangeCustomers.rpt](tests/fixtures/RangeCustomers.rpt) with [RangeCustomers.json](tests/fixtures/RangeCustomers.json) to try it. The saved interval includes customer 10 and excludes customer 20. Preview JSON can also supply named main-report parameters, for example `"parameters": {"Customer interval": {"lower": 18, "upper": 20, "includeUpper": true}}`. A parameter can take an array of intervals. Scalar parameters accept a number, string or Boolean.
 
+## Formula Workshop
+
+Open **Formula Workshop** in the report outline. Choose **New formula field** or **New custom function**, give it a name and choose **Crystal** or **Basic** syntax. **Check formula** checks the draft. **Apply to report** adds it to the current report or subreport. Save the report to keep it. To display a formula field, choose **Field** and place it in a section.
+
+For example, create a Crystal custom function named `ReviewLabel` with this source:
+
+```text
+Function (StringVar value)
+"Workshop " & value
+```
+
+A Basic formula field can call it with `Formula = ReviewLabel({customer.name})`. Supply the customer's name in **Preview a row…** or **Print preview** to see the result. The workshop also opens existing record selection, group selection and formatting formulas. A single-row preview reports when an expression requires print-time state. Pre-Unicode reports support inspection of the stored formula source.
+
 ## Format support
 
 The designer reads the fixed-key compressed `Contents` format used by the sample. Select an object in the outline or on the page.

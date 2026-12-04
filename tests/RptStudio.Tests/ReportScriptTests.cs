@@ -39,7 +39,7 @@ public sealed class ReportScriptTests
         var original = Sample("EmbeddedGroupDrawings.rpt");
         var main = ReportDocument.Open(original);
         var child = Assert.Single(main.Layout.Subreports);
-        var change = new ScriptChange(child.Id, "Local Message", "Basic", "Auto", "Formula = \"Child script\"");
+        var change = new ScriptChange(child.Id, "Local Message", "Basic", "Auto", "Formula = \"Child script 🚚\"");
         var saved = main.SetScript(change);
         Assert.Equal(NativeReportFixture.StreamBytes(original), NativeReportFixture.StreamBytes(saved));
         var reopened = ReportDocument.Open(saved);
@@ -55,11 +55,48 @@ public sealed class ReportScriptTests
     }
 
     [Fact]
+    public async Task CustomFunctionsUseNativePoolSlotsTypedArgumentsAndSeparateLocalsInBothDialects()
+    {
+        var report = ReportDocument.Open(Sample("BasicSyntax.rpt"));
+        var first = new ScriptChange("", "ScaleAmount", "Crystal", "Auto",
+            "Function (NumberVar amount, NumberVar factor)\nLocal NumberVar total := amount * factor; total") { Kind = "Custom function" };
+        var saved = report.SetScript(first);
+        report = ReportDocument.Open(saved);
+        var next = new ScriptChange("", "InvoiceLabel", "Basic", "Auto",
+            "Function InvoiceLabel(amount As Number, Optional factor As Number = 3) As String\nDim total As Number\ntotal = ScaleAmount(amount, factor)\nInvoiceLabel = \"Net \" & ToText(total, 0)\nEnd Function") { Kind = "Custom function" };
+        saved = report.SetScript(next);
+        report = ReportDocument.Open(saved);
+        var hello = report.Layout.Scripts.Single(s => s.Name == "BasicHello");
+        saved = report.SetScript(Edit(hello, "Formula = InvoiceLabel(4)"));
+        report = ReportDocument.Open(saved);
+        var methods = report.Layout.Scripts.Where(s => s.Kind == "Custom function").ToArray();
+        Assert.Equal(new[] { "ScaleAmount", "InvoiceLabel" }, methods.Select(s => s.Name));
+        var raw = Majorsilence.Crystal.Parser.Chunks.TslvReader.ReadAll(NativeReportFixture.Payload(saved));
+        var records = NativeFormula.Read(NativeReportFixture.Payload(saved), raw, 335).OfType<NativeFormula>().ToArray();
+        Assert.Equal(new byte[] { 11, 0, 0 }, Assert.Single(records[1].Dependencies).Entry[^3..]);
+        var caller = NativeFormula.Read(NativeReportFixture.Payload(saved), raw).OfType<NativeFormula>().Single(f => f.Name == "BasicHello");
+        Assert.Equal(new byte[] { 11, 0, 1 }, Assert.Single(caller.Dependencies).Entry[^3..]);
+        var values = report.PreviewRow("", """{"customer.tier":"Strategic","customer.credit_limit":50}""");
+        Assert.Contains(values.Sections.SelectMany(s => s.Objects), o => o.Text == "Net 12");
+        using var data = JsonDocument.Parse("""{"rows":[{"customer.name":"Example","customer.tier":"Strategic","customer.credit_limit":50}]}""");
+        var printed = await PrintedReport.RenderAsync(saved, data.RootElement);
+        Assert.Contains("Net 12", PrintedReport.ReadPage(printed.Pdf, 1).Text);
+        Assert.Contains("Circular", Assert.Throws<ArgumentException>(() => report.SetScript(Edit(methods[0],
+            "Function (NumberVar amount, NumberVar factor)\nScaleAmount(amount, factor)"))).Message);
+        Assert.Contains("Missing argument", Assert.Throws<ArgumentException>(() => report.CheckScript(Edit(hello, "Formula = InvoiceLabel()"))).Message);
+        var modified = report.SetScript(Edit(methods[0], "Function (NumberVar amount, NumberVar factor)\namount + factor"));
+        Assert.Contains(ReportDocument.Open(modified).PreviewRow("", "{}").Sections.SelectMany(s => s.Objects), o => o.Text == "Net 7");
+    }
+
+    [Fact]
     public async Task SelectionUsesNativePurposeEvenWhenTheReportStoresUnderscores()
     {
         var report = ReportDocument.Open(Sample("ProductCatalog.rpt"));
         var record = report.Layout.Scripts.Single(s => s.Kind == "Record selection");
-        var change = Edit(record, "{product.product_id} = 1");
+        const string match = "Function (NumberVar id)\nid = 1";
+        report = ReportDocument.Open(report.SetScript(new("", "KeepProduct", "Crystal", "Auto", match) { Kind = "Custom function" }));
+        record = report.Layout.Scripts.Single(s => s.Kind == "Record selection");
+        var change = Edit(record, "KeepProduct({product.product_id})");
         Assert.Throws<ArgumentException>(() => report.CheckScript(change with { Syntax = "Basic" }));
         Assert.Throws<ArgumentException>(() => report.CheckScript(change with { Text = "\"choose\"" }));
         var saved = report.SetScript(change);

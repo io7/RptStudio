@@ -1,11 +1,10 @@
 using System;
-using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
-using Microsoft.VisualStudio.PlatformUI;
+using System.Windows.Input;
 
 namespace RptStudio.VisualStudio;
 
@@ -17,20 +16,17 @@ internal sealed partial class TemplateView
     {
         var report = current;
         string scope = Selection.Scope;
-        var window = new Window { Title = "Formula Workshop", Owner = Window.GetWindow(this),
-            WindowStartupLocation = WindowStartupLocation.CenterOwner, Width = Math.Min(760, SystemParameters.WorkArea.Width),
-            Height = Math.Min(600, SystemParameters.WorkArea.Height), MinWidth = 380, MinHeight = 350 };
-        ThemedDialogStyleLoader.SetUseDefaultThemedDialogStyles(window, true);
-        window.SetResourceReference(BackgroundProperty, EnvironmentColors.ToolWindowBackgroundBrushKey);
-        UseDesignerTextColor(window);
-        var form = new DockPanel { Margin = new Thickness(18) };
-        window.Content = form;
+        var form = new DockPanel { Margin = new Thickness(18, 12, 18, 12) };
         var fields = new StackPanel();
         DockPanel.SetDock(fields, Dock.Top);
         form.Children.Add(fields);
+        var heading = new TextBlock { Text = "Formula Workshop", FontSize = 18,
+            FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 8) };
+        UseDesignerTextColor(heading);
+        fields.Children.Add(heading);
         var scripts = new ComboBox();
         Labelled(fields, "Script", scripts, "RptStudioScriptList");
-        if (report.CanCreateScript) scripts.Items.Add("New formula field");
+        if (report.CanCreateScript) { scripts.Items.Add("New formula field"); scripts.Items.Add("New custom function"); }
         foreach (var item in report.Scripts) scripts.Items.Add(item);
         var name = new TextBox { MaxLength = 127 };
         Labelled(fields, "Name", name, "RptStudioScriptName");
@@ -46,7 +42,6 @@ internal sealed partial class TemplateView
         var checkButton = Button("Check formula", "RptStudioScriptCheck");
         var applyButton = Button("Apply to report", "RptStudioScriptApply");
         var cancel = Button("Close", "RptStudioScriptClose");
-        cancel.IsCancel = true;
         buttons.Children.Add(checkButton);
         buttons.Children.Add(applyButton);
         buttons.Children.Add(cancel);
@@ -65,7 +60,15 @@ internal sealed partial class TemplateView
         AutomationProperties.SetLabeledBy(source, caption);
         form.Children.Add(source);
         TemplateScriptInfo? selectedScript = null;
+        object? previousChoice = null;
         bool loading = false, changed = false;
+        bool DiscardDraft() => !changed || MessageBox.Show("Discard this formula draft?", "Formula Workshop",
+            MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes;
+        void CloseWorkshop()
+        {
+            Content = designSurface;
+            scriptsButton.Focus();
+        }
         void Dirty()
         {
             if (!loading) { changed = true; message.Text = ""; }
@@ -77,13 +80,13 @@ internal sealed partial class TemplateView
         scripts.SelectionChanged += (_, _) =>
         {
             if (loading) return;
-            if (changed && MessageBox.Show(window, "Discard this formula draft?", "Formula Workshop",
-                    MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+            if (!DiscardDraft())
             {
-                loading = true; scripts.SelectedItem = (object?)selectedScript ?? "New formula field"; loading = false;
+                loading = true; scripts.SelectedItem = previousChoice; loading = false;
                 return;
             }
             loading = true;
+            previousChoice = scripts.SelectedItem;
             selectedScript = scripts.SelectedItem as TemplateScriptInfo;
             name.Text = selectedScript?.Name ?? "";
             name.IsReadOnly = selectedScript != null;
@@ -91,34 +94,38 @@ internal sealed partial class TemplateView
             result.SelectedItem = selectedScript?.ResultType ?? "Auto";
             bool selection = selectedScript?.Kind.EndsWith("selection", StringComparison.Ordinal) == true;
             language.IsEnabled = !selection;
-            result.IsEnabled = selectedScript == null || selectedScript.Kind == "Formula field";
-            source.Text = selectedScript?.Text ?? "";
+            result.IsEnabled = !Equals(scripts.SelectedItem, "New custom function") && (selectedScript == null || selectedScript.Kind == "Formula field");
+            source.Text = selectedScript?.Text ?? (Equals(scripts.SelectedItem, "New custom function") ? "Function (NumberVar value)\r\nvalue" : "");
             changed = false; loading = false; message.Text = "";
         };
         async Task SubmitAsync(bool commit)
         {
             var request = new TemplateScript { Scope = scope, Ordinal = selectedScript?.Ordinal, Name = name.Text,
+                Kind = Equals(scripts.SelectedItem, "New custom function") ? "Custom function" : selectedScript?.Kind ?? "Formula field",
                 Syntax = (string)language.SelectedItem, ResultType = (string)result.SelectedItem, Text = source.Text };
             fields.IsEnabled = source.IsEnabled = buttons.IsEnabled = false;
             try
             {
                 message.Text = await check(request);
-                if (commit && apply(request)) { changed = false; window.DialogResult = true; }
+                if (commit && apply(request)) CloseWorkshop();
             }
             catch (Exception ex) { message.Text = ex.Message; }
             finally { fields.IsEnabled = source.IsEnabled = buttons.IsEnabled = true; }
         }
         checkButton.Click += (_, _) => _ = SubmitAsync(false);
         applyButton.Click += (_, _) => _ = SubmitAsync(true);
-        window.Closing += (_, e) =>
+        cancel.Click += (_, _) => { if (DiscardDraft()) CloseWorkshop(); };
+        form.KeyDown += (_, e) =>
         {
-            if (!buttons.IsEnabled && window.DialogResult != true) { e.Cancel = true; return; }
-            if (changed && MessageBox.Show(window, "Discard this formula draft?", "Formula Workshop",
-                MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) e.Cancel = true;
+            if (e.Key == Key.Escape && buttons.IsEnabled && !scripts.IsDropDownOpen && !language.IsDropDownOpen && !result.IsDropDownOpen)
+            {
+                e.Handled = true;
+                if (DiscardDraft()) CloseWorkshop();
+            }
         };
         scripts.SelectedIndex = 0;
-        window.ShowDialog();
-        scriptsButton.Focus();
+        Content = form;
+        scripts.Focus();
 
         static Button Button(string text, string id)
         {
