@@ -48,7 +48,7 @@ internal static class ModelPrinter
             .Where(f => f is ParameterField && !rangeNames.Contains(f.Name)).ToList() };
         var (parms, parameterWarnings) = ParameterCoercion.Coerce(scalars, overrides.Parameters);
         warnings.AddRange(parameterWarnings);
-        var companions = SubreportCompanions.Resolve(report);
+        var companions = SubreportCompanions.Resolve(report, overrides.SubreportData.Keys.Any(PrintData.IsScope));
         var printModel = companions?.Report ?? report;
         var subreportData = companions?.Bind(overrides, warnings) ?? RenderPrep.SubreportDataByCompanion(report, overrides, warnings);
 

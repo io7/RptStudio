@@ -27,6 +27,90 @@ public sealed class SavedRowsTests
         Assert.Contains("data-bound subreports", error.Message);
     }
 
+    [SavedOrdersTest(child: true)]
+    public async Task ParentAndChildReadTheirOwnNativeCachesAndReplayAllFourPages()
+    {
+        var original = ControlTests.CreateSavedSubreport(Report("SavedOrders.rpt"), Report("SavedChildLines.rpt"));
+        var previous = JsonSerializer.Deserialize<JsonElement>("""{"rows":[{"old":1}],"subreports":{},"reportDate":"2026-02-10","parameters":{}}""");
+        var result = await PrintedReport.RenderAsync(original, previous, useSavedRows: true);
+        Assert.Equal(30, result.SavedRowCount);
+        Assert.Equal(new SavedSubreportCounts(1, 3), result.SavedSubreports);
+        Assert.Equal("Loaded 30 main rows and 3 rows from 1 subreport.", result.SavedRowsMessage);
+        using var data = JsonDocument.Parse(result.RefreshedData!);
+        var input = data.RootElement;
+        Assert.Equal("2026-02-10", input.GetProperty("reportDate").GetString());
+        Assert.Empty(input.GetProperty("parameters").EnumerateObject());
+        Assert.Equal(Enumerable.Range(1,30), input.GetProperty("rows").EnumerateArray().Select(row => row.GetProperty("orders.id").GetInt32()));
+        var childRows = Assert.Single(input.GetProperty("subreports").EnumerateObject());
+        Assert.Equal("/7", childRows.Name);
+        Assert.Equal(["R1", "R2", "R3"], childRows.Value.EnumerateArray().Select(row => row.GetProperty("underlay_probe1.row_label").GetString()));
+        var replay = await PrintedReport.RenderAsync(original, input);
+        for (int i = 1; i <= 4; i++)
+        {
+            var page = PrintedReport.ReadPage(result.Pdf, i);
+            Assert.Equal(4, page.Count);
+            Assert.Equal(page.Text, PrintedReport.ReadPage(replay.Pdf, i).Text);
+            if (i <= 3) Assert.Contains($"2024-{2*i:00}", page.Text);
+            else Assert.Matches(@"(?s)R1.*R2.*R3", page.Text);
+        }
+        Assert.Equal(original, ReportDocument.Open(original).SaveCopy(new Dictionary<string,string>()));
+    }
+
+    [SavedOrdersTest(child: true)]
+    public async Task DataFreeParentReadsNestedSavedReportsWithMatchingFieldNames()
+    {
+        var lines = Report("SavedChildLines.rpt");
+        var nested = ControlTests.CreateSavedSubreport(lines, lines, 8);
+        var cover = ControlTests.CreateSavedSubreport(ReportDocument.CreateBlank(), nested);
+        var print = await PrintedReport.RenderAsync(cover, default, useSavedRows: true);
+        Assert.Equal(0, print.SavedRowCount);
+        Assert.Equal(new SavedSubreportCounts(2, 6), print.SavedSubreports);
+        using var data = JsonDocument.Parse(print.RefreshedData!);
+        var children = data.RootElement.GetProperty("subreports");
+        Assert.Equal(3, children.GetProperty("/7").GetArrayLength());
+        Assert.Equal(3, children.GetProperty("/7/8").GetArrayLength());
+    }
+
+    [SavedOrdersTest(child: true)]
+    public async Task TwoPlacementsCountOneSavedCacheAndPrintItTwice()
+    {
+        var file = ControlTests.CreateSavedSubreport(ReportDocument.CreateBlank(), Report("SavedChildLines.rpt"), repeat: true);
+        var print = await PrintedReport.RenderAsync(file, default, useSavedRows: true);
+        Assert.Equal(new SavedSubreportCounts(1, 3), print.SavedSubreports);
+        using var data = JsonDocument.Parse(print.RefreshedData!);
+        Assert.Single(data.RootElement.GetProperty("subreports").EnumerateObject());
+        var first = PrintedReport.ReadPage(print.Pdf, 1);
+        string text = string.Join("\n", Enumerable.Range(1, first.Count).Select(i => PrintedReport.ReadPage(print.Pdf, i).Text));
+        Assert.Equal(3, text.Split("REPORTFTR").Length);
+        Assert.Equal(3, text.Split("R3").Length);
+    }
+
+    [SavedOrdersTest(child: true)]
+    public async Task DistinctStoragesWithTheSameReportAndPlacementNamePrintTheirOwnRows()
+    {
+        var lines = Report("SavedChildLines.rpt");
+        var first = ControlTests.CreateSavedSubreport(ReportDocument.CreateBlank(), lines);
+        var both = ControlTests.CreateSavedSubreport(first, lines, 8);
+        var data = JsonSerializer.Deserialize<JsonElement>("""
+            {"rows":[],"subreports":{
+              "/7":[{"underlay_probe1.batch":"A","underlay_probe1.row_label":"First"}],
+              "/8":[{"underlay_probe1.batch":"B","underlay_probe1.row_label":"Second"}]}}
+            """);
+        var print = await PrintedReport.RenderAsync(both, data);
+        var page = PrintedReport.ReadPage(print.Pdf, 1);
+        string text = string.Join("\n", Enumerable.Range(1, page.Count).Select(i => PrintedReport.ReadPage(print.Pdf, i).Text));
+        Assert.Equal(2, text.Split("First").Length);
+        Assert.Equal(2, text.Split("Second").Length);
+    }
+
+    [Fact]
+    public async Task UnreadableChildDesignKeepsTheOfflineLoadFromSucceedingPartway()
+    {
+        var bytes = NativeReportFixture.ReplaceContents(ControlTests.Fixture(), "Subdocument 7", data => { data[0] = 37; return data; });
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => PrintedReport.RenderAsync(bytes, default, useSavedRows: true));
+        Assert.Contains("/7", error.Message);
+    }
+
     [SavedOrdersTest]
     public async Task ReopensThirtyNativeSavedRowsOfflineAndExportsThreePairsOfMonths()
     {
@@ -57,9 +141,10 @@ public sealed class SavedRowsTests
 // The public synthetic upstream report is a test input. CI stages it from its pinned digest.
 public sealed class SavedOrdersTestAttribute : FactAttribute
 {
-    public SavedOrdersTestAttribute()
+    public SavedOrdersTestAttribute(bool child = false)
     {
-        if (!File.Exists(Path.Combine(AppContext.BaseDirectory, "SavedOrders.rpt")))
-            Skip = "Run node tools/get-saved-rows-fixture.cjs once, then rebuild the tests.";
+        if (!File.Exists(Path.Combine(AppContext.BaseDirectory, "SavedOrders.rpt")) ||
+            child && !File.Exists(Path.Combine(AppContext.BaseDirectory, "SavedChildLines.rpt")))
+            Skip = "Run node tools/get-saved-rows-fixture.cjs --inputs once, then rebuild the tests.";
     }
 }

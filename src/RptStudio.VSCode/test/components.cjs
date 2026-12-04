@@ -18,7 +18,7 @@ const {testSavedRows} = require('./saved-rows.cjs');
 const {testLegacyFields} = require('./legacy-fields.cjs');
 const {testOlapGrid} = require('./olap-grid.cjs');
 const {testSummaryFunctions} = require('./summary-functions.cjs');
-const {getSavedRowsFixture} = require('../../../tools/get-saved-rows-fixture.cjs');
+const {getSavedRowsFixture,getSavedSubreportFixture} = require('../../../tools/get-saved-rows-fixture.cjs');
 const {testWideShape} = require('./wide-shape.cjs');
 const {testDrawingStyles} = require('./drawing-styles.cjs');
 const {testGroupDrawings} = require('./group-drawings.cjs');
@@ -219,4 +219,8 @@ async function exercise(session) {
   assert.equal(await view.locator('#row-preview').isDisabled(), true);
   console.log('Installed designer saved and reopened the component gallery, persisted a font, and evaluated a native visibility formula for two rows.');
 }
-getSavedRowsFixture().then(file => smoke(exercise, [...fixtures,file])).catch(error => { console.error(error); process.exitCode = 1; });
+async function main() {
+  const subreport = await getSavedSubreportFixture();
+  await smoke(exercise, [...fixtures,await getSavedRowsFixture(),subreport]);
+}
+main().catch(error => { console.error(error); process.exitCode = 1; });

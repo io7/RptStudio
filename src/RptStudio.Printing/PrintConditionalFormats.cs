@@ -95,10 +95,10 @@ internal static class PrintConditionalFormats
             if (table != null) entry.Tables.Add(table);
             foreach (var sub in definition.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>())
             {
-                string childPath = path + "/" + sub.SubdocumentIndex.ToString(CultureInfo.InvariantCulture);
+                string childPath = PrintData.ChildScope(path, sub);
                 var child = scope.Subreports.FirstOrDefault(s => s.Id == childPath);
                 if (child == null || sub.Report == null) continue;
-                string? name = data.SubreportData.Keys.FirstOrDefault(key => sub.IsNamed(key));
+                string? name = data.SubreportData.Keys.FirstOrDefault(key => PrintData.Matches(sub, childPath, key));
                 Collect(sub.Report, child.Layout, childPath, name == null ? null : data.SubreportData[name]);
             }
         }

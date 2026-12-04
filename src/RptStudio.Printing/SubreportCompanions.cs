@@ -12,7 +12,7 @@ namespace RptStudio.Printing;
 // Two placements therefore need different files even when they share one child definition.
 internal sealed class SubreportCompanions
 {
-    private readonly List<(SubreportObject Original, string Stem)> placements = [];
+    private readonly List<(SubreportObject Original, string Stem, string Scope)> placements = [];
     private int next;
     private const string Prefix = "RptSlot";
     private readonly HashSet<int> reserved = [];
@@ -31,13 +31,13 @@ internal sealed class SubreportCompanions
             if (int.TryParse(rest[..length], NumberStyles.None, CultureInfo.InvariantCulture, out int slot))
                 reserved.Add(slot);
         }
-        Report = CopyReport(source, "Report");
+        Report = CopyReport(source, "Report", "");
     }
 
-    internal static SubreportCompanions? Resolve(ReportDefinition source)
+    internal static SubreportCompanions? Resolve(ReportDefinition source, bool scopedData = false)
     {
         var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        return Collides(source, "Report", used) ? new(source) : null;
+        return scopedData || Collides(source, "Report", used) ? new(source) : null;
     }
 
     private static bool Collides(ReportDefinition report, string parent, HashSet<string> used)
@@ -67,9 +67,9 @@ internal sealed class SubreportCompanions
         foreach (var (name, table) in overrides.SubreportData)
         {
             bool found = false;
-            foreach (var (sub, stem) in placements)
+            foreach (var (sub, stem, scope) in placements)
             {
-                if (!sub.IsNamed(name)) continue;
+                if (!PrintData.Matches(sub, scope, name)) continue;
                 data[stem] = TableJoiner.QualifyColumns(sub.Report!, table);
                 found = true;
             }
@@ -78,7 +78,7 @@ internal sealed class SubreportCompanions
         return data;
     }
 
-    private ReportDefinition CopyReport(ReportDefinition source, string parent)
+    private ReportDefinition CopyReport(ReportDefinition source, string parent, string scope)
     {
         // Conversion can grow sections, temporarily narrow the child page, discard
         // off-page objects and shorten drawings. Each occurrence gets its own layout.
@@ -97,7 +97,7 @@ internal sealed class SubreportCompanions
             foreach (var obj in section.Objects)
                 sections[section].Objects.Add(obj switch
                 {
-                    SubreportObject { Report: not null } sub => CopyPlacement(sub, parent),
+                    SubreportObject { Report: not null } sub => CopyPlacement(sub, parent, PrintData.ChildScope(scope, sub)),
                     ShapeObject shape => CopyShape(shape, sections),
                     _ => obj
                 });
@@ -113,12 +113,12 @@ internal sealed class SubreportCompanions
         };
     }
 
-    private SubreportObject CopyPlacement(SubreportObject original, string parent)
+    private SubreportObject CopyPlacement(SubreportObject original, string parent, string scope)
     {
         do { next++; } while (reserved.Contains(next));
         string alias = Prefix + next.ToString(CultureInfo.InvariantCulture);
         string stem = RdlConverter.SubreportRdlName(parent + "_", alias);
-        placements.Add((original, stem));
+        placements.Add((original, stem, scope));
         var copy = new SubreportObject
         {
             Name = alias, SubreportName = alias, SubdocumentIndex = original.SubdocumentIndex,
@@ -127,7 +127,7 @@ internal sealed class SubreportCompanions
             OnDemand = original.OnDemand, OnDemandCaptionFormula = original.OnDemandCaptionFormula,
             SuppressBlank = original.SuppressBlank, Bounds = original.Bounds, Format = original.Format,
             SuppressOverride = original.SuppressOverride, SuppressFormula = original.SuppressFormula,
-            Report = CopyReport(original.Report!, stem)
+            Report = CopyReport(original.Report!, stem, scope)
         };
         foreach (var pair in original.Links) copy.Links.Add(pair.Key, pair.Value);
         foreach (var pair in original.ParameterValueOverrides) copy.ParameterValueOverrides.Add(pair.Key, pair.Value);

@@ -31,6 +31,6 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '10.0.x'
-      - run: node tools/get-saved-rows-fixture.cjs
+      - run: node tools/get-saved-rows-fixture.cjs --inputs
       - run: dotnet build RptStudio.slnx --configuration Release
       - run: dotnet test RptStudio.slnx --configuration Release --no-build

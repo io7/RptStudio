@@ -50,13 +50,13 @@ Select an **OLAP grid** in the outline to inspect its row and column levels, fil
 
 ## Print preview and PDF export
 
-To open results stored in a report, choose **Print preview → Preview data → Use saved rows**. Both editors show the row count and print the complete saved main-report data offline. A missing or unreadable cache or a data-bound subreport leaves the previous preview available.
+To open results stored in a report, choose **Print preview → Preview data → Use saved rows**. Both editors read complete scalar caches offline and show separate counts for the main report and embedded subreports. Each placement applies its own saved links to the child rows. Missing or unreadable data leaves the previous preview available.
 
 To refresh from a local SQLite test database, open **Print preview → Preview data → Refresh from SQLite…** and choose the file. Supply a table for each alias listed under **Report tables and links**, with the report's scalar column names. The editor reads a snapshot from the selected database and shows its rows in the preview data box. Choose the file again to read later changes. **Cancel refresh** keeps the last complete page and PDF available for export.
 
 In Visual Studio or VS Code, choose **Print preview** to paginate the current design, including unsaved edits. Use **Previous page** and **Next page** to review the output. **Page text** exposes each page's text for selection and assistive technology. **Save PDF…** exports the same document shown in the preview. **Return to design** keeps your selection and pending edits.
 
-To print with local data, expand **Preview data**. Paste a JSON array of main-report rows and choose **Apply data**, or choose **Open JSON…**. For a report with embedded subreports, supply a row array for each child under its report or placement name. This example works with `tests/fixtures/ComponentGallery.rpt`.
+To print with local data, expand **Preview data**. Paste a JSON array of main-report rows and choose **Apply data**, or choose **Open JSON…**. For a report with embedded subreports, supply a row array for each child under its report or placement name. The offline reader uses the native storage path, such as `/7` or `/7/8`, so equally named children can receive different rows. This example works with `tests/fixtures/ComponentGallery.rpt`.
 
 ```json
 {
@@ -151,7 +151,7 @@ Use `SaveDesign(new DesignChanges { ... })` for scoped edits. Each control has a
 The native saved-row test uses a public synthetic report from the pinned reader revision. Run the first command once to cache its verified copy. Future test runs can reuse it offline.
 
 ```sh
-node tools/get-saved-rows-fixture.cjs
+node tools/get-saved-rows-fixture.cjs --inputs
 dotnet build RptStudio.slnx -c Release
 dotnet test RptStudio.slnx -c Release --no-build
 ```

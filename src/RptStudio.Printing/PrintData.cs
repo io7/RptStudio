@@ -38,11 +38,11 @@ internal static class PrintData
                         : Joined(property.Value, report, ref remainingCells);
                     break;
                 case "subreports" when property.Value.ValueKind == JsonValueKind.Object:
-                    var children = Descendants(report).ToArray();
+                    var children = ScopedSubreports(report).ToArray();
                     var assigned = new HashSet<SubreportObject>();
                     foreach (var sub in property.Value.EnumerateObject())
                     {
-                        var matches = children.Where(c => c.IsNamed(sub.Name)).ToArray();
+                        var matches = children.Where(c => Matches(c.Placement, c.Scope, sub.Name)).Select(c => c.Placement).ToArray();
                         if (matches.Length == 0) throw new ArgumentException($"No subreport is named '{sub.Name}'.");
                         if (matches.Any(c => !assigned.Add(c))) throw new ArgumentException($"Duplicate data for subreport '{sub.Name}'.");
                         var child = matches[0].Report!;
@@ -62,13 +62,26 @@ internal static class PrintData
         return result;
     }
 
-    internal static IEnumerable<SubreportObject> Descendants(ReportDefinition report)
+    internal static IEnumerable<SubreportObject> Descendants(ReportDefinition report) =>
+        ScopedSubreports(report).Select(child => child.Placement);
+
+    internal static string ChildScope(string parent, SubreportObject child) =>
+        FormattableString.Invariant($"{parent}/{child.SubdocumentIndex}");
+
+    internal static bool IsScope(string key) => key.StartsWith('/') &&
+        key[1..].Split('/').All(segment => segment.Length > 0 && segment.All(char.IsAsciiDigit));
+
+    internal static bool Matches(SubreportObject child, string scope, string key) =>
+        IsScope(key) ? scope == key : child.IsNamed(key);
+
+    internal static IEnumerable<(SubreportObject Placement, string Scope)> ScopedSubreports(ReportDefinition report, string parent = "", bool includeUnavailable = false)
     {
         foreach (var child in report.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>())
         {
-            if (child.Report == null) continue;
-            yield return child;
-            foreach (var nested in Descendants(child.Report)) yield return nested;
+            string scope = ChildScope(parent, child);
+            if (includeUnavailable || child.Report != null) yield return (child, scope);
+            if (child.Report != null)
+                foreach (var nested in ScopedSubreports(child.Report, scope, includeUnavailable)) yield return nested;
         }
     }
 
