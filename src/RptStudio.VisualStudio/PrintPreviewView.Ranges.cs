@@ -54,13 +54,16 @@ internal sealed partial class PrintPreviewView
                 void AddEnd(Panel parent, bool lower)
                 {
                     string which = lower ? "Lower" : "Upper";
+                    string? saved = lower ? interval.Lower : interval.Upper;
+                    bool stringRange = prompt.Type == "String";
                     string format = prompt.Type == "Date" ? " (YYYY-MM-DD)" : prompt.Type == "DateTime" ? " (YYYY-MM-DDTHH:mm:ss)" : "";
                     var editor = new TextBox
                     {
                         MinWidth = 98,
                         Margin = new Thickness(2),
                         VerticalContentAlignment = VerticalAlignment.Center,
-                        Text = (lower ? interval.Lower : interval.Upper) ?? ""
+                        Text = saved ?? "",
+                        IsEnabled = !stringRange || saved != null
                     };
                     parent.Children.Add(new Label { Content = which + " bound" + format, Target = editor });
                     AutomationProperties.SetAutomationId(editor, "RptStudioRange" + index + which);
@@ -72,18 +75,35 @@ internal sealed partial class PrintPreviewView
                         Margin = new Thickness(4),
                         VerticalAlignment = VerticalAlignment.Center,
                         IsChecked = lower ? interval.IncludeLower : interval.IncludeUpper,
-                        IsEnabled = editor.Text.Length != 0
+                        IsEnabled = saved != null
                     };
                     AutomationProperties.SetAutomationId(included, "RptStudioRange" + index + which + "Inclusive");
                     AutomationProperties.SetName(included, prompt.Name + " include " + which.ToLowerInvariant() + " bound");
                     parent.Children.Add(included);
-                    editor.TextChanged += (_, _) =>
+                    editor.TextChanged += (_, _) => UpdateBound();
+                    if (stringRange)
                     {
-                        string? value = string.IsNullOrWhiteSpace(editor.Text) ? null : editor.Text.Trim();
+                        var open = new CheckBox { Content = "Unbounded", Margin = new Thickness(4),
+                            IsChecked = saved == null, VerticalAlignment = VerticalAlignment.Center };
+                        AutomationProperties.SetAutomationId(open, "RptStudioRange" + index + which + "Unbounded");
+                        AutomationProperties.SetName(open, prompt.Name + " unbounded " + which.ToLowerInvariant());
+                        parent.Children.Add(open);
+                        open.Checked += SetOpen;
+                        open.Unchecked += SetOpen;
+                        void SetOpen(object sender, RoutedEventArgs e)
+                        {
+                            editor.IsEnabled = open.IsChecked != true;
+                            UpdateBound();
+                        }
+                    }
+                    void UpdateBound()
+                    {
+                        string? value = stringRange ? (editor.IsEnabled ? editor.Text : null)
+                            : (string.IsNullOrWhiteSpace(editor.Text) ? null : editor.Text.Trim());
                         included.IsEnabled = value != null;
                         if (lower) interval.Lower = value; else interval.Upper = value;
                         changedRanges.Add(prompt.Name);
-                    };
+                    }
                     included.Checked += UpdateInclusive;
                     included.Unchecked += UpdateInclusive;
                     void UpdateInclusive(object sender, RoutedEventArgs e)

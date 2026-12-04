@@ -30,12 +30,28 @@ function createRangeInputs(panel) {
           const inclusive = document.createElement('label');
           const check = document.createElement('input');
           const key = end === 'lower' ? 'includeLower' : 'includeUpper';
-          check.type = 'checkbox'; check.checked = interval[key]; check.disabled = !input.value;
-          input.oninput = () => { interval[end] = input.value.trim() || null; check.disabled = !input.value; changed.add(prompt.name); };
+          const stringRange = prompt.type === 'String';
+          check.type = 'checkbox'; check.checked = interval[key]; check.disabled = interval[end] == null;
+          function updateBound() {
+            interval[end] = stringRange ? (input.disabled ? null : input.value) : (input.value.trim() || null);
+            check.disabled = interval[end] == null;
+            changed.add(prompt.name);
+          }
+          input.oninput = updateBound;
           check.setAttribute('aria-label', prompt.name+' include '+end+' bound');
           check.onchange = () => { interval[key] = check.checked; changed.add(prompt.name); };
           inclusive.append(check, 'Inclusive');
           row.append(label, inclusive);
+          if (stringRange) {
+            const openLabel = document.createElement('label');
+            const open = document.createElement('input');
+            open.type = 'checkbox';
+            open.checked = input.disabled = interval[end] == null;
+            open.setAttribute('aria-label', prompt.name+' unbounded '+end);
+            open.onchange = () => { input.disabled = open.checked; updateBound(); };
+            openLabel.append(open, 'Unbounded');
+            row.append(openLabel);
+          }
         }
         group.append(row);
       }

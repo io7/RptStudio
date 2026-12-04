@@ -49,7 +49,7 @@ internal static class PrintParameters
                     var items = v.ValueKind == JsonValueKind.Array ? v.EnumerateArray().ToArray() : [v];
                     if (items.Length is 0 or > 128 || items.Any(i => i.ValueKind != JsonValueKind.Object))
                         throw new ArgumentException($"Supply one to 128 ranges for '{field.Name}'.");
-                    ranges[field.Name] = items.Select(i => ParameterInterval.FromJson(field, i)).ToList();
+                    ranges[field.Name] = items.Select(i => ParameterInterval.FromJson(field, i, report.CaseInsensitiveStrings)).ToList();
                     overrides.Parameters.Remove(field.Name);
                 }
                 else if (v.ValueKind == JsonValueKind.Null)
@@ -91,7 +91,7 @@ internal static class PrintParameters
             formula = formula.Remove(change.Start, change.Length).Insert(change.Start, change.Expression);
         return formula;
 
-        void Visit(ParseTreeNode node)
+        void Visit(ParseTreeNode node, string? functionName = null)
         {
             var children = node.ChildNodes;
             if (node.Term.Name == CrystalFormulaGrammar.ExprRule && children.Count == 3)
@@ -124,8 +124,12 @@ internal static class PrintParameters
                 }
             }
             if (node.Token?.Terminal.Name == CrystalFormulaGrammar.FieldRefTerm && Parameter(node) is { } unhandled)
-                throw new ArgumentException($"The formula uses '{unhandled}' outside a supported range comparison.");
-            foreach (var child in children) Visit(child);
+                throw new ArgumentException(functionName == null
+                    ? $"The formula uses '{unhandled}' outside a supported range comparison."
+                    : $"Print preview cannot pass the '{unhandled}' range to the function '{functionName}'.");
+            if (node.Term.Name == CrystalFormulaGrammar.FuncCallRule && children.Count > 0)
+                functionName = children[0].FindTokenAndGetText();
+            foreach (var child in children) Visit(child, functionName);
         }
 
         bool HasRange(ParseTreeNode node) => node.Token != null ? Parameter(node) != null : node.ChildNodes.Any(HasRange);

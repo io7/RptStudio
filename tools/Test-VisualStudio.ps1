@@ -447,6 +447,8 @@ EndGlobal
     Test-LinkedSubreport "$root/tests/fixtures/LinkedSubreport.rpt" "$root/tests/fixtures/LinkedSubreport.json"
     Test-LinkedSubreport "$root/tests/fixtures/SubreportNames.rpt" "$root/tests/fixtures/LinkedSubreport.json" -CollidingNames
     Test-RangePrint "$root/tests/fixtures/RangeCustomers.rpt" "$root/tests/fixtures/RangeCustomers.json"
+    . "$PSScriptRoot/Test-StringRange.ps1"
+    Test-StringRange "$root/tests/fixtures/StringRangeCustomers.rpt" "$root/tests/fixtures/StringRangeCustomers.json"
     Test-DatabaseFieldAuthoring $catalog 'product.hs_code'
     . "$PSScriptRoot/Test-ReportFields.ps1"
     Test-ReportFields "$root/tests/fixtures/meridian/CustomerStatement.rpt" "$root/tests/fixtures/meridian/StatementFields.json"

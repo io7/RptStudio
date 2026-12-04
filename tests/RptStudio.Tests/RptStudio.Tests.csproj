@@ -15,6 +15,8 @@
     <None Include="../fixtures/PictureMark.png" Link="PictureMark.png" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/OlapGrid.rpt" Link="OlapGrid.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/ComponentGallery.rpt" Link="ComponentGallery.rpt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../fixtures/StringRangeCustomers.rpt" Link="StringRangeCustomers.rpt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../fixtures/StringRangeCustomers.json" Link="StringRangeCustomers.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/LinkedSubreport.rpt" Link="LinkedSubreport.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/LinkedSubreport.json" Link="LinkedSubreport.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/SubreportNames.rpt" Link="SubreportNames.rpt" CopyToOutputDirectory="PreserveNewest" />

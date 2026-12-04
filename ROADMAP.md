@@ -60,6 +60,8 @@ Both editors now provide a properties editor for stored suppression, font color,
 | New designs and controls | Both installed editors can create a fixed-key Unicode report with schema-7 design records and five empty sections. A new report prints one blank page. Insert a heading, save, reopen and check the exported PDF. Expand authoring by control family as listed below. |
 | Legacy formats and upgrade | Both editors expose the 8.5 field manager for inspection. Across 23 public 8.5 designs, 329 database fields and 56 formula bodies matched the source bytes. Continue with section and object layouts. **Save** and **Save As** retain the source format. **Upgrade a copy** names the tested target. If conversion would drop a feature, explain the loss and leave the copy unwritten. Verify the source hash, embedded objects, formulas and output in an independent reader. |
 
+Both editors read native string-range parameters and apply inclusive, exclusive and unbounded ends to supported comparisons. The customer name fixture selects three rows from five. Its native prompt and both stored bounds reopened in an independent reader. SAP’s original Order Processing Efficiency Dashboard saves one customer interval and two discrete names in the same parameter. Its Basic custom function formats that array as rich text. Running that function remains open.
+
 The 8.5 reader was checked against a pinned set of 23 original reports. The desktop test uses a fictional archive with two typed fields, a Windows-1252 formula and a second formula longer than 254 bytes. [Public Crystal Reports 8.5 collection](https://github.com/jorgerodriguesdev/RelatoriosCrystalReports02/tree/ab135038ebd68b7e98f53fbb8e934ac4212881e7)
 
 ## Control authoring parity
