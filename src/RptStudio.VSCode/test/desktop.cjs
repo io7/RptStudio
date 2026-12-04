@@ -40,7 +40,7 @@ async function withWorkbench(input, check, fixtures = []) {
     const server = net.createServer(); await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
     const port = server.address().port; await new Promise(resolve=>server.close(resolve));
     child = spawn(executable,[...common,'--new-window','--disable-gpu','--proxy-server=http://127.0.0.1:9','--disable-workspace-trust','--skip-welcome','--skip-release-notes',
-      '--disable-updates','--no-sandbox','--remote-debugging-address=127.0.0.1','--remote-debugging-port='+port,workspace],
+      '--disable-updates','--no-sandbox','--remote-debugging-address=127.0.0.1','--remote-debugging-port='+port,workspace,report],
       {stdio:'ignore',windowsHide:true, env:{...process.env,HTTPS_PROXY:'http://127.0.0.1:9',HTTP_PROXY:'http://127.0.0.1:9',NO_PROXY:'localhost,127.0.0.1'}});
     const endpoint = 'http://127.0.0.1:'+port;
     await until(async()=>{ if(child.exitCode!==null)throw new Error('Desktop exited with '+child.exitCode);return (await fetch(endpoint+'/json/version')).ok;},'VS Code did not open its test endpoint');
@@ -117,7 +117,10 @@ async function withWorkbench(input, check, fixtures = []) {
       await tab.waitFor({state:'detached'});
     };
     await page.locator('.monaco-workbench').waitFor();
-    await openFile(report);
+    // Open the first file with its folder. A cold Windows workbench can replace an Open File
+    // query while it is still loading its initial directory.
+    await page.getByRole('tab',{name:path.basename(report),exact:true}).waitFor({timeout:60000});
+    await editor(path.basename(report));
     await check({page,editor,palette,history,report,dir,openFile,closeFile,saveFile});
   } finally {
     if(child && child.exitCode === null) {

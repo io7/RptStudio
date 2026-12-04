@@ -10,11 +10,24 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
     {
         private decimal sum, min, max;
         private int count;
+        private HashSet<object>? distinct;
 
         public void Add(JsonElement value, string fn)
         {
             if (value.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null) return;
             if (fn == "Count") { count++; return; }
+            if (fn == "DistinctCount")
+            {
+                object key = value.ValueKind switch
+                {
+                    JsonValueKind.String => value.GetString()!,
+                    JsonValueKind.Number when value.TryGetDecimal(out var number) => number,
+                    JsonValueKind.True or JsonValueKind.False => value.GetBoolean(),
+                    _ => throw new ArgumentException("Distinct count requires text, numbers, booleans or null.")
+                };
+                (distinct ??= []).Add(key);
+                return;
+            }
             if (value.ValueKind != JsonValueKind.Number || !value.TryGetDecimal(out decimal n))
                 throw new ArgumentException("The summary field must contain JSON numbers.");
             min = count == 0 ? n : Math.Min(min, n);
@@ -26,6 +39,7 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
         public decimal? Result(string fn) => fn switch
         {
             "Count" => count,
+            "DistinctCount" => distinct?.Count ?? 0,
             _ when count == 0 => null,
             "Sum" => sum,
             "Average" => sum / count,
@@ -39,12 +53,16 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
     public static CrossTabPreview Build(CrossTabDefinition grid, string json, int measureIndex = 0) =>
         Build(grid, json, measureIndex, null);
 
-    internal static CrossTabPreview Build(CrossTabDefinition grid, string json, int measureIndex, ReportLayout? layout)
+    public static CrossTabPreview BuildAll(CrossTabDefinition grid, string json) => Build(grid, json, null, null);
+
+    internal static CrossTabPreview Build(CrossTabDefinition grid, string json, int? measureIndex, ReportLayout? layout)
     {
-        if ((uint)measureIndex >= grid.Measures.Count) throw new ArgumentException("Choose an available cross-tab measure.");
-        var measure = grid.Measures[measureIndex];
-        if (measure.Function is not ("Sum" or "Average" or "Count" or "Minimum" or "Maximum"))
-            throw new ArgumentException("This summary function is unsupported.");
+        if (grid.Measures.Count == 0 || (measureIndex is int index && (uint)index >= grid.Measures.Count))
+            throw new ArgumentException("Choose an available cross-tab measure.");
+        int measureCount = measureIndex.HasValue ? 1 : grid.Measures.Count;
+        if (measureCount > 4096) throw new ArgumentException("The preview exceeds 4,096 cells.");
+        var measures = Enumerable.Range(measureIndex ?? 0, measureCount).Select(i => new Measure(grid, i)).ToArray();
+
         using var doc = JsonDocument.Parse(json);
         var data = doc.RootElement;
         if (data.ValueKind == JsonValueKind.Object && data.TryGetProperty("input", out var input)) data = input;
@@ -52,70 +70,127 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
         if (data.ValueKind == JsonValueKind.Object && data.TryGetProperty("rows", out var supplied)) data = supplied;
         if (data.ValueKind != JsonValueKind.Array || data.GetArrayLength() > 5000)
             throw new ArgumentException("Choose a JSON array of up to 5,000 rows.");
+
         var rows = new SortedDictionary<Group, int>();
         var columns = new SortedDictionary<Group, int>();
-        var values = new Dictionary<(int? Row, int? Column), Accumulator>();
-        var formats = new Dictionary<(int RowLevel, int ColumnLevel), string>();
-        foreach (var cell in grid.CellLayouts)
-        {
-            if (grid.SummaryFormat(cell, measureIndex)?.FormatString is { Length: > 0 } format
-                && format.IndexOfAny(['0', '#']) >= 0 && !format.Contains(ObjectFormat.CurrencySymbolStandIn))
-                formats.TryAdd((cell.RowLevel, cell.ColumnLevel), format);
-        }
-        var culture = CultureInfo.InvariantCulture;
-        if (grid.NumberLanguage is { } language)
-        {
-            try { culture = CultureInfo.GetCultureInfo(language); }
-            catch (CultureNotFoundException) { /* A runtime with invariant globalization can still preview the grid. */ }
-        }
-        var formulaFields = grid.Rows.Concat(grid.Columns).Select(axis => axis.Field).Append(measure.Field)
-            .Where(field => field.StartsWith('@')).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var formulaFields = grid.Rows.Concat(grid.Columns).Select(a => a.Field).Concat(measures.Select(m => m.Definition.Field))
+            .Where(f => f.StartsWith('@')).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         foreach (var row in RecordFormulas.Project(data.EnumerateArray(), layout, formulaFields, reportDate))
         {
             if (row.ValueKind != JsonValueKind.Object) throw new ArgumentException("Every preview row must be a JSON object.");
             int y = Index(rows, Axis(row, grid.Rows));
             int x = Index(columns, Axis(row, grid.Columns));
-            if ((long)rows.Count * columns.Count > 4096) throw new ArgumentException("The preview exceeds 4,096 cells.");
-            var value = Field(row, measure.Field);
-            Add(y, x, value); Add(y, null, value); Add(null, x, value); Add(null, null, value);
+            if ((long)rows.Count * columns.Count * measureCount > 4096)
+                throw new ArgumentException("The preview exceeds 4,096 cells.");
+            foreach (var measure in measures)
+                measure.Add(y, x, Field(row, measure.Definition.Field));
         }
 
-        var headers = new List<string> { string.Join(" / ", grid.Rows.Select(a => a.Field)) };
-        headers.AddRange(columns.Keys.Select(group => group.Label));
-        if (grid.Options.RowGrandTotals) headers.Add("Total");
-        var result = rows.Select(r => MakeRow(r.Value, r.Key.Label)).ToList();
-        if (grid.Options.ColumnGrandTotals) result.Add(MakeRow(null, "Total"));
+        var culture = CultureInfo.InvariantCulture;
+        if (grid.NumberLanguage is { } language)
+        {
+            try { culture = CultureInfo.GetCultureInfo(language); }
+            catch (CultureNotFoundException) { /* Use invariant formatting on runtimes without this culture. */ }
+        }
+        bool multiple = measures.Length > 1;
+        var arrangement = multiple ? grid.PreviewArrangement() : default;
+        bool stacked = multiple && arrangement.Stacked;
+        var ys = Labels(rows, grid.Options.ColumnGrandTotals && (!multiple || grid.Rows.Count > 0 || rows.Count == 0),
+            multiple && arrangement.TotalAbove);
+        var xs = Labels(columns, grid.Options.RowGrandTotals && (!multiple || grid.Columns.Count > 0 || columns.Count == 0),
+            multiple && arrangement.TotalLeft);
+        bool showRowLabel = !(stacked && grid.Rows.Count == 0);
+        var headers = new List<string>();
+        if (showRowLabel) headers.Add(string.Join(" / ", grid.Rows.Select(a => a.Field)));
+        if (stacked) headers.Add("Summary");
+        foreach (var column in xs)
+        {
+            if (multiple && !stacked)
+                headers.AddRange(measures.Select(m => column.Label.Length == 0 ? m.Definition.Label : column.Label + " · " + m.Definition.Label));
+            else headers.Add(column.Label);
+        }
+
+        var result = new List<string[]>();
+        foreach (var row in ys)
+        {
+            if (stacked)
+            {
+                foreach (var measure in measures)
+                {
+                    var line = new List<string>();
+                    if (showRowLabel) line.Add(row.Label);
+                    line.Add(measure.Definition.Label);
+                    line.AddRange(xs.Select(column => measure.Format(row.Index, column.Index, culture)));
+                    result.Add(line.ToArray());
+                }
+            }
+            else
+            {
+                var line = new List<string> { row.Label };
+                foreach (var column in xs)
+                    line.AddRange(measures.Select(m => m.Format(row.Index, column.Index, culture)));
+                result.Add(line.ToArray());
+            }
+        }
         return new(headers, result);
+    }
 
-        static int Index(SortedDictionary<Group, int> groups, Group key)
+    private static int Index(SortedDictionary<Group, int> groups, Group key)
+    {
+        if (!groups.TryGetValue(key, out int index)) groups.Add(key, index = groups.Count);
+        return index;
+    }
+
+    private static List<(int? Index, string Label)> Labels(SortedDictionary<Group, int> groups, bool total, bool first)
+    {
+        var labels = groups.Select(pair => ((int?)pair.Value, pair.Key.Label)).ToList();
+        if (total) labels.Insert(first ? 0 : labels.Count, (null, "Total"));
+        return labels;
+    }
+
+    private sealed class Measure
+    {
+        public CrossTabMeasure Definition { get; }
+        private readonly CrossTabDefinition grid;
+        private readonly Dictionary<(int? Row, int? Column), Accumulator> values = [];
+        private readonly Dictionary<(int RowLevel, int ColumnLevel), string> formats = [];
+
+        public Measure(CrossTabDefinition grid, int index)
         {
-            if (!groups.TryGetValue(key, out int index)) groups.Add(key, index = groups.Count);
-            return index;
+            this.grid = grid;
+            Definition = grid.Measures[index];
+            if (Definition.Function is not ("Sum" or "Average" or "Count" or "DistinctCount" or "Minimum" or "Maximum"))
+                throw new ArgumentException($"The preview does not support {Definition.Label}.");
+            foreach (var cell in grid.CellLayouts)
+                if (grid.SummaryFormat(cell, index)?.FormatString is { Length: > 0 } format
+                    && format.IndexOfAny(['0', '#']) >= 0 && !format.Contains(ObjectFormat.CurrencySymbolStandIn))
+                    formats.TryAdd((cell.RowLevel, cell.ColumnLevel), format);
         }
-        void Add(int? row, int? column, JsonElement value)
+
+        public void Add(int row, int column, JsonElement value)
         {
-            if (!values.TryGetValue((row, column), out var acc)) values[(row, column)] = acc = new();
-            try { acc.Add(value, measure.Function); }
-            catch (OverflowException) { throw new ArgumentException("The numeric total exceeds the supported range."); }
+            Include(row, column);
+            if (grid.Options.RowGrandTotals) Include(row, null);
+            if (grid.Options.ColumnGrandTotals) Include(null, column);
+            if (grid.Options.RowGrandTotals && grid.Options.ColumnGrandTotals) Include(null, null);
+
+            void Include(int? y, int? x)
+            {
+                if (!values.TryGetValue((y, x), out var acc)) values[(y, x)] = acc = new();
+                try { acc.Add(value, Definition.Function); }
+                catch (OverflowException) { throw new ArgumentException("The numeric total exceeds the supported range."); }
+            }
         }
-        string[] MakeRow(int? row, string label)
+
+        public string Format(int? row, int? column, CultureInfo culture)
         {
-            var line = new List<string> { label };
-            foreach (var index in columns.Values) line.Add(Formatted(row, index));
-            if (grid.Options.RowGrandTotals) line.Add(Formatted(row, null));
-            return line.ToArray();
-        }
-        string Formatted(int? row, int? column)
-        {
-            int rowLevel = row.HasValue ? grid.Rows.Count : 0;
-            int columnLevel = column.HasValue ? grid.Columns.Count : 0;
-            formats.TryGetValue((rowLevel, columnLevel), out var format);
+            formats.TryGetValue((row.HasValue ? grid.Rows.Count : 0, column.HasValue ? grid.Columns.Count : 0), out var format);
             values.TryGetValue((row, column), out var acc);
-            decimal? result = acc?.Result(measure.Function);
-            if (result == null && (acc != null || (row.HasValue && column.HasValue))
-                && format != null && measure.Function is "Sum" or "Count")
-                result = 0;
-            return result?.ToString(format ?? "G29", culture) ?? "";
+            decimal? value = acc?.Result(Definition.Function);
+            if (value == null && (acc != null || (row.HasValue && column.HasValue))
+                && (Definition.Function == "DistinctCount" || (format != null && Definition.Function is "Sum" or "Count")))
+                value = 0;
+            return value?.ToString(format ?? "G29", culture) ?? "";
         }
     }
 

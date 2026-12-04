@@ -38,8 +38,8 @@ internal static class EngineClient
         return RunAsync(report, "edit-v1", Serialize(request));
     }
 
-    public static async Task<PreviewTable> PreviewAsync(byte[] report, string id, string json) =>
-        Deserialize<PreviewTable>(await RunAsync(report, "preview-grid", Serialize(new PreviewRequest { Id = id, Data = json })).ConfigureAwait(false));
+    public static async Task<PreviewTable> PreviewAsync(byte[] report, string id, string json, int? measure) =>
+        Deserialize<PreviewTable>(await RunAsync(report, "preview-grid", Serialize(new PreviewRequest { Id = id, Data = json, Measure = measure })).ConfigureAwait(false));
     public static async Task<TemplateRow> PreviewRowAsync(byte[] report, string scope, string json) =>
         Deserialize<TemplateRow>(await RunAsync(report, "preview-row", Serialize(new PreviewRequest { Id = scope, Data = json })).ConfigureAwait(false));
     public static async Task<string> CheckSuppressAsync(byte[] report, string id, string formula) =>
@@ -383,8 +383,15 @@ internal sealed class TemplateSubreport
 }
 
 [DataContract]
+internal sealed class TemplateMeasure
+{
+    [DataMember] public string Label { get; set; } = "";
+}
+
+[DataContract]
 internal sealed class TemplateGrid
 {
+    [DataMember] public TemplateMeasure[] Measures { get; set; } = Array.Empty<TemplateMeasure>();
     [DataMember] public bool CanEditOptions { get; set; }
     [DataMember] public GridSettings Options { get; set; } = new();
 }
@@ -526,6 +533,7 @@ internal sealed class TemplateWrite
 [DataContract]
 internal sealed class PreviewRequest
 {
+    [DataMember] public int? Measure { get; set; } = 0;
     [DataMember] public string Id { get; set; } = "";
     [DataMember] public string Data { get; set; } = "";
 }

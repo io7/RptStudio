@@ -10,6 +10,7 @@ const element = (tag, text, className) => {
 let file, layout, selected, rowPreview, lastLinkParameter, busy = false, preview = false;
 const bindings = new Map(), labels = new Map(), boxes = new Map(), grids = new Map(), fonts = new Map(), groupOrders = new Map(), groupIntervals = new Map(), suppressFormulas = new Map(), formatFormulas = new Map(), docs = new Map();
 const drawingStyles = new Map();
+const previewSummaries = new WeakMap();
 const editMaps = {bindings, labels, bounds:boxes, grids, fonts, drawingStyles, groupOrders, groupIntervals, suppressFormulas, formatFormulas};
 const editCount = () => Object.values(editMaps).reduce((total, map) => total + map.size, 0);
 const design = () => Object.fromEntries(Object.entries(editMaps).map(([key, map]) => [key, Object.fromEntries(map)]));
@@ -477,17 +478,32 @@ function addGridInspector(obj, properties) {
       renderReport(); select(obj); updateActions();
     };
   }
+  if (obj.crossTab.measures.length > 1) {
+    const label = element("label", "Preview summaries"), select = element("select");
+    label.htmlFor = select.id = "grid-preview-summaries";
+    const names = obj.crossTab.measures.map(m => m.label);
+    names.forEach((name, index) => select.add(new Option(name, String(index))));
+    select.add(new Option("All summaries", "all"));
+    select.value = previewSummaries.get(obj) ?? "0";
+    select.onchange = () => previewSummaries.set(obj, select.value);
+    const field = element("div", undefined, "grid-preview-choice");
+    field.append(label, select); panel.append(field);
+  }
+  const choice = () => previewSummaries.get(obj) ?? "0";
   const choose = element("input"); choose.type = "file"; choose.accept = ".json"; choose.hidden = true;
   const button = element("button","Preview with JSON data…");
-  button.onclick = () => editorHost ? operation(async () => showGrid(await editorHost.preview(obj.id))) : choose.click();
+  button.onclick = () => editorHost
+    ? operation(async () => showGrid(await editorHost.preview(obj.id, choice() === "all" ? null : Number(choice()))))
+    : choose.click();
   choose.onchange = () => operation(async () => {
     const input = choose.files[0]; if (!input) return;
+    choose.value = "";
     if (input.size > 256 * 1024) throw new Error("Choose a JSON file of 256 KiB or less.");
-    const data = await (await post("/api/preview-grid", file, design(), {id:obj.id,data:await input.text()})).json();
+    const data = await (await post("/api/preview-grid", file, design(), {id:obj.id,data:await input.text(),measure:choice()})).json();
     showGrid(data);
   });
   function showGrid(data) {
-    if (!data) return;
+    if (!data || selected !== obj) return;
     const dialog = element("dialog"), table = element("table"), header = element("tr");
     data.headers.forEach(h => header.append(element("th",h))); table.append(header);
     data.rows.forEach(r => { const tr=element("tr"); r.forEach(v=>tr.append(element("td",v))); table.append(tr); });

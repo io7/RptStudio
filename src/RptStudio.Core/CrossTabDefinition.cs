@@ -5,7 +5,10 @@ using System.Text.Json.Serialization;
 namespace RptStudio.Core;
 
 public sealed record CrossTabAxis(string Field, string? Period);
-public sealed record CrossTabMeasure(string Field, string Function);
+public sealed record CrossTabMeasure(string Field, string Function)
+{
+    public string Label => (Function == "DistinctCount" ? "Distinct count" : Function) + " of " + Field;
+}
 public sealed record CrossTabOptions(bool ShowGrid, bool RowGrandTotals, bool ColumnGrandTotals);
 public sealed record CrossTabDefinition(IReadOnlyList<CrossTabAxis> Rows, IReadOnlyList<CrossTabAxis> Columns,
     IReadOnlyList<CrossTabMeasure> Measures, CrossTabOptions Options)
@@ -28,6 +31,19 @@ public sealed record CrossTabDefinition(IReadOnlyList<CrossTabAxis> Rows, IReadO
                     return cell.SummaryFormats[slot];
         }
         return cell.SummaryFormats.Count == Measures.Count ? cell.SummaryFormats[index] : null;
+    }
+
+    internal (bool Stacked, bool TotalAbove, bool TotalLeft) PreviewArrangement()
+    {
+        if (CellLayouts.Count == 0) return default;
+        int row = CellLayouts.Max(c => c.RowLevel), column = CellLayouts.Max(c => c.ColumnLevel);
+        var data = CellLayouts.FirstOrDefault(c => c.RowLevel == row && c.ColumnLevel == column);
+        if (data == null) return default;
+        var top = CellLayouts.FirstOrDefault(c => c.RowLevel == 0 && c.ColumnLevel == column);
+        var left = CellLayouts.FirstOrDefault(c => c.RowLevel == row && c.ColumnLevel == 0);
+        // The print converter infers one summary per line from the innermost cell's height in twips.
+        return (Measures.Count > 1 && data.Box.Width > 0 && data.Box.Height / Measures.Count >= 180,
+            top != null && top.Box.Top < data.Box.Top, left != null && left.Box.Left < data.Box.Left);
     }
 
     [JsonIgnore]

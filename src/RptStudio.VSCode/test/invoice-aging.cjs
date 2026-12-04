@@ -1,0 +1,76 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises'), path = require('node:path');
+const {run} = require('../engine');
+const {until} = require('./desktop.cjs');
+
+async function testInvoiceAging({page, openFile, closeFile, saveFile}, workspace) {
+  const aging = path.join(workspace, 'InvoiceAging.rpt');
+  let view = await openFile(aging);
+  await selectGrid();
+  await view.getByLabel('Grid lines').uncheck();
+  await saveFile(aging);
+  await closeFile(aging);
+  view = await openFile(aging);
+  await selectGrid();
+  assert.equal(await view.getByLabel('Grid lines').isChecked(), false);
+  const saved = await fs.readFile(aging);
+  async function selectGrid() {
+    const entry = view.locator('#tree').getByTitle('Cross-tab · CrossTab1', {exact:true});
+    if (await entry.isVisible()) await entry.click();
+    else await view.locator('#object-picker').selectOption({label:await entry.getAttribute('aria-label')});
+  }
+  async function gridRows(summary) {
+    const choice = view.getByLabel('Preview summaries',{exact:true});
+    if (summary) await choice.selectOption({label:summary});
+    else assert.equal(await choice.inputValue(), '0');
+    await view.getByRole('button',{name:'Preview with JSON data…'}).click();
+    const picker = page.locator('.quick-input-widget:visible input').first();
+    await picker.fill(path.join(workspace,'AgingInvoices.json'));
+    await picker.press('Enter');
+    const grid = view.getByRole('dialog').getByRole('table');
+    await grid.waitFor();
+    const rows = await grid.getByRole('row').evaluateAll(rows => rows.map(row => Array.from(row.cells, cell => cell.textContent)));
+    await view.getByRole('button',{name:'Close',exact:true}).click();
+    return rows;
+  }
+  const expected = [
+    ['@AgingBucket','East','West','Total'],
+    ['31-60','0.00','1,234.50','1,234.50'],
+    ['Current','-2.25','0.00','-2.25'],
+    ['Total','-2.25','1,234.50','1,232.25']
+  ];
+  const sum = 'Sum of invoice.amount_gross', count = 'Distinct count of invoice.invoice_id';
+  const counts = [['31-60','0','1','1'],['Current','1','0','1'],['Total','1','1','2']];
+  assert.deepEqual(await gridRows(), expected);
+  assert.deepEqual(await gridRows(count), [expected[0], ...counts]);
+  const all = [['@AgingBucket','Summary','East','West','Total']];
+  for (const [index, [bucket, ...amounts]] of expected.slice(1).entries())
+    all.push([bucket, sum, ...amounts], [bucket, count, ...counts[index].slice(1)]);
+  assert.deepEqual(await gridRows('All summaries'), all);
+  assert.equal(await page.getByRole('tab',{name:'InvoiceAging.rpt',exact:true}).evaluate(el => el.classList.contains('dirty')), false);
+  assert.deepEqual(await fs.readFile(aging), saved);
+  await view.getByRole('button',{name:'Print preview',exact:true}).click();
+  const dialog = view.getByRole('dialog',{name:'Print preview'});
+  await until(async()=>/Page 1 of/.test(await dialog.locator('.print-position').textContent()), 'Invoice preview did not open');
+  await dialog.getByText('Preview data',{exact:true}).click();
+  await dialog.getByLabel('JSON preview data').fill(await fs.readFile(path.join(workspace,'AgingInvoices.json'),'utf8'));
+  await dialog.getByRole('button',{name:'Apply data'}).click();
+  await until(async()=>/31-60/.test(await dialog.locator('.print-text pre').textContent()), 'Calculated aging buckets did not print');
+  const text = await dialog.locator('.print-text pre').textContent();
+  for (const [index, row] of expected.slice(1).entries()) {
+    const printed = row.join(' ') + ' ' + counts[index].slice(1).join(' ');
+    assert.ok(text.replace(/\s+/g,' ').includes(printed), printed);
+  }
+  await dialog.getByRole('button',{name:'Save PDF…'}).click();
+  const destination = page.locator('.quick-input-widget:visible input').first();
+  await until(async()=>path.basename(await destination.inputValue()) === 'InvoiceAging.pdf','Aging PDF destination did not appear');
+  const output = path.join(workspace,'Aging export.pdf');
+  await destination.fill(output); await destination.press('Enter');
+  await until(async()=>(await fs.stat(output)).size > 1000, 'Aging PDF was not exported');
+  assert.equal((await run('print-page',await fs.readFile(output),1)).text,text);
+  await dialog.getByRole('button',{name:'Return to design'}).press('Enter');
+  await closeFile(aging);
+  console.log('The reopened invoice grid and exported PDF matched all six rows of amounts and distinct invoice counts.');
+}
+
+module.exports = {testInvoiceAging};

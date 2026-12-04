@@ -141,7 +141,7 @@ function activate(context) {
             if (chosen?.length) {
               if ((await vscode.workspace.fs.stat(chosen[0])).size > 256*1024) throw new Error('Choose a JSON file of 256 KiB or less.');
               const data = Buffer.from(await vscode.workspace.fs.readFile(chosen[0])).toString('utf8');
-              result = await doc.preview(msg.id, data);
+              result = await doc.preview(msg.id, data, 'preview-grid', msg.measure);
             }
             await web.postMessage({type:'previewResult',requestId:msg.requestId,result});
           }

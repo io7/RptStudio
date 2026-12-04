@@ -14,6 +14,7 @@ const {testReportFields} = require('./report-fields.cjs');
 const {testInsertPicture} = require('./insert-picture.cjs');
 const {testImportSubreport} = require('./import-subreport.cjs');
 const {testBlankReport, testBlankSubreport} = require('./blank-report.cjs');
+const {testInvoiceAging} = require('./invoice-aging.cjs');
 const {testSqlitePreview} = require('./sqlite-preview.cjs');
 const {testSavedRows} = require('./saved-rows.cjs');
 const {testStringRange} = require('./string-range.cjs');
@@ -166,49 +167,7 @@ async function exercise(session) {
   assert.equal(await warning.isVisible(), true);
   view = await testCanvas(session,productCatalog,'product.hs_code');
   await closeFile(productCatalog);
-  const aging = path.join(workspace, 'InvoiceAging.rpt');
-  view = await openFile(aging);
-  await select('Cross-tab','CrossTab1');
-  await view.getByLabel('Grid lines').uncheck();
-  await saveFile(aging);
-  await closeFile(aging);
-  view = await openFile(aging);
-  await select('Cross-tab','CrossTab1');
-  assert.equal(await view.getByLabel('Grid lines').isChecked(), false);
-  await view.getByRole('button',{name:'Preview with JSON data…'}).click();
-  const picker = page.locator('.quick-input-widget:visible input').first();
-  await picker.fill(path.join(workspace,'AgingInvoices.json'));
-  await picker.press('Enter');
-  const grid = view.getByRole('dialog').getByRole('table');
-  await grid.waitFor();
-  const expected = [
-    ['@AgingBucket','East','West','Total'],
-    ['31-60','0.00','1,234.50','1,234.50'],
-    ['Current','-2.25','0.00','-2.25'],
-    ['Total','-2.25','1,234.50','1,232.25']
-  ];
-  assert.deepEqual(await grid.getByRole('row').evaluateAll(rows =>
-    rows.map(row => Array.from(row.cells, cell => cell.textContent))), expected);
-  await view.getByRole('button',{name:'Close',exact:true}).click();
-  await view.getByRole('button',{name:'Print preview',exact:true}).click();
-  const dialog = view.getByRole('dialog',{name:'Print preview'});
-  await until(async()=>/Page 1 of/.test(await dialog.locator('.print-position').textContent()), 'Invoice preview did not open');
-  await dialog.getByText('Preview data',{exact:true}).click();
-  await dialog.getByLabel('JSON preview data').fill(await fs.readFile(path.join(workspace,'AgingInvoices.json'),'utf8'));
-  await dialog.getByRole('button',{name:'Apply data'}).click();
-  await until(async()=>/31-60/.test(await dialog.locator('.print-text pre').textContent()), 'Calculated aging buckets did not print');
-  const text = await dialog.locator('.print-text pre').textContent();
-  for (const row of expected.slice(1)) assert.ok(text.replace(/\s+/g,' ').includes(row.join(' ')), row.join(' '));
-  await dialog.getByRole('button',{name:'Save PDF…'}).click();
-  const destination = page.locator('.quick-input-widget:visible input').first();
-  await until(async()=>path.basename(await destination.inputValue()) === 'InvoiceAging.pdf','Aging PDF destination did not appear');
-  const output = path.join(workspace,'Aging export.pdf');
-  await destination.fill(output); await destination.press('Enter');
-  await until(async()=>(await fs.stat(output)).size > 1000, 'Aging PDF was not exported');
-  assert.equal((await run('print-page',await fs.readFile(output),1)).text,text);
-  await dialog.getByRole('button',{name:'Return to design'}).press('Enter');
-  await closeFile(aging);
-  console.log('The reopened invoice grid and exported PDF both calculated the stored aging formula from raw invoices.');
+  await testInvoiceAging(session, workspace);
   const basic = path.join(workspace,'BasicSyntax.rpt');
   view = await openFile(basic);
   await view.locator('#row-preview').click();

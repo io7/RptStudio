@@ -41,6 +41,23 @@ test('both editor request formats insert a group against the inspected revision'
   await assert.rejects(run('edit-v1', bytes, {revision, insert, insertGroup:group}));
 });
 
+test('cross-tab preview selects a summary or all summaries after pending grid changes', async () => {
+  const dir = path.resolve(__dirname,'../../../tests/fixtures/meridian');
+  const report = await Report.open({fsPath:path.join(dir,'InvoiceAging.rpt')});
+  const grid = report.layout.sections.flatMap(s => s.objects).find(o => o.crossTab);
+  const data = await fs.readFile(path.join(dir,'AgingInvoices.json'),'utf8');
+  const original = Buffer.from(report.bytes);
+  const change = report.change([{group:'grids', id:grid.id, value:{...grid.crossTab.options,rowGrandTotals:false}}], report.epoch);
+  const table = await report.preview(grid.id,data,'preview-grid',null);
+  assert.deepEqual(table.headers,['@AgingBucket','Summary','East','West']);
+  assert.deepEqual(table.rows.at(-1),['Total','Distinct count of invoice.invoice_id','1','1']);
+  await change.undo();
+  assert.deepEqual((await report.preview(grid.id,data,'preview-grid',1)).rows.at(-1),['Total','1','1','2']);
+  assert.deepEqual((await report.preview(grid.id,data)).rows.at(-1),['Total','-2.25','1,234.50','1,232.25']);
+  await assert.rejects(report.preview(grid.id,data,'preview-grid',5), /available cross-tab measure/);
+  assert.deepEqual(report.bytes,original);
+});
+
 test('native writes reject unknown edit properties without producing a saved report', async () => {
   const bytes = await fs.readFile(sample);
   const id = heading(await run('inspect',bytes)).id;
