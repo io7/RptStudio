@@ -9,6 +9,7 @@ public sealed record NewControl(string Scope, int Section, string Kind, string N
 {
     public string? Binding { get; init; }
     public string? BindingKind { get; init; }
+    public byte[]? Image { get; init; }
 }
 
 // A writable section has a paired end record and a schema-7 header containing its object count.
@@ -53,7 +54,14 @@ internal sealed record NativeSection(int Header, byte Mask, int End)
 
     internal byte[] InsertPayload(ReportDefinitionPart part, NewControl control, NativeDatabaseFields.Field? field, byte fieldKind = 0)
     {
-        byte[] records = NativeControlWriter.Write(control, field, fieldKind);
+        return AddRecords(part, control, NativeControlWriter.Write(control, field, fieldKind), field);
+    }
+
+    internal byte[] InsertPicture(ReportDefinitionPart part, NewControl control, NativePicture picture, int ordinal) =>
+        ContentsCodec.Encode(AddRecords(part, control, NativeControlWriter.Picture(control, picture, ordinal), null), part.Envelope);
+
+    private byte[] AddRecords(ReportDefinitionPart part, NewControl control, byte[] records, NativeDatabaseFields.Field? field)
+    {
         var definition = field?.Declaration is { } pending ? NativeControlWriter.DatabaseDeclaration(pending) : null;
         var bytes = new byte[checked(part.Payload.Length + records.Length)];
         if ((long)bytes.Length + (definition?.Length ?? 0) > ContentsCodec.MaxPayloadSize) throw new InvalidDataException("The inserted control exceeds the report design size limit.");
@@ -109,6 +117,7 @@ internal sealed record NativeSection(int Header, byte Mask, int End)
 internal static class NativeControlWriter
 {
     private static readonly List<TslvRecord> Blank = TslvReader.ReadAll(Resource("BlankText"));
+    private static readonly TslvRecord BlankHeader = Blank[0].ParseChildren()[0];
     private static readonly byte[] FieldFormat = Resource("FieldFormat");
 
     private static byte[] Resource(string name)
@@ -122,25 +131,16 @@ internal static class NativeControlWriter
     public static byte[] Write(NewControl control, NativeDatabaseFields.Field? field = null, byte fieldKind = 0)
     {
         var b = control.Bounds;
-        if (b == null || (uint)b.Left > short.MaxValue || (uint)b.Top > short.MaxValue
-            || (uint)b.Width > ushort.MaxValue || (uint)b.Height > ushort.MaxValue
-            || (control.Kind == "Line" ? b.Width == 0 && b.Height == 0 : b.Width == 0 || b.Height == 0))
-            throw new ArgumentException("Choose a visible control within the native coordinate range.");
+        var (common, placement) = Geometry(control);
         bool text = control.Kind == "Text";
         if (control.Kind is not ("Text" or "Line" or "Box" or "Field")) throw new ArgumentException("Unknown control kind.");
         if (control.Kind == "Field" ? field == null : control.Binding != null)
             throw new ArgumentException("Only a database field takes a field source.");
         if (control.Text != null && (!text || !TextRecord.IsSupported(control.Text))) throw new ArgumentException("Invalid text for the new control.");
-        var wrapper = Blank[0];
-        var header = wrapper.ParseChildren()[0];
-        header.ReadMutf8String(16, out int oldNameSize);
-        byte[] common = Frame(158, [..Int32(b.Width), ..Int32(b.Height), ..header.Data.AsSpan(8, 8),
-            ..String(control.Name), ..header.Data.AsSpan(16 + oldNameSize)]);
-        var placement = Frame(190, [..UInt16(b.Left), ..UInt16(b.Top)]);
         using var result = new MemoryStream();
         if (text)
         {
-            result.Write(Frame(165, [..common, ..wrapper.Data.AsSpan(8 + header.Data.Length)]));
+            result.Write(Frame(165, [..common, ..Blank[0].Data.AsSpan(8 + BlankHeader.Data.Length)]));
             foreach (var record in Blank.Skip(1))
             {
                 if (record.Tag == 190) { result.Write(placement); continue; }
@@ -177,6 +177,34 @@ internal static class NativeControlWriter
             result.Write(Frame(tag + 1, []));
         }
         return result.ToArray();
+    }
+
+    private static (byte[] Header, byte[] Placement) Geometry(NewControl control)
+    {
+        var b = control.Bounds;
+        if (b == null || (uint)b.Left > short.MaxValue || (uint)b.Top > short.MaxValue
+            || (uint)b.Width > ushort.MaxValue || (uint)b.Height > ushort.MaxValue
+            || (control.Kind == "Line" ? b.Width == 0 && b.Height == 0 : b.Width == 0 || b.Height == 0))
+            throw new ArgumentException("Choose a visible control within the native coordinate range.");
+        var header = BlankHeader;
+        header.ReadMutf8String(16, out int oldNameSize);
+        byte[] common = Frame(158, [..Int32(b.Width), ..Int32(b.Height), ..header.Data.AsSpan(8, 8),
+            ..String(control.Name), ..header.Data.AsSpan(16 + oldNameSize)]);
+        var placement = Frame(190, [..UInt16(b.Left), ..UInt16(b.Top)]);
+        return (common, placement);
+    }
+
+    internal static byte[] Picture(NewControl control, NativePicture picture, int ordinal)
+    {
+        var (header, position) = Geometry(control);
+        var format = Blank.Single(r => r.Tag == 253);
+        var border = Blank.Single(r => r.Tag == 237);
+        // Schema-7 static picture, its display scale in thousandths, then the OLE storage reference.
+        return [..Frame(175, [..Frame(174, [..header, ..new byte[4]]), ..new byte[4]]), ..position,
+            ..Frame(format.Tag, format.Data), ..Frame(border.Tag, border.Data),
+            ..Frame(9, [..new byte[8], ..Int32(NativePicture.Scale(control.Bounds.Width, picture.Width)),
+                ..Int32(NativePicture.Scale(control.Bounds.Height, picture.Height)), ..new byte[16]]),
+            ..Frame(189, [..Int32(ordinal), 0, 0, 0, 0, 0, 1, 0, 0]), ..Frame(176, [])];
     }
 
     internal static byte[] DatabaseDeclaration(NativeDatabaseFields.NewDeclaration declaration)

@@ -71,7 +71,8 @@ internal sealed partial class TemplateView
     private sealed class SectionPeer(SectionCanvas section) : FrameworkElementAutomationPeer(section), IInvokeProvider
     {
         public override object GetPattern(PatternInterface pattern) => pattern == PatternInterface.Invoke ? this : base.GetPattern(pattern);
-        public void Invoke() => section.Place();
+        // Inserting a picture can open a modal picker. Return the automation call before it opens.
+        public void Invoke() => section.Dispatcher.BeginInvoke(new Action(section.Place));
     }
 
     private void BuildToolbar()
@@ -81,7 +82,7 @@ internal sealed partial class TemplateView
         toolbar.SetResourceReference(BackgroundProperty, EnvironmentColors.ToolWindowBackgroundBrushKey);
         toolbar.SetResourceReference(ForegroundProperty, EnvironmentColors.ToolWindowTextBrushKey);
         ToolBarTray.SetIsLocked(toolbar, true);
-        foreach (var name in new[] { "Select", "Text", "Line", "Box", "Field" })
+        foreach (var name in new[] { "Select", "Text", "Line", "Box", "Field", "Picture" })
         {
             var button = name switch { "Select" => selectTool, "Field" => fieldTool, _ => new RadioButton { Content = "_" + name } };
             button.ToolTip = name == "Select" ? "Select or move an existing control" : "Place a new " + name.ToLowerInvariant() + " in a report section";
@@ -118,8 +119,8 @@ internal sealed partial class TemplateView
         int ordinal = 1;
         while (names.Contains(kind + ordinal.ToString(CultureInfo.InvariantCulture))) ordinal++;
         bool drawing = kind is "Line" or "Box";
-        int width = drawing ? 720 : 1440;
-        int height = drawing ? (kind == "Line" ? 0 : 360) : 240;
+        int width = kind == "Picture" ? 0 : drawing ? 720 : 1440;
+        int height = kind == "Picture" ? 0 : drawing ? (kind == "Line" ? 0 : 360) : 240;
         int left = (int)Math.Max(0, Math.Min(short.MaxValue, Math.Round(point.X * CanvasMove.TwipsPerDip)));
         int top = (int)Math.Max(0, Math.Min(short.MaxValue, Math.Round(point.Y * CanvasMove.TwipsPerDip)));
         selectTool.IsChecked = true;

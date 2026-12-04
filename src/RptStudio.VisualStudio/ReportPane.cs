@@ -105,6 +105,23 @@ public sealed class ReportPane : WindowPane, IVsPersistDocData, IPersistFileForm
     private void InsertControl(TemplateInsertion insertion)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
+        if (insertion.Kind == "Picture")
+        {
+            var picker = new Microsoft.Win32.OpenFileDialog { Title = "Insert picture", Filter = "Pictures (*.png;*.jpg;*.jpeg;*.bmp)|*.png;*.jpg;*.jpeg;*.bmp" };
+            if (picker.ShowDialog() != true) return;
+            try
+            {
+                using var stream = new FileStream(picker.FileName, FileMode.Open, FileAccess.Read, FileShare.Read);
+                if (stream.Length < 1 || stream.Length > 4 * 1024 * 1024) throw new IOException("Choose a picture of 4 MiB or less.");
+                using var reader = new BinaryReader(stream);
+                insertion.Image = Convert.ToBase64String(reader.ReadBytes((int)stream.Length));
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                surface.ShowError(error.Message);
+                return;
+            }
+        }
         if (!QueryEdit()) return;
         int result = RunOperation(() =>
         {
