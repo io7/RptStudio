@@ -159,6 +159,8 @@ internal sealed class TemplateLayout
     [DataMember] public int WidthTwips { get; set; }
     [DataMember] public Dictionary<string, TemplatePicture> Pictures { get; set; } = new();
     [DataMember] public string[] GroupFields { get; set; } = Array.Empty<string>();
+    [DataMember] public string[] GroupDateFields { get; set; } = Array.Empty<string>();
+    [DataMember] public string[] GroupDateIntervals { get; set; } = Array.Empty<string>();
     [DataMember] public string[] GroupSumFields { get; set; } = Array.Empty<string>();
     [DataMember] public TemplateSummarySource[] SummarySources { get; set; } = Array.Empty<TemplateSummarySource>();
     [DataMember] public TemplateSummaryFunction[] SummaryFunctions { get; set; } = Array.Empty<TemplateSummaryFunction>();
@@ -172,6 +174,7 @@ internal sealed class TemplateGroup
     [DataMember] public string Id { get; set; } = "";
     [DataMember] public string Field { get; set; } = "";
     [DataMember] public string Order { get; set; } = "";
+    [DataMember] public string? Interval { get; set; }
     [DataMember] public bool CanEditOrder { get; set; }
     [DataMember] public bool CanAddSummary { get; set; }
     [DataMember] public int HeaderSection { get; set; }
@@ -326,6 +329,7 @@ internal sealed class TemplateNewGroup
     [DataMember] public string Scope { get; set; } = "";
     [DataMember] public string Field { get; set; } = "";
     [DataMember] public string Order { get; set; } = "";
+    [DataMember(EmitDefaultValue = false)] public string? Interval { get; set; }
     [DataMember(EmitDefaultValue = false)] public string? SumField { get; set; }
 }
 

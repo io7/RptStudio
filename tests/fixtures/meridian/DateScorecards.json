@@ -1,0 +1,65 @@
+{
+  "rows": [
+    {
+      "carrier.carrier_id": 1,
+      "carrier.name": "Apex Freight",
+      "carrier.scac": "APX",
+      "carrier_scorecard.scorecard_id": 1,
+      "carrier_scorecard.carrier_id": 1,
+      "carrier_scorecard.period_month": "2025-01-16",
+      "carrier_scorecard.claims_count": 12,
+      "service_level.target_transit_days": 2,
+      "service_level.code": "STD",
+      "carrier_scorecard.on_time_pct": 80,
+      "carrier_scorecard.damage_rate": 2.5,
+      "carrier_scorecard.cost_index": 1.1,
+      "carrier_scorecard.capacity_utilization": 75
+    },
+    {
+      "carrier.carrier_id": 1,
+      "carrier.name": "Apex Freight",
+      "carrier.scac": "APX",
+      "carrier_scorecard.scorecard_id": 2,
+      "carrier_scorecard.carrier_id": 1,
+      "carrier_scorecard.period_month": "2026-01-02",
+      "carrier_scorecard.claims_count": 20,
+      "service_level.target_transit_days": 5,
+      "service_level.code": "STD",
+      "carrier_scorecard.on_time_pct": 81,
+      "carrier_scorecard.damage_rate": 2.5,
+      "carrier_scorecard.cost_index": 1.1,
+      "carrier_scorecard.capacity_utilization": 75
+    },
+    {
+      "carrier.carrier_id": 1,
+      "carrier.name": "Apex Freight",
+      "carrier.scac": "APX",
+      "carrier_scorecard.scorecard_id": 3,
+      "carrier_scorecard.carrier_id": 1,
+      "carrier_scorecard.period_month": "2025-01-31",
+      "carrier_scorecard.claims_count": 19,
+      "service_level.target_transit_days": 2,
+      "service_level.code": "STD",
+      "carrier_scorecard.on_time_pct": 82,
+      "carrier_scorecard.damage_rate": 2.5,
+      "carrier_scorecard.cost_index": 1.1,
+      "carrier_scorecard.capacity_utilization": 75
+    },
+    {
+      "carrier.carrier_id": 2,
+      "carrier.name": "Beacon Line",
+      "carrier.scac": "BEAC",
+      "carrier_scorecard.scorecard_id": 4,
+      "carrier_scorecard.carrier_id": 2,
+      "carrier_scorecard.period_month": "2025-01-15",
+      "carrier_scorecard.claims_count": 18,
+      "service_level.target_transit_days": 5,
+      "service_level.code": "STD",
+      "carrier_scorecard.on_time_pct": 83,
+      "carrier_scorecard.damage_rate": 2.5,
+      "carrier_scorecard.cost_index": 1.1,
+      "carrier_scorecard.capacity_utilization": 75
+    }
+  ],
+  "reportDate": "2026-02-01"
+}

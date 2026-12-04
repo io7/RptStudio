@@ -12,7 +12,7 @@ internal sealed partial class TemplateView
     private readonly Action<TemplateNewGroup> insertGroup;
     private readonly Button newGroupTool = new() { Content = "Insert _group…" };
     private readonly WrapPanel newGroupForm = new() { Visibility = Visibility.Collapsed, Margin = new Thickness(4) };
-    private readonly ComboBox newGroupField = new(), newGroupOrder = new(), newGroupSum = new();
+    private readonly ComboBox newGroupField = new(), newGroupInterval = new(), newGroupOrder = new(), newGroupSum = new();
 
     private void BuildInsertGroup()
     {
@@ -22,6 +22,8 @@ internal sealed partial class TemplateView
         newGroupTool.Click += (_, _) =>
         {
             selectTool.IsChecked = true;
+            newGroupInterval.ItemsSource = current.GroupDateIntervals;
+            newGroupInterval.SelectedIndex = 0;
             newGroupField.ItemsSource = current.GroupFields;
             newGroupField.SelectedIndex = 0;
             newGroupOrder.SelectedIndex = 0;
@@ -33,6 +35,11 @@ internal sealed partial class TemplateView
         };
         newGroupOrder.ItemsSource = new[] { "Ascending", "Descending" };
         AddChoice("_Group by", newGroupField, "RptStudioNewGroupField");
+        var calendar = AddChoice("Inter_val", newGroupInterval, "RptStudioNewGroupInterval");
+        calendar.Visibility = Visibility.Collapsed;
+        newGroupField.SelectionChanged += (_, _) => calendar.Visibility =
+            newGroupField.SelectedItem is string field && current.GroupDateFields?.Contains(field) == true
+                ? Visibility.Visible : Visibility.Collapsed;
         AddChoice("_Order", newGroupOrder, "RptStudioNewGroupOrder");
         AddChoice("_Sum", newGroupSum, "RptStudioNewGroupSum");
 
@@ -42,6 +49,7 @@ internal sealed partial class TemplateView
         {
             if (newGroupField.SelectedItem is string field && newGroupOrder.SelectedItem is string order)
                 insertGroup(new TemplateNewGroup { Scope = Selection.Scope, Field = field, Order = order,
+                    Interval = calendar.Visibility == Visibility.Visible ? newGroupInterval.SelectedItem as string : null,
                     SumField = newGroupSum.SelectedIndex > 0 ? newGroupSum.SelectedItem as string : null });
         };
         newGroupForm.Children.Add(insert);
@@ -62,7 +70,7 @@ internal sealed partial class TemplateView
             newGroupTool.Focus();
         }
 
-        void AddChoice(string text, ComboBox choice, string id)
+        StackPanel AddChoice(string text, ComboBox choice, string id)
         {
             var pair = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(2) };
             var label = new Label { Content = text, Target = choice };
@@ -73,6 +81,7 @@ internal sealed partial class TemplateView
             AutomationProperties.SetAutomationId(choice, id);
             pair.Children.Add(choice);
             newGroupForm.Children.Add(pair);
+            return pair;
         }
     }
 

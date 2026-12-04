@@ -4,33 +4,54 @@ const path = require('node:path');
 const {run} = require('../engine');
 const {until} = require('./desktop.cjs');
 
-async function testCreateFormulaGroup({page,openFile,closeFile,saveFile,history}, workspace) {
-  const file = path.join(workspace,'Targets by carrier.rpt');
+async function testCarrierGroups(session,workspace) {
+  await checkGroup(session,workspace,{
+    name:'Targets by carrier', field:'@TargetPct', data:'FormulaScorecards.json',
+    first:/Apex Freight.*?\b94\.0+\s.*?31\.00\s+85\.0+\s.*?20\.00\s+Avg.*?Claims:\s*51\.00/s,
+    second:/Beacon Line\s+85\.0+\s.*?18\.00\s+Avg.*?Claims:\s*18\.00/s
+  });
+  await checkGroup(session,workspace,{
+    name:'Months by carrier', field:'carrier_scorecard.period_month', interval:'Monthly', data:'DateScorecards.json',
+    first:/Apex Freight.*?2026-01\s+.*?20\.00\s+2025-01\s+.*?31\.00\s+Avg.*?Claims:\s*51\.00/s,
+    second:/Beacon Line\s+2025-01\s+.*?18\.00\s+Avg.*?Claims:\s*18\.00/s
+  });
+}
+
+async function checkGroup({page,openFile,closeFile,saveFile,history}, workspace, scenario) {
+  const file = path.join(workspace,scenario.name+'.rpt');
   await fs.copyFile(path.join(workspace,'CarrierScorecard.rpt'),file);
   let view = await openFile(file);
   await view.getByRole('button',{name:'Insert group…'}).click();
   const form = view.getByRole('form',{name:'Insert group'});
   const group = form.getByLabel('Group by');
   assert.ok(!(await group.locator('option').allTextContents()).includes('@ReportTitle'));
-  await group.selectOption('@TargetPct');
+  const calendar = form.locator('select[name=interval]');
+  assert.equal(await calendar.isVisible(),false);
+  await group.selectOption(scenario.field);
+  assert.equal(await calendar.isVisible(),!!scenario.interval);
+  if (scenario.interval) {
+    assert.equal(await calendar.inputValue(),'Daily');
+    await calendar.selectOption(scenario.interval);
+  }
   await form.getByLabel('Order').selectOption('Descending');
   await form.getByLabel('Sum').selectOption('carrier_scorecard.claims_count');
   await form.getByRole('button',{name:'Insert',exact:true}).click();
-  const title = 'Group by @TargetPct';
+  const title = 'Group by '+scenario.field;
   const item = () => view.locator('#object-picker option').filter({hasText:title});
-  await until(async () => await item().count() === 1,'The new formula group was not inserted');
+  await until(async () => await item().count() === 1,'Missing '+title);
   await history('Undo');
-  await until(async () => await item().count() === 0,'Undo left the formula group in the report');
+  await until(async () => await item().count() === 0,'Undo left '+title+' in the report');
   await history('Redo');
-  await until(async () => await item().count() === 1,'Redo did not restore the formula group');
+  await until(async () => await item().count() === 1,'Redo did not restore '+title);
   await saveFile(file); await closeFile(file);
   view = await openFile(file);
   await view.locator('#object-picker').selectOption({label:title});
   assert.equal(await view.getByRole('radio',{name:'Descending'}).isChecked(),true);
+  if (scenario.interval) assert.ok((await view.locator('#properties').innerText()).includes('Interval · '+scenario.interval));
   await view.getByRole('button',{name:'Print preview',exact:true}).click();
   const print = view.getByRole('dialog',{name:'Print preview'});
   await print.getByText('Preview data',{exact:true}).click();
-  await print.getByLabel('JSON preview data').fill(await fs.readFile(path.join(workspace,'FormulaScorecards.json'),'utf8'));
+  await print.getByLabel('JSON preview data').fill(await fs.readFile(path.join(workspace,scenario.data),'utf8'));
   await print.getByRole('button',{name:'Apply data'}).click();
   const visible = print.locator('pre');
   await until(async () => (await visible.textContent()).includes('Apex Freight'),'Missing first carrier after applying records');
@@ -42,18 +63,18 @@ async function testCreateFormulaGroup({page,openFile,closeFile,saveFile,history}
     pages.push(await visible.textContent());
   }
   const text = pages.join('\n');
-  assert.match(text,/Apex Freight[\s\S]*?\b94\.0+\s[\s\S]*?31\.00\s+85\.0+\s[\s\S]*?20\.00\s+Avg[\s\S]*?Claims:\s*51\.00/);
-  assert.match(text,/Beacon Line\s+85\.0+\s[\s\S]*?18\.00\s+Avg[\s\S]*?Claims:\s*18\.00/);
+  assert.match(text,scenario.first);
+  assert.match(text,scenario.second);
   await print.getByRole('button',{name:'Save PDF…'}).click();
   const destination = page.locator('.quick-input-widget:visible input').first();
-  const pdf = path.join(workspace,'Carrier targets.pdf');
+  const pdf = path.join(workspace,scenario.name+'.pdf');
   await until(async () => /\.pdf$/i.test(await destination.inputValue()),'Missing PDF export filename');
   await destination.fill(pdf); await destination.press('Enter');
   const bytes = await until(() => fs.readFile(pdf), 'Missing exported carrier PDF');
   for (const [i,expected] of pages.entries()) assert.equal((await run('print-page',bytes,i+1)).text,expected);
   await print.getByRole('button',{name:'Return to design'}).press('Enter');
   await closeFile(file);
-  console.log('Installed VS Code created, undid and reopened a numeric formula group and exported the three carrier subtotals.');
+  console.log('Installed VS Code created, undid and reopened '+scenario.name+' and exported its three subtotals.');
 }
 
-module.exports = {testCreateFormulaGroup};
+module.exports = {testCarrierGroups};

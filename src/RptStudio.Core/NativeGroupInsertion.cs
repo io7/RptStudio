@@ -5,7 +5,10 @@ using Majorsilence.Crystal.Parser.Chunks;
 
 namespace RptStudio.Core;
 
-public sealed record NewGroup(string Scope, string Field, string Order, string? SumField = null);
+public sealed record NewGroup(string Scope, string Field, string Order, string? SumField = null)
+{
+    public string? Interval { get; init; }
+}
 
 // An innermost group introduces new field-pool members and two sections in the print sequence.
 // Resolve every offset against the unmodified, scoped Contents stream before writing a copy.
@@ -24,7 +27,9 @@ internal sealed class NativeGroupInsertion
 
     private Dictionary<string, NativeGroupField> Bindings { get; init; } = new(StringComparer.Ordinal);
     internal string[] Fields => Bindings.Values.OrderBy(f => f.Pool)
+        .ThenBy(f => f.IsDate)
         .ThenBy(f => f.Source, StringComparer.OrdinalIgnoreCase).Select(f => f.Source).ToArray();
+    internal string[] DateFields => Bindings.Values.Where(f => f.IsDate).Select(f => f.Source).Order(StringComparer.OrdinalIgnoreCase).ToArray();
     internal required string[] SumFields { get; init; }
 
     internal static NativeGroupInsertion? Read(ReportDefinitionPart part, ReportDefinition report, Section[] display)
@@ -107,8 +112,11 @@ internal sealed class NativeGroupInsertion
             }
         }
 
-        var known = part.DatabaseFields.Declared.Where(f => f.NativeType is
-            { Type: 4, Width: 4, ByteLength: 4 } or { Type: 6, Width: 8, ByteLength: 8 } or { Type: 11, Width: > 0, ByteLength: > 0 } &&
+        var dates = report.Fields.OfType<DatabaseField>().Where(f => f.DataType == "DateTime" && !f.TimeOnly)
+            .Select(f => f.TableName + "." + f.ColumnName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var known = part.DatabaseFields.Declared.Where(f => (f.NativeType is
+            { Type: 4, Width: 4, ByteLength: 4 } or { Type: 6, Width: 8, ByteLength: 8 } or { Type: 11, Width: > 0, ByteLength: > 0 } ||
+            f.NativeType is ({ Type: 9, Width: 4, ByteLength: 4 } or { Type: 15, Width: 8, ByteLength: 8 }) && dates.Contains(f.Source)) &&
             f.Source.IndexOfAny(['{', '}', '\r', '\n']) < 0).OrderBy(f => f.Source, StringComparer.OrdinalIgnoreCase).ToArray();
         var bindings = known.Select(NativeGroupField.Database).Concat(FormulaGroups(part, report, formulaStart, formulas))
             .GroupBy(f => f.Source, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() == 1)
@@ -229,6 +237,9 @@ internal sealed class NativeGroupInsertion
         if (request.Field == null || !Bindings.TryGetValue(request.Field, out var field) ||
             request.SumField != null && !SumFields.Contains(request.SumField, StringComparer.Ordinal))
             throw new ArgumentException("Choose a group field and optional numeric sum from this report.");
+        int interval = request.Interval == null ? 0 : NativeGroupRecords.CalendarIntervals.IndexOf(request.Interval);
+        if (interval < 0 || request.Interval != null && !field.IsDate)
+            throw new ArgumentException("Choose a calendar interval for a date or date-time group.");
         var sum = request.SumField == null ? null : part.DatabaseFields.Resolve(request.SumField);
         var bytes = (byte[])part.Payload.Clone();
         BinaryPrimitives.WriteUInt16BigEndian(bytes.AsSpan(AreaCount), (ushort)((4 + Level) ^ 0x6666)); // PageSetup (102) XOR mask
@@ -247,7 +258,7 @@ internal sealed class NativeGroupInsertion
         result.Write(bytes.AsSpan(SummaryEnd, ManagerEnd - SummaryEnd));
         result.Write(NativeGroupRecords.NameField(field, Level));
         result.Write(bytes.AsSpan(ManagerEnd, DetailStart - ManagerEnd));
-        NativeGroupRecords.WriteBands(result, layout, field, sum, Level, FormulaSlot, SummarySlot, direction);
+        NativeGroupRecords.WriteBands(result, layout, field, sum, Level, FormulaSlot, SummarySlot, direction, (byte)interval);
         result.Write(bytes.AsSpan(DetailStart));
         if (result.Length > ContentsCodec.MaxPayloadSize) throw new InvalidDataException("The new group exceeds the report design size limit.");
         byte[] payload = result.ToArray();

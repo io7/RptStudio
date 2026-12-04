@@ -7,11 +7,13 @@ namespace RptStudio.Core;
 public sealed record LayoutGroup(string Id, string Field, string Order, bool CanEditOrder, int HeaderSection)
 {
     public bool CanAddSummary { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Interval { get; init; }
 }
 
 internal sealed record NativeGroupOrder(int ConditionOffset, int? SortOffset)
 {
-    private sealed record Condition(int Level, string Field, int Order, int Offset, bool HasFormula, bool Ordinary);
+    private sealed record Condition(int Level, string Field, int Order, int Offset, bool HasFormula, bool Ordinary, byte Interval);
     private sealed record RecordSort(string Field, int Order, int Offset, bool Ordinary);
 
     internal void Write(byte[] bytes, string order)
@@ -98,7 +100,11 @@ internal sealed record NativeGroupOrder(int ConditionOffset, int? SortOffset)
                 part.SummaryPool?.CanPlace(section) == true;
             if (canPlace) part.SummaryTargets.Add(id, (group.Level, footer));
             return new LayoutGroup(id, field, order, writable, headers[group.Level].FirstOrDefault(-1))
-                { CanAddSummary = canPlace };
+            {
+                CanAddSummary = canPlace,
+                Interval = c != null && c.Interval < NativeGroupRecords.CalendarIntervals.Length &&
+                    NativeGroupRecords.CalendarIntervals[c.Interval] == group.Condition.ToString() ? group.Condition.ToString() : null
+            };
         }).ToArray();
     }
 
@@ -122,7 +128,7 @@ internal sealed record NativeGroupOrder(int ConditionOffset, int? SortOffset)
         bool hasFormula = r.Data.AsSpan().IndexOf("@Group Sort Order Formula"u8) >= 0;
         int order = r.Data[direction] == r.Data[direction + 1] ? r.Data[direction] : -1;
         bool ordinary = r.Schema == 0x700 && n == 0;
-        return new(number - 1, field, order, start + direction, hasFormula, ordinary);
+        return new(number - 1, field, order, start + direction, hasFormula, ordinary, r.Data[direction - 1]);
     }
 
     private static string? ReadString(TslvRecord r, ref int cursor)
