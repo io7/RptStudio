@@ -17,7 +17,7 @@ function createPrintPreview(request, closeSnapshot) {
       <details class="print-data"><summary>Preview data</summary>
         <label>JSON preview data<textarea rows="3" spellcheck="false">[]</textarea></label>
         <button data-action="load">Open JSON…</button><button data-action="apply">Apply data</button>
-        <button data-action="sqlite">Refresh from SQLite…</button><button data-action="cancel" hidden>Cancel refresh</button>
+        <button data-action="saved">Use saved rows</button><button data-action="sqlite">Refresh from SQLite…</button><button data-action="cancel" hidden>Cancel refresh</button>
         <details class="print-tables" hidden><summary>Report tables and links</summary><div aria-label="Saved tables, columns and links"></div></details>
       </details><details class="print-ranges" hidden><summary>Report parameters</summary><div class="range-fields"></div>
         <button data-action="apply-ranges">Apply parameters</button><button data-action="reset-ranges">Reset parameters</button>
@@ -37,13 +37,14 @@ function createPrintPreview(request, closeSnapshot) {
       previous.disabled = busy || page <= 1;
       next.disabled = busy || page >= count;
       save.disabled = busy || !page;
-      button('apply').disabled = button('load').disabled = button('sqlite').disabled = busy;
+      button('apply').disabled = button('load').disabled = button('sqlite').disabled = button('saved').disabled = busy;
       for (const control of dialog.querySelectorAll('.print-ranges fieldset, .print-ranges button')) control.disabled = busy;
     }
     async function show(action, arg) {
       const current = ++generation;
-      button('cancel').hidden = action !== 'sqlite';
-      input.readOnly = action === 'sqlite';
+      const loadingRows = action === 'sqlite' || action === 'saved';
+      button('cancel').hidden = !loadingRows;
+      input.readOnly = loadingRows;
       state(true);
       try {
         const result = await request(action, arg);
@@ -55,7 +56,11 @@ function createPrintPreview(request, closeSnapshot) {
         text.textContent = result.text;
         image.hidden = false; sheet.scrollTop = 0;
         if (Array.isArray(result.ranges)) ranges.display(result.ranges);
-        if (result.warnings) message.textContent = result.warnings.join('\n');
+        if (result.warnings) {
+          const count = result.savedRowCount;
+          const loaded = Number.isInteger(count) ? ['Loaded '+count+' saved '+(count === 1 ? 'row.' : 'rows.')] : [];
+          message.textContent = [...loaded,...result.warnings].join('\n');
+        }
         if (typeof result.tableGuide === 'string') {
           item('.print-tables div').textContent = result.tableGuide;
           item('.print-tables').hidden = !result.tableGuide;
@@ -72,10 +77,10 @@ function createPrintPreview(request, closeSnapshot) {
       if (!page) position.textContent = 'Preparing preview…';
       await show('render', {data:input.value, ranges:ranges.edits()});
     }
-    button('sqlite').onclick = () => {
+    for (const action of ['sqlite','saved']) button(action).onclick = () => {
       const invalid = dialog.querySelector('.range-fields input:invalid');
       if (invalid) { invalid.reportValidity(); return; }
-      return show('sqlite', {data:input.value, ranges:ranges.edits()});
+      return show(action, {data:input.value, ranges:ranges.edits()});
     };
     button('cancel').onclick = async () => {
       generation++;

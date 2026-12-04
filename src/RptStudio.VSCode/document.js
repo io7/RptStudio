@@ -214,15 +214,16 @@ class Report {
     return this.serial(async () => Buffer.concat([Buffer.from('RPS1'), Buffer.from(this.expected, 'hex'),
       await this.materialize(structuredClone(this.edits), token)]));
   }
-  print(rawJson, ranges = {}, sqlitePath, token) {
+  print(rawJson, ranges = {}, sqlitePath, token, useSavedRows = false) {
     return this.serial(async () => {
       const bytes = await this.materialize(structuredClone(this.edits), token);
-      if (!sqlitePath && Object.keys(ranges).length === 0) return run('print-report', bytes, Buffer.from(rawJson, 'utf8'), token);
+      if (!sqlitePath && !useSavedRows && Object.keys(ranges).length === 0) return run('print-report', bytes, Buffer.from(rawJson, 'utf8'), token);
       const edits = JSON.stringify(ranges);
       if (Buffer.byteLength(edits) > 250*1024) throw new Error('Choose fewer range values.');
       const source = sqlitePath ? '"path":'+JSON.stringify(sqlitePath)+',' : '';
       const request = Buffer.from('{'+source+'"ranges":'+edits+',"data":'+rawJson+'}', 'utf8');
-      return run(sqlitePath ? 'print-sqlite' : 'print-with-ranges', bytes, request, token);
+      const command = useSavedRows ? 'print-saved' : sqlitePath ? 'print-sqlite' : 'print-with-ranges';
+      return run(command, bytes, request, token);
     });
   }
   async checkSuppress(id, formula) {

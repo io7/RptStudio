@@ -10,11 +10,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - run: rustup toolchain install 1.94.1 --profile minimal --target wasm32-unknown-unknown
-      - run: bash tools/build-formulas.sh
+      - run: rustup toolchain install 1.94.1 --profile minimal --target wasm32-unknown-unknown,wasm32-wasip1
+      - run: |
+          bash tools/build-formulas.sh
+          bash tools/build-saved-rows.sh
         env:
           CARGO_BUILD_JOBS: ${{ matrix.cargo_jobs }}
-      - run: git diff --binary --exit-code -- src/RptStudio.Formulas/engine.wasm
+      - run: git diff --binary --exit-code -- src/RptStudio.Formulas/engine.wasm src/RptStudio.SavedRows/reader.wasm
+      - if: matrix.cargo_jobs == 1
+        run: cargo +1.94.1 test --locked --manifest-path src/RptStudio.SavedRows/Cargo.toml
   test:
     strategy:
       matrix:
@@ -27,5 +31,6 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '10.0.x'
+      - run: node tools/get-saved-rows-fixture.cjs
       - run: dotnet build RptStudio.slnx --configuration Release
       - run: dotnet test RptStudio.slnx --configuration Release --no-build

@@ -13,7 +13,7 @@ function printPreview(doc) {
       if (action === 'close') pdf = undefined;
       return;
     }
-    if (action === 'render' || action === 'sqlite') {
+    if (action === 'render' || action === 'sqlite' || action === 'saved') {
       if (doc.layout.legacyArchive) throw new Error('Print preview is unavailable for this legacy archive.');
       const data = typeof value === 'string' ? value : value?.data;
       const ranges = typeof value === 'string' ? {} : value?.ranges;
@@ -31,13 +31,14 @@ function printPreview(doc) {
           if (chosen[0].scheme !== 'file') throw new Error('Choose a local SQLite database.');
           sqlitePath = chosen[0].fsPath;
         }
-        const result = await doc.print(data,ranges,sqlitePath,source.token);
+        const result = await doc.print(data,ranges,sqlitePath,source.token,action === 'saved');
         if (current !== revision) return;
         const snapshot = Buffer.from(result.pdf, 'base64');
         const first = await run('print-page', snapshot, 1, source.token);
         if (current !== revision) return;
         pdf = snapshot;
-        return {...first, warnings:result.warnings, tableGuide:result.tableGuide, ranges:result.ranges, refreshedData:result.refreshedData};
+        return {...first, warnings:result.warnings, tableGuide:result.tableGuide, ranges:result.ranges,
+          refreshedData:result.refreshedData, savedRowCount:result.savedRowCount};
       } finally {
         if (refreshing === source) refreshing = undefined;
         source.dispose();
