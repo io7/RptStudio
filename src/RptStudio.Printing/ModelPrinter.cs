@@ -95,7 +95,7 @@ internal static class ModelPrinter
         formats?.RewriteRdl(ref printRdl, printSubreports);
         var drawings = GroupDrawingPrint.Mark(printModel, ref printRdl, printSubreports);
 
-        var shared = PrintSharedVariables.Mark(printModel, layout, ref printRdl, printSubreports, warnings);
+        var shared = PrintSharedVariables.Mark(printModel, layout, ref printRdl, printSubreports, formats, warnings);
 
         foreach (var (name, rdl) in printSubreports ?? subreportRdls)
             File.WriteAllText(Path.Combine(tempDir, name + ".rdl"), rdl);
