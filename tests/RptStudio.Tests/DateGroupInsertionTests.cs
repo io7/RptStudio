@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Majorsilence.Crystal.Parser.Chunks;
 using RptStudio.Core;
@@ -67,7 +68,12 @@ public sealed class DateGroupInsertionTests
             Event("2023-01-07T23:59:00", 1, 25), Event("2023-01-08T00:01:00", 2, 10), Event("2023-01-08T21:45:00", 3, 7)
         };
         var text = await PageText(saved, JsonSerializer.SerializeToElement(new { rows = records }));
-        Assert.Matches(@"(?s)01/01/2023.*?25\.00\s+01/08/2023.*?17\.00", text);
+        var lines = text.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        int first = Array.IndexOf(lines, new DateTime(2023, 1, 1).ToString("d", CultureInfo.CurrentCulture));
+        int second = Array.IndexOf(lines, new DateTime(2023, 1, 8).ToString("d", CultureInfo.CurrentCulture));
+        Assert.True(first >= 0 && second > first, text);
+        Assert.Contains(25m.ToString("F2", CultureInfo.CurrentCulture), lines[(first + 1)..second]);
+        Assert.Contains(17m.ToString("F2", CultureInfo.CurrentCulture), lines[(second + 1)..]);
 
         static Dictionary<string, object> Event(string date, int id, int cost) => new()
         {
