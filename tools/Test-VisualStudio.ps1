@@ -279,6 +279,9 @@ EndGlobal
         if ($heading.Text -cne $expected) { throw "Saved Text1 was '$($heading.Text)'. Expected '$expected'." }
     }
 
+    . "$PSScriptRoot/Test-PrintPreview.ps1"
+    . "$PSScriptRoot/Test-InsertPicture.ps1"
+    Test-InsertPicture "$root/src/RptStudio.Core/BlankReport.rpt" "$root/tests/fixtures/PictureMark.png"
     . "$PSScriptRoot/Test-Canvas.ps1"
     Assert-PersistedHeading $report 'Customers List'
     Open-Report $report
@@ -363,7 +366,6 @@ EndGlobal
     }
     Write-Host "Verified Visual Studio $($ide.Version) saved and reopened the gallery and evaluated both product-catalog rows."
     Close-Report $catalog
-    . "$PSScriptRoot/Test-PrintPreview.ps1"
     . "$PSScriptRoot/Test-LegacyFields.ps1"
     Test-LegacyFields "$root/tests/fixtures/LegacyFields.rpt"
     . "$PSScriptRoot/Test-OlapGrid.ps1"
@@ -450,8 +452,6 @@ EndGlobal
     Test-ReportFields "$root/tests/fixtures/meridian/CustomerStatement.rpt" "$root/tests/fixtures/meridian/StatementFields.json"
     . "$PSScriptRoot/Test-BlankReport.ps1"
     Test-BlankReport
-    . "$PSScriptRoot/Test-InsertPicture.ps1"
-    Test-InsertPicture "$root/src/RptStudio.Core/BlankReport.rpt" "$root/tests/fixtures/PictureMark.png"
     . "$PSScriptRoot/Test-SqlitePreview.ps1"
     Test-SqlitePreview "$root/tests/fixtures/meridian/GroupDrawings.rpt" "$root/tests/fixtures/meridian/PreviewCustomers.sqlite"
     . "$PSScriptRoot/Test-SavedRows.ps1"

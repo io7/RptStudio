@@ -1,6 +1,8 @@
 function Test-InsertPicture([string]$template, [string]$mark) {
     $file = Join-Path $temp 'Picture placement.rpt'
     Copy-Item $template $file
+    $image = Join-Path $temp 'Four colors.png'
+    Copy-Item -LiteralPath $mark -Destination $image
     Open-Report $file -Designer
     (Editor-Control 'RptStudioToolPicture').GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     Invoke-EditorButton 'RptStudioBand0'
@@ -8,9 +10,9 @@ function Test-InsertPicture([string]$template, [string]$mark) {
         $handle = [RptStudioTestAutomation]::FindFileDialog($process, 'Insert picture')
         if ($handle -ne [IntPtr]::Zero) { $handle }
     } 'picture file picker'
-    if (![RptStudioTestAutomation]::SetFileName($dialog, $mark) -or ![RptStudioTestAutomation]::AcceptFileDialog($dialog)) {
-        throw 'Could not select the test picture.'
-    }
+    Wait-For { [RptStudioTestAutomation]::SetFileName($dialog, $image) } 'picture filename in the Windows picker' | Out-Null
+    if (![RptStudioTestAutomation]::AcceptFileDialog($dialog)) { throw 'Could not select the test picture.' }
+    Wait-For { [RptStudioTestAutomation]::FindFileDialog($process, 'Insert picture') -eq [IntPtr]::Zero } 'Windows picker to accept the picture path' | Out-Null
     Wait-For { !$ide.ActiveDocument.Saved } 'inserted picture' | Out-Null
     $ide.ExecuteCommand('Edit.Undo')
     Wait-For { $ide.ActiveDocument.Saved } 'undo picture' | Out-Null

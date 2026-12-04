@@ -2,6 +2,7 @@ using System;
 using System.Globalization;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
@@ -10,6 +11,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using Microsoft.VisualStudio.PlatformUI;
+using Microsoft.VisualStudio.Shell;
 
 namespace RptStudio.VisualStudio;
 
@@ -72,7 +74,14 @@ internal sealed partial class TemplateView
     {
         public override object GetPattern(PatternInterface pattern) => pattern == PatternInterface.Invoke ? this : base.GetPattern(pattern);
         // Inserting a picture can open a modal picker. Return the automation call before it opens.
-        public void Invoke() => section.Dispatcher.BeginInvoke(new Action(section.Place));
+        public void Invoke() => PlaceAsync().FileAndForget("RptStudio/PlaceControl");
+
+        private async Task PlaceAsync()
+        {
+            await Task.Yield();
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            section.Place();
+        }
     }
 
     private void BuildToolbar()
