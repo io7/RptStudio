@@ -78,9 +78,11 @@ internal static class FormulaEngine
     }
 
     internal sealed record PrintScript(string Name, ReportFormula Formula, int Scope, string? Property = null, string? Current = null,
-        [property: System.Text.Json.Serialization.JsonIgnore] string[]? OrderedInputs = null);
+        [property: System.Text.Json.Serialization.JsonIgnore] string[]? OrderedInputs = null,
+        [property: System.Text.Json.Serialization.JsonIgnore] bool BeforeRecords = false);
     internal sealed record PrintEvent(int Script, int Instance, Dictionary<string, object?> Values, bool UsePlacedValue = false,
-        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Dictionary<string, int>? EarlierValues = null);
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Dictionary<string, int>? EarlierValues = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? Reuse = null);
 
     internal static JsonElement[] EvaluatePrintEvents(IReadOnlyList<PrintScript> printScripts,
         IReadOnlyList<IReadOnlyDictionary<string, ReportFormula>> printFunctions, List<PrintEvent> events, DateOnly reportDate)

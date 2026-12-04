@@ -65,7 +65,7 @@ internal static class ModelPrinter
         // connect path return before opening anything, so neither change alone is load-bearing.
         // Data comes from SetData; a dataset given none renders empty.
         var (mainRdl, subreportRdls) = RenderPrep.ConvertWithSubreports(printModel, omitConnections: true, keyedDescriptions: true, rowSentinel: true);
-        PrintBalances.Apply(printModel, ref mainRdl, subreportRdls, warnings);
+        var unresolvedBalances = PrintBalances.Apply(printModel, ref mainRdl, subreportRdls);
 
         // A subreport's group selection and top/bottom N run over the rows its own record selection keeps.
         if (subreportData.Count > 0)
@@ -97,6 +97,13 @@ internal static class ModelPrinter
         var drawings = GroupDrawingPrint.Mark(printModel, ref printRdl, printSubreports);
 
         var variables = PrintVariables.Mark(printModel, layout, ref printRdl, printSubreports, formats, warnings);
+
+        foreach (var (stem, name) in unresolvedBalances)
+            if (variables?.Evaluates(stem, name) != true)
+            {
+                string warning = $"@{name}: print preview could not resolve the evaluation order for this running variable.";
+                if (!warnings.Contains(warning)) warnings.Add(warning);
+            }
 
         foreach (var (name, rdl) in printSubreports ?? subreportRdls)
             File.WriteAllText(Path.Combine(tempDir, name + ".rdl"), rdl);

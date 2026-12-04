@@ -16,7 +16,10 @@ internal sealed class PrintVariables
 {
     private sealed record Scope(string Stem, ReportDefinition Definition, ReportLayout Layout);
     private sealed record Formula(Scope Scope, string Name, ReportFormula Source, FormulaEngine.Check Check,
-        PrintConditionalFormats.ConditionalCell? Cell = null, PrintConditionalFormats.PrintCondition? Condition = null);
+        PrintConditionalFormats.ConditionalCell? Cell = null, PrintConditionalFormats.PrintCondition? Condition = null)
+    {
+        internal string[] Dependencies { get; set; } = [];
+    }
     private sealed record VariableKey(string? Report, string Name);
     private sealed record Placement(int[] Scripts, Input[] Inputs, bool ChildInstance, bool Ordered, int Section, string[] After)
     {
@@ -24,19 +27,23 @@ internal sealed class PrintVariables
     }
     private sealed record Occurrence(PageItem Item, int Placement, int Instance, int Page, int Row, Dictionary<string, object?> Values);
 
-    private static IEnumerable<string> After(Formula formula) => formula.Check.References.Where(r => r.After)
-        .Select(r => r.Name.TrimStart('@')).Distinct(StringComparer.OrdinalIgnoreCase);
+    private static bool BeforeRecords(Formula f) => f.Condition == null && f.Check.Identifiers.Contains("beforereadingrecords");
     private static IEnumerable<VariableKey> Variables(Formula formula) => formula.Check.Variables.Select(v =>
         new VariableKey(v.Scope == 0 ? null : formula.Scope.Stem, v.Name.ToUpperInvariant()));
 
     internal static bool MayUsePrintState(string source) => source.Contains("var", StringComparison.OrdinalIgnoreCase) ||
         source.Contains("global", StringComparison.OrdinalIgnoreCase) || source.Contains("shared", StringComparison.OrdinalIgnoreCase) ||
-        source.Contains("evaluateafter", StringComparison.OrdinalIgnoreCase);
+        source.Contains("evaluateafter", StringComparison.OrdinalIgnoreCase) || source.Contains("beforereadingrecords", StringComparison.OrdinalIgnoreCase);
     private sealed record Input(string Name, string Expression, string Type);
     private readonly string prefix = "RptVariable" + Guid.NewGuid().ToString("N") + "|";
     private readonly List<FormulaEngine.PrintScript> scripts = [];
     private readonly List<IReadOnlyDictionary<string, ReportFormula>> libraries = [];
     private readonly List<Placement> placements = [];
+    private readonly Dictionary<int, int[]> initializers = [];
+    private readonly HashSet<(string Stem, string Name)> evaluatedFields = [];
+    private int mainScope = -1;
+
+    internal bool Evaluates(string stem, string name) => evaluatedFields.Contains((stem, name.TrimStart('@').ToUpperInvariant()));
 
     internal static PrintVariables? Mark(ReportDefinition report, ReportLayout? layout, ref string main,
         Dictionary<string, string>? children, PrintConditionalFormats.Plan? formats, List<string> warnings)
@@ -50,7 +57,12 @@ internal sealed class PrintVariables
             (group.Key.Report == null ? group.Select(f => f.Scope.Stem).Distinct().Skip(1).Any() :
                 group.Any(f => f.Check.Balance == null && f.Check.Identifiers.Contains("whileprintingrecords"))))
             .Select(group => group.Key).ToHashSet();
-        var ordered = candidates.Where(f => After(f).Any()).ToArray();
+        var beforeFields = candidates.Where(BeforeRecords).Select(f => (f.Scope, f.Name.ToUpperInvariant())).ToHashSet();
+        foreach (var formula in candidates)
+            formula.Dependencies = formula.Check.References.Where(r => r.Name.StartsWith('@') &&
+                (r.After || beforeFields.Contains((formula.Scope, r.Name[1..].ToUpperInvariant()))))
+                .Select(r => r.Name[1..]).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var ordered = candidates.Where(f => f.Dependencies.Length > 0 || BeforeRecords(f)).ToArray();
         if (active.Count == 0 && ordered.Length == 0) return null;
 
         var plan = new PrintVariables();
@@ -68,7 +80,7 @@ internal sealed class PrintVariables
                     if (!active.Add(variable)) continue;
                     foreach (var related in users[variable]) pending.Enqueue(related);
                 }
-                foreach (string name in After(formula))
+                foreach (string name in formula.Dependencies)
                 {
                     var matches = byName[(formula.Scope, name.ToUpperInvariant())].ToArray();
                     if (matches.Length != 1) throw new NotSupportedException($"@{formula.Name}: EvaluateAfter needs a placed formula named @{name} in this report.");
@@ -81,7 +93,10 @@ internal sealed class PrintVariables
                 var doc = XDocument.Parse(scope.Stem == "Report" ? main : children![scope.Stem], LoadOptions.PreserveWhitespace);
                 int index = plan.libraries.Count;
                 plan.libraries.Add(scope.Layout.Functions);
+                if (scope.Stem == "Report") plan.mainScope = index;
                 plan.MarkCells(doc, group, index, formats?.Cells.GetValueOrDefault(scope.Stem) ?? []);
+                foreach (var field in group.Where(f => f.Condition == null))
+                    plan.evaluatedFields.Add((scope.Stem, field.Name.TrimStart('@').ToUpperInvariant()));
                 changed.Add(scope.Stem, doc.ToString(SaveOptions.DisableFormatting));
             }
             plan.BindPrerequisites();
@@ -100,7 +115,8 @@ internal sealed class PrintVariables
             var placed = scope.Definition.Sections.SelectMany(s => s.Objects).ToArray();
             var fields = placed.OfType<FieldObject>().Select(o => o.FieldName).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var sites = (formats?.Cells.GetValueOrDefault(scope.Stem) ?? []).Concat(formats?.Images.GetValueOrDefault(scope.Layout) ?? []).ToArray();
-            bool hasOrder = scope.Layout.Formulas.Values.Any(f => f.Text.Contains("evaluateafter", StringComparison.OrdinalIgnoreCase)) ||
+            bool hasOrder = scope.Layout.Formulas.Values.Any(f => f.Text.Contains("evaluateafter", StringComparison.OrdinalIgnoreCase) ||
+                f.Text.Contains("beforereadingrecords", StringComparison.OrdinalIgnoreCase)) ||
                 sites.SelectMany(s => s.Rules).Any(rule => rule.Check.References.Any(r => r.After));
             var formulas = scope.Layout.Formulas.Where(f => fields.Contains("@" + f.Key.TrimStart('@')) &&
                 (hasOrder || MayUsePrintState(f.Value.Text))).ToArray();
@@ -126,7 +142,10 @@ internal sealed class PrintVariables
         var cells = doc.Descendants(ns + "Textbox").Where(b =>
             ((string?)b.Attribute("Name"))?.EndsWith("_NoRows", StringComparison.Ordinal) != true).ToArray();
         var targets = new Dictionary<XElement, List<Formula>>();
-        bool orderedScope = formulas.Any(f => After(f).Any());
+        bool orderedScope = formulas.Any(f => f.Dependencies.Length > 0);
+        var early = formulas.Where(BeforeRecords).ToArray();
+        var earlyParameters = early.SelectMany(f => f.Check.References).Where(r => r.Name.StartsWith('?'))
+            .Select(r => r.Name).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         foreach (var formula in formulas)
         {
             string name = formula.Name;
@@ -156,31 +175,39 @@ internal sealed class PrintVariables
         foreach (var (cell, sources) in targets)
         {
             var bindings = new Dictionary<string, Input>(StringComparer.OrdinalIgnoreCase);
+            foreach (string parameter in earlyParameters)
+                bindings.Add(parameter, BindInput(sources[0].Scope, fields, ns, doc, parameter));
             var ordered = sources.OrderBy(f => f.Condition != null).ToArray();
             var ids = new List<int>();
             foreach (var formula in ordered)
             {
                 if (formula.Check.Error != null) throw new NotSupportedException($"@{formula.Name}: {formula.Check.Error}");
-                if (formula.Check.References.Any(r => r.Summary != null) || formula.Check.Identifiers.Any(id => id is "whilereadingrecords" or "beforereadingrecords"))
+                if (formula.Check.References.Any(r => r.Summary != null) || formula.Check.Identifiers.Contains("whilereadingrecords"))
                     throw new NotSupportedException($"@{formula.Name}: this script needs a record or summary evaluation phase before printing.");
+                if (formula.Condition != null && formula.Check.Identifiers.Contains("beforereadingrecords"))
+                    throw new NotSupportedException($"@{formula.Name}: BeforeReadingRecords needs a named formula field.");
+                bool before = BeforeRecords(formula);
+                if (before && (formula.Check.References.Any(r => !r.Name.StartsWith('?') && !r.Name.StartsWith('@')) ||
+                    formula.Check.Identifiers.Any(id => id is "currentfieldvalue" or "recordnumber" or "pagenumber" or "totalpagecount" or "whileprintingrecords")))
+                    throw new NotSupportedException($"@{formula.Name}: BeforeReadingRecords needs a value available before the first record.");
                 string? current = formula.Check.Identifiers.Contains("currentfieldvalue", StringComparer.OrdinalIgnoreCase) ? formula.Condition?.Field : null;
                 var names = formula.Check.References.Where(r => !r.After).Select(r => r.Name);
-                var afterNames = After(formula).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var afterNames = formula.Dependencies.ToHashSet(StringComparer.OrdinalIgnoreCase);
                 var earlier = names.Where(n => n.StartsWith('@') && afterNames.Contains(n[1..])).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
                 names = names.Except(earlier, StringComparer.OrdinalIgnoreCase);
                 if (current != null && ordered[0].Condition != null) names = names.Append(current);
                 foreach (string name in names.Distinct(StringComparer.OrdinalIgnoreCase))
                     if (!bindings.ContainsKey(name)) bindings.Add(name, BindInput(formula.Scope, fields, ns, doc, name));
                 ids.Add(scripts.Count);
-                scripts.Add(new(formula.Name, formula.Source, scope, formula.Condition?.Property, current, earlier.Length == 0 ? null : earlier));
+                scripts.Add(new(formula.Name, formula.Source, scope, formula.Condition?.Property, current, earlier.Length == 0 ? null : earlier, before));
             }
             var inputs = bindings.Values.ToArray();
             int id = placements.Count;
             var first = ordered[0];
-            bool childInstance = first.Scope.Stem != "Report" && (orderedScope || ordered.Any(f => f.Check.Variables.Any(v => v.Scope == 1)));
+            bool childInstance = first.Scope.Stem != "Report" && (orderedScope || early.Length > 0 || ordered.Any(f => f.Check.Variables.Any(v => v.Scope == 1)));
             int section = orderedScope ? first.Condition?.Section ?? first.Scope.Definition.Sections.FindIndex(s => s.Objects.OfType<FieldObject>()
                 .Any(field => field.FieldName.Equals("@" + first.Name.TrimStart('@'), StringComparison.OrdinalIgnoreCase))) : -1;
-            var after = ordered.SelectMany(f => After(f).Where(name => f.Condition == null || first.Condition != null ||
+            var after = ordered.SelectMany(f => f.Dependencies.Where(name => f.Condition == null || first.Condition != null ||
                 !name.Equals(first.Name, StringComparison.OrdinalIgnoreCase))).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             placements.Add(new(ids.ToArray(), inputs, childInstance, orderedScope, section, after));
             string tag = $"=\"{prefix}{id.ToString(CultureInfo.InvariantCulture)}|\"";
@@ -197,6 +224,11 @@ internal sealed class PrintVariables
                 tag += $" & IIf(IsNothing({expr}), \"-1:\", CStr(Len({value})) & \":\" & {value})";
             }
             cell.Add(new XElement(ns + "ToolTip", tag));
+            // The converter duplicates detail cells in a separate pass for an empty dataset.
+            // A before-reading value is already available when that pass prints.
+            if (BeforeRecords(first) && (string?)cell.Attribute("Name") is string cellName)
+                doc.Descendants(ns + "Textbox").FirstOrDefault(b => (string?)b.Attribute("Name") == cellName + "_NoRows")?
+                    .Add(new XElement(ns + "ToolTip", tag));
         }
     }
 
@@ -211,6 +243,32 @@ internal sealed class PrintVariables
             placement.Prerequisites = placement.After.Select(name =>
                 values[(scope, name.ToUpperInvariant())].Take(2).ToArray() is [var index] ? index :
                 throw new NotSupportedException($"EvaluateAfter needs one printed placement of @{name} in this report.")).ToArray();
+        }
+        foreach (var group in placements.Where(p => scripts[p.Scripts[0]].BeforeRecords).GroupBy(p => scripts[p.Scripts[0]].Scope))
+        {
+            var order = new List<int>();
+            var visited = new HashSet<int>();
+            var pending = new HashSet<int>();
+            foreach (var placement in group) Add(placement);
+            initializers.Add(group.Key, order.ToArray());
+
+            void Add(Placement placement)
+            {
+                int id = placement.Scripts[0];
+                if (visited.Contains(id)) return;
+                if (!pending.Add(id) || pending.Count > 128)
+                    throw new NotSupportedException("Circular or excessively nested BeforeReadingRecords dependency.");
+                foreach (int dependency in placement.Prerequisites)
+                {
+                    var target = placements[dependency];
+                    if (!scripts[target.Scripts[0]].BeforeRecords)
+                        throw new NotSupportedException($"@{scripts[id].Name}: BeforeReadingRecords cannot wait for a print-time formula.");
+                    Add(target);
+                }
+                pending.Remove(id);
+                visited.Add(id);
+                order.Add(id);
+            }
         }
     }
 
@@ -269,20 +327,46 @@ internal sealed class PrintVariables
             var events = new List<FormulaEngine.PrintEvent>();
             var cellsToFormat = new List<(PageItem Item, int Start, Placement Site)>();
             var lastValues = new Dictionary<(int Scope, int Instance, string Name), int>();
+            var started = new HashSet<(int Scope, int Instance)>();
+            if (initializers.ContainsKey(mainScope))
+            {
+                var parent = occurrences.FirstOrDefault(o => scripts[placements[o.Placement].Scripts[0]].Scope == mainScope);
+                Start(mainScope, 0, parent?.Values ?? []);
+            }
             foreach (var printed in EvaluationOrder(occurrences))
             {
                 var site = placements[printed.Placement];
+                Start(scripts[site.Scripts[0]].Scope, printed.Instance, printed.Values);
                 cellsToFormat.Add((printed.Item, events.Count, site));
                 bool hasValue = scripts[site.Scripts[0]].Property == null;
                 foreach (int id in site.Scripts)
                 {
                     var script = scripts[id];
-                    var earlier = script.OrderedInputs?.ToDictionary(n => n[1..], n =>
-                        lastValues.TryGetValue((script.Scope, printed.Instance, n[1..].ToUpperInvariant()), out var index) ? index :
-                        throw new FormatException($"EvaluateAfter could not read the printed value of {n}."));
-                    if (site.Ordered && script.Property == null)
-                        lastValues[(script.Scope, printed.Instance, script.Name.ToUpperInvariant())] = events.Count;
-                    events.Add(new(id, printed.Instance, printed.Values, hasValue && script.Current != null, earlier));
+                    var key = (script.Scope, printed.Instance, script.Name.ToUpperInvariant());
+                    if (script.BeforeRecords) events.Add(new(id, printed.Instance, [], Reuse: lastValues[key]));
+                    else
+                    {
+                        var earlier = Inputs(script, printed.Instance);
+                        if (site.Ordered && script.Property == null) lastValues[key] = events.Count;
+                        events.Add(new(id, printed.Instance, printed.Values, hasValue && script.Current != null, earlier));
+                    }
+                }
+            }
+
+            Dictionary<string, int>? Inputs(FormulaEngine.PrintScript script, int instance) =>
+                script.OrderedInputs?.ToDictionary(n => n[1..], n =>
+                    lastValues.TryGetValue((script.Scope, instance, n[1..].ToUpperInvariant()), out int index) ? index :
+                    throw new FormatException($"EvaluateAfter could not read the evaluated value of {n}."));
+
+            void Start(int scope, int instance, Dictionary<string, object?> values)
+            {
+                if (!initializers.TryGetValue(scope, out var order) || !started.Add((scope, instance))) return;
+                foreach (int id in order)
+                {
+                    var script = scripts[id];
+                    var earlier = Inputs(script, instance);
+                    lastValues[(scope, instance, script.Name.ToUpperInvariant())] = events.Count;
+                    events.Add(new(id, instance, values, EarlierValues: earlier));
                 }
             }
             var results = FormulaEngine.EvaluatePrintEvents(scripts, libraries, events, date);
@@ -342,6 +426,7 @@ internal sealed class PrintVariables
             state[index] = 1;
             foreach (int target in site.Prerequisites)
             {
+                if (scripts[placements[target].Scripts[0]].BeforeRecords) continue;
                 if (placements[target].Section == site.Section &&
                     byRow[(target, record.Instance, record.Page, record.Row)].Take(2).ToArray() is [var other]) Visit(other, depth + 1);
                 else if (placements[target].Section == site.Section || !seen.Contains((target, record.Instance)))

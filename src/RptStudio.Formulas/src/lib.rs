@@ -49,6 +49,7 @@ struct PrintScript {
 struct PrintEvent {
     script: usize,
     instance: usize,
+    reuse: Option<usize>,
     #[serde(rename = "earlierValues")]
     earlier_values: Option<HashMap<String, usize>>,
     values: BTreeMap<String, Json>,
@@ -630,6 +631,7 @@ fn preview(input: &[u8]) -> Result<Json, String> {
             .iter()
             .filter_map(|e| e.earlier_values.as_ref())
             .flat_map(|m| m.values().copied())
+            .chain(request.events.iter().filter_map(|e| e.reuse))
             .collect();
         let mut printed_values = HashMap::<usize, Value>::new();
         for (index, event) in request.events.into_iter().enumerate() {
@@ -638,6 +640,14 @@ fn preview(input: &[u8]) -> Result<Json, String> {
                 .get(event.script)
                 .ok_or("Unknown print formula.")?;
             let library = libraries.get(script.scope).ok_or("Unknown print scope.")?;
+            if let Some(earlier) = event.reuse {
+                let value = printed_values
+                    .get(&earlier)
+                    .ok_or("The before-reading formula has not run.")?;
+                placed_value = Some(value.clone());
+                results.push(print_result(value.clone())?);
+                continue;
+            }
             let mut values = row_values(&event.values)?;
             for (name, earlier) in event.earlier_values.into_iter().flatten() {
                 let value = printed_values

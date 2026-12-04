@@ -167,6 +167,73 @@ public sealed class SharedVariablePrintTests
         Assert.Contains("takes one formula field", error.Message);
     }
 
+    [Theory]
+    [InlineData("Crystal", "BeforeReadingRecords; NumberVar visits; visits := visits + 100; \"Start \" & ToText(visits, 0)")]
+    [InlineData("Basic", "BeforeReadingRecords\nGlobal visits As Number\nvisits = visits + 100\nFormula = \"Start \" & ToText(visits, 0)")]
+    public async Task BeforeReadingRecordsInitializesOnceEvenWhenItsPrintedFieldComesLater(string syntax, string initializer)
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicTierLabel", syntax, "String", initializer);
+        report = Change(report, "", "BasicHello", "Crystal", "String",
+            "WhilePrintingRecords; NumberVar visits; visits := visits + 1; \"Visit \" & ToText(visits, 0)");
+        var data = new JsonObject { ["rows"] = Data()["rows"]!.DeepClone() };
+        var text = await Print(report, data);
+        Assert.Contains("Visit 101", text);
+        Assert.Contains("Visit 102", text);
+        Assert.Equal(data["rows"]!.AsArray().Count, Regex.Matches(text, "Start 100").Count);
+    }
+
+    [Fact]
+    public async Task PrintTimeFormulaReadsTheCachedResultOfItsBeforeReadingFormula()
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicTierLabel", "Crystal", "String",
+            "BeforeReadingRecords; NumberVar visits; visits := visits + 100; \"Opening \" & ToText(visits, 0)");
+        report = Change(report, "", "BasicHello", "Basic", "String",
+            "WhilePrintingRecords\nEvaluateAfter({@BasicTierLabel})\nGlobal visits As Number\nvisits = visits + 1\nFormula = {@BasicTierLabel} & \" Now \" & ToText(visits,0)");
+        var text = await Print(report, new JsonObject { ["rows"] = Data()["rows"]!.DeepClone() });
+        Assert.Contains("Opening 100 Now 101", text);
+        Assert.Contains("Opening 100 Now 102", text);
+    }
+
+    [Fact]
+    public async Task BeforeReadingRecordsInitializesEachLinkedInvocationWithItsOwnParameter()
+    {
+        var report = Change(Report(), "/1", "SharedAccumulate", "Crystal", "Number",
+            "BeforeReadingRecords; NumberVar visits; Shared NumberVar acc; visits := visits + 10 * {?Pm-customer.customer_id}; acc := acc + visits; visits");
+        var data = Data();
+        var rows = data["rows"]!.AsArray();
+        rows.Insert(1, rows[0]!.DeepClone());
+        var text = await Print(report, data);
+        Assert.Equal(2, Regex.Matches(text, @"11 17\.00 10\.00").Count);
+        Assert.Equal(2, Regex.Matches(text, @"12 29\.00 10\.00").Count);
+        Assert.Contains("21 41.00 20.00", text);
+        Assert.Contains("40.00", text);
+    }
+
+    [Fact]
+    public async Task EarlyFormulaReferencesRunInDependencyOrderAndWorkOnTheEmptyDetailPass()
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicHello", "Basic", "String", "BeforeReadingRecords\nFormula = \"First \" & {@BasicTierLabel}");
+        report = Change(report, "", "BasicTierLabel", "Crystal", "String", "BeforeReadingRecords; NumberVar visits; visits := visits + 1; \"Start \" & ToText(visits, 0)");
+        var text = await Print(report, new JsonObject { ["rows"] = new JsonArray() });
+        Assert.Contains("First Start 1", text);
+    }
+
+    [Fact]
+    public async Task BeforeReadingCannotWaitForAPrintTimeFormula()
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicHello", "Crystal", "String", "BeforeReadingRecords; EvaluateAfter({@BasicTierLabel}); \"early\"");
+        report = Change(report, "", "BasicTierLabel", "Crystal", "String", "WhilePrintingRecords; \"late\"");
+        var result = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(new { rows = new[] { new { name = "Row" } } }));
+        Assert.Contains(result.Warnings, w => w.Contains("cannot wait for a print-time formula", StringComparison.Ordinal));
+        var error = Assert.Throws<ArgumentException>(() => Change(report, "", "BasicTierLabel", "Crystal", "String",
+            "BeforeReadingRecords; EvaluateAfter({@BasicHello}); \"cycle\""));
+        Assert.Contains("Circular", error.Message);
+    }
+
     [Fact]
     public async Task FormatEditorReadsTheCurrentLinkedReportsGlobal()
     {
