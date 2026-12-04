@@ -20,6 +20,7 @@ internal sealed partial class TemplateView
     private readonly Expander properties = new() { Header = "_Properties", IsExpanded = true };
     private readonly ContextMenu objectMenu = new();
     private readonly ToolBar toolbar = new();
+    private readonly WrapPanel placementOptions = new() { Margin = new Thickness(4, 0, 4, 0) };
     private readonly RadioButton selectTool = new() { Content = "_Select" };
     private readonly RadioButton subreportTool = new() { Content = "S_ubreport" };
     private readonly ComboBox subreportSource = new() { ItemsSource = new[] { "Existing report…", "New blank subreport" }, SelectedIndex = 0 };
@@ -126,9 +127,9 @@ internal sealed partial class TemplateView
         }
         AutomationProperties.SetName(fieldPicker, "Field source");
         AutomationProperties.SetAutomationId(fieldPicker, "RptStudioFieldPicker");
-        toolbar.Items.Add(fieldPicker);
-        toolbar.Items.Add(subreportSource);
-        toolbar.Items.Add(naming);
+        placementOptions.Children.Add(fieldPicker);
+        placementOptions.Children.Add(subreportSource);
+        placementOptions.Children.Add(naming);
         selectTool.IsChecked = true;
     }
 
@@ -195,14 +196,15 @@ internal sealed partial class TemplateView
         Unloaded += (_, _) => EndCanvasMove();
         PreviewKeyDown += (_, e) =>
         {
-            if (fieldPicker.IsDropDownOpen) return;
+            if (fieldPicker.IsDropDownOpen || subreportSource.IsDropDownOpen) return;
             if (e.Key == Key.Escape && (drag != null || insertKind != null))
             {
                 EndCanvasMove();
                 selectTool.IsChecked = true;
                 e.Handled = true;
             }
-            else if (e.Key == Key.Enter && insertKind != null && (tree.IsKeyboardFocusWithin || toolbar.IsKeyboardFocusWithin || paper.IsKeyboardFocused))
+            else if (e.Key == Key.Enter && insertKind != null &&
+                (tree.IsKeyboardFocusWithin || toolbar.IsKeyboardFocusWithin || placementOptions.IsKeyboardFocusWithin || paper.IsKeyboardFocused))
             {
                 var node = tree.SelectedItem as TreeViewItem;
                 while (node?.Tag is TemplateObject) node = ItemsControl.ItemsControlFromItemContainer(node) as TreeViewItem;
