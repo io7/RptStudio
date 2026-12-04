@@ -224,6 +224,18 @@ public sealed class ReportDocument
         throw new ArgumentException("The selected control could not be found.");
     }
 
+    public byte[] SetDatabasePictureField(DatabasePictureBinding change)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+        var (part, _) = WritableScope(change.Scope);
+        var control = part.Controls.FirstOrDefault(c => c.DatabasePictureIndex == change.PictureIndex);
+        if (control?.DatabasePicture is not { } picture || !part.DatabaseFields.IsDeclaredPicture(picture))
+            throw new ArgumentException("Choose a database picture with a verified field in this report.");
+        var field = part.DatabaseFields.ResolvePicture(change.Source);
+        if (field.Slot == picture.Slot) return (byte[])original.Clone();
+        return WriteContents(part, storage => NativeDatabasePicture.Rebind(part, control, field, NativeDatabasePicture.UnusedCache(part, storage)));
+    }
+
     public byte[] SetSubreportLink(SubreportLinkChange change)
     {
         ArgumentNullException.ThrowIfNull(change);

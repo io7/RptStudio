@@ -81,6 +81,8 @@ Choose **Picture**, click the report section where it belongs and select a PNG, 
 
 To print a picture from each database row, select **Field**, choose a source under **Database picture** and place it in a section. In the sample product catalog, select `supplier.logo` and open `tests/fixtures/LinkedProducts.json` in print preview. Each product prints with its supplier’s logo.
 
+To change an existing database picture, select it and choose **Picture field** in Properties. In the product catalog, changing `image1` from `product.image` to `supplier.logo` prints the supplier logo in the original photo’s position and size. Undo restores the previous field.
+
 Select a supported line or box and open its **Drawing style** properties. Choose a line pattern, enter its width in twips (20 twips = 1 point) and set its color. A box also has a fill color. Clear the fill field to make the box transparent. Choose **Apply drawing style** and save the report. You can reopen the native copy in the other editor. The style editor is available for stored line and uniform box border records.
 
 In Visual Studio or VS Code, select an upright line or box with an editable endpoint. Choose the **End section**, enter an **End offset (twips)** measured from the top of that section and choose **Apply drawing destination**. The destination can be the starting section or any section printed after it. Undo restores the previous destination.

@@ -8,24 +8,24 @@ using System.Windows.Automation;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
-using Microsoft.VisualStudio.PlatformUI;
 using Microsoft.VisualStudio.Shell;
 
 namespace RptStudio.VisualStudio;
 
 internal sealed partial class TemplateView
 {
-    private readonly Expander properties = new() { Header = "_Properties", IsExpanded = true };
+    private readonly Expander properties = DesignerExpander("_Properties");
     private readonly ContextMenu objectMenu = new();
-    private readonly ToolBar toolbar = new();
+    private readonly PlacementToolbar toolbar = new() { Margin = new Thickness(6, 4, 6, 0) };
     private readonly WrapPanel placementOptions = new() { Margin = new Thickness(4, 0, 4, 0) };
-    private readonly RadioButton selectTool = new() { Content = "_Select" };
-    private readonly RadioButton subreportTool = new() { Content = "S_ubreport" };
+    private readonly RadioButton selectTool = new();
+    private readonly RadioButton subreportTool = new();
     private readonly ComboBox subreportSource = new() { ItemsSource = new[] { "Existing report…", "New blank subreport" }, SelectedIndex = 0 };
     private readonly TextBox subreportName = new() { MinWidth = 105, MaxLength = 255, ToolTip = "Leave empty to use the placement name" };
-    private readonly RadioButton fieldTool = new() { Content = "_Field" };
+    private readonly RadioButton fieldTool = new();
     private readonly ComboBox fieldPicker = new() { MinWidth = 155, MaxWidth = 290, IsTextSearchEnabled = true,
         Visibility = Visibility.Collapsed, ToolTip = "Choose a database or report field" };
     private readonly Action<TemplateInsertion> insertControl;
@@ -34,6 +34,18 @@ internal sealed partial class TemplateView
     private string? insertKind;
     private bool showingPreview;
     private (TemplateObject Object, TemplateBounds Bounds, CanvasMove Move, Point Start, TranslateTransform Transform)? drag;
+
+    // Allow placement tools to wrap and stay keyboard-accessible in a narrow document window.
+    private sealed class PlacementToolbar : WrapPanel
+    {
+        protected override AutomationPeer OnCreateAutomationPeer() => new ToolbarPeer(this);
+
+        private sealed class ToolbarPeer(PlacementToolbar owner) : FrameworkElementAutomationPeer(owner)
+        {
+            protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.ToolBar;
+            protected override string GetClassNameCore() => "ToolBar";
+        }
+    }
 
     private sealed class ControlFrame : Border
     {
@@ -92,9 +104,7 @@ internal sealed partial class TemplateView
     {
         AutomationProperties.SetName(toolbar, "Report controls");
         AutomationProperties.SetAutomationId(toolbar, "RptStudioControlsToolbar");
-        toolbar.SetResourceReference(BackgroundProperty, EnvironmentColors.ToolWindowBackgroundBrushKey);
-        toolbar.SetResourceReference(ForegroundProperty, EnvironmentColors.ToolWindowTextBrushKey);
-        ToolBarTray.SetIsLocked(toolbar, true);
+        KeyboardNavigation.SetDirectionalNavigation(toolbar, KeyboardNavigationMode.Cycle);
         var naming = new StackPanel { Orientation = Orientation.Horizontal };
         var nameLabel = new Label { Content = "_Name", Target = subreportName };
         naming.Children.Add(nameLabel);
@@ -111,7 +121,10 @@ internal sealed partial class TemplateView
         subreportSource.SelectionChanged += (_, _) => ShowSubreportOptions();
         foreach (var name in new[] { "Select", "Text", "Line", "Box", "Field", "Picture", "Subreport" })
         {
-            var button = name switch { "Select" => selectTool, "Field" => fieldTool, "Subreport" => subreportTool, _ => new RadioButton { Content = "_" + name } };
+            var button = name switch { "Select" => selectTool, "Field" => fieldTool, "Subreport" => subreportTool, _ => new RadioButton() };
+            button.SetResourceReference(StyleProperty, VsResourceKeys.ThemedDialogToggleButtonStyleKey);
+            SetToolCaption(button, name == "Subreport" ? "S_ubreport" : "_" + name);
+            button.Margin = new Thickness(0, 0, button == selectTool ? 10 : 4, 4);
             button.ToolTip = name == "Select" ? "Select or move an existing control" : "Place a new " + name.ToLowerInvariant() + " in a report section";
             AutomationProperties.SetAutomationId(button, "RptStudioTool" + name);
             button.Checked += (_, _) =>
@@ -123,7 +136,7 @@ internal sealed partial class TemplateView
                 ShowSubreportOptions();
                 paper.Cursor = insertKind == null ? null : Cursors.Cross;
             };
-            toolbar.Items.Add(button);
+            toolbar.Children.Add(button);
         }
         AutomationProperties.SetName(fieldPicker, "Field source");
         AutomationProperties.SetAutomationId(fieldPicker, "RptStudioFieldPicker");
@@ -131,6 +144,14 @@ internal sealed partial class TemplateView
         placementOptions.Children.Add(subreportSource);
         placementOptions.Children.Add(naming);
         selectTool.IsChecked = true;
+    }
+
+    private static void SetToolCaption(ButtonBase button, string mnemonic)
+    {
+        button.Content = new AccessText { Text = mnemonic };
+        button.Padding = new Thickness(8, 3, 8, 3);
+        button.MinHeight = 26;
+        AutomationProperties.SetName(button, mnemonic.Replace("_", ""));
     }
 
     private void PlaceControl(object sender, MouseButtonEventArgs e)

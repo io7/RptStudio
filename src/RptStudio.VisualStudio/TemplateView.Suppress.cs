@@ -33,6 +33,7 @@ internal sealed partial class TemplateView
         suppressPanel.Children.Add(suppressCaption);
         suppressPanel.Children.Add(suppressFormula);
         suppressPanel.Children.Add(actions);
+        UseDesignerTextColor(suppressError);
         suppressPanel.Children.Add(suppressError);
         inspector.Children.Add(suppressPanel);
     }

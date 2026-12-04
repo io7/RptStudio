@@ -288,6 +288,8 @@ EndGlobal
     Assert-PersistedHeading $report 'Customers List'
     Open-Report $report
     $label = Wait-For { Find-Label 'Customers List' } 'RptStudio heading'
+    . "$PSScriptRoot/Test-DesignerLayout.ps1"
+    Test-DesignerLayout
     $label.SetValue('Edited in Visual Studio')
     Wait-For { $ide.ActiveDocument.Saved -eq $false } 'dirty report tab' | Out-Null
     $ide.ExecuteCommand('File.SaveSelectedItems')

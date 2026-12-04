@@ -37,6 +37,46 @@ async function testPlaceDatabasePicture({page,openFile,closeFile,saveFile,histor
   const added = layout.sections.flatMap(s=>s.objects).find(o=>o.name === name);
   assert.deepEqual([added.kind,added.binding,added.bounds.left,added.bounds.width,added.bounds.height],
     ['BLOB field','supplier.logo',9250,495,300]);
+  const red = 0xd51f45, green = 0x079a73;
+  await verifyCatalogPictures(view,page,workspace,'Products and supplier logos.pdf',[[red,green],[green,red]]);
+  await closeFile(file);
+  console.log('Installed VS Code placed, undid, reopened and exported the supplier logo beside each product photo.');
+
+  const rebound = path.join(workspace,'Catalog with rebound picture.rpt');
+  await fs.copyFile(original, rebound);
+  view = await openFile(rebound);
+  const selectPicture = async () => {
+    const entry = view.locator('#tree').getByTitle('BLOB field · image1',{exact:true});
+    if (await entry.isVisible()) await entry.click();
+    else await view.locator('#object-picker').selectOption({label:await entry.getAttribute('aria-label')});
+  };
+  await selectPicture();
+  const field = () => view.getByLabel('Picture field',{exact:true});
+  const sourceIs = async source => await field().inputValue() === source;
+  assert.deepEqual(await field().locator('option').allTextContents(),['product.image','supplier.logo']);
+  assert.ok(await sourceIs('product.image'));
+  await field().selectOption('supplier.logo');
+  await until(async () => !await view.locator('#workspace').evaluate(el=>el.inert) && await sourceIs('supplier.logo'),
+    'The picture field did not change');
+  await saveFile(rebound);
+  await history('Undo');
+  await until(() => sourceIs('product.image'),'Undo did not restore the product photo');
+  await history('Redo');
+  await until(() => sourceIs('supplier.logo'),'Redo did not restore the supplier logo');
+  await closeFile(rebound);
+  view = await openFile(rebound);
+  await selectPicture();
+  assert.ok(await sourceIs('supplier.logo'));
+  const pictures = (await run('inspect',await fs.readFile(rebound))).sections.flatMap(s=>s.objects).filter(o=>o.kind==='BLOB field');
+  assert.equal(pictures.length,1);
+  assert.deepEqual([pictures[0].name,pictures[0].bounds.left,pictures[0].bounds.top,pictures[0].bounds.width,pictures[0].bounds.height],
+    ['image1',120,0,495,300]);
+  await verifyCatalogPictures(view,page,workspace,'Rebound catalog.pdf',[[green,red],[]]);
+  await closeFile(rebound);
+  console.log('Installed VS Code rebound the original product picture, undid and redid it, reopened it and exported both supplier logos.');
+}
+
+async function verifyCatalogPictures(view,page,workspace,pdfName,expectedRows) {
   await view.getByRole('button',{name:'Print preview',exact:true}).click();
   const dialog = view.getByRole('dialog',{name:'Print preview'});
   await until(async () => /Page 1 of/.test(await dialog.locator('.print-position').textContent()), 'Catalog preview did not open');
@@ -60,12 +100,10 @@ async function testPlaceDatabasePicture({page,openFile,closeFile,saveFile,histor
       return colors;
     });
   });
-  assert.deepEqual(rows, [[0xd51f45,0x079a73],[0x079a73,0xd51f45]]);
-  const exported = await exportPdf(dialog,page.locator('.quick-input-widget:visible'),path.join(workspace,'Products and supplier logos.pdf'));
+  assert.deepEqual(rows,expectedRows);
+  const exported = await exportPdf(dialog,page.locator('.quick-input-widget:visible'),path.join(workspace,pdfName));
   assert.equal(await image.getAttribute('src'),'data:image/png;base64,'+(await run('print-page',exported,1)).image);
   await dialog.getByRole('button',{name:'Return to design'}).press('Enter');
-  await closeFile(file);
-  console.log('Installed VS Code placed, undid, reopened and exported the supplier logo beside each product photo.');
 }
 
 module.exports = {testPlaceDatabasePicture};

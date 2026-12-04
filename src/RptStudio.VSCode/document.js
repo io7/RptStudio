@@ -152,6 +152,9 @@ class Report {
   setSubreportLink(link, epoch, token) {
     return this.structuralEdit({setSubreportLink:link}, epoch, token);
   }
+  setDatabasePictureField(binding, epoch, token) {
+    return this.structuralEdit({setDatabasePictureField:binding}, epoch, token);
+  }
   structuralEdit(operation, epoch, token, targetScope = '') {
     return this.serial(async () => {
       if (epoch !== this.epoch) throw new Error('The report changed before placement. Select the control again.');
@@ -169,6 +172,9 @@ class Report {
         selection = {scope, id:added[0].id};
       } else if (operation.deleteControl) {
         selection = {scope:targetScope};
+      } else if (operation.setDatabasePictureField) {
+        const {scope, pictureIndex} = operation.setDatabasePictureField;
+        selection = {scope, pictureIndex};
       } else if (operation.setDrawingDestination || operation.setSubreportLink || operation.insertSummary) {
         const id = operation.setDrawingDestination?.id ?? operation.setSubreportLink?.id ?? operation.insertSummary.groupId;
         selection = {scope:id.slice(0, id.lastIndexOf(':')), id};
@@ -185,7 +191,8 @@ class Report {
           if (this.edits === from.edits) this.restore(to);
         }).finally(() => { this.pendingHistory--; });
       };
-      return {selection, undo:() => switchState(after, before), redo:() => switchState(before, after)};
+      return {selection, undoSelection:operation.setDatabasePictureField ? selection : undefined,
+        undo:() => switchState(after, before), redo:() => switchState(before, after)};
     });
   }
   writeEdits(edits, token, operation) {

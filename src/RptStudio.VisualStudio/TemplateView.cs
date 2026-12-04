@@ -21,8 +21,8 @@ internal sealed partial class TemplateView : UserControl
         .GroupBy(font => font.Source, StringComparer.OrdinalIgnoreCase).ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
     private readonly TreeView tree = new();
     private readonly StackPanel paper = new() { Background = Brushes.White, Margin = new Thickness(18), MinHeight = 350, Focusable = true };
-    private readonly TextBox label = new() { MaxLength = 2048, MinWidth = 140, MaxWidth = 640, Padding = new Thickness(4), HorizontalAlignment = HorizontalAlignment.Stretch };
-    private readonly TextBlock description = new();
+    private readonly TextBox label = new() { MaxLength = 2048, Padding = new Thickness(6, 3, 6, 3) };
+    private readonly TextBlock description = new() { FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap };
     private readonly Dictionary<TemplateObject, (TreeViewItem Node, Border Frame, TextBlock Text)> visuals = new();
     private TemplateChanges edits = new();
     private readonly ComboBox documents = new() { MinWidth = 125, Margin = new Thickness(4) };
@@ -53,7 +53,7 @@ internal sealed partial class TemplateView : UserControl
         Func<string, string, Task<TemplateRow>> previewRow, Func<string, string, Task<string>> checkSuppress,
         Func<string, string, Task<string>> checkFormat, Action<TemplateInsertion> insertControl, Action<TemplateNewGroup> insertGroup,
         Action<TemplateGroupSummary> insertSummary, Action<string> deleteControl, Action<TemplateDestination> setDestination,
-        Action<TemplateSubreportLinkChange> setSubreportLink, RenderPreview print, Func<string> reportPath)
+        Action<TemplateSubreportLinkChange> setSubreportLink, Action<TemplatePictureBinding> setPictureBinding, RenderPreview print, Func<string> reportPath)
     {
         this.previewGrid = previewGrid;
         this.previewRow = previewRow;
@@ -67,6 +67,7 @@ internal sealed partial class TemplateView : UserControl
         this.deleteControl = deleteControl;
         this.setDestination = setDestination;
         this.setSubreportLink = setSubreportLink;
+        this.setPictureBinding = setPictureBinding;
         ThemedDialogStyleLoader.SetUseDefaultThemedDialogStyles(this, true);
         SetResourceReference(BackgroundProperty, EnvironmentColors.ToolWindowBackgroundBrushKey);
         SetResourceReference(ForegroundProperty, EnvironmentColors.ToolWindowTextBrushKey);
@@ -79,6 +80,7 @@ internal sealed partial class TemplateView : UserControl
 
         var outline = new DockPanel { Margin = new Thickness(6) };
         var title = new TextBlock { Text = "Report outline", FontWeight = FontWeights.SemiBold, Margin = new Thickness(4, 4, 0, 8) };
+        UseDesignerTextColor(title);
         DockPanel.SetDock(title, Dock.Top);
         outline.Children.Add(title);
         AutomationProperties.SetName(documents, "Report design");
@@ -122,20 +124,27 @@ internal sealed partial class TemplateView : UserControl
         BuildInsertGroup();
         DockPanel.SetDock(newGroupForm, Dock.Top);
         designer.Children.Add(newGroupForm);
-        var inspector = new StackPanel { Margin = new Thickness(12) };
-        description.Margin = new Thickness(0, 0, 0, 5);
+        var inspector = new StackPanel();
+        var inspectorArea = new Grid { Margin = new Thickness(12, 6, 12, 12) };
+        inspectorArea.ColumnDefinitions.Add(new ColumnDefinition { MaxWidth = 640 });
+        inspectorArea.Children.Add(inspector);
+        description.Margin = new Thickness(0, 0, 0, 8);
+        UseDesignerTextColor(description);
         AutomationProperties.SetAutomationId(description, "RptStudioSelection");
         inspector.Children.Add(description);
-        caption = new Label { Content = "_Label text", Target = label, Padding = new Thickness(0, 0, 0, 3) };
+        caption = new Label { Content = "_Label text", Target = label, Padding = new Thickness(0, 0, 0, 4) };
+        AutomationProperties.SetLabeledBy(label, caption);
         inspector.Children.Add(caption);
         AutomationProperties.SetName(label, "Label text");
         AutomationProperties.SetAutomationId(label, "RptStudioLabelText");
         label.TextChanged += (_, _) => ChangeText();
         inspector.Children.Add(label);
         BuildInspector(inspector);
-        var inspectorScroll = new ScrollViewer { Content = inspector, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        var inspectorScroll = new ScrollViewer { Content = inspectorArea, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         designer.SizeChanged += (_, _) => inspectorScroll.MaxHeight = Math.Max(60, designer.ActualHeight * .45);
         properties.Content = inspectorScroll;
+        properties.IsExpanded = true;
         AutomationProperties.SetAutomationId(properties, "RptStudioProperties");
         DockPanel.SetDock(properties, Dock.Bottom);
         designer.Children.Add(properties);
@@ -153,6 +162,19 @@ internal sealed partial class TemplateView : UserControl
         grid.Children.Add(designer);
         Content = grid;
         WireCanvasInput();
+    }
+
+    private static void UseDesignerTextColor(FrameworkElement element) =>
+        element.SetResourceReference(TextElement.ForegroundProperty, EnvironmentColors.ToolWindowTextBrushKey);
+
+    private static Expander DesignerExpander(string mnemonic)
+    {
+        var header = new AccessText { Text = mnemonic, FontWeight = FontWeights.SemiBold, Margin = new Thickness(4, 2, 0, 2) };
+        UseDesignerTextColor(header);
+        var expander = new Expander { Header = header, Padding = new Thickness(4, 2, 4, 2) };
+        UseDesignerTextColor(expander);
+        AutomationProperties.SetName(expander, mnemonic.Replace("_", ""));
+        return expander;
     }
 
     private void ClosePrintPreview()

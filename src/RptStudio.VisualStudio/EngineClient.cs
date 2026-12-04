@@ -20,19 +20,21 @@ internal static class EngineClient
 
     public static Task<byte[]> SaveAsync(byte[] report, TemplateChanges edits, TemplateInsertion? insert = null, TemplateNewGroup? insertGroup = null,
         string? deleteControl = null, TemplateDestination? destination = null, TemplateGroupSummary? summary = null,
-        TemplateSubreportLinkChange? subreportLink = null)
+        TemplateSubreportLinkChange? subreportLink = null, TemplatePictureBinding? pictureBinding = null)
     {
         if (edits.WriteVersion != 1 || edits.Revision is not { Length: > 0 } revision)
             throw new InvalidOperationException("The report engine and editor use different save protocols. Reopen the report with matching versions.");
         var request = new TemplateWrite
         {
             Revision = revision,
-            Changes = (insert != null || insertGroup != null || deleteControl != null || destination != null || summary != null || subreportLink != null) && edits.Count == 0 ? null : edits,
+            Changes = edits.Count == 0 && (insert != null || insertGroup != null || deleteControl != null || destination != null ||
+                summary != null || subreportLink != null || pictureBinding != null) ? null : edits,
             Insert = insert,
             InsertGroup = insertGroup,
             DeleteControl = deleteControl,
             SetDrawingDestination = destination,
             SetSubreportLink = subreportLink,
+            SetDatabasePictureField = pictureBinding,
             InsertSummary = summary
         };
         return RunAsync(report, "edit-v1", Serialize(request));
@@ -299,6 +301,7 @@ internal sealed class TemplateObject
     [DataMember] public string Id { get; set; } = "";
     [DataMember] public string? GridId { get; set; }
     [DataMember] public string? BindingType { get; set; }
+    [DataMember] public int? DatabasePictureIndex { get; set; }
     [DataMember] public string? Binding { get; set; }
     [DataMember] public string? Detail { get; set; }
     [DataMember] public string? SuppressFormula { get; set; }
@@ -471,6 +474,14 @@ internal sealed class TemplateSubreportFieldLink
 }
 
 [DataContract]
+internal sealed class TemplatePictureBinding
+{
+    [DataMember] public string Scope { get; set; } = "";
+    [DataMember] public int PictureIndex { get; set; }
+    [DataMember] public string Source { get; set; } = "";
+}
+
+[DataContract]
 internal sealed class TemplateSubreportLinkChange
 {
     [DataMember] public string Id { get; set; } = "";
@@ -559,6 +570,7 @@ internal sealed class TemplateWrite
     [DataMember(EmitDefaultValue = false)] public string? DeleteControl { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplateDestination? SetDrawingDestination { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplateSubreportLinkChange? SetSubreportLink { get; set; }
+    [DataMember(EmitDefaultValue = false)] public TemplatePictureBinding? SetDatabasePictureField { get; set; }
 }
 
 [DataContract]

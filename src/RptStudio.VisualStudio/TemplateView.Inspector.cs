@@ -13,6 +13,8 @@ namespace RptStudio.VisualStudio;
 
 internal sealed partial class TemplateView
 {
+    private readonly Action<TemplatePictureBinding> setPictureBinding;
+    private readonly Label pictureFieldLabel = new() { Content = "_Picture field", Padding = new Thickness(0, 0, 0, 4) };
     private readonly StackPanel previewPanel = new() { Visibility = Visibility.Collapsed };
     private readonly ComboBox previewMeasures = new() { HorizontalAlignment = HorizontalAlignment.Left };
     private readonly StackPanel measurePanel = new();
@@ -37,10 +39,26 @@ internal sealed partial class TemplateView
             var target = documents.Items.Cast<TemplateSubreport>().FirstOrDefault(d => d.Id == selected?.SubreportId);
             if (target != null) documents.SelectedItem = target;
         };
-        AutomationProperties.SetName(bindings, "Database field");
+        pictureFieldLabel.Target = bindings;
+        inspector.Children.Add(pictureFieldLabel);
+        AutomationProperties.SetAutomationId(bindings, "RptStudioBinding");
         bindings.SelectionChanged += (_, _) =>
         {
-            if (updating || readOnly || selected is not { BindingType: not null } obj || bindings.SelectedItem is not string source) return;
+            if (updating || readOnly || selected is not { } obj || bindings.SelectedItem is not string source) return;
+            if (obj.DatabasePictureIndex is int index)
+            {
+                if (showingPreview || string.Equals(source, obj.Binding, StringComparison.OrdinalIgnoreCase)) return;
+                setPictureBinding(new TemplatePictureBinding { Scope = Selection.Scope, PictureIndex = index, Source = source });
+                // A declined edit or a writer error leaves the previous source selected.
+                if (ReferenceEquals(selected, obj))
+                {
+                    updating = true;
+                    bindings.SelectedItem = obj.Binding;
+                    updating = false;
+                }
+                return;
+            }
+            if (obj.BindingType == null) return;
             if (source == (edits.Bindings.TryGetValue(obj.Id, out var value) ? value : obj.Binding)) return;
             bool dirty = IsDirty;
             if (!dirty && source != obj.Binding && !canEdit()) { Select(obj); return; }
@@ -55,16 +73,16 @@ internal sealed partial class TemplateView
         string[] names = { "Left", "Top", "Width", "Height" };
         for (int i = 0; i < names.Length; i++)
         {
-            var input = coordinates[i] = new TextBox { MinWidth = 52, VerticalContentAlignment = VerticalAlignment.Center };
+            var input = coordinates[i] = new TextBox { Width = 56, VerticalContentAlignment = VerticalAlignment.Center };
             AutomationProperties.SetName(input, names[i] + " in twips");
             AutomationProperties.SetAutomationId(input, "RptStudioPosition" + names[i]);
-            geometry.Children.Add(new Label { Content = names[i], Target = input });
-            geometry.Children.Add(input);
+            AddPropertyField(geometry, names[i], input);
         }
-        var apply = new Button { Content = "Apply position and size", Margin = new Thickness(6, 0, 0, 0), ToolTip = "1,440 twips = 1 inch" };
+        var apply = new Button { Content = "Apply position and size", Margin = new Thickness(0, 0, 0, 4), VerticalAlignment = VerticalAlignment.Center };
         AutomationProperties.SetAutomationId(apply, "RptStudioApplyBounds");
         apply.Click += (_, _) => ApplyBounds();
-        geometry.Margin = new Thickness(0, 4, 0, 0);
+        geometry.Margin = new Thickness(0, 8, 0, 0);
+        geometry.ToolTip = "Position and size in twips (1,440 twips = 1 inch)";
         geometry.Children.Add(apply);
         inspector.Children.Add(geometry);
         AutomationProperties.SetAutomationId(gridLines, "RptStudioGridLines");
@@ -114,6 +132,7 @@ internal sealed partial class TemplateView
         actions.Children.Add(browse);
         actions.Children.Add(calculate);
         previewPanel.Children.Add(actions);
+        UseDesignerTextColor(previewError);
         previewPanel.Children.Add(previewError);
         AutomationProperties.SetAutomationId(previewTable, "RptStudioPreviewTable");
         previewPanel.Children.Add(previewTable);
@@ -121,6 +140,17 @@ internal sealed partial class TemplateView
         AutomationProperties.SetAutomationId(deleteControlButton, "RptStudioDeleteControl");
         deleteControlButton.Click += (_, _) => DeleteSelectedControl();
         inspector.Children.Add(deleteControlButton);
+    }
+
+    private static void AddPropertyField(WrapPanel row, string name, Control input)
+    {
+        var pair = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 12, 4) };
+        var fieldLabel = new Label { Content = name, Target = input, Padding = new Thickness(0, 0, 4, 0),
+            VerticalAlignment = VerticalAlignment.Center };
+        AutomationProperties.SetLabeledBy(input, fieldLabel);
+        pair.Children.Add(fieldLabel);
+        pair.Children.Add(input);
+        row.Children.Add(pair);
     }
 
     private void ClearGridResult()
@@ -177,11 +207,20 @@ internal sealed partial class TemplateView
             previewMeasures.ItemsSource = choiceAvailable ? grid!.Measures.Select(m => m.Label).Concat(new[] { "All summaries" }).ToArray() : null;
             previewMeasures.SelectedIndex = choiceAvailable ? 0 : -1;
         }
-        bindings.Visibility = obj?.BindingType != null ? Visibility.Visible : Visibility.Collapsed;
-        bindings.IsEnabled = !readOnly;
+        bool picture = obj?.DatabasePictureIndex != null;
+        pictureFieldLabel.Visibility = picture ? Visibility.Visible : Visibility.Collapsed;
+        bindings.Visibility = picture || obj?.BindingType != null ? Visibility.Visible : Visibility.Collapsed;
+        bindings.IsEnabled = !readOnly && (!picture || !showingPreview);
+        AutomationProperties.SetName(bindings, picture ? "Picture field" : "Database field");
         deleteControlButton.Visibility = obj?.CanDelete == true ? Visibility.Visible : Visibility.Collapsed;
         deleteControlButton.IsEnabled = !readOnly && !showingPreview && obj?.CanDelete == true;
-        if (obj?.BindingType != null)
+        if (picture)
+        {
+            var fields = current.ReportFields.Where(f => f.Kind == "Database picture").Select(f => f.Source).ToArray();
+            bindings.ItemsSource = fields;
+            bindings.SelectedItem = fields.FirstOrDefault(s => string.Equals(s, obj!.Binding, StringComparison.OrdinalIgnoreCase));
+        }
+        else if (obj?.BindingType != null)
         {
             bindings.ItemsSource = current.Bindings.Where(b => b.Type == obj.BindingType).Select(b => b.Source).OrderBy(s => s).ToArray();
             bindings.SelectedItem = edits.Bindings.TryGetValue(obj.Id, out var source) ? source : obj.Binding;

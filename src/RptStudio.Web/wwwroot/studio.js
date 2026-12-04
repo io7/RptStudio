@@ -13,6 +13,9 @@ const drawingStyles = new Map();
 const previewSummaries = new WeakMap();
 const editMaps = {bindings, labels, bounds:boxes, grids, fonts, drawingStyles, groupOrders, groupIntervals, suppressFormulas, formatFormulas};
 const editCount = () => Object.values(editMaps).reduce((total, map) => total + map.size, 0);
+const undoSteps = [], redoSteps = [];
+let webState, savedWebRevision;
+const hasWebChanges = () => file && (docs.get("")?.revision !== savedWebRevision || editCount() > 0);
 const design = () => Object.fromEntries(Object.entries(editMaps).map(([key, map]) => [key, Object.fromEntries(map)]));
 const boundsOf = obj => boxes.get(obj.id) ?? obj.bounds;
 const canvasItems = new Map();
@@ -69,19 +72,59 @@ function updateActions() {
   byId("workspace").inert = busy;
   const changes = editCount() === 1 ? "1 change" : editCount() + " changes";
   if (editorHost && layout) editorHost.changed(design());
+  if (!editorHost && layout) updateWebHistory();
   if (layout?.legacyArchive) byId("summary").textContent = "Legacy Crystal report · Read-only";
   else if (layout) byId("summary").textContent = layout.sections.length + " sections · "
-    + objectList.length + " objects" + (editCount() ? " · " + changes : "");
+    + objectList.length + " objects" + (editCount() ? " · " + changes : !editorHost && hasWebChanges() ? " · Unsaved changes" : "");
 }
 
-async function post(path, input, changes, extra = {}) {
+// A picture rebind can add a native field declaration and shift the IDs of pending
+// edits. Keep each edit map with the file and layout it addresses.
+function updateWebHistory() {
+  const changes = JSON.stringify(design());
+  if (webState && (webState.file !== file || webState.changes !== changes)) {
+    undoSteps.push(webState);
+    if (undoSteps.length > 12) undoSteps.shift();
+    redoSteps.length = 0;
+  }
+  webState = {file, model:docs.get(""), changes, id:selected?.id, scope:byId("scope").value};
+  byId("undo").disabled = busy || !undoSteps.length;
+  byId("redo").disabled = busy || !redoSteps.length;
+}
+
+function stepWebHistory(from, to) {
+  if (busy || !from.length) return;
+  to.push(webState);
+  const state = from.pop();
+  webState = undefined;
+  setDocument(state.file, state.model, state.id, state.scope, JSON.parse(state.changes));
+}
+byId("undo").onclick = () => stepWebHistory(undoSteps, redoSteps);
+byId("redo").onclick = () => stepWebHistory(redoSteps, undoSteps);
+if (!editorHost) document.addEventListener("keydown", event => {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.target.closest("input, textarea, [contenteditable=true]")) return;
+  const key = event.key.toLowerCase();
+  if (key !== "z" && key !== "y") return;
+  event.preventDefault();
+  if (key === "y" || event.shiftKey) stepWebHistory(redoSteps, undoSteps);
+  else stepWebHistory(undoSteps, redoSteps);
+});
+
+function openWebDocument(input, model) {
+  undoSteps.length = redoSteps.length = 0;
+  webState = undefined;
+  savedWebRevision = model.revision;
+  setDocument(input, model);
+}
+
+async function post(path, input, changes, extra = {}, mutation) {
   const form = new FormData();
   form.append("report", input);
   if (changes) {
     const root = docs.get("");
     if (root?.writeVersion !== 1 || !root.revision)
       throw new Error("The report engine and editor use different save protocols. Reopen the report with matching versions.");
-    form.append("design", JSON.stringify({revision:root.revision,changes}));
+    form.append("design", JSON.stringify({revision:root.revision,changes,...mutation}));
   }
   for (const [key, value] of Object.entries(extra)) form.append(key, value);
   const response = await fetch(path, { method: "POST", headers: { "X-RptStudio": changes ? "edit-v1" : "1" }, body: form });
@@ -112,7 +155,7 @@ async function read(input) {
   return (await post("/api/open", input)).json();
 }
 
-function setDocument(input, model, selectId, scope = "", changes = {}, selectName) {
+function setDocument(input, model, selectId, scope = "", changes = {}, selectName, pictureIndex) {
   delete byId("row-preview").dataset.row;
   file = input;
   docs.clear();
@@ -130,16 +173,17 @@ function setDocument(input, model, selectId, scope = "", changes = {}, selectNam
   byId("scope-label").hidden = docs.size < 2;
   byId("filename").textContent = file.name;
   document.title = file.name + " · RptStudio";
-  showScope(docs.has(scope) ? scope : "", selectId, selectName);
+  showScope(docs.has(scope) ? scope : "", selectId, selectName, pictureIndex);
 }
-function showScope(id, selectId, selectName) {
+function showScope(id, selectId, selectName, pictureIndex) {
   rowPreview = undefined;
   byId("scope").value = id;
   layout = docs.get(id);
   for (const mode of ["design","preview","row-preview"]) byId(mode).disabled = !!layout.legacyArchive;
   renderReport();
   const groups = layout.groups ?? [];
-  const target = selectName ? objectList.find(obj => obj.name === selectName)
+  const target = pictureIndex != null ? objectList.find(obj => obj.databasePictureIndex === pictureIndex)
+    : selectName ? objectList.find(obj => obj.name === selectName)
     : objectList.find(obj => obj.id === selectId) ?? groups.find(group => group.id === selectId);
   select(target ?? objectList.find(obj => obj.editable) ?? objectList[0] ?? groups[0]);
   if (!busy && selectName && selected?.name === selectName) canvasItems.get(selected)?.focus({preventScroll:true});
@@ -151,8 +195,8 @@ byId("open").onclick = () => byId("file").click();
 byId("file").onchange = event => {
   const input = event.target.files[0];
   event.target.value = "";
-  if (!input || (editCount() && !confirm("Discard the unsaved changes and open another report?"))) return;
-  operation(async () => setDocument(input, await read(input)));
+  if (!input || (hasWebChanges() && !confirm("Discard the unsaved changes and open another report?"))) return;
+  operation(async () => openWebDocument(input, await read(input)));
 };
 
 byId("save").onclick = () => operation(async () => {
@@ -168,12 +212,14 @@ byId("save").onclick = () => operation(async () => {
   download.click();
   download.remove();
   setTimeout(() => URL.revokeObjectURL(url), 60000);
+  savedWebRevision = verified.revision;
+  webState = undefined;
   setDocument(saved, verified, selected?.id, byId("scope").value);
   notify("Downloaded " + saved.name + ". The edited copy is open.");
 });
 
 window.addEventListener("beforeunload", event => {
-  if (!editorHost && editCount()) { event.preventDefault(); event.returnValue = ""; }
+  if (!editorHost && hasWebChanges()) { event.preventDefault(); event.returnValue = ""; }
 });
 
 function setMode(isPreview) {
@@ -828,7 +874,29 @@ function select(obj, scrollTo = false) {
     return;
   }
   properties.append(element("h3", obj.name || obj.kind), element("p", sectionsByObject.get(obj) + " · " + obj.kind));
-  if (obj.binding) properties.append(element("p", obj.binding));
+  if (obj.databasePictureIndex != null && !preview) {
+    const label = element("label", "Picture field");
+    const field = element("select");
+    label.htmlFor = field.id = "picture-field";
+    for (const choice of layout.reportFields.filter(f => f.kind === "Database picture")) {
+      const option = element("option", choice.source);
+      option.selected = choice.source.toLowerCase() === obj.binding.toLowerCase();
+      field.append(option);
+    }
+    field.onchange = () => {
+      const binding = {scope:byId("scope").value, pictureIndex:obj.databasePictureIndex, source:field.value};
+      operation(async () => {
+        if (editorHost) await editorHost.setDatabasePictureField(binding);
+        else {
+          const response = await post("/api/save", file, design(), {}, {setDatabasePictureField:binding});
+          const edited = new File([await response.blob()], file.name, {type:file.type});
+          setDocument(edited, await read(edited), undefined, binding.scope, {}, undefined, binding.pictureIndex);
+        }
+      }).finally(() => { if (selected === obj) select(obj); });
+    };
+    properties.append(label, field);
+  }
+  else if (obj.binding) properties.append(element("p", obj.binding));
   if (obj.bindingType) {
     const choices = element("select"); choices.setAttribute("aria-label", "Database field");
     for (const field of layout.bindings.filter(b => b.type === obj.bindingType)) {
@@ -920,10 +988,10 @@ function select(obj, scrollTo = false) {
 
 if (editorHost) {
   editorHost.start((name, model, edits, selection) =>
-    setDocument({name}, model, selection?.id ?? selected?.id, selection?.scope ?? byId("scope").value, edits, selection?.name));
+    setDocument({name}, model, selection?.id ?? selected?.id, selection?.scope ?? byId("scope").value, edits, selection?.name, selection?.pictureIndex));
 } else operation(async () => {
   const response = await fetch("/sample.rpt");
   if (!response.ok) throw new Error("The sample is unavailable. Use Open report to choose a file.");
   const sample = new File([await response.blob()], "ReportCustomer.rpt", { type: "application/octet-stream" });
-  setDocument(sample, await read(sample));
+  openWebDocument(sample, await read(sample));
 });

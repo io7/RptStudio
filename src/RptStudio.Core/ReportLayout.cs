@@ -17,6 +17,8 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     public bool VerticalBoundsReadOnly { get; init; }
     public string? BindingType { get; init; }
     public string? Binding { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? DatabasePictureIndex { get; init; }
     public string? SubreportId { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<SubreportFieldLink>? SubreportLinks { get; init; }
@@ -258,6 +260,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             var result = Make(part, c, c.Name, c.Kind, text, c.Bounds, new ObjectFormat());
             var parsed = graphicSources.GetValueOrDefault(c);
             return result with { Chart = c.Chart, PictureId = imageId, Kind = picture?.IsOle == true ? "OLE object" : c.Kind,
+                DatabasePictureIndex = c.DatabasePicture is { } blob && part.DatabaseFields.IsDeclaredPicture(blob) ? c.DatabasePictureIndex : null,
                 SuppressFormula = parsed?.SuppressFormula, Suppressed = parsed?.SuppressOverride == true, SuppressSyntax = Syntax(c, parsed?.SuppressFormula),
                 FormatRules = ObjectRules(c),
                 Detail = c.Kind switch
