@@ -12,6 +12,7 @@ public sealed class DesignChanges
     public Dictionary<string, string> Bindings { get; init; } = new(StringComparer.Ordinal);
     public Dictionary<string, ObjectBounds> Bounds { get; init; } = new(StringComparer.Ordinal);
     public Dictionary<string, CrossTabOptions> Grids { get; init; } = new(StringComparer.Ordinal);
+    public Dictionary<string, string> GroupIntervals { get; init; } = new(StringComparer.Ordinal);
     public Dictionary<string, string> GroupOrders { get; init; } = new(StringComparer.Ordinal);
     public Dictionary<string, DrawingStyle> DrawingStyles { get; init; } = new(StringComparer.Ordinal);
     public Dictionary<string, ReportFont> Fonts { get; init; } = new(StringComparer.Ordinal);
@@ -290,7 +291,7 @@ public sealed class ReportDocument
     public byte[] SaveDesign(DesignChanges changes)
     {
         ArgumentNullException.ThrowIfNull(changes);
-        if (changes.Bindings is null || changes.Labels is null || changes.Bounds is null || changes.Grids is null || changes.Fonts is null || changes.DrawingStyles is null || changes.GroupOrders is null || changes.SuppressFormulas is null || changes.FormatFormulas is null) throw new ArgumentException("Missing edit collection.");
+        if (changes.Bindings is null || changes.Labels is null || changes.Bounds is null || changes.Grids is null || changes.Fonts is null || changes.DrawingStyles is null || changes.GroupOrders is null || changes.GroupIntervals is null || changes.SuppressFormulas is null || changes.FormatFormulas is null) throw new ArgumentException("Missing edit collection.");
         var edits = new DesignChanges();
         foreach (var (id, text) in changes.Labels)
         {
@@ -328,6 +329,13 @@ public sealed class ReportDocument
             if (order is not ("Ascending" or "Descending")) throw new ArgumentException("Choose ascending or descending group order.");
             if (order != group.Order) edits.GroupOrders.Add(id, order);
         }
+        foreach (var (id, interval) in changes.GroupIntervals)
+        {
+            if (!groups.TryGetValue(id, out var group) || !group.CanEditInterval)
+                throw new ArgumentException("Choose a date or date-time group with an editable calendar interval.");
+            if (!NativeGroupRecords.CalendarIntervals.Contains(interval)) throw new ArgumentException("Choose a supported calendar interval.");
+            if (interval != group.Interval) edits.GroupIntervals.Add(id, interval);
+        }
         foreach (var (id, font) in changes.Fonts)
         {
             if (font is null || !controls.TryGetValue(id, out var obj) || obj.Font == null) throw new ArgumentException("Choose a control with a uniform native font.");
@@ -359,7 +367,7 @@ public sealed class ReportDocument
                 edits.FormatFormulas[id] = text;
             }
         }
-        if (edits.Bindings.Count == 0 && edits.Labels.Count == 0 && edits.Bounds.Count == 0 && edits.Grids.Count == 0 && edits.Fonts.Count == 0 && edits.DrawingStyles.Count == 0 && edits.GroupOrders.Count == 0 && edits.SuppressFormulas.Count == 0 && edits.FormatFormulas.Count == 0) return (byte[])original.Clone();
+        if (edits.Bindings.Count == 0 && edits.Labels.Count == 0 && edits.Bounds.Count == 0 && edits.Grids.Count == 0 && edits.Fonts.Count == 0 && edits.DrawingStyles.Count == 0 && edits.GroupOrders.Count == 0 && edits.GroupIntervals.Count == 0 && edits.SuppressFormulas.Count == 0 && edits.FormatFormulas.Count == 0) return (byte[])original.Clone();
         if (rootPart == null) throw new ArgumentException("This report's legacy archive is read-only.");
         return WriteCopy(root => rootPart.StoreChanges(root, edits));
     }

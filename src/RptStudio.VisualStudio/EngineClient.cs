@@ -179,6 +179,7 @@ internal sealed class TemplateGroup
     [DataMember] public string Order { get; set; } = "";
     [DataMember] public string? Interval { get; set; }
     [DataMember] public bool CanEditOrder { get; set; }
+    [DataMember] public bool CanEditInterval { get; set; }
     [DataMember] public bool CanAddSummary { get; set; }
     [DataMember] public int HeaderSection { get; set; }
 }
@@ -486,6 +487,7 @@ internal sealed class TemplateChanges
     [DataMember] public Dictionary<string, GridSettings> Grids { get; } = new(StringComparer.Ordinal);
     [DataMember] public Dictionary<string, TemplateDrawingStyle> DrawingStyles { get; } = new(StringComparer.Ordinal);
     [DataMember] public Dictionary<string, TemplateFont> Fonts { get; } = new(StringComparer.Ordinal);
+    [DataMember] public Dictionary<string, string> GroupIntervals { get; } = new(StringComparer.Ordinal);
     [DataMember] public Dictionary<string, string> GroupOrders { get; } = new(StringComparer.Ordinal);
     [DataMember] public Dictionary<string, string> SuppressFormulas { get; } = new(StringComparer.Ordinal);
     [DataMember] public Dictionary<string, string> FormatFormulas { get; } = new(StringComparer.Ordinal);
@@ -499,12 +501,13 @@ internal sealed class TemplateChanges
         foreach (var item in Grids) copy.Grids.Add(item.Key, item.Value);
         foreach (var item in DrawingStyles) copy.DrawingStyles.Add(item.Key, item.Value);
         foreach (var item in Fonts) copy.Fonts.Add(item.Key, item.Value);
+        foreach (var item in GroupIntervals) copy.GroupIntervals.Add(item.Key, item.Value);
         foreach (var item in GroupOrders) copy.GroupOrders.Add(item.Key, item.Value);
         foreach (var item in SuppressFormulas) copy.SuppressFormulas.Add(item.Key, item.Value);
         foreach (var item in FormatFormulas) copy.FormatFormulas.Add(item.Key, item.Value);
         return copy;
     }
-    public int Count => Bindings.Count + Labels.Count + Bounds.Count + Grids.Count + DrawingStyles.Count + Fonts.Count + GroupOrders.Count + SuppressFormulas.Count + FormatFormulas.Count;
+    public int Count => Bindings.Count + Labels.Count + Bounds.Count + Grids.Count + DrawingStyles.Count + Fonts.Count + GroupOrders.Count + GroupIntervals.Count + SuppressFormulas.Count + FormatFormulas.Count;
 }
 
 [DataContract]

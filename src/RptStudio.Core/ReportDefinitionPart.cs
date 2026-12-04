@@ -19,6 +19,7 @@ internal sealed class ReportDefinitionPart
     public NativeGroupSummary? SummaryPool { get; set; }
     public Dictionary<string, (int Level, int FooterSection)> SummaryTargets { get; } = [];
     public Dictionary<string, NativeGroupOrder> GroupOrders { get; } = [];
+    public Dictionary<string, int> GroupIntervals { get; } = [];
     public Dictionary<int, ReportDefinitionPart> Children { get; } = [];
     public Dictionary<int, PictureResource> Pictures { get; } = [];
     public List<NativeFormula?> Formulas { get; private init; } = [];
@@ -84,13 +85,14 @@ internal sealed class ReportDefinitionPart
 
     public byte[] EncodeChanges(IReadOnlyDictionary<ControlRecord, ObjectBounds> bounds,
         IReadOnlyDictionary<ControlRecord, string> labels, IReadOnlyDictionary<ControlRecord, CrossTabOptions> grids, Dictionary<ControlRecord, string> bindings,
-        Dictionary<ControlRecord, ReportFont> fonts, Dictionary<NativeGroupOrder, string> orders,
+        Dictionary<ControlRecord, ReportFont> fonts, Dictionary<NativeGroupOrder, string> orders, IReadOnlyDictionary<int, byte> intervals,
         Dictionary<NativeFormula, (string Text, IReadOnlyList<FormulaDependency> Dependencies)>? conditions = null,
         Dictionary<ControlRecord, DrawingStyle>? drawingStyles = null)
     {
         byte[] bytes = (byte[])Payload.Clone();
         foreach (var (control, style) in drawingStyles ?? []) control.Drawing!.Write(bytes, style);
         foreach (var (group, order) in orders) group.Write(bytes, order);
+        foreach (var (offset, interval) in intervals) bytes[offset] = (byte)(229 ^ interval);
         var replacements = new SortedDictionary<int, (int End, Action<Stream> Write)>();
         foreach (var (control, box) in bounds)
         {
@@ -155,13 +157,15 @@ internal sealed class ReportDefinitionPart
         var fonts = Controls.Where(c => edits.Fonts.ContainsKey(c.Id)).ToDictionary(c => c, c => edits.Fonts[c.Id]);
         var drawingStyles = Controls.Where(c => edits.DrawingStyles.ContainsKey(c.Id)).ToDictionary(c => c, c => edits.DrawingStyles[c.Id]);
         var orders = GroupOrders.Where(p => edits.GroupOrders.ContainsKey(p.Key)).ToDictionary(p => p.Value, p => edits.GroupOrders[p.Key]);
+        var intervals = GroupIntervals.Where(p => edits.GroupIntervals.ContainsKey(p.Key)).ToDictionary(p => p.Value,
+            p => checked((byte)NativeGroupRecords.CalendarIntervals.IndexOf(edits.GroupIntervals[p.Key])));
         var conditions = Conditions.Where(p => edits.SuppressFormulas.ContainsKey(p.Key.Id))
             .ToDictionary(p => p.Value, p => (edits.SuppressFormulas[p.Key.Id], edits.ConditionDependencies[p.Key.Id]));
         foreach (var rule in AllFormatRules().Where(r => edits.FormatFormulas.ContainsKey(r.Id)))
             conditions[rule.Formula] = (edits.FormatFormulas[rule.Id], edits.FormatDependencies[rule.Id]);
-        if (bindings.Count > 0 || moves.Count > 0 || texts.Count > 0 || grids.Count > 0 || fonts.Count > 0 || drawingStyles.Count > 0 || orders.Count > 0 || conditions.Count > 0)
+        if (bindings.Count > 0 || moves.Count > 0 || texts.Count > 0 || grids.Count > 0 || fonts.Count > 0 || drawingStyles.Count > 0 || orders.Count > 0 || intervals.Count > 0 || conditions.Count > 0)
         {
-            var bytes = EncodeChanges(moves, texts, grids, bindings, fonts, orders, conditions, drawingStyles);
+            var bytes = EncodeChanges(moves, texts, grids, bindings, fonts, orders, intervals, conditions, drawingStyles);
             using var target = storage.OpenStream("Contents");
             target.SetLength(bytes.Length);
             target.Position = 0;

@@ -47,32 +47,61 @@ async function checkGroup({page,openFile,closeFile,saveFile,history}, workspace,
   view = await openFile(file);
   await view.locator('#object-picker').selectOption({label:title});
   assert.equal(await view.getByRole('radio',{name:'Descending'}).isChecked(),true);
-  if (scenario.interval) assert.ok((await view.locator('#properties').innerText()).includes('Interval · '+scenario.interval));
-  await view.getByRole('button',{name:'Print preview',exact:true}).click();
-  const print = view.getByRole('dialog',{name:'Print preview'});
-  await print.getByText('Preview data',{exact:true}).click();
-  await print.getByLabel('JSON preview data').fill(await fs.readFile(path.join(workspace,scenario.data),'utf8'));
-  await print.getByRole('button',{name:'Apply data'}).click();
-  const visible = print.locator('pre');
-  await until(async () => (await visible.textContent()).includes('Apex Freight'),'Missing first carrier after applying records');
-  const pages = [await visible.textContent()];
-  const count = Number((await print.locator('.print-position').textContent()).match(/of (\d+)/)[1]);
-  for (let number=2; number<=count; number++) {
-    await print.getByRole('button',{name:'Next page'}).click();
-    await until(async () => (await print.locator('.print-position').textContent()) === 'Page '+number+' of '+count,'Missing page '+number);
-    pages.push(await visible.textContent());
+  const interval = () => view.getByLabel('Calendar interval', {exact:true});
+  if (scenario.interval) assert.equal(await interval().inputValue(),scenario.interval);
+  else assert.equal(await interval().count(),0);
+
+  async function verifyPreview(first, second, output) {
+    await view.getByRole('button',{name:'Print preview',exact:true}).click();
+    const print = view.getByRole('dialog',{name:'Print preview'});
+    if (!await print.getByLabel('JSON preview data').isVisible()) await print.getByText('Preview data',{exact:true}).click();
+    await print.getByLabel('JSON preview data').fill(await fs.readFile(path.join(workspace,scenario.data),'utf8'));
+    await print.getByRole('button',{name:'Apply data'}).click();
+    const visible = print.locator('pre');
+    await until(async () => (await visible.textContent()).includes('Apex Freight'),'Missing first carrier after applying records');
+    const pages = [await visible.textContent()];
+    const count = Number((await print.locator('.print-position').textContent()).match(/of (\d+)/)[1]);
+    for (let number=2; number<=count; number++) {
+      await print.getByRole('button',{name:'Next page'}).click();
+      await until(async () => (await print.locator('.print-position').textContent()) === 'Page '+number+' of '+count,'Missing page '+number);
+      pages.push(await visible.textContent());
+    }
+    const text = pages.join('\n');
+    assert.match(text,first);
+    assert.match(text,second);
+    if (output) {
+      await print.getByRole('button',{name:'Save PDF…'}).click();
+      const destination = page.locator('.quick-input-widget:visible input').first();
+      const pdf = path.join(workspace,output+'.pdf');
+      await until(async () => /\.pdf$/i.test(await destination.inputValue()),'Missing PDF export filename');
+      await destination.fill(pdf); await destination.press('Enter');
+      const bytes = await until(() => fs.readFile(pdf), 'Missing exported carrier PDF');
+      for (const [i,expected] of pages.entries()) assert.equal((await run('print-page',bytes,i+1)).text,expected);
+    }
+    await print.getByRole('button',{name:'Return to design'}).press('Enter');
+    return text;
   }
-  const text = pages.join('\n');
-  assert.match(text,scenario.first);
-  assert.match(text,scenario.second);
-  await print.getByRole('button',{name:'Save PDF…'}).click();
-  const destination = page.locator('.quick-input-widget:visible input').first();
-  const pdf = path.join(workspace,scenario.name+'.pdf');
-  await until(async () => /\.pdf$/i.test(await destination.inputValue()),'Missing PDF export filename');
-  await destination.fill(pdf); await destination.press('Enter');
-  const bytes = await until(() => fs.readFile(pdf), 'Missing exported carrier PDF');
-  for (const [i,expected] of pages.entries()) assert.equal((await run('print-page',bytes,i+1)).text,expected);
-  await print.getByRole('button',{name:'Return to design'}).press('Enter');
+
+  await verifyPreview(scenario.first,scenario.second,scenario.name);
+  if (scenario.interval) {
+    const dailyApex = /Apex Freight.*?\s20\.00\s.*?\s19\.00\s.*?\s12\.00\s.*?Claims:\s*51\.00/s;
+    const dailyBeacon = /Beacon Line.*?\s18\.00\s.*?Claims:\s*18\.00/s;
+    await interval().selectOption('Daily');
+    await verifyPreview(dailyApex,dailyBeacon);
+    await history('Undo');
+    await until(async () => await interval().inputValue() === 'Monthly', 'Undo did not restore the monthly interval');
+    await history('Redo');
+    await until(async () => await interval().inputValue() === 'Daily', 'Redo did not restore the daily interval');
+    await saveFile(file);
+    await closeFile(file);
+    view = await openFile(file);
+    await view.locator('#object-picker').selectOption({label:title});
+    assert.equal(await interval().inputValue(),'Daily');
+    assert.equal(await view.getByRole('radio',{name:'Descending'}).isChecked(),true);
+    const daily = await verifyPreview(dailyApex,dailyBeacon,'Daily carrier subtotals');
+    assert.doesNotMatch(daily,/^\s*31\.00\s*$/m);
+    console.log('Installed VS Code changed the monthly group to daily, verified undo and redo, reopened the native report and exported its four daily subtotals.');
+  }
   await closeFile(file);
   console.log('Installed VS Code created, undid and reopened '+scenario.name+' and exported its three subtotals.');
 }

@@ -137,6 +137,29 @@ test('group order edits survive backup and native save, and support undo back to
   await doc.save(uri, true);
   assert.equal((await Report.open(uri)).layout.groups[0].order, 'Descending');
 });
+test('calendar interval edits validate the selected group and survive undo, backup and native save', async t => {
+  const {uri} = await fixture(t);
+  const source = await fs.readFile(path.resolve(__dirname,'../../../tests/fixtures/meridian/CarrierScorecard.rpt'));
+  const {revision} = await run('inspect',source);
+  const monthly = await run('edit-v1',source,{revision,insertGroup:{
+    scope:'',field:'carrier_scorecard.period_month',order:'Descending',interval:'Monthly'
+  }});
+  await fs.writeFile(uri.fsPath,monthly);
+  const doc = await Report.open(uri);
+  const [outer, dated] = doc.layout.groups;
+  const patch = {group:'groupIntervals', id:dated.id, value:'Quarterly'};
+  assert.throws(() => doc.change([{...patch,id:outer.id}],doc.epoch),/Unknown report edit target/);
+  assert.throws(() => doc.change([{...patch,value:'Hourly'}],doc.epoch),/Invalid report edit/);
+  const edit = doc.change([patch,{group:'groupOrders',id:dated.id,value:'Ascending'}],doc.epoch);
+  const savedGroup = (await Report.open(uri,await doc.backup())).layout.groups[1];
+  assert.deepEqual([savedGroup.interval,savedGroup.order],['Quarterly','Ascending']);
+  edit.undo();
+  await doc.save(uri,true);
+  assert.deepEqual(await fs.readFile(uri.fsPath),monthly);
+  edit.redo();
+  await doc.save(uri,true);
+  assert.deepEqual((await Report.open(uri)).layout.groups,[outer,savedGroup]);
+});
 test('independent editors saving the same revision keep the winner and can recover the other edit', async t => {
   const {doc, uri} = await fixture(t);
   const documents = [doc, await Report.open(uri), await Report.open(uri)];
