@@ -22,7 +22,7 @@ internal sealed partial class TemplateView
         HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     internal event Action? PropertySelectionChanged;
     internal event Action? PropertiesRequested;
-    private string FormatCommand => selected?.FormatCommand ?? (selectedGroup != null ? "Format Group" : selectedSection != null ? "Format Section" : "Format Object");
+    private string FormatCommand => selected?.FormatCommand ?? (selectedGroup != null ? "Format Group" : selectedSection != null ? "Section Expert" : "Format Object");
     private readonly ContextMenu objectMenu = new();
     private readonly PlacementToolbar toolbar = new() { Margin = new Thickness(6, 4, 6, 0) };
     private readonly WrapPanel placementOptions = new() { Margin = new Thickness(4, 0, 4, 0) };
@@ -87,7 +87,17 @@ internal sealed partial class TemplateView
 
     private sealed class SectionCanvas(TemplateView view) : Canvas
     {
-        public void Place() => view.InsertAt((int)Tag, new Point());
+        public void Invoke()
+        {
+            int index = (int)Tag;
+            if (view.insertKind != null) view.InsertAt(index, new Point());
+            else
+            {
+                if (view.tree.SelectedItem is TreeViewItem previous) previous.IsSelected = false;
+                view.Select(null, null, view.current.Sections[index]);
+                _ = view.OpenObjectFormatAsync();
+            }
+        }
         protected override AutomationPeer OnCreateAutomationPeer() => new SectionPeer(this);
     }
 
@@ -101,7 +111,7 @@ internal sealed partial class TemplateView
         {
             await Task.Yield();
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
-            section.Place();
+            section.Invoke();
         }
     }
 

@@ -59,6 +59,9 @@ internal static class ModelPrinter
         PrintSubreportParameters.BindFormulaSources(printModel);
         var subreportData = companions?.Bind(overrides, warnings) ?? RenderPrep.SubreportDataByCompanion(report, overrides, warnings);
 
+        var rootData = overrides.Data == null ? null : TableJoiner.QualifyColumns(report, overrides.Data);
+        var blankSections = PrintBlankSections.Prepare(printModel, rootData, subreportData, PrintData.AvailableCells(overrides));
+
         // Rendered offline, twice over. The template names its own database, and a host
         // rendering uploaded templates must never open a connection one asks for: the RDL is
         // written without the connection string, and the engine's skip flag below makes its
@@ -92,6 +95,7 @@ internal static class ModelPrinter
             }
         }
 
+        await PrintBlankSections.BindAsync(blankSections, rootData, subreportData, mainRdl, subreportRdls, parms, tempDir);
         var printRdl = mainRdl;
         var printSubreports = subreportRdls.Count > 0 ? new Dictionary<string, string>(subreportRdls, StringComparer.Ordinal) : null;
         formats?.RewriteRdl(ref printRdl, printSubreports);
@@ -112,10 +116,9 @@ internal static class ModelPrinter
         var rdlp = new RDLParser(printRdl) { Folder = tempDir, SkipDatabaseSchemaValidation = true };
         var engineReport = await rdlp.Parse();
 
-        if (overrides.Data is { } data)
+        if (rootData != null)
         {
-            var qualified = TableJoiner.QualifyColumns(report, data);
-            var groupSelected = await PrintGroupSelection.FilterAsync(report, mainRdl, qualified, parms, overrides.Parameters, reportDate, layout?.Functions);
+            var groupSelected = await PrintGroupSelection.FilterAsync(report, mainRdl, rootData, parms, overrides.Parameters, reportDate, layout?.Functions);
             await engineReport.DataSets["DataSet1"].SetData(await SelectionProbe.RankAsync(report, mainRdl, groupSelected, parms));
         }
 

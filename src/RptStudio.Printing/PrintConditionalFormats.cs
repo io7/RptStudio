@@ -498,32 +498,38 @@ internal static class PrintConditionalFormats
                 if (item.Rule.Property == "SectionBackColor") backFormula = "{" + item.Column + "}";
                 else if (item.Rule.Property == "SectionSuppress") suppressFormula = "{" + item.Column + "}";
             }
-            var replacement = new Section
-            {
-                Type = oldSection.Type,
-                GroupLevel = oldSection.GroupLevel,
-                HeightTwips = oldSection.HeightTwips,
-                Suppress = oldSection.Suppress,
-                SuppressFormula = suppressFormula,
-                SuppressBlank = oldSection.SuppressBlank,
-                NewPageBefore = oldSection.NewPageBefore,
-                NewPageBeforeFormula = oldSection.NewPageBeforeFormula,
-                NewPageAfter = oldSection.NewPageAfter,
-                NewPageAfterFormula = oldSection.NewPageAfterFormula,
-                NewPageAfterRecords = oldSection.NewPageAfterRecords,
-                NewPageAfterRecordsFormula = oldSection.NewPageAfterRecordsFormula,
-                ResetPageNumber = oldSection.ResetPageNumber,
-                PrintAtBottomOfPage = oldSection.PrintAtBottomOfPage,
-                Underlay = oldSection.Underlay,
-                KeepTogether = oldSection.KeepTogether,
-                RepeatGroupHeader = oldSection.RepeatGroupHeader,
-                BackColor = oldSection.BackColor,
-                BackColorFormula = backFormula
-            };
-            foreach (var obj in oldSection.Objects) replacement.Objects.Add(obj);
-            report.Sections[idx] = replacement;
-            foreach (var shape in report.Sections.SelectMany(s => s.Objects).OfType<ShapeObject>())
-                if (ReferenceEquals(shape.EndSection, oldSection)) shape.EndSection = replacement;
+            ReplaceSection(report, idx, oldSection.Suppress, suppressFormula, backFormula);
         }
+    }
+
+    internal static void ReplaceSection(ReportDefinition report, int idx, bool suppress, string? suppressFormula, string? backFormula)
+    {
+        var oldSection = report.Sections[idx];
+        var replacement = new Section
+        {
+            Type = oldSection.Type,
+            GroupLevel = oldSection.GroupLevel,
+            HeightTwips = oldSection.HeightTwips,
+            Suppress = suppress,
+            SuppressFormula = suppressFormula,
+            SuppressBlank = oldSection.SuppressBlank,
+            NewPageBefore = oldSection.NewPageBefore,
+            NewPageBeforeFormula = oldSection.NewPageBeforeFormula,
+            NewPageAfter = oldSection.NewPageAfter,
+            NewPageAfterFormula = oldSection.NewPageAfterFormula,
+            NewPageAfterRecords = oldSection.NewPageAfterRecords,
+            NewPageAfterRecordsFormula = oldSection.NewPageAfterRecordsFormula,
+            ResetPageNumber = oldSection.ResetPageNumber,
+            PrintAtBottomOfPage = oldSection.PrintAtBottomOfPage,
+            Underlay = oldSection.Underlay,
+            KeepTogether = oldSection.KeepTogether,
+            RepeatGroupHeader = oldSection.RepeatGroupHeader,
+            BackColor = oldSection.BackColor,
+            BackColorFormula = backFormula
+        };
+        foreach (var obj in oldSection.Objects) replacement.Objects.Add(obj);
+        report.Sections[idx] = replacement;
+        foreach (var shape in report.Sections.SelectMany(s => s.Objects).OfType<ShapeObject>())
+            if (ReferenceEquals(shape.EndSection, oldSection)) shape.EndSection = replacement;
     }
 }

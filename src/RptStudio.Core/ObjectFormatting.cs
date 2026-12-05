@@ -47,21 +47,27 @@ internal sealed class ObjectFormatting
                 spec.Tag == 247 && type is not (10 or 15) || spec.Tag == 245 && type != 15 ||
                 spec.Key == "DisplayString" && control.Kind != "Field" ||
                 !text && spec.Key is ("Alignment" or "VerticalAlignment" or "Rotation" or "CanGrow")) continue;
-            var cell = block.Cells.ElementAtOrDefault(spec.Field);
-            string? value = cell?.Value;
-            if (spec.Tag == 257 && spec.Field < 0 && control.UniformFont is { } font) value = FontValue(font, spec.Key);
-            if (spec.Input is "boolean" or "inverse" && cell != null)
-                value = (spec.Input == "inverse" ? value == "0" : value != "0") ? "true" : "false";
-            bool hasSlot = (uint)spec.Slot < (uint)block.Slots.Count;
-            var slot = hasSlot ? block.Slots[spec.Slot] : default;
-            NativeFormula? stored = hasSlot && slot.Ordinal >= 0 && slot.Pool == 1 ? part.Formulas.ElementAtOrDefault(slot.Ordinal) : null;
-            if (stored != null && (stored.Purpose != 6 || !stored.Name.Equals(slot.Name, StringComparison.OrdinalIgnoreCase))) stored = null;
-            bool canFormula = hasSlot && (stored != null || canCreate && slot.Name.Length == 0 && slot.Ordinal == -1);
-            if (value == null && !canFormula) continue;
-            Entries.Add(new(spec, block, new(spec.Key, spec.Tab == "Field" ? FieldTab(type) : spec.Tab, spec.Label, value,
-                spec.Options != null ? "choice" : spec.Input == "inverse" ? "boolean" : spec.Input, spec.Choices,
-                canFormula ? spec.Result : null, stored?.Text, stored == null ? null : stored.Basic ? "Basic" : "Crystal"), stored));
+            string? fallback = spec.Tag == 257 && spec.Field < 0 && control.UniformFont is { } font ? FontValue(font, spec.Key) : null;
+            if (Describe(part, spec, block, canCreate, spec.Tab == "Field" ? FieldTab(type) : spec.Tab, fallback) is { } entry)
+                Entries.Add(entry);
         }
+    }
+
+    internal static Entry? Describe(ReportDefinitionPart part, PropertySpec spec, Block block, bool canCreate, string tab, string? fallback = null)
+    {
+        var cell = block.Cells.ElementAtOrDefault(spec.Field);
+        string? value = cell?.Value ?? fallback;
+        if (spec.Input is "boolean" or "inverse" && cell != null)
+            value = (spec.Input == "inverse" ? value == "0" : value != "0") ? "true" : "false";
+        bool hasSlot = (uint)spec.Slot < (uint)block.Slots.Count;
+        var slot = hasSlot ? block.Slots[spec.Slot] : default;
+        NativeFormula? stored = hasSlot && slot.Ordinal >= 0 && slot.Pool == 1 ? part.Formulas.ElementAtOrDefault(slot.Ordinal) : null;
+        if (stored != null && (stored.Purpose != 6 || !stored.Name.Equals(slot.Name, StringComparison.OrdinalIgnoreCase))) stored = null;
+        bool canFormula = hasSlot && (stored != null || canCreate && slot.Name.Length == 0 && slot.Ordinal == -1);
+        if (value == null && !canFormula) return null;
+        return new(spec, block, new(spec.Key, tab, spec.Label, value,
+            spec.Options != null ? "choice" : spec.Input == "inverse" ? "boolean" : spec.Input, spec.Choices,
+            canFormula ? spec.Result : null, stored?.Text, stored == null ? null : stored.Basic ? "Basic" : "Crystal"), stored);
     }
 
     private static string FieldTab(byte? type) => type switch
@@ -102,6 +108,9 @@ public sealed partial class ReportDocument
 {
     public byte[] SetObjectFormat(ObjectFormatChange change)
     {
+        if (change.Target is { Index: -1, Section: not null, Placement: null, Declaration: null, Group: null })
+            return SetSectionProperties(change);
+        if (change.OtherSections != null) throw new ArgumentException("Select a section to edit section properties.");
         if (change.Target.Group != null) return SetGroupProperties(change);
         if (change.Target is { Index: -1, Section: int section, Placement: int placement, Declaration: null })
         {
@@ -135,17 +144,21 @@ public sealed partial class ReportDocument
 
     private ReportDocument ChangeFormat(FormatTarget target, PropertyEdit edit, bool formula)
     {
-        var (part, _) = WritableScope(target.Scope);
-        var editor = new ObjectFormatting(part, target.Index);
-        var entry = editor.Get(edit.Key);
+        var (part, layout) = WritableScope(target.Scope);
+        ObjectFormatting.Entry Resolve() => target.Section is int index
+            ? SectionFormatting.Entries(part, layout.Sections[index]).FirstOrDefault(e => e.Spec.Key == edit.Key)
+                ?? throw new ArgumentException("This property is unavailable on the selected section.")
+            : new ObjectFormatting(part, target.Index).Get(edit.Key);
+        var entry = Resolve();
         var spec = entry.Spec;
         if (entry.Block is not { } block)
         {
             if (formula || !int.TryParse(edit.Value, NumberStyles.None, CultureInfo.InvariantCulture, out int limit))
                 throw new ArgumentException("Enter a whole number from 0 to 2,147,483,647 for the line limit.");
-            if (limit == editor.Control.TextMaxLines) return this;
+            var control = part.Controls[target.Index];
+            if (limit == control.TextMaxLines) return this;
             var bytes = (byte[])part.Payload.Clone();
-            editor.Control.SetTextMaxLines(bytes, limit);
+            control.SetTextMaxLines(bytes, limit);
             return Open(WriteContents(part, ContentsCodec.Encode(bytes, part.Envelope)));
         }
         byte[] ReplaceBlock(byte[] replacement)
@@ -164,8 +177,9 @@ public sealed partial class ReportDocument
                 entry.Property.Input == "color" && value.Length == 0) throw new ArgumentException("Choose a valid " + spec.Label.ToLowerInvariant() + ".");
             if (spec.Tag == 257 && spec.Field < 0)
             {
-                var font = ObjectFormatting.ChangeFont(editor.Control.UniformFont!, spec.Key, value);
-                return Open(SaveDesign(new DesignChanges { Fonts = { [editor.Control.Id] = font } }));
+                var control = part.Controls[target.Index];
+                var font = ObjectFormatting.ChangeFont(control.UniformFont!, spec.Key, value);
+                return Open(SaveDesign(new DesignChanges { Fonts = { [control.Id] = font } }));
             }
             if (spec.Input is "boolean" or "inverse") value = (value == "true") != (spec.Input == "inverse") ? "1" : "0";
             return Open(ReplaceBlock(block.SetValue(block.Cells[spec.Field], value)));
@@ -197,8 +211,8 @@ public sealed partial class ReportDocument
         if (ordinal > short.MaxValue) throw new ArgumentException("The conditional formula pool is full.");
         var updated = Open(WriteContents(part, ReportScripts.Write(part, script, formatProperty: true)));
         if (old != null && old.Ordinal == ordinal) return updated;
-        (part, _) = updated.WritableScope(target.Scope);
-        entry = new ObjectFormatting(part, target.Index).Get(edit.Key);
+        (part, layout) = updated.WritableScope(target.Scope);
+        entry = Resolve();
         block = entry.Block ?? throw new InvalidDataException("The selected format block changed during the edit.");
         return Open(ReplaceBlock(block.SetHook(spec.Slot, name, ordinal)));
     }

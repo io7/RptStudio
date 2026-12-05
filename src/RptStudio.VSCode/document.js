@@ -190,7 +190,7 @@ class Report {
         const {scope,index,group,section,placement} = operation.setObjectFormat.target;
         const idIn = model => {
           const sections = layoutInScope(model, scope).sections;
-          return group ?? (placement != null ? sections[section]?.objects[placement]?.id :
+          return group ?? (section != null ? (placement == null ? sections[section]?.id : sections[section]?.objects[placement]?.id) :
             sections.flatMap(s => s.objects).find(o => o.formatIndex === index)?.id);
         };
         selection = {scope,id:idIn(layout)};

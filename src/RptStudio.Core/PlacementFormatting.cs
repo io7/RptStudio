@@ -35,15 +35,9 @@ public sealed partial class ReportDocument
             var section = layout.Sections[number];
             if (target.Placement == null)
             {
-                var values = new List<FormatProperty> {
-                    Row("SectionName", "Common", "Section", section.Name),
-                    Row("Height", "Common", "Height (twips)", Number(section.HeightTwips)),
-                    Row("ObjectCount", "Common", "Controls", Number(section.Objects.Count)),
-                    Row("Suppressed", "Common", "Suppressed", YesNo(section.Suppressed)) };
-                if (section.BackColor != null) values.Add(Row("BackColor", "Common", "Background color", section.BackColor));
-                if (!string.IsNullOrWhiteSpace(section.SuppressFormula)) values.Add(Row("SuppressFormula", "Common", "Suppress formula", section.SuppressFormula));
-                if (!string.IsNullOrWhiteSpace(section.BackColorFormula)) values.Add(Row("BackColorFormula", "Common", "Background formula", section.BackColorFormula));
-                return new(section.Name, values);
+                if (!target.IncludeSections) return SectionFormatting.Inspect(part, section);
+                var pages = SectionFormatting.Pages(part, layout);
+                return new(section.Name, pages[number].Properties) { Sections = pages };
             }
             if (target.Placement is int place && (uint)place < section.Objects.Count && section.Objects[place] is { FormatIndex: null } obj)
                 return DescribePlacement(layout, section, obj, []);

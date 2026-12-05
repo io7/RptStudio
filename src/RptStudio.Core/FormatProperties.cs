@@ -5,9 +5,16 @@ using static RptStudio.Core.NativeControlWriter;
 
 namespace RptStudio.Core;
 
-public sealed record FormatTarget(string Scope, int Index = -1, int? Section = null, int? Placement = null, string? Declaration = null, string? Group = null);
+public sealed record FormatTarget(string Scope, int Index = -1, int? Section = null, int? Placement = null, string? Declaration = null, string? Group = null)
+{
+    public bool IncludeSections { get; init; }
+}
 public sealed record PropertyEdit(string Key, string? Value = null, string? Formula = null, string? Syntax = null);
-public sealed record ObjectFormatChange(FormatTarget Target, IReadOnlyList<PropertyEdit> Properties);
+public sealed record SectionPropertyChange(int Section, IReadOnlyList<PropertyEdit> Properties);
+public sealed record ObjectFormatChange(FormatTarget Target, IReadOnlyList<PropertyEdit> Properties)
+{
+    public IReadOnlyList<SectionPropertyChange>? OtherSections { get; init; }
+}
 public sealed record FormatChoice(string Value, string Label);
 public sealed record FormatProperty(string Key, string Tab, string Label, string? Value, string Input,
     IReadOnlyList<FormatChoice>? Choices, string? ResultType, string? Formula, string? Syntax)
@@ -15,7 +22,12 @@ public sealed record FormatProperty(string Key, string Tab, string Label, string
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public decimal? UnscaledTwips { get; init; }
 }
-public sealed record ObjectFormatEditor(string Name, IReadOnlyList<FormatProperty> Properties);
+public sealed record SectionFormatPage(int Section, string Name, IReadOnlyList<FormatProperty> Properties);
+public sealed record ObjectFormatEditor(string Name, IReadOnlyList<FormatProperty> Properties)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<SectionFormatPage>? Sections { get; init; }
+}
 
 internal sealed record PropertySpec(string Key, string Tab, string Label, int Tag, int Field, int Slot = -1,
     string? Hook = null, string Input = "number", string? Options = null, string? Result = null)
@@ -95,6 +107,7 @@ internal static class FormatProperties
     // e: native ordinal, w: 16-bit integer, i: 32-bit integer, s: modified UTF-8, c: COLORREF.
     private static string Schema(int tag) => tag switch
     {
+        255 => "ewwwwwwwwwwwc",
         253 => "weewwwsswswwse",
         237 => "eeeewwwcci",
         257 => "c",

@@ -142,6 +142,8 @@ Supported properties can be edited in the dialog. A layout-managed control shows
 
 Choose **x+2** beside **Suppress** to hide the object when a formula returns True. On **Font**, the button beside **Size (points)** takes a numeric result. For example, use `If {customer.credit_limit} > 20000 Then 18 Else 9`. The formula editor accepts Crystal or Basic syntax and can check or remove a condition. Its **OK** returns to the property sheet. The outer **OK** applies the whole sheet as one undoable change. **Cancel** discards the sheet. Save the report to keep the changes.
 
+Right-click a section and choose **Section Expert…** to edit its Common, Paging and Color settings. The section list includes the main report or the currently open subreport. Changes across several sections share one **OK**, **Cancel** and undo. **Suppress (No Drill-Down)** accepts a Boolean formula. **Background Color** accepts a color formula. To reclaim the space around an empty inline subreport, select **Suppress blank subreport** in its Format Editor and **Suppress Blank Section** on the containing section.
+
 ## Format support
 
 The designer reads the fixed-key compressed `Contents` format used by the sample. Select an object in the outline or on the page.

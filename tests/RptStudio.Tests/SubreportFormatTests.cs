@@ -5,6 +5,7 @@ using Majorsilence.Crystal.Parser.Chunks;
 using RptStudio.Core;
 using RptStudio.Printing;
 using Xunit;
+using UglyToad.PdfPig;
 using static RptStudio.Core.NativeControlWriter;
 using static RptStudio.Tests.NativeReportFixture;
 
@@ -143,6 +144,53 @@ public sealed class SubreportFormatTests
         Assert.Equal(copies, text.Split("Parcel lines").Length - 1);
         foreach (var expected in new[] { "ParentA", "ParentB", "LineOne", "LineTwo", "LineAlt" }) Assert.Contains(expected, text);
         Assert.DoesNotContain("Orphan", text);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SectionExpertReleasesBlankSubreportSpaceButKeepsPopulatedRowsAndOtherControls(bool linked)
+    {
+        var doc = ReportDocument.Open(linked ? WithCaptionReferences(Read("LinkedSubreport.rpt"), [0, 0]) : ReportDocument.CreateBlank());
+        int detail = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        int footer = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Report footer");
+        var section = new FormatTarget("", Section: detail);
+        JsonElement data;
+        if (linked)
+        {
+            foreach (var obj in doc.Layout.Sections[detail].Objects.Where(o => o.Kind != "Subreport").ToArray())
+                doc = ReportDocument.Open(doc.DeleteControl(Find(doc.Layout, obj.Name).Id));
+            foreach (string name in new[] { "ByName", "ByCity" })
+                doc = ReportDocument.Open(doc.SetObjectFormat(new(Target(doc,name), [new("SuppressBlankSubreport", "true")])));
+            data = JsonSerializer.Deserialize<JsonElement>(Read("LinkedSubreport.json"));
+        }
+        else
+        {
+            doc = ReportDocument.Open(doc.InsertControl(new("", detail, "Subreport", "OrderView", new(0, 0, 9000, 900))
+                { Report = Read("ReportCustomer.rpt"), ReportName = "Orders.rpt" }));
+            doc = ReportDocument.Open(doc.SetObjectFormat(new(Target(doc,"OrderView"), [new("SuppressBlankSubreport", "true")])));
+            data = JsonSerializer.SerializeToElement(new { rows = new[] { new { } }, subreports = new { OrderView = Array.Empty<object>() } });
+        }
+        doc = ReportDocument.Open(doc.InsertControl(new("",footer,"Text","FooterMark",new(0,0,2400,260),"ENDMARK")));
+        async Task<double> Position(ReportDocument source, bool hide)
+        {
+            byte[] bytes = source.SetObjectFormat(new(section, [new("SuppressBlankSection", hide ? "true" : "false")]));
+            var result = await PrintedReport.RenderAsync(bytes, data);
+            Assert.Empty(result.Warnings);
+            using var pdf = PdfDocument.Open(result.Pdf);
+            var words = pdf.GetPages().SelectMany(p => p.GetWords()).ToArray();
+            if (linked)
+            {
+                foreach (string name in new[] { "LineOne", "LineTwo", "LineAlt" }) Assert.Contains(words, w => w.Text == name);
+                Assert.DoesNotContain(words, w => w.Text == "Orphan");
+            }
+            return Assert.Single(words, w => w.Text == "ENDMARK").BoundingBox.Bottom;
+        }
+        double before = await Position(doc, false);
+        double after = await Position(doc, true);
+        Assert.True(after - before > 20, $"The footer should move up when a blank section disappears ({before} -> {after}).");
+        var sibling = ReportDocument.Open(doc.InsertControl(new("",detail,"Text","Sibling",new(20,0,2400,260),"KEEP")));
+        Assert.Equal(await Position(sibling, false), await Position(sibling, true), 2);
     }
 
     // Native link fixtures have short older tails. Give each test placement two real
