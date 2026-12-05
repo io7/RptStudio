@@ -69,11 +69,19 @@ function Test-FormulaWorkshop([string]$template) {
     Invoke-EditorButton 'RptStudioFormulaWorkshop'
     Select-WorkshopItem 'RptStudioScriptList' '@SharedRead'
     Select-WorkshopItem 'RptStudioScriptSyntax' 'Basic'
-    Set-EditorValue 'RptStudioScriptText' (('WhilePrintingRecords','Shared acc As Number','Formula = acc + 1') -join [Environment]::NewLine)
+    Set-EditorValue 'RptStudioScriptText' (('WhilePrintingRecords','Shared acc As Number','Formula = acc + IIf(OnLastRecord, RecordNumber, 0)') -join [Environment]::NewLine)
     Invoke-EditorButton 'RptStudioScriptApply'
     Editor-Control 'RptStudioFormulaWorkshop' | Out-Null
+    $label = (Read-Report $shared).Sections.Objects | Where-Object Name -ceq 'SharedReadLbl'
+    (Editor-Control ('RptStudioCanvas' + $label.Id)).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    InvokeFormat 'RptStudioFormatCondition_Suppress'
+    (FormatControl 'RptStudioPropertyFormulaText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('WhilePrintingRecords; Shared NumberVar acc; acc >= 85')
+    InvokeFormat 'RptStudioPropertyFormulaOK'
+    Wait-For { -not (FindFormatControl 'RptStudioPropertyFormula') } 'close the shared Suppress formula' | Out-Null
+    InvokeFormat 'RptStudioFormatOK'
+    Wait-For { -not (FindFormatControl 'RptStudioFormatEditor') } 'save the shared formatting condition' | Out-Null
     $ide.ExecuteCommand('File.SaveSelectedItems')
-    Wait-For { (Read-Report $shared).Scripts | Where-Object { $_.Name -ceq 'SharedRead' -and $_.Syntax -ceq 'Basic' } } 'saved shared formula' | Out-Null
+    Wait-For { (Read-Report $shared).Scripts | Where-Object { $_.Name -ceq 'SharedRead' -and $_.Syntax -ceq 'Basic' -and $_.Text.Contains('IIf(OnLastRecord, RecordNumber, 0)') } } 'saved shared formula' | Out-Null
     Close-Report $shared
     Open-Report $shared -Designer
     Invoke-EditorButton 'RptStudioPrintPreview'
@@ -84,15 +92,16 @@ function Test-FormulaWorkshop([string]$template) {
     (Editor-Control 'RptStudioPrintTextSection').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
     $text = Wait-For {
         $value = (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
-        if ($value.Contains('88.00')) { $value }
+        if ($value.Contains('89.00')) { $value }
     } 'the updated parent total'
     foreach ($expected in '11 17.00 17.00','12 29.00 46.00','21 41.00 87.00') {
         if (!$text.Contains($expected)) { throw "Missing linked invoice $expected in the printed report." }
     }
+    if ($text.Contains('Grand total')) { throw 'The final shared value did not suppress the footer label.' }
     if ($text -match 'Filtered Workshop|900\.00|520\.00') { throw 'An excluded invoice contributed to the shared report.' }
     Assert-ExportedPages ([IO.Path]::ChangeExtension($shared,'.pdf')) @{1=$text}
     Invoke-EditorButton 'RptStudioPrintClose'
     Close-Report $shared
-    Write-Host 'Installed Visual Studio reopened a Basic parent formula and exported 17, 46 and 87 from its Crystal subreport, with 88 in the edited footer.'
+    Write-Host 'Installed Visual Studio reopened a Basic parent formula and exported 17, 46 and 87 from its Crystal subreport, with record 2 adding 2 in the edited footer.'
 
 }

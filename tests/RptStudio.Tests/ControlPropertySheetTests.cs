@@ -35,7 +35,8 @@ public class ControlPropertySheetTests
                     if (obj.OlapGrid != null)
                     {
                         Assert.Contains("Fiscal year", fields["ColumnLevels"].Value);
-                        Assert.All(fields.Values, f => Assert.Equal("readonly", f.Input));
+                        Assert.Equal("text", fields["ObjectName"].Input);
+                        Assert.All(fields.Values.Where(p => p.Key != "ObjectName"), f => Assert.Equal("readonly", f.Input));
                         Assert.Throws<ArgumentException>(() => doc.SetObjectFormat(new(target, [new("Left", "15")])));
                     }
                     if (obj.GridId != null) Assert.Equal("Pivot", fields["ParentGrid"].Value);
