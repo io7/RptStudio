@@ -150,13 +150,19 @@ async function testCanvas({page, history, palette, openFile, closeFile, saveFile
     inline = view.getByRole('textbox',{name:'Text of '+name,exact:true});
     assert.equal(await text.textContent(), closing);
     assert.ok(await clean(), 'The reopened report is dirty');
-    await text.click();
+    // The catalog heading overlaps the center of this new object at some Fit Width scales.
+    // Select it with the keyboard before dragging it with the pointer.
+    await text.press('Enter');
     await until(async()=>await view.locator('#properties h3').textContent()===name, 'The reopened text did not receive selection');
     assert.equal(await view.getByLabel('Label text').inputValue(), closing);
     if (!await view.getByLabel('Left in twips').isVisible()) await view.getByText('Position and size',{exact:true}).click();
     const before = Number(await view.getByLabel('Left in twips').inputValue());
     const top = await view.getByLabel('Top in twips').inputValue();
     await text.scrollIntoViewIfNeeded();
+    assert.ok(await text.evaluate(node => {
+      const rect = node.getBoundingClientRect();
+      return node.contains(document.elementFromPoint(rect.left + 4, rect.top + 3));
+    }), 'The selected text must receive the pointer where the drag begins');
     const box = await text.boundingBox();
     await page.mouse.move(box.x+4,box.y+3);
     await page.mouse.down();
