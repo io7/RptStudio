@@ -47,6 +47,24 @@ public sealed class PictureFormatEditorTests
     }
 
     [Fact]
+    public async Task PictureVisibilityCanCountPrintedImagesInASingleReport()
+    {
+        var doc = ReportDocument.Open(Read("ProductCatalog.rpt"));
+        var target = Target(doc.Layout, "image1");
+        var saved = doc.SetObjectFormat(new(target, [new("Suppress",
+            Formula:"WhilePrintingRecords; Shared NumberVar images; images := images + 1; images = 1", Syntax:"Crystal")]));
+        using var data = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "LinkedProducts.json")));
+        var print = await PrintedReport.RenderAsync(saved, data.RootElement);
+        Assert.Empty(print.Warnings);
+        var page = PrintedReport.ReadPage(print.Pdf, 1);
+        Assert.Contains("Fir Desk", page.Text);
+        Assert.Contains("Linen Chair", page.Text);
+        using var image = SKBitmap.Decode(page.Image);
+        Assert.DoesNotContain(new SKColor(213, 31, 69), image.Pixels);
+        Assert.Contains(new SKColor(7, 154, 115), image.Pixels);
+    }
+
+    [Fact]
     public async Task ProductPictureKeepsItsExactScaleAndPrintsOnlyTheVisibleRows()
     {
         var original = Read("ProductCatalog.rpt");

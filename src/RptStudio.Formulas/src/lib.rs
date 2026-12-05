@@ -1,4 +1,5 @@
 mod functions;
+mod record_layout;
 
 use rpt_formula::eval::{EvalContext, eval};
 use rpt_formula::refs::{is_aggregation_function, references_with_syntax};
@@ -36,17 +37,58 @@ struct Rule {
     current: Option<String>,
 }
 
+#[derive(Serialize)]
+struct AdjacentField {
+    name: String,
+    operation: String,
+}
+
+#[derive(Serialize)]
+struct GroupField {
+    name: String,
+    period: String,
+}
+
+#[derive(Default)]
+struct Bindings {
+    groups: Vec<GroupField>,
+    variables: Vec<Variable>,
+    adjacent: Vec<AdjacentField>,
+}
+
 #[derive(Deserialize)]
 struct PrintScript {
     name: String,
     formula: Formula,
     scope: usize,
+    property: Option<String>,
+    current: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SelectionText {
+    record: String,
+    group: String,
+}
+
+#[derive(Deserialize)]
+struct PrintPosition {
+    number: u32,
+    count: u32,
 }
 
 #[derive(Deserialize)]
 struct PrintEvent {
+    page: Option<PrintPosition>,
+    record: Option<PrintPosition>,
     script: usize,
+    instance: usize,
+    reuse: Option<usize>,
+    #[serde(rename = "earlierValues")]
+    earlier_values: Option<HashMap<String, usize>>,
     values: BTreeMap<String, Json>,
+    #[serde(default, rename = "usePlacedValue")]
+    use_placed_value: bool,
 }
 
 #[derive(Deserialize)]
@@ -55,9 +97,16 @@ struct Request {
     print_scripts: Vec<PrintScript>,
     #[serde(default, rename = "printFunctions")]
     print_functions: Vec<HashMap<String, Formula>>,
+    #[serde(default, rename = "printSelections")]
+    print_selections: Vec<SelectionText>,
+    selections: Option<SelectionText>,
     #[serde(default)]
     events: Vec<PrintEvent>,
     rows: Vec<BTreeMap<String, Json>>,
+    #[serde(default, rename = "groupSelection")]
+    group_selection: bool,
+    #[serde(rename = "recordPositions")]
+    record_positions: Option<Vec<PrintPosition>>,
     definitions: HashMap<String, Formula>,
     #[serde(default)]
     functions: HashMap<String, Formula>,
@@ -75,7 +124,12 @@ struct Request {
 }
 
 struct Row<'a> {
+    page: Option<&'a PrintPosition>,
+    record: Option<&'a PrintPosition>,
+    has_group_order: bool,
+    selections: Option<&'a SelectionText>,
     shared: Option<&'a RefCell<HashMap<String, Value>>>,
+    globals: Option<&'a RefCell<HashMap<String, Value>>>,
     values: HashMap<(RefKind, String), Value>,
     definitions: &'a HashMap<String, &'a Formula>,
     functions: &'a HashMap<String, Formula>,
@@ -88,38 +142,51 @@ struct Row<'a> {
 }
 
 impl Row<'_> {
-    fn check_scope(&self, scope: VarScope, name: &str) {
-        if scope != VarScope::Local {
+    fn variables(&self, scope: VarScope, name: &str) -> Option<&RefCell<HashMap<String, Value>>> {
+        let store = match scope {
+            VarScope::Local => return None,
+            VarScope::Shared => self.shared,
+            VarScope::Global => self.globals,
+        };
+        if store.is_none() {
             self.error.borrow_mut().get_or_insert_with(|| {
                 format!("{scope:?} variable '{name}' needs the report's evaluation order.")
             });
         }
+        store
     }
 }
 
 impl EvalContext for Row<'_> {
     fn var_get(&self, scope: VarScope, name: &str) -> Option<Value> {
-        if scope == VarScope::Shared
-            && let Some(store) = self.shared
-        {
-            return store.borrow().get(&name.to_lowercase()).cloned();
-        }
-        self.check_scope(scope, name);
-        None
+        self.variables(scope, name)?
+            .borrow()
+            .get(&name.to_lowercase())
+            .cloned()
     }
 
     fn var_set(&self, scope: VarScope, name: &str, value: Value) -> bool {
-        if scope == VarScope::Shared
-            && let Some(store) = self.shared
-        {
+        if let Some(store) = self.variables(scope, name) {
             store.borrow_mut().insert(name.to_lowercase(), value);
             return true;
         }
-        self.check_scope(scope, name);
         false
     }
 
     fn resolve(&self, kind: RefKind, name: &str) -> Option<Value> {
+        if name.starts_with("\u{1}groupname:") {
+            if !self.has_group_order {
+                *self.error.borrow_mut() =
+                    Some("GroupName needs the report's printed groups.".into());
+                return None;
+            }
+            return self.values.get(&(kind, name.to_lowercase())).cloned();
+        }
+        if name.starts_with('\u{1}') && self.record.is_none() {
+            *self.error.borrow_mut() =
+                Some("Previous and Next need the neighboring records in print preview.".into());
+            return None;
+        }
         let key = name.to_lowercase();
         if self.prefer_inputs
             && kind == RefKind::Formula
@@ -157,6 +224,45 @@ impl EvalContext for Row<'_> {
     }
 
     fn special(&self, name: &str) -> Option<Value> {
+        if let Some(selection) = self.selections {
+            match name {
+                "recordselection" => return Some(Value::Str(selection.record.clone())),
+                "groupselection" => return Some(Value::Str(selection.group.clone())),
+                _ => {}
+            }
+        }
+        if name == "groupnumber" {
+            if !self.has_group_order {
+                *self.error.borrow_mut() =
+                    Some("GroupNumber needs the printed group order.".into());
+                return None;
+            }
+            return self
+                .values
+                .get(&(RefKind::Field, "\u{1}groupnumber".into()))
+                .cloned();
+        }
+        if let Some(record) = self.record {
+            match name {
+                "recordnumber" => return Some(Value::Number(f64::from(record.number))),
+                "onfirstrecord" => return Some(Value::Bool(record.number == 1)),
+                "onlastrecord" => return Some(Value::Bool(record.number == record.count.max(1))),
+                _ => {}
+            }
+        }
+        if let Some(page) = self.page {
+            match name {
+                "pagenumber" => return Some(Value::Number(f64::from(page.number))),
+                "totalpagecount" => return Some(Value::Number(f64::from(page.count))),
+                "pagenofm" => {
+                    return Some(Value::Str(format!(
+                        "Page {} of {}",
+                        page.number, page.count
+                    )));
+                }
+                _ => {}
+            }
+        }
         if name.eq_ignore_ascii_case("currentdate") || name.eq_ignore_ascii_case("today") {
             return Some(self.report_date.clone());
         }
@@ -217,11 +323,44 @@ fn parse_script(
     (ast, diagnostics, scopes)
 }
 
+// EvaluateAfter names a scheduling dependency. Evaluating its argument here would run the
+// referenced formula again and could increment a print variable twice.
+fn order_directives(ast: &mut Node, print_order: bool) -> Result<(), String> {
+    match &mut ast.kind {
+        NodeKind::Seq(parts) => {
+            for part in parts {
+                order_directives(part, print_order)?;
+            }
+        }
+        NodeKind::Call { name, args } if name.eq_ignore_ascii_case("evaluateafter") => {
+            if !matches!(
+                args.as_slice(),
+                [Node {
+                    kind: NodeKind::Reference {
+                        kind: RefKind::Formula,
+                        ..
+                    },
+                    ..
+                }]
+            ) {
+                return Err("EvaluateAfter takes one formula field, for example EvaluateAfter({@SetVariable}).".into());
+            }
+            if !print_order {
+                return Err("EvaluateAfter needs the report's evaluation order.".into());
+            }
+            ast.kind = NodeKind::Empty;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 fn evaluate(formula: &Formula, row: &Row) -> Result<Value, String> {
     let ast = formula
         .parsed
         .get_or_init(|| {
-            let (ast, diagnostics, scopes) = parse_script(&formula.text, syntax(formula));
+            let (mut ast, diagnostics, scopes) = parse_script(&formula.text, syntax(formula));
+            order_directives(&mut ast, row.globals.is_some())?;
             diagnostics
                 .iter()
                 .find(|d| d.severity == Severity::Error)
@@ -272,10 +411,10 @@ fn print_result(value: Value) -> Result<Json, String> {
             d.year, d.month, d.day, t.hour, t.minute, t.second
         ),
         Value::Array(_) | Value::Bytes(_) | Value::Range { .. } => {
-            return Err("A placed shared formula must return a scalar value.".into());
+            return Err("A placed print formula must return a scalar value.".into());
         }
         Value::Number(n) | Value::Currency(n) if !n.is_finite() => {
-            return Err("The shared formula produced a non-finite number.".into());
+            return Err("The print formula produced a non-finite number.".into());
         }
         _ => return Ok(result(value)),
     };
@@ -465,17 +604,13 @@ fn check(
 ) -> Json {
     let syntax = syntax(formula);
     let custom = formula.function_name.as_deref();
-    let (ast, mut diagnostics, scopes) =
+    let (mut ast, mut diagnostics, scopes) =
         parse_script(if custom.is_some() { "" } else { &formula.text }, syntax);
-    let mut variables = Vec::new();
-    let compiled = functions::compile(
-        ast,
-        functions,
-        syntax,
-        custom,
-        Some(&mut variables),
-        &scopes,
-    );
+    let record_layout = record_layout::analyze(&ast, formula.basic, functions);
+    let mut bindings = Bindings::default();
+    let compiled = order_directives(&mut ast, true).and_then(|_| {
+        functions::compile(ast, functions, syntax, custom, Some(&mut bindings), &scopes)
+    });
     let count = custom
         .map(|name| functions::parameter_count(name, formula))
         .transpose();
@@ -509,11 +644,12 @@ fn check(
     let references: Vec<Json> = references_with_syntax(&formula.text, syntax)
         .into_iter()
         .map(|r| {
+            let after = r.enclosing_fn.as_deref().is_some_and(|name| name.eq_ignore_ascii_case("evaluateafter"));
             let summary = r
                 .enclosing_fn
                 .filter(|f| is_aggregation_function(f))
                 .map(|f| f.to_lowercase());
-            json!({"name": format!("{}{}", sigil(r.kind), r.name), "summary": summary})
+            json!({"name": format!("{}{}", sigil(r.kind), r.name), "summary": summary, "after": after})
         })
         .collect();
     let tokens: Vec<_> = tokenize(&formula.text, syntax)
@@ -539,7 +675,7 @@ fn check(
         .collect();
     identifiers.sort();
     identifiers.dedup();
-    json!({"error": function_error.or(error), "references": references, "identifiers": identifiers, "resultKind": result_kind.raw(), "parameterCount":count.ok().flatten(), "calls":calls, "variables":variables, "balance":balance})
+    json!({"error": function_error.or(error), "references": references, "identifiers": identifiers, "resultKind": result_kind.raw(), "parameterCount":count.ok().flatten(), "calls":calls, "variables":bindings.variables, "adjacent":bindings.adjacent, "groups":bindings.groups, "recordLayout":record_layout, "balance":balance})
 }
 
 fn preview(input: &[u8]) -> Result<Json, String> {
@@ -569,6 +705,7 @@ fn preview(input: &[u8]) -> Result<Json, String> {
         // The PDF renderer supplies only the events that actually printed, across all
         // linked subreport instances. A new request owns a new shared variable store.
         let shared = RefCell::new(HashMap::new());
+        let mut report_globals = HashMap::new();
         let libraries: Vec<HashMap<_, _>> = request
             .print_functions
             .into_iter()
@@ -579,15 +716,59 @@ fn preview(input: &[u8]) -> Result<Json, String> {
             })
             .collect();
         let mut results = Vec::with_capacity(request.events.len());
-        for event in request.events {
+        let mut placed_value: Option<Value> = None;
+        let needed: HashSet<usize> = request
+            .events
+            .iter()
+            .filter_map(|e| e.earlier_values.as_ref())
+            .flat_map(|m| m.values().copied())
+            .chain(request.events.iter().filter_map(|e| e.reuse))
+            .collect();
+        let mut printed_values = HashMap::<usize, Value>::new();
+        for (index, event) in request.events.into_iter().enumerate() {
             let script = request
                 .print_scripts
                 .get(event.script)
                 .ok_or("Unknown print formula.")?;
             let library = libraries.get(script.scope).ok_or("Unknown print scope.")?;
+            if let Some(earlier) = event.reuse {
+                let value = printed_values
+                    .get(&earlier)
+                    .ok_or("The before-reading formula has not run.")?;
+                placed_value = Some(value.clone());
+                results.push(print_result(value.clone())?);
+                continue;
+            }
+            let mut values = row_values(&event.values)?;
+            for (name, earlier) in event.earlier_values.into_iter().flatten() {
+                let value = printed_values
+                    .get(&earlier)
+                    .ok_or("A referenced print formula has not run.")?;
+                values.insert((RefKind::Formula, name.to_lowercase()), value.clone());
+            }
+            if event.use_placed_value {
+                let current = script
+                    .current
+                    .as_deref()
+                    .ok_or("No current field for this condition.")?;
+                let (kind, name) = split_reference(current);
+                let value = placed_value
+                    .as_ref()
+                    .ok_or("No printed field value for this condition.")?;
+                values.insert((kind, name.to_lowercase()), value.clone());
+            }
             let row = Row {
-                values: row_values(&event.values)?,
+                page: event.page.as_ref(),
+                record: event.record.as_ref(),
+                has_group_order: event.record.is_some(),
+                selections: request.print_selections.get(script.scope),
+                values,
                 shared: Some(&shared),
+                globals: Some(
+                    report_globals
+                        .entry((script.scope, event.instance))
+                        .or_default(),
+                ),
                 definitions: &definitions,
                 functions: library,
                 parameters: &parameters,
@@ -595,24 +776,49 @@ fn preview(input: &[u8]) -> Result<Json, String> {
                 prefer_inputs: true,
                 visiting: RefCell::default(),
                 error: RefCell::default(),
-                current: None,
+                current: script.current.as_deref(),
             };
             let answer = evaluate(&script.formula, &row);
-            let value = row
-                .error
-                .take()
-                .map_or(answer, Err)
-                .and_then(print_result)
-                .map_err(|e| format!("@{}: {e}", script.name))?;
-            results.push(value);
+            let result = match row.error.take().map_or(answer, Err) {
+                Ok(value) => {
+                    if script.property.is_none() {
+                        if needed.contains(&index) {
+                            printed_values.insert(index, value.clone());
+                        }
+                        placed_value = Some(value.clone());
+                    }
+                    print_result(value)
+                }
+                Err(error)
+                    if script.property.is_some()
+                        && error.eq_ignore_ascii_case("unsupported: defaultattribute") =>
+                {
+                    Ok(json!({"default": true}))
+                }
+                Err(error) => Err(error),
+            };
+            results.push(result.map_err(|e| format!("@{}: {e}", script.name))?);
         }
         return Ok(json!({"results": results}));
     }
     let mut results = Vec::with_capacity(request.rows.len());
-    for record in &request.rows {
+    if let Some(positions) = &request.record_positions
+        && positions.len() != request.rows.len()
+    {
+        return Err("Expected one print position per row.".into());
+    }
+    for (index, record) in request.rows.iter().enumerate() {
         let mut row = Row {
+            page: None,
+            record: request
+                .record_positions
+                .as_ref()
+                .map(|positions| &positions[index]),
+            has_group_order: request.group_selection,
+            selections: request.selections.as_ref(),
             values: row_values(record)?,
             shared: None,
+            globals: None,
             definitions: &definitions,
             functions: &functions,
             parameters: &parameters,
