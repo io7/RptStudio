@@ -26,7 +26,7 @@ internal static class NativeSubreport
         using var input = new MemoryStream(source, writable: false);
         using var document = RootStorage.Open(input);
         var embedded = parent.CreateStorage(FormattableString.Invariant($"Subdocument {slot}"));
-        document.CopyTo(embedded);
+        CopyStorage(document, embedded);
         embedded.CLSID = Guid.Empty;
         embedded.CreationTime = embedded.ModifiedTime = DateTime.FromFileTimeUtc(0);
         using (var design = embedded.OpenStream("Contents"))
@@ -34,7 +34,11 @@ internal static class NativeSubreport
             design.SetLength(0);
             design.Write(encodedDesign);
         }
+    }
 
+    internal static void CopyStorage(Storage document, Storage embedded)
+    {
+        document.CopyTo(embedded);
         // CopyTo preserves the streams but leaves new storage metadata at its defaults.
         // Restore it after all entries exist. OLE pictures use the storage class to identify their bitmap format.
         var pending = new Stack<(Storage From, Storage To)>();

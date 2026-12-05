@@ -17,7 +17,7 @@ internal sealed class PrintVariables
 {
     private sealed record Scope(string Stem, ReportDefinition Definition, ReportLayout Layout);
     private sealed record Formula(Scope Scope, string Name, ReportFormula Source, FormulaEngine.Check Check,
-        PrintConditionalFormats.ConditionalCell? Cell = null, PrintConditionalFormats.PrintCondition? Condition = null)
+        PrintConditionalFormats.ConditionalCell? Cell = null, PrintConditionalFormats.PrintCondition? Condition = null, PrintDrilldowns.TabField? Tab = null)
     {
         internal string[] Dependencies { get; set; } = [];
     }
@@ -53,13 +53,15 @@ internal sealed class PrintVariables
     private readonly List<Placement> placements = [];
     private readonly Dictionary<int, int[]> initializers = [];
     private readonly HashSet<(string Stem, string Name)> evaluatedFields = [];
+    private readonly HashSet<int> tabScripts = [];
+    private PrintDrilldowns? drilldowns;
     private int mainScope = -1;
     private ReadTimeFormulas? reading;
 
     internal bool Evaluates(string stem, string name) => evaluatedFields.Contains((stem, name.TrimStart('@').ToUpperInvariant()));
 
     internal static PrintVariables? Mark(ReportDefinition report, ReportLayout? layout, ref string main,
-        Dictionary<string, string>? children, PrintConditionalFormats.Plan? formats, List<string> warnings, ReadTimeFormulas? reading)
+        Dictionary<string, string>? children, PrintConditionalFormats.Plan? formats, List<string> warnings, ReadTimeFormulas? reading, PrintDrilldowns? drilldowns)
     {
         if (layout == null) return null;
         var candidates = new List<Formula>();
@@ -78,13 +80,14 @@ internal sealed class PrintVariables
                 (formula.Scope.Stem != "Report" || reading?.Columns.ContainsKey(r.Name) != true))
                 .Select(r => r.Name[1..]).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var ordered = candidates.Where(f => f.Dependencies.Length > 0 || BeforeRecords(f) ||
+            f.Tab != null && (f.Check.Variables.Count > 0 || UsesPage(f.Check)) ||
             f.Scope.Stem == "Report" && UsesPage(f.Check) && (f.Condition != null ||
                 f.Check.Identifiers.Any(id => id is "whileprintingrecords" or "for" or "while" or "do") ||
                 f.Check.Calls.Any(f.Scope.Layout.Functions.ContainsKey)) ||
             f.Scope.Stem == "Report" && f.Check.References.Any(r => r.After && reading?.Columns.ContainsKey(r.Name) == true)).ToArray();
         if (active.Count == 0 && ordered.Length == 0) return null;
 
-        var plan = new PrintVariables { reading = reading };
+        var plan = new PrintVariables { reading = reading, drilldowns = drilldowns };
         if (reading != null)
         {
             // The record pass ran before the renderer grouped or discarded rows. Replay its typed
@@ -149,6 +152,15 @@ internal sealed class PrintVariables
                 (hasOrder || MayUsePrintState(f.Value.Text))).ToArray();
             var checks = FormulaEngine.CheckFormulas(formulas.Select(f => f.Value).ToArray(), functions: scope.Layout.Functions);
             for (int i = 0; i < formulas.Length; i++) candidates.Add(new(scope, formulas[i].Key, formulas[i].Value, checks[i]));
+            if (scope.Stem == "Report" && drilldowns != null)
+            {
+                var tabs = drilldowns.TabFields.Where(t => scope.Layout.Formulas.TryGetValue(t.Field.TrimStart('@'), out var source) &&
+                    (hasOrder || MayUsePrintState(source.Text))).ToArray();
+                var sources = tabs.Select(t => scope.Layout.Formulas[t.Field.TrimStart('@')]).ToArray();
+                var tabChecks = FormulaEngine.CheckFormulas(sources, functions: scope.Layout.Functions);
+                for (int i = 0; i < tabs.Length; i++)
+                    candidates.Add(new(scope, tabs[i].Field.TrimStart('@'), sources[i], tabChecks[i], Tab: tabs[i]));
+            }
             foreach (var site in sites)
                 foreach (var rule in site.Rules)
                     candidates.Add(new(scope, site.Name + "." + rule.Property, rule.Source, rule.Check, site, rule));
@@ -176,7 +188,7 @@ internal sealed class PrintVariables
         foreach (var formula in formulas)
         {
             string name = formula.Name;
-            var matches = formula.Cell != null
+            var matches = formula.Tab is { } tab ? cells.Where(b => (string?)b.Attribute("Name") == tab.Cell) : formula.Cell != null
                 ? doc.Descendants(ns + formula.Cell.Element).Where(b => (string?)b.Attribute("Name") == formula.Cell.Name)
                 : ValueCells();
             if (matches.Take(2).ToArray() is not [var cell] || cell.Element(ns + "ToolTip") != null ||
@@ -204,7 +216,7 @@ internal sealed class PrintVariables
             var bindings = new Dictionary<string, Input>(StringComparer.OrdinalIgnoreCase);
             foreach (string parameter in earlyParameters)
                 bindings.Add(parameter, BindInput(sources[0].Scope, fields, ns, doc, parameter));
-            var ordered = sources.OrderBy(f => f.Condition != null).ToArray();
+            var ordered = sources.OrderBy(f => f.Tab != null).ThenBy(f => f.Condition != null).ToArray();
             var ids = new List<int>();
             foreach (var formula in ordered)
             {
@@ -225,6 +237,7 @@ internal sealed class PrintVariables
                 if (current != null && ordered[0].Condition != null) names = names.Append(current);
                 foreach (string name in names.Distinct(StringComparer.OrdinalIgnoreCase))
                     if (!bindings.ContainsKey(name)) bindings.Add(name, BindInput(formula.Scope, fields, ns, doc, name));
+                if (formula.Tab != null) tabScripts.Add(scripts.Count);
                 ids.Add(scripts.Count);
                 scripts.Add(new(formula.Name, formula.Source, scope, formula.Condition?.Property, current, earlier.Length == 0 ? null : earlier, before,
                     NeedsPage: formula.Scope.Stem == "Report" && UsesPage(formula.Check)));
@@ -233,7 +246,7 @@ internal sealed class PrintVariables
             int id = placements.Count;
             var first = ordered[0];
             bool childInstance = first.Scope.Stem != "Report" && (orderedScope || early.Length > 0 || ordered.Any(f => f.Check.Variables.Any(v => v.Scope == 1)));
-            int section = orderedScope ? first.Condition?.Section ?? first.Scope.Definition.Sections.FindIndex(s => s.Objects
+            int section = orderedScope ? first.Condition?.Section ?? first.Tab?.Section ?? first.Scope.Definition.Sections.FindIndex(s => s.Objects
                 .Any(obj => string.Equals(ValueSource(obj), "@" + first.Name.TrimStart('@'), StringComparison.OrdinalIgnoreCase))) : -1;
             var after = ordered.SelectMany(f => f.Dependencies.Where(name => f.Condition == null || first.Condition != null ||
                 !name.Equals(first.Name, StringComparison.OrdinalIgnoreCase))).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -425,9 +438,16 @@ internal sealed class PrintVariables
                 var format = new PrintedCellFormat(cell);
                 for (int i = 0; i < site.Scripts.Length; i++)
                 {
-                    var property = scripts[site.Scripts[i]].Property;
-                    if (property == null) format.Text = Format(results[start + i], (PageText)cell);
-                    else format.Set(property, results[start + i]);
+                    int id = site.Scripts[i];
+                    var script = scripts[id];
+                    if (script.Property != null) format.Set(script.Property, results[start + i]);
+                    else
+                    {
+                        var value = Format(results[start + i], (PageText)cell);
+                        if (!tabScripts.Contains(id)) format.Text = value;
+                        if (drilldowns?.UsesCaption(cell, script.Name) == true)
+                            changes.Add(() => drilldowns.CalculatedCaptions[cell] = value);
+                    }
                 }
                 changes.Add(format.Apply);
             }

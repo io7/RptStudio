@@ -46,8 +46,9 @@ public sealed partial class ReportDocument
             throw new ArgumentException("Select a control in this report.");
         var native = new ObjectFormatting(part, target.Index);
         var formats = native.Entries.Select(e => e.Property).ToList();
-        if (NativeSubreportFormat.Read(part, native.Control) is { } subreport &&
-            SubreportCaptionProperty(part, subreport) is { } caption) formats.Add(caption);
+        if (NativeSubreportFormat.Read(part, native.Control) is { } subreport)
+            foreach (var setting in CaptionSettings)
+                if (SubreportCaptionProperty(part, subreport, setting) is { } caption) formats.Add(caption);
         foreach (var section in layout.Sections)
             foreach (var obj in section.Objects)
                 if (obj.FormatIndex == target.Index) return DescribePlacement(layout, section, obj, formats, NativePictureFormat.Read(part, native.Control));

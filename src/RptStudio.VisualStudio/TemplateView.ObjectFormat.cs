@@ -93,7 +93,7 @@ internal sealed partial class TemplateView
     };
     private bool openingFormat;
 
-    private static readonly Lazy<ResourceDictionary> FormatStyles = new(() =>
+    internal static readonly Lazy<ResourceDictionary> FormatStyles = new(() =>
     {
         using var stream = typeof(TemplateView).Assembly.GetManifestResourceStream("RptStudio.FormatEditorTheme.xaml");
         return (ResourceDictionary)System.Windows.Markup.XamlReader.Load(stream);

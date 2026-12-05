@@ -254,9 +254,10 @@ class Report {
     return this.serial(async () => Buffer.concat([Buffer.from('RPS1'), Buffer.from(this.expected, 'hex'),
       await this.materialize(structuredClone(this.edits), token)]));
   }
-  print(rawJson, ranges = {}, sqlitePath, token, useSavedRows = false) {
+  print(rawJson, ranges = {}, sqlitePath, token, useSavedRows = false, capture) {
     return this.serial(async () => {
       const bytes = await this.materialize(structuredClone(this.edits), token);
+      capture?.(bytes);
       if (!sqlitePath && !useSavedRows && Object.keys(ranges).length === 0) return run('print-report', bytes, Buffer.from(rawJson, 'utf8'), token);
       const edits = JSON.stringify(ranges);
       if (Buffer.byteLength(edits) > 250*1024) throw new Error('Choose fewer range values.');

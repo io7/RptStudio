@@ -95,6 +95,10 @@ function Test-SubreportFormat([string]$template, [string]$placementName, [string
     (FormatControl 'RptStudioPropertyFormulaText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($source)
     InvokeFormat 'RptStudioPropertyFormulaOK'
     Wait-For { !(FindFormatControl 'RptStudioPropertyFormula') } 'accepted the on-demand caption' | Out-Null
+    InvokeFormat 'RptStudioFormatCondition_PreviewTabCaption'
+    (FormatControl 'RptStudioPropertyFormulaText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('"Customer orders"')
+    InvokeFormat 'RptStudioPropertyFormulaOK'
+    Wait-For { !(FindFormatControl 'RptStudioPropertyFormula') } 'accepted the tab caption' | Out-Null
     InvokeFormat 'RptStudioFormatOK'
     Wait-For { !(FindFormatControl 'RptStudioFormatEditor') -and !$ide.ActiveDocument.Saved } 'changed subreport caption' | Out-Null
     $ide.ExecuteCommand('File.SaveSelectedItems')
@@ -122,7 +126,18 @@ function Test-SubreportFormat([string]$template, [string]$placementName, [string
             $value.Contains('Dispatch 3') -and !$value.Contains('Beech Sports')) { $value }
     } 'on-demand caption in the main report'
     Assert-ExportedPages ([IO.Path]::ChangeExtension($file, '.pdf')) @{1=$text}
+    $link = Editor-Control 'RptStudioPrintLink0'
+    if ($link.Current.Name -cne 'Open subreport Customer orders') { throw 'The subreport link has the wrong tab caption.' }
+    $link.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $childText = Wait-For {
+        $value = (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+        if ((Editor-Control 'RptStudioPrintSave').Current.IsEnabled -and $value.Contains('Beech Sports')) { $value }
+    } 'linked child rows in the selected subreport tab'
+    Assert-ExportedPages (Join-Path $temp 'Customer orders.pdf') @{1=$childText}
+    Invoke-EditorButton 'RptStudioPrintCloseTab'
+    Wait-For { (Editor-Control 'RptStudioPrintSave').Current.IsEnabled -and
+        (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq $text } 'main report restored' | Out-Null
     Invoke-EditorButton 'RptStudioPrintClose'
     Close-Report $file
-    Write-Host 'Visual Studio reopened the Subreport settings and exported the saved Crystal caption formula.'
+    Write-Host 'Visual Studio reopened both subreport formulas, exported the main caption and linked child PDF, and returned to the main report.'
 }

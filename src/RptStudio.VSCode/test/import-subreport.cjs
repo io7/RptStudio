@@ -98,6 +98,10 @@ async function testImportSubreport({page,openFile,closeFile,saveFile,history}, w
   await editor.getByRole('button',{name:'Check',exact:true}).click();
   await editor.getByText('Formula checked.',{exact:true}).waitFor();
   await editor.getByRole('button',{name:'OK',exact:true}).click();
+  await format.getByRole('button',{name:'Add Subreport preview tab caption formula',exact:true}).click();
+  const tabFormula = view.getByRole('dialog',{name:'Subreport preview tab caption formula',exact:true});
+  await tabFormula.getByRole('textbox').fill('"Customer orders"');
+  await tabFormula.getByRole('button',{name:'OK',exact:true}).click();
   await format.getByRole('button',{name:'OK',exact:true}).click();
   await format.waitFor({state:'hidden'});
   await saveFile(file); await closeFile(file);
@@ -106,6 +110,20 @@ async function testImportSubreport({page,openFile,closeFile,saveFile,history}, w
   const reopenedPreview = view.getByRole('dialog',{name:'Print preview'});
   await until(async () => (await reopenedPreview.locator('.print-text pre').textContent()).includes('Dispatch 3'),
     'The reopened report did not show the saved Basic caption.');
+  await reopenedPreview.locator('.print-data > summary').click();
+  await reopenedPreview.getByLabel('JSON preview data').fill(JSON.stringify({rows:[{}],subreports:{Subreport1:[{CustomerID:5,CustomerName:'Beech Sports'}]}}));
+  await reopenedPreview.getByRole('button',{name:'Apply data',exact:true}).click();
+  const drill = reopenedPreview.getByRole('button',{name:'Open subreport Customer orders',exact:true});
+  await drill.click();
+  await until(async () => (await reopenedPreview.locator('.print-text pre').textContent()).includes('Beech Sports'),'The linked customer did not print in its tab');
+  const childTab = reopenedPreview.getByRole('tab',{name:'Customer orders',exact:true});
+  assert.equal(await childTab.getAttribute('aria-selected'),'true');
+  assert.equal(await reopenedPreview.getByLabel('JSON preview data').isVisible(),false);
+  await reopenedPreview.getByRole('tab',{name:'Main report',exact:true}).click();
+  await until(async () => (await reopenedPreview.locator('.print-text pre').textContent()).includes('Dispatch 3'),'Returning to the main tab lost its caption');
+  await childTab.click();
+  await reopenedPreview.getByRole('button',{name:'Close subreport',exact:true}).click();
+  await until(async () => await childTab.count() === 0 && (await reopenedPreview.locator('.print-text pre').textContent()).includes('Dispatch 3'),'Closing the subreport did not restore the main page');
   await reopenedPreview.getByRole('button',{name:'Return to design'}).press('Enter');
   await closeFile(file);
   assert.deepEqual(await fs.readFile(relocated),original);

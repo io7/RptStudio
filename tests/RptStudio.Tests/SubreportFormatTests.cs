@@ -188,6 +188,63 @@ public sealed class SubreportFormatTests
     }
 
     [Fact]
+    public async Task PreviewTabsOpenTheClickedPlacementWithItsParentLinksAndItsOwnCaption()
+    {
+        var doc = ReportDocument.Open(WithCaptionReferences(Read("LinkedSubreport.rpt"), [0, 0]));
+        foreach (string name in new[] { "ByName", "ByCity" })
+        {
+            bool byName = name == "ByName";
+            var target = Target(doc, name);
+            string formula = byName ? "\"Orders \" & {CReport_Models_Customer.CustomerName}" : "Formula = \"City \" & {CReport_Models_Customer.CustomerCity}";
+            doc = ReportDocument.Open(doc.SetObjectFormat(new(target, [new("OnDemand", "true"),
+                new("OnDemandCaption", Formula: "\"Open details\""), new("PreviewTabCaption", Formula: formula, Syntax: byName ? "Crystal" : "Basic")])));
+            Assert.Equal(formula, Property(doc, target, "PreviewTabCaption").Formula);
+        }
+        var template = doc.SaveDesign(new());
+        var data = JsonSerializer.Deserialize<JsonElement>(Read("LinkedSubreport.json"));
+        var parent = await PrintedReport.RenderAsync(template, data);
+        Assert.Empty(parent.Warnings);
+        Assert.DoesNotContain("LineOne", PrintedReport.ReadPage(parent.Pdf, 1).Text);
+        Assert.Equal(4, parent.Links.Count);
+        Assert.Equal(4, parent.Links.Select(l => (l.X,l.Y)).Distinct().Count());
+        foreach (var link in parent.Links)
+        {
+            Assert.Equal(1, link.Page);
+            Assert.InRange(link.X, 0, 1 - link.Width);
+            Assert.InRange(link.Y, 0, 1 - link.Height);
+            var child = await SubreportPreview.RenderAsync(template, data, [link.Target]);
+            var text = PrintedReport.ReadPage(child.Pdf, 1).Text;
+            Assert.Empty(child.Warnings);
+            Assert.Equal(link.Caption == "Orders ParentA", text.Contains("LineOne"));
+            Assert.Equal(link.Caption == "Orders ParentA", text.Contains("LineTwo"));
+            Assert.Equal(link.Caption == "City CityA", text.Contains("LineAlt"));
+            Assert.DoesNotContain("Orphan", text);
+        }
+        Assert.Equal(new[] { "City CityA", "City CityB", "Orders ParentA", "Orders ParentB" }, parent.Links.Select(l => l.Caption).Order().ToArray());
+        var first = Target(doc, "ByName");
+        var cleared = ReportDocument.Open(doc.SetObjectFormat(new(first, [new("PreviewTabCaption", Formula: "")])));
+        Assert.Null(Property(cleared, first, "PreviewTabCaption").Formula);
+        Assert.Equal("\"Open details\"", Property(cleared, first, "OnDemandCaption").Formula);
+        Assert.NotNull(Property(cleared, Target(cleared, "ByCity"), "PreviewTabCaption").Formula);
+    }
+
+    [Theory]
+    [InlineData("Crystal", "WhilePrintingRecords; NumberVar visits; visits := visits + 1; \"Visit \" & ToText(visits,0) & \" page \" & ToText(PageNumber,0)")]
+    [InlineData("Basic", "WhilePrintingRecords\nGlobal visits As Number\nvisits = visits + 1\nFormula = \"Visit \" & ToText(visits,0) & \" page \" & ToText(PageNumber,0)")]
+    public async Task PrintTimeTabScriptsKeepTheFrameCaptionAndIdentifyTheCurrentPage(string syntax, string expression)
+    {
+        var doc = ReportDocument.Open(WithCaptionReferences(Read("LinkedSubreport.rpt"), [0, 0]));
+        byte[] template = doc.SetObjectFormat(new(Target(doc, "ByName"), [new("OnDemand", "true"),
+            new("OnDemandCaption", Formula: "\"Open order\""), new("PreviewTabCaption", Formula: expression, Syntax: syntax)]));
+        var result = await PrintedReport.RenderAsync(template, JsonSerializer.Deserialize<JsonElement>(Read("LinkedSubreport.json")));
+        Assert.Empty(result.Warnings);
+        Assert.Equal(new[] { "Visit 1 page 1", "Visit 2 page 1" }, result.Links.OrderBy(l => l.Y).Select(l => l.Caption));
+        string printed = PrintedReport.ReadPage(result.Pdf, 1).Text;
+        Assert.Contains("Open order", printed);
+        Assert.DoesNotContain("Visit", printed);
+    }
+
+    [Fact]
     public void EditingAnExistingPublicCaptionDoesNotChangeTheFormulaOrTheSecondReference()
     {
         var original = ReportDocument.Open(Imported()).SetScript(new("", "Parcel caption", "Crystal", "String", "\"Old caption\""));

@@ -35,6 +35,7 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     internal string? StoredSubreportName { get; init; }
     internal bool CanRenameSubreport { get; init; }
     internal ReportFormula? OnDemandCaption { get; init; }
+    internal string? PreviewTabCaptionField { get; init; }
     internal NativeSubreportFormat? SubreportFormat { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<SubreportFieldLink>? SubreportLinks { get; init; }
@@ -243,7 +244,9 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 var format = control == null ? null : NativeSubreportFormat.Read(part, control);
                 var caption = format?.OnDemand == true ? format.Caption?.Resolve(part) : null;
                 display = display with { Text = reportName, StoredSubreportName = sub.ReportName, SubreportFormat = format,
-                    OnDemandCaption = caption == null ? null : new(caption.Text, caption.Basic), Detail = string.Join("\n", sub.Links.Select(p => p.Value + " → " + p.Key)) };
+                    OnDemandCaption = caption == null ? null : new(caption.Text, caption.Basic),
+                    PreviewTabCaptionField = format?.TabCaption?.Resolve(part) is { } tab ? "@" + tab.Name : null,
+                    Detail = string.Join("\n", sub.Links.Select(p => p.Value + " → " + p.Key)) };
                 if (sub.Report is not null && part.Children.TryGetValue(sub.SubdocumentIndex, out var child))
                 {
                     if (!children.ContainsKey(sub.SubdocumentIndex))

@@ -128,7 +128,7 @@ public sealed partial class ReportDocument
         }
         if (change.Target.Index < 0 || change.Target.Section != null || change.Target.Placement != null || change.Target.Declaration != null)
             throw new ArgumentException("This item is available for inspection only.");
-        if (change.Properties.Count > FormatProperties.Specs.Length + ObjectPropertySheet.EditableKeys.Count + 1 || change.Properties.Select(p => p.Key).Distinct().Count() != change.Properties.Count)
+        if (change.Properties.Count > FormatProperties.Specs.Length + ObjectPropertySheet.EditableKeys.Count + CaptionSettings.Length || change.Properties.Select(p => p.Key).Distinct().Count() != change.Properties.Count)
             throw new ArgumentException("Specify each format property once.");
         // Build the transaction entirely in memory. New declarations can shift the following records;
         // resolve the selected placement by its stable ordinal after each structural change.
@@ -136,9 +136,9 @@ public sealed partial class ReportDocument
         var current = objectEdits.Length == 0 ? this : ApplyPlacementProperties(change.Target, objectEdits);
         foreach (var edit in change.Properties.Where(p => !ObjectPropertySheet.EditableKeys.Contains(p.Key)))
         {
-            if (edit.Key == "OnDemandCaption")
+            if (Array.Find(CaptionSettings, s => s.Key == edit.Key) is { } setting)
             {
-                current = current.ChangeSubreportCaption(change.Target, edit);
+                current = current.ChangeSubreportCaption(change.Target, edit, setting);
                 continue;
             }
             if (edit.Value != null) current = current.ChangeFormat(change.Target, edit, formula: false);

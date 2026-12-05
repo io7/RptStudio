@@ -71,8 +71,13 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
         EngineClient.CheckFormatAsync(Working, id, formula);
 
     private async Task<PrintSnapshot> PrintAsync(string json, Dictionary<string, PrintInterval[]> ranges, string? sqlitePath, bool useSavedRows,
-        System.Threading.CancellationToken token) =>
-        await EngineClient.PrintAsync(await PreviewBytesAsync().ConfigureAwait(false), json, ranges, sqlitePath, useSavedRows, token).ConfigureAwait(false);
+        System.Threading.CancellationToken token)
+    {
+        var bytes = await PreviewBytesAsync().ConfigureAwait(false);
+        var result = await EngineClient.PrintAsync(bytes, json, ranges, sqlitePath, useSavedRows, token).ConfigureAwait(false);
+        result.Source = bytes;
+        return result;
+    }
 
     private bool QueryEdit()
     {

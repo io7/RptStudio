@@ -23,27 +23,29 @@ internal static class ModelPrinter
         try
         {
             var date = reportDate ?? DateOnly.FromDateTime(DateTime.Today);
-            var (loaded, drawings, variables) = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames, formats, date, layout, reading);
+            var (loaded, drawings, variables, drilldowns) = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames, formats, date, layout, reading);
             using var result = loaded;
             using var lineLimits = formats?.HasLineLimits == true ? new PrintLineLimits(result) : null;
             using var output = new MemoryStreamGen();
-            if (drawings is null && variables is null)
+            IReadOnlyList<SubreportLink> links = [];
+            if (drawings is null && variables is null && drilldowns is null)
                 await result.RunRender(output, OutputPresentationType.PDF);
             else
             {
                 using var pages = await result.BuildPages();
                 drawings?.ExtendOnSamePage(pages);
                 variables?.Apply(pages, date, warnings);
+                links = drilldowns?.Read(pages) ?? [];
                 await result.RunRenderPdf(output, pages);
             }
             var pdf = (MemoryStream)output.GetStream();
             if (pdf.Length > PrintedReport.MaxPdfSize) throw new InvalidDataException("The printed PDF exceeds 32 MiB. Choose fewer preview rows.");
-            return new(pdf.ToArray(), warnings);
+            return new(pdf.ToArray(), warnings) { Links = links };
         }
         finally { directory.Delete(recursive: true); }
     }
 
-    private static async Task<(Report, GroupDrawingPrint?, PrintVariables?)> LoadAsync(ReportDefinition report, RuntimeOverrides overrides, string tempDir,
+    private static async Task<(Report, GroupDrawingPrint?, PrintVariables?, PrintDrilldowns?)> LoadAsync(ReportDefinition report, RuntimeOverrides overrides, string tempDir,
         List<string> warnings, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats, DateOnly reportDate, ReportLayout? layout, ReadTimeFormulas? reading)
     {
         warnings.AddRange(RenderPrep.ApplyBakeTimeOverrides(report, overrides));
@@ -99,9 +101,10 @@ internal static class ModelPrinter
         var printRdl = mainRdl;
         var printSubreports = subreportRdls.Count > 0 ? new Dictionary<string, string>(subreportRdls, StringComparer.Ordinal) : null;
         formats?.RewriteRdl(ref printRdl, printSubreports);
+        var drilldowns = PrintDrilldowns.Mark(printModel, layout, ref printRdl);
         var drawings = GroupDrawingPrint.Mark(printModel, ref printRdl, printSubreports);
 
-        var variables = PrintVariables.Mark(printModel, layout, ref printRdl, printSubreports, formats, warnings, reading);
+        var variables = PrintVariables.Mark(printModel, layout, ref printRdl, printSubreports, formats, warnings, reading, drilldowns);
 
         foreach (var (stem, name) in unresolvedBalances)
             if (variables?.Evaluates(stem, name) != true)
@@ -145,7 +148,7 @@ internal static class ModelPrinter
         }
 
         await engineReport.RunGetData(parms ?? new System.Collections.Hashtable());
-        return (engineReport, drawings, variables);
+        return (engineReport, drawings, variables, drilldowns);
     }
 
     // The one row a subreport's sentinel dataset gets (see RdlConverter.RowSentinel).

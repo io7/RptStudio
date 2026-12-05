@@ -11,6 +11,7 @@ namespace RptStudio.Printing;
 
 public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
 {
+    public IReadOnlyList<SubreportLink> Links { get; init; } = [];
     public string TableGuide { get; init; } = "";
     public IReadOnlyList<RangePrompt> Ranges { get; init; } = [];
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
@@ -34,7 +35,7 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
     public const int MaxPdfSize = 32 * 1024 * 1024;
 
     public static async Task<PrintedReport> RenderAsync(byte[] template, JsonElement data, JsonElement rangeEdits = default, string? sqlitePath = null,
-        bool useSavedRows = false)
+        bool useSavedRows = false, bool applySavedSelection = false)
     {
         using var input = new MemoryStream(template, writable: false);
         var parsed = RptParser.Parse(input);
@@ -44,7 +45,7 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         if (layout.HasOlapGrid)
             throw new InvalidDataException("This report contains an OLAP grid. Printing its cube values is not yet supported.");
         if (useSavedRows && sqlitePath != null) throw new ArgumentException("Choose one preview data source.");
-        var scripts = PrintScripts.Configure(parsed.Report, layout, useSavedRows);
+        var scripts = PrintScripts.Configure(parsed.Report, layout, useSavedRows || applySavedSelection);
         var pictures = DatabasePictures.Sources(parsed.Report, layout);
         SavedSubreportCounts? childCounts = null;
         using var refreshed = useSavedRows ? SavedPreviewData.Read(template, parsed.Report, layout, data, out childCounts)
