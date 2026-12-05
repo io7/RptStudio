@@ -139,21 +139,29 @@ dialog th, dialog td { border: 1px solid #bbc6d6; padding: .3rem .65rem; }
 .archive-fields summary { cursor: pointer; }
 .archive-fields pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 4px 0 10px 14px; }
 
-#script-dialog { width: min(48rem, calc(100vw - 2rem)); max-height: calc(100dvh - 2rem); overflow: auto;
-  color: var(--vscode-foreground, var(--ink)); background: var(--vscode-editor-background, white);
-  border: 1px solid var(--vscode-panel-border, var(--border)); border-radius: 6px; padding: clamp(1rem, 3vw, 1.7rem); }
+#script-dialog { box-sizing: border-box; width: min(54rem, calc(100vw - 20px)); max-height: calc(100dvh - 20px); overflow: hidden;
+  color: var(--vscode-editorWidget-foreground, var(--vscode-foreground, var(--ink))); background: var(--vscode-editorWidget-background, #fff);
+  border: 1px solid var(--vscode-widget-border, var(--border)); border-radius: 6px; padding: 0; }
 #script-dialog::backdrop { background: rgb(16 24 40 / 45%); }
-#script-form { display: grid; gap: .85rem; }
-#script-form h2 { margin: 0; font-size: 1.2rem; }
-#script-form label { display: grid; gap: .25rem; min-width: 0; }
+#script-form { display: flex; flex-direction: column; max-height: calc(100dvh - 22px); }
+#script-form header, #script-form footer { padding: .75rem 1rem; flex-shrink: 0; }
+#script-form h2 { margin: 0; font-size: 1.2rem; color: inherit; }
+.script-body { min-height: 0; overflow: auto; display: grid; gap: .7rem; padding: 0 1rem .8rem; }
+#script-form label { display: grid; gap: .25rem; min-width: 0; color: inherit; }
 #script-form select, #script-form input, #script-form textarea { width: 100%; color: var(--vscode-input-foreground, var(--ink));
-  background: var(--vscode-input-background,white); border: 1px solid var(--vscode-input-border,var(--border)); border-radius: 3px; padding: .4rem; }
-#script-text { min-height: 7rem; max-height: 52vh; width: 100%; resize: vertical; font: .95rem/1.45 var(--vscode-editor-font-family, Consolas, monospace); }
-.script-settings { display: grid; grid-template-columns: minmax(10rem, 1fr) auto auto; gap: .65rem; }
+  background: var(--vscode-input-background,white); border: 1px solid var(--vscode-input-border,var(--border)); border-radius: 3px; padding: .35rem; }
+#script-text { height: clamp(6rem, 23vh, 12rem); min-height: 5rem; max-height: 52vh; resize: vertical; font: .94rem/1.4 var(--vscode-editor-font-family, Consolas, monospace); }
+.script-settings { display: grid; grid-template-columns: minmax(8rem, 1.5fr) minmax(7rem, 1fr) auto auto; gap: .5rem .7rem; }
+#script-form footer { border-top: 1px solid var(--vscode-widget-border, var(--border)); }
 .script-actions { display: flex; flex-wrap: wrap; gap: .5rem; justify-content: end; }
 #script-check { margin-right: auto; }
+#script-status { display: block; padding-bottom: .35rem; overflow-wrap: anywhere; max-height: 12vh; overflow: auto; }
 #script-status:empty { display: none; }
-@media (max-width: 580px) { .script-settings { grid-template-columns: 1fr 1fr; } .script-settings label:first-child { grid-column: 1/-1; } }
+#script-dialog button:not(.primary) { background: var(--vscode-button-secondaryBackground, #f5f6f8); color: var(--vscode-button-secondaryForeground, #253352);
+  border: 1px solid var(--vscode-button-border, var(--vscode-widget-border, var(--border))); }
+#script-dialog .primary { background: var(--vscode-button-background, var(--accent)); color: var(--vscode-button-foreground, #fff); }
+#script-dialog :focus-visible { outline: 2px solid var(--vscode-focusBorder, #375da8); outline-offset: 1px; }
+@media (max-width: 680px) { .script-settings { grid-template-columns: 1fr 1fr; } }
 
 .format-dialog {
   --dialog-bg: var(--vscode-editorWidget-background, #fff);
@@ -210,6 +218,37 @@ dialog th, dialog td { border: 1px solid #bbc6d6; padding: .3rem .65rem; }
 .format-status { margin: 0 auto 0 0; flex: 1 1 110px; overflow-wrap: anywhere; color: inherit; }
 .format-dialog :focus-visible { outline: 2px solid var(--dialog-accent); outline-offset: 1px; }
 .formula-body { overflow: auto; padding: 0 20px 16px; }
+.format-dialog.formula-dialog { width: min(48rem, calc(100vw - 24px)); }
+.formula-components { display: grid; grid-template-columns: 1.2fr 1fr .85fr; gap: 10px; }
+.formula-components section { min-width: 0; }
+.component-pane-picker { display: none; }
+.formula-component-actions { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+.formula-component-actions span { color: var(--vscode-descriptionForeground, #526174); font-size: .88em; }
+.formula-component-actions button { padding: .15em .65em; min-height: 24px; }
+.formula-component-actions button:disabled { opacity: .65; }
+.formula-components h3 { font: inherit; font-weight: 600; margin: 0 0 4px; }
+.formula-tree { height: clamp(5rem, 17vh, 9rem); overflow: auto; overscroll-behavior: contain; padding: 2px;
+  border: 1px solid var(--vscode-input-border, var(--dialog-edge, var(--border))); border-radius: 3px;
+  background: var(--vscode-editor-background, #fff); color: var(--vscode-editor-foreground, var(--ink)); }
+.formula-tree [role=treeitem] { outline: none; }
+.formula-tree [role=treeitem] > span { display: block; padding: 1px 5px; line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; user-select: none; cursor: default; }
+.formula-tree [aria-expanded] > span::before { content: "▸"; display: inline-block; width: 1em; }
+.formula-tree [aria-expanded=true] > span::before { content: "▾"; }
+.formula-tree [role=group] { padding-inline-start: 1.2em; }
+.formula-tree [hidden] { display: none; }
+.formula-tree .formula-empty { display: block; padding: .3em; font-size: .9em; }
+.formula-tree [role=treeitem][aria-selected=true] > span { background: var(--vscode-list-inactiveSelectionBackground, #e5eafa); color: var(--vscode-list-inactiveSelectionForeground, #182a46); }
+.formula-tree [role=treeitem]:focus { outline: none; }
+.formula-tree [role=treeitem]:focus > span { background: var(--vscode-list-activeSelectionBackground, #28528d); color: var(--vscode-list-activeSelectionForeground, #fff);
+  outline: 1px solid var(--vscode-focusBorder, #5175a8); outline-offset: -1px; }
+.formula-body .formula-components { margin: 6px 0 10px; }
+@media (max-width: 580px) {
+  .formula-components { grid-template-columns: minmax(0, 1fr); gap: 5px; }
+  .component-pane-picker { display: flex; flex-wrap: wrap; gap: 4px; }
+  .component-pane-picker button { padding: 3px 7px; font: inherit; }
+  .component-pane-picker [aria-pressed=true] { box-shadow: inset 0 -2px var(--vscode-focusBorder, #375da8); font-weight: 600; }
+  .formula-components section:not([data-active]), .formula-components section h3 { display: none; }
+}
 .formula-body label { display: flex; align-items: center; gap: 8px; }
 .formula-body select { max-width: 12rem; }
 .formula-body .format-hint { margin: 10px 0 6px; }

@@ -1,4 +1,5 @@
 import {showFormatEditor} from "./format-editor.js";
+import {createFormulaComponents} from "./formula-components.js";
 const editorHost = globalThis.rptStudioHost;
 const byId = id => document.getElementById(id);
 const element = (tag, text, className) => {
@@ -194,7 +195,7 @@ async function openFormat(obj, opener, chartExpert = false) {
           objectList.find(o => o.formatIndex === target.index);
         select(target.group ? layout.groups.find(g => g.id === target.group) : placement);
       }
-    }, restoreFocus, preview, target.placement == null ? target.section : undefined, chartExpert);
+    }, restoreFocus, preview, target.placement == null ? target.section : undefined, chartExpert, docs.get("").formulaVocabulary, layout.formulaReferences);
   } catch (error) { notify(error.message,true); }
 }
 
@@ -245,6 +246,8 @@ function openWorkshop() {
   const status = byId("script-status"), scope = byId("scope").value, revision = docs.get("").revision;
   const scripts = new Map((layout.scripts ?? []).map(s => [String(s.ordinal), s]));
   const drafts = new Map();
+  const components = createFormulaComponents(source, docs.get("").formulaVocabulary, layout.formulaReferences);
+  byId("script-components").replaceChildren(components.panel);
   let active, submitting = false;
   list.replaceChildren();
   if (layout.canCreateScript) {
@@ -258,6 +261,10 @@ function openWorkshop() {
   function values() {
     return {name:name.value, syntax:syntax.value, resultType:type.value, text:source.value};
   }
+  function refreshComponents() {
+    const script = scripts.get(active);
+    components.update(syntax.value, script?.kind ?? (active === "function" ? "Custom function" : "Formula field"), name.value);
+  }
   function selectScript() {
     if (active != null) drafts.set(active, values());
     active = list.value;
@@ -270,7 +277,9 @@ function openWorkshop() {
     type.disabled = active === "function" || !!script && script.kind !== "Formula field";
     source.value = draft?.text ?? (active === "function" ? "Function (NumberVar value)\nvalue" : "");
     status.textContent = "";
+    refreshComponents();
   }
+  syntax.onchange = refreshComponents;
   async function submit(commit) {
     if (submitting || !form.reportValidity()) return;
     const script = {scope, ...values()};

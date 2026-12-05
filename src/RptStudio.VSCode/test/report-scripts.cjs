@@ -5,6 +5,12 @@ const {run} = require('../engine');
 const {until} = require('./desktop.cjs');
 const {exportPdf} = require('./printing.cjs');
 
+async function componentTree(dialog, name) {
+  const picker = dialog.getByRole('group', {name:'Formula components',exact:true});
+  if (await picker.isVisible()) await picker.getByRole('button', {name,exact:true}).click();
+  return dialog.getByRole('tree', {name,exact:true});
+}
+
 async function testScripts(session, workspace) {
   const {page, openFile, closeFile, saveFile, history} = session;
   const file = path.join(workspace, 'Workshop report.rpt');
@@ -14,6 +20,7 @@ async function testScripts(session, workspace) {
   await workshop();
   const functions = view.getByRole('dialog', {name:'Formula Workshop'});
   await functions.getByLabel('Script', {exact:true}).selectOption('function');
+  assert.equal(await (await componentTree(functions,'Report Fields')).getByRole('treeitem').count(), 0);
   await functions.getByLabel('Name', {exact:true}).fill('ReviewLabel');
   await functions.getByLabel('Formula', {exact:true}).fill('Function (StringVar value)\n"Workshop " & value');
   await functions.getByRole('button', {name:'Apply to report'}).press('Enter');
@@ -27,7 +34,14 @@ async function testScripts(session, workspace) {
   await source.fill('Formula = (');
   await dialog.getByRole('button', {name:'Check formula'}).press('Enter');
   await until(async () => (await dialog.locator('output').textContent()).includes('Line 1'), 'Missing source diagnostic');
-  await source.fill('Formula = ReviewLabel("approved")');
+  const functionTree = await componentTree(dialog,'Functions');
+  await functionTree.getByRole('treeitem', {name:'Custom functions', exact:true}).press('ArrowRight');
+  await source.fill('Formula = placeholder');
+  await source.press('Control+Shift+ArrowLeft');
+  await functionTree.getByRole('treeitem', {name:'ReviewLabel',exact:true}).dblclick();
+  assert.equal(await source.inputValue(), 'Formula = ReviewLabel()');
+  await page.keyboard.insertText('"approved"');
+  assert.equal(await source.inputValue(), 'Formula = ReviewLabel("approved")');
   await dialog.getByRole('button', {name:'Check formula'}).press('Enter');
   await until(async () => (await dialog.locator('output').textContent()) === 'Formula checked.', 'Valid script was not checked');
   await dialog.getByRole('button', {name:'Apply to report'}).press('Enter');
@@ -45,7 +59,17 @@ async function testScripts(session, workspace) {
   source = dialog.getByLabel('Formula', {exact:true});
   await dialog.getByLabel('Script', {exact:true}).selectOption({label:'@BasicHello'});
   await dialog.getByLabel('Syntax', {exact:true}).selectOption('Crystal');
-  await source.fill('{@WorkshopCredit} & " " & ToText(Date(2024, 2, 29), "yyyy-MM-dd")');
+  await source.fill('');
+  const fields = await componentTree(dialog,'Report Fields');
+  await fields.getByRole('treeitem', {name:'Formula fields',exact:true}).press('ArrowRight');
+  assert.equal(await fields.getByRole('treeitem', {name:'@BasicHello',exact:true}).count(), 0);
+  await fields.getByRole('treeitem', {name:'@WorkshopCredit',exact:true}).press('Enter');
+  const operators = await componentTree(dialog,'Operators');
+  await operators.getByRole('treeitem', {name:'Strings',exact:true}).click();
+  await operators.getByRole('treeitem', {name:'&',exact:true}).click();
+  await dialog.getByRole('button', {name:'Insert',exact:true}).click();
+  assert.equal(await source.inputValue(), '{@WorkshopCredit} & ');
+  await page.keyboard.insertText('" " & ToText(Date(2024, 2, 29), "yyyy-MM-dd")');
   await dialog.getByRole('button', {name:'Apply to report'}).press('Enter');
   await dialog.waitFor({state:'hidden'});
   await saveFile(file);
@@ -85,7 +109,13 @@ async function testSharedInvoices({page, openFile, closeFile, saveFile}, workspa
   const format = view.getByRole('dialog', {name:'Format Editor', exact:true});
   await format.getByRole('button', {name:'Add Suppress formula'}).press('Enter');
   const condition = view.getByRole('dialog', {name:'Suppress formula'});
-  await condition.getByRole('textbox').fill('WhilePrintingRecords; Shared NumberVar acc; acc >= 85 And Not PreviousIsNull({customer.customer_id})');
+  const source = condition.getByRole('textbox');
+  await source.fill('WhilePrintingRecords; Shared NumberVar acc; acc >= 85 And Not PreviousIsNull()');
+  await source.press('End'); await source.press('ArrowLeft');
+  const database = await componentTree(condition,'Report Fields');
+  await database.getByRole('treeitem', {name:'customer',exact:true}).press('ArrowRight');
+  await database.getByRole('treeitem', {name:'customer_id',exact:true}).press('Enter');
+  assert.equal(await source.inputValue(), 'WhilePrintingRecords; Shared NumberVar acc; acc >= 85 And Not PreviousIsNull({customer.customer_id})');
   await condition.getByRole('button', {name:'OK', exact:true}).press('Enter');
   await condition.waitFor({state:'hidden'});
   await format.getByRole('button', {name:'OK', exact:true}).press('Enter');

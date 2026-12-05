@@ -109,6 +109,33 @@ public sealed class ReportScriptTests
     }
 
     [Fact]
+    public void WorkshopComponentsComeFromTheActiveReportAndInsertUsableSource()
+    {
+        var doc = ReportDocument.Open(Sample("EmbeddedGroupDrawings.rpt"));
+        string childId = Assert.Single(doc.Layout.Subreports).Id;
+        doc = ReportDocument.Open(doc.SetScript(new(childId, "Child label", "Basic", "String", "Formula = \"Child\"")));
+        doc = ReportDocument.Open(doc.SetScript(new("", "Triple", "Crystal", "Auto", "Function (NumberVar n) n * 3") { Kind = "Custom function" }));
+        var child = Assert.Single(doc.Layout.Subreports).Layout;
+        Assert.NotNull(doc.Layout.FormulaVocabulary);
+        Assert.Null(child.FormulaVocabulary);
+        Assert.DoesNotContain(doc.Layout.FormulaReferences.SelectMany(g => g.Items), i => i.Insert == "{@Child label}");
+        Assert.Contains(child.FormulaReferences.SelectMany(g => g.Items), i => i.Insert == "{@Child label}");
+        Assert.DoesNotContain(child.FormulaReferences.SelectMany(g => g.Items), i => i.Insert == "Triple()");
+        Assert.Contains(doc.Layout.FormulaReferences.SelectMany(g => g.Items), i => i.Insert == "Triple()");
+        var groupDoc = ReportDocument.Open(ReportDocument.Open(Sample("BasicSyntax.rpt")).InsertGroup(new("", "customer.tier", "Ascending")));
+        var groups = groupDoc.Layout.FormulaReferences;
+        var reference = Assert.Single(groups, g => g.Name == "Group names").Items.Single();
+        Assert.Equal("GroupName({customer.tier})", reference.Insert);
+        Assert.Contains(Assert.Single(groups, g => g.Name == "customer").Items, i => i.Insert == "{customer.name}");
+        var field = groupDoc.Layout.Scripts.Single(s => s.Name == "BasicHello");
+        foreach (var (syntax, source) in new[] { ("Basic", "Formula = " + reference.Insert), ("Crystal", reference.Insert) })
+            groupDoc.CheckScript(Edit(field, source) with { Syntax = syntax });
+        var vocabulary = doc.Layout.FormulaVocabulary!;
+        Assert.Contains(vocabulary, g => g.Syntax == "Basic" && g.Items.Any(i => i.Insert == "PreviousValue()"));
+        Assert.Contains(vocabulary, g => g.Syntax == "Crystal" && g.Items.Any(i => i.Insert == "Previous()"));
+    }
+
+    [Fact]
     public void InvalidDraftsDoNotAlterBytesAndEmbeddedScopesKeepIndependentFields()
     {
         var original = Sample("EmbeddedGroupDrawings.rpt");

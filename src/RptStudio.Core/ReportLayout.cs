@@ -103,6 +103,9 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
     public IReadOnlyList<string> GroupSumFields { get; init; } = [];
     public IReadOnlyList<SummarySource> SummarySources { get; init; } = [];
     public IReadOnlyList<GroupSummaryFunction> SummaryFunctions { get; init; } = [];
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<FormulaComponentGroup>? FormulaVocabulary => Revision == null ? null : FormulaComponents.Vocabulary;
+    public IReadOnlyList<FormulaComponentGroup> FormulaReferences => FormulaComponents.ForReport(this);
     public bool CanCreateScript { get; init; }
     public IReadOnlyList<LayoutScript> Scripts { get; init; } = [];
     public IReadOnlyList<ReportFieldChoice> ReportFields { get; init; } = [];

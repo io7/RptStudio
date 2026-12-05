@@ -406,7 +406,7 @@ internal sealed partial class TemplateView
 
     private void OpenFormatFormula(Window owner, TemplateFormatTarget target, TemplateProperty property, TemplatePropertyEdit draft)
     {
-        var window = FormatWindow(owner, property.Label + " formula", "RptStudioPropertyFormula", 510, 335);
+        var window = FormatWindow(owner, property.Label + " formula", "RptStudioPropertyFormula", 680, 490);
         var panel = new DockPanel { Margin = new Thickness(14) };
         var top = new StackPanel();
         var language = new ComboBox { ItemsSource = new[] { "Crystal", "Basic" }, SelectedItem = draft.Syntax ?? property.Syntax ?? "Crystal", MinWidth = 110 };
@@ -441,6 +441,11 @@ internal sealed partial class TemplateView
         AutomationProperties.SetName(source, property.Label + " formula"); AutomationProperties.SetAutomationId(source, "RptStudioPropertyFormulaText");
         AutomationProperties.SetAutomationId(language, "RptStudioPropertyFormulaSyntax");
         AutomationProperties.SetAutomationId(message, "RptStudioPropertyFormulaStatus");
+        var components = AddFormulaComponents(top, source, current);
+        void RefreshComponents() => components(language.SelectedItem as string ?? "Crystal", "Formatting", null);
+        RefreshComponents();
+        language.SelectionChanged += (_, _) => { RefreshComponents(); message.Text = ""; };
+        source.TextChanged += (_, _) => message.Text = "";
         panel.Children.Add(source); window.Content = panel;
         bool working = false;
         window.Closing += (_, e) => { if (working) e.Cancel = true; };

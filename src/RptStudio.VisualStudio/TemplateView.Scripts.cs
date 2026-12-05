@@ -53,6 +53,7 @@ internal sealed partial class TemplateView
         var source = new TextBox { AcceptsReturn = true, AcceptsTab = false, FontFamily = new FontFamily("Consolas"),
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
             Padding = new Thickness(7), MaxLength = 65534, MinHeight = 64 };
+        var components = AddFormulaComponents(fields, source, report);
         var caption = new Label { Content = "_Formula", Target = source };
         UseDesignerTextColor(caption);
         fields.Children.Add(caption);
@@ -75,7 +76,9 @@ internal sealed partial class TemplateView
         }
         name.TextChanged += (_, _) => Dirty();
         source.TextChanged += (_, _) => Dirty();
-        language.SelectionChanged += (_, _) => Dirty();
+        void RefreshComponents() => components(language.SelectedItem as string ?? "Crystal",
+            selectedScript?.Kind ?? (Equals(scripts.SelectedItem, "New custom function") ? "Custom function" : "Formula field"), name.Text);
+        language.SelectionChanged += (_, _) => { Dirty(); if (!loading) RefreshComponents(); };
         result.SelectionChanged += (_, _) => Dirty();
         scripts.SelectionChanged += (_, _) =>
         {
@@ -96,7 +99,7 @@ internal sealed partial class TemplateView
             language.IsEnabled = !selection;
             result.IsEnabled = !Equals(scripts.SelectedItem, "New custom function") && (selectedScript == null || selectedScript.Kind == "Formula field");
             source.Text = selectedScript?.Text ?? (Equals(scripts.SelectedItem, "New custom function") ? "Function (NumberVar value)\r\nvalue" : "");
-            changed = false; loading = false; message.Text = "";
+            changed = false; loading = false; message.Text = ""; RefreshComponents();
         };
         async Task SubmitAsync(bool commit)
         {

@@ -207,6 +207,8 @@ internal sealed class TemplateLayout
     [DataMember] public string? Revision { get; set; }
     [DataMember] public int WriteVersion { get; set; }
     [DataMember] public TemplateArchive? LegacyArchive { get; set; }
+    [DataMember] public TemplateComponentGroup[]? FormulaVocabulary { get; set; }
+    [DataMember] public TemplateComponentGroup[]? FormulaReferences { get; set; }
     [DataMember] public TemplateScriptInfo[] Scripts { get; set; } = Array.Empty<TemplateScriptInfo>();
     [DataMember] public bool CanCreateScript { get; set; }
     [DataMember] public string[] DatabaseFields { get; set; } = Array.Empty<string>();
@@ -224,6 +226,23 @@ internal sealed class TemplateLayout
     [DataMember] public TemplateSummaryFunction[] SummaryFunctions { get; set; } = Array.Empty<TemplateSummaryFunction>();
     [DataMember] public TemplateGroup[] Groups { get; set; } = Array.Empty<TemplateGroup>();
     [DataMember] public TemplateSection[] Sections { get; set; } = Array.Empty<TemplateSection>();
+}
+
+[DataContract]
+internal sealed class TemplateComponentGroup
+{
+    [DataMember] public string Pane { get; set; } = "";
+    [DataMember] public string Name { get; set; } = "";
+    [DataMember] public string? Syntax { get; set; }
+    [DataMember] public bool ReportOnly { get; set; }
+    [DataMember] public TemplateComponent[] Items { get; set; } = Array.Empty<TemplateComponent>();
+}
+
+[DataContract]
+internal sealed class TemplateComponent
+{
+    [DataMember] public string Name { get; set; } = "";
+    [DataMember] public string Insert { get; set; } = "";
 }
 
 [DataContract]

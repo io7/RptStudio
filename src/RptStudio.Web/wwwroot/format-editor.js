@@ -1,5 +1,7 @@
+import {createFormulaComponents} from "./formula-components.js";
+
 // Object Properties shares one draft across all tabs. A nested formula dialog edits that draft.
-export function showFormatEditor(model, check, apply, restoreFocus, readOnly = false, initialSection, chartExpert = false) {
+export function showFormatEditor(model, check, apply, restoreFocus, readOnly = false, initialSection, chartExpert = false, vocabulary, references) {
   const node = (tag, text, cls) => {
     const item = document.createElement(tag);
     if (cls) item.className = cls;
@@ -58,8 +60,12 @@ export function showFormatEditor(model, check, apply, restoreFocus, readOnly = f
       source.rows = 8; source.maxLength = 65534; source.spellcheck = false;
       source.setAttribute("aria-label",prop.label + " formula");
       const hint = prop.key === "SectionSuppress" ? "Return True to hide this section." : prop.key === "Suppress" ? "Return True to hide this object." : "Return " + prop.resultType + (prop.key === "FontSize" ? " in points." : ".");
-      body.append(label,node("p",hint,"format-hint"),source);
+      const components = createFormulaComponents(source, vocabulary, references);
+      const refresh = () => components.update(lang.value, "Formatting");
+      refresh(); lang.onchange = refresh;
+      body.append(label,node("p",hint,"format-hint"),components.panel,source);
       const message = node("output",null,"format-status"); message.setAttribute("aria-live","polite");
+      body.oninput = () => { message.textContent = ""; };
       const footer = node("footer"); footer.append(message);
       let checking = false;
       async function submit(save) {

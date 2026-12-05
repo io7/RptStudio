@@ -1,3 +1,23 @@
+function Insert-FormulaComponent($tree, [string]$category, [string]$name, $button) {
+    $scope = [Windows.Automation.TreeScope]::Descendants
+    function FindItem($parent, [string]$caption) {
+        $type = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::TreeItem)
+        $label = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $caption)
+        $parent.FindFirst($scope, [Windows.Automation.AndCondition]::new($type, $label))
+    }
+    $group = Wait-For { FindItem $tree $category } "formula category $category"
+    $group.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    $leaf = Wait-For { FindItem $group $name } "formula component $name"
+    $leaf.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Wait-For { $button.Current.IsEnabled } 'selected component' | Out-Null
+    $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+}
+function Select-FormulaPlaceholder($source) {
+    $range = $source.GetCurrentPattern([Windows.Automation.TextPattern]::Pattern).DocumentRange.FindText('placeholder', $false, $false)
+    if (!$range) { throw 'Formula insertion placeholder was missing.' }
+    $range.Select()
+}
+
 function Test-FormulaWorkshop([string]$template) {
     $file = Join-Path $temp 'Workshop report.rpt'
     Copy-Item $template $file
@@ -31,6 +51,11 @@ function Test-FormulaWorkshop([string]$template) {
     Set-EditorValue 'RptStudioScriptText' 'Formula = ('
     Invoke-EditorButton 'RptStudioScriptCheck'
     Wait-For { (Editor-Control 'RptStudioScriptStatus').Current.Name -match 'Line 1' } 'invalid draft diagnostic' | Out-Null
+    Set-EditorValue 'RptStudioScriptText' 'Formula = placeholder'
+    $sourceBox = Editor-Control 'RptStudioScriptText'
+    Select-FormulaPlaceholder $sourceBox
+    Insert-FormulaComponent (Editor-Control 'RptStudioFormulaFunctions') 'Custom functions' 'ReviewLabel' (Editor-Control 'RptStudioFormulaInsert')
+    Wait-For { $sourceBox.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'Formula = ReviewLabel()' } 'custom function inserted at the selection' | Out-Null
     Set-EditorValue 'RptStudioScriptText' 'Formula = ReviewLabel("approved")'
     Invoke-EditorButton 'RptStudioScriptApply'
     Editor-Control 'RptStudioFormulaWorkshop' | Out-Null
@@ -45,7 +70,9 @@ function Test-FormulaWorkshop([string]$template) {
     Invoke-EditorButton 'RptStudioFormulaWorkshop'
     Select-WorkshopItem 'RptStudioScriptList' '@BasicHello'
     Select-WorkshopItem 'RptStudioScriptSyntax' 'Crystal'
-    Set-EditorValue 'RptStudioScriptText' '{@WorkshopCredit} & " " & ToText(Date(2024, 2, 29), "yyyy-MM-dd")'
+    Set-EditorValue 'RptStudioScriptText' 'placeholder & " " & ToText(Date(2024, 2, 29), "yyyy-MM-dd")'
+    Select-FormulaPlaceholder (Editor-Control 'RptStudioScriptText')
+    Insert-FormulaComponent (Editor-Control 'RptStudioFormulaReportFields') 'Formula fields' '@WorkshopCredit' (Editor-Control 'RptStudioFormulaInsert')
     Invoke-EditorButton 'RptStudioScriptApply'
     Editor-Control 'RptStudioFormulaWorkshop' | Out-Null
     $ide.ExecuteCommand('File.SaveSelectedItems')
@@ -75,7 +102,11 @@ function Test-FormulaWorkshop([string]$template) {
     $label = (Read-Report $shared).Sections.Objects | Where-Object Name -ceq 'SharedReadLbl'
     (Editor-Control ('RptStudioCanvas' + $label.Id)).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
     InvokeFormat 'RptStudioFormatCondition_Suppress'
-    (FormatControl 'RptStudioPropertyFormulaText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('WhilePrintingRecords; Shared NumberVar acc; acc >= 85 And Not PreviousIsNull({customer.customer_id})')
+    $condition = FormatControl 'RptStudioPropertyFormulaText'
+    $condition.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('WhilePrintingRecords; Shared NumberVar acc; acc >= 85 And Not PreviousIsNull(placeholder)')
+    Select-FormulaPlaceholder $condition
+    Insert-FormulaComponent (FormatControl 'RptStudioFormulaReportFields') 'customer' 'customer_id' (FormatControl 'RptStudioFormulaInsert')
+    Wait-For { $condition.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value.Contains('PreviousIsNull({customer.customer_id})') } 'inserted conditional field' | Out-Null
     InvokeFormat 'RptStudioPropertyFormulaOK'
     Wait-For { -not (FindFormatControl 'RptStudioPropertyFormula') } 'close the shared Suppress formula' | Out-Null
     InvokeFormat 'RptStudioFormatOK'

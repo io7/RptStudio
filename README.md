@@ -115,6 +115,8 @@ Open [RangeCustomers.rpt](tests/fixtures/RangeCustomers.rpt) with [RangeCustomer
 
 ## Formula Workshop
 
+Double-click a field, function or operator to insert it at the cursor. You can also select it and press Enter or choose **Insert**. Formula Workshop and the Format Editor's conditional formulas use the fields and custom functions from the active report or subreport. On a narrow screen, select **Report Fields**, **Functions** or **Operators** above the list.
+
 Open **Formula Workshop** in the report outline. Choose **New formula field** or **New custom function**, give it a name and choose **Crystal** or **Basic** syntax. **Check formula** checks the draft. **Apply to report** adds it to the current report or subreport. Save the report to keep it. To display a formula field, choose **Field** and place it in a section.
 
 For example, create a Crystal custom function named `ReviewLabel` using the following source.
