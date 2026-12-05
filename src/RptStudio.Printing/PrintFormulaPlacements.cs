@@ -20,10 +20,11 @@ internal sealed class PrintFormulaPlacements : IDisposable
             .Select(p => (Field: (FieldObject)p.obj, Section: p.section, Index: p.index));
         var taken = report.Fields.Select(f => f.Name.TrimStart('@', '?', '#')).ToHashSet(StringComparer.OrdinalIgnoreCase);
         int next = 0;
+        var layoutPlan = formats;
         foreach (var group in positions.GroupBy(p => p.Field.FieldName[1..], StringComparer.OrdinalIgnoreCase))
         {
             // A growing textbox can wrap its binding in a multiline expression. Keep its native placement identity.
-            if (!group.Skip(1).Any() && !group.Any(p => p.Field.SuppressOverride == true || p.Field.Format.CanGrow) ||
+            if (!group.Skip(1).Any() && !group.Any(p => p.Field.SuppressOverride == true || p.Field.Format.CanGrow && layoutPlan?.UsesObjectFlow(p.Field) == true) ||
                 !layout.Formulas.TryGetValue(group.Key, out var source) || !mayBeReferenced && !PrintVariables.MayUsePrintState(source.Text)) continue;
             formats ??= new();
             var detailBands = new HashSet<int>();

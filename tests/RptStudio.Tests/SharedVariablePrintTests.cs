@@ -215,6 +215,22 @@ public sealed class SharedVariablePrintTests
         Assert.Equal(["Read1", "Read2", "Read3"], Regex.Matches(text, @"Read\d+").Select(m => m.Value));
     }
 
+    [Fact]
+    public async Task SharedStateWrittenOnEachPageDefersOnlyTheDependentSizingRule()
+    {
+        var bytes = DuplicateField(CounterFields(false), "BasicHello", "", "Page header", 0, 10);
+        var doc = ReportDocument.Open(bytes);
+        var field = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "DetName");
+        const string rule = "WhilePrintingRecords; Shared NumberVar n; n > 0";
+        bytes = doc.SetObjectFormat(new(new("", field.FormatIndex!.Value), [new("CanGrow", "false", rule)]));
+        var preview = await PrintedReport.RenderAsync(bytes, JsonSerializer.SerializeToElement(new JsonObject { ["rows"] = Data()["rows"]!.DeepClone() }));
+        Assert.Contains("DetName: print preview uses the saved Can grow", Assert.Single(preview.Warnings));
+        using var pdf = PdfDocument.Open(preview.Pdf);
+        var text = string.Concat(pdf.GetPages().Select(p => ContentOrderTextExtractor.GetText(p)));
+        Assert.Contains("Write", text);
+        Assert.Contains("Read", text);
+    }
+
     [Theory]
     [InlineData(false, false, "Read1 Read2 Read3")]
     [InlineData(true, false, "Read1 Write1 Read2 Write2 Read3 Write3")]

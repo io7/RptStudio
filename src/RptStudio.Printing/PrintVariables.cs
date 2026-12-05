@@ -75,6 +75,7 @@ internal sealed class PrintVariables
     private readonly Dictionary<int, int[]> initializers = [];
     private readonly HashSet<(string Stem, string Name)> evaluatedFields = [];
     private readonly HashSet<int> tabScripts = [];
+    private readonly HashSet<int> savedLayoutDefaults = [];
     private readonly Dictionary<int, ObjectLinkFormat> hyperlinkScripts = [];
     private PrintDrilldowns? drilldowns;
     private int mainScope = -1;
@@ -159,13 +160,14 @@ internal sealed class PrintVariables
                     pending.Enqueue(matches[0]);
                 }
             }
+            var pageDependent = PageDependentLayoutRules(candidates, users);
             foreach (var group in candidates.Where(participants.Contains).GroupBy(f => f.Scope))
             {
                 var scope = group.Key;
                 var doc = XDocument.Parse(scope.Stem == "Report" ? main : children![scope.Stem], LoadOptions.PreserveWhitespace);
                 int index = scope.Stem == "Report" && plan.mainScope >= 0 ? plan.mainScope : Register(scope);
                 if (scope.Stem == "Report") plan.mainScope = index;
-                plan.MarkCells(doc, group, index, formats?.Cells.GetValueOrDefault(scope.Stem) ?? []);
+                plan.MarkCells(doc, group, index, formats?.Cells.GetValueOrDefault(scope.Stem) ?? [], pageDependent, warnings);
                 foreach (var field in group.Where(f => f.Condition == null))
                     plan.evaluatedFields.Add((scope.Stem, field.Name.TrimStart('@').ToUpperInvariant()));
                 changed.Add(scope.Stem, doc.ToString(SaveOptions.DisableFormatting));
@@ -215,8 +217,42 @@ internal sealed class PrintVariables
         }
     }
 
+    // SAP reevaluates a page-sensitive sizing rule even partway through a field. Our print
+    // events run once per logical placement. Keep its saved size until split-page evaluation is supported.
+    private static HashSet<Formula> PageDependentLayoutRules(List<Formula> candidates, ILookup<VariableKey, Formula> variableUsers)
+    {
+        static bool Sizing(Formula f) => f.Condition?.Property is "CanGrow" or "KeepTogether" or "FontSize";
+        if (!candidates.Any(Sizing)) return [];
+        var namedInputs = candidates.SelectMany(f =>
+        {
+            var names = f.Check.References.Select(r => r.Name);
+            if (f.Condition is { UsesPrintedField: true, Field: { } current }) names = names.Append(current);
+            return names.Where(n => n.StartsWith('@')).Select(n => (Key: (f.Scope, n[1..].ToUpperInvariant()), Consumer: f));
+        }).ToLookup(p => p.Key, p => p.Consumer);
+        var pageFields = candidates.Select(f => f.Scope).Distinct().ToDictionary(s => s, s => s.Definition.Sections
+            .Where(section => section.Type is SectionType.PageHeader or SectionType.PageFooter)
+            .SelectMany(section => section.Objects).Select(ValueSource).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase));
+        bool InPageBand(Formula f) => f.Condition is { } rule
+            ? f.Scope.Definition.Sections.ElementAtOrDefault(rule.Section)?.Type is SectionType.PageHeader or SectionType.PageFooter
+            : pageFields[f.Scope].Contains("@" + f.Name);
+
+        var pending = new Queue<Formula>(candidates.Where(f => UsesPage(f.Check) || !BeforeRecords(f) && InPageBand(f)));
+        var seen = new HashSet<Formula>();
+        var tracedVariables = new HashSet<VariableKey>();
+        while (pending.TryDequeue(out var source))
+        {
+            if (!seen.Add(source)) continue;
+            foreach (var variable in Variables(source).Where(tracedVariables.Add))
+                foreach (var reader in variableUsers[variable]) pending.Enqueue(reader);
+            if (source.Condition == null)
+                foreach (var reader in namedInputs[(source.Scope, source.Name.ToUpperInvariant())]) pending.Enqueue(reader);
+        }
+        seen.RemoveWhere(f => !Sizing(f));
+        return seen;
+    }
+
     private void MarkCells(XDocument doc, IEnumerable<Formula> formulas, int scope,
-        IReadOnlyList<PrintConditionalFormats.ConditionalCell> sites)
+        IReadOnlyList<PrintConditionalFormats.ConditionalCell> sites, HashSet<Formula> pageDependent, List<string> warnings)
     {
         XNamespace ns = doc.Root!.Name.Namespace;
         var cells = doc.Descendants(ns + "Textbox").Where(b =>
@@ -318,6 +354,14 @@ internal sealed class PrintVariables
                 if (current != null && ordered[0].Condition != null) names = names.Append(current);
                 foreach (string name in names.Distinct(StringComparer.OrdinalIgnoreCase))
                     if (!bindings.ContainsKey(name)) bindings.Add(name, BindInput(formula.Scope, fields, ns, doc, name));
+                if (pageDependent.Contains(formula) && PrintObjectFlow.Measures(cell))
+                {
+                    savedLayoutDefaults.Add(scripts.Count);
+                    var rule = formula.Condition!;
+                    string label = FormatProperties.Specs.First(spec => spec.Key == rule.Property).Label;
+                    string warning = $"{rule.Object.Name}: print preview uses the saved {label} setting for this page-dependent formula.";
+                    if (!warnings.Contains(warning)) warnings.Add(warning);
+                }
                 if (formula.Tab != null) tabScripts.Add(scripts.Count);
                 if (formula.Condition is { Property: "Hyperlink", Link: { } link }) hyperlinkScripts.Add(scripts.Count, link);
                 ids.Add(scripts.Count);
@@ -625,6 +669,7 @@ internal sealed class PrintVariables
                     {
                         int id = site.Scripts[i];
                         var script = scripts[id];
+                        if (savedLayoutDefaults.Contains(id)) continue;
                         if (script.Property == "SuppressDuplicate")
                         {
                             if (repeated) format.SuppressDuplicate(results[start + i], site.DuplicateRule!.DuplicateDefault);

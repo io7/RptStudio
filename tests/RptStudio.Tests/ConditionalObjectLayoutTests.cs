@@ -177,6 +177,34 @@ public class ConditionalObjectLayoutTests
         Assert.InRange(glyphs[0].BoundingBox.Height / glyphs[1].BoundingBox.Height, 1.9, 2.1);
     }
 
+    [Theory]
+    [InlineData("CanGrow", "false", "PageNumber = 1", "False")]
+    [InlineData("KeepTogether", "false", "PageNumber = 1", "False")]
+    [InlineData("FontSize", "9", "If TotalPageCount > 1 Then 26 Else 14", "9")]
+    public async Task PageSensitiveSizingUsesOnlyThatNativeDefaultAndKeepsTheSavedScript(string key, string literal, string source, string expected)
+    {
+        var doc = ReportDocument.Open(Template);
+        var target = Field(doc, "customer.name");
+        var common = doc.SetObjectFormat(new(target, [new("CanGrow", "true", "{customer.tier} = \"B\""), new("KeepTogether", "false")]));
+        doc = ReportDocument.Open(common);
+        var rows = Enumerable.Range(1, 60).Select(i => Row($"Q{i:D2}\r\nSecond{i:D2}\r\nThird{i:D2}", "B", $"C{i}", i)).ToArray();
+        var input = JsonSerializer.SerializeToElement(new { rows });
+        async Task<string[]> Print(string condition, bool warns)
+        {
+            var bytes = doc.SetObjectFormat(new(target, [new(key, literal, condition, "Crystal")]));
+            Assert.Equal(condition, ReportDocument.Open(bytes).InspectFormat(target).Properties.Single(p => p.Key == key).Formula);
+            var printed = await PrintedReport.RenderAsync(bytes, input);
+            if (warns) Assert.Contains("saved " + FormatProperties.Specs.First(p => p.Key == key).Label, Assert.Single(printed.Warnings));
+            else Assert.Empty(printed.Warnings);
+            using var pdf = PdfDocument.Open(printed.Pdf);
+            return pdf.GetPages().SelectMany(page => page.Letters.Where(l => l.Value == "Q")
+                .Select(l => $"{page.Number}/{l.Location.Y:F2}/{l.PointSize:F2}")).ToArray();
+        }
+        var baseline = await Print(expected, false);
+        Assert.Equal(60, baseline.Length);
+        Assert.Equal(baseline, await Print(source, true));
+    }
+
     [Fact]
     public async Task AConditionalNumericDisplayUsesItsStringResultAndARecordLevelBasicSelectPrintsItsValue()
     {

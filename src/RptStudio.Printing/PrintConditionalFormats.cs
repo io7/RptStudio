@@ -67,6 +67,9 @@ internal static class PrintConditionalFormats
         internal Dictionary<ReportLayout, List<ConditionalCell>> Images { get; } = new(ReferenceEqualityComparer.Instance);
 
         internal Dictionary<ReportObject, bool> NeighborKeeps { get; } = [];
+        internal bool UsesObjectFlow(ReportObject obj) => StyleTokens.TryGetValue(obj.Format.ForeColor ?? "", out var target) &&
+            (target.NeighborKeep.HasValue || target.Columns.ContainsKey("CanGrow") || target.Columns.ContainsKey("KeepTogether") ||
+             target.Conditions.Any(r => r.Property is "CanGrow" or "KeepTogether"));
         internal bool WaitsForNamedFormula { get; private set; }
 
         internal void AddPrintCondition(ReportLayout layout, ReportObject obj, PrintCondition condition)
