@@ -23,8 +23,8 @@ async function testLegacyFields({page,openFile,closeFile}, workspace) {
     assert.equal((await title.locator('pre').textContent()).replace(/\r\n/g,'\n'), '// '+ 'x'.repeat(250) +'\n"Café"');
   }
   await inspect();
-  await view.locator('#filename').click();
-  await page.keyboard.press((process.platform==='darwin'?'Meta':'Control')+'+Shift+s');
+  await page.getByRole('tab',{name:path.basename(original),selected:true,exact:true})
+    .press((process.platform==='darwin'?'Meta':'Control')+'+Shift+s');
   const dialog = page.getByRole('textbox',{name:/Save As/i});
   await until(async () => path.basename(await dialog.inputValue()) === path.basename(original), 'Missing legacy Save As filename');
   const copy = path.join(workspace,'Archive copy.rpt');

@@ -231,6 +231,17 @@ public sealed class ConditionalFormatTests
     }
 
     [Fact]
+    public async Task GroupHeaderBackgroundUsesItsPrintedGroupNumber()
+    {
+        var doc = ReportDocument.Open(Fixture());
+        int header = doc.Layout.Sections.ToList().FindIndex(s => s.FormatRules?.Any(rule => rule.Id == SectionBackRuleId) == true);
+        byte[] report = doc.SetObjectFormat(new(new("", Section: header), [new("SectionBackColor",
+            Formula: "Formula = IIf(GroupNumber Mod 2 = 1, RGB(10, 50, 90), RGB(240, 230, 190))", Syntax: "Basic")]));
+        Assert.Equal((true, true), await CheckCarrierOnPdf(report, "Apex", 0xFF0000, 0x0A325A));
+        Assert.Equal((true, true), await CheckCarrierOnPdf(report, "Beacon", 0x000000, 0xF0E6BE));
+    }
+
+    [Fact]
     public async Task ConditionalFontStyleRuleUpdatesPreviewAndPrintedPdfFont()
     {
         byte[] styled = DeriveFontStyleFixture(Scorecard(), "formula = IIf({@IsUnderperformer}, crBoldItalic, crRegular)", basic: true);
