@@ -42,9 +42,9 @@ internal sealed class PrintVariables
         internal bool RepeatedValue { get; init; }
         internal bool Suppressed { get; init; }
         internal PrintConditionalFormats.PrintCondition? DuplicateRule { get; init; }
-        // A pure main-report page header reader that SAP evaluates after the page's first detail record.
+        // SAP evaluates main-report page header readers after the page's first group header or Details section.
         internal bool HeaderReader { get; set; }
-        internal int DetailBand { get; init; } = -1;
+        internal int SectionRow { get; init; } = -1;
         internal int NativeOrder { get; init; } = -1;
         internal bool HasRowNumber { get; init; }
         // Earlier report-header placements and pure fields contribute to the value shown in the page header. A header
@@ -570,12 +570,15 @@ internal sealed class PrintVariables
         var detailTable = doc.Descendants(ns + "Table").FirstOrDefault(t => (string?)t.Attribute("Name") == "Table1");
         var detailRows = detailTable?.Element(ns + "Details");
         var tableHeader = detailTable?.Element(ns + "Header");
-        var detailBands = detailRows?.Element(ns + "TableRows")?.Elements(ns + "TableRow").ToArray() ?? [];
+        var groupHeaders = detailTable?.Element(ns + "TableGroups")?.Elements(ns + "TableGroup")
+            .Select(g => g.Element(ns + "Header")) ?? [];
+        var sectionRows = groupHeaders.Append(detailRows)
+            .SelectMany(section => section?.Element(ns + "TableRows")?.Elements(ns + "TableRow") ?? []).ToArray();
         bool InTableHeader(XElement cell) => tableHeader != null && cell.Ancestors(ns + "Header").Contains(tableHeader);
 
         var headerReaders = new HashSet<XElement>();
-        // SAP prints the first Details section on an ungrouped page before showing header values. A group opening has a separate evaluation boundary, even when it is empty.
-        if (detailRows != null && tableHeader != null && formulas.FirstOrDefault()?.Scope is { Stem: "Report", Definition.Groups.Count: 0 } main &&
+        // SAP shows the page header after its first group header or Details section, including an empty group header.
+        if (detailRows != null && tableHeader != null && formulas.FirstOrDefault()?.Scope is { Stem: "Report" } main &&
             !main.Definition.Sections.Where(s => s.Type == SectionType.PageHeader).SelectMany(s => s.Objects).OfType<SubreportObject>().Any())
         {
             // The converter can place the Crystal page header in the data table's repeating header.
@@ -689,7 +692,7 @@ internal sealed class PrintVariables
                 first.Condition == null && first.Tab == null && repeatedField.Name.Equals(first.Name, StringComparison.OrdinalIgnoreCase);
             int band = repeatedValue ? repeatedField!.Section : PlacedSection(first);
             int section = repeatedValue || orderedScope ? band : -1;
-            int detailBand = headerReaders.Count == 0 ? -1 : Array.FindIndex(detailBands, bandRow => cell.Ancestors(ns + "TableRow").Contains(bandRow));
+            int sectionRow = headerReaders.Count == 0 ? -1 : Array.FindIndex(sectionRows, bandRow => cell.Ancestors(ns + "TableRow").Contains(bandRow));
             var after = ordered.SelectMany(f => f.Dependencies.Where(name => f.Condition == null || first.Condition != null ||
                 !name.Equals(first.Name, StringComparison.OrdinalIgnoreCase))).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             bool needsRecord = ids.Any(i => scripts[i].NeedsRecord);
@@ -699,29 +702,31 @@ internal sealed class PrintVariables
                 ? repeatedField?.Order ?? definition.Sections[band].Objects.FindIndex(o => first.Condition is { } rule
                     ? ReferenceEquals(rule.Object, o) : string.Equals(ValueSource(o), "@" + first.Name, StringComparison.OrdinalIgnoreCase))
                 : -1;
-            bool hasRowNumber = orderedScope || needsRecord || detailBand >= 0 || headerReaders.Contains(cell) || calls.Count > 0 || nativeOrder >= 0;
+            bool hasRowNumber = orderedScope || needsRecord || sectionRow >= 0 || headerReaders.Contains(cell) || calls.Count > 0 || nativeOrder >= 0;
             placements.Add(new(ids.ToArray(), inputs, childInstance, orderedScope, needsRecord, section, after)
             {
                 Band = band,
                 NativeOrder = nativeOrder,
                 CallsByScript = calls,
                 // Only a detail record shows the header's later run. A report-header field also reads row 1, before it.
-                LateDisplay = detailBand >= 0 && first.Helpers.Length > 0 && !repeatedValue && !headerReaders.Contains(cell) &&
+                LateDisplay = sectionRow >= 0 && definition.Sections.ElementAtOrDefault(band)?.Type == SectionType.Details &&
+                    first.Helpers.Length > 0 && !repeatedValue && !headerReaders.Contains(cell) &&
                     ordered.All(f => f.Helpers.Length > 0 ? WritesThroughCalls(f) : Pure(f)),
                 AfterDetailValues = ordered.All(sizingReaders.Contains),
                 DuplicateRule = duplicate,
                 RepeatedValue = repeatedValue,
                 Suppressed = repeatedField?.Suppressed == true,
                 HeaderReader = headerReaders.Contains(cell),
-                DetailBand = detailBand,
+                SectionRow = sectionRow,
                 HasRowNumber = hasRowNumber,
                 // A header field that writes through a called formula moves with the readers (see PassedByHeader).
                 PassesHeader = ordered.All(Pure) || first.Scope.Definition.Sections.ElementAtOrDefault(band)?.Type == SectionType.ReportHeader
             });
             cell.Add(new XElement(ns + "ToolTip", Tag(false)));
             // The empty pass prints once. A formula that requires a database field has no data to display.
-            if ((BeforeRecords(first) || needsRecord && inputs.All(input => input.Name.StartsWith('?') || input.EmptyRecord != null)) &&
-                (string?)cell.Attribute("Name") is string cellName)
+            bool emptySection = (needsRecord || sectionRow >= 0 || headerReaders.Contains(cell)) &&
+                inputs.All(input => input.Name.StartsWith('?') || input.EmptyRecord != null);
+            if ((BeforeRecords(first) || emptySection) && (string?)cell.Attribute("Name") is string cellName)
                 doc.Descendants(ns + "Textbox").FirstOrDefault(b => (string?)b.Attribute("Name") == cellName + "_NoRows")?
                     .Add(new XElement(ns + "ToolTip", Tag(true)));
 
@@ -740,6 +745,7 @@ internal sealed class PrintVariables
                     bool pageOnly = !needsRecord && cell.Ancestors().Any(e => e.Name == ns + "PageHeader" || e.Name == ns + "PageFooter");
                     string row = pageOnly ? "0" : "RowNumber(Nothing)";
                     if (empty) row = "1";
+                    else if (headerReaders.Contains(cell)) row = $"IIf(CountRows(\"DataSet1\") = 0, 1, {row})";
                     expression += $" & CStr({row}) & \"|\"";
                 }
                 if (needsRecord) expression += empty ? " & \"0|\"" : " & CStr(CountRows(\"DataSet1\")) & \"|\"";
@@ -761,10 +767,10 @@ internal sealed class PrintVariables
         // A section with no printed formula still sets the page header's evaluation boundary. Any item of the section
         // that prints shows it: a field hidden on this record leaves the others, and the band rectangle shows a section
         // whose fields are all hidden. Tag only items without a tooltip. No item is added or resized.
-        if (headerReaders.Count > 0 && detailBands.Length > 1)
-            for (int i = 0; i < detailBands.Length; i++)
+        if (headerReaders.Count > 0 && sectionRows.Length > 1)
+            for (int i = 0; i < sectionRows.Length; i++)
             {
-                var row = detailBands[i];
+                var row = sectionRows[i];
                 string tag = $"=\"{prefix}band|{i.ToString(CultureInfo.InvariantCulture)}|\" & CStr(RowNumber(Nothing)) & \"|\"";
                 foreach (var item in row.Descendants().Where(e => e.Name == ns + "Textbox" || e.Name == ns + "Rectangle" ||
                              e.Name == ns + "Line" || e.Name == ns + "Image").ToArray())
@@ -905,7 +911,7 @@ internal sealed class PrintVariables
     internal void Apply(Pages pages, DateOnly date, List<string> warnings, PrintObjectFlow flow, PrintLineLimits? metrics, bool measuring = false)
     {
         var occurrences = new List<Occurrence>();
-        var firstDetails = new Dictionary<int, (int Row, int Band)>();
+        var firstSections = new Dictionary<int, (int Row, int Band)>();
         try
         {
             for (int n = 0; n < pages.Count; n++)
@@ -918,9 +924,9 @@ internal sealed class PrintVariables
                     if (tag.StartsWith("band|", StringComparison.Ordinal))
                     {
                         tag = tag[5..];
-                        int band = ReadNumber(ref tag, "details section", 0);
+                        int band = ReadNumber(ref tag, "group or Details section", 0);
                         int record = ReadNumber(ref tag, "record number", 0);
-                        firstDetails.TryAdd(n, (record, band));
+                        firstSections.TryAdd(n, (record, band));
                         continue;
                     }
                     int separator = tag.IndexOf('|');
@@ -931,7 +937,7 @@ internal sealed class PrintVariables
                     var site = placements[id];
                     int instance = site.ChildInstance ? ReadNumber(ref tag, "subreport instance", 1) : 0;
                     int row = site.HasRowNumber ? ReadNumber(ref tag, "record number", 0) : 0;
-                    if (site.DetailBand >= 0) firstDetails.TryAdd(n, (row, site.DetailBand));
+                    if (site.SectionRow >= 0) firstSections.TryAdd(n, (row, site.SectionRow));
                     int recordCount = site.NeedsRecord ? ReadNumber(ref tag, "record count", 0) : 0;
                     foreach (var input in site.Inputs)
                     {
@@ -963,7 +969,7 @@ internal sealed class PrintVariables
             var calls = new Dictionary<(int Scope, int Instance, string Name, int Band, int Page, int Row), int>();
             var latest = new Dictionary<(int Scope, int Instance, string Name, int Page, int Row), int>();
             var redisplay = new Dictionary<int, List<(Occurrence Printed, int Slot)>>();
-            var order = EvaluationOrder(occurrences, firstDetails).ToList();
+            var order = EvaluationOrder(occurrences, firstSections).ToList();
             var headerCalls = order.Select((o, index) => (o, index)).Where(x => placements[x.o.Placement] is { HeaderReader: true, CallsByScript.Count: > 0 })
                 .ToLookup(x => (ScopeOf(x.o), x.o.Instance, x.o.Page, x.o.Row), x => x.index);
             for (int i = 0; i < order.Count; i++)
@@ -1219,20 +1225,20 @@ internal sealed class PrintVariables
         return result;
     }
 
-    private IEnumerable<Occurrence> HeaderAfterFirstSection(List<Occurrence> printed, Dictionary<int, (int Row, int Band)> firstDetails)
+    private IEnumerable<Occurrence> HeaderAfterFirstSection(List<Occurrence> printed, Dictionary<int, (int Row, int Band)> firstSections)
     {
         foreach (var physicalPage in printed.GroupBy(o => o.Page))
         {
             var page = physicalPage.ToList();
-            if (firstDetails.TryGetValue(physicalPage.Key, out var first))
+            if (firstSections.TryGetValue(physicalPage.Key, out var first))
             {
-                bool InFirstSection(Occurrence o) => IsMain(o) && o.Row == first.Row && placements[o.Placement].DetailBand == first.Band;
-                int lastDetail = page.FindLastIndex(InFirstSection);
+                bool InFirstSection(Occurrence o) => IsMain(o) && o.Row == first.Row && placements[o.Placement].SectionRow == first.Band;
+                int lastInSection = page.FindLastIndex(InFirstSection);
                 // A page starting with a continuation can have no script until a later record.
                 int firstHeader = page.FindIndex(o => IsHeader(o) && o.Row == first.Row);
-                if (firstHeader >= 0 && firstHeader < lastDetail)
+                if (firstHeader >= 0 && firstHeader < lastInSection)
                 {
-                    var span = page.GetRange(firstHeader, lastDetail - firstHeader + 1);
+                    var span = page.GetRange(firstHeader, lastInSection - firstHeader + 1);
                     // A child can write a Shared variable between two placements in the parent.
                     if (span.All(o => IsMain(o) && (placements[o.Placement].PassedByHeader || InFirstSection(o))))
                     {
@@ -1249,7 +1255,7 @@ internal sealed class PrintVariables
         bool IsHeader(Occurrence o) => IsMain(o) && placements[o.Placement].HeaderReader;
     }
 
-    private IEnumerable<Occurrence> EvaluationOrder(List<Occurrence> printed, Dictionary<int, (int Row, int Band)> firstDetails)
+    private IEnumerable<Occurrence> EvaluationOrder(List<Occurrence> printed, Dictionary<int, (int Row, int Band)> firstSections)
     {
         // Reorder only within a contiguous native details band and record. A child report or a new row is
         // a print boundary even if its text shares the same physical line.
@@ -1279,7 +1285,7 @@ internal sealed class PrintVariables
                 start = end;
             }
         }
-        if (placements.Any(p => p.HeaderReader)) printed = HeaderAfterFirstSection(printed, firstDetails).ToList();
+        if (placements.Any(p => p.HeaderReader)) printed = HeaderAfterFirstSection(printed, firstSections).ToList();
         if (placements.Any(p => p.AfterDetailValues)) printed = AfterRecordValues(printed);
         if (!placements.Any(p => p.Prerequisites.Length > 0)) return printed;
         var byRow = printed.Select((o, index) => (o, index)).Where(x => placements[x.o.Placement].Ordered)

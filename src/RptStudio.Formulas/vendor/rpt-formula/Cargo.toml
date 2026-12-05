@@ -1,0 +1,36 @@
+[package]
+name = "rpt-formula"
+description = "The Crystal/Basic report formula language: lexer, parser, AST, type system, and bytecode evaluator"
+version = "0.4.0"
+edition = "2021"
+license = "MPL-2.0"
+authors = ["Martin Srsen <martin@srsen.sk>"]
+repository = "https://github.com/MrSrsen/rpt-rs"
+readme = "README.md"
+keywords = ["crystal-reports", "rpt", "parser", "report", "renderer"]
+categories = ["parser-implementations", "encoding"]
+rust-version = "1.92"
+
+[dependencies]
+rpt-format-value = { git = "https://github.com/MrSrsen/rpt-rs", rev = "3f5beb51dd34d36c4a4326280d25f473b44889d1" }
+
+[features]
+# Exposes the tree-walking `Evaluator` — the differential-test reference for the bytecode VM
+# (the sole production path). Enabled by `cfg(test)` internally; external test crates opt in.
+differential = []
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+missing_docs = "deny"
+
+[lints.rustdoc]
+broken_intra_doc_links = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+# A public fallible function must say what can fail, and a public panicking one must say when. The
+# audit that produced these found the gaps by hand; the compiler finds them now. Both are `pedantic`
+# lints, so they are named individually rather than by enabling the whole group.
+missing_errors_doc = "warn"
+missing_panics_doc = "warn"

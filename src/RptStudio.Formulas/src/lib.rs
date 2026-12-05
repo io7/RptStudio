@@ -67,6 +67,7 @@ struct GroupField {
 #[derive(Default)]
 struct Bindings {
     numeric_picture: bool,
+    array_operation: bool,
     groups: Vec<GroupField>,
     variables: Vec<Variable>,
     assigned_names: HashSet<String>,
@@ -664,10 +665,12 @@ fn script_result_type(
             }
             kind
         }
-        NodeKind::Ident(name) => variables
+        NodeKind::Ident(name) | NodeKind::ReDim { name, .. } => variables
             .get(&name.to_lowercase())
             .copied()
             .unwrap_or_else(|| deduce_type(node, lookup)),
+        // An element write keeps the array's type; its value is the assigned value.
+        NodeKind::AssignIndex { value, .. } => script_result_type(value, lookup, variables),
         NodeKind::Unary { op, expr } if rpt_formula::op::is_unary_range(*op) => {
             script_result_type(expr, lookup, variables).to_range()
         }
@@ -708,13 +711,9 @@ fn script_result_type(
             ),
             lookup,
         ),
-        NodeKind::Index { base, .. } => {
+        NodeKind::Index { base, index } => {
             let kind = script_result_type(base, lookup, variables);
-            if kind.is_range_array() {
-                kind.to_scalar().to_range()
-            } else {
-                kind.to_scalar()
-            }
+            kind.subscript_result(script_result_type(index, lookup, variables))
         }
         NodeKind::Array(items) => {
             let mut kind = ResultKind::Unknown;
@@ -726,12 +725,7 @@ fn script_result_type(
                     kind = next;
                 }
             }
-            if kind.is_range() {
-                let offset = ResultKind::NumberRangeArray.raw() - ResultKind::NumberRange.raw();
-                ResultKind::from_raw(kind.raw() + offset).unwrap_or(ResultKind::Unknown)
-            } else {
-                kind.to_array()
-            }
+            kind.to_array()
         }
         NodeKind::If {
             then, elifs, els, ..
@@ -959,7 +953,7 @@ fn check(
         .collect();
     identifiers.sort();
     identifiers.dedup();
-    json!({"error": function_error.or(error), "references": references, "identifiers": identifiers, "resultKind": result_kind.raw(), "parameterCount":count.ok().flatten(), "calls":calls, "variables":bindings.variables, "adjacent":bindings.adjacent, "groups":bindings.groups, "recordLayout":record_layout, "balance":balance, "numericPicture":bindings.numeric_picture})
+    json!({"error": function_error.or(error), "references": references, "identifiers": identifiers, "resultKind": result_kind.raw(), "parameterCount":count.ok().flatten(), "calls":calls, "variables":bindings.variables, "adjacent":bindings.adjacent, "groups":bindings.groups, "recordLayout":record_layout, "balance":balance, "numericPicture":bindings.numeric_picture, "arrayOperation":bindings.array_operation})
 }
 
 fn preview(input: &[u8]) -> Result<Json, String> {
@@ -1183,4 +1177,250 @@ pub extern "C" fn calculate() -> u64 {
         *bytes = answer.to_string().into_bytes();
         ((bytes.as_ptr() as u64) << 32) | bytes.len() as u64
     })
+}
+
+// The expected values were printed and reopened in SAP Crystal Reports for Visual Studio SP40.
+#[cfg(test)]
+mod array_tests {
+    use super::preview;
+    use serde_json::{Value as Json, json};
+
+    const SUBSCRIPT: &str = "A subscript must be between 1 and the size of the array.";
+    const DIMENSION: &str = "An array's dimension must be an integer between 1 and 1000.";
+
+    // One rule on one empty record, as the record preview runs a formula.
+    fn record(text: &str) -> Json {
+        let request = json!({
+            "rows": [{}],
+            "definitions": {},
+            "rules": [{"id": "case", "formula": {"text": text, "basic": true}}],
+            "reportDate": "2026-01-01",
+            "preferInputs": false
+        });
+        let answer = preview(request.to_string().as_bytes()).expect("the preview runs");
+        answer["results"][0]["case"].clone()
+    }
+
+    // One print event of one placed formula, as the PDF renderer runs it.
+    fn printed(text: &str) -> Result<Json, String> {
+        let request = json!({
+            "rows": [],
+            "definitions": {},
+            "rules": [],
+            "reportDate": "2026-01-01",
+            "preferInputs": true,
+            "printScripts": [{"name": "ArrayAnswer", "formula": {"text": text, "basic": true}, "scope": 0}],
+            "printFunctions": [{}],
+            "events": [{"script": 0, "instance": 0, "values": {}}]
+        });
+        preview(request.to_string().as_bytes()).map(|answer| answer["results"][0].clone())
+    }
+
+    #[test]
+    fn local_arrays_match_sp40() {
+        let cases = [
+            (
+                "Unallocated",
+                "Dim a() As Number\nFormula = UBound(a)",
+                json!(0.0),
+            ),
+            (
+                "NegativeWrite",
+                "Dim a() As Number\na=Array(11,22,33)\na(-1.6)=7\nFormula=a(2)",
+                json!(7.0),
+            ),
+            (
+                "HalfRead",
+                "Dim a() As Number\na=Array(11,22,33)\nFormula=a(2.5)",
+                json!(33.0),
+            ),
+            (
+                "Bounds",
+                "Dim a(3) As Number\nFormula = UBound(a)",
+                json!(3.0),
+            ),
+            (
+                "Assign",
+                "Dim a(3) As Number\na(2) = 41\nFormula = a(2) + 1",
+                json!(42.0),
+            ),
+            (
+                "EmptyString",
+                "Dim words(2) As String\nFormula = \"[\" & words(1) & \"]\"",
+                json!("[]"),
+            ),
+            (
+                "StringWrite",
+                "Dim words(2) As String\nwords(1) = \"north\"\nwords(2) = \"star\"\nFormula = words(1) & words(2)",
+                json!("northstar"),
+            ),
+            (
+                "ComputeIndex",
+                "Dim a(3) As Number\nDim i As Number\ni = 1\na(i+1) = 35\nFormula = a(2)",
+                json!(35.0),
+            ),
+            (
+                "Dynamic",
+                "Dim a() As Number\nReDim a(3)\na(2) = 41\nFormula = a(2) + UBound(a)",
+                json!(44.0),
+            ),
+            (
+                "KeepGrow",
+                "Dim a(2) As Number\na(2) = 41\nReDim Preserve a(4)\nFormula = a(2) + a(4)",
+                json!(41.0),
+            ),
+            (
+                "KeepShrink",
+                "Dim a(3) As Number\na(1) = 41\na(3) = 99\nReDim Preserve a(1)\nFormula = a(1) + UBound(a)",
+                json!(42.0),
+            ),
+            (
+                "Reset",
+                "Dim a(2) As Number\na(2) = 41\nReDim a(3)\nFormula = a(2)",
+                json!(0.0),
+            ),
+            (
+                "FromLiteral",
+                "Dim a() As Number\na = Array(5,6,7)\na(2) = 40\nFormula = a(2) + UBound(a)",
+                json!(43.0),
+            ),
+            (
+                "Relation",
+                "Dim a(1) As Number\na(1) = 4\nIf a(1) = 4 Then\n Formula = 7\nElse\n Formula = 8\nEnd If",
+                json!(7.0),
+            ),
+            (
+                "Fraction",
+                "Dim a(3) As Number\na(1.6) = 3\nFormula = a(1) + 10 * a(2)",
+                json!(30.0),
+            ),
+        ];
+        for (name, text, expected) in cases {
+            assert_eq!(record(text), json!({"value": expected}), "{name}");
+        }
+    }
+
+    #[test]
+    fn array_errors_match_sp40() {
+        let cases = [
+            (
+                "FractionalSize",
+                "Dim a() As Number\nReDim a(2.5)\nFormula = UBound(a)",
+                DIMENSION,
+            ),
+            (
+                "Large",
+                "Dim a(1001) As Number\nFormula = UBound(a)",
+                DIMENSION,
+            ),
+            (
+                "NegativeBounds",
+                "Dim a(3) As Number\nFormula=a(-4)",
+                SUBSCRIPT,
+            ),
+            (
+                "IndexZero",
+                "Dim a(2) As Number\na(0) = 41\nFormula = a(1)",
+                SUBSCRIPT,
+            ),
+            (
+                "IndexLarge",
+                "Dim a(2) As Number\na(3) = 41\nFormula = a(1)",
+                SUBSCRIPT,
+            ),
+            (
+                "ZeroLength",
+                "Dim a() As Number\nReDim a(0)\nFormula = UBound(a)",
+                DIMENSION,
+            ),
+            (
+                "WrongType",
+                "Dim a(2) As Number\na(1) = \"west\"\nFormula = a(1)",
+                "A number is required here.",
+            ),
+        ];
+        for (name, text, expected) in cases {
+            assert_eq!(record(text), json!({"error": expected}), "{name}");
+        }
+    }
+
+    #[test]
+    fn shared_and_global_arrays_match_sp40_while_printing() {
+        for scope in ["Shared", "Global"] {
+            let text = format!("{scope} a() As Number\nReDim a(2)\na(1) = 41\nFormula = a(1) + 1");
+            assert_eq!(printed(&text), Ok(json!(42.0)), "{scope}");
+            // The record preview has no evaluation order for report variables, as before.
+            assert_eq!(
+                record(&text),
+                json!({"error": format!("{scope} variable 'a' needs the report's evaluation order.")}),
+                "{scope}"
+            );
+        }
+    }
+
+    #[test]
+    fn element_equality_inside_parentheses_stays_a_comparison() {
+        let text = "Dim a(1) As Number\na(1) = 4\nDim b As Boolean\nb = (a(1) = 4)\nFormula = b";
+        assert_eq!(record(text), json!({"value": true}));
+    }
+
+    #[test]
+    fn checker_distinguishes_string_reads_from_array_writes() {
+        let target = "A string or an array of values is required here.";
+        let array = "An array variable is required here.";
+        let index = "A number is required here.";
+        let bounds = "A subscript must be between 1 and the length of the string.";
+        let cases = [
+            (
+                false,
+                r#"Local StringVar s := "abc"; s[2] := "B"; s"#,
+                Some(array),
+            ),
+            (
+                true,
+                "Dim s As String\ns(2 To 3)=\"BC\"\nFormula=s",
+                Some(array),
+            ),
+            (false, "Local NumberVar n:=42; n[1]", Some(target)),
+            (
+                true,
+                "Dim d As Date\nd=CDate(2025,1,1)\nFormula=d(1)",
+                Some(target),
+            ),
+            (true, "Formula=True(1)", Some(target)),
+            (false, r#""abc"[1 to "2"]"#, Some(index)),
+            (
+                false,
+                r#""abc"["1" to 2]"#,
+                Some("A string is required here."),
+            ),
+            (true, "Formula=\"abc\"(1 To CCur(2))", Some(index)),
+            (
+                false,
+                r#"Local NumberVar Array a:=[1,2]; a[1 to 2]:=3"#,
+                Some(index),
+            ),
+            (
+                true,
+                "Dim a(1) As String\na(CCur(1))=\"Z\"\nFormula=a(1)",
+                Some(index),
+            ),
+            (false, r#""abc"[65535]"#, Some(bounds)),
+            (false, r#"Local StringVar s:="abc"; s[65535]"#, None),
+        ];
+        let checks: Vec<_> = cases
+            .iter()
+            .map(|(basic, text, _)| json!({"basic": basic, "text": text}))
+            .collect();
+        let request = json!({
+            "rows": [], "definitions": {}, "rules": [], "reportDate": "2026-01-01",
+            "preferInputs": false, "checks": checks,
+        });
+        let answer = preview(request.to_string().as_bytes()).unwrap();
+        let checks = answer["checks"].as_array().unwrap();
+        assert_eq!(checks.len(), cases.len());
+        for ((_, text, expected), check) in cases.iter().zip(checks) {
+            assert_eq!(check["error"].as_str(), *expected, "{text}");
+        }
+    }
 }

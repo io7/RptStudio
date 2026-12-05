@@ -18,7 +18,9 @@ jobs:
           CARGO_BUILD_JOBS: ${{ matrix.cargo_jobs }}
       - run: git diff --binary --exit-code -- src/RptStudio.Formulas/engine.wasm src/RptStudio.SavedRows/reader.wasm
       - if: matrix.cargo_jobs == 1
-        run: cargo +1.94.1 test --locked --manifest-path src/RptStudio.SavedRows/Cargo.toml
+        run: |
+          cargo +1.94.1 test --locked --workspace --manifest-path src/RptStudio.Formulas/Cargo.toml
+          cargo +1.94.1 test --locked --manifest-path src/RptStudio.SavedRows/Cargo.toml
   test:
     strategy:
       matrix:

@@ -38,6 +38,8 @@ internal static class PrintRecordFormulas
         IReadOnlyDictionary<string, object?> parameters)
     {
         var helpers = report.Fields.OfType<FormulaField>().Where(f => scripts.Contains(f.Name) && !layout.Formulas.ContainsKey(f.Name)).ToArray();
+        var selectionField = helpers.Select(f => "@" + f.Name)
+            .FirstOrDefault(field => report.RecordSelectionFormula == "{" + field + "}");
         if (helpers.Length > 0)
         {
             var formulas = new Dictionary<string, ReportFormula>(layout.Formulas, StringComparer.OrdinalIgnoreCase);
@@ -88,8 +90,10 @@ internal static class PrintRecordFormulas
                 foreach (var parameter in parameters) values.TryAdd("?" + parameter.Key.TrimStart('?'), parameter.Value);
                 return JsonSerializer.SerializeToElement(values);
             }
-            void DeferGroupError(int index, string field, string message)
+            void OnFieldError(int index, string field, string message)
             {
+                if (field == selectionField)
+                    throw new ArgumentException($"Record selection on row {index + 1}: {message}");
                 if (gridKeys.Contains(field)) throw new ArgumentException($"{field}: {message}");
                 if (!fallbackFlags.TryGetValue(field, out var flag))
                 {
@@ -99,7 +103,7 @@ internal static class PrintRecordFormulas
                 table.Rows[index][flag] = true;
             }
             var rows = table.Rows.Cast<DataRow>();
-            var values = RecordFormulas.Project(rows.Select(Inputs), layout, fields, reportDate, DeferGroupError);
+            var values = RecordFormulas.Project(rows.Select(Inputs), layout, fields, reportDate, OnFieldError);
             foreach (var (row, record) in rows.Zip(values))
                 foreach (var (field, column) in columns)
                 {
@@ -121,7 +125,7 @@ internal static class PrintRecordFormulas
             formula.FormulaText = fallbackFlags.TryGetValue(field, out var flag)
                 ? $"If Not {{{flag}}} Then {value} Else\n{formula.FormulaText}" : value;
             formula.Syntax = FormulaSyntax.Crystal;
-            if (helpers.Contains(formula) && report.RecordSelectionFormula == "{" + field + "}")
+            if (field == selectionField)
                 report.RecordSelectionFormula = $"{{{columns[field]}}} = True";
         }
         foreach (var grid in grids)

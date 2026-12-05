@@ -51,13 +51,15 @@ internal static partial class PrintScripts
                         : scope.Inputs?.Nulls?.Fields.GetValueOrDefault(r.Name.ToLowerInvariant()) == 2);
                 // Linked parameters, summaries and page state acquire their values later.
                 return check.Variables.Count == 0 &&
-                    (currency || check.NumericPicture || convertNulls || check.Calls.Any(PrintParameters.IsBoundFunction) || check.Calls.Any(t => t is "date" or "time" or "datetime" or "cdate" or "ctime" or "cdatetime" or "datevalue" or "timevalue" or "datetimevalue")) &&
+                    (currency || check.NumericPicture || check.ArrayOperation || convertNulls || check.Calls.Any(PrintParameters.IsBoundFunction) || check.Calls.Any(t => t is "date" or "time" or "datetime" or "cdate" or "ctime" or "cdatetime" or "datevalue" or "timevalue" or "datetimevalue")) &&
                     !check.Identifiers.Any(t => t is "whileprintingrecords" or "pagenumber" or "totalpagecount" or "pagenofm") &&
                     !check.References.Any(r => r.Summary != null || r.Name.StartsWith('#') || definition != report && r.Name.StartsWith('?'));
             }
             string selection = definition.RecordSelectionFormula ?? "";
             bool ConvertsNulls(FormulaField field) => !definition.ConvertDatabaseNulls && scope.Formulas[field.Name].DefaultValuesForNulls;
-            if (scope.Functions.Count != 0 || fields.Any(f => ConvertsNulls(f) || f.ResultType == "Currency") || fields.Select(f => f.FormulaText).Append(selection).Any(text => InterpreterToken().Matches(text).Any(m => m.Groups[1].Success)))
+            if (scope.Functions.Count != 0 || fields.Any(f => ConvertsNulls(f) || f.ResultType == "Currency" ||
+                f.Syntax == FormulaSyntax.Basic && f.FormulaText.Contains('(')) ||
+                fields.Select(f => f.FormulaText).Append(selection).Any(text => InterpreterToken().Matches(text).Any(m => m.Groups[1].Success)))
             {
                 var checks = FormulaEngine.CheckFormulas(fields.Select(f => scope.Formulas[f.Name]).ToArray(), functions: scope.Functions);
                 var callers = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
@@ -98,7 +100,7 @@ internal static partial class PrintScripts
     }
 
     // Skip quoted literals, comments and field references before starting a WASM parser for print.
-    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|\b(for|while|do|select|recordselection|groupselection|currencyvar|currency|(?:(?:has|includes)(?:lower|upper)bound|ccur|totext|cstr|c?date(?:time)?|c?time|date(?:time)?value|timevalue)(?=\s*\())\b""",
+    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|(\[|\b(?:dim|redim|array|for|while|do|select|recordselection|groupselection|currencyvar|currency|(?:(?:has|includes)(?:lower|upper)bound|ccur|totext|cstr|c?date(?:time)?|c?time|date(?:time)?value|timevalue)(?=\s*\())\b)""",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex InterpreterToken();
 

@@ -223,6 +223,7 @@ Software.
 rpt-formula, rpt-format-value, rpt-reader, rpt-model and rpt-data 0.4.0
 =====================================================================
 Source: https://github.com/MrSrsen/rpt-rs/tree/3f5beb51dd34d36c4a4326280d25f473b44889d1/crates
+RptStudio source for its modified rpt-formula crate: https://github.com/io7/RptStudio/tree/main/src/RptStudio.Formulas/vendor/rpt-formula
 
 Mozilla Public License Version 2.0
 ==================================

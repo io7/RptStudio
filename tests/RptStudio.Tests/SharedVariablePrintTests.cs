@@ -1393,6 +1393,43 @@ public sealed class SharedVariablePrintTests
         Assert.Contains("Write1", text);
     }
 
+    private static byte[] WithOpeningGroupWriter(byte[] report)
+    {
+        var grouped = ReportDocument.Open(ReportDocument.Open(report).InsertGroup(new("", "customer.tier", "Ascending")));
+        var section = grouped.Layout.Sections.Single(s => s.Name.StartsWith("Group header", StringComparison.Ordinal));
+        var writer = grouped.SetScript(new("", "GroupBump", "Crystal", "String",
+            """WhilePrintingRecords; Shared NumberVar n; n := n + 100; "Up" & ToText(n,0)"""));
+        return DuplicateField(writer, "GroupBump", "", section.Name, 400, 10);
+    }
+
+    [Theory]
+    [InlineData(false, "Head1 Write1 Read1")]
+    [InlineData(true, "Head100 Up100 Write101 Read101")]
+    public async Task EmptyReportEvaluatesThePageHeaderAfterItsFirstSection(bool group, string expected)
+    {
+        var bytes = Change(CounterFields(false), "", "LblName", "Crystal", "String", HeadReader);
+        var print = await PrintedReport.RenderAsync(group ? WithOpeningGroupWriter(bytes) : bytes, PageRows(0));
+        Assert.Empty(print.Warnings);
+        var page = PrintedReport.ReadPage(print.Pdf, 1);
+        Assert.Equal(1, page.Count);
+        Assert.Equal(expected.Split(' '), Regex.Matches(page.Text, @"(?:Head|Write|Read|Up)\d+").Select(m => m.Value));
+    }
+
+    [Fact]
+    public async Task HeaderReadsTheFirstPhysicalSectionWhenAGroupStraddlesAPageBreak()
+    {
+        var bytes = WithOpeningGroupWriter(Change(CounterFields(false), "", "LblName", "Crystal", "String", HeadReader));
+        var rows = Enumerable.Range(1, 121).Select(i => new { name = $"Row{i:000}", tier = i <= 56 ? "A" : i <= 113 ? "B" : "C", credit_limit = 1 });
+        var print = await PrintedReport.RenderAsync(bytes, JsonSerializer.SerializeToElement(rows));
+        Assert.Empty(print.Warnings);
+        using var pdf = PdfDocument.Open(print.Pdf);
+        var pages = pdf.GetPages().Select(p => ContentOrderTextExtractor.GetText(p)).ToArray();
+        Assert.Equal(["100", "256", "414"], pages.Select(p => Bracketed(p, "Head").Single()));
+        Assert.Contains("Up256", pages[1]);
+        Assert.Contains("Up413", pages[1]);
+        Assert.Contains("Write414", pages[2]);
+    }
+
     [Theory]
     [InlineData("Shop001", "Write2 Write3 Write4")]
     [InlineData("Shop002", "Write3 Write4")]

@@ -1,5 +1,5 @@
 use super::{Formula, basic, syntax};
-use rpt_formula::ast::VarKind;
+use rpt_formula::ast::{Resize, VarKind};
 use rpt_formula::{
     Node, NodeKind, RefKind, ResultKind, Severity, Span, Syntax, Token, TokenKind, VarScope, op,
     parse, tokenize,
@@ -313,6 +313,108 @@ impl Expansion<'_, '_> {
         Ok(())
     }
 
+    // The element type of the array variable `name` (as renamed by `local`) that a ReDim or an
+    // element assignment targets. Range arrays and scalars are not resizable arrays.
+    fn array_element(&self, name: &str, missing: &str, required: &str) -> Result<VarKind, String> {
+        let kind = self
+            .variable_types
+            .get(&name.to_lowercase())
+            .copied()
+            .ok_or(missing)?;
+        match kind {
+            ResultKind::NumberArray => Ok(VarKind::Number),
+            ResultKind::CurrencyArray => Ok(VarKind::Currency),
+            ResultKind::BooleanArray => Ok(VarKind::Boolean),
+            ResultKind::DateArray => Ok(VarKind::Date),
+            ResultKind::TimeArray => Ok(VarKind::Time),
+            ResultKind::DateTimeArray => Ok(VarKind::DateTime),
+            ResultKind::StringArray => Ok(VarKind::String),
+            _ => Err(required.into()),
+        }
+    }
+
+    // A subscript or an array size must be a number.
+    fn require_number(&mut self, node: &Node) -> Result<(), String> {
+        let kind = super::script_result_type(node, self.lookup, &mut self.variable_types);
+        if !matches!(kind, ResultKind::Number | ResultKind::Unknown) {
+            return Err("A number is required here.".into());
+        }
+        Ok(())
+    }
+
+    fn check_subscript(&mut self, base: &Node, index: &Node) -> Result<(), String> {
+        let target = super::script_result_type(base, self.lookup, &mut self.variable_types);
+        if !matches!(target, ResultKind::String | ResultKind::Unknown)
+            && !target.is_array()
+            && !target.is_range_array()
+        {
+            return Err("A string or an array of values is required here.".into());
+        }
+        let operand = super::script_result_type(index, self.lookup, &mut self.variable_types);
+        if let NodeKind::Binary { op, right, .. } = &index.kind
+            && op::is_range(*op)
+        {
+            // The lower bound determines the range's type. SAP checks the upper bound
+            // against it before using the whole range as a subscript.
+            let upper = super::script_result_type(right, self.lookup, &mut self.variable_types);
+            if operand == ResultKind::StringRange
+                && !matches!(upper, ResultKind::String | ResultKind::Unknown)
+            {
+                return Err("A string is required here.".into());
+            }
+            if !matches!(upper, ResultKind::Number | ResultKind::Unknown) {
+                return Err("A number is required here.".into());
+            }
+        }
+        if !matches!(
+            operand,
+            ResultKind::Number | ResultKind::NumberRange | ResultKind::Unknown
+        ) {
+            return Err("A number is required here.".into());
+        }
+        if let Some(bindings) = &mut self.bindings {
+            // Use the same subscript semantics for record selection, preview and print.
+            bindings.array_operation = true;
+            if matches!(base.kind, NodeKind::Str(_)) && literal_index(index) {
+                let expr = Node::new(
+                    NodeKind::Index {
+                        base: Box::new(base.clone()),
+                        index: Box::new(index.clone()),
+                    },
+                    base.span,
+                );
+                rpt_formula::eval::eval(&expr, &rpt_formula::eval::EmptyContext)
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    }
+
+    // The value written to an element must have the array's element type. Number and
+    // Currency elements share the numeric conversions of a declared numeric variable.
+    fn check_element(&mut self, element: VarKind, value: &mut Node) -> Result<(), String> {
+        let source = super::script_result_type(value, self.lookup, &mut self.variable_types);
+        if source.is_array() || source.is_range_array() {
+            return Err("This array must be subscripted.  For example: Array [i].".into());
+        }
+        let (fits, required) = match element {
+            VarKind::Number => (source.is_numeric(), "A number is required here."),
+            VarKind::Currency => (source.is_numeric(), "A currency amount is required here."),
+            VarKind::Boolean => (source == ResultKind::Boolean, "A boolean is required here."),
+            VarKind::Date => (source == ResultKind::Date, "A date is required here."),
+            VarKind::Time => (source == ResultKind::Time, "A time is required here."),
+            VarKind::DateTime => (
+                matches!(source, ResultKind::DateTime | ResultKind::Date),
+                "A date-time is required here.",
+            ),
+            VarKind::String => (source == ResultKind::String, "A string is required here."),
+        };
+        if source != ResultKind::Unknown && !fits {
+            return Err(required.into());
+        }
+        self.coerce_numeric(element, value)
+    }
+
     fn format_currency(&mut self, node: &mut Node, concatenate: bool) {
         let value = if concatenate {
             &*node
@@ -342,6 +444,13 @@ impl Expansion<'_, '_> {
         node: &mut Node,
         locals: &mut HashMap<String, String>,
     ) -> Result<(), String> {
+        if matches!(
+            node.kind,
+            NodeKind::AssignIndex { .. } | NodeKind::ReDim { .. }
+        ) && let Some(bindings) = &mut self.bindings
+        {
+            bindings.array_operation = true;
+        }
         self.nodes += 1;
         if self.nodes > 16000 {
             return Err("The expanded custom functions exceed the formula size limit.".into());
@@ -390,7 +499,13 @@ impl Expansion<'_, '_> {
                             assigned: init.is_some(),
                         }));
                 }
-                NodeKind::Assign { name, .. } | NodeKind::For { var: name, .. } => {
+                NodeKind::Assign { name, .. }
+                | NodeKind::For { var: name, .. }
+                | NodeKind::AssignIndex { name, .. } => {
+                    bindings.assigned_names.insert(name.to_lowercase());
+                }
+                // The sizing in `Shared a(2) As Number` only initialises, like a declaration.
+                NodeKind::ReDim { name, mode, .. } if *mode != Resize::Initial => {
                     bindings.assigned_names.insert(name.to_lowercase());
                 }
                 _ => {}
@@ -403,17 +518,17 @@ impl Expansion<'_, '_> {
                 }
                 let key = name.to_lowercase();
                 let bound = locals.get(&key).map(String::as_str).unwrap_or(&key);
-                if self.dialect == Syntax::Basic
-                    && self
-                        .variable_types
-                        .get(bound)
-                        .is_some_and(|kind| kind.is_array() || kind.is_range_array())
-                {
-                    if args.len() != 1 {
-                        return Err(format!("Use one subscript for array '{name}'."));
+                if self.dialect == Syntax::Basic && self.variable_types.contains_key(bound) {
+                    if args.is_empty() {
+                        return Err("A number, currency amount, boolean, date, time, date-time, or string is expected here.".into());
                     }
+                    if args.len() != 1 {
+                        return Err("The ) is missing.".into());
+                    }
+                    let base = Node::new(NodeKind::Ident(bound.to_owned()), node.span);
+                    self.check_subscript(&base, &args[0])?;
                     node.kind = NodeKind::Index {
-                        base: Box::new(Node::new(NodeKind::Ident(bound.to_owned()), node.span)),
+                        base: Box::new(base),
                         index: Box::new(args.remove(0)),
                     };
                     return Ok(());
@@ -593,6 +708,35 @@ impl Expansion<'_, '_> {
                     }
                 }
             }
+            NodeKind::ReDim {
+                name, size, kind, ..
+            } => {
+                if let Some(size) = size {
+                    self.expand(size, locals)?;
+                    self.require_number(size)?;
+                }
+                local(name, locals);
+                *kind = Some(self.array_element(
+                    name,
+                    "A variable name is expected here.",
+                    "An array is required here.",
+                )?);
+            }
+            NodeKind::AssignIndex { name, index, value } => {
+                self.expand(index, locals)?;
+                self.expand(value, locals)?;
+                local(name, locals);
+                let missing = match self.dialect {
+                    Syntax::Crystal => {
+                        "The remaining text does not appear to be part of the formula."
+                    }
+                    Syntax::Basic => "A statement is expected here.",
+                };
+                let element =
+                    self.array_element(name, missing, "An array variable is required here.")?;
+                self.require_number(index)?;
+                self.check_element(element, value)?;
+            }
             NodeKind::Unary { expr, .. } => self.expand(expr, locals)?,
             NodeKind::Binary {
                 left,
@@ -656,6 +800,7 @@ impl Expansion<'_, '_> {
             NodeKind::Index { base, index } => {
                 self.expand(base, locals)?;
                 self.expand(index, locals)?;
+                self.check_subscript(base, index)?;
             }
             NodeKind::Seq(nodes) | NodeKind::Array(nodes) | NodeKind::Unparsed(nodes) => {
                 for child in nodes {
@@ -709,6 +854,17 @@ impl Expansion<'_, '_> {
             super::script_result_type(node, self.lookup, &mut self.variable_types);
         }
         Ok(())
+    }
+}
+
+// SAP diagnoses invalid subscripts on literal strings when the formula is checked.
+// A variable or a field can supply a different string for each record.
+fn literal_index(node: &Node) -> bool {
+    match &node.kind {
+        NodeKind::Number(_) => true,
+        NodeKind::Unary { expr, .. } => literal_index(expr),
+        NodeKind::Binary { left, right, .. } => literal_index(left) && literal_index(right),
+        _ => false,
     }
 }
 
