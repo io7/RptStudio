@@ -63,8 +63,9 @@ function Test-ImportSubreport([string]$blank, [string]$customers) {
 function Test-SubreportFormat([string]$template, [string]$placementName, [string]$initialName) {
     $file = Join-Path $temp 'Formatted subreport.rpt'
     Copy-Item -LiteralPath $template -Destination $file
-    $placement = (Read-Report $file).Sections.Objects | Where-Object Name -ceq $placementName
     function Open-SubreportOptions {
+        # A newly added formula can move the native placement to a later record.
+        $placement = (Read-Report $file).Sections.Objects | Where-Object Name -ceq $placementName
         (Editor-Control ('RptStudioCanvas' + $placement.Id)).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
         (FormatControl 'RptStudioFormatTabSubreport').GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     }
