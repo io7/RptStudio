@@ -15,21 +15,23 @@ internal static class PrintBalances
 {
     private const string Placeholder = "Fields!RptStudioCarriedValue.Value";
 
-    internal static void Apply(ReportDefinition report, ref string main, Dictionary<string, string> subreports, List<string> warnings)
+    internal static HashSet<(string Stem, string Name)> Apply(ReportDefinition report, ref string main, Dictionary<string, string> subreports)
     {
+        var unresolved = new HashSet<(string Stem, string Name)>();
         var displays = new Dictionary<string, (string Name, string Expression)>();
         var undo = new List<Action>();
         var visited = new HashSet<ReportDefinition>();
         try
         {
             Visit(report);
-            if (displays.Count == 0) return;
+            if (displays.Count == 0) return unresolved;
             var (model, children) = RenderPrep.ConvertWithSubreports(report, omitConnections: true, keyedDescriptions: true, rowSentinel: true);
-            main = Rewrite(main, model);
+            main = Rewrite("Report", main, model);
             foreach (string key in subreports.Keys.ToArray())
-                if (children.TryGetValue(key, out var candidate)) subreports[key] = Rewrite(subreports[key], candidate);
+                if (children.TryGetValue(key, out var candidate)) subreports[key] = Rewrite(key, subreports[key], candidate);
         }
         finally { foreach (var restore in undo) restore(); }
+        return unresolved;
 
         void Visit(ReportDefinition definition)
         {
@@ -66,7 +68,7 @@ internal static class PrintBalances
                 if (sub.Report != null) Visit(sub.Report);
         }
 
-        string Rewrite(string original, string numeric)
+        string Rewrite(string stem, string original, string numeric)
         {
             if (!numeric.Contains("__RPTSTUDIO_BALANCE_", StringComparison.Ordinal)) return original;
             var before = XDocument.Parse(original, LoadOptions.PreserveWhitespace);
@@ -94,11 +96,7 @@ internal static class PrintBalances
                 if (aggregate?.StartsWith('=') == true && (aggregate.Contains("RunningValue(", StringComparison.OrdinalIgnoreCase) ||
                     aggregate.Contains("RowNumber(", StringComparison.OrdinalIgnoreCase)) && value != null)
                     value.Value = display.Expression.Replace(Placeholder, "(" + aggregate[1..] + ")", StringComparison.OrdinalIgnoreCase);
-                else
-                {
-                    string message = $"@{display.Name}: print preview could not resolve the evaluation order for this running variable.";
-                    if (!warnings.Contains(message)) warnings.Add(message);
-                }
+                else unresolved.Add((stem, display.Name));
             }
             return before.ToString(SaveOptions.DisableFormatting);
         }
