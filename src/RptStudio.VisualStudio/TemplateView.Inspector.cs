@@ -25,6 +25,13 @@ internal sealed partial class TemplateView
     private readonly Button calculate = new() { Content = "Calculate preview" };
     private readonly Button deleteControlButton = new() { Content = "Delete control", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 6, 0, 0), Visibility = Visibility.Collapsed };
 
+    private void OpenSelectedSubreport()
+    {
+        if (selected?.SubreportId is not string id) return;
+        var target = documents.Items.Cast<TemplateSubreport>().FirstOrDefault(d => d.Id == id);
+        if (target != null) documents.SelectedItem = target;
+    }
+
     private void BuildInspector(StackPanel inspector)
     {
         formatObjectButton.Click += (_, _) => _ = OpenObjectFormatAsync();
@@ -37,11 +44,7 @@ internal sealed partial class TemplateView
         BuildDrawingInspector(inspector);
         openSubreport.Margin = new Thickness(0, 4, 0, 0);
         AutomationProperties.SetAutomationId(openSubreport, "RptStudioOpenSubreport");
-        openSubreport.Click += (_, _) =>
-        {
-            var target = documents.Items.Cast<TemplateSubreport>().FirstOrDefault(d => d.Id == selected?.SubreportId);
-            if (target != null) documents.SelectedItem = target;
-        };
+        openSubreport.Click += (_, _) => OpenSelectedSubreport();
         pictureFieldLabel.Target = bindings;
         inspector.Children.Add(pictureFieldLabel);
         AutomationProperties.SetAutomationId(bindings, "RptStudioBinding");

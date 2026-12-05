@@ -41,6 +41,81 @@ public sealed class CalendarScriptTests
         Assert.NotNull(FormulaEngine.CheckFormulas([new("Date(2024, 2)")], new Dictionary<string, int>())[0].Error);
     }
 
+    [Theory]
+    [InlineData(false, "Local DateVar dayStamp := CDate(2024,2,28); Local TimeVar clockStamp := CTime(13,45,7); (dayStamp + 1) + clockStamp")]
+    [InlineData(true, "Dim dayStamp As Date\nDim clockStamp As Time\ndayStamp = CDate(2024,2,28)\nclockStamp = CTime(13,45,7)\nFormula = (dayStamp + 1) + clockStamp")]
+    public void AddingAClockToADateReturnsDateTime(bool basic, string source)
+    {
+        var formula = new ReportFormula(source, basic);
+        var check = FormulaEngine.CheckFormulas([formula], new Dictionary<string, int>())[0];
+        Assert.Null(check.Error);
+        Assert.Equal(6, check.ResultKind);
+        var result = FormulaEngine.Evaluate(JsonSerializer.SerializeToElement(new { }), new Dictionary<string, ReportFormula>(), [new("stamp", formula)])["stamp"];
+        Assert.Null(result.Error);
+        var literal = new ReportFormula("CDateTime(2024,2,29,13,45,7)");
+        var expected = FormulaEngine.Evaluate(JsonSerializer.SerializeToElement(new { }), new Dictionary<string, ReportFormula>(), [new("stamp", literal)])["stamp"];
+        Assert.Equal(expected.Value.GetString(), result.Value.GetString());
+    }
+
+    [Theory]
+    [InlineData("CTime(1,0,0)", "CDate(2024,1,1)")]
+    [InlineData("CDate(2024,1,1)", "CDate(2024,1,2)")]
+    [InlineData("CTime(1,0,0)", "CTime(2,0,0)")]
+    [InlineData("CDateTime(2024,1,1,0,0,0)", "CTime(1,0,0)")]
+    public void TwoCalendarValuesMustBeADateFollowedByATime(string left, string right)
+    {
+        var crystal = new ReportFormula(left + " + " + right);
+        var basic = new ReportFormula("Formula = " + crystal.Text, true);
+        Assert.All(FormulaEngine.CheckFormulas([crystal, basic], new Dictionary<string, int>()), check => Assert.NotNull(check.Error));
+    }
+
+    [Fact]
+    public void DateAdditionUsesTheCurrentRowsTypesAndEvaluatesBothOperandsOnce()
+    {
+        var rows = new[]
+        {
+            JsonSerializer.SerializeToElement(new { left = "2024-02-29", right = "13:45:07" }),
+            JsonSerializer.SerializeToElement(new { left = new { date = "2024-02-29" }, right = new { date = "13:45:07" } }),
+            JsonSerializer.SerializeToElement(new { left = 1, right = 2 })
+        };
+        var sum = new ReportFormula("{left} + {right}");
+        var checks = FormulaEngine.EvaluateRows(rows, new Dictionary<string, ReportFormula>(), [new("sum", sum)], new(2024,2,29), false);
+        Assert.All(checks, c => Assert.Null(c["sum"].Error));
+        Assert.Equal("2024-02-2913:45:07", checks[0]["sum"].Value.GetString());
+        var explicitStamp = FormulaEngine.Evaluate(rows[1], new Dictionary<string, ReportFormula>(), [new("v", new("CDateTime({left},{right})"))])["v"];
+        Assert.Equal(explicitStamp.Value.GetString(), checks[1]["sum"].Value.GetString());
+        Assert.Equal(3, checks[2]["sum"].Value.GetDouble());
+
+        const string expression = "Local NumberVar count := 0; Local DateTimeVar stamp := CDate(2024,2,(count := count + 1)) + CTime((count := count + 1),0,0); Day(stamp) * 100 + Hour(stamp) * 10 + count";
+        var evaluated = FormulaEngine.Evaluate(rows[0], new Dictionary<string, ReportFormula>(), [new("v", new(expression))])["v"];
+        Assert.Null(evaluated.Error);
+        Assert.Equal(122, evaluated.Value.GetDouble());
+    }
+
+    [Fact]
+    public async Task NamedDateAndTimeFieldsReopenAndPrintInBothDialects()
+    {
+        var bytes = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        bytes = ReportDocument.Open(bytes).SetScript(new("", "DeliveryDate", "Crystal", "Date", "CDate(2024,2,29)"));
+        bytes = ReportDocument.Open(bytes).SetScript(new("", "DeliveryTime", "Basic", "Time", "Formula = CTime(13,45,7)"));
+        const string row = """{"customer.name":"Example","customer.tier":"Strategic","customer.credit_limit":42}""";
+        using var data = JsonDocument.Parse("[" + row + "]");
+        foreach (var syntax in new[] { "Crystal", "Basic" })
+        {
+            const string expr = "ToText({@DeliveryDate} + {@DeliveryTime}, \"yyyy-MM-dd HH:mm:ss\")";
+            string text = (syntax == "Basic" ? "Formula = " : "") + expr;
+            var placed = ReportDocument.Open(bytes).Layout.Scripts.Single(s => s.Name == "BasicHello");
+            bytes = ReportDocument.Open(bytes).SetScript(new("", placed.Name, syntax, "String", text) { Ordinal = placed.Ordinal });
+            var reopened = ReportDocument.Open(bytes);
+            Assert.Equal(text, reopened.Layout.Scripts.Single(s => s.Name == placed.Name).Text);
+            const string expected = "2024-02-29 13:45:07";
+            Assert.Contains(reopened.PreviewRow("", row).Sections.SelectMany(s => s.Objects), o => o.Text == expected);
+            var pdf = await PrintedReport.RenderAsync(bytes, data.RootElement);
+            Assert.Empty(pdf.Warnings);
+            Assert.Contains(expected, PrintedReport.ReadPage(pdf.Pdf,1).Text);
+        }
+    }
+
     [Fact]
     public void UntypedInputAndSideEffectsAreEvaluatedOnce()
     {

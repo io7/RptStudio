@@ -90,7 +90,7 @@ public sealed record CrossTabDefinition(IReadOnlyList<CrossTabAxis> Rows, IReadO
                 (r.EndsWith("." + s.FieldName, StringComparison.OrdinalIgnoreCase) || r[prefix.Length..] == s.FieldName));
             return new CrossTabMeasure(reference?[prefix.Length..] ?? s.FieldName, fn);
         }).Distinct().ToArray();
-        return new(rows, columns, measures, new(grid.ShowGrid, !grid.SuppressRowGrandTotals, !grid.SuppressColumnGrandTotals))
+        return new(rows, columns, measures, new(control.GridLines ?? grid.ShowGrid, !grid.SuppressRowGrandTotals, !grid.SuppressColumnGrandTotals))
             { CanEditOptions = control.SupportsGridOptions, CellLayouts = grid.CellLayouts, NumberLanguage = language, SummaryReferences = summaryReferences };
     }
 }

@@ -111,6 +111,18 @@ public sealed record ParameterInterval(string? Lower, string? Upper, bool Includ
         return this;
     }
 
+    internal object FormulaValue(ParameterField field)
+    {
+        object? Bound(string? value) => value == null ? null : field.DataType switch
+        {
+            "Currency" => new { currency = decimal.Parse(value, CultureInfo.InvariantCulture) },
+            "DateTime" => new { date = value.Replace('T', ' ') },
+            "String" => value,
+            _ => decimal.Parse(value, CultureInfo.InvariantCulture)
+        };
+        return new { lower = Bound(Lower), upper = Bound(Upper), includeLower = IncludeLower, includeUpper = IncludeUpper };
+    }
+
     internal string Contains(string operand, ParameterField field)
     {
         var parts = new List<string>();

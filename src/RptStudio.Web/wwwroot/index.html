@@ -52,20 +52,27 @@
   </main>
   <dialog id="script-dialog" aria-labelledby="script-title">
     <form id="script-form">
-      <h2 id="script-title">Formula Workshop</h2>
-      <label>Script <select aria-label="Script" id="script-list"></select></label>
-      <div class="script-settings">
-        <label>Name <input id="script-name" maxlength="127" required></label>
-        <label>Syntax <select aria-label="Syntax" id="script-syntax"><option>Crystal</option><option>Basic</option></select></label>
-        <label>Result type <select aria-label="Result type" id="script-type"><option>Auto</option><option>Number</option><option>Currency</option><option>Boolean</option><option>Date</option><option>Time</option><option>DateTime</option><option>String</option></select></label>
+      <header><h2 id="script-title">Formula Workshop</h2></header>
+      <div class="script-body">
+        <div class="script-settings">
+          <label>Script <select aria-label="Script" id="script-list"></select></label>
+          <label>Name <input id="script-name" maxlength="127" required></label>
+          <label>Syntax <select aria-label="Syntax" id="script-syntax"><option>Crystal</option><option>Basic</option></select></label>
+          <label>Result type <select aria-label="Result type" id="script-type"><option>Auto</option><option>Number</option><option>Currency</option><option>Boolean</option><option>Date</option><option>Time</option><option>DateTime</option><option>String</option></select></label>
+          <label class="script-nulls">Null treatment <select id="script-nulls" aria-label="Null treatment"><option value="exception">Exceptions for Nulls</option><option value="default">Default Values for Nulls</option></select></label>
+        </div>
+        <div id="script-components"></div>
+        <label>Formula <textarea id="script-text" spellcheck="false" maxlength="65534" rows="7"></textarea></label>
       </div>
-      <label>Formula <textarea id="script-text" spellcheck="false" maxlength="65534" rows="10"></textarea></label>
-      <output id="script-status" aria-live="polite"></output>
-      <div class="script-actions">
-        <button id="script-check" type="button">Check formula</button>
-        <button id="script-close" type="button">Cancel</button>
-        <button class="primary" id="script-apply" type="submit">Apply to report</button>
-      </div>
+      <footer>
+        <output id="script-status" aria-live="polite"></output>
+        <div class="script-actions">
+          <button id="script-check" type="button">Check formula</button>
+          <button id="script-close" type="button">Cancel</button>
+          <button id="script-save" type="button">Save</button>
+          <button class="primary" id="script-apply" type="submit">Save and close</button>
+        </div>
+      </footer>
     </form>
   </dialog>
   <noscript>Enable JavaScript to open and edit reports.</noscript>

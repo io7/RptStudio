@@ -88,7 +88,7 @@ function createGroupForm(toolbar, scroll, openForm, submit) {
   };
 }
 
-function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, deleteControl, properties, formatCommand}) {
+function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, deleteControl, properties, editFormula, editSubreport, formatCaption, navigateMenu}) {
   const tools = document.createElement('div');
   tools.className = 'report-tools';
   tools.setAttribute('role', 'group');
@@ -116,11 +116,27 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
   const propertyButton = document.createElement('button');
   propertyButton.type = 'button';
   propertyButton.setAttribute('role', 'menuitem');
+  const textButton = document.createElement('button');
+  textButton.type = 'button';
+  textButton.textContent = 'Edit Text Object';
+  textButton.setAttribute('role', 'menuitem');
+  const expertButton = document.createElement('button');
+  expertButton.type = 'button';
+  expertButton.setAttribute('role', 'menuitem');
+  const subreportButton = document.createElement('button');
+  subreportButton.type = 'button';
+  subreportButton.textContent = 'Edit Subreport';
+  subreportButton.setAttribute('role', 'menuitem');
+  const formulaButton = document.createElement('button');
+  formulaButton.type = 'button';
+  formulaButton.textContent = 'Edit Formula…';
+  formulaButton.setAttribute('role', 'menuitem');
   const deleteButton = document.createElement('button');
   deleteButton.type = 'button';
   deleteButton.textContent = 'Delete';
   deleteButton.setAttribute('role', 'menuitem');
-  menu.append(propertyButton, deleteButton);
+  menu.append(formulaButton, textButton, subreportButton, propertyButton, expertButton, deleteButton);
+  menu.onkeydown = navigateMenu;
   document.body.append(menu);
   const buttons = new Map();
   const fragments = new WeakMap();
@@ -167,14 +183,19 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
     endDrag();
     select(obj);
     context = {obj, node};
-    propertyButton.textContent = formatCommand(obj) + "…";
+    propertyButton.textContent = formatCaption(obj);
+    subreportButton.hidden = !obj?.subreportId;
+    expertButton.hidden = !obj?.hasChartExpert && !obj?.crossTab;
+    expertButton.textContent = obj?.crossTab ? 'Cross-Tab Expert…' : 'Chart Expert…';
+    formulaButton.hidden = previewMode || obj?.formulaOrdinal == null;
+    textButton.hidden = previewMode || !obj?.editable || !['Text','Field heading'].includes(obj.kind);
     deleteButton.hidden = previewMode || !obj?.canDelete || !deleteControl;
     menu.hidden = false;
     const bounds = node.getBoundingClientRect();
     const x = event.clientX || bounds.left, y = event.clientY || bounds.bottom;
     menu.style.left = Math.max(0, Math.min(x, innerWidth - menu.offsetWidth)) + 'px';
     menu.style.top = Math.max(0, Math.min(y, innerHeight - menu.offsetHeight)) + 'px';
-    propertyButton.focus();
+    menu.querySelector('[role="menuitem"]:not([hidden])').focus();
   }
   function bindProperties(node, obj, index) {
     node.addEventListener('focus', () => { selectedBand = index; });
@@ -187,10 +208,23 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
       }
     });
   }
-  propertyButton.onclick = () => {
+  function openProperties(action) {
     const opener = context;
     hideMenu();
-    if (opener?.obj) properties(opener.obj, opener.node);
+    if (opener?.obj) properties(opener.obj, opener.node, action);
+  }
+  propertyButton.onclick = () => openProperties();
+  expertButton.onclick = () => openProperties(context?.obj?.crossTab ? 'Cross-Tab Expert' : 'Chart Expert');
+  textButton.onclick = () => openProperties('Edit Text Object');
+  subreportButton.onclick = () => {
+    const obj = context?.obj;
+    hideMenu();
+    if (obj?.subreportId) editSubreport(obj);
+  };
+  formulaButton.onclick = () => {
+    const opener = context;
+    hideMenu();
+    if (!previewMode && opener?.obj?.formulaOrdinal != null) editFormula(opener.obj, opener.node);
   };
   deleteButton.onclick = () => {
     const obj = context?.obj;
