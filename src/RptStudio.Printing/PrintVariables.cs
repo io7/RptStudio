@@ -55,13 +55,14 @@ internal sealed class PrintVariables
     private static bool NeedsBoundSelection(Formula formula) => UsesSelectionText(formula.Check) &&
         (formula.Tab != null || UsesPage(formula.Check) || formula.Scope.Stem != "Report" && formula.Check.References.Any(r => r.Name.StartsWith('?')));
 
-    internal static bool MayUsePrintState(string source) => source.Contains("pagenumber", StringComparison.OrdinalIgnoreCase) ||
+    internal static bool MayUsePrintState(string source) => source.Contains("whileprintingrecords", StringComparison.OrdinalIgnoreCase) ||
+        source.Contains("pagenumber", StringComparison.OrdinalIgnoreCase) ||
         source.Contains("groupname", StringComparison.OrdinalIgnoreCase) || source.Contains("groupnumber", StringComparison.OrdinalIgnoreCase) || source.Contains("previous", StringComparison.OrdinalIgnoreCase) || source.Contains("next", StringComparison.OrdinalIgnoreCase) ||
         source.Contains("recordnumber", StringComparison.OrdinalIgnoreCase) || source.Contains("onfirstrecord", StringComparison.OrdinalIgnoreCase) ||
         source.Contains("onlastrecord", StringComparison.OrdinalIgnoreCase) || source.Contains("totalpagecount", StringComparison.OrdinalIgnoreCase) || source.Contains("pagenofm", StringComparison.OrdinalIgnoreCase) || source.Contains("var", StringComparison.OrdinalIgnoreCase) ||
         source.Contains("global", StringComparison.OrdinalIgnoreCase) || source.Contains("shared", StringComparison.OrdinalIgnoreCase) ||
         source.Contains("evaluateafter", StringComparison.OrdinalIgnoreCase) || source.Contains("beforereadingrecords", StringComparison.OrdinalIgnoreCase) || MayUseSelectionText(source);
-    private sealed record Input(string Name, string Expression, string Type, string? EmptyRecord = null);
+    private sealed record Input(string Name, string Expression, string Type, string? EmptyRecord = null, object? Constant = null);
     private readonly string prefix = "RptVariable" + Guid.NewGuid().ToString("N") + "|";
     private readonly List<FormulaEngine.PrintScript> scripts = [];
     private readonly List<ReportLayout> layouts = [];
@@ -72,11 +73,13 @@ internal sealed class PrintVariables
     private PrintDrilldowns? drilldowns;
     private int mainScope = -1;
     private ReadTimeFormulas? reading;
+    private IReadOnlyDictionary<string, object?>? rangeParameters;
 
     internal bool Evaluates(string stem, string name) => evaluatedFields.Contains((stem, name.TrimStart('@').ToUpperInvariant()));
 
     internal static PrintVariables? Mark(ReportDefinition report, ReportLayout? layout, ref string main,
-        Dictionary<string, string>? children, PrintConditionalFormats.Plan? formats, List<string> warnings, ReadTimeFormulas? reading, PrintDrilldowns? drilldowns)
+        Dictionary<string, string>? children, PrintConditionalFormats.Plan? formats, List<string> warnings, ReadTimeFormulas? reading, PrintDrilldowns? drilldowns,
+        IReadOnlyDictionary<string, object?>? rangeParameters = null)
     {
         if (layout == null) return null;
         var candidates = new List<Formula>();
@@ -94,7 +97,10 @@ internal sealed class PrintVariables
                 (r.After || beforeFields.Contains((formula.Scope, r.Name[1..].ToUpperInvariant()))) &&
                 (formula.Scope.Stem != "Report" || reading?.Columns.ContainsKey(r.Name) != true))
                 .Select(r => r.Name[1..]).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        var ordered = candidates.Where(f => f.Dependencies.Length > 0 || BeforeRecords(f) || NeedsBoundSelection(f) ||
+        bool UsesPrintRange(Formula f) => f.Scope.Stem == "Report" && rangeParameters != null &&
+            f.Check.Identifiers.Contains("whileprintingrecords") &&
+            f.Check.References.Any(r => r.Name.StartsWith('?') && rangeParameters.ContainsKey(r.Name[1..]));
+        var ordered = candidates.Where(f => f.Dependencies.Length > 0 || BeforeRecords(f) || NeedsBoundSelection(f) || UsesPrintRange(f) ||
             f.Tab != null && (f.Check.Variables.Count > 0 || UsesPage(f.Check) || UsesRecord(f.Check)) ||
             UsesRecord(f.Check) && f.Check.References.All(r => r.Summary == null && !r.Name.StartsWith('#')) ||
             f.Scope.Stem == "Report" && UsesPage(f.Check) && (f.Condition != null ||
@@ -103,7 +109,7 @@ internal sealed class PrintVariables
             f.Scope.Stem == "Report" && f.Check.References.Any(r => r.After && reading?.Columns.ContainsKey(r.Name) == true)).ToArray();
         if (active.Count == 0 && ordered.Length == 0) return null;
 
-        var plan = new PrintVariables { reading = reading, drilldowns = drilldowns };
+        var plan = new PrintVariables { reading = reading, drilldowns = drilldowns, rangeParameters = rangeParameters };
         if (reading != null)
         {
             // The record pass ran before the renderer grouped or discarded rows. Replay its typed
@@ -225,11 +231,19 @@ internal sealed class PrintVariables
             IEnumerable<XElement> ValueCells()
             {
                 string source = "@" + name.TrimStart('@');
-                if (!independent && formula.Scope.Definition.Sections.SelectMany(s => s.Objects)
-                    .Count(o => source.Equals(ValueSource(o), StringComparison.OrdinalIgnoreCase)) != 1)
+                var placements = formula.Scope.Definition.Sections.SelectMany(s => s.Objects)
+                    .Where(o => source.Equals(ValueSource(o), StringComparison.OrdinalIgnoreCase)).ToArray();
+                if (!independent && placements.Length != 1)
                     throw new NotSupportedException($"@{name}: the same print formula has multiple placements in this report.");
                 var value = FormulaTranspiler.ToRdlExpression(new FormulaField { FormulaText = "{" + source + "}" });
+                // In page bands the converter can inline the calculated dataset field into the textbox.
+                // Match both the placed object's name and its calculated expression.
+                var computed = fields.FirstOrDefault(f => value.Equals("=Fields!" + (string?)f.Attribute("Name") + ".Value",
+                    StringComparison.OrdinalIgnoreCase))?.Element(ns + "Value")?.Value;
+                var inlined = computed?.StartsWith('=') == true ? "=(" + computed[1..] + ")" : null;
+                var names = placements.Where(o => o.Name.Length > 0).Select(o => RdlConverter.SubreportRdlName("", o.Name)).ToHashSet();
                 return cells.Where(b => string.Equals(b.Element(ns + "Value")?.Value, value, StringComparison.OrdinalIgnoreCase) ||
+                    inlined != null && names.Contains((string?)b.Attribute("Name") ?? "") && b.Element(ns + "Value")?.Value == inlined ||
                     sites.Any(site => site.Name == (string?)b.Attribute("Name") && string.Equals(site.OriginalValue, value, StringComparison.OrdinalIgnoreCase)));
             }
         }
@@ -312,6 +326,7 @@ internal sealed class PrintVariables
                 if (needsRecord) expression += empty ? " & \"0|\"" : " & CStr(CountRows(\"DataSet1\")) & \"|\"";
                 foreach (var input in inputs)
                 {
+                    if (input.Constant != null) continue;
                     if (empty && input.EmptyRecord is { } missing)
                     {
                         expression += $" & \"{missing}\"";
@@ -400,6 +415,8 @@ internal sealed class PrintVariables
         if (name.StartsWith('?'))
         {
             var parameter = scope.Definition.Fields.OfType<ParameterField>().FirstOrDefault(p => p.Name.TrimStart('?').Equals(name[1..], StringComparison.OrdinalIgnoreCase));
+            if (scope.Stem == "Report" && rangeParameters?.TryGetValue(name[1..], out var range) == true)
+                return new(name, "", "", Constant: range);
             var rdlName = parameter == null ? null : RdlConverter.ParameterRdlName(parameter);
             var xml = doc.Descendants(ns + "ReportParameter").FirstOrDefault(e => (string?)e.Attribute("Name") == rdlName);
             if (xml == null || xml.Element(ns + "MultiValue")?.Value == "true") throw new NotSupportedException($"Cannot read the scalar parameter {name}.");
@@ -468,6 +485,7 @@ internal sealed class PrintVariables
                     int recordCount = site.NeedsRecord ? ReadNumber(ref tag, "record count", 0) : 0;
                     foreach (var input in site.Inputs)
                     {
+                        if (input.Constant != null) { values.Add(input.Name, input.Constant); continue; }
                         int colon = tag.IndexOf(':');
                         if (colon < 0 || !int.TryParse(tag[..colon], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int length)
                             || length < -1 || length > tag.Length - colon - 1) throw new FormatException($"Could not read {input.Name} at its print position.");

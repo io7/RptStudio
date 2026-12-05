@@ -76,7 +76,9 @@ internal static class ModelPrinter
         // Interval predicates already have typed bounds. The upstream coercer handles scalars.
         var scalars = rangeNames.Count == 0 ? report : new ReportDefinition { Fields = report.Fields
             .Where(f => f is ParameterField && !rangeNames.Contains(f.Name)).ToList() };
-        var (parms, parameterWarnings) = ParameterCoercion.Coerce(scalars, overrides.Parameters);
+        var scalarValues = rangeNames.Count == 0 ? overrides.Parameters : overrides.Parameters
+            .Where(p => !rangeNames.Contains(p.Key)).ToDictionary();
+        var (parms, parameterWarnings) = ParameterCoercion.Coerce(scalars, scalarValues);
         warnings.AddRange(parameterWarnings);
         var companions = SubreportCompanions.Resolve(report, overrides.SubreportData.Keys.Any(PrintData.IsScope));
         var printModel = companions?.Report ?? report;
@@ -135,7 +137,9 @@ internal static class ModelPrinter
         var drilldowns = PrintDrilldowns.Mark(printModel, layout, ref printRdl);
         var drawings = GroupDrawingPrint.Mark(printModel, ref printRdl, printSubreports);
 
-        var variables = PrintVariables.Mark(printModel, layout, ref printRdl, printSubreports, formats, warnings, reading, drilldowns);
+        var rangeParameters = rangeNames.Count == 0 ? null : overrides.Parameters.Where(p => rangeNames.Contains(p.Key))
+            .ToDictionary(StringComparer.OrdinalIgnoreCase);
+        var variables = PrintVariables.Mark(printModel, layout, ref printRdl, printSubreports, formats, warnings, reading, drilldowns, rangeParameters);
 
         formats?.ApplyLineLimits(ref printRdl, printSubreports);
         foreach (var (stem, name) in unresolvedBalances)

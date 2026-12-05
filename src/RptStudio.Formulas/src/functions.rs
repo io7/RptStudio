@@ -10,11 +10,42 @@ struct Parameter {
     name: String,
     kind: VarKind,
     array: bool,
+    range: bool,
     default: Option<Node>,
+}
+
+impl Parameter {
+    fn type_sample(&self, span: Span) -> Node {
+        let mut value = Node::new(
+            NodeKind::Declare {
+                scope: VarScope::Local,
+                kind: self.kind,
+                array: false,
+                names: vec![],
+                init: None,
+            },
+            span,
+        );
+        if self.range {
+            value = Node::new(
+                NodeKind::Binary {
+                    op: op::RANGE_TO,
+                    left: Box::new(value.clone()),
+                    right: Box::new(value),
+                },
+                span,
+            );
+        }
+        if self.array {
+            value = Node::new(NodeKind::Array(vec![value]), span);
+        }
+        value
+    }
 }
 
 struct Function {
     params: Vec<Parameter>,
+    return_type: Option<(VarKind, bool)>,
     body: Node,
 }
 
@@ -54,11 +85,12 @@ fn parameter(tokens: &[Token], text: &str, dialect: Syntax) -> Result<Parameter,
             || t.kind == TokenKind::Op(op::LBRACKET)
             || dialect == Syntax::Basic && t.kind == TokenKind::Op(op::LPAREN)
     });
+    let range = header.iter().any(|t| word(Some(t), "range"));
     let names: Vec<_> = header
         .iter()
         .filter(|t| {
             t.kind == TokenKind::Ident
-                && !["optional", "byval", "as", "array"]
+                && !["optional", "byval", "as", "array", "range"]
                     .iter()
                     .any(|s| t.text.eq_ignore_ascii_case(s))
         })
@@ -73,6 +105,9 @@ fn parameter(tokens: &[Token], text: &str, dialect: Syntax) -> Result<Parameter,
     };
     let kind = kind(&type_name.text)
         .ok_or_else(|| format!("Unknown parameter type '{}'.", type_name.text))?;
+    if range && kind == VarKind::Boolean {
+        return Err("Boolean parameters cannot be ranges.".into());
+    }
     let default = if equal < tokens.len() {
         Some(parse_body(
             &text[tokens[equal].end..tokens.last().unwrap().end],
@@ -85,6 +120,7 @@ fn parameter(tokens: &[Token], text: &str, dialect: Syntax) -> Result<Parameter,
         name: name.text.to_lowercase(),
         kind,
         array,
+        range,
         default,
     })
 }
@@ -144,12 +180,16 @@ fn definition(name: &str, formula: &Formula) -> Result<Function, String> {
     if params.len() > 255 || params.iter().any(|p| !seen.insert(&p.name)) {
         return Err("Use distinct function parameters, up to 255 per function.".into());
     }
+    let mut return_type = None;
     if dialect == Syntax::Basic && word(tokens.get(i + 1), "as") {
         i += 2;
-        if tokens.get(i).and_then(|t| kind(&t.text)).is_none() {
-            return Err("Choose a scalar function return type.".into());
-        }
-        if word(tokens.get(i + 1), "array") {
+        let result = tokens
+            .get(i)
+            .and_then(|t| kind(&t.text))
+            .ok_or("Choose a function return type.")?;
+        let array = word(tokens.get(i + 1), "array");
+        return_type = Some((result, array));
+        if array {
             i += 1;
         }
     }
@@ -181,7 +221,11 @@ fn definition(name: &str, formula: &Formula) -> Result<Function, String> {
             span,
         );
     }
-    Ok(Function { params, body: ast })
+    Ok(Function {
+        params,
+        return_type,
+        body: ast,
+    })
 }
 
 pub(super) fn parameter_count(name: &str, formula: &Formula) -> Result<usize, String> {
@@ -217,18 +261,7 @@ pub(super) fn compile(
         let args = function
             .params
             .iter()
-            .map(|p| {
-                Node::new(
-                    NodeKind::Declare {
-                        scope: VarScope::Local,
-                        kind: p.kind,
-                        array: p.array,
-                        names: vec![format!("\u{1}argument{}", p.name)],
-                        init: None,
-                    },
-                    Span::default(),
-                )
-            })
+            .map(|param| param.type_sample(Span::default()))
             .collect();
         node = Node::new(NodeKind::Call { name: key, args }, Span::default());
     }
@@ -335,7 +368,47 @@ impl Expansion<'_, '_> {
                     self.expand(arg, locals)?;
                 }
                 let key = name.to_lowercase();
+                let bound = locals.get(&key).map(String::as_str).unwrap_or(&key);
+                if self.dialect == Syntax::Basic
+                    && self
+                        .variable_types
+                        .get(bound)
+                        .is_some_and(|kind| kind.is_array() || kind.is_range_array())
+                {
+                    if args.len() != 1 {
+                        return Err(format!("Use one subscript for array '{name}'."));
+                    }
+                    node.kind = NodeKind::Index {
+                        base: Box::new(Node::new(NodeKind::Ident(bound.to_owned()), node.span)),
+                        index: Box::new(args.remove(0)),
+                    };
+                    return Ok(());
+                }
                 let Some(source) = self.functions.get(&key) else {
+                    if key == "array" && self.dialect == Syntax::Basic {
+                        node.kind = NodeKind::Array(std::mem::take(args));
+                        return Ok(());
+                    }
+                    if super::ranges::predicate(&key) {
+                        if args.len() != 1 {
+                            return Err(format!("{name} requires one range or array."));
+                        }
+                        let operand = super::script_result_type(
+                            &args[0],
+                            self.lookup,
+                            &mut self.variable_types,
+                        );
+                        if operand.to_scalar() == ResultKind::Boolean
+                            || matches!(&args[0].kind, NodeKind::Array(items) if items.is_empty())
+                        {
+                            return Err(format!("{name} requires a typed range or array."));
+                        }
+                        if self.bindings.is_none() {
+                            let argument = args.remove(0);
+                            super::ranges::call(node, &key, argument);
+                        }
+                        return Ok(());
+                    }
                     if key == "groupname" {
                         return group_name(node, self.bindings.as_deref_mut());
                     }
@@ -362,15 +435,70 @@ impl Expansion<'_, '_> {
                 let mut bindings = HashMap::from([(key.clone(), format!("{prefix}_return"))]);
                 let mut body = function.body;
                 let mut statements = Vec::new();
+                if let Some((kind, array)) = function.return_type {
+                    // A Basic function may concatenate or add to its own default return value.
+                    statements.push(Node::new(
+                        NodeKind::Declare {
+                            scope: VarScope::Local,
+                            kind,
+                            array,
+                            names: vec![bindings[&key].clone()],
+                            init: array
+                                .then(|| Box::new(Node::new(NodeKind::Array(vec![]), node.span))),
+                        },
+                        node.span,
+                    ));
+                }
                 let mut actual = std::mem::take(args).into_iter();
-                for param in function.params {
-                    let mut argument = actual.next().or(param.default).ok_or_else(|| {
-                        format!("Missing argument '{}' for '{name}'.", param.name)
-                    })?;
+                for mut param in function.params {
+                    let mut argument =
+                        actual
+                            .next()
+                            .or_else(|| param.default.take())
+                            .ok_or_else(|| {
+                                format!("Missing argument '{}' for '{name}'.", param.name)
+                            })?;
                     let variable = format!("{prefix}_{}", param.name);
-                    if !param.array && matches!(param.kind, VarKind::Currency | VarKind::Number) {
+                    if !param.array
+                        && !param.range
+                        && matches!(param.kind, VarKind::Currency | VarKind::Number)
+                    {
                         self.coerce_numeric(param.kind, &mut argument)?;
                         self.declared_numeric.insert(variable.clone(), param.kind);
+                    }
+                    if param.range {
+                        let sample = param.type_sample(node.span);
+                        let required = super::script_result_type(
+                            &sample,
+                            self.lookup,
+                            &mut self.variable_types,
+                        );
+                        let received = super::script_result_type(
+                            &argument,
+                            self.lookup,
+                            &mut self.variable_types,
+                        );
+                        if received != ResultKind::Unknown
+                            && (received.to_scalar() != required.to_scalar()
+                                || !param.array
+                                    && (received.is_array() || received.is_range_array()))
+                        {
+                            return Err(format!(
+                                "Argument '{}' requires a {required:?}.",
+                                param.name
+                            ));
+                        }
+                        if self.bindings.is_some() {
+                            argument = Node::new(NodeKind::Seq(vec![argument, sample]), node.span);
+                        } else {
+                            let mut normalized = Node::new(NodeKind::Empty, node.span);
+                            super::ranges::call(
+                                &mut normalized,
+                                if param.array { "range array" } else { "range" },
+                                argument,
+                            );
+                            argument = normalized;
+                        }
                     }
                     bindings.insert(param.name, variable.clone());
                     let declaration = Node::new(
@@ -432,6 +560,23 @@ impl Expansion<'_, '_> {
                 }
             }
             NodeKind::Unary { expr, .. } => self.expand(expr, locals)?,
+            NodeKind::Binary {
+                left,
+                op: comparison,
+                right,
+            } if matches!(&left.kind, NodeKind::Ident(name) if name.eq_ignore_ascii_case("is")) => {
+                let op = match *comparison {
+                    op::GT => op::RANGE_UP_FROM_EXCL,
+                    op::GE => op::RANGE_UP_FROM,
+                    op::LT => op::RANGE_UP_TO_EXCL,
+                    op::LE => op::RANGE_UP_TO,
+                    _ => return Err("Use >, >=, < or <= for an open range.".into()),
+                };
+                self.expand(right, locals)?;
+                let expr =
+                    std::mem::replace(right, Box::new(Node::new(NodeKind::Empty, node.span)));
+                node.kind = NodeKind::Unary { op, expr };
+            }
             NodeKind::Binary { op, left, right } => {
                 self.expand(left, locals)?;
                 self.expand(right, locals)?;

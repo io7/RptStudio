@@ -110,15 +110,15 @@ internal sealed class ReadTimeFormulas
         RuntimeOverrides data, IReadOnlySet<string> ranges)
     {
         var usedParameters = order.SelectMany(f => f.Check.References).Where(r => r.Name.StartsWith('?')).Select(r => r.Name[1..]).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        if (ranges.Any(usedParameters.Contains)) throw new ArgumentException("A record-reading formula needs a scalar parameter here.");
-        var supplied = new Dictionary<string, object?>(data.Parameters, StringComparer.OrdinalIgnoreCase);
+        var supplied = data.Parameters.Where(p => !ranges.Contains(p.Key)).ToDictionary(StringComparer.OrdinalIgnoreCase);
         var declared = report.Fields.OfType<ParameterField>().Where(p => usedParameters.Contains(p.Name.TrimStart('?'))).ToArray();
-        foreach (var parameter in declared.Where(p => !string.IsNullOrEmpty(p.DefaultValue))) supplied.TryAdd(parameter.Name, parameter.DefaultValue);
+        foreach (var parameter in declared.Where(p => !ranges.Contains(p.Name) && !string.IsNullOrEmpty(p.DefaultValue))) supplied.TryAdd(parameter.Name, parameter.DefaultValue);
         var coerced = ParameterCoercion.Coerce(report, supplied).Values;
         var parameters = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
         foreach (var parameter in declared)
         {
-            object? value = coerced?[RdlConverter.ParameterRdlName(parameter)];
+            object? value = ranges.Contains(parameter.Name) ? data.Parameters[parameter.Name]
+                : coerced?[RdlConverter.ParameterRdlName(parameter)];
             if (value is DateTime civil)
                 value = new { date = civil.ToString(parameter.DateOnly ? "yyyy-MM-dd" : "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) };
             parameters["?" + parameter.Name.TrimStart('?')] = value;

@@ -1,5 +1,6 @@
 mod currency;
 mod functions;
+mod ranges;
 mod record_layout;
 
 use rpt_formula::eval::{Date, EvalContext, NullTreatment, Time, eval_with};
@@ -160,6 +161,7 @@ struct Row<'a> {
     parameters: &'a HashSet<String>,
     report_date: &'a Value,
     prefer_inputs: bool,
+    range_argument: RefCell<Option<Value>>,
     visiting: RefCell<HashSet<String>>,
     error: RefCell<Option<String>>,
     current: Option<&'a str>,
@@ -218,6 +220,10 @@ impl EvalContext for Row<'_> {
     }
 
     fn var_set(&self, scope: VarScope, name: &str, value: Value) -> bool {
+        if name == ranges::ARGUMENT {
+            self.range_argument.replace(Some(value));
+            return true;
+        }
         if let Some(store) = self.variables(scope, name) {
             store.borrow_mut().insert(name.to_lowercase(), value);
             return true;
@@ -245,6 +251,16 @@ impl EvalContext for Row<'_> {
     }
 
     fn resolve(&self, kind: RefKind, name: &str) -> Option<Value> {
+        if let Some(query) = name.strip_prefix(ranges::QUERY) {
+            let argument = self.range_argument.take()?;
+            return match ranges::query(query, argument) {
+                Ok(value) => Some(value),
+                Err(message) => {
+                    self.error.borrow_mut().get_or_insert(message);
+                    None
+                }
+            };
+        }
         if name.starts_with("\u{1}groupname:") {
             if !self.has_group_order {
                 *self.error.borrow_mut() =
@@ -493,10 +509,30 @@ fn value(input: &Json) -> Result<Value, String> {
         Json::Object(obj) if obj.len() == 1 && obj.get("date").and_then(Json::as_str).is_some() => {
             parse_date_literal(obj["date"].as_str().unwrap()).map_err(|e| e.to_string())?
         }
+        Json::Object(obj) if obj.contains_key("lower") || obj.contains_key("upper") => {
+            if obj.keys().any(|k| {
+                !matches!(
+                    k.as_str(),
+                    "lower" | "upper" | "includeLower" | "includeUpper"
+                )
+            }) {
+                return Err("Unknown range property.".into());
+            }
+            let bound = |key| obj.get(key).map_or(Ok(Value::Null), value);
+            let inclusive = |key| {
+                obj.get(key).map_or(Ok(true), |v| {
+                    v.as_bool().ok_or("A range inclusion flag must be Boolean.")
+                })
+            };
+            Value::Range {
+                lo: Box::new(bound("lower")?),
+                hi: Box::new(bound("upper")?),
+                lo_incl: inclusive("includeLower")?,
+                hi_incl: inclusive("includeUpper")?,
+            }
+        }
         Json::Object(_) => {
-            return Err(
-                "Use a scalar, array, or an object with a date or currency property.".into(),
-            );
+            return Err("Use a scalar, array, range, date or currency value.".into());
         }
     })
 }
@@ -589,8 +625,14 @@ fn script_result_type(
         NodeKind::Seq(nodes) => nodes.iter().fold(ResultKind::Unknown, |_, n| {
             script_result_type(n, lookup, variables)
         }),
-        NodeKind::Declare { names, .. } => {
-            let kind = deduce_type(node, lookup);
+        NodeKind::Declare { names, init, .. } => {
+            let declared = deduce_type(node, lookup);
+            let assigned = init
+                .as_ref()
+                .map(|v| script_result_type(v, lookup, variables));
+            let kind = assigned
+                .filter(|k| k.is_range() || k.is_range_array())
+                .unwrap_or(declared);
             for name in names {
                 variables.insert(name.to_lowercase(), kind);
             }
@@ -607,6 +649,12 @@ fn script_result_type(
             .get(&name.to_lowercase())
             .copied()
             .unwrap_or_else(|| deduce_type(node, lookup)),
+        NodeKind::Unary { op, expr } if rpt_formula::op::is_unary_range(*op) => {
+            script_result_type(expr, lookup, variables).to_range()
+        }
+        NodeKind::Binary { op, left, .. } if rpt_formula::op::is_range(*op) => {
+            script_result_type(left, lookup, variables).to_range()
+        }
         NodeKind::Unary { op, expr } => deduce_type(
             &Node::new(
                 NodeKind::Unary {
@@ -628,6 +676,9 @@ fn script_result_type(
             ),
             lookup,
         ),
+        NodeKind::Call { name, .. } if ranges::predicate(&name.to_ascii_lowercase()) => {
+            ResultKind::Boolean
+        }
         NodeKind::Call { name, args } => deduce_type(
             &Node::new(
                 NodeKind::Call {
@@ -638,14 +689,31 @@ fn script_result_type(
             ),
             lookup,
         ),
-        NodeKind::Index { base, .. } => script_result_type(base, lookup, variables).to_scalar(),
-        NodeKind::Array(items) => deduce_type(
-            &Node::new(
-                NodeKind::Array(items.iter().map(|item| operand(item, variables)).collect()),
-                node.span,
-            ),
-            lookup,
-        ),
+        NodeKind::Index { base, .. } => {
+            let kind = script_result_type(base, lookup, variables);
+            if kind.is_range_array() {
+                kind.to_scalar().to_range()
+            } else {
+                kind.to_scalar()
+            }
+        }
+        NodeKind::Array(items) => {
+            let mut kind = ResultKind::Unknown;
+            for item in items {
+                let next = script_result_type(item, lookup, variables);
+                if next.is_range() {
+                    kind = next;
+                } else if kind == ResultKind::Unknown {
+                    kind = next;
+                }
+            }
+            if kind.is_range() {
+                let offset = ResultKind::NumberRangeArray.raw() - ResultKind::NumberRange.raw();
+                ResultKind::from_raw(kind.raw() + offset).unwrap_or(ResultKind::Unknown)
+            } else {
+                kind.to_array()
+            }
+        }
         NodeKind::If {
             then, elifs, els, ..
         } => {
@@ -963,6 +1031,7 @@ fn preview(input: &[u8]) -> Result<Json, String> {
                 parameters: &parameters,
                 report_date: &report_date,
                 prefer_inputs: true,
+                range_argument: RefCell::default(),
                 visiting: RefCell::default(),
                 error: RefCell::default(),
                 current: script.current.as_deref(),
@@ -1014,6 +1083,7 @@ fn preview(input: &[u8]) -> Result<Json, String> {
             parameters: &parameters,
             report_date: &report_date,
             prefer_inputs: request.prefer_inputs,
+            range_argument: RefCell::default(),
             visiting: RefCell::default(),
             error: RefCell::default(),
             current: None,

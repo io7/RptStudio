@@ -61,7 +61,7 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         var reportDate = RecordFormulas.ReportDate(data);
         if (PlacedFieldBindings.HasSharedColumns(parsed.Report)) PlacedFieldBindings.Apply(parsed.Report, layout);
         var stored = SavedParameterRanges.Read(template, parsed.Report);
-        var ranges = PrintParameters.Apply(parsed.Report, overrides, stored, data, rangeEdits);
+        var ranges = PrintParameters.Apply(parsed.Report, overrides, stored, data, rangeEdits, scripts.GetValueOrDefault(parsed.Report), layout.Functions);
         var reading = hasReadTime ? ReadTimeFormulas.Apply(parsed.Report, ref layout, overrides, originals!, reportDate, stored.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase)) : null;
         if (calculate) PrintRecordFormulas.Apply(parsed.Report, layout, overrides, originals!, reportDate, scripts);
         if (pictures.Values.Any(fields => fields.Count > 0)) DatabasePictures.Apply(parsed.Report, layout, overrides);

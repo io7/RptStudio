@@ -23,6 +23,9 @@ async function testScripts(session, workspace) {
   assert.equal(await functions.getByLabel('Null treatment', {exact:true}).isVisible(), false);
   assert.equal(await (await componentTree(functions,'Report Fields')).getByRole('treeitem').count(), 0);
   await functions.getByLabel('Name', {exact:true}).fill('ReviewLabel');
+  const rangeFunctions = await componentTree(functions, 'Functions');
+  await rangeFunctions.getByRole('treeitem', {name:'Ranges',exact:true}).press('ArrowRight');
+  await rangeFunctions.getByRole('treeitem', {name:'IncludesUpperBound',exact:true}).waitFor();
   const functionSource = functions.getByLabel('Formula', {exact:true});
   await functionSource.fill('Function (StringVar value)\n"First " & value');
   await functions.getByRole('button', {name:'Save',exact:true}).press('Enter');
@@ -30,7 +33,7 @@ async function testScripts(session, workspace) {
   assert.equal(await functions.getByLabel('Name', {exact:true}).inputValue(),'ReviewLabel');
   assert.equal(await functions.getByLabel('Name', {exact:true}).getAttribute('readonly'),'');
   assert.equal((await run('inspect',await fs.readFile(file))).scripts.some(s=>s.name==='ReviewLabel'),false);
-  await functionSource.fill('Function (StringVar value)\n"Workshop " & value');
+  await functionSource.fill('Function (StringVar value, NumberVar Range band)\nIf HasUpperBound(band) And Not IncludesUpperBound(band) Then "Workshop " & value Else "Unexpected endpoint"');
   await functionSource.press('Control+s');
   await until(async () => (await functions.locator('output').textContent()).includes('Saved'), 'Ctrl+S did not save the current function');
   await functionSource.fill('Function (StringVar value)\n"Discard this" & value');
@@ -54,8 +57,8 @@ async function testScripts(session, workspace) {
   await source.press('Control+Shift+ArrowLeft');
   await functionTree.getByRole('treeitem', {name:'ReviewLabel',exact:true}).dblclick();
   assert.equal(await source.inputValue(), 'Formula = ReviewLabel()');
-  await page.keyboard.insertText('"approved"');
-  assert.equal(await source.inputValue(), 'Formula = ReviewLabel("approved")');
+  await page.keyboard.insertText('"approved", 2 To_ 8');
+  assert.equal(await source.inputValue(), 'Formula = ReviewLabel("approved", 2 To_ 8)');
   await source.press('End');
   await page.keyboard.insertText(' & Left({customer.name},0)');
   await dialog.getByRole('button', {name:'Check formula'}).press('Enter');
