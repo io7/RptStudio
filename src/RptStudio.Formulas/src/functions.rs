@@ -1,7 +1,8 @@
 use super::{Formula, syntax};
 use rpt_formula::ast::VarKind;
 use rpt_formula::{
-    Node, NodeKind, Severity, Span, Syntax, Token, TokenKind, VarScope, op, parse, tokenize,
+    Node, NodeKind, RefKind, ResultKind, Severity, Span, Syntax, Token, TokenKind, VarScope, op,
+    parse, tokenize,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -192,8 +193,9 @@ pub(super) fn compile(
     functions: &HashMap<String, Formula>,
     dialect: Syntax,
     checking: Option<&str>,
-    variables: Option<&mut Vec<super::Variable>>,
+    bindings: Option<&mut super::Bindings>,
     scopes: &HashMap<usize, VarScope>,
+    lookup: &dyn Fn(RefKind, &str) -> Option<ResultKind>,
 ) -> Result<Node, String> {
     let mut state = Expansion {
         functions,
@@ -201,8 +203,12 @@ pub(super) fn compile(
         stack: Vec::new(),
         nodes: 0,
         calls: 0,
-        variables,
+        bindings,
         scopes,
+        lookup,
+        variable_types: HashMap::new(),
+        declared_numeric: HashMap::new(),
+        currency_formats: 0,
     };
     if let Some(name) = checking {
         // A zero-value declaration for each formal lets us check an uncalled function's body.
@@ -236,11 +242,58 @@ struct Expansion<'a, 'b> {
     stack: Vec<String>,
     nodes: usize,
     calls: usize,
-    variables: Option<&'b mut Vec<super::Variable>>,
+    bindings: Option<&'b mut super::Bindings>,
     scopes: &'a HashMap<usize, VarScope>,
+    lookup: &'a dyn Fn(RefKind, &str) -> Option<ResultKind>,
+    variable_types: HashMap<String, ResultKind>,
+    declared_numeric: HashMap<String, VarKind>,
+    currency_formats: usize,
 }
 
 impl Expansion<'_, '_> {
+    fn coerce_numeric(&mut self, target: VarKind, value: &mut Node) -> Result<(), String> {
+        if !matches!(target, VarKind::Number | VarKind::Currency) {
+            return Ok(());
+        }
+        let source = super::script_result_type(value, self.lookup, &mut self.variable_types);
+        if target == VarKind::Number && source == ResultKind::Currency {
+            return Err("A number is required here. Use CDbl to convert a currency amount.".into());
+        }
+        if target == VarKind::Currency && matches!(source, ResultKind::Number | ResultKind::Unknown)
+        {
+            let argument = std::mem::replace(value, Node::new(NodeKind::Empty, value.span));
+            value.kind = NodeKind::Call {
+                name: "CCur".into(),
+                args: vec![argument],
+            };
+        }
+        Ok(())
+    }
+
+    fn format_currency(&mut self, node: &mut Node, concatenate: bool) {
+        let value = if concatenate {
+            &*node
+        } else if let NodeKind::Call { args, .. } = &node.kind
+            && let Some(first) = args.first()
+        {
+            first
+        } else {
+            return;
+        };
+        let kind = super::script_result_type(value, self.lookup, &mut self.variable_types);
+        if let Some(bindings) = &mut self.bindings {
+            if kind.is_numeric() && !concatenate && super::currency::has_numeric_picture(node) {
+                bindings.numeric_picture = true;
+            }
+            return;
+        }
+        if !kind.is_numeric() && kind != ResultKind::Unknown {
+            return;
+        }
+        self.currency_formats += 1;
+        super::currency::format(node, concatenate, kind, self.currency_formats);
+    }
+
     fn expand(
         &mut self,
         node: &mut Node,
@@ -264,15 +317,17 @@ impl Expansion<'_, '_> {
         if self.stack.is_empty()
             && let NodeKind::Declare { names, scope, .. } = &node.kind
             && *scope != VarScope::Local
-            && let Some(variables) = &mut self.variables
+            && let Some(bindings) = &mut self.bindings
         {
             let kind = rpt_formula::deduce_type(node, &|_, _| None).raw();
             let scope = u8::from(*scope == VarScope::Global);
-            variables.extend(names.iter().map(|name| super::Variable {
-                name: name.clone(),
-                kind,
-                scope,
-            }));
+            bindings
+                .variables
+                .extend(names.iter().map(|name| super::Variable {
+                    name: name.clone(),
+                    kind,
+                    scope,
+                }));
         }
         match &mut node.kind {
             NodeKind::Call { name, args } => {
@@ -281,6 +336,16 @@ impl Expansion<'_, '_> {
                 }
                 let key = name.to_lowercase();
                 let Some(source) = self.functions.get(&key) else {
+                    if key == "groupname" {
+                        return group_name(node, self.bindings.as_deref_mut());
+                    }
+                    if rpt_formula::is_record_nav(&key) {
+                        return adjacent_call(node, self.dialect, self.bindings.as_deref_mut());
+                    }
+                    if matches!(key.as_str(), "totext" | "cstr") {
+                        self.format_currency(node, false);
+                        return Ok(());
+                    }
                     return calendar_call(node, self.dialect, self.nodes);
                 };
                 if self.stack.contains(&key) || self.stack.len() >= 24 {
@@ -299,12 +364,16 @@ impl Expansion<'_, '_> {
                 let mut statements = Vec::new();
                 let mut actual = std::mem::take(args).into_iter();
                 for param in function.params {
-                    let argument = actual.next().or(param.default).ok_or_else(|| {
+                    let mut argument = actual.next().or(param.default).ok_or_else(|| {
                         format!("Missing argument '{}' for '{name}'.", param.name)
                     })?;
                     let variable = format!("{prefix}_{}", param.name);
+                    if !param.array && matches!(param.kind, VarKind::Currency | VarKind::Number) {
+                        self.coerce_numeric(param.kind, &mut argument)?;
+                        self.declared_numeric.insert(variable.clone(), param.kind);
+                    }
                     bindings.insert(param.name, variable.clone());
-                    statements.push(Node::new(
+                    let declaration = Node::new(
                         NodeKind::Declare {
                             scope: VarScope::Local,
                             kind: param.kind,
@@ -313,7 +382,9 @@ impl Expansion<'_, '_> {
                             init: Some(Box::new(argument)),
                         },
                         node.span,
-                    ));
+                    );
+                    super::script_result_type(&declaration, self.lookup, &mut self.variable_types);
+                    statements.push(declaration);
                 }
                 self.stack.push(key);
                 let caller = std::mem::replace(&mut self.dialect, syntax(source));
@@ -327,12 +398,22 @@ impl Expansion<'_, '_> {
             NodeKind::Assign { name, value } => {
                 self.expand(value, locals)?;
                 local(name, locals);
+                if let Some(target) = self.declared_numeric.get(&name.to_lowercase()).copied() {
+                    self.coerce_numeric(target, value)?;
+                }
             }
             NodeKind::Declare {
-                names, scope, init, ..
+                names,
+                scope,
+                init,
+                kind,
+                array,
             } => {
                 if let Some(init) = init {
                     self.expand(init, locals)?;
+                    if !*array {
+                        self.coerce_numeric(*kind, init)?;
+                    }
                 }
                 if !self.stack.is_empty() {
                     *scope = VarScope::Local;
@@ -344,11 +425,54 @@ impl Expansion<'_, '_> {
                             .clone();
                     }
                 }
+                if !*array && matches!(kind, VarKind::Currency | VarKind::Number) {
+                    for name in names.iter() {
+                        self.declared_numeric.insert(name.to_lowercase(), *kind);
+                    }
+                }
             }
             NodeKind::Unary { expr, .. } => self.expand(expr, locals)?,
-            NodeKind::Binary { left, right, .. } => {
+            NodeKind::Binary { op, left, right } => {
                 self.expand(left, locals)?;
                 self.expand(right, locals)?;
+                if *op == op::AMP {
+                    self.format_currency(left, true);
+                    self.format_currency(right, true);
+                }
+                if *op == op::PERCENT {
+                    if self.dialect == Syntax::Basic {
+                        return Err("The percent operator requires Crystal syntax.".into());
+                    }
+                    let value = std::mem::replace(node, Node::new(NodeKind::Empty, node.span));
+                    node.kind = NodeKind::Call {
+                        name: "CDbl".into(),
+                        args: vec![value],
+                    };
+                    return Ok(());
+                }
+                if matches!(*op, op::PLUS | op::CARET) {
+                    let first =
+                        super::script_result_type(left, self.lookup, &mut self.variable_types);
+                    let second =
+                        super::script_result_type(right, self.lookup, &mut self.variable_types);
+                    if *op == op::CARET {
+                        if first == ResultKind::Currency || second == ResultKind::Currency {
+                            return Err("Exponentiation requires Number operands. Use CDbl to convert a currency amount.".into());
+                        }
+                    } else if first == ResultKind::Date && second == ResultKind::Time {
+                        let NodeKind::Binary { left, right, .. } =
+                            std::mem::replace(&mut node.kind, NodeKind::Empty)
+                        else {
+                            unreachable!()
+                        };
+                        node.kind = NodeKind::Call {
+                            name: "CDateTime".into(),
+                            args: vec![*left, *right],
+                        };
+                    } else if first.is_temporal() && second.is_temporal() {
+                        return Err("Only Date + Time combines two calendar values.".into());
+                    }
+                }
             }
             NodeKind::Index { base, index } => {
                 self.expand(base, locals)?;
@@ -399,8 +523,102 @@ impl Expansion<'_, '_> {
             }
             _ => {}
         }
+        if matches!(
+            node.kind,
+            NodeKind::Declare { .. } | NodeKind::Assign { .. }
+        ) {
+            super::script_result_type(node, self.lookup, &mut self.variable_types);
+        }
         Ok(())
     }
+}
+
+// The renderer supplies the field at its sorted position in the containing table.
+// The operand identifies a report group. Reading the underlying field here would
+// lose date intervals, formula groups and the caption of a Top N remainder.
+fn group_name(node: &mut Node, bindings: Option<&mut super::Bindings>) -> Result<(), String> {
+    let NodeKind::Call { args, .. } = &node.kind else {
+        return Ok(());
+    };
+    let (field, period) = match args.as_slice() {
+        [field] => (field, String::new()),
+        [field, period] => match &period.kind {
+            NodeKind::Str(value) => (field, value.to_lowercase()),
+            _ => return Err("GroupName needs the name of the grouping interval in quotes.".into()),
+        },
+        _ => return Err("GroupName takes a group field and an optional grouping interval.".into()),
+    };
+    let NodeKind::Reference {
+        kind: kind @ (rpt_formula::RefKind::Field | rpt_formula::RefKind::Formula),
+        name,
+    } = &field.kind
+    else {
+        return Err("GroupName needs a database or formula field used by a report group.".into());
+    };
+    let name = format!("{}{}", super::sigil(*kind), name);
+    if let Some(bindings) = bindings {
+        bindings.groups.push(super::GroupField { name, period });
+        node.kind = NodeKind::Str(String::new());
+    } else {
+        node.kind = NodeKind::Reference {
+            kind: rpt_formula::RefKind::Field,
+            name: format!("\u{1}groupname:{period}:{name}"),
+        };
+    }
+    Ok(())
+}
+
+fn adjacent_call(
+    node: &mut Node,
+    dialect: Syntax,
+    bindings: Option<&mut super::Bindings>,
+) -> Result<(), String> {
+    let NodeKind::Call { name, args } = &mut node.kind else {
+        return Ok(());
+    };
+    let operation = match (name.to_ascii_lowercase().as_str(), dialect) {
+        ("previous", Syntax::Crystal) | ("previousvalue", Syntax::Basic) => "Previous",
+        ("next", Syntax::Crystal) | ("nextvalue", Syntax::Basic) => "Next",
+        ("previousisnull", _) => "PreviousIsNull",
+        ("nextisnull", _) => "NextIsNull",
+        _ => {
+            return Err(format!(
+                "Use Previous or Next in Crystal syntax and PreviousValue or NextValue in Basic syntax here, instead of {name}."
+            ));
+        }
+    };
+    let [field] = args.as_slice() else {
+        return Err(format!("{name} takes one field."));
+    };
+    let NodeKind::Reference {
+        kind: kind @ (rpt_formula::RefKind::Field | rpt_formula::RefKind::Formula),
+        name: source,
+    } = &field.kind
+    else {
+        return Err(format!("{name} needs a database or formula field."));
+    };
+    let source = format!("{}{}", super::sigil(*kind), source);
+    if let Some(bindings) = bindings {
+        bindings.adjacent.push(super::AdjacentField {
+            name: source,
+            operation: operation.into(),
+        });
+        // Check the actual field type. Null tests always have a Boolean result.
+        node.kind = if operation.ends_with("IsNull") {
+            NodeKind::Call {
+                name: "IsNull".into(),
+                args: vec![field.clone()],
+            }
+        } else {
+            field.kind.clone()
+        };
+    } else {
+        node.kind = NodeKind::Reference {
+            kind: rpt_formula::RefKind::Field,
+            name: format!("\u{1}{operation}:{source}"),
+        };
+    }
+    Ok(())
 }
 
 // SAP exposes Date/Time/DateTime as constructors only in Crystal syntax. Both dialects
@@ -411,6 +629,7 @@ fn calendar_call(node: &mut Node, dialect: Syntax, sequence: usize) -> Result<()
     };
     let key = name.to_ascii_lowercase();
     let (canonical, allowed) = match key.as_str() {
+        "isdate" => ("IsDate", args.len() == 1),
         "date" | "cdate" | "datevalue" => ("CDate", matches!(args.len(), 1 | 3)),
         "time" | "ctime" | "timevalue" => ("CTime", matches!(args.len(), 1 | 3)),
         "datetime" | "cdatetime" | "datetimevalue" => {
@@ -429,8 +648,15 @@ fn calendar_call(node: &mut Node, dialect: Syntax, sequence: usize) -> Result<()
         return Ok(());
     }
     let span = node.span;
-    let argument = args.pop().unwrap();
+    let mut argument = args.pop().unwrap();
     let arg_kind = rpt_formula::deduce_type(&argument, &|_, _| None);
+    if matches!(canonical, "CDate" | "IsDate") {
+        argument = monthly_date_text(argument, arg_kind, sequence);
+    }
+    if canonical == "IsDate" {
+        args.push(argument);
+        return Ok(());
+    }
     let call = |func: &str, arg: Node| {
         Node::new(
             NodeKind::Call {
@@ -478,4 +704,58 @@ fn calendar_call(node: &mut Node, dialect: Syntax, sequence: usize) -> Result<()
         _ => call(canonical, argument),
     };
     Ok(())
+}
+
+// Crystal accepts the monthly group caption "May - 1998" as May 1, 1998.
+// Leave other values in their original type and evaluate the operand only once.
+fn monthly_date_text(arg: Node, kind: rpt_formula::ResultKind, sequence: usize) -> Node {
+    use rpt_formula::ResultKind;
+    if !matches!(kind, ResultKind::Unknown | ResultKind::String) {
+        return arg;
+    }
+    let span = arg.span;
+    let string = |text: &str| Node::new(NodeKind::Str(text.into()), span);
+    let call = |name: &str, args: Vec<Node>| {
+        Node::new(
+            NodeKind::Call {
+                name: name.into(),
+                args,
+            },
+            span,
+        )
+    };
+    let replace = |value| call("Replace", vec![value, string(" - "), string(" 1, ")]);
+    if kind == ResultKind::String {
+        return replace(arg);
+    }
+    let name = format!("\u{1}month{sequence}");
+    let read = || Node::new(NodeKind::Ident(name.clone()), span);
+    let assign = Node::new(
+        NodeKind::Assign {
+            name: name.clone(),
+            value: Box::new(arg),
+        },
+        span,
+    );
+    let contains_separator = Node::new(
+        NodeKind::Binary {
+            left: Box::new(call(
+                "InStr",
+                vec![call("ToText", vec![read()]), string(" - ")],
+            )),
+            op: op::GT,
+            right: Box::new(Node::new(NodeKind::Number("0".into()), span)),
+        },
+        span,
+    );
+    let converted = Node::new(
+        NodeKind::If {
+            cond: Box::new(call("IsNull", vec![read()])),
+            then: Box::new(read()),
+            elifs: vec![(contains_separator, replace(read()))],
+            els: Some(Box::new(read())),
+        },
+        span,
+    );
+    Node::new(NodeKind::Seq(vec![assign, converted]), span)
 }

@@ -10,7 +10,7 @@ namespace RptStudio.Printing;
 
 internal static partial class PrintScripts
 {
-    // Use the row-preview interpreter for record-level loops, custom functions and calendar conversions.
+    // Use the row-preview interpreter when Crystal types or record-level scripts affect the result.
     // The print engine supplies values that depend on a page, summary or linked subreport.
     internal static Dictionary<ReportDefinition, HashSet<string>> Configure(ReportDefinition report, ReportLayout layout, bool savedRows)
     {
@@ -22,15 +22,8 @@ internal static partial class PrintScripts
         void Visit(ReportDefinition definition, ReportLayout scope)
         {
             if (!visited.Add(definition)) return;
-            foreach (var script in scope.Scripts)
-                switch (script.Kind)
-                {
-                    case "Record selection" when script.Name == "Record_Selection" && !string.IsNullOrWhiteSpace(script.Text):
-                        definition.RecordSelectionFormula = string.IsNullOrWhiteSpace(definition.RecordSelectionFormula)
-                            ? script.Text : $"({definition.RecordSelectionFormula}) And ({script.Text})"; break;
-                    case "Group selection" when script.Name == "Group_Selection" && string.IsNullOrWhiteSpace(definition.GroupSelectionFormula):
-                        definition.GroupSelectionFormula = script.Text; break;
-                }
+            definition.RecordSelectionFormula = scope.Selections.Record;
+            definition.GroupSelectionFormula = scope.Selections.Group;
             var savedFilter = scope.Scripts.FirstOrDefault(s => s.Kind == "Saved data selection")?.Text;
             if (savedRows && !string.IsNullOrWhiteSpace(savedFilter))
                 definition.RecordSelectionFormula = string.IsNullOrWhiteSpace(definition.RecordSelectionFormula)
@@ -48,24 +41,30 @@ internal static partial class PrintScripts
                     field.DateOnly = script.ResultType == "Date";
                 }
             }
-            bool NeedsRecordInterpreter(FormulaEngine.Check check)
+            bool NeedsRecordInterpreter(FormulaEngine.Check check, bool convertNulls = false, bool currencyResult = false)
             {
-                if (check.Identifiers.Any(t => t is "for" or "while" or "do") || check.Calls.Any(scope.Functions.ContainsKey)) return true;
+                if (PrintVariables.UsesRecord(check) || definition == report && PrintVariables.UsesPage(check)) return false;
+                if (PrintVariables.UsesSelectionText(check) && definition != report && check.References.Any(r => r.Name.StartsWith('?'))) return false;
+                if (PrintVariables.UsesSelectionText(check) || check.Identifiers.Any(t => t is "for" or "while" or "do") || check.Calls.Any(scope.Functions.ContainsKey)) return true;
+                bool currency = currencyResult || check.Calls.Contains("ccur") || check.Identifiers.Any(t => t is "currency" or "currencyvar") ||
+                    check.References.Any(r => r.Name.StartsWith('@') ? scope.Formulas.GetValueOrDefault(r.Name[1..])?.ResultKind == 2
+                        : scope.Inputs?.Nulls?.Fields.GetValueOrDefault(r.Name.ToLowerInvariant()) == 2);
                 // Linked parameters, summaries and page state acquire their values later.
                 return check.Variables.Count == 0 &&
-                    check.Calls.Any(t => t is "date" or "time" or "datetime" or "cdate" or "ctime" or "cdatetime" or "datevalue" or "timevalue" or "datetimevalue") &&
-                    !check.Identifiers.Any(t => t is "whileprintingrecords" or "recordnumber" or "pagenumber" or "totalpagecount") &&
+                    (currency || check.NumericPicture || convertNulls || check.Calls.Any(t => t is "date" or "time" or "datetime" or "cdate" or "ctime" or "cdatetime" or "datevalue" or "timevalue" or "datetimevalue")) &&
+                    !check.Identifiers.Any(t => t is "whileprintingrecords" or "pagenumber" or "totalpagecount" or "pagenofm") &&
                     !check.References.Any(r => r.Summary != null || r.Name.StartsWith('#') || definition != report && r.Name.StartsWith('?'));
             }
             string selection = definition.RecordSelectionFormula ?? "";
-            if (scope.Functions.Count != 0 || fields.Select(f => f.FormulaText).Append(selection).Any(text => InterpreterToken().Matches(text).Any(m => m.Groups[1].Success)))
+            bool ConvertsNulls(FormulaField field) => !definition.ConvertDatabaseNulls && scope.Formulas[field.Name].DefaultValuesForNulls;
+            if (scope.Functions.Count != 0 || fields.Any(f => ConvertsNulls(f) || f.ResultType == "Currency") || fields.Select(f => f.FormulaText).Append(selection).Any(text => InterpreterToken().Matches(text).Any(m => m.Groups[1].Success)))
             {
                 var checks = FormulaEngine.CheckFormulas(fields.Select(f => scope.Formulas[f.Name]).ToArray(), functions: scope.Functions);
                 var callers = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
                 var interpret = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 for (int i = 0; i < fields.Length; i++)
                 {
-                    if (checks[i].Variables.Count == 0 && NeedsRecordInterpreter(checks[i]))
+                    if (checks[i].Variables.Count == 0 && NeedsRecordInterpreter(checks[i], ConvertsNulls(fields[i]), fields[i].ResultType == "Currency"))
                         interpret.Add(fields[i].Name);
                     foreach (var reference in checks[i].References.Where(r => r.Name.StartsWith('@')))
                     {
@@ -99,18 +98,28 @@ internal static partial class PrintScripts
     }
 
     // Skip quoted literals, comments and field references before starting a WASM parser for print.
-    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|\b(for|while|do|(?:c?date(?:time)?|c?time|date(?:time)?value|timevalue)(?=\s*\())\b""",
+    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|\b(for|while|do|recordselection|groupselection|currencyvar|currency|(?:ccur|totext|cstr|c?date(?:time)?|c?time|date(?:time)?value|timevalue)(?=\s*\())\b""",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex InterpreterToken();
 
     internal static void FoldConstants(ReportDefinition report, ReportLayout layout, HashSet<string> names, DateOnly date,
-        IReadOnlyDictionary<string, object?> parameters)
+        IReadOnlyDictionary<string, object?> parameters, bool selectionOnly = false)
     {
         if (names.Count == 0) return;
         var fields = report.Fields.OfType<FormulaField>().Where(f => names.Contains(f.Name)).ToArray();
+        if (selectionOnly)
+        {
+            fields = fields.Where(f => PrintVariables.MayUseSelectionText(f.FormulaText)).ToArray();
+            if (fields.Length == 0) return;
+            var checks = FormulaEngine.CheckFormulas(fields.Select(f => layout.Formulas[f.Name]).ToArray(), functions: layout.Functions);
+            fields = fields.Where((field, i) => PrintVariables.UsesSelectionText(checks[i]) && checks[i].References.Count == 0 &&
+                checks[i].Variables.Count == 0 && !PrintVariables.UsesRecord(checks[i]) && !PrintVariables.UsesPage(checks[i]) &&
+                !checks[i].Calls.Any(layout.Functions.ContainsKey)).ToArray();
+        }
+        if (fields.Length == 0) return;
         var row = JsonSerializer.SerializeToElement(parameters.ToDictionary(p => "?" + p.Key.TrimStart('?'), p => p.Value));
         var rules = fields.Select(f => new FormulaEngine.Rule(f.Name, layout.Formulas[f.Name])).ToList();
-        var answers = FormulaEngine.EvaluateRows([row], layout.Formulas, rules, date, false, functions: layout.Functions)[0];
+        var answers = FormulaEngine.EvaluateRows([row], layout.Formulas, rules, date, false, functions: layout.Functions, selections: layout.Selections, inputs: layout.Inputs)[0];
         foreach (var field in fields)
         {
             var answer = answers[field.Name];
@@ -122,6 +131,7 @@ internal static partial class PrintScripts
             if (literal == null) continue;
             field.FormulaText = literal;
             field.Syntax = FormulaSyntax.Crystal;
+            if (selectionOnly) names.Remove(field.Name);
         }
     }
 }

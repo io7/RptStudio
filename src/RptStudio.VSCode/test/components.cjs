@@ -15,6 +15,8 @@ const {testReportFields} = require('./report-fields.cjs');
 const {testPlaceDatabasePicture} = require('./database-picture-placement.cjs');
 const {testInsertPicture} = require('./insert-picture.cjs');
 const {testImportSubreport} = require('./import-subreport.cjs');
+const {testSectionExpert} = require('./section-expert.cjs');
+const {testChartExpert} = require('./chart-expert.cjs');
 const {testBlankReport, testBlankSubreport} = require('./blank-report.cjs');
 const {testInvoiceAging} = require('./invoice-aging.cjs');
 const {testSqlitePreview, testDatabasePictures} = require('./sqlite-preview.cjs');
@@ -56,6 +58,8 @@ async function exercise(session) {
     await testBlankSubreport(session, workspace);
     await testInsertPicture(session, workspace);
     await testImportSubreport(session, workspace);
+    await testSectionExpert(session, workspace);
+    await testChartExpert(session, report);
     await testSqlitePreview(session, workspace);
     await testDatabasePictures(session, workspace);
     await testPlaceDatabasePicture(session, workspace);
