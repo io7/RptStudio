@@ -51,7 +51,7 @@ public sealed class RangeScriptTests
         var bytes = doc.SetScript(new("", field.Name, "Basic", "String", "Formula = JoinEdges(Array(2 To_ 8, Is <= 12, 7))")
             { Ordinal = field.Ordinal });
         doc = ReportDocument.Open(bytes);
-        Assert.Equal(join, doc.Layout.Scripts.Single(s => s.Name == "JoinEdges").Text.ReplaceLineEndings("\n"));
+        Assert.Equal(join.ReplaceLineEndings("\n"), doc.Layout.Scripts.Single(s => s.Name == "JoinEdges").Text.ReplaceLineEndings("\n"));
         const string row = """{"customer.name":"Example","customer.tier":"Strategic","customer.credit_limit":1}""";
         Assert.Contains(doc.PreviewRow("", row).Sections.SelectMany(s => s.Objects), o => o.Text == "open/12/7/");
         using var rows = JsonDocument.Parse("[" + row + "]");
