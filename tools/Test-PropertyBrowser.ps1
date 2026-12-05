@@ -12,12 +12,14 @@ function Test-PropertyBrowser([string]$fixture) {
         (Editor-Control ('RptStudioObject' + $control.Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
         $ide.ExecuteCommand('View.PropertiesWindow')
     }
-    function ShellRow([string]$caption) {
+    function ShellRow([string]$caption, [string]$expected) {
+        $matchValue = $PSBoundParameters.ContainsKey('expected')
         $name = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::NameProperty), $caption
         Wait-For {
             foreach ($row in Find-EditorControls $name) {
                 $value = $null
-                if ($row.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$value)) { return $value }
+                if ($row.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$value) -and
+                    (!$matchValue -or $value.Current.Value -ceq $expected)) { return $value }
             }
         } "Visual Studio Properties row $caption" 35
     }
@@ -39,8 +41,12 @@ function Test-PropertyBrowser([string]$fixture) {
     Open-Report $file -Designer -CanvasOnly
     $layout = Read-Report $file
     Select-ForProperties 'Customer portrait'
-    if ((ShellRow 'Object name').Current.Value -cne 'Customer portrait' -or
-        (ShellRow 'Picture field').Current.Value -cne 'Customer.Photo') { throw 'The renamed picture lost its name or field after reopening.' }
+    $picture = @($layout.Sections.Objects | Where-Object Name -ceq 'Customer portrait')
+    if ($picture.Count -ne 1 -or $picture[0].Binding -cne 'Customer.Photo') { throw 'The saved report lost its picture name or field.' }
+    # Selection publishes to the docked window asynchronously. Its Object name row
+    # can still belong to the chart while the shell switches back to the picture.
+    $null = ShellRow 'Object name' 'Customer portrait'
+    $null = ShellRow 'Picture field' 'Customer.Photo'
     Close-Report $file
     Write-Host 'The dockable Visual Studio Properties window tracked a picture and a chart and saved a native title edit.'
 }
