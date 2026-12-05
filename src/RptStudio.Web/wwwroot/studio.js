@@ -33,7 +33,7 @@ const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 function formatCommand(obj) {
   if (obj?.formatCommand) return obj.formatCommand;
   if (layout?.groups?.includes(obj)) return "Format Group";
-  if (layout?.sections?.includes(obj)) return "Format Section";
+  if (layout?.sections?.includes(obj)) return "Section Expert";
   return "Format Object";
 }
 
@@ -170,26 +170,30 @@ async function openFormat(obj, opener) {
   };
   const current = () => { if (docs.get("").revision !== revision) throw new Error("The report changed. Reopen the Format Editor."); };
   try {
-    const model = editorHost ? await editorHost.inspectFormat(target)
-      : await (await post("/api/inspect-format",file,design(),{target:JSON.stringify(target)})).json();
+    const inspect = target.section != null && target.placement == null ? {...target,includeSections:true} : target;
+    const model = editorHost ? await editorHost.inspectFormat(inspect)
+      : await (await post("/api/inspect-format",file,design(),{target:JSON.stringify(inspect)})).json();
     current();
     if (selected !== obj || scope !== byId("scope").value || !formatTargets.has(obj)) return;
-    showFormatEditor(model, async draft => {
+    showFormatEditor(model, async (draft, section) => {
       current();
-      const format = {target,properties:[draft]};
+      const format = {target:section == null ? target : {...target,section},properties:[draft]};
       if (editorHost) await editorHost.checkObjectFormat(format);
       else await post("/api/check-object-format",file,design(),{format:JSON.stringify(format)});
-    }, async properties => {
+    }, async (properties, otherSections) => {
       current();
       const format = {target,properties};
+      if (otherSections.length) format.otherSections = otherSections;
       if (editorHost) await editorHost.setObjectFormat(format);
       else {
         const response = await post("/api/save",file,design(),{},{setObjectFormat:format});
         const edited = new File([await response.blob()],file.name,{type:file.type});
         setDocument(edited,await read(edited),undefined,scope);
-        select(target.group ? layout.groups.find(g => g.id === target.group) : objectList.find(o => o.formatIndex === target.index));
+        const placement = target.section != null ? (target.placement == null ? layout.sections[target.section] : layout.sections[target.section].objects[target.placement]) :
+          objectList.find(o => o.formatIndex === target.index);
+        select(target.group ? layout.groups.find(g => g.id === target.group) : placement);
       }
-    }, restoreFocus, preview);
+    }, restoreFocus, preview, target.placement == null ? target.section : undefined);
   } catch (error) { notify(error.message,true); }
 }
 
@@ -322,7 +326,7 @@ function showScope(id, selectId, selectName, pictureIndex) {
   const groups = layout.groups ?? [];
   const target = pictureIndex != null ? objectList.find(obj => obj.databasePictureIndex === pictureIndex)
     : selectName ? objectList.find(obj => obj.name === selectName)
-    : objectList.find(obj => obj.id === selectId) ?? groups.find(group => group.id === selectId);
+    : objectList.find(obj => obj.id === selectId) ?? groups.find(group => group.id === selectId) ?? layout.sections.find(section => section.id === selectId);
   select(target ?? objectList.find(obj => obj.editable) ?? objectList[0] ?? groups[0]);
   if (!busy && selectName && selected?.name === selectName) canvasItems.get(selected)?.focus({preventScroll:true});
   updateActions();

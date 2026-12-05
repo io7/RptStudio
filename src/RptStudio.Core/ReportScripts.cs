@@ -114,6 +114,9 @@ internal static class ReportScripts
         var donors = part.Formulas.OfType<NativeFormula>().SelectMany(f => f.Dependencies)
             .GroupBy(d => d.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
         var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var pictureNullChecks = check.Adjacent.Where(a => a.Operation.EndsWith("IsNull", StringComparison.Ordinal))
+            .ToLookup(a => a.Name, StringComparer.OrdinalIgnoreCase);
+        var references = check.References.ToLookup(r => r.Name, StringComparer.OrdinalIgnoreCase);
         foreach (var callee in part.CustomFunctions.OfType<NativeFormula>().Where(f => check.Calls.Contains(f.Name, StringComparer.OrdinalIgnoreCase)))
             if (known.Add(callee.Name)) deps.Add(Dependency(callee.Name, 11, ~callee.Ordinal));
         foreach (var reference in check.References)
@@ -127,18 +130,17 @@ internal static class ReportScripts
                 var (entry, pool) = part.ReportFields.Resolve(choice.Kind, choice.Source);
                 deps.Add(Dependency(entry.Source, pool, entry.Slot));
             }
-            else if (part.DatabaseFields.Sources.Contains(field, StringComparer.OrdinalIgnoreCase))
+            else if (part.DatabaseFields.FindForFormula(field, pictureNullChecks[field].Count() == references[field].Count()) is { } database)
             {
-                var entry = part.DatabaseFields.Resolve(field);
-                int slot = entry.Slot;
-                if (entry.Declaration is { } pending)
+                int slot = database.Slot;
+                if (database.Declaration is { } pending)
                 {
                     slot += declarations.Count;
                     if (slot >= ushort.MaxValue) throw new ArgumentException("The database field manager is full.");
                     declarations.Add(DatabaseDeclaration(pending));
                     lastDb = slot;
                 }
-                deps.Add(Dependency(entry.Source, 0, slot));
+                deps.Add(Dependency(database.Source, 0, slot));
             }
             else if (donors.TryGetValue(field, out var donor)) deps.Add(donor);
             else throw new ArgumentException($"Unknown field {{{field}}} in this report.");

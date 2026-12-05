@@ -23,26 +23,91 @@ internal static class PrintConditionalFormats
     private static readonly Func<string?, double, bool, bool, double> EmPoints =
         typeof(Majorsilence.Crystal.Converter.RdlConverter).GetMethod("EmPointsFor", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
             .CreateDelegate<Func<string?, double, bool, bool, double>>();
+    internal static double FontEmPoints(string? family, double points, bool bold, bool italic) => EmPoints(family, points, bold, italic);
     private static string FontPoints(ObjectFormat font, double points) =>
-        EmPoints(font.FontName, points, font.Bold, font.Italic).ToString("0.###", CultureInfo.InvariantCulture) + "pt";
+        FontEmPoints(font.FontName, points, font.Bold, font.Italic).ToString("0.###", CultureInfo.InvariantCulture) + "pt";
+
+    internal sealed record PrintCondition(string Property, ReportFormula Source, FormulaEngine.Check Check, string? Field, int Section, ObjectFormat Format);
+    internal sealed record ConditionalCell(string Name, string? OriginalValue, IReadOnlyList<PrintCondition> Rules, string Element = "Textbox");
 
     internal sealed class Plan
     {
-        internal sealed record FormatTarget(string? Foreground, Dictionary<string, string> Columns);
+        internal sealed record FormatTarget(string? Foreground, Dictionary<string, string> Columns)
+        {
+            internal int MaxLines { get; set; }
+            internal List<PrintCondition> Conditions { get; } = [];
+        }
+        private readonly Dictionary<ReportObject, List<PrintCondition>> printConditions = [];
+        internal Dictionary<string, List<ConditionalCell>> Cells { get; } = [];
+
+        internal Dictionary<ReportLayout, List<ConditionalCell>> Images { get; } = new(ReferenceEqualityComparer.Instance);
+
+        internal void AddPrintCondition(ReportLayout layout, ReportObject obj, PrintCondition condition)
+        {
+            if (obj is ImageObject)
+            {
+                if (!Images.TryGetValue(layout, out var images)) Images.Add(layout, images = []);
+                string name = Majorsilence.Crystal.Converter.RdlConverter.SubreportRdlName("", obj.Name);
+                images.Add(new(name, null, [condition], "Image"));
+            }
+            else
+            {
+                if (!printConditions.TryGetValue(obj, out var rules)) printConditions.Add(obj, rules = []);
+                rules.Add(condition);
+            }
+            if (condition.Property == "Suppress") { obj.SuppressFormula = null; obj.SuppressOverride = null; }
+        }
+
+        internal void MarkPrintConditions()
+        {
+            foreach (var (obj, rules) in printConditions)
+                Target(obj).Conditions.AddRange(rules);
+        }
+
+        internal FormatTarget Target(ReportObject obj)
+        {
+            if (StyleTokens.TryGetValue(obj.Format.ForeColor ?? "", out var target)) return target;
+            string token = NextToken();
+            StyleTokens.Add(token, target = new(obj.Format.ForeColor, []));
+            obj.Format = obj.Format with { ForeColor = token };
+            return target;
+        }
+
+        private readonly Dictionary<string, Dictionary<string, int>> lineLimits = new(StringComparer.Ordinal);
+
+        internal bool HasLineLimits => StyleTokens.Values.Any(target => target.MaxLines > 0);
+
+        internal string NextToken() => SentinelPrefix + (StyleTokens.Count + 1).ToString(CultureInfo.InvariantCulture) + "__";
         internal Dictionary<string, FormatTarget> StyleTokens { get; } = new(StringComparer.Ordinal);
 
         internal void RewriteRdl(ref string mainRdl, Dictionary<string, string>? subreportRdls)
         {
             if (StyleTokens.Count == 0) return;
             if (mainRdl.Contains(SentinelPrefix, StringComparison.Ordinal))
-                mainRdl = RewriteOne(mainRdl);
+                mainRdl = RewriteOne("Report", mainRdl);
             if (subreportRdls == null) return;
             foreach (var key in subreportRdls.Keys.ToList())
                 if (subreportRdls[key].Contains(SentinelPrefix, StringComparison.Ordinal))
-                    subreportRdls[key] = RewriteOne(subreportRdls[key]);
+                    subreportRdls[key] = RewriteOne(key, subreportRdls[key]);
         }
 
-        private string RewriteOne(string rdl)
+        // The line cap measures the final conditional font, including record-dependent
+        // changes made after the renderer's table and field names have been resolved.
+        internal void ApplyLineLimits(ref string main, Dictionary<string, string>? children)
+        {
+            foreach (var (scope, limits) in lineLimits)
+            {
+                var doc = XDocument.Parse(scope == "Report" ? main : children![scope], LoadOptions.PreserveWhitespace);
+                XNamespace ns = doc.Root!.Name.Namespace;
+                foreach (var box in doc.Descendants(ns + "Textbox"))
+                    if ((string?)box.Attribute("Name") is { } name && limits.TryGetValue(name, out var count) && box.Element(ns + "Style") is { } style)
+                        PrintLineLimits.Apply(box, style, count);
+                string updated = doc.ToString(SaveOptions.DisableFormatting);
+                if (scope == "Report") main = updated; else children![scope] = updated;
+            }
+        }
+
+        private string RewriteOne(string scope, string rdl)
         {
             var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
             XNamespace ns = doc.Root!.Name.Namespace;
@@ -54,6 +119,12 @@ internal static class PrintConditionalFormats
                 foreach (var (token, target) in StyleTokens)
                 {
                     if (!color.Value.Contains(token, StringComparison.Ordinal)) continue;
+                    if (target.Conditions.Count > 0 && style.Ancestors(ns + "Textbox").FirstOrDefault() is { } box &&
+                        (string?)box.Attribute("Name") is { } name && !name.EndsWith("_NoRows", StringComparison.Ordinal))
+                    {
+                        if (!Cells.TryGetValue(scope, out var sites)) Cells.Add(scope, sites = []);
+                        sites.Add(new(name, box.Element(ns + "Value")?.Value, target.Conditions));
+                    }
                     if (color.Value == token && target.Foreground == null) color.Remove();
                     else color.Value = color.Value.Replace(token, target.Foreground ?? "#000000", StringComparison.Ordinal);
                     foreach (var (key, column) in target.Columns)
@@ -61,18 +132,8 @@ internal static class PrintConditionalFormats
                         string expr = $"=Fields!{column}.Value";
                         if (key == "Suppress")
                         {
-                            var item = style.Ancestors(ns + "Textbox").FirstOrDefault();
-                            if (item != null)
-                            {
-                                var visibility = item.Element(ns + "Visibility");
-                                if (visibility == null) { visibility = new XElement(ns + "Visibility"); item.Add(visibility); }
-                                var old = visibility.Element(ns + "Hidden")?.Value;
-                                SetStyleElement(visibility, ns, "Hidden", old is null or "false" ? expr :
-                                    "=(" + old.TrimStart('=') + ") Or " + expr[1..]);
-                                // The table-cell PDF path in the RDL engine can still render a hidden textbox's value.
-                                if (item.Element(ns + "Value") is { } value)
-                                    value.Value = $"=IIF({expr[1..]}, Nothing, {ValueExpression(value)})";
-                            }
+                            if (style.Ancestors(ns + "Textbox").FirstOrDefault() is { } item)
+                                SuppressTextbox(item, expr[1..]);
                         }
                         else if (key == "DisplayString")
                         {
@@ -87,6 +148,11 @@ internal static class PrintConditionalFormats
                         else if (key.EndsWith("Line", StringComparison.Ordinal)) SetChild("BorderStyle", key[..^4], expr);
                         else SetStyleElement(style, ns, key, expr);
                     }
+                    if (target.MaxLines > 0 && style.Parent is { Name.LocalName: "Textbox" } textbox && (string?)textbox.Attribute("Name") is { } limitedName)
+                    {
+                        if (!lineLimits.TryGetValue(scope, out var limits)) lineLimits.Add(scope, limits = new(StringComparer.Ordinal));
+                        limits[limitedName] = target.MaxLines;
+                    }
                     changed = true;
                     break;
                 }
@@ -98,6 +164,29 @@ internal static class PrintConditionalFormats
                 }
             }
             return changed ? doc.ToString(SaveOptions.DisableFormatting) : rdl;
+        }
+
+        internal static void ApplyRecordFormat(XElement box, PrintCondition rule, string condition, bool usesPrinter)
+        {
+            if (rule.Property == "Suppress") { SuppressTextbox(box, condition); return; }
+            var points = rule.Check.RecordLayout!.Numbers!;
+            XNamespace ns = box.Name.Namespace;
+            var style = box.Element(ns + "Style");
+            if (style == null) { style = new XElement(ns + "Style"); box.Add(style); }
+            PrintFontSize.Apply(style, rule.Format, condition, points, usesPrinter);
+        }
+
+        private static void SuppressTextbox(XElement box, string condition)
+        {
+            XNamespace ns = box.Name.Namespace;
+            var visibility = box.Element(ns + "Visibility");
+            if (visibility == null) { visibility = new XElement(ns + "Visibility"); box.Add(visibility); }
+            var old = visibility.Element(ns + "Hidden")?.Value;
+            SetStyleElement(visibility, ns, "Hidden", old is null or "false" ? "=" + condition :
+                "=(" + old.TrimStart('=') + ") Or (" + condition + ")");
+            // The table-cell PDF path may still measure and draw the value of a hidden textbox.
+            if (box.Element(ns + "Value") is { } value)
+                value.Value = $"=IIF({condition}, Nothing, {ValueExpression(value)})";
         }
 
         private static string ValueExpression(XElement value) => value.Value.StartsWith('=') ? value.Value[1..] : "\"" + value.Value.Replace("\"", "\"\"") + "\"";
@@ -121,8 +210,9 @@ internal static class PrintConditionalFormats
         var plan = new Plan();
         long remaining = PrintData.AvailableCells(data);
         foreach (var (definition, scope) in PrintData.Scopes(report, layout, data))
-            Bind(definition, scope.Layout, scope.Tables, data.Parameters, originals, reportDate, plan, Reserve);
-        return plan.StyleTokens.Count > 0 ? plan : null;
+            Bind(definition, scope.Layout, scope.Tables, data.Parameters, originals, reportDate, plan, Reserve, definition == report);
+        plan.MarkPrintConditions();
+        return plan.StyleTokens.Count > 0 || plan.Images.Count > 0 ? plan : null;
 
         void Reserve(long cells)
         {
@@ -133,7 +223,7 @@ internal static class PrintConditionalFormats
 
     private static void Bind(ReportDefinition report, ReportLayout layout, HashSet<DataTable> tables,
         IReadOnlyDictionary<string, object?> parameters, IReadOnlyDictionary<DataRow, JsonElement>? originals,
-        DateOnly reportDate, Plan plan, Action<long> reserve)
+        DateOnly reportDate, Plan plan, Action<long> reserve, bool mainReport)
     {
         var rules = new List<FormulaEngine.Rule>();
         var objectTargets = new List<(ReportObject Obj, FormatRule Rule, string Key)>();
@@ -146,7 +236,7 @@ internal static class PrintConditionalFormats
             var section = report.Sections[fileIndex];
             foreach (var rule in layoutSection.FormatRules ?? [])
             {
-                if (rule.Property is not ("SectionBackColor" or "SectionSuppress")) continue;
+                if (rule.Property is not ("SectionBackColor" or "SectionSuppress" or "NewPageBefore" or "NewPageAfter")) continue;
                 if (rule.Property == "SectionSuppress" && rule.Syntax != "Basic") continue;
                 string key = "sec_" + rules.Count.ToString(CultureInfo.InvariantCulture);
                 rules.Add(new(key, new(rule.Formula, rule.Syntax == "Basic")));
@@ -168,6 +258,23 @@ internal static class PrintConditionalFormats
                 }
             }
         }
+        // A printed field's condition sees the report or shared variables at that placement.
+        // A database-row pass cannot see the child instances or the preceding printed fields.
+        var possible = objectTargets.Where(t => (t.Obj is FieldObject or TextObject ||
+            t.Obj is ImageObject && t.Rule.Property == "Suppress") && PrintVariables.MayUsePrintState(t.Rule.Formula)).ToArray();
+        var byKey = rules.ToDictionary(r => r.Id);
+        var checks = FormulaEngine.CheckFormulas(possible.Select(t => byKey[t.Key].Formula).ToArray(), functions: layout.Functions);
+        var deferred = new HashSet<string>();
+        for (int i = 0; i < possible.Length; i++)
+        {
+            if (checks[i].Variables.Count == 0 && !checks[i].References.Any(r => r.After) && !PrintVariables.UsesRecord(checks[i]) && !(mainReport && PrintVariables.UsesPage(checks[i]))) continue;
+            var (obj, rule, key) = possible[i];
+            var script = byKey[key];
+            plan.AddPrintCondition(layout, obj, new(rule.Property, script.Formula, checks[i], script.Current, report.Sections.FindIndex(section => section.Objects.Contains(obj)), obj.Format));
+            deferred.Add(key);
+        }
+        rules.RemoveAll(r => deferred.Contains(r.Id));
+        objectTargets.RemoveAll(t => deferred.Contains(t.Key));
         if (rules.Count == 0) return;
         if (!tables.Any(t => t.Rows.Count > 0))
         {
@@ -266,13 +373,18 @@ internal static class PrintConditionalFormats
         var sectionColumns = new List<(int FileIndex, Section Section, FormatRule Rule, string Key, string Column)>();
         foreach (var (fileIndex, section, rule, key) in sectionTargets)
         {
-            string col = rule.Property == "SectionSuppress"
-                ? AddColumn("Boolean", section.Suppress)
-                : AddColumn("String", section.BackColor ?? "Transparent");
+            string col = rule.Property switch
+            {
+                "SectionBackColor" => AddColumn("String", section.BackColor ?? "Transparent"),
+                "NewPageBefore" => AddColumn("Boolean", section.NewPageBefore),
+                "NewPageAfter" => AddColumn("Boolean", section.NewPageAfter),
+                _ => AddColumn("Boolean", section.Suppress)
+            };
             sectionColumns.Add((fileIndex, section, rule, key, col));
         }
 
         var resolved = new HashSet<string>(StringComparer.Ordinal);
+        var unboundPageRules = new HashSet<string>(StringComparer.Ordinal);
         // Evaluate all rules per row in bounded batches using the same WASM engine and typed bindings as design preview.
         foreach (var (table, names) in sourceColumns)
         {
@@ -343,11 +455,18 @@ internal static class PrintConditionalFormats
                     }
                     foreach (var (_, _, rule, key, col) in sectionColumns)
                     {
-                        if (!answers.TryGetValue(key, out var answer)) continue;
-                        if (rule.Property == "SectionSuppress")
+                        if (!answers.TryGetValue(key, out var answer) || answer.Error != null)
+                        {
+                            if (rule.Property is "NewPageBefore" or "NewPageAfter") unboundPageRules.Add(key);
+                            continue;
+                        }
+                        if (rule.Property != "SectionBackColor")
                         {
                             if (answer.Error == null && answer.Value.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                            {
                                 row[col] = answer.Value.GetBoolean();
+                                resolved.Add(key);
+                            }
                         }
                         else if (FormulaEngine.TryDecodeColor(answer, out var color, out _) && color != null)
                         {
@@ -406,7 +525,7 @@ internal static class PrintConditionalFormats
                 columns["TextDecoration"] = combined;
             }
             if (columns.Count == 0) continue;
-            string token = SentinelPrefix + (plan.StyleTokens.Count + 1).ToString(CultureInfo.InvariantCulture) + "__";
+            string token = plan.NextToken();
             plan.StyleTokens[token] = new(obj.Format.ForeColor, columns);
             obj.Format = obj.Format with { ForeColor = token };
         }
@@ -420,37 +539,52 @@ internal static class PrintConditionalFormats
             var oldSection = report.Sections[idx];
             string? backFormula = oldSection.BackColorFormula;
             string? suppressFormula = oldSection.SuppressFormula;
+            string? before = null, after = null;
             foreach (var item in group)
             {
-                if (item.Rule.Property == "SectionBackColor") backFormula = "{" + item.Column + "}";
-                else if (item.Rule.Property == "SectionSuppress") suppressFormula = "{" + item.Column + "}";
+                string field = "{" + item.Column + "}";
+                if (item.Rule.Property == "SectionBackColor") backFormula = field;
+                else if (item.Rule.Property == "SectionSuppress") suppressFormula = field;
+                // Record-position formulas need the sorted, selected records in the renderer.
+                else if (resolved.Contains(item.Key) && !unboundPageRules.Contains(item.Key))
+                {
+                    if (item.Rule.Property == "NewPageBefore") before = field;
+                    if (item.Rule.Property == "NewPageAfter") after = field;
+                }
             }
-            var replacement = new Section
-            {
-                Type = oldSection.Type,
-                GroupLevel = oldSection.GroupLevel,
-                HeightTwips = oldSection.HeightTwips,
-                Suppress = oldSection.Suppress,
-                SuppressFormula = suppressFormula,
-                SuppressBlank = oldSection.SuppressBlank,
-                NewPageBefore = oldSection.NewPageBefore,
-                NewPageBeforeFormula = oldSection.NewPageBeforeFormula,
-                NewPageAfter = oldSection.NewPageAfter,
-                NewPageAfterFormula = oldSection.NewPageAfterFormula,
-                NewPageAfterRecords = oldSection.NewPageAfterRecords,
-                NewPageAfterRecordsFormula = oldSection.NewPageAfterRecordsFormula,
-                ResetPageNumber = oldSection.ResetPageNumber,
-                PrintAtBottomOfPage = oldSection.PrintAtBottomOfPage,
-                Underlay = oldSection.Underlay,
-                KeepTogether = oldSection.KeepTogether,
-                RepeatGroupHeader = oldSection.RepeatGroupHeader,
-                BackColor = oldSection.BackColor,
-                BackColorFormula = backFormula
-            };
-            foreach (var obj in oldSection.Objects) replacement.Objects.Add(obj);
-            report.Sections[idx] = replacement;
-            foreach (var shape in report.Sections.SelectMany(s => s.Objects).OfType<ShapeObject>())
-                if (ReferenceEquals(shape.EndSection, oldSection)) shape.EndSection = replacement;
+            ReplaceSection(report, idx, oldSection.Suppress, suppressFormula, backFormula, before, after);
         }
+    }
+
+    internal static void ReplaceSection(ReportDefinition report, int idx, bool suppress, string? suppressFormula, string? backFormula,
+        string? newPageBeforeFormula = null, string? newPageAfterFormula = null)
+    {
+        var oldSection = report.Sections[idx];
+        var replacement = new Section
+        {
+            Type = oldSection.Type,
+            GroupLevel = oldSection.GroupLevel,
+            HeightTwips = oldSection.HeightTwips,
+            Suppress = suppress,
+            SuppressFormula = suppressFormula,
+            SuppressBlank = oldSection.SuppressBlank,
+            NewPageBefore = oldSection.NewPageBefore,
+            NewPageBeforeFormula = newPageBeforeFormula ?? oldSection.NewPageBeforeFormula,
+            NewPageAfter = oldSection.NewPageAfter,
+            NewPageAfterFormula = newPageAfterFormula ?? oldSection.NewPageAfterFormula,
+            NewPageAfterRecords = oldSection.NewPageAfterRecords,
+            NewPageAfterRecordsFormula = oldSection.NewPageAfterRecordsFormula,
+            ResetPageNumber = oldSection.ResetPageNumber,
+            PrintAtBottomOfPage = oldSection.PrintAtBottomOfPage,
+            Underlay = oldSection.Underlay,
+            KeepTogether = oldSection.KeepTogether,
+            RepeatGroupHeader = oldSection.RepeatGroupHeader,
+            BackColor = oldSection.BackColor,
+            BackColorFormula = backFormula
+        };
+        foreach (var obj in oldSection.Objects) replacement.Objects.Add(obj);
+        report.Sections[idx] = replacement;
+        foreach (var shape in report.Sections.SelectMany(s => s.Objects).OfType<ShapeObject>())
+            if (ReferenceEquals(shape.EndSection, oldSection)) shape.EndSection = replacement;
     }
 }
