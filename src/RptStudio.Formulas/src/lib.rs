@@ -89,6 +89,8 @@ struct Request {
     rows: Vec<BTreeMap<String, Json>>,
     #[serde(default, rename = "groupSelection")]
     group_selection: bool,
+    #[serde(rename = "recordPositions")]
+    record_positions: Option<Vec<PrintPosition>>,
     definitions: HashMap<String, Formula>,
     #[serde(default)]
     functions: HashMap<String, Formula>,
@@ -767,10 +769,18 @@ fn preview(input: &[u8]) -> Result<Json, String> {
         return Ok(json!({"results": results}));
     }
     let mut results = Vec::with_capacity(request.rows.len());
-    for record in &request.rows {
+    if let Some(positions) = &request.record_positions
+        && positions.len() != request.rows.len()
+    {
+        return Err("Expected one print position per row.".into());
+    }
+    for (index, record) in request.rows.iter().enumerate() {
         let mut row = Row {
             page: None,
-            record: None,
+            record: request
+                .record_positions
+                .as_ref()
+                .map(|positions| &positions[index]),
             has_group_order: request.group_selection,
             values: row_values(record)?,
             shared: None,

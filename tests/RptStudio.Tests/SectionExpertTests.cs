@@ -136,6 +136,82 @@ public sealed class SectionExpertTests
         Assert.Equal(new[] { "Alder", "Beech/Cedar/Dogwood" }, (await Pages(cleared)).Select(p => string.Join("/", p)));
     }
 
+    [Theory]
+    [InlineData("Group header 0", "NewPageBefore", "Crystal", "GroupNumber = 3", "Dahlia/Birch|Ash/Cedar/Elm")]
+    [InlineData("Group footer 0", "NewPageAfter", "Basic", "Formula = GroupNumber Mod 2 = 0 And Not OnLastRecord", "Dahlia/Birch|Ash/Cedar/Elm")]
+    [InlineData("Details", "NewPageBefore", "Crystal", "GroupNumber = 3 And {customer.name} = \"Cedar\"", "Dahlia/Birch/Ash|Cedar/Elm")]
+    [InlineData("Details", "NewPageAfter", "Basic", "Formula = GroupNumber = 3 And NextValue({customer.name}) = \"Cedar\"", "Dahlia/Birch/Ash|Cedar/Elm")]
+    [InlineData("Details", "SectionSuppress", "Crystal", "GroupNumber = 3 And Not PreviousIsNull({customer.name})", "Dahlia/Birch/Elm")]
+    public async Task SectionPagesUseThePrintedGroup(string section, string property, string syntax, string formula, string expected)
+    {
+        var doc = ReportDocument.Open(ReportDocument.Open(Read("BasicSyntax")).InsertGroup(new("", "customer.tier", "Descending")));
+        var target = new FormatTarget("", Section: doc.Layout.Sections.ToList().FindIndex(s => s.Name == section));
+        var saved = doc.SetObjectFormat(new(target, [new(property, Formula: formula, Syntax: syntax)]));
+        Assert.Equal(formula, Property(ReportDocument.Open(saved), target, property).Formula);
+        var rows = new[] { ("Ash", "Bronze"), ("Elm", (string?)null), ("Birch", "Gold"), ("Cedar", "Bronze"), ("Dahlia", "Silver") };
+        var input = JsonSerializer.SerializeToElement(rows.Select(row => new { name = row.Item1, tier = row.Item2 }));
+        var result = await PrintedReport.RenderAsync(saved, input);
+        Assert.Empty(result.Warnings);
+        var first = PrintedReport.ReadPage(result.Pdf, 1);
+        var pages = Enumerable.Range(1, first.Count).Select(index =>
+        {
+            string text = index == 1 ? first.Text : PrintedReport.ReadPage(result.Pdf, index).Text;
+            return string.Join("/", new[] { "Dahlia", "Birch", "Ash", "Cedar", "Elm" }.Where(text.Contains));
+        });
+        Assert.Equal(expected.Split('|'), pages);
+    }
+
+    [Theory]
+    [InlineData("GroupNumber = 4", "Dahlia|Birch/Ash/Cedar|Elm")]
+    [InlineData("GroupNumber = 2", "Dahlia|Birch/Ash/Cedar/Elm")]
+    public async Task GroupHeaderAndFooterCanRequestDifferentBreaks(string before, string expected)
+    {
+        var doc = ReportDocument.Open(ReportDocument.Open(Read("BasicSyntax")).InsertGroup(new("", "customer.tier", "Descending")));
+        doc = ReportDocument.Open(doc.SetScript(new("", "FirstGroup", "Basic", "Boolean", "Formula = GroupNumber = 1")));
+        FormatTarget Section(string name) => new("", Section: doc.Layout.Sections.ToList().FindIndex(s => s.Name == name));
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(Section("Group header 0"), [new("NewPageBefore", Formula: before)])));
+        var saved = doc.SetObjectFormat(new(Section("Group footer 0"), [new("NewPageAfter", Formula: "{@FirstGroup}")]));
+        var rows = JsonSerializer.SerializeToElement(new[] {
+            new { name = "Ash", tier = "Bronze" }, new { name = "Birch", tier = "Gold" }, new { name = "Cedar", tier = "Bronze" },
+            new { name = "Dahlia", tier = "Silver" }, new { name = "Elm", tier = "Amber" } });
+        var result = await PrintedReport.RenderAsync(saved, rows);
+        var first = PrintedReport.ReadPage(result.Pdf, 1);
+        var pages = Enumerable.Range(1, first.Count).Select(page => string.Join("/", new[] { "Dahlia", "Birch", "Ash", "Cedar", "Elm" }
+            .Where((page == 1 ? first : PrintedReport.ReadPage(result.Pdf, page)).Text.Contains)));
+        Assert.Equal(expected.Split('|'), pages);
+    }
+
+    [Fact]
+    public async Task UngroupedSectionHasGroupZeroAndRealRecordPositions()
+    {
+        var doc = ReportDocument.Open(Read("ReportCustomer"));
+        var file = doc.SetObjectFormat(new(new("", Section: 2), [new("NewPageBefore", Formula: "GroupNumber = 0 And Not OnFirstRecord")]));
+        string[] names = ["Alder", "Birch", "Cedar"];
+        var input = JsonSerializer.SerializeToElement(names.Select(name => new { CustomerName = name }));
+        var result = await PrintedReport.RenderAsync(file, input);
+        for (int i = 0; i < names.Length; i++)
+        {
+            var page = PrintedReport.ReadPage(result.Pdf, i + 1);
+            Assert.Equal(names.Length, page.Count);
+            Assert.Equal([names[i]], names.Where(page.Text.Contains));
+        }
+    }
+
+    [Fact]
+    public async Task SectionSuppressionReadsAFormulaOnTheNextPrintedRecord()
+    {
+        var doc = ReportDocument.Open(ReportDocument.Open(Read("BasicSyntax")).InsertGroup(new("", "customer.tier", "Ascending")));
+        doc = ReportDocument.Open(doc.SetScript(new("", "NextAmount", "Basic", "Number", "Formula = {customer.credit_limit} * 2")));
+        var detail = new FormatTarget("", Section: doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details"));
+        var file = doc.SetObjectFormat(new(detail, [new("SectionSuppress", Formula: "GroupNumber = 1 And Next({@NextAmount}) = 40")]));
+        var input = JsonSerializer.SerializeToElement(new[] { new { name = "Birch", tier = "West", credit_limit = 20 },
+            new { name = "Alder", tier = "East", credit_limit = 10 } });
+        var result = await PrintedReport.RenderAsync(file, input);
+        var text = PrintedReport.ReadPage(result.Pdf, 1).Text;
+        Assert.Contains("Birch", text);
+        Assert.DoesNotContain("Alder", text);
+    }
+
     [Fact]
     public async Task ConditionalPagingCountsTheSelectedRecordsInGroupSortOrder()
     {

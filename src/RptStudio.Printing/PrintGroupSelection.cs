@@ -27,7 +27,7 @@ internal static class PrintGroupSelection
     // A child may have a different set of groups for every parent. The renderer installs
     // the actual parent link and inherited parameters just before its data-retrieval event.
     internal sealed record Linked(ReportDefinition Definition, string Rdl, DataTable Source,
-        IReadOnlyDictionary<string, object?> Supplied, DateOnly Date, IReadOnlyDictionary<string, ReportFormula>? Functions)
+        IReadOnlyDictionary<string, object?> Supplied, DateOnly Date, IReadOnlyDictionary<string, ReportFormula>? Functions, PrintGroupSectionFormats? Sections)
     {
         internal async Task<DataTable> RowsAsync(Report instance)
         {
@@ -41,9 +41,16 @@ internal static class PrintGroupSelection
                 bound[parameter.Name] = value;
                 native[field.Name] = value;
             }
-            var filtered = await FilterAsync(Definition, Rdl, Source, bound, native, Date, Functions).ConfigureAwait(false);
-            return await SelectionProbe.RankAsync(Definition, Rdl, filtered, bound).ConfigureAwait(false);
+            return await PrepareRowsAsync(Definition, Rdl, Source, bound, native, Date, Functions, Sections).ConfigureAwait(false);
         }
+    }
+
+    internal static async Task<DataTable> PrepareRowsAsync(ReportDefinition report, string rdl, DataTable data, IDictionary? bound,
+        IReadOnlyDictionary<string, object?> supplied, DateOnly date, IReadOnlyDictionary<string, ReportFormula>? functions, PrintGroupSectionFormats? sections)
+    {
+        var filtered = await FilterAsync(report, rdl, data, bound, supplied, date, functions);
+        var ranked = await SelectionProbe.RankAsync(report, rdl, filtered, bound);
+        return sections == null ? ranked : await sections.ApplyAsync(report, rdl, ranked, bound, supplied, date);
     }
 
     internal static async Task<DataTable> FilterAsync(ReportDefinition report, string rdl, DataTable data, IDictionary? parms,
@@ -97,12 +104,13 @@ internal static class PrintGroupSelection
         var definitions = report.Fields.OfType<FormulaField>()
             .GroupBy(f => f.Name, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => new ReportFormula(g.First().FormulaText, g.First().Syntax == FormulaSyntax.Basic), StringComparer.OrdinalIgnoreCase);
-        int[]?[]? groupNumbers = null;
-        if (NeedsGroupNumbers(predicate, definitions, functions))
+        SelectionProbe.GroupRow?[]? groupNumbers = null;
+        if (GroupInputs(predicate, definitions, functions) != null)
         {
             if (hasUnboundLinkParam)
                 throw new NotSupportedException("GroupNumber in group selection needs the subreport's bound record-selection parameters.");
-            groupNumbers = await SelectionProbe.GroupNumbersAsync(report, rdl, data, parms);
+            var ranked = await SelectionProbe.RankAsync(report, rdl, data, parms);
+            groupNumbers = await SelectionProbe.GroupRowsAsync(report, rdl, ranked, parms);
             targetLevel = report.Groups.Count - 1;
         }
         else if (!hasUnboundLinkParam)
@@ -128,7 +136,7 @@ internal static class PrintGroupSelection
             for (int lvl = 0; lvl <= targetLevel; lvl++)
             {
                 if (groupNumbers != null)
-                    prefix = groupNumbers[r]![lvl].ToString(CultureInfo.InvariantCulture);
+                    prefix = groupNumbers[r]!.Levels[lvl].ToString(CultureInfo.InvariantCulture);
                 else
                 {
                     string part = FormatKeyPart(data.Rows[r][groupColumns[lvl]!], report.Groups[lvl].Condition);
@@ -198,7 +206,7 @@ internal static class PrintGroupSelection
                 values[agg.Key] = ComputeAggregate(agg.Function, data, FindColumn(data, agg.ValueField), aggRows);
             }
 
-            if (groupNumbers != null) values[PrintGroupNumbers.Input] = groupNumbers[firstRowIndex]![targetLevel];
+            if (groupNumbers != null) values[PrintGroupNumbers.Input] = groupNumbers[firstRowIndex]!.Levels[targetLevel];
             evalRows.Add(JsonSerializer.SerializeToElement(values));
         }
 
@@ -233,12 +241,19 @@ internal static class PrintGroupSelection
         return filtered;
     }
 
-    private static bool NeedsGroupNumbers(ReportFormula selection, IReadOnlyDictionary<string, ReportFormula> definitions,
+    internal static FormulaEngine.AdjacentField[]? GroupInputs(ReportFormula selection, IReadOnlyDictionary<string, ReportFormula> definitions,
         IReadOnlyDictionary<string, ReportFormula>? functions)
     {
         static bool MentionsGroupNumber(ReportFormula f) => f.Text.Contains("GroupNumber", StringComparison.OrdinalIgnoreCase);
         if (!MentionsGroupNumber(selection) && !definitions.Values.Any(MentionsGroupNumber) &&
-            functions?.Values.Any(MentionsGroupNumber) != true) return false;
+            functions?.Values.Any(MentionsGroupNumber) != true) return null;
+        var checks = Dependencies(selection, definitions, functions).ToList();
+        return checks.Any(c => c.Identifiers.Contains("groupnumber")) ? checks.SelectMany(c => c.Adjacent).Distinct().ToArray() : null;
+    }
+
+    internal static IEnumerable<FormulaEngine.Check> Dependencies(ReportFormula selection, IReadOnlyDictionary<string, ReportFormula> definitions,
+        IReadOnlyDictionary<string, ReportFormula>? functions)
+    {
         var pending = new Queue<ReportFormula>();
         var visited = new HashSet<ReportFormula>();
         pending.Enqueue(selection);
@@ -246,14 +261,13 @@ internal static class PrintGroupSelection
         {
             if (!visited.Add(formula)) continue;
             var check = FormulaEngine.CheckFormulas([formula], functions: functions)[0];
-            if (check.Identifiers.Contains("groupnumber")) return true;
+            yield return check;
             foreach (var name in check.Calls)
                 if (functions?.TryGetValue(name, out var callee) == true) pending.Enqueue(callee);
             foreach (var reference in check.References)
                 if (reference.Name.StartsWith('@') && definitions.TryGetValue(reference.Name[1..], out var field))
                     pending.Enqueue(field);
         }
-        return false;
     }
 
     private static bool TryResolveGroupLevel(string field, Dictionary<string, int> byField, out int level)

@@ -41,6 +41,8 @@ internal static class PrintConditionalFormats
         private readonly Dictionary<ReportObject, List<PrintCondition>> printConditions = [];
         internal Dictionary<string, List<ConditionalCell>> Cells { get; } = [];
 
+        internal Dictionary<ReportLayout, PrintGroupSectionFormats> GroupSections { get; } = new(ReferenceEqualityComparer.Instance);
+
         internal Dictionary<ReportLayout, List<ConditionalCell>> Images { get; } = new(ReferenceEqualityComparer.Instance);
 
         internal void AddPrintCondition(ReportLayout layout, ReportObject obj, PrintCondition condition)
@@ -220,7 +222,7 @@ internal static class PrintConditionalFormats
         foreach (var (definition, scope) in PrintData.Scopes(report, layout, data))
             Bind(definition, scope.Layout, scope.Tables, data.Parameters, originals, reportDate, plan, Reserve, definition == report);
         plan.MarkPrintConditions();
-        return plan.StyleTokens.Count > 0 || plan.Images.Count > 0 ? plan : null;
+        return plan.StyleTokens.Count > 0 || plan.Images.Count > 0 || plan.GroupSections.Count > 0 ? plan : null;
 
         void Reserve(long cells)
         {
@@ -235,6 +237,7 @@ internal static class PrintConditionalFormats
     {
         var rules = new List<FormulaEngine.Rule>();
         var objectTargets = new List<(ReportObject Obj, FormatRule Rule, string Key)>();
+        var groupInputs = new Dictionary<string, FormulaEngine.AdjacentField[]>();
         var sectionTargets = new List<(int FileIndex, Section Section, FormatRule Rule, string Key)>();
 
         foreach (var layoutSection in layout.Sections)
@@ -245,9 +248,13 @@ internal static class PrintConditionalFormats
             foreach (var rule in layoutSection.FormatRules ?? [])
             {
                 if (rule.Property is not ("SectionBackColor" or "SectionSuppress" or "NewPageBefore" or "NewPageAfter")) continue;
-                if (rule.Property == "SectionSuppress" && rule.Syntax != "Basic") continue;
                 string key = "sec_" + rules.Count.ToString(CultureInfo.InvariantCulture);
-                rules.Add(new(key, new(rule.Formula, rule.Syntax == "Basic")));
+                var source = new ReportFormula(rule.Formula, rule.Syntax == "Basic");
+                if (section.Type is SectionType.Details or SectionType.GroupHeader or SectionType.GroupFooter &&
+                    PrintGroupSelection.GroupInputs(source, layout.Formulas, layout.Functions) is { } neighbors)
+                    groupInputs.Add(key, neighbors);
+                else if (rule.Property == "SectionSuppress" && rule.Syntax != "Basic") continue;
+                rules.Add(new(key, source));
                 sectionTargets.Add((fileIndex, section, rule, key));
             }
             foreach (var layoutObj in layoutSection.Objects.Where(o => o.FormatRules is { Count: > 0 } || o.SuppressSyntax != null))
@@ -391,7 +398,14 @@ internal static class PrintConditionalFormats
                 _ => AddColumn("Boolean", section.Suppress)
             };
             sectionColumns.Add((fileIndex, section, rule, key, col));
+            if (groupInputs.TryGetValue(key, out var neighbors))
+            {
+                if (!plan.GroupSections.TryGetValue(layout, out var formats)) plan.GroupSections.Add(layout, formats = new(layout));
+                int level = section.Type == SectionType.Details ? report.Groups.Count - 1 : section.GroupLevel;
+                formats.Add(level, rule.Property, new(col, byKey[key].Formula), neighbors);
+            }
         }
+        rules.RemoveAll(rule => groupInputs.ContainsKey(rule.Id));
 
         var resolved = new HashSet<string>(StringComparer.Ordinal);
         var unboundPageRules = new HashSet<string>(StringComparer.Ordinal);
@@ -399,7 +413,7 @@ internal static class PrintConditionalFormats
         foreach (var (table, names) in sourceColumns)
         {
             var rows = table.Rows.Cast<DataRow>().ToArray();
-            if (rows.Length == 0) continue;
+            if (rows.Length == 0 || rules.Count == 0) continue;
             foreach (var batch in rows.Chunk(64))
             {
                 var inputs = batch.Select(row =>
@@ -558,7 +572,7 @@ internal static class PrintConditionalFormats
                 if (item.Rule.Property == "SectionBackColor") backFormula = field;
                 else if (item.Rule.Property == "SectionSuppress") suppressFormula = field;
                 // Record-position formulas need the sorted, selected records in the renderer.
-                else if (resolved.Contains(item.Key) && !unboundPageRules.Contains(item.Key))
+                else if (groupInputs.ContainsKey(item.Key) || resolved.Contains(item.Key) && !unboundPageRules.Contains(item.Key))
                 {
                     if (item.Rule.Property == "NewPageBefore") before = field;
                     if (item.Rule.Property == "NewPageAfter") after = field;

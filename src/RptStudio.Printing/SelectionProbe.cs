@@ -43,25 +43,25 @@ internal static class SelectionProbe
     public static async Task<ISet<int>?> SelectedIndicesAsync(string rdl, DataTable data, IDictionary? parms) =>
         (await SelectedRowsAsync(rdl, data, parms, [])).Selected;
 
-    // Evaluate group selection against the report's own group expressions and sort order,
-    // before that selection removes any group. A null entry is a record already filtered out.
-    internal static async Task<int[]?[]> GroupNumbersAsync(ReportDefinition report, string rdl, DataTable data, IDictionary? parms)
+    internal sealed record GroupRow(int RecordNumber, int[] Levels);
+
+    // Project the converted report's own filters, group keys and print order onto the input
+    // row IDs. A row filtered out by the renderer has no position in the printed report.
+    internal static async Task<GroupRow?[]> GroupRowsAsync(ReportDefinition report, string rdl, DataTable ranked, IDictionary? parms)
     {
-        var ranked = await RankAsync(report, rdl, data, parms);
-        var (_, values) = await ProbeAsync(rdl, ranked, parms, [], groupLevels: report.Groups.Count);
-        if (values == null || values.Count != report.Groups.Count)
+        int count = report.Groups.Count;
+        var (_, values) = await ProbeAsync(rdl, ranked, parms, [], groupLevels: count);
+        if (values == null || values.Count != count + 1)
             throw new NotSupportedException("GroupNumber needs the report's printed group order.");
-        var numbers = new int[]?[data.Rows.Count];
-        for (int row = 0; row < numbers.Length; row++)
+        var result = new GroupRow?[ranked.Rows.Count];
+        for (int row = 0; row < result.Length; row++)
         {
-            if (values[0][row] == null) continue;
-            var levels = new int[values.Count];
-            for (int level = 0; level < levels.Length; level++)
-                if (!int.TryParse(values[level][row] as string, out levels[level]) || levels[level] < 1)
-                    throw new InvalidDataException("The renderer did not return a valid group number.");
-            numbers[row] = levels;
+            if (values[count][row] == null) continue;
+            int Ordinal(int column) => int.TryParse(values[column][row] as string, out int n) && n > 0 ? n :
+                throw new InvalidDataException("The renderer did not return a valid record or group number.");
+            result[row] = new(Ordinal(count), Enumerable.Range(0, count).Select(Ordinal).ToArray());
         }
-        return numbers;
+        return result;
     }
 
     // The selection null when it keeps every row, or cannot be evaluated here: a subreport's
@@ -93,7 +93,7 @@ internal static class SelectionProbe
     }
 
     private static async Task<(ISet<int>? Selected, IReadOnlyDictionary<int, IReadOnlyList<object?>>? FormulaValues)> ProbeAsync(
-        string rdl, DataTable data, IDictionary? parms, List<(GroupDefinition Group, int Index)> formulaGroups, int groupLevels = 0)
+        string rdl, DataTable data, IDictionary? parms, List<(GroupDefinition Group, int Index)> formulaGroups, int? groupLevels = null)
     {
         var source = XDocument.Parse(rdl);
         XNamespace ns = source.Root!.Name.Namespace;
@@ -116,11 +116,11 @@ internal static class SelectionProbe
         XElement? probeGroups = null;
         XElement? tableFilters = null;
         XElement? detailSorting = null;
-        if (groupLevels > 0)
+        if (groupLevels is int count)
         {
             var table = source.Descendants(ns + "Table").FirstOrDefault(t => (string?)t.Attribute("Name") == "Table1");
-            var groups = table?.Element(ns + "TableGroups")?.Elements(ns + "TableGroup").ToArray();
-            if (groups?.Length != groupLevels) return (null, null);
+            var groups = table?.Element(ns + "TableGroups")?.Elements(ns + "TableGroup").ToArray() ?? [];
+            if (groups.Length != count || table == null) return (null, null);
             probeGroups = new XElement(ns + "TableGroups");
             for (int level = 0; level < groups.Length; level++)
             {
@@ -131,7 +131,9 @@ internal static class SelectionProbe
                     group.Element(ns + "Sorting")));
                 expressions.Add((level, "=" + PrintGroupNumbers.Expression(groups, level, "Probe")));
             }
-            detailSorting = table!.Element(ns + "Details")?.Element(ns + "Sorting");
+            expressions.Add((count, "=RowNumber(Nothing)"));
+            if (count == 0) probeGroups = null;
+            detailSorting = table.Element(ns + "Details")?.Element(ns + "Sorting");
             tableFilters = table.Element(ns + "Filters");
         }
         // With no filter on the dataset and no formula to evaluate, every row is kept, and

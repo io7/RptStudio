@@ -95,14 +95,15 @@ internal static class ModelPrinter
                     if (child.Fields.OfType<ParameterField>().All(p => supplied.ContainsKey(p.Name)))
                         staticValues = ParameterCoercion.Coerce(child, supplied).Values;
                 }
-                var functions = scopes?.GetValueOrDefault(child).Layout?.Functions;
-                if (staticValues == null && !string.IsNullOrWhiteSpace(child.GroupSelectionFormula) && child.Fields.OfType<ParameterField>().Any())
+                var childLayout = scopes?.GetValueOrDefault(child).Layout;
+                var functions = childLayout?.Functions;
+                var sections = childLayout == null ? null : formats?.GroupSections.GetValueOrDefault(childLayout);
+                if (staticValues == null && (sections != null || !string.IsNullOrWhiteSpace(child.GroupSelectionFormula)) && child.Fields.OfType<ParameterField>().Any())
                 {
-                    linkedSelections[stem] = new(child, subreportRdls[stem], subreportData[stem], childValues, reportDate, functions);
+                    linkedSelections[stem] = new(child, subreportRdls[stem], subreportData[stem], childValues, reportDate, functions, sections);
                     continue;
                 }
-                var filtered = await PrintGroupSelection.FilterAsync(child, subreportRdls[stem], subreportData[stem], staticValues, childValues, reportDate, functions);
-                subreportData[stem] = await SelectionProbe.RankAsync(child, subreportRdls[stem], filtered, staticValues);
+                subreportData[stem] = await PrintGroupSelection.PrepareRowsAsync(child, subreportRdls[stem], subreportData[stem], staticValues, childValues, reportDate, functions, sections);
             }
         }
 
@@ -131,8 +132,9 @@ internal static class ModelPrinter
 
         if (rootData != null)
         {
-            var groupSelected = await PrintGroupSelection.FilterAsync(report, mainRdl, rootData, parms, overrides.Parameters, reportDate, layout?.Functions);
-            await engineReport.DataSets["DataSet1"].SetData(await SelectionProbe.RankAsync(report, mainRdl, groupSelected, parms));
+            var sections = layout == null ? null : formats?.GroupSections.GetValueOrDefault(layout);
+            var rows = await PrintGroupSelection.PrepareRowsAsync(report, mainRdl, rootData, parms, overrides.Parameters, reportDate, layout?.Functions, sections);
+            await engineReport.DataSets["DataSet1"].SetData(rows);
         }
 
         // A subreport's data. The engine raises SubreportDataRetrieval as each subreport is
