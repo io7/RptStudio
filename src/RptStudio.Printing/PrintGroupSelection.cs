@@ -106,12 +106,12 @@ internal static class PrintGroupSelection
             .GroupBy(f => f.Name, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => new ReportFormula(g.First().FormulaText, g.First().Syntax == FormulaSyntax.Basic), StringComparer.OrdinalIgnoreCase);
         SelectionProbe.GroupRow?[]? groupNumbers = null;
-        if (GroupInputs(predicate, definitions, functions) != null)
+        if (GroupInputs(predicate, definitions, functions) is { } groupInputs)
         {
             if (hasUnboundLinkParam)
-                throw new NotSupportedException("GroupNumber in group selection needs the subreport's bound record-selection parameters.");
+                throw new NotSupportedException("Group selection needs the subreport's bound record-selection parameters.");
             var ranked = await SelectionProbe.RankAsync(report, rdl, data, parms);
-            groupNumbers = await SelectionProbe.GroupRowsAsync(report, rdl, ranked, parms);
+            groupNumbers = await SelectionProbe.GroupRowsAsync(report, rdl, ranked, parms, groupInputs.Names);
             targetLevel = report.Groups.Count - 1;
         }
         else if (!hasUnboundLinkParam)
@@ -207,7 +207,11 @@ internal static class PrintGroupSelection
                 values[agg.Key] = ComputeAggregate(agg.Function, data, FindColumn(data, agg.ValueField), aggRows);
             }
 
-            if (groupNumbers != null) values[PrintGroupNumbers.Input] = groupNumbers[firstRowIndex]!.Levels[targetLevel];
+            if (groupNumbers?[firstRowIndex] is { } printed)
+            {
+                values[PrintGroupNumbers.Input] = printed.Levels[targetLevel];
+                foreach (var (name, value) in printed.Names) values[name] = value;
+            }
             evalRows.Add(JsonSerializer.SerializeToElement(values));
         }
 
@@ -242,14 +246,18 @@ internal static class PrintGroupSelection
         return filtered;
     }
 
-    internal static FormulaEngine.AdjacentField[]? GroupInputs(ReportFormula selection, IReadOnlyDictionary<string, ReportFormula> definitions,
+    internal sealed record PrintedInputs(FormulaEngine.AdjacentField[] Neighbors, FormulaEngine.GroupField[] Names);
+
+    internal static PrintedInputs? GroupInputs(ReportFormula selection, IReadOnlyDictionary<string, ReportFormula> definitions,
         IReadOnlyDictionary<string, ReportFormula>? functions)
     {
-        static bool MentionsGroupNumber(ReportFormula f) => f.Text.Contains("GroupNumber", StringComparison.OrdinalIgnoreCase);
-        if (!MentionsGroupNumber(selection) && !definitions.Values.Any(MentionsGroupNumber) &&
-            functions?.Values.Any(MentionsGroupNumber) != true) return null;
+        static bool MayUseGroups(ReportFormula f) => f.Text.Contains("GroupNumber", StringComparison.OrdinalIgnoreCase) ||
+            f.Text.Contains("GroupName", StringComparison.OrdinalIgnoreCase);
+        if (!MayUseGroups(selection) && !definitions.Values.Any(MayUseGroups) && functions?.Values.Any(MayUseGroups) != true) return null;
         var checks = Dependencies(selection, definitions, functions).ToList();
-        return checks.Any(c => c.Identifiers.Contains("groupnumber")) ? checks.SelectMany(c => c.Adjacent).Distinct().ToArray() : null;
+        var names = checks.SelectMany(c => c.Groups).Distinct().ToArray();
+        return names.Length > 0 || checks.Any(c => c.Identifiers.Contains("groupnumber")) ?
+            new(checks.SelectMany(c => c.Adjacent).Distinct().ToArray(), names) : null;
     }
 
     internal static IEnumerable<FormulaEngine.Check> Dependencies(ReportFormula selection, IReadOnlyDictionary<string, ReportFormula> definitions,

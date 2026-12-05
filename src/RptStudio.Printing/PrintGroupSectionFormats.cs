@@ -10,22 +10,25 @@ namespace RptStudio.Printing;
 // report instance. A linked subreport can have a different first group on every invocation.
 internal sealed class PrintGroupSectionFormats(ReportLayout layout)
 {
-    private sealed record Target(int Level, string Property, FormulaEngine.Rule Rule, FormulaEngine.AdjacentField[] Neighbors);
+    private sealed record Target(int Level, string Property, FormulaEngine.Rule Rule, PrintGroupSelection.PrintedInputs Inputs);
     private readonly List<Target> targets = [];
 
-    internal void Add(int level, string property, FormulaEngine.Rule rule, FormulaEngine.AdjacentField[] neighbors) =>
-        targets.Add(new(level, property, rule, neighbors));
+    internal void Add(int level, string property, FormulaEngine.Rule rule, PrintGroupSelection.PrintedInputs inputs) =>
+        targets.Add(new(level, property, rule, inputs));
 
     internal async Task<DataTable> ApplyAsync(ReportDefinition report, string rdl, DataTable data, IDictionary? bound,
         IReadOnlyDictionary<string, object?> parameters, DateOnly date)
     {
         if (data.Rows.Count == 0) return data;
-        var groups = await SelectionProbe.GroupRowsAsync(report, rdl, data, bound);
+        var names = targets.SelectMany(t => t.Inputs.Names).Distinct().ToArray();
+        var groups = await SelectionProbe.GroupRowsAsync(report, rdl, data, bound, names);
         var order = Enumerable.Range(0, groups.Length).Where(i => groups[i] != null).OrderBy(i => groups[i]!.RecordNumber).ToArray();
         var result = data.Copy();
         var declared = layout.Parameters.Select(p => p.Name).ToArray();
         var columns = data.Columns.Cast<DataColumn>().Where(c => !c.ColumnName.StartsWith('\u0001')).ToArray();
         var inputs = order.Select(index => ReadRow(data.Rows[index])).ToArray();
+        for (int i = 0; i < inputs.Length; ++i)
+            foreach (var (name, value) in groups[order[i]]!.Names) inputs[i][name] = value;
         foreach (var level in targets.GroupBy(t => t.Level))
         {
             for (int i = 0; i < order.Length; ++i)
@@ -33,7 +36,7 @@ internal sealed class PrintGroupSectionFormats(ReportLayout layout)
             var resolved = new HashSet<FormulaEngine.AdjacentField>();
             var active = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var computed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var neighbor in level.SelectMany(t => t.Neighbors)) BindNeighbor(neighbor);
+            foreach (var neighbor in level.SelectMany(t => t.Inputs.Neighbors)) BindNeighbor(neighbor);
 
             foreach (var (pos, answers) in Evaluate(level.Select(t => t.Rule).ToList()))
             {

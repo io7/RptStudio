@@ -8,6 +8,7 @@ using Majorsilence.Crystal.Converter;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Runtime;
 using Majorsilence.Reporting.Rdl;
+using RptStudio.Core;
 
 namespace RptStudio.Printing;
 
@@ -43,15 +44,16 @@ internal static class SelectionProbe
     public static async Task<ISet<int>?> SelectedIndicesAsync(string rdl, DataTable data, IDictionary? parms) =>
         (await SelectedRowsAsync(rdl, data, parms, [])).Selected;
 
-    internal sealed record GroupRow(int RecordNumber, int[] Levels);
+    internal sealed record GroupRow(int RecordNumber, int[] Levels, IReadOnlyDictionary<string, string> Names);
 
     // Project the converted report's own filters, group keys and print order onto the input
     // row IDs. A row filtered out by the renderer has no position in the printed report.
-    internal static async Task<GroupRow?[]> GroupRowsAsync(ReportDefinition report, string rdl, DataTable ranked, IDictionary? parms)
+    internal static async Task<GroupRow?[]> GroupRowsAsync(ReportDefinition report, string rdl, DataTable ranked, IDictionary? parms,
+        IReadOnlyList<FormulaEngine.GroupField> names)
     {
         int count = report.Groups.Count;
-        var (_, values) = await ProbeAsync(rdl, ranked, parms, [], groupLevels: count);
-        if (values == null || values.Count != count + 1)
+        var (_, values) = await ProbeAsync(rdl, ranked, parms, [], groups: report.Groups, names: names);
+        if (values == null || values.Count != count + 1 + names.Count)
             throw new NotSupportedException("GroupNumber needs the report's printed group order.");
         var result = new GroupRow?[ranked.Rows.Count];
         for (int row = 0; row < result.Length; row++)
@@ -59,7 +61,9 @@ internal static class SelectionProbe
             if (values[count][row] == null) continue;
             int Ordinal(int column) => int.TryParse(values[column][row] as string, out int n) && n > 0 ? n :
                 throw new InvalidDataException("The renderer did not return a valid record or group number.");
-            result[row] = new(Ordinal(count), Enumerable.Range(0, count).Select(Ordinal).ToArray());
+            var captions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < names.Count; ++i) captions[names[i].Input] = values[count + 1 + i][row] as string ?? "";
+            result[row] = new(Ordinal(count), Enumerable.Range(0, count).Select(Ordinal).ToArray(), captions);
         }
         return result;
     }
@@ -93,7 +97,8 @@ internal static class SelectionProbe
     }
 
     private static async Task<(ISet<int>? Selected, IReadOnlyDictionary<int, IReadOnlyList<object?>>? FormulaValues)> ProbeAsync(
-        string rdl, DataTable data, IDictionary? parms, List<(GroupDefinition Group, int Index)> formulaGroups, int? groupLevels = null)
+        string rdl, DataTable data, IDictionary? parms, List<(GroupDefinition Group, int Index)> formulaGroups,
+        IReadOnlyList<GroupDefinition>? groups = null, IReadOnlyList<FormulaEngine.GroupField>? names = null)
     {
         var source = XDocument.Parse(rdl);
         XNamespace ns = source.Root!.Name.Namespace;
@@ -116,22 +121,26 @@ internal static class SelectionProbe
         XElement? probeGroups = null;
         XElement? tableFilters = null;
         XElement? detailSorting = null;
-        if (groupLevels is int count)
+        if (groups != null)
         {
+            int count = groups.Count;
             var table = source.Descendants(ns + "Table").FirstOrDefault(t => (string?)t.Attribute("Name") == "Table1");
-            var groups = table?.Element(ns + "TableGroups")?.Elements(ns + "TableGroup").ToArray() ?? [];
-            if (groups.Length != count || table == null) return (null, null);
+            var tableGroups = table?.Element(ns + "TableGroups")?.Elements(ns + "TableGroup").ToArray() ?? [];
+            if (tableGroups.Length != count || table == null) return (null, null);
             probeGroups = new XElement(ns + "TableGroups");
-            for (int level = 0; level < groups.Length; level++)
+            for (int level = 0; level < tableGroups.Length; level++)
             {
-                var group = groups[level];
+                var group = tableGroups[level];
                 var grouping = group.Element(ns + "Grouping")!;
                 probeGroups.Add(new XElement(ns + "TableGroup", new XElement(ns + "Grouping",
                     grouping.Attribute("Name"), grouping.Element(ns + "GroupExpressions"), grouping.Element(ns + "Filters")),
                     group.Element(ns + "Sorting")));
-                expressions.Add((level, "=" + PrintGroupNumbers.Expression(groups, level, "Probe")));
+                expressions.Add((level, "=" + PrintGroupNumbers.Expression(tableGroups, level, "Probe")));
             }
             expressions.Add((count, "=RowNumber(Nothing)"));
+            if (names != null)
+                for (int i = 0; i < names.Count; ++i)
+                    expressions.Add((count + 1 + i, "=" + PrintGroupNames.Expression(names[i], groups, table)));
             if (count == 0) probeGroups = null;
             detailSorting = table.Element(ns + "Details")?.Element(ns + "Sorting");
             tableFilters = table.Element(ns + "Filters");

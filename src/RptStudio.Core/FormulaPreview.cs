@@ -105,9 +105,13 @@ internal static class FormulaEngine
     internal sealed record Variable(string Name, byte Kind, byte Scope);
     internal sealed record RecordLayout(string Predicate, double[]? Numbers);
     internal sealed record AdjacentField(string Name, string Operation);
+    internal sealed record GroupField(string Name, string Period)
+    {
+        internal string Input => "\u0001groupname:" + Period + ":" + Name;
+    }
     internal sealed record Balance(string Source, string Display, bool Currency);
     internal sealed record Check(string? Error, IReadOnlyList<Reference> References, IReadOnlyList<string> Identifiers, int ResultKind, int? ParameterCount,
-        IReadOnlyList<string> Calls, IReadOnlyList<Variable> Variables, IReadOnlyList<AdjacentField> Adjacent, RecordLayout? RecordLayout, Balance? Balance);
+        IReadOnlyList<string> Calls, IReadOnlyList<Variable> Variables, IReadOnlyList<AdjacentField> Adjacent, IReadOnlyList<GroupField> Groups, RecordLayout? RecordLayout, Balance? Balance);
 
     /// <summary>Parse each formula in its stored dialect without evaluating it.</summary>
     internal static Check[] CheckFormulas(IReadOnlyList<ReportFormula> checks, IReadOnlyDictionary<string, int>? types = null,

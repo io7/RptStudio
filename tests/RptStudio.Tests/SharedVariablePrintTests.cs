@@ -303,6 +303,57 @@ public sealed class SharedVariablePrintTests
     }
 
     [Theory]
+    [InlineData("Crystal", "WhilePrintingRecords; NumberVar n; n := n + 1; \"T\" & GroupName({customer.tier}) & ToText(n,0)")]
+    [InlineData("Basic", "WhilePrintingRecords\nGlobal n As Number\nn = n + 1\nFormula = \"T\" & GroupName({customer.tier}) & ToText(n,0)")]
+    public async Task ScriptsReadGroupCaptionsInSelectedPrintOrder(string syntax, string code)
+    {
+        var bytes = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var doc = ReportDocument.Open(Change(bytes, "", "BasicHello", syntax, "String", code));
+        doc = ReportDocument.Open(doc.InsertGroup(new("", "customer.tier", "Descending")));
+        var rule = doc.Layout.Scripts.Single(s => s.Kind == "Group selection");
+        var report = doc.SetScript(new("", rule.Name, "Crystal", "Boolean", """GroupName({customer.tier}) <> "Hide" """)
+            { Kind = rule.Kind, Ordinal = rule.Ordinal });
+        var data = JsonNode.Parse("""{"rows":[{"name":"Ash","tier":"Bronze"},{"name":"Elm","tier":null},{"name":"Drop","tier":"Hide"},{"name":"Cedar","tier":"Silver"},{"name":"Beech","tier":"Bronze"}]}""")!.AsObject();
+        var text = await Print(report, data);
+        Assert.DoesNotContain("Drop", text);
+        Assert.Equal(new[] { "TSilver1", "TBronze2", "TBronze3", "T4" },
+            Regex.Matches(text, @"T(?:Silver|Bronze)?\d+").Select(m => m.Value));
+    }
+
+    [Fact]
+    public async Task FormulaGroupAndDatabaseGroupHaveSeparateNamesInSectionAndObjectScripts()
+    {
+        var bytes = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "CarrierScorecard.rpt"));
+        var doc = ReportDocument.Open(ReportDocument.Open(bytes).InsertGroup(new("", "@TargetPct", "Descending")));
+        int detail = doc.Layout.Sections.Select(s => s.Name).ToList().IndexOf("Details");
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(new("", Section: detail), [new("SectionSuppress", Formula: """ToNumber(GroupName({@TargetPct})) = 85 """)])));
+        doc = ReportDocument.Open(doc.SetScript(new("", "BothNames", "Crystal", "String",
+            """WhilePrintingRecords; NumberVar n; n := n + 1; "G[" & GroupName({carrier.name}) & "/" & GroupName({@TargetPct}) & "]" """)));
+        var file = doc.InsertControl(new("", detail, "Field", "Group names", new(0, 340, 5400, 240))
+            { BindingKind = "Formula", Binding = "@BothNames" });
+        var data = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "FormulaScorecards.json")))!.AsObject();
+        var text = await Print(file, data);
+        Assert.Matches(@"G\[Apex Freight/94(?:\.0+)?\]", text);
+        Assert.DoesNotMatch(@"/85(?:\.0+)?\]", text);
+    }
+
+    [Fact]
+    public async Task MonthlyGroupCaptionsUseThePeriodAndAreConvertibleToItsFirstDate()
+    {
+        var bytes = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "CarrierScorecard.rpt"));
+        var doc = ReportDocument.Open(ReportDocument.Open(bytes).InsertGroup(new("", "carrier_scorecard.period_month", "Descending") { Interval = "Monthly" }));
+        int detail = doc.Layout.Sections.Select(s => s.Name).ToList().IndexOf("Details");
+        const string code = "WhilePrintingRecords\nDim s As String\ns = GroupName({carrier_scorecard.period_month}, \"monthly\")\nIf IsDate(s) Then\n Formula = s & \"/\" & ToText(CDate(s), \"yyyy-MM-dd\")\nElse\n Formula = \"Bad month: \" & s\nEnd If";
+        doc = ReportDocument.Open(doc.SetScript(new("", "MonthName", "Basic", "String", code)));
+        var file = doc.InsertControl(new("", detail, "Field", "Month caption", new(0, 340, 5400, 240)) { BindingKind = "Formula", Binding = "@MonthName" });
+        var data = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "DateScorecards.json")))!.AsObject();
+        string text = await Print(file, data);
+        Assert.Contains("January - 2026/2026-01-01", text);
+        Assert.Equal(3, Regex.Matches(text, "January - 2025/2025-01-01").Count);
+        Assert.DoesNotContain("Bad month", text);
+    }
+
+    [Theory]
     [InlineData("GroupNumber Mod 2 = 1")]
     [InlineData("{@OddGroup}")]
     [InlineData("GroupNumber Mod 2 = 1 And Count({customer.name}, {customer.tier}) >= 1")]

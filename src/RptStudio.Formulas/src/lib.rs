@@ -43,8 +43,15 @@ struct AdjacentField {
     operation: String,
 }
 
+#[derive(Serialize)]
+struct GroupField {
+    name: String,
+    period: String,
+}
+
 #[derive(Default)]
 struct Bindings {
+    groups: Vec<GroupField>,
     variables: Vec<Variable>,
     adjacent: Vec<AdjacentField>,
 }
@@ -167,6 +174,14 @@ impl EvalContext for Row<'_> {
     }
 
     fn resolve(&self, kind: RefKind, name: &str) -> Option<Value> {
+        if name.starts_with("\u{1}groupname:") {
+            if !self.has_group_order {
+                *self.error.borrow_mut() =
+                    Some("GroupName needs the report's printed groups.".into());
+                return None;
+            }
+            return self.values.get(&(kind, name.to_lowercase())).cloned();
+        }
         if name.starts_with('\u{1}') && self.record.is_none() {
             *self.error.borrow_mut() =
                 Some("Previous and Next need the neighboring records in print preview.".into());
@@ -660,7 +675,7 @@ fn check(
         .collect();
     identifiers.sort();
     identifiers.dedup();
-    json!({"error": function_error.or(error), "references": references, "identifiers": identifiers, "resultKind": result_kind.raw(), "parameterCount":count.ok().flatten(), "calls":calls, "variables":bindings.variables, "adjacent":bindings.adjacent, "recordLayout":record_layout, "balance":balance})
+    json!({"error": function_error.or(error), "references": references, "identifiers": identifiers, "resultKind": result_kind.raw(), "parameterCount":count.ok().flatten(), "calls":calls, "variables":bindings.variables, "adjacent":bindings.adjacent, "groups":bindings.groups, "recordLayout":record_layout, "balance":balance})
 }
 
 fn preview(input: &[u8]) -> Result<Json, String> {

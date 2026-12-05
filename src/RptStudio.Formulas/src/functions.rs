@@ -283,6 +283,9 @@ impl Expansion<'_, '_> {
                 }
                 let key = name.to_lowercase();
                 let Some(source) = self.functions.get(&key) else {
+                    if key == "groupname" {
+                        return group_name(node, self.bindings.as_deref_mut());
+                    }
                     if rpt_formula::is_record_nav(&key) {
                         return adjacent_call(node, self.dialect, self.bindings.as_deref_mut());
                     }
@@ -409,6 +412,40 @@ impl Expansion<'_, '_> {
 }
 
 // The renderer supplies the field at its sorted position in the containing table.
+// The operand identifies a report group. Reading the underlying field here would
+// lose date intervals, formula groups and the caption of a Top N remainder.
+fn group_name(node: &mut Node, bindings: Option<&mut super::Bindings>) -> Result<(), String> {
+    let NodeKind::Call { args, .. } = &node.kind else {
+        return Ok(());
+    };
+    let (field, period) = match args.as_slice() {
+        [field] => (field, String::new()),
+        [field, period] => match &period.kind {
+            NodeKind::Str(value) => (field, value.to_lowercase()),
+            _ => return Err("GroupName needs the name of the grouping interval in quotes.".into()),
+        },
+        _ => return Err("GroupName takes a group field and an optional grouping interval.".into()),
+    };
+    let NodeKind::Reference {
+        kind: kind @ (rpt_formula::RefKind::Field | rpt_formula::RefKind::Formula),
+        name,
+    } = &field.kind
+    else {
+        return Err("GroupName needs a database or formula field used by a report group.".into());
+    };
+    let name = format!("{}{}", super::sigil(*kind), name);
+    if let Some(bindings) = bindings {
+        bindings.groups.push(super::GroupField { name, period });
+        node.kind = NodeKind::Str(String::new());
+    } else {
+        node.kind = NodeKind::Reference {
+            kind: rpt_formula::RefKind::Field,
+            name: format!("\u{1}groupname:{period}:{name}"),
+        };
+    }
+    Ok(())
+}
+
 fn adjacent_call(
     node: &mut Node,
     dialect: Syntax,
@@ -470,6 +507,7 @@ fn calendar_call(node: &mut Node, dialect: Syntax, sequence: usize) -> Result<()
     };
     let key = name.to_ascii_lowercase();
     let (canonical, allowed) = match key.as_str() {
+        "isdate" => ("IsDate", args.len() == 1),
         "date" | "cdate" | "datevalue" => ("CDate", matches!(args.len(), 1 | 3)),
         "time" | "ctime" | "timevalue" => ("CTime", matches!(args.len(), 1 | 3)),
         "datetime" | "cdatetime" | "datetimevalue" => {
@@ -488,8 +526,15 @@ fn calendar_call(node: &mut Node, dialect: Syntax, sequence: usize) -> Result<()
         return Ok(());
     }
     let span = node.span;
-    let argument = args.pop().unwrap();
+    let mut argument = args.pop().unwrap();
     let arg_kind = rpt_formula::deduce_type(&argument, &|_, _| None);
+    if matches!(canonical, "CDate" | "IsDate") {
+        argument = monthly_date_text(argument, arg_kind, sequence);
+    }
+    if canonical == "IsDate" {
+        args.push(argument);
+        return Ok(());
+    }
     let call = |func: &str, arg: Node| {
         Node::new(
             NodeKind::Call {
@@ -537,4 +582,58 @@ fn calendar_call(node: &mut Node, dialect: Syntax, sequence: usize) -> Result<()
         _ => call(canonical, argument),
     };
     Ok(())
+}
+
+// Crystal accepts the monthly group caption "May - 1998" as May 1, 1998.
+// Leave other values in their original type and evaluate the operand only once.
+fn monthly_date_text(arg: Node, kind: rpt_formula::ResultKind, sequence: usize) -> Node {
+    use rpt_formula::ResultKind;
+    if !matches!(kind, ResultKind::Unknown | ResultKind::String) {
+        return arg;
+    }
+    let span = arg.span;
+    let string = |text: &str| Node::new(NodeKind::Str(text.into()), span);
+    let call = |name: &str, args: Vec<Node>| {
+        Node::new(
+            NodeKind::Call {
+                name: name.into(),
+                args,
+            },
+            span,
+        )
+    };
+    let replace = |value| call("Replace", vec![value, string(" - "), string(" 1, ")]);
+    if kind == ResultKind::String {
+        return replace(arg);
+    }
+    let name = format!("\u{1}month{sequence}");
+    let read = || Node::new(NodeKind::Ident(name.clone()), span);
+    let assign = Node::new(
+        NodeKind::Assign {
+            name: name.clone(),
+            value: Box::new(arg),
+        },
+        span,
+    );
+    let contains_separator = Node::new(
+        NodeKind::Binary {
+            left: Box::new(call(
+                "InStr",
+                vec![call("ToText", vec![read()]), string(" - ")],
+            )),
+            op: op::GT,
+            right: Box::new(Node::new(NodeKind::Number("0".into()), span)),
+        },
+        span,
+    );
+    let converted = Node::new(
+        NodeKind::If {
+            cond: Box::new(call("IsNull", vec![read()])),
+            then: Box::new(read()),
+            elifs: vec![(contains_separator, replace(read()))],
+            els: Some(Box::new(read())),
+        },
+        span,
+    );
+    Node::new(NodeKind::Seq(vec![assign, converted]), span)
 }

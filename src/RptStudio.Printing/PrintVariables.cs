@@ -43,7 +43,7 @@ internal sealed class PrintVariables
         check.Identifiers.Any(id => id is "pagenumber" or "totalpagecount" or "pagenofm");
 
     internal static bool UsesRecord(FormulaEngine.Check check) =>
-        check.Adjacent.Count != 0 || check.Identifiers.Any(id => id is "recordnumber" or "onfirstrecord" or "onlastrecord" or "groupnumber");
+        check.Groups.Count != 0 || check.Adjacent.Count != 0 || check.Identifiers.Any(id => id is "recordnumber" or "onfirstrecord" or "onlastrecord" or "groupnumber");
 
     internal static bool UsesSelectionText(FormulaEngine.Check check) =>
         check.Identifiers.Any(id => id is "recordselection" or "groupselection");
@@ -56,7 +56,7 @@ internal sealed class PrintVariables
         (formula.Tab != null || UsesPage(formula.Check) || formula.Scope.Stem != "Report" && formula.Check.References.Any(r => r.Name.StartsWith('?')));
 
     internal static bool MayUsePrintState(string source) => source.Contains("pagenumber", StringComparison.OrdinalIgnoreCase) ||
-        source.Contains("groupnumber", StringComparison.OrdinalIgnoreCase) || source.Contains("previous", StringComparison.OrdinalIgnoreCase) || source.Contains("next", StringComparison.OrdinalIgnoreCase) ||
+        source.Contains("groupname", StringComparison.OrdinalIgnoreCase) || source.Contains("groupnumber", StringComparison.OrdinalIgnoreCase) || source.Contains("previous", StringComparison.OrdinalIgnoreCase) || source.Contains("next", StringComparison.OrdinalIgnoreCase) ||
         source.Contains("recordnumber", StringComparison.OrdinalIgnoreCase) || source.Contains("onfirstrecord", StringComparison.OrdinalIgnoreCase) ||
         source.Contains("onlastrecord", StringComparison.OrdinalIgnoreCase) || source.Contains("totalpagecount", StringComparison.OrdinalIgnoreCase) || source.Contains("pagenofm", StringComparison.OrdinalIgnoreCase) || source.Contains("var", StringComparison.OrdinalIgnoreCase) ||
         source.Contains("global", StringComparison.OrdinalIgnoreCase) || source.Contains("shared", StringComparison.OrdinalIgnoreCase) ||
@@ -249,15 +249,23 @@ internal sealed class PrintVariables
                 if (formula.Condition != null && formula.Check.Identifiers.Contains("beforereadingrecords"))
                     throw new NotSupportedException($"@{formula.Name}: BeforeReadingRecords needs a named formula field.");
                 bool before = BeforeRecords(formula);
-                if (before && (formula.Check.References.Any(r => !r.Name.StartsWith('?') && !r.Name.StartsWith('@')) ||
+                if (before && (formula.Check.Groups.Count != 0 || formula.Check.References.Any(r => !r.Name.StartsWith('?') && !r.Name.StartsWith('@')) ||
                     formula.Check.Identifiers.Any(id => id is "currentfieldvalue" or "recordnumber" or "groupnumber" or "onfirstrecord" or "onlastrecord" or "pagenumber" or "totalpagecount" or "pagenofm" or "whileprintingrecords")))
                     throw new NotSupportedException($"@{formula.Name}: BeforeReadingRecords needs a value available before the first record.");
                 string? current = formula.Check.Identifiers.Contains("currentfieldvalue", StringComparer.OrdinalIgnoreCase) ? formula.Condition?.Field : null;
                 if (formula.Check.Identifiers.Contains("groupnumber") && !bindings.ContainsKey(PrintGroupNumbers.Input))
                     bindings.Add(PrintGroupNumbers.Input, new(PrintGroupNumbers.Input, PrintGroupNumbers.At(cell), "Int32", "1:0"));
+                foreach (var group in formula.Check.Groups)
+                {
+                    if (bindings.ContainsKey(group.Input)) continue;
+                    var table = doc.Descendants(ns + "Table").FirstOrDefault(t => (string?)t.Attribute("Name") == "Table1")
+                        ?? throw new NotSupportedException($"GroupName needs a report grouped on {{{group.Name}}}.");
+                    bindings.Add(group.Input, new(group.Input, PrintGroupNames.Expression(group, formula.Scope.Definition.Groups, table), "String", "0:"));
+                }
+                var groupFields = formula.Check.Groups.ToLookup(g => g.Name, StringComparer.OrdinalIgnoreCase);
                 var adjacent = formula.Check.Adjacent.ToLookup(a => a.Name, StringComparer.OrdinalIgnoreCase);
                 var names = formula.Check.References.Where(r => !r.After).GroupBy(r => r.Name, StringComparer.OrdinalIgnoreCase)
-                    .Where(g => g.Count() > adjacent[g.Key].Count()).Select(g => g.Key);
+                    .Where(g => g.Count() > adjacent[g.Key].Count() + groupFields[g.Key].Count()).Select(g => g.Key);
                 foreach (var neighbor in formula.Check.Adjacent.Distinct())
                 {
                     string key = "\u0001" + neighbor.Operation + ":" + neighbor.Name;

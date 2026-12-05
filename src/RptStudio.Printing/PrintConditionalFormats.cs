@@ -237,7 +237,7 @@ internal static class PrintConditionalFormats
     {
         var rules = new List<FormulaEngine.Rule>();
         var objectTargets = new List<(ReportObject Obj, FormatRule Rule, string Key)>();
-        var groupInputs = new Dictionary<string, FormulaEngine.AdjacentField[]>();
+        var groupInputs = new Dictionary<string, PrintGroupSelection.PrintedInputs>();
         var sectionTargets = new List<(int FileIndex, Section Section, FormatRule Rule, string Key)>();
 
         foreach (var layoutSection in layout.Sections)
