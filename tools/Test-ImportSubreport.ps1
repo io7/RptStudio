@@ -133,7 +133,8 @@ function Test-SubreportFormat([string]$template, [string]$placementName, [string
         $value = (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
         if ((Editor-Control 'RptStudioPrintSave').Current.IsEnabled -and $value.Contains('Beech Sports')) { $value }
     } 'linked child rows in the selected subreport tab'
-    Assert-ExportedPages (Join-Path $temp 'Customer orders.pdf') @{1=$childText}
+    $childPdf = Join-Path $temp ([IO.Path]::GetFileNameWithoutExtension($file) + '-subreport.pdf')
+    Assert-ExportedPages $childPdf @{1=$childText}
     Invoke-EditorButton 'RptStudioPrintCloseTab'
     Wait-For { (Editor-Control 'RptStudioPrintSave').Current.IsEnabled -and
         (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq $text } 'main report restored' | Out-Null
