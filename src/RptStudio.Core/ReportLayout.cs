@@ -11,9 +11,12 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
 {
     public string Id { get; init; } = "";
     public int? FormatIndex { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? FormulaOrdinal { get; init; }
+    internal bool CanRename { get; init; }
     public string FormatCommand => Kind switch
     {
-        "Field" => "Format Field",
+        "Field" => "Format Object",
         "Text" or "Field heading" => "Format Text",
         "Picture" or "BLOB field" or "OLE object" => "Format Graphic",
         "Cross-tab" => "Format Cross-Tab",
@@ -31,6 +34,11 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? DatabasePictureIndex { get; init; }
     public string? SubreportId { get; init; }
+    internal string? StoredSubreportName { get; init; }
+    internal bool CanRenameSubreport { get; init; }
+    internal ReportFormula? OnDemandCaption { get; init; }
+    internal string? PreviewTabCaptionField { get; init; }
+    internal NativeSubreportFormat? SubreportFormat { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<SubreportFieldLink>? SubreportLinks { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -41,6 +49,8 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public OlapGridDefinition? OlapGrid { get; init; }
     public ChartDefinition? Chart { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool HasChartExpert => Chart != null;
     public string? PictureId { get; init; }
     public ReportFont? Font { get; init; }
     public bool WholePointFont { get; init; }
@@ -48,8 +58,14 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     public string? SuppressFormula { get; init; }
     /// <summary>"Crystal" or "Basic" when the stored Suppress formula can be edited.</summary>
     public string? SuppressSyntax { get; init; }
+    internal ReportFormula? StoredSuppression { get; init; }
+    internal IReadOnlyList<FormatRule>? StoredFormatRules { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public IReadOnlyList<FormatRule>? FormatRules { get; init; }
+    public IReadOnlyList<FormatRule>? FormatRules
+    {
+        get => FormatRule.InlineRules(StoredFormatRules);
+        init => StoredFormatRules = value;
+    }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DrawingStyle? DrawingStyle { get; init; }
     public LayoutStroke? Stroke { get; init; }
@@ -70,8 +86,13 @@ public sealed record LayoutSection(string Name, int HeightTwips, bool Suppressed
     public string? SuppressFormula { get; init; }
     public string? BackColor { get; init; }
     public string? BackColorFormula { get; init; }
+    internal IReadOnlyList<FormatRule>? StoredFormatRules { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public IReadOnlyList<FormatRule>? FormatRules { get; init; }
+    public IReadOnlyList<FormatRule>? FormatRules
+    {
+        get => FormatRule.InlineRules(StoredFormatRules);
+        init => StoredFormatRules = value;
+    }
 }
 public sealed record LayoutBinding(string Source, string Type);
 public sealed record LayoutParameter(string Name, string DataType, string? DefaultValue, string? PromptText = null);
@@ -95,6 +116,9 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
     public IReadOnlyList<string> GroupSumFields { get; init; } = [];
     public IReadOnlyList<SummarySource> SummarySources { get; init; } = [];
     public IReadOnlyList<GroupSummaryFunction> SummaryFunctions { get; init; } = [];
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<FormulaComponentGroup>? FormulaVocabulary => Revision == null ? null : FormulaComponents.Vocabulary;
+    public IReadOnlyList<FormulaComponentGroup> FormulaReferences => FormulaComponents.ForReport(this);
     public bool CanCreateScript { get; init; }
     public IReadOnlyList<LayoutScript> Scripts { get; init; } = [];
     public IReadOnlyList<ReportFieldChoice> ReportFields { get; init; } = [];
@@ -107,6 +131,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
     public IReadOnlyList<LayoutSubreport> Subreports { get; init; } = [];
     public IReadOnlyDictionary<string, PictureResource> Pictures { get; init; } = new Dictionary<string, PictureResource>();
     public IReadOnlyDictionary<string, ReportFormula> Formulas { get; init; } = new Dictionary<string, ReportFormula>();
+    internal sealed record SelectionText(string Record, string Group);
+    internal SelectionText Selections { get; init; } = new("", "");
     internal IReadOnlyDictionary<string, ReportFormula> Functions { get; init; } = new Dictionary<string, ReportFormula>();
     internal IReadOnlySet<string> BasicConditions { get; init; } = new HashSet<string>();
     internal FormulaInputs? Inputs { get; init; }
@@ -143,9 +169,9 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             .ToLookup(c => (c.Section, c.Kind, c.Bounds.Left, c.Bounds.Top));
         var graphicSources = new Dictionary<ControlRecord, ReportObject>();
 
-        string? Syntax(ControlRecord? control, string? formula) =>
+        NativeFormula? Suppression(ControlRecord? control, string? formula) =>
             control != null && formula != null && part.Conditions.TryGetValue(control, out var stored) && stored.Text == formula
-                ? stored.Basic ? "Basic" : "Crystal" : null;
+                ? stored : null;
 
         var runningTotals = report.Fields.OfType<RunningTotalField>()
             .GroupBy(f => f.Name.TrimStart('#'), StringComparer.OrdinalIgnoreCase)
@@ -172,7 +198,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
 
         IReadOnlyList<FormatRule>? ObjectRules(ControlRecord? control) =>
             control != null && part.ObjectFormatRules.TryGetValue(control, out var list) && list.Count > 0
-                ? list.Select(r => r.Describe()).ToArray() : null;
+                ? list.Select(r => r.Describe(part.IsShared(r.Formula))).ToArray() : null;
 
         IEnumerable<LayoutObject> Describe(ReportObject obj, int sectionIndex)
         {
@@ -208,9 +234,15 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             string name = obj.Name;
             if (name.Length == 0 && matches.Length > 1 && candidates.Select(c => c.Name).Distinct().Take(2).Count() == 1)
                 name = matches[0].Name;
+            var suppression = Suppression(control, obj.SuppressFormula);
             var display = Make(part, control, name, kind, text, obj.Bounds, obj.Format) with {
-                Suppressed = obj.SuppressOverride == true, SuppressFormula = obj.SuppressFormula, SuppressSyntax = Syntax(control, obj.SuppressFormula),
+                Suppressed = obj.SuppressOverride == true, SuppressFormula = obj.SuppressFormula, SuppressSyntax = suppression != null && !part.IsShared(suppression) ? suppression.Syntax : null,
+                StoredSuppression = suppression?.Expression,
                 FormatRules = ObjectRules(control) };
+            if (obj is FieldObject { SummaryFunction: null } && control?.FormulaOrdinal is int ordinal &&
+                part.Formulas.ElementAtOrDefault(ordinal) is { Purpose: 0 } formula && ReportScripts.ResultKind(formula.ResultCode) != 0 &&
+                string.Equals(control.Reference, "@" + formula.Name, StringComparison.OrdinalIgnoreCase))
+                display = display with { FormulaOrdinal = ordinal };
             if (obj is FieldObject { SummaryFunction: not null } && control?.Reference is { } summary)
                 display = display with { Detail = summary };
             if (obj is FieldObject fieldObj && fieldObj.FieldName.StartsWith('#') &&
@@ -235,7 +267,12 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             if (obj is SubreportObject sub)
             {
                 string reportName = sub.ReportName.Length > 0 ? sub.ReportName : sub.SubreportName;
-                display = display with { Text = reportName, Detail = string.Join("\n", sub.Links.Select(p => p.Value + " → " + p.Key)) };
+                var format = control == null ? null : NativeSubreportFormat.Read(part, control);
+                var caption = format?.OnDemand == true ? format.Caption?.Resolve(part) : null;
+                display = display with { Text = reportName, StoredSubreportName = sub.ReportName, SubreportFormat = format,
+                    OnDemandCaption = caption?.Expression,
+                    PreviewTabCaptionField = format?.TabCaption?.Resolve(part) is { } tab ? "@" + tab.Name : null,
+                    Detail = string.Join("\n", sub.Links.Select(p => p.Value + " → " + p.Key)) };
                 if (sub.Report is not null && part.Children.TryGetValue(sub.SubdocumentIndex, out var child))
                 {
                     if (!children.ContainsKey(sub.SubdocumentIndex))
@@ -246,7 +283,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                         linkTypes.UnionWith(links.Existing.Select(link => link.Type));
                         linkParameterTypes.UnionWith(links.Available.Select(parameter => parameter.Type));
                     }
-                    display = display with { SubreportId = child.Scope, LinkTable = links,
+                    display = display with { SubreportId = child.Scope, CanRenameSubreport = NativeSubreport.DocumentName(child) != null, LinkTable = links,
                         SubreportLinks = links?.Existing.Count > 0 ? links.Existing : null,
                         SubreportLinkParameters = links?.Available.Count > 0 ? links.Available : null };
                 }
@@ -276,12 +313,14 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             // A sparse database picture can be absent from the general parser's placements.
             // Its own native object properties still control visibility in row preview.
             string? condition = parsed?.SuppressFormula ?? part.Conditions.GetValueOrDefault(c)?.Text;
+            var suppression = Suppression(c, condition);
             int props = part.Records.FindIndex(c.Start + 2, c.End - c.Start - 2, r => r.Tag == 253);
             bool suppressed = parsed?.SuppressOverride == true || props >= 0 &&
                 part.Records[props].ParseChildren().FirstOrDefault(r => r.Tag == 252)?.Data is [0, 0, ..];
             return result with { Chart = c.Chart, PictureId = imageId, Kind = picture?.IsOle == true ? "OLE object" : c.Kind,
                 DatabasePictureIndex = c.DatabasePicture is { } blob && part.DatabaseFields.IsDeclaredPicture(blob) ? c.DatabasePictureIndex : null,
-                SuppressFormula = condition, Suppressed = suppressed, SuppressSyntax = Syntax(c, condition),
+                SuppressFormula = condition, Suppressed = suppressed, SuppressSyntax = suppression != null && !part.IsShared(suppression) ? suppression.Syntax : null,
+                StoredSuppression = suppression?.Expression,
                 FormatRules = ObjectRules(c),
                 Detail = c.Kind switch
                 {
@@ -312,7 +351,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 int next = items.FindIndex(o => positions.GetValueOrDefault(o.Id, -1) > grid.Start);
                 var item = Make(part, null, grid.Name, "OLAP grid", grid.Name, grid.Bounds, new ObjectFormat());
                 items.Insert(next < 0 ? items.Count : next,
-                    item with { Id = grid.Id(part.Scope), OlapGrid = grid.Definition, Detail = grid.Description });
+                    item with { Id = grid.Id(part.Scope), CanRename = grid.ObjectName != null, OlapGrid = grid.Definition, Detail = grid.Description });
             }
             return items.ToArray();
         }
@@ -321,7 +360,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
         {
             int idx = fileOrder[section];
             var rules = part.SectionFormatRules.TryGetValue(idx, out var list) && list.Count > 0
-                ? list.Select(r => r.Describe()).ToArray() : null;
+                ? list.Select(r => r.Describe(part.IsShared(r.Formula))).ToArray() : null;
             return new LayoutSection(SectionName(section), section.HeightTwips, section.Suppress, SectionObjects(section))
             {
                 Id = "s" + part.Scope + ":" + idx.ToString(System.Globalization.CultureInfo.InvariantCulture),
@@ -338,20 +377,27 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
         var page = report.Page;
         var nativeFormulas = StoredFormula.Read(part.Records).ToArray();
         var byName = nativeFormulas.ToLookup(f => f.Name, StringComparer.OrdinalIgnoreCase);
+        var scripts = ReportScripts.Describe(part);
+        string recordSelection = report.RecordSelectionFormula ?? "";
+        string? storedRecord = scripts.FirstOrDefault(s => s.Kind == "Record selection" && s.Name == "Record_Selection")?.Text;
+        if (!string.IsNullOrWhiteSpace(storedRecord))
+            recordSelection = string.IsNullOrWhiteSpace(recordSelection) ? storedRecord : $"({recordSelection}) And ({storedRecord})";
+        string? groupSelection = !string.IsNullOrWhiteSpace(report.GroupSelectionFormula) ? report.GroupSelectionFormula :
+            scripts.FirstOrDefault(s => s.Kind == "Group selection" && !string.IsNullOrWhiteSpace(s.Text))?.Text;
         return new(page.WidthTwips - page.LeftMarginTwips - page.RightMarginTwips, bands) { Subreports = children.Values.ToArray(),
             Pictures = part.Pictures.ToDictionary(p => p.Key.ToString(System.Globalization.CultureInfo.InvariantCulture), p => p.Value),
             BasicConditions = nativeFormulas.GroupBy(f => f.Formula.Text).Where(g => g.All(f => f.Formula.Basic))
                 .Select(g => g.Key).ToHashSet(StringComparer.Ordinal),
             Formulas = report.Fields.OfType<FormulaField>().GroupBy(f => f.Name.TrimStart('@'), StringComparer.OrdinalIgnoreCase)
                 .Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => byName[g.Key].FirstOrDefault(f => f.Formula.Text == g.First().FormulaText)?.Formula
-                    ?? (byName[g.Key].Count() == 1 ? byName[g.Key].First().Formula : new ReportFormula(g.First().FormulaText, g.First().Syntax == FormulaSyntax.Basic)), StringComparer.OrdinalIgnoreCase),
+                    ?? (byName[g.Key].Count() == 1 ? byName[g.Key].First().Formula : new ReportFormula(g.First().FormulaText, g.First().Syntax == FormulaSyntax.Basic) { DefaultValuesForNulls = g.First().DefaultValuesForNulls }), StringComparer.OrdinalIgnoreCase),
             Groups = NativeGroupOrder.Describe(report, part, sections, bands),
             Parameters = report.Fields.OfType<ParameterField>()
                 .Select(p => new LayoutParameter(p.Name, p.DataType, p.DefaultValue, string.IsNullOrEmpty(p.PromptText) ? null : p.PromptText)).ToArray(),
             RunningTotals = report.Fields.OfType<RunningTotalField>()
                 .Select(rt => new LayoutRunningTotal(rt.Name.TrimStart('#'), rt.Function.ToString(), rt.SummarizedFieldName, rt.EvaluateOn.ToString(), rt.ResetOn.ToString())).ToArray(),
-            GroupSelectionFormula = !string.IsNullOrWhiteSpace(report.GroupSelectionFormula) ? report.GroupSelectionFormula :
-                part.Formulas.OfType<NativeFormula>().FirstOrDefault(f => f.Purpose == 2 && !string.IsNullOrWhiteSpace(f.Text))?.Text,
+            GroupSelectionFormula = groupSelection,
+            Selections = new(recordSelection, groupSelection ?? ""),
             DatabaseFields = part.DatabaseFields.Sources,
             SubreportLinkFields = linkTypes.Count == 0 && linkParameterTypes.Count == 0 ? null : linkSources.Values
                 .Where(f => linkTypes.Contains(f.Type) || linkParameterTypes.Contains(f.ParameterType))
@@ -362,9 +408,9 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             SummarySources = part.SummaryPool?.Sources ?? [],
             SummaryFunctions = part.SummaryPool?.Functions ?? [],
             Functions = ReportScripts.Functions(part),
-            Scripts = ReportScripts.Describe(part), CanCreateScript = ReportScripts.Pool(part) != null,
+            Scripts = scripts, CanCreateScript = ReportScripts.Pool(part) != null,
             ReportFields = part.ReportFields.Choices.Concat(part.DatabaseFields.Pictures).ToArray(),
-            Inputs = new(report),
+            Inputs = new(report, new(part.DatabaseTypes, report.ConvertDatabaseNulls)),
             Bindings = bands.SelectMany(s => s.Objects).Where(o => o.BindingType != null)
                 .Select(o => new LayoutBinding(o.Binding!, o.BindingType!)).Distinct().ToArray() };
     }
@@ -380,7 +426,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
         new(c?.Name ?? name, c?.Kind ?? kind, text, c?.Label is { } run && run.Text == text,
             bounds, f.FontName, f.FontSize, f.Bold, f.Italic, f.Underline, f.ForeColor, f.BackColor, f.HAlign.ToString())
         {
-            Id = c?.Id ?? "", FormatIndex = c?.FormatIndex, GridId = c?.GridId, Binding = c?.Reference, Font = c?.UniformFont, Endpoint = c?.Endpoint, DrawingStyle = c?.Drawing?.Original,
+            Id = c?.Id ?? "", CanRename = c?.ObjectName != null, FormatIndex = c?.FormatIndex, GridId = c?.GridId, Binding = c?.Reference, Font = c?.UniformFont, Endpoint = c?.Endpoint, DrawingStyle = c?.Drawing?.Original,
             WholePointFont = c?.Fonts.Any(font => !font.HasTwips) == true,
             CanSetBounds = c is { HasWritableGeometry: true, GridId: null } && c.Kind != "Cross-tab",
             CanDelete = c is { GridId: null } && part.WritableSections.ContainsKey(c.Section) &&

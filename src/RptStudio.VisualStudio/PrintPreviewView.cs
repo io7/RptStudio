@@ -32,6 +32,7 @@ internal sealed partial class PrintPreviewView : DockPanel
         VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     private readonly Expander tablePanel = new() { Header = "Report tables and links", Visibility = Visibility.Collapsed };
     private readonly ScrollViewer scroll;
+    private readonly Expander dataPanel = new() { Header = "Preview data" };
     private byte[]? pdf;
     private int page, pages, revision;
     private bool busy;
@@ -66,9 +67,9 @@ internal sealed partial class PrintPreviewView : DockPanel
         AutomationProperties.SetAutomationId(tables, "RptStudioPrintTables");
         AutomationProperties.SetName(tables, "Saved tables, columns and links");
         data.Children.Add(tablePanel);
-        var expander = new Expander { Header = "Preview data", Content = data };
-        AutomationProperties.SetAutomationId(expander, "RptStudioPrintData");
-        AtTop(expander);
+        dataPanel.Content = data;
+        AutomationProperties.SetAutomationId(dataPanel, "RptStudioPrintData");
+        AtTop(dataPanel);
         AtTop(BuildRanges());
         AutomationProperties.SetAutomationId(position, "RptStudioPrintPosition");
         AutomationProperties.SetAutomationId(message, "RptStudioPrintMessage");
@@ -77,8 +78,13 @@ internal sealed partial class PrintPreviewView : DockPanel
         AutomationProperties.SetAutomationId(text, "RptStudioPrintTextSection");
         AutomationProperties.SetAutomationId(pageText, "RptStudioPrintText");
         SetDock(text, Dock.Bottom); Children.Add(text);
+        BuildTabs(); SetDock(tabBar, Dock.Bottom); Children.Add(tabBar);
         AutomationProperties.SetAutomationId(image, "RptStudioPrintedPage");
-        scroll = new ScrollViewer { Content = image, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        paper.Children.Add(image);
+        paper.Children.Add(linkLayer);
+        var scaled = new Viewbox { Child = paper, Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly,
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top };
+        scroll = new ScrollViewer { Content = scaled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         Children.Add(scroll);
         void AtTop(UIElement item) { SetDock(item, Dock.Top); Children.Add(item); }
     }
@@ -111,8 +117,8 @@ internal sealed partial class PrintPreviewView : DockPanel
             byte[] candidate = Convert.FromBase64String(result.Pdf);
             var first = await EngineClient.PrintPageAsync(candidate, 1, operation.Token);
             if (version != revision) return;
+            OpenMain(result, candidate, result.RefreshedData ?? input.Text, useSavedRows);
             DisplayPage(first);
-            pdf = candidate;
             if (result.RefreshedData != null) input.Text = result.RefreshedData;
             ShowRanges(result.Ranges);
             tables.Text = result.TableGuide;
@@ -167,6 +173,9 @@ internal sealed partial class PrintPreviewView : DockPanel
         var bitmap = new BitmapImage();
         bitmap.BeginInit(); bitmap.CacheOption = BitmapCacheOption.OnLoad; bitmap.StreamSource = bytes; bitmap.EndInit(); bitmap.Freeze();
         image.Source = bitmap; pageText.Text = result.Text;
+        paper.Width = bitmap.Width; paper.Height = bitmap.Height;
+        if (activeTab != null) activeTab.Page = result.Number;
+        ShowLinks(result.Number);
         page = result.Number; pages = result.Count;
         position.Text = $"Page {page} of {pages}";
         AutomationProperties.SetName(image, position.Text);
@@ -176,6 +185,7 @@ internal sealed partial class PrintPreviewView : DockPanel
     private void SetBusy(bool value)
     {
         busy = value;
+        tabBar.IsEnabled = linkLayer.IsEnabled = !busy;
         rangePanel.IsEnabled = !busy;
         previous.IsEnabled = !busy && page > 1;
         next.IsEnabled = !busy && page < pages;
@@ -204,7 +214,7 @@ internal sealed partial class PrintPreviewView : DockPanel
     {
         if (pdf == null || busy) return;
         var picker = new SaveFileDialog { Filter = "PDF (*.pdf)|*.pdf", DefaultExt = ".pdf", Title = "Save printed PDF",
-            InitialDirectory = Path.GetDirectoryName(reportPath), FileName = Path.GetFileNameWithoutExtension(reportPath) + ".pdf" };
+            InitialDirectory = Path.GetDirectoryName(reportPath), FileName = Path.GetFileNameWithoutExtension(reportPath) + (activeTab?.Parent == null ? ".pdf" : "-subreport.pdf") };
         if (picker.ShowDialog() != true) return;
         try
         {

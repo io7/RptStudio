@@ -5,6 +5,12 @@ const {run} = require('../engine');
 const {until} = require('./desktop.cjs');
 const {exportPdf} = require('./printing.cjs');
 
+async function componentTree(dialog, name) {
+  const picker = dialog.getByRole('group', {name:'Formula components',exact:true});
+  if (await picker.isVisible()) await picker.getByRole('button', {name,exact:true}).click();
+  return dialog.getByRole('tree', {name,exact:true});
+}
+
 async function testScripts(session, workspace) {
   const {page, openFile, closeFile, saveFile, history} = session;
   const file = path.join(workspace, 'Workshop report.rpt');
@@ -14,6 +20,8 @@ async function testScripts(session, workspace) {
   await workshop();
   const functions = view.getByRole('dialog', {name:'Formula Workshop'});
   await functions.getByLabel('Script', {exact:true}).selectOption('function');
+  assert.equal(await functions.getByLabel('Null treatment', {exact:true}).isVisible(), false);
+  assert.equal(await (await componentTree(functions,'Report Fields')).getByRole('treeitem').count(), 0);
   await functions.getByLabel('Name', {exact:true}).fill('ReviewLabel');
   await functions.getByLabel('Formula', {exact:true}).fill('Function (StringVar value)\n"Workshop " & value');
   await functions.getByRole('button', {name:'Apply to report'}).press('Enter');
@@ -23,11 +31,23 @@ async function testScripts(session, workspace) {
   let dialog = view.getByRole('dialog', {name:'Formula Workshop'});
   await dialog.getByLabel('Name', {exact:true}).fill('WorkshopCredit');
   await dialog.getByLabel('Syntax', {exact:true}).selectOption('Basic');
+  const nulls = dialog.getByLabel('Null treatment', {exact:true});
+  assert.equal(await nulls.inputValue(), 'exception');
+  await nulls.selectOption('default');
   let source = dialog.getByLabel('Formula', {exact:true});
   await source.fill('Formula = (');
   await dialog.getByRole('button', {name:'Check formula'}).press('Enter');
   await until(async () => (await dialog.locator('output').textContent()).includes('Line 1'), 'Missing source diagnostic');
-  await source.fill('Formula = ReviewLabel("approved")');
+  const functionTree = await componentTree(dialog,'Functions');
+  await functionTree.getByRole('treeitem', {name:'Custom functions', exact:true}).press('ArrowRight');
+  await source.fill('Formula = placeholder');
+  await source.press('Control+Shift+ArrowLeft');
+  await functionTree.getByRole('treeitem', {name:'ReviewLabel',exact:true}).dblclick();
+  assert.equal(await source.inputValue(), 'Formula = ReviewLabel()');
+  await page.keyboard.insertText('"approved"');
+  assert.equal(await source.inputValue(), 'Formula = ReviewLabel("approved")');
+  await source.press('End');
+  await page.keyboard.insertText(' & Left({customer.name},0)');
   await dialog.getByRole('button', {name:'Check formula'}).press('Enter');
   await until(async () => (await dialog.locator('output').textContent()) === 'Formula checked.', 'Valid script was not checked');
   await dialog.getByRole('button', {name:'Apply to report'}).press('Enter');
@@ -43,9 +63,40 @@ async function testScripts(session, workspace) {
   await workshop();
   dialog = view.getByRole('dialog', {name:'Formula Workshop'});
   source = dialog.getByLabel('Formula', {exact:true});
-  await dialog.getByLabel('Script', {exact:true}).selectOption({label:'@BasicHello'});
+  await dialog.getByLabel('Script', {exact:true}).selectOption({label:'@WorkshopCredit'});
+  assert.equal(await dialog.getByLabel('Null treatment', {exact:true}).inputValue(), 'default');
+  await dialog.getByRole('button', {name:'Cancel',exact:true}).press('Enter');
+  const field = name => view.locator('#sheet').getByRole('button', {name:'Select '+name,exact:true});
+  const editFormula = view.getByRole('menuitem', {name:'Edit Formula…',exact:true});
+  await field('DetName').press('Shift+F10');
+  assert.equal(await editFormula.isVisible(),false);
+  await view.getByRole('menuitem', {name:'Format Object',exact:true}).press('Escape');
+  await field('HeadBasicHello').click({button:'right'});
+  await editFormula.click();
+  assert.equal(await dialog.getByLabel('Name', {exact:true}).inputValue(),'LblBasicHello');
+  await dialog.getByRole('button', {name:'Cancel',exact:true}).press('Enter');
+  await until(() => field('HeadBasicHello').evaluate(e => e === document.activeElement), 'Focus did not return to the header formula');
+  await field('DetBasicHello').press('Shift+F10');
+  assert.equal(await editFormula.evaluate(e => e === document.activeElement),true);
+  await editFormula.press('ArrowDown');
+  const format = view.getByRole('menuitem', {name:'Format Object',exact:true});
+  assert.equal(await format.evaluate(e => e === document.activeElement),true);
+  await format.press('ArrowUp');
+  await editFormula.press('Enter');
+  assert.equal(await dialog.getByLabel('Name', {exact:true}).inputValue(),'BasicHello');
+  assert.equal(await source.evaluate(e => e === document.activeElement),true);
   await dialog.getByLabel('Syntax', {exact:true}).selectOption('Crystal');
-  await source.fill('{@WorkshopCredit} & " " & ToText(Date(2024, 2, 29), "yyyy-MM-dd")');
+  await source.fill('');
+  const fields = await componentTree(dialog,'Report Fields');
+  await fields.getByRole('treeitem', {name:'Formula fields',exact:true}).press('ArrowRight');
+  assert.equal(await fields.getByRole('treeitem', {name:'@BasicHello',exact:true}).count(), 0);
+  await fields.getByRole('treeitem', {name:'@WorkshopCredit',exact:true}).press('Enter');
+  const operators = await componentTree(dialog,'Operators');
+  await operators.getByRole('treeitem', {name:'Strings',exact:true}).click();
+  await operators.getByRole('treeitem', {name:'&',exact:true}).click();
+  await dialog.getByRole('button', {name:'Insert',exact:true}).click();
+  assert.equal(await source.inputValue(), '{@WorkshopCredit} & ');
+  await page.keyboard.insertText('" " & ToText(Date(2024, 2, 29), "yyyy-MM-dd")');
   await dialog.getByRole('button', {name:'Apply to report'}).press('Enter');
   await dialog.waitFor({state:'hidden'});
   await saveFile(file);
@@ -53,20 +104,85 @@ async function testScripts(session, workspace) {
   const bytes = await fs.readFile(file);
   const layout = await run('inspect', bytes);
   assert.equal(layout.scripts.find(s => s.name === 'ReviewLabel').kind,'Custom function');
-  assert.equal(layout.scripts.find(s => s.name === 'WorkshopCredit').syntax,'Basic');
+  assert.equal(layout.scripts.find(s => s.name === 'LblBasicHello').syntax,'Crystal');
+  const credit = layout.scripts.find(s => s.name === 'WorkshopCredit');
+  assert.equal(credit.syntax,'Basic');
+  assert.equal(credit.defaultValuesForNulls,true);
   assert.equal(layout.scripts.find(s => s.name === 'BasicHello').syntax,'Crystal');
   view = await openFile(file);
   await view.getByRole('button',{name:'Print preview',exact:true}).click();
   const print = view.getByRole('dialog',{name:'Print preview'});
   await until(async () => /^Page 1 of/.test(await print.locator('.print-position').textContent()), 'Initial script print preview did not finish');
   await print.getByText('Preview data',{exact:true}).click();
-  await print.getByLabel('JSON preview data').fill(JSON.stringify({rows:[{'customer.name':'Example','customer.tier':'Strategic','customer.credit_limit':90000}]}));
+  await print.getByLabel('JSON preview data').fill(JSON.stringify({rows:[{'customer.name':null,'customer.tier':'Strategic','customer.credit_limit':90000}]}));
   await print.getByRole('button',{name:'Apply data'}).click();
   await until(async () => (await print.locator('pre').textContent()).includes('Workshop approved 2024-02-29'), 'Expected saved formula on the printed page');
   await print.getByRole('button',{name:'Return to design'}).click();
   await closeFile(file);
   console.log('Installed VS Code checked, applied, undid, redid, reopened and printed cross-dialect scripts.');
+  await testConditionalNulls(session, workspace);
   await testSharedInvoices(session, workspace);
+}
+
+async function testConditionalNulls({openFile, closeFile, saveFile, history}, workspace) {
+  const file = path.join(workspace, 'Conditional nulls.rpt');
+  await fs.copyFile(path.join(workspace, 'BasicSyntax.rpt'), file);
+  let view = await openFile(file);
+  const format = () => view.getByRole('dialog', {name:'Format Editor', exact:true});
+  const formula = () => view.getByRole('dialog', {name:'Suppress formula'});
+  const nulls = () => formula().getByRole('combobox', {name:'Null treatment',exact:true});
+  async function openCondition(action) {
+    await view.getByRole('button', {name:'Select DetName',exact:true}).click({button:'right'});
+    await view.getByRole('menuitem', {name:/^Format /}).click();
+    await format().getByRole('button', {name:action+' Suppress formula',exact:true}).press('Enter');
+  }
+  async function finish(child, parent) {
+    await formula().getByRole('button', {name:child,exact:true}).press('Enter');
+    await formula().waitFor({state:'hidden'});
+    await format().getByRole('button', {name:parent,exact:true}).press('Enter');
+    await format().waitFor({state:'hidden'});
+  }
+  async function expectPrint(showNullRow) {
+    await view.getByRole('button', {name:'Print preview',exact:true}).click();
+    const print = view.getByRole('dialog', {name:'Print preview'});
+    await until(async () => /^Page 1 of/.test(await print.locator('.print-position').textContent()), 'Condition preview did not open');
+    await print.getByText('Preview data', {exact:true}).click();
+    await print.getByLabel('JSON preview data').fill(JSON.stringify({rows:[
+      {name:'Alder',tier:'Silver',credit_limit:null}, {name:'Birch',tier:'Gold',credit_limit:5}
+    ]}));
+    await print.getByRole('button', {name:'Apply data'}).click();
+    await until(async () => (await print.locator('pre').textContent()).includes('Birch'), 'Populated row did not print');
+    assert.equal((await print.locator('pre').textContent()).includes('Alder'),showNullRow);
+    await print.getByRole('button', {name:'Return to design'}).click();
+  }
+  await openCondition('Add');
+  assert.equal(await nulls().inputValue(),'exception');
+  await formula().getByRole('textbox').fill('IsNull({customer.credit_limit})');
+  await finish('OK','OK');
+  await saveFile(file);
+  await expectPrint(false);
+  await openCondition('Edit');
+  await nulls().selectOption('default');
+  await finish('OK','Cancel');
+  await openCondition('Edit');
+  assert.equal(await nulls().inputValue(),'exception');
+  await nulls().selectOption('default');
+  await finish('OK','OK');
+  await history('Undo');
+  await openCondition('Edit');
+  assert.equal(await nulls().inputValue(),'exception');
+  await finish('Cancel','Cancel');
+  await history('Redo');
+  await saveFile(file);
+  await closeFile(file);
+  view = await openFile(file);
+  await openCondition('Edit');
+  assert.equal(await nulls().inputValue(),'default');
+  assert.equal(await formula().getByRole('textbox').inputValue(),'IsNull({customer.credit_limit})');
+  await finish('Cancel','Cancel');
+  await expectPrint(true);
+  await closeFile(file);
+  console.log('Installed Format Editor saved a mode-only change, honored Cancel and Undo/Redo, and changed which row printed after reopening.');
 }
 
 async function testSharedInvoices({page, openFile, closeFile, saveFile}, workspace) {
@@ -76,11 +192,33 @@ async function testSharedInvoices({page, openFile, closeFile, saveFile}, workspa
   const workshop = view.getByRole('dialog', {name:'Formula Workshop'});
   await workshop.getByLabel('Script', {exact:true}).selectOption({label:'@SharedRead'});
   await workshop.getByLabel('Syntax', {exact:true}).selectOption('Basic');
-  await workshop.getByLabel('Formula', {exact:true}).fill('WhilePrintingRecords\nShared acc As Number\nFormula = acc + 1');
+  await workshop.getByLabel('Formula', {exact:true}).fill('WhilePrintingRecords\nShared acc As Number\nFormula = acc + IIf(OnLastRecord, RecordNumber, 0)');
   await workshop.getByRole('button', {name:'Apply to report'}).press('Enter');
   await workshop.waitFor({state:'hidden'});
+  const label = view.getByRole('button', {name:'Select SharedReadLbl', exact:true});
+  await label.click({button:'right'});
+  await view.getByRole('menuitem', {name:/^Format /}).click();
+  const format = view.getByRole('dialog', {name:'Format Editor', exact:true});
+  await format.getByRole('button', {name:'Add Suppress formula'}).press('Enter');
+  const condition = view.getByRole('dialog', {name:'Suppress formula'});
+  const source = condition.getByRole('textbox');
+  await source.fill('WhilePrintingRecords; Shared NumberVar acc; acc >= 85 And Not PreviousIsNull()');
+  await source.press('End'); await source.press('ArrowLeft');
+  const database = await componentTree(condition,'Report Fields');
+  await database.getByRole('treeitem', {name:'customer',exact:true}).press('ArrowRight');
+  await database.getByRole('treeitem', {name:'customer_id',exact:true}).press('Enter');
+  assert.equal(await source.inputValue(), 'WhilePrintingRecords; Shared NumberVar acc; acc >= 85 And Not PreviousIsNull({customer.customer_id})');
+  await condition.getByRole('button', {name:'OK', exact:true}).press('Enter');
+  await condition.waitFor({state:'hidden'});
+  await format.getByRole('button', {name:'OK', exact:true}).press('Enter');
+  await format.waitFor({state:'hidden'});
   await saveFile(file);
   await closeFile(file);
+  const saved = await run('inspect', await fs.readFile(file));
+  assert.match(saved.scripts.find(s => s.name === 'SharedRead').text, /IIf\(OnLastRecord, RecordNumber, 0\)/);
+  const footerLabel = saved.sections.flatMap(s => s.objects).find(o => o.name === 'SharedReadLbl');
+  const sheet = await run('inspect-format', await fs.readFile(file), {scope:'', index:footerLabel.formatIndex});
+  assert.match(sheet.properties.find(p => p.key === 'Suppress').formula, /Not PreviousIsNull\(\{customer\.customer_id\}\)/);
   view = await openFile(file);
   await view.getByRole('button', {name:'Print preview', exact:true}).click();
   const preview = view.getByRole('dialog', {name:'Print preview'});
@@ -88,17 +226,17 @@ async function testSharedInvoices({page, openFile, closeFile, saveFile}, workspa
   await preview.getByText('Preview data', {exact:true}).click();
   await preview.getByLabel('JSON preview data').fill(await fs.readFile(path.join(workspace, 'SharedInvoices.json'), 'utf8'));
   await preview.getByRole('button', {name:'Apply data'}).click();
-  await until(async () => (await preview.locator('pre').textContent()).includes('88.00'), 'Parent did not receive the linked invoices');
+  await until(async () => (await preview.locator('pre').textContent()).includes('89.00'), 'Parent did not receive the linked invoices');
   const target = path.join(workspace, 'Shared invoices verified.pdf');
   const pdf = await exportPdf(preview, page.locator('.quick-input-widget:visible'), target);
   const printed = await run('print-page', pdf, 1);
   assert.match(printed.text, /11 17\.00 17\.00/);
   assert.match(printed.text, /12 29\.00 46\.00/);
   assert.match(printed.text, /21 41\.00 87\.00/);
-  assert.match(printed.text, /88\.00/);
-  assert.doesNotMatch(printed.text, /Filtered Workshop|900\.00|520\.00/);
+  assert.match(printed.text, /89\.00/);
+  assert.doesNotMatch(printed.text, /Grand total|Filtered Workshop|900\.00|520\.00/);
   await preview.getByRole('button', {name:'Return to design'}).click();
   await closeFile(file);
-  console.log('Installed VS Code reopened a Basic parent formula and exported 17, 46 and 87 from its Crystal subreport, with 88 in the edited footer.');
+  console.log('Installed VS Code reopened a Basic parent formula and exported 17, 46 and 87 from its Crystal subreport, with record 2 adding 2 in the edited footer.');
 }
-module.exports = {testScripts, testSharedInvoices};
+module.exports = {testScripts, testSharedInvoices, testConditionalNulls};

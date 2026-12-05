@@ -8,7 +8,7 @@ namespace RptStudio.Core;
 // Coordinates in an object header and in its following placement are in different XOR scopes.
 internal sealed class ControlRecord
 {
-    private readonly record struct Location(int Offset, byte Mask)
+    private readonly record struct Location(int Offset, byte Mask, bool Schema7 = false)
     {
         public void Set(byte[] bytes, int offset, ReadOnlySpan<byte> value)
         {
@@ -19,8 +19,10 @@ internal sealed class ControlRecord
     public int FormatIndex { get; init; }
     public required int Section { get; init; }
     public int BindingTailAt { get; private set; } = -1;
+    public int? FormulaOrdinal { get; private set; }
     public required string Id { get; init; }
     public required string Name { get; init; }
+    internal NativeObjectName? ObjectName { get; init; }
     public required string Kind { get; init; }
     public required ObjectBounds Bounds { get; init; }
     public string? GridId { get; init; }
@@ -37,6 +39,8 @@ internal sealed class ControlRecord
     public required int Start { get; init; }
     public required int End { get; init; }
     private Location header, placement;
+    private Location? textLineLimit;
+    internal int? TextMaxLines { get; private set; }
     internal NativeShapeGeometry? Shape { get; private set; }
     internal NativeDrawingStyle? Drawing { get; private set; }
     private Location? gridStyle, totalStyle;
@@ -48,7 +52,7 @@ internal sealed class ControlRecord
 
     public static List<ControlRecord> Read(byte[] bytes, List<TslvRecord> chunks, string scope, List<NativeOlapGrid>? olapGrids = null)
     {
-        olapGrids ??= NativeOlapGrid.Read(chunks);
+        olapGrids ??= NativeOlapGrid.Read(bytes, chunks);
         var result = new List<ControlRecord>();
         var ends = new Dictionary<int, int>();
         var nextEnds = new int[chunks.Count];
@@ -95,11 +99,10 @@ internal sealed class ControlRecord
             // Write only the known enhanced, schema-bearing, 32-bit-length record form.
             if (bytes[wrapper.StreamOffset] != 0xf8 || bytes[chunks[i + 1].StreamOffset] != 0xf8) continue;
             var inner = wrapper;
-            var location = new Location(wrapper.StreamOffset + 8, (byte)wrapper.Tag);
-            int nested = wrapper.Tag switch { 161 => 159, 167 => 165, 170 or 172 => 169, 175 or 177 => 174,
-                180 or 182 => 179, 185 => 184, _ => 0 };
-            if (nested != 0 && !Descend(ref inner, ref location, nested)) continue;
-            if (wrapper.Tag is 180 or 182 && !Descend(ref inner, ref location, 174)) continue;
+            var location = new Location(wrapper.StreamOffset + 8, (byte)wrapper.Tag, wrapper.Schema == 0x700);
+            var path = NativeObjectName.Children(wrapper.Tag);
+            if (path.Length > 1 && !Descend(ref inner, ref location, path[0])) continue;
+            if (path.Length > 2 && !Descend(ref inner, ref location, path[1])) continue;
             var info = inner;
             var header = location;
             if (!Descend(ref info, ref header, 158) || info.Data.Length < 20) continue;
@@ -136,9 +139,11 @@ internal sealed class ControlRecord
                     if (chunks[k].Tag == 358 && chunks[k].ReadMutf8String(0, out _) is { Length: > 0 } linked)
                     { kind = "Field heading"; binding = linked; break; }
             }
+            var objectName = NativeObjectName.Read(info);
             var record = new ControlRecord
             {
-                FormatIndex = result.Count, Section = sectionIndex, Id = id, Name = info.ReadMutf8String(16, out _) ?? "", Kind = kind,
+                FormatIndex = result.Count, Section = sectionIndex, Id = id, Name = objectName?.Value ?? info.ReadMutf8String(16, out _) ?? "", Kind = kind,
+                ObjectName = header.Schema7 ? objectName : null,
                 Bounds = new(BinaryPrimitives.ReadUInt16BigEndian(place.Data), BinaryPrimitives.ReadUInt16BigEndian(place.Data.AsSpan(2)),
                     Math.Abs(width), Math.Abs(height)), signedWidth = width, signedHeight = height,
                 header = header, placement = new(place.StreamOffset + 8, 190), Start = i, End = end,
@@ -161,6 +166,21 @@ internal sealed class ControlRecord
                 // including both ordinals, when switching between compatible placed fields.
                 if (n > 0 && inner.Data.Length - tail == 12 && inner.Data[tail] == 0 && inner.Data[^1] == 0)
                     record.BindingTailAt = afterHeader;
+                // Both the field reference and its trailing definition identify the formula pool and slot.
+                if (n > 0 && inner.Data.AsSpan(tail) is [1, var hi, var lo, 0, 0, 0, 0, 0, 0, var endHi, var endLo, 1] &&
+                    hi == endHi && lo == endLo)
+                    record.FormulaOrdinal = (hi << 8) | lo;
+            }
+            // A text object's line count follows its nested object header. A cross-tab
+            // text cell adds an enclosing record with its own XOR mask.
+            if (inner.Tag == 165 && wrapper.Schema == 0x700 && inner.Data.Length >= afterHeader + 8)
+            {
+                int limit = inner.ReadInt32BE(afterHeader + 4);
+                if (limit >= 0)
+                {
+                    record.TextMaxLines = limit;
+                    record.textLineLimit = new(location.Offset + afterHeader + 4, location.Mask);
+                }
             }
             if (kind is "Text" or "Field heading" or "Field")
             {
@@ -197,8 +217,9 @@ internal sealed class ControlRecord
         if (n < 0 || n > record.Data.Length - 8) return false;
         var data = record.Data.AsSpan(8, n).ToArray();
         for (int i = 0; i < data.Length; i++) data[i] ^= (byte)tag;
+        bool schema7 = location.Schema7 && record.Data[2] == 7 && record.Data[3] == 0;
         record = new TslvRecord { Tag = tag, Data = data };
-        location = new(location.Offset + 8, (byte)(location.Mask ^ tag));
+        location = new(location.Offset + 8, (byte)(location.Mask ^ tag), schema7);
         return true;
     }
 
@@ -218,6 +239,12 @@ internal sealed class ControlRecord
                 f = f with { ForeColor = $"#{c.Data[3]:X2}{c.Data[2]:X2}{c.Data[1]:X2}" };
         }
         return f;
+    }
+
+    internal void SetTextMaxLines(byte[] bytes, int value)
+    {
+        if (textLineLimit is not { } field || value < 0) throw new ArgumentException("Enter a nonnegative line limit.");
+        field.Set(bytes, 0, NativeControlWriter.Int32(value));
     }
 
     public void SetGrid(byte[] bytes, CrossTabOptions options)
