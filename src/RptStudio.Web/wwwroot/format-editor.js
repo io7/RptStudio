@@ -1,7 +1,7 @@
 import {createFormulaComponents} from "./formula-components.js";
 
 // Object Properties shares one draft across all tabs. A nested formula dialog edits that draft.
-export function showFormatEditor(model, check, apply, restoreFocus, readOnly = false, initialSection, chartExpert = false, vocabulary, references, editText = false) {
+export function showFormatEditor(model, check, apply, restoreFocus, readOnly = false, initialSection, expertTitle, vocabulary, references, editText = false) {
   const node = (tag, text, cls) => {
     const item = document.createElement(tag);
     if (cls) item.className = cls;
@@ -23,7 +23,7 @@ export function showFormatEditor(model, check, apply, restoreFocus, readOnly = f
   const dialog = node("dialog", null, "format-dialog");
   dialog.setAttribute("aria-labelledby", "format-title");
   const sections = model.sections;
-  const heading = node("h2", sections ? "Section Expert" : chartExpert ? "Chart Expert" : "Format Editor");
+  const heading = node("h2", sections ? "Section Expert" : expertTitle ?? "Format Editor");
   heading.id = "format-title";
   const header = node("header");
   header.append(heading);
@@ -33,7 +33,7 @@ export function showFormatEditor(model, check, apply, restoreFocus, readOnly = f
   let working = false;
   function makePage(properties, section) {
     const tabs = node("div", null, "format-tabs");
-    tabs.setAttribute("role", "tablist"); tabs.setAttribute("aria-label", chartExpert ? "Chart properties" : "Format properties");
+    tabs.setAttribute("role", "tablist"); tabs.setAttribute("aria-label", expertTitle ? expertTitle.replace(" Expert", " properties") : "Format properties");
     const panels = node("div", null, "format-panels");
     const edits = new Map();
     function update(prop, fields) {

@@ -23,6 +23,7 @@ internal sealed class TemplateFormatTarget
     [DataMember(EmitDefaultValue = false)] public string? Declaration { get; set; }
     [DataMember(EmitDefaultValue = false)] public string? Group { get; set; }
     [DataMember(EmitDefaultValue = false)] public bool ChartExpert { get; set; }
+    [DataMember(EmitDefaultValue = false)] public bool CrossTabExpert { get; set; }
     [DataMember(EmitDefaultValue = false)] public bool FormatDialog { get; set; }
     [DataMember(EmitDefaultValue = false)] public bool IncludeSections { get; set; }
 }
@@ -152,9 +153,13 @@ internal sealed partial class TemplateView
         return null;
     }
 
-    private async Task OpenObjectFormatAsync(bool chartExpert = false, bool editText = false)
+    private enum FormatAction { FormatObject, EditText, ChartExpert, CrossTabExpert }
+
+    private async Task OpenObjectFormatAsync(FormatAction action = FormatAction.FormatObject)
     {
-        if (openingFormat || (chartExpert && selected?.HasChartExpert != true) ||
+        bool editText = action == FormatAction.EditText;
+        if (openingFormat || (action == FormatAction.ChartExpert && selected?.HasChartExpert != true) ||
+            (action == FormatAction.CrossTabExpert && selected?.CrossTab == null) ||
             (editText && (SelectionReadOnly || selected is not { Editable: true, Kind: "Text" or "Field heading" }))) return;
         var target = FormatTargetForSelection();
         if (target == null) return;
@@ -166,17 +171,21 @@ internal sealed partial class TemplateView
         try
         {
             target.IncludeSections = target.Section.HasValue && !target.Placement.HasValue;
-            target.ChartExpert = chartExpert;
-            target.FormatDialog = !chartExpert;
+            target.ChartExpert = action == FormatAction.ChartExpert;
+            target.CrossTabExpert = action == FormatAction.CrossTabExpert;
+            target.FormatDialog = !target.ChartExpert && !target.CrossTabExpert;
             var model = await inspectFormat(target);
             target.FormatDialog = false;
-            target.ChartExpert = false;
             if (RootLayout.Revision != revision || selectedObject != selected || sectionAtOpen != selectedSection ||
                 target.Scope != Selection.Scope || target.Group != selectedGroup?.Id || (target.Declaration != null && originalNode != tree.SelectedItem)) return;
             var sections = model.Sections;
             bool viewOnly = readOnly || showingPreview || (sections == null ? model.Properties.AsEnumerable() :
                 sections.SelectMany(s => s.Properties)).All(p => p.Input == "readonly");
-            string title = sections != null ? "Section Expert" : chartExpert ? "Chart Expert — " + model.Name : "Format Editor";
+            string title = sections != null ? "Section Expert" : action switch {
+                FormatAction.ChartExpert => "Chart Expert — " + model.Name,
+                FormatAction.CrossTabExpert => "Cross-Tab Expert — " + model.Name,
+                _ => "Format Editor"
+            };
             var dialog = FormatWindow(Window.GetWindow(this), title, "RptStudioFormatEditor", sections == null ? 580 : 785, 465);
             var shell = new DockPanel { Margin = new Thickness(14) };
             var footer = new DockPanel { Margin = new Thickness(0, 12, 0, 0) };

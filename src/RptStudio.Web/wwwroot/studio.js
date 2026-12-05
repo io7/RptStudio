@@ -39,7 +39,7 @@ function formatCaption(obj) {
 }
 
 const authoring = editorHost?.createCanvas({
-  formatCaption, navigateMenu, editFormula:openWorkshop,
+  formatCaption, navigateMenu, editFormula:openWorkshop, editSubreport,
   boundsOf, select,
   move(obj, bounds) {
     if (Object.keys(bounds).every(k => bounds[k] === obj.bounds[k])) boxes.delete(obj.id);
@@ -63,9 +63,9 @@ const authoring = editorHost?.createCanvas({
     if (!obj?.canDelete || !editorHost?.deleteControl) return;
     await operation(() => editorHost.deleteControl(obj.id, byId("scope").value));
   },
-  properties(obj, opener, chartExpert, editText) {
+  properties(obj, opener, action) {
     select(obj);
-    openFormat(obj, opener, chartExpert, editText);
+    openFormat(obj, opener, action);
   }
 });
 
@@ -159,10 +159,17 @@ async function operation(action) {
   }
 }
 
-async function openFormat(obj, opener, chartExpert = false, editText = false) {
+function editSubreport(obj) {
+  if (obj.subreportId && docs.has(obj.subreportId)) showScope(obj.subreportId);
+}
+
+async function openFormat(obj, opener, action) {
   if (busy || !formatTargets.has(obj)) return;
   const scope = byId("scope").value, revision = docs.get("").revision;
   const target = {scope,...formatTargets.get(obj)};
+  const expertTitle = action === "Chart Expert" || action === "Cross-Tab Expert" ? action : null;
+  if (expertTitle === "Chart Expert") target.chartExpert = true;
+  if (expertTitle === "Cross-Tab Expert") target.crossTabExpert = true;
   const fromOutline = opener === outlineItems.get(obj);
   const fromInspector = opener?.id === "open-object-format";
   const restoreFocus = () => {
@@ -171,7 +178,7 @@ async function openFormat(obj, opener, chartExpert = false, editText = false) {
   };
   const current = () => { if (docs.get("").revision !== revision) throw new Error("The report changed. Reopen the Format Editor."); };
   try {
-    const inspect = chartExpert ? {...target,chartExpert:true} :
+    const inspect = expertTitle ? target :
       target.section != null && target.placement == null ? {...target,includeSections:true} : {...target,formatDialog:true};
     const model = editorHost ? await editorHost.inspectFormat(inspect)
       : await (await post("/api/inspect-format",file,design(),{target:JSON.stringify(inspect)})).json();
@@ -195,7 +202,7 @@ async function openFormat(obj, opener, chartExpert = false, editText = false) {
           objectList.find(o => o.formatIndex === target.index);
         select(target.group ? layout.groups.find(g => g.id === target.group) : placement);
       }
-    }, restoreFocus, preview, target.placement == null ? target.section : undefined, chartExpert, docs.get("").formulaVocabulary, layout.formulaReferences, editText);
+    }, restoreFocus, preview, target.placement == null ? target.section : undefined, expertTitle, docs.get("").formulaVocabulary, layout.formulaReferences, action === "Edit Text Object");
   } catch (error) { notify(error.message,true); }
 }
 
@@ -228,9 +235,11 @@ function webPropertiesMenu(event,obj) {
   };
   if (!preview && obj.formulaOrdinal != null) add("Edit Formula…", () => openWorkshop(obj,opener));
   if (!preview && obj.editable && ["Text","Field heading"].includes(obj.kind))
-    add("Edit Text Object", () => openFormat(obj,opener,false,true));
+    add("Edit Text Object", () => openFormat(obj,opener,"Edit Text Object"));
+  if (obj.subreportId) add("Edit Subreport", () => editSubreport(obj));
   add(formatCaption(obj), () => openFormat(obj,opener));
-  if (obj.hasChartExpert) add("Chart Expert…", () => openFormat(obj,opener,true));
+  if (obj.hasChartExpert) add("Chart Expert…", () => openFormat(obj,opener,"Chart Expert"));
+  if (obj.crossTab) add("Cross-Tab Expert…", () => openFormat(obj,opener,"Cross-Tab Expert"));
   menu.onfocusout = e => { if (!menu.contains(e.relatedTarget)) close(); };
   menu.onkeydown = e => {
     if (e.key === "Escape") { e.preventDefault(); close(); opener.focus(); }
@@ -1188,7 +1197,7 @@ function select(obj, scrollTo = false) {
   if (obj.suppressSyntax && suppressSummary) addSuppressInspector(obj, properties, suppressSummary);
   for (const rule of obj.formatRules ?? []) addFormatRuleInspector(rule, properties, obj);
   if (obj.subreportId) {
-    const open = element("button", "Open subreport"); open.onclick = () => showScope(obj.subreportId); properties.append(open);
+    const open = element("button", "Open subreport"); open.onclick = () => editSubreport(obj); properties.append(open);
     if (!preview && (obj.subreportLinks?.length || obj.subreportLinkParameters?.length) && editorHost?.setSubreportLink) addSubreportLinks(obj, properties);
   }
   if (obj.crossTab) addGridInspector(obj, properties);

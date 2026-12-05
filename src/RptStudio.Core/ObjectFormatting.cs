@@ -109,6 +109,8 @@ public sealed partial class ReportDocument
 {
     public byte[] SetObjectFormat(ObjectFormatChange change)
     {
+        if (change.Target.CrossTabExpert)
+            return SetObjectFormat(CrossTabExpert.Translate(change, InspectFormat(change.Target)));
         if (change.Target.ChartExpert)
         {
             var sheet = InspectFormat(change.Target);

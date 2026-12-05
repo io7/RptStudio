@@ -212,8 +212,16 @@ internal sealed partial class TemplateView
         objectMenu.Items.Add(item);
         var chartExpert = new MenuItem { Header = "_Chart Expert…" };
         AutomationProperties.SetAutomationId(chartExpert, "RptStudioChartExpert");
-        chartExpert.Click += (_, _) => _ = OpenObjectFormatAsync(chartExpert: true);
+        chartExpert.Click += (_, _) => _ = OpenObjectFormatAsync(FormatAction.ChartExpert);
         objectMenu.Items.Add(chartExpert);
+        var crossTabExpert = new MenuItem { Header = "_Cross-Tab Expert…" };
+        AutomationProperties.SetAutomationId(crossTabExpert, "RptStudioCrossTabExpert");
+        crossTabExpert.Click += (_, _) => _ = OpenObjectFormatAsync(FormatAction.CrossTabExpert);
+        objectMenu.Items.Add(crossTabExpert);
+        var editSubreport = new MenuItem { Header = "_Edit Subreport" };
+        AutomationProperties.SetAutomationId(editSubreport, "RptStudioEditSubreport");
+        editSubreport.Click += (_, _) => OpenSelectedSubreport();
+        objectMenu.Items.Insert(0, editSubreport);
         var formula = new MenuItem { Header = "_Edit Formula…" };
         AutomationProperties.SetAutomationId(formula, "RptStudioEditFormula");
         formula.Click += (_, _) =>
@@ -224,7 +232,7 @@ internal sealed partial class TemplateView
         objectMenu.Items.Insert(0, formula);
         var editText = new MenuItem { Header = "_Edit Text Object" };
         AutomationProperties.SetAutomationId(editText, "RptStudioEditTextObject");
-        editText.Click += (_, _) => _ = OpenObjectFormatAsync(editText: true);
+        editText.Click += (_, _) => _ = OpenObjectFormatAsync(FormatAction.EditText);
         objectMenu.Items.Insert(0, editText);
         var showProperties = new MenuItem { Header = "_Properties", InputGestureText = "F4" };
         AutomationProperties.SetAutomationId(showProperties, "RptStudioObjectProperties");
@@ -247,6 +255,8 @@ internal sealed partial class TemplateView
                 Select(null, null, current.Sections[section]);
             }
             item.Header = "_" + FormatCaption;
+            editSubreport.Visibility = selected?.SubreportId != null ? Visibility.Visible : Visibility.Collapsed;
+            crossTabExpert.Visibility = selected?.CrossTab != null ? Visibility.Visible : Visibility.Collapsed;
             chartExpert.Visibility = selected?.HasChartExpert == true ? Visibility.Visible : Visibility.Collapsed;
             editText.Visibility = !readOnly && !showingPreview && selected is { Editable: true, Kind: "Text" or "Field heading" }
                 ? Visibility.Visible : Visibility.Collapsed;

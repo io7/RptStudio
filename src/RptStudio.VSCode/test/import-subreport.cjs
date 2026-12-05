@@ -40,8 +40,8 @@ async function testImportSubreport({page,openFile,closeFile,saveFile,history}, w
     const object = view.locator('#tree').getByTitle(kind+' · '+name,{exact:true});
     await view.locator('#object-picker').selectOption({label:await object.getAttribute('aria-label')});
   }
-  await select('Subreport','Subreport1');
-  await view.getByRole('button',{name:'Open subreport'}).click();
+  await view.locator('#sheet').getByRole('button',{name:'Select Subreport1',exact:true}).click({button:'right'});
+  await view.getByRole('menuitem',{name:'Edit Subreport',exact:true}).click();
   await until(() => tool().isDisabled(),'Nested subreport tool stayed enabled');
   await select('Text','Text1');
   await view.getByLabel('Label text').fill('Imported customer list');
@@ -68,7 +68,7 @@ async function testImportSubreport({page,openFile,closeFile,saveFile,history}, w
   assert.equal(rendered.text,shown);
   await preview.getByRole('button',{name:'Return to design'}).press('Enter');
   await view.locator('#sheet').getByRole('button',{name:'Select Subreport1',exact:true}).click({button:'right'});
-  await view.getByRole('menuitem',{name:'Format Subreport…',exact:true}).click();
+  await view.getByRole('menuitem',{name:'Format Object',exact:true}).click();
   const format = view.getByRole('dialog',{name:'Format Editor',exact:true});
   assert.equal(await format.getByLabel('Object name',{exact:true}).inputValue(),'Subreport1');
   await format.getByRole('tab',{name:'Subreport',exact:true}).click();
@@ -88,7 +88,7 @@ async function testImportSubreport({page,openFile,closeFile,saveFile,history}, w
   assert.ok(caption.text.includes('Customer detail'));
   assert.ok(!caption.text.includes('Beech Sports'));
   await view.locator('#sheet').getByRole('button',{name:'Select Subreport1',exact:true}).click({button:'right'});
-  await view.getByRole('menuitem',{name:'Format Subreport…',exact:true}).click();
+  await view.getByRole('menuitem',{name:'Format Object',exact:true}).click();
   await format.getByRole('tab',{name:'Subreport',exact:true}).click();
   await format.getByRole('button',{name:'Add On-demand subreport caption formula',exact:true}).click();
   const editor = view.getByRole('dialog',{name:'On-demand subreport caption formula',exact:true});

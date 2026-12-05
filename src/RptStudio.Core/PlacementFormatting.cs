@@ -7,6 +7,12 @@ public sealed partial class ReportDocument
 {
     public ObjectFormatEditor InspectFormat(FormatTarget target)
     {
+        if (target.CrossTabExpert)
+        {
+            if (target.ChartExpert || target.IncludeSections) throw new ArgumentException("Choose one expert.");
+            var sheet = InspectFormat(target with { CrossTabExpert = false, FormatDialog = false });
+            return CrossTabExpert.Describe(sheet);
+        }
         if (target.ChartExpert)
         {
             var sheet = InspectFormat(target with { ChartExpert = false });
@@ -107,6 +113,11 @@ public sealed partial class ReportDocument
             if (obj.Kind is "Picture" or "BLOB field")
                 properties = properties.OrderBy(p => p.Tab switch { "Common" => 0, "Picture" => 1, _ => 2 });
         }
+        if (formatDialog && obj.Kind == "Cross-tab")
+            properties = properties.Where(p => p.Tab is "Common" or "Border" or "Hyperlink");
+        if (formatDialog && obj.Kind == "Subreport")
+            properties = properties.Where(p => p.Key != "Links" && p.Tab is ("Common" or "Border" or "Font" or "Subreport"))
+                .OrderBy(p => p.Tab switch { "Common" => 0, "Border" => 1, "Font" => 2, _ => 3 });
         return new(string.IsNullOrEmpty(obj.Name) ? obj.Kind : obj.Name, properties.ToArray());
     }
 

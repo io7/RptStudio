@@ -17,9 +17,8 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     public string FormatCommand => Kind switch
     {
         "OLE object" => "Format Graphic",
-        "Cross-tab" => "Format Cross-Tab",
         "OLAP grid" => "Format OLAP Grid",
-        "Map" or "Subreport" => "Format " + Kind,
+        "Map" => "Format Map",
         _ => "Format Object"
     };
     public string? GridId { get; init; }

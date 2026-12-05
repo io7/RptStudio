@@ -423,6 +423,13 @@ EndGlobal
     Copy-Item "$root/tests/fixtures/meridian/InvoiceAging.rpt" $aging
     Open-Report $aging -Designer
     $crossTab = (Read-Report $aging).Sections.Objects | Where-Object Name -eq 'CrossTab1'
+    (Editor-Control ('RptStudioCanvas' + $crossTab.Id)).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $formatTabs = FormatControl 'RptStudioFormatTabs'
+    $tabFilter = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::ControlTypeProperty), ([Windows.Automation.ControlType]::TabItem)
+    $tabNames = $formatTabs.FindAll([Windows.Automation.TreeScope]::Children,$tabFilter) | ForEach-Object { $_.Current.Name }
+    if (($tabNames -join ',') -cne 'Common,Border,Hyperlink') { throw "Unexpected cross-tab Format Editor tabs: $tabNames" }
+    InvokeFormat 'RptStudioFormatCancel'
+    Wait-For { -not (FindFormatControl 'RptStudioFormatEditor') } 'close cross-tab Format Editor' | Out-Null
     (Editor-Control ('RptStudioObject' + $crossTab.Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     (Editor-Control 'RptStudioGridLines').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
     Wait-For { !$ide.ActiveDocument.Saved } 'dirty grid' | Out-Null

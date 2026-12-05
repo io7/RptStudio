@@ -9,6 +9,7 @@ public sealed record FormatTarget(string Scope, int Index = -1, int? Section = n
 {
     public bool IncludeSections { get; init; }
     public bool ChartExpert { get; init; }
+    public bool CrossTabExpert { get; init; }
     public bool FormatDialog { get; init; }
 }
 public sealed record PropertyEdit(string Key, string? Value = null, string? Formula = null, string? Syntax = null)

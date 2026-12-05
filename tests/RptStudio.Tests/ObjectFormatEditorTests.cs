@@ -236,6 +236,82 @@ public class ObjectFormatEditorTests
     }
 
     [Fact]
+    public void CrossTabExpertKeepsAxisAndStyleChangesSeparateFromObjectFormatting()
+    {
+        var report = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "InvoiceAging.rpt")));
+        var obj = report.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.CrossTab != null);
+        var target = Target(report, obj.Name);
+        Assert.Equal("Format Object", obj.FormatCommand);
+        Assert.Equal(["Common", "Border", "Hyperlink"], report.InspectFormat(target with { FormatDialog = true }).Properties.Select(p => p.Tab).Distinct());
+        Assert.Contains(report.InspectFormat(target).Properties, p => p.Key == "Left");
+        var expert = target with { CrossTabExpert = true };
+        var sheet = report.InspectFormat(expert);
+        Assert.Equal(["Cross-Tab", "Customize Style"], sheet.Properties.Select(p => p.Tab).Distinct());
+        Assert.Contains(sheet.Properties, p => p.Key == "RowFields" && p.Value!.Contains("AgingBucket"));
+        Assert.Contains(sheet.Properties, p => p.Key == "SuppressRowGrandTotals" && p.Value == "false");
+        Assert.Throws<ArgumentException>(() => report.SetObjectFormat(new(expert, [new("Left", "1200")])));
+        Assert.Throws<ArgumentException>(() => report.SetObjectFormat(new(expert, [new("SuppressRowGrandTotals", "unknown")])));
+        var bytes = report.SetObjectFormat(new(expert, [new("SuppressRowGrandTotals", "true"), new("ShowGrid", "false")]));
+        var reopened = ReportDocument.Open(bytes);
+        Assert.Equal("false", Property(reopened, target, "RowTotals").Value);
+        Assert.Equal("true", Property(reopened, target, "ColumnTotals").Value);
+        Assert.Equal("false", Property(reopened, target, "ShowGrid").Value);
+        Assert.Equal("true", Property(reopened, expert, "SuppressRowGrandTotals").Value);
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void CrossTabEditsReadTheSapGridFlagAndPreserveMixedWordsDuringTotalsEdits(bool first, bool second)
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "InvoiceAging.rpt"));
+        var bytes = NativeReportFixture.ReplaceContents(original, "", stream => {
+            var payload = ContentsCodec.Decode(stream);
+            int offset = GridWords(payload);
+            // Both words are in the nested tag-184 definition inside the tag-185 wrapper.
+            payload[offset + 1] = (byte)((first ? 1 : 0) ^ 184 ^ 185);
+            payload[offset + 3] = (byte)((second ? 1 : 0) ^ 184 ^ 185);
+            return ContentsCodec.Encode(payload, stream);
+        });
+        var doc = ReportDocument.Open(bytes);
+        var target = Target(doc, "CrossTab1") with { CrossTabExpert = true };
+        Assert.Equal(second ? "true" : "false", Property(doc, target, "ShowGrid").Value);
+        var kept = doc.SetObjectFormat(new(target, [new("SuppressRowGrandTotals", "true")]));
+        Assert.Equal((first, second), StoredGrid(kept));
+        var toggled = ReportDocument.Open(kept).SetObjectFormat(new(target, [new("ShowGrid", second ? "false" : "true")]));
+        Assert.Equal((!second, !second), StoredGrid(toggled));
+
+        static int GridWords(byte[] payload)
+        {
+            var wrapper = Majorsilence.Crystal.Parser.Chunks.TslvReader.ReadAll(payload).Single(r => r.Tag == 185);
+            var definition = wrapper.ParseChildren().First();
+            var header = definition.ParseChildren().First();
+            return wrapper.StreamOffset + 24 + header.Data.Length;
+        }
+
+        static (bool, bool) StoredGrid(byte[] data)
+        {
+            var payload = NativeReportFixture.Payload(data);
+            int start = GridWords(payload);
+            return ((payload[start + 1] ^ 184 ^ 185) != 0, (payload[start + 3] ^ 184 ^ 185) != 0);
+        }
+    }
+
+    [Fact]
+    public void SubreportPlacementKeepsGeometryAndLinksInProperties()
+    {
+        var report = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "LinkedSubreport.rpt")));
+        var target = Target(report, "ByName");
+        var placement = report.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "ByName");
+        Assert.Equal("Format Object", placement.FormatCommand);
+        Assert.Contains(report.InspectFormat(target).Properties, p => p.Key == "Links");
+        var dialog = report.InspectFormat(target with { FormatDialog = true }).Properties;
+        Assert.DoesNotContain(dialog, p => p.Tab == "Position" || p.Key == "Links");
+        Assert.Contains(dialog, p => p.Key == "OnDemand" && p.Tab == "Subreport");
+        Assert.Throws<ArgumentException>(() => report.InspectFormat(target with { CrossTabExpert = true }));
+    }
+
+    [Fact]
     public void NumberAndTextFieldsOfferTheirOwnTabsAndSaveStaticBorderAndFontTogether()
     {
         var doc = ReportDocument.Open(Example);

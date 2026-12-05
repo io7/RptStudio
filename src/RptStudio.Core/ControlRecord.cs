@@ -44,6 +44,7 @@ internal sealed class ControlRecord
     internal NativeShapeGeometry? Shape { get; private set; }
     internal NativeDrawingStyle? Drawing { get; private set; }
     private Location? gridStyle, totalStyle;
+    internal bool? GridLines { get; private set; }
     public bool HasWritableGeometry => Kind is not ("Line" or "Box") || Shape != null;
     public bool Rising => (signedWidth < 0) != (signedHeight < 0);
     public ShapeEndpoint? Endpoint => Shape is { } shape ? new(shape.Right, shape.Bottom, signedWidth < 0, signedHeight < 0) : null;
@@ -201,6 +202,7 @@ internal sealed class ControlRecord
             if (kind == "Cross-tab" && inner.Data.Length >= afterHeader + 16 &&
                 wrapper.Data.Length >= 8 + inner.Data.Length + 4)
             {
+                record.GridLines = inner.ReadInt16BE(afterHeader + 2) != 0;
                 record.gridStyle = new(location.Offset + afterHeader, location.Mask);
                 record.totalStyle = new(wrapper.StreamOffset + 16 + inner.Data.Length, (byte)wrapper.Tag);
             }
@@ -250,7 +252,13 @@ internal sealed class ControlRecord
     public void SetGrid(byte[] bytes, CrossTabOptions options)
     {
         if (gridStyle is not { } grid || totalStyle is not { } totals) throw new ArgumentException("Unsupported cross-tab settings.");
-        grid.Set(bytes, 0, [0, (byte)(options.ShowGrid ? 1 : 0)]);
+        // SP40 reads Show Grid from the second word and sets both words on an explicit toggle.
+        // A totals-only edit must preserve an existing pair that differs.
+        if (options.ShowGrid != GridLines)
+        {
+            byte value = (byte)(options.ShowGrid ? 1 : 0);
+            grid.Set(bytes, 0, [0, value, 0, value]);
+        }
         totals.Set(bytes, 0, [0, (byte)(options.ColumnGrandTotals ? 0 : 1), 0, (byte)(options.RowGrandTotals ? 0 : 1)]);
     }
 
