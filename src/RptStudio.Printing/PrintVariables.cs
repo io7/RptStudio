@@ -25,6 +25,7 @@ internal sealed class PrintVariables
     private sealed record Placement(int[] Scripts, Input[] Inputs, bool ChildInstance, bool Ordered, bool NeedsRecord, int Section, string[] After)
     {
         internal int[][] Prerequisites { get; set; } = [];
+        internal bool AfterDetailValues { get; init; }
         internal bool RepeatedValue { get; init; }
         internal bool Suppressed { get; init; }
         internal PrintConditionalFormats.PrintCondition? DuplicateRule { get; init; }
@@ -39,8 +40,8 @@ internal sealed class PrintVariables
     };
 
     private static bool BeforeRecords(Formula f) => f.Condition == null && f.Check.Identifiers.Contains("beforereadingrecords");
-    private static IEnumerable<VariableKey> Variables(Formula formula) => formula.Check.Variables.Select(v =>
-        new VariableKey(v.Scope == 0 ? null : formula.Scope.Stem, v.Name.ToUpperInvariant()));
+    private static IEnumerable<VariableKey> Variables(Formula formula, bool assignedOnly = false) => formula.Check.Variables
+        .Where(v => !assignedOnly || v.Assigned).Select(v => new VariableKey(v.Scope == 0 ? null : formula.Scope.Stem, v.Name.ToUpperInvariant()));
 
     internal static bool UsesPage(FormulaEngine.Check check) =>
         check.Identifiers.Any(id => id is "pagenumber" or "totalpagecount" or "pagenofm");
@@ -217,11 +218,12 @@ internal sealed class PrintVariables
         }
     }
 
+    private static bool Sizing(Formula formula) => formula.Condition?.Property is "CanGrow" or "KeepTogether" or "FontSize";
+
     // SAP reevaluates a page-sensitive sizing rule even partway through a field. Our print
     // events run once per logical placement. Keep its saved size until split-page evaluation is supported.
     private static HashSet<Formula> PageDependentLayoutRules(List<Formula> candidates, ILookup<VariableKey, Formula> variableUsers)
     {
-        static bool Sizing(Formula f) => f.Condition?.Property is "CanGrow" or "KeepTogether" or "FontSize";
         if (!candidates.Any(Sizing)) return [];
         var namedInputs = candidates.SelectMany(f =>
         {
@@ -242,7 +244,7 @@ internal sealed class PrintVariables
         while (pending.TryDequeue(out var source))
         {
             if (!seen.Add(source)) continue;
-            foreach (var variable in Variables(source).Where(tracedVariables.Add))
+            foreach (var variable in Variables(source, assignedOnly: true).Where(tracedVariables.Add))
                 foreach (var reader in variableUsers[variable]) pending.Enqueue(reader);
             if (source.Condition == null)
                 foreach (var reader in namedInputs[(source.Scope, source.Name.ToUpperInvariant())]) pending.Enqueue(reader);
@@ -263,7 +265,11 @@ internal sealed class PrintVariables
         var repeatedCells = sites.Where(site => site.FormulaField != null)
             .ToDictionary(site => site.Name, site => site.FormulaField!, StringComparer.Ordinal);
         var repeatedNames = repeatedCells.Values.Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        bool orderedScope = formulas.Any(f => f.Dependencies.Length > 0 || f.Condition == null && repeatedNames.Contains(f.Name));
+        var sizingReaders = formulas.Where(f => Sizing(f) && !pageDependent.Contains(f) &&
+            f.Scope.Definition.Sections.ElementAtOrDefault(f.Condition!.Section)?.Type == SectionType.Details &&
+            f.Check.Variables.Count > 0 && !f.Check.Variables.Any(v => v.Assigned) &&
+            f.Dependencies.Length == 0 && !f.Check.Calls.Any(f.Scope.Layout.Functions.ContainsKey)).ToHashSet();
+        bool orderedScope = sizingReaders.Count > 0 || formulas.Any(f => f.Dependencies.Length > 0 || f.Condition == null && repeatedNames.Contains(f.Name));
         var early = formulas.Where(BeforeRecords).ToArray();
         var earlyParameters = early.SelectMany(f => f.Check.References).Where(r => r.Name.StartsWith('?'))
             .Select(r => r.Name).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -388,7 +394,13 @@ internal sealed class PrintVariables
             var after = ordered.SelectMany(f => f.Dependencies.Where(name => f.Condition == null || first.Condition != null ||
                 !name.Equals(first.Name, StringComparison.OrdinalIgnoreCase))).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             bool needsRecord = ids.Any(i => scripts[i].NeedsRecord);
-            placements.Add(new(ids.ToArray(), inputs, childInstance, orderedScope, needsRecord, section, after) { DuplicateRule = duplicate, RepeatedValue = repeatedValue, Suppressed = repeatedField?.Suppressed == true });
+            placements.Add(new(ids.ToArray(), inputs, childInstance, orderedScope, needsRecord, section, after)
+            {
+                AfterDetailValues = ordered.All(sizingReaders.Contains),
+                DuplicateRule = duplicate,
+                RepeatedValue = repeatedValue,
+                Suppressed = repeatedField?.Suppressed == true
+            });
             cell.Add(new XElement(ns + "ToolTip", Tag(false)));
             // The empty pass prints once. A formula that requires a database field has no data to display.
             if ((BeforeRecords(first) || needsRecord && inputs.All(input => input.Name.StartsWith('?') || input.EmptyRecord != null)) &&
@@ -404,7 +416,15 @@ internal sealed class PrintVariables
                     string sentinel = RdlConverter.RowSentinelDataSetName;
                     expression += $" & CStr(First(Fields!{sentinel}.Value, \"{sentinel}\")) & \"|\"";
                 }
-                if (orderedScope || needsRecord) expression += empty ? " & \"1|\"" : " & CStr(RowNumber(Nothing)) & \"|\"";
+                if (orderedScope || needsRecord)
+                {
+                    // A standalone RDL page band has no current dataset row. Its pure print
+                    // events run in page order and need no row number for ordering detail values.
+                    bool pageOnly = !needsRecord && cell.Ancestors().Any(e => e.Name == ns + "PageHeader" || e.Name == ns + "PageFooter");
+                    string row = pageOnly ? "0" : "RowNumber(Nothing)";
+                    if (empty) row = "1";
+                    expression += $" & CStr({row}) & \"|\"";
+                }
                 if (needsRecord) expression += empty ? " & \"0|\"" : " & CStr(CountRows(\"DataSet1\")) & \"|\"";
                 foreach (var input in inputs)
                 {
@@ -724,8 +744,50 @@ internal sealed class PrintVariables
         return number;
     }
 
+    // SAP formats a detail field from the values evaluated for that record. Move only pure
+    // sizing readers. The relative order of value formulas and other side effects is preserved.
+    private List<Occurrence> AfterRecordValues(List<Occurrence> records)
+    {
+        (int Scope, int Instance, int Section, int Page, int Row) Key(Occurrence o)
+        {
+            var site = placements[o.Placement];
+            return (scripts[site.Scripts[0]].Scope, o.Instance, site.Section, o.Page, o.Row);
+        }
+
+        var result = new List<Occurrence>(records.Count);
+        var deferred = new List<Occurrence>();
+        for (int start = 0; start < records.Count;)
+        {
+            var key = Key(records[start]);
+            int end = start, lastValue = -1;
+            // A linked subreport can change Shared variables even within one parent row.
+            // Keep the reader on its side of each section or report-instance boundary.
+            while (end < records.Count && Key(records[end]) == key)
+            {
+                var site = placements[records[end].Placement];
+                int script = site.Scripts[0];
+                if (site.Ordered && scripts[script].Property == null && !tabScripts.Contains(script)) lastValue = end;
+                end++;
+            }
+            for (int i = start; i < end; i++)
+            {
+                var occurrence = records[i];
+                if (i < lastValue && placements[occurrence.Placement].AfterDetailValues) deferred.Add(occurrence);
+                else result.Add(occurrence);
+                if (i == lastValue && deferred.Count != 0)
+                {
+                    result.AddRange(deferred);
+                    deferred.Clear();
+                }
+            }
+            start = end;
+        }
+        return result;
+    }
+
     private IEnumerable<Occurrence> EvaluationOrder(List<Occurrence> printed)
     {
+        if (placements.Any(p => p.AfterDetailValues)) printed = AfterRecordValues(printed);
         if (!placements.Any(p => p.Prerequisites.Length > 0)) return printed;
         var byRow = printed.Select((o, index) => (o, index)).Where(x => placements[x.o.Placement].Ordered)
             .ToLookup(x => (x.o.Placement, x.o.Instance, x.o.Page, x.o.Row), x => x.index);
