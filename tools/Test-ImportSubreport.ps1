@@ -100,7 +100,9 @@ function Test-SubreportFormat([string]$template, [string]$placementName, [string
     (Editor-Control 'RptStudioPrintTextSection').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
     $text = Wait-For {
         $value = (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
-        if ($value.Contains('Customer detail') -and !$value.Contains('Beech Sports')) { $value }
+        # The caption can match the preceding preview while the new rows are still rendering.
+        if ((Editor-Control 'RptStudioPrintSave').Current.IsEnabled -and
+            $value.Contains('Customer detail') -and !$value.Contains('Beech Sports')) { $value }
     } 'on-demand caption in the main report'
     Assert-ExportedPages ([IO.Path]::ChangeExtension($file, '.pdf')) @{1=$text}
     Invoke-EditorButton 'RptStudioPrintClose'

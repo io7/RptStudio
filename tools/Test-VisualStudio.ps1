@@ -229,7 +229,11 @@ EndGlobal
         (Editor-Control $id).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($value)
     }
     function Invoke-EditorButton([string]$id) {
-        (Editor-Control $id).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $button = Wait-For {
+            $control = Editor-Control $id
+            if ($control.Current.IsEnabled) { $control }
+        } "enabled $id"
+        $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
     }
     function Close-Report([string]$path) {
         Wait-For { $ide.ActiveDocument.FullName -eq $path } "active document $path" | Out-Null
