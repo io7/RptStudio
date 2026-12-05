@@ -51,7 +51,7 @@ internal sealed class ReportDefinitionPart
         if (expanded > 64 * 1024 * 1024) throw new InvalidDataException("The combined report designs exceed 64 MiB.");
         TextRecord.ValidateFrames(payload);
         var chunks = TslvReader.ReadAll(payload);
-        var olap = NativeOlapGrid.Read(chunks);
+        var olap = NativeOlapGrid.Read(payload, chunks);
         var controls = ControlRecord.Read(payload, chunks, scope, olap);
         var schema = SavedDatabaseSchema.Read(source, maxInput, ref schemaBudget);
         var formulas = NativeFormula.Read(payload, chunks);

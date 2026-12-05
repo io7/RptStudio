@@ -187,7 +187,9 @@ async function openFormat(obj, opener) {
         const response = await post("/api/save",file,design(),{},{setObjectFormat:format});
         const edited = new File([await response.blob()],file.name,{type:file.type});
         setDocument(edited,await read(edited),undefined,scope);
-        select(target.group ? layout.groups.find(g => g.id === target.group) : objectList.find(o => o.formatIndex === target.index));
+        const placement = target.placement != null ? layout.sections[target.section].objects[target.placement] :
+          objectList.find(o => o.formatIndex === target.index);
+        select(target.group ? layout.groups.find(g => g.id === target.group) : placement);
       }
     }, restoreFocus, preview);
   } catch (error) { notify(error.message,true); }
