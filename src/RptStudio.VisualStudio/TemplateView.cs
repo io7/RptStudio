@@ -47,7 +47,7 @@ internal sealed partial class TemplateView : UserControl
     public TemplateChanges Changes() => edits;
     public TemplateLayout RootLayout => ((TemplateSubreport)documents.Items[0]).Layout;
     public (string Scope, string? Control, string? Group) Selection =>
-        ((documents.SelectedItem as TemplateSubreport)?.Id ?? "", selected?.Id, selectedGroup?.Id);
+        ((documents.SelectedItem as TemplateSubreport)?.Id ?? "", selected?.Id ?? (selectedGroup == null ? selectedSection?.Id : null), selectedGroup?.Id);
 
     public TemplateView(Func<bool> canEdit, Action<bool> dirtyChanged, Func<string, string, int?, Task<PreviewTable>> previewGrid,
         Func<string, string, Task<TemplateRow>> previewRow, Func<string, string, Task<string>> checkSuppress,
@@ -184,7 +184,7 @@ internal sealed partial class TemplateView : UserControl
         designer.Children.Add(scroll);
         grid.Children.Add(designer);
         Content = grid;
-        WireCanvasInput();
+        WireCanvasInput((ordinal, fromOutline) => OpenWorkshop(checkScript, applyScript, ordinal, fromOutline));
     }
 
     private static void UseDesignerTextColor(FrameworkElement element) =>
@@ -229,7 +229,7 @@ internal sealed partial class TemplateView : UserControl
         updating = false;
         var objects = active.Layout.Sections.SelectMany(s => s.Objects);
         Render(active.Layout, insertedName == null ? objects.FirstOrDefault(o => o.Id == previous.Control) :
-            objects.FirstOrDefault(o => o.Name == insertedName), keepGroup: previousGroup);
+            objects.FirstOrDefault(o => o.Name == insertedName), keepGroup: previousGroup, keepSection: insertedName == null ? previous.Control : null);
         dirtyChanged(IsDirty);
     }
 
@@ -237,7 +237,7 @@ internal sealed partial class TemplateView : UserControl
     private string TextOf(TemplateObject obj) => edits.Labels.TryGetValue(obj.Id, out var t) ? t :
         edits.Bindings.TryGetValue(obj.Id, out var source) ? "{" + source + "}" : obj.Text;
 
-    private void Render(TemplateLayout layout, TemplateObject? keep = null, TemplateRow? row = null, string? keepGroup = null)
+    private void Render(TemplateLayout layout, TemplateObject? keep = null, TemplateRow? row = null, string? keepGroup = null, string? keepSection = null)
     {
         EndCanvasMove();
         showingPreview = row != null;
@@ -343,6 +343,13 @@ internal sealed partial class TemplateView : UserControl
         if (previousGroupNode != null)
         {
             previousGroupNode.IsSelected = true;
+            return;
+        }
+        int sectionIndex = keep == null && keepSection != null ? Array.FindIndex(layout.Sections, s => s.Id == keepSection) : -1;
+        if (sectionIndex >= 0)
+        {
+            if (nodes[sectionIndex].Tag is int) nodes[sectionIndex].IsSelected = true;
+            Select(null, null, layout.Sections[sectionIndex]);
             return;
         }
         var first = keep ?? visuals.Keys.FirstOrDefault(o => o.Editable) ?? visuals.Keys.FirstOrDefault();
@@ -553,7 +560,7 @@ internal sealed partial class TemplateView : UserControl
             frame.BorderBrush = Brushes.RoyalBlue;
             frame.BorderThickness = new Thickness(1);
         }
-        formatObjectButton.Content = FormatCommand + "…";
+        formatObjectButton.Content = FormatCaption;
         PropertySelectionChanged?.Invoke();
     }
 
