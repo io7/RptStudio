@@ -115,6 +115,68 @@ public class ConditionalObjectLayoutTests
         Assert.Contains("Bfirst", text); Assert.DoesNotContain("Bsecond", text);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DuplicateSuppressionAppliesToEveryPrintedLine(bool conditional)
+    {
+        var doc = ReportDocument.Open(Template);
+        var bytes = doc.SetObjectFormat(new(Field(doc, "customer.name"), [
+            new("CanGrow", "true"), new("KeepTogether", "false", "{customer.tier} = \"A\"", "Crystal"),
+            new("SuppressDuplicate", conditional ? "false" : "true", conditional ? "{customer.tier} = \"B\"" : null)]));
+        var name = "LineOne\r\nLineTwo\r\nLineThree";
+        var text = string.Concat(await Pages(bytes, [Row(name, "B", "C1", 1), Row(name, "B", "C2", 2)]));
+        foreach (string word in new[] { "LineOne", "LineTwo", "LineThree" })
+            Assert.Single(Regex.Matches(text, word));
+    }
+
+    [Fact]
+    public async Task HiddenDuplicateReleasesAllItsContinuationRowsAtThePageBreak()
+    {
+        var doc = ReportDocument.Open(Template);
+        var bytes = doc.SetObjectFormat(new(Field(doc, "customer.name"), [
+            new("CanGrow", "true"), new("KeepTogether", "false", "{customer.tier} = \"A\""), new("SuppressDuplicate", "true")]));
+        var rows = Enumerable.Range(1, 38).Select(i => Row($"Start{i:D3}", "C", $"C{i}", i)).ToList();
+        string name = string.Join("\r\n", Enumerable.Range(1, 16).Select(i => $"Dup{i:D2}"));
+        rows.Add(Row(name, "B", "C39", 39)); rows.Add(Row(name, "B", "C40", 40)); rows.Add(Row("After", "C", "C41", 41));
+        var page = Assert.Single(await Pages(bytes, rows.ToArray()));
+        Assert.Equal(16, Regex.Matches(page, @"Dup\d\d").Count);
+        Assert.Contains("After", page);
+    }
+
+    [Fact]
+    public async Task UnruledGrowingNeighborUsesItsNativeKeepObjectTogetherCheckbox()
+    {
+        var doc = ReportDocument.Open(Template);
+        var bytes = doc.SetObjectFormat(new(Field(doc, "customer.name"), [new("CanGrow", "false", "{customer.tier} = \"A\"")]));
+        doc = ReportDocument.Open(bytes);
+        bytes = doc.SetObjectFormat(new(Field(doc, "customer.account_code"), [new("CanGrow", "true"), new("KeepTogether", "false")]));
+        var rows = Enumerable.Range(1, 50).Select(i => Row($"Start{i:D3}", "C", $"C{i}", i)).ToList();
+        rows.Add(Row("Middle", "B", string.Join("\r\n", Enumerable.Range(1, 19).Select(i => $"Acct{i:D2}")), 51));
+        rows.AddRange(Enumerable.Range(52, 38).Select(i => Row($"After{i:D3}", "C", $"C{i}", i)));
+        var pages = await Pages(bytes, rows.ToArray());
+        Assert.Equal([8, 11], pages.Select(pg => Regex.Matches(pg, @"Acct\d\d").Count));
+        Assert.Contains("Acct08", pages[0]); Assert.Contains("Acct09", pages[1]);
+    }
+
+    [Fact]
+    public async Task ConditionalGrowthPrintsBothFontSizesWithVisibleGlyphs()
+    {
+        var doc = ReportDocument.Open(Template);
+        var bytes = doc.SetObjectFormat(new(Field(doc, "customer.name"), [
+            new("CanGrow", "false", "{customer.tier} = \"A\"", "Crystal"),
+            new("FontSize", Formula: "If {customer.tier} = \"A\" Then 16 Else 8")]));
+        var rows = new[] { Row("Qfirst", "A", "C1", 1), Row("Qsecond", "B", "C2", 2) };
+        var result = await PrintedReport.RenderAsync(bytes, JsonSerializer.SerializeToElement(new { rows }));
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        var letters = pdf.GetPage(1).Letters;
+        var glyphs = letters.Where(l => l.Value == "Q").ToArray();
+        Assert.Equal(2, glyphs.Length);
+        Assert.True(glyphs[1].BoundingBox.Height > 2);
+        Assert.InRange(glyphs[0].BoundingBox.Height / glyphs[1].BoundingBox.Height, 1.9, 2.1);
+    }
+
     [Fact]
     public async Task AConditionalNumericDisplayUsesItsStringResultAndARecordLevelBasicSelectPrintsItsValue()
     {

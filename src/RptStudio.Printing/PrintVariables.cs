@@ -66,7 +66,9 @@ internal sealed class PrintVariables
         source.Contains("global", StringComparison.OrdinalIgnoreCase) || source.Contains("shared", StringComparison.OrdinalIgnoreCase) ||
         source.Contains("evaluateafter", StringComparison.OrdinalIgnoreCase) || source.Contains("beforereadingrecords", StringComparison.OrdinalIgnoreCase) || MayUseSelectionText(source);
     private sealed record Input(string Name, string Expression, string Type, string? EmptyRecord = null, object? Constant = null);
-    private readonly string prefix = "RptVariable" + Guid.NewGuid().ToString("N") + "|";
+    private const string Marker = "RptVariable";
+    private readonly string prefix = Marker + Guid.NewGuid().ToString("N") + "|";
+    internal static bool IsMarked(string? tooltip) => tooltip?.StartsWith("=\"" + Marker, StringComparison.Ordinal) == true;
     private readonly List<FormulaEngine.PrintScript> scripts = [];
     private readonly List<ReportLayout> layouts = [];
     private readonly List<Placement> placements = [];
@@ -241,7 +243,7 @@ internal sealed class PrintVariables
             var positions = matches.ToArray();
             if (positions is [var growing] && ApplyGrowingFormat(formula, growing)) continue;
             if (positions.Length == 0 || !independent && !repeated && positions.Length != 1 ||
-                positions.Any(cell => cell.Element(ns + "ToolTip") != null || !independent && formula.Condition?.Property != "SuppressDuplicate" && cell.Element(ns + "CanGrow")?.Value == "true"))
+                positions.Any(cell => cell.Element(ns + "ToolTip") != null || !independent && formula.Condition?.Property != "SuppressDuplicate" && cell.Element(ns + "CanGrow")?.Value == "true" && !PrintObjectFlow.Measures(cell)))
                 throw new NotSupportedException($"@{name}: print preview needs one fixed-size field or text object at this placement.");
             foreach (var cell in positions)
             {
@@ -500,7 +502,7 @@ internal sealed class PrintVariables
         return result;
     }
 
-    internal void Apply(Pages pages, DateOnly date, List<string> warnings)
+    internal void Apply(Pages pages, DateOnly date, List<string> warnings, PrintObjectFlow flow, PrintLineLimits? metrics, bool measuring = false)
     {
         var occurrences = new List<Occurrence>();
         try
@@ -606,36 +608,38 @@ internal sealed class PrintVariables
             foreach (var (printed, start) in cellsToFormat)
             {
                 var site = placements[printed.Placement];
-                var cell = printed.Item;
-                var format = new PrintedCellFormat(cell, site.Suppressed);
                 bool repeated = false;
                 if (site.DuplicateRule?.Field is string field)
                 {
                     object? raw = scripts[site.Scripts[0]].Property == null ? DuplicateValue(results[start]) : printed.Values.GetValueOrDefault(field);
                     var group = printed.Values.GetValueOrDefault(PrintGroupNumbers.Input);
                     var key = (printed.Placement, printed.Instance);
-                    repeated = previous.TryGetValue(key, out var last) && last.Page == printed.Page &&
+                    repeated = previous.TryGetValue(key, out var last) && (measuring || last.Page == printed.Page) &&
                         Equals(last.Group, group) && SameDuplicateValue(last.Value, raw);
                     previous[key] = (printed.Page, group, raw);
                 }
-                for (int i = 0; i < site.Scripts.Length; i++)
+                foreach (var cell in flow.Pieces(printed.Item))
                 {
-                    int id = site.Scripts[i];
-                    var script = scripts[id];
-                    if (script.Property == "SuppressDuplicate")
+                    var format = new PrintedCellFormat(cell, site.Suppressed);
+                    for (int i = 0; i < site.Scripts.Length; i++)
                     {
-                        if (repeated) format.SuppressDuplicate(results[start + i], site.DuplicateRule!.DuplicateDefault);
+                        int id = site.Scripts[i];
+                        var script = scripts[id];
+                        if (script.Property == "SuppressDuplicate")
+                        {
+                            if (repeated) format.SuppressDuplicate(results[start + i], site.DuplicateRule!.DuplicateDefault);
+                        }
+                        else if (script.Property != null) format.Set(script.Property, results[start + i], hyperlinkScripts.GetValueOrDefault(id));
+                        else
+                        {
+                            var value = Format(results[start + i], (PageText)cell);
+                            if (!tabScripts.Contains(id)) format.Text = value;
+                            if (!measuring && drilldowns?.UsesCaption(cell, script.Name) == true)
+                                changes.Add(() => drilldowns.CalculatedCaptions[cell] = value);
+                        }
                     }
-                    else if (script.Property != null) format.Set(script.Property, results[start + i], hyperlinkScripts.GetValueOrDefault(id));
-                    else
-                    {
-                        var value = Format(results[start + i], (PageText)cell);
-                        if (!tabScripts.Contains(id)) format.Text = value;
-                        if (drilldowns?.UsesCaption(cell, script.Name) == true)
-                            changes.Add(() => drilldowns.CalculatedCaptions[cell] = value);
-                    }
+                    changes.Add(() => format.Apply(flow, metrics, measuring));
                 }
-                changes.Add(format.Apply);
             }
             foreach (var change in changes) change();
         }

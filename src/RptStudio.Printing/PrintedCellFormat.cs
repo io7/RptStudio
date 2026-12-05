@@ -17,7 +17,8 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
     private double? fontPoints;
     private bool? underline, strikeout;
 
-    internal string Text { get; set; } = (cell as PageText)?.Text ?? "";
+    private bool? grow, keep;
+    internal string? Text { get; set; }
 
     internal void SuppressDuplicate(JsonElement value, bool fallback)
     {
@@ -45,6 +46,8 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
         if (result == null) return;
         switch (property)
         {
+            case "CanGrow": grow = result == "true"; break;
+            case "KeepTogether": keep = result == "true"; break;
             case "Suppress": suppress |= result == "true"; break;
             case "FontSize": fontPoints = double.Parse(result, CultureInfo.InvariantCulture); break;
             case "DisplayString": Text = result; break;
@@ -68,12 +71,22 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
     private static Color ToColor(string value) => value == "transparent" ? Color.Transparent :
         Color.FromArgb(255, Color.FromArgb(int.Parse(value.AsSpan(1), NumberStyles.HexNumber, CultureInfo.InvariantCulture)));
 
-    internal void Apply()
+    internal void Apply(PrintObjectFlow flow, PrintLineLimits? metrics, bool measuring)
     {
-        if (suppress) { RemoveObject(cell.Page, cell); return; }
-        if (cell is PageText field) field.Text = Text;
+        if (measuring) flow.RecordLayout(cell, grow, keep, suppress);
+        else
+        {
+            flow.CheckVisibility(cell, suppress);
+            if (suppress) { RemoveObject(cell.Page, cell); return; }
+        }
+        if (cell is PageText field && Text != null) field.Text = Text;
         if (hyperlink != null) cell.HyperLink = hyperlink;
-        if (style == null) return;
+        if (style != null) ApplyStyle(style);
+        if (!measuring && cell is PageText changed && Text != null && metrics != null) flow.FitText(changed, metrics);
+    }
+
+    private void ApplyStyle(StyleInfo style)
+    {
         if (fontPoints is double points)
             style.FontSize = (float)PrintConditionalFormats.FontEmPoints(style.FontFamily, points, style.IsFontBold(), style.FontStyle == FontStyleEnum.Italic);
         if (underline.HasValue || strikeout.HasValue)

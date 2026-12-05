@@ -50,7 +50,7 @@ internal sealed partial class PrintObjectFlow
                 var box = field!;
                 handled.Add(box);
                 string? grow = (string?)box.Attribute(GrowWhen);
-                string keep = (string?)box.Attribute(KeepWhen) ?? "True";
+                string keep = (string?)box.Attribute(KeepWhen) ?? (string?)box.Attribute(NeighborKeep) ?? "True";
                 RemoveConditions(box);
                 if (measure)
                 {
@@ -64,7 +64,11 @@ internal sealed partial class PrintObjectFlow
                     box.SetElementValue(ns + "CanGrow", "true");
                 }
             }
-            if (measure || band.Heights.Count == 0) continue;
+            if (measure) continue;
+            // Copy the row before adding markers to its unsplit fields.
+            var template = new XElement(row);
+            foreach (var (index, field) in fields) MarkFragment(field!, index, -1);
+            if (band.Heights.Count == 0) continue;
             var owner = row.Ancestors(ns + "Table").First();
             var custom = owner.Element(ns + "Custom");
             if (custom == null) { custom = new XElement(ns + "Custom"); owner.Add(custom); }
@@ -73,7 +77,7 @@ internal sealed partial class PrintObjectFlow
             foreach (var (part, sizes) in band.Heights)
                 foreach (int height in sizes)
                 {
-                    var piece = new XElement(row);
+                    var piece = new XElement(template);
                     foreach (var (cell, index) in piece.Element(ns + "TableCells")!.Elements(ns + "TableCell").Select((c, i) => (c, i)))
                     {
                         var items = cell.Element(ns + "ReportItems")!;
@@ -82,10 +86,10 @@ internal sealed partial class PrintObjectFlow
                             var box = items.Element(ns + "Textbox")!;
                             box.SetElementValue(ns + "Value", $"={RdlType}.Part({position}, {index}, {part})");
                             box.SetElementValue(ns + "CanGrow", "false");
+                            MarkFragment(box, index, part);
                             if (part > 0)
                             {
                                 box.Element(ns + "ToolTip")?.Remove();
-                                box.Element(ns + "Bookmark")?.Remove();
                                 box.Element(ns + "Style")?.SetElementValue(ns + "PaddingTop", $"={RdlType}.PaddingTop({position}, {index}, {part})");
                             }
                         }
@@ -99,6 +103,14 @@ internal sealed partial class PrintObjectFlow
                     after = piece;
                 }
             Hide(row, $"Not {RdlType}.Show({position}, -1, 0)");
+
+            void MarkFragment(XElement box, int field, int part)
+            {
+                if (!PrintVariables.IsMarked(box.Element(ns + "ToolTip")?.Value)) return;
+                string? bookmark = box.Element(ns + "Bookmark")?.Value;
+                string original = bookmark?.StartsWith('=') == true ? bookmark[1..] : "\"" + bookmark?.Replace("\"", "\"\"") + "\"";
+                box.SetElementValue(ns + "Bookmark", $"=\"{prefix}{band.Id}|{field}|\" & CStr({instance}) & \"|\" & CStr(RowNumber(Nothing)) & \"|{part}|\" & ({original})");
+            }
         }
         foreach (var box in targets.Where(b => !handled.Contains(b)))
         {
@@ -137,6 +149,7 @@ internal sealed partial class PrintObjectFlow
     {
         box.Attribute(GrowWhen)?.Remove();
         box.Attribute(KeepWhen)?.Remove();
+        box.Attribute(NeighborKeep)?.Remove();
     }
 
     private static double Length(XElement? element) => element?.Value is { Length: > 2 } value &&

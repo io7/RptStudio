@@ -8,10 +8,10 @@ namespace RptStudio.Printing;
 // dataset using additional detail rows for the parts of a record that may separate.
 internal sealed partial class PrintObjectFlow : IDisposable
 {
-    internal const string GrowWhen = "RptStudioGrowWhen", KeepWhen = "RptStudioKeepWhen";
+    internal const string GrowWhen = "RptStudioGrowWhen", KeepWhen = "RptStudioKeepWhen", NeighborKeep = "RptStudioNeighborKeep";
     private const string RdlType = "RptStudio.Printing.PrintObjectFlow";
     private readonly record struct Position(int Band, int Instance, int Row);
-    private sealed record Cell(string Text, string[] Lines, double Pitch, double Padding, double Top, bool Keep)
+    private sealed record Cell(string Source, string Text, string[] Lines, double Pitch, double Padding, double Top, bool Keep, int Limit, bool Suppressed)
     {
         internal double Height => Lines.Length * Pitch + Padding;
     }
@@ -54,12 +54,12 @@ internal sealed partial class PrintObjectFlow : IDisposable
     }
 
     public static object? Whole(int band, int instance, int row, int field, object? original) =>
-        At(band, instance, row)?.Cells.GetValueOrDefault(field)?.Text ?? original;
+        At(band, instance, row)?.Cells.GetValueOrDefault(field) is { } cell ? (cell.Suppressed ? "" : cell.Text) : original;
 
     public static string Part(int band, int instance, int row, int field, int part)
     {
         var detail = At(band, instance, row);
-        if (detail == null || part >= detail.Slices.Count || !detail.Cells.TryGetValue(field, out var cell)) return "";
+        if (detail == null || part >= detail.Slices.Count || !detail.Cells.TryGetValue(field, out var cell) || cell.Suppressed) return "";
         var slice = detail.Slices[part];
         int first = FirstLine(cell, slice.Top), end = FirstLine(cell, slice.Bottom);
         return string.Join("\n", cell.Lines, first, end - first);
@@ -89,24 +89,26 @@ internal sealed partial class PrintObjectFlow : IDisposable
                 var lines = metrics.Lines(text);
                 double pitch = Math.Max(1, text.SI.LineHeight > 0 ? text.SI.LineHeight : text.SI.FontSize * 1.2);
                 double padding = text.SI.PaddingTop + text.SI.PaddingBottom;
-                bool grow = tag[4] == "1";
-                if (!grow)
-                {
-                    int count = Math.Max(1, (int)Math.Floor((text.H - padding) / pitch + 0.1));
-                    if (lines.Length > count) lines = lines[..count];
-                }
-                detail.Cells[Number(1)] = new(grow ? text.Text : string.Join("\n", lines), lines, pitch, padding,
-                    text.SI.PaddingTop, grow && tag[5] == "1");
+                var rule = measuredLayout.GetValueOrDefault(text);
+                bool grow = rule.Grow ?? (tag[4] == "1");
+                bool keep = rule.Keep ?? (tag[5] == "1");
+                double frame = rule.Grow.HasValue ? bands[key.Band].Minimum : text.H;
+                int limit = grow ? int.MaxValue : Math.Max(1, (int)Math.Floor((frame - padding) / pitch + 0.1));
+                if (lines.Length > limit) lines = lines[..limit];
+                detail.Cells[Number(1)] = new(text.Text, grow ? text.Text : string.Join("\n", lines),
+                    lines, pitch, padding, text.SI.PaddingTop, grow && keep, limit, rule.Suppressed);
             }
 
+        measuredLayout.Clear();
         foreach (var (key, detail) in details) Plan(bands[key.Band], detail);
     }
 
     private static void Plan(Band band, Detail detail)
     {
-        var longest = detail.Cells.Values.MaxBy(c => c.Height);
-        if (longest == null || detail.Cells.Values.All(c => c.Lines.Length <= 1)) return;
-        double keep = detail.Cells.Values.Where(c => c.Keep).Select(c => c.Height).DefaultIfEmpty().Max();
+        var visible = detail.Cells.Values.Where(c => !c.Suppressed).ToArray();
+        var longest = visible.MaxBy(c => c.Height);
+        if (longest == null || visible.All(c => c.Lines.Length <= 1)) return;
+        double keep = visible.Where(c => c.Keep).Select(c => c.Height).DefaultIfEmpty().Max();
         if (keep >= longest.Height && longest.Height <= band.Room) return;
 
         // A kept object taller than a fresh page starts there, then continues below
@@ -125,7 +127,7 @@ internal sealed partial class PrintObjectFlow : IDisposable
             int part = detail.Slices.Count;
             if (!band.Heights.TryGetValue(part, out var sizes)) band.Heights[part] = sizes = [];
             sizes.Add(height);
-            detail.Slices.Add(new(top, last ? Math.Max(end, detail.Cells.Values.Max(c => c.Lines.Length * c.Pitch)) : end, height));
+            detail.Slices.Add(new(top, last ? Math.Max(end, visible.Max(c => c.Lines.Length * c.Pitch)) : end, height));
             top = end;
         }
     }

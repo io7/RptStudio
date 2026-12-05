@@ -26,25 +26,37 @@ internal static class ModelPrinter
             using var fontSizes = formats == null ? null : new PrintFontSize(report.PrinterName != null);
             using var flow = new PrintObjectFlow();
             var date = reportDate ?? DateOnly.FromDateTime(DateTime.Today);
-            var (loaded, drawings, variables, drilldowns) = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames, formats, date, layout, reading, flow);
-            using var result = loaded;
-            using var lineLimits = formats?.HasLineLimits == true ? new PrintLineLimits(result) : null;
+            var (loaded, drawings, variables, drilldowns, reload) = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames, formats, date, layout, reading, flow);
             using var output = new MemoryStreamGen();
             IReadOnlyList<SubreportLink> links = [];
-            if (drawings is null && variables is null && drilldowns is null && fontSizes?.HasJustifiedFields != true)
-                await result.RunRender(output, OutputPresentationType.PDF);
-            else
+            for (int pass = 0; ; pass++)
             {
-                using var pages = await result.BuildPages();
-                if (fontSizes?.HasJustifiedFields == true) fontSizes.Justify(pages);
-                drawings?.ExtendOnSamePage(pages);
-                variables?.Apply(pages, date, warnings);
-                links = drilldowns?.Read(pages) ?? [];
-                await result.RunRenderPdf(output, pages);
+                using var result = pass == 0 ? loaded : await reload!();
+                using var lineLimits = formats?.HasLineLimits == true || flow.NeedsMeasurement && variables != null ? new PrintLineLimits(result) : null;
+                if (drawings is null && variables is null && drilldowns is null && fontSizes?.HasJustifiedFields != true)
+                    await result.RunRender(output, OutputPresentationType.PDF);
+                else
+                {
+                    using var pages = await result.BuildPages();
+                    flow.BindPieces(pages);
+                    if (fontSizes?.HasJustifiedFields == true) fontSizes.Justify(pages);
+                    drawings?.ExtendOnSamePage(pages);
+                    variables?.Apply(pages, date, warnings, flow, lineLimits);
+                    // Suppress If Duplicated starts over on a new page. A newly visible field can
+                    // move the next page break, so use the final page assignments to settle the layout.
+                    if (reload != null && flow.Replan())
+                    {
+                        if (pass < 7) continue;
+                        warnings.Add("Conditional object visibility did not settle after eight pagination passes.");
+                    }
+                    links = drilldowns?.Read(pages) ?? [];
+                    await result.RunRenderPdf(output, pages);
+                }
+                break;
             }
             var pdf = (MemoryStream)output.GetStream();
             if (pdf.Length > PrintedReport.MaxPdfSize) throw new InvalidDataException("The printed PDF exceeds 32 MiB. Choose fewer preview rows.");
-            return new(pdf.ToArray(), warnings) { Links = links };
+            return new(pdf.ToArray(), warnings.Distinct().ToList()) { Links = links };
         }
         finally { directory.Delete(recursive: true); }
     }
@@ -74,7 +86,7 @@ internal static class ModelPrinter
         }
     }
 
-    private static async Task<(Report, GroupDrawingPrint?, PrintVariables?, PrintDrilldowns?)> LoadAsync(ReportDefinition report, RuntimeOverrides overrides, string tempDir,
+    private static async Task<(Report, GroupDrawingPrint?, PrintVariables?, PrintDrilldowns?, Func<Task<Report>>?)> LoadAsync(ReportDefinition report, RuntimeOverrides overrides, string tempDir,
         List<string> warnings, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats, DateOnly reportDate, ReportLayout? layout, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading, PrintObjectFlow flow)
     {
         warnings.AddRange(RenderPrep.ApplyBakeTimeOverrides(report, overrides));
@@ -171,12 +183,15 @@ internal static class ModelPrinter
         }
 
         var initial = await Load(true);
-        if (!flow.NeedsMeasurement) return (initial, drawings, variables, drilldowns);
+        if (!flow.NeedsMeasurement) return (initial, drawings, variables, drilldowns, null);
         using (initial)
         using (var metrics = new PrintLineLimits(initial))
         using (var pages = await initial.BuildPages())
+        {
+            variables?.Apply(pages, reportDate, warnings, flow, metrics, measuring: true);
             flow.Measure(pages, metrics);
-        return (await Load(false), drawings, variables, drilldowns);
+        }
+        return (await Load(false), drawings, variables, drilldowns, () => Load(false));
 
         async Task<Report> Load(bool measure)
         {

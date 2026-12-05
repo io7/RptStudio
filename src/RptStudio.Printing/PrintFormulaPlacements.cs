@@ -22,7 +22,8 @@ internal sealed class PrintFormulaPlacements : IDisposable
         int next = 0;
         foreach (var group in positions.GroupBy(p => p.Field.FieldName[1..], StringComparer.OrdinalIgnoreCase))
         {
-            if (!group.Skip(1).Any() && !group.Any(p => p.Field.SuppressOverride == true) ||
+            // A growing textbox can wrap its binding in a multiline expression. Keep its native placement identity.
+            if (!group.Skip(1).Any() && !group.Any(p => p.Field.SuppressOverride == true || p.Field.Format.CanGrow) ||
                 !layout.Formulas.TryGetValue(group.Key, out var source) || !mayBeReferenced && !PrintVariables.MayUsePrintState(source.Text)) continue;
             formats ??= new();
             var detailBands = new HashSet<int>();
