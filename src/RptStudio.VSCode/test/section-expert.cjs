@@ -9,7 +9,7 @@ async function testSectionExpert({openFile,saveFile,closeFile,history}, workspac
   await fs.copyFile(path.resolve(__dirname,'../../../samples/ReportCustomer.rpt'),file);
   let view = await openFile(file);
   const open = async () => {
-    await view.locator('#sheet .band[data-section="Details"]').click({button:'right',position:{x:2,y:2}});
+    await view.locator('#sheet').getByRole('heading',{name:'Details',exact:true}).click({button:'right'});
     await view.getByRole('menuitem',{name:'Section Expert…',exact:true}).click();
     const dialog = view.getByRole('dialog',{name:'Section Expert',exact:true});
     assert.equal(await dialog.getByRole('listbox',{name:'Sections'}).inputValue(),'2');
