@@ -10,6 +10,8 @@ public sealed record ReportFormula(string Text, bool Basic = false)
     public string? FunctionName { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool DefaultValuesForNulls { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public int ResultKind { get; init; }
 }
 public sealed record PreviewObject(bool Hidden, string? Text, string? Color = null, string? Background = null, bool? Bold = null, bool? Italic = null,
     IReadOnlyDictionary<string,string>? Styles = null);

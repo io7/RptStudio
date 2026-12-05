@@ -1,7 +1,8 @@
 use super::{Formula, syntax};
 use rpt_formula::ast::VarKind;
 use rpt_formula::{
-    Node, NodeKind, Severity, Span, Syntax, Token, TokenKind, VarScope, op, parse, tokenize,
+    Node, NodeKind, RefKind, ResultKind, Severity, Span, Syntax, Token, TokenKind, VarScope, op,
+    parse, tokenize,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -194,6 +195,7 @@ pub(super) fn compile(
     checking: Option<&str>,
     bindings: Option<&mut super::Bindings>,
     scopes: &HashMap<usize, VarScope>,
+    lookup: &dyn Fn(RefKind, &str) -> Option<ResultKind>,
 ) -> Result<Node, String> {
     let mut state = Expansion {
         functions,
@@ -203,6 +205,8 @@ pub(super) fn compile(
         calls: 0,
         bindings,
         scopes,
+        lookup,
+        variable_types: HashMap::new(),
     };
     if let Some(name) = checking {
         // A zero-value declaration for each formal lets us check an uncalled function's body.
@@ -238,6 +242,8 @@ struct Expansion<'a, 'b> {
     calls: usize,
     bindings: Option<&'b mut super::Bindings>,
     scopes: &'a HashMap<usize, VarScope>,
+    lookup: &'a dyn Fn(RefKind, &str) -> Option<ResultKind>,
+    variable_types: HashMap<String, ResultKind>,
 }
 
 impl Expansion<'_, '_> {
@@ -312,7 +318,7 @@ impl Expansion<'_, '_> {
                     })?;
                     let variable = format!("{prefix}_{}", param.name);
                     bindings.insert(param.name, variable.clone());
-                    statements.push(Node::new(
+                    let declaration = Node::new(
                         NodeKind::Declare {
                             scope: VarScope::Local,
                             kind: param.kind,
@@ -321,7 +327,9 @@ impl Expansion<'_, '_> {
                             init: Some(Box::new(argument)),
                         },
                         node.span,
-                    ));
+                    );
+                    super::script_result_type(&declaration, self.lookup, &mut self.variable_types);
+                    statements.push(declaration);
                 }
                 self.stack.push(key);
                 let caller = std::mem::replace(&mut self.dialect, syntax(source));
@@ -354,9 +362,28 @@ impl Expansion<'_, '_> {
                 }
             }
             NodeKind::Unary { expr, .. } => self.expand(expr, locals)?,
-            NodeKind::Binary { left, right, .. } => {
+            NodeKind::Binary { op, left, right } => {
                 self.expand(left, locals)?;
                 self.expand(right, locals)?;
+                if *op == rpt_formula::op::PLUS {
+                    let first =
+                        super::script_result_type(left, self.lookup, &mut self.variable_types);
+                    let second =
+                        super::script_result_type(right, self.lookup, &mut self.variable_types);
+                    if first == ResultKind::Date && second == ResultKind::Time {
+                        let NodeKind::Binary { left, right, .. } =
+                            std::mem::replace(&mut node.kind, NodeKind::Empty)
+                        else {
+                            unreachable!()
+                        };
+                        node.kind = NodeKind::Call {
+                            name: "CDateTime".into(),
+                            args: vec![*left, *right],
+                        };
+                    } else if first.is_temporal() && second.is_temporal() {
+                        return Err("Only Date + Time combines two calendar values.".into());
+                    }
+                }
             }
             NodeKind::Index { base, index } => {
                 self.expand(base, locals)?;
@@ -406,6 +433,12 @@ impl Expansion<'_, '_> {
                 return Err("Pass a report field to a custom function as an argument.".into());
             }
             _ => {}
+        }
+        if matches!(
+            node.kind,
+            NodeKind::Declare { .. } | NodeKind::Assign { .. }
+        ) {
+            super::script_result_type(node, self.lookup, &mut self.variable_types);
         }
         Ok(())
     }

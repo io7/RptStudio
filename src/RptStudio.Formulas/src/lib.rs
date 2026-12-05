@@ -9,7 +9,7 @@ use rpt_formula::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
-use std::cell::{OnceCell, RefCell};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Deserialize)]
@@ -21,8 +21,17 @@ struct Formula {
     basic: bool,
     #[serde(default, rename = "defaultValuesForNulls")]
     default_values_for_nulls: bool,
+    #[serde(default, rename = "resultKind")]
+    result_kind: u8,
     #[serde(skip)]
-    parsed: OnceCell<Result<Node, String>>,
+    parsed: RefCell<Option<CompiledFormula>>,
+}
+
+// Untyped preview inputs can change from one row to the next. Reuse a compiled
+// formula while the reference types used to resolve its operators stay the same.
+struct CompiledFormula {
+    ast: Result<Node, String>,
+    references: HashMap<(RefKind, String), Option<ResultKind>>,
 }
 
 #[derive(Serialize)]
@@ -155,6 +164,34 @@ struct Row<'a> {
 }
 
 impl Row<'_> {
+    fn reference_type(&self, kind: RefKind, name: &str) -> Option<ResultKind> {
+        let key = name.to_lowercase();
+        let known = match kind {
+            RefKind::Formula => self
+                .definitions
+                .get(&key)
+                .and_then(|f| ResultKind::from_raw(f.result_kind)),
+            RefKind::Field | RefKind::SqlExpr => self
+                .nulls
+                .and_then(|n| n.fields.get(&key))
+                .and_then(|k| ResultKind::from_raw(*k)),
+            _ => None,
+        };
+        if known.is_some_and(|k| k != ResultKind::Unknown) {
+            return known;
+        }
+        match self.values.get(&(kind, key))? {
+            Value::Date(_) => Some(ResultKind::Date),
+            Value::Time(_) => Some(ResultKind::Time),
+            Value::DateTime(..) => Some(ResultKind::DateTime),
+            Value::Number(_) => Some(ResultKind::Number),
+            Value::Currency(_) => Some(ResultKind::Currency),
+            Value::Str(_) => Some(ResultKind::String),
+            Value::Bool(_) => Some(ResultKind::Boolean),
+            _ => None,
+        }
+    }
+
     fn variables(&self, scope: VarScope, name: &str) -> Option<&RefCell<HashMap<String, Value>>> {
         let store = match scope {
             VarScope::Local => return None,
@@ -388,21 +425,41 @@ fn order_directives(ast: &mut Node, print_order: bool) -> Result<(), String> {
 }
 
 fn evaluate(formula: &Formula, row: &Row) -> Result<Value, String> {
-    let ast = formula
-        .parsed
-        .get_or_init(|| {
-            let (mut ast, diagnostics, scopes) = parse_script(&formula.text, syntax(formula));
-            order_directives(&mut ast, row.globals.is_some())?;
-            diagnostics
-                .iter()
-                .find(|d| d.severity == Severity::Error)
-                .map_or_else(
-                    || functions::compile(ast, row.functions, syntax(formula), None, None, &scopes),
-                    |issue| Err(issue.message.clone()),
-                )
-        })
-        .as_ref()
-        .map_err(Clone::clone)?;
+    let current = formula.parsed.borrow().as_ref().is_some_and(|saved| {
+        saved
+            .references
+            .iter()
+            .all(|((kind, name), expected)| row.reference_type(*kind, name) == *expected)
+    });
+    if !current {
+        let refs = RefCell::new(HashMap::new());
+        let lookup = |kind, name: &str| {
+            let result = row.reference_type(kind, name);
+            refs.borrow_mut().insert((kind, name.to_owned()), result);
+            result
+        };
+        let (mut ast, diagnostics, scopes) = parse_script(&formula.text, syntax(formula));
+        let compiled = order_directives(&mut ast, row.globals.is_some()).and_then(|()| {
+            if let Some(issue) = diagnostics.iter().find(|d| d.severity == Severity::Error) {
+                return Err(issue.message.clone());
+            }
+            functions::compile(
+                ast,
+                row.functions,
+                syntax(formula),
+                None,
+                None,
+                &scopes,
+                &lookup,
+            )
+        });
+        formula.parsed.replace(Some(CompiledFormula {
+            ast: compiled,
+            references: refs.into_inner(),
+        }));
+    }
+    let saved = formula.parsed.borrow();
+    let ast = saved.as_ref().unwrap().ast.as_ref().map_err(Clone::clone)?;
     let nulls = if formula.default_values_for_nulls || row.nulls.is_some_and(|n| n.convert_database)
     {
         NullTreatment::DefaultValue
@@ -507,6 +564,22 @@ fn script_result_type(
             .get(&name.to_lowercase())
             .copied()
             .unwrap_or_else(|| deduce_type(node, lookup)),
+        NodeKind::Binary { op, left, right }
+            if *op == rpt_formula::op::PLUS || *op == rpt_formula::op::MINUS =>
+        {
+            let left_kind = script_result_type(left, lookup, variables);
+            let right_kind = script_result_type(right, lookup, variables);
+            if left_kind.is_temporal() && right_kind.is_numeric() {
+                left_kind
+            } else if *op == rpt_formula::op::PLUS
+                && left_kind.is_numeric()
+                && right_kind.is_temporal()
+            {
+                right_kind
+            } else {
+                deduce_type(node, lookup)
+            }
+        }
         NodeKind::If {
             then, elifs, els, ..
         } => {
@@ -645,9 +718,22 @@ fn check(
     let (mut ast, mut diagnostics, scopes) =
         parse_script(if custom.is_some() { "" } else { &formula.text }, syntax);
     let record_layout = record_layout::analyze(&ast, formula.basic, functions);
+    let lookup = |kind, name: &str| {
+        types
+            .and_then(|t| t.get(&format!("{}{}", sigil(kind), name.to_lowercase())))
+            .and_then(|code| ResultKind::from_raw(*code))
+    };
     let mut bindings = Bindings::default();
     let compiled = order_directives(&mut ast, true).and_then(|_| {
-        functions::compile(ast, functions, syntax, custom, Some(&mut bindings), &scopes)
+        functions::compile(
+            ast,
+            functions,
+            syntax,
+            custom,
+            Some(&mut bindings),
+            &scopes,
+            &lookup,
+        )
     });
     let count = custom
         .map(|name| functions::parameter_count(name, formula))
@@ -661,11 +747,6 @@ fn check(
             &ValidationContext::new().with_functions(functions.keys().cloned()),
         ));
     }
-    let lookup = |kind, name: &str| {
-        types
-            .and_then(|t| t.get(&format!("{}{}", sigil(kind), name.to_lowercase())))
-            .and_then(|code| ResultKind::from_raw(*code))
-    };
     let result_kind = script_result_type(&ast, &lookup, &mut HashMap::new());
     let error = diagnostics
         .iter()
