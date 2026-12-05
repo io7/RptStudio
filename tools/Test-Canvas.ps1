@@ -136,6 +136,13 @@ public static class RptCanvasMouse {
             $frame.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
         }
         $null = FormatControl 'RptStudioFormatEditor'
+        $grow = (FormatControl 'RptStudioFormatValue_CanGrow').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+        $lineLimitControl = FormatControl 'RptStudioFormatValue_MaxLines'
+        if ($grow.Current.ToggleState -eq 'On') { $grow.Toggle() }
+        Wait-For { !$lineLimitControl.Current.IsEnabled } 'disabled line limit for fixed text' | Out-Null
+        $grow.Toggle()
+        Wait-For { $lineLimitControl.Current.IsEnabled } 'enabled line limit for growing text' | Out-Null
+        $lineLimitControl.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('2')
         InvokeFormat 'RptStudioFormatCondition_Suppress'
         (FormatControl 'RptStudioPropertyFormulaText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('False')
         InvokeFormat 'RptStudioPropertyFormulaOK'
@@ -154,7 +161,14 @@ public static class RptCanvasMouse {
         if ($changed.SuppressFormula -cne 'False' -or ($changed.FormatRules | Where-Object Property -eq 'FontSize').Formula -cne '18') {
             throw 'The native format dialog did not persist both conditions.'
         }
-        Write-Host 'Installed Visual Studio saved both modal property formulas to the selected object.'
+        (Editor-Control ('RptStudioCanvas' + $changed.Id)).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $savedLimit = FormatControl 'RptStudioFormatValue_MaxLines'
+        if (!$savedLimit.Current.IsEnabled -or $savedLimit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -cne '2') {
+            throw 'The saved text did not reopen with its two-line limit enabled.'
+        }
+        InvokeFormat 'RptStudioFormatCancel'
+        Wait-For { -not (FindFormatControl 'RptStudioFormatEditor') } 'return from the saved text format' | Out-Null
+        Write-Host 'Installed Visual Studio saved both modal property formulas and reopened the two-line limit.'
     }
     Close-Report $path
     Open-Report $path -Designer
