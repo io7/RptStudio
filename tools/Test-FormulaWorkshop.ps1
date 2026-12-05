@@ -48,6 +48,7 @@ function Test-FormulaWorkshop([string]$template) {
     Invoke-EditorButton 'RptStudioFormulaWorkshop'
     Set-EditorValue 'RptStudioScriptName' 'WorkshopCredit'
     Select-WorkshopItem 'RptStudioScriptSyntax' 'Basic'
+    Select-WorkshopItem 'RptStudioScriptNulls' 'Default Values for Nulls'
     Set-EditorValue 'RptStudioScriptText' 'Formula = ('
     Invoke-EditorButton 'RptStudioScriptCheck'
     Wait-For { (Editor-Control 'RptStudioScriptStatus').Current.Name -match 'Line 1' } 'invalid draft diagnostic' | Out-Null
@@ -56,7 +57,7 @@ function Test-FormulaWorkshop([string]$template) {
     Select-FormulaPlaceholder $sourceBox
     Insert-FormulaComponent (Editor-Control 'RptStudioFormulaFunctions') 'Custom functions' 'ReviewLabel' (Editor-Control 'RptStudioFormulaInsert')
     Wait-For { $sourceBox.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'Formula = ReviewLabel()' } 'custom function inserted at the selection' | Out-Null
-    Set-EditorValue 'RptStudioScriptText' 'Formula = ReviewLabel("approved")'
+    Set-EditorValue 'RptStudioScriptText' 'Formula = ReviewLabel("approved") & Left({customer.name},0)'
     Invoke-EditorButton 'RptStudioScriptApply'
     Editor-Control 'RptStudioFormulaWorkshop' | Out-Null
     $ide.ExecuteCommand('Edit.Undo')
@@ -64,7 +65,7 @@ function Test-FormulaWorkshop([string]$template) {
     $ide.ExecuteCommand('Edit.Redo')
     Wait-For { !$ide.ActiveDocument.Saved } 'redo formula creation' | Out-Null
     $ide.ExecuteCommand('File.SaveSelectedItems')
-    Wait-For { (Read-Report $file).Scripts | Where-Object { $_.Name -ceq 'WorkshopCredit' -and $_.Syntax -ceq 'Basic' } } 'saved Basic formula' | Out-Null
+    Wait-For { (Read-Report $file).Scripts | Where-Object { $_.Name -ceq 'WorkshopCredit' -and $_.Syntax -ceq 'Basic' -and $_.DefaultValuesForNulls } } 'saved Basic formula' | Out-Null
     Close-Report $file
     Open-Report $file -Designer
     Invoke-EditorButton 'RptStudioFormulaWorkshop'
@@ -82,7 +83,7 @@ function Test-FormulaWorkshop([string]$template) {
     Invoke-EditorButton 'RptStudioPrintPreview'
     Wait-For { (Editor-Control 'RptStudioPrintPosition').Current.Name -match '^Page 1 of' } 'workshop print preview' | Out-Null
     (Editor-Control 'RptStudioPrintData').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-    Set-EditorValue 'RptStudioPrintInput' '{"rows":[{"customer.name":"Example","customer.tier":"Strategic","customer.credit_limit":90000}]}'
+    Set-EditorValue 'RptStudioPrintInput' '{"rows":[{"customer.name":null,"customer.tier":"Strategic","customer.credit_limit":90000}]}'
     Invoke-EditorButton 'RptStudioPrintApply'
     (Editor-Control 'RptStudioPrintTextSection').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
     Wait-For { (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value.Contains('Workshop approved 2024-02-29') } 'printed Basic script through its Crystal caller' | Out-Null

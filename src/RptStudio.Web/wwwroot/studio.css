@@ -151,7 +151,8 @@ dialog th, dialog td { border: 1px solid #bbc6d6; padding: .3rem .65rem; }
 #script-form select, #script-form input, #script-form textarea { width: 100%; color: var(--vscode-input-foreground, var(--ink));
   background: var(--vscode-input-background,white); border: 1px solid var(--vscode-input-border,var(--border)); border-radius: 3px; padding: .35rem; }
 #script-text { height: clamp(6rem, 23vh, 12rem); min-height: 5rem; max-height: 52vh; resize: vertical; font: .94rem/1.4 var(--vscode-editor-font-family, Consolas, monospace); }
-.script-settings { display: grid; grid-template-columns: minmax(8rem, 1.5fr) minmax(7rem, 1fr) auto auto; gap: .5rem .7rem; }
+.script-settings { display: grid; grid-template-columns: minmax(7rem, 1.4fr) minmax(6rem, 1fr) auto auto minmax(10rem, 1fr); gap: .5rem .7rem; }
+#script-form .script-nulls[hidden] { display: none; }
 #script-form footer { border-top: 1px solid var(--vscode-widget-border, var(--border)); }
 .script-actions { display: flex; flex-wrap: wrap; gap: .5rem; justify-content: end; }
 #script-check { margin-right: auto; }
@@ -161,7 +162,10 @@ dialog th, dialog td { border: 1px solid #bbc6d6; padding: .3rem .65rem; }
   border: 1px solid var(--vscode-button-border, var(--vscode-widget-border, var(--border))); }
 #script-dialog .primary { background: var(--vscode-button-background, var(--accent)); color: var(--vscode-button-foreground, #fff); }
 #script-dialog :focus-visible { outline: 2px solid var(--vscode-focusBorder, #375da8); outline-offset: 1px; }
-@media (max-width: 680px) { .script-settings { grid-template-columns: 1fr 1fr; } }
+@media (max-width: 680px) {
+  .script-settings { grid-template-columns: 1fr 1fr; }
+  .script-nulls { grid-column: 1 / -1; }
+}
 
 .format-dialog {
   --dialog-bg: var(--vscode-editorWidget-background, #fff);

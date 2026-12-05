@@ -59,6 +59,7 @@
           <label>Name <input id="script-name" maxlength="127" required></label>
           <label>Syntax <select aria-label="Syntax" id="script-syntax"><option>Crystal</option><option>Basic</option></select></label>
           <label>Result type <select aria-label="Result type" id="script-type"><option>Auto</option><option>Number</option><option>Currency</option><option>Boolean</option><option>Date</option><option>Time</option><option>DateTime</option><option>String</option></select></label>
+          <label class="script-nulls">Null treatment <select id="script-nulls" aria-label="Null treatment"><option value="exception">Exceptions for Nulls</option><option value="default">Default Values for Nulls</option></select></label>
         </div>
         <div id="script-components"></div>
         <label>Formula <textarea id="script-text" spellcheck="false" maxlength="65534" rows="7"></textarea></label>

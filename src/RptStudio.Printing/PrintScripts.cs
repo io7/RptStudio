@@ -41,26 +41,27 @@ internal static partial class PrintScripts
                     field.DateOnly = script.ResultType == "Date";
                 }
             }
-            bool NeedsRecordInterpreter(FormulaEngine.Check check)
+            bool NeedsRecordInterpreter(FormulaEngine.Check check, bool convertNulls = false)
             {
                 if (PrintVariables.UsesRecord(check) || definition == report && PrintVariables.UsesPage(check)) return false;
                 if (PrintVariables.UsesSelectionText(check) && definition != report && check.References.Any(r => r.Name.StartsWith('?'))) return false;
                 if (PrintVariables.UsesSelectionText(check) || check.Identifiers.Any(t => t is "for" or "while" or "do") || check.Calls.Any(scope.Functions.ContainsKey)) return true;
                 // Linked parameters, summaries and page state acquire their values later.
                 return check.Variables.Count == 0 &&
-                    check.Calls.Any(t => t is "date" or "time" or "datetime" or "cdate" or "ctime" or "cdatetime" or "datevalue" or "timevalue" or "datetimevalue") &&
+                    (convertNulls || check.Calls.Any(t => t is "date" or "time" or "datetime" or "cdate" or "ctime" or "cdatetime" or "datevalue" or "timevalue" or "datetimevalue")) &&
                     !check.Identifiers.Any(t => t is "whileprintingrecords" or "pagenumber" or "totalpagecount" or "pagenofm") &&
                     !check.References.Any(r => r.Summary != null || r.Name.StartsWith('#') || definition != report && r.Name.StartsWith('?'));
             }
             string selection = definition.RecordSelectionFormula ?? "";
-            if (scope.Functions.Count != 0 || fields.Select(f => f.FormulaText).Append(selection).Any(text => InterpreterToken().Matches(text).Any(m => m.Groups[1].Success)))
+            bool ConvertsNulls(FormulaField field) => !definition.ConvertDatabaseNulls && scope.Formulas[field.Name].DefaultValuesForNulls;
+            if (scope.Functions.Count != 0 || fields.Any(ConvertsNulls) || fields.Select(f => f.FormulaText).Append(selection).Any(text => InterpreterToken().Matches(text).Any(m => m.Groups[1].Success)))
             {
                 var checks = FormulaEngine.CheckFormulas(fields.Select(f => scope.Formulas[f.Name]).ToArray(), functions: scope.Functions);
                 var callers = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
                 var interpret = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 for (int i = 0; i < fields.Length; i++)
                 {
-                    if (checks[i].Variables.Count == 0 && NeedsRecordInterpreter(checks[i]))
+                    if (checks[i].Variables.Count == 0 && NeedsRecordInterpreter(checks[i], ConvertsNulls(fields[i])))
                         interpret.Add(fields[i].Name);
                     foreach (var reference in checks[i].References.Where(r => r.Name.StartsWith('@')))
                     {
@@ -115,7 +116,7 @@ internal static partial class PrintScripts
         if (fields.Length == 0) return;
         var row = JsonSerializer.SerializeToElement(parameters.ToDictionary(p => "?" + p.Key.TrimStart('?'), p => p.Value));
         var rules = fields.Select(f => new FormulaEngine.Rule(f.Name, layout.Formulas[f.Name])).ToList();
-        var answers = FormulaEngine.EvaluateRows([row], layout.Formulas, rules, date, false, functions: layout.Functions, selections: layout.Selections)[0];
+        var answers = FormulaEngine.EvaluateRows([row], layout.Formulas, rules, date, false, functions: layout.Functions, selections: layout.Selections, inputs: layout.Inputs)[0];
         foreach (var field in fields)
         {
             var answer = answers[field.Name];

@@ -628,12 +628,14 @@ internal sealed class TemplateScript
     [DataMember] public string Syntax { get; set; } = "Crystal";
     [DataMember] public string ResultType { get; set; } = "Auto";
     [DataMember] public string Kind { get; set; } = "Formula field";
+    [DataMember(EmitDefaultValue = false)] public bool? DefaultValuesForNulls { get; set; }
     [DataMember] public string Text { get; set; } = "";
 }
 
 [DataContract]
 internal sealed class TemplateScriptInfo
 {
+    [DataMember] public bool? DefaultValuesForNulls { get; set; }
     [DataMember] public int Ordinal { get; set; }
     [DataMember] public string Name { get; set; } = "";
     [DataMember] public string Kind { get; set; } = "";

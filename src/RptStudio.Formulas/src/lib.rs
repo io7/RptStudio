@@ -1,7 +1,7 @@
 mod functions;
 mod record_layout;
 
-use rpt_formula::eval::{EvalContext, eval};
+use rpt_formula::eval::{Date, EvalContext, NullTreatment, Time, eval_with};
 use rpt_formula::refs::{is_aggregation_function, references_with_syntax};
 use rpt_formula::{
     Node, NodeKind, RefKind, ResultKind, Severity, Syntax, TokenKind, ValidationContext, Value,
@@ -19,6 +19,8 @@ struct Formula {
     function_name: Option<String>,
     #[serde(default)]
     basic: bool,
+    #[serde(default, rename = "defaultValuesForNulls")]
+    default_values_for_nulls: bool,
     #[serde(skip)]
     parsed: OnceCell<Result<Node, String>>,
 }
@@ -92,7 +94,17 @@ struct PrintEvent {
 }
 
 #[derive(Deserialize)]
+struct FormulaNulls {
+    fields: HashMap<String, u8>,
+    #[serde(rename = "convertDatabase")]
+    convert_database: bool,
+}
+
+#[derive(Deserialize)]
 struct Request {
+    nulls: Option<FormulaNulls>,
+    #[serde(default, rename = "printNulls")]
+    print_nulls: Vec<Option<FormulaNulls>>,
     #[serde(default, rename = "printScripts")]
     print_scripts: Vec<PrintScript>,
     #[serde(default, rename = "printFunctions")]
@@ -128,6 +140,7 @@ struct Row<'a> {
     record: Option<&'a PrintPosition>,
     has_group_order: bool,
     selections: Option<&'a SelectionText>,
+    nulls: Option<&'a FormulaNulls>,
     shared: Option<&'a RefCell<HashMap<String, Value>>>,
     globals: Option<&'a RefCell<HashMap<String, Value>>>,
     values: HashMap<(RefKind, String), Value>,
@@ -171,6 +184,25 @@ impl EvalContext for Row<'_> {
             return true;
         }
         false
+    }
+
+    fn null_default(&self, kind: RefKind, name: &str) -> Option<Value> {
+        if !matches!(kind, RefKind::Field | RefKind::SqlExpr) {
+            return None;
+        }
+        match self.nulls?.fields.get(&name.to_lowercase())? {
+            1 => Some(Value::Number(0.0)),
+            2 => Some(Value::Currency(0.0)),
+            3 => Some(Value::Bool(false)),
+            4 => Some(Value::Date(Date::from_ole_days(0))),
+            5 => Some(Value::Time(Time::from_seconds(0))),
+            6 => Some(Value::DateTime(
+                Date::from_ole_days(0),
+                Time::from_seconds(0),
+            )),
+            7 => Some(Value::Str(String::new())),
+            _ => None,
+        }
     }
 
     fn resolve(&self, kind: RefKind, name: &str) -> Option<Value> {
@@ -371,7 +403,13 @@ fn evaluate(formula: &Formula, row: &Row) -> Result<Value, String> {
         })
         .as_ref()
         .map_err(Clone::clone)?;
-    eval(ast, row).map_err(|e| e.to_string())
+    let nulls = if formula.default_values_for_nulls || row.nulls.is_some_and(|n| n.convert_database)
+    {
+        NullTreatment::DefaultValue
+    } else {
+        NullTreatment::Exception
+    };
+    eval_with(ast, row, nulls).map_err(|e| e.to_string())
 }
 
 fn value(input: &Json) -> Result<Value, String> {
@@ -762,6 +800,10 @@ fn preview(input: &[u8]) -> Result<Json, String> {
                 record: event.record.as_ref(),
                 has_group_order: event.record.is_some(),
                 selections: request.print_selections.get(script.scope),
+                nulls: request
+                    .print_nulls
+                    .get(script.scope)
+                    .and_then(Option::as_ref),
                 values,
                 shared: Some(&shared),
                 globals: Some(
@@ -816,6 +858,7 @@ fn preview(input: &[u8]) -> Result<Json, String> {
                 .map(|positions| &positions[index]),
             has_group_order: request.group_selection,
             selections: request.selections.as_ref(),
+            nulls: request.nulls.as_ref(),
             values: row_values(record)?,
             shared: None,
             globals: None,

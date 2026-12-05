@@ -243,6 +243,7 @@ function webPropertiesMenu(event,obj) {
 function openWorkshop() {
   const dialog = byId("script-dialog"), list = byId("script-list"), form = byId("script-form");
   const name = byId("script-name"), syntax = byId("script-syntax"), type = byId("script-type"), source = byId("script-text");
+  const nulls = byId("script-nulls");
   const status = byId("script-status"), scope = byId("scope").value, revision = docs.get("").revision;
   const scripts = new Map((layout.scripts ?? []).map(s => [String(s.ordinal), s]));
   const drafts = new Map();
@@ -259,7 +260,9 @@ function openWorkshop() {
     list.add(new Option(title, id));
   }
   function values() {
-    return {name:name.value, syntax:syntax.value, resultType:type.value, text:source.value};
+    const script = {name:name.value, syntax:syntax.value, resultType:type.value, text:source.value};
+    if (!nulls.disabled) script.defaultValuesForNulls = nulls.value === "default";
+    return script;
   }
   function refreshComponents() {
     const script = scripts.get(active);
@@ -275,6 +278,9 @@ function openWorkshop() {
     syntax.disabled = script?.kind.endsWith("selection") ?? false;
     type.value = draft?.resultType ?? "Auto";
     type.disabled = active === "function" || !!script && script.kind !== "Formula field";
+    nulls.disabled = active !== "new" && typeof script?.defaultValuesForNulls !== "boolean";
+    nulls.closest("label").hidden = nulls.disabled;
+    nulls.value = draft?.defaultValuesForNulls ? "default" : "exception";
     source.value = draft?.text ?? (active === "function" ? "Function (NumberVar value)\nvalue" : "");
     status.textContent = "";
     refreshComponents();

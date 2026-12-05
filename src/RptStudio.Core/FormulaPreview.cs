@@ -8,6 +8,8 @@ public sealed record ReportFormula(string Text, bool Basic = false)
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? FunctionName { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool DefaultValuesForNulls { get; init; }
 }
 public sealed record PreviewObject(bool Hidden, string? Text, string? Color = null, string? Background = null, bool? Bold = null, bool? Italic = null,
     IReadOnlyDictionary<string,string>? Styles = null);
@@ -70,9 +72,12 @@ internal static class FormulaEngine
 
     internal static Dictionary<string, Answer>[] EvaluateRows(JsonElement[] rows, IReadOnlyDictionary<string, ReportFormula> definitions,
         List<Rule> rules, DateOnly reportDate, bool preferInputs, IReadOnlyList<string>? parameters = null, IReadOnlyDictionary<string, ReportFormula>? functions = null,
-        bool groupSelection = false, PrintPosition[]? recordPositions = null, ReportLayout.SelectionText? selections = null)
+        bool groupSelection = false, PrintPosition[]? recordPositions = null, ReportLayout.SelectionText? selections = null, FormulaInputs? inputs = null)
     {
-        byte[] request = JsonSerializer.SerializeToUtf8Bytes(new { rows, definitions, rules, reportDate, preferInputs, groupSelection, recordPositions, selections,
+        var nulls = inputs?.Nulls;
+        if (nulls?.ConvertDatabase != true && !rules.Any(r => r.Formula.DefaultValuesForNulls) && !definitions.Values.Any(f => f.DefaultValuesForNulls))
+            nulls = null;
+        byte[] request = JsonSerializer.SerializeToUtf8Bytes(new { rows, definitions, rules, reportDate, preferInputs, groupSelection, recordPositions, selections, nulls,
             parameters = parameters ?? [], functions = functions ?? new Dictionary<string, ReportFormula>() }, JsonSerializerOptions.Web);
         if (request.Length > 4 * 1024 * 1024) throw new ArgumentException("The preview formulas and row exceed 4 MiB.");
         return Call(request, response => response.GetProperty("results").Deserialize<Dictionary<string, Answer>[]>(JsonSerializerOptions.Web)!);
@@ -93,8 +98,10 @@ internal static class FormulaEngine
     internal static JsonElement[] EvaluatePrintEvents(IReadOnlyList<PrintScript> printScripts,
         IReadOnlyList<ReportLayout> scopes, List<PrintEvent> events, DateOnly reportDate)
     {
+        var defaultScopes = printScripts.Where(s => s.Formula.DefaultValuesForNulls).Select(s => s.Scope).ToHashSet();
+        var printNulls = scopes.Select((s, i) => s.Inputs?.Nulls is { } n && (n.ConvertDatabase || defaultScopes.Contains(i)) ? n : null);
         byte[] request = JsonSerializer.SerializeToUtf8Bytes(new { rows = Array.Empty<object>(), definitions = new Dictionary<string, ReportFormula>(),
-            rules = Array.Empty<Rule>(), reportDate, preferInputs = true, printScripts, printFunctions = scopes.Select(s => s.Functions), printSelections = scopes.Select(s => s.Selections), events }, JsonSerializerOptions.Web);
+            rules = Array.Empty<Rule>(), reportDate, preferInputs = true, printScripts, printNulls, printFunctions = scopes.Select(s => s.Functions), printSelections = scopes.Select(s => s.Selections), events }, JsonSerializerOptions.Web);
         if (request.Length > 4 * 1024 * 1024) throw new ArgumentException("The print formulas and their inputs exceed 4 MiB. Choose fewer preview rows.");
         var values = Call(request, response => response.GetProperty("results").Deserialize<JsonElement[]>()!);
         if (values.Length != events.Count) throw new InvalidDataException("The formula engine returned an incomplete set of print values.");
@@ -195,7 +202,7 @@ internal static class FormulaEngine
             }
         }
         var results = rules.Count == 0 ? [] : EvaluateRows([layout.Inputs?.Bind(row) ?? row], layout.Formulas, rules, clock, false,
-            layout.Parameters.Select(p => p.Name).ToArray(), layout.Functions, selections: layout.Selections)[0];
+            layout.Parameters.Select(p => p.Name).ToArray(), layout.Functions, selections: layout.Selections, inputs: layout.Inputs)[0];
         bool Hidden(string id, string name, bool fallback)
         {
             if (!results.TryGetValue(id, out var answer)) return fallback;

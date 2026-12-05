@@ -20,6 +20,7 @@ async function testScripts(session, workspace) {
   await workshop();
   const functions = view.getByRole('dialog', {name:'Formula Workshop'});
   await functions.getByLabel('Script', {exact:true}).selectOption('function');
+  assert.equal(await functions.getByLabel('Null treatment', {exact:true}).isVisible(), false);
   assert.equal(await (await componentTree(functions,'Report Fields')).getByRole('treeitem').count(), 0);
   await functions.getByLabel('Name', {exact:true}).fill('ReviewLabel');
   await functions.getByLabel('Formula', {exact:true}).fill('Function (StringVar value)\n"Workshop " & value');
@@ -30,6 +31,9 @@ async function testScripts(session, workspace) {
   let dialog = view.getByRole('dialog', {name:'Formula Workshop'});
   await dialog.getByLabel('Name', {exact:true}).fill('WorkshopCredit');
   await dialog.getByLabel('Syntax', {exact:true}).selectOption('Basic');
+  const nulls = dialog.getByLabel('Null treatment', {exact:true});
+  assert.equal(await nulls.inputValue(), 'exception');
+  await nulls.selectOption('default');
   let source = dialog.getByLabel('Formula', {exact:true});
   await source.fill('Formula = (');
   await dialog.getByRole('button', {name:'Check formula'}).press('Enter');
@@ -42,6 +46,8 @@ async function testScripts(session, workspace) {
   assert.equal(await source.inputValue(), 'Formula = ReviewLabel()');
   await page.keyboard.insertText('"approved"');
   assert.equal(await source.inputValue(), 'Formula = ReviewLabel("approved")');
+  await source.press('End');
+  await page.keyboard.insertText(' & Left({customer.name},0)');
   await dialog.getByRole('button', {name:'Check formula'}).press('Enter');
   await until(async () => (await dialog.locator('output').textContent()) === 'Formula checked.', 'Valid script was not checked');
   await dialog.getByRole('button', {name:'Apply to report'}).press('Enter');
@@ -57,6 +63,8 @@ async function testScripts(session, workspace) {
   await workshop();
   dialog = view.getByRole('dialog', {name:'Formula Workshop'});
   source = dialog.getByLabel('Formula', {exact:true});
+  await dialog.getByLabel('Script', {exact:true}).selectOption({label:'@WorkshopCredit'});
+  assert.equal(await dialog.getByLabel('Null treatment', {exact:true}).inputValue(), 'default');
   await dialog.getByLabel('Script', {exact:true}).selectOption({label:'@BasicHello'});
   await dialog.getByLabel('Syntax', {exact:true}).selectOption('Crystal');
   await source.fill('');
@@ -77,14 +85,16 @@ async function testScripts(session, workspace) {
   const bytes = await fs.readFile(file);
   const layout = await run('inspect', bytes);
   assert.equal(layout.scripts.find(s => s.name === 'ReviewLabel').kind,'Custom function');
-  assert.equal(layout.scripts.find(s => s.name === 'WorkshopCredit').syntax,'Basic');
+  const credit = layout.scripts.find(s => s.name === 'WorkshopCredit');
+  assert.equal(credit.syntax,'Basic');
+  assert.equal(credit.defaultValuesForNulls,true);
   assert.equal(layout.scripts.find(s => s.name === 'BasicHello').syntax,'Crystal');
   view = await openFile(file);
   await view.getByRole('button',{name:'Print preview',exact:true}).click();
   const print = view.getByRole('dialog',{name:'Print preview'});
   await until(async () => /^Page 1 of/.test(await print.locator('.print-position').textContent()), 'Initial script print preview did not finish');
   await print.getByText('Preview data',{exact:true}).click();
-  await print.getByLabel('JSON preview data').fill(JSON.stringify({rows:[{'customer.name':'Example','customer.tier':'Strategic','customer.credit_limit':90000}]}));
+  await print.getByLabel('JSON preview data').fill(JSON.stringify({rows:[{'customer.name':null,'customer.tier':'Strategic','customer.credit_limit':90000}]}));
   await print.getByRole('button',{name:'Apply data'}).click();
   await until(async () => (await print.locator('pre').textContent()).includes('Workshop approved 2024-02-29'), 'Expected saved formula on the printed page');
   await print.getByRole('button',{name:'Return to design'}).click();

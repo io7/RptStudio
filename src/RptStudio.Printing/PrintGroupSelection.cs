@@ -104,7 +104,7 @@ internal static class PrintGroupSelection
         var predicate = new ReportFormula(rewritten);
         var definitions = report.Fields.OfType<FormulaField>()
             .GroupBy(f => f.Name, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(g => g.Key, g => new ReportFormula(g.First().FormulaText, g.First().Syntax == FormulaSyntax.Basic), StringComparer.OrdinalIgnoreCase);
+            .ToDictionary(g => g.Key, g => new ReportFormula(g.First().FormulaText, g.First().Syntax == FormulaSyntax.Basic) { DefaultValuesForNulls = g.First().DefaultValuesForNulls }, StringComparer.OrdinalIgnoreCase);
         SelectionProbe.GroupRow?[]? groupNumbers = null;
         if (GroupInputs(predicate, definitions, functions) is { } groupInputs)
         {
@@ -219,7 +219,7 @@ internal static class PrintGroupSelection
         var results = new List<IReadOnlyDictionary<string, FormulaEngine.Answer>>(evalRows.Count);
         foreach (var batch in evalRows.Chunk(64))
             results.AddRange(FormulaEngine.EvaluateRows(batch, definitions, rules, reportDate, preferInputs: false, parameters: declaredParameters, functions: functions,
-                groupSelection: groupNumbers != null, selections: layout?.Selections ?? new(report.RecordSelectionFormula ?? "", formula)));
+                groupSelection: groupNumbers != null, selections: layout?.Selections ?? new(report.RecordSelectionFormula ?? "", formula), inputs: layout?.Inputs));
 
         var keptPartitions = new HashSet<string>(StringComparer.Ordinal);
         for (int i = 0; i < partitionKeys.Count; i++)

@@ -14,6 +14,7 @@ internal sealed class ReportDefinitionPart
     public required List<NativeOlapGrid> OlapGrids { get; init; }
     public required Dictionary<int, NativeSection> WritableSections { get; init; }
     public required NativeDatabaseFields DatabaseFields { get; init; }
+    public required IReadOnlyDictionary<string, int> DatabaseTypes { get; init; }
     public NativeReportFields ReportFields { get; set; } = new();
     public NativeGroupInsertion? GroupInsertion { get; set; }
     public NativeGroupSummary? SummaryPool { get; set; }
@@ -55,11 +56,13 @@ internal sealed class ReportDefinitionPart
         var olap = NativeOlapGrid.Read(payload, chunks);
         var controls = ControlRecord.Read(payload, chunks, scope, olap);
         var schema = SavedDatabaseSchema.Read(source, maxInput, ref schemaBudget);
+        var databaseFields = NativeDatabaseFields.Read(payload, chunks, controls, schema);
         var formulas = NativeFormula.Read(payload, chunks);
         var uses = NativeConditions.CountUses(chunks);
         var sectionFormats = NativeConditions.SectionFormats(chunks);
         var part = new ReportDefinitionPart { Scope = scope, Envelope = encoded, Payload = payload,
-            Records = chunks, Controls = controls, OlapGrids = olap, DatabaseFields = NativeDatabaseFields.Read(payload, chunks, controls, schema), WritableSections = NativeSection.Read(payload, chunks),
+            Records = chunks, Controls = controls, OlapGrids = olap, DatabaseFields = databaseFields,
+            DatabaseTypes = FormulaNulls.DatabaseTypes(schema, databaseFields), WritableSections = NativeSection.Read(payload, chunks),
             CustomFunctions = NativeFormula.Read(payload, chunks, 335), Formulas = formulas, Conditions = NativeConditions.ReadSuppression(chunks, controls, formulas, uses),
             ObjectFormatRules = NativeConditions.ReadObjectFormatRules(chunks, controls, formulas, uses),
             SectionFormats = sectionFormats, SectionFormatRules = NativeConditions.ReadSectionFormatRules(sectionFormats, scope, formulas, uses) };

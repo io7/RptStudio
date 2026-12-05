@@ -298,7 +298,7 @@ internal static class PrintConditionalFormats
             var raw = JsonSerializer.SerializeToElement(parameters.ToDictionary(p => "?" + p.Key, p => p.Value));
             var values = layout.Inputs?.Bind(raw) ?? raw;
             var answers = FormulaEngine.EvaluateRows([values], layout.Formulas, rules, reportDate, false,
-                layout.Parameters.Select(p => p.Name).ToArray(), layout.Functions, selections: layout.Selections)[0];
+                layout.Parameters.Select(p => p.Name).ToArray(), layout.Functions, selections: layout.Selections, inputs: layout.Inputs)[0];
             foreach (var (obj, rule, key) in objectTargets)
             {
                 if (!answers.TryGetValue(key, out var answer) || answer.Default || answer.Error != null) continue;
@@ -436,7 +436,7 @@ internal static class PrintConditionalFormats
                     return layout.Inputs?.Bind(raw) ?? raw;
                 }).ToArray();
 
-                var evaluated = FormulaEngine.EvaluateRows(inputs, layout.Formulas, rules, reportDate, false, declaredParameters, layout.Functions, selections: layout.Selections);
+                var evaluated = FormulaEngine.EvaluateRows(inputs, layout.Formulas, rules, reportDate, false, declaredParameters, layout.Functions, selections: layout.Selections, inputs: layout.Inputs);
                 for (int r = 0; r < batch.Length; r++)
                 {
                     var row = batch[r];

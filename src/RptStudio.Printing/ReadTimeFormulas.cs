@@ -211,6 +211,6 @@ internal sealed class ReadTimeFormulas
             }
             originals[row] = JsonSerializer.SerializeToElement(source);
         }
-        return layout with { Formulas = rewritten, Inputs = new(report) };
+        return layout with { Formulas = rewritten, Inputs = new(report, layout.Inputs?.Nulls) };
     }
 }

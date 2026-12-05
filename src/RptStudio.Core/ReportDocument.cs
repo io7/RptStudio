@@ -240,8 +240,7 @@ public sealed partial class ReportDocument
     {
         ArgumentNullException.ThrowIfNull(change);
         var (part, _) = WritableScope(change.Scope);
-        ReportScripts.Prepare(part, change);
-        return "Formula checked.";
+        return ReportScripts.Prepare(part, change).ChangesOnlyNullTreatment ? "Null treatment checked." : "Formula checked.";
     }
 
     public byte[] SetDatabasePictureField(DatabasePictureBinding change)

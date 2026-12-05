@@ -89,7 +89,7 @@ internal sealed class PrintGroupSectionFormats(ReportLayout layout)
                 var rows = batch.Select(pos => JsonSerializer.SerializeToElement(inputs[pos])).ToArray();
                 var positions = batch.Select(pos => new FormulaEngine.PrintPosition(pos + 1, order.Length)).ToArray();
                 var answers = FormulaEngine.EvaluateRows(rows, layout.Formulas, rules, date, false, declared, layout.Functions,
-                    groupSelection: true, recordPositions: positions, selections: layout.Selections);
+                    groupSelection: true, recordPositions: positions, selections: layout.Selections, inputs: layout.Inputs);
                 for (int i = 0; i < batch.Length; ++i) yield return (batch[i], answers[i]);
             }
         }

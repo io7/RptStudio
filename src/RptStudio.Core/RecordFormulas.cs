@@ -5,6 +5,26 @@ using Majorsilence.Crystal.Model.Fields;
 
 namespace RptStudio.Core;
 
+internal sealed record FormulaNulls(IReadOnlyDictionary<string, int> Fields, bool ConvertDatabase)
+{
+    internal static IReadOnlyDictionary<string, int> DatabaseTypes(List<SchemaColumn> schema, NativeDatabaseFields database)
+    {
+        var types = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var group in schema.GroupBy(c => c.Source, StringComparer.OrdinalIgnoreCase))
+        {
+            var codes = group.Select(c => c.Type).Distinct().Take(2).ToArray();
+            if (codes is [>= 0 and <= 255]) types[group.Key] = Kind((byte)codes[0]);
+        }
+        foreach (var field in database.Declared) types[field.Source] = Kind(field.NativeType!.Type);
+        var result = types.ToDictionary(p => p.Key.ToLowerInvariant(), p => p.Value);
+        foreach (var group in types.GroupBy(p => p.Key.Split('.')[^1], StringComparer.OrdinalIgnoreCase))
+            if (group.Take(2).Count() == 1) result.TryAdd(group.Key.ToLowerInvariant(), group.First().Value);
+        return result;
+
+        static int Kind(byte code) => code is 12 or 13 ? 7 : ReportScripts.ResultKind(code);
+    }
+}
+
 // A report's database schema determines which JSON strings are dates and which
 // unqualified names can be resolved to a single table.
 internal sealed class FormulaInputs
@@ -18,8 +38,10 @@ internal sealed class FormulaInputs
             (t.Alias.Length > 0 ? t.Alias : t.Name, c.Name, c.DataType)))
             .Concat(report.Fields.OfType<DatabaseField>().Select(f => (f.TableName, f.ColumnName, f.DataType)));
 
-    internal FormulaInputs(ReportDefinition report)
+    internal FormulaNulls? Nulls { get; }
+    internal FormulaInputs(ReportDefinition report, FormulaNulls? nulls = null)
     {
+        Nulls = nulls;
         var nativeDates = report.Fields.OfType<DatabaseField>().Where(f => f.DataType == "DateTime")
             .GroupBy(f => f.TableName.Length == 0 ? f.ColumnName : f.TableName + "." + f.ColumnName, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.All(f => f.DateOnly) ? "yyyy-MM-dd" : g.All(f => f.TimeOnly) ? "HH:mm:ss" : DateTimeFormat,
@@ -94,7 +116,7 @@ internal static class RecordFormulas
                 {
                     var bound = missing.Select(i => layout.Inputs?.Bind(batch[i]) ?? batch[i]).ToArray();
                     var parameters = layout.Parameters.Select(p => p.Name).ToArray();
-                    var results = FormulaEngine.EvaluateRows(bound, layout.Formulas, rules, reportDate, true, parameters, layout.Functions, selections: layout.Selections);
+                    var results = FormulaEngine.EvaluateRows(bound, layout.Formulas, rules, reportDate, true, parameters, layout.Functions, selections: layout.Selections, inputs: layout.Inputs);
                     for (int i = 0; i < missing.Count; i++)
                     {
                         int index = missing[i];

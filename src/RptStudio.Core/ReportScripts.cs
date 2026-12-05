@@ -4,12 +4,17 @@ using static RptStudio.Core.NativeControlWriter;
 
 namespace RptStudio.Core;
 
-public sealed record LayoutScript(int Ordinal, string Name, string Kind, string Syntax, string ResultType, string Text);
+public sealed record LayoutScript(int Ordinal, string Name, string Kind, string Syntax, string ResultType, string Text)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? DefaultValuesForNulls { get; init; }
+}
 public sealed record ScriptChange(string Scope, string Name, string Syntax, string ResultType, string Text)
 {
     // An ordinal distinguishes different controls' formatting formulas with the same native name.
     public int? Ordinal { get; init; }
     public string Kind { get; init; } = "Formula field";
+    public bool? DefaultValuesForNulls { get; init; }
 }
 
 internal static class ReportScripts
@@ -17,7 +22,10 @@ internal static class ReportScripts
     internal sealed record FormulaPool(int Count, int CountAt, int InsertAt, int FunctionCount, int FunctionsAt);
     internal sealed record Prepared(NativeFormula? Original, string Name, string Text, bool Basic,
         (byte Code, int Width, int Bytes) Type, IReadOnlyList<FormulaDependency> Dependencies,
-        IReadOnlyList<byte[]> Declarations, int LastDatabaseSlot, int? Parameters, IReadOnlyList<FormulaEngine.Variable> NewVariables);
+        IReadOnlyList<byte[]> Declarations, int LastDatabaseSlot, int? Parameters, IReadOnlyList<FormulaEngine.Variable> NewVariables)
+    {
+        internal bool ChangesOnlyNullTreatment { get; init; }
+    }
     private static readonly string[] Types = ["", "Number", "Currency", "Boolean", "Date", "Time", "DateTime", "String"];
 
     internal static FormulaPool? Pool(ReportDefinitionPart part)
@@ -41,7 +49,7 @@ internal static class ReportScripts
         return new(count, head.StreamOffset + 20, records[next].StreamOffset, functions, records[end].StreamOffset);
     }
 
-    private static int ResultKind(byte native) => native switch {
+    internal static int ResultKind(byte native) => native switch {
         <= 6 => 1, 7 => 2, 8 => 3, 9 => 4, 10 => 5, 15 => 6, 11 => 7, _ => 0 };
 
     private static string? Kind(NativeFormula formula) => formula.Purpose switch
@@ -56,7 +64,8 @@ internal static class ReportScripts
 
     internal static LayoutScript[] Describe(ReportDefinitionPart part) => part.Formulas.OfType<NativeFormula>()
         .Where(f => Kind(f) != null && ResultKind(f.ResultCode) != 0 && (f.Purpose != 6 || f.Text.Length > 0))
-        .Select(f => new LayoutScript(f.Ordinal, f.Name, Kind(f)!, f.Basic ? "Basic" : "Crystal", Types[ResultKind(f.ResultCode)], f.Text))
+        .Select(f => new LayoutScript(f.Ordinal, f.Name, Kind(f)!, f.Basic ? "Basic" : "Crystal", Types[ResultKind(f.ResultCode)], f.Text)
+            { DefaultValuesForNulls = f.Purpose == 0 ? f.DefaultValuesForNulls : null })
         .Concat(part.CustomFunctions.OfType<NativeFormula>().Where(f => f.Purpose == 11)
             .Select(f => new LayoutScript(f.Ordinal, f.Name, "Custom function", f.Basic ? "Basic" : "Crystal", "Auto", f.Text))).ToArray();
 
@@ -89,10 +98,21 @@ internal static class ReportScripts
         }
         bool basic = change.Syntax switch { "Crystal" => false, "Basic" => true, _ => throw new ArgumentException("Choose Crystal or Basic syntax.") };
         bool selection = original?.Purpose is 1 or 2 or 23;
+        if (change.DefaultValuesForNulls.HasValue && (function || formatProperty || original is { Purpose: not 0 } or { DefaultValuesForNulls: null }))
+            throw new ArgumentException("This script's null treatment cannot be changed.");
         if (basic && selection) throw new ArgumentException("Selection formulas use Crystal syntax.");
         string source = NativeFormula.NormalizeLineBreaks(change.Text);
         if (!FormulaString.Supported(source)) throw new ArgumentException($"Use valid Unicode formula text of up to {NativeFormula.MaxTextBytes} stored bytes without NUL.");
         if (!selection && string.IsNullOrWhiteSpace(source)) throw new ArgumentException("Enter a formula.");
+        int storedType = original == null ? 0 : ResultKind(original.ResultCode);
+        if (original is { Purpose: 0 } && change.DefaultValuesForNulls is bool defaults && defaults != original.DefaultValuesForNulls &&
+            basic == original.Basic && source == NativeFormula.NormalizeLineBreaks(original.Text) &&
+            storedType > 0 && change.ResultType == Types[storedType])
+        {
+            // A toolbar-only change must preserve native dependencies, including ones the editor cannot author.
+            return new(original, name, original.Text, basic, Storage(storedType), original.Dependencies, [], -1, null, [])
+                { ChangesOnlyNullTreatment = true };
+        }
         var types = new Dictionary<string, int>();
         foreach (var field in part.DatabaseFields.Declared) types[field.Source.ToLowerInvariant()] = ResultKind(field.NativeType!.Type);
         foreach (var field in part.Formulas.OfType<NativeFormula>().Where(f => f.Purpose == 0))
@@ -183,7 +203,7 @@ internal static class ReportScripts
             bool replaceType = ResultKind(original.ResultCode) != ResultKind(type.Code) || type.Code == 11 && original.Text != plan.Text;
             byte[]? trailer = plan.Parameters is int n ? NativeFunction.Options(original, n) : null;
             original.Write(output, part.Payload, plan.Text, plan.Dependencies, plan.Basic,
-                replaceType && plan.Parameters == null ? type : null, trailer);
+                replaceType && plan.Parameters == null ? type : null, trailer, change.DefaultValuesForNulls);
             output.Write(part.Payload.AsSpan(original.End));
         }
         else
@@ -200,7 +220,7 @@ internal static class ReportScripts
             var value = function ? Frame(113, [..String(plan.Name), 0x80, 0xff, ..UInt16(0), ..String(""), ..Int32(0)]) :
                 Frame(113, [..String(plan.Name), code, ..UInt16(width), ..String(""), ..Int32(bytes)]);
             var formula = Frame(118, [..value, ..UInt16(plan.Dependencies.Count), ..plan.Dependencies.SelectMany(d => d.Entry),
-                ..FormulaString.Native(plan.Text), (byte)(function ? 11 : formatProperty ? 6 : 0), 0, ..new byte[14], (byte)(plan.Basic ? 1 : 0), 0, 0, 0]);
+                ..FormulaString.Native(plan.Text), (byte)(function ? 11 : formatProperty ? 6 : 0), 0, ..new byte[14], (byte)(plan.Basic ? 1 : 0), (byte)(change.DefaultValuesForNulls == true ? 1 : 0), 0, 0]);
             output.Write(function ? Frame(335, [..formula, ..NativeFunction.Options(null, plan.Parameters!.Value)]) : Frame(119, [..formula, ..Int32(0)]));
             output.Write(part.Payload.AsSpan(at));
         }

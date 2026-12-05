@@ -119,6 +119,8 @@ Double-click a field, function or operator to insert it at the cursor. You can a
 
 Open **Formula Workshop** in the report outline. Choose **New formula field** or **New custom function**, give it a name and choose **Crystal** or **Basic** syntax. **Check formula** checks the draft. **Apply to report** adds it to the current report or subreport. Save the report to keep it. To display a formula field, choose **Field** and place it in a section.
 
+For a formula field, **Null treatment** controls how it reads a database null. With **Exceptions for Nulls**, use `IsNull({customer.credit_limit})` to detect a missing amount. With **Default Values for Nulls**, the same amount reads as zero. When the report converts database nulls globally, every formula receives the converted value.
+
 For example, create a Crystal custom function named `ReviewLabel` using the following source.
 
 ```text
