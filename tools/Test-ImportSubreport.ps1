@@ -89,6 +89,22 @@ function Test-SubreportFormat([string]$template, [string]$placementName, [string
         $switch = (FormatControl ('RptStudioFormatValue_' + $key)).GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
         if ($switch.Current.ToggleState -ne [Windows.Automation.ToggleState]::On) { throw "The saved $key setting did not reopen." }
     }
+    $source = '"Dispatch " & ToText(3, 0)'
+    InvokeFormat 'RptStudioFormatCondition_OnDemandCaption'
+    (FormatControl 'RptStudioPropertyFormulaText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($source)
+    InvokeFormat 'RptStudioPropertyFormulaOK'
+    Wait-For { !(FindFormatControl 'RptStudioPropertyFormula') } 'accepted the on-demand caption' | Out-Null
+    InvokeFormat 'RptStudioFormatOK'
+    Wait-For { !(FindFormatControl 'RptStudioFormatEditor') -and !$ide.ActiveDocument.Saved } 'changed subreport caption' | Out-Null
+    $ide.ExecuteCommand('File.SaveSelectedItems')
+    Wait-For { $ide.ActiveDocument.Saved } 'saved caption formula' | Out-Null
+    Close-Report $file
+    Open-Report $file -Designer
+    Open-SubreportOptions
+    InvokeFormat 'RptStudioFormatCondition_OnDemandCaption'
+    $actual = (FormatControl 'RptStudioPropertyFormulaText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+    if ($actual -cne $source) { throw 'The saved caption formula did not reopen.' }
+    InvokeFormat 'RptStudioPropertyFormulaCancel'
     InvokeFormat 'RptStudioFormatCancel'
     Wait-For { !(FindFormatControl 'RptStudioFormatEditor') } 'closed subreport options' | Out-Null
     Invoke-EditorButton 'RptStudioPrintPreview'
@@ -102,10 +118,10 @@ function Test-SubreportFormat([string]$template, [string]$placementName, [string
         $value = (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
         # The caption can match the preceding preview while the new rows are still rendering.
         if ((Editor-Control 'RptStudioPrintSave').Current.IsEnabled -and
-            $value.Contains('Customer detail') -and !$value.Contains('Beech Sports')) { $value }
+            $value.Contains('Dispatch 3') -and !$value.Contains('Beech Sports')) { $value }
     } 'on-demand caption in the main report'
     Assert-ExportedPages ([IO.Path]::ChangeExtension($file, '.pdf')) @{1=$text}
     Invoke-EditorButton 'RptStudioPrintClose'
     Close-Report $file
-    Write-Host 'Visual Studio saved and reopened all three Subreport settings and exported the on-demand caption.'
+    Write-Host 'Visual Studio reopened the Subreport settings and exported the saved Crystal caption formula.'
 }

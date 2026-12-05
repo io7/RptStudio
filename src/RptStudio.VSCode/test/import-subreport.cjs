@@ -87,8 +87,28 @@ async function testImportSubreport({page,openFile,closeFile,saveFile,history}, w
   const caption = await run('print-page',Buffer.from(out.pdf,'base64'),1);
   assert.ok(caption.text.includes('Customer detail'));
   assert.ok(!caption.text.includes('Beech Sports'));
+  await view.locator('#sheet').getByRole('button',{name:'Select Subreport1',exact:true}).click({button:'right'});
+  await view.getByRole('menuitem',{name:'Format Subreport…',exact:true}).click();
+  await format.getByRole('tab',{name:'Subreport',exact:true}).click();
+  await format.getByRole('button',{name:'Add On-demand subreport caption formula',exact:true}).click();
+  const editor = view.getByRole('dialog',{name:'On-demand subreport caption formula',exact:true});
+  const sourceText = 'Formula = "Dispatch " & ToText(3, 0)';
+  await editor.getByLabel('Syntax').selectOption('Basic');
+  await editor.getByRole('textbox').fill(sourceText);
+  await editor.getByRole('button',{name:'Check',exact:true}).click();
+  await editor.getByText('Formula checked.',{exact:true}).waitFor();
+  await editor.getByRole('button',{name:'OK',exact:true}).click();
+  await format.getByRole('button',{name:'OK',exact:true}).click();
+  await format.waitFor({state:'hidden'});
+  await saveFile(file); await closeFile(file);
+  view = await openFile(file);
+  await view.getByRole('button',{name:'Print preview',exact:true}).click();
+  const reopenedPreview = view.getByRole('dialog',{name:'Print preview'});
+  await until(async () => (await reopenedPreview.locator('.print-text pre').textContent()).includes('Dispatch 3'),
+    'The reopened report did not show the saved Basic caption.');
+  await reopenedPreview.getByRole('button',{name:'Return to design'}).press('Enter');
   await closeFile(file);
   assert.deepEqual(await fs.readFile(relocated),original);
-  console.log('Installed VS Code imported, undid and reopened the subreport after its source moved, then exported its edited heading and two child rows.');
+  console.log('Installed VS Code reopened the imported subreport after its source moved, exported two child rows and printed the saved Basic on-demand caption.');
 }
 module.exports = {testImportSubreport};

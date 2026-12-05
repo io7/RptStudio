@@ -127,6 +127,96 @@ public sealed class SubreportFormatTests
         }
     }
 
+    [Fact]
+    public async Task OnDemandCaptionsUseEachPlacementAndItsParentRowInBothDialects()
+    {
+        var file = WithCaptionReferences(Read("LinkedSubreport.rpt"), [0, 0]);
+        var doc = ReportDocument.Open(file);
+        const string name = "\"Order \" & {CReport_Models_Customer.CustomerName}";
+        const string city = "Formula = \"City \" & {CReport_Models_Customer.CustomerCity}";
+        foreach (var (placement, source, dialect) in new[] { ("ByName", name, "Crystal"), ("ByCity", city, "Basic") })
+        {
+            var target = Target(doc, placement);
+            Assert.Equal("String", Property(doc, target, "OnDemandCaption").ResultType);
+            doc = ReportDocument.Open(doc.SetObjectFormat(new(target, [new("OnDemand", "true"), new("OnDemandCaption", Formula: source, Syntax: dialect)])));
+            Assert.Equal((source, dialect), (Property(doc, target, "OnDemandCaption").Formula, Property(doc, target, "OnDemandCaption").Syntax));
+        }
+        var data = JsonSerializer.Deserialize<JsonElement>(Read("LinkedSubreport.json"));
+        var input = data.GetProperty("rows")[0].Deserialize<Dictionary<string, object?>>()!;
+        input["CustomerCountry"] = "Norway";
+        input["CustomerEmail"] = "";
+        var row = doc.PreviewRow("", JsonSerializer.Serialize(input));
+        Assert.Empty(row.Diagnostics);
+        var captions = row.Sections.SelectMany(s => s.Objects).Select(o => o.Text).ToArray();
+        Assert.Contains("Order ParentA", captions);
+        Assert.Contains("City CityA", captions);
+        byte[] saved = doc.SaveDesign(new());
+        var result = await PrintedReport.RenderAsync(saved, data);
+        Assert.Empty(result.Warnings);
+        var printed = PrintedReport.ReadPage(result.Pdf, 1).Text;
+        foreach (string expected in new[] { "Order ParentA", "Order ParentB", "City CityA", "City CityB" }) Assert.Contains(expected, printed);
+        Assert.DoesNotContain("LineOne", printed);
+        Assert.Equal(StreamBytes(file, "Subdocument 7"), StreamBytes(saved, "Subdocument 7"));
+        var first = Target(doc, "ByName");
+        Assert.Equal(saved, doc.SetObjectFormat(new(first, [new("OnDemandCaption", Formula: name)])));
+        var before = doc.Layout.Scripts.Count;
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(first, [new("OnDemandCaption", Formula: "Formula = \"New caption\"", Syntax: "Basic")])));
+        Assert.Equal(before, doc.Layout.Scripts.Count);
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(first, [new("OnDemandCaption", Formula: "")])));
+        Assert.Null(Property(doc, first, "OnDemandCaption").Formula);
+        Assert.Equal(city, Property(doc, Target(doc, "ByCity"), "OnDemandCaption").Formula);
+        Assert.DoesNotContain(doc.Layout.Scripts, s => s.Text == "Formula = \"New caption\"");
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(first, [new("OnDemandCaption", Formula: name)])));
+        Assert.Equal(before, doc.Layout.Scripts.Count);
+        Assert.Throws<ArgumentException>(() => doc.SetObjectFormat(new(first, [new("OnDemand", "false"), new("OnDemandCaption", Formula: "4")])));
+        Assert.Equal("true", Property(doc, first, "OnDemand").Value);
+    }
+
+    [Theory]
+    [InlineData("Crystal", "WhilePrintingRecords; NumberVar parcels; parcels := parcels + 1; \"Open \" & ToText(parcels, 0) & \" on \" & ToText(PageNumber, 0)")]
+    [InlineData("Basic", "WhilePrintingRecords\nGlobal parcels As Number\nparcels = parcels + 1\nFormula = \"Open \" & ToText(parcels, 0) & \" on \" & ToText(PageNumber, 0)")]
+    public async Task CaptionRunsAtItsPrintedPlacement(string syntax, string source)
+    {
+        var doc = ReportDocument.Open(WithCaptionReferences(Read("LinkedSubreport.rpt"), [0, 0]));
+        var saved = doc.SetObjectFormat(new(Target(doc, "ByName"), [new("OnDemand", "true"), new("OnDemandCaption", Formula: source, Syntax: syntax)]));
+        var result = await PrintedReport.RenderAsync(saved, JsonSerializer.Deserialize<JsonElement>(Read("LinkedSubreport.json")));
+        Assert.Empty(result.Warnings);
+        var page = PrintedReport.ReadPage(result.Pdf, 1);
+        Assert.Contains("Open 1 on 1", page.Text);
+        Assert.Contains("Open 2 on 1", page.Text);
+        Assert.DoesNotContain("LineOne", page.Text);
+    }
+
+    [Fact]
+    public void EditingAnExistingPublicCaptionDoesNotChangeTheFormulaOrTheSecondReference()
+    {
+        var original = ReportDocument.Open(Imported()).SetScript(new("", "Parcel caption", "Crystal", "String", "\"Old caption\""));
+        var field = ReportDocument.Open(original).Layout.Scripts.Single(s => s.Name == "Parcel caption");
+        byte[] full = ReplaceContents(original, "", envelope => {
+            var payload = ContentsCodec.Decode(envelope);
+            var wrapper = TslvReader.ReadAll(payload).Single(r => r.Tag == 163);
+            int pos = 8 + wrapper.ParseChildren()[0].Data.Length + 8;
+            byte[] caption = [..String("@Parcel caption"), 1, ..UInt16(field.Ordinal)];
+            byte[] tab = [..String("@Parcel caption"), 0x80, 1, ..UInt16(field.Ordinal)];
+            var replacement = Frame(163, [..wrapper.Data.AsSpan(0, pos), ..caption, ..tab, 0, 1]);
+            return ContentsCodec.Encode([..payload.AsSpan(0, wrapper.StreamOffset), ..replacement,
+                ..payload.AsSpan(wrapper.StreamOffset + 8 + wrapper.Data.Length)], envelope);
+        });
+        var doc = ReportDocument.Open(full);
+        var target = Target(doc, "OrderView");
+        Assert.Equal("\"Old caption\"", Property(doc, target, "OnDemandCaption").Formula);
+        var edited = doc.SetObjectFormat(new(target, [new("OnDemandCaption", Formula: "\"New caption\"")]));
+        doc = ReportDocument.Open(edited);
+        Assert.Equal("\"Old caption\"", doc.Layout.Scripts.Single(s => s.Ordinal == field.Ordinal).Text);
+        Assert.Equal("\"New caption\"", Property(doc, target, "OnDemandCaption").Formula);
+        var wrapper = TslvReader.ReadAll(Payload(edited)).Single(r => r.Tag == 163);
+        byte[] expectedTail = [..String("@Parcel caption"), 0x80, 1, ..UInt16(field.Ordinal), 0, 1];
+        Assert.True(wrapper.Data.AsSpan().EndsWith(expectedTail));
+        var unresolved = ReportDocument.Open(WithCaptionReferences(Imported(), [0, 1], named: true));
+        Assert.Equal("readonly", Property(unresolved, Target(unresolved, "OrderView"), "OnDemandCaption").Input);
+        Assert.Throws<ArgumentException>(() => unresolved.SetObjectFormat(new(Target(unresolved, "OrderView"), [new("OnDemandCaption", Formula: "\"Replacement\"")])));
+    }
+
     [Theory]
     [InlineData(false, 3)]
     [InlineData(true, 2)]

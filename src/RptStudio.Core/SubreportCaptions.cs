@@ -1,0 +1,77 @@
+namespace RptStudio.Core;
+
+public sealed partial class ReportDocument
+{
+    private static FormatProperty? SubreportCaptionProperty(ReportDefinitionPart part, NativeSubreportFormat format)
+    {
+        if (format.Caption is not { } site) return null;
+        var script = site.Resolve(part);
+        bool writable = site.Empty ? ReportScripts.Pool(part) is { Count: < short.MaxValue } : script?.ResultCode == 11;
+        return new("OnDemandCaption", "Subreport", "On-demand subreport caption", writable ? null : site.Name,
+            writable ? "formula" : "readonly", null, writable ? "String" : null, script?.Text,
+            script == null ? null : script.Basic ? "Basic" : "Crystal");
+    }
+
+    private ReportDocument ChangeSubreportCaption(FormatTarget target, PropertyEdit edit)
+    {
+        var (part, _) = WritableScope(target.Scope);
+        NativeSubreportFormat Placement(ReportDefinitionPart owner) =>
+            owner.Controls.ElementAtOrDefault(target.Index) is { } control &&
+            NativeSubreportFormat.Read(owner, control) is { Caption: not null } format ? format :
+                throw new ArgumentException("Select a subreport with a stored caption reference.");
+        var format = Placement(part);
+        var site = format.Caption!;
+        var old = site.Resolve(part);
+        if (edit.Value != null || edit.Formula == null || !site.Empty && old?.ResultCode != 11)
+            throw new ArgumentException("This subreport caption cannot be edited as a string formula.");
+        bool clear = string.IsNullOrWhiteSpace(edit.Formula);
+        string syntax = edit.Syntax ?? (old?.Basic == true ? "Basic" : "Crystal");
+        if (clear && site.Empty || !clear && old != null && syntax == (old.Basic ? "Basic" : "Crystal") &&
+            old.Text == NativeFormula.NormalizeLineBreaks(edit.Formula)) return this;
+
+        var uses = NativeConditions.CountUses(part.Records);
+        // Public formula fields can have callers throughout the design. Editing this placement
+        // detaches from them. Only reuse a private caption with no other consumers.
+        bool Private(NativeFormula f, int expectedUses)
+        {
+            string prefix = "Subreport_Caption_" + f.Ordinal.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            if (f.Purpose != 6 || !f.Name.StartsWith(prefix, StringComparison.Ordinal) ||
+                f.Name.AsSpan(prefix.Length).IndexOfAnyExcept('_') >= 0 || uses.GetValueOrDefault(f.Ordinal) != expectedUses) return false;
+            string reference = "@" + f.Name;
+            return !part.Controls.Any(c => string.Equals(c.Reference, reference, StringComparison.OrdinalIgnoreCase)) &&
+                !part.Formulas.Concat(part.CustomFunctions).OfType<NativeFormula>().SelectMany(s => s.Dependencies)
+                    .Any(d => d.Name.Equals(reference, StringComparison.OrdinalIgnoreCase)) &&
+                !part.Records.Any(r => r.Tag == 262 && reference.Equals(r.ReadMutf8String(2, out _), StringComparison.OrdinalIgnoreCase));
+        }
+        if (clear)
+        {
+            var detached = Open(WriteContents(part, format.WithReference(part, site, "", -1)));
+            return old != null && Private(old, 1) ? detached.EmptyFormattingFormula(target.Scope, old.Ordinal) : detached;
+        }
+        var writable = old != null && Private(old, 1) ? old : part.Formulas.OfType<NativeFormula>()
+            .FirstOrDefault(f => f.Text.Length == 0 && Private(f, 0));
+        int ordinal = writable?.Ordinal ?? ReportScripts.Pool(part)?.Count ?? throw new ArgumentException("This report cannot accept a new caption formula.");
+        if (ordinal >= short.MaxValue) throw new ArgumentException("The native formula pool is full.");
+        string name = writable?.Name ?? "Subreport_Caption_" + ordinal.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (writable == null)
+            while (part.Formulas.Concat(part.CustomFunctions).OfType<NativeFormula>().Any(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase))) name += "_";
+        var change = new ScriptChange(target.Scope, name, syntax, "String", edit.Formula) { Ordinal = writable?.Ordinal, Kind = "Formatting" };
+        var updated = Open(WriteContents(part, ReportScripts.Write(part, change, formatProperty: true)));
+        if (old?.Ordinal == ordinal) return updated;
+        (part, _) = updated.WritableScope(target.Scope);
+        format = Placement(part);
+        return Open(updated.WriteContents(part, format.WithReference(part, format.Caption!, name, ordinal)));
+    }
+
+    private ReportDocument EmptyFormattingFormula(string scope, int ordinal)
+    {
+        var (part, _) = WritableScope(scope);
+        var orphan = part.Formulas[ordinal]!;
+        using var stream = new MemoryStream();
+        stream.Write(part.Payload.AsSpan(0, orphan.Wrapper.StreamOffset));
+        orphan.Write(stream, part.Payload, "", []);
+        stream.Write(part.Payload.AsSpan(orphan.End));
+        return Open(WriteContents(part, ContentsCodec.Encode(stream.ToArray(), part.Envelope)));
+    }
+}
+

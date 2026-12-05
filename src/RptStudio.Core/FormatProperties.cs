@@ -122,6 +122,9 @@ internal static class FormatProperties
         _ => ""
     };
 
+    internal static byte[] HookBytes(string name, int ordinal) => name.Length == 0
+        ? [0, 0, 0, 1, 0, 0, 255, 255] : [..FormulaString.Native("@" + name), 1, ..UInt16(ordinal)];
+
     internal sealed record Cell(int Start, int End, char Type, string Value);
     internal sealed class Block
     {
@@ -230,8 +233,7 @@ internal static class FormatProperties
         internal byte[] SetHook(int slot, string name, int ordinal)
         {
             var s = Slots[slot];
-            byte[] link = name.Length == 0 ? [0, 0, 0, 1, 0, 0, 255, 255] :
-                [.. FormulaString.Native("@" + name), 1, .. UInt16(ordinal)];
+            byte[] link = HookBytes(name, ordinal);
             return Frame(Record.Tag, [.. Record.Data.AsSpan(0, s.Start), .. link, .. Record.Data.AsSpan(s.End)]);
         }
     }

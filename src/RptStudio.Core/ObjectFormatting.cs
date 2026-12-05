@@ -128,7 +128,7 @@ public sealed partial class ReportDocument
         }
         if (change.Target.Index < 0 || change.Target.Section != null || change.Target.Placement != null || change.Target.Declaration != null)
             throw new ArgumentException("This item is available for inspection only.");
-        if (change.Properties.Count > FormatProperties.Specs.Length + ObjectPropertySheet.EditableKeys.Count || change.Properties.Select(p => p.Key).Distinct().Count() != change.Properties.Count)
+        if (change.Properties.Count > FormatProperties.Specs.Length + ObjectPropertySheet.EditableKeys.Count + 1 || change.Properties.Select(p => p.Key).Distinct().Count() != change.Properties.Count)
             throw new ArgumentException("Specify each format property once.");
         // Build the transaction entirely in memory. New declarations can shift the following records;
         // resolve the selected placement by its stable ordinal after each structural change.
@@ -136,6 +136,11 @@ public sealed partial class ReportDocument
         var current = objectEdits.Length == 0 ? this : ApplyPlacementProperties(change.Target, objectEdits);
         foreach (var edit in change.Properties.Where(p => !ObjectPropertySheet.EditableKeys.Contains(p.Key)))
         {
+            if (edit.Key == "OnDemandCaption")
+            {
+                current = current.ChangeSubreportCaption(change.Target, edit);
+                continue;
+            }
             if (edit.Value != null) current = current.ChangeFormat(change.Target, edit, formula: false);
             if (edit.Formula != null) current = current.ChangeFormat(change.Target, edit, formula: true);
         }
@@ -193,13 +198,7 @@ public sealed partial class ReportDocument
             // Other references keep their ordinal. A cleared private slot can be reused on the next edit.
             var detached = Open(ReplaceBlock(block.SetHook(spec.Slot, "", -1)));
             if (uses.GetValueOrDefault(old.Ordinal) != 1) return detached;
-            var (after, _) = detached.WritableScope(target.Scope);
-            var orphan = after.Formulas[old.Ordinal]!;
-            using var stream = new MemoryStream();
-            stream.Write(after.Payload.AsSpan(0, orphan.Wrapper.StreamOffset));
-            orphan.Write(stream, after.Payload, "", []);
-            stream.Write(after.Payload.AsSpan(orphan.End));
-            return Open(detached.WriteContents(after, ContentsCodec.Encode(stream.ToArray(), after.Envelope)));
+            return detached.EmptyFormattingFormula(target.Scope, old.Ordinal);
         }
         string syntax = edit.Syntax ?? entry.Property.Syntax ?? "Crystal";
         if (old != null && old.Basic == (syntax == "Basic") && old.Text == NativeFormula.NormalizeLineBreaks(edit.Formula!)) return this;

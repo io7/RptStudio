@@ -181,6 +181,8 @@ internal static class FormulaEngine
                     rules.Add(new($"f{i}/{j}/{rule.Property}", new(rule.Formula, rule.Syntax == "Basic"), obj.Binding));
                 if (obj.Kind == "Field" && obj.GridId == null && obj.Binding is { Length: > 0 } field)
                     rules.Add(new($"v{i}/{j}", new("{" + field + "}"), field));
+                else if (obj.OnDemandCaption is { } caption)
+                    rules.Add(new($"v{i}/{j}", caption));
             }
         }
         var results = rules.Count == 0 ? [] : EvaluateRows([layout.Inputs?.Bind(row) ?? row], layout.Formulas, rules, clock, false,

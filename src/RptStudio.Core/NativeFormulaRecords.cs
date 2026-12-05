@@ -234,6 +234,9 @@ internal static class NativeConditions
         var uses = new Dictionary<int, int>();
         foreach (var record in records)
         {
+            if (record.Tag == 163)
+                foreach (int ordinal in NativeSubreportFormat.ReferencedFormulas(record))
+                    uses[ordinal] = uses.GetValueOrDefault(ordinal) + 1;
             int inner = record.Tag switch
             {
                 ObjectProperties => ObjectPropertiesInner,

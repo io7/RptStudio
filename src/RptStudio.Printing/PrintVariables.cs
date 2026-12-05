@@ -28,6 +28,13 @@ internal sealed class PrintVariables
     }
     private sealed record Occurrence(PageItem Item, int Placement, int Instance, int Page, int Row, Dictionary<string, object?> Values);
 
+    private static string? ValueSource(ReportObject obj) => obj switch
+    {
+        FieldObject field => field.FieldName,
+        SubreportObject { OnDemand: true } sub => sub.OnDemandCaptionFormula,
+        _ => null
+    };
+
     private static bool BeforeRecords(Formula f) => f.Condition == null && f.Check.Identifiers.Contains("beforereadingrecords");
     private static IEnumerable<VariableKey> Variables(Formula formula) => formula.Check.Variables.Select(v =>
         new VariableKey(v.Scope == 0 ? null : formula.Scope.Stem, v.Name.ToUpperInvariant()));
@@ -133,7 +140,7 @@ internal sealed class PrintVariables
         void Collect(Scope scope)
         {
             var placed = scope.Definition.Sections.SelectMany(s => s.Objects).ToArray();
-            var fields = placed.OfType<FieldObject>().Select(o => o.FieldName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var fields = placed.Select(ValueSource).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
             var sites = (formats?.Cells.GetValueOrDefault(scope.Stem) ?? []).Concat(formats?.Images.GetValueOrDefault(scope.Layout) ?? []).ToArray();
             bool hasOrder = scope.Layout.Formulas.Values.Any(f => f.Text.Contains("evaluateafter", StringComparison.OrdinalIgnoreCase) ||
                 f.Text.Contains("beforereadingrecords", StringComparison.OrdinalIgnoreCase)) ||
@@ -181,8 +188,8 @@ internal sealed class PrintVariables
             IEnumerable<XElement> ValueCells()
             {
                 string source = "@" + name.TrimStart('@');
-                if (formula.Scope.Definition.Sections.SelectMany(s => s.Objects).OfType<FieldObject>()
-                    .Count(o => o.FieldName.Equals(source, StringComparison.OrdinalIgnoreCase)) != 1)
+                if (formula.Scope.Definition.Sections.SelectMany(s => s.Objects)
+                    .Count(o => source.Equals(ValueSource(o), StringComparison.OrdinalIgnoreCase)) != 1)
                     throw new NotSupportedException($"@{name}: the same print formula has multiple placements in this report.");
                 var value = FormulaTranspiler.ToRdlExpression(new FormulaField { FormulaText = "{" + source + "}" });
                 return cells.Where(b => string.Equals(b.Element(ns + "Value")?.Value, value, StringComparison.OrdinalIgnoreCase) ||
@@ -226,8 +233,8 @@ internal sealed class PrintVariables
             int id = placements.Count;
             var first = ordered[0];
             bool childInstance = first.Scope.Stem != "Report" && (orderedScope || early.Length > 0 || ordered.Any(f => f.Check.Variables.Any(v => v.Scope == 1)));
-            int section = orderedScope ? first.Condition?.Section ?? first.Scope.Definition.Sections.FindIndex(s => s.Objects.OfType<FieldObject>()
-                .Any(field => field.FieldName.Equals("@" + first.Name.TrimStart('@'), StringComparison.OrdinalIgnoreCase))) : -1;
+            int section = orderedScope ? first.Condition?.Section ?? first.Scope.Definition.Sections.FindIndex(s => s.Objects
+                .Any(obj => string.Equals(ValueSource(obj), "@" + first.Name.TrimStart('@'), StringComparison.OrdinalIgnoreCase))) : -1;
             var after = ordered.SelectMany(f => f.Dependencies.Where(name => f.Condition == null || first.Condition != null ||
                 !name.Equals(first.Name, StringComparison.OrdinalIgnoreCase))).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             placements.Add(new(ids.ToArray(), inputs, childInstance, orderedScope, section, after));
