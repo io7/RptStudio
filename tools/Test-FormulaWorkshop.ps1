@@ -117,6 +117,8 @@ function Test-FormulaWorkshop([string]$template) {
     Wait-For { (Read-Report $shared).Scripts | Where-Object { $_.Name -ceq 'SharedRead' -and $_.Syntax -ceq 'Basic' -and $_.Text.Contains('IIf(OnLastRecord, RecordNumber, 0)') } } 'saved shared formula' | Out-Null
     Close-Report $shared
     Open-Report $shared -Designer
+    # A new formatting formula can shift the following native placement records.
+    $label = (Read-Report $shared).Sections.Objects | Where-Object Name -ceq 'SharedReadLbl'
     (Editor-Control ('RptStudioCanvas' + $label.Id)).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
     InvokeFormat 'RptStudioFormatCondition_Suppress'
     $choice = (FormatControl 'RptStudioPropertyFormulaNulls').GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
