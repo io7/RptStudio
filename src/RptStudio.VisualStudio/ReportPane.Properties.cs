@@ -56,13 +56,19 @@ public sealed partial class ReportPane
                 var sheet = await InspectFormatAsync(target);
                 await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
                 if (version != selectionVersion) return;
+                long editableVersion = version;
+                bool CanEdit() => editableVersion == selectionVersion && surface.IsVisible && !surface.SelectionReadOnly;
                 objects = new object[] { new ReportPropertySelection(sheet, surface.SelectionReadOnly, edit =>
                 {
                     ThreadHelper.ThrowIfNotOnUIThread();
-                    if (version != selectionVersion || !surface.IsVisible) throw new InvalidOperationException("The report selection changed.");
+                    if (!CanEdit()) throw new InvalidOperationException("The report selection changed.");
                     var change = new TemplateObjectFormat { Target = target, Properties = new[] { edit } };
                     ThreadHelper.JoinableTaskFactory.Run(() => CheckObjectFormatAsync(change));
+                    if (!CanEdit()) throw new InvalidOperationException("The report selection changed.");
                     if (!SetObjectFormat(change, false)) throw new InvalidOperationException("The report could not accept this change.");
+                    // Saving an edit reloads this same selection and queues a new descriptor.
+                    // The shell may still be editing the next row of the current descriptor.
+                    editableVersion = selectionVersion;
                 }) };
             }
         }

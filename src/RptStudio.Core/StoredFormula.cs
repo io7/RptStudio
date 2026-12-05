@@ -27,7 +27,7 @@ internal sealed record StoredFormula(string Name, ReportFormula Formula)
                 body.Data.Length - offset < 14) continue;
             offset += 14; // Seven option words precede the optional authoring dialect.
             int dialect = body.ReadOrdinal(ref offset);
-            yield return new(name.TrimStart('@'), new(text, Basic: dialect == 1));
+            yield return new(name.TrimStart('@'), new(text, Basic: dialect == 1) { DefaultValuesForNulls = body.ReadOrdinal(ref offset) == 1 });
         }
     }
 

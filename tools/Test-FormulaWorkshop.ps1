@@ -1,9 +1,29 @@
+function Insert-FormulaComponent($tree, [string]$category, [string]$name, $button) {
+    $scope = [Windows.Automation.TreeScope]::Descendants
+    function FindItem($parent, [string]$caption) {
+        $type = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::TreeItem)
+        $label = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $caption)
+        $parent.FindFirst($scope, [Windows.Automation.AndCondition]::new($type, $label))
+    }
+    $group = Wait-For { FindItem $tree $category } "formula category $category"
+    $group.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    $leaf = Wait-For { FindItem $group $name } "formula component $name"
+    $leaf.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Wait-For { $button.Current.IsEnabled } 'selected component' | Out-Null
+    $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+}
+function Select-FormulaPlaceholder($source) {
+    $range = $source.GetCurrentPattern([Windows.Automation.TextPattern]::Pattern).DocumentRange.FindText('placeholder', $false, $false)
+    if (!$range) { throw 'Formula insertion placeholder was missing.' }
+    $range.Select()
+}
+
 function Test-FormulaWorkshop([string]$template) {
     $file = Join-Path $temp 'Workshop report.rpt'
     Copy-Item $template $file
     Open-Report $file -Designer
-    function Select-WorkshopItem([string]$id, [string]$item) {
-        $control = Editor-Control $id
+    function Select-WorkshopItem([string]$id, [string]$item, $control = $null) {
+        if (!$control) { $control = Editor-Control $id }
         $drop = $control.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
         $drop.Expand()
         $name = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $item)
@@ -28,10 +48,16 @@ function Test-FormulaWorkshop([string]$template) {
     Invoke-EditorButton 'RptStudioFormulaWorkshop'
     Set-EditorValue 'RptStudioScriptName' 'WorkshopCredit'
     Select-WorkshopItem 'RptStudioScriptSyntax' 'Basic'
+    Select-WorkshopItem 'RptStudioScriptNulls' 'Default Values for Nulls'
     Set-EditorValue 'RptStudioScriptText' 'Formula = ('
     Invoke-EditorButton 'RptStudioScriptCheck'
     Wait-For { (Editor-Control 'RptStudioScriptStatus').Current.Name -match 'Line 1' } 'invalid draft diagnostic' | Out-Null
-    Set-EditorValue 'RptStudioScriptText' 'Formula = ReviewLabel("approved")'
+    Set-EditorValue 'RptStudioScriptText' 'Formula = placeholder'
+    $sourceBox = Editor-Control 'RptStudioScriptText'
+    Select-FormulaPlaceholder $sourceBox
+    Insert-FormulaComponent (Editor-Control 'RptStudioFormulaFunctions') 'Custom functions' 'ReviewLabel' (Editor-Control 'RptStudioFormulaInsert')
+    Wait-For { $sourceBox.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'Formula = ReviewLabel()' } 'custom function inserted at the selection' | Out-Null
+    Set-EditorValue 'RptStudioScriptText' 'Formula = ReviewLabel("approved") & Left({customer.name},0)'
     Invoke-EditorButton 'RptStudioScriptApply'
     Editor-Control 'RptStudioFormulaWorkshop' | Out-Null
     $ide.ExecuteCommand('Edit.Undo')
@@ -39,13 +65,15 @@ function Test-FormulaWorkshop([string]$template) {
     $ide.ExecuteCommand('Edit.Redo')
     Wait-For { !$ide.ActiveDocument.Saved } 'redo formula creation' | Out-Null
     $ide.ExecuteCommand('File.SaveSelectedItems')
-    Wait-For { (Read-Report $file).Scripts | Where-Object { $_.Name -ceq 'WorkshopCredit' -and $_.Syntax -ceq 'Basic' } } 'saved Basic formula' | Out-Null
+    Wait-For { (Read-Report $file).Scripts | Where-Object { $_.Name -ceq 'WorkshopCredit' -and $_.Syntax -ceq 'Basic' -and $_.DefaultValuesForNulls } } 'saved Basic formula' | Out-Null
     Close-Report $file
     Open-Report $file -Designer
     Invoke-EditorButton 'RptStudioFormulaWorkshop'
     Select-WorkshopItem 'RptStudioScriptList' '@BasicHello'
     Select-WorkshopItem 'RptStudioScriptSyntax' 'Crystal'
-    Set-EditorValue 'RptStudioScriptText' '{@WorkshopCredit} & " " & ToText(Date(2024, 2, 29), "yyyy-MM-dd")'
+    Set-EditorValue 'RptStudioScriptText' 'placeholder & " " & ToText(Date(2024, 2, 29), "yyyy-MM-dd")'
+    Select-FormulaPlaceholder (Editor-Control 'RptStudioScriptText')
+    Insert-FormulaComponent (Editor-Control 'RptStudioFormulaReportFields') 'Formula fields' '@WorkshopCredit' (Editor-Control 'RptStudioFormulaInsert')
     Invoke-EditorButton 'RptStudioScriptApply'
     Editor-Control 'RptStudioFormulaWorkshop' | Out-Null
     $ide.ExecuteCommand('File.SaveSelectedItems')
@@ -55,7 +83,7 @@ function Test-FormulaWorkshop([string]$template) {
     Invoke-EditorButton 'RptStudioPrintPreview'
     Wait-For { (Editor-Control 'RptStudioPrintPosition').Current.Name -match '^Page 1 of' } 'workshop print preview' | Out-Null
     (Editor-Control 'RptStudioPrintData').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-    Set-EditorValue 'RptStudioPrintInput' '{"rows":[{"customer.name":"Example","customer.tier":"Strategic","customer.credit_limit":90000}]}'
+    Set-EditorValue 'RptStudioPrintInput' '{"rows":[{"customer.name":null,"customer.tier":"Strategic","customer.credit_limit":90000}]}'
     Invoke-EditorButton 'RptStudioPrintApply'
     (Editor-Control 'RptStudioPrintTextSection').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
     Wait-For { (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value.Contains('Workshop approved 2024-02-29') } 'printed Basic script through its Crystal caller' | Out-Null
@@ -69,13 +97,36 @@ function Test-FormulaWorkshop([string]$template) {
     Invoke-EditorButton 'RptStudioFormulaWorkshop'
     Select-WorkshopItem 'RptStudioScriptList' '@SharedRead'
     Select-WorkshopItem 'RptStudioScriptSyntax' 'Basic'
-    Set-EditorValue 'RptStudioScriptText' (('WhilePrintingRecords','Shared acc As Number','Formula = acc + 1') -join [Environment]::NewLine)
+    Set-EditorValue 'RptStudioScriptText' (('WhilePrintingRecords','Shared acc As Number','Formula = acc + IIf(OnLastRecord, RecordNumber, 0)') -join [Environment]::NewLine)
     Invoke-EditorButton 'RptStudioScriptApply'
     Editor-Control 'RptStudioFormulaWorkshop' | Out-Null
+    $label = (Read-Report $shared).Sections.Objects | Where-Object Name -ceq 'SharedReadLbl'
+    (Editor-Control ('RptStudioCanvas' + $label.Id)).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    InvokeFormat 'RptStudioFormatCondition_Suppress'
+    Select-WorkshopItem 'RptStudioPropertyFormulaNulls' 'Default Values for Nulls' (FormatControl 'RptStudioPropertyFormulaNulls')
+    $condition = FormatControl 'RptStudioPropertyFormulaText'
+    $condition.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('WhilePrintingRecords; Shared NumberVar acc; acc >= 85 And Not PreviousIsNull(placeholder)')
+    Select-FormulaPlaceholder $condition
+    Insert-FormulaComponent (FormatControl 'RptStudioFormulaReportFields') 'customer' 'customer_id' (FormatControl 'RptStudioFormulaInsert')
+    Wait-For { $condition.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value.Contains('PreviousIsNull({customer.customer_id})') } 'inserted conditional field' | Out-Null
+    InvokeFormat 'RptStudioPropertyFormulaOK'
+    Wait-For { -not (FindFormatControl 'RptStudioPropertyFormula') } 'close the shared Suppress formula' | Out-Null
+    InvokeFormat 'RptStudioFormatOK'
+    Wait-For { -not (FindFormatControl 'RptStudioFormatEditor') } 'save the shared formatting condition' | Out-Null
     $ide.ExecuteCommand('File.SaveSelectedItems')
-    Wait-For { (Read-Report $shared).Scripts | Where-Object { $_.Name -ceq 'SharedRead' -and $_.Syntax -ceq 'Basic' } } 'saved shared formula' | Out-Null
+    Wait-For { (Read-Report $shared).Scripts | Where-Object { $_.Name -ceq 'SharedRead' -and $_.Syntax -ceq 'Basic' -and $_.Text.Contains('IIf(OnLastRecord, RecordNumber, 0)') } } 'saved shared formula' | Out-Null
     Close-Report $shared
     Open-Report $shared -Designer
+    # A new formatting formula can shift the following native placement records.
+    $label = (Read-Report $shared).Sections.Objects | Where-Object Name -ceq 'SharedReadLbl'
+    (Editor-Control ('RptStudioCanvas' + $label.Id)).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    InvokeFormat 'RptStudioFormatCondition_Suppress'
+    $choice = (FormatControl 'RptStudioPropertyFormulaNulls').GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+    if ($choice.Count -ne 1 -or $choice[0].Current.Name -cne 'Default Values for Nulls') { throw 'Reopened condition lost its null treatment.' }
+    InvokeFormat 'RptStudioPropertyFormulaCancel'
+    Wait-For { !(FindFormatControl 'RptStudioPropertyFormula') } 'close conditional draft' | Out-Null
+    InvokeFormat 'RptStudioFormatCancel'
+    Wait-For { !(FindFormatControl 'RptStudioFormatEditor') } 'close Format Editor' | Out-Null
     Invoke-EditorButton 'RptStudioPrintPreview'
     Wait-For { (Editor-Control 'RptStudioPrintPosition').Current.Name -match '^Page 1 of' } 'shared invoice preview' | Out-Null
     (Editor-Control 'RptStudioPrintData').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
@@ -84,15 +135,16 @@ function Test-FormulaWorkshop([string]$template) {
     (Editor-Control 'RptStudioPrintTextSection').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
     $text = Wait-For {
         $value = (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
-        if ($value.Contains('88.00')) { $value }
+        if ($value.Contains('89.00')) { $value }
     } 'the updated parent total'
     foreach ($expected in '11 17.00 17.00','12 29.00 46.00','21 41.00 87.00') {
         if (!$text.Contains($expected)) { throw "Missing linked invoice $expected in the printed report." }
     }
+    if ($text.Contains('Grand total')) { throw 'The final shared value did not suppress the footer label.' }
     if ($text -match 'Filtered Workshop|900\.00|520\.00') { throw 'An excluded invoice contributed to the shared report.' }
     Assert-ExportedPages ([IO.Path]::ChangeExtension($shared,'.pdf')) @{1=$text}
     Invoke-EditorButton 'RptStudioPrintClose'
     Close-Report $shared
-    Write-Host 'Installed Visual Studio reopened a Basic parent formula and exported 17, 46 and 87 from its Crystal subreport, with 88 in the edited footer.'
+    Write-Host 'Installed Visual Studio reopened a Basic parent formula and exported 17, 46 and 87 from its Crystal subreport, with record 2 adding 2 in the edited footer.'
 
 }
