@@ -97,6 +97,10 @@ function Test-FormulaWorkshop([string]$template) {
     Open-Report $file -Designer
     $field = (Read-Report $file).Sections.Objects | Where-Object Name -ceq 'DetName'
     (Editor-Control ('RptStudioCanvas' + $field.Id)).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    InvokeFormat 'RptStudioFormatCondition_SuppressDuplicate'
+    Set-WorkshopValue 'RptStudioPropertyFormulaText' '{customer.tier} = "A"'
+    InvokeFormat 'RptStudioPropertyFormulaOK'
+    Wait-For { !(FindFormatControl 'RptStudioPropertyFormula') } 'return from duplicate suppression formula' | Out-Null
     Set-WorkshopValue 'RptStudioFormatValue_ToolTip' 'Customer information'
     InvokeFormat 'RptStudioFormatCondition_ToolTip'
     Set-WorkshopValue 'RptStudioPropertyFormulaText' '"Customer " & CurrentFieldValue'
@@ -116,6 +120,7 @@ function Test-FormulaWorkshop([string]$template) {
     Close-Report $file
     Open-Report $file -Designer
     $field = (Read-Report $file).Sections.Objects | Where-Object Name -ceq 'DetName'
+    if (($field.FormatRules | Where-Object Property -eq 'SuppressDuplicate').Formula -cne '{customer.tier} = "A"') { throw 'The duplicate condition did not reopen.' }
     if (($field.FormatRules | Where-Object Property -eq 'Hyperlink').Syntax -cne 'Basic') { throw 'The hyperlink formula did not reopen in Basic syntax.' }
     (Editor-Control ('RptStudioCanvas' + $field.Id)).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
     if ((FormatControl 'RptStudioFormatValue_ToolTip').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -cne 'Customer information') { throw 'Lost the saved tooltip.' }

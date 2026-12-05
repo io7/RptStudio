@@ -119,6 +119,10 @@ Double-click a field, function or operator to insert it at the cursor. You can a
 
 Open **Formula Workshop** in the report outline. Choose **New formula field** or **New custom function**, give it a name and choose **Crystal** or **Basic** syntax. **Check formula** checks the draft. **Save** applies the formula and keeps the workshop open. **Save and close** returns to the designer. Save the report document to keep your changes on disk. To display a formula field, choose **Field** and place it in a section. Right-click a placed formula field and choose **Edit Formula** to open its source in the current report or subreport. Choose **Format Object** to open that field’s **Format Editor**.
 
+To hide a repeated field value, right-click the field and choose **Format Object**. On **Common**, select **Suppress if duplicated**. Use its **x+2** button to set the condition in Crystal or Basic. For example, `{customer.tier} = "A"` hides repeated values on rows where the tier is A.
+
+In the same dialog, **Common → Tool tip text** sets the text a reader sees when they hover over the field in row preview. On **Hyperlink**, choose a link type and set the target. Both properties accept a formula. Website and email links also appear in exported PDFs.
+
 Choose **Null treatment** for a formula field in Formula Workshop or for a property formula in Format Editor or Section Expert. Each formula stores its own choice. With **Exceptions for Nulls**, use `IsNull({customer.credit_limit})` to detect a missing amount. With **Default Values for Nulls**, the same amount reads as zero. When the report converts database nulls globally, every formula receives the converted value.
 
 Currency formulas retain their type when you multiply an amount by a quantity. In either syntax, `ToText(CCur(-37.5) * 2, 2)` displays `($75.00)`. Use `CDbl` when assigning a Currency result to a Number variable.

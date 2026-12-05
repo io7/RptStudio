@@ -19,6 +19,11 @@ internal sealed class PrintedCellFormat(PageItem cell)
 
     internal string Text { get; set; } = (cell as PageText)?.Text ?? "";
 
+    internal void SuppressDuplicate(JsonElement value, bool fallback)
+    {
+        suppress |= value.ValueKind == JsonValueKind.Object && value.TryGetProperty("default", out _) ? fallback : value.GetBoolean();
+    }
+
     internal void Set(string property, JsonElement value, ObjectLinkFormat? link = null)
     {
         if (value.ValueKind == JsonValueKind.Object && value.TryGetProperty("default", out _)) return;
@@ -36,7 +41,7 @@ internal sealed class PrintedCellFormat(PageItem cell)
         if (result == null) return;
         switch (property)
         {
-            case "Suppress": suppress = result == "true"; break;
+            case "Suppress": suppress |= result == "true"; break;
             case "FontSize": fontPoints = double.Parse(result, CultureInfo.InvariantCulture); break;
             case "DisplayString": Text = result; break;
             case "Hyperlink": hyperlink = link?.Address(result) ?? ""; break;

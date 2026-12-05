@@ -27,7 +27,10 @@ internal static class PrintConditionalFormats
     private static string FontPoints(ObjectFormat font, double points) =>
         FontEmPoints(font.FontName, points, font.Bold, font.Italic).ToString("0.###", CultureInfo.InvariantCulture) + "pt";
 
-    internal sealed record PrintCondition(string Property, ReportFormula Source, FormulaEngine.Check Check, string? Field, int Section, ReportObject Object, ObjectLinkFormat? Link = null);
+    internal sealed record PrintCondition(string Property, ReportFormula Source, FormulaEngine.Check Check, string? Field, int Section, ReportObject Object, ObjectLinkFormat? Link = null)
+    {
+        internal bool DuplicateDefault { get; init; }
+    }
     internal sealed record ConditionalCell(string Name, string? OriginalValue, IReadOnlyList<PrintCondition> Rules, string Element = "Textbox");
 
     internal sealed class Plan
@@ -248,8 +251,11 @@ internal static class PrintConditionalFormats
         }
     }
 
+    private static bool HasObjectFormatting(LayoutObject obj) => obj.StoredFormatRules is { Count: > 0 } ||
+        obj.StoredSuppression != null || obj.LinkFormat?.External == true || obj.SuppressIfDuplicated;
+
     internal static bool HasRules(ReportLayout layout) =>
-        layout.Sections.Any(s => s.StoredFormatRules is { Count: > 0 } || s.Objects.Any(o => o.StoredFormatRules is { Count: > 0 } || o.StoredSuppression != null || o.LinkFormat?.External == true)) ||
+        layout.Sections.Any(s => s.StoredFormatRules is { Count: > 0 } || s.Objects.Any(HasObjectFormatting)) ||
         layout.Subreports.Any(sub => HasRules(sub.Layout));
 
     internal static Plan? Apply(ReportDefinition report, ReportLayout layout, RuntimeOverrides data,
@@ -296,7 +302,7 @@ internal static class PrintConditionalFormats
                 rules.Add(new(key, source));
                 sectionTargets.Add((fileIndex, section, rule, key));
             }
-            foreach (var layoutObj in layoutSection.Objects.Where(o => o.StoredFormatRules is { Count: > 0 } || o.StoredSuppression != null || o.LinkFormat?.External == true))
+            foreach (var layoutObj in layoutSection.Objects.Where(HasObjectFormatting))
             {
                 var matches = section.Objects.Where(o => o.Name == layoutObj.Name && o.Bounds == layoutObj.Bounds).Take(2).ToArray();
                 if (matches.Length != 1) continue;
@@ -306,9 +312,17 @@ internal static class PrintConditionalFormats
                 if (layoutObj.StoredSuppression is { } suppression)
                     objectRules = objectRules.Append(new FormatRule("", "Suppress", "Suppress", suppression.Text, suppression.Basic ? "Basic" : "Crystal")
                         { DefaultValuesForNulls = suppression.DefaultValuesForNulls });
+                bool duplicateField = section.Type == SectionType.Details && modelObj is FieldObject { SummaryFunction: null } &&
+                    layoutObj.Binding is { Length: > 0 } field && (layout.DatabaseFields.Contains(field, StringComparer.OrdinalIgnoreCase) ||
+                    field.StartsWith('@') && layout.Formulas.ContainsKey(field[1..]) ||
+                    field.StartsWith('?') && report.Fields.OfType<ParameterField>().Any(p => !p.AllowMultipleValues &&
+                        p.Name.TrimStart('?').Equals(field[1..], StringComparison.OrdinalIgnoreCase)));
+                if (duplicateField && layoutObj.SuppressIfDuplicated && !objectRules.Any(rule => rule.Property == "SuppressDuplicate"))
+                    objectRules = objectRules.Append(new FormatRule("", "SuppressDuplicate", "Suppress if duplicated", "True", "Crystal"));
                 foreach (var rule in objectRules)
                 {
                     if (rule.Property == "ToolTip" || rule.Property == "Hyperlink" && !plan.Links.ContainsKey(modelObj)) continue;
+                    if (rule.Property == "SuppressDuplicate" && !duplicateField) continue;
                     string key = "obj_" + rules.Count.ToString(CultureInfo.InvariantCulture);
                     rules.Add(new(key, rule.Expression, layoutObj.Binding));
                     objectTargets.Add((modelObj, rule, key));
@@ -318,17 +332,19 @@ internal static class PrintConditionalFormats
         // A printed field's condition sees the report or shared variables at that placement.
         // A database-row pass cannot see the child instances or the preceding printed fields.
         var possible = objectTargets.Where(t => (t.Obj is FieldObject or TextObject ||
-            t.Obj is ImageObject && t.Rule.Property is "Suppress" or "Hyperlink") && (childReading != null || PrintVariables.MayUsePrintState(t.Rule.Formula))).ToArray();
+            t.Obj is ImageObject && t.Rule.Property is "Suppress" or "Hyperlink") && (t.Rule.Property == "SuppressDuplicate" || childReading != null || PrintVariables.MayUsePrintState(t.Rule.Formula))).ToArray();
         var byKey = rules.ToDictionary(r => r.Id);
         var checks = FormulaEngine.CheckFormulas(possible.Select(t => byKey[t.Key].Formula).ToArray(), functions: layout.Functions);
         var deferred = new HashSet<string>();
         for (int i = 0; i < possible.Length; i++)
         {
-            if (checks[i].Variables.Count == 0 && !checks[i].References.Any(r => r.After) && !PrintVariables.UsesRecord(checks[i]) && !(mainReport && PrintVariables.UsesPage(checks[i])) &&
+            if (possible[i].Rule.Property != "SuppressDuplicate" && checks[i].Variables.Count == 0 && !checks[i].References.Any(r => r.After) && !PrintVariables.UsesRecord(checks[i]) && !(mainReport && PrintVariables.UsesPage(checks[i])) &&
                 childReading?.ReadsStoredValue(checks[i], byKey[possible[i].Key].Current) != true) continue;
             var (obj, rule, key) = possible[i];
             var script = byKey[key];
-            plan.AddPrintCondition(layout, obj, new(rule.Property, script.Formula, checks[i], script.Current, report.Sections.FindIndex(section => section.Objects.Contains(obj)), obj, plan.Links.GetValueOrDefault(obj)?.Format));
+            plan.AddPrintCondition(layout, obj, new(rule.Property, script.Formula, checks[i], script.Current, report.Sections.FindIndex(section => section.Objects.Contains(obj)), obj, plan.Links.GetValueOrDefault(obj)?.Format)
+                { DuplicateDefault = obj.Format.SuppressIfDuplicated });
+            if (rule.Property == "SuppressDuplicate") obj.Format = obj.Format with { SuppressIfDuplicated = false };
             deferred.Add(key);
         }
         rules.RemoveAll(r => deferred.Contains(r.Id));

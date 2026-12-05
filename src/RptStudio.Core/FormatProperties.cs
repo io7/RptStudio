@@ -116,7 +116,7 @@ internal static class FormatProperties
         new("LeftIndent", "Paragraph", "Left indent (twips)", 251, 2),
         new("RightIndent", "Paragraph", "Right indent (twips)", 251, 3),
         new("Interpretation", "Paragraph", "Text interpretation", 251, 5, Options:"None|RTF text|HTML text"),
-        new("SuppressDuplicate", "Common", "Suppress if duplicated", 241, 0, Input:"boolean"),
+        new("SuppressDuplicate", "Common", "Suppress if duplicated", 241, 0, 0, "Suppress_If_Duplicate", "boolean", Result:"Boolean"),
         new("SystemDefaults", "Field", "Use system defaults", 241, 1, Input:"boolean"),
         new("Zero", "Number", "Suppress if zero", 249, 0, Input:"boolean"),
         new("Negative", "Number", "Negative numbers", 249, 1, Options:"Unsigned|Leading minus|Trailing minus|Parentheses"),

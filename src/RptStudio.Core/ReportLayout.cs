@@ -37,6 +37,7 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     internal string? PreviewTabCaptionField { get; init; }
     internal NativeSubreportFormat? SubreportFormat { get; init; }
     internal ObjectLinkFormat? LinkFormat { get; init; }
+    internal bool SuppressIfDuplicated { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<SubreportFieldLink>? SubreportLinks { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -240,6 +241,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             var display = Make(part, control, name, kind, text, obj.Bounds, obj.Format) with {
                 Suppressed = obj.SuppressOverride == true, SuppressFormula = obj.SuppressFormula, SuppressSyntax = suppression != null && !part.IsShared(suppression) ? suppression.Syntax : null,
                 StoredSuppression = suppression?.Expression,
+                SuppressIfDuplicated = obj is FieldObject { SummaryFunction: null } && obj.Format.SuppressIfDuplicated,
                 FormatRules = ObjectRules(control) };
             if (obj is FieldObject { SummaryFunction: null } && control?.FormulaOrdinal is int ordinal &&
                 part.Formulas.ElementAtOrDefault(ordinal) is { Purpose: 0 } formula && ReportScripts.ResultKind(formula.ResultCode) != 0 &&

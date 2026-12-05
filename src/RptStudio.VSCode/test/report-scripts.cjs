@@ -150,8 +150,49 @@ async function testScripts(session, workspace) {
   console.log('Installed VS Code checked, applied, undid, redid, reopened and printed cross-dialect scripts.');
   await testConditionalNulls(session, workspace);
   await testObjectLinks(session, workspace);
+  await testDuplicateField(session, workspace);
   await testSharedFields(session, workspace);
   await testSharedInvoices(session, workspace);
+}
+
+async function testDuplicateField({openFile, closeFile, saveFile}, workspace) {
+  const file = path.join(workspace, 'Repeated customer names.rpt');
+  // The group editor has already saved group headers and sorting into the workspace copy.
+  await fs.copyFile(path.resolve(__dirname, '../../../tests/fixtures/meridian/BasicSyntax.rpt'), file);
+  let view = await openFile(file);
+  const format = () => view.getByRole('dialog',{name:'Format Editor',exact:true});
+  async function openField() {
+    await view.getByRole('button',{name:'Select DetName',exact:true}).click({button:'right'});
+    await view.getByRole('menuitem',{name:'Format Object',exact:true}).click();
+  }
+  await openField();
+  await format().getByRole('button',{name:'Add Suppress if duplicated formula',exact:true}).click();
+  const formula = view.getByRole('dialog',{name:'Suppress if duplicated formula',exact:true});
+  await formula.getByLabel('Syntax',{exact:true}).selectOption('Basic');
+  await formula.getByRole('textbox',{name:'Suppress if duplicated formula',exact:true}).fill('Formula = {customer.tier} = "A"');
+  await formula.getByRole('button',{name:'OK',exact:true}).click();
+  await formula.waitFor({state:'hidden'});
+  await format().getByRole('button',{name:'OK',exact:true}).click();
+  await format().waitFor({state:'hidden'});
+  await saveFile(file);
+  await closeFile(file);
+  view = await openFile(file);
+  await openField();
+  await format().getByRole('button',{name:'Edit Suppress if duplicated formula',exact:true}).waitFor();
+  await format().getByRole('button',{name:'Cancel',exact:true}).click();
+  await view.getByRole('button',{name:'Print preview',exact:true}).click();
+  const print = view.getByRole('dialog',{name:'Print preview',exact:true});
+  await until(async () => /^Page 1 of/.test(await print.locator('.print-position').textContent()), 'Duplicate field preview did not open');
+  await print.getByText('Preview data',{exact:true}).click();
+  const rows = ['A','A','B'].map((tier,index) => ({'customer.name':'Alder','customer.tier':tier,'customer.account_code':'C'+(index+1)}));
+  await print.getByLabel('JSON preview data').fill(JSON.stringify({rows}));
+  await print.getByRole('button',{name:'Apply data'}).click();
+  await until(async () => (await print.locator('pre').textContent()).includes('C3'), 'Third customer row did not print');
+  const output = await print.locator('pre').textContent();
+  assert.deepEqual(output.match(/Alder|C[123]/g), ['Alder','C1','C2','Alder','C3']);
+  await print.getByRole('button',{name:'Return to design'}).click();
+  await closeFile(file);
+  console.log('Installed Format Editor reopened a Basic duplicate condition and suppressed the second customer name.');
 }
 
 async function testObjectLinks({openFile, closeFile, saveFile}, workspace) {

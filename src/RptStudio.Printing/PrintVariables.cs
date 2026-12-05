@@ -25,6 +25,7 @@ internal sealed class PrintVariables
     private sealed record Placement(int[] Scripts, Input[] Inputs, bool ChildInstance, bool Ordered, bool NeedsRecord, int Section, string[] After)
     {
         internal int[] Prerequisites { get; set; } = [];
+        internal PrintConditionalFormats.PrintCondition? DuplicateRule { get; init; }
     }
     private sealed record Occurrence(PageItem Item, int Placement, int Instance, int Page, int Row, int RecordCount, Dictionary<string, object?> Values);
 
@@ -103,7 +104,10 @@ internal sealed class PrintVariables
         bool UsesPrintRange(Formula f) => f.Scope.Stem == "Report" && rangeParameters != null &&
             f.Check.Identifiers.Contains("whileprintingrecords") &&
             f.Check.References.Any(r => r.Name.StartsWith('?') && rangeParameters.ContainsKey(r.Name[1..]));
-        var ordered = candidates.Where(f => f.Dependencies.Length > 0 || BeforeRecords(f) || NeedsBoundSelection(f) || UsesPrintRange(f) ||
+        var duplicateSources = candidates.Where(f => f.Condition is { Property: "SuppressDuplicate", Field: { } field } && field.StartsWith('@'))
+            .Select(f => (f.Scope, f.Condition!.Field![1..].ToUpperInvariant())).ToHashSet();
+        var ordered = candidates.Where(f => f.Condition?.Property == "SuppressDuplicate" ||
+            f.Condition == null && f.Check.Identifiers.Contains("whileprintingrecords") && duplicateSources.Contains((f.Scope, f.Name.ToUpperInvariant())) || f.Dependencies.Length > 0 || BeforeRecords(f) || NeedsBoundSelection(f) || UsesPrintRange(f) ||
             f.Condition != null && ReadPass(f.Scope)?.ReadsStoredValue(f.Check, f.Condition.Field) == true ||
             f.Tab != null && (f.Check.Variables.Count > 0 || UsesPage(f.Check) || UsesRecord(f.Check)) ||
             UsesRecord(f.Check) && f.Check.References.All(r => r.Summary == null && !r.Name.StartsWith('#')) ||
@@ -220,7 +224,7 @@ internal sealed class PrintVariables
         foreach (var formula in formulas)
         {
             string name = formula.Name;
-            bool independent = formula.Condition == null && formula.Tab == null && (UsesRecord(formula.Check) || NeedsBoundSelection(formula)) &&
+            bool independent = formula.Condition == null && formula.Tab == null && (UsesRecord(formula.Check) || NeedsBoundSelection(formula) || formula.Check.Identifiers.Contains("whileprintingrecords")) &&
                 formula.Check.Variables.Count == 0 && formula.Dependencies.Length == 0;
             var matches = formula.Tab is { } tab ? cells.Where(b => (string?)b.Attribute("Name") == tab.Cell) : formula.Cell != null
                 ? doc.Descendants(ns + formula.Cell.Element).Where(b => (string?)b.Attribute("Name") == formula.Cell.Name)
@@ -228,7 +232,7 @@ internal sealed class PrintVariables
             var positions = matches.ToArray();
             if (positions is [var growing] && ApplyGrowingFormat(formula, growing)) continue;
             if (positions.Length == 0 || !independent && positions.Length != 1 ||
-                positions.Any(cell => cell.Element(ns + "ToolTip") != null || !independent && cell.Element(ns + "CanGrow")?.Value == "true"))
+                positions.Any(cell => cell.Element(ns + "ToolTip") != null || !independent && formula.Condition?.Property != "SuppressDuplicate" && cell.Element(ns + "CanGrow")?.Value == "true"))
                 throw new NotSupportedException($"@{name}: print preview needs one fixed-size field or text object at this placement.");
             foreach (var cell in positions)
             {
@@ -306,16 +310,24 @@ internal sealed class PrintVariables
                 scripts.Add(new(formula.Name, formula.Source, scope, formula.Condition?.Property, current, earlier.Length == 0 ? null : earlier, before,
                     NeedsPage: formula.Scope.Stem == "Report" && UsesPage(formula.Check), NeedsRecord: UsesRecord(formula.Check)));
             }
+            var first = ordered[0];
+            var duplicate = ordered.Select(f => f.Condition).FirstOrDefault(rule => rule?.Property == "SuppressDuplicate");
+            if (duplicate?.Field is string field)
+            {
+                if (first.Condition != null && !bindings.ContainsKey(field))
+                    bindings.Add(field, BindInput(first.Scope, fields, ns, doc, field, allowCalculated: true));
+                if (first.Scope.Definition.Groups.Count > 0 && !bindings.ContainsKey(PrintGroupNumbers.Input))
+                    bindings.Add(PrintGroupNumbers.Input, new(PrintGroupNumbers.Input, PrintGroupNumbers.At(cell), "Int32"));
+            }
             var inputs = bindings.Values.ToArray();
             int id = placements.Count;
-            var first = ordered[0];
-            bool childInstance = first.Scope.Stem != "Report" && (readingScopes.ContainsKey(scope) || orderedScope || early.Length > 0 || ordered.Any(f => f.Check.Variables.Any(v => v.Scope == 1)));
+            bool childInstance = first.Scope.Stem != "Report" && (duplicate != null || readingScopes.ContainsKey(scope) || orderedScope || early.Length > 0 || ordered.Any(f => f.Check.Variables.Any(v => v.Scope == 1)));
             int section = orderedScope ? first.Condition?.Section ?? first.Tab?.Section ?? first.Scope.Definition.Sections.FindIndex(s => s.Objects
                 .Any(obj => string.Equals(ValueSource(obj), "@" + first.Name.TrimStart('@'), StringComparison.OrdinalIgnoreCase))) : -1;
             var after = ordered.SelectMany(f => f.Dependencies.Where(name => f.Condition == null || first.Condition != null ||
                 !name.Equals(first.Name, StringComparison.OrdinalIgnoreCase))).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             bool needsRecord = ids.Any(i => scripts[i].NeedsRecord);
-            placements.Add(new(ids.ToArray(), inputs, childInstance, orderedScope, needsRecord, section, after));
+            placements.Add(new(ids.ToArray(), inputs, childInstance, orderedScope, needsRecord, section, after) { DuplicateRule = duplicate });
             cell.Add(new XElement(ns + "ToolTip", Tag(false)));
             // The empty pass prints once. A formula that requires a database field has no data to display.
             if ((BeforeRecords(first) || needsRecord && inputs.All(input => input.Name.StartsWith('?') || input.EmptyRecord != null)) &&
@@ -369,7 +381,7 @@ internal sealed class PrintVariables
 
         Input AdjacentInput(Scope report, XElement cell, FormulaEngine.AdjacentField neighbor)
         {
-            var input = BindInput(report, fields, ns, doc, neighbor.Name, adjacent: true);
+            var input = BindInput(report, fields, ns, doc, neighbor.Name, allowCalculated: true);
             string table = (string?)cell.Ancestors(ns + "Table").FirstOrDefault()?.Attribute("Name") ?? "DataSet1";
             string direction = neighbor.Operation.StartsWith("Previous", StringComparison.Ordinal) ? "Previous" : "Next";
             string expression = $"{direction}({input.Expression}, \"{table}\")";
@@ -419,7 +431,7 @@ internal sealed class PrintVariables
         }
     }
 
-    private Input BindInput(Scope scope, XElement[] fields, XNamespace ns, XDocument doc, string name, bool adjacent = false)
+    private Input BindInput(Scope scope, XElement[] fields, XNamespace ns, XDocument doc, string name, bool allowCalculated = false)
     {
         if (name.StartsWith('?'))
         {
@@ -432,16 +444,16 @@ internal sealed class PrintVariables
             return new(name, "Parameters!" + rdlName + ".Value", xml.Element(ns + "DataType")?.Value ?? "String");
         }
         string fieldName = reading?.GetValueOrDefault(scope.Layout)?.Columns.TryGetValue(name, out var column) == true ? column : name;
-        if (adjacent && fieldName.StartsWith('@') && scope.Layout.Formulas.TryGetValue(fieldName[1..], out var formula))
+        if (allowCalculated && fieldName.StartsWith('@') && scope.Layout.Formulas.TryGetValue(fieldName[1..], out var formula))
         {
             var check = FormulaEngine.CheckFormulas([formula], functions: scope.Layout.Functions)[0];
             if (check.Variables.Count != 0 || UsesRecord(check) || UsesPage(check) || check.Identifiers.Contains("whileprintingrecords"))
-                throw new NotSupportedException($"The neighboring value of {name} needs a formula calculated before printing.");
+                throw new NotSupportedException($"The value of {name} needs a formula calculated before printing.");
             string expression = FormulaTranspiler.ToRdlExpression(new FormulaField { FormulaText = "{" + name + "}" });
             var definition = scope.Definition.Fields.OfType<FormulaField>().FirstOrDefault(f => f.Name.Equals(fieldName[1..], StringComparison.OrdinalIgnoreCase));
             if (definition == null || !fields.Any(f => f.Element(ns + "Value") != null &&
                 expression.Equals("=Fields!" + (string?)f.Attribute("Name") + ".Value", StringComparison.OrdinalIgnoreCase)))
-                throw new NotSupportedException($"Cannot resolve the neighboring formula field {name} in this report.");
+                throw new NotSupportedException($"Cannot resolve the calculated field {name} in this report.");
             string type = definition.ResultType switch { "Float64" => "Double", "Float32" => "Single", "Currency" => "Decimal", _ => definition.ResultType ?? "String" };
             return new(name, expression[1..], type);
         }
@@ -509,7 +521,7 @@ internal sealed class PrintVariables
             if (occurrences.Count == 0) return;
             var pageNumbers = scripts.Any(s => s.NeedsPage) ? NumberPages(pages) : [];
             var events = new List<FormulaEngine.PrintEvent>();
-            var cellsToFormat = new List<(PageItem Item, int Start, Placement Site)>();
+            var cellsToFormat = new List<(Occurrence Printed, int Start)>();
             var lastValues = new Dictionary<(int Scope, int Instance, string Name), int>();
             var started = new HashSet<(int Scope, int Instance)>();
             if (readingScopes.ContainsKey(mainScope) || initializers.ContainsKey(mainScope))
@@ -521,7 +533,7 @@ internal sealed class PrintVariables
             {
                 var site = placements[printed.Placement];
                 Start(scripts[site.Scripts[0]].Scope, printed.Instance, printed.Values);
-                cellsToFormat.Add((printed.Item, events.Count, site));
+                cellsToFormat.Add((printed, events.Count));
                 bool hasValue = scripts[site.Scripts[0]].Property == null;
                 foreach (int id in site.Scripts)
                 {
@@ -565,14 +577,33 @@ internal sealed class PrintVariables
             }
             var results = FormulaEngine.EvaluatePrintEvents(scripts, layouts, events, date);
             var changes = new List<Action>();
-            foreach (var (cell, start, site) in cellsToFormat)
+            // Compare the raw field value in print order, including records for which the condition was false.
+            // A new page, group or linked subreport starts a fresh run of values.
+            var previous = new Dictionary<(int Placement, int Instance), (int Page, object? Group, object? Value)>();
+            foreach (var (printed, start) in cellsToFormat)
             {
+                var site = placements[printed.Placement];
+                var cell = printed.Item;
                 var format = new PrintedCellFormat(cell);
+                bool repeated = false;
+                if (site.DuplicateRule?.Field is string field)
+                {
+                    object? raw = scripts[site.Scripts[0]].Property == null ? DuplicateValue(results[start]) : printed.Values.GetValueOrDefault(field);
+                    var group = printed.Values.GetValueOrDefault(PrintGroupNumbers.Input);
+                    var key = (printed.Placement, printed.Instance);
+                    repeated = previous.TryGetValue(key, out var last) && last.Page == printed.Page &&
+                        Equals(last.Group, group) && SameDuplicateValue(last.Value, raw);
+                    previous[key] = (printed.Page, group, raw);
+                }
                 for (int i = 0; i < site.Scripts.Length; i++)
                 {
                     int id = site.Scripts[i];
                     var script = scripts[id];
-                    if (script.Property != null) format.Set(script.Property, results[start + i], hyperlinkScripts.GetValueOrDefault(id));
+                    if (script.Property == "SuppressDuplicate")
+                    {
+                        if (repeated) format.SuppressDuplicate(results[start + i], site.DuplicateRule!.DuplicateDefault);
+                    }
+                    else if (script.Property != null) format.Set(script.Property, results[start + i], hyperlinkScripts.GetValueOrDefault(id));
                     else
                     {
                         var value = Format(results[start + i], (PageText)cell);
@@ -597,6 +628,20 @@ internal sealed class PrintVariables
                     if (item.Tooltip?.StartsWith(prefix, StringComparison.Ordinal) == true) item.Tooltip = "";
         }
     }
+
+    private static object? DuplicateValue(JsonElement value) => value.ValueKind switch
+    {
+        JsonValueKind.String => value.GetString(),
+        JsonValueKind.Number => value.GetDouble(),
+        JsonValueKind.True or JsonValueKind.False => value.GetBoolean(),
+        JsonValueKind.Null => null,
+        _ => value.GetRawText()
+    };
+
+    private static bool SameDuplicateValue(object? previous, object? current) =>
+        previous is string a && current is string b
+            ? a.AsSpan().TrimEnd().Equals(b.AsSpan().TrimEnd(), StringComparison.OrdinalIgnoreCase)
+            : Equals(previous, current);
 
     private static int ReadNumber(ref ReadOnlySpan<char> tag, string name, int minimum)
     {
