@@ -9,10 +9,10 @@ namespace RptStudio.Printing;
 
 // Keep a row's style independent of every other placement that uses the same RDL style.
 // Commit the prepared changes only after every formula in the print job has succeeded.
-internal sealed class PrintedCellFormat(PageItem cell)
+internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
 {
     private StyleInfo? style;
-    private bool suppress;
+    private bool suppress = suppressed;
     private string? hyperlink;
     private double? fontPoints;
     private bool? underline, strikeout;
@@ -26,7 +26,11 @@ internal sealed class PrintedCellFormat(PageItem cell)
 
     internal void Set(string property, JsonElement value, ObjectLinkFormat? link = null)
     {
-        if (value.ValueKind == JsonValueKind.Object && value.TryGetProperty("default", out _)) return;
+        if (value.ValueKind == JsonValueKind.Object && value.TryGetProperty("default", out _))
+        {
+            if (property == "DisplayString") Text = "";
+            return;
+        }
         var answer = new FormulaEngine.Answer(value, null);
         var format = style ??= (StyleInfo)cell.SI.Clone();
         if (property == "FontStyle")

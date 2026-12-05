@@ -135,6 +135,139 @@ public sealed class SharedVariablePrintTests
         Assert.Contains("0.00", text);
     }
 
+    private static byte[] DuplicateField(byte[] bytes, string name, string scope, string sectionName, int left, int top)
+    {
+        var doc = ReportDocument.Open(bytes);
+        var layout = scope.Length == 0 ? doc.Layout : doc.Layout.Subreports.Single(s => s.Id == scope).Layout;
+        int section = layout.Sections.ToList().FindIndex(s => s.Name == sectionName);
+        return doc.InsertControl(new(scope, section, "Field", "SecondWriter", new(left, top, 1300, 200))
+            { BindingKind = "Formula", Binding = "@" + name });
+    }
+
+    [Theory]
+    [InlineData("Crystal", "WhilePrintingRecords; Shared NumberVar n; n := n+1; \"Write\" & ToText(n,0)")]
+    [InlineData("Basic", "WhilePrintingRecords\nShared n As Number\nn=n+1\nFormula=\"Write\" & ToText(n,0)")]
+    public async Task EvaluateAfterCanReadAWriterPlacedTwiceToItsRight(string dialect, string formula)
+    {
+        var template = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var bytes = Change(template, "", "BasicTierLabel", dialect, "String", formula);
+        bytes = Change(bytes, "", "BasicHello", "Crystal", "String", "WhilePrintingRecords; EvaluateAfter({@BasicTierLabel}); \"Seen\" & {@BasicTierLabel}");
+        var doc = ReportDocument.Open(bytes);
+        bytes = doc.DeleteControl(doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "DetBasicCreditBand").Id);
+        bytes = DuplicateField(bytes, "BasicTierLabel", "", "Details", 8100, 20);
+        var text = await Print(bytes, new JsonObject { ["rows"] = Data()["rows"]!.DeepClone() });
+        Assert.Equal(["SeenWrite1", "Write1", "Write1", "SeenWrite2", "Write2", "Write2", "SeenWrite3", "Write3", "Write3"],
+            Regex.Matches(text, @"(?:SeenWrite|Write)\d+").Select(m => m.Value));
+    }
+
+    [Theory]
+    [InlineData("Report header", "Write1 Write2 Read2 Write3 Read3 Write4 Read4")]
+    [InlineData("Report footer", "Write1 Read1 Write2 Read2 Write3 Read3 Write4")]
+    public async Task TheSameWriterRunsAgainInADifferentSection(string section, string expected)
+    {
+        var template = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var bytes = Change(template, "", "BasicHello", "Crystal", "String", "WhilePrintingRecords; Shared NumberVar n; n := n+1; \"Write\" & ToText(n,0)");
+        bytes = Change(bytes, "", "BasicTierLabel", "Basic", "String", "Shared n As Number\nFormula=\"Read\" & ToText(n,0)");
+        bytes = DuplicateField(bytes, "BasicHello", "", section, 0, 10);
+        var text = await Print(bytes, new JsonObject { ["rows"] = Data()["rows"]!.DeepClone() });
+        Assert.Equal(expected.Split(' '), Regex.Matches(text, @"(?:Write|Read)\d+").Select(m => m.Value));
+    }
+
+    private static byte[] CounterFields(bool repeat)
+    {
+        var bytes = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        bytes = Change(bytes, "", "BasicHello", "Crystal", "String", "WhilePrintingRecords; Shared NumberVar n; n := n+1; \"Write\" & ToText(n,0)");
+        bytes = Change(bytes, "", "BasicTierLabel", "Basic", "String", "Shared n As Number\nFormula=\"Read\" & ToText(n,0)");
+        var doc = ReportDocument.Open(bytes);
+        bytes = doc.DeleteControl(doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "DetBasicCreditBand").Id);
+        return repeat ? DuplicateField(bytes, "BasicHello", "", "Details", 8100, 20) : bytes;
+    }
+
+    [Theory]
+    [InlineData(false, false, "Read1 Read2 Read3")]
+    [InlineData(true, false, "Read1 Write1 Read2 Write2 Read3 Write3")]
+    [InlineData(true, true, "Read1 Read2 Read3")]
+    public async Task SuppressedWritersStillRunBeforeTheNextVisibleField(bool repeat, bool hideSecond, string expected)
+    {
+        var bytes = CounterFields(repeat);
+        foreach (string name in hideSecond ? new[] { "DetBasicHello", "SecondWriter" } : ["DetBasicHello"])
+        {
+            var doc = ReportDocument.Open(bytes);
+            var field = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == name);
+            bytes = doc.SetObjectFormat(new(new("", field.FormatIndex!.Value), [new("Suppress", "true")]));
+        }
+        var text = await Print(bytes, new JsonObject { ["rows"] = Data()["rows"]!.DeepClone() });
+        Assert.Equal(expected.Split(' '), Regex.Matches(text, @"(?:Write|Read)\d+").Select(m => m.Value));
+    }
+
+    [Theory]
+    [InlineData("Crystal", "WhilePrintingRecords; Shared NumberVar n; \"Copy\" & CurrentFieldValue & ToText(n,0)")]
+    [InlineData("Basic", "WhilePrintingRecords\nShared n As Number\nFormula=\"Copy\" & CurrentFieldValue & ToText(n,0)")]
+    public async Task RepeatedFieldsApplyTheirOwnDisplayStringToTheSameValue(string dialect, string expression)
+    {
+        var doc = ReportDocument.Open(CounterFields(true));
+        var copy = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "SecondWriter");
+        var bytes = doc.SetObjectFormat(new(new("", copy.FormatIndex!.Value), [new("DisplayString", Formula: expression, Syntax: dialect)]));
+        var text = await Print(bytes, new JsonObject { ["rows"] = Data()["rows"]!.DeepClone() });
+        Assert.Equal(["Write1", "Read1", "CopyWrite11", "Write2", "Read2", "CopyWrite22", "Write3", "Read3", "CopyWrite33"],
+            Regex.Matches(text, @"(?:CopyWrite|Write|Read)\d+").Select(m => m.Value));
+    }
+
+    [Theory]
+    [InlineData("Crystal", "\"Copy\" & CurrentFieldValue", "Write1 CopyWrite1 Write2 CopyWrite2 Write3 CopyWrite3")]
+    [InlineData("Basic", "If {customer.account_code} = \"B\" Then\nFormula=\"Copy\" & CurrentFieldValue\nElse\nFormula=DefaultAttribute\nEnd If", "Write1 Write2 CopyWrite2 Write3")]
+    public async Task ADisplayStringCanUseThePrintedValueWithoutDeclaringTheCounter(string syntax, string expression, string expected)
+    {
+        var doc = ReportDocument.Open(CounterFields(true));
+        var copy = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "SecondWriter");
+        var bytes = doc.SetObjectFormat(new(new("", copy.FormatIndex!.Value), [new("DisplayString", Formula: expression, Syntax: syntax)]));
+        var rows = JsonNode.Parse("""{"rows":[{"customer.account_code":"A"},{"customer.account_code":"B"},{"customer.account_code":"C"}]}""")!.AsObject();
+        var text = await Print(bytes, rows);
+        Assert.Equal(expected.Split(' '), Regex.Matches(text, @"(?:CopyWrite|Write)\d+").Select(m => m.Value));
+    }
+
+    [Theory]
+    [InlineData("Basic", "If {customer.account_code} = \"B\" Then\nFormula=\"Copy\" & CurrentFieldValue\nElse\nFormula=DefaultAttribute\nEnd If")]
+    [InlineData("Crystal", "If {customer.account_code} = \"B\" Then \"Copy\" & CurrentFieldValue Else DefaultAttribute")]
+    public async Task DisplayStringDefaultIsEmptyInRowPreviewAndPrint(string syntax, string expression)
+    {
+        var doc = ReportDocument.Open(CounterFields(false));
+        var band = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        var index = doc.Layout.Sections[band].Objects.ToList().FindIndex(f => f.Name == "DetName");
+        var target = new FormatTarget("", doc.Layout.Sections[band].Objects[index].FormatIndex!.Value);
+        var saved = doc.SetObjectFormat(new(target, [new("DisplayString", Formula: expression, Syntax: syntax)]));
+        var reopened = ReportDocument.Open(saved);
+        Assert.Equal("", reopened.PreviewRow("", """{"customer.account_code":"A","customer.name":"Alder"}""").Sections[band].Objects[index].Text);
+        Assert.Equal("CopyBirch", reopened.PreviewRow("", """{"customer.account_code":"B","customer.name":"Birch"}""").Sections[band].Objects[index].Text);
+        var rows = JsonNode.Parse("""{"rows":[{"customer.account_code":"A","customer.name":"Alder"},{"customer.account_code":"B","customer.name":"Birch"}]}""")!.AsObject();
+        var text = await Print(saved, rows);
+        Assert.DoesNotContain("Alder", text);
+        Assert.Contains("CopyBirch", text);
+    }
+
+    [Fact]
+    public async Task RepeatingAnInitializerKeepsItsFirstValueThroughoutTheReport()
+    {
+        var template = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var bytes = Change(template, "", "BasicHello", "Crystal", "String", "BeforeReadingRecords; NumberVar n; n := n+1; \"Start\" & ToText(n,0)");
+        bytes = DuplicateField(bytes, "BasicHello", "", "Details", 0, 280);
+        var text = await Print(bytes, new JsonObject { ["rows"] = Data()["rows"]!.DeepClone() });
+        Assert.Equal(Enumerable.Repeat("Start1", 6), Regex.Matches(text, @"Start\d+").Select(m => m.Value));
+    }
+
+    [Fact]
+    public async Task RepeatedFieldsShareEachValueInsideEachLinkedChildInvocation()
+    {
+        var bytes = Change(Report(), "/1", "SharedAccumulate", "Crystal", "String", "WhilePrintingRecords; Shared NumberVar n; n := n+1; \"Visit\" & ToText(n,0)");
+        bytes = DuplicateField(bytes, "SharedAccumulate", "/1", "Details", 0, 325);
+        var input = Data();
+        var parents = input["rows"]!.AsArray();
+        parents.Insert(1, parents[0]!.DeepClone());
+        var text = await Print(bytes, input);
+        Assert.Equal(["Visit1","Visit1","Visit2","Visit2","Visit3","Visit3","Visit4","Visit4","Visit5","Visit5"],
+            Regex.Matches(text, @"Visit\d+").Select(m => m.Value));
+    }
+
     [Fact]
     public async Task TwoPlacedFormulasUseTheSameGlobalInAStandaloneReport()
     {
@@ -1066,7 +1199,8 @@ public sealed class SharedVariablePrintTests
             new("DisplayString", Formula:"WhilePrintingRecords; Shared NumberVar acc; If acc >= 15 Then \"Amount \" & ToText(CurrentFieldValue, 0) Else DefaultAttribute", Syntax:"Crystal"),
             new("Suppress", Formula:"WhilePrintingRecords\nShared acc As Number\nFormula = (acc > 40 And CurrentFieldValue = 41)", Syntax:"Basic")]));
         var text = await Print(saved, Data());
-        Assert.Contains("11 17.00 17.00", text);
+        Assert.Contains("11 17.00", text);
+        Assert.DoesNotContain("11 17.00 17.00", text);
         Assert.Contains("12 Amount 29 46.00", text);
         Assert.DoesNotContain("Amount 41", text);
         Assert.Equal(2, Regex.Matches(text, @"\b87\.00").Count);

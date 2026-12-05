@@ -99,7 +99,15 @@ internal static class ModelPrinter
         // written without the connection string, and the engine's skip flag below makes its
         // connect path return before opening anything, so neither change alone is load-bearing.
         // Data comes from SetData; a dataset given none renders empty.
-        var (mainRdl, subreportRdls) = RenderPrep.ConvertWithSubreports(printModel, omitConnections: true, keyedDescriptions: true, rowSentinel: true);
+        string mainRdl;
+        Dictionary<string, string> subreportRdls;
+        using (var fields = new PrintFormulaPlacements())
+        {
+            if (scopes != null)
+                foreach (var (definition, scope) in scopes)
+                    fields.Mark(definition, scope.Layout, ref formats);
+            (mainRdl, subreportRdls) = RenderPrep.ConvertWithSubreports(printModel, omitConnections: true, keyedDescriptions: true, rowSentinel: true);
+        }
         ApplyLayout(printModel, ref mainRdl, subreportRdls, definition => scopes?.GetValueOrDefault(definition).Layout, formats);
         SubreportCompanions.ApplyBlankSuppression(printModel, subreportRdls);
         var unresolvedBalances = PrintBalances.Apply(printModel, ref mainRdl, subreportRdls);

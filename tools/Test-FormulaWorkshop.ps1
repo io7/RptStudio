@@ -136,6 +136,40 @@ function Test-FormulaWorkshop([string]$template) {
     Invoke-EditorButton 'RptStudioPrintClose'
     Close-Report $file
     Write-Host 'Installed Visual Studio checked, applied, undid, redid, reopened and printed cross-dialect scripts.'
+    $repeated = Join-Path $temp 'Repeated print formula.rpt'
+    Copy-Item $template $repeated
+    Open-Report $repeated -Designer
+    $model = Read-Report $repeated
+    $details = [array]::IndexOf($model.Sections.Name, 'Details')
+    if ($details -lt 0) { throw 'Expected a detail section in the formula report.' }
+    Select-FieldSource ('Formula ' + [char]0xB7 + ' @BasicHello')
+    (Editor-Control ('RptStudioBand' + $details)).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Wait-For { !$ide.ActiveDocument.Saved } 'second placement of BasicHello' | Out-Null
+    Invoke-EditorButton 'RptStudioFormulaWorkshop'
+    Select-WorkshopItem 'RptStudioScriptList' '@BasicHello'
+    Select-WorkshopItem 'RptStudioScriptSyntax' 'Basic'
+    Set-WorkshopValue 'RptStudioScriptText' (('WhilePrintingRecords','Shared visits As Number','visits = visits + 1','Formula = "Tick" & ToText(visits,0)') -join [Environment]::NewLine)
+    InvokeFormat 'RptStudioScriptApply'
+    Wait-WorkshopClosed
+    $ide.ExecuteCommand('File.SaveSelectedItems')
+    Wait-For { @((Read-Report $repeated).Sections.Objects | Where-Object Binding -ceq '@BasicHello').Count -eq 2 } 'two saved formula placements' | Out-Null
+    Close-Report $repeated
+    Open-Report $repeated -Designer
+    Invoke-EditorButton 'RptStudioPrintPreview'
+    Wait-For { (Editor-Control 'RptStudioPrintPosition').Current.Name -match '^Page 1 of' } 'repeated field preview' | Out-Null
+    (Editor-Control 'RptStudioPrintData').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    Set-EditorValue 'RptStudioPrintInput' '{"rows":[{"customer.account_code":"AA01"},{"customer.account_code":"AA02"}]}'
+    Invoke-EditorButton 'RptStudioPrintApply'
+    (Editor-Control 'RptStudioPrintTextSection').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    $text = Wait-For {
+        $value = (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+        if ($value.Contains('AA02')) { $value }
+    } 'two customer rows'
+    if (([regex]::Matches($text, 'Tick\d+').Value -join ',') -cne 'Tick1,Tick1,Tick2,Tick2') { throw "Unexpected repeated formula output: $text" }
+    Invoke-EditorButton 'RptStudioPrintClose'
+    Close-Report $repeated
+    Write-Host 'Installed Visual Studio placed the same formula twice and printed one increment per record.'
+
     $shared = Join-Path $temp 'Shared invoices.rpt'
     $source = Split-Path $template
     Copy-Item (Join-Path $source 'SharedInvoices.rpt') $shared

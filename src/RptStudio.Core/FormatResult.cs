@@ -8,7 +8,7 @@ internal static class FormatResult
 {
     internal static string? Value(string key, FormulaEngine.Answer answer)
     {
-        if (answer.Default) return null;
+        if (answer.Default) return key == "DisplayString" ? "" : null;
         if (answer.Error != null) throw new ArgumentException(answer.Error);
         var v = answer.Value;
         if (key is "BorderColor" or "FontColor" or "BackColor")

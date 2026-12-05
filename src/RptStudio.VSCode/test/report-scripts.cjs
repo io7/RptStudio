@@ -244,10 +244,16 @@ async function testObjectLinks({openFile, closeFile, saveFile}, workspace) {
 
 async function testSharedFields({openFile, closeFile, saveFile}, workspace) {
   const file = path.join(workspace, 'Shared fields.rpt');
-  await fs.copyFile(path.join(workspace, 'BasicSyntax.rpt'), file);
+  const template = await fs.readFile(path.resolve(__dirname, '../../../tests/fixtures/meridian/BasicSyntax.rpt'));
+  const layout = await run('inspect', template);
+  const section = layout.sections.findIndex(s => s.name === 'Details');
+  await fs.writeFile(file, await run('edit-v1', template, {revision:layout.revision, insert:{
+    scope:'', section, kind:'Field', name:'SecondWriter', bindingKind:'Formula', binding:'@BasicHello',
+    bounds:{left:0, top:280, width:2000, height:200}
+  }}));
   let view = await openFile(file);
   const fields = [
-    ['DetBasicHello', 'Basic', 'Shared visits As Number\nvisits = visits + 1\nFormula = "Write" & ToText(visits,0)'],
+    ['SecondWriter', 'Basic', 'Shared visits As Number\nvisits = visits + 1\nFormula = "Write" & ToText(visits,0)'],
     ['DetBasicTierLabel', 'Crystal', 'Shared NumberVar visits; "Read" & ToText(visits,0)']
   ];
   for (const [name, syntax, text] of fields) {
@@ -262,6 +268,11 @@ async function testSharedFields({openFile, closeFile, saveFile}, workspace) {
   await saveFile(file);
   await closeFile(file);
   view = await openFile(file);
+  await view.getByRole('button',{name:'Select DetBasicHello',exact:true}).click({button:'right'});
+  await view.getByRole('menuitem',{name:'Edit Formula…',exact:true}).click();
+  const reopened = view.getByRole('dialog',{name:'Formula Workshop',exact:true});
+  assert.equal((await reopened.getByLabel('Formula',{exact:true}).inputValue()).replaceAll('\r\n','\n'), fields[0][2]);
+  await reopened.getByRole('button',{name:'Cancel',exact:true}).click();
   await view.getByRole('button',{name:'Print preview',exact:true}).click();
   const print = view.getByRole('dialog',{name:'Print preview',exact:true});
   await until(async () => /^Page 1 of/.test(await print.locator('.print-position').textContent()), 'Shared fields preview did not open');
@@ -269,10 +280,10 @@ async function testSharedFields({openFile, closeFile, saveFile}, workspace) {
   await print.getByLabel('JSON preview data').fill(JSON.stringify({rows:[{'customer.name':'First'},{'customer.name':'Second'}]}));
   await print.getByRole('button',{name:'Apply data'}).click();
   await until(async () => (await print.locator('pre').textContent()).includes('Second'), 'Second customer did not print');
-  assert.deepEqual((await print.locator('pre').textContent()).match(/(?:Write|Read)\d+/g), ['Write1','Read1','Write2','Read2']);
+  assert.deepEqual((await print.locator('pre').textContent()).match(/(?:Write|Read)\d+/g), ['Write1','Read1','Write1','Write2','Read2','Write2']);
   await print.getByRole('button',{name:'Return to design'}).click();
   await closeFile(file);
-  console.log('Installed VS Code reopened two right-click formula edits and printed the shared value in each customer row.');
+  console.log('Installed VS Code reopened the source from the other placement and printed each shared counter twice without incrementing it again.');
 }
 
 async function testConditionalNulls({openFile, closeFile, saveFile, history}, workspace) {

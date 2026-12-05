@@ -138,6 +138,8 @@ A Basic formula field can call it with `Formula = ReviewLabel({customer.name})`.
 
 Use `BeforeReadingRecords` in a placed Basic or Crystal formula field to set an opening value for a report. A field in Details shows that same result on each row. A `WhilePrintingRecords` formula can then update the variable for each printed row. Each run of a linked subreport initializes its own globals and can read the scalar parameter supplied by its parent.
 
+When you place the same print-time formula twice in Details, both fields show its result for that record. For example, a counter that adds one shows 1 in both copies on the first row and 2 in both copies on the second. A copy in the report footer runs again when the footer prints. Each copy keeps its own display string. A suppressed formula still updates the counter before the next field prints.
+
 A main-report `WhileReadingRecords` formula runs on each input row before local record selection, grouping and sorting. It can supply the selection formula or a Format Editor condition. For example, if the second of four input rows is filtered out, the other rows keep their original counts of 1, 3 and 4 when the report sorts them. A print-time formula can read the final counter of 4.
 
 In a print-time formula, `RecordNumber`, `OnFirstRecord` and `OnLastRecord` follow the selected and sorted rows. Record numbers start at 1 for each linked subreport. A data-free formula that displays `RecordNumber` shows 1 even when selection leaves the report empty. You can use these functions in a Format Editor condition or in a subreport preview-tab caption.
