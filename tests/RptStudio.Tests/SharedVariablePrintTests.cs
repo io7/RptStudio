@@ -1116,6 +1116,111 @@ public sealed class SharedVariablePrintTests
         Assert.Equal("Write11", Regex.Match(text, @"Write\d+").Value);
     }
 
+    private const string HiddenUpdate = "Shared NumberVar n; n := n + 10; \"[Up\" & ToText(n,0) & \"]\"";
+
+    private static byte[] HiddenWriter(string syntax, string source) =>
+        ReportDocument.Open(CounterFields(false)).SetScript(new("", "HiddenUpdate", syntax, "String", source));
+
+    // SP40 (original-native.json IndirectFirst and IndirectLast): a page-header field that writes only through an
+    // unplaced formula runs it once, after the first detail record, in header x-order with the pure reader.
+    [Theory]
+    [InlineData(true, "Crystal", HiddenUpdate, "Up11 Head11")]
+    [InlineData(false, "Crystal", HiddenUpdate, "Head1 Up11")]
+    [InlineData(true, "Basic", "Shared n As Number\nn = n + 10\nFormula = \"[Up\" & ToText(n,0) & \"]\"", "Up11 Head11")]
+    [InlineData(false, "Basic", "Shared n As Number\nn = n + 10\nFormula = \"[Up\" & ToText(n,0) & \"]\"", "Head1 Up11")]
+    public async Task APageHeaderCallToAnUnplacedWriterRunsWithTheHeaderReaders(bool callerFirst, string syntax, string helper, string header)
+    {
+        var bytes = HeaderField(HiddenWriter(syntax, helper), "HeadCall", "Crystal", "WhilePrintingRecords; {@HiddenUpdate}", callerFirst ? 4000 : 5800);
+        bytes = HeaderField(bytes, "HeadOnly", "Crystal", "WhilePrintingRecords; Shared NumberVar n; \"[Head\" & ToText(n,0) & \"]\"", callerFirst ? 5800 : 4000);
+        var text = await Print(bytes, new JsonObject { ["rows"] = Data()["rows"]!.DeepClone() });
+        Assert.Equal((header + " Write1 Read1 Write12 Read12 Write13 Read13").Split(' '),
+            Regex.Matches(text, @"\[(?:Up|Head)\d+\]|(?:Write|Read)\d+").Select(m => m.Value.Trim('[', ']')));
+    }
+
+    [Fact]
+    public async Task AFieldThatReadsAnUnplacedWriterTwiceRunsItOnce()
+    {
+        var bytes = HiddenWriter("Crystal", "Shared NumberVar n; n := n + 10; ToText(n,0)");
+        bytes = HeaderField(bytes, "HeadCall", "Basic", "WhilePrintingRecords\nFormula = \"[Up\" & {@HiddenUpdate} & \"/\" & {@HiddenUpdate} & \"]\"", 4000);
+        var text = await Print(bytes, new JsonObject { ["rows"] = Data()["rows"]!.DeepClone() });
+        Assert.Equal(["11/11"], Regex.Matches(text, @"\[Up([^\]]*)\]").Select(m => m.Groups[1].Value));
+        Assert.Equal(["Write1", "Write12", "Write13"], Regex.Matches(text, @"Write\d+").Select(m => m.Value));
+    }
+
+    private const string HeadReader = "WhilePrintingRecords; Shared NumberVar n; \"[Head\" & ToText(n,0) & \"]\"";
+
+    private static byte[] Unplaced(byte[] bytes, string name, string source) =>
+        ReportDocument.Open(bytes).SetScript(new("", name, "Crystal", "String", source));
+
+    private static async Task<string[]> PrintedTokens(byte[] bytes, int rows)
+    {
+        var result = await PrintedReport.RenderAsync(bytes, PageRows(rows));
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        var text = string.Join("\n", pdf.GetPages().Select(p => ContentOrderTextExtractor.GetText(p)));
+        return Regex.Matches(text, @"\[(?:Up|Head|More|Also)\d+\]|(?:Write|Read)\d+").Select(m => m.Value.Trim('[', ']')).ToArray();
+    }
+
+    // SP40 (new-native.json, every row): a called formula runs once in each section and record, also from a branch
+    // that does not run, bare or through another unplaced formula. A header field that writes directly keeps the
+    // header before the first detail. When the header and the first detail both call it, both show the header's run.
+    [Theory]
+    [InlineData("Chain", "Head1 Up11 Write1 Read1 Write12 Read12 Write13 Read13 Write14 Read14")]
+    [InlineData("Conditional", "Head1 Also0 Write1 Read1 Write12 Read12 Write13 Read13 Write14 Read14")]
+    [InlineData("HeaderDetail", "Up21 Write1 Up21 Write22 Up32 Write33 Up43 Write44 Up54")]
+    [InlineData("Implicit", "Head1 Up11 Write1 Read1 Write12 Read12 Write13 Read13 Write14 Read14")]
+    [InlineData("Mixed", "More100 Up110 Write111 Read111 Write112 Read112 Write113 Read113 Write114 Read114")]
+    [InlineData("Twice", "Up11 Up11 Write1 Read1 Write12 Read12 Write13 Read13 Write14 Read14")]
+    [InlineData("TwicePlaced", "Up11 Up11 Write1 Read1 Write12 Read12 Write13 Read13 Write14 Read14")]
+    public async Task CalledFormulasRunOncePerSectionAndRecordAsInSP40(string measured, string expected)
+    {
+        const string call = "WhilePrintingRecords; {@HiddenUpdate}";
+        var bytes = HiddenWriter("Crystal", HiddenUpdate);
+        bytes = measured switch
+        {
+            "Chain" => HeaderField(HeaderField(Unplaced(bytes, "Bridge", call), "HeadOnly", "Crystal", HeadReader, 4000),
+                "HeadCall", "Crystal", "WhilePrintingRecords; {@Bridge}", 5800),
+            "Conditional" => HeaderField(HeaderField(bytes, "HeadOnly", "Crystal", HeadReader, 4000),
+                "HeadCall", "Crystal", "WhilePrintingRecords; If False Then {@HiddenUpdate} Else \"[Also0]\"", 5800),
+            "HeaderDetail" => HeaderField(Change(bytes, "", "BasicTierLabel", "Crystal", "String", call), "HeadCall", "Crystal", call, 4000),
+            "Implicit" => HeaderField(HeaderField(bytes, "HeadOnly", "Crystal", HeadReader, 4000), "HeadCall", "Crystal", "{@HiddenUpdate}", 5800),
+            "Mixed" => HeaderField(HeaderField(bytes, "HeadMore", "Crystal",
+                "WhilePrintingRecords; Shared NumberVar n; n := n + 100; \"[More\" & ToText(n,0) & \"]\"", 4000), "HeadCall", "Crystal", call, 5800),
+            "Twice" => HeaderField(bytes, "HeadCall", "Crystal", "WhilePrintingRecords; {@HiddenUpdate} & {@HiddenUpdate}", 4000),
+            "TwicePlaced" => HeaderField(HeaderField(bytes, "HeadCall", "Crystal", call, 4000), "HeadCallAgain", "Crystal", call, 5800),
+            _ => throw new ArgumentOutOfRangeException(nameof(measured))
+        };
+        Assert.Equal(expected.Split(' '), await PrintedTokens(bytes, 4));
+    }
+
+    // Derived from the measured rules, not measured itself: a row-independent unplaced formula and a diamond of
+    // calls. Each called formula runs once, callees first, and both paths show the same run.
+    [Fact]
+    public async Task CalledFormulasRunInDependencyOrderOnce()
+    {
+        var bytes = Unplaced(CounterFields(false), "Prefix", "\"[Up\"");
+        bytes = Unplaced(bytes, "HiddenUpdate", "Shared NumberVar n; n := n + 10; {@Prefix} & ToText(n,0) & \"]\"");
+        bytes = HeaderField(Unplaced(bytes, "Bridge", "{@HiddenUpdate}"), "HeadCall", "Crystal", "{@Bridge} & {@HiddenUpdate}", 4000);
+        Assert.Equal("Up11 Up11 Write1 Read1 Write12 Read12 Write13 Read13".Split(' '), await PrintedTokens(bytes, 3));
+    }
+
+    // A called formula that print preview cannot run leaves out only its caller and the formulas linked to it.
+    [Theory]
+    [InlineData("Shared NumberVar other; other := other + 10; {@LblName}",
+        "@HeadCall: @HiddenUpdate refers to @LblName, which the report prints or reads separately.")]
+    [InlineData("Shared NumberVar other; other := other + 10; Previous({customer.name})",
+        "@HeadCall: @HiddenUpdate: print preview cannot give Previous, Next or GroupName values")]
+    public async Task UnsupportedCallsToAnUnplacedWriterAreReportedForTheirCallerOnly(string helper, string message)
+    {
+        var bytes = HeaderField(HiddenWriter("Crystal", helper), "HeadCall", "Crystal", "WhilePrintingRecords; {@HiddenUpdate}", 4000);
+        var result = await PrintedReport.RenderAsync(bytes, JsonSerializer.SerializeToElement(new JsonObject { ["rows"] = Data()["rows"]!.DeepClone() }));
+        var warning = Assert.Single(result.Warnings, w => w.StartsWith("Print variables: ", StringComparison.Ordinal));
+        Assert.StartsWith("Print variables: " + message, warning, StringComparison.Ordinal);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        var text = string.Join("\n", pdf.GetPages().Select(p => ContentOrderTextExtractor.GetText(p)));
+        Assert.Equal("Write1 Read1 Write2 Read2 Write3 Read3".Split(' '), Regex.Matches(text, @"(?:Write|Read)\d+").Select(m => m.Value));
+    }
+
     [Fact]
     public async Task AnOpeningGroupHeaderKeepsTheValueBeforeTheFirstDetail()
     {
@@ -1128,6 +1233,68 @@ public sealed class SharedVariablePrintTests
         var text = ContentOrderTextExtractor.GetText(pdf.GetPage(1));
         Assert.Equal(["0"], Bracketed(text, "Head"));
         Assert.Contains("Write1", text);
+    }
+
+    [Theory]
+    [InlineData("Shop001", "Write2 Write3 Write4")]
+    [InlineData("Shop002", "Write3 Write4")]
+    [InlineData("Shop004", "")]
+    public async Task FirstDetailWriterUpdatesTheHeaderEvenWhenTheFieldIsSuppressed(string lastHidden, string visibleWriters)
+    {
+        var bytes = Change(CounterFields(false), "", "LblName", "Crystal", "String",
+            """WhilePrintingRecords; Shared NumberVar n; "[Head" & ToText(n,0) & "]" """);
+        var doc = ReportDocument.Open(bytes);
+        var reader = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "DetBasicTierLabel");
+        doc = ReportDocument.Open(doc.DeleteControl(reader.Id));
+        var field = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "DetBasicHello");
+        bytes = doc.SetObjectFormat(new(new("", field.FormatIndex!.Value),
+            [new("Suppress", "false", $"{{customer.name}} <= \"{lastHidden}\"", "Crystal")]));
+        var result = await PrintedReport.RenderAsync(bytes, PageRows(4));
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        var text = ContentOrderTextExtractor.GetText(pdf.GetPage(1));
+        Assert.Equal(["1"], Bracketed(text, "Head"));
+        Assert.Equal(visibleWriters.Split(' ', StringSplitOptions.RemoveEmptyEntries),
+            Regex.Matches(text, @"Write\d+").Select(m => m.Value));
+    }
+
+    [Fact]
+    public async Task PageHeaderStopsAfterTheFirstPrintedDetailsSection()
+    {
+        // In this native report the database fields are in Details a and both formulas are in Details b.
+        var report = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "HeaderDetailSections.rpt"));
+        var result = await PrintedReport.RenderAsync(report, PageRows(121));
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        var pages = pdf.GetPages().Select(p => ContentOrderTextExtractor.GetText(p)).ToArray();
+        Assert.Equal(["Head0", "Head29", "Head59", "Head89", "Head119"], pages.Select(p => Regex.Match(p, @"Head\d+").Value));
+        Assert.Contains("Shop029", pages[0]);
+        Assert.DoesNotContain("Write29", pages[0]);
+        Assert.Contains("Write29", pages[1]);
+    }
+
+    [Fact]
+    public async Task AContinuingDetailKeepsItsHeaderValueOnTheNextPage()
+    {
+        var bytes = Change(CounterFields(false), "", "LblName", "Crystal", "String",
+            """WhilePrintingRecords; Shared NumberVar n; "[Head" & ToText(n,0) & "]" """);
+        var doc = ReportDocument.Open(bytes);
+        var field = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "DetName");
+        bytes = doc.SetObjectFormat(new(new("", field.FormatIndex!.Value), [new("CanGrow", "true"), new("KeepTogether", "false")]));
+        var longName = string.Join("\r\n", Enumerable.Range(1, 90).Select(i => $"Cont{i:000}"));
+        var data = JsonSerializer.SerializeToElement(new
+        {
+            rows = new[] { longName, "Shop002", "Shop003", "Shop004", "Shop005" }.Select(name => new { name, tier = "A", credit_limit = 999 })
+        });
+        var result = await PrintedReport.RenderAsync(bytes, data);
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        Assert.Equal(2, pdf.NumberOfPages);
+        var pages = pdf.GetPages().Select(p => ContentOrderTextExtractor.GetText(p)).ToArray();
+        Assert.All(pages, text => Assert.Equal(["1"], Bracketed(text, "Head")));
+        Assert.Equal(Enumerable.Range(1, 90).Select(n => $"Cont{n:000}"),
+            Regex.Matches(string.Join("\n", pages), @"Cont\d+").Select(m => m.Value));
+        Assert.Contains("Write5", pages[1]);
     }
 
     [Fact]

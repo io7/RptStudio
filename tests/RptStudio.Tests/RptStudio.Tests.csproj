@@ -11,6 +11,7 @@
     <ProjectReference Include="../../src/RptStudio.Core/RptStudio.Core.csproj" />
     <Compile Include="../../src/Shared/EditorFile.cs" Link="EditorFile.cs" />
     <Compile Include="../../src/RptStudio.VisualStudio/CanvasMove.cs" Link="CanvasMove.cs" />
+    <None Include="../fixtures/HeaderDetailSections.rpt" Link="HeaderDetailSections.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/LegacyFields.rpt" Link="LegacyFields.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/PictureMark.png" Link="PictureMark.png" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/OlapGrid.rpt" Link="OlapGrid.rpt" CopyToOutputDirectory="PreserveNewest" />
