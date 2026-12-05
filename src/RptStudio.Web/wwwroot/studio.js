@@ -692,7 +692,7 @@ function renderReport() {
         picture.src = layout.pictures[obj.pictureId].dataUrl;
         item.replaceChildren(picture);
       }
-      item.title = (obj.name || obj.kind) + (currentText(obj) ? " · " + currentText(obj) : "");
+      item.title = fx.ToolTip ?? fx.Hyperlink ?? ((obj.name || obj.kind) + (currentText(obj) ? " · " + currentText(obj) : ""));
       canvasItems.set(obj, item);
       if (show) band.append(item);
     }

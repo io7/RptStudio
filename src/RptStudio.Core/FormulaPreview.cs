@@ -238,6 +238,8 @@ internal static class FormulaEngine
                         diagnostics.Add(label + " font style: " + err);
                 }
                 var styles = new Dictionary<string,string>();
+                if (o.LinkFormat?.ToolTip is { Length: > 0 } tip) styles["ToolTip"] = tip;
+                if (o.LinkFormat?.Address(o.LinkFormat.Target) is string address) styles["Hyperlink"] = address;
                 foreach (var rule in o.StoredFormatRules ?? [])
                 {
                     if (rule.Property is "FontStyle" or "FontColor" or "BackColor" || !results.TryGetValue($"f{i}/{j}/{rule.Property}", out var result)) continue;
@@ -246,6 +248,11 @@ internal static class FormulaEngine
                         var decoded = FormatResult.Value(rule.Property,result);
                         if (decoded == null) continue;
                         if (rule.Property == "DisplayString") text = decoded;
+                        else if (rule.Property == "Hyperlink")
+                        {
+                            if (o.LinkFormat?.Address(decoded) is string link) styles["Hyperlink"] = link;
+                            else styles.Remove("Hyperlink");
+                        }
                         else styles[rule.Property] = decoded;
                     }
                     catch (ArgumentException ex) { diagnostics.Add(label + " " + rule.Label + ": " + ex.Message); }

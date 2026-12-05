@@ -48,8 +48,15 @@ internal sealed class ObjectFormatting
                 spec.Key == "DisplayString" && control.Kind != "Field" ||
                 !text && spec.Key is ("Alignment" or "VerticalAlignment" or "Rotation" or "CanGrow")) continue;
             string? fallback = spec.Tag == 257 && spec.Field < 0 && control.UniformFont is { } font ? FontValue(font, spec.Key) : null;
-            if (Describe(part, spec, block, canCreate, spec.Tab == "Field" ? FieldTab(type) : spec.Tab, fallback) is { } entry)
-                Entries.Add(entry);
+            if (Describe(part, spec, block, canCreate, spec.Tab == "Field" ? FieldTab(type) : spec.Tab, fallback) is not { } entry) continue;
+            if (spec.Key == "HyperlinkType" && entry.Property.Choices is { } choices)
+            {
+                var available = choices.Where(c => c.Value is not ("4" or "5") || control.Kind == "Field" && type == 11).ToList();
+                if (entry.Property.Value == "3") available.Add(new("3", "A File (Crystal report)"));
+                var value = entry.Property.Value == "6" && control.LinkFormat?.Type == "2" ? "2" : entry.Property.Value;
+                entry = entry with { Property = entry.Property with { Value = value, Choices = available } };
+            }
+            Entries.Add(entry);
         }
     }
 
@@ -144,7 +151,7 @@ public sealed partial class ReportDocument
         // resolve the selected placement by its stable ordinal after each structural change.
         var objectEdits = change.Properties.Where(p => ObjectPropertySheet.EditableKeys.Contains(p.Key)).ToArray();
         var current = objectEdits.Length == 0 ? this : ApplyPlacementProperties(change.Target, objectEdits);
-        foreach (var edit in change.Properties.Where(p => !ObjectPropertySheet.EditableKeys.Contains(p.Key)))
+        foreach (var edit in current.HyperlinkEdits(change).Where(p => !ObjectPropertySheet.EditableKeys.Contains(p.Key)))
         {
             if (Array.Find(CaptionSettings, s => s.Key == edit.Key) is { } setting)
             {
@@ -155,6 +162,31 @@ public sealed partial class ReportDocument
             if (edit.ChangesFormula) current = current.ChangeFormat(change.Target, edit, formula: true);
         }
         return current.original;
+    }
+
+    private IReadOnlyList<PropertyEdit> HyperlinkEdits(ObjectFormatChange change)
+    {
+        var type = change.Properties.FirstOrDefault(p => p.Key == "HyperlinkType")?.Value;
+        var link = change.Properties.FirstOrDefault(p => p.Key == "Hyperlink");
+        if (type == null && link?.Value == null) return change.Properties;
+        var (part, _) = WritableScope(change.Target.Scope);
+        var sheet = new ObjectFormatting(part, change.Target.Index);
+        PropertyEdit? replacement = null;
+        if (type == "6")
+        {
+            var entry = sheet.Get("Hyperlink");
+            replacement = new("Hyperlink", Value:entry.Property.Value == null ? null : "", Formula:entry.Stored == null ? null : "");
+        }
+        else if (type is "4" or "5" && sheet.Control.Reference is { Length: > 0 } field)
+        {
+            // SP40 saves a normal Crystal formula that refers to the selected database or formula field.
+            var reference = "{" + field + "}";
+            replacement = new("Hyperlink", Value:"", Formula:type == "5" ? "\"mailto:\" & " + reference : reference, Syntax:"Crystal");
+        }
+        else if (link?.Value is { Length: > 0 } value && (type ?? sheet.Get("HyperlinkType").Property.Value) == "1" &&
+            !value.Contains(':') && value.Contains('@'))
+            replacement = link with { Value = "mailto:" + value };
+        return replacement == null ? change.Properties : [..change.Properties.Where(p => p.Key != "Hyperlink"), replacement];
     }
 
     private ReportDocument ChangeFormat(FormatTarget target, PropertyEdit edit, bool formula)

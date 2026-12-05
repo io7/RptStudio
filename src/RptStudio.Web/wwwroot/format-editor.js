@@ -171,6 +171,18 @@ export function showFormatEditor(model, check, apply, restoreFocus, readOnly = f
         panel.append(row);
       }
     }
+    const linkType = panels.querySelector("select#format-value-HyperlinkType");
+    const linkTarget = panels.querySelector("input#format-value-Hyperlink");
+    if (linkType && linkTarget) {
+      const rule = linkTarget.parentElement.querySelector("button");
+      const updateTarget = () => {
+        const automatic = ["4","5","6"].includes(linkType.value);
+        linkTarget.disabled = automatic;
+        if (rule) rule.disabled = automatic;
+      };
+      linkType.addEventListener("change", updateTarget);
+      updateTarget();
+    }
     const grow = panels.querySelector("input#format-value-CanGrow");
     const maxLines = panels.querySelector("input#format-value-MaxLines");
     if (grow && maxLines) {

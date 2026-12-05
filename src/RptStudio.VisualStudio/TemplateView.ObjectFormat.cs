@@ -275,6 +275,8 @@ internal sealed partial class TemplateView
         var dimensions = new Dictionary<string, TextBox>();
         CheckBox? canGrow = null;
         TextBox? maxLines = null;
+        ComboBox? linkType = null;
+        Grid? linkTarget = null;
         foreach (var group in model.Properties.GroupBy(p => p.Tab))
         {
             var page = new StackPanel { Margin = new Thickness(12, 8, 12, 12) };
@@ -314,6 +316,7 @@ internal sealed partial class TemplateView
                     if (!values.Any(v => v.Value == p.Value)) values.Add(new TemplateFormatChoice { Value = p.Value, Label = "Stored value " + p.Value });
                     var choice = new ComboBox { ItemsSource = values, DisplayMemberPath = "Label", SelectedValuePath = "Value", SelectedValue = p.Value };
                     choice.SelectionChanged += (_, _) => Update(choice.SelectedValue as string); input = choice;
+                    if (p.Key == "HyperlinkType") linkType = choice;
                 }
                 else if (p.Input == "boolean" && p.Value != null)
                 {
@@ -392,8 +395,19 @@ internal sealed partial class TemplateView
                     b.Click += (_, _) => _ = OpenChildAsync();
                     Mark(); Grid.SetColumn(b, 2); row.Children.Add(b);
                 }
+                if (p.Key == "Hyperlink") linkTarget = row;
                 page.Children.Add(row);
             }
+        }
+        if (linkType != null && linkTarget != null)
+        {
+            void UpdateTarget()
+            {
+                bool automatic = linkType.SelectedValue is "4" or "5" or "6";
+                linkTarget.IsEnabled = !automatic;
+            }
+            linkType.SelectionChanged += (_, _) => UpdateTarget();
+            UpdateTarget();
         }
         if (canGrow != null && maxLines != null)
             maxLines.SetBinding(IsEnabledProperty, new System.Windows.Data.Binding(nameof(CheckBox.IsChecked)) { Source = canGrow });

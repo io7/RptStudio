@@ -27,7 +27,7 @@ internal static class PrintConditionalFormats
     private static string FontPoints(ObjectFormat font, double points) =>
         FontEmPoints(font.FontName, points, font.Bold, font.Italic).ToString("0.###", CultureInfo.InvariantCulture) + "pt";
 
-    internal sealed record PrintCondition(string Property, ReportFormula Source, FormulaEngine.Check Check, string? Field, int Section, ReportObject Object);
+    internal sealed record PrintCondition(string Property, ReportFormula Source, FormulaEngine.Check Check, string? Field, int Section, ReportObject Object, ObjectLinkFormat? Link = null);
     internal sealed record ConditionalCell(string Name, string? OriginalValue, IReadOnlyList<PrintCondition> Rules, string Element = "Textbox");
 
     internal sealed class Plan
@@ -36,9 +36,17 @@ internal static class PrintConditionalFormats
         {
             internal ReportObject? GrowingFont { get; init; }
             internal int MaxLines { get; set; }
+            internal string? Hyperlink { get; set; }
             internal List<PrintCondition> Conditions { get; } = [];
         }
         private readonly Dictionary<ReportObject, List<PrintCondition>> printConditions = [];
+        internal sealed record ObjectLink(ReportLayout Layout, ObjectLinkFormat Format)
+        {
+            internal string? Column { get; set; }
+        }
+        internal Dictionary<ReportObject, ObjectLink> Links { get; } = [];
+        private readonly Dictionary<ReportLayout, Dictionary<string, string>> imageLinks = new(ReferenceEqualityComparer.Instance);
+        internal bool HasImageLinks => imageLinks.Count > 0;
         internal Dictionary<string, List<ConditionalCell>> Cells { get; } = [];
 
         internal Dictionary<ReportLayout, PrintGroupSectionFormats> GroupSections { get; } = new(ReferenceEqualityComparer.Instance);
@@ -63,6 +71,17 @@ internal static class PrintConditionalFormats
 
         internal void MarkPrintConditions()
         {
+            foreach (var (obj, link) in Links)
+            {
+                var address = link.Column == null ? link.Format.Address(link.Format.Target) : $"=Fields!{link.Column}.Value";
+                if (address == null) continue;
+                if (obj is ImageObject)
+                {
+                    if (!imageLinks.TryGetValue(link.Layout, out var names)) imageLinks.Add(link.Layout, names = []);
+                    names[Majorsilence.Crystal.Converter.RdlConverter.SubreportRdlName("", obj.Name)] = address;
+                }
+                else Target(obj).Hyperlink = address;
+            }
             foreach (var (obj, rules) in printConditions)
                 Target(obj).Conditions.AddRange(rules);
         }
@@ -110,6 +129,24 @@ internal static class PrintConditionalFormats
             }
         }
 
+        internal string ApplyImageLinks(ReportLayout? layout, string rdl)
+        {
+            if (layout == null || !imageLinks.TryGetValue(layout, out var names)) return rdl;
+            var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
+            foreach (var image in doc.Descendants(doc.Root!.Name.Namespace + "Image"))
+                if ((string?)image.Attribute("Name") is string name && names.TryGetValue(name, out string? address))
+                    SetHyperlink(image, address);
+            return doc.ToString(SaveOptions.DisableFormatting);
+        }
+
+        private static void SetHyperlink(XElement item, string address)
+        {
+            var ns = item.Name.Namespace;
+            var action = item.Element(ns + "Action");
+            if (action == null) item.Add(new XElement(ns + "Action", new XElement(ns + "Hyperlink", address)));
+            else action.SetElementValue(ns + "Hyperlink", address);
+        }
+
         private string RewriteOne(string scope, string rdl)
         {
             var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
@@ -130,6 +167,8 @@ internal static class PrintConditionalFormats
                     }
                     if (color.Value == token && target.Foreground == null) color.Remove();
                     else color.Value = color.Value.Replace(token, target.Foreground ?? "#000000", StringComparison.Ordinal);
+                    if (target.Hyperlink is string address && style.Parent is XElement linked && linked.Name.LocalName is "Textbox" or "Rectangle" or "Chart" or "Line")
+                        SetHyperlink(linked, address);
                     foreach (var (key, column) in target.Columns)
                     {
                         string expr = $"=Fields!{column}.Value";
@@ -210,7 +249,7 @@ internal static class PrintConditionalFormats
     }
 
     internal static bool HasRules(ReportLayout layout) =>
-        layout.Sections.Any(s => s.StoredFormatRules is { Count: > 0 } || s.Objects.Any(o => o.StoredFormatRules is { Count: > 0 } || o.StoredSuppression != null)) ||
+        layout.Sections.Any(s => s.StoredFormatRules is { Count: > 0 } || s.Objects.Any(o => o.StoredFormatRules is { Count: > 0 } || o.StoredSuppression != null || o.LinkFormat?.External == true)) ||
         layout.Subreports.Any(sub => HasRules(sub.Layout));
 
     internal static Plan? Apply(ReportDefinition report, ReportLayout layout, RuntimeOverrides data,
@@ -222,7 +261,7 @@ internal static class PrintConditionalFormats
         foreach (var (definition, scope) in PrintData.Scopes(report, layout, data))
             Bind(definition, scope.Layout, scope.Tables, data.Parameters, originals, reportDate, plan, Reserve, definition == report, definition == report ? null : reading?.GetValueOrDefault(scope.Layout));
         plan.MarkPrintConditions();
-        return plan.StyleTokens.Count > 0 || plan.Images.Count > 0 || plan.GroupSections.Count > 0 ? plan : null;
+        return plan.StyleTokens.Count > 0 || plan.Images.Count > 0 || plan.HasImageLinks || plan.GroupSections.Count > 0 ? plan : null;
 
         void Reserve(long cells)
         {
@@ -257,17 +296,19 @@ internal static class PrintConditionalFormats
                 rules.Add(new(key, source));
                 sectionTargets.Add((fileIndex, section, rule, key));
             }
-            foreach (var layoutObj in layoutSection.Objects.Where(o => o.StoredFormatRules is { Count: > 0 } || o.StoredSuppression != null))
+            foreach (var layoutObj in layoutSection.Objects.Where(o => o.StoredFormatRules is { Count: > 0 } || o.StoredSuppression != null || o.LinkFormat?.External == true))
             {
                 var matches = section.Objects.Where(o => o.Name == layoutObj.Name && o.Bounds == layoutObj.Bounds).Take(2).ToArray();
                 if (matches.Length != 1) continue;
                 var modelObj = matches[0];
+                if (layoutObj.LinkFormat is { External: true } link) plan.Links[modelObj] = new(layout, link);
                 IEnumerable<FormatRule> objectRules = layoutObj.StoredFormatRules ?? [];
                 if (layoutObj.StoredSuppression is { } suppression)
                     objectRules = objectRules.Append(new FormatRule("", "Suppress", "Suppress", suppression.Text, suppression.Basic ? "Basic" : "Crystal")
                         { DefaultValuesForNulls = suppression.DefaultValuesForNulls });
                 foreach (var rule in objectRules)
                 {
+                    if (rule.Property == "ToolTip" || rule.Property == "Hyperlink" && !plan.Links.ContainsKey(modelObj)) continue;
                     string key = "obj_" + rules.Count.ToString(CultureInfo.InvariantCulture);
                     rules.Add(new(key, rule.Expression, layoutObj.Binding));
                     objectTargets.Add((modelObj, rule, key));
@@ -277,7 +318,7 @@ internal static class PrintConditionalFormats
         // A printed field's condition sees the report or shared variables at that placement.
         // A database-row pass cannot see the child instances or the preceding printed fields.
         var possible = objectTargets.Where(t => (t.Obj is FieldObject or TextObject ||
-            t.Obj is ImageObject && t.Rule.Property == "Suppress") && (childReading != null || PrintVariables.MayUsePrintState(t.Rule.Formula))).ToArray();
+            t.Obj is ImageObject && t.Rule.Property is "Suppress" or "Hyperlink") && (childReading != null || PrintVariables.MayUsePrintState(t.Rule.Formula))).ToArray();
         var byKey = rules.ToDictionary(r => r.Id);
         var checks = FormulaEngine.CheckFormulas(possible.Select(t => byKey[t.Key].Formula).ToArray(), functions: layout.Functions);
         var deferred = new HashSet<string>();
@@ -287,7 +328,7 @@ internal static class PrintConditionalFormats
                 childReading?.ReadsStoredValue(checks[i], byKey[possible[i].Key].Current) != true) continue;
             var (obj, rule, key) = possible[i];
             var script = byKey[key];
-            plan.AddPrintCondition(layout, obj, new(rule.Property, script.Formula, checks[i], script.Current, report.Sections.FindIndex(section => section.Objects.Contains(obj)), obj));
+            plan.AddPrintCondition(layout, obj, new(rule.Property, script.Formula, checks[i], script.Current, report.Sections.FindIndex(section => section.Objects.Contains(obj)), obj, plan.Links.GetValueOrDefault(obj)?.Format));
             deferred.Add(key);
         }
         rules.RemoveAll(r => deferred.Contains(r.Id));
@@ -316,6 +357,10 @@ internal static class PrintConditionalFormats
                 if (value == null) continue;
                 switch (rule.Property)
                 {
+                    case "Hyperlink":
+                        var link = plan.Links[obj];
+                        plan.Links[obj] = link with { Format = link.Format with { Target = value } };
+                        break;
                     case "Suppress": obj.SuppressOverride = value == "true"; break;
                     case "FontSize": obj.Format = obj.Format with { FontSize = double.Parse(value, CultureInfo.InvariantCulture) }; break;
                     case "FontName": obj.Format = obj.Format with { FontName = value }; break;
@@ -378,6 +423,7 @@ internal static class PrintConditionalFormats
                     "Strikeout" => "None",
                     "Alignment" => obj.Format.HAlign == HorizontalAlignment.Default ? "General" : obj.Format.HAlign.ToString(),
                     "VerticalAlignment" => "Top",
+                    "Hyperlink" => (object?)plan.Links[obj].Format.Address(plan.Links[obj].Format.Target) ?? DBNull.Value,
                     "BorderColor" => obj.Format.BorderColor ?? "#000000",
                     "LeftLine" => Line(obj.Format.BorderLeft),
                     "RightLine" => Line(obj.Format.BorderRight),
@@ -476,6 +522,7 @@ internal static class PrintConditionalFormats
                                 "Underline" => value == "true" ? "Underline" : "None",
                                 "Strikeout" => value == "true" ? "LineThrough" : "None",
                                 "Suppress" => value == "true",
+                                "Hyperlink" => (object?)plan.Links[obj].Format.Address(value) ?? DBNull.Value,
                                 _ => value
                             };
                         }
@@ -527,6 +574,7 @@ internal static class PrintConditionalFormats
                         if (obj is FieldObject or TextObject) columns["Suppress"] = primary;
                         break;
                     case "FontColor": case "BackColor": break;
+                    case "Hyperlink": plan.Links[obj].Column = primary; break;
                     case "FontStyle": columns["FontWeight"] = primary; columns["FontStyle"] = secondary!; break;
                     case "FontName": columns["FontFamily"] = primary; break;
                     case "Alignment": columns["TextAlign"] = primary; break;

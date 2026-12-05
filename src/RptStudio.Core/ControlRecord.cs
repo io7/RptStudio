@@ -23,6 +23,7 @@ internal sealed class ControlRecord
     public required string Id { get; init; }
     public required string Name { get; init; }
     internal NativeObjectName? ObjectName { get; init; }
+    internal ObjectLinkFormat? LinkFormat { get; init; }
     public required string Kind { get; init; }
     public required ObjectBounds Bounds { get; init; }
     public string? GridId { get; init; }
@@ -145,6 +146,7 @@ internal sealed class ControlRecord
             {
                 FormatIndex = result.Count, Section = sectionIndex, Id = id, Name = objectName?.Value ?? info.ReadMutf8String(16, out _) ?? "", Kind = kind,
                 ObjectName = header.Schema7 ? objectName : null,
+                LinkFormat = ObjectLinkFormat.Read(chunks.Skip(i + 2).Take(end - i - 2)),
                 Bounds = new(BinaryPrimitives.ReadUInt16BigEndian(place.Data), BinaryPrimitives.ReadUInt16BigEndian(place.Data.AsSpan(2)),
                     Math.Abs(width), Math.Abs(height)), signedWidth = width, signedHeight = height,
                 header = header, placement = new(place.StreamOffset + 8, 190), Start = i, End = end,

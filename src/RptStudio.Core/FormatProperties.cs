@@ -50,6 +50,26 @@ public sealed record ObjectFormatEditor(string Name, IReadOnlyList<FormatPropert
     public IReadOnlyList<SectionFormatPage>? Sections { get; init; }
 }
 
+internal sealed record ObjectLinkFormat(string? ToolTip, string? Target, string Type)
+{
+    internal bool External => Type is "0" or "1" or "2" or "4" or "5";
+
+    internal string? Address(string? target) =>
+        External && Uri.TryCreate(target, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" or "mailto" or "ftp" ? target : null;
+
+    internal static ObjectLinkFormat? Read(IEnumerable<TslvRecord> records)
+    {
+        var record = records.FirstOrDefault(r => r.Tag is 253 or 159 or 161 or 163 or 165 or 167 or 170 or 172 or 175 or 177 or 180 or 182 or 185);
+        if (record?.Tag != 253 || FormatProperties.Block.Read(record, 0, 0) is not { } block) return null;
+        string? tip = block.Cells.ElementAtOrDefault(12)?.Value;
+        string? link = block.Cells.ElementAtOrDefault(7)?.Value;
+        string type = block.Cells.ElementAtOrDefault(13)?.Value ?? "6";
+        // SAP interprets a retained target or formula on a legacy No Hyperlink record as a file link.
+        if (type == "6" && (!string.IsNullOrEmpty(link) || block.Slots.Count > 7 && block.Slots[7] is { Pool: 1, Ordinal: >= 0 })) type = "2";
+        return string.IsNullOrEmpty(tip) && type == "6" ? null : new(tip, link, type);
+    }
+}
+
 internal sealed record PropertySpec(string Key, string Tab, string Label, int Tag, int Field, int Slot = -1,
     string? Hook = null, string Input = "number", string? Options = null, string? Result = null)
 {
@@ -73,7 +93,7 @@ internal static class FormatProperties
         new("CanGrow", "Common", "Can grow", 253, 5, Input:"boolean"),
         new("MaxLines", "Common", "Maximum number of lines (0 for no limit)", 251, 4),
         new("Rotation", "Common", "Text rotation", 253, 8, Options:"0=0°|90=90°|270=270°"),
-        new("ToolTip", "Common", "Tool tip text", 253, 6, Input:"text"),
+        new("ToolTip", "Common", "Tool tip text", 253, 12, 6, "Tool_Tip_Text", "text", Result:"String"),
         new("DisplayString", "Common", "Display string", 253, -1, 10, "Display_String", "formula", Result:"String"),
         new("LeftLine", "Border", "Left line", 237, 0, 0, "Left_Line_Style", Options:Lines, Result:"Number"),
         new("RightLine", "Border", "Right line", 237, 1, 1, "Right_Line_Style", Options:Lines, Result:"Number"),
@@ -120,8 +140,8 @@ internal static class FormatProperties
         new("HourSeparator", "Time", "Hour separator", 247, 7, Input:"text"),
         new("MinuteSeparator", "Time", "Minute separator", 247, 8, Input:"text"),
         new("DateTimeSeparator", "Date and time", "Separator", 245, 1, Input:"text"),
-        new("HyperlinkType", "Hyperlink", "Link type", 253, 13, Options:"0=Website|1=Email address|2=HTML|4=Website field|5=Email field|6=No hyperlink|7=Report part drill-down|8=Report object"),
-        new("Hyperlink", "Hyperlink", "Link target", 253, 7, Input:"text")
+        new("HyperlinkType", "Hyperlink", "Link type", 253, 13, Options:"6=No Hyperlink|0=A Website on the Internet|4=Current Website Field Value|1=An E-mail Address|2=A File|5=Current E-mail Field Value|7=Report Part Drilldown|8=Another Report Object"),
+        new("Hyperlink", "Hyperlink", "Link target", 253, 7, 7, "Hyperlink_Text", "text", Result:"String")
     ];
 
     // Each letter describes one stored field. Optional trailing values end at the record boundary.

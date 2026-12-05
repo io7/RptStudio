@@ -49,10 +49,14 @@ internal static class ModelPrinter
     }
 
     private static void ApplyLayout(ReportDefinition report, ref string main, Dictionary<string, string> children,
-        Func<ReportDefinition, ReportLayout?> scopeFor)
+        Func<ReportDefinition, ReportLayout?> scopeFor, PrintConditionalFormats.Plan? formats)
     {
-        string Rewrite(ReportDefinition definition, string rdl) =>
-            PrintChartText.Apply(scopeFor(definition), PrintSectionPageBreaks.Rewrite(definition, rdl));
+        string Rewrite(ReportDefinition definition, string rdl)
+        {
+            var layout = scopeFor(definition);
+            var updated = PrintChartText.Apply(layout, PrintSectionPageBreaks.Rewrite(definition, rdl));
+            return formats?.ApplyImageLinks(layout, updated) ?? updated;
+        }
 
         main = Rewrite(report, main);
         Visit(report, "Report");
@@ -96,7 +100,7 @@ internal static class ModelPrinter
         // connect path return before opening anything, so neither change alone is load-bearing.
         // Data comes from SetData; a dataset given none renders empty.
         var (mainRdl, subreportRdls) = RenderPrep.ConvertWithSubreports(printModel, omitConnections: true, keyedDescriptions: true, rowSentinel: true);
-        ApplyLayout(printModel, ref mainRdl, subreportRdls, definition => scopes?.GetValueOrDefault(definition).Layout);
+        ApplyLayout(printModel, ref mainRdl, subreportRdls, definition => scopes?.GetValueOrDefault(definition).Layout, formats);
         SubreportCompanions.ApplyBlankSuppression(printModel, subreportRdls);
         var unresolvedBalances = PrintBalances.Apply(printModel, ref mainRdl, subreportRdls);
 

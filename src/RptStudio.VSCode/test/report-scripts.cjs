@@ -149,8 +149,56 @@ async function testScripts(session, workspace) {
   await closeFile(file);
   console.log('Installed VS Code checked, applied, undid, redid, reopened and printed cross-dialect scripts.');
   await testConditionalNulls(session, workspace);
+  await testObjectLinks(session, workspace);
   await testSharedFields(session, workspace);
   await testSharedInvoices(session, workspace);
+}
+
+async function testObjectLinks({openFile, closeFile, saveFile}, workspace) {
+  const file = path.join(workspace, 'Customer link fields.rpt');
+  await fs.copyFile(path.join(workspace, 'BasicSyntax.rpt'), file);
+  let view = await openFile(file);
+  const format = () => view.getByRole('dialog',{name:'Format Editor',exact:true});
+  async function open() {
+    await view.getByRole('button',{name:'Select DetName',exact:true}).click({button:'right'});
+    await view.getByRole('menuitem',{name:'Format Object',exact:true}).click();
+  }
+  async function setRule(label, syntax, source) {
+    await format().getByRole('button',{name:'Add '+label+' formula',exact:true}).click();
+    const editor = view.getByRole('dialog',{name:label+' formula',exact:true});
+    await editor.getByLabel('Syntax',{exact:true}).selectOption(syntax);
+    await editor.getByRole('textbox',{name:label+' formula',exact:true}).fill(source);
+    await editor.getByRole('button',{name:'OK',exact:true}).click();
+    await editor.waitFor({state:'hidden'});
+  }
+  await open();
+  await format().getByLabel('Tool tip text',{exact:true}).fill('Customer information');
+  await setRule('Tool tip text', 'Crystal', '"Customer " & CurrentFieldValue');
+  await format().getByRole('tab',{name:'Hyperlink',exact:true}).click();
+  assert.equal(await format().getByLabel('Link target',{exact:true}).isDisabled(), true);
+  await format().getByLabel('Link type',{exact:true}).selectOption('0');
+  await format().getByLabel('Link target',{exact:true}).fill('https://example.invalid/all');
+  await setRule('Link target', 'Basic', 'Formula = "https://example.invalid/" & {customer.account_code}');
+  await format().getByRole('button',{name:'OK',exact:true}).click();
+  await format().waitFor({state:'hidden'});
+  await saveFile(file);
+  await closeFile(file);
+  view = await openFile(file);
+  await open();
+  assert.equal(await format().getByLabel('Tool tip text',{exact:true}).inputValue(), 'Customer information');
+  await format().getByRole('button',{name:'Edit Tool tip text formula',exact:true}).waitFor();
+  await format().getByRole('tab',{name:'Hyperlink',exact:true}).click();
+  assert.equal(await format().getByLabel('Link target',{exact:true}).inputValue(), 'https://example.invalid/all');
+  await format().getByRole('button',{name:'Edit Link target formula',exact:true}).waitFor();
+  await format().getByLabel('Link type',{exact:true}).selectOption('5');
+  assert.equal(await format().getByLabel('Link target',{exact:true}).isDisabled(), true);
+  await format().getByRole('button',{name:'Cancel',exact:true}).click();
+  await view.locator('#row-preview').click();
+  await view.getByLabel('JSON row').fill('{"customer.name":"Alder","customer.account_code":"A1"}');
+  await view.getByRole('button',{name:'Calculate row'}).click();
+  await view.locator('#sheet .item[title="Customer Alder"]').waitFor();
+  await closeFile(file);
+  console.log('Installed Format Editor saved and reopened both conditional link properties and showed the calculated customer tooltip.');
 }
 
 async function testSharedFields({openFile, closeFile, saveFile}, workspace) {

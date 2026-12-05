@@ -18,7 +18,7 @@ internal static class FormatResult
         }
         if (key is "Underline" or "Strikeout" or "Suppress")
             return v.ValueKind is JsonValueKind.True or JsonValueKind.False ? (v.GetBoolean() ? "true" : "false") : throw new ArgumentException("Expected True or False.");
-        if (key is "DisplayString" or "FontName")
+        if (key is "DisplayString" or "FontName" or "ToolTip" or "Hyperlink")
             return v.ValueKind == JsonValueKind.String ? v.GetString() : throw new ArgumentException("Expected a string.");
         if (!v.TryGetDoubleSafe(out double n)) throw new ArgumentException("Expected a number.");
         if (key == "FontSize" && n is >= 1 and <= 255) return n.ToString("0.##", CultureInfo.InvariantCulture);

@@ -95,6 +95,32 @@ function Test-FormulaWorkshop([string]$template) {
     Wait-For { (Read-Report $file).Scripts | Where-Object { $_.Name -ceq 'BasicHello' -and $_.Syntax -ceq 'Crystal' } } 'saved Crystal caller' | Out-Null
     Close-Report $file
     Open-Report $file -Designer
+    $field = (Read-Report $file).Sections.Objects | Where-Object Name -ceq 'DetName'
+    (Editor-Control ('RptStudioCanvas' + $field.Id)).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Set-WorkshopValue 'RptStudioFormatValue_ToolTip' 'Customer information'
+    InvokeFormat 'RptStudioFormatCondition_ToolTip'
+    Set-WorkshopValue 'RptStudioPropertyFormulaText' '"Customer " & CurrentFieldValue'
+    InvokeFormat 'RptStudioPropertyFormulaOK'
+    Wait-For { !(FindFormatControl 'RptStudioPropertyFormula') } 'return from tooltip formula' | Out-Null
+    (FormatControl 'RptStudioFormatTabHyperlink').GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Select-WorkshopItem 'RptStudioFormatValue_HyperlinkType' 'A Website on the Internet'
+    Set-WorkshopValue 'RptStudioFormatValue_Hyperlink' 'https://example.invalid/all'
+    InvokeFormat 'RptStudioFormatCondition_Hyperlink'
+    Select-WorkshopItem 'RptStudioPropertyFormulaSyntax' 'Basic'
+    Set-WorkshopValue 'RptStudioPropertyFormulaText' 'Formula = "https://example.invalid/" & {customer.account_code}'
+    InvokeFormat 'RptStudioPropertyFormulaOK'
+    Wait-For { !(FindFormatControl 'RptStudioPropertyFormula') } 'return from hyperlink formula' | Out-Null
+    InvokeFormat 'RptStudioFormatOK'
+    Wait-For { !(FindFormatControl 'RptStudioFormatEditor') } 'applied tooltip and link' | Out-Null
+    $ide.ExecuteCommand('File.SaveSelectedItems')
+    Close-Report $file
+    Open-Report $file -Designer
+    $field = (Read-Report $file).Sections.Objects | Where-Object Name -ceq 'DetName'
+    if (($field.FormatRules | Where-Object Property -eq 'Hyperlink').Syntax -cne 'Basic') { throw 'The hyperlink formula did not reopen in Basic syntax.' }
+    (Editor-Control ('RptStudioCanvas' + $field.Id)).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    if ((FormatControl 'RptStudioFormatValue_ToolTip').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -cne 'Customer information') { throw 'Lost the saved tooltip.' }
+    InvokeFormat 'RptStudioFormatCancel'
+    Wait-For { !(FindFormatControl 'RptStudioFormatEditor') } 'closed saved customer field format' | Out-Null
     Invoke-EditorButton 'RptStudioPrintPreview'
     Wait-For { (Editor-Control 'RptStudioPrintPosition').Current.Name -match '^Page 1 of' } 'workshop print preview' | Out-Null
     (Editor-Control 'RptStudioPrintData').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()

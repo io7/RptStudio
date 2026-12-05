@@ -15,6 +15,114 @@ public class ObjectFormatEditorTests
         doc.InspectFormat(target).Properties.Single(p => p.Key == key);
 
     [Fact]
+    public async Task TooltipsAndWebsiteFormulasRetainTheirNativeDefaultsAndFollowEachRow()
+    {
+        var design = ReportDocument.Open(Example);
+        var target = Target(design, "DetName");
+        const string fallback = "https://example.invalid/all";
+        const string dynamicLink = """Formula = "https://example.invalid/" & {customer.account_code}""";
+        var changed = design.SetObjectFormat(new(target, [
+            new("ToolTip", Value:"All customers", Formula:"\"Customer \" & CurrentFieldValue", Syntax:"Crystal"),
+            new("HyperlinkType", "0"), new("Hyperlink", Value:fallback, Formula:dynamicLink, Syntax:"Basic")]));
+        var doc = ReportDocument.Open(changed);
+        Assert.Equal("All customers", Property(doc, target, "ToolTip").Value);
+        Assert.Equal(dynamicLink, Property(doc, target, "Hyperlink").Formula);
+        // In SP40 the literal tooltip is field 12, while the two conditional formulas occupy slots 6 and 7.
+        var block = Majorsilence.Crystal.Parser.Chunks.TslvReader.ReadAll(NativeReportFixture.Payload(changed))
+            .Where(r => r.Tag == 253).Select(r => FormatProperties.Block.Read(r, 0, 0))
+            .Single(b => b?.Cells.ElementAtOrDefault(12)?.Value == "All customers")!;
+        Assert.Equal("Tool_Tip_Text", block.Slots[6].Name);
+        Assert.Equal("Hyperlink_Text", block.Slots[7].Name);
+        using var data = JsonDocument.Parse("""{"rows":[{"customer.name":"Alder","customer.account_code":"A1"},{"customer.name":"Birch","customer.account_code":"B2"}]}""");
+        var (section, index) = doc.Layout.Sections.SelectMany((s, n) => s.Objects.Select((o, i) => (o, n, i)))
+            .Where(p => p.o.Name == "DetName").Select(p => (p.n,p.i)).Single();
+        foreach (var row in data.RootElement.GetProperty("rows").EnumerateArray())
+        {
+            var style = doc.PreviewRow("", row.GetRawText()).Sections[section].Objects[index].Styles!;
+            Assert.Equal("Customer " + row.GetProperty("customer.name").GetString(), style["ToolTip"]);
+            Assert.Equal("https://example.invalid/" + row.GetProperty("customer.account_code").GetString(), style["Hyperlink"]);
+        }
+        async Task<string[]> Links(byte[] bytes)
+        {
+            var result = await PrintedReport.RenderAsync(bytes, data.RootElement);
+            Assert.Empty(result.Warnings);
+            using var pdf = PdfDocument.Open(result.Pdf);
+            return pdf.GetPages().SelectMany(p => p.GetHyperlinks()).Select(l => l.Uri).ToArray();
+        }
+        Assert.Equal(["https://example.invalid/A1", "https://example.invalid/B2"], await Links(changed));
+        var cleared = doc.SetObjectFormat(new(target, [new("ToolTip", Formula:""), new("Hyperlink", Formula:"")]));
+        var fixedValues = ReportDocument.Open(cleared).PreviewRow("", """{"customer.name":"Alder"}""").Sections[section].Objects[index].Styles!;
+        Assert.Equal("All customers", fixedValues["ToolTip"]);
+        Assert.Equal(fallback, fixedValues["Hyperlink"]);
+        Assert.Equal([fallback, fallback], await Links(cleared));
+        var disabled = doc.SetObjectFormat(new(target, [new("HyperlinkType", "6")]));
+        var disabledLink = Property(ReportDocument.Open(disabled), target, "Hyperlink");
+        Assert.Equal("", disabledLink.Value);
+        Assert.Null(disabledLink.Formula);
+        Assert.Equal("All customers", Property(ReportDocument.Open(disabled), target, "ToolTip").Value);
+        Assert.Empty(await Links(disabled));
+    }
+
+    [Fact]
+    public void AStoredLinkWithAnUndefinedTypeCanBeDisabledInTheFormatEditor()
+    {
+        var doc = ReportDocument.Open(Example);
+        var target = Target(doc, "DetName");
+        const string url = "https://example.invalid/native-file";
+        var linked = doc.SetObjectFormat(new(target, [new("HyperlinkType", "0"), new("Hyperlink", url)]));
+        var undefined = NativeReportFixture.ReplaceContents(linked, "", envelope =>
+        {
+            var payload = ContentsCodec.Decode(envelope);
+            var block = Majorsilence.Crystal.Parser.Chunks.TslvReader.ReadAll(payload).Where(r => r.Tag == 253)
+                .Select(r => FormatProperties.Block.Read(r, r.StreamOffset, r.Data.Length + 8)).Single(b => b?.Cells[7].Value == url)!;
+            block.SetValue(block.Cells[13], "6").CopyTo(payload, block.Offset);
+            return ContentsCodec.Encode(payload, envelope);
+        });
+        var legacy = ReportDocument.Open(undefined);
+        Assert.Equal("2", Property(legacy, target, "HyperlinkType").Value);
+        var disabled = ReportDocument.Open(legacy.SetObjectFormat(new(target, [new("HyperlinkType", "6")])));
+        Assert.Equal("6", Property(disabled, target, "HyperlinkType").Value);
+        Assert.Equal("", Property(disabled, target, "Hyperlink").Value);
+    }
+
+    [Theory]
+    [InlineData("4", "DetName", "{customer.name}", "https://example.invalid/field", "https://example.invalid/field")]
+    [InlineData("5", "DetName", "\"mailto:\" & {customer.name}", "office@example.invalid", "mailto:office@example.invalid")]
+    public async Task CurrentFieldLinksUseTheNativeSelectedField(string mode, string name, string formula, string raw, string expected)
+    {
+        var doc = ReportDocument.Open(Example);
+        var target = Target(doc, name);
+        var file = doc.SetObjectFormat(new(target, [new("HyperlinkType", mode)]));
+        var link = Property(ReportDocument.Open(file), target, "Hyperlink");
+        Assert.Equal(formula, link.Formula);
+        Assert.Equal("Crystal", link.Syntax);
+        using var rows = JsonDocument.Parse(JsonSerializer.Serialize(new { rows = new[] { new Dictionary<string, string> { ["customer.name"] = raw } } }));
+        var printed = await PrintedReport.RenderAsync(file, rows.RootElement);
+        Assert.Empty(printed.Warnings);
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        Assert.Equal(expected, Assert.Single(pdf.GetPages().SelectMany(p => p.GetHyperlinks())).Uri);
+        var email = doc.SetObjectFormat(new(target, [new("HyperlinkType", "1"), new("Hyperlink", "office@example.invalid")]));
+        Assert.Equal("mailto:office@example.invalid", Property(ReportDocument.Open(email), target, "Hyperlink").Value);
+        Assert.DoesNotContain(Property(doc, Target(doc, "DetCreditLimit"), "HyperlinkType").Choices!, choice => choice.Value is "4" or "5");
+    }
+
+    [Theory]
+    [InlineData("0", "WhilePrintingRecords; Shared NumberVar n; n := n+1; \"https://example.invalid/\" & ToText(n,0)", "https://example.invalid/1", "https://example.invalid/2")]
+    [InlineData("1", "\"mailto:team\" & {customer.account_code} & \"@example.invalid\"", "mailto:teamA@example.invalid", "mailto:teamB@example.invalid")]
+    public async Task ChildLinksResolveAtTheirPrintedPlacement(string type, string formula, string first, string second)
+    {
+        var doc = ReportDocument.Open(Example);
+        var child = doc.SetObjectFormat(new(Target(doc, "DetName"), [new("HyperlinkType", type), new("Hyperlink", Formula:formula)]));
+        var parent = ReportDocument.Open(ReportDocument.CreateBlank()).InsertControl(new("", 0, "Subreport", "Child", new(0,0,10500,700))
+            { ReportName = "Child.rpt", Report = child });
+        using var rows = JsonDocument.Parse("""{"rows":[{}],"subreports":{"Child.rpt":[{"customer.name":"Alder","customer.account_code":"A"},{"customer.name":"Birch","customer.account_code":"B"}]}}""");
+        var result = await PrintedReport.RenderAsync(parent, rows.RootElement);
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        Assert.Equal([first, second], pdf.GetPages().SelectMany(p => p.GetHyperlinks()).Select(l => l.Uri));
+    }
+
+    [Fact]
     public async Task NewConditionsOnAnOrdinaryFieldControlBothPdfGlyphSizeAndVisibility()
     {
         var doc = ReportDocument.Open(Example);

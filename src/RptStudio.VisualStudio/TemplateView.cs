@@ -419,7 +419,7 @@ internal sealed partial class TemplateView : UserControl
         {
             Child = text, Background = Brushes.Transparent, BorderBrush = Brushes.SlateGray, ClipToBounds = true,
             Width = Math.Max(1, box.Width / 15d), Height = Math.Max(1, box.Height / 15d),
-            BorderThickness = Outline(obj), ToolTip = obj.Name, RenderTransform = new TranslateTransform()
+            BorderThickness = Outline(obj), ToolTip = FormatValue("ToolTip") ?? FormatValue("Hyperlink") ?? obj.Name, RenderTransform = new TranslateTransform()
         };
         if (obj.PictureId != null && current.Pictures.TryGetValue(obj.PictureId, out var picture) && picture.DataUrl is string url)
         {

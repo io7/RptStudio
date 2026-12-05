@@ -17,6 +17,28 @@ public sealed class PictureInsertionTests
     private static NewControl Placement(string scope = "") => new(scope, 0, "Picture", "Logo1", new ObjectBounds(240, 120, 0, 0)) { Image = Mark };
     private static LayoutObject Picture(ReportLayout layout) => layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Logo1");
 
+    [Theory]
+    [InlineData(null, "https://example.invalid/logo")]
+    [InlineData("\"https://example.invalid/logo/rule\"", "https://example.invalid/logo/rule")]
+    [InlineData("WhilePrintingRecords; \"https://example.invalid/page/\" & ToText(PageNumber,0)", "https://example.invalid/page/1")]
+    public async Task ThePrintedPictureRetainsItsClickableArea(string? formula, string expected)
+    {
+        var file = ReportDocument.Open(ReportDocument.CreateBlank()).InsertControl(Placement());
+        var doc = ReportDocument.Open(file);
+        var changed = doc.SetObjectFormat(new(new("", Picture(doc.Layout).FormatIndex!.Value), [
+            new("HyperlinkType", "0"), new("Hyperlink", "https://example.invalid/logo", formula)]));
+        using var data = JsonDocument.Parse("""{"rows":[{}]}""");
+        var result = await PrintedReport.RenderAsync(changed, data.RootElement);
+        Assert.Empty(result.Warnings);
+        using var pdf = UglyToad.PdfPig.PdfDocument.Open(result.Pdf);
+        var page = pdf.GetPage(1);
+        var image = Assert.Single(page.GetImages());
+        var link = Assert.Single(page.GetHyperlinks());
+        Assert.Equal(expected, link.Uri);
+        Assert.InRange(Math.Abs(image.BoundingBox.Width - link.Bounds.Width), 0, 1);
+        Assert.InRange(Math.Abs(image.BoundingBox.Height - link.Bounds.Height), 0, 1);
+    }
+
     [Fact]
     public async Task InsertedPngReopensAtNaturalSizeAndPrintsItsFourColorsInPosition()
     {

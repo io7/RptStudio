@@ -70,6 +70,7 @@ internal sealed class PrintVariables
     private readonly Dictionary<int, int[]> initializers = [];
     private readonly HashSet<(string Stem, string Name)> evaluatedFields = [];
     private readonly HashSet<int> tabScripts = [];
+    private readonly Dictionary<int, ObjectLinkFormat> hyperlinkScripts = [];
     private PrintDrilldowns? drilldowns;
     private int mainScope = -1;
     private IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading;
@@ -300,6 +301,7 @@ internal sealed class PrintVariables
                 foreach (string name in names.Distinct(StringComparer.OrdinalIgnoreCase))
                     if (!bindings.ContainsKey(name)) bindings.Add(name, BindInput(formula.Scope, fields, ns, doc, name));
                 if (formula.Tab != null) tabScripts.Add(scripts.Count);
+                if (formula.Condition is { Property: "Hyperlink", Link: { } link }) hyperlinkScripts.Add(scripts.Count, link);
                 ids.Add(scripts.Count);
                 scripts.Add(new(formula.Name, formula.Source, scope, formula.Condition?.Property, current, earlier.Length == 0 ? null : earlier, before,
                     NeedsPage: formula.Scope.Stem == "Report" && UsesPage(formula.Check), NeedsRecord: UsesRecord(formula.Check)));
@@ -570,7 +572,7 @@ internal sealed class PrintVariables
                 {
                     int id = site.Scripts[i];
                     var script = scripts[id];
-                    if (script.Property != null) format.Set(script.Property, results[start + i]);
+                    if (script.Property != null) format.Set(script.Property, results[start + i], hyperlinkScripts.GetValueOrDefault(id));
                     else
                     {
                         var value = Format(results[start + i], (PageText)cell);

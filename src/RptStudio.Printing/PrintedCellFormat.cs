@@ -13,12 +13,13 @@ internal sealed class PrintedCellFormat(PageItem cell)
 {
     private StyleInfo? style;
     private bool suppress;
+    private string? hyperlink;
     private double? fontPoints;
     private bool? underline, strikeout;
 
     internal string Text { get; set; } = (cell as PageText)?.Text ?? "";
 
-    internal void Set(string property, JsonElement value)
+    internal void Set(string property, JsonElement value, ObjectLinkFormat? link = null)
     {
         if (value.ValueKind == JsonValueKind.Object && value.TryGetProperty("default", out _)) return;
         var answer = new FormulaEngine.Answer(value, null);
@@ -38,6 +39,7 @@ internal sealed class PrintedCellFormat(PageItem cell)
             case "Suppress": suppress = result == "true"; break;
             case "FontSize": fontPoints = double.Parse(result, CultureInfo.InvariantCulture); break;
             case "DisplayString": Text = result; break;
+            case "Hyperlink": hyperlink = link?.Address(result) ?? ""; break;
             case "FontName": format.FontFamily = result; break;
             case "Underline": underline = result == "true"; break;
             case "Strikeout": strikeout = result == "true"; break;
@@ -61,6 +63,7 @@ internal sealed class PrintedCellFormat(PageItem cell)
     {
         if (suppress) { RemoveObject(cell.Page, cell); return; }
         if (cell is PageText field) field.Text = Text;
+        if (hyperlink != null) cell.HyperLink = hyperlink;
         if (style == null) return;
         if (fontPoints is double points)
             style.FontSize = (float)PrintConditionalFormats.FontEmPoints(style.FontFamily, points, style.IsFontBold(), style.FontStyle == FontStyleEnum.Italic);
