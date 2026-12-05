@@ -11,10 +11,12 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
 {
     public string Id { get; init; } = "";
     public int? FormatIndex { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? FormulaOrdinal { get; init; }
     internal bool CanRename { get; init; }
     public string FormatCommand => Kind switch
     {
-        "Field" => "Format Field",
+        "Field" => "Format Object",
         "Text" or "Field heading" => "Format Text",
         "Picture" or "BLOB field" or "OLE object" => "Format Graphic",
         "Cross-tab" => "Format Cross-Tab",
@@ -57,8 +59,8 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     /// <summary>"Crystal" or "Basic" when the stored Suppress formula can be edited.</summary>
     public string? SuppressSyntax { get; init; }
     internal ReportFormula? StoredSuppression { get; init; }
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     internal IReadOnlyList<FormatRule>? StoredFormatRules { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<FormatRule>? FormatRules
     {
         get => FormatRule.InlineRules(StoredFormatRules);
@@ -84,8 +86,8 @@ public sealed record LayoutSection(string Name, int HeightTwips, bool Suppressed
     public string? SuppressFormula { get; init; }
     public string? BackColor { get; init; }
     public string? BackColorFormula { get; init; }
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     internal IReadOnlyList<FormatRule>? StoredFormatRules { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<FormatRule>? FormatRules
     {
         get => FormatRule.InlineRules(StoredFormatRules);
@@ -237,6 +239,10 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 Suppressed = obj.SuppressOverride == true, SuppressFormula = obj.SuppressFormula, SuppressSyntax = suppression != null && !part.IsShared(suppression) ? suppression.Syntax : null,
                 StoredSuppression = suppression?.Expression,
                 FormatRules = ObjectRules(control) };
+            if (obj is FieldObject { SummaryFunction: null } && control?.FormulaOrdinal is int ordinal &&
+                part.Formulas.ElementAtOrDefault(ordinal) is { Purpose: 0 } formula && ReportScripts.ResultKind(formula.ResultCode) != 0 &&
+                string.Equals(control.Reference, "@" + formula.Name, StringComparison.OrdinalIgnoreCase))
+                display = display with { FormulaOrdinal = ordinal };
             if (obj is FieldObject { SummaryFunction: not null } && control?.Reference is { } summary)
                 display = display with { Detail = summary };
             if (obj is FieldObject fieldObj && fieldObj.FieldName.StartsWith('#') &&

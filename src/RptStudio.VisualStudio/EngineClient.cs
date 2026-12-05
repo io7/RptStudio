@@ -340,6 +340,7 @@ internal sealed class TemplateObject
 {
     [DataMember] public bool HasChartExpert { get; set; }
     [DataMember] public int? FormatIndex { get; set; }
+    [DataMember] public int? FormulaOrdinal { get; set; }
     [DataMember] public string Name { get; set; } = "";
     [DataMember] public string Id { get; set; } = "";
     [DataMember] public string? GridId { get; set; }

@@ -23,6 +23,7 @@ internal sealed partial class TemplateView
     internal event Action? PropertySelectionChanged;
     internal event Action? PropertiesRequested;
     private string FormatCommand => selected?.FormatCommand ?? (selectedGroup != null ? "Format Group" : selectedSection != null ? "Section Expert" : "Format Object");
+    private string FormatCaption => FormatCommand == "Format Object" ? FormatCommand : FormatCommand + "…";
     private readonly ContextMenu objectMenu = new();
     private readonly PlacementToolbar toolbar = new() { Margin = new Thickness(6, 4, 6, 0) };
     private readonly WrapPanel placementOptions = new() { Margin = new Thickness(4, 0, 4, 0) };
@@ -203,7 +204,7 @@ internal sealed partial class TemplateView
         if (blank && current.Subreports.Length > childCount) subreportName.Clear();
     }
 
-    private void WireCanvasInput()
+    private void WireCanvasInput(Action<int, bool> editFormula)
     {
         var item = new MenuItem();
         AutomationProperties.SetAutomationId(item, "RptStudioObjectFormat");
@@ -213,6 +214,14 @@ internal sealed partial class TemplateView
         AutomationProperties.SetAutomationId(chartExpert, "RptStudioChartExpert");
         chartExpert.Click += (_, _) => _ = OpenObjectFormatAsync(chartExpert: true);
         objectMenu.Items.Add(chartExpert);
+        var formula = new MenuItem { Header = "_Edit Formula…" };
+        AutomationProperties.SetAutomationId(formula, "RptStudioEditFormula");
+        formula.Click += (_, _) =>
+        {
+            if (!readOnly && !showingPreview && selected?.FormulaOrdinal is int ordinal)
+                editFormula(ordinal, objectMenu.PlacementTarget is TreeViewItem);
+        };
+        objectMenu.Items.Insert(0, formula);
         var showProperties = new MenuItem { Header = "_Properties", InputGestureText = "F4" };
         AutomationProperties.SetAutomationId(showProperties, "RptStudioObjectProperties");
         showProperties.Click += (_, _) => PropertiesRequested?.Invoke();
@@ -233,8 +242,9 @@ internal sealed partial class TemplateView
                 if (tree.SelectedItem is TreeViewItem previous) previous.IsSelected = false;
                 Select(null, null, current.Sections[section]);
             }
-            item.Header = "_" + FormatCommand + "…";
+            item.Header = "_" + FormatCaption;
             chartExpert.Visibility = selected?.HasChartExpert == true ? Visibility.Visible : Visibility.Collapsed;
+            formula.Visibility = !readOnly && !showingPreview && selected?.FormulaOrdinal != null ? Visibility.Visible : Visibility.Collapsed;
             deleteMenuItem.IsEnabled = !readOnly && !showingPreview && selected is { CanDelete: true };
             deleteMenuItem.Visibility = selected is { CanDelete: true } ? Visibility.Visible : Visibility.Collapsed;
         };

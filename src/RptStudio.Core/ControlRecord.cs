@@ -19,6 +19,7 @@ internal sealed class ControlRecord
     public int FormatIndex { get; init; }
     public required int Section { get; init; }
     public int BindingTailAt { get; private set; } = -1;
+    public int? FormulaOrdinal { get; private set; }
     public required string Id { get; init; }
     public required string Name { get; init; }
     internal NativeObjectName? ObjectName { get; init; }
@@ -165,6 +166,10 @@ internal sealed class ControlRecord
                 // including both ordinals, when switching between compatible placed fields.
                 if (n > 0 && inner.Data.Length - tail == 12 && inner.Data[tail] == 0 && inner.Data[^1] == 0)
                     record.BindingTailAt = afterHeader;
+                // Both the field reference and its trailing definition identify the formula pool and slot.
+                if (n > 0 && inner.Data.AsSpan(tail) is [1, var hi, var lo, 0, 0, 0, 0, 0, 0, var endHi, var endLo, 1] &&
+                    hi == endHi && lo == endLo)
+                    record.FormulaOrdinal = (hi << 8) | lo;
             }
             // A text object's line count follows its nested object header. A cross-tab
             // text cell adds an enclosing record with its own XOR mask.

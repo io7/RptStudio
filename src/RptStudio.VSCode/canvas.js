@@ -88,7 +88,7 @@ function createGroupForm(toolbar, scroll, openForm, submit) {
   };
 }
 
-function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, deleteControl, properties, formatCommand, navigateMenu}) {
+function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, deleteControl, properties, editFormula, formatCaption, navigateMenu}) {
   const tools = document.createElement('div');
   tools.className = 'report-tools';
   tools.setAttribute('role', 'group');
@@ -120,11 +120,15 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
   chartButton.type = 'button';
   chartButton.textContent = 'Chart Expert…';
   chartButton.setAttribute('role', 'menuitem');
+  const formulaButton = document.createElement('button');
+  formulaButton.type = 'button';
+  formulaButton.textContent = 'Edit Formula…';
+  formulaButton.setAttribute('role', 'menuitem');
   const deleteButton = document.createElement('button');
   deleteButton.type = 'button';
   deleteButton.textContent = 'Delete';
   deleteButton.setAttribute('role', 'menuitem');
-  menu.append(propertyButton, chartButton, deleteButton);
+  menu.append(formulaButton, propertyButton, chartButton, deleteButton);
   menu.onkeydown = navigateMenu;
   document.body.append(menu);
   const buttons = new Map();
@@ -172,15 +176,16 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
     endDrag();
     select(obj);
     context = {obj, node};
-    propertyButton.textContent = formatCommand(obj) + "…";
+    propertyButton.textContent = formatCaption(obj);
     chartButton.hidden = !obj?.hasChartExpert;
+    formulaButton.hidden = previewMode || obj?.formulaOrdinal == null;
     deleteButton.hidden = previewMode || !obj?.canDelete || !deleteControl;
     menu.hidden = false;
     const bounds = node.getBoundingClientRect();
     const x = event.clientX || bounds.left, y = event.clientY || bounds.bottom;
     menu.style.left = Math.max(0, Math.min(x, innerWidth - menu.offsetWidth)) + 'px';
     menu.style.top = Math.max(0, Math.min(y, innerHeight - menu.offsetHeight)) + 'px';
-    propertyButton.focus();
+    (formulaButton.hidden ? propertyButton : formulaButton).focus();
   }
   function bindProperties(node, obj, index) {
     node.addEventListener('focus', () => { selectedBand = index; });
@@ -200,6 +205,11 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
   }
   propertyButton.onclick = () => openProperties(false);
   chartButton.onclick = () => openProperties(true);
+  formulaButton.onclick = () => {
+    const opener = context;
+    hideMenu();
+    if (!previewMode && opener?.obj?.formulaOrdinal != null) editFormula(opener.obj, opener.node);
+  };
   deleteButton.onclick = () => {
     const obj = context?.obj;
     hideMenu();

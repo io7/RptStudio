@@ -184,7 +184,7 @@ internal sealed partial class TemplateView : UserControl
         designer.Children.Add(scroll);
         grid.Children.Add(designer);
         Content = grid;
-        WireCanvasInput();
+        WireCanvasInput((ordinal, fromOutline) => OpenWorkshop(checkScript, applyScript, ordinal, fromOutline));
     }
 
     private static void UseDesignerTextColor(FrameworkElement element) =>
@@ -560,7 +560,7 @@ internal sealed partial class TemplateView : UserControl
             frame.BorderBrush = Brushes.RoyalBlue;
             frame.BorderThickness = new Thickness(1);
         }
-        formatObjectButton.Content = FormatCommand + "…";
+        formatObjectButton.Content = FormatCaption;
         PropertySelectionChanged?.Invoke();
     }
 

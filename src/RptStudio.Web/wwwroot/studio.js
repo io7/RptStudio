@@ -31,15 +31,15 @@ const objectLabel = obj => outlineText(obj) === obj.name || !obj.name
   ? outlineText(obj) : outlineText(obj) + " (" + obj.name + ")";
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
-function formatCommand(obj) {
-  if (obj?.formatCommand) return obj.formatCommand;
-  if (layout?.groups?.includes(obj)) return "Format Group";
-  if (layout?.sections?.includes(obj)) return "Section Expert";
+function formatCaption(obj) {
+  if (obj?.formatCommand) return obj.formatCommand === "Format Object" ? obj.formatCommand : obj.formatCommand + "…";
+  if (layout?.groups?.includes(obj)) return "Format Group…";
+  if (layout?.sections?.includes(obj)) return "Section Expert…";
   return "Format Object";
 }
 
 const authoring = editorHost?.createCanvas({
-  formatCommand, navigateMenu,
+  formatCaption, navigateMenu, editFormula:openWorkshop,
   boundsOf, select,
   move(obj, bounds) {
     if (Object.keys(bounds).every(k => bounds[k] === obj.bounds[k])) boxes.delete(obj.id);
@@ -220,14 +220,15 @@ function webPropertiesMenu(event,obj) {
   const menu = element("div",undefined,"web-properties-menu"), opener = event.currentTarget;
   menu.setAttribute("role","menu");
   const close = () => menu.remove();
-  const add = (label, chartExpert = false) => {
-    const button = element("button",label + "…");
+  const add = (label, action) => {
+    const button = element("button",label);
     button.setAttribute("role","menuitem");
-    button.onclick = () => { close(); openFormat(obj,opener,chartExpert); };
+    button.onclick = () => { close(); action(); };
     menu.append(button);
   };
-  add(formatCommand(obj));
-  if (obj.hasChartExpert) add("Chart Expert",true);
+  if (!preview && obj.formulaOrdinal != null) add("Edit Formula…", () => openWorkshop(obj,opener));
+  add(formatCaption(obj), () => openFormat(obj,opener));
+  if (obj.hasChartExpert) add("Chart Expert…", () => openFormat(obj,opener,true));
   menu.onfocusout = e => { if (!menu.contains(e.relatedTarget)) close(); };
   menu.onkeydown = e => {
     if (e.key === "Escape") { e.preventDefault(); close(); opener.focus(); }
@@ -240,12 +241,16 @@ function webPropertiesMenu(event,obj) {
   menu.firstElementChild.focus();
 }
 
-function openWorkshop() {
+function openWorkshop(placement, opener) {
+  if (busy || placement && (preview || placement !== selected)) return;
   const dialog = byId("script-dialog"), list = byId("script-list"), form = byId("script-form");
   const name = byId("script-name"), syntax = byId("script-syntax"), type = byId("script-type"), source = byId("script-text");
   const nulls = byId("script-nulls");
   const status = byId("script-status"), scope = byId("scope").value, revision = docs.get("").revision;
   const scripts = new Map((layout.scripts ?? []).map(s => [String(s.ordinal), s]));
+  const initial = placement && String(placement.formulaOrdinal);
+  if (placement && scripts.get(initial)?.kind !== "Formula field") return;
+  const fromOutline = placement && opener === outlineItems.get(placement);
   const drafts = new Map();
   const components = createFormulaComponents(source, docs.get("").formulaVocabulary, layout.formulaReferences);
   byId("script-components").replaceChildren(components.panel);
@@ -312,17 +317,26 @@ function openWorkshop() {
     } catch (error) { status.textContent = error.message; }
     finally { form.inert = false; submitting = false; }
   }
+  if (placement) list.value = initial;
   selectScript();
   list.onchange = selectScript;
   form.oninput = () => { status.textContent = ""; };
   byId("script-check").onclick = () => submit(false);
   byId("script-close").onclick = () => dialog.close();
   dialog.oncancel = e => { if (submitting) e.preventDefault(); };
+  dialog.onclose = () => {
+    if (!placement || scope !== byId("scope").value) return;
+    const current = objectList.find(o => o.formatIndex === placement.formatIndex && o.formulaOrdinal === placement.formulaOrdinal);
+    if (!current) return;
+    select(current);
+    const node = (fromOutline ? outlineItems : canvasItems).get(current);
+    (node?.offsetWidth ? node : byId("object-picker")).focus({preventScroll:true});
+  };
   form.onsubmit = e => { e.preventDefault(); void submit(true); };
   dialog.showModal();
   (active === "new" ? name : source).focus();
 }
-byId("formula-workshop").onclick = openWorkshop;
+byId("formula-workshop").onclick = () => openWorkshop();
 
 async function read(input) {
   if (input.size > 16 * 1024 * 1024) throw new Error("Choose a report of 16 MiB or less.");
@@ -1063,7 +1077,7 @@ function showSection(properties, section) {
 }
 
 function addFormatButton(panel, obj) {
-  const format = element("button",formatCommand(obj) + "…");
+  const format = element("button",formatCaption(obj));
   format.type = "button"; format.id = "open-object-format";
   format.onclick = () => openFormat(obj, format); panel.append(format);
 }

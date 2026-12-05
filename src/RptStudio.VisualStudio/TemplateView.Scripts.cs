@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
@@ -13,9 +14,13 @@ internal sealed partial class TemplateView
     private static readonly string[] NullTreatments = { "Exceptions for Nulls", "Default Values for Nulls" };
     private readonly Button scriptsButton = new() { Content = "Formula Workshop", Margin = new Thickness(3) };
 
-    private void OpenWorkshop(Func<TemplateScript, Task<string>> check, Func<TemplateScript, bool> apply)
+    private void OpenWorkshop(Func<TemplateScript, Task<string>> check, Func<TemplateScript, bool> apply,
+        int? ordinal = null, bool fromOutline = false)
     {
         var report = current;
+        var initial = ordinal.HasValue ? report.Scripts.FirstOrDefault(s => s.Ordinal == ordinal && s.Kind == "Formula field") : null;
+        if (ordinal.HasValue && initial == null) return;
+        var placement = selected?.FormatIndex;
         string scope = Selection.Scope;
         var form = new DockPanel { Margin = new Thickness(18, 12, 18, 12) };
         var fields = new StackPanel();
@@ -71,6 +76,18 @@ internal sealed partial class TemplateView
         void CloseWorkshop()
         {
             Content = designSurface;
+            if (initial != null && Selection.Scope == scope && placement.HasValue)
+            {
+                var obj = visuals.Keys.FirstOrDefault(o => o.FormatIndex == placement && o.FormulaOrdinal == ordinal);
+                if (obj != null)
+                {
+                    var entry = visuals[obj];
+                    entry.Node.IsSelected = true;
+                    if (fromOutline) entry.Node.Focus();
+                    else paper.Focus();
+                    return;
+                }
+            }
             scriptsButton.Focus();
         }
         void Dirty()
@@ -134,9 +151,11 @@ internal sealed partial class TemplateView
                 if (DiscardDraft()) CloseWorkshop();
             }
         };
-        scripts.SelectedIndex = 0;
+        if (initial == null) scripts.SelectedIndex = 0;
+        else scripts.SelectedItem = initial;
         Content = form;
-        scripts.Focus();
+        if (initial == null) scripts.Focus();
+        else source.Focus();
 
         static Button Button(string text, string id)
         {
