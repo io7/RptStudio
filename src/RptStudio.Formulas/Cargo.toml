@@ -5,11 +5,15 @@ edition = "2024"
 license = "MIT"
 publish = false
 
+[workspace]
+members = ["vendor/rpt-formula"]
+resolver = "3"
+
 [lib]
 crate-type = ["cdylib"]
 
 [dependencies]
-rpt-formula = { git = "https://github.com/MrSrsen/rpt-rs", rev = "3f5beb51dd34d36c4a4326280d25f473b44889d1" }
+rpt-formula = { path = "vendor/rpt-formula" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

@@ -1,5 +1,5 @@
 use super::{Formula, basic, syntax};
-use rpt_formula::ast::VarKind;
+use rpt_formula::ast::{Resize, VarKind};
 use rpt_formula::{
     Node, NodeKind, RefKind, ResultKind, Severity, Span, Syntax, Token, TokenKind, VarScope, op,
     parse, tokenize,
@@ -313,6 +313,61 @@ impl Expansion<'_, '_> {
         Ok(())
     }
 
+    // The element type of the array variable `name` (as renamed by `local`) that a ReDim or an
+    // element assignment targets. Range arrays and scalars are not resizable arrays.
+    fn array_element(&self, name: &str) -> Result<VarKind, String> {
+        let kind = self
+            .variable_types
+            .get(&name.to_lowercase())
+            .copied()
+            .ok_or_else(|| "A variable name is expected here.".to_owned())?;
+        if !kind.is_array() {
+            return Err("An array is required here.".into());
+        }
+        let element = match kind.to_scalar() {
+            ResultKind::Number => Some(VarKind::Number),
+            ResultKind::Currency => Some(VarKind::Currency),
+            ResultKind::Boolean => Some(VarKind::Boolean),
+            ResultKind::Date => Some(VarKind::Date),
+            ResultKind::Time => Some(VarKind::Time),
+            ResultKind::DateTime => Some(VarKind::DateTime),
+            ResultKind::String => Some(VarKind::String),
+            _ => None,
+        };
+        element.ok_or_else(|| "An array is required here.".into())
+    }
+
+    // A subscript or an array size must be a number.
+    fn require_number(&mut self, node: &Node) -> Result<(), String> {
+        let kind = super::script_result_type(node, self.lookup, &mut self.variable_types);
+        if kind != ResultKind::Unknown && !kind.is_numeric() {
+            return Err("A number is required here.".into());
+        }
+        Ok(())
+    }
+
+    // The value written to an element must have the array's element type. Number and
+    // Currency elements share the numeric conversions of a declared numeric variable.
+    fn check_element(&mut self, element: VarKind, value: &mut Node) -> Result<(), String> {
+        let source = super::script_result_type(value, self.lookup, &mut self.variable_types);
+        let (fits, required) = match element {
+            VarKind::Number => (source.is_numeric(), "A number is required here."),
+            VarKind::Currency => (source.is_numeric(), "A currency amount is required here."),
+            VarKind::Boolean => (source == ResultKind::Boolean, "A boolean is required here."),
+            VarKind::Date => (source == ResultKind::Date, "A date is required here."),
+            VarKind::Time => (source == ResultKind::Time, "A time is required here."),
+            VarKind::DateTime => (
+                matches!(source, ResultKind::DateTime | ResultKind::Date),
+                "A date-time is required here.",
+            ),
+            VarKind::String => (source == ResultKind::String, "A string is required here."),
+        };
+        if source != ResultKind::Unknown && !fits {
+            return Err(required.into());
+        }
+        self.coerce_numeric(element, value)
+    }
+
     fn format_currency(&mut self, node: &mut Node, concatenate: bool) {
         let value = if concatenate {
             &*node
@@ -342,6 +397,13 @@ impl Expansion<'_, '_> {
         node: &mut Node,
         locals: &mut HashMap<String, String>,
     ) -> Result<(), String> {
+        if matches!(
+            node.kind,
+            NodeKind::AssignIndex { .. } | NodeKind::ReDim { .. }
+        ) && let Some(bindings) = &mut self.bindings
+        {
+            bindings.array_operation = true;
+        }
         self.nodes += 1;
         if self.nodes > 16000 {
             return Err("The expanded custom functions exceed the formula size limit.".into());
@@ -390,7 +452,13 @@ impl Expansion<'_, '_> {
                             assigned: init.is_some(),
                         }));
                 }
-                NodeKind::Assign { name, .. } | NodeKind::For { var: name, .. } => {
+                NodeKind::Assign { name, .. }
+                | NodeKind::For { var: name, .. }
+                | NodeKind::AssignIndex { name, .. } => {
+                    bindings.assigned_names.insert(name.to_lowercase());
+                }
+                // The sizing in `Shared a(2) As Number` only initialises, like a declaration.
+                NodeKind::ReDim { name, mode, .. } if *mode != Resize::Initial => {
                     bindings.assigned_names.insert(name.to_lowercase());
                 }
                 _ => {}
@@ -411,6 +479,10 @@ impl Expansion<'_, '_> {
                 {
                     if args.len() != 1 {
                         return Err(format!("Use one subscript for array '{name}'."));
+                    }
+                    self.require_number(&args[0])?;
+                    if let Some(bindings) = &mut self.bindings {
+                        bindings.array_operation = true;
                     }
                     node.kind = NodeKind::Index {
                         base: Box::new(Node::new(NodeKind::Ident(bound.to_owned()), node.span)),
@@ -593,6 +665,24 @@ impl Expansion<'_, '_> {
                     }
                 }
             }
+            NodeKind::ReDim {
+                name, size, kind, ..
+            } => {
+                if let Some(size) = size {
+                    self.expand(size, locals)?;
+                    self.require_number(size)?;
+                }
+                local(name, locals);
+                *kind = Some(self.array_element(name)?);
+            }
+            NodeKind::AssignIndex { name, index, value } => {
+                self.expand(index, locals)?;
+                self.expand(value, locals)?;
+                local(name, locals);
+                let element = self.array_element(name)?;
+                self.require_number(index)?;
+                self.check_element(element, value)?;
+            }
             NodeKind::Unary { expr, .. } => self.expand(expr, locals)?,
             NodeKind::Binary {
                 left,
@@ -656,6 +746,13 @@ impl Expansion<'_, '_> {
             NodeKind::Index { base, index } => {
                 self.expand(base, locals)?;
                 self.expand(index, locals)?;
+                if let Some(bindings) = &mut self.bindings {
+                    // Crystal also uses square brackets for characters and substrings.
+                    // Only claim an array operation when we know the indexed value is an array.
+                    let kind =
+                        super::script_result_type(base, self.lookup, &mut self.variable_types);
+                    bindings.array_operation |= kind.is_array() || kind.is_range_array();
+                }
             }
             NodeKind::Seq(nodes) | NodeKind::Array(nodes) | NodeKind::Unparsed(nodes) => {
                 for child in nodes {

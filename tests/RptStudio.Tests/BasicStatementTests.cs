@@ -59,6 +59,70 @@ public sealed class BasicStatementTests
     }
 
     [Fact]
+    public async Task ArrayEditReopensWithTheSameValueInTheWorkshopAndPrintPreview()
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
+        var field = doc.Layout.Scripts.Single(s => s.Name == "BasicHello");
+        const string source = "Dim a() As Number\r\na = Array(5,6,7)\r\na(-2) = 40\r\nReDim Preserve a(4)\r\nFormula = \"Array\" & ToText(a(2) + UBound(a),0)";
+        var change = new ScriptChange("", field.Name, "Basic", "String", source) { Ordinal = field.Ordinal };
+        Assert.Equal("Formula checked.", doc.CheckScript(change));
+        var saved = doc.SetScript(change);
+        var reopened = ReportDocument.Open(saved);
+        Assert.Equal(source, reopened.Layout.Scripts.Single(s => s.Name == field.Name).Text);
+        const string row = """{"customer.name":"Example","customer.tier":"A","customer.credit_limit":1}""";
+        Assert.Contains(reopened.PreviewRow("", row).Sections.SelectMany(s => s.Objects), o => o.Text == "Array44");
+        using var rows = JsonDocument.Parse("[" + row + "]");
+        var print = await PrintedReport.RenderAsync(saved, rows.RootElement);
+        Assert.Empty(print.Warnings);
+        Assert.Contains("Array44", PrintedReport.ReadPage(print.Pdf, 1).Text);
+    }
+
+    [Fact]
+    public async Task CrystalFieldReadsTheSharedArrayWrittenByBasicOnEachPrintedRecord()
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
+        var writer = doc.Layout.Scripts.Single(s => s.Name == "BasicHello");
+        const string basic = "WhilePrintingRecords\r\nShared hits(2) As Number\r\nhits(1)=hits(1)+1\r\nFormula=\"Write\" & ToText(hits(1),0)";
+        doc = ReportDocument.Open(doc.SetScript(new("", writer.Name, "Basic", "String", basic) { Ordinal = writer.Ordinal }));
+        var reader = doc.Layout.Scripts.Single(s => s.Name == "BasicTierLabel");
+        const string crystal = """WhilePrintingRecords; Shared NumberVar Array hits; "Read" & ToText(hits[1],0)""";
+        var saved = doc.SetScript(new("", reader.Name, "Crystal", "String", crystal) { Ordinal = reader.Ordinal });
+        var rows = JsonSerializer.SerializeToElement(Enumerable.Range(1, 4).Select(i => new Dictionary<string, object>
+            { ["customer.name"] = $"Row{i}", ["customer.tier"] = "B", ["customer.credit_limit"] = i }));
+        var print = await PrintedReport.RenderAsync(saved, rows);
+        Assert.Empty(print.Warnings);
+        var text = PrintedReport.ReadPage(print.Pdf, 1).Text;
+        Assert.Equal(["Write1","Read1","Write2","Read2","Write3","Read3","Write4","Read4"],
+            System.Text.RegularExpressions.Regex.Matches(text, @"(?:Write|Read)\d+").Select(m => m.Value));
+    }
+
+    [Theory]
+    [InlineData("{customer.name}[1] = \"E\"", true)]
+    [InlineData("{customer.name}[1 to 3] = \"Exa\"", false)]
+    public async Task CrystalStringSubscriptsSelectTheMatchingRecords(string source, bool includesEast)
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
+        doc = ReportDocument.Open(doc.InsertGroup(new("", "customer.tier", "Ascending")));
+        var slot = doc.Layout.Scripts.Single(s => s.Kind == "Record selection");
+        var report = doc.SetScript(new("", slot.Name, "Crystal", "Boolean", source) { Ordinal = slot.Ordinal, Kind = slot.Kind });
+        var rows = JsonSerializer.SerializeToElement(new[] { "Example", "Another", "East" }
+            .Select(name => new { name, tier = "A", credit_limit = 1 }));
+        var print = await PrintedReport.RenderAsync(report, rows);
+        Assert.Empty(print.Warnings);
+        var text = PrintedReport.ReadPage(print.Pdf, 1).Text;
+        Assert.Contains("Example", text);
+        Assert.Equal(includesEast, text.Contains("East", StringComparison.Ordinal));
+        Assert.DoesNotContain("Another", text);
+    }
+
+    [Fact]
+    public void BasicArrayReadChecksItsSubscriptInTheWorkshop()
+    {
+        var formula = new ReportFormula("Dim a(3) As Number\nFormula=a(\"x\")", true);
+        Assert.Equal("A number is required here.", FormulaEngine.CheckFormulas([formula])[0].Error);
+    }
+
+    [Fact]
     public async Task ContinuedCustomFunctionPersistsAndPrintsFromACrystalCaller()
     {
         var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
