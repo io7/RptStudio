@@ -111,7 +111,7 @@ internal static class FormulaEngine
     }
 
     internal sealed record Reference(string Name, string? Summary, bool After = false);
-    internal sealed record Variable(string Name, byte Kind, byte Scope);
+    internal sealed record Variable(string Name, byte Kind, byte Scope, bool Assigned = true);
     internal sealed record RecordLayout(string Predicate, double[]? Numbers);
     internal sealed record AdjacentField(string Name, string Operation);
     internal sealed record GroupField(string Name, string Period)

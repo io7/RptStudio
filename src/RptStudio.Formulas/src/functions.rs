@@ -373,19 +373,28 @@ impl Expansion<'_, '_> {
             }
         }
         if self.stack.is_empty()
-            && let NodeKind::Declare { names, scope, .. } = &node.kind
-            && *scope != VarScope::Local
             && let Some(bindings) = &mut self.bindings
         {
-            let kind = rpt_formula::deduce_type(node, &|_, _| None).raw();
-            let scope = u8::from(*scope == VarScope::Global);
-            bindings
-                .variables
-                .extend(names.iter().map(|name| super::Variable {
-                    name: name.clone(),
-                    kind,
-                    scope,
-                }));
+            match &node.kind {
+                NodeKind::Declare {
+                    names, scope, init, ..
+                } if *scope != VarScope::Local => {
+                    let kind = rpt_formula::deduce_type(node, &|_, _| None).raw();
+                    let scope = u8::from(*scope == VarScope::Global);
+                    bindings
+                        .variables
+                        .extend(names.iter().map(|name| super::Variable {
+                            name: name.clone(),
+                            kind,
+                            scope,
+                            assigned: init.is_some(),
+                        }));
+                }
+                NodeKind::Assign { name, .. } | NodeKind::For { var: name, .. } => {
+                    bindings.assigned_names.insert(name.to_lowercase());
+                }
+                _ => {}
+            }
         }
         match &mut node.kind {
             NodeKind::Call { name, args } => {

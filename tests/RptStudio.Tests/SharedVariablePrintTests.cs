@@ -215,6 +215,53 @@ public sealed class SharedVariablePrintTests
         Assert.Equal(["Read1", "Read2", "Read3"], Regex.Matches(text, @"Read\d+").Select(m => m.Value));
     }
 
+    [Theory]
+    [InlineData("Crystal", null)]
+    [InlineData("Crystal", "Page header")]
+    [InlineData("Basic", "Page header")]
+    [InlineData("Crystal", "Page footer")]
+    public async Task ReadOnlyDetailSizingUsesTheCurrentRecordsWriter(string dialect, string? pageBand)
+    {
+        var bytes = CounterFields(false);
+        string reader = dialect == "Basic"
+            ? "WhilePrintingRecords\nShared n As Number\nFormula = \"Read\" & ToText(n,0)"
+            : "WhilePrintingRecords; Shared NumberVar n; \"Read\" & ToText(n,0)";
+        bytes = Change(bytes, "", "BasicTierLabel", dialect, "String", reader);
+        if (pageBand != null) bytes = DuplicateField(bytes, "BasicTierLabel", "", pageBand, 8100, 10);
+        var doc = ReportDocument.Open(bytes);
+        var name = doc.Layout.Sections.SelectMany(section => section.Objects).Single(o => o.Name == "DetName");
+        bytes = doc.SetObjectFormat(new(new("", name.FormatIndex!.Value), [
+            new("CanGrow", "false", "WhilePrintingRecords; Shared NumberVar n; n Mod 2 = 1"),
+            new("KeepTogether", "false")]));
+        var rows = new[] { "One", "Two", "Three", "After" }.Select((prefix, i) =>
+            new Dictionary<string, object> {
+                ["customer.name"] = prefix == "After" ? prefix : string.Join("\r\n", Enumerable.Range(1, 4).Select(n => $"{prefix}{n:00}")),
+                ["customer.tier"] = "B", ["customer.account_code"] = $"R{i+1:000}",
+                ["customer.customer_id"] = i + 1, ["customer.credit_limit"] = i + 2
+            }).ToArray();
+        var preview = await PrintedReport.RenderAsync(bytes, JsonSerializer.SerializeToElement(new { rows }));
+        Assert.Empty(preview.Warnings);
+        using var pdf = PdfDocument.Open(preview.Pdf);
+        var text = ContentOrderTextExtractor.GetText(Assert.Single(pdf.GetPages()));
+        Assert.Equal(["One01", "One02", "One03", "One04", "Two01", "Three01", "Three02", "Three03", "Three04", "After"],
+            Regex.Matches(text, @"(?:One|Two|Three)\d{2}|After").Select(m => m.Value));
+        Assert.Equal(["Write1", "Write2", "Write3", "Write4"], Regex.Matches(text, @"Write\d+").Select(m => m.Value));
+    }
+
+    [Theory]
+    [InlineData(false, "Shared NumberVar n; n = 1", false)]
+    [InlineData(true, "Shared n As Number\nFormula = n = 1", false)]
+    [InlineData(false, "Shared NumberVar n; N := 1; n", true)]
+    [InlineData(true, "Shared n As Number\nN = 1\nFormula = n", true)]
+    [InlineData(false, "Global NumberVar n := 1; n", true)]
+    [InlineData(false, "Shared NumberVar n; For n := 1 To 2 Do (n); n", true)]
+    public void PrintVariablesDistinguishComparisonsFromWrites(bool basic, string source, bool assigned)
+    {
+        var check = Assert.Single(FormulaEngine.CheckFormulas([new(source, basic)]));
+        Assert.Null(check.Error);
+        Assert.Equal(assigned, Assert.Single(check.Variables).Assigned);
+    }
+
     [Fact]
     public async Task SharedStateWrittenOnEachPageDefersOnlyTheDependentSizingRule()
     {

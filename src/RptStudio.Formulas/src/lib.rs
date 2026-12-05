@@ -42,6 +42,7 @@ struct Variable {
     name: String,
     kind: u8,
     scope: u8,
+    assigned: bool,
 }
 
 #[derive(Deserialize)]
@@ -68,6 +69,7 @@ struct Bindings {
     numeric_picture: bool,
     groups: Vec<GroupField>,
     variables: Vec<Variable>,
+    assigned_names: HashSet<String>,
     adjacent: Vec<AdjacentField>,
 }
 
@@ -891,6 +893,11 @@ fn check(
             &lookup,
         )
     });
+    for variable in &mut bindings.variables {
+        variable.assigned |= bindings
+            .assigned_names
+            .contains(&variable.name.to_lowercase());
+    }
     let count = custom
         .map(|name| functions::parameter_count(name, formula))
         .transpose();
