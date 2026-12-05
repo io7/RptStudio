@@ -416,7 +416,15 @@ internal sealed class PrintVariables
                     string sentinel = RdlConverter.RowSentinelDataSetName;
                     expression += $" & CStr(First(Fields!{sentinel}.Value, \"{sentinel}\")) & \"|\"";
                 }
-                if (orderedScope || needsRecord) expression += empty ? " & \"1|\"" : " & CStr(RowNumber(Nothing)) & \"|\"";
+                if (orderedScope || needsRecord)
+                {
+                    // A standalone RDL page band has no current dataset row. Its pure print
+                    // events run in page order and need no row number for ordering detail values.
+                    bool pageOnly = !needsRecord && cell.Ancestors().Any(e => e.Name == ns + "PageHeader" || e.Name == ns + "PageFooter");
+                    string row = pageOnly ? "0" : "RowNumber(Nothing)";
+                    if (empty) row = "1";
+                    expression += $" & CStr({row}) & \"|\"";
+                }
                 if (needsRecord) expression += empty ? " & \"0|\"" : " & CStr(CountRows(\"DataSet1\")) & \"|\"";
                 foreach (var input in inputs)
                 {
@@ -746,16 +754,35 @@ internal sealed class PrintVariables
             return (scripts[site.Scripts[0]].Scope, o.Instance, site.Section, o.Page, o.Row);
         }
 
-        var lastValue = new Dictionary<(int, int, int, int, int), int>();
-        for (int i = 0; i < records.Count; i++)
+        var result = new List<Occurrence>(records.Count);
+        var deferred = new List<Occurrence>();
+        for (int start = 0; start < records.Count;)
         {
-            var site = placements[records[i].Placement];
-            if (site.Ordered && scripts[site.Scripts[0]].Property == null && !tabScripts.Contains(site.Scripts[0]))
-                lastValue[Key(records[i])] = i;
+            var key = Key(records[start]);
+            int end = start, lastValue = -1;
+            // A linked subreport can change Shared variables even within one parent row.
+            // Keep the reader on its side of each section or report-instance boundary.
+            while (end < records.Count && Key(records[end]) == key)
+            {
+                var site = placements[records[end].Placement];
+                int script = site.Scripts[0];
+                if (site.Ordered && scripts[script].Property == null && !tabScripts.Contains(script)) lastValue = end;
+                end++;
+            }
+            for (int i = start; i < end; i++)
+            {
+                var occurrence = records[i];
+                if (i < lastValue && placements[occurrence.Placement].AfterDetailValues) deferred.Add(occurrence);
+                else result.Add(occurrence);
+                if (i == lastValue && deferred.Count != 0)
+                {
+                    result.AddRange(deferred);
+                    deferred.Clear();
+                }
+            }
+            start = end;
         }
-        return records.Select((record, index) => (Record: record, Index: index, Late: placements[record.Placement].AfterDetailValues))
-            .OrderBy(item => item.Late ? Math.Max(item.Index, lastValue.GetValueOrDefault(Key(item.Record), -1)) : item.Index)
-            .ThenBy(item => item.Late).Select(item => item.Record).ToList();
+        return result;
     }
 
     private IEnumerable<Occurrence> EvaluationOrder(List<Occurrence> printed)

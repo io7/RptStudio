@@ -246,6 +246,30 @@ public sealed class SharedVariablePrintTests
         Assert.Equal(["One01", "One02", "One03", "One04", "Two01", "Three01", "Three02", "Three03", "Three04", "After"],
             Regex.Matches(text, @"(?:One|Two|Three)\d{2}|After").Select(m => m.Value));
         Assert.Equal(["Write1", "Write2", "Write3", "Write4"], Regex.Matches(text, @"Write\d+").Select(m => m.Value));
+        if (pageBand == "Page footer")
+            Assert.Equal(["Read1", "Read2", "Read3", "Read4", "Read4"], Regex.Matches(text, @"Read\d+").Select(m => m.Value));
+    }
+
+    [Fact]
+    public async Task DetailFontReadsSharedStateBeforeTheLinkedSubreportBelowIt()
+    {
+        var bytes = Change(Report(), "/1", "SharedAccumulate", "Crystal", "Number",
+            "WhilePrintingRecords; Shared NumberVar acc; acc := {invoice.customer_id}; acc");
+        bytes = Change(bytes, "", "SharedRead", "Crystal", "Number", "WhilePrintingRecords; Shared NumberVar unrelated; unrelated");
+        var doc = ReportDocument.Open(bytes);
+        int detail = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        var format = doc.Layout.Sections[detail].Objects.Single(o => o.Name == "DetAccount").FormatIndex!.Value;
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(new("", format), [
+            new("FontSize", "8", "WhilePrintingRecords; Shared NumberVar acc; If acc Mod 2 = 1 Then 16 Else 8")])));
+        bytes = doc.InsertControl(new("", detail, "Field", "AfterChild", new(6800, 1800, 1300, 180))
+            { BindingKind = "Formula", Binding = "@SharedRead" });
+        var preview = await PrintedReport.RenderAsync(bytes, JsonSerializer.SerializeToElement(Data()));
+        Assert.Empty(preview.Warnings);
+        using var pdf = PdfDocument.Open(preview.Pdf);
+        var sizes = pdf.GetPages().SelectMany(p => p.GetWords()).Where(w => w.Text is "AL-1" or "BI-2")
+            .Select(w => w.Letters[0].PointSize).ToArray();
+        Assert.Equal(2, sizes.Length);
+        Assert.InRange(sizes[1] / sizes[0], 1.95d, 2.05d);
     }
 
     [Theory]
