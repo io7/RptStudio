@@ -222,6 +222,10 @@ internal sealed partial class TemplateView
                 editFormula(ordinal, objectMenu.PlacementTarget is TreeViewItem);
         };
         objectMenu.Items.Insert(0, formula);
+        var editText = new MenuItem { Header = "_Edit Text Object" };
+        AutomationProperties.SetAutomationId(editText, "RptStudioEditTextObject");
+        editText.Click += (_, _) => _ = OpenObjectFormatAsync(editText: true);
+        objectMenu.Items.Insert(0, editText);
         var showProperties = new MenuItem { Header = "_Properties", InputGestureText = "F4" };
         AutomationProperties.SetAutomationId(showProperties, "RptStudioObjectProperties");
         showProperties.Click += (_, _) => PropertiesRequested?.Invoke();
@@ -244,6 +248,8 @@ internal sealed partial class TemplateView
             }
             item.Header = "_" + FormatCaption;
             chartExpert.Visibility = selected?.HasChartExpert == true ? Visibility.Visible : Visibility.Collapsed;
+            editText.Visibility = !readOnly && !showingPreview && selected is { Editable: true, Kind: "Text" or "Field heading" }
+                ? Visibility.Visible : Visibility.Collapsed;
             formula.Visibility = !readOnly && !showingPreview && selected?.FormulaOrdinal != null ? Visibility.Visible : Visibility.Collapsed;
             deleteMenuItem.IsEnabled = !readOnly && !showingPreview && selected is { CanDelete: true };
             deleteMenuItem.Visibility = selected is { CanDelete: true } ? Visibility.Visible : Visibility.Collapsed;

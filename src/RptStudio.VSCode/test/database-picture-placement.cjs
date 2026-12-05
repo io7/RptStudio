@@ -75,13 +75,15 @@ async function testPlaceDatabasePicture({page,openFile,closeFile,saveFile,histor
 
   const openFormat = async (objectName = 'image1') => {
     await view.locator('#sheet').getByRole('button',{name:'Select '+objectName,exact:true}).click({button:'right'});
-    await view.getByRole('menuitem',{name:'Format Graphic…',exact:true}).click();
+    await view.getByRole('menuitem',{name:'Format Object',exact:true}).click();
     return view.getByRole('dialog',{name:'Format Editor',exact:true});
   };
   let sheet = await openFormat();
   await sheet.getByLabel('Object name',{exact:true}).fill('Discarded name');
   await sheet.getByRole('button',{name:'Cancel',exact:true}).click();
   sheet = await openFormat();
+  await sheet.getByRole('tab',{name:'Common',exact:true}).waitFor();
+  assert.deepEqual(await sheet.getByRole('tab').allTextContents(),['Common','Picture','Border','Hyperlink']);
   assert.equal(await sheet.getByLabel('Object name',{exact:true}).inputValue(),'image1');
   await sheet.getByLabel('Object name',{exact:true}).fill('Supplier logo');
   await sheet.getByRole('button',{name:'Add Suppress formula'}).click();

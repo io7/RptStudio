@@ -1,7 +1,7 @@
 import {createFormulaComponents} from "./formula-components.js";
 
 // Object Properties shares one draft across all tabs. A nested formula dialog edits that draft.
-export function showFormatEditor(model, check, apply, restoreFocus, readOnly = false, initialSection, chartExpert = false, vocabulary, references) {
+export function showFormatEditor(model, check, apply, restoreFocus, readOnly = false, initialSection, chartExpert = false, vocabulary, references, editText = false) {
   const node = (tag, text, cls) => {
     const item = document.createElement(tag);
     if (cls) item.className = cls;
@@ -147,6 +147,8 @@ export function showFormatEditor(model, check, apply, restoreFocus, readOnly = f
           input = node("select");
           if (!p.choices.some(c=>c.value===p.value)) input.append(new Option("Stored value " + p.value,p.value));
           for (const c of p.choices) input.append(new Option(c.label,c.value));
+        } else if (p.key === "Caption" && p.tab === "Text") {
+          input = node("textarea"); input.rows = 3; input.maxLength = 2048;
         } else if (p.value != null) {
           input = node("input");
           input.type = p.input === "boolean" ? "checkbox" : ["size","number","percent"].includes(p.input) ? "number" : p.input === "color" ? "color" : "text";
@@ -243,5 +245,10 @@ export function showFormatEditor(model, check, apply, restoreFocus, readOnly = f
   dialog.oncancel = e => { if (working) e.preventDefault(); };
   dialog.onclose = () => returnFocus(dialog, previous, restoreFocus);
   dialog.append(header,body,footer); document.body.append(dialog); dialog.showModal();
+  if (editText && !readOnly) {
+    active.activate("Text",false);
+    const caption = pageHost.querySelector("textarea#format-value-Caption");
+    if (caption) { caption.focus(); caption.select(); return; }
+  }
   if (sections) body.querySelector("select").focus(); else active.focus();
 }

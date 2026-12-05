@@ -240,7 +240,13 @@ public class ObjectFormatEditorTests
     {
         var doc = ReportDocument.Open(Example);
         var number = Target(doc, "DetCreditLimit"); var text = Target(doc, "DetName");
-        Assert.DoesNotContain(doc.InspectFormat(text).Properties, p => p.Tab == "Number");
+        var properties = doc.InspectFormat(text).Properties;
+        Assert.DoesNotContain(properties, p => p.Tab == "Number");
+        Assert.Contains(properties, p => p.Key == "Left" && p.Tab == "Position");
+        Assert.Contains(properties, p => p.Key == "SourceField" && p.Tab == "Field");
+        var dialog = doc.InspectFormat(text with { FormatDialog = true });
+        Assert.Equal(["Common", "Border", "Font", "Paragraph", "Hyperlink"], dialog.Properties.Select(p => p.Tab).Distinct());
+        Assert.Contains(doc.InspectFormat(number with { FormatDialog = true }).Properties, p => p.Key == "DecimalPlaces");
         var outFile = doc.SetObjectFormat(new(number, [new("DecimalPlaces","1"),new("BackColor","#AABBCC"),
             new("LeftLine","1"), new("FontStyle","3"),new("FontName","Courier New"), new("FontSize","12.5")]));
         var updated = ReportDocument.Open(outFile);

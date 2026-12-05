@@ -13,7 +13,7 @@ async function testChartExpert({openFile, closeFile, saveFile, history}, gallery
   async function open(name, keyboard = false) {
     const node = chart(name);
     await node.press('Shift+F10');
-    const format = view.getByRole('menuitem', {name:'Format Chart…', exact:true});
+    const format = view.getByRole('menuitem', {name:'Format Object', exact:true});
     if (keyboard) {
       await format.press('ArrowDown');
       assert.equal(await expert(view).evaluate(e => document.activeElement === e), true);
@@ -53,7 +53,7 @@ async function testChartExpert({openFile, closeFile, saveFile, history}, gallery
   await dialog.getByRole('button', {name:'Cancel', exact:true}).press('Enter');
   await chart('CustomerPhoto').press('Shift+F10');
   assert.equal(await expert(view).count(), 0);
-  await view.getByRole('menuitem', {name:'Format Graphic…', exact:true}).press('Escape');
+  await view.getByRole('menuitem', {name:'Format Object', exact:true}).press('Escape');
   await closeFile(file);
   console.log('Installed VS Code opened Chart Expert from a chart, canceled an edit, then saved, undid, redid and reopened all five native chart captions.');
 }

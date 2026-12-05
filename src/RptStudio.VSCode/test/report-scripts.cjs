@@ -70,7 +70,11 @@ async function testScripts(session, workspace) {
   const editFormula = view.getByRole('menuitem', {name:'Edit Formula…',exact:true});
   await field('DetName').press('Shift+F10');
   assert.equal(await editFormula.isVisible(),false);
-  await view.getByRole('menuitem', {name:'Format Object',exact:true}).press('Escape');
+  await view.getByRole('menuitem', {name:'Format Object',exact:true}).press('Enter');
+  const fieldFormat = view.getByRole('dialog',{name:'Format Editor',exact:true});
+  await fieldFormat.getByRole('tab',{name:'Common',exact:true}).waitFor();
+  assert.deepEqual(await fieldFormat.getByRole('tab').allTextContents(),['Common','Border','Font','Paragraph','Hyperlink']);
+  await fieldFormat.getByRole('button',{name:'Cancel',exact:true}).press('Enter');
   await field('HeadBasicHello').click({button:'right'});
   await editFormula.click();
   assert.equal(await dialog.getByLabel('Name', {exact:true}).inputValue(),'LblBasicHello');

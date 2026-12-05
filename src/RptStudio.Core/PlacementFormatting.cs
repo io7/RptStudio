@@ -47,7 +47,7 @@ public sealed partial class ReportDocument
                 return new(section.Name, pages[number].Properties) { Sections = pages };
             }
             if (target.Placement is int place && (uint)place < section.Objects.Count && section.Objects[place] is { FormatIndex: null } obj)
-                return DescribePlacement(layout, section, obj, []);
+                return DescribePlacement(layout, section, obj, [], target.FormatDialog);
         }
         if (target.Index < 0 || target.Section != null || target.Placement != null)
             throw new ArgumentException("Select a control in this report.");
@@ -58,7 +58,7 @@ public sealed partial class ReportDocument
                 if (SubreportCaptionProperty(part, subreport, setting) is { } caption) formats.Add(caption);
         foreach (var section in layout.Sections)
             foreach (var obj in section.Objects)
-                if (obj.FormatIndex == target.Index) return DescribePlacement(layout, section, obj, formats, NativePictureFormat.Read(part, native.Control));
+                if (obj.FormatIndex == target.Index) return DescribePlacement(layout, section, obj, formats, target.FormatDialog, NativePictureFormat.Read(part, native.Control));
         return new(native.Control.Name, formats);
     }
 
@@ -85,7 +85,7 @@ public sealed partial class ReportDocument
         return SaveDesign(edits);
     }
 
-    private static ObjectFormatEditor DescribePlacement(ReportLayout layout, LayoutSection section, LayoutObject obj, IReadOnlyList<FormatProperty> formats, NativePictureFormat? picture = null)
+    private static ObjectFormatEditor DescribePlacement(ReportLayout layout, LayoutSection section, LayoutObject obj, IReadOnlyList<FormatProperty> formats, bool formatDialog, NativePictureFormat? picture = null)
     {
         var rows = Describe(layout, section, obj, picture);
         if (!formats.Any(p => p.Key == "Suppress"))
@@ -99,8 +99,15 @@ public sealed partial class ReportDocument
             if (obj.FontSize is double size) rows.Add(Row("StoredSize", "Font", "Size (points)", size.ToString(CultureInfo.InvariantCulture)));
             if (obj.Color != null) rows.Add(Row("StoredColor", "Font", "Font color", obj.Color));
         }
-        return new(string.IsNullOrEmpty(obj.Name) ? obj.Kind : obj.Name,
-            [.. rows.Where(p => p.Tab == "Common"), .. formats, .. rows.Where(p => p.Tab != "Common")]);
+        IEnumerable<FormatProperty> properties = rows.Where(p => p.Tab == "Common").Concat(formats).Concat(rows.Where(p => p.Tab != "Common"));
+        // Placement coordinates and bindings remain available in the Properties window.
+        if (formatDialog && obj.Kind is "Field" or "Picture" or "BLOB field")
+        {
+            properties = properties.Where(p => p.Tab is not ("Position" or "Field"));
+            if (obj.Kind is "Picture" or "BLOB field")
+                properties = properties.OrderBy(p => p.Tab switch { "Common" => 0, "Picture" => 1, _ => 2 });
+        }
+        return new(string.IsNullOrEmpty(obj.Name) ? obj.Kind : obj.Name, properties.ToArray());
     }
 
     private ReportDocument ApplyPlacementProperties(FormatTarget target, IReadOnlyList<PropertyEdit> edits)

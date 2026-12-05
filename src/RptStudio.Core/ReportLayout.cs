@@ -16,12 +16,10 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     internal bool CanRename { get; init; }
     public string FormatCommand => Kind switch
     {
-        "Field" => "Format Object",
-        "Text" or "Field heading" => "Format Text",
-        "Picture" or "BLOB field" or "OLE object" => "Format Graphic",
+        "OLE object" => "Format Graphic",
         "Cross-tab" => "Format Cross-Tab",
         "OLAP grid" => "Format OLAP Grid",
-        "Line" or "Box" or "Chart" or "Map" or "Subreport" => "Format " + Kind,
+        "Map" or "Subreport" => "Format " + Kind,
         _ => "Format Object"
     };
     public string? GridId { get; init; }

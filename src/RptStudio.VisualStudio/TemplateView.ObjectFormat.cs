@@ -23,6 +23,7 @@ internal sealed class TemplateFormatTarget
     [DataMember(EmitDefaultValue = false)] public string? Declaration { get; set; }
     [DataMember(EmitDefaultValue = false)] public string? Group { get; set; }
     [DataMember(EmitDefaultValue = false)] public bool ChartExpert { get; set; }
+    [DataMember(EmitDefaultValue = false)] public bool FormatDialog { get; set; }
     [DataMember(EmitDefaultValue = false)] public bool IncludeSections { get; set; }
 }
 [DataContract]
@@ -151,9 +152,10 @@ internal sealed partial class TemplateView
         return null;
     }
 
-    private async Task OpenObjectFormatAsync(bool chartExpert = false)
+    private async Task OpenObjectFormatAsync(bool chartExpert = false, bool editText = false)
     {
-        if (openingFormat || (chartExpert && selected?.HasChartExpert != true)) return;
+        if (openingFormat || (chartExpert && selected?.HasChartExpert != true) ||
+            (editText && (SelectionReadOnly || selected is not { Editable: true, Kind: "Text" or "Field heading" }))) return;
         var target = FormatTargetForSelection();
         if (target == null) return;
         openingFormat = true;
@@ -165,14 +167,16 @@ internal sealed partial class TemplateView
         {
             target.IncludeSections = target.Section.HasValue && !target.Placement.HasValue;
             target.ChartExpert = chartExpert;
+            target.FormatDialog = !chartExpert;
             var model = await inspectFormat(target);
+            target.FormatDialog = false;
             target.ChartExpert = false;
             if (RootLayout.Revision != revision || selectedObject != selected || sectionAtOpen != selectedSection ||
                 target.Scope != Selection.Scope || target.Group != selectedGroup?.Id || (target.Declaration != null && originalNode != tree.SelectedItem)) return;
             var sections = model.Sections;
             bool viewOnly = readOnly || showingPreview || (sections == null ? model.Properties.AsEnumerable() :
                 sections.SelectMany(s => s.Properties)).All(p => p.Input == "readonly");
-            string title = sections != null ? "Section Expert" : (chartExpert ? "Chart Expert — " : "Format Editor — ") + model.Name;
+            string title = sections != null ? "Section Expert" : chartExpert ? "Chart Expert — " + model.Name : "Format Editor";
             var dialog = FormatWindow(Window.GetWindow(this), title, "RptStudioFormatEditor", sections == null ? 580 : 785, 465);
             var shell = new DockPanel { Margin = new Thickness(14) };
             var footer = new DockPanel { Margin = new Thickness(0, 12, 0, 0) };
@@ -197,7 +201,7 @@ internal sealed partial class TemplateView
                 {
                     var pageTarget = sections == null ? target : new TemplateFormatTarget { Scope = target.Scope, Section = index };
                     drafts[index] = new Dictionary<string, TemplatePropertyEdit>();
-                    pages[index] = tabs = CreateFormatTabs(sheet, pageTarget, drafts[index], viewOnly, dialog, status);
+                    pages[index] = tabs = CreateFormatTabs(sheet, pageTarget, drafts[index], viewOnly, dialog, status, editText);
                 }
                 content.Content = tabs;
                 tabs.SelectedItem = tabs.Items.Cast<TabItem>().FirstOrDefault(t => Equals(t.Header, active)) ?? tabs.Items.Cast<TabItem>().FirstOrDefault();
@@ -252,7 +256,7 @@ internal sealed partial class TemplateView
     }
 
     private TabControl CreateFormatTabs(TemplatePropertySheet model, TemplateFormatTarget target,
-        Dictionary<string, TemplatePropertyEdit> drafts, bool viewOnly, Window dialog, TextBlock status)
+        Dictionary<string, TemplatePropertyEdit> drafts, bool viewOnly, Window dialog, TextBlock status, bool editText)
     {
         var tabs = new TabControl { Style = (Style)FormatStyles.Value["FormatTabs"] };
         tabs.SetResourceReference(BackgroundProperty, EnvironmentColors.ToolWindowBackgroundBrushKey);
@@ -324,6 +328,19 @@ internal sealed partial class TemplateView
                 else if (p.Value != null)
                 {
                     var field = new TextBox { Text = p.Value, MaxLength = 4096, ToolTip = p.Input is "fill" or "color" ? "#RRGGBB" : null };
+                    if (p.Key == "Caption" && p.Tab == "Text")
+                    {
+                        field.AcceptsReturn = true;
+                        field.TextWrapping = TextWrapping.Wrap;
+                        field.MinHeight = 64;
+                        field.MaxLength = 2048;
+                        if (editText) dialog.ContentRendered += (_, _) =>
+                        {
+                            tabs.SelectedItem = tab;
+                            field.Focus();
+                            field.SelectAll();
+                        };
+                    }
                     field.TextChanged += (_, _) => Update(field.Text); input = field;
                     if (p.Key is "Width" or "Height" or "ScaleWidth" or "ScaleHeight") dimensions[p.Key] = field;
                     if (p.Key == "MaxLines") maxLines = field;

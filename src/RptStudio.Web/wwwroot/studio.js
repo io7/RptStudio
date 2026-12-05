@@ -63,9 +63,9 @@ const authoring = editorHost?.createCanvas({
     if (!obj?.canDelete || !editorHost?.deleteControl) return;
     await operation(() => editorHost.deleteControl(obj.id, byId("scope").value));
   },
-  properties(obj, opener, chartExpert) {
+  properties(obj, opener, chartExpert, editText) {
     select(obj);
-    openFormat(obj, opener, chartExpert);
+    openFormat(obj, opener, chartExpert, editText);
   }
 });
 
@@ -159,7 +159,7 @@ async function operation(action) {
   }
 }
 
-async function openFormat(obj, opener, chartExpert = false) {
+async function openFormat(obj, opener, chartExpert = false, editText = false) {
   if (busy || !formatTargets.has(obj)) return;
   const scope = byId("scope").value, revision = docs.get("").revision;
   const target = {scope,...formatTargets.get(obj)};
@@ -172,7 +172,7 @@ async function openFormat(obj, opener, chartExpert = false) {
   const current = () => { if (docs.get("").revision !== revision) throw new Error("The report changed. Reopen the Format Editor."); };
   try {
     const inspect = chartExpert ? {...target,chartExpert:true} :
-      target.section != null && target.placement == null ? {...target,includeSections:true} : target;
+      target.section != null && target.placement == null ? {...target,includeSections:true} : {...target,formatDialog:true};
     const model = editorHost ? await editorHost.inspectFormat(inspect)
       : await (await post("/api/inspect-format",file,design(),{target:JSON.stringify(inspect)})).json();
     current();
@@ -195,7 +195,7 @@ async function openFormat(obj, opener, chartExpert = false) {
           objectList.find(o => o.formatIndex === target.index);
         select(target.group ? layout.groups.find(g => g.id === target.group) : placement);
       }
-    }, restoreFocus, preview, target.placement == null ? target.section : undefined, chartExpert, docs.get("").formulaVocabulary, layout.formulaReferences);
+    }, restoreFocus, preview, target.placement == null ? target.section : undefined, chartExpert, docs.get("").formulaVocabulary, layout.formulaReferences, editText);
   } catch (error) { notify(error.message,true); }
 }
 
@@ -227,6 +227,8 @@ function webPropertiesMenu(event,obj) {
     menu.append(button);
   };
   if (!preview && obj.formulaOrdinal != null) add("Edit Formula…", () => openWorkshop(obj,opener));
+  if (!preview && obj.editable && ["Text","Field heading"].includes(obj.kind))
+    add("Edit Text Object", () => openFormat(obj,opener,false,true));
   add(formatCaption(obj), () => openFormat(obj,opener));
   if (obj.hasChartExpert) add("Chart Expert…", () => openFormat(obj,opener,true));
   menu.onfocusout = e => { if (!menu.contains(e.relatedTarget)) close(); };

@@ -25,8 +25,23 @@ async function testCanvas({page, history, openFile, closeFile, saveFile}, file, 
         'Keyboard placement did not focus the inserted box');
     }
     if (kind !== 'Text') continue;
-    await view.getByLabel('Label text').fill('Native text placed from VS Code');
     const text = view.getByRole('button', {name:'Select '+name, exact:true});
+    const editText = view.getByRole('menuitem',{name:'Edit Text Object',exact:true});
+    const textDialog = view.getByRole('dialog',{name:'Format Editor',exact:true});
+    await text.press('Shift+F10');
+    assert.ok(await editText.evaluate(e => e === document.activeElement));
+    await editText.press('Enter');
+    const caption = textDialog.getByRole('textbox',{name:'Text',exact:true});
+    assert.ok(await caption.evaluate(e => e === document.activeElement && e.selectionStart === 0 && e.selectionEnd === e.value.length));
+    const beforeEdit = await caption.inputValue();
+    await caption.fill('Cancel this edit');
+    await textDialog.getByRole('button',{name:'Cancel',exact:true}).click();
+    assert.equal(await view.getByLabel('Label text').inputValue(),beforeEdit);
+    await text.click({button:'right'});
+    await editText.click();
+    await caption.fill('Native text placed from VS Code');
+    await textDialog.getByRole('button',{name:'OK',exact:true}).click();
+    await until(async () => await view.getByLabel('Label text').inputValue() === 'Native text placed from VS Code','Text Object edit was not applied');
     if (!await view.getByLabel('Left in twips').isVisible()) await view.getByText('Position and size',{exact:true}).click();
     const before = Number(await view.getByLabel('Left in twips').inputValue());
     const top = await view.getByLabel('Top in twips').inputValue();
@@ -40,7 +55,7 @@ async function testCanvas({page, history, openFile, closeFile, saveFile}, file, 
     movedLeft = Number(await view.getByLabel('Left in twips').inputValue());
     assert.equal(await view.getByLabel('Top in twips').inputValue(),top);
     await text.click({button:'right',position:{x:4,y:3}});
-    await view.getByRole('menuitem',{name:'Format Text…'}).click();
+    await view.getByRole('menuitem',{name:'Format Object'}).click();
     const format = view.getByRole('dialog',{name:'Format Editor',exact:true});
     await format.getByRole('tab',{name:'Common',exact:true}).waitFor();
     const grow = format.getByLabel('Can grow', {exact:true});
