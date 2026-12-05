@@ -183,7 +183,7 @@ internal sealed class ControlRecord
                     record.textLineLimit = new(location.Offset + afterHeader + 4, location.Mask);
                 }
             }
-            if (kind is "Text" or "Field heading" or "Field")
+            if (kind is "Text" or "Field heading" or "Field" or "Subreport")
             {
                 for (int k = i + 2; k < end; k++)
                 {

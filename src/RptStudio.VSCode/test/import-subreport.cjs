@@ -71,6 +71,8 @@ async function testImportSubreport({page,openFile,closeFile,saveFile,history}, w
   await view.getByRole('menuitem',{name:'Format Object',exact:true}).click();
   const format = view.getByRole('dialog',{name:'Format Editor',exact:true});
   assert.equal(await format.getByLabel('Object name',{exact:true}).inputValue(),'Subreport1');
+  await format.getByRole('tab',{name:'Font',exact:true}).click();
+  await format.getByLabel('Size (points)',{exact:true}).fill('14');
   await format.getByRole('tab',{name:'Subreport',exact:true}).click();
   const name = format.getByLabel('Subreport name',{exact:true});
   assert.equal(await name.inputValue(),'Customer list.rpt');
@@ -87,6 +89,8 @@ async function testImportSubreport({page,openFile,closeFile,saveFile,history}, w
   const caption = await run('print-page',Buffer.from(out.pdf,'base64'),1);
   assert.ok(caption.text.includes('Customer detail'));
   assert.ok(!caption.text.includes('Beech Sports'));
+  const formatted = await run('inspect',await fs.readFile(file));
+  assert.equal(formatted.sections.flatMap(s => s.objects).find(o => o.name === 'Subreport1').font.size,14);
   await view.locator('#sheet').getByRole('button',{name:'Select Subreport1',exact:true}).click({button:'right'});
   await view.getByRole('menuitem',{name:'Format Object',exact:true}).click();
   await format.getByRole('tab',{name:'Subreport',exact:true}).click();

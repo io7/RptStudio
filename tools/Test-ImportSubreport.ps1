@@ -74,6 +74,9 @@ function Test-SubreportFormat([string]$template, [string]$placementName, [string
     $name = (FormatControl 'RptStudioFormatValue_ReportName').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
     if ($name.Current.Value -cne $initialName) { throw 'The Subreport tab did not show the embedded name.' }
     $name.SetValue('Customer detail')
+    (FormatControl 'RptStudioFormatTabFont').GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    (FormatControl 'RptStudioFormatValue_FontSize').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('14')
+    (FormatControl 'RptStudioFormatTabSubreport').GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     foreach ($key in 'OnDemand','SuppressBlankSubreport') {
         $switch = (FormatControl ('RptStudioFormatValue_' + $key)).GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
         if ($switch.Current.ToggleState -ne [Windows.Automation.ToggleState]::Off) { throw "Unexpected initial $key setting." }
@@ -85,6 +88,8 @@ function Test-SubreportFormat([string]$template, [string]$placementName, [string
     Wait-For { $ide.ActiveDocument.Saved -and (Read-Report $file).Subreports[0].Name -ceq 'Customer detail' } 'saved subreport name' | Out-Null
     Close-Report $file
     Open-Report $file -Designer
+    $savedPlacement = (Read-Report $file).Sections.Objects | Where-Object Name -ceq $placementName
+    if ($savedPlacement.Font.Size -ne 14) { throw 'The subreport caption font size did not reopen.' }
     Open-SubreportOptions
     foreach ($key in 'OnDemand','SuppressBlankSubreport') {
         $switch = (FormatControl ('RptStudioFormatValue_' + $key)).GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)

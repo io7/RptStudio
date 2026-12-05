@@ -9,7 +9,7 @@ internal static class NativeSubreport
 {
     internal static int FindSlot(ReportDefinitionPart parent, Storage storage)
     {
-        var occupied = parent.Controls.Select(c => c.Subdocument).OfType<int>().ToHashSet();
+        var occupied = NativeSubreportDirectory.For(parent).Slots.ToHashSet();
         foreach (var record in parent.Records.Where(r => r.Tag == 163))
         {
             var header = record.ParseChildren().FirstOrDefault();

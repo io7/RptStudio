@@ -71,7 +71,7 @@ The preview starts with empty data. It uses the supplied rows offline. Charts, c
 
 To try a formula group, open [TransitTime.rpt](tests/fixtures/meridian/TransitTime.rpt) and apply its [shipment rows](tests/fixtures/meridian/TransitShipments.json). The report calculates transit days from pickup and delivery times. The two-day group contains two shipments with a total freight cost of 15.00. The five-day group contains one with a cost of 13.00. Select the group header in the report outline and choose **Descending**. Print preview shows the five-day group first. Save the report and open it in the other editor to see the same order.
 
-Choose **Subreport** in the main report. To start an empty design, choose **New blank subreport**, enter a name if needed and click the section where it should appear. Choose **Open subreport** on the placement to add content to its report header, details or report footer. The parent file contains the design.
+Choose **Subreport** in the main report. To start an empty design, choose **New blank subreport**, enter a name if needed and click the section where it should appear. Choose **Open subreport** on the placement to add content to its report header, details or report footer. The parent file contains the design. To style an on-demand subreport caption, right-click the placement, choose **Format Object**, and use the **Font** tab.
 
 To use an existing design, leave **Existing report…** selected, click a section and choose a local `.rpt`. You can move the source file after saving. Page headers and footers from the source become additional report headers and footers. Try it with the [customer list](samples/ReportCustomer.rpt). New and imported placements are unlinked.
 

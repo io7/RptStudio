@@ -22,6 +22,7 @@ internal sealed class ReportDefinitionPart
     public Dictionary<string, (int Level, int FooterSection)> SummaryTargets { get; } = [];
     public Dictionary<string, NativeGroupOrder> GroupOrders { get; } = [];
     public Dictionary<string, int> GroupIntervals { get; } = [];
+    internal bool HasSubreportRepair { get; private init; }
     public Dictionary<int, ReportDefinitionPart> Children { get; } = [];
     public Dictionary<int, PictureResource> Pictures { get; } = [];
     public List<NativeFormula?> CustomFunctions { get; private init; } = [];
@@ -69,6 +70,12 @@ internal sealed class ReportDefinitionPart
             payload = groups;
             chunks = TslvReader.ReadAll(payload);
         }
+        var subreports = scope.Length == 0 ? NativeSubreportDirectory.RepairPrevious(source, payload, chunks) : null;
+        if (subreports != null)
+        {
+            payload = subreports;
+            chunks = TslvReader.ReadAll(payload);
+        }
         expanded += payload.Length;
         if (expanded > expandedLimit) throw new InvalidDataException("The combined report designs exceed 64 MiB.");
         if (payload != originalPayload) encoded = ContentsCodec.Encode(payload, encoded);
@@ -78,7 +85,7 @@ internal sealed class ReportDefinitionPart
         var databaseFields = NativeDatabaseFields.Read(payload, chunks, controls, schema);
         var formulas = NativeFormula.Read(payload, chunks);
         var sectionFormats = NativeConditions.SectionFormats(chunks);
-        var part = new ReportDefinitionPart { Scope = scope, Envelope = encoded, Payload = payload,
+        var part = new ReportDefinitionPart { Scope = scope, Envelope = encoded, Payload = payload, HasSubreportRepair = subreports != null,
             Records = chunks, Controls = controls, OlapGrids = olap, DatabaseFields = databaseFields,
             DatabaseTypes = FormulaNulls.DatabaseTypes(schema, databaseFields), WritableSections = NativeSection.Read(payload, chunks),
             CustomFunctions = NativeFormula.Read(payload, chunks, 335), Formulas = formulas, conditionUses = NativeConditions.CountUses(chunks),

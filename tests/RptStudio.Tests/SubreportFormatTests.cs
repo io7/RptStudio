@@ -73,6 +73,31 @@ public sealed class SubreportFormatTests
     }
 
     [Fact]
+    public async Task TheFormatEditorSetsTheFontOfAnOnDemandSubreportCaption()
+    {
+        var parent = ReportDocument.Open(ReportDocument.CreateBlank());
+        var inserted = parent.InsertControl(new("", 0, "Subreport", "Subreport1", new(0, 0, 4500, 600))
+            { CreateSubreport = true, ReportName = "Nativecaption" });
+        var doc = ReportDocument.Open(inserted);
+        doc = ReportDocument.Open(doc.InsertControl(new("", 0, "Text", "Text1", new(0, 600, 4500, 500), "Printedlabel")));
+        var label = Target(doc, "Text1");
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(label, [new("FontName", "Courier New"), new("FontSize", "16")])));
+        var target = Target(doc, "Subreport1");
+        Assert.Equal("Arial", Property(doc, target, "FontName").Value);
+        byte[] saved = doc.SetObjectFormat(new(target, [new("OnDemand", "true"), new("FontName", "Courier New"), new("FontSize", "16")]));
+        doc = ReportDocument.Open(saved);
+        Assert.Equal("Courier New", Property(doc, target, "FontName").Value);
+        Assert.Equal("16", Property(doc, target, "FontSize").Value);
+        var printed = await PrintedReport.RenderAsync(saved, JsonSerializer.SerializeToElement(new { rows = new[] { new { } } }));
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        var words = pdf.GetPages().SelectMany(p => p.GetWords()).ToArray();
+        var caption = Assert.Single(words, word => word.Text == "Nativecaption").Letters[0];
+        var reference = Assert.Single(words, word => word.Text == "Printedlabel").Letters[0];
+        Assert.Equal(reference.PointSize, caption.PointSize, 2);
+        Assert.Equal(reference.FontName, caption.FontName);
+    }
+
+    [Fact]
     public void MissingOrUnknownBlankWordIsNeverWritten()
     {
         foreach (byte[] tail in new byte[][] { [], [0, 9], [0, 0, 0, 1] })

@@ -205,7 +205,8 @@ public sealed partial class ReportDocument
             if (control == null) continue;
             if (!part.WritableSections.TryGetValue(control.Section, out var section))
                 throw new ArgumentException("The selected control is not in a writable section.");
-            var design = section.Delete(part, control);
+            int? removedChild = control.Subdocument is int child && part.Controls.Count(c => c.Subdocument == child) == 1 ? child : null;
+            var design = section.Delete(part, control, removedChild);
             if (control.Embedding is int slot)
             {
                 return WriteContents(part, storage =>
@@ -214,8 +215,7 @@ public sealed partial class ReportDocument
                     return design;
                 });
             }
-            if (control.Subdocument is int subSlot &&
-                part.Controls.Count(c => c.Subdocument == subSlot) == 1)
+            if (removedChild is int subSlot)
             {
                 return WriteContents(part, storage =>
                 {
@@ -496,7 +496,16 @@ public sealed partial class ReportDocument
         using var output = new MemoryStream();
         output.Write(original);
         output.Position = 0;
-        using (var root = RootStorage.Open(output, StorageModeFlags.LeaveOpen)) apply(root);
+        using (var root = RootStorage.Open(output, StorageModeFlags.LeaveOpen))
+        {
+            if (rootPart?.HasSubreportRepair == true)
+            {
+                using var contents = root.OpenStream("Contents");
+                contents.SetLength(0);
+                contents.Write(rootPart.Envelope);
+            }
+            apply(root);
+        }
         if (output.Length > MaxFileSize) throw new InvalidDataException("The edited report exceeds the 16 MiB file limit.");
         return output.ToArray();
     }
