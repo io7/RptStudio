@@ -192,7 +192,7 @@ pub(super) fn compile(
     functions: &HashMap<String, Formula>,
     dialect: Syntax,
     checking: Option<&str>,
-    variables: Option<&mut Vec<super::Variable>>,
+    bindings: Option<&mut super::Bindings>,
     scopes: &HashMap<usize, VarScope>,
 ) -> Result<Node, String> {
     let mut state = Expansion {
@@ -201,7 +201,7 @@ pub(super) fn compile(
         stack: Vec::new(),
         nodes: 0,
         calls: 0,
-        variables,
+        bindings,
         scopes,
     };
     if let Some(name) = checking {
@@ -236,7 +236,7 @@ struct Expansion<'a, 'b> {
     stack: Vec<String>,
     nodes: usize,
     calls: usize,
-    variables: Option<&'b mut Vec<super::Variable>>,
+    bindings: Option<&'b mut super::Bindings>,
     scopes: &'a HashMap<usize, VarScope>,
 }
 
@@ -264,15 +264,17 @@ impl Expansion<'_, '_> {
         if self.stack.is_empty()
             && let NodeKind::Declare { names, scope, .. } = &node.kind
             && *scope != VarScope::Local
-            && let Some(variables) = &mut self.variables
+            && let Some(bindings) = &mut self.bindings
         {
             let kind = rpt_formula::deduce_type(node, &|_, _| None).raw();
             let scope = u8::from(*scope == VarScope::Global);
-            variables.extend(names.iter().map(|name| super::Variable {
-                name: name.clone(),
-                kind,
-                scope,
-            }));
+            bindings
+                .variables
+                .extend(names.iter().map(|name| super::Variable {
+                    name: name.clone(),
+                    kind,
+                    scope,
+                }));
         }
         match &mut node.kind {
             NodeKind::Call { name, args } => {
@@ -281,6 +283,9 @@ impl Expansion<'_, '_> {
                 }
                 let key = name.to_lowercase();
                 let Some(source) = self.functions.get(&key) else {
+                    if rpt_formula::is_record_nav(&key) {
+                        return adjacent_call(node, self.dialect, self.bindings.as_deref_mut());
+                    }
                     return calendar_call(node, self.dialect, self.nodes);
                 };
                 if self.stack.contains(&key) || self.stack.len() >= 24 {
@@ -401,6 +406,60 @@ impl Expansion<'_, '_> {
         }
         Ok(())
     }
+}
+
+// The renderer supplies the field at its sorted position in the containing table.
+fn adjacent_call(
+    node: &mut Node,
+    dialect: Syntax,
+    bindings: Option<&mut super::Bindings>,
+) -> Result<(), String> {
+    let NodeKind::Call { name, args } = &mut node.kind else {
+        return Ok(());
+    };
+    let operation = match (name.to_ascii_lowercase().as_str(), dialect) {
+        ("previous", Syntax::Crystal) | ("previousvalue", Syntax::Basic) => "Previous",
+        ("next", Syntax::Crystal) | ("nextvalue", Syntax::Basic) => "Next",
+        ("previousisnull", _) => "PreviousIsNull",
+        ("nextisnull", _) => "NextIsNull",
+        _ => {
+            return Err(format!(
+                "Use Previous or Next in Crystal syntax and PreviousValue or NextValue in Basic syntax here, instead of {name}."
+            ));
+        }
+    };
+    let [field] = args.as_slice() else {
+        return Err(format!("{name} takes one field."));
+    };
+    let NodeKind::Reference {
+        kind: kind @ (rpt_formula::RefKind::Field | rpt_formula::RefKind::Formula),
+        name: source,
+    } = &field.kind
+    else {
+        return Err(format!("{name} needs a database or formula field."));
+    };
+    let source = format!("{}{}", super::sigil(*kind), source);
+    if let Some(bindings) = bindings {
+        bindings.adjacent.push(super::AdjacentField {
+            name: source,
+            operation: operation.into(),
+        });
+        // Check the actual field type. Null tests always have a Boolean result.
+        node.kind = if operation.ends_with("IsNull") {
+            NodeKind::Call {
+                name: "IsNull".into(),
+                args: vec![field.clone()],
+            }
+        } else {
+            field.kind.clone()
+        };
+    } else {
+        node.kind = NodeKind::Reference {
+            kind: rpt_formula::RefKind::Field,
+            name: format!("\u{1}{operation}:{source}"),
+        };
+    }
+    Ok(())
 }
 
 // SAP exposes Date/Time/DateTime as constructors only in Crystal syntax. Both dialects

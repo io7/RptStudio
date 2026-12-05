@@ -22,7 +22,9 @@ function createPrintPreview(request, closeSnapshot) {
       </details><details class="print-ranges" hidden><summary>Report parameters</summary><div class="range-fields"></div>
         <button data-action="apply-ranges">Apply parameters</button><button data-action="reset-ranges">Reset parameters</button>
       </details><div class="print-message" role="status"></div>
-      <div class="print-sheet"><img hidden alt="Printed page"></div>
+      <div class="print-sheet"><div class="print-paper" role="tabpanel" aria-label="Main report"><img hidden alt="Printed page"><div class="print-links"></div></div></div>
+      <div class="print-tab-bar" hidden><div role="tablist" aria-label="Report previews"></div>
+        <button data-action="close-tab">Close subreport</button></div>
       <details class="print-text"><summary>Page text</summary><pre></pre></details>`;
     open = dialog;
     const item = selector => dialog.querySelector(selector);
@@ -32,13 +34,46 @@ function createPrintPreview(request, closeSnapshot) {
     const image = item('img'), text = item('pre'), sheet = item('.print-sheet');
     const ranges = createRangeInputs(item('.print-ranges'));
     let page = 0, count = 0, busy = false, generation = 0;
+    function navigation(result) {
+      const bar = item('.print-tab-bar'), list = item('[role="tablist"]'), paper = item('.print-paper');
+      const main = result.activeTab === 'main';
+      dialog.classList.toggle('print-child', !main);
+      list.replaceChildren();
+      for (const tab of result.tabs) {
+        const selected = tab.id === result.activeTab;
+        const b = document.createElement('button');
+        b.type = 'button'; b.setAttribute('role','tab'); b.textContent = tab.caption || 'Subreport';
+        b.setAttribute('aria-selected',String(selected)); b.tabIndex = selected ? 0 : -1;
+        b.onclick = () => show('tab',tab.id);
+        b.onkeydown = event => {
+          const items = [...list.children], i = items.indexOf(b);
+          const index = {ArrowLeft:(i+items.length-1)%items.length,ArrowRight:(i+1)%items.length,Home:0,End:items.length-1}[event.key];
+          if (index !== undefined) { event.preventDefault(); items[index].click(); }
+        };
+        if (selected) paper.setAttribute('aria-label',b.textContent);
+        list.append(b);
+      }
+      bar.hidden = result.tabs.length < 2;
+      button('close-tab').hidden = main;
+      const links = item('.print-links');
+      links.replaceChildren();
+      for (const link of result.links) {
+        const b = document.createElement('button');
+        b.type = 'button'; b.className = 'print-subreport-link';
+        b.title = 'Open subreport '+(link.caption || 'Subreport');
+        b.setAttribute('aria-label',b.title);
+        Object.assign(b.style,{left:(link.x*100)+'%',top:(link.y*100)+'%',width:(link.width*100)+'%',height:(link.height*100)+'%'});
+        b.onclick = () => show('drill',link.index);
+        links.append(b);
+      }
+    }
     function state(value) {
       busy = value;
       previous.disabled = busy || page <= 1;
       next.disabled = busy || page >= count;
       save.disabled = busy || !page;
       button('apply').disabled = button('load').disabled = button('sqlite').disabled = button('saved').disabled = busy;
-      for (const control of dialog.querySelectorAll('.print-ranges fieldset, .print-ranges button')) control.disabled = busy;
+      for (const control of dialog.querySelectorAll('.print-tab-bar button, .print-links button, .print-ranges fieldset, .print-ranges button')) control.disabled = busy;
     }
     async function show(action, arg) {
       const current = ++generation;
@@ -55,6 +90,7 @@ function createPrintPreview(request, closeSnapshot) {
         position.textContent = image.alt = 'Page '+page+' of '+count;
         text.textContent = result.text;
         image.hidden = false; sheet.scrollTop = 0;
+        navigation(result);
         if (Array.isArray(result.ranges)) ranges.display(result.ranges);
         if (result.warnings) {
           const loaded = result.savedRowsMessage ? [result.savedRowsMessage] : [];
@@ -67,7 +103,11 @@ function createPrintPreview(request, closeSnapshot) {
       } catch (error) {
         if (dialog.open && current === generation) { message.textContent = error.message; if (!page) position.textContent = ''; }
       } finally {
-        if (current === generation) { input.readOnly = false; button('cancel').hidden = true; state(false); }
+        if (current === generation) {
+          input.readOnly = false; button('cancel').hidden = true; state(false);
+          if (['drill','tab','close-tab'].includes(action))
+            (item('.print-tab-bar:not([hidden]) [aria-selected="true"]') ?? item('.print-subreport-link'))?.focus();
+        }
       }
     }
     async function render(reset = false) {
@@ -98,6 +138,7 @@ function createPrintPreview(request, closeSnapshot) {
       } catch (error) { if (dialog.open) message.textContent = error.message; }
       finally { state(false); }
     };
+    button('close-tab').onclick = () => show('close-tab');
     previous.onclick = () => show('page',page-1);
     next.onclick = () => show('page',page+1);
     save.onclick = async () => {

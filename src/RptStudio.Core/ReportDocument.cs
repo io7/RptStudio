@@ -112,6 +112,13 @@ public sealed partial class ReportDocument
         controls.TryGetValue(id, out var obj) && obj.CrossTab is { } grid
             ? CrossTabPreview.Build(grid, data, measure, FindLayout(id[..id.LastIndexOf(':')])) : throw new ArgumentException("Choose a cross-tab to preview.");
 
+    private static void ValidateControlName(ReportLayout layout, string name, LayoutObject? selected = null)
+    {
+        if (string.IsNullOrWhiteSpace(name) || name.Length > 128 || !TextRecord.IsSupported(name) ||
+            layout.Sections.SelectMany(s => s.Objects).Any(o => !ReferenceEquals(o, selected) && string.Equals(o.Name, name, StringComparison.OrdinalIgnoreCase)))
+            throw new ArgumentException("Choose a unique control name of up to 128 characters in this report.");
+    }
+
     /// <summary>Insert one native object in a display-order section and return a new report revision.</summary>
     public byte[] InsertControl(NewControl request)
     {
@@ -120,9 +127,7 @@ public sealed partial class ReportDocument
         if ((uint)request.Section >= layout.Sections.Count ||
             !part.WritableSections.TryGetValue(layout.Sections[request.Section].FileIndex, out var section))
             throw new ArgumentException("Choose a writable report section.");
-        if (string.IsNullOrWhiteSpace(request.Name) || request.Name.Length > 128 || !TextRecord.IsSupported(request.Name) ||
-            layout.Sections.SelectMany(s => s.Objects).Any(o => string.Equals(o.Name, request.Name, StringComparison.OrdinalIgnoreCase)))
-            throw new ArgumentException("Choose a unique control name of up to 128 characters in this report.");
+        ValidateControlName(layout, request.Name);
         if (request.Kind == "Subreport")
         {
             if (request.Scope.Length != 0 || request.Binding != null || request.BindingKind != null || request.Text != null || request.Image != null)
