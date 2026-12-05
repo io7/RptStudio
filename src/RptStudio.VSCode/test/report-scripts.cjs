@@ -149,7 +149,41 @@ async function testScripts(session, workspace) {
   await closeFile(file);
   console.log('Installed VS Code checked, applied, undid, redid, reopened and printed cross-dialect scripts.');
   await testConditionalNulls(session, workspace);
+  await testSharedFields(session, workspace);
   await testSharedInvoices(session, workspace);
+}
+
+async function testSharedFields({openFile, closeFile, saveFile}, workspace) {
+  const file = path.join(workspace, 'Shared fields.rpt');
+  await fs.copyFile(path.join(workspace, 'BasicSyntax.rpt'), file);
+  let view = await openFile(file);
+  const fields = [
+    ['DetBasicHello', 'Basic', 'Shared visits As Number\nvisits = visits + 1\nFormula = "Write" & ToText(visits,0)'],
+    ['DetBasicTierLabel', 'Crystal', 'Shared NumberVar visits; "Read" & ToText(visits,0)']
+  ];
+  for (const [name, syntax, text] of fields) {
+    await view.getByRole('button',{name:'Select '+name,exact:true}).click({button:'right'});
+    await view.getByRole('menuitem',{name:'Edit Formula…',exact:true}).click();
+    const dialog = view.getByRole('dialog',{name:'Formula Workshop',exact:true});
+    await dialog.getByLabel('Syntax',{exact:true}).selectOption(syntax);
+    await dialog.getByLabel('Formula',{exact:true}).fill(text);
+    await dialog.getByRole('button',{name:'Save and close',exact:true}).click();
+    await dialog.waitFor({state:'hidden'});
+  }
+  await saveFile(file);
+  await closeFile(file);
+  view = await openFile(file);
+  await view.getByRole('button',{name:'Print preview',exact:true}).click();
+  const print = view.getByRole('dialog',{name:'Print preview',exact:true});
+  await until(async () => /^Page 1 of/.test(await print.locator('.print-position').textContent()), 'Shared fields preview did not open');
+  await print.getByText('Preview data',{exact:true}).click();
+  await print.getByLabel('JSON preview data').fill(JSON.stringify({rows:[{'customer.name':'First'},{'customer.name':'Second'}]}));
+  await print.getByRole('button',{name:'Apply data'}).click();
+  await until(async () => (await print.locator('pre').textContent()).includes('Second'), 'Second customer did not print');
+  assert.deepEqual((await print.locator('pre').textContent()).match(/(?:Write|Read)\d+/g), ['Write1','Read1','Write2','Read2']);
+  await print.getByRole('button',{name:'Return to design'}).click();
+  await closeFile(file);
+  console.log('Installed VS Code reopened two right-click formula edits and printed the shared value in each customer row.');
 }
 
 async function testConditionalNulls({openFile, closeFile, saveFile, history}, workspace) {

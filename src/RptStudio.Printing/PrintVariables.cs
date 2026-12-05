@@ -88,11 +88,10 @@ internal sealed class PrintVariables
         ReadTimeFormulas? ReadPass(Scope scope) => reading?.GetValueOrDefault(scope.Layout);
         var users = candidates.SelectMany(f => Variables(f).Select(variable => (variable, formula: f)))
             .ToLookup(pair => pair.variable, pair => pair.formula);
-        var active = users.Where(group => group.Any(f => f.Condition != null || UsesRecord(f.Check) || f.Scope.Stem == "Report" && UsesPage(f.Check)) ||
-            (group.Key.Report == null ? reading?.Values.Any(p => p.Uses(true, group.Key.Name)) == true :
-                group.Any(f => ReadPass(f.Scope)?.Uses(false, group.Key.Name) == true)) ||
-            (group.Key.Report == null ? group.Select(f => f.Scope.Stem).Distinct().Skip(1).Any() :
-                group.Any(f => f.Check.Balance == null && f.Check.Identifiers.Contains("whileprintingrecords"))))
+        var active = users.Where(group => group.Key.Report == null || group.Any(f =>
+                f.Condition != null || UsesRecord(f.Check) || f.Scope.Stem == "Report" && UsesPage(f.Check) ||
+                ReadPass(f.Scope)?.UsesGlobal(group.Key.Name) == true ||
+                f.Check.Balance == null && f.Check.Identifiers.Contains("whileprintingrecords")))
             .Select(group => group.Key).ToHashSet();
         var beforeFields = candidates.Where(BeforeRecords).Select(f => (f.Scope, f.Name.ToUpperInvariant())).ToHashSet();
         foreach (var formula in candidates)

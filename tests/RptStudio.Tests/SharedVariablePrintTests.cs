@@ -93,6 +93,48 @@ public sealed class SharedVariablePrintTests
         Assert.Contains("633.00", texts[1]);
     }
 
+    [Theory]
+    [InlineData("Crystal", "Shared NumberVar v; v := v + 1; \"Write\" & ToText(v,0)", "Shared NumberVar V; \"Read\" & ToText(V,0)", 1)]
+    [InlineData("Basic", "WhilePrintingRecords\nShared v As Number\nv = v + 1\nFormula = \"Write\" & ToText(v,0)", "Shared V As Number\nFormula = \"Read\" & ToText(V,0)", 1)]
+    [InlineData("Basic", "Shared v As Number\nv = 0\nFormula = \"Write\" & ToText(v,0)", "WhilePrintingRecords\nShared v As Number\nFormula = \"Read\" & ToText(v,0)", 0)]
+    public async Task WritersAndReadersSharePrintStateWithinOneReport(string dialect, string writer, string reader, int increment)
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicHello", dialect, "String", writer);
+        report = Change(report, "", "BasicTierLabel", dialect, "String", reader);
+        var rows = new JsonArray(
+            new JsonObject { ["customer.name"] = "First" },
+            new JsonObject { ["customer.name"] = "Second" });
+        var parent = ReportDocument.Open(ReportDocument.CreateBlank()).InsertControl(new("", 0, "Subreport", "Child", new(0, 0, 10500, 700))
+            { ReportName = "Child.rpt", Report = report });
+        var mainRows = new JsonObject { ["rows"] = rows };
+        var childRows = new JsonObject { ["rows"] = new JsonArray(new JsonObject()),
+            ["subreports"] = new JsonObject { ["Child.rpt"] = rows.DeepClone() } };
+        foreach (var text in new[] { await Print(report, mainRows), await Print(parent, childRows) })
+            Assert.Equal(new[] { $"Write{increment}", $"Read{increment}", $"Write{2 * increment}", $"Read{2 * increment}" },
+                Regex.Matches(text, @"(?:Write|Read)\d+").Select(m => m.Value));
+    }
+
+    [Fact]
+    public async Task ChildOnlySharedStateContinuesAcrossRepeatedLinkedInvocations()
+    {
+        var report = Change(Report(), "/1", "SharedAccumulate", "Basic", "Number",
+            "Shared visits As Number\nvisits = visits + 1\nFormula = visits");
+        var doc = ReportDocument.Open(report);
+        doc = ReportDocument.Open(doc.SetScript(new("/1", "ReadVisit", "Crystal", "String",
+            "Shared NumberVar visits; \"Read\" & ToText(visits,0)")));
+        var detail = doc.Layout.Subreports.Single().Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        report = doc.InsertControl(new("/1", detail, "Field", "ReadVisitField", new(0, 320, 2600, 230))
+            { BindingKind = "Formula", Binding = "@ReadVisit" });
+        var input = Data();
+        var parents = input["rows"]!.AsArray();
+        parents.Insert(1, parents[0]!.DeepClone());
+        var text = await Print(report, input);
+        Assert.Equal(new[] { "Read1", "Read2", "Read3", "Read4", "Read5" },
+            Regex.Matches(text, @"Read\d+").Select(m => m.Value));
+        Assert.Contains("0.00", text);
+    }
+
     [Fact]
     public async Task TwoPlacedFormulasUseTheSameGlobalInAStandaloneReport()
     {

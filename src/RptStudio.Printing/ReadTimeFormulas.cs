@@ -30,8 +30,8 @@ internal sealed class ReadTimeFormulas
     internal Dictionary<int, List<FormulaEngine.PrintEvent>> Invocations { get; } = [];
     internal bool ReplayAtPrint { get; set; }
     internal Dictionary<string, string> Columns { get; } = new(StringComparer.OrdinalIgnoreCase);
-    internal bool Uses(bool shared, string name) => fields.Any(f => f.Check.Variables.Any(v =>
-        (v.Scope == 0) == shared && v.Name.Equals(name, StringComparison.OrdinalIgnoreCase)));
+    internal bool UsesGlobal(string name) => fields.Any(f => f.Check.Variables.Any(v =>
+        v.Scope == 1 && v.Name.Equals(name, StringComparison.OrdinalIgnoreCase)));
 
     internal bool ReadsStoredValue(FormulaEngine.Check check, string? current) =>
         check.References.Any(r => Columns.ContainsKey(r.Name)) ||
