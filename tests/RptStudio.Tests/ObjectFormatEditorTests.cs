@@ -43,13 +43,112 @@ public class ObjectFormatEditorTests
         Assert.DoesNotContain(words, w => w.Text == "Hidden");
     }
 
+    [Theory]
+    [InlineData("Crystal", "IsNull({customer.credit_limit})")]
+    [InlineData("Basic", "Formula = IsNull({customer.credit_limit})")]
+    public async Task IdenticalSuppressConditionsKeepTheirOwnNullTreatmentInPreviewAndPdf(string dialect, string formula)
+    {
+        var doc = ReportDocument.Open(Example);
+        var target = Target(doc, "DetName");
+        var section = doc.Layout.Sections.ToList().FindIndex(s => s.Objects.Any(o => o.Name == "DetName"));
+        var band = new FormatTarget("", Section: section);
+        var condition = new PropertyEdit("Suppress", Formula: formula, Syntax: dialect) { DefaultValuesForNulls = false };
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(target, [condition])));
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(band, [condition with { Key = "SectionSuppress", DefaultValuesForNulls = true }])));
+        using var data = JsonDocument.Parse("""[{"name":"Alder","tier":"Silver","credit_limit":null},{"name":"Birch","tier":"Gold","credit_limit":5}]""");
+        var row = data.RootElement[0].GetRawText();
+        int placement = doc.Layout.Sections[section].Objects.ToList().FindIndex(o => o.Name == "DetName");
+        var original = doc.PreviewRow("", row).Sections[section];
+        Assert.False(original.Hidden);
+        Assert.True(original.Objects[placement].Hidden);
+        var pdf = await PrintedReport.RenderAsync(doc.SaveDesign(new()), data.RootElement);
+        string text = PrintedReport.ReadPage(pdf.Pdf, 1).Text;
+        Assert.DoesNotContain("Alder", text);
+        Assert.Contains("Birch", text);
+        Assert.Equal(formula, Property(doc, band, "SectionSuppress").Formula);
+        var mode = new PropertyEdit("Suppress") { DefaultValuesForNulls = true };
+        var before = NativeReportFixture.Payload(doc.SaveDesign(new()));
+        var toggled = doc.SetObjectFormat(new(target, [mode]));
+        Assert.Single(before.Zip(NativeReportFixture.Payload(toggled)), pair => pair.First != pair.Second);
+        doc = ReportDocument.Open(toggled);
+        Assert.True(Property(doc, target, "Suppress").DefaultValuesForNulls);
+        Assert.False(doc.PreviewRow("", row).Sections[section].Objects[placement].Hidden);
+        pdf = await PrintedReport.RenderAsync(toggled, data.RootElement);
+        Assert.Contains("Alder", PrintedReport.ReadPage(pdf.Pdf, 1).Text);
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(band, [mode with { Key = "SectionSuppress", DefaultValuesForNulls = false }])));
+        Assert.True(doc.PreviewRow("", row).Sections[section].Hidden);
+        pdf = await PrintedReport.RenderAsync(doc.SaveDesign(new()), data.RootElement);
+        Assert.DoesNotContain("Alder", PrintedReport.ReadPage(pdf.Pdf, 1).Text);
+    }
+
     [Fact]
-    public async Task ConstantFontSizeInAPageHeaderPrintsWithNoData()
+    public async Task SharedFontFormulaIsEvaluatedForBothPlacementsAndDetachesOnAModeOnlyEdit()
+    {
+        var doc = ReportDocument.Open(Example);
+        var name = Target(doc, "DetName");
+        var account = Target(doc, "DetAccount");
+        const string source = "If IsNull({customer.credit_limit}) Then 8 Else 18";
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(name, [new("FontSize", Formula: source) { DefaultValuesForNulls = true }])));
+        var bytes = doc.SetObjectFormat(new(account, [new("FontSize", Formula: "12")]));
+        // Both placements reference the same private formula in this native template.
+        var shared = NativeReportFixture.ReplaceContents(bytes, "", contents =>
+        {
+            var payload = ContentsCodec.Decode(contents);
+            var records = Majorsilence.Crystal.Parser.Chunks.TslvReader.ReadAll(payload);
+            var fields = NativeFormula.Read(payload, records).OfType<NativeFormula>().Where(f => f.Name == "Font_Size").ToArray();
+            int keep = fields.Single(f => f.Text == source).Ordinal, replace = fields.Single(f => f.Text == "12").Ordinal;
+            var block = records.Single(r => r.Tag == 257 && NativeConditions.Hooks(r, 256).Any(h => h.Ordinal == replace));
+            int pos = 8 + block.ParseChildren()[0].Data.Length;
+            for (int slot = 0; slot <= 1; slot++)
+            {
+                block.ReadMutf8String(pos, out int count);
+                pos += count + 3;
+            }
+            // The two-byte ordinal is XOR-encoded with the containing TSLV mask.
+            int end = block.StreamOffset + 8 + pos;
+            payload[end - 2] ^= (byte)((keep ^ replace) >> 8);
+            payload[end - 1] ^= (byte)(keep ^ replace);
+            return ContentsCodec.Encode(payload, contents);
+        });
+        using var data = JsonDocument.Parse("""[{"name":"Alder","account_no":"RefOne","tier":"Silver","credit_limit":null}]""");
+        async Task<double> Check(byte[] template, string nameSize)
+        {
+            var design = ReportDocument.Open(template);
+            var expected = new Dictionary<string, string> { ["DetName"] = nameSize, ["DetAccount"] = "18" };
+            var preview = design.PreviewRow("", data.RootElement[0].GetRawText());
+            foreach (var (section, i) in design.Layout.Sections.Select((section, i) => (section, i)))
+                foreach (var (obj, j) in section.Objects.Select((obj, j) => (obj, j)))
+                    if (expected.TryGetValue(obj.Name, out var size)) Assert.Equal(size, preview.Sections[i].Objects[j].Styles!["FontSize"]);
+            var print = await PrintedReport.RenderAsync(template, data.RootElement);
+            using var pdf = PdfDocument.Open(print.Pdf);
+            return Assert.Single(pdf.GetPages().SelectMany(p => p.GetWords()), word => word.Text == "Alder").Letters[0].PointSize;
+        }
+        var big = await Check(shared, "18");
+        doc = ReportDocument.Open(shared);
+        Assert.Throws<ArgumentException>(() => doc.ValidateFormatFormula(
+            doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "DetName").Id + "#FontSize", "24"));
+        var revised = doc.SetObjectFormat(new(name, [new("FontSize") { DefaultValuesForNulls = false }]));
+        var small = await Check(revised, "8");
+        Assert.True(big > small * 1.9);
+        doc = ReportDocument.Open(revised);
+        Assert.True(Property(doc, account, "FontSize").DefaultValuesForNulls);
+        Assert.False(Property(doc, name, "FontSize").DefaultValuesForNulls);
+        // A genuinely new condition starts in Exceptions mode even if its cleared slot used defaults.
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(account, [new("FontSize", Formula: "")])));
+        Assert.Throws<ArgumentException>(() => doc.SetObjectFormat(new(account, [new("FontSize") { DefaultValuesForNulls = true }])));
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(account, [new("FontSize", Formula: source)])));
+        Assert.False(Property(doc, account, "FontSize").DefaultValuesForNulls);
+    }
+
+    [Theory]
+    [InlineData("Formula = 22")]
+    [InlineData("Formula = IIf(PageNumber = TotalPageCount, 22, 9)")]
+    public async Task FontSizeInAPageHeaderPrintsWithNoData(string formula)
     {
         var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "ReportCustomer.rpt"));
         var doc = ReportDocument.Open(original);
         var target = Target(doc, "Text1");
-        var edited = doc.SetObjectFormat(new(target, [new("FontSize", Formula: "Formula = 22", Syntax: "Basic")]));
+        var edited = doc.SetObjectFormat(new(target, [new("FontSize", Formula: formula, Syntax: "Basic")]));
         using var rows = JsonDocument.Parse("""{"rows":[]}""");
         async Task<double> Points(byte[] data)
         {
@@ -60,6 +159,60 @@ public class ObjectFormatEditorTests
         var baseline = await Points(doc.SetObjectFormat(new(target, [new("FontSize", Value: "22")])));
         Assert.Equal(baseline, await Points(edited), 2);
         Assert.NotEqual(baseline, await Points(original));
+    }
+
+    [Theory]
+    [InlineData("DetName", true)]
+    [InlineData("DetName", false)]
+    [InlineData("Text1", false)]
+    public async Task CommonLineLimitSurvivesReopenAndCapsThePrintedPlacement(string name, bool explicitBreaks)
+    {
+        string[] lines = ["GreenLine", "RedLine", "BlueLine", "PinkLine", "AmberLine"];
+        string value = string.Join(explicitBreaks ? "\r\n" : " ", lines);
+        bool field = name == "DetName";
+        var doc = ReportDocument.Open(field ? Example : File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "ReportCustomer.rpt")));
+        var target = Target(doc, name);
+        if (!field)
+        {
+            var label = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == name);
+            doc = ReportDocument.Open(doc.SaveDesign(new DesignChanges { Labels = { [label.Id] = value } }));
+        }
+        var rows = JsonSerializer.SerializeToElement(new[] { new Dictionary<string, string> { ["customer.name"] = value } });
+        Assert.Equal("Common", Property(doc, target, "MaxLines").Tab);
+        Assert.Throws<ArgumentException>(() => doc.SetObjectFormat(new(target, [new("MaxLines", "-1")])));
+        foreach (int limit in new[] { 1, 2, 0 })
+        {
+            var saved = doc.SetObjectFormat(new(target, [new("CanGrow", "true"), new("Width", "1010"), new("MaxLines", limit.ToString())]));
+            var reopened = ReportDocument.Open(saved);
+            Assert.Equal(limit.ToString(), Property(reopened, target, "MaxLines").Value);
+            Assert.Equal(saved, reopened.SetObjectFormat(new(target, [new("MaxLines", limit.ToString())])));
+            var print = await PrintedReport.RenderAsync(saved, rows);
+            using var pdf = PdfDocument.Open(print.Pdf);
+            var words = pdf.GetPages().SelectMany(p => p.GetWords()).Select(w => w.Text).ToHashSet();
+            Assert.Equal(lines.Take(limit == 0 ? lines.Length : limit), lines.Where(words.Contains));
+        }
+    }
+
+    [Fact]
+    public async Task LinkedSubreportPlacementsKeepTheirLineLimitAcrossSimultaneousPrints()
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "LinkedSubreport.rpt")));
+        var child = doc.Layout.Subreports.Single();
+        var field = child.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "CustomerName1");
+        var target = new FormatTarget(child.Id, field.FormatIndex!.Value);
+        using var rows = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "LinkedSubreport.json"))
+            .Replace("LineOne", "GreenLine\\r\\nRedLine\\r\\nBlueLine\\r\\nPinkLine"));
+        async Task<string> Render(int limit)
+        {
+            byte[] report = doc.SetObjectFormat(new(target, [new("CanGrow", "true"), new("Width", "1100"), new("MaxLines", limit.ToString())]));
+            var printed = await PrintedReport.RenderAsync(report, rows.RootElement);
+            using var pdf = PdfDocument.Open(printed.Pdf);
+            return string.Join(" ", pdf.GetPages().SelectMany(p => p.GetWords()).Select(w => w.Text));
+        }
+        var output = await Task.WhenAll(Render(1), Render(2));
+        Assert.All(output, page => { Assert.Contains("GreenLine", page); Assert.Contains("ParentA", page); Assert.DoesNotContain("BlueLine", page); });
+        Assert.DoesNotContain("RedLine", output[0]);
+        Assert.Contains("RedLine", output[1]);
     }
 
     [Fact]
@@ -87,7 +240,13 @@ public class ObjectFormatEditorTests
     {
         var doc = ReportDocument.Open(Example);
         var number = Target(doc, "DetCreditLimit"); var text = Target(doc, "DetName");
-        Assert.DoesNotContain(doc.InspectFormat(text).Properties, p => p.Tab == "Number");
+        var properties = doc.InspectFormat(text).Properties;
+        Assert.DoesNotContain(properties, p => p.Tab == "Number");
+        Assert.Contains(properties, p => p.Key == "Left" && p.Tab == "Position");
+        Assert.Contains(properties, p => p.Key == "SourceField" && p.Tab == "Field");
+        var dialog = doc.InspectFormat(text with { FormatDialog = true });
+        Assert.Equal(["Common", "Border", "Font", "Paragraph", "Hyperlink"], dialog.Properties.Select(p => p.Tab).Distinct());
+        Assert.Contains(doc.InspectFormat(number with { FormatDialog = true }).Properties, p => p.Key == "DecimalPlaces");
         var outFile = doc.SetObjectFormat(new(number, [new("DecimalPlaces","1"),new("BackColor","#AABBCC"),
             new("LeftLine","1"), new("FontStyle","3"),new("FontName","Courier New"), new("FontSize","12.5")]));
         var updated = ReportDocument.Open(outFile);

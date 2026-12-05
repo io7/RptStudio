@@ -69,6 +69,12 @@ public static class RptStudioTestAutomation {
         }
         return IntPtr.Zero;
     }
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr window, uint relation);
+    [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr window);
+    public static bool HasDisabledOwner(int handle) {
+        IntPtr owner = GetWindow(new IntPtr(handle), 4);
+        return owner != IntPtr.Zero && !IsWindowEnabled(owner);
+    }
     public static List<IntPtr> DocumentWindows(Process process) {
         var found = new List<IntPtr>();
         foreach (ProcessThread thread in process.Threads) {
@@ -229,7 +235,11 @@ EndGlobal
         (Editor-Control $id).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($value)
     }
     function Invoke-EditorButton([string]$id) {
-        (Editor-Control $id).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $button = Wait-For {
+            $control = Editor-Control $id
+            if ($control.Current.IsEnabled) { $control }
+        } "enabled $id"
+        $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
     }
     function Close-Report([string]$path) {
         Wait-For { $ide.ActiveDocument.FullName -eq $path } "active document $path" | Out-Null
@@ -289,6 +299,9 @@ EndGlobal
     . "$PSScriptRoot/Test-ImportSubreport.ps1"
     Test-ImportSubreport "$root/src/RptStudio.Core/BlankReport.rpt" "$root/samples/ReportCustomer.rpt"
     . "$PSScriptRoot/Test-Canvas.ps1"
+    Test-SubreportFormat (Join-Path $temp 'Embedded customers.rpt') 'Subreport1' 'Customer list.rpt'
+    . "$PSScriptRoot/Test-SectionExpert.ps1"
+    Test-SectionExpert "$root/samples/ReportCustomer.rpt"
     . "$PSScriptRoot/Test-PropertyBrowser.ps1"
     Test-PropertyBrowser "$root/tests/fixtures/ComponentGallery.rpt"
     Assert-PersistedHeading $report 'Customers List'
