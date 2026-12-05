@@ -49,6 +49,13 @@ internal static class PrintRecordFormulas
             PrintScripts.FoldConstants(report, layout, scripts, reportDate, parameters);
             return;
         }
+        // A heading can show the report's selection even when filtering removes every record.
+        // Keep independent selection-text expressions as literals so the header needs no data row.
+        if (scripts.Count > 0)
+        {
+            scripts = new(scripts, StringComparer.OrdinalIgnoreCase);
+            PrintScripts.FoldConstants(report, layout, scripts, reportDate, parameters, selectionOnly: true);
+        }
         var grids = report.Sections.SelectMany(s => s.Objects).OfType<CrossTabObject>().ToArray();
         var gridKeys = grids.SelectMany(Fields).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var groupKeys = report.Groups.Select(g => g.FieldName).Where(f => f.StartsWith('@')).ToHashSet(StringComparer.OrdinalIgnoreCase);

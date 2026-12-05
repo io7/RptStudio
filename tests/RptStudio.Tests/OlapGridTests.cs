@@ -132,7 +132,7 @@ public sealed class OlapGridTests
     {
         var payload = Payload(file);
         var records = TslvReader.ReadAll(payload);
-        var grid = Assert.Single(NativeOlapGrid.Read(records));
+        var grid = Assert.Single(NativeOlapGrid.Read(payload, records));
         return payload[records[grid.Start].StreamOffset..records[grid.End].StreamOffset];
     }
 }

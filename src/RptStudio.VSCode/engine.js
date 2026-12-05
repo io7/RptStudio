@@ -11,7 +11,7 @@ function run(command, file, request, token) {
   const insert = command === 'edit-v1' ? request?.insert : command === 'insert-control' ? request : undefined;
   const attachment = insert?.kind === 'Subreport' && typeof insert.report === 'string' ? insert.report.length : 0;
   if (attachment > 4 * Math.ceil(MAX_FILE / 3)) throw new Error('Choose a report of 16 MiB or less.');
-  const requestLimit = 8 * 1024 * 1024 + attachment + (['print-with-ranges','print-sqlite','print-saved'].includes(command) ? 256 * 1024 : 0);
+  const requestLimit = 8 * 1024 * 1024 + attachment + (['print-with-ranges','print-sqlite','print-saved','print-subreport'].includes(command) ? 256 * 1024 : 0);
   if (json && json.length > requestLimit) throw new Error('Report edits exceed the 8 MiB request limit.');
   return new Promise((resolve, reject) => {
     const child = spawn('dotnet', [path.join(__dirname, 'engine', 'RptStudio.EditorHost.dll'), command, '--web'],
