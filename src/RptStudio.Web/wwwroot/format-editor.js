@@ -39,8 +39,13 @@ export function showFormatEditor(model, check, apply, restoreFocus, readOnly = f
     function update(prop, fields) {
       const entry = {...edits.get(prop.key), key:prop.key, ...fields};
       if (entry.value === prop.value) delete entry.value;
-      if ((entry.formula ?? "") === (prop.formula ?? "") && (!entry.formula || entry.syntax === (prop.syntax ?? "Crystal"))) {
-        delete entry.formula; delete entry.syntax;
+      if (entry.formula != null) {
+        if (!entry.formula) { delete entry.syntax; delete entry.defaultValuesForNulls; }
+        const original = (prop.formula ?? "").replace(/\r\n?/g,"\n");
+        if (entry.formula === original && (!entry.formula || entry.syntax === (prop.syntax ?? "Crystal") &&
+            entry.defaultValuesForNulls === prop.defaultValuesForNulls)) {
+          delete entry.formula; delete entry.syntax; delete entry.defaultValuesForNulls;
+        }
       }
       if (Object.keys(entry).length > 1) edits.set(prop.key,entry); else edits.delete(prop.key);
       notice.textContent = "";
@@ -53,8 +58,17 @@ export function showFormatEditor(model, check, apply, restoreFocus, readOnly = f
       const body = node("div", null, "formula-body");
       const lang = node("select"), label = node("label","Syntax"), source = node("textarea");
       for (const value of ["Crystal","Basic"]) lang.append(node("option",value));
+      lang.setAttribute("aria-label","Syntax");
       label.append(lang);
-      const edit = edits.get(prop.key);
+      const edit = edits.get(prop.key), settings = node("div",null,"formula-settings");
+      settings.append(label);
+      const nulls = node("select");
+      if (typeof prop.defaultValuesForNulls === "boolean") {
+        nulls.setAttribute("aria-label","Null treatment");
+        nulls.append(new Option("Exceptions for Nulls","exception"),new Option("Default Values for Nulls","default"));
+        nulls.value = (edit?.defaultValuesForNulls ?? prop.defaultValuesForNulls) ? "default" : "exception";
+        const nullLabel = node("label","Null treatment"); nullLabel.append(nulls); settings.append(nullLabel);
+      }
       lang.value = edit?.syntax ?? prop.syntax ?? "Crystal";
       source.value = edit?.formula ?? prop.formula ?? "";
       source.rows = 8; source.maxLength = 65534; source.spellcheck = false;
@@ -63,7 +77,7 @@ export function showFormatEditor(model, check, apply, restoreFocus, readOnly = f
       const components = createFormulaComponents(source, vocabulary, references);
       const refresh = () => components.update(lang.value, "Formatting");
       refresh(); lang.onchange = refresh;
-      body.append(label,node("p",hint,"format-hint"),components.panel,source);
+      body.append(settings,node("p",hint,"format-hint"),components.panel,source);
       const message = node("output",null,"format-status"); message.setAttribute("aria-live","polite");
       body.oninput = () => { message.textContent = ""; };
       const footer = node("footer"); footer.append(message);
@@ -73,6 +87,7 @@ export function showFormatEditor(model, check, apply, restoreFocus, readOnly = f
         checking = true; footer.inert = body.inert = true;
         try {
           const draft = {key:prop.key,formula:source.value,syntax:lang.value};
+          if (typeof prop.defaultValuesForNulls === "boolean") draft.defaultValuesForNulls = nulls.value === "default";
           if (draft.formula.trim()) await check(draft,section);
           if (save) { update(prop,draft); mark(owner,prop); child.close(); }
           else message.textContent = draft.formula.trim() ? "Formula checked." : "No formula.";

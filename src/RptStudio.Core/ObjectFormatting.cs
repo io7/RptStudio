@@ -67,7 +67,8 @@ internal sealed class ObjectFormatting
         if (value == null && !canFormula) return null;
         return new(spec, block, new(spec.Key, tab, spec.Label, value,
             spec.Options != null ? "choice" : spec.Input == "inverse" ? "boolean" : spec.Input, spec.Choices,
-            canFormula ? spec.Result : null, stored?.Text, stored == null ? null : stored.Basic ? "Basic" : "Crystal"), stored);
+            canFormula ? spec.Result : null, stored?.Text, stored?.Syntax)
+            { DefaultValuesForNulls = canFormula ? stored == null ? false : stored.DefaultValuesForNulls : null }, stored);
     }
 
     private static string FieldTab(byte? type) => type switch
@@ -111,7 +112,7 @@ public sealed partial class ReportDocument
         if (change.Target.ChartExpert)
         {
             var sheet = InspectFormat(change.Target);
-            if (change.OtherSections != null || change.Properties.Any(e => e.Formula != null ||
+            if (change.OtherSections != null || change.Properties.Any(e => e.ChangesFormula ||
                 !sheet.Properties.Any(p => p.Key == e.Key && p.Input == "text")))
                 throw new ArgumentException("Choose a writable chart title.");
         }
@@ -125,7 +126,7 @@ public sealed partial class ReportDocument
             if ((uint)section < layout.Sections.Count && (uint)placement < layout.Sections[section].Objects.Count &&
                 layout.Sections[section].Objects[placement] is { FormatIndex: null, CanRename: true } obj &&
                 part.OlapGrids.Find(g => g.Id(part.Scope) == obj.Id) is { ObjectName: { } name } grid &&
-                change.Properties is [{ Key: "ObjectName", Value: { } value, Formula: null }])
+                change.Properties is [{ Key: "ObjectName", Value: { } value, ChangesFormula: false }])
             {
                 if (value == obj.Name) return original;
                 ValidateControlName(layout, value, obj);
@@ -149,7 +150,7 @@ public sealed partial class ReportDocument
                 continue;
             }
             if (edit.Value != null) current = current.ChangeFormat(change.Target, edit, formula: false);
-            if (edit.Formula != null) current = current.ChangeFormat(change.Target, edit, formula: true);
+            if (edit.ChangesFormula) current = current.ChangeFormat(change.Target, edit, formula: true);
         }
         return current.original;
     }
@@ -199,7 +200,8 @@ public sealed partial class ReportDocument
         if (entry.Property.ResultType == null) throw new ArgumentException("This property has no writable conditional formula.");
         var old = entry.Stored;
         var uses = NativeConditions.CountUses(part.Records);
-        if (string.IsNullOrWhiteSpace(edit.Formula))
+        string source = edit.Formula ?? old?.Text ?? throw new ArgumentException("Enter a conditional formula before changing its null treatment.");
+        if (string.IsNullOrWhiteSpace(source))
         {
             if (old == null) return this;
             // Other references keep their ordinal. A cleared private slot can be reused on the next edit.
@@ -208,14 +210,15 @@ public sealed partial class ReportDocument
             return detached.EmptyFormattingFormula(target.Scope, old.Ordinal);
         }
         string syntax = edit.Syntax ?? entry.Property.Syntax ?? "Crystal";
-        if (old != null && old.Basic == (syntax == "Basic") && old.Text == NativeFormula.NormalizeLineBreaks(edit.Formula!)) return this;
+        if (old != null && edit.Matches(old, source, syntax)) return this;
         string name = old?.Name ?? spec.Hook!;
         var write = old != null && uses.GetValueOrDefault(old.Ordinal) == 1 ? old :
-            part.Formulas.OfType<NativeFormula>().FirstOrDefault(f => f.Purpose == 6 && f.Name == name && f.Text.Length == 0 && !uses.ContainsKey(f.Ordinal));
-        var script = new ScriptChange(target.Scope, name, syntax, entry.Property.ResultType, edit.Formula!) { Ordinal = write?.Ordinal, Kind = "Formatting" };
+            part.Formulas.OfType<NativeFormula>().FirstOrDefault(f => f.Purpose == 6 && f.Name == name && f.Text.Length == 0 && f.DefaultValuesForNulls.HasValue && !uses.ContainsKey(f.Ordinal));
+        var script = new ScriptChange(target.Scope, name, syntax, entry.Property.ResultType, source)
+            { Ordinal = write?.Ordinal, Kind = "Formatting", DefaultValuesForNulls = edit.NullModeFor(old, write) };
         int ordinal = write?.Ordinal ?? ReportScripts.Pool(part)!.Count;
         if (ordinal > short.MaxValue) throw new ArgumentException("The conditional formula pool is full.");
-        var updated = Open(WriteContents(part, ReportScripts.Write(part, script, formatProperty: true)));
+        var updated = Open(WriteContents(part, ReportScripts.Write(part, script, formatProperty: true, sourceTemplate: old)));
         if (old != null && old.Ordinal == ordinal) return updated;
         (part, layout) = updated.WritableScope(target.Scope);
         entry = Resolve();

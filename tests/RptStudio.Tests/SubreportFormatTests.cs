@@ -261,11 +261,26 @@ public sealed class SubreportFormatTests
         Assert.DoesNotContain("Visit", printed);
     }
 
-    [Fact]
-    public void EditingAnExistingPublicCaptionDoesNotChangeTheFormulaOrTheSecondReference()
+    [Theory]
+    [InlineData("\"Old caption\"")]
+    [InlineData("PartnerCaption({unavailable.code})")]
+    public void EditingAnExistingPublicCaptionDoesNotChangeTheFormulaOrTheSecondReference(string source)
     {
-        var original = ReportDocument.Open(Imported()).SetScript(new("", "Parcel caption", "Crystal", "String", "\"Old caption\""));
+        var original = ReportDocument.Open(Imported()).SetScript(new("", "Parcel caption", "Crystal", "String", "\"Old caption\"") { DefaultValuesForNulls = true });
         var field = ReportDocument.Open(original).Layout.Scripts.Single(s => s.Name == "Parcel caption");
+        if (source != field.Text)
+        {
+            original = ReplaceContents(original, "", contents =>
+            {
+                var raw = ContentsCodec.Decode(contents);
+                var native = NativeFormula.Read(raw, TslvReader.ReadAll(raw))[field.Ordinal]!;
+                using var output = new MemoryStream();
+                output.Write(raw.AsSpan(0, native.Wrapper.StreamOffset));
+                native.Write(output, raw, source, native.Dependencies);
+                output.Write(raw.AsSpan(native.End));
+                return ContentsCodec.Encode(output.ToArray(), contents);
+            });
+        }
         byte[] full = ReplaceContents(original, "", envelope => {
             var payload = ContentsCodec.Decode(envelope);
             var wrapper = TslvReader.ReadAll(payload).Single(r => r.Tag == 163);
@@ -278,10 +293,16 @@ public sealed class SubreportFormatTests
         });
         var doc = ReportDocument.Open(full);
         var target = Target(doc, "OrderView");
-        Assert.Equal("\"Old caption\"", Property(doc, target, "OnDemandCaption").Formula);
+        Assert.Equal(source, Property(doc, target, "OnDemandCaption").Formula);
+        Assert.True(Property(doc, target, "OnDemandCaption").DefaultValuesForNulls);
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(target, [new("OnDemandCaption") { DefaultValuesForNulls = false }])));
+        Assert.Equal(source, Property(doc, target, "OnDemandCaption").Formula);
+        Assert.False(Property(doc, target, "OnDemandCaption").DefaultValuesForNulls);
+        Assert.True(Property(doc, target, "PreviewTabCaption").DefaultValuesForNulls);
+        Assert.True(doc.Layout.Scripts.Single(s => s.Ordinal == field.Ordinal).DefaultValuesForNulls);
         var edited = doc.SetObjectFormat(new(target, [new("OnDemandCaption", Formula: "\"New caption\"")]));
         doc = ReportDocument.Open(edited);
-        Assert.Equal("\"Old caption\"", doc.Layout.Scripts.Single(s => s.Ordinal == field.Ordinal).Text);
+        Assert.Equal(source, doc.Layout.Scripts.Single(s => s.Ordinal == field.Ordinal).Text);
         Assert.Equal("\"New caption\"", Property(doc, target, "OnDemandCaption").Formula);
         var wrapper = TslvReader.ReadAll(Payload(edited)).Single(r => r.Tag == 163);
         byte[] expectedTail = [..String("@Parcel caption"), 0x80, 1, ..UInt16(field.Ordinal), 0, 1];

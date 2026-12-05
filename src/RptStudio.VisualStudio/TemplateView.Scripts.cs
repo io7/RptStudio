@@ -10,6 +10,7 @@ namespace RptStudio.VisualStudio;
 
 internal sealed partial class TemplateView
 {
+    private static readonly string[] NullTreatments = { "Exceptions for Nulls", "Default Values for Nulls" };
     private readonly Button scriptsButton = new() { Content = "Formula Workshop", Margin = new Thickness(3) };
 
     private void OpenWorkshop(Func<TemplateScript, Task<string>> check, Func<TemplateScript, bool> apply)
@@ -36,7 +37,7 @@ internal sealed partial class TemplateView
         var result = new ComboBox { MinWidth = 145, ItemsSource = new[] { "Auto", "Number", "Currency", "Boolean", "Date", "Time", "DateTime", "String" } };
         Labelled(settings, "Syntax", language, "RptStudioScriptSyntax");
         Labelled(settings, "Result type", result, "RptStudioScriptType");
-        var nulls = new ComboBox { MinWidth = 165, ItemsSource = new[] { "Exceptions for Nulls", "Default Values for Nulls" } };
+        var nulls = new ComboBox { MinWidth = 165, ItemsSource = NullTreatments };
         var nullColumn = Labelled(settings, "Null treatment", nulls, "RptStudioScriptNulls");
         var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
         DockPanel.SetDock(buttons, Dock.Bottom);

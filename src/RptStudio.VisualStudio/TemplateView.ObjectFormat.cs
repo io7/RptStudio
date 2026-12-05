@@ -51,6 +51,7 @@ internal sealed class TemplateProperty
     [DataMember] public string? ResultType { get; set; }
     [DataMember] public string? Formula { get; set; }
     [DataMember] public string? Syntax { get; set; }
+    [DataMember] public bool? DefaultValuesForNulls { get; set; }
 }
 [DataContract]
 internal sealed class TemplateFormatChoice
@@ -65,6 +66,7 @@ internal sealed class TemplatePropertyEdit
     [DataMember(EmitDefaultValue = false)] public string? Value { get; set; }
     [DataMember(EmitDefaultValue = false)] public string? Formula { get; set; }
     [DataMember(EmitDefaultValue = false)] public string? Syntax { get; set; }
+    [DataMember(EmitDefaultValue = false)] public bool? DefaultValuesForNulls { get; set; }
 }
 [DataContract]
 internal sealed class TemplateObjectFormat
@@ -411,7 +413,12 @@ internal sealed partial class TemplateView
         var top = new StackPanel();
         var language = new ComboBox { ItemsSource = new[] { "Crystal", "Basic" }, SelectedItem = draft.Syntax ?? property.Syntax ?? "Crystal", MinWidth = 110 };
         var languages = new WrapPanel();
-        AddPropertyField(languages, "Syntax", language); top.Children.Add(languages);
+        AddPropertyField(languages, "Syntax", language);
+        var nulls = new ComboBox { ItemsSource = NullTreatments, SelectedIndex = (draft.DefaultValuesForNulls ?? property.DefaultValuesForNulls) == true ? 1 : 0 };
+        AutomationProperties.SetAutomationId(nulls, "RptStudioPropertyFormulaNulls");
+        if (property.DefaultValuesForNulls.HasValue) AddPropertyField(languages, "Null treatment", nulls);
+        bool? NullMode() => property.DefaultValuesForNulls.HasValue ? (bool?)(nulls.SelectedIndex == 1) : null;
+        top.Children.Add(languages);
         top.Children.Add(new TextBlock
         {
             Text = property.Key == "Suppress" ? "Return True to hide this object." :
@@ -446,13 +453,18 @@ internal sealed partial class TemplateView
         RefreshComponents();
         language.SelectionChanged += (_, _) => { RefreshComponents(); message.Text = ""; };
         source.TextChanged += (_, _) => message.Text = "";
+        nulls.SelectionChanged += (_, _) => message.Text = "";
         panel.Children.Add(source); window.Content = panel;
         bool working = false;
         window.Closing += (_, e) => { if (working) e.Cancel = true; };
         void Finish(string text, string dialect)
         {
-            bool same = text == (property.Formula ?? "") && (text == "" || dialect == (property.Syntax ?? "Crystal"));
-            draft.Formula = same ? null : text; draft.Syntax = same ? null : dialect; working = false; window.DialogResult = true;
+            bool same = text == (property.Formula ?? "") && (text == "" || dialect == (property.Syntax ?? "Crystal") &&
+                NullMode() == property.DefaultValuesForNulls);
+            draft.Formula = same ? null : text;
+            draft.Syntax = same || text == "" ? null : dialect;
+            draft.DefaultValuesForNulls = same || text == "" ? null : NullMode();
+            working = false; window.DialogResult = true;
         }
         async Task SubmitAsync(bool save)
         {
@@ -463,7 +475,7 @@ internal sealed partial class TemplateView
                 if (!string.IsNullOrWhiteSpace(text)) message.Text = await validateObjectFormat(new TemplateObjectFormat
                 {
                     Target = target,
-                    Properties = new[] { new TemplatePropertyEdit { Key = property.Key, Formula = text, Syntax = dialect } }
+                    Properties = new[] { new TemplatePropertyEdit { Key = property.Key, Formula = text, Syntax = dialect, DefaultValuesForNulls = NullMode() } }
                 });
                 else message.Text = "No formula.";
                 if (save) Finish(text, dialect);

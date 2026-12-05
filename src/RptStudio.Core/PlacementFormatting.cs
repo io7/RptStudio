@@ -77,7 +77,7 @@ public sealed partial class ReportDocument
         var edits = new DesignChanges();
         foreach (var p in change.Properties)
         {
-            if (p.Formula != null || p.Value == null) throw new ArgumentException("Choose a group setting.");
+            if (p.ChangesFormula || p.Value == null) throw new ArgumentException("Choose a group setting.");
             if (p.Key == "Order" && edits.GroupOrders.TryAdd(group.Id, p.Value)) continue;
             if (p.Key == "Interval" && edits.GroupIntervals.TryAdd(group.Id, p.Value)) continue;
             throw new ArgumentException("Specify each writable group property once.");
@@ -122,7 +122,7 @@ public sealed partial class ReportDocument
         DatabasePictureBinding? picture = null;
         foreach (var edit in edits)
         {
-            if (edit.Formula != null || edit.Value == null || !supported.TryGetValue(edit.Key, out var property) ||
+            if (edit.ChangesFormula || edit.Value == null || !supported.TryGetValue(edit.Key, out var property) ||
                 property.Input == "readonly") throw new ArgumentException("This property is available for inspection only.");
             string value = edit.Value;
             if (property.Choices != null && !property.Choices.Any(c => c.Value == value) ||

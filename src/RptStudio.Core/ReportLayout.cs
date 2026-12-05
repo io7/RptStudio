@@ -56,8 +56,14 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     public string? SuppressFormula { get; init; }
     /// <summary>"Crystal" or "Basic" when the stored Suppress formula can be edited.</summary>
     public string? SuppressSyntax { get; init; }
+    internal ReportFormula? StoredSuppression { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public IReadOnlyList<FormatRule>? FormatRules { get; init; }
+    internal IReadOnlyList<FormatRule>? StoredFormatRules { get; init; }
+    public IReadOnlyList<FormatRule>? FormatRules
+    {
+        get => FormatRule.InlineRules(StoredFormatRules);
+        init => StoredFormatRules = value;
+    }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DrawingStyle? DrawingStyle { get; init; }
     public LayoutStroke? Stroke { get; init; }
@@ -79,7 +85,12 @@ public sealed record LayoutSection(string Name, int HeightTwips, bool Suppressed
     public string? BackColor { get; init; }
     public string? BackColorFormula { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public IReadOnlyList<FormatRule>? FormatRules { get; init; }
+    internal IReadOnlyList<FormatRule>? StoredFormatRules { get; init; }
+    public IReadOnlyList<FormatRule>? FormatRules
+    {
+        get => FormatRule.InlineRules(StoredFormatRules);
+        init => StoredFormatRules = value;
+    }
 }
 public sealed record LayoutBinding(string Source, string Type);
 public sealed record LayoutParameter(string Name, string DataType, string? DefaultValue, string? PromptText = null);
@@ -156,9 +167,9 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             .ToLookup(c => (c.Section, c.Kind, c.Bounds.Left, c.Bounds.Top));
         var graphicSources = new Dictionary<ControlRecord, ReportObject>();
 
-        string? Syntax(ControlRecord? control, string? formula) =>
+        NativeFormula? Suppression(ControlRecord? control, string? formula) =>
             control != null && formula != null && part.Conditions.TryGetValue(control, out var stored) && stored.Text == formula
-                ? stored.Basic ? "Basic" : "Crystal" : null;
+                ? stored : null;
 
         var runningTotals = report.Fields.OfType<RunningTotalField>()
             .GroupBy(f => f.Name.TrimStart('#'), StringComparer.OrdinalIgnoreCase)
@@ -185,7 +196,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
 
         IReadOnlyList<FormatRule>? ObjectRules(ControlRecord? control) =>
             control != null && part.ObjectFormatRules.TryGetValue(control, out var list) && list.Count > 0
-                ? list.Select(r => r.Describe()).ToArray() : null;
+                ? list.Select(r => r.Describe(part.IsShared(r.Formula))).ToArray() : null;
 
         IEnumerable<LayoutObject> Describe(ReportObject obj, int sectionIndex)
         {
@@ -221,8 +232,10 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             string name = obj.Name;
             if (name.Length == 0 && matches.Length > 1 && candidates.Select(c => c.Name).Distinct().Take(2).Count() == 1)
                 name = matches[0].Name;
+            var suppression = Suppression(control, obj.SuppressFormula);
             var display = Make(part, control, name, kind, text, obj.Bounds, obj.Format) with {
-                Suppressed = obj.SuppressOverride == true, SuppressFormula = obj.SuppressFormula, SuppressSyntax = Syntax(control, obj.SuppressFormula),
+                Suppressed = obj.SuppressOverride == true, SuppressFormula = obj.SuppressFormula, SuppressSyntax = suppression != null && !part.IsShared(suppression) ? suppression.Syntax : null,
+                StoredSuppression = suppression?.Expression,
                 FormatRules = ObjectRules(control) };
             if (obj is FieldObject { SummaryFunction: not null } && control?.Reference is { } summary)
                 display = display with { Detail = summary };
@@ -251,7 +264,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 var format = control == null ? null : NativeSubreportFormat.Read(part, control);
                 var caption = format?.OnDemand == true ? format.Caption?.Resolve(part) : null;
                 display = display with { Text = reportName, StoredSubreportName = sub.ReportName, SubreportFormat = format,
-                    OnDemandCaption = caption == null ? null : new(caption.Text, caption.Basic),
+                    OnDemandCaption = caption?.Expression,
                     PreviewTabCaptionField = format?.TabCaption?.Resolve(part) is { } tab ? "@" + tab.Name : null,
                     Detail = string.Join("\n", sub.Links.Select(p => p.Value + " → " + p.Key)) };
                 if (sub.Report is not null && part.Children.TryGetValue(sub.SubdocumentIndex, out var child))
@@ -294,12 +307,14 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             // A sparse database picture can be absent from the general parser's placements.
             // Its own native object properties still control visibility in row preview.
             string? condition = parsed?.SuppressFormula ?? part.Conditions.GetValueOrDefault(c)?.Text;
+            var suppression = Suppression(c, condition);
             int props = part.Records.FindIndex(c.Start + 2, c.End - c.Start - 2, r => r.Tag == 253);
             bool suppressed = parsed?.SuppressOverride == true || props >= 0 &&
                 part.Records[props].ParseChildren().FirstOrDefault(r => r.Tag == 252)?.Data is [0, 0, ..];
             return result with { Chart = c.Chart, PictureId = imageId, Kind = picture?.IsOle == true ? "OLE object" : c.Kind,
                 DatabasePictureIndex = c.DatabasePicture is { } blob && part.DatabaseFields.IsDeclaredPicture(blob) ? c.DatabasePictureIndex : null,
-                SuppressFormula = condition, Suppressed = suppressed, SuppressSyntax = Syntax(c, condition),
+                SuppressFormula = condition, Suppressed = suppressed, SuppressSyntax = suppression != null && !part.IsShared(suppression) ? suppression.Syntax : null,
+                StoredSuppression = suppression?.Expression,
                 FormatRules = ObjectRules(c),
                 Detail = c.Kind switch
                 {
@@ -339,7 +354,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
         {
             int idx = fileOrder[section];
             var rules = part.SectionFormatRules.TryGetValue(idx, out var list) && list.Count > 0
-                ? list.Select(r => r.Describe()).ToArray() : null;
+                ? list.Select(r => r.Describe(part.IsShared(r.Formula))).ToArray() : null;
             return new LayoutSection(SectionName(section), section.HeightTwips, section.Suppress, SectionObjects(section))
             {
                 Id = "s" + part.Scope + ":" + idx.ToString(System.Globalization.CultureInfo.InvariantCulture),

@@ -210,7 +210,7 @@ internal static class PrintConditionalFormats
     }
 
     internal static bool HasRules(ReportLayout layout) =>
-        layout.Sections.Any(s => s.FormatRules is { Count: > 0 } || s.Objects.Any(o => o.FormatRules is { Count: > 0 } || o.SuppressSyntax != null)) ||
+        layout.Sections.Any(s => s.StoredFormatRules is { Count: > 0 } || s.Objects.Any(o => o.StoredFormatRules is { Count: > 0 } || o.StoredSuppression != null)) ||
         layout.Subreports.Any(sub => HasRules(sub.Layout));
 
     internal static Plan? Apply(ReportDefinition report, ReportLayout layout, RuntimeOverrides data,
@@ -245,30 +245,31 @@ internal static class PrintConditionalFormats
             int fileIndex = layoutSection.FileIndex;
             if (fileIndex < 0 || fileIndex >= report.Sections.Count) continue;
             var section = report.Sections[fileIndex];
-            foreach (var rule in layoutSection.FormatRules ?? [])
+            foreach (var rule in layoutSection.StoredFormatRules ?? [])
             {
                 if (rule.Property is not ("SectionBackColor" or "SectionSuppress" or "NewPageBefore" or "NewPageAfter")) continue;
                 string key = "sec_" + rules.Count.ToString(CultureInfo.InvariantCulture);
-                var source = new ReportFormula(rule.Formula, rule.Syntax == "Basic");
+                var source = rule.Expression;
                 if (section.Type is SectionType.Details or SectionType.GroupHeader or SectionType.GroupFooter &&
                     PrintGroupSelection.GroupInputs(source, layout.Formulas, layout.Functions) is { } neighbors)
                     groupInputs.Add(key, neighbors);
-                else if (rule.Property == "SectionSuppress" && rule.Syntax != "Basic") continue;
+                else if (rule.Property == "SectionSuppress" && !source.Basic && !source.DefaultValuesForNulls) continue;
                 rules.Add(new(key, source));
                 sectionTargets.Add((fileIndex, section, rule, key));
             }
-            foreach (var layoutObj in layoutSection.Objects.Where(o => o.FormatRules is { Count: > 0 } || o.SuppressSyntax != null))
+            foreach (var layoutObj in layoutSection.Objects.Where(o => o.StoredFormatRules is { Count: > 0 } || o.StoredSuppression != null))
             {
                 var matches = section.Objects.Where(o => o.Name == layoutObj.Name && o.Bounds == layoutObj.Bounds).Take(2).ToArray();
                 if (matches.Length != 1) continue;
                 var modelObj = matches[0];
-                IEnumerable<FormatRule> objectRules = layoutObj.FormatRules ?? [];
-                if (layoutObj.SuppressSyntax != null && layoutObj.SuppressFormula != null)
-                    objectRules = objectRules.Append(new FormatRule("", "Suppress", "Suppress", layoutObj.SuppressFormula, layoutObj.SuppressSyntax));
+                IEnumerable<FormatRule> objectRules = layoutObj.StoredFormatRules ?? [];
+                if (layoutObj.StoredSuppression is { } suppression)
+                    objectRules = objectRules.Append(new FormatRule("", "Suppress", "Suppress", suppression.Text, suppression.Basic ? "Basic" : "Crystal")
+                        { DefaultValuesForNulls = suppression.DefaultValuesForNulls });
                 foreach (var rule in objectRules)
                 {
                     string key = "obj_" + rules.Count.ToString(CultureInfo.InvariantCulture);
-                    rules.Add(new(key, new(rule.Formula, rule.Syntax == "Basic"), layoutObj.Binding));
+                    rules.Add(new(key, rule.Expression, layoutObj.Binding));
                     objectTargets.Add((modelObj, rule, key));
                 }
             }

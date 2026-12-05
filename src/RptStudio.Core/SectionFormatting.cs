@@ -78,10 +78,10 @@ public sealed partial class ReportDocument
             var keys = new HashSet<string>();
             foreach (var edit in section.Properties)
             {
-                if (edit == null || !keys.Add(edit.Key) || edit.Value == null && edit.Formula == null)
+                if (edit == null || !keys.Add(edit.Key) || edit.Value == null && !edit.ChangesFormula)
                     throw new ArgumentException("Specify one change per section property.");
                 if (edit.Value != null) current = current.ChangeFormat(target, edit, formula: false);
-                if (edit.Formula != null) current = current.ChangeFormat(target, edit, formula: true);
+                if (edit.ChangesFormula) current = current.ChangeFormat(target, edit, formula: true);
             }
         }
         return current.original;

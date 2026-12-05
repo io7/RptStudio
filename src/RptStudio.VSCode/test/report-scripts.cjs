@@ -100,7 +100,69 @@ async function testScripts(session, workspace) {
   await print.getByRole('button',{name:'Return to design'}).click();
   await closeFile(file);
   console.log('Installed VS Code checked, applied, undid, redid, reopened and printed cross-dialect scripts.');
+  await testConditionalNulls(session, workspace);
   await testSharedInvoices(session, workspace);
+}
+
+async function testConditionalNulls({openFile, closeFile, saveFile, history}, workspace) {
+  const file = path.join(workspace, 'Conditional nulls.rpt');
+  await fs.copyFile(path.join(workspace, 'BasicSyntax.rpt'), file);
+  let view = await openFile(file);
+  const format = () => view.getByRole('dialog', {name:'Format Editor', exact:true});
+  const formula = () => view.getByRole('dialog', {name:'Suppress formula'});
+  const nulls = () => formula().getByRole('combobox', {name:'Null treatment',exact:true});
+  async function openCondition(action) {
+    await view.getByRole('button', {name:'Select DetName',exact:true}).click({button:'right'});
+    await view.getByRole('menuitem', {name:/^Format /}).click();
+    await format().getByRole('button', {name:action+' Suppress formula',exact:true}).press('Enter');
+  }
+  async function finish(child, parent) {
+    await formula().getByRole('button', {name:child,exact:true}).press('Enter');
+    await formula().waitFor({state:'hidden'});
+    await format().getByRole('button', {name:parent,exact:true}).press('Enter');
+    await format().waitFor({state:'hidden'});
+  }
+  async function expectPrint(showNullRow) {
+    await view.getByRole('button', {name:'Print preview',exact:true}).click();
+    const print = view.getByRole('dialog', {name:'Print preview'});
+    await until(async () => /^Page 1 of/.test(await print.locator('.print-position').textContent()), 'Condition preview did not open');
+    await print.getByText('Preview data', {exact:true}).click();
+    await print.getByLabel('JSON preview data').fill(JSON.stringify({rows:[
+      {name:'Alder',tier:'Silver',credit_limit:null}, {name:'Birch',tier:'Gold',credit_limit:5}
+    ]}));
+    await print.getByRole('button', {name:'Apply data'}).click();
+    await until(async () => (await print.locator('pre').textContent()).includes('Birch'), 'Populated row did not print');
+    assert.equal((await print.locator('pre').textContent()).includes('Alder'),showNullRow);
+    await print.getByRole('button', {name:'Return to design'}).click();
+  }
+  await openCondition('Add');
+  assert.equal(await nulls().inputValue(),'exception');
+  await formula().getByRole('textbox').fill('IsNull({customer.credit_limit})');
+  await finish('OK','OK');
+  await saveFile(file);
+  await expectPrint(false);
+  await openCondition('Edit');
+  await nulls().selectOption('default');
+  await finish('OK','Cancel');
+  await openCondition('Edit');
+  assert.equal(await nulls().inputValue(),'exception');
+  await nulls().selectOption('default');
+  await finish('OK','OK');
+  await history('Undo');
+  await openCondition('Edit');
+  assert.equal(await nulls().inputValue(),'exception');
+  await finish('Cancel','Cancel');
+  await history('Redo');
+  await saveFile(file);
+  await closeFile(file);
+  view = await openFile(file);
+  await openCondition('Edit');
+  assert.equal(await nulls().inputValue(),'default');
+  assert.equal(await formula().getByRole('textbox').inputValue(),'IsNull({customer.credit_limit})');
+  await finish('Cancel','Cancel');
+  await expectPrint(true);
+  await closeFile(file);
+  console.log('Installed Format Editor saved a mode-only change, honored Cancel and Undo/Redo, and changed which row printed after reopening.');
 }
 
 async function testSharedInvoices({page, openFile, closeFile, saveFile}, workspace) {
@@ -157,4 +219,4 @@ async function testSharedInvoices({page, openFile, closeFile, saveFile}, workspa
   await closeFile(file);
   console.log('Installed VS Code reopened a Basic parent formula and exported 17, 46 and 87 from its Crystal subreport, with record 2 adding 2 in the edited footer.');
 }
-module.exports = {testScripts, testSharedInvoices};
+module.exports = {testScripts, testSharedInvoices, testConditionalNulls};

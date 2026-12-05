@@ -65,7 +65,7 @@ internal static class ReportScripts
     internal static LayoutScript[] Describe(ReportDefinitionPart part) => part.Formulas.OfType<NativeFormula>()
         .Where(f => Kind(f) != null && ResultKind(f.ResultCode) != 0 && (f.Purpose != 6 || f.Text.Length > 0))
         .Select(f => new LayoutScript(f.Ordinal, f.Name, Kind(f)!, f.Basic ? "Basic" : "Crystal", Types[ResultKind(f.ResultCode)], f.Text)
-            { DefaultValuesForNulls = f.Purpose == 0 ? f.DefaultValuesForNulls : null })
+            { DefaultValuesForNulls = f.Purpose is 0 or 6 ? f.DefaultValuesForNulls : null })
         .Concat(part.CustomFunctions.OfType<NativeFormula>().Where(f => f.Purpose == 11)
             .Select(f => new LayoutScript(f.Ordinal, f.Name, "Custom function", f.Basic ? "Basic" : "Crystal", "Auto", f.Text))).ToArray();
 
@@ -76,7 +76,7 @@ internal static class ReportScripts
         _ => throw new ArgumentException("Choose the result type for this formula.")
     };
 
-    internal static Prepared Prepare(ReportDefinitionPart part, ScriptChange change, bool formatProperty = false)
+    internal static Prepared Prepare(ReportDefinitionPart part, ScriptChange change, bool formatProperty = false, NativeFormula? sourceTemplate = null)
     {
         var original = change.Ordinal is int id ? (id < 0 ? part.CustomFunctions.ElementAtOrDefault(~id) : part.Formulas.ElementAtOrDefault(id)) ??
             throw new ArgumentException("Select an existing script in this report.") : null;
@@ -98,19 +98,21 @@ internal static class ReportScripts
         }
         bool basic = change.Syntax switch { "Crystal" => false, "Basic" => true, _ => throw new ArgumentException("Choose Crystal or Basic syntax.") };
         bool selection = original?.Purpose is 1 or 2 or 23;
-        if (change.DefaultValuesForNulls.HasValue && (function || formatProperty || original is { Purpose: not 0 } or { DefaultValuesForNulls: null }))
+        if (change.DefaultValuesForNulls.HasValue && (function || original is { Purpose: not (0 or 6) } or { DefaultValuesForNulls: null }))
             throw new ArgumentException("This script's null treatment cannot be changed.");
         if (basic && selection) throw new ArgumentException("Selection formulas use Crystal syntax.");
         string source = NativeFormula.NormalizeLineBreaks(change.Text);
         if (!FormulaString.Supported(source)) throw new ArgumentException($"Use valid Unicode formula text of up to {NativeFormula.MaxTextBytes} stored bytes without NUL.");
         if (!selection && string.IsNullOrWhiteSpace(source)) throw new ArgumentException("Enter a formula.");
-        int storedType = original == null ? 0 : ResultKind(original.ResultCode);
-        if (original is { Purpose: 0 } && change.DefaultValuesForNulls is bool defaults && defaults != original.DefaultValuesForNulls &&
-            basic == original.Basic && source == NativeFormula.NormalizeLineBreaks(original.Text) &&
+        var stored = sourceTemplate ?? original;
+        int storedType = stored == null ? 0 : ResultKind(stored.ResultCode);
+        if (stored is { Purpose: 0 or 6 } && change.DefaultValuesForNulls is bool defaults && defaults != stored.DefaultValuesForNulls &&
+            basic == stored.Basic && source == NativeFormula.NormalizeLineBreaks(stored.Text) &&
             storedType > 0 && change.ResultType == Types[storedType])
         {
-            // A toolbar-only change must preserve native dependencies, including ones the editor cannot author.
-            return new(original, name, original.Text, basic, Storage(storedType), original.Dependencies, [], -1, null, [])
+            // Detaching a shared property can change the destination ordinal. The source and its native
+            // dependencies still belong together, including external functions the editor cannot author.
+            return new(original, name, stored.Text, basic, Storage(storedType), stored.Dependencies, [], -1, null, [])
                 { ChangesOnlyNullTreatment = true };
         }
         var types = new Dictionary<string, int>();
@@ -189,9 +191,9 @@ internal static class ReportScripts
         return false;
     }
 
-    internal static byte[] Write(ReportDefinitionPart part, ScriptChange change, bool formatProperty = false)
+    internal static byte[] Write(ReportDefinitionPart part, ScriptChange change, bool formatProperty = false, NativeFormula? sourceTemplate = null)
     {
-        var plan = Prepare(part, change, formatProperty);
+        var plan = Prepare(part, change, formatProperty, sourceTemplate);
         using var output = new MemoryStream();
         int at;
         if (plan.Original is { } original)

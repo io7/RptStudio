@@ -22,8 +22,8 @@ function Test-FormulaWorkshop([string]$template) {
     $file = Join-Path $temp 'Workshop report.rpt'
     Copy-Item $template $file
     Open-Report $file -Designer
-    function Select-WorkshopItem([string]$id, [string]$item) {
-        $control = Editor-Control $id
+    function Select-WorkshopItem([string]$id, [string]$item, $control = $null) {
+        if (!$control) { $control = Editor-Control $id }
         $drop = $control.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
         $drop.Expand()
         $name = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $item)
@@ -103,6 +103,7 @@ function Test-FormulaWorkshop([string]$template) {
     $label = (Read-Report $shared).Sections.Objects | Where-Object Name -ceq 'SharedReadLbl'
     (Editor-Control ('RptStudioCanvas' + $label.Id)).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
     InvokeFormat 'RptStudioFormatCondition_Suppress'
+    Select-WorkshopItem 'RptStudioPropertyFormulaNulls' 'Default Values for Nulls' (FormatControl 'RptStudioPropertyFormulaNulls')
     $condition = FormatControl 'RptStudioPropertyFormulaText'
     $condition.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('WhilePrintingRecords; Shared NumberVar acc; acc >= 85 And Not PreviousIsNull(placeholder)')
     Select-FormulaPlaceholder $condition
@@ -116,6 +117,14 @@ function Test-FormulaWorkshop([string]$template) {
     Wait-For { (Read-Report $shared).Scripts | Where-Object { $_.Name -ceq 'SharedRead' -and $_.Syntax -ceq 'Basic' -and $_.Text.Contains('IIf(OnLastRecord, RecordNumber, 0)') } } 'saved shared formula' | Out-Null
     Close-Report $shared
     Open-Report $shared -Designer
+    (Editor-Control ('RptStudioCanvas' + $label.Id)).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    InvokeFormat 'RptStudioFormatCondition_Suppress'
+    $choice = (FormatControl 'RptStudioPropertyFormulaNulls').GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+    if ($choice.Count -ne 1 -or $choice[0].Current.Name -cne 'Default Values for Nulls') { throw 'Reopened condition lost its null treatment.' }
+    InvokeFormat 'RptStudioPropertyFormulaCancel'
+    Wait-For { !(FindFormatControl 'RptStudioPropertyFormula') } 'close conditional draft' | Out-Null
+    InvokeFormat 'RptStudioFormatCancel'
+    Wait-For { !(FindFormatControl 'RptStudioFormatEditor') } 'close Format Editor' | Out-Null
     Invoke-EditorButton 'RptStudioPrintPreview'
     Wait-For { (Editor-Control 'RptStudioPrintPosition').Current.Name -match '^Page 1 of' } 'shared invoice preview' | Out-Null
     (Editor-Control 'RptStudioPrintData').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()

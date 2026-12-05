@@ -10,7 +10,23 @@ public sealed record FormatTarget(string Scope, int Index = -1, int? Section = n
     public bool IncludeSections { get; init; }
     public bool ChartExpert { get; init; }
 }
-public sealed record PropertyEdit(string Key, string? Value = null, string? Formula = null, string? Syntax = null);
+public sealed record PropertyEdit(string Key, string? Value = null, string? Formula = null, string? Syntax = null)
+{
+    public bool? DefaultValuesForNulls { get; init; }
+    internal bool ChangesFormula => Formula != null || DefaultValuesForNulls.HasValue;
+
+    internal bool Matches(NativeFormula saved, string source, string syntax) =>
+        saved.Syntax == syntax && NativeFormula.NormalizeLineBreaks(saved.Text) == NativeFormula.NormalizeLineBreaks(source) &&
+        (!DefaultValuesForNulls.HasValue || DefaultValuesForNulls == saved.DefaultValuesForNulls);
+
+    internal bool? NullModeFor(NativeFormula? saved, NativeFormula? destination)
+    {
+        if (saved == destination) return DefaultValuesForNulls;
+        if (saved is { DefaultValuesForNulls: null })
+            throw new ArgumentException("The shared formula has an unrecognized null treatment.");
+        return DefaultValuesForNulls ?? saved?.DefaultValuesForNulls ?? false;
+    }
+}
 public sealed record SectionPropertyChange(int Section, IReadOnlyList<PropertyEdit> Properties);
 public sealed record ObjectFormatChange(FormatTarget Target, IReadOnlyList<PropertyEdit> Properties)
 {
@@ -22,6 +38,8 @@ public sealed record FormatProperty(string Key, string Tab, string Label, string
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public decimal? UnscaledTwips { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? DefaultValuesForNulls { get; init; }
 }
 public sealed record SectionFormatPage(int Section, string Name, IReadOnlyList<FormatProperty> Properties);
 public sealed record ObjectFormatEditor(string Name, IReadOnlyList<FormatProperty> Properties)

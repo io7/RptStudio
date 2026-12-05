@@ -180,21 +180,20 @@ internal static class FormulaEngine
         for (int i = 0; i < layout.Sections.Count; i++)
         {
             var section = layout.Sections[i];
-            var sectionSuppress = section.FormatRules?.FirstOrDefault(r => r.Property == "SectionSuppress");
-            if (sectionSuppress != null) rules.Add(new($"s{i}", new(sectionSuppress.Formula, sectionSuppress.Syntax == "Basic")));
+            var sectionSuppress = section.StoredFormatRules?.FirstOrDefault(r => r.Property == "SectionSuppress");
+            if (sectionSuppress != null) rules.Add(new($"s{i}", sectionSuppress.Expression));
             else Condition($"s{i}", section.SuppressFormula);
-            var sectionBack = section.FormatRules?.FirstOrDefault(r => r.Property == "SectionBackColor");
-            if (sectionBack != null) rules.Add(new($"sb{i}", new(sectionBack.Formula, sectionBack.Syntax == "Basic")));
+            var sectionBack = section.StoredFormatRules?.FirstOrDefault(r => r.Property == "SectionBackColor");
+            if (sectionBack != null) rules.Add(new($"sb{i}", sectionBack.Expression));
             else Condition($"sb{i}", section.BackColorFormula);
             for (int j = 0; j < section.Objects.Count; j++)
             {
                 var obj = section.Objects[j];
                 if (!string.IsNullOrWhiteSpace(obj.SuppressFormula))
-                    rules.Add(new($"h{i}/{j}", obj.SuppressSyntax != null
-                        ? new(obj.SuppressFormula, obj.SuppressSyntax == "Basic")
-                        : byText[obj.SuppressFormula].FirstOrDefault() ?? new(obj.SuppressFormula, layout.BasicConditions.Contains(obj.SuppressFormula)), obj.Binding));
-                foreach (var rule in obj.FormatRules ?? [])
-                    rules.Add(new($"f{i}/{j}/{rule.Property}", new(rule.Formula, rule.Syntax == "Basic"), obj.Binding));
+                    rules.Add(new($"h{i}/{j}", obj.StoredSuppression ?? byText[obj.SuppressFormula].FirstOrDefault() ??
+                        new(obj.SuppressFormula, obj.SuppressSyntax == "Basic" || obj.SuppressSyntax == null && layout.BasicConditions.Contains(obj.SuppressFormula)), obj.Binding));
+                foreach (var rule in obj.StoredFormatRules ?? [])
+                    rules.Add(new($"f{i}/{j}/{rule.Property}", rule.Expression, obj.Binding));
                 if (obj.Kind == "Field" && obj.GridId == null && obj.Binding is { Length: > 0 } field)
                     rules.Add(new($"v{i}/{j}", new("{" + field + "}"), field));
                 else if (obj.OnDemandCaption is { } caption)
@@ -237,7 +236,7 @@ internal static class FormulaEngine
                         diagnostics.Add(label + " font style: " + err);
                 }
                 var styles = new Dictionary<string,string>();
-                foreach (var rule in o.FormatRules ?? [])
+                foreach (var rule in o.StoredFormatRules ?? [])
                 {
                     if (rule.Property is "FontStyle" or "FontColor" or "BackColor" || !results.TryGetValue($"f{i}/{j}/{rule.Property}", out var result)) continue;
                     try

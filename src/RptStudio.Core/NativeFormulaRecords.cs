@@ -24,6 +24,8 @@ internal sealed class NativeFormula
     public required string Name { get; init; }
     public required string Text { get; init; }
     public required bool Basic { get; init; }
+    internal string Syntax => Basic ? "Basic" : "Crystal";
+    internal ReportFormula Expression => new(Text, Basic) { DefaultValuesForNulls = this.DefaultValuesForNulls == true };
     public required int Purpose { get; init; }
     public required byte ResultCode { get; init; }
     public bool HasNumberResult { get; private init; }
@@ -233,11 +235,27 @@ internal sealed class NativeFormula
 }
 
 /// <summary>An editable conditional formatting formula on an object or section.</summary>
-public sealed record FormatRule(string Id, string Property, string Label, string Formula, string Syntax);
+public sealed record FormatRule(string Id, string Property, string Label, string Formula, string Syntax)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool DefaultValuesForNulls { get; init; }
+    internal bool Shared { get; init; }
+
+    // Inline edits replace a formula in place. The Format Editor can detach a shared hook.
+    internal static IReadOnlyList<FormatRule>? InlineRules(IReadOnlyList<FormatRule>? rules)
+    {
+        if (rules == null || !rules.Any(rule => rule.Shared)) return rules;
+        var owned = rules.Where(rule => !rule.Shared).ToArray();
+        return owned.Length == 0 ? null : owned;
+    }
+
+    internal ReportFormula Expression => new(Formula, Syntax == "Basic") { DefaultValuesForNulls = this.DefaultValuesForNulls };
+}
 
 internal sealed record NativeFormatRule(string Id, string Property, string Label, NativeFormula Formula)
 {
-    internal FormatRule Describe() => new(Id, Property, Label, Formula.Text, Formula.Basic ? "Basic" : "Crystal");
+    internal FormatRule Describe(bool shared) => new(Id, Property, Label, Formula.Text, Formula.Syntax)
+        { DefaultValuesForNulls = Formula.DefaultValuesForNulls == true, Shared = shared };
 }
 
 /// <summary>Conditional formulas attached to properties of placed objects and sections.</summary>
@@ -271,22 +289,21 @@ internal static class NativeConditions
         return uses;
     }
 
-    private static NativeFormula? Unique(int ordinal, string hookName, IReadOnlyList<NativeFormula?> formulas, Dictionary<int, int> uses) =>
-        ordinal >= 0 && ordinal < formulas.Count && formulas[ordinal] is { } formula && uses.GetValueOrDefault(ordinal) == 1 &&
+    private static NativeFormula? Resolve(int ordinal, string hookName, IReadOnlyList<NativeFormula?> formulas) =>
+        ordinal >= 0 && ordinal < formulas.Count && formulas[ordinal] is { } formula &&
         string.Equals(formula.Name, hookName, StringComparison.OrdinalIgnoreCase) ? formula : null;
 
-    /// <summary>The Suppress condition of each control, when its formula record is writable,
-    /// carries the expected name and belongs to no other property.</summary>
+    /// <summary>Look up Suppress by its stored ordinal and name, including shared conditions.</summary>
     internal static Dictionary<ControlRecord, NativeFormula> ReadSuppression(List<TslvRecord> records,
-        IEnumerable<ControlRecord> controls, IReadOnlyList<NativeFormula?> formulas, Dictionary<int, int> uses)
+        IEnumerable<ControlRecord> controls, IReadOnlyList<NativeFormula?> formulas)
     {
         var result = new Dictionary<ControlRecord, NativeFormula>();
         foreach (var control in controls)
         {
             int at = records.FindIndex(control.Start, Math.Max(0, Math.Min(control.End, records.Count) - control.Start), r => r.Tag == ObjectProperties);
             if (at < 0) continue;
-            var hook = Hooks(records[at], ObjectPropertiesInner).FirstOrDefault(h => h.Entry == 0);
-            if (hook.Name != null && Unique(hook.Ordinal, hook.Name, formulas, uses) is { } formula)
+            var hook = Hooks(records[at], ObjectPropertiesInner, formulaPoolOnly: true).FirstOrDefault(h => h.Entry == 0);
+            if (hook.Name != null && Resolve(hook.Ordinal, hook.Name, formulas) is { } formula)
                 result[control] = formula;
         }
         return result;
@@ -294,7 +311,7 @@ internal static class NativeConditions
 
     /// <summary>Editable font and color conditional formatting rules on placed controls.</summary>
     internal static Dictionary<ControlRecord, List<NativeFormatRule>> ReadObjectFormatRules(List<TslvRecord> records,
-        IEnumerable<ControlRecord> controls, IReadOnlyList<NativeFormula?> formulas, Dictionary<int, int> uses)
+        IEnumerable<ControlRecord> controls, IReadOnlyList<NativeFormula?> formulas)
     {
         var result = new Dictionary<ControlRecord, List<NativeFormatRule>>();
         foreach (var control in controls)
@@ -305,8 +322,8 @@ internal static class NativeConditions
             {
                 int at = records.FindIndex(control.Start, Math.Max(0, end - control.Start), r => r.Tag == tag);
                 if (at < 0) return;
-                var hook = Hooks(records[at], inner).FirstOrDefault(h => h.Entry == slot);
-                if (hook.Name != null && Unique(hook.Ordinal, hook.Name, formulas, uses) is { } formula)
+                var hook = Hooks(records[at], inner, formulaPoolOnly: true).FirstOrDefault(h => h.Entry == slot);
+                if (hook.Name != null && Resolve(hook.Ordinal, hook.Name, formulas) is { } formula)
                     rules.Add(new(control.Id + "#" + property, property, label, formula));
             }
             foreach (var property in FormatProperties.Specs.Where(p => p.Slot >= 0 && p.Key != "Suppress"))
@@ -331,16 +348,16 @@ internal static class NativeConditions
     }
 
     internal static Dictionary<int, List<NativeFormatRule>> ReadSectionFormatRules(Dictionary<int, TslvRecord> formats,
-        string scope, IReadOnlyList<NativeFormula?> formulas, Dictionary<int, int> uses)
+        string scope, IReadOnlyList<NativeFormula?> formulas)
     {
         var result = new Dictionary<int, List<NativeFormatRule>>();
         foreach (var (sectionIndex, record) in formats)
         {
             var rules = new List<NativeFormatRule>();
             string sectionId = "s" + scope + ":" + sectionIndex.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            foreach (var (entry, name, ordinal) in Hooks(record, SectionPropertiesInner))
+            foreach (var (entry, name, ordinal) in Hooks(record, SectionPropertiesInner, formulaPoolOnly: true))
             {
-                if (Unique(ordinal, name, formulas, uses) is not { } formula) continue;
+                if (Resolve(ordinal, name, formulas) is not { } formula) continue;
                 if (entry == 0) rules.Add(new(sectionId + "#SectionSuppress", "SectionSuppress", "Section suppress", formula));
                 else if (entry == 2) rules.Add(new(sectionId + "#NewPageBefore", "NewPageBefore", "New page before", formula));
                 else if (entry == 3) rules.Add(new(sectionId + "#NewPageAfter", "NewPageAfter", "New page after", formula));
@@ -353,7 +370,7 @@ internal static class NativeConditions
 
     // See ExtractFormulaHookEntries in the vendored parser: after the inner child, each entry is a
     // property formula's name and three trailer bytes whose last two give its ordinal.
-    internal static IEnumerable<(int Entry, string Name, int Ordinal)> Hooks(TslvRecord properties, int innerTag)
+    internal static IEnumerable<(int Entry, string Name, int Ordinal)> Hooks(TslvRecord properties, int innerTag, bool formulaPoolOnly = false)
     {
         var inner = properties.ParseChildren().FirstOrDefault(c => c.Tag == innerTag);
         if (inner is null) yield break;
@@ -364,7 +381,7 @@ internal static class NativeConditions
             if (consumed <= 0 || name is null) yield break;
             int trailer = pos + consumed;
             pos += consumed + 3;
-            if (name.Length == 0 || trailer + 2 >= properties.Data.Length) continue;
+            if (name.Length == 0 || trailer + 2 >= properties.Data.Length || formulaPoolOnly && properties.Data[trailer] != 1) continue;
             yield return (entry, name.TrimStart('@'), (short)((properties.Data[trailer + 1] << 8) | properties.Data[trailer + 2]));
         }
     }
