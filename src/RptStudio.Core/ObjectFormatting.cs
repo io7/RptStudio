@@ -6,7 +6,7 @@ namespace RptStudio.Core;
 
 internal sealed class ObjectFormatting
 {
-    internal sealed record Entry(PropertySpec Spec, Block Block, FormatProperty Property, NativeFormula? Stored);
+    internal sealed record Entry(PropertySpec Spec, Block? Block, FormatProperty Property, NativeFormula? Stored);
     internal ControlRecord Control { get; }
     internal List<Entry> Entries { get; } = [];
     internal ObjectFormatting(ReportDefinitionPart part, int index)
@@ -35,8 +35,14 @@ internal sealed class ObjectFormatting
         bool canCreate = ReportScripts.Pool(part) is { Count: < short.MaxValue };
         foreach (var spec in Specs)
         {
+            if (spec.Key == "MaxLines" && control.TextMaxLines is int textLimit)
+            {
+                Entries.Add(new(spec, null, new(spec.Key, spec.Tab, spec.Label, textLimit.ToString(CultureInfo.InvariantCulture),
+                    spec.Input, null, null, null, null), null));
+                continue;
+            }
             if (blocks[spec.Tag] is not { } block) continue;
-            if (spec.Tag == 251 && type != 11 || spec.Tag == 249 && type is not <= 7 ||
+            if (spec.Tag == 251 && type != 11 && !(spec.Key == "MaxLines" && control.Kind == "Field") || spec.Tag == 249 && type is not <= 7 ||
                 spec.Tag == 239 && type != 8 || spec.Tag == 243 && type is not (9 or 15) ||
                 spec.Tag == 247 && type is not (10 or 15) || spec.Tag == 245 && type != 15 ||
                 spec.Key == "DisplayString" && control.Kind != "Field" ||
@@ -97,6 +103,20 @@ public sealed partial class ReportDocument
     public byte[] SetObjectFormat(ObjectFormatChange change)
     {
         if (change.Target.Group != null) return SetGroupProperties(change);
+        if (change.Target is { Index: -1, Section: int section, Placement: int placement, Declaration: null })
+        {
+            var (part, layout) = WritableScope(change.Target.Scope);
+            if ((uint)section < layout.Sections.Count && (uint)placement < layout.Sections[section].Objects.Count &&
+                layout.Sections[section].Objects[placement] is { FormatIndex: null, CanRename: true } obj &&
+                part.OlapGrids.Find(g => g.Id(part.Scope) == obj.Id) is { ObjectName: { } name } grid &&
+                change.Properties is [{ Key: "ObjectName", Value: { } value, Formula: null }])
+            {
+                if (value == obj.Name) return original;
+                ValidateControlName(layout, value, obj);
+                return WriteContents(part, name.Rename(part, grid.Start, value, false));
+            }
+            throw new ArgumentException("This property is available for inspection only.");
+        }
         if (change.Target.Index < 0 || change.Target.Section != null || change.Target.Placement != null || change.Target.Declaration != null)
             throw new ArgumentException("This item is available for inspection only.");
         if (change.Properties.Count > FormatProperties.Specs.Length + ObjectPropertySheet.EditableKeys.Count || change.Properties.Select(p => p.Key).Distinct().Count() != change.Properties.Count)
@@ -119,9 +139,17 @@ public sealed partial class ReportDocument
         var editor = new ObjectFormatting(part, target.Index);
         var entry = editor.Get(edit.Key);
         var spec = entry.Spec;
+        if (entry.Block is not { } block)
+        {
+            if (formula || !int.TryParse(edit.Value, NumberStyles.None, CultureInfo.InvariantCulture, out int limit))
+                throw new ArgumentException("Enter a whole number from 0 to 2,147,483,647 for the line limit.");
+            if (limit == editor.Control.TextMaxLines) return this;
+            var bytes = (byte[])part.Payload.Clone();
+            editor.Control.SetTextMaxLines(bytes, limit);
+            return Open(WriteContents(part, ContentsCodec.Encode(bytes, part.Envelope)));
+        }
         byte[] ReplaceBlock(byte[] replacement)
         {
-            var block = entry.Block;
             byte[] payload = [..part.Payload.AsSpan(0, block.Offset), ..replacement,
                 ..part.Payload.AsSpan(block.Offset + block.StoredLength)];
             return WriteContents(part, ContentsCodec.Encode(payload, part.Envelope));
@@ -140,7 +168,7 @@ public sealed partial class ReportDocument
                 return Open(SaveDesign(new DesignChanges { Fonts = { [editor.Control.Id] = font } }));
             }
             if (spec.Input is "boolean" or "inverse") value = (value == "true") != (spec.Input == "inverse") ? "1" : "0";
-            return Open(ReplaceBlock(entry.Block.SetValue(entry.Block.Cells[spec.Field], value)));
+            return Open(ReplaceBlock(block.SetValue(block.Cells[spec.Field], value)));
         }
         if (entry.Property.ResultType == null) throw new ArgumentException("This property has no writable conditional formula.");
         var old = entry.Stored;
@@ -149,7 +177,7 @@ public sealed partial class ReportDocument
         {
             if (old == null) return this;
             // Other references keep their ordinal. A cleared private slot can be reused on the next edit.
-            var detached = Open(ReplaceBlock(entry.Block.SetHook(spec.Slot, "", -1)));
+            var detached = Open(ReplaceBlock(block.SetHook(spec.Slot, "", -1)));
             if (uses.GetValueOrDefault(old.Ordinal) != 1) return detached;
             var (after, _) = detached.WritableScope(target.Scope);
             var orphan = after.Formulas[old.Ordinal]!;
@@ -171,6 +199,7 @@ public sealed partial class ReportDocument
         if (old != null && old.Ordinal == ordinal) return updated;
         (part, _) = updated.WritableScope(target.Scope);
         entry = new ObjectFormatting(part, target.Index).Get(edit.Key);
-        return Open(ReplaceBlock(entry.Block.SetHook(spec.Slot, name, ordinal)));
+        block = entry.Block ?? throw new InvalidDataException("The selected format block changed during the edit.");
+        return Open(ReplaceBlock(block.SetHook(spec.Slot, name, ordinal)));
     }
 }

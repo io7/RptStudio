@@ -54,6 +54,355 @@ public sealed class SharedVariablePrintTests
     }
 
     [Fact]
+    public async Task PrintGlobalsAreLocalToEachLinkedReportAndSharedValuesCrossReports()
+    {
+        var report = Change(Report(), "", "SharedInit", "Crystal", "Number",
+            "WhilePrintingRecords; NumberVar ledger := 500; Shared NumberVar acc := 0; ledger");
+        report = Change(report, "/1", "SharedAccumulate", "Basic", "Number",
+            "WhilePrintingRecords\nGlobal ledger As Number\nShared acc As Number\nledger = ledger + {invoice.amount_gross}\nacc = acc + {invoice.amount_gross}\nFormula = ledger");
+        report = Change(report, "", "SharedRead", "Basic", "Number",
+            "WhilePrintingRecords\nGlobal LEDGER As Number\nShared acc As Number\nFormula = LEDGER + acc");
+        var repeated = Data();
+        var rows = repeated["rows"]!.AsArray();
+        rows.Insert(1, rows[0]!.DeepClone());
+        var texts = await Task.WhenAll(Print(report, Data()), Print(report, repeated));
+        foreach (var text in texts)
+        {
+            Assert.Contains("11 17.00 17.00", text);
+            Assert.Contains("12 29.00 46.00", text);
+            Assert.Contains("21 41.00 41.00", text);
+        }
+        Assert.Contains("587.00", texts[0]);
+        Assert.Equal(2, Regex.Matches(texts[1], @"11 17\.00 17\.00").Count);
+        Assert.Contains("633.00", texts[1]);
+    }
+
+    [Fact]
+    public async Task TwoPlacedFormulasUseTheSameGlobalInAStandaloneReport()
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicHello", "Crystal", "String",
+            "WhilePrintingRecords; NumberVar visits; visits := visits + 1; \"Visit \" & ToText(visits, 0)");
+        report = Change(report, "", "BasicTierLabel", "Basic", "String",
+            "WhilePrintingRecords\nGlobal VISITS As Number\nFormula = \"Read \" & ToText(VISITS, 0)");
+        var rows = new JsonObject { ["rows"] = Data()["rows"]!.DeepClone() };
+        var text = await Print(report, rows);
+        Assert.Contains("Visit 1", text);
+        Assert.Contains("Read 1", text);
+        Assert.Contains("Visit 2", text);
+        Assert.Contains("Read 2", text);
+    }
+
+    [Theory]
+    [InlineData("Basic", "WhilePrintingRecords\nEvaluateAfter({@BasicTierLabel})\nGlobal visits As Number\nFormula = \"Seen \" & ToText(visits, 0)")]
+    [InlineData("Crystal", "WhilePrintingRecords; EvaluateAfter({@BasicTierLabel}); NumberVar visits; \"Seen \" & ToText(visits, 0)")]
+    public async Task EvaluateAfterRunsTheRightHandWriterBeforeTheLeftHandReaderForEachRecord(string syntax, string source)
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicTierLabel", "Crystal", "String",
+            "WhilePrintingRecords; NumberVar visits; visits := visits + 1; \"Set \" & ToText(visits, 0)");
+        report = Change(report, "", "BasicHello", syntax, "String", source);
+        var doc = ReportDocument.Open(report);
+        Assert.Equal(source.Split('\n'), doc.Layout.Scripts.Single(s => s.Name == "BasicHello").Text.Replace("\r\n", "\n").Split('\n'));
+        Assert.Contains(doc.PreviewRow("", """{"customer.name":"QA"}""").Diagnostics, d => d.Contains("evaluation order"));
+        var text = await Print(report, new JsonObject { ["rows"] = Data()["rows"]!.DeepClone() });
+        Assert.Contains("Seen 1", text);
+        Assert.Contains("Seen 2", text);
+        Assert.DoesNotContain("Seen 0", text);
+        Assert.Contains("Set 2", text);
+    }
+
+    [Fact]
+    public async Task EvaluateAfterReturnsTheAlreadyPrintedValueWithoutRunningItsWriterTwice()
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicTierLabel", "Crystal", "String",
+            "WhilePrintingRecords; NumberVar visits; visits := visits + 1; \"Set \" & ToText(visits, 0)");
+        report = Change(report, "", "BasicHello", "Basic", "String",
+            "WhilePrintingRecords\nEvaluateAfter({@BasicTierLabel})\nFormula = \"Got \" & {@BasicTierLabel}");
+        var rows = new JsonObject { ["rows"] = Data()["rows"]!.DeepClone() };
+        var text = await Print(report, rows);
+        Assert.Contains("Got Set 1", text);
+        Assert.Contains("Got Set 2", text);
+        Assert.DoesNotContain("Got Set 4", text);
+    }
+
+    [Fact]
+    public async Task ALinkedFieldsFormatWaitsForALaterPlacedFormulaInEachInstance()
+    {
+        var report = Change(Report(), "/1", "SharedAccumulate", "Crystal", "Number",
+            "WhilePrintingRecords; NumberVar visits; Shared NumberVar acc; visits := visits + 1; acc := acc + visits; visits");
+        var doc = ReportDocument.Open(report);
+        var child = doc.Layout.Subreports.Single();
+        var field = child.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "SubAmount");
+        var target = new FormatTarget(child.Id, field.FormatIndex!.Value);
+        const string formula = "WhilePrintingRecords; EvaluateAfter({@SharedAccumulate}); NumberVar visits; \"After \" & ToText(visits,0) & \":\" & ToText(CurrentFieldValue,0)";
+        var saved = doc.SetObjectFormat(new(target, [new("DisplayString", Formula: formula, Syntax: "Crystal")]));
+        Assert.Equal(formula, ReportDocument.Open(saved).InspectFormat(target).Properties.Single(p => p.Key == "DisplayString").Formula);
+        var repeated = Data();
+        repeated["rows"]!.AsArray().Insert(1, repeated["rows"]![0]!.DeepClone());
+        var text = await Print(saved, repeated);
+        Assert.Equal(2, Regex.Matches(text, "After 1:17").Count);
+        Assert.Equal(2, Regex.Matches(text, "After 2:29").Count);
+        Assert.Contains("After 1:41", text);
+    }
+
+    [Fact]
+    public void WorkshopRejectsCircularEvaluationOrderBeforeSaving()
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicHello", "Crystal", "String",
+            "WhilePrintingRecords; EvaluateAfter({@BasicTierLabel}); \"First\"");
+        var error = Assert.Throws<ArgumentException>(() => Change(report, "", "BasicTierLabel", "Basic", "String",
+            "WhilePrintingRecords\nEvaluateAfter({@BasicHello})\nFormula = \"Second\""));
+        Assert.Contains("Circular formula reference", error.Message);
+    }
+
+    [Fact]
+    public void EvaluateAfterChecksTheFormulaFieldArgument()
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var error = Assert.Throws<ArgumentException>(() => Change(original, "", "BasicHello", "Crystal", "String",
+            "WhilePrintingRecords; EvaluateAfter({customer.name}); \"Done\""));
+        Assert.Contains("takes one formula field", error.Message);
+    }
+
+    [Theory]
+    [InlineData("Crystal", "BeforeReadingRecords; NumberVar visits; visits := visits + 100; \"Start \" & ToText(visits, 0)")]
+    [InlineData("Basic", "BeforeReadingRecords\nGlobal visits As Number\nvisits = visits + 100\nFormula = \"Start \" & ToText(visits, 0)")]
+    public async Task BeforeReadingRecordsInitializesOnceEvenWhenItsPrintedFieldComesLater(string syntax, string initializer)
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicTierLabel", syntax, "String", initializer);
+        report = Change(report, "", "BasicHello", "Crystal", "String",
+            "WhilePrintingRecords; NumberVar visits; visits := visits + 1; \"Visit \" & ToText(visits, 0)");
+        var data = new JsonObject { ["rows"] = Data()["rows"]!.DeepClone() };
+        var text = await Print(report, data);
+        Assert.Contains("Visit 101", text);
+        Assert.Contains("Visit 102", text);
+        Assert.Equal(data["rows"]!.AsArray().Count, Regex.Matches(text, "Start 100").Count);
+    }
+
+    [Fact]
+    public async Task PrintTimeFormulaReadsTheCachedResultOfItsBeforeReadingFormula()
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicTierLabel", "Crystal", "String",
+            "BeforeReadingRecords; NumberVar visits; visits := visits + 100; \"Opening \" & ToText(visits, 0)");
+        report = Change(report, "", "BasicHello", "Basic", "String",
+            "WhilePrintingRecords\nEvaluateAfter({@BasicTierLabel})\nGlobal visits As Number\nvisits = visits + 1\nFormula = {@BasicTierLabel} & \" Now \" & ToText(visits,0)");
+        var text = await Print(report, new JsonObject { ["rows"] = Data()["rows"]!.DeepClone() });
+        Assert.Contains("Opening 100 Now 101", text);
+        Assert.Contains("Opening 100 Now 102", text);
+    }
+
+    [Fact]
+    public async Task BeforeReadingRecordsInitializesEachLinkedInvocationWithItsOwnParameter()
+    {
+        var report = Change(Report(), "/1", "SharedAccumulate", "Crystal", "Number",
+            "BeforeReadingRecords; NumberVar visits; Shared NumberVar acc; visits := visits + 10 * {?Pm-customer.customer_id}; acc := acc + visits; visits");
+        var data = Data();
+        var rows = data["rows"]!.AsArray();
+        rows.Insert(1, rows[0]!.DeepClone());
+        var text = await Print(report, data);
+        Assert.Equal(2, Regex.Matches(text, @"11 17\.00 10\.00").Count);
+        Assert.Equal(2, Regex.Matches(text, @"12 29\.00 10\.00").Count);
+        Assert.Contains("21 41.00 20.00", text);
+        Assert.Contains("40.00", text);
+    }
+
+    [Fact]
+    public async Task EarlyFormulaReferencesRunInDependencyOrderAndWorkOnTheEmptyDetailPass()
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicHello", "Basic", "String", "BeforeReadingRecords\nFormula = \"First \" & {@BasicTierLabel}");
+        report = Change(report, "", "BasicTierLabel", "Crystal", "String", "BeforeReadingRecords; NumberVar visits; visits := visits + 1; \"Start \" & ToText(visits, 0)");
+        var text = await Print(report, new JsonObject { ["rows"] = new JsonArray() });
+        Assert.Contains("First Start 1", text);
+    }
+
+    [Fact]
+    public async Task BeforeReadingCannotWaitForAPrintTimeFormula()
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicHello", "Crystal", "String", "BeforeReadingRecords; EvaluateAfter({@BasicTierLabel}); \"early\"");
+        report = Change(report, "", "BasicTierLabel", "Crystal", "String", "WhilePrintingRecords; \"late\"");
+        var result = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(new { rows = new[] { new { name = "Row" } } }));
+        Assert.Contains(result.Warnings, w => w.Contains("cannot wait for a print-time formula", StringComparison.Ordinal));
+        var error = Assert.Throws<ArgumentException>(() => Change(report, "", "BasicTierLabel", "Crystal", "String",
+            "BeforeReadingRecords; EvaluateAfter({@BasicHello}); \"cycle\""));
+        Assert.Contains("Circular", error.Message);
+    }
+
+    [Theory]
+    [InlineData("Crystal", "WhileReadingRecords; NumberVar visited; visited := visited + 1; \"Input \" & ToText(visited, 0)")]
+    [InlineData("Basic", "WhileReadingRecords\nGlobal visited As Number\nvisited = visited + 1\nFormula = \"Input \" & ToText(visited, 0)")]
+    public async Task ReadingFormulasKeepTheirInputRowThroughFilteringAndSorting(string dialect, string source)
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicHello", dialect, "String", source);
+        report = Change(report, "", "BasicTierLabel", "Crystal", "String",
+            "WhilePrintingRecords; NumberVar visited; \"Total \" & ToText(visited, 0) & \" / \" & {@BasicHello}");
+        report = ReportDocument.Open(report).InsertGroup(new("", "customer.tier", "Ascending"));
+        report = Change(report, "", "Record Selection", "Crystal", "Boolean", "{customer.name} <> \"Hidden\"");
+        var rows = new JsonObject { ["rows"] = JsonNode.Parse("""
+            [{"customer.name":"Zulu","customer.tier":"C","customer.credit_limit":9},
+             {"customer.name":"Hidden","customer.tier":"A","customer.credit_limit":7},
+             {"customer.name":"Alpha","customer.tier":"A","customer.credit_limit":3},
+             {"customer.name":"Mike","customer.tier":"B","customer.credit_limit":8}]
+            """) };
+        var text = await Print(report, rows);
+        Assert.DoesNotContain("Hidden", text);
+        Assert.Contains("Total 4 / Input 3", text);
+        Assert.Contains("Total 4 / Input 4", text);
+        Assert.Contains("Total 4 / Input 1", text);
+        Assert.True(text.IndexOf("Alpha", StringComparison.Ordinal) < text.IndexOf("Zulu", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ReadTimeResultsCanSelectRecordsAndDependOnAnOpeningFormula()
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicTierLabel", "Basic", "String",
+            "BeforeReadingRecords\nGlobal visited As Number\nvisited = 10\nFormula = \"Opening \" & ToText(visited,0)");
+        report = Change(report, "", "BasicHello", "Crystal", "String",
+            "WhileReadingRecords; NumberVar visited; visited := visited + 1; {@BasicTierLabel} & \"/\" & ToText(visited,0)");
+        report = Change(report, "", "Record Selection", "Crystal", "Boolean", "{@BasicHello} = \"Opening 10/12\"");
+        var text = await Print(report, new JsonObject { ["rows"] = Data()["rows"]!.DeepClone() });
+        Assert.Contains("Opening 10/12", text);
+        Assert.DoesNotContain("Opening 10/11", text);
+        Assert.DoesNotContain("Opening 10/13", text);
+    }
+
+    [Fact]
+    public async Task EvaluateAfterReadsTheCachedRecordEvenWithoutAPrintVariable()
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicTierLabel", "Basic", "String",
+            "WhileReadingRecords\nGlobal n As Number\nn = n + 1\nFormula = \"Seq \" & ToText(n,0)");
+        report = Change(report, "", "BasicHello", "Crystal", "String",
+            "WhilePrintingRecords; EvaluateAfter({@BasicTierLabel}); \"Stored \" & {@BasicTierLabel}");
+        var text = await Print(report, new JsonObject { ["rows"] = Data()["rows"]!.DeepClone() });
+        Assert.Contains("Stored Seq 1", text);
+        Assert.Contains("Stored Seq 3", text);
+    }
+
+    [Fact]
+    public async Task FormatEditorCanSuppressAFieldUsingItsReadTimeResult()
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicHello", "Crystal", "String",
+            "WhileReadingRecords; NumberVar n; n := n + 1; \"Ticket \" & ToText(n,0)");
+        var doc = ReportDocument.Open(report);
+        var target = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Binding == "@BasicHello");
+        report = doc.SetObjectFormat(new(new("", target.FormatIndex!.Value), [
+            new("Suppress", Formula:"Formula = {@BasicHello} = \"Ticket 2\"", Syntax:"Basic")]));
+        var text = await Print(report, new JsonObject { ["rows"] = Data()["rows"]!.DeepClone() });
+        Assert.Contains("Ticket 1", text);
+        Assert.DoesNotContain("Ticket 2", text);
+        Assert.Contains("Ticket 3", text);
+    }
+
+    [Fact]
+    public async Task OnlyReferencedUnplacedReadTimeFieldsRun()
+    {
+        var bytes = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var doc = ReportDocument.Open(bytes);
+        bytes = doc.SetScript(new("", "UnusedCounter", "Crystal", "Number",
+            "WhileReadingRecords; NumberVar counter; counter := counter + 500; counter"));
+        bytes = ReportDocument.Open(bytes).SetScript(new("", "InputSequence", "Crystal", "Number",
+            "WhileReadingRecords; NumberVar counter; counter := counter + 1; counter"));
+        bytes = Change(bytes, "", "Record Selection", "Crystal", "Boolean", "{@InputSequence} = 2");
+        var rows = new JsonObject { ["rows"] = JsonNode.Parse("""[{"customer.name":"First"},{"customer.name":"Second"},{"customer.name":"Third"}]""") };
+        string text = await Print(bytes, rows);
+        Assert.Contains("Second", text);
+        Assert.DoesNotContain("First", text);
+        Assert.DoesNotContain("Third", text);
+    }
+
+    [Fact]
+    public async Task ReadingFormulasUseTypedReportParametersAndDatabaseDates()
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "CustomerStatement.rpt"));
+        var report = Change(original, "", "InvoiceNumber", "Crystal", "String",
+            "WhileReadingRecords; ToText(Day({?StatementDate}),0) & \"-\" & ToText(Day({invoice.invoice_date}),0) & \"-\" & ToText({?ReportingCurrency},2)");
+        var data = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "StatementFields.json")))!.AsObject();
+        var text = await Print(report, data);
+        Assert.Contains("31-10-12.34", text);
+    }
+
+    [Fact]
+    public async Task AnEmptyReadPassLeavesTheOpeningReportValueAvailable()
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicTierLabel", "Crystal", "String", "BeforeReadingRecords; NumberVar n := 4; \"Opening \" & ToText(n,0)");
+        report = Change(report, "", "BasicHello", "Crystal", "String", "WhileReadingRecords; NumberVar n; n := n + 1; {@BasicTierLabel} & \"/\" & ToText(n,0)");
+        var text = await Print(report, new JsonObject { ["rows"] = new JsonArray() });
+        Assert.Contains("Opening 4", text);
+        Assert.DoesNotContain("Opening 4/", text);
+    }
+
+    [Fact]
+    public async Task FormatEditorReadsTheCurrentLinkedReportsGlobal()
+    {
+        var report = Change(Report(), "/1", "SharedAccumulate", "Crystal", "Number",
+            "WhilePrintingRecords; NumberVar ledger; Shared NumberVar acc; ledger := ledger + {invoice.amount_gross}; acc := acc + ledger; ledger");
+        var doc = ReportDocument.Open(report);
+        var child = doc.Layout.Subreports.Single();
+        var amount = child.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "SubRunningAcc");
+        var target = new FormatTarget(child.Id, amount.FormatIndex!.Value);
+        var saved = doc.SetObjectFormat(new(target, [
+            new("FontSize", Formula:"WhilePrintingRecords\nGlobal LEDGER As Number\nIf LEDGER > 45 And CurrentFieldValue > 45 Then\nFormula = 20\nElse\nFormula = 9\nEnd If", Syntax:"Basic")]));
+        var result = await PrintedReport.RenderAsync(saved, JsonSerializer.SerializeToElement(Data()));
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        var words = pdf.GetPages().SelectMany(p => p.GetWords()).ToArray();
+        var small = words.Where(w => w.Text == "41.00").Max(w => w.Letters[0].PointSize);
+        var large = Assert.Single(words, w => w.Text == "46.00").Letters[0].PointSize;
+        Assert.True(large > small * 1.8);
+        Assert.Contains(words, w => w.Text == "104.00");
+    }
+
+    [Fact]
+    public async Task FormatEditorUsesThePlacedSharedValueForSizeAndSuppress()
+    {
+        var doc = ReportDocument.Open(Report());
+        var child = doc.Layout.Subreports.Single();
+        var amount = child.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "SubRunningAcc");
+        var target = new FormatTarget(child.Id, amount.FormatIndex!.Value);
+        var saved = doc.SetObjectFormat(new(target, [
+            new("FontSize", Formula:"WhilePrintingRecords; Shared NumberVar acc; If acc >= 40 Then 20 Else 9", Syntax:"Crystal"),
+            new("Suppress", Formula:"WhilePrintingRecords\nShared acc As Number\nFormula = acc > 80 And CurrentFieldValue > 80", Syntax:"Basic")]));
+        var reopened = ReportDocument.Open(saved);
+        Assert.Equal("Basic", reopened.InspectFormat(target).Properties.Single(p => p.Key == "Suppress").Syntax);
+        var result = await PrintedReport.RenderAsync(saved, JsonSerializer.SerializeToElement(Data()));
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        var words = pdf.GetPages().SelectMany(p => p.GetWords()).ToArray();
+        double small = words.Where(w => w.Text == "17.00").Max(w => w.Letters[0].PointSize);
+        double big = Assert.Single(words, w => w.Text == "46.00").Letters[0].PointSize;
+        Assert.True(big > small * 1.8, $"Running totals printed at {small} and {big} points.");
+        Assert.Single(words, w => w.Text == "87.00"); // The parent footer still sees the final child value.
+    }
+
+    [Fact]
+    public async Task OrdinaryDatabaseFieldUsesEarlierSharedStateAndItsOwnTypedValue()
+    {
+        var doc = ReportDocument.Open(Report());
+        var child = doc.Layout.Subreports.Single();
+        var amount = child.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "SubAmount");
+        var target = new FormatTarget(child.Id, amount.FormatIndex!.Value);
+        var saved = doc.SetObjectFormat(new(target, [
+            new("DisplayString", Formula:"WhilePrintingRecords; Shared NumberVar acc; If acc >= 15 Then \"Amount \" & ToText(CurrentFieldValue, 0) Else DefaultAttribute", Syntax:"Crystal"),
+            new("Suppress", Formula:"WhilePrintingRecords\nShared acc As Number\nFormula = (acc > 40 And CurrentFieldValue = 41)", Syntax:"Basic")]));
+        var text = await Print(saved, Data());
+        Assert.Contains("11 17.00 17.00", text);
+        Assert.Contains("12 Amount 29 46.00", text);
+        Assert.DoesNotContain("Amount 41", text);
+        Assert.Equal(2, Regex.Matches(text, @"\b87\.00").Count);
+    }
+
+    [Fact]
     public async Task RepeatedAndEmptySubreportsKeepIndependentPrintJobs()
     {
         var report = Report();
