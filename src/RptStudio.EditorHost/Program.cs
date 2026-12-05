@@ -6,9 +6,9 @@ using RptStudio.Printing;
 
 var jsonOptions = args is [_, "--web"] ? JsonSerializerOptions.Web : JsonSerializerOptions.Default;
 if (args.Length == 0 || args.Length > 2 || (args.Length == 2 && args[1] != "--web") ||
-    args[0] is not ("inspect" or "new-report" or "save" or "save-design" or "insert-control" or "edit-v1" or "inspect-format" or "check-object-format" or "check-suppress" or "check-format" or "check-script" or "preview-grid" or "preview-row" or "print-report" or "print-with-ranges" or "print-sqlite" or "print-saved" or "print-page" or "commit-file"))
+    args[0] is not ("inspect" or "new-report" or "save" or "save-design" or "insert-control" or "edit-v1" or "inspect-format" or "check-object-format" or "check-suppress" or "check-format" or "check-script" or "preview-grid" or "preview-row" or "print-report" or "print-subreport" or "print-with-ranges" or "print-sqlite" or "print-saved" or "print-page" or "commit-file"))
 {
-    Console.Error.WriteLine("Unknown editor command or protocol version. Expected inspect, new-report, save, save-design, insert-control, edit-v1, inspect-format, check-object-format, check-suppress, check-format, check-script, preview-grid, preview-row, print-report, print-with-ranges, print-sqlite, print-saved, print-page or commit-file.");
+    Console.Error.WriteLine("Unknown editor command or protocol version. Expected inspect, new-report, save, save-design, insert-control, edit-v1, inspect-format, check-object-format, check-suppress, check-format, check-script, preview-grid, preview-row, print-report, print-subreport, print-with-ranges, print-sqlite, print-saved, print-page or commit-file.");
     return 2;
 }
 
@@ -27,7 +27,7 @@ try
         int limit = args[0] switch
         {
             "edit-v1" or "insert-control" => editBudget + ImportTextBudget(ReportDocument.MaxFileSize),
-            "print-with-ranges" or "print-sqlite" or "print-saved" => editBudget + 256 * 1024,
+            "print-with-ranges" or "print-sqlite" or "print-saved" or "print-subreport" => editBudget + 256 * 1024,
             _ => editBudget
         };
         if (count < 1 || count > limit)
@@ -74,6 +74,10 @@ try
     var report = ReportDocument.Open(file.GetBuffer().AsSpan(0, (int)file.Length));
     switch (args[0])
     {
+        case "print-subreport":
+            var drill = Read<SubreportPreviewRequest>();
+            JsonSerializer.Serialize(output, await SubreportPreview.RenderAsync(file.ToArray(), drill.Data, drill.Path, drill.SavedSelection), jsonOptions);
+            break;
         case "print-report":
         case "print-with-ranges":
         case "print-sqlite":
@@ -159,3 +163,5 @@ catch (Exception ex) when (ex is not OutOfMemoryException)
 internal sealed record GridRequest(string Id, string Data, int? Measure = 0);
 internal sealed record SuppressCheckRequest(string Id, string Formula);
 internal sealed record FileCommit(string Destination, Guid StagingId, string? ExpectedHash);
+
+internal sealed record SubreportPreviewRequest(JsonElement Data, SubreportTarget[] Path, bool SavedSelection);

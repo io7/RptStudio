@@ -81,6 +81,18 @@ internal static class EngineClient
         return Deserialize<PrintSnapshot>(await RunAsync(report, command, request.ToArray(), token).ConfigureAwait(false));
     }
 
+    public static async Task<PrintSnapshot> PrintSubreportAsync(byte[] report, string data, PrintSubreportTarget[] path, bool saved, CancellationToken token)
+    {
+        var json = Encoding.UTF8.GetBytes(data);
+        var route = Serialize(path);
+        if (json.Length > 8 * 1024 * 1024 || route.Length > 250 * 1024) throw new ArgumentException("The subreport preview data exceeds the supported size.");
+        using var request = new MemoryStream();
+        void Write(byte[] part) => request.Write(part, 0, part.Length);
+        Write(Encoding.UTF8.GetBytes("{\"Path\":")); Write(route);
+        Write(Encoding.UTF8.GetBytes(saved ? ",\"SavedSelection\":true,\"Data\":" : ",\"Data\":")); Write(json); request.WriteByte((byte)'}');
+        return Deserialize<PrintSnapshot>(await RunAsync(report, "print-subreport", request.ToArray(), token).ConfigureAwait(false));
+    }
+
     public static async Task<PrintPage> PrintPageAsync(byte[] pdf, int page, CancellationToken token = default) =>
         Deserialize<PrintPage>(await RunAsync(pdf, "print-page", Serialize(page), token).ConfigureAwait(false));
 
@@ -669,12 +681,34 @@ internal sealed class TemplateBinding
 [DataContract]
 internal sealed class PrintSnapshot
 {
+    internal byte[] Source { get; set; } = Array.Empty<byte>();
+    [DataMember] public PrintSubreportLink[] Links { get; set; } = Array.Empty<PrintSubreportLink>();
     [DataMember] public string? RefreshedData { get; set; }
     [DataMember] public string? SavedRowsMessage { get; set; }
     [DataMember] public string Pdf { get; set; } = "";
     [DataMember] public string TableGuide { get; set; } = "";
     [DataMember] public string[] Warnings { get; set; } = Array.Empty<string>();
     [DataMember] public PrintRangePrompt[] Ranges { get; set; } = Array.Empty<PrintRangePrompt>();
+}
+
+[DataContract]
+internal sealed class PrintSubreportLink
+{
+    [DataMember] public int Page { get; set; }
+    [DataMember] public double X { get; set; }
+    [DataMember] public double Y { get; set; }
+    [DataMember] public double Width { get; set; }
+    [DataMember] public double Height { get; set; }
+    [DataMember] public string Caption { get; set; } = "";
+    [DataMember] public PrintSubreportTarget Target { get; set; } = new();
+}
+
+[DataContract]
+internal sealed class PrintSubreportTarget
+{
+    [DataMember] public int Section { get; set; }
+    [DataMember] public int Placement { get; set; }
+    [DataMember] public Dictionary<string, string?> Parameters { get; set; } = new();
 }
 
 [DataContract]
