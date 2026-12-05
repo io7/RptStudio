@@ -234,6 +234,89 @@ public sealed class SharedVariablePrintTests
         Assert.Contains("Circular", error.Message);
     }
 
+    private static JsonElement PageRows(int count) => JsonSerializer.SerializeToElement(new
+    {
+        rows = Enumerable.Range(1, count).Select(i => new { name = $"Shop{i:000}", tier = i <= 65 ? "A" : "B", credit_limit = 999 })
+    });
+
+    [Theory]
+    [InlineData("Crystal", "WhilePrintingRecords; NumberVar visits; visits := visits + 1; PageNofM & \" row \" & ToText(visits, 0)")]
+    [InlineData("Basic", "WhilePrintingRecords\nGlobal visits As Number\nvisits = visits + 1\nFormula = \"Page \" & ToText(PageNumber, 0) & \" of \" & ToText(TotalPageCount, 0) & \" row \" & ToText(visits, 0)")]
+    public async Task GlobalScriptsUseTheFinalPageOfEachPrintedRow(string dialect, string source)
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicHello", dialect, "String", source);
+        var result = await PrintedReport.RenderAsync(report, PageRows(75));
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        Assert.Equal(2, pdf.NumberOfPages);
+        string first = ContentOrderTextExtractor.GetText(pdf.GetPage(1)), last = ContentOrderTextExtractor.GetText(pdf.GetPage(2));
+        Assert.Contains("Page 1 of 2 row 1", first);
+        Assert.DoesNotContain("Page 2 of 2", first);
+        Assert.Contains("Page 2 of 2 row 75", last);
+        Assert.DoesNotContain("Page 1 of 2", last);
+    }
+
+    [Fact]
+    public async Task LocalBasicLoopWaitsForThePrintedPage()
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicHello", "Basic", "String",
+            "Dim n As Number\nDim label As String\nFor n = 1 To PageNumber\nlabel = label & \"x\"\nNext n\nFormula = \"Sheet[\" & label & \"]\"");
+        var result = await PrintedReport.RenderAsync(report, PageRows(75));
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        Assert.Contains("Sheet[x]", ContentOrderTextExtractor.GetText(pdf.GetPage(1)));
+        Assert.Contains("Sheet[xx]", ContentOrderTextExtractor.GetText(pdf.GetPage(2)));
+    }
+
+    [Fact]
+    public async Task PageOnlySuppressFormulaRunsAfterPaginationWithoutAPlacedVariable()
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
+        var field = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "DetName");
+        var report = doc.SetObjectFormat(new(new("", field.FormatIndex!.Value), [
+            new("Suppress", Formula:"Formula = PageNumber = TotalPageCount", Syntax:"Basic")]));
+        var result = await PrintedReport.RenderAsync(report, PageRows(75));
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        Assert.Equal(2, pdf.NumberOfPages);
+        Assert.Contains("Shop001", ContentOrderTextExtractor.GetText(pdf.GetPage(1)));
+        string last = ContentOrderTextExtractor.GetText(pdf.GetPage(2));
+        Assert.DoesNotContain("Shop075", last);
+        Assert.Contains("999.00", last);
+    }
+
+    [Fact]
+    public async Task GroupPageResetRestartsBothScriptPageValues()
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
+        var grouped = doc.InsertGroup(new("", "customer.tier", "Ascending"));
+        var reset = NativeReportFixture.ReplaceContents(grouped, "", encoded =>
+        {
+            var bytes = ContentsCodec.Decode(encoded);
+            var records = Majorsilence.Crystal.Parser.Chunks.TslvReader.ReadAll(bytes);
+            int footer = records.FindIndex(r => r.Tag == 153);
+            var properties = records.Skip(footer + 1).TakeWhile(r => r.Tag != 154).Single(r => r.Tag == 255);
+            var flags = properties.ParseChildren().Single(r => r.Tag == 254);
+            Assert.NotEqual(0, flags.ReadInt16BE(3));
+            int at = properties.StreamOffset + 16;
+            // The nested area-format words store New Page After and Reset Page Number After.
+            bytes[at + 12] = bytes[at + 18] = (byte)(1 ^ 255 ^ 254);
+            return ContentsCodec.Encode(bytes, encoded);
+        });
+        var report = Change(reset, "", "BasicHello", "Crystal", "String",
+            "WhilePrintingRecords; NumberVar visits; visits := visits + 1; PageNofM & \" / \" & ToText(visits,0)");
+        var result = await PrintedReport.RenderAsync(report, PageRows(75));
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        var pages = pdf.GetPages().Select(p => ContentOrderTextExtractor.GetText(p)).ToArray();
+        Assert.True(pages.Length >= 3);
+        Assert.Contains("Page 1 of 2 / 1", pages[0]);
+        Assert.Contains("Page 2 of 2 / 65", pages[1]);
+        Assert.Contains("Page 1 of 1 / 75", pages[2]);
+    }
+
     [Theory]
     [InlineData("Crystal", "WhileReadingRecords; NumberVar visited; visited := visited + 1; \"Input \" & ToText(visited, 0)")]
     [InlineData("Basic", "WhileReadingRecords\nGlobal visited As Number\nvisited = visited + 1\nFormula = \"Input \" & ToText(visited, 0)")]

@@ -176,7 +176,7 @@ internal static class PrintConditionalFormats
         var plan = new Plan();
         long remaining = PrintData.AvailableCells(data);
         foreach (var (definition, scope) in PrintData.Scopes(report, layout, data))
-            Bind(definition, scope.Layout, scope.Tables, data.Parameters, originals, reportDate, plan, Reserve);
+            Bind(definition, scope.Layout, scope.Tables, data.Parameters, originals, reportDate, plan, Reserve, definition == report);
         plan.MarkPrintConditions();
         return plan.StyleTokens.Count > 0 || plan.Images.Count > 0 ? plan : null;
 
@@ -189,7 +189,7 @@ internal static class PrintConditionalFormats
 
     private static void Bind(ReportDefinition report, ReportLayout layout, HashSet<DataTable> tables,
         IReadOnlyDictionary<string, object?> parameters, IReadOnlyDictionary<DataRow, JsonElement>? originals,
-        DateOnly reportDate, Plan plan, Action<long> reserve)
+        DateOnly reportDate, Plan plan, Action<long> reserve, bool mainReport)
     {
         var rules = new List<FormulaEngine.Rule>();
         var objectTargets = new List<(ReportObject Obj, FormatRule Rule, string Key)>();
@@ -233,7 +233,7 @@ internal static class PrintConditionalFormats
         var deferred = new HashSet<string>();
         for (int i = 0; i < possible.Length; i++)
         {
-            if (checks[i].Variables.Count == 0 && !checks[i].References.Any(r => r.After)) continue;
+            if (checks[i].Variables.Count == 0 && !checks[i].References.Any(r => r.After) && !(mainReport && PrintVariables.UsesPage(checks[i]))) continue;
             var (obj, rule, key) = possible[i];
             var script = byKey[key];
             plan.AddPrintCondition(layout, obj, new(rule.Property, script.Formula, checks[i], script.Current, report.Sections.FindIndex(section => section.Objects.Contains(obj))));

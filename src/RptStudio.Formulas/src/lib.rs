@@ -46,7 +46,14 @@ struct PrintScript {
 }
 
 #[derive(Deserialize)]
+struct PrintPage {
+    number: u32,
+    count: u32,
+}
+
+#[derive(Deserialize)]
 struct PrintEvent {
+    page: Option<PrintPage>,
     script: usize,
     instance: usize,
     reuse: Option<usize>,
@@ -83,6 +90,7 @@ struct Request {
 }
 
 struct Row<'a> {
+    page: Option<&'a PrintPage>,
     shared: Option<&'a RefCell<HashMap<String, Value>>>,
     globals: Option<&'a RefCell<HashMap<String, Value>>>,
     values: HashMap<(RefKind, String), Value>,
@@ -166,6 +174,19 @@ impl EvalContext for Row<'_> {
     }
 
     fn special(&self, name: &str) -> Option<Value> {
+        if let Some(page) = self.page {
+            match name {
+                "pagenumber" => return Some(Value::Number(f64::from(page.number))),
+                "totalpagecount" => return Some(Value::Number(f64::from(page.count))),
+                "pagenofm" => {
+                    return Some(Value::Str(format!(
+                        "Page {} of {}",
+                        page.number, page.count
+                    )));
+                }
+                _ => {}
+            }
+        }
         if name.eq_ignore_ascii_case("currentdate") || name.eq_ignore_ascii_case("today") {
             return Some(self.report_date.clone());
         }
@@ -667,6 +688,7 @@ fn preview(input: &[u8]) -> Result<Json, String> {
                 values.insert((kind, name.to_lowercase()), value.clone());
             }
             let row = Row {
+                page: event.page.as_ref(),
                 values,
                 shared: Some(&shared),
                 globals: Some(
@@ -709,6 +731,7 @@ fn preview(input: &[u8]) -> Result<Json, String> {
     let mut results = Vec::with_capacity(request.rows.len());
     for record in &request.rows {
         let mut row = Row {
+            page: None,
             values: row_values(record)?,
             shared: None,
             globals: None,

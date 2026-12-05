@@ -43,13 +43,15 @@ public class ObjectFormatEditorTests
         Assert.DoesNotContain(words, w => w.Text == "Hidden");
     }
 
-    [Fact]
-    public async Task ConstantFontSizeInAPageHeaderPrintsWithNoData()
+    [Theory]
+    [InlineData("Formula = 22")]
+    [InlineData("Formula = IIf(PageNumber = TotalPageCount, 22, 9)")]
+    public async Task FontSizeInAPageHeaderPrintsWithNoData(string formula)
     {
         var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "ReportCustomer.rpt"));
         var doc = ReportDocument.Open(original);
         var target = Target(doc, "Text1");
-        var edited = doc.SetObjectFormat(new(target, [new("FontSize", Formula: "Formula = 22", Syntax: "Basic")]));
+        var edited = doc.SetObjectFormat(new(target, [new("FontSize", Formula: formula, Syntax: "Basic")]));
         using var rows = JsonDocument.Parse("""{"rows":[]}""");
         async Task<double> Points(byte[] data)
         {

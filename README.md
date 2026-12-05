@@ -130,6 +130,8 @@ Use `BeforeReadingRecords` in a placed Basic or Crystal formula field to set an 
 
 A main-report `WhileReadingRecords` formula runs on each input row before local record selection, grouping and sorting. It can supply the selection formula or a Format Editor condition. For example, if the second of four input rows is filtered out, the other rows keep their original counts of 1, 3 and 4 when the report sorts them. A print-time formula can read the final counter of 4.
 
+Main-report print scripts can use `PageNumber`, `TotalPageCount` and `PageNofM` after pagination. A group that resets page numbering starts its own page count. On a fixed-size object, a **Suppress** formula such as `PageNumber = TotalPageCount` hides that object on the last page of the range.
+
 ## Object Properties
 
 In Visual Studio, select a control on the canvas or in the outline to see its values in the dockable **Properties** window. Press **F4** or choose **Properties** from the control’s menu to show the window. Direct edits use the same native report writer as the Format Editor. **Report tools** in the outline opens the group, drawing, link and preview commands.

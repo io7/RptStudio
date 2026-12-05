@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Xml.Linq;
 using Majorsilence.Crystal.Converter;
@@ -31,7 +32,11 @@ internal sealed class PrintVariables
     private static IEnumerable<VariableKey> Variables(Formula formula) => formula.Check.Variables.Select(v =>
         new VariableKey(v.Scope == 0 ? null : formula.Scope.Stem, v.Name.ToUpperInvariant()));
 
-    internal static bool MayUsePrintState(string source) => source.Contains("var", StringComparison.OrdinalIgnoreCase) ||
+    internal static bool UsesPage(FormulaEngine.Check check) =>
+        check.Identifiers.Any(id => id is "pagenumber" or "totalpagecount" or "pagenofm");
+
+    internal static bool MayUsePrintState(string source) => source.Contains("pagenumber", StringComparison.OrdinalIgnoreCase) ||
+        source.Contains("totalpagecount", StringComparison.OrdinalIgnoreCase) || source.Contains("pagenofm", StringComparison.OrdinalIgnoreCase) || source.Contains("var", StringComparison.OrdinalIgnoreCase) ||
         source.Contains("global", StringComparison.OrdinalIgnoreCase) || source.Contains("shared", StringComparison.OrdinalIgnoreCase) ||
         source.Contains("evaluateafter", StringComparison.OrdinalIgnoreCase) || source.Contains("beforereadingrecords", StringComparison.OrdinalIgnoreCase);
     private sealed record Input(string Name, string Expression, string Type);
@@ -54,7 +59,7 @@ internal sealed class PrintVariables
         Collect(new("Report", report, layout));
         var users = candidates.SelectMany(f => Variables(f).Select(variable => (variable, formula: f)))
             .ToLookup(pair => pair.variable, pair => pair.formula);
-        var active = users.Where(group => group.Any(f => f.Condition != null) ||
+        var active = users.Where(group => group.Any(f => f.Condition != null || f.Scope.Stem == "Report" && UsesPage(f.Check)) ||
             ((group.Key.Report == null || group.Key.Report == "Report") && reading?.Uses(group.Key.Report == null, group.Key.Name) == true) ||
             (group.Key.Report == null ? group.Select(f => f.Scope.Stem).Distinct().Skip(1).Any() :
                 group.Any(f => f.Check.Balance == null && f.Check.Identifiers.Contains("whileprintingrecords"))))
@@ -66,6 +71,9 @@ internal sealed class PrintVariables
                 (formula.Scope.Stem != "Report" || reading?.Columns.ContainsKey(r.Name) != true))
                 .Select(r => r.Name[1..]).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var ordered = candidates.Where(f => f.Dependencies.Length > 0 || BeforeRecords(f) ||
+            f.Scope.Stem == "Report" && UsesPage(f.Check) && (f.Condition != null ||
+                f.Check.Identifiers.Any(id => id is "whileprintingrecords" or "for" or "while" or "do") ||
+                f.Check.Calls.Any(f.Scope.Layout.Functions.ContainsKey)) ||
             f.Scope.Stem == "Report" && f.Check.References.Any(r => r.After && reading?.Columns.ContainsKey(r.Name) == true)).ToArray();
         if (active.Count == 0 && ordered.Length == 0) return null;
 
@@ -200,7 +208,7 @@ internal sealed class PrintVariables
                     throw new NotSupportedException($"@{formula.Name}: BeforeReadingRecords needs a named formula field.");
                 bool before = BeforeRecords(formula);
                 if (before && (formula.Check.References.Any(r => !r.Name.StartsWith('?') && !r.Name.StartsWith('@')) ||
-                    formula.Check.Identifiers.Any(id => id is "currentfieldvalue" or "recordnumber" or "pagenumber" or "totalpagecount" or "whileprintingrecords")))
+                    formula.Check.Identifiers.Any(id => id is "currentfieldvalue" or "recordnumber" or "pagenumber" or "totalpagecount" or "pagenofm" or "whileprintingrecords")))
                     throw new NotSupportedException($"@{formula.Name}: BeforeReadingRecords needs a value available before the first record.");
                 string? current = formula.Check.Identifiers.Contains("currentfieldvalue", StringComparer.OrdinalIgnoreCase) ? formula.Condition?.Field : null;
                 var names = formula.Check.References.Where(r => !r.After).Select(r => r.Name);
@@ -211,7 +219,8 @@ internal sealed class PrintVariables
                 foreach (string name in names.Distinct(StringComparer.OrdinalIgnoreCase))
                     if (!bindings.ContainsKey(name)) bindings.Add(name, BindInput(formula.Scope, fields, ns, doc, name));
                 ids.Add(scripts.Count);
-                scripts.Add(new(formula.Name, formula.Source, scope, formula.Condition?.Property, current, earlier.Length == 0 ? null : earlier, before));
+                scripts.Add(new(formula.Name, formula.Source, scope, formula.Condition?.Property, current, earlier.Length == 0 ? null : earlier, before,
+                    NeedsPage: formula.Scope.Stem == "Report" && UsesPage(formula.Check)));
             }
             var inputs = bindings.Values.ToArray();
             int id = placements.Count;
@@ -303,6 +312,24 @@ internal sealed class PrintVariables
         return new(name, "Fields!" + (string?)field.Attribute("Name") + ".Value", field.Element(ns + "TypeName")?.Value ?? "String");
     }
 
+    // The same logical page range drives the renderer's Page N of M fields.
+    // A group footer with Reset Page Number After starts a new range.
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "LogicalTotalPages")]
+    private static extern int LogicalTotalPages(Pages pages, Page page);
+
+    private static FormulaEngine.PrintPage[] NumberPages(Pages pages)
+    {
+        var result = new FormulaEngine.PrintPage[pages.Count];
+        for (int start = 0; start < pages.Count;)
+        {
+            int count = LogicalTotalPages(pages, pages[start]);
+            if (count < 1 || count > pages.Count - start) throw new FormatException("The print engine returned an invalid page range.");
+            for (int n = 0; n < count; n++) result[start + n] = new(n + 1, count);
+            start += count;
+        }
+        return result;
+    }
+
     internal void Apply(Pages pages, DateOnly date, List<string> warnings)
     {
         var occurrences = new List<Occurrence>();
@@ -337,6 +364,7 @@ internal sealed class PrintVariables
                 }
             }
             if (occurrences.Count == 0) return;
+            var pageNumbers = scripts.Any(s => s.NeedsPage) ? NumberPages(pages) : [];
             var events = reading?.Events.ToList() ?? [];
             var cellsToFormat = new List<(PageItem Item, int Start, Placement Site)>();
             var lastValues = new Dictionary<(int Scope, int Instance, string Name), int>();
@@ -361,7 +389,8 @@ internal sealed class PrintVariables
                     {
                         var earlier = Inputs(script, printed.Instance);
                         if (site.Ordered && script.Property == null) lastValues[key] = events.Count;
-                        events.Add(new(id, printed.Instance, printed.Values, hasValue && script.Current != null, earlier));
+                        events.Add(new(id, printed.Instance, printed.Values, hasValue && script.Current != null, earlier,
+                            Page: script.NeedsPage ? pageNumbers[printed.Page] : null));
                     }
                 }
             }
