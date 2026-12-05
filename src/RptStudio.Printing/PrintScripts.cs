@@ -57,7 +57,9 @@ internal static partial class PrintScripts
             }
             string selection = definition.RecordSelectionFormula ?? "";
             bool ConvertsNulls(FormulaField field) => !definition.ConvertDatabaseNulls && scope.Formulas[field.Name].DefaultValuesForNulls;
-            if (scope.Functions.Count != 0 || fields.Any(f => ConvertsNulls(f) || f.ResultType == "Currency") || fields.Select(f => f.FormulaText).Append(selection).Any(text => InterpreterToken().Matches(text).Any(m => m.Groups[1].Success)))
+            if (scope.Functions.Count != 0 || fields.Any(f => ConvertsNulls(f) || f.ResultType == "Currency" ||
+                f.Syntax == FormulaSyntax.Basic && f.FormulaText.Contains('(')) ||
+                fields.Select(f => f.FormulaText).Append(selection).Any(text => InterpreterToken().Matches(text).Any(m => m.Groups[1].Success)))
             {
                 var checks = FormulaEngine.CheckFormulas(fields.Select(f => scope.Formulas[f.Name]).ToArray(), functions: scope.Functions);
                 var callers = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);

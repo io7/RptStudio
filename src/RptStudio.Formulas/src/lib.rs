@@ -711,13 +711,9 @@ fn script_result_type(
             ),
             lookup,
         ),
-        NodeKind::Index { base, .. } => {
+        NodeKind::Index { base, index } => {
             let kind = script_result_type(base, lookup, variables);
-            if kind.is_range_array() {
-                kind.to_scalar().to_range()
-            } else {
-                kind.to_scalar()
-            }
+            kind.subscript_result(script_result_type(index, lookup, variables))
         }
         NodeKind::Array(items) => {
             let mut kind = ResultKind::Unknown;
@@ -729,12 +725,7 @@ fn script_result_type(
                     kind = next;
                 }
             }
-            if kind.is_range() {
-                let offset = ResultKind::NumberRangeArray.raw() - ResultKind::NumberRange.raw();
-                ResultKind::from_raw(kind.raw() + offset).unwrap_or(ResultKind::Unknown)
-            } else {
-                kind.to_array()
-            }
+            kind.to_array()
         }
         NodeKind::If {
             then, elifs, els, ..
@@ -1190,7 +1181,7 @@ pub extern "C" fn calculate() -> u64 {
 
 // The expected values were printed and reopened in SAP Crystal Reports for Visual Studio SP40.
 #[cfg(test)]
-mod basic_array_tests {
+mod array_tests {
     use super::preview;
     use serde_json::{Value as Json, json};
 
@@ -1371,5 +1362,65 @@ mod basic_array_tests {
     fn element_equality_inside_parentheses_stays_a_comparison() {
         let text = "Dim a(1) As Number\na(1) = 4\nDim b As Boolean\nb = (a(1) = 4)\nFormula = b";
         assert_eq!(record(text), json!({"value": true}));
+    }
+
+    #[test]
+    fn checker_distinguishes_string_reads_from_array_writes() {
+        let target = "A string or an array of values is required here.";
+        let array = "An array variable is required here.";
+        let index = "A number is required here.";
+        let bounds = "A subscript must be between 1 and the length of the string.";
+        let cases = [
+            (
+                false,
+                r#"Local StringVar s := "abc"; s[2] := "B"; s"#,
+                Some(array),
+            ),
+            (
+                true,
+                "Dim s As String\ns(2 To 3)=\"BC\"\nFormula=s",
+                Some(array),
+            ),
+            (false, "Local NumberVar n:=42; n[1]", Some(target)),
+            (
+                true,
+                "Dim d As Date\nd=CDate(2025,1,1)\nFormula=d(1)",
+                Some(target),
+            ),
+            (true, "Formula=True(1)", Some(target)),
+            (false, r#""abc"[1 to "2"]"#, Some(index)),
+            (
+                false,
+                r#""abc"["1" to 2]"#,
+                Some("A string is required here."),
+            ),
+            (true, "Formula=\"abc\"(1 To CCur(2))", Some(index)),
+            (
+                false,
+                r#"Local NumberVar Array a:=[1,2]; a[1 to 2]:=3"#,
+                Some(index),
+            ),
+            (
+                true,
+                "Dim a(1) As String\na(CCur(1))=\"Z\"\nFormula=a(1)",
+                Some(index),
+            ),
+            (false, r#""abc"[65535]"#, Some(bounds)),
+            (false, r#"Local StringVar s:="abc"; s[65535]"#, None),
+        ];
+        let checks: Vec<_> = cases
+            .iter()
+            .map(|(basic, text, _)| json!({"basic": basic, "text": text}))
+            .collect();
+        let request = json!({
+            "rows": [], "definitions": {}, "rules": [], "reportDate": "2026-01-01",
+            "preferInputs": false, "checks": checks,
+        });
+        let answer = preview(request.to_string().as_bytes()).unwrap();
+        let checks = answer["checks"].as_array().unwrap();
+        assert_eq!(checks.len(), cases.len());
+        for ((_, text, expected), check) in cases.iter().zip(checks) {
+            assert_eq!(check["error"].as_str(), *expected, "{text}");
+        }
     }
 }

@@ -254,10 +254,7 @@ fn basic_dim_declares_typed_default() {
 
 // ---- Basic arrays: Dim (…), ReDim [Preserve], element assignment ----
 //
-// The expectations are the results SAP Crystal Reports for Visual Studio SP40 printed for the same
-// Basic formulas. This crate leaves `a(i)` reads as calls (RptStudio rewrites them to an `Index`
-// node once it knows `a` is an array), so the reads here are written `a[i]`, which parses to that
-// same node.
+// SAP Crystal Reports for Visual Studio SP40 printed these expected values.
 
 const SUBSCRIPT_ERROR: &str = "A subscript must be between 1 and the size of the array.";
 const DIMENSION_ERROR: &str = "An array's dimension must be an integer between 1 and 1000.";
@@ -267,15 +264,15 @@ fn basic_dim_array_has_size_and_typed_defaults() {
     // SP40 "Bounds" → 3 and "EmptyString" → "[]".
     assert_eq!(basic_num("Dim a(3) As Number\nFormula = UBound(a)"), 3.0);
     assert_eq!(
-        basic_text("Dim words(2) As String\nFormula = \"[\" & words[1] & \"]\""),
+        basic_text("Dim words(2) As String\nFormula = \"[\" & words(1) & \"]\""),
         "[]"
     );
     assert_eq!(
-        run("Dim c(2) As Currency\nFormula = c[2]", Syntax::Basic),
+        run("Dim c(2) As Currency\nFormula = c(2)", Syntax::Basic),
         Ok(Value::Currency(0.0))
     );
     assert_eq!(
-        run("Dim f(1) As Boolean\nFormula = f[1]", Syntax::Basic),
+        run("Dim f(1) As Boolean\nFormula = f(1)", Syntax::Basic),
         Ok(Value::Bool(false))
     );
     // A dynamic array starts empty.
@@ -286,33 +283,33 @@ fn basic_dim_array_has_size_and_typed_defaults() {
 fn basic_element_assignment_writes_one_element() {
     // SP40 "Assign" → 42, "StringWrite" → "northstar", "ComputeIndex" → 35.
     assert_eq!(
-        basic_num("Dim a(3) As Number\na(2) = 41\nFormula = a[2] + 1"),
+        basic_num("Dim a(3) As Number\na(2) = 41\nFormula = a(2) + 1"),
         42.0
     );
     assert_eq!(
         basic_text(
-            "Dim words(2) As String\nwords(1) = \"north\"\nwords(2) = \"star\"\nFormula = words[1] & words[2]"
+            "Dim words(2) As String\nwords(1) = \"north\"\nwords(2) = \"star\"\nFormula = words(1) & words(2)"
         ),
         "northstar"
     );
     assert_eq!(
-        basic_num("Dim a(3) As Number\nDim i As Number\ni = 1\na(i+1) = 35\nFormula = a[2]"),
+        basic_num("Dim a(3) As Number\nDim i As Number\ni = 1\na(i+1) = 35\nFormula = a(2)"),
         35.0
     );
     // SP40 "FromLiteral" → 43 (RptStudio turns `Array(5,6,7)` into this literal).
     assert_eq!(
-        basic_num("Dim a() As Number\na = [5, 6, 7]\na(2) = 40\nFormula = a[2] + UBound(a)"),
+        basic_num("Dim a() As Number\na = Array(5, 6, 7)\na(2) = 40\nFormula = a(2) + UBound(a)"),
         43.0
     );
     // SP40 "Fraction" → 30: the subscript 1.6 is rounded, so the write lands in a(2).
     assert_eq!(
-        basic_num("Dim a(3) As Number\na(1.6) = 3\nFormula = a[1] + 10 * a[2]"),
+        basic_num("Dim a(3) As Number\na(1.6) = 3\nFormula = a(1) + 10 * a(2)"),
         30.0
     );
     // A write inside a loop body and inside a single-line If.
     assert_eq!(
         basic_num(
-            "Dim a(2) As Number\nFor i = 1 To 2\na(i) = i * 10\nNext\nIf True Then a(1) = 5\nFormula = a[1] + a[2]"
+            "Dim a(2) As Number\nFor i = 1 To 2\na(i) = i * 10\nNext\nIf True Then a(1) = 5\nFormula = a(1) + a(2)"
         ),
         25.0
     );
@@ -322,27 +319,27 @@ fn basic_element_assignment_writes_one_element() {
 fn basic_redim_clears_or_preserves() {
     // SP40 "Dynamic" → 44, "KeepGrow" → 41, "KeepShrink" → 42, "Reset" → 0.
     assert_eq!(
-        basic_num("Dim a() As Number\nReDim a(3)\na(2) = 41\nFormula = a[2] + UBound(a)"),
+        basic_num("Dim a() As Number\nReDim a(3)\na(2) = 41\nFormula = a(2) + UBound(a)"),
         44.0
     );
     assert_eq!(
-        basic_num("Dim a(2) As Number\na(2) = 41\nReDim Preserve a(4)\nFormula = a[2] + a[4]"),
+        basic_num("Dim a(2) As Number\na(2) = 41\nReDim Preserve a(4)\nFormula = a(2) + a(4)"),
         41.0
     );
     assert_eq!(
         basic_num(
-            "Dim a(3) As Number\na(1) = 41\na(3) = 99\nReDim Preserve a(1)\nFormula = a[1] + UBound(a)"
+            "Dim a(3) As Number\na(1) = 41\na(3) = 99\nReDim Preserve a(1)\nFormula = a(1) + UBound(a)"
         ),
         42.0
     );
     assert_eq!(
-        basic_num("Dim a(2) As Number\na(2) = 41\nReDim a(3)\nFormula = a[2]"),
+        basic_num("Dim a(2) As Number\na(2) = 41\nReDim a(3)\nFormula = a(2)"),
         0.0
     );
     // New string elements are "" after a grow.
     assert_eq!(
         basic_text(
-            "Dim s(1) As String\ns(1) = \"x\"\nReDim Preserve s(2)\nFormula = s[1] & \"|\" & s[2]"
+            "Dim s(1) As String\ns(1) = \"x\"\nReDim Preserve s(2)\nFormula = s(1) & \"|\" & s(2)"
         ),
         "x|"
     );
@@ -352,7 +349,7 @@ fn basic_redim_clears_or_preserves() {
 fn basic_element_comparison_in_if_stays_equality() {
     // SP40 "Relation" → 7.
     let src =
-        "Dim a(1) As Number\na(1) = 4\nIf a[1] = 4 Then\n Formula = 7\nElse\n Formula = 8\nEnd If";
+        "Dim a(1) As Number\na(1) = 4\nIf a(1) = 4 Then\n Formula = 7\nElse\n Formula = 8\nEnd If";
     assert_eq!(basic_num(src), 7.0);
     // The condition written the Basic way, `a(1) = 4`, parses as a comparison, not a write.
     let (ast, diags) = parse("If a(1) = 4 Then\n Formula = 7\nEnd If", Syntax::Basic);
@@ -382,14 +379,21 @@ fn basic_array_range_errors_use_the_engine_wording() {
     let dimension = Err(EvalError::Formula(DIMENSION_ERROR.into()));
     assert_eq!(
         run(
-            "Dim a(2) As Number\na(0) = 41\nFormula = a[1]",
+            "Dim a() As Number\nReDim a(CCur(2))\nFormula=UBound(a)",
+            Syntax::Basic
+        ),
+        Err(EvalError::Formula("A number is required here.".into()))
+    );
+    assert_eq!(
+        run(
+            "Dim a(2) As Number\na(0) = 41\nFormula = a(1)",
             Syntax::Basic
         ),
         subscript
     );
     assert_eq!(
         run(
-            "Dim a(2) As Number\na(3) = 41\nFormula = a[1]",
+            "Dim a(2) As Number\na(3) = 41\nFormula = a(1)",
             Syntax::Basic
         ),
         subscript
@@ -523,23 +527,76 @@ fn crystal_arrays_use_the_same_subscript_rules() {
 }
 
 #[test]
+fn string_and_array_slices_chain_in_both_evaluators() {
+    for (syntax, source, expected) in [
+        (
+            Syntax::Crystal,
+            r#"["red", "AéΩZ", "blue"][1 to 2][-1][2 to -2]"#,
+            "éΩ",
+        ),
+        (
+            Syntax::Basic,
+            r#"Formula=Array("red","AéΩZ","blue")(1 To 2)(-1)(2 To -2)"#,
+            "éΩ",
+        ),
+        (Syntax::Crystal, r#""A😀Z"[2 to 3][1]"#, "😀"),
+        (Syntax::Basic, r#"Formula="A😀Z"(2 To 3)(-1)"#, "Z"),
+        (Syntax::Crystal, r#""Abcd"[-2 _to 1]"#, "Ab"),
+        (Syntax::Crystal, r#""Abcd"[UpFrom_ 2]"#, "cd"),
+        (Syntax::Crystal, r#""Abcd"[2 _to_ 3]"#, ""),
+        (Syntax::Basic, r#"Formula=""(1 To 2)"#, ""),
+        (Syntax::Crystal, r#""short"[65534]"#, ""),
+    ] {
+        let (ast, diagnostics) = parse(source, syntax);
+        assert!(diagnostics.is_empty(), "{source}: {diagnostics:?}");
+        let value = Ok(Value::Str(expected.into()));
+        assert_eq!(eval(&ast, &EmptyContext), value, "{source}");
+        assert_eq!(
+            crate::eval::Evaluator::new(&EmptyContext).eval(&ast),
+            value,
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn crystal_element_assignment_is_an_expression_and_equality_is_a_read() {
+    let head = r#"Local StringVar Array a := ["A","B","C"]; "#;
+    for (body, expected) in [
+        (
+            r#"a[2] := (a[1] := "Z"); Join(a,",")"#,
+            Value::Str("Z,Z,C".into()),
+        ),
+        (r#"a[-1] := "Z"; Join(a,",")"#, Value::Str("A,B,Z".into())),
+        (r#"a[2] := "Q""#, Value::Str("Q".into())),
+        (r#"a[1] = "A""#, Value::Bool(true)),
+    ] {
+        assert_eq!(
+            run(&format!("{head}{body}"), Syntax::Crystal),
+            Ok(expected),
+            "{body}"
+        );
+    }
+}
+
+#[test]
 fn basic_arrays_vm_matches_tree_walker() {
     use crate::eval::vm;
 
     let cases = [
         "Dim a(3) As Number\nFormula = UBound(a)",
-        "Dim a(3) As Number\na(2) = 41\nFormula = a[2] + 1",
-        "Dim words(2) As String\nwords(1) = \"north\"\nwords(2) = \"star\"\nFormula = words[1] & words[2]",
-        "Dim a() As Number\nReDim a(3)\na(2) = 41\nFormula = a[2] + UBound(a)",
-        "Dim a(2) As Number\na(2) = 41\nReDim Preserve a(4)\nFormula = a[2] + a[4]",
-        "Dim a(3) As Number\na(1) = 41\na(3) = 99\nReDim Preserve a(1)\nFormula = a[1] + UBound(a)",
-        "Dim a(2) As Number\na(2) = 41\nReDim a(3)\nFormula = a[2]",
-        "Dim a() As Number\na = [5, 6, 7]\na(2) = 40\nFormula = a[2] + UBound(a)",
-        "Dim a(3) As Number\na(1.6) = 3\nFormula = a[1] + 10 * a[2]",
-        "Dim a(2) As Number\na(0) = 41\nFormula = a[1]",
-        "Dim a(2) As Number\na(3) = 41\nFormula = a[1]",
+        "Dim a(3) As Number\na(2) = 41\nFormula = a(2) + 1",
+        "Dim words(2) As String\nwords(1) = \"north\"\nwords(2) = \"star\"\nFormula = words(1) & words(2)",
+        "Dim a() As Number\nReDim a(3)\na(2) = 41\nFormula = a(2) + UBound(a)",
+        "Dim a(2) As Number\na(2) = 41\nReDim Preserve a(4)\nFormula = a(2) + a(4)",
+        "Dim a(3) As Number\na(1) = 41\na(3) = 99\nReDim Preserve a(1)\nFormula = a(1) + UBound(a)",
+        "Dim a(2) As Number\na(2) = 41\nReDim a(3)\nFormula = a(2)",
+        "Dim a() As Number\na = Array(5, 6, 7)\na(2) = 40\nFormula = a(2) + UBound(a)",
+        "Dim a(3) As Number\na(1.6) = 3\nFormula = a(1) + 10 * a(2)",
+        "Dim a(2) As Number\na(0) = 41\nFormula = a(1)",
+        "Dim a(2) As Number\na(3) = 41\nFormula = a(1)",
         "Dim a() As Number\nReDim a(0)\nFormula = UBound(a)",
-        "Dim a(2) As Number\nFor i = 1 To 2\na(i) = i * 10\nNext\nFormula = a[1] + a[2]",
+        "Dim a(2) As Number\nFor i = 1 To 2\na(i) = i * 10\nNext\nFormula = a(1) + a(2)",
         // A write to a name that holds no array, and a ReDim with no element type in sight.
         "b(1) = 2",
         "ReDim c(2)",

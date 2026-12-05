@@ -98,7 +98,7 @@ pub fn parse(src: &str, syntax: Syntax) -> (Node, Vec<Diagnostic>) {
         syntax,
         diags: Vec::new(),
         depth: 0,
-        arrays: HashMap::new(),
+        basic_variables: HashMap::new(),
     };
     let node = p.parse_stmt_seq();
     // In Basic syntax the return value is whatever was assigned to the implicit `formula` variable,
@@ -146,9 +146,8 @@ struct Parser {
     diags: Vec<Diagnostic>,
     /// Current expression-nesting depth, against [`MAX_DEPTH`].
     depth: u32,
-    /// Lowercased name → element type of each Basic array declared so far (`Dim a(…) As T`), so a
-    /// later `ReDim a(n)` without `As` knows which default fills new elements.
-    arrays: HashMap<String, VarKind>,
+    /// Basic declarations distinguish a subscript from a function call and give ReDim its element type.
+    basic_variables: HashMap<String, (VarKind, bool)>,
 }
 
 impl Parser {
@@ -488,8 +487,10 @@ impl Parser {
         if let Some(code) = self.word_op(&[
             ("upfrom", op::RANGE_UP_FROM),
             ("upfrombutnotincluding", op::RANGE_UP_FROM_EXCL),
+            ("upfrom_", op::RANGE_UP_FROM_EXCL),
             ("upto", op::RANGE_UP_TO),
             ("uptobutnotincluding", op::RANGE_UP_TO_EXCL),
+            ("upto_", op::RANGE_UP_TO_EXCL),
         ]) {
             let op_span = self.cur().span();
             self.advance();
@@ -565,14 +566,50 @@ impl Parser {
         left
     }
 
-    // level 16: postfix subscript `expr[index]` — left
+    // level 16: Crystal expr[index], Basic expr(index), including chained subscripts.
     fn parse_subscript(&mut self) -> Node {
         let mut base = self.parse_primary();
-        while self.is_op(op::LBRACKET) {
+        let basic = self.syntax == Syntax::Basic;
+        while self.is_op(op::LBRACKET) || basic && self.is_op(op::LPAREN) {
+            let bracket = self.is_op(op::LBRACKET);
+            if basic && bracket {
+                self.diag("The remaining text does not appear to be part of the formula.");
+            }
             self.advance();
-            let index = self.parse_expr();
-            if !self.eat_op(op::RBRACKET) {
-                self.diag("expected `]`");
+            let close = if bracket { op::RBRACKET } else { op::RPAREN };
+            let index = if self.is_op(close) {
+                self.diag("A number, currency amount, boolean, date, time, date-time, or string is expected here.");
+                Node::new(NodeKind::Error, self.cur().span())
+            } else {
+                self.parse_expr()
+            };
+            if !self.eat_op(close) {
+                self.diag(if bracket {
+                    "expected `]`"
+                } else {
+                    "The ) is missing."
+                });
+            }
+            if !basic && self.is_op(op::ASSIGN) {
+                let start = base.span.start;
+                let target = match base.kind {
+                    NodeKind::Ident(name) => Some(name),
+                    _ => {
+                        self.diag("The remaining text does not appear to be part of the formula.");
+                        None
+                    }
+                };
+                self.advance();
+                let value = self.parse_expr();
+                let kind = match target {
+                    Some(name) => NodeKind::AssignIndex {
+                        name,
+                        index: Box::new(index),
+                        value: Box::new(value),
+                    },
+                    None => NodeKind::Error,
+                };
+                return Node::new(kind, self.span_from(start));
             }
             let span = Span::new(base.span.start, self.prev_end());
             base = Node::new(
@@ -628,6 +665,9 @@ impl Parser {
                 inner
             }
             TokenKind::Op(op::LBRACKET) => {
+                if self.syntax == Syntax::Basic {
+                    self.diag("The ) is missing.");
+                }
                 let start = self.cur().start;
                 self.advance();
                 let mut items = Vec::new();
@@ -691,6 +731,9 @@ impl Parser {
         }
         let start = self.cur().start;
         let name = self.advance().text;
+        if self.syntax == Syntax::Basic && self.basic_variables.contains_key(&name.to_lowercase()) {
+            return Node::new(NodeKind::Ident(name), self.span_from(start));
+        }
         // call: name(args)
         if self.is_op(op::LPAREN) {
             self.advance();
@@ -704,7 +747,12 @@ impl Parser {
             if !self.eat_op(op::RPAREN) {
                 self.diag("expected `)`");
             }
-            return Node::new(NodeKind::Call { name, args }, self.span_from(start));
+            let kind = if self.syntax == Syntax::Basic && name.eq_ignore_ascii_case("Array") {
+                NodeKind::Array(args)
+            } else {
+                NodeKind::Call { name, args }
+            };
+            return Node::new(kind, self.span_from(start));
         }
         // Assignment `name := value` (Crystal). In Basic, `=` at statement position is an
         // assignment handled in `parse_statement`; the atom is reached only in expression
@@ -1120,9 +1168,8 @@ impl Parser {
     /// host that keys declarations by their start offset finds each of them.
     fn parse_dim(&mut self) -> Node {
         let start = self.cur().start;
-        self.advance(); // Dim
-                        // Each name, with `Some(size)` when it is an array (`None` inside for `()`), and the span of
-                        // `name(…)` for the sizing node.
+        self.advance();
+        // Each name has its declarator span and, for an array, its optional initial size.
         let mut decls: Vec<(String, Option<Option<Node>>, Span)> = Vec::new();
         loop {
             let name_start = self.cur().start;
@@ -1153,11 +1200,8 @@ impl Parser {
         };
         let span = self.span_from(start);
         for (name, dims, _) in &decls {
-            if dims.is_some() {
-                self.arrays.insert(name.to_lowercase(), kind);
-            } else {
-                self.arrays.remove(&name.to_lowercase());
-            }
+            self.basic_variables
+                .insert(name.to_lowercase(), (kind, dims.is_some()));
         }
         let declare = |names: Vec<String>, array: bool| {
             Node::new(
@@ -1247,7 +1291,10 @@ impl Parser {
         let mut stmts: Vec<Node> = items
             .into_iter()
             .map(|(name, size, span)| {
-                let kind = self.arrays.get(&name.to_lowercase()).copied();
+                let kind = self
+                    .basic_variables
+                    .get(&name.to_lowercase())
+                    .and_then(|&(kind, array)| array.then_some(kind));
                 match size {
                     Some(size) => Node::new(
                         NodeKind::ReDim {

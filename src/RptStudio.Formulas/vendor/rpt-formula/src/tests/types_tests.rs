@@ -195,6 +195,17 @@ fn array_and_subscript() {
     assert_eq!(ty("[\"a\", \"b\"]"), K::StringArray);
     // subscript de-arrays back to the element scalar
     assert_eq!(ty("[1, 2, 3][1]"), K::Number);
+    assert_eq!(ty("[1, 2, 3][1 to 2]"), K::NumberArray);
+    assert_eq!(ty("[1, 2, 3][UpTo_ 3][-1]"), K::Number);
+    assert_eq!(ty("[1 to 2, 3 to 4][2]"), K::NumberRange);
+    assert_eq!(
+        ty_ref("{t.words}[{?slice}]", |kind, _| match kind {
+            RefKind::Field => Some(K::StringArray),
+            RefKind::Parameter => Some(K::NumberRange),
+            _ => None,
+        }),
+        K::StringArray
+    );
     assert_eq!(ty("Split(\"a,b\", \",\")"), K::StringArray);
 }
 

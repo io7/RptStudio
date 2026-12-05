@@ -127,6 +127,8 @@ Choose **Null treatment** for a formula field in Formula Workshop or for a prope
 
 Currency formulas retain their type when you multiply an amount by a quantity. In either syntax, `ToText(CCur(-37.5) * 2, 2)` displays `($75.00)`. Use `CDbl` when assigning a Currency result to a Number variable.
 
+Use a subscript to read characters from a string or elements from an array. The first position is 1. A negative position counts back from the end. In Crystal, `{customer.name}[1 to 3]` returns the first three characters. In Basic, use `Formula = {customer.name}(1 To 3)`. A Crystal record selection such as `{customer.name}[1] = "E"` prints only names that start with E.
+
 For example, create a Crystal custom function named `ReviewLabel` using the following source.
 
 ```text
