@@ -20,8 +20,9 @@ internal sealed class PrintFormulaPlacements : IDisposable
             .Select(p => (Field: (FieldObject)p.obj, Section: p.section, Index: p.index));
         // A page-header print formula needs to know if the next page starts in the same detail.
         // Carry the native Keep Object Together setting to the measurable growing fields.
+        // A header field that only names an unplaced writer, as bare {@HiddenUpdate} does, is such a formula too.
         if (report.Groups.Count == 0 && positions.Any(p => report.Sections[p.Section].Type == SectionType.PageHeader &&
-                layout.Formulas.TryGetValue(p.Field.FieldName[1..], out var script) && PrintVariables.MayUsePrintState(script.Text)))
+                layout.Formulas.TryGetValue(p.Field.FieldName[1..], out var script) && PrintVariables.MayUsePrintState(report, layout, script.Text)))
         {
             foreach (var band in layout.Sections.Where(s => s.FileIndex >= 0 && s.FileIndex < report.Sections.Count &&
                          report.Sections[s.FileIndex].Type == SectionType.Details))
@@ -39,14 +40,14 @@ internal sealed class PrintFormulaPlacements : IDisposable
         {
             // A growing textbox can wrap its binding in a multiline expression. Keep its native placement identity.
             if (!group.Skip(1).Any() && !group.Any(p => p.Field.SuppressOverride == true || p.Field.Format.CanGrow && layoutPlan?.UsesObjectFlow(p.Field) == true) ||
-                !layout.Formulas.TryGetValue(group.Key, out var source) || !mayBeReferenced && !PrintVariables.MayUsePrintState(source.Text)) continue;
+                !layout.Formulas.TryGetValue(group.Key, out var source) || !mayBeReferenced && !PrintVariables.MayUsePrintState(report, layout, source.Text)) continue;
             formats ??= new();
             var detailBands = new HashSet<int>();
             foreach (var (field, section, index) in group)
             {
                 var band = report.Sections[section];
                 bool hidden = field.SuppressOverride == true;
-                formats.Target(field).FormulaField = new(group.Key, section, hidden);
+                formats.Target(field).FormulaField = new(group.Key, section, hidden, index);
                 string binding = field.FieldName;
                 if (band.Type == SectionType.Details && !detailBands.Add(section))
                 {

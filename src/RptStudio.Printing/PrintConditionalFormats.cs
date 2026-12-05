@@ -34,7 +34,7 @@ internal static class PrintConditionalFormats
         internal bool KeepTogether { get; init; }
         internal bool UsesPrintedField { get; init; }
     }
-    internal sealed record FormulaPlacement(string Name, int Section, bool Suppressed);
+    internal sealed record FormulaPlacement(string Name, int Section, bool Suppressed, int Order);
     internal sealed record ConditionalCell(string Name, string? OriginalValue, IReadOnlyList<PrintCondition> Rules, string Element = "Textbox")
     {
         internal FormulaPlacement? FormulaField { get; init; }
@@ -392,23 +392,29 @@ internal static class PrintConditionalFormats
         var byKey = rules.ToDictionary(r => r.Id);
         var fieldRules = objectTargets.Where(t => t.Obj is FieldObject && byKey[t.Key].Current is { Length: > 1 } field && field[0] == '@' &&
             (t.Rule.Property is "DisplayString" or "Suppress" || t.Rule.Formula.Contains("currentfieldvalue", StringComparison.OrdinalIgnoreCase)) &&
-            layout.Formulas.TryGetValue(field[1..], out var source) && PrintVariables.MayUsePrintState(source.Text))
+            layout.Formulas.TryGetValue(field[1..], out var source) && PrintVariables.MayUsePrintState(report, layout, source.Text))
             .ToLookup(t => byKey[t.Key].Current![1..], StringComparer.OrdinalIgnoreCase);
         var calculated = fieldRules.Select(group => group.Key).ToArray();
-        var fieldChecks = FormulaEngine.CheckFormulas(calculated.Select(name => layout.Formulas[name]).ToArray(), functions: layout.Functions);
+        // A field that only names an unplaced writer, as bare {@HiddenUpdate} does, writes through that call. SP40
+        // runs it also when the field is hidden, so its Suppress rule waits for the print event too.
+        var fieldChecks = FormulaEngine.CheckFormulas(calculated.Select(name => layout.Formulas[name]).ToArray(), functions: layout.Functions)
+            .Select(check => PrintVariables.WithCalledFormulas(report, layout, check)).ToArray();
         var printedFieldRules = calculated.Where((_, i) => !fieldChecks[i].Identifiers.Contains("whilereadingrecords") &&
             (fieldChecks[i].Variables.Count > 0 || fieldChecks[i].Identifiers.Contains("whileprintingrecords") ||
              fieldChecks[i].Identifiers.Contains("beforereadingrecords") || PrintVariables.UsesRecord(fieldChecks[i]) || mainReport && PrintVariables.UsesPage(fieldChecks[i])))
             .SelectMany(name => fieldRules[name].Select(t => t.Key)).ToHashSet();
         var possible = objectTargets.Where(t => (t.Obj is FieldObject or TextObject ||
             t.Obj is ImageObject && t.Rule.Property is "Suppress" or "Hyperlink") && (t.Rule.Property == "SuppressDuplicate" ||
-            printedFieldRules.Contains(t.Key) || childReading != null || PrintVariables.MayUsePrintState(t.Rule.Formula))).ToArray();
+            printedFieldRules.Contains(t.Key) || childReading != null || (t.Rule.Property == "Suppress" ? PrintVariables.MayUsePrintState(report, layout, t.Rule.Formula) : PrintVariables.MayUsePrintState(t.Rule.Formula)))).ToArray();
         var checks = FormulaEngine.CheckFormulas(possible.Select(t => byKey[t.Key].Formula).ToArray(), functions: layout.Functions);
         var deferred = new HashSet<string>();
         for (int i = 0; i < possible.Length; i++)
         {
-            if (possible[i].Rule.Property != "SuppressDuplicate" && !printedFieldRules.Contains(possible[i].Key) && checks[i].Variables.Count == 0 && !checks[i].References.Any(r => r.After) && !PrintVariables.UsesRecord(checks[i]) && !(mainReport && PrintVariables.UsesPage(checks[i])) &&
-                childReading?.ReadsStoredValue(checks[i], byKey[possible[i].Key].Current) != true) continue;
+            var check = possible[i].Rule.Property == "Suppress" && checks[i].References.Any(r => r.Name.StartsWith('@'))
+                ? PrintVariables.WithCalledFormulas(report, layout, checks[i]) : checks[i];
+            if (possible[i].Rule.Property != "SuppressDuplicate" && !printedFieldRules.Contains(possible[i].Key) && check.Variables.Count == 0 &&
+                !check.References.Any(r => r.After) && !PrintVariables.UsesRecord(check) && !(mainReport && PrintVariables.UsesPage(check)) &&
+                childReading?.ReadsStoredValue(check, byKey[possible[i].Key].Current) != true) continue;
             var (obj, rule, key) = possible[i];
             var script = byKey[key];
             plan.AddPrintCondition(layout, obj, new(rule.Property, script.Formula, checks[i], script.Current, report.Sections.FindIndex(section => section.Objects.Contains(obj)), obj, plan.Links.GetValueOrDefault(obj)?.Format)

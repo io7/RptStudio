@@ -1152,13 +1152,14 @@ public sealed class SharedVariablePrintTests
     private static byte[] Unplaced(byte[] bytes, string name, string source) =>
         ReportDocument.Open(bytes).SetScript(new("", name, "Crystal", "String", source));
 
-    private static async Task<string[]> PrintedTokens(byte[] bytes, int rows)
+    private static async Task<string[]> PrintedTokens(byte[] bytes, int rows, bool includeRows = false)
     {
         var result = await PrintedReport.RenderAsync(bytes, PageRows(rows));
         Assert.Empty(result.Warnings);
         using var pdf = PdfDocument.Open(result.Pdf);
         var text = string.Join("\n", pdf.GetPages().Select(p => ContentOrderTextExtractor.GetText(p)));
-        return Regex.Matches(text, @"\[(?:Up|Head|More|Also)\d+\]|(?:Write|Read)\d+").Select(m => m.Value.Trim('[', ']')).ToArray();
+        string pattern = @"\[(?:Up|Head|More|Also)\d+\]|(?:Write|Read)\d+" + (includeRows ? @"|Shop\d{3}" : "");
+        return Regex.Matches(text, pattern).Select(m => m.Value.Trim('[', ']')).ToArray();
     }
 
     // SP40 (new-native.json, every row): a called formula runs once in each section and record, also from a branch
@@ -1193,6 +1194,82 @@ public sealed class SharedVariablePrintTests
         Assert.Equal(expected.Split(' '), await PrintedTokens(bytes, 4));
     }
 
+    // These four cases were rendered by Crystal Reports for Visual Studio SP40 before and after native Save/Reopen.
+    [Theory]
+    [InlineData("LabelSuppressionCall", "Head1 Write1 Read1 Write12 Read12 Write13 Read13 Write14 Read14")]
+    [InlineData("LabelPageSuppressionCall", "Head1 Write1 Read1 Write12 Read12 Write13 Read13 Write14 Read14")]
+    [InlineData("ReportAndPageCalls", "Up10 Head11 Up21 Write11 Read11 Write22 Read22 Write23 Read23 Write24 Read24")]
+    [InlineData("TwoPaths", "Head11 Up21 Write1 Up21 Write22 Up32 Write33 Up43 Write44 Up54")]
+    public async Task FirstRecordValuesFollowTheMeasuredFieldAndSuppressEvents(string placement, string expected)
+    {
+        var bytes = Change(HiddenWriter("Crystal", "WhilePrintingRecords; " + HiddenUpdate), "", "LblName", "Crystal", "String", HeadReader);
+        if (placement is "LabelSuppressionCall" or "LabelPageSuppressionCall")
+        {
+            var doc = ReportDocument.Open(bytes);
+            var field = doc.Layout.Sections.SelectMany(section => section.Objects).Single(o => o.Name == "HeadAccount");
+            string formula = "WhilePrintingRecords; {@HiddenUpdate} = \"[Up999]\"" +
+                (placement == "LabelPageSuppressionCall" ? " And PageNumber > 0" : "");
+            bytes = doc.SetObjectFormat(new(new("", field.FormatIndex!.Value), [new("Suppress", "false", formula, "Crystal")]));
+        }
+        else
+        {
+            bytes = Change(bytes, "", "LblAccount", "Crystal", "String", "{@HiddenUpdate}");
+            if (placement == "ReportAndPageCalls") bytes = DuplicateField(bytes, "HiddenUpdate", "", "Report header", 4300, 10);
+            else
+            {
+                bytes = Unplaced(bytes, "Bridge", "WhilePrintingRecords; {@HiddenUpdate}");
+                bytes = Change(bytes, "", "BasicTierLabel", "Crystal", "String", "WhilePrintingRecords; {@Bridge}");
+            }
+        }
+        Assert.Equal(expected.Split(' '), await PrintedTokens(bytes, 4));
+    }
+
+    // SP40 gives the placed helper and its alias one value per record even when the helper moves left,
+    // above or below the writer. Recreating the writer after the helper changes which one runs first.
+    [Theory]
+    [InlineData("DetailRuleFalse", "Head11 Shop001 Write11 Read11 Shop002 Write22 Read22 Shop003 Write33 Read33 Shop004 Write44 Read44")]
+    [InlineData("DetailRuleTrue", "Head11 Write11 Read11 Shop002 Write22 Read22 Shop003 Write33 Read33 Shop004 Write44 Read44")]
+    [InlineData("PlacedAfter", "Head11 Shop001 Write1 Up11 Up11 Shop002 Write12 Up22 Up22 Shop003 Write23 Up33 Up33 Shop004 Write34 Up44 Up44")]
+    [InlineData("PlacedBefore", "Head11 Shop001 Write1 Up11 Up11 Shop002 Write12 Up22 Up22 Shop003 Write23 Up33 Up33 Shop004 Write34 Up44 Up44")]
+    [InlineData("PlacedLeft", "Head11 Shop001 Up11 Write1 Up11 Shop002 Up22 Write12 Up22 Shop003 Up33 Write23 Up33 Shop004 Up44 Write34 Up44")]
+    [InlineData("PlacedAbove", "Head11 Shop001 Write1 Up11 Up11 Shop002 Write12 Up22 Up22 Shop003 Write23 Up33 Up33 Shop004 Write34 Up44 Up44")]
+    [InlineData("PlacedBelow", "Head11 Shop001 Write1 Up11 Up11 Shop002 Write12 Up22 Up22 Shop003 Write23 Up33 Up33 Shop004 Write34 Up44 Up44")]
+    [InlineData("WriterLast", "Head11 Shop001 Write11 Up10 Up10 Shop002 Write22 Up21 Up21 Shop003 Write33 Up32 Up32 Shop004 Write44 Up43 Up43")]
+    [InlineData("HelperFirst", "Head11 Shop001 Write11 Up10 Up10 Shop002 Write22 Up21 Up21 Shop003 Write33 Up32 Up32 Shop004 Write44 Up43 Up43")]
+    public async Task APlacedOrSuppressedDetailCallUsesOneValueInItsNativeRow(string placement, string expected)
+    {
+        var bytes = Change(HiddenWriter("Crystal", "WhilePrintingRecords; " + HiddenUpdate), "", "LblName", "Crystal", "String", HeadReader);
+        if (placement.StartsWith("DetailRule", StringComparison.Ordinal))
+        {
+            var doc = ReportDocument.Open(bytes);
+            var field = doc.Layout.Sections.SelectMany(section => section.Objects).Single(o => o.Name == "DetName");
+            string formula = placement == "DetailRuleTrue" ? "{@HiddenUpdate} = \"[Up10]\"" : "{@HiddenUpdate} = \"[Up999]\"";
+            bytes = doc.SetObjectFormat(new(new("", field.FormatIndex!.Value), [new("Suppress", "false", formula, "Crystal")]));
+        }
+        else
+        {
+            bytes = Change(bytes, "", "BasicTierLabel", "Crystal", "String", "{@HiddenUpdate}");
+            var (left, top) = placement switch
+            {
+                "PlacedLeft" => (1400, 20), "PlacedAbove" => (6100, 0), "PlacedBelow" => (6100, 90),
+                "PlacedBefore" => (5650, 20), _ => (8200, 20)
+            };
+            bytes = DuplicateField(bytes, "HiddenUpdate", "", "Details", left, top);
+            if (placement is "WriterLast" or "HelperFirst") bytes = Recreate(bytes, "DetBasicHello");
+            if (placement == "HelperFirst") bytes = Recreate(bytes, "DetBasicTierLabel");
+        }
+        Assert.Equal(expected.Split(' '), await PrintedTokens(bytes, 4, includeRows: true));
+
+        static byte[] Recreate(byte[] report, string name)
+        {
+            var doc = ReportDocument.Open(report);
+            int section = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+            var field = doc.Layout.Sections[section].Objects.Single(o => o.Name == name);
+            doc = ReportDocument.Open(doc.DeleteControl(field.Id));
+            return doc.InsertControl(new("", section, "Field", name, field.Bounds) { BindingKind = "Formula", Binding = field.Binding });
+        }
+    }
+
     // Derived from the measured rules, not measured itself: a row-independent unplaced formula and a diamond of
     // calls. Each called formula runs once, callees first, and both paths show the same run.
     [Fact]
@@ -1219,6 +1296,87 @@ public sealed class SharedVariablePrintTests
         using var pdf = PdfDocument.Open(result.Pdf);
         var text = string.Join("\n", pdf.GetPages().Select(p => ContentOrderTextExtractor.GetText(p)));
         Assert.Equal("Write1 Read1 Write2 Read2 Write3 Read3".Split(' '), Regex.Matches(text, @"(?:Write|Read)\d+").Select(m => m.Value));
+    }
+
+    // Review blocker 1: a subreport field that calls an unplaced Shared writer runs it in each section and record of
+    // every linked instance. The later instances print their first record on the same page as the first instance.
+    [Fact]
+    public async Task ASubreportCallToAnUnplacedWriterRunsInEveryLinkedInstance()
+    {
+        var bytes = ReportDocument.Open(Report()).SetScript(new("/1", "SubBump", "Crystal", "String",
+            "WhilePrintingRecords; Shared NumberVar n; n := n + 10; \"[Sub\" & ToText(n,0) & \"]\""));
+        bytes = Change(bytes, "/1", "SharedAccumulate", "Crystal", "String", "WhilePrintingRecords; {@SubBump}");
+        bytes = Change(bytes, "", "SharedRead", "Crystal", "String", "WhilePrintingRecords; Shared NumberVar n; \"[Main\" & ToText(n,0) & \"]\"");
+        var input = Data();
+        var parents = input["rows"]!.AsArray();
+        parents.Insert(1, parents[0]!.DeepClone());
+        var text = await Print(bytes, input);
+        Assert.Equal(["10", "20", "30", "40", "50"], Bracketed(text, "Sub"));
+        Assert.Equal("50", Bracketed(text, "Main")[^1]);
+    }
+
+    // Review blocker 2: a caller that print preview cannot run still takes the variables of every formula it calls.
+    // The formulas that share them leave print preview with it, instead of printing values without its writes.
+    // KeptRule stays in the report, PageRule waits for the page, TwoCallees fails on its first callee.
+    [Theory]
+    [InlineData("KeptRule", "@DetName.FontSize: a format formula or drilldown caption cannot call @HiddenUpdate in print preview.")]
+    [InlineData("PageRule", "a format formula or drilldown caption cannot call @HiddenUpdate in print preview.")]
+    [InlineData("TwoCallees", "@HeadCall: @Bad: print preview cannot give Previous, Next or GroupName values")]
+    [InlineData("UnsupportedSuppress", "@BadSuppress: print preview cannot give Previous, Next or GroupName values")]
+    public async Task AnUnrunnableCallTakesTheFormulasThatShareItsWritesOutOfPrintPreview(string caller, string message)
+    {
+        var bytes = HeaderField(HiddenWriter("Crystal", HiddenUpdate), "HeadOnly", "Crystal", HeadReader, 4000);
+        if (caller == "TwoCallees")
+            bytes = HeaderField(Unplaced(bytes, "Bad", "Previous({customer.name})"), "HeadCall", "Crystal", "WhilePrintingRecords; {@Bad} & {@HiddenUpdate}", 5800);
+        else
+        {
+            if (caller == "UnsupportedSuppress")
+                bytes = Unplaced(bytes, "BadSuppress", "Shared NumberVar n; n := n + 10; Previous({customer.name})");
+            var doc = ReportDocument.Open(bytes);
+            var name = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "DetName");
+            var edit = caller == "UnsupportedSuppress"
+                ? new PropertyEdit("Suppress", Formula: "WhilePrintingRecords; {@BadSuppress} = \"Missing\"", Syntax: "Crystal")
+                : new PropertyEdit("FontSize", Formula: "WhilePrintingRecords; If {@HiddenUpdate} = \"[Up999]\"" +
+                    (caller == "PageRule" ? " And PageNumber > 0" : "") + " Then 11 Else 9", Syntax: "Crystal");
+            bytes = doc.SetObjectFormat(new(new("", name.FormatIndex!.Value), [edit]));
+        }
+        var result = await PrintedReport.RenderAsync(bytes, PageRows(4));
+        var warning = Assert.Single(result.Warnings, w => w.StartsWith("Print variables: ", StringComparison.Ordinal));
+        Assert.Contains(message, warning);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        var text = string.Join("\n", pdf.GetPages().Select(p => ContentOrderTextExtractor.GetText(p)));
+        // Before the fix the header reader and the detail fields kept their print events without the called writes.
+        Assert.DoesNotContain("[Head1]", text);
+        Assert.DoesNotContain("Write2", text);
+        Assert.DoesNotContain("Read2", text);
+    }
+
+    // Derived from SP40 HiddenFirst (hidden.json) and Implicit (called.json), not measured itself: a hidden field whose
+    // text only names an unplaced writer still runs it, so the reader to its right sees each write.
+    [Theory]
+    [InlineData(null, "Read10 Read20 Read30")]
+    [InlineData("{customer.name} = \"Shop001\"", "Read10 Up20 Read20 Up30 Read30")]
+    public async Task AHiddenFieldThatOnlyNamesAnUnplacedWriterStillRunsIt(string? hideWhen, string expected)
+    {
+        var bytes = Change(HiddenWriter("Crystal", HiddenUpdate), "", "BasicHello", "Crystal", "String", "{@HiddenUpdate}");
+        var doc = ReportDocument.Open(bytes);
+        var target = new FormatTarget("", doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "DetBasicHello").FormatIndex!.Value);
+        bytes = hideWhen == null
+            ? doc.SetObjectFormat(new(target, [new("Suppress", "true")]))
+            : doc.SetObjectFormat(new(target, [new("Suppress", "false", hideWhen, "Crystal")]));
+        Assert.Equal(expected.Split(' '), await PrintedTokens(bytes, 3));
+    }
+
+    // Derived, not measured: an EvaluateAfter target keeps its print position before the first detail. A header field
+    // there that writes through a called formula also keeps the pure reader to its left before it, in header order.
+    [Fact]
+    public async Task AnEvaluateAfterTargetThatCallsAWriterKeepsThePageHeaderInOrder()
+    {
+        var bytes = HeaderField(HiddenWriter("Crystal", HiddenUpdate), "HeadOnly", "Crystal", HeadReader, 4000);
+        bytes = HeaderField(bytes, "HeadCall", "Crystal", "WhilePrintingRecords; {@HiddenUpdate}", 5800);
+        bytes = Change(bytes, "", "BasicTierLabel", "Crystal", "String",
+            "WhilePrintingRecords; EvaluateAfter({@HeadCall}); Shared NumberVar n; \"Read\" & ToText(n,0)");
+        Assert.Equal("Head0 Up10 Write11 Read11 Write12 Read12 Write13 Read13".Split(' '), await PrintedTokens(bytes, 3));
     }
 
     [Fact]
@@ -1271,6 +1429,34 @@ public sealed class SharedVariablePrintTests
         Assert.Contains("Shop029", pages[0]);
         Assert.DoesNotContain("Write29", pages[0]);
         Assert.Contains("Write29", pages[1]);
+    }
+
+    // Review blocker 3 (details.json BothSecond, page 1): Details a prints on the first record even when a field in it
+    // is hidden there, so the page header shows the value from before Details b's writer. Each case hides every
+    // database field of Details a on the first record except the first or the last one.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AHiddenFieldInTheFirstDetailsSectionStillEndsThePageHeaderBoundary(bool keepFirst)
+    {
+        var report = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "HeaderDetailSections.rpt"));
+        var detailsA = ReportDocument.Open(report).Layout.Sections.First(s => s.Name == "Details").Objects
+            .Where(o => o.FormatIndex != null && o.Binding is { Length: > 0 } binding && !binding.StartsWith('@')).ToArray();
+        Assert.True(detailsA.Length >= 2, "Details a needs a hidden and a visible database field.");
+        string name = detailsA.FirstOrDefault(o => o.Binding!.EndsWith(".name", StringComparison.OrdinalIgnoreCase))?.Binding ?? "customer.name";
+        string visible = keepFirst ? detailsA[0].Name : detailsA[^1].Name;
+        foreach (var field in detailsA.Where(o => o.Name != visible))
+        {
+            var doc = ReportDocument.Open(report);
+            var target = doc.Layout.Sections.First(s => s.Name == "Details").Objects.Single(o => o.Name == field.Name);
+            report = doc.SetObjectFormat(new(new("", target.FormatIndex!.Value), [new("Suppress", "false", $"{{{name}}} = \"Shop001\"", "Crystal")]));
+        }
+        var result = await PrintedReport.RenderAsync(report, PageRows(4));
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        var text = ContentOrderTextExtractor.GetText(pdf.GetPage(1));
+        Assert.Equal("Head0", Regex.Match(text, @"Head\d+").Value);
+        Assert.Contains("Write1", text);
     }
 
     [Fact]
