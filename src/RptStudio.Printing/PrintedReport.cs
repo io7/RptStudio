@@ -11,6 +11,7 @@ namespace RptStudio.Printing;
 
 public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
 {
+    public IReadOnlyList<SubreportLink> Links { get; init; } = [];
     public string TableGuide { get; init; } = "";
     public IReadOnlyList<RangePrompt> Ranges { get; init; } = [];
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
@@ -34,7 +35,7 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
     public const int MaxPdfSize = 32 * 1024 * 1024;
 
     public static async Task<PrintedReport> RenderAsync(byte[] template, JsonElement data, JsonElement rangeEdits = default, string? sqlitePath = null,
-        bool useSavedRows = false)
+        bool useSavedRows = false, bool applySavedSelection = false)
     {
         using var input = new MemoryStream(template, writable: false);
         var parsed = RptParser.Parse(input);
@@ -44,7 +45,7 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         if (layout.HasOlapGrid)
             throw new InvalidDataException("This report contains an OLAP grid. Printing its cube values is not yet supported.");
         if (useSavedRows && sqlitePath != null) throw new ArgumentException("Choose one preview data source.");
-        var scripts = PrintScripts.Configure(parsed.Report, layout, useSavedRows);
+        var scripts = PrintScripts.Configure(parsed.Report, layout, useSavedRows || applySavedSelection);
         var pictures = DatabasePictures.Sources(parsed.Report, layout);
         SavedSubreportCounts? childCounts = null;
         using var refreshed = useSavedRows ? SavedPreviewData.Read(template, parsed.Report, layout, data, out childCounts)
@@ -53,17 +54,20 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         NativeShapeModel.ApplyForPrint(parsed, template);
         bool hasFormatRules = PrintConditionalFormats.HasRules(layout);
         bool calculate = scripts.Count != 0 || PrintRecordFormulas.HasFormulas(parsed.Report);
-        var originals = calculate || hasFormatRules ? new Dictionary<DataRow, JsonElement>() : null;
+        bool hasReadTime = layout.Formulas.Values.Any(f => f.Text.Contains("whilereadingrecords", StringComparison.OrdinalIgnoreCase));
+        var originals = calculate || hasFormatRules || hasReadTime ? new Dictionary<DataRow, JsonElement>() : null;
         var overrides = PrintData.Read(data, parsed.Report, originals, pictures);
         string guide = PrintData.Describe(parsed.Report);
         var reportDate = RecordFormulas.ReportDate(data);
         if (PlacedFieldBindings.HasSharedColumns(parsed.Report)) PlacedFieldBindings.Apply(parsed.Report, layout);
-        if (calculate) PrintRecordFormulas.Apply(parsed.Report, layout, overrides, originals!, reportDate, scripts);
         var stored = SavedParameterRanges.Read(template, parsed.Report);
         var ranges = PrintParameters.Apply(parsed.Report, overrides, stored, data, rangeEdits);
+        var reading = hasReadTime ? ReadTimeFormulas.Apply(parsed.Report, ref layout, overrides, originals!, reportDate, stored.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase)) : null;
+        if (calculate) PrintRecordFormulas.Apply(parsed.Report, layout, overrides, originals!, reportDate, scripts);
         if (pictures.Values.Any(fields => fields.Count > 0)) DatabasePictures.Apply(parsed.Report, layout, overrides);
         var formatPlan = hasFormatRules ? PrintConditionalFormats.Apply(parsed.Report, layout, overrides, originals, reportDate) : null;
-        var result = await ModelPrinter.RenderAsync(parsed.Report, overrides, stored.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase), formatPlan, reportDate, layout);
+        PrintLineLimits.Mark(parsed.Report, ref formatPlan);
+        var result = await ModelPrinter.RenderAsync(parsed.Report, overrides, stored.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase), formatPlan, reportDate, layout, reading);
         return result with { TableGuide = guide, Ranges = ranges, RefreshedData = refreshed?.RootElement.GetRawText(),
             SavedRowCount = useSavedRows ? data.GetProperty("rows").GetArrayLength() : null, SavedSubreports = childCounts };
     }

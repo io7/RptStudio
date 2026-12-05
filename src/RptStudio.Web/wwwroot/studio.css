@@ -165,6 +165,15 @@ dialog th, dialog td { border: 1px solid #bbc6d6; padding: .3rem .65rem; }
   max-height: calc(100dvh - 24px); font: 14px/1.45 var(--vscode-font-family, "Segoe UI", system-ui, sans-serif);
 }
 .format-dialog[open] { display: flex; flex-direction: column; }
+.format-body, .format-page-host, .format-content { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.format-dialog.section-expert { width: min(48rem, 94vw); }
+.section-expert .format-body { flex-direction: row; }
+.section-expert .section-picker { align-self: stretch; margin: 0 0 0 16px; flex: 0 1 12rem; min-width: 6rem; }
+.format-page-host { flex: 1; }
+@media (max-width: 560px) {
+  .section-expert .format-body { flex-direction: column; }
+  .section-expert .section-picker { margin: 0 12px 6px; flex: none; height: 4.5rem; }
+}
 .format-dialog::backdrop { background: rgb(12 18 28 / 46%); }
 .format-dialog > header { display: flex; align-items: baseline; gap: 14px; padding: 17px 20px 12px; }
 .format-dialog h2 { margin: 0; font-size: 1.35rem; color: inherit; }
@@ -206,6 +215,7 @@ dialog th, dialog td { border: 1px solid #bbc6d6; padding: .3rem .65rem; }
 .formula-body .format-hint { margin: 10px 0 6px; }
 .formula-body textarea { font-family: var(--vscode-editor-font-family, Consolas, monospace); }
 .web-properties-menu { position: fixed; z-index: 10; padding: 3px; background: white; border: 1px solid var(--border); }
+.web-properties-menu button { display: block; width: 100%; text-align: start; }
 @media (max-width: 460px) {
   .format-tabs { flex-wrap: wrap; padding-inline: 9px; }
   .format-panels { padding-inline: 12px; }
