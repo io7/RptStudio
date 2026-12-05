@@ -29,6 +29,11 @@ internal sealed class PrintVariables
         internal bool RepeatedValue { get; init; }
         internal bool Suppressed { get; init; }
         internal PrintConditionalFormats.PrintCondition? DuplicateRule { get; init; }
+        // A pure main-report page header reader that SAP evaluates after the page's first detail record.
+        internal bool HeaderReader { get; set; }
+        internal bool DetailRecord { get; init; }
+        // Earlier report-header placements contribute to the value shown in the page header.
+        internal bool PassedByHeader { get; init; }
     }
     private sealed record Occurrence(PageItem Item, int Placement, int Instance, int Page, int Row, int RecordCount, Dictionary<string, object?> Values);
 
@@ -218,6 +223,9 @@ internal sealed class PrintVariables
         }
     }
 
+    private static bool Pure(Formula formula) => !formula.Check.Variables.Any(v => v.Assigned) &&
+        !formula.Check.Calls.Any(formula.Scope.Layout.Functions.ContainsKey) && !BeforeRecords(formula);
+
     private static bool Sizing(Formula formula) => formula.Condition?.Property is "CanGrow" or "KeepTogether" or "FontSize";
 
     // SAP reevaluates a page-sensitive sizing rule even partway through a field. Our print
@@ -316,6 +324,30 @@ internal sealed class PrintVariables
             }
         }
 
+        int PlacedSection(Formula formula) => formula.Condition?.Section ?? formula.Tab?.Section ??
+            formula.Scope.Definition.Sections.FindIndex(section => section.Objects.Any(obj =>
+                string.Equals(ValueSource(obj), "@" + formula.Name.TrimStart('@'), StringComparison.OrdinalIgnoreCase)));
+
+        var detailTable = doc.Descendants(ns + "Table").FirstOrDefault(t => (string?)t.Attribute("Name") == "Table1");
+        var detailRows = detailTable?.Element(ns + "Details");
+        var tableHeader = detailTable?.Element(ns + "Header");
+        bool InPageHeader(XElement cell) => cell.Ancestors(ns + "PageHeader").Any() ||
+            tableHeader != null && cell.Ancestors(ns + "Header").Contains(tableHeader);
+
+        var headerReaders = new HashSet<XElement>();
+        // On an ungrouped page SAP finishes its first detail record before displaying read-only
+        // header values. A group opening has a separate evaluation boundary, even when it is empty.
+        if (detailRows != null && formulas.FirstOrDefault()?.Scope is { Stem: "Report", Definition.Groups.Count: 0 })
+        {
+            // The converter can place the Crystal page header in the data table's repeating header.
+            var headerCells = targets.Where(t => InPageHeader(t.Key)).ToArray();
+            if (headerCells.All(t => t.Value.All(Pure)))
+                foreach (var (cell, sources) in headerCells)
+                    if (sources is [{ Condition: null, Tab: null } reader] && reader.Check.Error == null &&
+                        reader.Check.Variables.Count > 0 && reader.Dependencies.Length == 0 && !UsesRecord(reader.Check) &&
+                        !NeedsBoundSelection(reader) && !reader.Check.References.Any(r => r.Name.StartsWith('@') || r.Summary != null))
+                        headerReaders.Add(cell);
+        }
         foreach (var (cell, sources) in targets)
         {
             var bindings = new Dictionary<string, Input>(StringComparer.OrdinalIgnoreCase);
@@ -388,9 +420,9 @@ internal sealed class PrintVariables
             bool childInstance = first.Scope.Stem != "Report" && (duplicate != null || readingScopes.ContainsKey(scope) || orderedScope || early.Length > 0 || ordered.Any(f => f.Check.Variables.Any(v => v.Scope == 1)));
             bool repeatedValue = repeatedCells.TryGetValue((string?)cell.Attribute("Name") ?? "", out var repeatedField) &&
                 first.Condition == null && first.Tab == null && repeatedField.Name.Equals(first.Name, StringComparison.OrdinalIgnoreCase);
-            int section = repeatedValue ? repeatedField!.Section : orderedScope ? first.Condition?.Section ?? first.Tab?.Section ??
-                first.Scope.Definition.Sections.FindIndex(s => s.Objects.Any(obj =>
-                    string.Equals(ValueSource(obj), "@" + first.Name.TrimStart('@'), StringComparison.OrdinalIgnoreCase))) : -1;
+            int band = repeatedValue ? repeatedField!.Section : PlacedSection(first);
+            int section = repeatedValue || orderedScope ? band : -1;
+            bool detailRecord = headerReaders.Count > 0 && cell.Ancestors(ns + "Details").Contains(detailRows);
             var after = ordered.SelectMany(f => f.Dependencies.Where(name => f.Condition == null || first.Condition != null ||
                 !name.Equals(first.Name, StringComparison.OrdinalIgnoreCase))).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             bool needsRecord = ids.Any(i => scripts[i].NeedsRecord);
@@ -399,7 +431,10 @@ internal sealed class PrintVariables
                 AfterDetailValues = ordered.All(sizingReaders.Contains),
                 DuplicateRule = duplicate,
                 RepeatedValue = repeatedValue,
-                Suppressed = repeatedField?.Suppressed == true
+                Suppressed = repeatedField?.Suppressed == true,
+                HeaderReader = headerReaders.Contains(cell),
+                DetailRecord = detailRecord,
+                PassedByHeader = ordered.All(Pure) || first.Scope.Definition.Sections.ElementAtOrDefault(band)?.Type == SectionType.ReportHeader
             });
             cell.Add(new XElement(ns + "ToolTip", Tag(false)));
             // The empty pass prints once. A formula that requires a database field has no data to display.
@@ -416,7 +451,7 @@ internal sealed class PrintVariables
                     string sentinel = RdlConverter.RowSentinelDataSetName;
                     expression += $" & CStr(First(Fields!{sentinel}.Value, \"{sentinel}\")) & \"|\"";
                 }
-                if (orderedScope || needsRecord)
+                if (orderedScope || needsRecord || detailRecord)
                 {
                     // A standalone RDL page band has no current dataset row. Its pure print
                     // events run in page order and need no row number for ordering detail values.
@@ -484,6 +519,9 @@ internal sealed class PrintVariables
             placement.Prerequisites = placement.After.Select(name =>
                 values[(scope, name.ToUpperInvariant())].ToArray() is { Length: > 0 } matches ? matches :
                 throw new NotSupportedException($"EvaluateAfter needs a printed placement of @{name} in this report.")).ToArray();
+            // An explicit EvaluateAfter target keeps its original print position.
+            foreach (int target in placement.Prerequisites.SelectMany(alternatives => alternatives))
+                placements[target].HeaderReader = false;
         }
         foreach (var group in placements.Where(p => scripts[p.Scripts[0]].BeforeRecords).GroupBy(p => scripts[p.Scripts[0]].Scope))
         {
@@ -585,7 +623,7 @@ internal sealed class PrintVariables
                     var values = new Dictionary<string, object?>();
                     var site = placements[id];
                     int instance = site.ChildInstance ? ReadNumber(ref tag, "subreport instance", 1) : 0;
-                    int row = site.Ordered || site.NeedsRecord ? ReadNumber(ref tag, "record number", 0) : 0;
+                    int row = site.Ordered || site.NeedsRecord || site.DetailRecord ? ReadNumber(ref tag, "record number", 0) : 0;
                     int recordCount = site.NeedsRecord ? ReadNumber(ref tag, "record count", 0) : 0;
                     foreach (var input in site.Inputs)
                     {
@@ -785,8 +823,40 @@ internal sealed class PrintVariables
         return result;
     }
 
+    private IEnumerable<Occurrence> HeaderAfterFirstRecord(List<Occurrence> printed)
+    {
+        foreach (var physicalPage in printed.GroupBy(o => o.Page))
+        {
+            var page = physicalPage.ToList();
+            int firstDetail = page.FindIndex(IsDetail);
+            if (firstDetail >= 0)
+            {
+                int row = page[firstDetail].Row;
+                int lastDetail = page.FindLastIndex(o => IsDetail(o) && o.Row == row);
+                int firstHeader = page.FindIndex(0, firstDetail, IsHeader);
+                if (firstHeader >= 0)
+                {
+                    var span = page.GetRange(firstHeader, lastDetail - firstHeader + 1);
+                    // A child can write a Shared variable between two placements in the parent.
+                    if (span.All(o => IsMain(o) && (placements[o.Placement].PassedByHeader || IsDetail(o) && o.Row == row)))
+                    {
+                        int index = firstHeader;
+                        foreach (var item in span.Where(o => !IsHeader(o))) page[index++] = item;
+                        foreach (var item in span.Where(IsHeader)) page[index++] = item;
+                    }
+                }
+            }
+            foreach (var item in page) yield return item;
+        }
+
+        bool IsMain(Occurrence o) => o.Instance == 0 && scripts[placements[o.Placement].Scripts[0]].Scope == mainScope;
+        bool IsDetail(Occurrence o) => IsMain(o) && placements[o.Placement].DetailRecord;
+        bool IsHeader(Occurrence o) => IsMain(o) && placements[o.Placement].HeaderReader;
+    }
+
     private IEnumerable<Occurrence> EvaluationOrder(List<Occurrence> printed)
     {
+        if (placements.Any(p => p.HeaderReader)) printed = HeaderAfterFirstRecord(printed).ToList();
         if (placements.Any(p => p.AfterDetailValues)) printed = AfterRecordValues(printed);
         if (!placements.Any(p => p.Prerequisites.Length > 0)) return printed;
         var byRow = printed.Select((o, index) => (o, index)).Where(x => placements[x.o.Placement].Ordered)

@@ -1064,6 +1064,72 @@ public sealed class SharedVariablePrintTests
         Assert.Contains("Sheet[xx]", ContentOrderTextExtractor.GetText(pdf.GetPage(2)));
     }
 
+    private static byte[] HeaderField(byte[] bytes, string name, string syntax, string source, int left)
+    {
+        var doc = ReportDocument.Open(ReportDocument.Open(bytes).SetScript(new("", name, syntax, "String", source)));
+        int header = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Page header");
+        return doc.InsertControl(new("", header, "Field", name + "Field", new(left, 10, 1600, 200))
+            { BindingKind = "Formula", Binding = "@" + name });
+    }
+
+    private static string[] Bracketed(string text, string label) =>
+        Regex.Matches(text, @"\[" + label + @"([^\]]*)\]").Select(m => Regex.Replace(m.Groups[1].Value, @"[^\dP]", "")).ToArray();
+
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(true, 11)]
+    public async Task ReadOnlyPageHeaderShowsTheValueAfterTheFirstDetailRecordOfEachPage(bool secondWriter, int step)
+    {
+        var bytes = CounterFields(false);
+        if (secondWriter)
+            bytes = Change(bytes, "", "BasicTierLabel", "Crystal", "String", "WhilePrintingRecords; Shared NumberVar n; n := n + 10; \"Up\" & ToText(n,0)");
+        bytes = HeaderField(bytes, "HeadOnly", "Crystal", "WhilePrintingRecords; Shared NumberVar n; \"[Head\" & ToText(n,0) & \"]\"", 4000);
+        bytes = HeaderField(bytes, "HeadPage", "Basic",
+            "WhilePrintingRecords\nShared n As Number\nFormula = \"[Mark\" & ToText(n,0) & \"P\" & ToText(PageNumber,0) & \"]\"", 5800);
+        var result = await PrintedReport.RenderAsync(bytes, PageRows(240));
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        Assert.True(pdf.NumberOfPages >= 3, $"Expected at least three pages, got {pdf.NumberOfPages}.");
+        var pages = pdf.GetPages().Select(p => ContentOrderTextExtractor.GetText(p)).ToArray();
+        for (int p = 0; p < pages.Length; p++)
+        {
+            int first = int.Parse(Regex.Match(pages[p], @"Shop(\d{3})").Groups[1].Value);
+            Assert.Equal([(first * step).ToString()], Bracketed(pages[p], "Head"));
+            Assert.Equal([$"{first * step}P{p + 1}"], Bracketed(pages[p], "Mark"));
+        }
+        Assert.Equal(1, int.Parse(Regex.Match(pages[0], @"Shop(\d{3})").Groups[1].Value));
+        if (!secondWriter)
+            Assert.Equal(Enumerable.Range(1, 240).Select(n => $"Write{n}"), Regex.Matches(string.Join("\n", pages), @"Write\d+").Select(m => m.Value));
+    }
+
+    [Theory]
+    [InlineData(true, "0")]
+    [InlineData(false, "10")]
+    public async Task APageHeaderWriterKeepsItsHeaderReaderInPrintOrder(bool readerFirst, string head)
+    {
+        var bytes = HeaderField(CounterFields(false), "HeadUp", "Crystal",
+            "WhilePrintingRecords; Shared NumberVar n; n := n + 10; \"[Up\" & ToText(n,0) & \"]\"", readerFirst ? 5800 : 4000);
+        bytes = HeaderField(bytes, "HeadOnly", "Crystal", "WhilePrintingRecords; Shared NumberVar n; \"[Head\" & ToText(n,0) & \"]\"", readerFirst ? 4000 : 5800);
+        var text = await Print(bytes, new JsonObject { ["rows"] = Data()["rows"]!.DeepClone() });
+        Assert.Equal(["10"], Bracketed(text, "Up"));
+        Assert.Equal([head], Bracketed(text, "Head"));
+        Assert.Equal("Write11", Regex.Match(text, @"Write\d+").Value);
+    }
+
+    [Fact]
+    public async Task AnOpeningGroupHeaderKeepsTheValueBeforeTheFirstDetail()
+    {
+        var bytes = HeaderField(CounterFields(false), "OpeningValue", "Crystal",
+            "WhilePrintingRecords; Shared NumberVar n; \"[Head\" & ToText(n,0) & \"]\"", 4000);
+        var grouped = ReportDocument.Open(bytes).InsertGroup(new("", "customer.tier", "Ascending"));
+        var result = await PrintedReport.RenderAsync(grouped, PageRows(4));
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        var text = ContentOrderTextExtractor.GetText(pdf.GetPage(1));
+        Assert.Equal(["0"], Bracketed(text, "Head"));
+        Assert.Contains("Write1", text);
+    }
+
     [Fact]
     public async Task PageOnlySuppressFormulaRunsAfterPaginationWithoutAPlacedVariable()
     {
