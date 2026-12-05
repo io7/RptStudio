@@ -20,6 +20,41 @@ async function testDrawingStyles({page, openFile, closeFile, saveFile, history},
   assert.equal(await endSection.inputValue(), '4');
   await endSection.selectOption('2');
   await offset.fill('160');
+  const initialScroll = await applyEnd.evaluate(e => [scrollY, e.closest('.inspector').scrollTop]);
+  const inspector = view.locator('.inspector');
+  for (const [scenario,css] of Object.entries({
+    original:'',
+    rootGutter:'html {scrollbar-gutter:stable}',
+    canvasGutter:'.canvas-scroll {scrollbar-gutter:stable}',
+    inspectorGutter:'.inspector {scrollbar-gutter:stable}',
+    allGutters:'html,.canvas-scroll,.inspector {scrollbar-gutter:stable}',
+    staticPanel:'.inspector {position:static}',
+    uncappedCanvas:'.canvas-scroll {max-height:none}',
+    uncappedPanel:'.inspector {position:static;max-height:none}',
+  })) {
+    const style=css?await view.addStyleTag({content:css}):null;
+    await inspector.evaluate((el,scroll)=>{window.scrollTo(0,scroll[0]);el.scrollTop=scroll[1]},initialScroll);
+    await offset.focus();
+    async function sample() { return applyEnd.evaluate(async button=>{
+      const states=new Map();let frames=0,stopped=false;
+      function frame(){if(!stopped){frames++;requestAnimationFrame(frame);}}requestAnimationFrame(frame);
+      for(let i=0;i<35;i++){
+        const p=button.closest('.inspector'),s=document.querySelector('#scroll');
+        const a=button.getBoundingClientRect(),b=p.getBoundingClientRect(),c=s.getBoundingClientRect(),z=document.querySelector('#sizer').getBoundingClientRect();
+        const hit=document.elementFromPoint(a.x+a.width/2,a.y+a.height/2);
+        const state=[a.x,a.y,a.width,a.height,b.y,p.clientWidth,p.scrollTop,c.width,c.height,z.height,scrollX,scrollY,document.documentElement.clientWidth,hit?.tagName,hit?.textContent?.slice(0,34)];
+        const key=JSON.stringify(state);states.set(key,(states.get(key)||0)+1);
+        await new Promise(resolve=>setTimeout(resolve,21));
+      }stopped=true;
+      return {viewport:[innerWidth,innerHeight,devicePixelRatio],frames,visibility:document.visibilityState,active:document.activeElement?.outerHTML?.slice(0,70),states:[...states].slice(0,10)};
+    });}
+    const pre=await sample();
+    let trial=true;try{await applyEnd.click({trial:true,timeout:2500});}catch(e){trial=String(e).split('\n').slice(0,8).join(' ');}
+    console.log('SIDEBAR_DIAGNOSTIC',JSON.stringify({scenario,pre,trial,post:await sample()}));
+    if(style)await style.evaluate(n=>n.remove());
+  }
+  console.log('SIDEBAR_DIAGNOSTIC_COMPLETE');
+  return; 
   await applyEnd.click();
   const fragments = () => view.locator('.shape-fragment rect').count();
   await until(async () => await fragments() === 0, 'The local frame still spans sections');

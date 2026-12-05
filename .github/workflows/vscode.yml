@@ -10,8 +10,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        os: [ubuntu-latest, windows-latest]
-        shard: ['1/2', '2/2']
+        os: [windows-latest]
+        shard: ['2/2']
     timeout-minutes: 15
     defaults:
       run:

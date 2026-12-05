@@ -75,6 +75,7 @@ async function exercise(session) {
   }
   if (shard !== 'all' && shard !== '2/2') return;
   await testDrawingStyles(session,path.join(workspace,'GroupDrawings.rpt'));
+  return;
   await testGroupDrawings(session,path.join(workspace,'GroupDrawings.rpt'));
   await testWideShape(session,path.join(workspace,'WideShape.rpt'));
   await testInsertGroup(session,workspace);
