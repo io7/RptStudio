@@ -27,13 +27,14 @@ internal static class PrintConditionalFormats
     private static string FontPoints(ObjectFormat font, double points) =>
         FontEmPoints(font.FontName, points, font.Bold, font.Italic).ToString("0.###", CultureInfo.InvariantCulture) + "pt";
 
-    internal sealed record PrintCondition(string Property, ReportFormula Source, FormulaEngine.Check Check, string? Field, int Section, ObjectFormat Format);
+    internal sealed record PrintCondition(string Property, ReportFormula Source, FormulaEngine.Check Check, string? Field, int Section, ReportObject Object);
     internal sealed record ConditionalCell(string Name, string? OriginalValue, IReadOnlyList<PrintCondition> Rules, string Element = "Textbox");
 
     internal sealed class Plan
     {
         internal sealed record FormatTarget(string? Foreground, Dictionary<string, string> Columns)
         {
+            internal ReportObject? GrowingFont { get; init; }
             internal int MaxLines { get; set; }
             internal List<PrintCondition> Conditions { get; } = [];
         }
@@ -144,9 +145,16 @@ internal static class PrintConditionalFormats
                                 value.Value = $"=IIF(IsNothing(Fields!{column}.Value), {fallback}, Fields!{column}.Value)";
                             }
                         }
+                        else if (key == "FontSize" && target.GrowingFont != null) continue;
                         else if (key == "BorderColor") SetChild("BorderColor", "Default", expr);
                         else if (key.EndsWith("Line", StringComparison.Ordinal)) SetChild("BorderStyle", key[..^4], expr);
                         else SetStyleElement(style, ns, key, expr);
+                    }
+                    if (target.GrowingFont is { } growing && !target.Conditions.Any(c => c.Property == "FontSize" && c.Check.RecordLayout?.Numbers != null))
+                    {
+                        string points = target.Columns.TryGetValue("FontSize", out var size)
+                            ? $"Fields!{size}.Value" : (growing.Format.FontSize ?? 10).ToString("R", CultureInfo.InvariantCulture);
+                        PrintFontSize.Apply(style, growing, points);
                     }
                     if (target.MaxLines > 0 && style.Parent is { Name.LocalName: "Textbox" } textbox && (string?)textbox.Attribute("Name") is { } limitedName)
                     {
@@ -166,14 +174,14 @@ internal static class PrintConditionalFormats
             return changed ? doc.ToString(SaveOptions.DisableFormatting) : rdl;
         }
 
-        internal static void ApplyRecordFormat(XElement box, PrintCondition rule, string condition, bool usesPrinter)
+        internal static void ApplyRecordFormat(XElement box, PrintCondition rule, string condition)
         {
             if (rule.Property == "Suppress") { SuppressTextbox(box, condition); return; }
             var points = rule.Check.RecordLayout!.Numbers!;
             XNamespace ns = box.Name.Namespace;
             var style = box.Element(ns + "Style");
             if (style == null) { style = new XElement(ns + "Style"); box.Add(style); }
-            PrintFontSize.Apply(style, rule.Format, condition, points, usesPrinter);
+            PrintFontSize.Apply(style, rule.Object, FormattableString.Invariant($"IIf({condition}, {points[0]:R}, {points[1]:R})"));
         }
 
         private static void SuppressTextbox(XElement box, string condition)
@@ -270,7 +278,7 @@ internal static class PrintConditionalFormats
             if (checks[i].Variables.Count == 0 && !checks[i].References.Any(r => r.After) && !PrintVariables.UsesRecord(checks[i]) && !(mainReport && PrintVariables.UsesPage(checks[i]))) continue;
             var (obj, rule, key) = possible[i];
             var script = byKey[key];
-            plan.AddPrintCondition(layout, obj, new(rule.Property, script.Formula, checks[i], script.Current, report.Sections.FindIndex(section => section.Objects.Contains(obj)), obj.Format));
+            plan.AddPrintCondition(layout, obj, new(rule.Property, script.Formula, checks[i], script.Current, report.Sections.FindIndex(section => section.Objects.Contains(obj)), obj));
             deferred.Add(key);
         }
         rules.RemoveAll(r => deferred.Contains(r.Id));
@@ -328,7 +336,7 @@ internal static class PrintConditionalFormats
             reserve(rowCount);
             string name;
             do { name = "RptStudioFormatValue" + (++next).ToString(CultureInfo.InvariantCulture); } while (!used.Add(name));
-            Type dataType = type == "Boolean" ? typeof(bool) : typeof(string);
+            Type dataType = type switch { "Boolean" => typeof(bool), "Double" => typeof(double), _ => typeof(string) };
             foreach (var table in tables)
                 table.Columns.Add(new DataColumn(name, dataType) { DefaultValue = defaultValue });
             report.Fields.Add(new DatabaseField { Name = name, ColumnName = name, DataType = type });
@@ -343,6 +351,8 @@ internal static class PrintConditionalFormats
                 objectColumns.Add((obj, rule, key, AddColumn("String", obj.Format.ForeColor ?? "#000000"), null));
             else if (rule.Property == "BackColor")
                 objectColumns.Add((obj, rule, key, AddColumn("String", obj.Format.BackColor ?? "Transparent"), null));
+            else if (rule.Property == "FontSize" && obj.Format.CanGrow)
+                objectColumns.Add((obj, rule, key, AddColumn("Double", obj.Format.FontSize ?? 10), null));
             else if (rule.Property == "FontStyle")
                 objectColumns.Add((obj, rule, key,
                     AddColumn("String", obj.Format.Bold ? "Bold" : "Normal"),
@@ -445,6 +455,7 @@ internal static class PrintConditionalFormats
                             resolved.Add(key);
                             row[primary] = rule.Property switch
                             {
+                                "FontSize" when obj.Format.CanGrow => double.Parse(value, CultureInfo.InvariantCulture),
                                 "FontSize" => FontPoints(obj.Format, double.Parse(value, CultureInfo.InvariantCulture)),
                                 "Underline" => value == "true" ? "Underline" : "None",
                                 "Strikeout" => value == "true" ? "LineThrough" : "None",
@@ -526,7 +537,8 @@ internal static class PrintConditionalFormats
             }
             if (columns.Count == 0) continue;
             string token = plan.NextToken();
-            plan.StyleTokens[token] = new(obj.Format.ForeColor, columns);
+            plan.StyleTokens[token] = new(obj.Format.ForeColor, columns)
+                { GrowingFont = obj.Format.CanGrow && columns.Keys.Any(key => key is "FontSize" or "FontFamily" or "FontStyle") ? obj : null };
             obj.Format = obj.Format with { ForeColor = token };
         }
 

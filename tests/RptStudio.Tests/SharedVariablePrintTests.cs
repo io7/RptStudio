@@ -385,6 +385,9 @@ public sealed class SharedVariablePrintTests
 
     [Theory]
     [InlineData("Crystal", "If PreviousIsNull({customer.credit_limit}) Then 24 Else 8")]
+    [InlineData("Crystal", "If {customer.credit_limit} < 25 Then 24 Else 8")]
+    [InlineData("Basic", "Formula = IIf({customer.credit_limit} = 20, 24, 8)")]
+    [InlineData("Basic", "Dim credit As Number\ncredit = {customer.credit_limit}\nFormula = 56 - credit * 1.6")]
     [InlineData("Basic", "Formula = IIf(OnFirstRecord And Not OnLastRecord, 24, 8)")]
     [InlineData("Basic", "WhilePrintingRecords\nIf RecordNumber = 1 Then\nFormula = 24\nElse\nFormula = 8\nEnd If")]
     public async Task AConditionalFontSizeMeasuresAGrowingFieldBeforeTheFollowingRecord(string syntax, string condition)
@@ -416,6 +419,43 @@ public sealed class SharedVariablePrintTests
             var baseline = words.Where(w => w.BoundingBox.Left > 150 && Math.Abs(w.BoundingBox.Bottom - last.BoundingBox.Bottom) < 18)
                 .Max(w => w.BoundingBox.Bottom);
             return (first.Letters[0].PointSize, last.Letters[0].PointSize, baseline);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, "1")]
+    [InlineData(true, "1")]
+    [InlineData(true, "2")]
+    [InlineData(true, "3")]
+    [InlineData(true, "4")]
+    public async Task ConditionalTypefaceAndSizeShareTheSameGrowingRowMetrics(bool chooseSize, string alignment)
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
+        var target = new FormatTarget("", doc.Layout.Sections.Single(s => s.Name == "Details").Objects.Single(o => o.Name == "DetName").FormatIndex!.Value);
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(target, [new("CanGrow", "true"), new("Width", "2050"), new("FontSize", "18"), new("Alignment", alignment)])));
+        List<PropertyEdit> rules = [
+            new("FontName", Formula: "If {customer.credit_limit} > 0 Then \"Courier New\" Else \"Arial\""),
+            new("FontStyle", Formula: "Formula = IIf({customer.credit_limit} > 0, crBoldItalic, crRegular)", Syntax: "Basic")
+        ];
+        if (chooseSize) rules.Add(new("FontSize", Formula: "{customer.credit_limit}"));
+        var staticReport = doc.SetObjectFormat(new(target, [new("FontName", "Courier New"), new("FontSize", chooseSize ? "24" : "18"),
+            new("FontStyle", "3")]));
+        var conditionalReport = doc.SetObjectFormat(new(target, rules));
+        var data = new JsonObject { ["rows"] = new JsonArray(new JsonObject { ["name"] = "Tallrow\r\nSecond\r\nThird\r\nAsh Bee Cat", ["credit_limit"] = 24 },
+            new JsonObject { ["name"] = "Tailrow", ["credit_limit"] = 24 }) };
+        var output = await Task.WhenAll(new[] { staticReport, conditionalReport }.Select(bytes =>
+            PrintedReport.RenderAsync(bytes, JsonSerializer.SerializeToElement(data))));
+        Assert.All(output, report => Assert.Empty(report.Warnings));
+        using var reference = PdfDocument.Open(output[0].Pdf);
+        using var actual = PdfDocument.Open(output[1].Pdf);
+        foreach (string text in new[] { "Tallrow", "Second", "Third", "Ash", "Bee", "Cat", "Tailrow" })
+        {
+            var expected = reference.GetPage(1).GetWords().Single(w => w.Text == text);
+            var word = actual.GetPage(1).GetWords().Single(w => w.Text == text);
+            Assert.Equal(expected.Letters[0].FontName, word.Letters[0].FontName);
+            Assert.Equal(expected.Letters[0].PointSize, word.Letters[0].PointSize, 2);
+            Assert.Equal(expected.BoundingBox.Left, word.BoundingBox.Left, 2);
+            Assert.Equal(expected.BoundingBox.Bottom, word.BoundingBox.Bottom, 2);
         }
     }
 

@@ -62,24 +62,37 @@ internal sealed class PrintLineLimits : IDisposable
     {
         XNamespace ns = box.Name.Namespace;
         if (box.Element(ns + "Value") is not { } value || style.Element(ns + "Format")?.Value == "html") return;
-        double width;
-        if (box.Element(ns + "Width") is { } size) width = Points(size.Value);
-        else if (box.Parent?.Parent is { Name.LocalName: "TableCell" } cell && cell.Ancestors(ns + "Table").FirstOrDefault() is { } table)
-        {
-            int Span(XElement c) => (int?)c.Element(ns + "ColSpan") ?? 1;
-            int first = cell.ElementsBeforeSelf(ns + "TableCell").Sum(Span);
-            width = table.Element(ns + "TableColumns")!.Elements(ns + "TableColumn").Skip(first).Take(Span(cell))
-                .Sum(column => Points(column.Element(ns + "Width")!.Value));
-        }
-        else return;
-        width -= Points(style.Element(ns + "PaddingLeft")?.Value) + Points(style.Element(ns + "PaddingRight")?.Value)
-            + Points(box.Element(ns + "Custom")?.Element(ns + "WrapInset")?.Value);
+        double width = FrameWidth(box);
+        if (width <= 0) return;
+        string left = style.Element(ns + "PaddingLeft")?.Value ?? "0pt";
+        string right = style.Element(ns + "PaddingRight")?.Value ?? "0pt";
+        string wrap = box.Element(ns + "Custom")?.Element(ns + "WrapInset")?.Value ?? "0pt";
+        string usable = left.StartsWith('=') || right.StartsWith('=') || wrap.StartsWith('=')
+            ? FormattableString.Invariant($"{RdlType}.ContentWidth({width:R}, {Expression(left)}, {Expression(right)}, {Expression(wrap)})")
+            : ContentWidth(width, left, right, wrap).ToString("R", CultureInfo.InvariantCulture);
         string Argument(string name, string fallback) => Expression(style.Element(ns + name)?.Value ?? fallback);
         string args = string.Join(", ", Expression(value.Value), count.ToString(CultureInfo.InvariantCulture),
-            Math.Max(1, width).ToString("R", CultureInfo.InvariantCulture), Argument("FontFamily", "Arial"),
+            usable, Argument("FontFamily", "Arial"),
             Argument("FontSize", "10pt"), Argument("FontWeight", "Normal"), Argument("FontStyle", "Normal"));
         value.Value = "=" + RdlType + ".Limit(" + args + ")";
     }
+
+    internal static double FrameWidth(XElement box)
+    {
+        XNamespace ns = box.Name.Namespace;
+        if (box.Element(ns + "Width") is { } size) return Points(size.Value);
+        if (box.Parent?.Parent is { Name.LocalName: "TableCell" } cell && cell.Ancestors(ns + "Table").FirstOrDefault() is { } table)
+        {
+            int Span(XElement c) => (int?)c.Element(ns + "ColSpan") ?? 1;
+            int first = cell.ElementsBeforeSelf(ns + "TableCell").Sum(Span);
+            return table.Element(ns + "TableColumns")!.Elements(ns + "TableColumn").Skip(first).Take(Span(cell))
+                .Sum(column => Points(column.Element(ns + "Width")!.Value));
+        }
+        return 0;
+    }
+
+    public static double ContentWidth(double width, string left, string right, string wrap) =>
+        Math.Max(1, width - Points(left) - Points(right) - Points(wrap));
 
     private static string Expression(string value) => value.StartsWith('=') ? value[1..] : "\"" + value.Replace("\"", "\"\"") + "\"";
     private static double Points(string? value) => value is { Length: > 2 } &&

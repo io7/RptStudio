@@ -22,17 +22,19 @@ internal static class ModelPrinter
         var directory = Directory.CreateTempSubdirectory("rptstudio-print-");
         try
         {
+            using var fontSizes = formats == null ? null : new PrintFontSize(report.PrinterName != null);
             var date = reportDate ?? DateOnly.FromDateTime(DateTime.Today);
             var (loaded, drawings, variables, drilldowns) = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames, formats, date, layout, reading);
             using var result = loaded;
             using var lineLimits = formats?.HasLineLimits == true ? new PrintLineLimits(result) : null;
             using var output = new MemoryStreamGen();
             IReadOnlyList<SubreportLink> links = [];
-            if (drawings is null && variables is null && drilldowns is null)
+            if (drawings is null && variables is null && drilldowns is null && fontSizes?.HasJustifiedFields != true)
                 await result.RunRender(output, OutputPresentationType.PDF);
             else
             {
                 using var pages = await result.BuildPages();
+                if (fontSizes?.HasJustifiedFields == true) fontSizes.Justify(pages);
                 drawings?.ExtendOnSamePage(pages);
                 variables?.Apply(pages, date, warnings);
                 links = drilldowns?.Read(pages) ?? [];

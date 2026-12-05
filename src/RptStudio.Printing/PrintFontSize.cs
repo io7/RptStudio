@@ -1,16 +1,41 @@
 using System.Globalization;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Majorsilence.Crystal.Converter;
 using Majorsilence.Crystal.Model.Objects;
+using Majorsilence.Reporting.Rdl;
 
 namespace RptStudio.Printing;
 
-// Use the static font layout of the pinned converter for each side of the condition.
-// The type size, line pitch and first baseline must change together before measuring a row.
-internal static class PrintFontSize
+// The report engine asks for size, pitch and baseline while measuring each record.
+// Keep the original object and its printer context with this render, including child reports.
+internal sealed class PrintFontSize : IDisposable
 {
+    private const string RdlType = "RptStudio.Printing.PrintFontSize";
+    private static readonly AsyncLocal<PrintFontSize?> Active = new();
+    private readonly PrintFontSize? previous = Active.Value;
+    private readonly RdlConverter converter = new();
+    private sealed record Placement(ObjectFormat Font, int Width, int Room, int Left, int Right);
+    private static readonly MethodInfo LineBreakInset = typeof(RdlConverter).GetMethod("LineBreakInset", BindingFlags.Instance | BindingFlags.NonPublic)!;
+    private static readonly PropertyInfo InsetLeft = LineBreakInset.ReturnType.GetProperty("Left")!;
+    private static readonly PropertyInfo InsetRight = LineBreakInset.ReturnType.GetProperty("Right")!;
+    private readonly List<Placement> fonts = [];
+    private readonly string bookmarkPrefix = "RptStudioJustify" + Guid.NewGuid().ToString("N");
+    private readonly Dictionary<string, float> justified = new(StringComparer.Ordinal);
+    internal bool HasJustifiedFields => justified.Count > 0;
+
+    static PrintFontSize() => RdlEngineConfig.RegisterType(RdlType, typeof(PrintFontSize));
+
+    internal PrintFontSize(bool usesPrinter)
+    {
+        PrinterBound(converter) = usesPrinter;
+        Active.Value = this;
+    }
+
+    public void Dispose() => Active.Value = previous;
+
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_printerBound")]
     private static extern ref bool PrinterBound(RdlConverter converter);
 
@@ -20,49 +45,140 @@ internal static class PrintFontSize
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "BaselineDropTwips")]
     private static extern int Baseline(RdlConverter converter, ObjectFormat font);
 
-    internal static void Apply(XElement style, ObjectFormat font, string condition, double[] sizes, bool usesPrinter)
+    // The pinned converter returns its private CellInset type, in twentieths of a point.
+    private (int Left, int Right) BreakInset(ObjectFormat font, int width, int room)
     {
+        var inset = LineBreakInset.Invoke(converter, [font, width, room])!;
+        return ((int)InsetLeft.GetValue(inset)!, (int)InsetRight.GetValue(inset)!);
+    }
+
+    internal static void Apply(XElement style, ReportObject obj, string size)
+    {
+        var job = Active.Value ?? throw new InvalidOperationException("Missing report font layout.");
+        int index = job.fonts.Count;
+        var font = obj.Format;
         XNamespace ns = style.Name.Namespace;
-        var converter = new RdlConverter();
-        PrinterBound(converter) = usesPrinter;
-        var yes = font with { FontSize = sizes[0] };
-        var no = font with { FontSize = sizes[1] };
-        Write("FontSize", Quote(Em(yes)), Quote(Em(no)));
-        if (style.Element(ns + "LineHeight") != null &&
-            LinePitch(converter, yes, sizes[0]) is double first && LinePitch(converter, no, sizes[1]) is double second)
-            Write("LineHeight", Quote(first * font.LineSpacing), Quote(second * font.LineSpacing));
-        Padding("PaddingTop", 1);
-        Padding("PaddingBottom", -1);
+        var box = style.Parent!;
+        int width = obj.Bounds.Width;
+        int room = Math.Min(width, (int)Math.Round(PrintLineLimits.FrameWidth(box) * 20));
+        var inset = job.BreakInset(font, width, room);
+        job.fonts.Add(new(font, width, room, inset.Left, inset.Right));
+        string FontValue(string key) => style.Element(ns + key)?.Value is { } value && value.StartsWith('=')
+            ? value[1..] : "\"\"";
+        string face = FontValue("FontFamily") + ", " + FontValue("FontWeight") + ", " + FontValue("FontStyle");
+        string Measure(string metric, double initial) => FormattableString.Invariant(
+            $"{RdlType}.Measure({index}, {size}, {face}, \"{metric}\", {initial:R})");
+        style.SetElementValue(ns + "FontSize", "=" + Measure("FontSize", 0));
+        if (Points(style.Element(ns + "LineHeight")?.Value, out var height))
+            style.SetElementValue(ns + "LineHeight", "=" + Measure("LineHeight", height));
+        Padding("PaddingTop");
+        Padding("PaddingBottom");
+        // In a table the cell can be narrower than the field. Preserve the remaining
+        // geometric padding and replace only the font-dependent allowance for wrapping.
+        if (font.CanGrow && room > 0 && box.Element(ns + "Custom")?.Element(ns + "NoWrap") == null &&
+            style.Element(ns + "Format")?.Value != "html")
+        {
+            if (font.HAlign == HorizontalAlignment.Justify)
+            {
+                var wrap = box.Element(ns + "Custom")?.Element(ns + "WrapInset");
+                if (Points(style.Element(ns + "PaddingRight")?.Value ?? "0pt", out var right) &&
+                    Points(wrap?.Value ?? "0pt", out var allowance))
+                {
+                    // The renderer only accepts a literal WrapInset. Reserve its row-specific
+                    // width during pagination, then use those same points to justify the line.
+                    wrap?.Remove();
+                    style.SetElementValue(ns + "PaddingRight", "=" + Measure("PaddingRight", right + allowance));
+                    string tag = job.bookmarkPrefix + index.ToString(CultureInfo.InvariantCulture);
+                    job.justified.Add(tag, (float)right);
+                    var bookmark = box.Element(ns + "Bookmark")?.Value;
+                    string original = bookmark?.StartsWith('=') == true ? bookmark[1..] : "\"" + bookmark?.Replace("\"", "\"\"") + "\"";
+                    box.SetElementValue(ns + "Bookmark", $"=\"{tag}|\" & ({original})");
+                }
+            }
+            else
+            {
+                if (font.HAlign is HorizontalAlignment.Right or HorizontalAlignment.Center) Padding("PaddingLeft");
+                if (font.HAlign != HorizontalAlignment.Right) Padding("PaddingRight");
+            }
+        }
 
-        static double Em(ObjectFormat f) => PrintConditionalFormats.FontEmPoints(f.FontName, f.FontSize!.Value, f.Bold, f.Italic);
-        static string Quote(double value) => "\"" + value.ToString("0.###", CultureInfo.InvariantCulture) + "pt\"";
-        void Write(string key, string whenTrue, string whenFalse) =>
-            style.SetElementValue(ns + key, $"=IIf({condition}, {whenTrue}, {whenFalse})");
-
-        void Padding(string key, int sign)
+        void Padding(string key)
         {
             string original = style.Element(ns + key)?.Value ?? "0pt";
-            if (original.EndsWith("pt", StringComparison.Ordinal) && double.TryParse(original.AsSpan(0, original.Length - 2),
-                NumberStyles.Float, CultureInfo.InvariantCulture, out var points))
+            if (Points(original, out var points))
+                style.SetElementValue(ns + key, "=" + Measure(key, points));
+            else
             {
-                Write(key, Quote(points + Offset(yes, false)), Quote(points + Offset(no, false)));
-                return;
+                // The converter distinguishes field and textbox baselines for a multiline formula.
+                var lengths = Regex.Match(original, """^=IIf\((.+), "(-?[\d.]+)pt", "(-?[\d.]+)pt"\)$""", RegexOptions.Singleline);
+                if (!lengths.Success) return;
+                string multi = Measure(key + "Multiline", double.Parse(lengths.Groups[2].Value, CultureInfo.InvariantCulture));
+                string single = Measure(key, double.Parse(lengths.Groups[3].Value, CultureInfo.InvariantCulture));
+                style.SetElementValue(ns + key, $"=IIf({lengths.Groups[1].Value}, {multi}, {single})");
             }
-            // A multiline formula field has separate textbox and field baselines. Preserve
-            // the converter's choice, as well as the original object's insets.
-            var lengths = Regex.Match(original, """^=IIf\((.+), "(-?[\d.]+)pt", "(-?[\d.]+)pt"\)$""", RegexOptions.Singleline);
-            if (!lengths.Success) return;
-            string Shift(ObjectFormat target) => $"IIf({lengths.Groups[1].Value}, " +
-                Quote(double.Parse(lengths.Groups[2].Value, CultureInfo.InvariantCulture) + Offset(target, true)) + ", " +
-                Quote(double.Parse(lengths.Groups[3].Value, CultureInfo.InvariantCulture) + Offset(target, false)) + ")";
-            Write(key, Shift(yes), Shift(no));
+        }
+    }
 
-            double Offset(ObjectFormat target, bool multiline)
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "set_WrapInset")]
+    private static extern void SetWrapInset(PageText text, float points);
+
+    internal void Justify(Pages pages)
+    {
+        for (int page = 0; page < pages.Count; page++)
+            foreach (PageItem item in pages[page])
             {
-                bool text = multiline || font.IsTextObject || font.InterpretsHtml;
-                return sign * (Baseline(converter, target with { IsTextObject = text }) -
-                    Baseline(converter, font with { IsTextObject = text })) / 20d;
+                if (item is not PageText text || text.Bookmark?.StartsWith(bookmarkPrefix, StringComparison.Ordinal) != true) continue;
+                string bookmark = text.Bookmark;
+                int end = bookmark.IndexOf('|');
+                if (end < 0 || !justified.TryGetValue(bookmark[..end], out float right)) continue;
+                text.Bookmark = end == bookmark.Length - 1 ? null! : bookmark[(end + 1)..];
+                var style = (StyleInfo)text.SI.Clone();
+                SetWrapInset(text, Math.Max(0, style.PaddingRight - right));
+                style.PaddingRight = right;
+                text.SI = style;
             }
+    }
+
+    private static bool Points(string? value, out double points)
+    {
+        points = 0;
+        return value?.EndsWith("pt", StringComparison.Ordinal) == true &&
+            double.TryParse(value.AsSpan(0, value.Length - 2), NumberStyles.Float, CultureInfo.InvariantCulture, out points);
+    }
+
+    // A public signature lets the RDL evaluator bind this expression in the current print job.
+    public static string Measure(int index, double size, string family, string weight, string italic, string metric, double initial)
+    {
+        var job = Active.Value ?? throw new InvalidOperationException("Missing report font layout.");
+        var placement = job.fonts[index];
+        var original = placement.Font;
+        if (!(size is >= 1 and <= 255)) size = original.FontSize ?? 10;
+        var font = original with
+        {
+            FontSize = size,
+            FontName = string.IsNullOrEmpty(family) ? original.FontName : family,
+            Bold = string.IsNullOrEmpty(weight) ? original.Bold : weight == "Bold",
+            Italic = string.IsNullOrEmpty(italic) ? original.Italic : italic == "Italic"
+        };
+        double points = metric switch
+        {
+            "FontSize" => PrintConditionalFormats.FontEmPoints(font.FontName, size, font.Bold, font.Italic),
+            "LineHeight" => LinePitch(job.converter, font, size) is { } pitch ? pitch * font.LineSpacing : initial,
+            "PaddingLeft" => Math.Max(0, initial + (job.BreakInset(font, placement.Width, placement.Room).Left - placement.Left) / 20d),
+            "PaddingRight" => Math.Max(0, initial + (job.BreakInset(font, placement.Width, placement.Room).Right - placement.Right) / 20d),
+            "PaddingTop" => initial + Offset(false),
+            "PaddingBottom" => initial - Offset(false),
+            "PaddingTopMultiline" => initial + Offset(true),
+            "PaddingBottomMultiline" => initial - Offset(true),
+            _ => throw new ArgumentException("Unknown report font measurement.")
+        };
+        return points.ToString("0.###", CultureInfo.InvariantCulture) + "pt";
+
+        double Offset(bool multiline)
+        {
+            bool text = multiline || original.IsTextObject || original.InterpretsHtml;
+            return (Baseline(job.converter, font with { IsTextObject = text }) -
+                Baseline(job.converter, original with { IsTextObject = text })) / 20d;
         }
     }
 }

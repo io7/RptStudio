@@ -130,7 +130,7 @@ internal sealed class PrintVariables
                 int index = scope.Stem == "Report" && reading != null ? 0 : plan.libraries.Count;
                 if (index == plan.libraries.Count) plan.libraries.Add(scope.Layout.Functions);
                 if (scope.Stem == "Report") plan.mainScope = index;
-                plan.MarkCells(doc, group, index, formats?.Cells.GetValueOrDefault(scope.Stem) ?? [], report.PrinterName != null);
+                plan.MarkCells(doc, group, index, formats?.Cells.GetValueOrDefault(scope.Stem) ?? []);
                 foreach (var field in group.Where(f => f.Condition == null))
                     plan.evaluatedFields.Add((scope.Stem, field.Name.TrimStart('@').ToUpperInvariant()));
                 changed.Add(scope.Stem, doc.ToString(SaveOptions.DisableFormatting));
@@ -181,7 +181,7 @@ internal sealed class PrintVariables
     }
 
     private void MarkCells(XDocument doc, IEnumerable<Formula> formulas, int scope,
-        IReadOnlyList<PrintConditionalFormats.ConditionalCell> sites, bool usesPrinter)
+        IReadOnlyList<PrintConditionalFormats.ConditionalCell> sites)
     {
         XNamespace ns = doc.Root!.Name.Namespace;
         var cells = doc.Descendants(ns + "Textbox").Where(b =>
@@ -313,11 +313,11 @@ internal sealed class PrintVariables
 
             var inputs = new List<object> { "RowNumber(Nothing)", "(RowNumber(Nothing) = 1)", "(RowNumber(Nothing) = CountRows(\"DataSet1\"))" };
             inputs.AddRange(formula.Check.Adjacent.Select(neighbor => AdjacentInput(formula.Scope, box, neighbor).Expression));
-            PrintConditionalFormats.Plan.ApplyRecordFormat(box, rule, string.Format(CultureInfo.InvariantCulture, layout.Predicate, inputs.ToArray()), usesPrinter);
+            PrintConditionalFormats.Plan.ApplyRecordFormat(box, rule, string.Format(CultureInfo.InvariantCulture, layout.Predicate, inputs.ToArray()));
             if (doc.Descendants(ns + "Textbox").FirstOrDefault(b => (string?)b.Attribute("Name") == (string?)box.Attribute("Name") + "_NoRows") is { } empty)
             {
                 object[] emptyInputs = inputs.Select((_, i) => (object)(i == 0 ? "1" : "True")).ToArray();
-                PrintConditionalFormats.Plan.ApplyRecordFormat(empty, rule, string.Format(CultureInfo.InvariantCulture, layout.Predicate, emptyInputs), usesPrinter);
+                PrintConditionalFormats.Plan.ApplyRecordFormat(empty, rule, string.Format(CultureInfo.InvariantCulture, layout.Predicate, emptyInputs));
             }
             return true;
         }
