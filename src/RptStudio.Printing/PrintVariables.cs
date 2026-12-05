@@ -45,16 +45,26 @@ internal sealed class PrintVariables
     internal static bool UsesRecord(FormulaEngine.Check check) =>
         check.Adjacent.Count != 0 || check.Identifiers.Any(id => id is "recordnumber" or "onfirstrecord" or "onlastrecord" or "groupnumber");
 
+    internal static bool UsesSelectionText(FormulaEngine.Check check) =>
+        check.Identifiers.Any(id => id is "recordselection" or "groupselection");
+
+    internal static bool MayUseSelectionText(string source) => source.Contains("recordselection", StringComparison.OrdinalIgnoreCase) ||
+        source.Contains("groupselection", StringComparison.OrdinalIgnoreCase);
+
+    // The bound parameter belongs to this child placement. The record prepass only has the report defaults.
+    private static bool NeedsBoundSelection(Formula formula) => UsesSelectionText(formula.Check) &&
+        (formula.Tab != null || UsesPage(formula.Check) || formula.Scope.Stem != "Report" && formula.Check.References.Any(r => r.Name.StartsWith('?')));
+
     internal static bool MayUsePrintState(string source) => source.Contains("pagenumber", StringComparison.OrdinalIgnoreCase) ||
         source.Contains("groupnumber", StringComparison.OrdinalIgnoreCase) || source.Contains("previous", StringComparison.OrdinalIgnoreCase) || source.Contains("next", StringComparison.OrdinalIgnoreCase) ||
         source.Contains("recordnumber", StringComparison.OrdinalIgnoreCase) || source.Contains("onfirstrecord", StringComparison.OrdinalIgnoreCase) ||
         source.Contains("onlastrecord", StringComparison.OrdinalIgnoreCase) || source.Contains("totalpagecount", StringComparison.OrdinalIgnoreCase) || source.Contains("pagenofm", StringComparison.OrdinalIgnoreCase) || source.Contains("var", StringComparison.OrdinalIgnoreCase) ||
         source.Contains("global", StringComparison.OrdinalIgnoreCase) || source.Contains("shared", StringComparison.OrdinalIgnoreCase) ||
-        source.Contains("evaluateafter", StringComparison.OrdinalIgnoreCase) || source.Contains("beforereadingrecords", StringComparison.OrdinalIgnoreCase);
+        source.Contains("evaluateafter", StringComparison.OrdinalIgnoreCase) || source.Contains("beforereadingrecords", StringComparison.OrdinalIgnoreCase) || MayUseSelectionText(source);
     private sealed record Input(string Name, string Expression, string Type, string? EmptyRecord = null);
     private readonly string prefix = "RptVariable" + Guid.NewGuid().ToString("N") + "|";
     private readonly List<FormulaEngine.PrintScript> scripts = [];
-    private readonly List<IReadOnlyDictionary<string, ReportFormula>> libraries = [];
+    private readonly List<ReportLayout> layouts = [];
     private readonly List<Placement> placements = [];
     private readonly Dictionary<int, int[]> initializers = [];
     private readonly HashSet<(string Stem, string Name)> evaluatedFields = [];
@@ -84,7 +94,7 @@ internal sealed class PrintVariables
                 (r.After || beforeFields.Contains((formula.Scope, r.Name[1..].ToUpperInvariant()))) &&
                 (formula.Scope.Stem != "Report" || reading?.Columns.ContainsKey(r.Name) != true))
                 .Select(r => r.Name[1..]).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        var ordered = candidates.Where(f => f.Dependencies.Length > 0 || BeforeRecords(f) ||
+        var ordered = candidates.Where(f => f.Dependencies.Length > 0 || BeforeRecords(f) || NeedsBoundSelection(f) ||
             f.Tab != null && (f.Check.Variables.Count > 0 || UsesPage(f.Check) || UsesRecord(f.Check)) ||
             UsesRecord(f.Check) && f.Check.References.All(r => r.Summary == null && !r.Name.StartsWith('#')) ||
             f.Scope.Stem == "Report" && UsesPage(f.Check) && (f.Condition != null ||
@@ -98,7 +108,7 @@ internal sealed class PrintVariables
         {
             // The record pass ran before the renderer grouped or discarded rows. Replay its typed
             // events only when print-time formulas need to inherit the job's final variable state.
-            plan.libraries.Add(layout.Functions);
+            plan.layouts.Add(layout);
             plan.scripts.AddRange(reading.Scripts);
             plan.mainScope = 0;
         }
@@ -127,8 +137,8 @@ internal sealed class PrintVariables
             {
                 var scope = group.Key;
                 var doc = XDocument.Parse(scope.Stem == "Report" ? main : children![scope.Stem], LoadOptions.PreserveWhitespace);
-                int index = scope.Stem == "Report" && reading != null ? 0 : plan.libraries.Count;
-                if (index == plan.libraries.Count) plan.libraries.Add(scope.Layout.Functions);
+                int index = scope.Stem == "Report" && reading != null ? 0 : plan.layouts.Count;
+                if (index == plan.layouts.Count) plan.layouts.Add(scope.Layout);
                 if (scope.Stem == "Report") plan.mainScope = index;
                 plan.MarkCells(doc, group, index, formats?.Cells.GetValueOrDefault(scope.Stem) ?? []);
                 foreach (var field in group.Where(f => f.Condition == null))
@@ -196,7 +206,7 @@ internal sealed class PrintVariables
         foreach (var formula in formulas)
         {
             string name = formula.Name;
-            bool independent = formula.Condition == null && formula.Tab == null && UsesRecord(formula.Check) &&
+            bool independent = formula.Condition == null && formula.Tab == null && (UsesRecord(formula.Check) || NeedsBoundSelection(formula)) &&
                 formula.Check.Variables.Count == 0 && formula.Dependencies.Length == 0;
             var matches = formula.Tab is { } tab ? cells.Where(b => (string?)b.Attribute("Name") == tab.Cell) : formula.Cell != null
                 ? doc.Descendants(ns + formula.Cell.Element).Where(b => (string?)b.Attribute("Name") == formula.Cell.Name)
@@ -510,7 +520,7 @@ internal sealed class PrintVariables
                     events.Add(new(id, instance, values, EarlierValues: earlier));
                 }
             }
-            var results = FormulaEngine.EvaluatePrintEvents(scripts, libraries, events, date);
+            var results = FormulaEngine.EvaluatePrintEvents(scripts, layouts, events, date);
             var changes = new List<Action>();
             foreach (var (cell, start, site) in cellsToFormat)
             {

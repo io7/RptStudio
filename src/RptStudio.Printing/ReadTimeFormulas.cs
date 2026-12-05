@@ -45,7 +45,7 @@ internal sealed class ReadTimeFormulas
         var parameters = Parameters(report, fields, data, ranges);
         var initialResults = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         plan.ScheduleEvents(table, names, layout.Inputs, fields, early, parameters, initialResults);
-        var results = FormulaEngine.EvaluatePrintEvents(plan.Scripts, [layout.Functions], plan.Events, date);
+        var results = FormulaEngine.EvaluatePrintEvents(plan.Scripts, [layout], plan.Events, date);
         layout = plan.BindResults(report, layout, table, names, fields, originals, initialResults, results);
         return plan;
     }

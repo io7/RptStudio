@@ -70,9 +70,9 @@ internal static class FormulaEngine
 
     internal static Dictionary<string, Answer>[] EvaluateRows(JsonElement[] rows, IReadOnlyDictionary<string, ReportFormula> definitions,
         List<Rule> rules, DateOnly reportDate, bool preferInputs, IReadOnlyList<string>? parameters = null, IReadOnlyDictionary<string, ReportFormula>? functions = null,
-        bool groupSelection = false, PrintPosition[]? recordPositions = null)
+        bool groupSelection = false, PrintPosition[]? recordPositions = null, ReportLayout.SelectionText? selections = null)
     {
-        byte[] request = JsonSerializer.SerializeToUtf8Bytes(new { rows, definitions, rules, reportDate, preferInputs, groupSelection, recordPositions,
+        byte[] request = JsonSerializer.SerializeToUtf8Bytes(new { rows, definitions, rules, reportDate, preferInputs, groupSelection, recordPositions, selections,
             parameters = parameters ?? [], functions = functions ?? new Dictionary<string, ReportFormula>() }, JsonSerializerOptions.Web);
         if (request.Length > 4 * 1024 * 1024) throw new ArgumentException("The preview formulas and row exceed 4 MiB.");
         return Call(request, response => response.GetProperty("results").Deserialize<Dictionary<string, Answer>[]>(JsonSerializerOptions.Web)!);
@@ -91,10 +91,10 @@ internal static class FormulaEngine
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] PrintPosition? Record = null);
 
     internal static JsonElement[] EvaluatePrintEvents(IReadOnlyList<PrintScript> printScripts,
-        IReadOnlyList<IReadOnlyDictionary<string, ReportFormula>> printFunctions, List<PrintEvent> events, DateOnly reportDate)
+        IReadOnlyList<ReportLayout> scopes, List<PrintEvent> events, DateOnly reportDate)
     {
         byte[] request = JsonSerializer.SerializeToUtf8Bytes(new { rows = Array.Empty<object>(), definitions = new Dictionary<string, ReportFormula>(),
-            rules = Array.Empty<Rule>(), reportDate, preferInputs = true, printScripts, printFunctions, events }, JsonSerializerOptions.Web);
+            rules = Array.Empty<Rule>(), reportDate, preferInputs = true, printScripts, printFunctions = scopes.Select(s => s.Functions), printSelections = scopes.Select(s => s.Selections), events }, JsonSerializerOptions.Web);
         if (request.Length > 4 * 1024 * 1024) throw new ArgumentException("The print formulas and their inputs exceed 4 MiB. Choose fewer preview rows.");
         var values = Call(request, response => response.GetProperty("results").Deserialize<JsonElement[]>()!);
         if (values.Length != events.Count) throw new InvalidDataException("The formula engine returned an incomplete set of print values.");
@@ -191,7 +191,7 @@ internal static class FormulaEngine
             }
         }
         var results = rules.Count == 0 ? [] : EvaluateRows([layout.Inputs?.Bind(row) ?? row], layout.Formulas, rules, clock, false,
-            layout.Parameters.Select(p => p.Name).ToArray(), layout.Functions)[0];
+            layout.Parameters.Select(p => p.Name).ToArray(), layout.Functions, selections: layout.Selections)[0];
         bool Hidden(string id, string name, bool fallback)
         {
             if (!results.TryGetValue(id, out var answer)) return fallback;

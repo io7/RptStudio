@@ -96,14 +96,13 @@ internal static class ModelPrinter
                         staticValues = ParameterCoercion.Coerce(child, supplied).Values;
                 }
                 var childLayout = scopes?.GetValueOrDefault(child).Layout;
-                var functions = childLayout?.Functions;
                 var sections = childLayout == null ? null : formats?.GroupSections.GetValueOrDefault(childLayout);
                 if (staticValues == null && (sections != null || !string.IsNullOrWhiteSpace(child.GroupSelectionFormula)) && child.Fields.OfType<ParameterField>().Any())
                 {
-                    linkedSelections[stem] = new(child, subreportRdls[stem], subreportData[stem], childValues, reportDate, functions, sections);
+                    linkedSelections[stem] = new(child, subreportRdls[stem], subreportData[stem], childValues, reportDate, childLayout, sections);
                     continue;
                 }
-                subreportData[stem] = await PrintGroupSelection.PrepareRowsAsync(child, subreportRdls[stem], subreportData[stem], staticValues, childValues, reportDate, functions, sections);
+                subreportData[stem] = await PrintGroupSelection.PrepareRowsAsync(child, subreportRdls[stem], subreportData[stem], staticValues, childValues, reportDate, childLayout, sections);
             }
         }
 
@@ -133,7 +132,7 @@ internal static class ModelPrinter
         if (rootData != null)
         {
             var sections = layout == null ? null : formats?.GroupSections.GetValueOrDefault(layout);
-            var rows = await PrintGroupSelection.PrepareRowsAsync(report, mainRdl, rootData, parms, overrides.Parameters, reportDate, layout?.Functions, sections);
+            var rows = await PrintGroupSelection.PrepareRowsAsync(report, mainRdl, rootData, parms, overrides.Parameters, reportDate, layout, sections);
             await engineReport.DataSets["DataSet1"].SetData(rows);
         }
 

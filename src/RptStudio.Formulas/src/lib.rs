@@ -59,6 +59,12 @@ struct PrintScript {
 }
 
 #[derive(Deserialize)]
+struct SelectionText {
+    record: String,
+    group: String,
+}
+
+#[derive(Deserialize)]
 struct PrintPosition {
     number: u32,
     count: u32,
@@ -84,6 +90,9 @@ struct Request {
     print_scripts: Vec<PrintScript>,
     #[serde(default, rename = "printFunctions")]
     print_functions: Vec<HashMap<String, Formula>>,
+    #[serde(default, rename = "printSelections")]
+    print_selections: Vec<SelectionText>,
+    selections: Option<SelectionText>,
     #[serde(default)]
     events: Vec<PrintEvent>,
     rows: Vec<BTreeMap<String, Json>>,
@@ -111,6 +120,7 @@ struct Row<'a> {
     page: Option<&'a PrintPosition>,
     record: Option<&'a PrintPosition>,
     has_group_order: bool,
+    selections: Option<&'a SelectionText>,
     shared: Option<&'a RefCell<HashMap<String, Value>>>,
     globals: Option<&'a RefCell<HashMap<String, Value>>>,
     values: HashMap<(RefKind, String), Value>,
@@ -199,6 +209,13 @@ impl EvalContext for Row<'_> {
     }
 
     fn special(&self, name: &str) -> Option<Value> {
+        if let Some(selection) = self.selections {
+            match name {
+                "recordselection" => return Some(Value::Str(selection.record.clone())),
+                "groupselection" => return Some(Value::Str(selection.group.clone())),
+                _ => {}
+            }
+        }
         if name == "groupnumber" {
             if !self.has_group_order {
                 *self.error.borrow_mut() =
@@ -729,6 +746,7 @@ fn preview(input: &[u8]) -> Result<Json, String> {
                 page: event.page.as_ref(),
                 record: event.record.as_ref(),
                 has_group_order: event.record.is_some(),
+                selections: request.print_selections.get(script.scope),
                 values,
                 shared: Some(&shared),
                 globals: Some(
@@ -782,6 +800,7 @@ fn preview(input: &[u8]) -> Result<Json, String> {
                 .as_ref()
                 .map(|positions| &positions[index]),
             has_group_order: request.group_selection,
+            selections: request.selections.as_ref(),
             values: row_values(record)?,
             shared: None,
             globals: None,

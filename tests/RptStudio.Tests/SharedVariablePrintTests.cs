@@ -30,6 +30,22 @@ public sealed class SharedVariablePrintTests
         return doc.SetScript(new(scope, name, syntax, type, text) { Ordinal = script.Ordinal });
     }
 
+    [Theory]
+    [InlineData("Crystal", """If InStr(RecordSelection, "invoice.customer_id") > 0 Then "Child" & ToText({?Pm-customer.customer_id},0) Else "WrongChild" """)]
+    [InlineData("Basic", "WhilePrintingRecords\nGlobal chosen As String\nchosen = RecordSelection\nIf InStr(chosen, \"invoice.customer_id\") > 0 Then\n Formula = \"Child\" & ToText({?Pm-customer.customer_id},0)\nElse\n Formula = \"WrongChild\"\nEnd If")]
+    public async Task SelectionTextAndBoundParametersBelongToEachReport(string syntax, string formula)
+    {
+        var bytes = Change(Report(), "", "SharedRead", "Crystal", "String",
+            """WhilePrintingRecords; StringVar selected := RecordSelection; If InStr(selected,"customer.customer_id") > 0 Then "ParentSource" Else "WrongParent" """);
+        bytes = Change(bytes, "/1", "SharedAccumulate", syntax, "String", formula);
+        var text = await Print(bytes, Data());
+        Assert.Contains("ParentSource", text);
+        Assert.Equal(2, Regex.Matches(text, "Child1").Count);
+        Assert.Contains("Child2", text);
+        Assert.DoesNotContain("Wrong", text);
+        Assert.DoesNotContain("Filtered Workshop", text);
+    }
+
     [Fact]
     public async Task NativeAndBasicSharedFormulasRunInSelectedLinkedPrintOrder()
     {

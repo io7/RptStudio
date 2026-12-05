@@ -188,6 +188,23 @@ public sealed class SubreportFormatTests
     }
 
     [Fact]
+    public async Task OnDemandFrameAndPreviewTabCanDisplaySelectionText()
+    {
+        var doc = ReportDocument.Open(WithCaptionReferences(Read("LinkedSubreport.rpt"), [0, 0]));
+        var record = doc.Layout.Scripts.Single(s => s.Kind == "Record selection");
+        const string source = "{CReport_Models_Customer.CustomerName} <> \"Skip\"";
+        doc = ReportDocument.Open(doc.SetScript(new("", record.Name, "Crystal", "Boolean", source) { Ordinal = record.Ordinal }));
+        var saved = doc.SetObjectFormat(new(Target(doc, "ByName"), [new("OnDemand", "true"),
+            new("OnDemandCaption", Formula: "If Len(RecordSelection) > 0 Then \"Open selected\" Else \"Empty filter\""),
+            new("PreviewTabCaption", Formula: "Formula = \"F\" & ToText(Len(RecordSelection),0) & \"Z\"", Syntax: "Basic")]));
+        var printed = await PrintedReport.RenderAsync(saved, JsonSerializer.Deserialize<JsonElement>(Read("LinkedSubreport.json")));
+        Assert.Empty(printed.Warnings);
+        Assert.Equal(2, printed.Links.Count);
+        Assert.All(printed.Links, link => Assert.Equal("F" + source.Length + "Z", link.Caption));
+        Assert.Contains("Open selected", PrintedReport.ReadPage(printed.Pdf, 1).Text);
+    }
+
+    [Fact]
     public async Task PreviewTabsOpenTheClickedPlacementWithItsParentLinksAndItsOwnCaption()
     {
         var doc = ReportDocument.Open(WithCaptionReferences(Read("LinkedSubreport.rpt"), [0, 0]));

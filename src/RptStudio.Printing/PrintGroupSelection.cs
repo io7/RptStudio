@@ -27,7 +27,7 @@ internal static class PrintGroupSelection
     // A child may have a different set of groups for every parent. The renderer installs
     // the actual parent link and inherited parameters just before its data-retrieval event.
     internal sealed record Linked(ReportDefinition Definition, string Rdl, DataTable Source,
-        IReadOnlyDictionary<string, object?> Supplied, DateOnly Date, IReadOnlyDictionary<string, ReportFormula>? Functions, PrintGroupSectionFormats? Sections)
+        IReadOnlyDictionary<string, object?> Supplied, DateOnly Date, ReportLayout? Layout, PrintGroupSectionFormats? Sections)
     {
         internal async Task<DataTable> RowsAsync(Report instance)
         {
@@ -41,20 +41,20 @@ internal static class PrintGroupSelection
                 bound[parameter.Name] = value;
                 native[field.Name] = value;
             }
-            return await PrepareRowsAsync(Definition, Rdl, Source, bound, native, Date, Functions, Sections).ConfigureAwait(false);
+            return await PrepareRowsAsync(Definition, Rdl, Source, bound, native, Date, Layout, Sections).ConfigureAwait(false);
         }
     }
 
     internal static async Task<DataTable> PrepareRowsAsync(ReportDefinition report, string rdl, DataTable data, IDictionary? bound,
-        IReadOnlyDictionary<string, object?> supplied, DateOnly date, IReadOnlyDictionary<string, ReportFormula>? functions, PrintGroupSectionFormats? sections)
+        IReadOnlyDictionary<string, object?> supplied, DateOnly date, ReportLayout? layout, PrintGroupSectionFormats? sections)
     {
-        var filtered = await FilterAsync(report, rdl, data, bound, supplied, date, functions);
+        var filtered = await FilterAsync(report, rdl, data, bound, supplied, date, layout);
         var ranked = await SelectionProbe.RankAsync(report, rdl, filtered, bound);
         return sections == null ? ranked : await sections.ApplyAsync(report, rdl, ranked, bound, supplied, date);
     }
 
     internal static async Task<DataTable> FilterAsync(ReportDefinition report, string rdl, DataTable data, IDictionary? parms,
-        IReadOnlyDictionary<string, object?>? rawParameters, DateOnly reportDate, IReadOnlyDictionary<string, ReportFormula>? functions = null)
+        IReadOnlyDictionary<string, object?>? rawParameters, DateOnly reportDate, ReportLayout? layout = null)
     {
         if (string.IsNullOrWhiteSpace(report.GroupSelectionFormula) || report.Groups.Count == 0 || data.Rows.Count == 0)
             return data;
@@ -100,6 +100,7 @@ internal static class PrintGroupSelection
             return "{" + key + "}";
         });
 
+        var functions = layout?.Functions;
         var predicate = new ReportFormula(rewritten);
         var definitions = report.Fields.OfType<FormulaField>()
             .GroupBy(f => f.Name, StringComparer.OrdinalIgnoreCase)
@@ -214,7 +215,7 @@ internal static class PrintGroupSelection
         var results = new List<IReadOnlyDictionary<string, FormulaEngine.Answer>>(evalRows.Count);
         foreach (var batch in evalRows.Chunk(64))
             results.AddRange(FormulaEngine.EvaluateRows(batch, definitions, rules, reportDate, preferInputs: false, parameters: declaredParameters, functions: functions,
-                groupSelection: groupNumbers != null));
+                groupSelection: groupNumbers != null, selections: layout?.Selections ?? new(report.RecordSelectionFormula ?? "", formula)));
 
         var keptPartitions = new HashSet<string>(StringComparer.Ordinal);
         for (int i = 0; i < partitionKeys.Count; i++)
