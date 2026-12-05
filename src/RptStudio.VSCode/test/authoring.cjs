@@ -54,14 +54,14 @@ async function testCanvas({page, history, openFile, closeFile, saveFile}, file, 
     assert.equal(await limit.inputValue(), '2');
     await format.getByRole('button',{name:'Add Suppress formula'}).press('Enter');
     const condition = view.getByRole('dialog',{name:'Suppress formula'});
-    await condition.getByRole('textbox',{name:'Suppress formula'}).fill('True');
+    await condition.getByRole('textbox',{name:'Suppress formula'}).fill('OnFirstRecord');
     await condition.getByRole('button',{name:'OK',exact:true}).press('Enter');
     await condition.waitFor({state:'hidden'});
     await format.getByRole('tab',{name:'Font',exact:true}).click();
     await format.getByRole('button',{name:'Add Size (points) formula',exact:true}).press('Enter');
     const size = view.getByRole('dialog',{name:'Size (points) formula'});
     await size.getByLabel('Syntax').selectOption('Basic');
-    await size.getByRole('textbox').fill('Formula = 18');
+    await size.getByRole('textbox').fill('Formula = IIf(OnLastRecord, 18, 9)');
     await size.getByRole('button',{name:'Check',exact:true}).press('Enter');
     await size.getByText('Formula checked.').waitFor();
     await size.getByRole('button',{name:'OK',exact:true}).press('Enter');
@@ -75,8 +75,8 @@ async function testCanvas({page, history, openFile, closeFile, saveFile}, file, 
     const bytes=await fs.readFile(file), layout=await run('inspect',bytes);
     const target=layout.sections.flatMap(section=>section.objects).find(o=>o.name===name);
     const sheet=await run('inspect-format',bytes,{scope:'',index:target.formatIndex});
-    assert.equal(sheet.properties.find(p=>p.key==='FontSize').formula,'Formula = 18');
-    assert.equal(sheet.properties.find(p=>p.key==='Suppress').formula,'True');
+    assert.equal(sheet.properties.find(p=>p.key==='FontSize').formula,'Formula = IIf(OnLastRecord, 18, 9)');
+    assert.equal(sheet.properties.find(p=>p.key==='Suppress').formula,'OnFirstRecord');
     assert.equal(sheet.properties.find(p=>p.key==='MaxLines' && p.tab==='Common').value, '2');
   }
   await history('Undo');

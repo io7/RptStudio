@@ -27,7 +27,7 @@ internal static class PrintConditionalFormats
     private static string FontPoints(ObjectFormat font, double points) =>
         FontEmPoints(font.FontName, points, font.Bold, font.Italic).ToString("0.###", CultureInfo.InvariantCulture) + "pt";
 
-    internal sealed record PrintCondition(string Property, ReportFormula Source, FormulaEngine.Check Check, string? Field, int Section);
+    internal sealed record PrintCondition(string Property, ReportFormula Source, FormulaEngine.Check Check, string? Field, int Section, ObjectFormat Format);
     internal sealed record ConditionalCell(string Name, string? OriginalValue, IReadOnlyList<PrintCondition> Rules, string Element = "Textbox");
 
     internal sealed class Plan
@@ -73,6 +73,8 @@ internal static class PrintConditionalFormats
             return target;
         }
 
+        private readonly Dictionary<string, Dictionary<string, int>> lineLimits = new(StringComparer.Ordinal);
+
         internal bool HasLineLimits => StyleTokens.Values.Any(target => target.MaxLines > 0);
 
         internal string NextToken() => SentinelPrefix + (StyleTokens.Count + 1).ToString(CultureInfo.InvariantCulture) + "__";
@@ -87,6 +89,22 @@ internal static class PrintConditionalFormats
             foreach (var key in subreportRdls.Keys.ToList())
                 if (subreportRdls[key].Contains(SentinelPrefix, StringComparison.Ordinal))
                     subreportRdls[key] = RewriteOne(key, subreportRdls[key]);
+        }
+
+        // The line cap measures the final conditional font, including record-dependent
+        // changes made after the renderer's table and field names have been resolved.
+        internal void ApplyLineLimits(ref string main, Dictionary<string, string>? children)
+        {
+            foreach (var (scope, limits) in lineLimits)
+            {
+                var doc = XDocument.Parse(scope == "Report" ? main : children![scope], LoadOptions.PreserveWhitespace);
+                XNamespace ns = doc.Root!.Name.Namespace;
+                foreach (var box in doc.Descendants(ns + "Textbox"))
+                    if ((string?)box.Attribute("Name") is { } name && limits.TryGetValue(name, out var count) && box.Element(ns + "Style") is { } style)
+                        PrintLineLimits.Apply(box, style, count);
+                string updated = doc.ToString(SaveOptions.DisableFormatting);
+                if (scope == "Report") main = updated; else children![scope] = updated;
+            }
         }
 
         private string RewriteOne(string scope, string rdl)
@@ -114,18 +132,8 @@ internal static class PrintConditionalFormats
                         string expr = $"=Fields!{column}.Value";
                         if (key == "Suppress")
                         {
-                            var item = style.Ancestors(ns + "Textbox").FirstOrDefault();
-                            if (item != null)
-                            {
-                                var visibility = item.Element(ns + "Visibility");
-                                if (visibility == null) { visibility = new XElement(ns + "Visibility"); item.Add(visibility); }
-                                var old = visibility.Element(ns + "Hidden")?.Value;
-                                SetStyleElement(visibility, ns, "Hidden", old is null or "false" ? expr :
-                                    "=(" + old.TrimStart('=') + ") Or " + expr[1..]);
-                                // The table-cell PDF path in the RDL engine can still render a hidden textbox's value.
-                                if (item.Element(ns + "Value") is { } value)
-                                    value.Value = $"=IIF({expr[1..]}, Nothing, {ValueExpression(value)})";
-                            }
+                            if (style.Ancestors(ns + "Textbox").FirstOrDefault() is { } item)
+                                SuppressTextbox(item, expr[1..]);
                         }
                         else if (key == "DisplayString")
                         {
@@ -140,8 +148,11 @@ internal static class PrintConditionalFormats
                         else if (key.EndsWith("Line", StringComparison.Ordinal)) SetChild("BorderStyle", key[..^4], expr);
                         else SetStyleElement(style, ns, key, expr);
                     }
-                    if (target.MaxLines > 0 && style.Parent is { Name.LocalName: "Textbox" } textbox)
-                        PrintLineLimits.Apply(textbox, style, target.MaxLines);
+                    if (target.MaxLines > 0 && style.Parent is { Name.LocalName: "Textbox" } textbox && (string?)textbox.Attribute("Name") is { } limitedName)
+                    {
+                        if (!lineLimits.TryGetValue(scope, out var limits)) lineLimits.Add(scope, limits = new(StringComparer.Ordinal));
+                        limits[limitedName] = target.MaxLines;
+                    }
                     changed = true;
                     break;
                 }
@@ -153,6 +164,29 @@ internal static class PrintConditionalFormats
                 }
             }
             return changed ? doc.ToString(SaveOptions.DisableFormatting) : rdl;
+        }
+
+        internal static void ApplyRecordFormat(XElement box, PrintCondition rule, string condition, bool usesPrinter)
+        {
+            if (rule.Property == "Suppress") { SuppressTextbox(box, condition); return; }
+            var points = rule.Check.RecordLayout!.Numbers!;
+            XNamespace ns = box.Name.Namespace;
+            var style = box.Element(ns + "Style");
+            if (style == null) { style = new XElement(ns + "Style"); box.Add(style); }
+            PrintFontSize.Apply(style, rule.Format, condition, points, usesPrinter);
+        }
+
+        private static void SuppressTextbox(XElement box, string condition)
+        {
+            XNamespace ns = box.Name.Namespace;
+            var visibility = box.Element(ns + "Visibility");
+            if (visibility == null) { visibility = new XElement(ns + "Visibility"); box.Add(visibility); }
+            var old = visibility.Element(ns + "Hidden")?.Value;
+            SetStyleElement(visibility, ns, "Hidden", old is null or "false" ? "=" + condition :
+                "=(" + old.TrimStart('=') + ") Or (" + condition + ")");
+            // The table-cell PDF path may still measure and draw the value of a hidden textbox.
+            if (box.Element(ns + "Value") is { } value)
+                value.Value = $"=IIF({condition}, Nothing, {ValueExpression(value)})";
         }
 
         private static string ValueExpression(XElement value) => value.Value.StartsWith('=') ? value.Value[1..] : "\"" + value.Value.Replace("\"", "\"\"") + "\"";
@@ -236,7 +270,7 @@ internal static class PrintConditionalFormats
             if (checks[i].Variables.Count == 0 && !checks[i].References.Any(r => r.After) && !PrintVariables.UsesRecord(checks[i]) && !(mainReport && PrintVariables.UsesPage(checks[i]))) continue;
             var (obj, rule, key) = possible[i];
             var script = byKey[key];
-            plan.AddPrintCondition(layout, obj, new(rule.Property, script.Formula, checks[i], script.Current, report.Sections.FindIndex(section => section.Objects.Contains(obj))));
+            plan.AddPrintCondition(layout, obj, new(rule.Property, script.Formula, checks[i], script.Current, report.Sections.FindIndex(section => section.Objects.Contains(obj)), obj.Format));
             deferred.Add(key);
         }
         rules.RemoveAll(r => deferred.Contains(r.Id));

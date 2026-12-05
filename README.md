@@ -132,6 +132,10 @@ A main-report `WhileReadingRecords` formula runs on each input row before local 
 
 In a print-time formula, `RecordNumber`, `OnFirstRecord` and `OnLastRecord` follow the selected and sorted rows. Record numbers start at 1 for each linked subreport. A data-free formula that displays `RecordNumber` shows 1 even when selection leaves the report empty. You can use these functions in a Format Editor condition or in a subreport preview-tab caption.
 
+Use `Previous({customer.name})` and `Next({customer.name})` in Crystal or `PreviousValue({customer.name})` and `NextValue({customer.name})` in Basic. Both dialects accept `PreviousIsNull` and `NextIsNull`. The null tests cover a missing neighbor at the edge of the report as well as an empty field on an existing row. For example, `NextIsNull({product.image})` on **Suppress** checks the next product’s picture.
+
+On a field or text object with **Can Grow**, a **Suppress** formula can use first/last record flags, record-number comparisons and neighboring null checks before the layout measures the text. A **Size (points)** formula such as `If PreviousIsNull({customer.credit_limit}) Then 24 Else 8` also changes the line spacing and the height of the printed row. The maximum line count uses the size chosen for that record.
+
 Main-report print scripts can use `PageNumber`, `TotalPageCount` and `PageNofM` after pagination. A group that resets page numbering starts its own page count. On a fixed-size object, a **Suppress** formula such as `PageNumber = TotalPageCount` hides that object on the last page of the range.
 
 ## Object Properties

@@ -107,6 +107,7 @@ internal static class ModelPrinter
 
         var variables = PrintVariables.Mark(printModel, layout, ref printRdl, printSubreports, formats, warnings, reading, drilldowns);
 
+        formats?.ApplyLineLimits(ref printRdl, printSubreports);
         foreach (var (stem, name) in unresolvedBalances)
             if (variables?.Evaluates(stem, name) != true)
             {

@@ -85,7 +85,7 @@ async function testSharedInvoices({page, openFile, closeFile, saveFile}, workspa
   const format = view.getByRole('dialog', {name:'Format Editor', exact:true});
   await format.getByRole('button', {name:'Add Suppress formula'}).press('Enter');
   const condition = view.getByRole('dialog', {name:'Suppress formula'});
-  await condition.getByRole('textbox').fill('WhilePrintingRecords; Shared NumberVar acc; acc >= 85');
+  await condition.getByRole('textbox').fill('WhilePrintingRecords; Shared NumberVar acc; acc >= 85 And Not PreviousIsNull({customer.customer_id})');
   await condition.getByRole('button', {name:'OK', exact:true}).press('Enter');
   await condition.waitFor({state:'hidden'});
   await format.getByRole('button', {name:'OK', exact:true}).press('Enter');
@@ -94,6 +94,9 @@ async function testSharedInvoices({page, openFile, closeFile, saveFile}, workspa
   await closeFile(file);
   const saved = await run('inspect', await fs.readFile(file));
   assert.match(saved.scripts.find(s => s.name === 'SharedRead').text, /IIf\(OnLastRecord, RecordNumber, 0\)/);
+  const footerLabel = saved.sections.flatMap(s => s.objects).find(o => o.name === 'SharedReadLbl');
+  const sheet = await run('inspect-format', await fs.readFile(file), {scope:'', index:footerLabel.formatIndex});
+  assert.match(sheet.properties.find(p => p.key === 'Suppress').formula, /Not PreviousIsNull\(\{customer\.customer_id\}\)/);
   view = await openFile(file);
   await view.getByRole('button', {name:'Print preview', exact:true}).click();
   const preview = view.getByRole('dialog', {name:'Print preview'});

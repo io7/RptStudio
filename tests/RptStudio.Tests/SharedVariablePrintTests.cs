@@ -294,6 +294,212 @@ public sealed class SharedVariablePrintTests
         Assert.Contains("89.00", text);
     }
 
+    [Theory]
+    [InlineData("Crystal", "WhilePrintingRecords; NumberVar n; n := n + 1; ToText(n,0) & (If PreviousIsNull({customer.name}) Then \"start\" Else Previous({customer.name})) & \"/\" & (If NextIsNull({customer.name}) Then \"end\" Else Next({customer.name}))")]
+    [InlineData("Basic", "WhilePrintingRecords\nGlobal n As Number\nn = n + 1\nFormula = ToText(n,0) & IIf(PreviousIsNull({customer.name}), \"start\", PreviousValue({customer.name})) & \"/\" & IIf(NextIsNull({customer.name}), \"end\", NextValue({customer.name}))")]
+    public async Task NeighboringFieldsFollowSortedSelectedRecordsAcrossGroups(string syntax, string source)
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var doc = ReportDocument.Open(Change(original, "", "BasicHello", syntax, "String", source));
+        var selection = doc.Layout.Scripts.Single(s => s.Kind == "Record selection");
+        doc = ReportDocument.Open(doc.SetScript(new("", selection.Name, "Crystal", "Boolean", "{customer.name} <> \"Drop\"")
+            { Ordinal = selection.Ordinal, Kind = selection.Kind }));
+        var report = doc.InsertGroup(new("", "customer.tier", "Descending"));
+        var data = JsonNode.Parse("""{"rows":[{"name":"Drop","tier":"X"},{"name":"Cedar","tier":"A"},{"name":"Alder","tier":"Z"},{"name":"Birch","tier":"Z"}]}""")!.AsObject();
+        string text = await Print(report, data);
+        Assert.Matches(@"Alder[^\n]*1start/Birch", text);
+        Assert.Matches(@"Birch[^\n]*2Alder/Cedar", text);
+        Assert.Matches(@"Cedar[^\n]*3Birch/end", text);
+        Assert.DoesNotContain("Drop", text);
+        var empty = await Print(report, new JsonObject { ["rows"] = new JsonArray() });
+        Assert.Contains("1start/end", empty);
+    }
+
+    [Fact]
+    public async Task NeighborNullChecksSeeDatabaseNullsAndPreserveZero()
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
+        var field = doc.Layout.Sections.Single(s => s.Name == "Details").Objects.Single(o => o.Name == "DetName");
+        byte[] report = doc.SetObjectFormat(new(new("", field.FormatIndex!.Value),
+            [new("Suppress", Formula: "Formula = NextIsNull({customer.credit_limit})", Syntax: "Basic")]));
+        var rows = JsonNode.Parse("""{"rows":[{"name":"Alder","credit_limit":1},{"name":"Beech","credit_limit":null},{"name":"Cedar","credit_limit":5},{"name":"Dogwood","credit_limit":0}]}""")!.AsObject();
+        var text = await Print(report, rows);
+        Assert.DoesNotContain("Alder", text);
+        Assert.Contains("Beech", text);
+        Assert.Contains("Cedar", text);
+        Assert.DoesNotContain("Dogwood", text);
+    }
+
+    [Theory]
+    [InlineData("sku")]
+    [InlineData("name")]
+    public async Task AFormatEditorNeighborCheckCanInspectABlobWithoutDisplayingIt(string column)
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "ProductCatalog.rpt")));
+        var field = doc.Layout.Sections.Single(s => s.Name == "Details").Objects.Single(o => o.Binding == "product." + column);
+        var report = doc.SetObjectFormat(new(new("", field.FormatIndex!.Value), [new("Suppress", Formula: "NextIsNull({product.image})")]));
+        var data = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "LinkedProducts.json")))!.AsObject();
+        var products = data["tables"]!["product"]!.AsArray();
+        products[0]![column] = "ItemAlpha";
+        products[1]![column] = "ItemBeta";
+        var text = await Print(report, data);
+        Assert.Contains("ItemAlpha", text);
+        Assert.DoesNotContain("ItemBeta", text);
+        products[1]!["image"] = null;
+        Assert.DoesNotContain("ItemAlpha", await Print(report, data));
+    }
+
+    [Theory]
+    [InlineData("Crystal", "WhilePrintingRecords; PreviousIsNull({customer.credit_limit})")]
+    [InlineData("Basic", "Formula = Not NextIsNull({customer.credit_limit}) And RecordNumber Mod 2 = 1")]
+    public async Task SuppressingAGrowingFieldMeasuresOnlyTheVisibleText(string syntax, string condition)
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
+        var field = doc.Layout.Sections.Single(s => s.Name == "Details").Objects.Single(o => o.Name == "DetName");
+        var target = new FormatTarget("", field.FormatIndex!.Value);
+        var growing = doc.SetObjectFormat(new(target, [new("CanGrow", "true"), new("Width", "1050")]));
+        var suppressed = ReportDocument.Open(growing).SetObjectFormat(new(target, [new("Suppress", Formula: condition, Syntax: syntax)]));
+        string longName = string.Join("\r\n", Enumerable.Repeat("Hiddenword", 8));
+        var shortResult = await Locate(suppressed, "Hiddenword");
+        var longResult = await Locate(suppressed, longName);
+        var visible = await Locate(growing, longName);
+        Assert.False(shortResult.FirstVisible);
+        Assert.False(longResult.FirstVisible);
+        Assert.True(visible.FirstVisible);
+        Assert.Equal(shortResult.Page, longResult.Page);
+        Assert.Equal(shortResult.Y, longResult.Y, 2);
+        Assert.True(visible.Page > longResult.Page || visible.Y < longResult.Y - 20);
+
+        async Task<(int Page, double Y, bool FirstVisible)> Locate(byte[] bytes, string first)
+        {
+            JsonObject rows = new() { ["rows"] = new JsonArray(new JsonObject { ["name"] = first, ["credit_limit"] = 2 },
+                new JsonObject { ["name"] = "Tailrow", ["credit_limit"] = 4 }) };
+            var result = await PrintedReport.RenderAsync(bytes, JsonSerializer.SerializeToElement(rows));
+            Assert.Empty(result.Warnings);
+            using var pdf = PdfDocument.Open(result.Pdf);
+            var words = pdf.GetPages().SelectMany(p => p.GetWords().Select(w => (p.Number, Word: w))).ToArray();
+            var last = words.Single(item => item.Word.Text == "Tailrow");
+            return (last.Number, last.Word.BoundingBox.Bottom, words.Any(item => item.Word.Text == "Hiddenword"));
+        }
+    }
+
+    [Theory]
+    [InlineData("Crystal", "If PreviousIsNull({customer.credit_limit}) Then 24 Else 8")]
+    [InlineData("Basic", "Formula = IIf(OnFirstRecord And Not OnLastRecord, 24, 8)")]
+    [InlineData("Basic", "WhilePrintingRecords\nIf RecordNumber = 1 Then\nFormula = 24\nElse\nFormula = 8\nEnd If")]
+    public async Task AConditionalFontSizeMeasuresAGrowingFieldBeforeTheFollowingRecord(string syntax, string condition)
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
+        var target = new FormatTarget("", doc.Layout.Sections.Single(s => s.Name == "Details").Objects.Single(o => o.Name == "DetName").FormatIndex!.Value);
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(target, [new("CanGrow", "true"), new("Width", "1980")])));
+        var large = await Locate(doc.SetObjectFormat(new(target, [new("FontSize", "24")])));
+        var small = await Locate(doc.SetObjectFormat(new(target, [new("FontSize", "8")])));
+        var conditional = await Locate(doc.SetObjectFormat(new(target, [new("FontSize", Formula: condition, Syntax: syntax)])));
+        Assert.Equal(large.FirstSize, conditional.FirstSize, 2);
+        Assert.Equal(small.LastSize, conditional.LastSize, 2);
+        Assert.True(conditional.FirstSize > conditional.LastSize * 2);
+        // Use the independent formula-field column as the baseline for the next row.
+        Assert.Equal(large.NextBaseline, conditional.NextBaseline, 2);
+        Assert.True(conditional.NextBaseline < small.NextBaseline - 10);
+
+        async Task<(double FirstSize, double LastSize, double NextBaseline)> Locate(byte[] report)
+        {
+            var rows = new JsonObject { ["rows"] = new JsonArray(
+                new JsonObject { ["name"] = "Startrow\r\nSecond\r\nThird", ["credit_limit"] = 20 },
+                new JsonObject { ["name"] = "Tailrow", ["credit_limit"] = 30 }) };
+            var rendered = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(rows));
+            Assert.Empty(rendered.Warnings);
+            using var pdf = PdfDocument.Open(rendered.Pdf);
+            var words = pdf.GetPage(1).GetWords().ToArray();
+            var first = words.Single(w => w.Text == "Startrow");
+            var last = words.Single(w => w.Text == "Tailrow");
+            var baseline = words.Where(w => w.BoundingBox.Left > 150 && Math.Abs(w.BoundingBox.Bottom - last.BoundingBox.Bottom) < 18)
+                .Max(w => w.BoundingBox.Bottom);
+            return (first.Letters[0].PointSize, last.Letters[0].PointSize, baseline);
+        }
+    }
+
+    [Fact]
+    public async Task TheLineLimitUsesThePointSizeChosenForEachRecord()
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
+        var target = new FormatTarget("", doc.Layout.Sections.Single(s => s.Name == "Details").Objects.Single(o => o.Name == "DetName").FormatIndex!.Value);
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(target, [new("CanGrow", "true"), new("Width", "1400"), new("MaxLines", "2")])));
+        string[] first = ["Axe", "Bay", "Cat", "Dew", "Elk", "Fig", "Gum", "Hen", "Ink", "Jug"];
+        string[] second = ["Oak", "Pea", "Rye", "Sun", "Tar", "Urn", "Van", "Wax", "Yam", "Zed"];
+        var large = await Words(new("FontSize", "24"));
+        var small = await Words(new("FontSize", "8"));
+        var conditional = await Words(new("FontSize", Formula: "If OnFirstRecord Then 24 Else 8"));
+        Assert.True(first.Count(large.Contains) > 0 && first.Count(large.Contains) < first.Count(small.Contains));
+        Assert.Equal(first.Where(large.Contains), first.Where(conditional.Contains));
+        Assert.Equal(second.Where(small.Contains), second.Where(conditional.Contains));
+
+        async Task<HashSet<string>> Words(PropertyEdit size)
+        {
+            var report = doc.SetObjectFormat(new(target, [size]));
+            var rows = new JsonObject { ["rows"] = new JsonArray(new JsonObject { ["name"] = string.Join(" ", first) },
+                new JsonObject { ["name"] = string.Join(" ", second) }) };
+            var rendered = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(rows));
+            Assert.Empty(rendered.Warnings);
+            using var pdf = PdfDocument.Open(rendered.Pdf);
+            return pdf.GetPages().SelectMany(p => p.GetWords()).Select(w => w.Text).ToHashSet();
+        }
+    }
+
+    [Fact]
+    public void NeighborOperatorsNeedARealFieldAndAReportPrintPosition()
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicHello", "Crystal", "String", "If NextIsNull({customer.name}) Then \"End\" Else Next({customer.name})");
+        var preview = ReportDocument.Open(report).PreviewRow("", """{"customer.name":"Alder"}""");
+        Assert.Contains(preview.Diagnostics, m => m.Contains("neighboring records"));
+        var invalid = Assert.Throws<ArgumentException>(() => Change(report, "", "BasicHello", "Crystal", "String", "Previous(\"constant\")"));
+        Assert.Contains("database or formula field", invalid.Message);
+        var dialect = Assert.Throws<ArgumentException>(() => Change(report, "", "BasicHello", "Basic", "String", "Formula = Previous({customer.name})"));
+        Assert.Contains("PreviousValue", dialect.Message);
+    }
+
+    [Fact]
+    public async Task NeighboringInvoicesStayInsideTheLinkedSubreportInstance()
+    {
+        byte[] report = Change(Report(), "/1", "SharedAccumulate", "Basic", "Number",
+            "WhilePrintingRecords\nGlobal visit As Number\nvisit = visit + 1\nFormula = visit * 10000 + IIf(PreviousIsNull({invoice.amount_gross}), 0, PreviousValue({invoice.amount_gross})) * 100 + IIf(NextIsNull({invoice.amount_gross}), 0, NextValue({invoice.amount_gross}))");
+        string text = await Print(report, Data());
+        Assert.Matches(@"11 17\.00 10,?029\.00", text);
+        Assert.Matches(@"12 29\.00 21,?700\.00", text);
+        Assert.Matches(@"21 41\.00 10,?000\.00", text);
+    }
+
+    [Fact]
+    public async Task NeighboringFormulasKeepTheirFieldTypeAndTheCurrentValue()
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicTierLabel", "Crystal", "Number", "{customer.credit_limit} * 2");
+        report = Change(report, "", "BasicHello", "Crystal", "String",
+            "WhilePrintingRecords; \"Total \" & ToText({customer.credit_limit} + (If NextIsNull({@BasicTierLabel}) Then 0 Else Next({@BasicTierLabel})),0)");
+        var rows = JsonNode.Parse("""{"rows":[{"name":"Alder","credit_limit":2},{"name":"Beech","credit_limit":4}]}""")!.AsObject();
+        string text = await Print(report, rows);
+        Assert.Matches(@"Alder[^\n]*Total 10", text);
+        Assert.Matches(@"Beech[^\n]*Total 4", text);
+    }
+
+    [Fact]
+    public async Task AdjacentRecordsCrossAPhysicalPageBreak()
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicHello", "Crystal", "String",
+            "WhilePrintingRecords; (If PreviousIsNull({customer.credit_limit}) Then \"x\" Else ToText(Previous({customer.credit_limit}),0)) & \"/\" & (If NextIsNull({customer.credit_limit}) Then \"x\" Else ToText(Next({customer.credit_limit}),0))");
+        var rows = JsonSerializer.SerializeToElement(new { rows = Enumerable.Range(1, 75).Select(i => new { name = $"Shop{i:000}", tier = "A", credit_limit = i }) });
+        var result = await PrintedReport.RenderAsync(report, rows);
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        Assert.Equal(2, pdf.NumberOfPages);
+        var pages = pdf.GetPages().Select(p => ContentOrderTextExtractor.GetText(p)).ToArray();
+        var lastOnFirst = int.Parse(Regex.Matches(pages[0], @"Shop(\d{3})")[^1].Groups[1].Value);
+        Assert.Matches($@"Shop{lastOnFirst:000}[^\n]*{lastOnFirst - 1}/{lastOnFirst + 1}", pages[0]);
+        Assert.Matches($@"Shop{lastOnFirst + 1:000}[^\n]*{lastOnFirst}/{lastOnFirst + 2}", pages[1]);
+    }
+
     [Fact]
     public async Task PrintRecordFunctionsRestartForEachLinkedSubreport()
     {

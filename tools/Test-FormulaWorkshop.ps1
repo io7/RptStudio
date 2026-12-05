@@ -75,7 +75,7 @@ function Test-FormulaWorkshop([string]$template) {
     $label = (Read-Report $shared).Sections.Objects | Where-Object Name -ceq 'SharedReadLbl'
     (Editor-Control ('RptStudioCanvas' + $label.Id)).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
     InvokeFormat 'RptStudioFormatCondition_Suppress'
-    (FormatControl 'RptStudioPropertyFormulaText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('WhilePrintingRecords; Shared NumberVar acc; acc >= 85')
+    (FormatControl 'RptStudioPropertyFormulaText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('WhilePrintingRecords; Shared NumberVar acc; acc >= 85 And Not PreviousIsNull({customer.customer_id})')
     InvokeFormat 'RptStudioPropertyFormulaOK'
     Wait-For { -not (FindFormatControl 'RptStudioPropertyFormula') } 'close the shared Suppress formula' | Out-Null
     InvokeFormat 'RptStudioFormatOK'

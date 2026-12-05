@@ -1,4 +1,5 @@
 mod functions;
+mod record_layout;
 
 use rpt_formula::eval::{EvalContext, eval};
 use rpt_formula::refs::{is_aggregation_function, references_with_syntax};
@@ -34,6 +35,18 @@ struct Rule {
     id: String,
     formula: Formula,
     current: Option<String>,
+}
+
+#[derive(Serialize)]
+struct AdjacentField {
+    name: String,
+    operation: String,
+}
+
+#[derive(Default)]
+struct Bindings {
+    variables: Vec<Variable>,
+    adjacent: Vec<AdjacentField>,
 }
 
 #[derive(Deserialize)]
@@ -139,6 +152,11 @@ impl EvalContext for Row<'_> {
     }
 
     fn resolve(&self, kind: RefKind, name: &str) -> Option<Value> {
+        if name.starts_with('\u{1}') && self.record.is_none() {
+            *self.error.borrow_mut() =
+                Some("Previous and Next need the neighboring records in print preview.".into());
+            return None;
+        }
         let key = name.to_lowercase();
         if self.prefer_inputs
             && kind == RefKind::Formula
@@ -540,16 +558,10 @@ fn check(
     let custom = formula.function_name.as_deref();
     let (mut ast, mut diagnostics, scopes) =
         parse_script(if custom.is_some() { "" } else { &formula.text }, syntax);
-    let mut variables = Vec::new();
+    let record_layout = record_layout::analyze(&ast, formula.basic, functions);
+    let mut bindings = Bindings::default();
     let compiled = order_directives(&mut ast, true).and_then(|_| {
-        functions::compile(
-            ast,
-            functions,
-            syntax,
-            custom,
-            Some(&mut variables),
-            &scopes,
-        )
+        functions::compile(ast, functions, syntax, custom, Some(&mut bindings), &scopes)
     });
     let count = custom
         .map(|name| functions::parameter_count(name, formula))
@@ -615,7 +627,7 @@ fn check(
         .collect();
     identifiers.sort();
     identifiers.dedup();
-    json!({"error": function_error.or(error), "references": references, "identifiers": identifiers, "resultKind": result_kind.raw(), "parameterCount":count.ok().flatten(), "calls":calls, "variables":variables, "balance":balance})
+    json!({"error": function_error.or(error), "references": references, "identifiers": identifiers, "resultKind": result_kind.raw(), "parameterCount":count.ok().flatten(), "calls":calls, "variables":bindings.variables, "adjacent":bindings.adjacent, "recordLayout":record_layout, "balance":balance})
 }
 
 fn preview(input: &[u8]) -> Result<Json, String> {

@@ -43,14 +43,15 @@ internal sealed class PrintVariables
         check.Identifiers.Any(id => id is "pagenumber" or "totalpagecount" or "pagenofm");
 
     internal static bool UsesRecord(FormulaEngine.Check check) =>
-        check.Identifiers.Any(id => id is "recordnumber" or "onfirstrecord" or "onlastrecord");
+        check.Adjacent.Count != 0 || check.Identifiers.Any(id => id is "recordnumber" or "onfirstrecord" or "onlastrecord");
 
     internal static bool MayUsePrintState(string source) => source.Contains("pagenumber", StringComparison.OrdinalIgnoreCase) ||
+        source.Contains("previous", StringComparison.OrdinalIgnoreCase) || source.Contains("next", StringComparison.OrdinalIgnoreCase) ||
         source.Contains("recordnumber", StringComparison.OrdinalIgnoreCase) || source.Contains("onfirstrecord", StringComparison.OrdinalIgnoreCase) ||
         source.Contains("onlastrecord", StringComparison.OrdinalIgnoreCase) || source.Contains("totalpagecount", StringComparison.OrdinalIgnoreCase) || source.Contains("pagenofm", StringComparison.OrdinalIgnoreCase) || source.Contains("var", StringComparison.OrdinalIgnoreCase) ||
         source.Contains("global", StringComparison.OrdinalIgnoreCase) || source.Contains("shared", StringComparison.OrdinalIgnoreCase) ||
         source.Contains("evaluateafter", StringComparison.OrdinalIgnoreCase) || source.Contains("beforereadingrecords", StringComparison.OrdinalIgnoreCase);
-    private sealed record Input(string Name, string Expression, string Type);
+    private sealed record Input(string Name, string Expression, string Type, string? EmptyRecord = null);
     private readonly string prefix = "RptVariable" + Guid.NewGuid().ToString("N") + "|";
     private readonly List<FormulaEngine.PrintScript> scripts = [];
     private readonly List<IReadOnlyDictionary<string, ReportFormula>> libraries = [];
@@ -129,7 +130,7 @@ internal sealed class PrintVariables
                 int index = scope.Stem == "Report" && reading != null ? 0 : plan.libraries.Count;
                 if (index == plan.libraries.Count) plan.libraries.Add(scope.Layout.Functions);
                 if (scope.Stem == "Report") plan.mainScope = index;
-                plan.MarkCells(doc, group, index, formats?.Cells.GetValueOrDefault(scope.Stem) ?? []);
+                plan.MarkCells(doc, group, index, formats?.Cells.GetValueOrDefault(scope.Stem) ?? [], report.PrinterName != null);
                 foreach (var field in group.Where(f => f.Condition == null))
                     plan.evaluatedFields.Add((scope.Stem, field.Name.TrimStart('@').ToUpperInvariant()));
                 changed.Add(scope.Stem, doc.ToString(SaveOptions.DisableFormatting));
@@ -180,11 +181,13 @@ internal sealed class PrintVariables
     }
 
     private void MarkCells(XDocument doc, IEnumerable<Formula> formulas, int scope,
-        IReadOnlyList<PrintConditionalFormats.ConditionalCell> sites)
+        IReadOnlyList<PrintConditionalFormats.ConditionalCell> sites, bool usesPrinter)
     {
         XNamespace ns = doc.Root!.Name.Namespace;
         var cells = doc.Descendants(ns + "Textbox").Where(b =>
             ((string?)b.Attribute("Name"))?.EndsWith("_NoRows", StringComparison.Ordinal) != true).ToArray();
+        var fields = doc.Root.Element(ns + "DataSets")?.Elements(ns + "DataSet").FirstOrDefault(e => (string?)e.Attribute("Name") == "DataSet1")?
+            .Element(ns + "Fields")?.Elements(ns + "Field").ToArray() ?? [];
         var targets = new Dictionary<XElement, List<Formula>>();
         bool orderedScope = formulas.Any(f => f.Dependencies.Length > 0);
         var early = formulas.Where(BeforeRecords).ToArray();
@@ -199,6 +202,7 @@ internal sealed class PrintVariables
                 ? doc.Descendants(ns + formula.Cell.Element).Where(b => (string?)b.Attribute("Name") == formula.Cell.Name)
                 : ValueCells();
             var positions = matches.ToArray();
+            if (positions is [var growing] && ApplyGrowingFormat(formula, growing)) continue;
             if (positions.Length == 0 || !independent && positions.Length != 1 ||
                 positions.Any(cell => cell.Element(ns + "ToolTip") != null || !independent && cell.Element(ns + "CanGrow")?.Value == "true"))
                 throw new NotSupportedException($"@{name}: print preview needs one fixed-size field or text object at this placement.");
@@ -220,8 +224,6 @@ internal sealed class PrintVariables
             }
         }
 
-        var fields = doc.Root.Element(ns + "DataSets")?.Elements(ns + "DataSet").FirstOrDefault(e => (string?)e.Attribute("Name") == "DataSet1")?
-            .Element(ns + "Fields")?.Elements(ns + "Field").ToArray() ?? [];
         foreach (var (cell, sources) in targets)
         {
             var bindings = new Dictionary<string, Input>(StringComparer.OrdinalIgnoreCase);
@@ -241,7 +243,15 @@ internal sealed class PrintVariables
                     formula.Check.Identifiers.Any(id => id is "currentfieldvalue" or "recordnumber" or "onfirstrecord" or "onlastrecord" or "pagenumber" or "totalpagecount" or "pagenofm" or "whileprintingrecords")))
                     throw new NotSupportedException($"@{formula.Name}: BeforeReadingRecords needs a value available before the first record.");
                 string? current = formula.Check.Identifiers.Contains("currentfieldvalue", StringComparer.OrdinalIgnoreCase) ? formula.Condition?.Field : null;
-                var names = formula.Check.References.Where(r => !r.After).Select(r => r.Name);
+                var adjacent = formula.Check.Adjacent.ToLookup(a => a.Name, StringComparer.OrdinalIgnoreCase);
+                var names = formula.Check.References.Where(r => !r.After).GroupBy(r => r.Name, StringComparer.OrdinalIgnoreCase)
+                    .Where(g => g.Count() > adjacent[g.Key].Count()).Select(g => g.Key);
+                foreach (var neighbor in formula.Check.Adjacent.Distinct())
+                {
+                    string key = "\u0001" + neighbor.Operation + ":" + neighbor.Name;
+                    if (bindings.ContainsKey(key)) continue;
+                    bindings.Add(key, AdjacentInput(formula.Scope, cell, neighbor));
+                }
                 var afterNames = formula.Dependencies.ToHashSet(StringComparer.OrdinalIgnoreCase);
                 var earlier = names.Where(n => n.StartsWith('@') && afterNames.Contains(n[1..])).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
                 names = names.Except(earlier, StringComparer.OrdinalIgnoreCase);
@@ -265,7 +275,7 @@ internal sealed class PrintVariables
             placements.Add(new(ids.ToArray(), inputs, childInstance, orderedScope, needsRecord, section, after));
             cell.Add(new XElement(ns + "ToolTip", Tag(false)));
             // The empty pass prints once. A formula that requires a database field has no data to display.
-            if ((BeforeRecords(first) || needsRecord && inputs.All(input => input.Name.StartsWith('?'))) &&
+            if ((BeforeRecords(first) || needsRecord && inputs.All(input => input.Name.StartsWith('?') || input.EmptyRecord != null)) &&
                 (string?)cell.Attribute("Name") is string cellName)
                 doc.Descendants(ns + "Textbox").FirstOrDefault(b => (string?)b.Attribute("Name") == cellName + "_NoRows")?
                     .Add(new XElement(ns + "ToolTip", Tag(true)));
@@ -282,12 +292,45 @@ internal sealed class PrintVariables
                 if (needsRecord) expression += empty ? " & \"0|\"" : " & CStr(CountRows(\"DataSet1\")) & \"|\"";
                 foreach (var input in inputs)
                 {
+                    if (empty && input.EmptyRecord is { } missing)
+                    {
+                        expression += $" & \"{missing}\"";
+                        continue;
+                    }
                     string expr = input.Expression;
                     string value = input.Type == "DateTime" ? $"Format({expr}, \"yyyy-MM-ddTHH:mm:ss\")" : $"CStr({expr})";
                     expression += $" & IIf(IsNothing({expr}), \"-1:\", CStr(Len({value})) & \":\" & {value})";
                 }
                 return expression;
             }
+        }
+        bool ApplyGrowingFormat(Formula formula, XElement box)
+        {
+            if (box.Name != ns + "Textbox" || box.Element(ns + "CanGrow")?.Value != "true" ||
+                formula.Condition is not { } rule || formula.Check is not { Error: null, RecordLayout: { } layout }) return false;
+            if (!(rule.Property == "Suppress" && layout.Numbers == null ||
+                rule.Property == "FontSize" && layout.Numbers is [>= 1 and <= 255, >= 1 and <= 255])) return false;
+
+            var inputs = new List<object> { "RowNumber(Nothing)", "(RowNumber(Nothing) = 1)", "(RowNumber(Nothing) = CountRows(\"DataSet1\"))" };
+            inputs.AddRange(formula.Check.Adjacent.Select(neighbor => AdjacentInput(formula.Scope, box, neighbor).Expression));
+            PrintConditionalFormats.Plan.ApplyRecordFormat(box, rule, string.Format(CultureInfo.InvariantCulture, layout.Predicate, inputs.ToArray()), usesPrinter);
+            if (doc.Descendants(ns + "Textbox").FirstOrDefault(b => (string?)b.Attribute("Name") == (string?)box.Attribute("Name") + "_NoRows") is { } empty)
+            {
+                object[] emptyInputs = inputs.Select((_, i) => (object)(i == 0 ? "1" : "True")).ToArray();
+                PrintConditionalFormats.Plan.ApplyRecordFormat(empty, rule, string.Format(CultureInfo.InvariantCulture, layout.Predicate, emptyInputs), usesPrinter);
+            }
+            return true;
+        }
+
+        Input AdjacentInput(Scope report, XElement cell, FormulaEngine.AdjacentField neighbor)
+        {
+            var input = BindInput(report, fields, ns, doc, neighbor.Name, adjacent: true);
+            string table = (string?)cell.Ancestors(ns + "Table").FirstOrDefault()?.Attribute("Name") ?? "DataSet1";
+            string direction = neighbor.Operation.StartsWith("Previous", StringComparison.Ordinal) ? "Previous" : "Next";
+            string expression = $"{direction}({input.Expression}, \"{table}\")";
+            string key = "\u0001" + neighbor.Operation + ":" + neighbor.Name;
+            return neighbor.Operation.EndsWith("IsNull", StringComparison.Ordinal)
+                ? new(key, $"IsNothing({expression})", "Boolean", "4:True") : new(key, expression, input.Type, "-1:");
         }
     }
 
@@ -331,7 +374,7 @@ internal sealed class PrintVariables
         }
     }
 
-    private Input BindInput(Scope scope, XElement[] fields, XNamespace ns, XDocument doc, string name)
+    private Input BindInput(Scope scope, XElement[] fields, XNamespace ns, XDocument doc, string name, bool adjacent = false)
     {
         if (name.StartsWith('?'))
         {
@@ -342,6 +385,19 @@ internal sealed class PrintVariables
             return new(name, "Parameters!" + rdlName + ".Value", xml.Element(ns + "DataType")?.Value ?? "String");
         }
         string fieldName = scope.Stem == "Report" && reading?.Columns.TryGetValue(name, out var column) == true ? column : name;
+        if (adjacent && fieldName.StartsWith('@') && scope.Layout.Formulas.TryGetValue(fieldName[1..], out var formula))
+        {
+            var check = FormulaEngine.CheckFormulas([formula], functions: scope.Layout.Functions)[0];
+            if (check.Variables.Count != 0 || UsesRecord(check) || UsesPage(check) || check.Identifiers.Contains("whileprintingrecords"))
+                throw new NotSupportedException($"The neighboring value of {name} needs a formula calculated before printing.");
+            string expression = FormulaTranspiler.ToRdlExpression(new FormulaField { FormulaText = "{" + name + "}" });
+            var definition = scope.Definition.Fields.OfType<FormulaField>().FirstOrDefault(f => f.Name.Equals(fieldName[1..], StringComparison.OrdinalIgnoreCase));
+            if (definition == null || !fields.Any(f => f.Element(ns + "Value") != null &&
+                expression.Equals("=Fields!" + (string?)f.Attribute("Name") + ".Value", StringComparison.OrdinalIgnoreCase)))
+                throw new NotSupportedException($"Cannot resolve the neighboring formula field {name} in this report.");
+            string type = definition.ResultType switch { "Float64" => "Double", "Float32" => "Single", "Currency" => "Decimal", _ => definition.ResultType ?? "String" };
+            return new(name, expression[1..], type);
+        }
         var matches = fields.Where(e => e.Element(ns + "DataField") is { } data &&
             (data.Value.Equals(fieldName, StringComparison.OrdinalIgnoreCase) || !fieldName.Contains('.') &&
              data.Value.Split('.')[^1].Equals(fieldName, StringComparison.OrdinalIgnoreCase))).ToArray();
