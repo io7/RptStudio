@@ -31,9 +31,14 @@ function Test-PropertyBrowser([string]$fixture) {
     Select-ForProperties 'Chart0'
     $title = ShellRow 'Title'
     $title.SetValue('Edited in Visual Studio Properties')
-    Wait-For { !$ide.ActiveDocument.Saved } 'an edit from the Properties window' | Out-Null
-    (ShellRow 'Subtitle').SetValue('Quarterly sales')
-    Wait-For { (ShellRow 'Subtitle').Current.Value -ceq 'Quarterly sales' } 'updated chart subtitle' | Out-Null
+    # The shell can replace a UI Automation row while publishing the edited chart.
+    # Use the current grid provider and verify the two values together after a save.
+    Wait-For {
+        $subtitle = ShellRow 'Subtitle'
+        if ($subtitle.Current.Value -ceq 'Quarterly sales') { return $true }
+        if (!$subtitle.Current.IsReadOnly) { $subtitle.SetValue('Quarterly sales') }
+        return $false
+    } 'updated chart subtitle' | Out-Null
     $ide.ActiveDocument.Activate()
     $ide.ExecuteCommand('File.SaveSelectedItems')
     Wait-For { $ide.ActiveDocument.Saved } 'saved property grid edit' | Out-Null
@@ -43,6 +48,7 @@ function Test-PropertyBrowser([string]$fixture) {
     Open-Report $file -Designer -CanvasOnly
     $layout = Read-Report $file
     Select-ForProperties 'Chart0'
+    $null = ShellRow 'Title' 'Edited in Visual Studio Properties'
     $null = ShellRow 'Subtitle' 'Quarterly sales'
     Select-ForProperties 'Customer portrait'
     $picture = @($layout.Sections.Objects | Where-Object Name -ceq 'Customer portrait')
@@ -52,5 +58,5 @@ function Test-PropertyBrowser([string]$fixture) {
     $null = ShellRow 'Object name' 'Customer portrait'
     $null = ShellRow 'Picture field' 'Customer.Photo'
     Close-Report $file
-    Write-Host 'The dockable Visual Studio Properties window tracked a picture and a chart and saved a native title edit.'
+    Write-Host 'The dockable Visual Studio Properties window tracked a picture and a chart and reopened both chart text edits.'
 }
