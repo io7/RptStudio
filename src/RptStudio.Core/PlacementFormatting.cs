@@ -35,15 +35,9 @@ public sealed partial class ReportDocument
             var section = layout.Sections[number];
             if (target.Placement == null)
             {
-                var values = new List<FormatProperty> {
-                    Row("SectionName", "Common", "Section", section.Name),
-                    Row("Height", "Common", "Height (twips)", Number(section.HeightTwips)),
-                    Row("ObjectCount", "Common", "Controls", Number(section.Objects.Count)),
-                    Row("Suppressed", "Common", "Suppressed", YesNo(section.Suppressed)) };
-                if (section.BackColor != null) values.Add(Row("BackColor", "Common", "Background color", section.BackColor));
-                if (!string.IsNullOrWhiteSpace(section.SuppressFormula)) values.Add(Row("SuppressFormula", "Common", "Suppress formula", section.SuppressFormula));
-                if (!string.IsNullOrWhiteSpace(section.BackColorFormula)) values.Add(Row("BackColorFormula", "Common", "Background formula", section.BackColorFormula));
-                return new(section.Name, values);
+                if (!target.IncludeSections) return SectionFormatting.Inspect(part, section);
+                var pages = SectionFormatting.Pages(part, layout);
+                return new(section.Name, pages[number].Properties) { Sections = pages };
             }
             if (target.Placement is int place && (uint)place < section.Objects.Count && section.Objects[place] is { FormatIndex: null } obj)
                 return DescribePlacement(layout, section, obj, []);
@@ -51,7 +45,9 @@ public sealed partial class ReportDocument
         if (target.Index < 0 || target.Section != null || target.Placement != null)
             throw new ArgumentException("Select a control in this report.");
         var native = new ObjectFormatting(part, target.Index);
-        var formats = native.Entries.Select(e => e.Property).ToArray();
+        var formats = native.Entries.Select(e => e.Property).ToList();
+        if (NativeSubreportFormat.Read(part, native.Control) is { } subreport &&
+            SubreportCaptionProperty(part, subreport) is { } caption) formats.Add(caption);
         foreach (var section in layout.Sections)
             foreach (var obj in section.Objects)
                 if (obj.FormatIndex == target.Index) return DescribePlacement(layout, section, obj, formats, NativePictureFormat.Read(part, native.Control));
@@ -107,6 +103,8 @@ public sealed partial class ReportDocument
         var section = layout.Sections.First(s => s.Objects.Contains(obj));
         var sizing = NativePictureFormat.Read(part, control);
         var supported = Describe(layout, section, obj, sizing).ToDictionary(p => p.Key);
+        string? objectName = null, subreportName = null;
+        bool? onDemand = null, suppressBlank = null;
         int? scaleWidth = null, scaleHeight = null;
         var changes = new DesignChanges();
         var bounds = obj.Bounds;
@@ -125,6 +123,10 @@ public sealed partial class ReportDocument
                 ? n : throw new ArgumentException("Enter a nonnegative whole number for " + property.Label + ".");
             switch (edit.Key)
             {
+                case "ObjectName": objectName = value; break;
+                case "ReportName": subreportName = value; break;
+                case "OnDemand": onDemand = value == "true"; break;
+                case "SuppressBlankSubreport": suppressBlank = value == "true"; break;
                 case "Left": bounds = bounds with {Left = Integer()}; break;
                 case "Top": bounds = bounds with {Top = Integer()}; break;
                 case "Width": bounds = bounds with {Width = Integer()}; break;
@@ -162,6 +164,29 @@ public sealed partial class ReportDocument
             var format = NativePictureFormat.Read(after, selected)!;
             edited = Open(edited.WriteContents(after, format.WithScale(after, selected, scaleWidth, scaleHeight)));
         }
-        return picture == null ? edited : Open(edited.SetDatabasePictureField(picture));
+        if (onDemand.HasValue && onDemand != obj.SubreportFormat?.OnDemand ||
+            suppressBlank.HasValue && suppressBlank != obj.SubreportFormat?.SuppressBlank)
+        {
+            var (after, _) = edited.WritableScope(target.Scope);
+            var format = NativeSubreportFormat.Read(after, after.Controls[target.Index])
+                ?? throw new ArgumentException("The subreport placement settings are unavailable.");
+            edited = Open(edited.WriteContents(after, format.Write(after, onDemand, suppressBlank)));
+        }
+        if (subreportName != null && subreportName != obj.StoredSubreportName)
+        {
+            NativeSubreport.ValidateName(subreportName);
+            if (layout.Sections.SelectMany(s => s.Objects).Any(p => p.Kind == "Subreport" && p.SubreportId != obj.SubreportId &&
+                NativeSubreport.HasName(p, subreportName)))
+                throw new ArgumentException("Choose a unique subreport name in this report.");
+            var (child, _) = edited.WritableScope(obj.SubreportId!);
+            edited = Open(edited.WriteContents(child, NativeSubreport.Rename(child, subreportName)));
+        }
+        if (picture != null) edited = Open(edited.SetDatabasePictureField(picture));
+        if (objectName == null || objectName == obj.Name) return edited;
+        ValidateControlName(layout, objectName, obj);
+        var (renamedPart, _) = edited.WritableScope(target.Scope);
+        var placement = renamedPart.Controls[target.Index];
+        if (placement.ObjectName == null) throw new ArgumentException("The object name is unavailable in this report.");
+        return Open(edited.WriteContents(renamedPart, placement.ObjectName.Rename(renamedPart, placement.Start, objectName, placement.Kind == "Field")));
     }
 }

@@ -235,7 +235,7 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
     private bool SetObjectFormat(TemplateObjectFormat format, bool focusOutline)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
-        return ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, format:format), null,
+        return ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, format:format), format.Target.Section.HasValue ? surface.Selection.Control : null,
             selectGroup:format.Target.Group, formatIndex:format.Target.Index >= 0 ? format.Target.Index : null, focusOutline:focusOutline);
     }
 

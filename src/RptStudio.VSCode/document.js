@@ -187,8 +187,12 @@ class Report {
       } else if (operation.deleteControl) {
         selection = {scope:targetScope};
       } else if (operation.setObjectFormat) {
-        const {scope,index,group} = operation.setObjectFormat.target;
-        const idIn = model => group ?? layoutInScope(model, scope).sections.flatMap(s => s.objects).find(o => o.formatIndex === index)?.id;
+        const {scope,index,group,section,placement} = operation.setObjectFormat.target;
+        const idIn = model => {
+          const sections = layoutInScope(model, scope).sections;
+          return group ?? (section != null ? (placement == null ? sections[section]?.id : sections[section]?.objects[placement]?.id) :
+            sections.flatMap(s => s.objects).find(o => o.formatIndex === index)?.id);
+        };
         selection = {scope,id:idIn(layout)};
         undoSelection = {scope,id:idIn(before.layout)};
       } else if (operation.setScript) {
