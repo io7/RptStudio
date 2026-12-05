@@ -155,99 +155,36 @@ pub(super) fn apply_binary(code: u8, l: Value, r: Value) -> Result<Value, EvalEr
     }
 }
 
-/// Apply a one-based character, element or range subscript in either evaluator.
+/// Apply a subscript `base[index]` to already-evaluated values (Crystal arrays are 1-based). Shared
+/// by the tree-walker and the bytecode VM.
 pub(super) fn apply_index(b: Value, i: Value) -> Result<Value, EvalError> {
     if b.is_null() || i.is_null() {
         return Ok(Value::Null);
     }
     match b {
-        Value::Str(text) => {
-            let length = text.chars().count();
-            let span = subscript_span(&i, length, 65_534, string_subscript_error)?;
-            Ok(Value::Str(
-                text.chars().skip(span.start).take(span.len()).collect(),
-            ))
-        }
-        Value::Array(items) if matches!(i, Value::Range { .. }) => {
-            let span = subscript_span(&i, items.len(), items.len(), subscript_out_of_range)?;
-            if span.is_empty() {
-                return Err(subscript_out_of_range());
-            }
-            Ok(Value::Array(items[span].to_vec()))
-        }
         Value::Array(items) => Ok(items[array_index(&i, items.len())?].clone()),
-        _ => Err(EvalError::Formula(
-            "A string or an array of values is required here.".into(),
-        )),
+        v => Err(type_mismatch("subscript base", &v)),
     }
 }
 
-fn string_subscript_error() -> EvalError {
-    EvalError::Formula("A subscript must be between 1 and the length of the string.".into())
-}
-
-// SAP counts a negative index from the end. A positive string subscript may exceed
-// the text length up to the engine's string limit. The resulting substring is empty.
-fn subscript_position(
-    value: &Value,
-    len: usize,
-    limit: usize,
-    invalid: fn() -> EvalError,
-) -> Result<usize, EvalError> {
-    let Value::Number(number) = value else {
-        return Err(EvalError::Formula("A number is required here.".into()));
-    };
-    let n = number.round();
-    if !(1.0..=limit as f64).contains(&n.abs()) || n < -(len as f64) {
-        return Err(invalid());
+// Both dialects round a subscript. Positive indexes count from the beginning, negative
+// indexes from the end. Zero has no corresponding element.
+fn array_index(index: &Value, len: usize) -> Result<usize, EvalError> {
+    if index.is_null() {
+        return Err(subscript_out_of_range());
+    }
+    let n = index
+        .as_number()
+        .ok_or_else(|| type_mismatch("subscript", index))?
+        .round();
+    if !(1.0..=len as f64).contains(&n.abs()) {
+        return Err(subscript_out_of_range());
     }
     Ok(if n < 0.0 {
         len - (-n) as usize
     } else {
         n as usize - 1
     })
-}
-
-fn array_index(index: &Value, len: usize) -> Result<usize, EvalError> {
-    if index.is_null() {
-        return Err(subscript_out_of_range());
-    }
-    subscript_position(index, len, len, subscript_out_of_range)
-}
-
-fn subscript_span(
-    index: &Value,
-    len: usize,
-    limit: usize,
-    invalid: fn() -> EvalError,
-) -> Result<std::ops::Range<usize>, EvalError> {
-    let position = |v: &Value| subscript_position(v, len, limit, invalid);
-    let Value::Range {
-        lo,
-        hi,
-        lo_incl,
-        hi_incl,
-    } = index
-    else {
-        let start = position(index)?;
-        return Ok(start.min(len)..(start + 1).min(len));
-    };
-    let mut first = if lo.is_null() {
-        (0, true)
-    } else {
-        (position(lo)?, *lo_incl)
-    };
-    let mut last = if hi.is_null() {
-        (len.saturating_sub(1), true)
-    } else {
-        (position(hi)?, *hi_incl)
-    };
-    if !lo.is_null() && !hi.is_null() && first.0 > last.0 {
-        std::mem::swap(&mut first, &mut last);
-    }
-    let start = (first.0 + usize::from(!first.1)).min(len);
-    let end = (last.0 + usize::from(last.1)).min(len);
-    Ok(start..end.max(start))
 }
 
 /// The largest number of elements a Basic `Dim`/`ReDim` may give an array.
@@ -267,8 +204,9 @@ pub(super) fn bad_dimension() -> EvalError {
 fn array_size(size: &Value) -> Result<usize, EvalError> {
     let n = match size {
         Value::Null => return Err(bad_dimension()),
-        Value::Number(n) => *n,
-        _ => return Err(EvalError::Formula("A number is required here.".into())),
+        v => v
+            .as_number()
+            .ok_or_else(|| type_mismatch("array dimension", v))?,
     };
     if n.fract() == 0.0 && (1.0..=MAX_ARRAY_SIZE as f64).contains(&n) {
         Ok(n as usize)
@@ -342,9 +280,7 @@ pub(super) fn store_index(
     value: Value,
 ) -> Result<(), EvalError> {
     let Value::Array(items) = target else {
-        return Err(EvalError::Formula(
-            "An array variable is required here.".into(),
-        ));
+        return Err(type_mismatch("subscript base", target));
     };
     let index = array_index(index, items.len())?;
     items[index] = value;

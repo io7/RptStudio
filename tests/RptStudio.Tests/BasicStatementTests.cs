@@ -99,9 +99,6 @@ public sealed class BasicStatementTests
     [Theory]
     [InlineData("{customer.name}[1] = \"E\"", true)]
     [InlineData("{customer.name}[1 to 3] = \"Exa\"", false)]
-    [InlineData("""Local StringVar Array parts := Split({customer.name}, " "); parts[1][1] = "E" """, true)]
-    [InlineData("""{customer.name}[-1 to -3] = "ple" """, false)]
-    [InlineData("""{customer.name}[UpTo_ 2] = "E" """, true)]
     public async Task CrystalStringSubscriptsSelectTheMatchingRecords(string source, bool includesEast)
     {
         var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
@@ -116,47 +113,6 @@ public sealed class BasicStatementTests
         Assert.Contains("Example", text);
         Assert.Equal(includesEast, text.Contains("East", StringComparison.Ordinal));
         Assert.DoesNotContain("Another", text);
-    }
-
-    [Fact]
-    public async Task BadRecordSubscriptReportsTheRowAndPreservesGenuineNulls()
-    {
-        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
-        doc = ReportDocument.Open(doc.InsertGroup(new("", "customer.tier", "Ascending")));
-        var slot = doc.Layout.Scripts.Single(s => s.Kind == "Record selection");
-        const string source = """{customer.name}[Len({customer.name}) - 4] = "a" """;
-        var saved = doc.SetScript(new("", slot.Name, "Crystal", "Boolean", source) { Ordinal = slot.Ordinal, Kind = slot.Kind });
-        var rows = new[] { (string?)null, "Example", "East" }
-            .Select(name => new { name, tier = "A", credit_limit = 1 }).ToArray();
-        var valid = await PrintedReport.RenderAsync(saved, JsonSerializer.SerializeToElement(rows.Take(2)));
-        Assert.Empty(valid.Warnings);
-        Assert.Contains("Example", PrintedReport.ReadPage(valid.Pdf, 1).Text);
-        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintedReport.RenderAsync(saved, JsonSerializer.SerializeToElement(rows)));
-        Assert.Contains("Record selection on row 3", error.Message);
-        Assert.Contains("A subscript must be between 1 and the length of the string.", error.Message);
-    }
-
-    [Theory]
-    [InlineData("Basic", "Formula=\"Token\" & {customer.name}(-1)", "Tokene")]
-    [InlineData("Crystal", """Local StringVar Array p := Split({customer.name}, " "); "Token" & p[1][1 to 2]""", "TokenEx")]
-    [InlineData("Basic", "Dim a() As String\na=Array(\"A\",\"B\",\"C\")\nFormula=\"Token\" & Join(a(-1 To -2),\"\")", "TokenBC")]
-    [InlineData("Crystal", """Local StringVar Array a := ["A", "B", "C"]; a[2] := (a[1] := "Z"); Join(a,",")""", "Z,Z,C")]
-    public async Task SubscriptedFieldReopensAndPrintsTheWorkshopValue(string syntax, string source, string expected)
-    {
-        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
-        var field = doc.Layout.Scripts.Single(f => f.Name == "BasicHello");
-        source = source.ReplaceLineEndings("\r\n");
-        var change = new ScriptChange("", field.Name, syntax, "String", source) { Ordinal = field.Ordinal };
-        Assert.Equal("Formula checked.", doc.CheckScript(change));
-        var bytes = doc.SetScript(change);
-        var reopened = ReportDocument.Open(bytes);
-        Assert.Equal(source, reopened.Layout.Scripts.Single(f => f.Name == field.Name).Text);
-        const string data = """{"customer.name":"Example","customer.tier":"A","customer.credit_limit":1}""";
-        Assert.Contains(reopened.PreviewRow("", data).Sections.SelectMany(s => s.Objects), o => o.Text == expected);
-        using var rows = JsonDocument.Parse("[" + data + "]");
-        var result = await PrintedReport.RenderAsync(bytes, rows.RootElement);
-        Assert.Empty(result.Warnings);
-        Assert.Contains(expected, PrintedReport.ReadPage(result.Pdf, 1).Text);
     }
 
     [Fact]

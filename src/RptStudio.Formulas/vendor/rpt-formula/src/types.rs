@@ -194,26 +194,12 @@ impl ResultKind {
         ResultKind::from_raw(s).unwrap_or(ResultKind::Unknown)
     }
 
-    /// Lift a scalar or range to its array kind.
+    /// Lift a scalar to its **array** kind (scalar + 0xe). Non-scalars are returned unchanged.
     pub fn to_array(self) -> ResultKind {
         if self.is_scalar() {
             ResultKind::from_raw(self.raw() + 0xe).unwrap_or(self)
-        } else if self.is_range() {
-            let offset = Self::NumberRangeArray.raw() - Self::NumberRange.raw();
-            Self::from_raw(self.raw() + offset).unwrap_or(self)
         } else {
             self
-        }
-    }
-
-    /// A slice preserves the collection kind. A single index returns a character or an element.
-    pub fn subscript_result(self, index: Self) -> Self {
-        if index == Self::NumberRange {
-            self
-        } else if self.is_range_array() {
-            self.to_scalar().to_range()
-        } else {
-            self.to_scalar()
         }
     }
 
@@ -367,9 +353,7 @@ pub fn deduce_type(
             Some((ret, ..)) => apply_return_rule(ret, args, ref_lookup),
             None => K::Unknown, // custom function — declared return type not modelled here
         },
-        NodeKind::Index { base, index } => {
-            deduce_type(base, ref_lookup).subscript_result(deduce_type(index, ref_lookup))
-        }
+        NodeKind::Index { base, .. } => deduce_type(base, ref_lookup).to_scalar(),
         NodeKind::Array(items) => {
             // array kind = element scalar + 0xe; empty/unknown -> Unknown.
             let elem = items
@@ -383,7 +367,11 @@ pub fn deduce_type(
             op::DOLLAR => K::Currency, // `$` currency prefix
             op::UNARY_PLUS | op::UNARY_MINUS => deduce_type(expr, ref_lookup),
             op::NOT => K::Boolean,
-            c if op::is_unary_range(c) => deduce_type(expr, ref_lookup).to_range(),
+            // A half-open range is a range, not its bound's scalar kind — falling through to the
+            // operand would type `UpFrom 10` as Number. `Unknown` matches how the binary `To`
+            // operator is typed (it reaches `deduce_binary`'s catch-all), so both arities are
+            // untyped alike rather than only one of them.
+            c if op::is_unary_range(c) => K::Unknown,
             _ => deduce_type(expr, ref_lookup),
         },
         NodeKind::Binary { op, left, right } => deduce_binary(*op, left, right, ref_lookup),
@@ -459,7 +447,6 @@ fn deduce_binary(
     let lt = || deduce_type(left, ref_lookup);
     let rt = || deduce_type(right, ref_lookup);
     match code {
-        c if op::is_range(c) => lt().to_range(),
         op::AMP => K::String, // `&` always String (coerces operands)
         op::PLUS => add_type(lt(), rt()),
         op::MINUS => sub_type(lt(), rt()),
