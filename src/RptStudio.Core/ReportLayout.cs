@@ -11,6 +11,7 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
 {
     public string Id { get; init; } = "";
     public int? FormatIndex { get; init; }
+    internal bool CanRename { get; init; }
     public string FormatCommand => Kind switch
     {
         "Field" => "Format Field",
@@ -31,6 +32,9 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? DatabasePictureIndex { get; init; }
     public string? SubreportId { get; init; }
+    internal string? StoredSubreportName { get; init; }
+    internal bool CanRenameSubreport { get; init; }
+    internal NativeSubreportFormat? SubreportFormat { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<SubreportFieldLink>? SubreportLinks { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -235,7 +239,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             if (obj is SubreportObject sub)
             {
                 string reportName = sub.ReportName.Length > 0 ? sub.ReportName : sub.SubreportName;
-                display = display with { Text = reportName, Detail = string.Join("\n", sub.Links.Select(p => p.Value + " → " + p.Key)) };
+                display = display with { Text = reportName, StoredSubreportName = sub.ReportName,
+                    SubreportFormat = control == null ? null : NativeSubreportFormat.Read(part, control), Detail = string.Join("\n", sub.Links.Select(p => p.Value + " → " + p.Key)) };
                 if (sub.Report is not null && part.Children.TryGetValue(sub.SubdocumentIndex, out var child))
                 {
                     if (!children.ContainsKey(sub.SubdocumentIndex))
@@ -246,7 +251,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                         linkTypes.UnionWith(links.Existing.Select(link => link.Type));
                         linkParameterTypes.UnionWith(links.Available.Select(parameter => parameter.Type));
                     }
-                    display = display with { SubreportId = child.Scope, LinkTable = links,
+                    display = display with { SubreportId = child.Scope, CanRenameSubreport = NativeSubreport.DocumentName(child) != null, LinkTable = links,
                         SubreportLinks = links?.Existing.Count > 0 ? links.Existing : null,
                         SubreportLinkParameters = links?.Available.Count > 0 ? links.Available : null };
                 }
@@ -312,7 +317,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 int next = items.FindIndex(o => positions.GetValueOrDefault(o.Id, -1) > grid.Start);
                 var item = Make(part, null, grid.Name, "OLAP grid", grid.Name, grid.Bounds, new ObjectFormat());
                 items.Insert(next < 0 ? items.Count : next,
-                    item with { Id = grid.Id(part.Scope), OlapGrid = grid.Definition, Detail = grid.Description });
+                    item with { Id = grid.Id(part.Scope), CanRename = grid.ObjectName != null, OlapGrid = grid.Definition, Detail = grid.Description });
             }
             return items.ToArray();
         }
@@ -380,7 +385,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
         new(c?.Name ?? name, c?.Kind ?? kind, text, c?.Label is { } run && run.Text == text,
             bounds, f.FontName, f.FontSize, f.Bold, f.Italic, f.Underline, f.ForeColor, f.BackColor, f.HAlign.ToString())
         {
-            Id = c?.Id ?? "", FormatIndex = c?.FormatIndex, GridId = c?.GridId, Binding = c?.Reference, Font = c?.UniformFont, Endpoint = c?.Endpoint, DrawingStyle = c?.Drawing?.Original,
+            Id = c?.Id ?? "", CanRename = c?.ObjectName != null, FormatIndex = c?.FormatIndex, GridId = c?.GridId, Binding = c?.Reference, Font = c?.UniformFont, Endpoint = c?.Endpoint, DrawingStyle = c?.Drawing?.Original,
             WholePointFont = c?.Fonts.Any(font => !font.HasTwips) == true,
             CanSetBounds = c is { HasWritableGeometry: true, GridId: null } && c.Kind != "Cross-tab",
             CanDelete = c is { GridId: null } && part.WritableSections.ContainsKey(c.Section) &&

@@ -59,3 +59,53 @@ function Test-ImportSubreport([string]$blank, [string]$customers) {
     if ((Get-FileHash $relocated).Hash -cne (Get-FileHash $customers).Hash) { throw 'Editing the embedded copy changed the source report.' }
     Write-Host 'Installed Visual Studio imported, undid and reopened the subreport after its source moved, then exported its edited heading and two child rows.'
 }
+
+function Test-SubreportFormat([string]$template, [string]$placementName, [string]$initialName) {
+    $file = Join-Path $temp 'Formatted subreport.rpt'
+    Copy-Item -LiteralPath $template -Destination $file
+    $placement = (Read-Report $file).Sections.Objects | Where-Object Name -ceq $placementName
+    function Open-SubreportOptions {
+        (Editor-Control ('RptStudioCanvas' + $placement.Id)).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        (FormatControl 'RptStudioFormatTabSubreport').GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    }
+    Open-Report $file -Designer
+    Open-SubreportOptions
+    $name = (FormatControl 'RptStudioFormatValue_ReportName').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+    if ($name.Current.Value -cne $initialName) { throw 'The Subreport tab did not show the embedded name.' }
+    $name.SetValue('Customer detail')
+    foreach ($key in 'OnDemand','SuppressBlankSubreport') {
+        $switch = (FormatControl ('RptStudioFormatValue_' + $key)).GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+        if ($switch.Current.ToggleState -ne [Windows.Automation.ToggleState]::Off) { throw "Unexpected initial $key setting." }
+        $switch.Toggle()
+    }
+    InvokeFormat 'RptStudioFormatOK'
+    Wait-For { !(FindFormatControl 'RptStudioFormatEditor') -and !$ide.ActiveDocument.Saved } 'accepted subreport changes' | Out-Null
+    $ide.ExecuteCommand('File.SaveSelectedItems')
+    Wait-For { $ide.ActiveDocument.Saved -and (Read-Report $file).Subreports[0].Name -ceq 'Customer detail' } 'saved subreport name' | Out-Null
+    Close-Report $file
+    Open-Report $file -Designer
+    Open-SubreportOptions
+    foreach ($key in 'OnDemand','SuppressBlankSubreport') {
+        $switch = (FormatControl ('RptStudioFormatValue_' + $key)).GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+        if ($switch.Current.ToggleState -ne [Windows.Automation.ToggleState]::On) { throw "The saved $key setting did not reopen." }
+    }
+    InvokeFormat 'RptStudioFormatCancel'
+    Wait-For { !(FindFormatControl 'RptStudioFormatEditor') } 'closed subreport options' | Out-Null
+    Invoke-EditorButton 'RptStudioPrintPreview'
+    Wait-For { (Editor-Control 'RptStudioPrintPosition').Current.Name -like 'Page 1 of *' } 'subreport preview' | Out-Null
+    (Editor-Control 'RptStudioPrintData').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    $inputRows = @{rows=@(@{});subreports=@{$placementName=@(@{CustomerID=5;CustomerName='Beech Sports'})}}
+    Set-EditorValue 'RptStudioPrintInput' ($inputRows | ConvertTo-Json -Depth 5 -Compress)
+    Invoke-EditorButton 'RptStudioPrintApply'
+    (Editor-Control 'RptStudioPrintTextSection').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    $text = Wait-For {
+        $value = (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+        # The caption can match the preceding preview while the new rows are still rendering.
+        if ((Editor-Control 'RptStudioPrintSave').Current.IsEnabled -and
+            $value.Contains('Customer detail') -and !$value.Contains('Beech Sports')) { $value }
+    } 'on-demand caption in the main report'
+    Assert-ExportedPages ([IO.Path]::ChangeExtension($file, '.pdf')) @{1=$text}
+    Invoke-EditorButton 'RptStudioPrintClose'
+    Close-Report $file
+    Write-Host 'Visual Studio saved and reopened all three Subreport settings and exported the on-demand caption.'
+}

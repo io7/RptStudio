@@ -229,7 +229,11 @@ EndGlobal
         (Editor-Control $id).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($value)
     }
     function Invoke-EditorButton([string]$id) {
-        (Editor-Control $id).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $button = Wait-For {
+            $control = Editor-Control $id
+            if ($control.Current.IsEnabled) { $control }
+        } "enabled $id"
+        $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
     }
     function Close-Report([string]$path) {
         Wait-For { $ide.ActiveDocument.FullName -eq $path } "active document $path" | Out-Null
@@ -289,6 +293,7 @@ EndGlobal
     . "$PSScriptRoot/Test-ImportSubreport.ps1"
     Test-ImportSubreport "$root/src/RptStudio.Core/BlankReport.rpt" "$root/samples/ReportCustomer.rpt"
     . "$PSScriptRoot/Test-Canvas.ps1"
+    Test-SubreportFormat (Join-Path $temp 'Embedded customers.rpt') 'Subreport1' 'Customer list.rpt'
     . "$PSScriptRoot/Test-PropertyBrowser.ps1"
     Test-PropertyBrowser "$root/tests/fixtures/ComponentGallery.rpt"
     Assert-PersistedHeading $report 'Customers List'
