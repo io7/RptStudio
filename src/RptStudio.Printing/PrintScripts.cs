@@ -50,11 +50,12 @@ internal static partial class PrintScripts
             }
             bool NeedsRecordInterpreter(FormulaEngine.Check check)
             {
+                if (PrintVariables.UsesRecord(check) || definition == report && PrintVariables.UsesPage(check)) return false;
                 if (check.Identifiers.Any(t => t is "for" or "while" or "do") || check.Calls.Any(scope.Functions.ContainsKey)) return true;
                 // Linked parameters, summaries and page state acquire their values later.
                 return check.Variables.Count == 0 &&
                     check.Calls.Any(t => t is "date" or "time" or "datetime" or "cdate" or "ctime" or "cdatetime" or "datevalue" or "timevalue" or "datetimevalue") &&
-                    !check.Identifiers.Any(t => t is "whileprintingrecords" or "recordnumber" or "pagenumber" or "totalpagecount") &&
+                    !check.Identifiers.Any(t => t is "whileprintingrecords" or "pagenumber" or "totalpagecount" or "pagenofm") &&
                     !check.References.Any(r => r.Summary != null || r.Name.StartsWith('#') || definition != report && r.Name.StartsWith('?'));
             }
             string selection = definition.RecordSelectionFormula ?? "";

@@ -69,33 +69,45 @@ internal static class FormulaEngine
     }
 
     internal static Dictionary<string, Answer>[] EvaluateRows(JsonElement[] rows, IReadOnlyDictionary<string, ReportFormula> definitions,
-        List<Rule> rules, DateOnly reportDate, bool preferInputs, IReadOnlyList<string>? parameters = null, IReadOnlyDictionary<string, ReportFormula>? functions = null)
+        List<Rule> rules, DateOnly reportDate, bool preferInputs, IReadOnlyList<string>? parameters = null, IReadOnlyDictionary<string, ReportFormula>? functions = null,
+        bool groupSelection = false)
     {
-        byte[] request = JsonSerializer.SerializeToUtf8Bytes(new { rows, definitions, rules, reportDate, preferInputs,
+        byte[] request = JsonSerializer.SerializeToUtf8Bytes(new { rows, definitions, rules, reportDate, preferInputs, groupSelection,
             parameters = parameters ?? [], functions = functions ?? new Dictionary<string, ReportFormula>() }, JsonSerializerOptions.Web);
         if (request.Length > 4 * 1024 * 1024) throw new ArgumentException("The preview formulas and row exceed 4 MiB.");
         return Call(request, response => response.GetProperty("results").Deserialize<Dictionary<string, Answer>[]>(JsonSerializerOptions.Web)!);
     }
 
-    internal sealed record PrintScript(string Name, ReportFormula Formula, int Scope);
-    internal sealed record PrintEvent(int Script, Dictionary<string, object?> Values);
+    internal sealed record PrintScript(string Name, ReportFormula Formula, int Scope, string? Property = null, string? Current = null,
+        [property: System.Text.Json.Serialization.JsonIgnore] string[]? OrderedInputs = null,
+        [property: System.Text.Json.Serialization.JsonIgnore] bool BeforeRecords = false,
+        [property: System.Text.Json.Serialization.JsonIgnore] bool NeedsPage = false,
+        [property: System.Text.Json.Serialization.JsonIgnore] bool NeedsRecord = false);
+    internal sealed record PrintPosition(int Number, int Count);
+    internal sealed record PrintEvent(int Script, int Instance, Dictionary<string, object?> Values, bool UsePlacedValue = false,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Dictionary<string, int>? EarlierValues = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? Reuse = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] PrintPosition? Page = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] PrintPosition? Record = null);
 
     internal static JsonElement[] EvaluatePrintEvents(IReadOnlyList<PrintScript> printScripts,
         IReadOnlyList<IReadOnlyDictionary<string, ReportFormula>> printFunctions, List<PrintEvent> events, DateOnly reportDate)
     {
         byte[] request = JsonSerializer.SerializeToUtf8Bytes(new { rows = Array.Empty<object>(), definitions = new Dictionary<string, ReportFormula>(),
             rules = Array.Empty<Rule>(), reportDate, preferInputs = true, printScripts, printFunctions, events }, JsonSerializerOptions.Web);
-        if (request.Length > 4 * 1024 * 1024) throw new ArgumentException("The shared print formulas and their inputs exceed 4 MiB. Choose fewer preview rows.");
+        if (request.Length > 4 * 1024 * 1024) throw new ArgumentException("The print formulas and their inputs exceed 4 MiB. Choose fewer preview rows.");
         var values = Call(request, response => response.GetProperty("results").Deserialize<JsonElement[]>()!);
-        if (values.Length != events.Count) throw new InvalidDataException("The formula engine returned incomplete shared values.");
+        if (values.Length != events.Count) throw new InvalidDataException("The formula engine returned an incomplete set of print values.");
         return values;
     }
 
-    internal sealed record Reference(string Name, string? Summary);
+    internal sealed record Reference(string Name, string? Summary, bool After = false);
     internal sealed record Variable(string Name, byte Kind, byte Scope);
+    internal sealed record RecordLayout(string Predicate, double[]? Numbers);
+    internal sealed record AdjacentField(string Name, string Operation);
     internal sealed record Balance(string Source, string Display, bool Currency);
     internal sealed record Check(string? Error, IReadOnlyList<Reference> References, IReadOnlyList<string> Identifiers, int ResultKind, int? ParameterCount,
-        IReadOnlyList<string> Calls, IReadOnlyList<Variable> Variables, Balance? Balance);
+        IReadOnlyList<string> Calls, IReadOnlyList<Variable> Variables, IReadOnlyList<AdjacentField> Adjacent, RecordLayout? RecordLayout, Balance? Balance);
 
     /// <summary>Parse each formula in its stored dialect without evaluating it.</summary>
     internal static Check[] CheckFormulas(IReadOnlyList<ReportFormula> checks, IReadOnlyDictionary<string, int>? types = null,
@@ -174,6 +186,8 @@ internal static class FormulaEngine
                     rules.Add(new($"f{i}/{j}/{rule.Property}", new(rule.Formula, rule.Syntax == "Basic"), obj.Binding));
                 if (obj.Kind == "Field" && obj.GridId == null && obj.Binding is { Length: > 0 } field)
                     rules.Add(new($"v{i}/{j}", new("{" + field + "}"), field));
+                else if (obj.OnDemandCaption is { } caption)
+                    rules.Add(new($"v{i}/{j}", caption));
             }
         }
         var results = rules.Count == 0 ? [] : EvaluateRows([layout.Inputs?.Bind(row) ?? row], layout.Formulas, rules, clock, false,

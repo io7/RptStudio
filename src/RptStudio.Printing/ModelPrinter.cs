@@ -16,34 +16,39 @@ internal static class ModelPrinter
 {
     static ModelPrinter() => Majorsilence.Crystal.RptEngine.ReportEngine.Init();
 
-    internal static async Task<PrintedReport> RenderAsync(ReportDefinition report, RuntimeOverrides overrides, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats = null, DateOnly? reportDate = null, ReportLayout? layout = null)
+    internal static async Task<PrintedReport> RenderAsync(ReportDefinition report, RuntimeOverrides overrides, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats = null, DateOnly? reportDate = null, ReportLayout? layout = null, ReadTimeFormulas? reading = null)
     {
         var warnings = new List<string>();
         var directory = Directory.CreateTempSubdirectory("rptstudio-print-");
         try
         {
+            using var fontSizes = formats == null ? null : new PrintFontSize(report.PrinterName != null);
             var date = reportDate ?? DateOnly.FromDateTime(DateTime.Today);
-            var (loaded, drawings, shared) = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames, formats, date, layout);
+            var (loaded, drawings, variables, drilldowns) = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames, formats, date, layout, reading);
             using var result = loaded;
+            using var lineLimits = formats?.HasLineLimits == true ? new PrintLineLimits(result) : null;
             using var output = new MemoryStreamGen();
-            if (drawings is null && shared is null)
+            IReadOnlyList<SubreportLink> links = [];
+            if (drawings is null && variables is null && drilldowns is null && fontSizes?.HasJustifiedFields != true)
                 await result.RunRender(output, OutputPresentationType.PDF);
             else
             {
                 using var pages = await result.BuildPages();
+                if (fontSizes?.HasJustifiedFields == true) fontSizes.Justify(pages);
                 drawings?.ExtendOnSamePage(pages);
-                shared?.Apply(pages, date, warnings);
+                variables?.Apply(pages, date, warnings);
+                links = drilldowns?.Read(pages) ?? [];
                 await result.RunRenderPdf(output, pages);
             }
             var pdf = (MemoryStream)output.GetStream();
             if (pdf.Length > PrintedReport.MaxPdfSize) throw new InvalidDataException("The printed PDF exceeds 32 MiB. Choose fewer preview rows.");
-            return new(pdf.ToArray(), warnings);
+            return new(pdf.ToArray(), warnings) { Links = links };
         }
         finally { directory.Delete(recursive: true); }
     }
 
-    private static async Task<(Report, GroupDrawingPrint?, PrintSharedVariables?)> LoadAsync(ReportDefinition report, RuntimeOverrides overrides, string tempDir,
-        List<string> warnings, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats, DateOnly reportDate, ReportLayout? layout)
+    private static async Task<(Report, GroupDrawingPrint?, PrintVariables?, PrintDrilldowns?)> LoadAsync(ReportDefinition report, RuntimeOverrides overrides, string tempDir,
+        List<string> warnings, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats, DateOnly reportDate, ReportLayout? layout, ReadTimeFormulas? reading)
     {
         warnings.AddRange(RenderPrep.ApplyBakeTimeOverrides(report, overrides));
         // Interval predicates already have typed bounds. The upstream coercer handles scalars.
@@ -58,14 +63,20 @@ internal static class ModelPrinter
         PrintSubreportParameters.BindFormulaSources(printModel);
         var subreportData = companions?.Bind(overrides, warnings) ?? RenderPrep.SubreportDataByCompanion(report, overrides, warnings);
 
+        var rootData = overrides.Data == null ? null : TableJoiner.QualifyColumns(report, overrides.Data);
+        var blankSections = PrintBlankSections.Prepare(printModel, rootData, subreportData, PrintData.AvailableCells(overrides));
+
         // Rendered offline, twice over. The template names its own database, and a host
         // rendering uploaded templates must never open a connection one asks for: the RDL is
         // written without the connection string, and the engine's skip flag below makes its
         // connect path return before opening anything, so neither change alone is load-bearing.
         // Data comes from SetData; a dataset given none renders empty.
         var (mainRdl, subreportRdls) = RenderPrep.ConvertWithSubreports(printModel, omitConnections: true, keyedDescriptions: true, rowSentinel: true);
-        PrintBalances.Apply(printModel, ref mainRdl, subreportRdls, warnings);
+        PrintSectionPageBreaks.Apply(printModel, ref mainRdl, subreportRdls);
+        SubreportCompanions.ApplyBlankSuppression(printModel, subreportRdls);
+        var unresolvedBalances = PrintBalances.Apply(printModel, ref mainRdl, subreportRdls);
 
+        var linkedSelections = new Dictionary<string, PrintGroupSelection.Linked>(StringComparer.Ordinal);
         // A subreport's group selection and top/bottom N run over the rows its own record selection keeps.
         if (subreportData.Count > 0)
         {
@@ -84,18 +95,33 @@ internal static class ModelPrinter
                     if (child.Fields.OfType<ParameterField>().All(p => supplied.ContainsKey(p.Name)))
                         staticValues = ParameterCoercion.Coerce(child, supplied).Values;
                 }
-                var filtered = await PrintGroupSelection.FilterAsync(child, subreportRdls[stem], subreportData[stem], staticValues, childValues, reportDate,
-                    scopes?.GetValueOrDefault(child).Layout?.Functions);
+                var functions = scopes?.GetValueOrDefault(child).Layout?.Functions;
+                if (staticValues == null && !string.IsNullOrWhiteSpace(child.GroupSelectionFormula) && child.Fields.OfType<ParameterField>().Any())
+                {
+                    linkedSelections[stem] = new(child, subreportRdls[stem], subreportData[stem], childValues, reportDate, functions);
+                    continue;
+                }
+                var filtered = await PrintGroupSelection.FilterAsync(child, subreportRdls[stem], subreportData[stem], staticValues, childValues, reportDate, functions);
                 subreportData[stem] = await SelectionProbe.RankAsync(child, subreportRdls[stem], filtered, staticValues);
             }
         }
 
+        await PrintBlankSections.BindAsync(blankSections, rootData, subreportData, mainRdl, subreportRdls, parms, tempDir, linkedSelections);
         var printRdl = mainRdl;
         var printSubreports = subreportRdls.Count > 0 ? new Dictionary<string, string>(subreportRdls, StringComparer.Ordinal) : null;
         formats?.RewriteRdl(ref printRdl, printSubreports);
+        var drilldowns = PrintDrilldowns.Mark(printModel, layout, ref printRdl);
         var drawings = GroupDrawingPrint.Mark(printModel, ref printRdl, printSubreports);
 
-        var shared = PrintSharedVariables.Mark(printModel, layout, ref printRdl, printSubreports, warnings);
+        var variables = PrintVariables.Mark(printModel, layout, ref printRdl, printSubreports, formats, warnings, reading, drilldowns);
+
+        formats?.ApplyLineLimits(ref printRdl, printSubreports);
+        foreach (var (stem, name) in unresolvedBalances)
+            if (variables?.Evaluates(stem, name) != true)
+            {
+                string warning = $"@{name}: print preview could not resolve the evaluation order for this running variable.";
+                if (!warnings.Contains(warning)) warnings.Add(warning);
+            }
 
         foreach (var (name, rdl) in printSubreports ?? subreportRdls)
             File.WriteAllText(Path.Combine(tempDir, name + ".rdl"), rdl);
@@ -103,10 +129,9 @@ internal static class ModelPrinter
         var rdlp = new RDLParser(printRdl) { Folder = tempDir, SkipDatabaseSchemaValidation = true };
         var engineReport = await rdlp.Parse();
 
-        if (overrides.Data is { } data)
+        if (rootData != null)
         {
-            var qualified = TableJoiner.QualifyColumns(report, data);
-            var groupSelected = await PrintGroupSelection.FilterAsync(report, mainRdl, qualified, parms, overrides.Parameters, reportDate, layout?.Functions);
+            var groupSelected = await PrintGroupSelection.FilterAsync(report, mainRdl, rootData, parms, overrides.Parameters, reportDate, layout?.Functions);
             await engineReport.DataSets["DataSet1"].SetData(await SelectionProbe.RankAsync(report, mainRdl, groupSelected, parms));
         }
 
@@ -120,26 +145,32 @@ internal static class ModelPrinter
         // subreport's data between its instances, since the handler might change it.
         if (subreportRdls.Count > 0)
         {
+            // The sentinel value identifies this child even when consecutive parent rows have the same link.
+            int instance = 0;
             engineReport.SubreportDataRetrieval += (_, e) =>
             {
                 if (e.Report.DataSets?[RdlConverter.RowSentinelDataSetName] is { } sentinel)
-                    sentinel.SetData(SentinelRow()).GetAwaiter().GetResult();
+                    sentinel.SetData(SentinelRow(++instance)).GetAwaiter().GetResult();
                 if (e.Report.Description is string stem && subreportData.TryGetValue(stem, out var table)
                     && e.Report.DataSets?["DataSet1"] is { } dataSet)
+                {
+                    if (linkedSelections.TryGetValue(stem, out var selection))
+                        table = selection.RowsAsync(e.Report).GetAwaiter().GetResult();
                     dataSet.SetData(table).GetAwaiter().GetResult();
+                }
             };
         }
 
         await engineReport.RunGetData(parms ?? new System.Collections.Hashtable());
-        return (engineReport, drawings, shared);
+        return (engineReport, drawings, variables, drilldowns);
     }
 
     // The one row a subreport's sentinel dataset gets (see RdlConverter.RowSentinel).
-    private static DataTable SentinelRow()
+    private static DataTable SentinelRow(int instance)
     {
         var table = new DataTable();
         table.Columns.Add("Row", typeof(int));
-        table.Rows.Add(1);
+        table.Rows.Add(instance);
         return table;
     }
 

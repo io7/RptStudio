@@ -1,5 +1,6 @@
 using System.Data;
 using System.Globalization;
+using System.Xml.Linq;
 using Majorsilence.Crystal.Converter;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Objects;
@@ -39,18 +40,45 @@ internal sealed class SubreportCompanions
     {
         var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var seenReports = new HashSet<ReportDefinition>(ReferenceEqualityComparer.Instance);
-        return scopedData || Collides(source, "Report", used, seenReports) ? new(source) : null;
+        return scopedData || Placements(source).Any(p => !used.Add(p.Stem) || !seenReports.Add(p.Placement.Report!))
+            ? new(source) : null;
     }
 
-    private static bool Collides(ReportDefinition report, string parent, HashSet<string> used, HashSet<ReportDefinition> seenReports)
+    private static IEnumerable<(string Stem, SubreportObject Placement)> Placements(ReportDefinition report, string parent = "Report")
     {
         foreach (var sub in report.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>())
         {
             if (sub.Report is null) continue;
             string stem = RdlConverter.SubreportRdlName(parent + "_", sub.SubreportName);
-            if (!used.Add(stem) || !seenReports.Add(sub.Report) || Collides(sub.Report, stem, used, seenReports)) return true;
+            yield return (stem, sub);
+            foreach (var nested in Placements(sub.Report, stem)) yield return nested;
         }
-        return false;
+    }
+
+    // A static heading or picture can sit alongside the child's detail table. The table's
+    // no-record pass does not cover it. Count the actual dataset after this placement's links.
+    internal static void ApplyBlankSuppression(ReportDefinition report, Dictionary<string, string> rdls)
+    {
+        foreach (var (stem, placement) in Placements(report))
+        {
+            if (!placement.SuppressBlank || placement.OnDemand || PrintData.TableAliases(placement.Report!).Length == 0 ||
+                !rdls.TryGetValue(stem, out string? rdl)) continue;
+            var document = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
+            XNamespace ns = document.Root!.Name.Namespace;
+            var items = document.Root.Element(ns + "Body")?.Element(ns + "ReportItems");
+            if (items == null) continue;
+            foreach (var item in items.Elements())
+            {
+                const string empty = "CountRows(\"DataSet1\") = 0";
+                var visibility = item.Element(ns + "Visibility");
+                if (visibility == null) item.Add(visibility = new XElement(ns + "Visibility"));
+                string? hidden = visibility.Element(ns + "Hidden")?.Value.Trim();
+                if (hidden == "true") continue;
+                visibility.SetElementValue(ns + "Hidden", hidden is null or "false" ? "=" + empty :
+                    "=(" + hidden.TrimStart('=') + ") Or (" + empty + ")");
+            }
+            rdls[stem] = document.ToString(SaveOptions.DisableFormatting);
+        }
     }
 
     private static IEnumerable<string> Names(ReportDefinition report)

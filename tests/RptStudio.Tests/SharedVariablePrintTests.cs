@@ -54,6 +54,861 @@ public sealed class SharedVariablePrintTests
     }
 
     [Fact]
+    public async Task PrintGlobalsAreLocalToEachLinkedReportAndSharedValuesCrossReports()
+    {
+        var report = Change(Report(), "", "SharedInit", "Crystal", "Number",
+            "WhilePrintingRecords; NumberVar ledger := 500; Shared NumberVar acc := 0; ledger");
+        report = Change(report, "/1", "SharedAccumulate", "Basic", "Number",
+            "WhilePrintingRecords\nGlobal ledger As Number\nShared acc As Number\nledger = ledger + {invoice.amount_gross}\nacc = acc + {invoice.amount_gross}\nFormula = ledger");
+        report = Change(report, "", "SharedRead", "Basic", "Number",
+            "WhilePrintingRecords\nGlobal LEDGER As Number\nShared acc As Number\nFormula = LEDGER + acc");
+        var repeated = Data();
+        var rows = repeated["rows"]!.AsArray();
+        rows.Insert(1, rows[0]!.DeepClone());
+        var texts = await Task.WhenAll(Print(report, Data()), Print(report, repeated));
+        foreach (var text in texts)
+        {
+            Assert.Contains("11 17.00 17.00", text);
+            Assert.Contains("12 29.00 46.00", text);
+            Assert.Contains("21 41.00 41.00", text);
+        }
+        Assert.Contains("587.00", texts[0]);
+        Assert.Equal(2, Regex.Matches(texts[1], @"11 17\.00 17\.00").Count);
+        Assert.Contains("633.00", texts[1]);
+    }
+
+    [Fact]
+    public async Task TwoPlacedFormulasUseTheSameGlobalInAStandaloneReport()
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicHello", "Crystal", "String",
+            "WhilePrintingRecords; NumberVar visits; visits := visits + 1; \"Visit \" & ToText(visits, 0)");
+        report = Change(report, "", "BasicTierLabel", "Basic", "String",
+            "WhilePrintingRecords\nGlobal VISITS As Number\nFormula = \"Read \" & ToText(VISITS, 0)");
+        var rows = new JsonObject { ["rows"] = Data()["rows"]!.DeepClone() };
+        var text = await Print(report, rows);
+        Assert.Contains("Visit 1", text);
+        Assert.Contains("Read 1", text);
+        Assert.Contains("Visit 2", text);
+        Assert.Contains("Read 2", text);
+    }
+
+    [Theory]
+    [InlineData("Basic", "WhilePrintingRecords\nEvaluateAfter({@BasicTierLabel})\nGlobal visits As Number\nFormula = \"Seen \" & ToText(visits, 0)")]
+    [InlineData("Crystal", "WhilePrintingRecords; EvaluateAfter({@BasicTierLabel}); NumberVar visits; \"Seen \" & ToText(visits, 0)")]
+    public async Task EvaluateAfterRunsTheRightHandWriterBeforeTheLeftHandReaderForEachRecord(string syntax, string source)
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicTierLabel", "Crystal", "String",
+            "WhilePrintingRecords; NumberVar visits; visits := visits + 1; \"Set \" & ToText(visits, 0)");
+        report = Change(report, "", "BasicHello", syntax, "String", source);
+        var doc = ReportDocument.Open(report);
+        Assert.Equal(source.Split('\n'), doc.Layout.Scripts.Single(s => s.Name == "BasicHello").Text.Replace("\r\n", "\n").Split('\n'));
+        Assert.Contains(doc.PreviewRow("", """{"customer.name":"QA"}""").Diagnostics, d => d.Contains("evaluation order"));
+        var text = await Print(report, new JsonObject { ["rows"] = Data()["rows"]!.DeepClone() });
+        Assert.Contains("Seen 1", text);
+        Assert.Contains("Seen 2", text);
+        Assert.DoesNotContain("Seen 0", text);
+        Assert.Contains("Set 2", text);
+    }
+
+    [Fact]
+    public async Task EvaluateAfterReturnsTheAlreadyPrintedValueWithoutRunningItsWriterTwice()
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicTierLabel", "Crystal", "String",
+            "WhilePrintingRecords; NumberVar visits; visits := visits + 1; \"Set \" & ToText(visits, 0)");
+        report = Change(report, "", "BasicHello", "Basic", "String",
+            "WhilePrintingRecords\nEvaluateAfter({@BasicTierLabel})\nFormula = \"Got \" & {@BasicTierLabel}");
+        var rows = new JsonObject { ["rows"] = Data()["rows"]!.DeepClone() };
+        var text = await Print(report, rows);
+        Assert.Contains("Got Set 1", text);
+        Assert.Contains("Got Set 2", text);
+        Assert.DoesNotContain("Got Set 4", text);
+    }
+
+    [Fact]
+    public async Task ALinkedFieldsFormatWaitsForALaterPlacedFormulaInEachInstance()
+    {
+        var report = Change(Report(), "/1", "SharedAccumulate", "Crystal", "Number",
+            "WhilePrintingRecords; NumberVar visits; Shared NumberVar acc; visits := visits + 1; acc := acc + visits; visits");
+        var doc = ReportDocument.Open(report);
+        var child = doc.Layout.Subreports.Single();
+        var field = child.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "SubAmount");
+        var target = new FormatTarget(child.Id, field.FormatIndex!.Value);
+        const string formula = "WhilePrintingRecords; EvaluateAfter({@SharedAccumulate}); NumberVar visits; \"After \" & ToText(visits,0) & \":\" & ToText(CurrentFieldValue,0)";
+        var saved = doc.SetObjectFormat(new(target, [new("DisplayString", Formula: formula, Syntax: "Crystal")]));
+        Assert.Equal(formula, ReportDocument.Open(saved).InspectFormat(target).Properties.Single(p => p.Key == "DisplayString").Formula);
+        var repeated = Data();
+        repeated["rows"]!.AsArray().Insert(1, repeated["rows"]![0]!.DeepClone());
+        var text = await Print(saved, repeated);
+        Assert.Equal(2, Regex.Matches(text, "After 1:17").Count);
+        Assert.Equal(2, Regex.Matches(text, "After 2:29").Count);
+        Assert.Contains("After 1:41", text);
+    }
+
+    [Fact]
+    public void WorkshopRejectsCircularEvaluationOrderBeforeSaving()
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicHello", "Crystal", "String",
+            "WhilePrintingRecords; EvaluateAfter({@BasicTierLabel}); \"First\"");
+        var error = Assert.Throws<ArgumentException>(() => Change(report, "", "BasicTierLabel", "Basic", "String",
+            "WhilePrintingRecords\nEvaluateAfter({@BasicHello})\nFormula = \"Second\""));
+        Assert.Contains("Circular formula reference", error.Message);
+    }
+
+    [Fact]
+    public void EvaluateAfterChecksTheFormulaFieldArgument()
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var error = Assert.Throws<ArgumentException>(() => Change(original, "", "BasicHello", "Crystal", "String",
+            "WhilePrintingRecords; EvaluateAfter({customer.name}); \"Done\""));
+        Assert.Contains("takes one formula field", error.Message);
+    }
+
+    [Theory]
+    [InlineData("Crystal", "BeforeReadingRecords; NumberVar visits; visits := visits + 100; \"Start \" & ToText(visits, 0)")]
+    [InlineData("Basic", "BeforeReadingRecords\nGlobal visits As Number\nvisits = visits + 100\nFormula = \"Start \" & ToText(visits, 0)")]
+    public async Task BeforeReadingRecordsInitializesOnceEvenWhenItsPrintedFieldComesLater(string syntax, string initializer)
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicTierLabel", syntax, "String", initializer);
+        report = Change(report, "", "BasicHello", "Crystal", "String",
+            "WhilePrintingRecords; NumberVar visits; visits := visits + 1; \"Visit \" & ToText(visits, 0)");
+        var data = new JsonObject { ["rows"] = Data()["rows"]!.DeepClone() };
+        var text = await Print(report, data);
+        Assert.Contains("Visit 101", text);
+        Assert.Contains("Visit 102", text);
+        Assert.Equal(data["rows"]!.AsArray().Count, Regex.Matches(text, "Start 100").Count);
+    }
+
+    [Fact]
+    public async Task PrintTimeFormulaReadsTheCachedResultOfItsBeforeReadingFormula()
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicTierLabel", "Crystal", "String",
+            "BeforeReadingRecords; NumberVar visits; visits := visits + 100; \"Opening \" & ToText(visits, 0)");
+        report = Change(report, "", "BasicHello", "Basic", "String",
+            "WhilePrintingRecords\nEvaluateAfter({@BasicTierLabel})\nGlobal visits As Number\nvisits = visits + 1\nFormula = {@BasicTierLabel} & \" Now \" & ToText(visits,0)");
+        var text = await Print(report, new JsonObject { ["rows"] = Data()["rows"]!.DeepClone() });
+        Assert.Contains("Opening 100 Now 101", text);
+        Assert.Contains("Opening 100 Now 102", text);
+    }
+
+    [Fact]
+    public async Task BeforeReadingRecordsInitializesEachLinkedInvocationWithItsOwnParameter()
+    {
+        var report = Change(Report(), "/1", "SharedAccumulate", "Crystal", "Number",
+            "BeforeReadingRecords; NumberVar visits; Shared NumberVar acc; visits := visits + 10 * {?Pm-customer.customer_id}; acc := acc + visits; visits");
+        var data = Data();
+        var rows = data["rows"]!.AsArray();
+        rows.Insert(1, rows[0]!.DeepClone());
+        var text = await Print(report, data);
+        Assert.Equal(2, Regex.Matches(text, @"11 17\.00 10\.00").Count);
+        Assert.Equal(2, Regex.Matches(text, @"12 29\.00 10\.00").Count);
+        Assert.Contains("21 41.00 20.00", text);
+        Assert.Contains("40.00", text);
+    }
+
+    [Fact]
+    public async Task EarlyFormulaReferencesRunInDependencyOrderAndWorkOnTheEmptyDetailPass()
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicHello", "Basic", "String", "BeforeReadingRecords\nFormula = \"First \" & {@BasicTierLabel}");
+        report = Change(report, "", "BasicTierLabel", "Crystal", "String", "BeforeReadingRecords; NumberVar visits; visits := visits + 1; \"Start \" & ToText(visits, 0)");
+        var text = await Print(report, new JsonObject { ["rows"] = new JsonArray() });
+        Assert.Contains("First Start 1", text);
+    }
+
+    [Fact]
+    public async Task BeforeReadingCannotWaitForAPrintTimeFormula()
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicHello", "Crystal", "String", "BeforeReadingRecords; EvaluateAfter({@BasicTierLabel}); \"early\"");
+        report = Change(report, "", "BasicTierLabel", "Crystal", "String", "WhilePrintingRecords; \"late\"");
+        var result = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(new { rows = new[] { new { name = "Row" } } }));
+        Assert.Contains(result.Warnings, w => w.Contains("cannot wait for a print-time formula", StringComparison.Ordinal));
+        var error = Assert.Throws<ArgumentException>(() => Change(report, "", "BasicTierLabel", "Crystal", "String",
+            "BeforeReadingRecords; EvaluateAfter({@BasicHello}); \"cycle\""));
+        Assert.Contains("Circular", error.Message);
+    }
+
+    [Theory]
+    [InlineData("Crystal", "WhilePrintingRecords; NumberVar n; n := n + 1; \"R\" & ToText(RecordNumber, 0) & (If OnFirstRecord Then \"F\" Else \"-\") & (If OnLastRecord Then \"L\" Else \"-\") & ToText(n, 0)")]
+    [InlineData("Basic", "WhilePrintingRecords\nGlobal n As Number\nn = n + 1\nFormula = \"R\" & ToText(RecordNumber, 0) & IIf(OnFirstRecord, \"F\", \"-\") & IIf(OnLastRecord, \"L\", \"-\") & ToText(n, 0)")]
+    public async Task PrintRecordFunctionsFollowTheSelectedAndSortedRows(string syntax, string source)
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var doc = ReportDocument.Open(Change(original, "", "BasicHello", syntax, "String", source));
+        var selection = doc.Layout.Scripts.Single(s => s.Kind == "Record selection");
+        doc = ReportDocument.Open(doc.SetScript(new("", selection.Name, "Crystal", "Boolean", "{customer.name} <> \"Drop\"")
+            { Ordinal = selection.Ordinal, Kind = selection.Kind }));
+        var report = doc.InsertGroup(new("", "customer.tier", "Descending"));
+        var data = JsonNode.Parse("""{"rows":[{"name":"Drop","tier":"X"},{"name":"Cedar","tier":"A"},{"name":"Alder","tier":"Z"},{"name":"Birch","tier":"Z"}]}""")!.AsObject();
+        string printed = await Print(report, data);
+        Assert.Matches(@"Alder[^\n]*R1F-1", printed);
+        Assert.Matches(@"Birch[^\n]*R2--2", printed);
+        Assert.Matches(@"Cedar[^\n]*R3-L3", printed);
+        Assert.DoesNotContain("Drop", printed);
+    }
+
+    [Theory]
+    [InlineData("Crystal", "WhilePrintingRecords; NumberVar visits; visits := visits + 1; \"Empty record \" & ToText(RecordNumber,0)")]
+    [InlineData("Basic", "Formula = \"Empty record \" & ToText(RecordNumber,0)")]
+    public async Task EmptyReportsPrintRecordNumberOne(string syntax, string source)
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicHello", syntax, "String", source);
+        var text = await Print(report, new JsonObject { ["rows"] = new JsonArray() });
+        Assert.Contains("Empty record 1", text);
+    }
+
+    [Theory]
+    [InlineData("Crystal", "WhilePrintingRecords; NumberVar n; n := n + 1; \"G\" & ToText(GroupNumber,0) & \"R\" & ToText(n,0)")]
+    [InlineData("Basic", "WhilePrintingRecords\nGlobal n As Number\nn = n + 1\nFormula = \"G\" & ToText(GroupNumber,0) & \"R\" & ToText(n,0)")]
+    public async Task GroupNumbersFollowSelectedSortedGroupsAndCountNullAsOneGroup(string syntax, string code)
+    {
+        var source = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var doc = ReportDocument.Open(Change(source, "", "BasicHello", syntax, "String", code));
+        var selection = doc.Layout.Scripts.Single(s => s.Kind == "Record selection");
+        doc = ReportDocument.Open(doc.SetScript(new("", selection.Name, "Crystal", "Boolean", "{customer.name} <> \"Drop\"")
+            { Ordinal = selection.Ordinal, Kind = selection.Kind }));
+        var grouped = doc.InsertGroup(new("", "customer.tier", "Descending"));
+        var rows = JsonNode.Parse("""
+            {"rows":[{"name":"Ash","tier":"Bronze"},{"name":"Drop","tier":"Top"},
+              {"name":"Birch","tier":"Gold"},{"name":"Cedar","tier":"Bronze"},
+              {"name":"Dahlia","tier":"Silver"},{"name":"Elm","tier":null},{"name":"Fir","tier":null}]}
+            """)!.AsObject();
+        var printed = await Print(grouped, rows);
+        Assert.DoesNotContain("Drop", printed);
+        Assert.Equal(new[] { "G1R1", "G2R2", "G3R3", "G3R4", "G4R5", "G4R6" },
+            Regex.Matches(printed, @"G\d+R\d+").Select(m => m.Value));
+    }
+
+    [Theory]
+    [InlineData("GroupNumber Mod 2 = 1")]
+    [InlineData("{@OddGroup}")]
+    [InlineData("GroupNumber Mod 2 = 1 And Count({customer.name}, {customer.tier}) >= 1")]
+    public async Task GroupNumberSelectionUsesTheWholeSortedGroupAfterRecordSelection(string predicate)
+    {
+        var source = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var doc = ReportDocument.Open(ReportDocument.Open(source).InsertGroup(new("", "customer.tier", "Descending")));
+        doc = ReportDocument.Open(doc.SetScript(new("", "OddGroup", "Basic", "Boolean", "Formula = GroupNumber Mod 2 = 1")));
+        foreach (var (kind, sourceText) in new[] { ("Record selection", "{customer.name} <> \"Drop\""), ("Group selection", predicate) })
+        {
+            var slot = doc.Layout.Scripts.Single(s => s.Kind == kind);
+            doc = ReportDocument.Open(doc.SetScript(new("", slot.Name, "Crystal", "Boolean", sourceText) { Ordinal = slot.Ordinal, Kind = kind }));
+        }
+        var rows = JsonNode.Parse("""{"rows":[{"name":"Ash","tier":"Bronze"},{"name":"Drop","tier":"Top"},{"name":"Birch","tier":"Gold"},{"name":"Cedar","tier":"Bronze"},{"name":"Dahlia","tier":"Silver"},{"name":"Elm","tier":null}]}""")!.AsObject();
+        string printed = await Print(doc.SaveDesign(new()), rows);
+        foreach (string kept in new[] { "Ash", "Cedar", "Dahlia" }) Assert.Contains(kept, printed);
+        foreach (string excluded in new[] { "Drop", "Birch", "Elm" }) Assert.DoesNotContain(excluded, printed);
+    }
+
+    [Fact]
+    public async Task NestedGroupNumbersFollowTheContainingHeaderAndCompositeDetailKey()
+    {
+        var source = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var doc = ReportDocument.Open(Change(source, "", "BasicHello", "Crystal", "String", "\"DetailG\" & ToText(GroupNumber,0)"));
+        doc = ReportDocument.Open(doc.InsertGroup(new("", "customer.tier", "Ascending")));
+        doc = ReportDocument.Open(doc.InsertGroup(new("", "customer.account_code", "Ascending")));
+        foreach (var (section, name) in new[] { ("Group header 0", "Outer"), ("Group header 1", "Inner") })
+        {
+            doc = ReportDocument.Open(doc.SetScript(new("", name, "Basic", "String", $"Formula = \"{name}G\" & ToText(GroupNumber,0)")));
+            int index = doc.Layout.Sections.Select(s => s.Name).ToList().IndexOf(section);
+            doc = ReportDocument.Open(doc.InsertControl(new("", index, "Field", name + "Number", new(2800, 0, 2000, 240))
+                { BindingKind = "Formula", Binding = "@" + name }));
+        }
+        var rows = JsonNode.Parse("""{"rows":[{"name":"Ash","tier":"A","account_code":"Y"},{"name":"Beech","tier":"B","account_code":"X"},{"name":"Cedar","tier":"A","account_code":"X"},{"name":"Dogwood","tier":"A","account_code":"Y"}]}""")!.AsObject();
+        var printed = await Print(doc.SaveDesign(new()), rows);
+        Assert.Equal(new[] { "DetailG1", "DetailG2", "DetailG2", "DetailG3" }, Regex.Matches(printed, @"DetailG\d+").Select(m => m.Value));
+        Assert.Equal(new[] { "OuterG1", "OuterG2" }, Regex.Matches(printed, @"OuterG\d+").Select(m => m.Value));
+        Assert.Equal(new[] { "InnerG1", "InnerG2", "InnerG3" }, Regex.Matches(printed, @"InnerG\d+").Select(m => m.Value));
+    }
+
+    [Fact]
+    public async Task GrowingGroupNumberConditionsUseTheSelectedGroupBeforePagination()
+    {
+        var source = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var doc = ReportDocument.Open(ReportDocument.Open(source).InsertGroup(new("", "customer.tier", "Descending")));
+        var field = doc.Layout.Sections.Single(s => s.Name == "Details").Objects.Single(o => o.Name == "DetName");
+        var report = doc.SetObjectFormat(new(new("", field.FormatIndex!.Value),
+            [new("CanGrow","true"), new("Suppress", Formula:"GroupNumber = 2 Or (GroupNumber = 3 And NextIsNull({customer.name}))")]));
+        var rows = JsonNode.Parse("""{"rows":[{"name":"Alder","tier":"A"},{"name":"Birch","tier":"B"},{"name":"Cedar","tier":"C"}]}""")!.AsObject();
+        var printed = await Print(report, rows);
+        Assert.Contains("Cedar", printed);
+        Assert.DoesNotContain("Birch", printed);
+        Assert.DoesNotContain("Alder", printed);
+    }
+
+    [Fact]
+    public async Task GroupNumberWithoutAPrintedGroupIsZeroAndRowPreviewNeedsGroupOrder()
+    {
+        var source = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        const string code = "\"Group\" & ToText(GroupNumber,0)";
+        var bytes = Change(source, "", "BasicHello", "Crystal", "String", code);
+        var report = ReportDocument.Open(bytes);
+        Assert.Contains(report.PreviewRow("", """{"customer.name":"Alder"}""").Diagnostics,
+            warning => warning.Contains("group order", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains("Group0", await Print(bytes, JsonNode.Parse("""{"rows":[{"name":"Alder"}]}""")!.AsObject()));
+        var grouped = report.InsertGroup(new("", "customer.tier", "Ascending"));
+        Assert.Contains("Group0", await Print(grouped, JsonNode.Parse("""{"rows":[]}""")!.AsObject()));
+    }
+
+    [Fact]
+    public async Task RepeatedRecordNumbersAlsoPrintWhenSelectionDropsEveryRow()
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var doc = ReportDocument.Open(Change(original, "", "BasicHello", "Crystal", "String", "\"TagR\" & ToText(RecordNumber, 0)"));
+        int detail = doc.Layout.Sections.Select(s => s.Name).ToList().IndexOf("Details");
+        doc = ReportDocument.Open(doc.InsertControl(new("", detail, "Field", "SecondNumber", new(90, 250, 1300, 240))
+            { BindingKind = "Formula", Binding = "@BasicHello" }));
+        var selection = doc.Layout.Scripts.Single(s => s.Kind == "Record selection");
+        var report = doc.SetScript(new("", selection.Name, "Crystal", "Boolean", "{customer.name} <> \"Drop\"")
+            { Ordinal = selection.Ordinal, Kind = selection.Kind });
+        var selected = JsonNode.Parse("""{"rows":[{"name":"Alder"},{"name":"Birch"}]}""")!.AsObject();
+        var text = await Print(report, selected);
+        Assert.Equal(2, Regex.Matches(text, "TagR1").Count);
+        Assert.Equal(2, Regex.Matches(text, "TagR2").Count);
+        var excluded = JsonNode.Parse("""{"rows":[{"name":"Drop"}]}""")!.AsObject();
+        text = await Print(report, excluded);
+        Assert.Equal(2, Regex.Matches(text, "TagR1").Count);
+        Assert.DoesNotContain("Drop", text);
+    }
+
+    [Fact]
+    public async Task ReportFooterReadsTheLastSelectedRecord()
+    {
+        var report = Change(Report(), "", "SharedRead", "Basic", "Number",
+            "WhilePrintingRecords\nShared acc As Number\nFormula = acc + IIf(OnLastRecord, RecordNumber, 0)");
+        var text = await Print(report, Data());
+        Assert.Contains("89.00", text);
+    }
+
+    [Theory]
+    [InlineData("Crystal", "WhilePrintingRecords; NumberVar n; n := n + 1; ToText(n,0) & (If PreviousIsNull({customer.name}) Then \"start\" Else Previous({customer.name})) & \"/\" & (If NextIsNull({customer.name}) Then \"end\" Else Next({customer.name}))")]
+    [InlineData("Basic", "WhilePrintingRecords\nGlobal n As Number\nn = n + 1\nFormula = ToText(n,0) & IIf(PreviousIsNull({customer.name}), \"start\", PreviousValue({customer.name})) & \"/\" & IIf(NextIsNull({customer.name}), \"end\", NextValue({customer.name}))")]
+    public async Task NeighboringFieldsFollowSortedSelectedRecordsAcrossGroups(string syntax, string source)
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var doc = ReportDocument.Open(Change(original, "", "BasicHello", syntax, "String", source));
+        var selection = doc.Layout.Scripts.Single(s => s.Kind == "Record selection");
+        doc = ReportDocument.Open(doc.SetScript(new("", selection.Name, "Crystal", "Boolean", "{customer.name} <> \"Drop\"")
+            { Ordinal = selection.Ordinal, Kind = selection.Kind }));
+        var report = doc.InsertGroup(new("", "customer.tier", "Descending"));
+        var data = JsonNode.Parse("""{"rows":[{"name":"Drop","tier":"X"},{"name":"Cedar","tier":"A"},{"name":"Alder","tier":"Z"},{"name":"Birch","tier":"Z"}]}""")!.AsObject();
+        string text = await Print(report, data);
+        Assert.Matches(@"Alder[^\n]*1start/Birch", text);
+        Assert.Matches(@"Birch[^\n]*2Alder/Cedar", text);
+        Assert.Matches(@"Cedar[^\n]*3Birch/end", text);
+        Assert.DoesNotContain("Drop", text);
+        var empty = await Print(report, new JsonObject { ["rows"] = new JsonArray() });
+        Assert.Contains("1start/end", empty);
+    }
+
+    [Fact]
+    public async Task NeighborNullChecksSeeDatabaseNullsAndPreserveZero()
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
+        var field = doc.Layout.Sections.Single(s => s.Name == "Details").Objects.Single(o => o.Name == "DetName");
+        byte[] report = doc.SetObjectFormat(new(new("", field.FormatIndex!.Value),
+            [new("Suppress", Formula: "Formula = NextIsNull({customer.credit_limit})", Syntax: "Basic")]));
+        var rows = JsonNode.Parse("""{"rows":[{"name":"Alder","credit_limit":1},{"name":"Beech","credit_limit":null},{"name":"Cedar","credit_limit":5},{"name":"Dogwood","credit_limit":0}]}""")!.AsObject();
+        var text = await Print(report, rows);
+        Assert.DoesNotContain("Alder", text);
+        Assert.Contains("Beech", text);
+        Assert.Contains("Cedar", text);
+        Assert.DoesNotContain("Dogwood", text);
+    }
+
+    [Theory]
+    [InlineData("sku")]
+    [InlineData("name")]
+    public async Task AFormatEditorNeighborCheckCanInspectABlobWithoutDisplayingIt(string column)
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "ProductCatalog.rpt")));
+        var field = doc.Layout.Sections.Single(s => s.Name == "Details").Objects.Single(o => o.Binding == "product." + column);
+        var report = doc.SetObjectFormat(new(new("", field.FormatIndex!.Value), [new("Suppress", Formula: "NextIsNull({product.image})")]));
+        var data = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "LinkedProducts.json")))!.AsObject();
+        var products = data["tables"]!["product"]!.AsArray();
+        products[0]![column] = "ItemAlpha";
+        products[1]![column] = "ItemBeta";
+        var text = await Print(report, data);
+        Assert.Contains("ItemAlpha", text);
+        Assert.DoesNotContain("ItemBeta", text);
+        products[1]!["image"] = null;
+        Assert.DoesNotContain("ItemAlpha", await Print(report, data));
+    }
+
+    [Theory]
+    [InlineData("Crystal", "WhilePrintingRecords; PreviousIsNull({customer.credit_limit})")]
+    [InlineData("Basic", "Formula = Not NextIsNull({customer.credit_limit}) And RecordNumber Mod 2 = 1")]
+    public async Task SuppressingAGrowingFieldMeasuresOnlyTheVisibleText(string syntax, string condition)
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
+        var field = doc.Layout.Sections.Single(s => s.Name == "Details").Objects.Single(o => o.Name == "DetName");
+        var target = new FormatTarget("", field.FormatIndex!.Value);
+        var growing = doc.SetObjectFormat(new(target, [new("CanGrow", "true"), new("Width", "1050")]));
+        var suppressed = ReportDocument.Open(growing).SetObjectFormat(new(target, [new("Suppress", Formula: condition, Syntax: syntax)]));
+        string longName = string.Join("\r\n", Enumerable.Repeat("Hiddenword", 8));
+        var shortResult = await Locate(suppressed, "Hiddenword");
+        var longResult = await Locate(suppressed, longName);
+        var visible = await Locate(growing, longName);
+        Assert.False(shortResult.FirstVisible);
+        Assert.False(longResult.FirstVisible);
+        Assert.True(visible.FirstVisible);
+        Assert.Equal(shortResult.Page, longResult.Page);
+        Assert.Equal(shortResult.Y, longResult.Y, 2);
+        Assert.True(visible.Page > longResult.Page || visible.Y < longResult.Y - 20);
+
+        async Task<(int Page, double Y, bool FirstVisible)> Locate(byte[] bytes, string first)
+        {
+            JsonObject rows = new() { ["rows"] = new JsonArray(new JsonObject { ["name"] = first, ["credit_limit"] = 2 },
+                new JsonObject { ["name"] = "Tailrow", ["credit_limit"] = 4 }) };
+            var result = await PrintedReport.RenderAsync(bytes, JsonSerializer.SerializeToElement(rows));
+            Assert.Empty(result.Warnings);
+            using var pdf = PdfDocument.Open(result.Pdf);
+            var words = pdf.GetPages().SelectMany(p => p.GetWords().Select(w => (p.Number, Word: w))).ToArray();
+            var last = words.Single(item => item.Word.Text == "Tailrow");
+            return (last.Number, last.Word.BoundingBox.Bottom, words.Any(item => item.Word.Text == "Hiddenword"));
+        }
+    }
+
+    [Theory]
+    [InlineData("Crystal", "If PreviousIsNull({customer.credit_limit}) Then 24 Else 8")]
+    [InlineData("Crystal", "If {customer.credit_limit} < 25 Then 24 Else 8")]
+    [InlineData("Basic", "Formula = IIf({customer.credit_limit} = 20, 24, 8)")]
+    [InlineData("Basic", "Dim credit As Number\ncredit = {customer.credit_limit}\nFormula = 56 - credit * 1.6")]
+    [InlineData("Basic", "Formula = IIf(OnFirstRecord And Not OnLastRecord, 24, 8)")]
+    [InlineData("Basic", "WhilePrintingRecords\nIf RecordNumber = 1 Then\nFormula = 24\nElse\nFormula = 8\nEnd If")]
+    public async Task AConditionalFontSizeMeasuresAGrowingFieldBeforeTheFollowingRecord(string syntax, string condition)
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
+        var target = new FormatTarget("", doc.Layout.Sections.Single(s => s.Name == "Details").Objects.Single(o => o.Name == "DetName").FormatIndex!.Value);
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(target, [new("CanGrow", "true"), new("Width", "1980")])));
+        var large = await Locate(doc.SetObjectFormat(new(target, [new("FontSize", "24")])));
+        var small = await Locate(doc.SetObjectFormat(new(target, [new("FontSize", "8")])));
+        var conditional = await Locate(doc.SetObjectFormat(new(target, [new("FontSize", Formula: condition, Syntax: syntax)])));
+        Assert.Equal(large.FirstSize, conditional.FirstSize, 2);
+        Assert.Equal(small.LastSize, conditional.LastSize, 2);
+        Assert.True(conditional.FirstSize > conditional.LastSize * 2);
+        // Use the independent formula-field column as the baseline for the next row.
+        Assert.Equal(large.NextBaseline, conditional.NextBaseline, 2);
+        Assert.True(conditional.NextBaseline < small.NextBaseline - 10);
+
+        async Task<(double FirstSize, double LastSize, double NextBaseline)> Locate(byte[] report)
+        {
+            var rows = new JsonObject { ["rows"] = new JsonArray(
+                new JsonObject { ["name"] = "Startrow\r\nSecond\r\nThird", ["credit_limit"] = 20 },
+                new JsonObject { ["name"] = "Tailrow", ["credit_limit"] = 30 }) };
+            var rendered = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(rows));
+            Assert.Empty(rendered.Warnings);
+            using var pdf = PdfDocument.Open(rendered.Pdf);
+            var words = pdf.GetPage(1).GetWords().ToArray();
+            var first = words.Single(w => w.Text == "Startrow");
+            var last = words.Single(w => w.Text == "Tailrow");
+            var baseline = words.Where(w => w.BoundingBox.Left > 150 && Math.Abs(w.BoundingBox.Bottom - last.BoundingBox.Bottom) < 18)
+                .Max(w => w.BoundingBox.Bottom);
+            return (first.Letters[0].PointSize, last.Letters[0].PointSize, baseline);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, "1")]
+    [InlineData(true, "1")]
+    [InlineData(true, "2")]
+    [InlineData(true, "3")]
+    [InlineData(true, "4")]
+    public async Task ConditionalTypefaceAndSizeShareTheSameGrowingRowMetrics(bool chooseSize, string alignment)
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
+        var target = new FormatTarget("", doc.Layout.Sections.Single(s => s.Name == "Details").Objects.Single(o => o.Name == "DetName").FormatIndex!.Value);
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(target, [new("CanGrow", "true"), new("Width", "2050"), new("FontSize", "18"), new("Alignment", alignment)])));
+        List<PropertyEdit> rules = [
+            new("FontName", Formula: "If {customer.credit_limit} > 0 Then \"Courier New\" Else \"Arial\""),
+            new("FontStyle", Formula: "Formula = IIf({customer.credit_limit} > 0, crBoldItalic, crRegular)", Syntax: "Basic")
+        ];
+        if (chooseSize) rules.Add(new("FontSize", Formula: "{customer.credit_limit}"));
+        var staticReport = doc.SetObjectFormat(new(target, [new("FontName", "Courier New"), new("FontSize", chooseSize ? "24" : "18"),
+            new("FontStyle", "3")]));
+        var conditionalReport = doc.SetObjectFormat(new(target, rules));
+        var data = new JsonObject { ["rows"] = new JsonArray(new JsonObject { ["name"] = "Tallrow\r\nSecond\r\nThird\r\nAsh Bee Cat", ["credit_limit"] = 24 },
+            new JsonObject { ["name"] = "Tailrow", ["credit_limit"] = 24 }) };
+        var output = await Task.WhenAll(new[] { staticReport, conditionalReport }.Select(bytes =>
+            PrintedReport.RenderAsync(bytes, JsonSerializer.SerializeToElement(data))));
+        Assert.All(output, report => Assert.Empty(report.Warnings));
+        using var reference = PdfDocument.Open(output[0].Pdf);
+        using var actual = PdfDocument.Open(output[1].Pdf);
+        foreach (string text in new[] { "Tallrow", "Second", "Third", "Ash", "Bee", "Cat", "Tailrow" })
+        {
+            var expected = reference.GetPage(1).GetWords().Single(w => w.Text == text);
+            var word = actual.GetPage(1).GetWords().Single(w => w.Text == text);
+            Assert.Equal(expected.Letters[0].FontName, word.Letters[0].FontName);
+            Assert.Equal(expected.Letters[0].PointSize, word.Letters[0].PointSize, 2);
+            Assert.Equal(expected.BoundingBox.Left, word.BoundingBox.Left, 2);
+            Assert.Equal(expected.BoundingBox.Bottom, word.BoundingBox.Bottom, 2);
+        }
+    }
+
+    [Fact]
+    public async Task TheLineLimitUsesThePointSizeChosenForEachRecord()
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
+        var target = new FormatTarget("", doc.Layout.Sections.Single(s => s.Name == "Details").Objects.Single(o => o.Name == "DetName").FormatIndex!.Value);
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(target, [new("CanGrow", "true"), new("Width", "1400"), new("MaxLines", "2")])));
+        string[] first = ["Axe", "Bay", "Cat", "Dew", "Elk", "Fig", "Gum", "Hen", "Ink", "Jug"];
+        string[] second = ["Oak", "Pea", "Rye", "Sun", "Tar", "Urn", "Van", "Wax", "Yam", "Zed"];
+        var large = await Words(new("FontSize", "24"));
+        var small = await Words(new("FontSize", "8"));
+        var conditional = await Words(new("FontSize", Formula: "If OnFirstRecord Then 24 Else 8"));
+        Assert.True(first.Count(large.Contains) > 0 && first.Count(large.Contains) < first.Count(small.Contains));
+        Assert.Equal(first.Where(large.Contains), first.Where(conditional.Contains));
+        Assert.Equal(second.Where(small.Contains), second.Where(conditional.Contains));
+
+        async Task<HashSet<string>> Words(PropertyEdit size)
+        {
+            var report = doc.SetObjectFormat(new(target, [size]));
+            var rows = new JsonObject { ["rows"] = new JsonArray(new JsonObject { ["name"] = string.Join(" ", first) },
+                new JsonObject { ["name"] = string.Join(" ", second) }) };
+            var rendered = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(rows));
+            Assert.Empty(rendered.Warnings);
+            using var pdf = PdfDocument.Open(rendered.Pdf);
+            return pdf.GetPages().SelectMany(p => p.GetWords()).Select(w => w.Text).ToHashSet();
+        }
+    }
+
+    [Fact]
+    public void NeighborOperatorsNeedARealFieldAndAReportPrintPosition()
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicHello", "Crystal", "String", "If NextIsNull({customer.name}) Then \"End\" Else Next({customer.name})");
+        var preview = ReportDocument.Open(report).PreviewRow("", """{"customer.name":"Alder"}""");
+        Assert.Contains(preview.Diagnostics, m => m.Contains("neighboring records"));
+        var invalid = Assert.Throws<ArgumentException>(() => Change(report, "", "BasicHello", "Crystal", "String", "Previous(\"constant\")"));
+        Assert.Contains("database or formula field", invalid.Message);
+        var dialect = Assert.Throws<ArgumentException>(() => Change(report, "", "BasicHello", "Basic", "String", "Formula = Previous({customer.name})"));
+        Assert.Contains("PreviousValue", dialect.Message);
+    }
+
+    [Fact]
+    public async Task NeighboringInvoicesStayInsideTheLinkedSubreportInstance()
+    {
+        byte[] report = Change(Report(), "/1", "SharedAccumulate", "Basic", "Number",
+            "WhilePrintingRecords\nGlobal visit As Number\nvisit = visit + 1\nFormula = visit * 10000 + IIf(PreviousIsNull({invoice.amount_gross}), 0, PreviousValue({invoice.amount_gross})) * 100 + IIf(NextIsNull({invoice.amount_gross}), 0, NextValue({invoice.amount_gross}))");
+        string text = await Print(report, Data());
+        Assert.Matches(@"11 17\.00 10,?029\.00", text);
+        Assert.Matches(@"12 29\.00 21,?700\.00", text);
+        Assert.Matches(@"21 41\.00 10,?000\.00", text);
+    }
+
+    [Fact]
+    public async Task NeighboringFormulasKeepTheirFieldTypeAndTheCurrentValue()
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicTierLabel", "Crystal", "Number", "{customer.credit_limit} * 2");
+        report = Change(report, "", "BasicHello", "Crystal", "String",
+            "WhilePrintingRecords; \"Total \" & ToText({customer.credit_limit} + (If NextIsNull({@BasicTierLabel}) Then 0 Else Next({@BasicTierLabel})),0)");
+        var rows = JsonNode.Parse("""{"rows":[{"name":"Alder","credit_limit":2},{"name":"Beech","credit_limit":4}]}""")!.AsObject();
+        string text = await Print(report, rows);
+        Assert.Matches(@"Alder[^\n]*Total 10", text);
+        Assert.Matches(@"Beech[^\n]*Total 4", text);
+    }
+
+    [Fact]
+    public async Task AdjacentRecordsCrossAPhysicalPageBreak()
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicHello", "Crystal", "String",
+            "WhilePrintingRecords; (If PreviousIsNull({customer.credit_limit}) Then \"x\" Else ToText(Previous({customer.credit_limit}),0)) & \"/\" & (If NextIsNull({customer.credit_limit}) Then \"x\" Else ToText(Next({customer.credit_limit}),0))");
+        var rows = JsonSerializer.SerializeToElement(new { rows = Enumerable.Range(1, 75).Select(i => new { name = $"Shop{i:000}", tier = "A", credit_limit = i }) });
+        var result = await PrintedReport.RenderAsync(report, rows);
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        Assert.Equal(2, pdf.NumberOfPages);
+        var pages = pdf.GetPages().Select(p => ContentOrderTextExtractor.GetText(p)).ToArray();
+        var lastOnFirst = int.Parse(Regex.Matches(pages[0], @"Shop(\d{3})")[^1].Groups[1].Value);
+        Assert.Matches($@"Shop{lastOnFirst:000}[^\n]*{lastOnFirst - 1}/{lastOnFirst + 1}", pages[0]);
+        Assert.Matches($@"Shop{lastOnFirst + 1:000}[^\n]*{lastOnFirst}/{lastOnFirst + 2}", pages[1]);
+    }
+
+    [Fact]
+    public async Task PrintRecordFunctionsRestartForEachLinkedSubreport()
+    {
+        var report = Change(Report(), "/1", "SharedAccumulate", "Basic", "Number",
+            "WhilePrintingRecords\nGlobal visits As Number\nvisits = visits + 1\nFormula = visits * 1000 + RecordNumber * 100 + IIf(OnFirstRecord, 10, 0) + IIf(OnLastRecord, 1, 0)");
+        var printed = await Print(report, Data());
+        Assert.Matches(@"11 17\.00 1,?110\.00", printed);
+        Assert.Matches(@"12 29\.00 2,?201\.00", printed);
+        Assert.Matches(@"21 41\.00 1,?111\.00", printed);
+    }
+
+    [Fact]
+    public async Task AFormatEditorConditionCanHideTheFirstAndLastRecords()
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "ReportCustomer.rpt")));
+        var field = doc.Layout.Sections.Single(s => s.Name == "Details").Objects.Single(o => o.Binding?.EndsWith(".CustomerName") == true);
+        var report = doc.SetObjectFormat(new(new("", field.FormatIndex!.Value), [
+            new("Suppress", Formula: "Formula = OnFirstRecord Or OnLastRecord", Syntax: "Basic")]));
+        var data = JsonNode.Parse("""{"rows":[{"CustomerName":"Alder"},{"CustomerName":"Beech"},{"CustomerName":"Cedar"}]}""")!.AsObject();
+        var text = await Print(report, data);
+        Assert.DoesNotContain("Alder", text);
+        Assert.Contains("Beech", text);
+        Assert.DoesNotContain("Cedar", text);
+    }
+
+    private static JsonElement PageRows(int count) => JsonSerializer.SerializeToElement(new
+    {
+        rows = Enumerable.Range(1, count).Select(i => new { name = $"Shop{i:000}", tier = i <= 65 ? "A" : "B", credit_limit = 999 })
+    });
+
+    [Theory]
+    [InlineData("Crystal", "WhilePrintingRecords; NumberVar visits; visits := visits + 1; PageNofM & \" row \" & ToText(visits, 0)")]
+    [InlineData("Basic", "WhilePrintingRecords\nGlobal visits As Number\nvisits = visits + 1\nFormula = \"Page \" & ToText(PageNumber, 0) & \" of \" & ToText(TotalPageCount, 0) & \" row \" & ToText(visits, 0)")]
+    public async Task GlobalScriptsUseTheFinalPageOfEachPrintedRow(string dialect, string source)
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicHello", dialect, "String", source);
+        var result = await PrintedReport.RenderAsync(report, PageRows(75));
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        Assert.Equal(2, pdf.NumberOfPages);
+        string first = ContentOrderTextExtractor.GetText(pdf.GetPage(1)), last = ContentOrderTextExtractor.GetText(pdf.GetPage(2));
+        Assert.Contains("Page 1 of 2 row 1", first);
+        Assert.DoesNotContain("Page 2 of 2", first);
+        Assert.Contains("Page 2 of 2 row 75", last);
+        Assert.DoesNotContain("Page 1 of 2", last);
+    }
+
+    [Fact]
+    public async Task LocalBasicLoopWaitsForThePrintedPage()
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicHello", "Basic", "String",
+            "Dim n As Number\nDim label As String\nFor n = 1 To PageNumber\nlabel = label & \"x\"\nNext n\nFormula = \"Sheet[\" & label & \"]\"");
+        var result = await PrintedReport.RenderAsync(report, PageRows(75));
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        Assert.Contains("Sheet[x]", ContentOrderTextExtractor.GetText(pdf.GetPage(1)));
+        Assert.Contains("Sheet[xx]", ContentOrderTextExtractor.GetText(pdf.GetPage(2)));
+    }
+
+    [Fact]
+    public async Task PageOnlySuppressFormulaRunsAfterPaginationWithoutAPlacedVariable()
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
+        var field = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "DetName");
+        var report = doc.SetObjectFormat(new(new("", field.FormatIndex!.Value), [
+            new("Suppress", Formula:"Formula = PageNumber = TotalPageCount", Syntax:"Basic")]));
+        var result = await PrintedReport.RenderAsync(report, PageRows(75));
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        Assert.Equal(2, pdf.NumberOfPages);
+        Assert.Contains("Shop001", ContentOrderTextExtractor.GetText(pdf.GetPage(1)));
+        string last = ContentOrderTextExtractor.GetText(pdf.GetPage(2));
+        Assert.DoesNotContain("Shop075", last);
+        Assert.Contains("999.00", last);
+    }
+
+    [Fact]
+    public async Task GroupPageResetRestartsBothScriptPageValues()
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
+        var grouped = doc.InsertGroup(new("", "customer.tier", "Ascending"));
+        var reset = NativeReportFixture.ReplaceContents(grouped, "", encoded =>
+        {
+            var bytes = ContentsCodec.Decode(encoded);
+            var records = Majorsilence.Crystal.Parser.Chunks.TslvReader.ReadAll(bytes);
+            int footer = records.FindIndex(r => r.Tag == 153);
+            var properties = records.Skip(footer + 1).TakeWhile(r => r.Tag != 154).Single(r => r.Tag == 255);
+            var flags = properties.ParseChildren().Single(r => r.Tag == 254);
+            Assert.NotEqual(0, flags.ReadInt16BE(3));
+            int at = properties.StreamOffset + 16;
+            // The nested area-format words store New Page After and Reset Page Number After.
+            bytes[at + 12] = bytes[at + 18] = (byte)(1 ^ 255 ^ 254);
+            return ContentsCodec.Encode(bytes, encoded);
+        });
+        var report = Change(reset, "", "BasicHello", "Crystal", "String",
+            "WhilePrintingRecords; NumberVar visits; visits := visits + 1; PageNofM & \" / \" & ToText(visits,0)");
+        var result = await PrintedReport.RenderAsync(report, PageRows(75));
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        var pages = pdf.GetPages().Select(p => ContentOrderTextExtractor.GetText(p)).ToArray();
+        Assert.True(pages.Length >= 3);
+        Assert.Contains("Page 1 of 2 / 1", pages[0]);
+        Assert.Contains("Page 2 of 2 / 65", pages[1]);
+        Assert.Contains("Page 1 of 1 / 75", pages[2]);
+    }
+
+    [Theory]
+    [InlineData("Crystal", "WhileReadingRecords; NumberVar visited; visited := visited + 1; \"Input \" & ToText(visited, 0)")]
+    [InlineData("Basic", "WhileReadingRecords\nGlobal visited As Number\nvisited = visited + 1\nFormula = \"Input \" & ToText(visited, 0)")]
+    public async Task ReadingFormulasKeepTheirInputRowThroughFilteringAndSorting(string dialect, string source)
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicHello", dialect, "String", source);
+        report = Change(report, "", "BasicTierLabel", "Crystal", "String",
+            "WhilePrintingRecords; NumberVar visited; \"Total \" & ToText(visited, 0) & \" / \" & {@BasicHello}");
+        report = ReportDocument.Open(report).InsertGroup(new("", "customer.tier", "Ascending"));
+        report = Change(report, "", "Record Selection", "Crystal", "Boolean", "{customer.name} <> \"Hidden\"");
+        var rows = new JsonObject { ["rows"] = JsonNode.Parse("""
+            [{"customer.name":"Zulu","customer.tier":"C","customer.credit_limit":9},
+             {"customer.name":"Hidden","customer.tier":"A","customer.credit_limit":7},
+             {"customer.name":"Alpha","customer.tier":"A","customer.credit_limit":3},
+             {"customer.name":"Mike","customer.tier":"B","customer.credit_limit":8}]
+            """) };
+        var text = await Print(report, rows);
+        Assert.DoesNotContain("Hidden", text);
+        Assert.Contains("Total 4 / Input 3", text);
+        Assert.Contains("Total 4 / Input 4", text);
+        Assert.Contains("Total 4 / Input 1", text);
+        Assert.True(text.IndexOf("Alpha", StringComparison.Ordinal) < text.IndexOf("Zulu", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ReadTimeResultsCanSelectRecordsAndDependOnAnOpeningFormula()
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicTierLabel", "Basic", "String",
+            "BeforeReadingRecords\nGlobal visited As Number\nvisited = 10\nFormula = \"Opening \" & ToText(visited,0)");
+        report = Change(report, "", "BasicHello", "Crystal", "String",
+            "WhileReadingRecords; NumberVar visited; visited := visited + 1; {@BasicTierLabel} & \"/\" & ToText(visited,0)");
+        report = Change(report, "", "Record Selection", "Crystal", "Boolean", "{@BasicHello} = \"Opening 10/12\"");
+        var text = await Print(report, new JsonObject { ["rows"] = Data()["rows"]!.DeepClone() });
+        Assert.Contains("Opening 10/12", text);
+        Assert.DoesNotContain("Opening 10/11", text);
+        Assert.DoesNotContain("Opening 10/13", text);
+    }
+
+    [Fact]
+    public async Task EvaluateAfterReadsTheCachedRecordEvenWithoutAPrintVariable()
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicTierLabel", "Basic", "String",
+            "WhileReadingRecords\nGlobal n As Number\nn = n + 1\nFormula = \"Seq \" & ToText(n,0)");
+        report = Change(report, "", "BasicHello", "Crystal", "String",
+            "WhilePrintingRecords; EvaluateAfter({@BasicTierLabel}); \"Stored \" & {@BasicTierLabel}");
+        var text = await Print(report, new JsonObject { ["rows"] = Data()["rows"]!.DeepClone() });
+        Assert.Contains("Stored Seq 1", text);
+        Assert.Contains("Stored Seq 3", text);
+    }
+
+    [Fact]
+    public async Task FormatEditorCanSuppressAFieldUsingItsReadTimeResult()
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicHello", "Crystal", "String",
+            "WhileReadingRecords; NumberVar n; n := n + 1; \"Ticket \" & ToText(n,0)");
+        var doc = ReportDocument.Open(report);
+        var target = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Binding == "@BasicHello");
+        report = doc.SetObjectFormat(new(new("", target.FormatIndex!.Value), [
+            new("Suppress", Formula:"Formula = {@BasicHello} = \"Ticket 2\"", Syntax:"Basic")]));
+        var text = await Print(report, new JsonObject { ["rows"] = Data()["rows"]!.DeepClone() });
+        Assert.Contains("Ticket 1", text);
+        Assert.DoesNotContain("Ticket 2", text);
+        Assert.Contains("Ticket 3", text);
+    }
+
+    [Fact]
+    public async Task OnlyReferencedUnplacedReadTimeFieldsRun()
+    {
+        var bytes = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var doc = ReportDocument.Open(bytes);
+        bytes = doc.SetScript(new("", "UnusedCounter", "Crystal", "Number",
+            "WhileReadingRecords; NumberVar counter; counter := counter + 500; counter"));
+        bytes = ReportDocument.Open(bytes).SetScript(new("", "InputSequence", "Crystal", "Number",
+            "WhileReadingRecords; NumberVar counter; counter := counter + 1; counter"));
+        bytes = Change(bytes, "", "Record Selection", "Crystal", "Boolean", "{@InputSequence} = 2");
+        var rows = new JsonObject { ["rows"] = JsonNode.Parse("""[{"customer.name":"First"},{"customer.name":"Second"},{"customer.name":"Third"}]""") };
+        string text = await Print(bytes, rows);
+        Assert.Contains("Second", text);
+        Assert.DoesNotContain("First", text);
+        Assert.DoesNotContain("Third", text);
+    }
+
+    [Fact]
+    public async Task ReadingFormulasUseTypedReportParametersAndDatabaseDates()
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "CustomerStatement.rpt"));
+        var report = Change(original, "", "InvoiceNumber", "Crystal", "String",
+            "WhileReadingRecords; ToText(Day({?StatementDate}),0) & \"-\" & ToText(Day({invoice.invoice_date}),0) & \"-\" & ToText({?ReportingCurrency},2)");
+        var data = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "StatementFields.json")))!.AsObject();
+        var text = await Print(report, data);
+        Assert.Contains("31-10-12.34", text);
+    }
+
+    [Fact]
+    public async Task AnEmptyReadPassLeavesTheOpeningReportValueAvailable()
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicTierLabel", "Crystal", "String", "BeforeReadingRecords; NumberVar n := 4; \"Opening \" & ToText(n,0)");
+        report = Change(report, "", "BasicHello", "Crystal", "String", "WhileReadingRecords; NumberVar n; n := n + 1; {@BasicTierLabel} & \"/\" & ToText(n,0)");
+        var text = await Print(report, new JsonObject { ["rows"] = new JsonArray() });
+        Assert.Contains("Opening 4", text);
+        Assert.DoesNotContain("Opening 4/", text);
+    }
+
+    [Fact]
+    public async Task FormatEditorReadsTheCurrentLinkedReportsGlobal()
+    {
+        var report = Change(Report(), "/1", "SharedAccumulate", "Crystal", "Number",
+            "WhilePrintingRecords; NumberVar ledger; Shared NumberVar acc; ledger := ledger + {invoice.amount_gross}; acc := acc + ledger; ledger");
+        var doc = ReportDocument.Open(report);
+        var child = doc.Layout.Subreports.Single();
+        var amount = child.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "SubRunningAcc");
+        var target = new FormatTarget(child.Id, amount.FormatIndex!.Value);
+        var saved = doc.SetObjectFormat(new(target, [
+            new("FontSize", Formula:"WhilePrintingRecords\nGlobal LEDGER As Number\nIf LEDGER > 45 And CurrentFieldValue > 45 Then\nFormula = 20\nElse\nFormula = 9\nEnd If", Syntax:"Basic")]));
+        var result = await PrintedReport.RenderAsync(saved, JsonSerializer.SerializeToElement(Data()));
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        var words = pdf.GetPages().SelectMany(p => p.GetWords()).ToArray();
+        var small = words.Where(w => w.Text == "41.00").Max(w => w.Letters[0].PointSize);
+        var large = Assert.Single(words, w => w.Text == "46.00").Letters[0].PointSize;
+        Assert.True(large > small * 1.8);
+        Assert.Contains(words, w => w.Text == "104.00");
+    }
+
+    [Fact]
+    public async Task FormatEditorUsesThePlacedSharedValueForSizeAndSuppress()
+    {
+        var doc = ReportDocument.Open(Report());
+        var child = doc.Layout.Subreports.Single();
+        var amount = child.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "SubRunningAcc");
+        var target = new FormatTarget(child.Id, amount.FormatIndex!.Value);
+        var saved = doc.SetObjectFormat(new(target, [
+            new("FontSize", Formula:"WhilePrintingRecords; Shared NumberVar acc; If acc >= 40 Then 20 Else 9", Syntax:"Crystal"),
+            new("Suppress", Formula:"WhilePrintingRecords\nShared acc As Number\nFormula = acc > 80 And CurrentFieldValue > 80", Syntax:"Basic")]));
+        var reopened = ReportDocument.Open(saved);
+        Assert.Equal("Basic", reopened.InspectFormat(target).Properties.Single(p => p.Key == "Suppress").Syntax);
+        var result = await PrintedReport.RenderAsync(saved, JsonSerializer.SerializeToElement(Data()));
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        var words = pdf.GetPages().SelectMany(p => p.GetWords()).ToArray();
+        double small = words.Where(w => w.Text == "17.00").Max(w => w.Letters[0].PointSize);
+        double big = Assert.Single(words, w => w.Text == "46.00").Letters[0].PointSize;
+        Assert.True(big > small * 1.8, $"Running totals printed at {small} and {big} points.");
+        Assert.Single(words, w => w.Text == "87.00"); // The parent footer still sees the final child value.
+    }
+
+    [Fact]
+    public async Task OrdinaryDatabaseFieldUsesEarlierSharedStateAndItsOwnTypedValue()
+    {
+        var doc = ReportDocument.Open(Report());
+        var child = doc.Layout.Subreports.Single();
+        var amount = child.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "SubAmount");
+        var target = new FormatTarget(child.Id, amount.FormatIndex!.Value);
+        var saved = doc.SetObjectFormat(new(target, [
+            new("DisplayString", Formula:"WhilePrintingRecords; Shared NumberVar acc; If acc >= 15 Then \"Amount \" & ToText(CurrentFieldValue, 0) Else DefaultAttribute", Syntax:"Crystal"),
+            new("Suppress", Formula:"WhilePrintingRecords\nShared acc As Number\nFormula = (acc > 40 And CurrentFieldValue = 41)", Syntax:"Basic")]));
+        var text = await Print(saved, Data());
+        Assert.Contains("11 17.00 17.00", text);
+        Assert.Contains("12 Amount 29 46.00", text);
+        Assert.DoesNotContain("Amount 41", text);
+        Assert.Equal(2, Regex.Matches(text, @"\b87\.00").Count);
+    }
+
+    [Fact]
     public async Task RepeatedAndEmptySubreportsKeepIndependentPrintJobs()
     {
         var report = Report();
