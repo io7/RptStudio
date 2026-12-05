@@ -22,6 +22,8 @@ public class BlankReportTests
             Assert.True(section.CanInsert);
             Assert.False(section.Suppressed);
         });
+        var connector = TslvReader.ReadAll(NativeReportFixture.Payload(bytes)).Single(record => record.Tag == 351);
+        Assert.Equal(0, System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(connector.Data));
         Assert.Empty(report.Layout.DatabaseFields);
         Assert.Empty(report.Layout.Parameters);
         Assert.Empty(report.Layout.Groups);
@@ -38,6 +40,32 @@ public class BlankReportTests
         var records = TslvReader.ReadAll(ContentsCodec.DecodeQuerySession(envelope, ref budget));
         Assert.Equal(new[] {1, 30}, records.Select(r => r.Tag));
         Assert.All(records.SelectMany(r => r.Data), value => Assert.Equal((byte)0, value));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void EditingAnOlderBlankRepairsOnlyRptStudiosConnector(bool rptStudioEnvelope)
+    {
+        var template = ReportDocument.Open(ReportDocument.CreateBlank());
+        var placed = template.InsertControl(new("", 0, "Text", "Heading", new(0, 0, 2000, 240), "Before"));
+        var previous = NativeReportFixture.ReplaceContents(placed, "", envelope =>
+        {
+            var layout = ContentsCodec.Decode(envelope);
+            var connector = TslvReader.ReadAll(layout).Single(r => r.Tag == 351);
+            var stale = NativeControlWriter.Frame(351, [0, 1, 0, 0, 0, 47, .. connector.Data.AsSpan(2)]);
+            if (!rptStudioEnvelope) envelope[16] ^= 1;
+            int start = connector.StreamOffset;
+            return ContentsCodec.Encode([.. layout.AsSpan(0, start), .. stale, .. layout.AsSpan(start + 8 + connector.Data.Length)], envelope);
+        });
+
+        var old = ReportDocument.Open(previous);
+        Assert.Equal(previous, old.SaveDesign(new()));
+        var saved = old.SaveCopy(new Dictionary<string, string> { ["Heading"] = "After" });
+        var definition = TslvReader.ReadAll(NativeReportFixture.Payload(saved)).Single(r => r.Tag == 351);
+        Assert.Equal(rptStudioEnvelope ? 0 : 1, System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(definition.Data));
+        Assert.Equal("After", Assert.Single(ReportDocument.Open(saved).Layout.Sections[0].Objects).Text);
+        Assert.Equal(NativeReportFixture.StreamBytes(previous, name: "QESession"), NativeReportFixture.StreamBytes(saved, name: "QESession"));
     }
 
     [Fact]

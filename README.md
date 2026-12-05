@@ -26,7 +26,7 @@ The extension targets x64 Visual Studio 2022 version 17.14 and Visual Studio 202
 
 The outline, page and text field are native WPF controls in the document tab. A bundled process runs the .NET 10 report engine. If another program changes the source file while the tab is open, use **Save As** to keep your edits.
 
-Choose **File → New → RptStudio Report…** to create the same blank design in Visual Studio. Both editors create the fixed-key Unicode format with schema-7 section records.
+Choose **File → New → RptStudio Report…** to create the same blank design in Visual Studio. Both editors create the fixed-key Unicode format with schema-7 section records. The blank report opens directly in SAP Crystal Reports for Visual Studio. If SAP reports an unknown database connector on a blank template created with RptStudio 0.3.79 or earlier, open it in RptStudio, make a design edit and save.
 
 To build the installer on Windows, run `./tools/Build-Vsix.ps1` with the .NET 10 SDK and Visual Studio MSBuild installed. The script writes `artifacts/RptStudio.vsix`.
 
