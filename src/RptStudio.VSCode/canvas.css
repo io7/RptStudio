@@ -1,5 +1,5 @@
 .report-tools { display: flex; flex-wrap: wrap; gap: 4px; padding: 5px 12px; align-items: center; background: var(--vscode-editor-background); color: var(--vscode-foreground); border-bottom: 1px solid var(--vscode-panel-border); }
-.report-tools[hidden], .report-tools [hidden], .control-context-menu[hidden] { display: none; }
+.report-tools[hidden], .report-tools [hidden], .control-context-menu[hidden], .control-context-menu [hidden] { display: none; }
 .report-tools button { padding: 3px 8px; background: transparent; color: inherit; border: 1px solid transparent; border-radius: 3px; }
 .report-tools button[aria-pressed=true] { background: var(--vscode-inputOption-activeBackground); border-color: var(--vscode-focusBorder); }
 .report-tools select { max-width: 100%; color: var(--vscode-dropdown-foreground); background: var(--vscode-dropdown-background); }
@@ -22,7 +22,13 @@ dialog.print-preview[open] { display: flex; flex-direction: column; gap: 6px; bo
 .print-data label, .print-data textarea { display: block; box-sizing: border-box; width: 100%; }
 .print-data textarea { resize: vertical; max-height: 20vh; color: var(--vscode-input-foreground, FieldText); background: var(--vscode-input-background, Field); }
 .print-sheet { flex: 1; min-height: 0; overflow: auto; text-align: center; background: var(--vscode-sideBar-background, Canvas); }
-.print-sheet img { width: min(100%, 920px); height: auto; vertical-align: top; }
+.print-paper { position: relative; width: min(100%, 920px); margin: 0 auto; }
+.print-paper img { display: block; width: 100%; height: auto; }
+.print-paper img[hidden], .print-tab-bar[hidden], .print-child .print-data, .print-child .print-ranges { display: none; }
+.print-tab-bar, .print-tab-bar [role=tablist] { display: flex; align-items: center; gap: 3px; flex-wrap: wrap; }
+.print-tab-bar [role=tab][aria-selected=true] { border-bottom: 2px solid var(--vscode-focusBorder, Highlight); }
+.print-links .print-subreport-link { position: absolute; border: 0; background: transparent; padding: 0; margin: 0; cursor: pointer; border-radius: 0; }
+.print-links .print-subreport-link:hover, .print-links .print-subreport-link:focus-visible { outline: 2px solid var(--vscode-focusBorder, Highlight); outline-offset: -2px; }
 .print-message, .print-text pre { white-space: pre-wrap; }
 .print-text pre { overflow: auto; max-height: 14vh; margin: 4px 0; }
 

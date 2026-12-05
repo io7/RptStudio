@@ -82,7 +82,7 @@ function Test-PlaceDatabasePicture([string]$template, [string]$rows) {
     $picture = (Read-Report $rebound).Sections[$band].Objects | Where-Object Name -ceq 'image1'
     if ($picture.Bounds.Width -ne 660 -or $picture.Binding -cne 'supplier.logo') { throw 'Saved graphic size or source differs.' }
     Test-CatalogPictureExport $rebound $rows 'red' ''
-    Write-Host 'The native Format Graphic dialog scaled a database picture and suppressed only the first row in the exported PDF.'
+    Write-Host 'The native Format Editor scaled a database picture and suppressed only the first row in the exported PDF.'
     Close-Report $rebound
     Write-Host 'Installed Visual Studio rebound the original picture, undid and redid it, reopened it and exported both supplier logos.'
 }

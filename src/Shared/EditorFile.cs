@@ -75,6 +75,7 @@ internal static class EditorFile
         destination = createNew ? Path.GetFullPath(destination) : ResolvePath(destination);
         var stagingId = Guid.NewGuid();
         string temporary = StagingPath(destination, stagingId);
+        bool published = false;
         try
         {
             using (var stage = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
@@ -84,16 +85,54 @@ internal static class EditorFile
             }
             if (createNew)
             {
-                try { File.Move(temporary, destination); }
+                try { PublishNew(temporary, destination); }
                 catch (IOException ex) when (File.Exists(destination))
                 { throw new IOException("A file already has that name. Choose an unused report filename.", ex); }
+                published = true;
                 return;
             }
             using var sha = SHA256.Create();
             Commit(destination, stagingId, expected == null ? null : sha.ComputeHash(expected));
         }
-        finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        finally
+        {
+            try { if (File.Exists(temporary)) File.Delete(temporary); }
+            catch (Exception cleanup) when (published && (cleanup is IOException or UnauthorizedAccessException))
+            { System.Diagnostics.Debug.WriteLine(cleanup.Message); }
+        }
     }
+
+    private static void PublishNew(string staged, string destination)
+    {
+#if NET
+        if (!OperatingSystem.IsWindows())
+        {
+            // File.Move on Unix can check an absent name and then rename over a competing writer.
+            // The staged file is in this directory. Both exclusive rename and link publish it whole.
+            try
+            {
+                const int currentDirectory = -100; // Linux AT_FDCWD
+                const uint renameNoReplace = 1, renameExclusive = 4; // Linux RENAME_NOREPLACE, Darwin RENAME_EXCL
+                if (OperatingSystem.IsLinux() && LinuxRename(currentDirectory, staged, currentDirectory, destination, renameNoReplace) == 0) return;
+                if (OperatingSystem.IsMacOS() && MacRename(staged, destination, renameExclusive) == 0) return;
+            }
+            catch (EntryPointNotFoundException) { /* Older systems can still publish with link. */ }
+            if (UnixLink(staged, destination) == 0) return;
+            var error = new System.ComponentModel.Win32Exception(Marshal.GetLastPInvokeError());
+            throw new IOException($"Could not create '{destination}'. {error.Message}", error);
+        }
+#endif
+        File.Move(staged, destination);
+    }
+
+#if NET
+    [DllImport("libc", EntryPoint = "renameat2", SetLastError = true)]
+    private static extern int LinuxRename(int fromDirectory, string from, int toDirectory, string to, uint flags);
+    [DllImport("libc", EntryPoint = "renamex_np", SetLastError = true)]
+    private static extern int MacRename(string from, string to, uint flags);
+    [DllImport("libc", EntryPoint = "link", SetLastError = true)]
+    private static extern int UnixLink(string existing, string link);
+#endif
 
     private static string StagingPath(string destination, Guid id) =>
         Path.Combine(Path.GetDirectoryName(destination)!, ".rptstudio-" + id.ToString("D") + ".tmp");

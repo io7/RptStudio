@@ -23,7 +23,7 @@ async function testBlankReport({page, palette, editor, saveFile, closeFile, open
   await view.getByRole('group',{name:'Report controls'}).getByRole('button',{name:'Text',exact:true}).click();
   await view.getByLabel('Report header section',{exact:true}).press('Enter');
   await view.getByLabel('Label text').fill(caption);
-  await view.locator('#filename').click();
+  await view.getByLabel('Label text').press('Tab');
   await saveFile(file);
   await closeFile(file);
   view = await openFile(file);
@@ -79,7 +79,7 @@ async function testBlankSubreport({page, openFile, closeFile, saveFile, history}
   await tool('Text').click();
   await view.getByLabel('Report header section',{exact:true}).press('Enter');
   await view.getByLabel('Label text').fill('Keep upright');
-  await view.locator('#filename').click();
+  await view.getByLabel('Label text').press('Tab');
   await saveFile(file);
   await closeFile(file);
   view = await openFile(file);

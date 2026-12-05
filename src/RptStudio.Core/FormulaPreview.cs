@@ -8,6 +8,10 @@ public sealed record ReportFormula(string Text, bool Basic = false)
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? FunctionName { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool DefaultValuesForNulls { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public int ResultKind { get; init; }
 }
 public sealed record PreviewObject(bool Hidden, string? Text, string? Color = null, string? Background = null, bool? Bold = null, bool? Italic = null,
     IReadOnlyDictionary<string,string>? Styles = null);
@@ -69,33 +73,54 @@ internal static class FormulaEngine
     }
 
     internal static Dictionary<string, Answer>[] EvaluateRows(JsonElement[] rows, IReadOnlyDictionary<string, ReportFormula> definitions,
-        List<Rule> rules, DateOnly reportDate, bool preferInputs, IReadOnlyList<string>? parameters = null, IReadOnlyDictionary<string, ReportFormula>? functions = null)
+        List<Rule> rules, DateOnly reportDate, bool preferInputs, IReadOnlyList<string>? parameters = null, IReadOnlyDictionary<string, ReportFormula>? functions = null,
+        bool groupSelection = false, PrintPosition[]? recordPositions = null, ReportLayout.SelectionText? selections = null, FormulaInputs? inputs = null)
     {
-        byte[] request = JsonSerializer.SerializeToUtf8Bytes(new { rows, definitions, rules, reportDate, preferInputs,
+        var nulls = inputs?.Nulls;
+        if (nulls?.ConvertDatabase != true && !rules.Any(r => r.Formula.DefaultValuesForNulls) && !definitions.Values.Any(f => f.DefaultValuesForNulls))
+            nulls = null;
+        byte[] request = JsonSerializer.SerializeToUtf8Bytes(new { rows, definitions, rules, reportDate, preferInputs, groupSelection, recordPositions, selections, nulls,
             parameters = parameters ?? [], functions = functions ?? new Dictionary<string, ReportFormula>() }, JsonSerializerOptions.Web);
         if (request.Length > 4 * 1024 * 1024) throw new ArgumentException("The preview formulas and row exceed 4 MiB.");
         return Call(request, response => response.GetProperty("results").Deserialize<Dictionary<string, Answer>[]>(JsonSerializerOptions.Web)!);
     }
 
-    internal sealed record PrintScript(string Name, ReportFormula Formula, int Scope);
-    internal sealed record PrintEvent(int Script, Dictionary<string, object?> Values);
+    internal sealed record PrintScript(string Name, ReportFormula Formula, int Scope, string? Property = null, string? Current = null,
+        [property: System.Text.Json.Serialization.JsonIgnore] string[]? OrderedInputs = null,
+        [property: System.Text.Json.Serialization.JsonIgnore] bool BeforeRecords = false,
+        [property: System.Text.Json.Serialization.JsonIgnore] bool NeedsPage = false,
+        [property: System.Text.Json.Serialization.JsonIgnore] bool NeedsRecord = false);
+    internal sealed record PrintPosition(int Number, int Count);
+    internal sealed record PrintEvent(int Script, int Instance, Dictionary<string, object?> Values, bool UsePlacedValue = false,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Dictionary<string, int>? EarlierValues = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? Reuse = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] PrintPosition? Page = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] PrintPosition? Record = null);
 
     internal static JsonElement[] EvaluatePrintEvents(IReadOnlyList<PrintScript> printScripts,
-        IReadOnlyList<IReadOnlyDictionary<string, ReportFormula>> printFunctions, List<PrintEvent> events, DateOnly reportDate)
+        IReadOnlyList<ReportLayout> scopes, List<PrintEvent> events, DateOnly reportDate)
     {
+        var defaultScopes = printScripts.Where(s => s.Formula.DefaultValuesForNulls).Select(s => s.Scope).ToHashSet();
+        var printNulls = scopes.Select((s, i) => s.Inputs?.Nulls is { } n && (n.ConvertDatabase || defaultScopes.Contains(i)) ? n : null);
         byte[] request = JsonSerializer.SerializeToUtf8Bytes(new { rows = Array.Empty<object>(), definitions = new Dictionary<string, ReportFormula>(),
-            rules = Array.Empty<Rule>(), reportDate, preferInputs = true, printScripts, printFunctions, events }, JsonSerializerOptions.Web);
-        if (request.Length > 4 * 1024 * 1024) throw new ArgumentException("The shared print formulas and their inputs exceed 4 MiB. Choose fewer preview rows.");
+            rules = Array.Empty<Rule>(), reportDate, preferInputs = true, printScripts, printNulls, printFunctions = scopes.Select(s => s.Functions), printSelections = scopes.Select(s => s.Selections), events }, JsonSerializerOptions.Web);
+        if (request.Length > 4 * 1024 * 1024) throw new ArgumentException("The print formulas and their inputs exceed 4 MiB. Choose fewer preview rows.");
         var values = Call(request, response => response.GetProperty("results").Deserialize<JsonElement[]>()!);
-        if (values.Length != events.Count) throw new InvalidDataException("The formula engine returned incomplete shared values.");
+        if (values.Length != events.Count) throw new InvalidDataException("The formula engine returned an incomplete set of print values.");
         return values;
     }
 
-    internal sealed record Reference(string Name, string? Summary);
+    internal sealed record Reference(string Name, string? Summary, bool After = false);
     internal sealed record Variable(string Name, byte Kind, byte Scope);
+    internal sealed record RecordLayout(string Predicate, double[]? Numbers);
+    internal sealed record AdjacentField(string Name, string Operation);
+    internal sealed record GroupField(string Name, string Period)
+    {
+        internal string Input => "\u0001groupname:" + Period + ":" + Name;
+    }
     internal sealed record Balance(string Source, string Display, bool Currency);
     internal sealed record Check(string? Error, IReadOnlyList<Reference> References, IReadOnlyList<string> Identifiers, int ResultKind, int? ParameterCount,
-        IReadOnlyList<string> Calls, IReadOnlyList<Variable> Variables, Balance? Balance);
+        IReadOnlyList<string> Calls, IReadOnlyList<Variable> Variables, IReadOnlyList<AdjacentField> Adjacent, IReadOnlyList<GroupField> Groups, RecordLayout? RecordLayout, Balance? Balance);
 
     /// <summary>Parse each formula in its stored dialect without evaluating it.</summary>
     internal static Check[] CheckFormulas(IReadOnlyList<ReportFormula> checks, IReadOnlyDictionary<string, int>? types = null,
@@ -157,27 +182,28 @@ internal static class FormulaEngine
         for (int i = 0; i < layout.Sections.Count; i++)
         {
             var section = layout.Sections[i];
-            var sectionSuppress = section.FormatRules?.FirstOrDefault(r => r.Property == "SectionSuppress");
-            if (sectionSuppress != null) rules.Add(new($"s{i}", new(sectionSuppress.Formula, sectionSuppress.Syntax == "Basic")));
+            var sectionSuppress = section.StoredFormatRules?.FirstOrDefault(r => r.Property == "SectionSuppress");
+            if (sectionSuppress != null) rules.Add(new($"s{i}", sectionSuppress.Expression));
             else Condition($"s{i}", section.SuppressFormula);
-            var sectionBack = section.FormatRules?.FirstOrDefault(r => r.Property == "SectionBackColor");
-            if (sectionBack != null) rules.Add(new($"sb{i}", new(sectionBack.Formula, sectionBack.Syntax == "Basic")));
+            var sectionBack = section.StoredFormatRules?.FirstOrDefault(r => r.Property == "SectionBackColor");
+            if (sectionBack != null) rules.Add(new($"sb{i}", sectionBack.Expression));
             else Condition($"sb{i}", section.BackColorFormula);
             for (int j = 0; j < section.Objects.Count; j++)
             {
                 var obj = section.Objects[j];
                 if (!string.IsNullOrWhiteSpace(obj.SuppressFormula))
-                    rules.Add(new($"h{i}/{j}", obj.SuppressSyntax != null
-                        ? new(obj.SuppressFormula, obj.SuppressSyntax == "Basic")
-                        : byText[obj.SuppressFormula].FirstOrDefault() ?? new(obj.SuppressFormula, layout.BasicConditions.Contains(obj.SuppressFormula)), obj.Binding));
-                foreach (var rule in obj.FormatRules ?? [])
-                    rules.Add(new($"f{i}/{j}/{rule.Property}", new(rule.Formula, rule.Syntax == "Basic"), obj.Binding));
+                    rules.Add(new($"h{i}/{j}", obj.StoredSuppression ?? byText[obj.SuppressFormula].FirstOrDefault() ??
+                        new(obj.SuppressFormula, obj.SuppressSyntax == "Basic" || obj.SuppressSyntax == null && layout.BasicConditions.Contains(obj.SuppressFormula)), obj.Binding));
+                foreach (var rule in obj.StoredFormatRules ?? [])
+                    rules.Add(new($"f{i}/{j}/{rule.Property}", rule.Expression, obj.Binding));
                 if (obj.Kind == "Field" && obj.GridId == null && obj.Binding is { Length: > 0 } field)
                     rules.Add(new($"v{i}/{j}", new("{" + field + "}"), field));
+                else if (obj.OnDemandCaption is { } caption)
+                    rules.Add(new($"v{i}/{j}", caption));
             }
         }
         var results = rules.Count == 0 ? [] : EvaluateRows([layout.Inputs?.Bind(row) ?? row], layout.Formulas, rules, clock, false,
-            layout.Parameters.Select(p => p.Name).ToArray(), layout.Functions)[0];
+            layout.Parameters.Select(p => p.Name).ToArray(), layout.Functions, selections: layout.Selections, inputs: layout.Inputs)[0];
         bool Hidden(string id, string name, bool fallback)
         {
             if (!results.TryGetValue(id, out var answer)) return fallback;
@@ -212,7 +238,7 @@ internal static class FormulaEngine
                         diagnostics.Add(label + " font style: " + err);
                 }
                 var styles = new Dictionary<string,string>();
-                foreach (var rule in o.FormatRules ?? [])
+                foreach (var rule in o.StoredFormatRules ?? [])
                 {
                     if (rule.Property is "FontStyle" or "FontColor" or "BackColor" || !results.TryGetValue($"f{i}/{j}/{rule.Property}", out var result)) continue;
                     try
