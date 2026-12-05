@@ -6,7 +6,10 @@ namespace RptStudio.Core;
 
 internal sealed class ObjectFormatting
 {
-    internal sealed record Entry(PropertySpec Spec, Block? Block, FormatProperty Property, NativeFormula? Stored);
+    internal sealed record Entry(PropertySpec Spec, Block? Block, FormatProperty Property, NativeFormula? Stored)
+    {
+        internal Block[]? ParagraphBlocks { get; init; }
+    }
     internal ControlRecord Control { get; }
     internal List<Entry> Entries { get; } = [];
     internal ObjectFormatting(ReportDefinitionPart part, int index)
@@ -22,16 +25,27 @@ internal sealed class ObjectFormatting
         var records = part.Records.Skip(control.Start + 1).Take(control.End - control.Start - 1)
             .TakeWhile(r => r.Tag is not (159 or 161 or 163 or 165 or 167 or 170 or 172 or 175 or 177 or 180 or 182 or 185))
             .ToLookup(r => r.Tag);
-        var blocks = Specs.Select(s => s.Tag).Distinct().ToDictionary(tag => tag, tag =>
+        Block[] ReadBlocks(int tag)
         {
             var group = records[tag].ToArray();
-            // A scalar field stores Currency first and Number second. Several text runs have independent fonts.
-            var r = tag == 249 && group.Length == 2 ? group[type == 7 ? 0 : 1] : group.Length == 1 ? group[0] : null;
-            if (r != null) return Block.Read(part, r);
-            if (group.Length == 0 && tag is 253 or 237 && NativePictureFormat.InsertAt(part, control, tag) is int at)
-                return Block.Read(NativeControlWriter.PictureFormatTemplate(tag), at, 0);
-            return null;
-        });
+            // A scalar field stores Currency first and Number second.
+            if (tag == 249 && group.Length == 2) group = [group[type == 7 ? 0 : 1]];
+            if (control.Caption is { Count: > 1 } caption && tag is 192 or 257)
+            {
+                if (group.Length != caption.Count || group.Any(r => r.StreamOffset < caption.Start || r.StreamOffset >= caption.End)) return [];
+            }
+            else if (group.Length > 1) return [];
+            if (group.Length == 0 && tag is 253 or 237 && NativePictureFormat.InsertAt(part, control, tag) is int at &&
+                Block.Read(NativeControlWriter.PictureFormatTemplate(tag), at, 0) is { } template) return [template];
+            var decoded = new Block[group.Length];
+            for (int i = 0; i < group.Length; i++)
+            {
+                if (Block.Read(part, group[i]) is not { } block) return [];
+                decoded[i] = block;
+            }
+            return decoded;
+        }
+        var blocks = Specs.Select(s => s.Tag).Distinct().ToDictionary(tag => tag, ReadBlocks);
         bool canCreate = ReportScripts.Pool(part) is { Count: < short.MaxValue };
         foreach (var spec in Specs)
         {
@@ -41,7 +55,14 @@ internal sealed class ObjectFormatting
                     spec.Input, null, null, null, null), null));
                 continue;
             }
-            if (blocks[spec.Tag] is not { } block) continue;
+            var parts = blocks[spec.Tag];
+            if (parts.Length == 0) continue;
+            if (parts.Length > 1)
+            {
+                if (ParagraphEntry(spec, parts, control) is { } repeated) Entries.Add(repeated);
+                continue;
+            }
+            var block = parts[0];
             if (spec.Tag == 251 && type != 11 && !(spec.Key == "MaxLines" && control.Kind == "Field") || spec.Tag == 249 && type is not <= 7 ||
                 spec.Tag == 239 && type != 8 || spec.Tag == 243 && type is not (9 or 15) ||
                 spec.Tag == 247 && type is not (10 or 15) || spec.Tag == 245 && type != 15 ||
@@ -58,6 +79,25 @@ internal sealed class ObjectFormatting
             }
             Entries.Add(entry);
         }
+    }
+
+    private static Entry? ParagraphEntry(PropertySpec spec, Block[] blocks, ControlRecord control)
+    {
+        // Group only the one literal run per paragraph recognized by PlainCaption.
+        // Native conditional font slots are independent of these literal settings.
+        bool face = spec.Tag == 257 && spec.Field < 0;
+        if (face && control.Fonts.Count != blocks.Length) return null;
+        string? first = null;
+        bool mixed = false;
+        for (int i = 0; i < blocks.Length; i++)
+        {
+            string? value = face ? FontValue(control.Fonts[i].Format, spec.Key) : blocks[i].Cells.ElementAtOrDefault(spec.Field)?.Value;
+            if (value == null) return null;
+            first ??= value;
+            mixed |= value != first;
+        }
+        return new(spec, blocks[0], new(spec.Key, spec.Tab, spec.Label, mixed ? null : first,
+            spec.Options == null ? spec.Input : "choice", spec.Choices, null, null, null) { Mixed = mixed }, null) { ParagraphBlocks = blocks };
     }
 
     internal static Entry? Describe(ReportDefinitionPart part, PropertySpec spec, Block block, bool canCreate, string tab, string? fallback = null)
@@ -217,11 +257,13 @@ public sealed partial class ReportDocument
         if (!formula)
         {
             var value = edit.Value!;
-            if (entry.Property.Value == null) throw new ArgumentException("This property requires a formula.");
+            if (entry.Property.Value == null && !entry.Property.Mixed) throw new ArgumentException("This property requires a formula.");
             if (entry.Property.Value == value) return this;
             if (entry.Property.Choices != null && !entry.Property.Choices.Any(c => c.Value == value) ||
                 entry.Property.Input == "boolean" && value is not ("true" or "false") ||
                 entry.Property.Input == "color" && value.Length == 0) throw new ArgumentException("Choose a valid " + spec.Label.ToLowerInvariant() + ".");
+            if (entry.ParagraphBlocks is { } paragraphs)
+                return Open(WriteCaptionFormat(part, part.Controls[target.Index], spec, paragraphs, value));
             if (spec.Tag == 257 && spec.Field < 0)
             {
                 var control = part.Controls[target.Index];
@@ -258,5 +300,38 @@ public sealed partial class ReportDocument
         entry = Resolve();
         block = entry.Block ?? throw new InvalidDataException("The selected format block changed during the edit.");
         return Open(ReplaceBlock(block.SetHook(spec.Slot, name, ordinal)));
+    }
+
+    private byte[] WriteCaptionFormat(ReportDefinitionPart part, ControlRecord control, PropertySpec spec, Block[] blocks, string value)
+    {
+        bool face = spec.Tag == 257 && spec.Field < 0;
+        var bytes = face ? (byte[])part.Payload.Clone() : part.Payload;
+        using var output = new MemoryStream();
+        int cursor = 0;
+        for (int i = 0; i < blocks.Length; i++)
+        {
+            if (face)
+            {
+                var record = control.Fonts[i];
+                var font = ObjectFormatting.ChangeFont(record.Format, spec.Key, value);
+                if (font == record.Format) continue;
+                font.Validate();
+                output.Write(bytes, cursor, record.Face.Offset - cursor);
+                record.Write(output, bytes, font);
+                cursor = record.Face.End;
+            }
+            else
+            {
+                var block = blocks[i];
+                var cell = block.Cells[spec.Field];
+                if (cell.Value == value) continue;
+                output.Write(bytes, cursor, block.Offset - cursor);
+                output.Write(block.SetValue(cell, value));
+                cursor = block.Offset + block.StoredLength;
+            }
+        }
+        output.Write(bytes, cursor, bytes.Length - cursor);
+        if (output.Length > ContentsCodec.MaxPayloadSize) throw new InvalidDataException("The edited report exceeds the supported layout size.");
+        return WriteContents(part, ContentsCodec.Encode(output.ToArray(), part.Envelope));
     }
 }

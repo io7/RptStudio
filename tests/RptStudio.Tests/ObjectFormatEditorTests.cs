@@ -253,16 +253,18 @@ public class ObjectFormatEditorTests
     [InlineData("Formula = IIf(PageNumber = TotalPageCount, 22, 9)")]
     public async Task FontSizeInAPageHeaderPrintsWithNoData(string formula)
     {
-        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "ReportCustomer.rpt"));
+        var design = ReportDocument.Open(Example);
+        var label = design.Layout.Scripts.Single(s => s.Name == "LblName");
+        var original = design.SetScript(new("", label.Name, "Crystal", "String", "\"Hdr\"") { Ordinal = label.Ordinal });
         var doc = ReportDocument.Open(original);
-        var target = Target(doc, "Text1");
+        var target = Target(doc, "HeadName");
         var edited = doc.SetObjectFormat(new(target, [new("FontSize", Formula: formula, Syntax: "Basic")]));
         using var rows = JsonDocument.Parse("""{"rows":[]}""");
         async Task<double> Points(byte[] data)
         {
             var print = await PrintedReport.RenderAsync(data, rows.RootElement);
             using var pdf = PdfDocument.Open(print.Pdf);
-            return pdf.GetPages().SelectMany(p => p.GetWords()).First(w => w.Text == "List").Letters[0].PointSize;
+            return pdf.GetPages().SelectMany(p => p.GetWords()).Single(w => w.Text == "Hdr").Letters[0].PointSize;
         }
         var baseline = await Points(doc.SetObjectFormat(new(target, [new("FontSize", Value: "22")])));
         Assert.Equal(baseline, await Points(edited), 2);
@@ -420,6 +422,67 @@ public class ObjectFormatEditorTests
     }
 
     [Fact]
+    public void TextObjectFormatKeepsLiteralFontsAndPreservesRulesFromOlderFiles()
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "ReportCustomer.rpt")));
+        var target = Target(doc, "Text1");
+        var oldRule = new PropertyEdit("FontSize", Formula: "Formula = 18", Syntax: "Basic") { DefaultValuesForNulls = true };
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(target, [oldRule])));
+        var dialog = doc.InspectFormat(target with { FormatDialog = true }).Properties;
+        Assert.Equal(["Common", "Border", "Font", "Paragraph", "Hyperlink"], dialog.Select(p => p.Tab).Distinct());
+        Assert.All(dialog.Where(p => p.Tab == "Font"), p =>
+        {
+            Assert.Null(p.ResultType);
+            Assert.Null(p.Formula);
+            Assert.Null(p.Syntax);
+            Assert.Null(p.DefaultValuesForNulls);
+        });
+        Assert.Contains(dialog, p => p.Key == "FontSize" && p.Input == "size");
+        foreach (var key in new[] { "Suppress", "CanGrow", "KeepTogether" })
+            Assert.Contains(dialog, p => p.Key == key && p.ResultType == "Boolean");
+        Assert.DoesNotContain(dialog, p => p.Key is "Caption" or "Left" or "DisplayString");
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(target, [new("FontSize", "15"), new("Suppress", Formula: "False")])));
+        var size = Property(doc, target, "FontSize");
+        Assert.Equal("15", size.Value);
+        Assert.Equal(oldRule.Formula, size.Formula);
+        Assert.Equal("Basic", size.Syntax);
+        Assert.True(size.DefaultValuesForNulls);
+        Assert.Equal("False", Property(doc, target, "Suppress").Formula);
+        Assert.Equal("Text", Property(doc, target, "Caption").Tab);
+        Assert.Equal("Position", Property(doc, target, "Left").Tab);
+    }
+
+    [Fact]
+    public async Task StaticLabelPrintsWithItsSavedFontWhenItHasOlderFontRules()
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "ReportCustomer.rpt")));
+        var target = Target(doc, "Text1");
+        var baseline = doc.SetObjectFormat(new(target, [new("Caption", "SizeProbeWord"), new("FontSize", "8")]));
+        var saved = ReportDocument.Open(baseline).SetObjectFormat(new(target, [
+            new("FontName", Formula: "\"Courier New\""), new("FontSize", Formula: "16"), new("FontStyle", Formula: "3"),
+            new("FontColor", Formula: "crRed"), new("Underline", Formula: "True"), new("Strikeout", Formula: "True")]));
+        var reopened = ReportDocument.Open(saved);
+        var (section, index) = reopened.Layout.Sections.SelectMany((s, i) => s.Objects.Select((o, j) => (o, i, j)))
+            .Where(p => p.o.Name == "Text1").Select(p => (p.i, p.j)).Single();
+        const string row = """{"Customer.CustomerName":"Example"}""";
+        var preview = reopened.PreviewRow("", row).Sections[section].Objects[index];
+        Assert.Null(preview.Color);
+        Assert.Null(preview.Bold);
+        Assert.Null(preview.Italic);
+        Assert.Null(preview.Styles);
+        Assert.Equal("16", Property(reopened, target, "FontSize").Formula);
+        using var rows = JsonDocument.Parse("[" + row + "]");
+        async Task<(string? Font, double Size)> PrintedFont(byte[] bytes)
+        {
+            var result = await PrintedReport.RenderAsync(bytes, rows.RootElement);
+            using var pdf = PdfDocument.Open(result.Pdf);
+            var letter = pdf.GetPages().SelectMany(p => p.GetWords()).First(w => w.Text == "SizeProbeWord").Letters[0];
+            return (letter.FontName, letter.PointSize);
+        }
+        Assert.Equal(await PrintedFont(baseline), await PrintedFont(saved));
+    }
+
+    [Fact]
     public void NumberAndTextFieldsOfferTheirOwnTabsAndSaveStaticBorderAndFontTogether()
     {
         var doc = ReportDocument.Open(Example);
@@ -430,6 +493,7 @@ public class ObjectFormatEditorTests
         Assert.Contains(properties, p => p.Key == "SourceField" && p.Tab == "Field");
         var dialog = doc.InspectFormat(text with { FormatDialog = true });
         Assert.Equal(["Common", "Border", "Font", "Paragraph", "Hyperlink"], dialog.Properties.Select(p => p.Tab).Distinct());
+        Assert.Equal(6, dialog.Properties.Count(p => p.Tab == "Font" && p.ResultType != null));
         Assert.Contains(doc.InspectFormat(number with { FormatDialog = true }).Properties, p => p.Key == "DecimalPlaces");
         var outFile = doc.SetObjectFormat(new(number, [new("DecimalPlaces","1"),new("BackColor","#AABBCC"),
             new("LeftLine","1"), new("FontStyle","3"),new("FontName","Courier New"), new("FontSize","12.5")]));

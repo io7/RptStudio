@@ -58,6 +58,17 @@ public sealed partial class ReportDocument
     private static IEnumerable<ReportLayout> Layouts(ReportLayout layout) =>
         layout.Subreports.SelectMany(s => Layouts(s.Layout)).Prepend(layout);
 
+    // Pending edits can add native paragraph or formula records before another target.
+    // Placement order within the report survives these edits, while its record-index ID may change.
+    internal string ResolveAfterDesignEdit(string id, ReportDocument edited)
+    {
+        if (ReferenceEquals(this, edited)) return id;
+        if (string.IsNullOrEmpty(id) || !controls.TryGetValue(id, out var obj) || obj.FormatIndex is not int index)
+            throw new ArgumentException("Choose a placement from the original report revision.");
+        var (part, _) = edited.WritableScope(id[..id.LastIndexOf(':')]);
+        return part.Controls[index].Id;
+    }
+
     public FormulaPreview PreviewRow(string scope, string data)
     {
         if (Layout.LegacyArchive != null) throw new ArgumentException("Row preview needs a decoded section layout.");
@@ -364,7 +375,7 @@ public sealed partial class ReportDocument
             target.Write(bytes);
         });
 
-    /// <summary>Edit a uniquely named single-run label in the main report.</summary>
+    /// <summary>Edit a uniquely named static caption in the main report.</summary>
     public byte[] SaveCopy(IReadOnlyDictionary<string, string> edits)
     {
         ArgumentNullException.ThrowIfNull(edits);
@@ -389,8 +400,11 @@ public sealed partial class ReportDocument
         foreach (var (id, text) in changes.Labels)
         {
             if (!controls.TryGetValue(id, out var obj) || !obj.Editable) throw new ArgumentException("The selected text is not editable.");
-            if (text is null || !TextRecord.IsSupported(text)) throw new ArgumentException($"Use one line of up to {MaxLabelLength} BMP characters.");
-            if (text != obj.Text) edits.Labels.Add(id, text);
+            string value;
+            if (obj.Kind is "Text" or "Field heading") value = PlainCaption.Normalize(text);
+            else if (text != null && TextRecord.IsSupported(text)) value = text;
+            else throw new ArgumentException($"Use one line of up to {MaxLabelLength} BMP characters for the title.");
+            if (value != obj.Text) edits.Labels.Add(id, value);
         }
         foreach (var (id, source) in changes.Bindings)
         {

@@ -30,6 +30,7 @@ internal sealed class ControlRecord
     public string? Reference { get; init; }
     public int? Subdocument { get; init; }
     public TextRecord? Label { get; init; }
+    internal PlainCaption? Caption { get; private set; }
     public int? Embedding { get; init; }
     internal NativeDatabasePicture? DatabasePicture { get; init; }
     internal int? DatabasePictureIndex { get; init; }
@@ -41,6 +42,7 @@ internal sealed class ControlRecord
     public required int End { get; init; }
     private Location header, placement;
     private Location? textLineLimit;
+    private Location paragraphCount;
     internal int? TextMaxLines { get; private set; }
     internal NativeShapeGeometry? Shape { get; private set; }
     internal NativeDrawingStyle? Drawing { get; private set; }
@@ -178,6 +180,11 @@ internal sealed class ControlRecord
             // text cell adds an enclosing record with its own XOR mask.
             if (inner.Tag == 165 && wrapper.Schema == 0x700 && inner.Data.Length >= afterHeader + 8)
             {
+                if (location.Schema7 && inner.Data.Length >= afterHeader + 10)
+                {
+                    record.Caption = PlainCaption.Read(bytes, chunks, i, end, id, inner.ReadInt16BE(afterHeader + 8));
+                    record.paragraphCount = new(location.Offset + afterHeader + 8, location.Mask);
+                }
                 int limit = inner.ReadInt32BE(afterHeader + 4);
                 if (limit >= 0)
                 {
@@ -250,6 +257,9 @@ internal sealed class ControlRecord
         if (textLineLimit is not { } field || value < 0) throw new ArgumentException("Enter a nonnegative line limit.");
         field.Set(bytes, 0, NativeControlWriter.Int32(value));
     }
+
+    internal void SetParagraphCount(byte[] bytes, int count) =>
+        paragraphCount.Set(bytes, 0, NativeControlWriter.UInt16(count));
 
     public void SetGrid(byte[] bytes, CrossTabOptions options)
     {

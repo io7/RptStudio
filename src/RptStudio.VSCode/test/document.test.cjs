@@ -223,6 +223,110 @@ test('Save As through a directory link protects a changed or deleted original', 
   await assert.rejects(doc.save(source,false),/changed on disk/);
   await assert.rejects(fs.stat(source.fsPath),{code:'ENOENT'});
 });
+test('an Edit Text Object session is one undo step that backup, save and reopen keep', async t => {
+  const {doc,uri} = await fixture(t);
+  const item = heading(doc.layout);
+  const type = value => doc.change([{group:'labels',id:item.id,value}],doc.epoch,'session-1');
+  // The first keystroke on a clean report returns the undo step that marks it dirty.
+  const step = type('C');
+  assert.ok(step);
+  assert.equal(type('Cu'), undefined);
+  assert.equal(type('Customers typed inline'), undefined);
+  assert.equal(doc.edits.labels[item.id], 'Customers typed inline');
+  // A backup while the box is open has the text typed so far.
+  assert.equal(heading((await Report.open(uri,await doc.backup())).layout).text, 'Customers typed inline');
+  // So does a save, which also ends the joining: the next keystroke is a new step.
+  assert.equal(await doc.save(uri,true), false);
+  assert.equal(heading((await Report.open(uri)).layout).text, 'Customers typed inline');
+  const afterSave = type('Customers typed inline, then saved');
+  assert.ok(afterSave && afterSave !== step);
+  assert.equal(type('Customers typed inline, then saved twice'), undefined);
+  assert.deepEqual(doc.endGesture('session-1'), {entry:afterSave, unchanged:false});
+  assert.equal(doc.endGesture('session-1'), undefined);
+  // Each step takes back its part of the session, and redo puts the last text back.
+  assert.equal(afterSave.undo(), true);
+  assert.equal(doc.edits.labels[item.id], 'Customers typed inline');
+  assert.equal(step.undo(), true);
+  assert.equal(doc.edits.labels[item.id], undefined);
+  assert.equal(step.redo(), true);
+  assert.equal(afterSave.redo(), true);
+  assert.equal(doc.edits.labels[item.id], 'Customers typed inline, then saved twice');
+  // Another edit (here the sidebar field) or an undo between two keystrokes also starts a new step.
+  assert.ok(doc.change([{group:'labels',id:item.id,value:'Session two'}],doc.epoch,'session-2'));
+  assert.ok(doc.change([{group:'labels',id:item.id,value:'Sidebar edit'}],doc.epoch));
+  assert.ok(doc.change([{group:'labels',id:item.id,value:'Session two again'}],doc.epoch,'session-2'));
+  const undone = doc.change([{group:'labels',id:item.id,value:'Session three'}],doc.epoch,'session-3');
+  assert.equal(undone.undo(), true);
+  assert.equal(doc.edits.labels[item.id], 'Session two again');
+  assert.ok(doc.change([{group:'labels',id:item.id,value:'Session three again'}],doc.epoch,'session-3'));
+  assert.equal(await doc.save(uri,true), false);
+  assert.equal(heading((await Report.open(uri)).layout).text, 'Session three again');
+});
+
+test('an Edit Text Object session that ends at its starting caption is no change, also for CRLF and blank captions', async t => {
+  const {doc,uri} = await fixture(t);
+  const item = heading(doc.layout);
+  const original = await fs.readFile(uri.fsPath);
+  // Escape as the only change: the session typed a caption and then put the stored one back.
+  const step = doc.change([{group:'labels',id:item.id,value:'Typed, then cancelled'}],doc.epoch,'escape');
+  assert.ok(step);
+  assert.equal(doc.change([{group:'labels',id:item.id,value:null}],doc.epoch,'escape'), undefined);
+  assert.deepEqual(Object.keys(doc.edits.labels), []);
+  assert.deepEqual(doc.endGesture('escape'), {entry:step, unchanged:true});
+  // The host takes the empty step off the workbench stack. Its undo and redo change nothing,
+  // so they neither rerender the view nor bring back the cancelled text.
+  const version = doc.editVersion;
+  assert.equal(step.undo(), false);
+  assert.equal(step.redo(), false);
+  assert.equal(doc.editVersion, version);
+  assert.deepEqual(Object.keys(doc.edits.labels), []);
+  // A session that starts on a pending CRLF caption or a pending blank caption, and is edited
+  // back to it, ends with exactly that caption.
+  for (const start of ['First line\r\nSecond line', '']) {
+    const pending = doc.change([{group:'labels',id:item.id,value:start}],doc.epoch);
+    const session = 'back to ' + JSON.stringify(start);
+    assert.ok(doc.change([{group:'labels',id:item.id,value:'Other text'}],doc.epoch,session));
+    assert.equal(doc.change([{group:'labels',id:item.id,value:start}],doc.epoch,session), undefined);
+    assert.equal(doc.edits.labels[item.id], start);
+    assert.equal(doc.endGesture(session).unchanged, true);
+    assert.equal(pending.undo(), true);
+  }
+  assert.deepEqual(Object.keys(doc.edits.labels), []);
+  // A blank caption is a real edit of a caption that has text.
+  const blank = doc.change([{group:'labels',id:item.id,value:''}],doc.epoch,'blank');
+  assert.ok(blank);
+  assert.equal(doc.endGesture('blank').unchanged, false);
+  assert.equal(blank.undo(), true);
+  await doc.save(uri,true);
+  assert.deepEqual(await fs.readFile(uri.fsPath), original);
+});
+
+test('a keystroke that arrives while the report is written is reported and written by the next save', async t => {
+  const {doc,uri} = await fixture(t);
+  const item = heading(doc.layout);
+  assert.ok(doc.change([{group:'labels',id:item.id,value:'Before the write'}],doc.epoch,'typing'));
+  const saving = doc.save(uri,true);
+  await new Promise(resolve => setImmediate(resolve));
+  // The save ended the joining when it started, so this keystroke is a step of its own.
+  assert.ok(doc.change([{group:'labels',id:item.id,value:'During the write'}],doc.epoch,'typing'));
+  assert.equal(await saving, true);
+  assert.equal(heading((await Report.open(uri)).layout).text, 'Before the write');
+  assert.equal(await doc.save(uri,true), false);
+  assert.equal(heading((await Report.open(uri)).layout).text, 'During the write');
+});
+
+test('revert and structural edits end an open Edit Text Object session', async t => {
+  const {doc} = await fixture(t);
+  const item = heading(doc.layout);
+  assert.ok(doc.change([{group:'labels',id:item.id,value:'Typed before a revert'}],doc.epoch,'session'));
+  await doc.revert();
+  assert.equal(doc.endGesture('session'), undefined);
+  assert.ok(doc.change([{group:'labels',id:heading(doc.layout).id,value:'Typed after the revert'}],doc.epoch,'session'));
+  await doc.insert({kind:'Box', name:'SessionBreak', scope:'', section:0, bounds:{left:90, top:60, width:900, height:240}},doc.epoch);
+  assert.equal(doc.endGesture('session'), undefined);
+  assert.ok(doc.change([{group:'labels',id:heading(doc.layout).id,value:'Typed after an insertion'}],doc.epoch,'session'));
+});
+
 test('revert invalidates stale undo and edit messages', async t => {
   const {doc} = await fixture(t);
   const previous = doc.epoch, patch = [{group:'labels', id:heading(doc.layout).id, value:'Old edit'}];

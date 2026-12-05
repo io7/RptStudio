@@ -65,6 +65,9 @@ select { border: 1px solid #bbc6d6; background: white; color: var(--ink); border
 .item.selected { outline: 2px solid #4369b2; outline-offset: 1px; z-index: 1; }
 .item.field { color: #425d77; }
 .item.single-line { white-space: pre; }
+/* Edit Text Object: the caption editor takes the place and look of the canvas item. */
+.inline-text-editor { position: absolute; z-index: 2; display: block; margin: 0; padding: 0; border: 0; border-radius: 0; resize: none; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.13; color: #20242a; background: #fff; outline: 2px solid #4369b2; outline-offset: 1px; }
+.inline-text-editor.single-line { white-space: pre; }
 .item.box { border: 1px solid #5b6470; }
 .item.line { border-top: 1px solid #5b6470; }
 .preview .bandname, .preview .ruler { display: none; }
@@ -74,7 +77,7 @@ select { border: 1px solid #bbc6d6; background: white; color: var(--ink); border
 #properties h3 { margin: 0; color: var(--ink); font-size: 1.12rem; overflow-wrap: anywhere; }
 #properties p { color: var(--muted); margin: 3px 0 18px; overflow-wrap: anywhere; }
 #properties label, .mobile-picker { display: block; margin: 20px 0 5px; font-weight: 650; color: #294065; }
-#properties input, .mobile-picker select { width: 100%; min-width: 0; border: 1px solid #acbbce; border-radius: 4px; padding: .55rem; line-height: 1.45; }
+#properties input, #properties #label-text, .mobile-picker select { width: 100%; min-width: 0; border: 1px solid #acbbce; border-radius: 4px; padding: .55rem; line-height: 1.45; }
 #properties input:read-only { background: #f4f6f9; color: #526174; }
 #properties .revert { margin: 8px 0; font-size: .8rem; padding: .28rem .55rem; }
 .measurements { margin-top: 22px; border-top: 1px solid var(--border); padding-top: 12px; color: var(--muted); }

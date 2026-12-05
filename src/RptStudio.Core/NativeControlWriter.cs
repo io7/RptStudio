@@ -141,8 +141,10 @@ internal sealed record NativeSection(int Header, byte Mask, int End)
 
 internal static class NativeControlWriter
 {
-    private static readonly List<TslvRecord> Blank = TslvReader.ReadAll(Resource("BlankText"));
+    private static readonly byte[] BlankBytes = Resource("BlankText");
+    private static readonly List<TslvRecord> Blank = TslvReader.ReadAll(BlankBytes);
     private static readonly TslvRecord BlankHeader = Blank[0].ParseChildren()[0];
+    private static readonly PlainCaption BlankCaption = PlainCaption.Read(BlankBytes, Blank, 0, Blank.Count - 1, "", 1)!;
     private static readonly byte[] FieldFormat = Resource("FieldFormat");
     internal static readonly byte[] SubreportFont = TslvReader.ReadAll(FieldFormat)
         .Where(r => r.Tag is 257 or 8 or 258).SelectMany(r => Frame(r.Tag, r.Data)).ToArray();
@@ -165,21 +167,19 @@ internal static class NativeControlWriter
         if (control.Kind is not ("Text" or "Line" or "Box" or "Field")) throw new ArgumentException("Unknown control kind.");
         if (control.Kind == "Field" ? field == null : control.Binding != null)
             throw new ArgumentException("Only a database field takes a field source.");
-        if (control.Text != null && (!text || !TextRecord.IsSupported(control.Text))) throw new ArgumentException("Invalid text for the new control.");
+        if (control.Text != null && !text) throw new ArgumentException("Only a text control accepts a caption.");
         using var result = new MemoryStream();
         if (text)
         {
-            result.Write(Frame(165, [..common, ..Blank[0].Data.AsSpan(8 + BlankHeader.Data.Length)]));
-            foreach (var record in Blank.Skip(1))
-            {
-                if (record.Tag == 190) { result.Write(placement); continue; }
-                if (record.Tag == 194)
-                {
-                    record.ReadMutf8String(0, out int oldTextSize);
-                    result.Write(Frame(194, [..String(control.Text ?? "Text"), ..record.Data.AsSpan(oldTextSize)]));
-                }
-                else result.Write(Frame(record.Tag, record.Data));
-            }
+            string[] lines = PlainCaption.Normalize(control.Text ?? "Text").Split('\n');
+            byte[] tail = Blank[0].Data.AsSpan(8 + BlankHeader.Data.Length).ToArray();
+            BinaryPrimitives.WriteUInt16BigEndian(tail.AsSpan(8), checked((ushort)lines.Length));
+            result.Write(Frame(165, [..common, ..tail]));
+            result.Write(placement);
+            int format = Blank[2].StreamOffset;
+            result.Write(BlankBytes, format, BlankCaption.Start - format);
+            BlankCaption.Write(result, BlankBytes, lines);
+            result.Write(BlankBytes.AsSpan(BlankCaption.End));
         }
         else if (field != null)
         {

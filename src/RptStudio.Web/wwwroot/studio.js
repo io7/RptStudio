@@ -10,7 +10,7 @@ const element = (tag, text, className) => {
   return node;
 };
 
-let file, layout, selected, rowPreview, busy = false, preview = false;
+let file, layout, selected, rowPreview, busy = false, preview = false, textEdit, captionField;
 const bindings = new Map(), labels = new Map(), boxes = new Map(), grids = new Map(), fonts = new Map(), groupOrders = new Map(), groupIntervals = new Map(), suppressFormulas = new Map(), formatFormulas = new Map(), docs = new Map();
 const drawingStyles = new Map();
 const previewSummaries = new WeakMap();
@@ -31,6 +31,8 @@ const outlineText = obj => ((obj.kind === "Text" || obj.kind === "Field heading"
 const objectLabel = obj => outlineText(obj) === obj.name || !obj.name
   ? outlineText(obj) : outlineText(obj) + " (" + obj.name + ")";
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+const isTextObject = obj => !!obj?.editable && (obj.kind === "Text" || obj.kind === "Field heading");
+const singleLine = obj => boundsOf(obj).height / 15 <= (obj.fontSize || 10) * 2 && !currentText(obj).includes("\n");
 
 function formatCaption(obj) {
   if (obj?.formatCommand) return obj.formatCommand === "Format Object" ? obj.formatCommand : obj.formatCommand + "…";
@@ -67,7 +69,8 @@ const authoring = editorHost?.createCanvas({
   properties(obj, opener, action) {
     select(obj);
     openFormat(obj, opener, action);
-  }
+  },
+  editText: editTextObject
 });
 
 function notify(message = "", error = false) {
@@ -75,14 +78,16 @@ function notify(message = "", error = false) {
   byId("notice").classList.toggle("error", error);
 }
 
-function updateActions() {
+// gesture names the Edit Text Object session that made the change. The host and the web
+// history put all changes of one session into one undo step.
+function updateActions(gesture) {
   byId("open").disabled = busy;
   byId("formula-workshop").disabled = busy || !(layout?.canCreateScript || layout?.scripts?.length);
   byId("save").disabled = !file || busy;
   byId("workspace").inert = busy;
   const changes = editCount() === 1 ? "1 change" : editCount() + " changes";
-  if (editorHost && layout) editorHost.changed(design());
-  if (!editorHost && layout) updateWebHistory();
+  if (editorHost && layout) editorHost.changed(design(), gesture);
+  if (!editorHost && layout) updateWebHistory(gesture);
   if (layout?.legacyArchive) byId("summary").textContent = "Legacy Crystal report · Read-only";
   else if (layout) byId("summary").textContent = layout.sections.length + " sections · "
     + objectList.length + " objects" + (editCount() ? " · " + changes : !editorHost && hasWebChanges() ? " · Unsaved changes" : "");
@@ -90,14 +95,33 @@ function updateActions() {
 
 // A picture rebind can add a native field declaration and shift the IDs of pending
 // edits. Keep each edit map with the file and layout it addresses.
-function updateWebHistory() {
+function updateWebHistory(gesture) {
   const changes = JSON.stringify(design());
-  if (webState && (webState.file !== file || webState.changes !== changes)) {
-    undoSteps.push(webState);
-    if (undoSteps.length > 12) undoSteps.shift();
-    redoSteps.length = 0;
+  const changed = webState && (webState.file !== file || webState.changes !== changes);
+  if (changed) {
+    if (webState.gesture && webState.gesture !== gesture) endWebGesture(webState.gesture);
+    // Only the first change of an Edit Text Object session keeps the state before it.
+    if (!gesture || webState.gesture !== gesture) undoSteps.push(webState);
+    if (!gesture) {
+      if (undoSteps.length > 12) undoSteps.shift();
+      redoSteps.length = 0;
+    }
   }
-  webState = {file, model:docs.get(""), changes, id:selected?.id, scope:byId("scope").value};
+  webState = {file, model:docs.get(""), changes, id:selected?.id, scope:byId("scope").value, gesture:changed ? gesture : webState?.gesture};
+  byId("undo").disabled = busy || !undoSteps.length;
+  byId("redo").disabled = busy || !!webState.gesture || !redoSteps.length;
+}
+
+// An Edit Text Object session that ended at its starting caption leaves no undo step.
+function endWebGesture(gesture) {
+  if (!webState || webState.gesture !== gesture) return;
+  webState.gesture = undefined;
+  const step = undoSteps.at(-1);
+  if (step?.file === webState.file && step.changes === webState.changes) undoSteps.pop();
+  else {
+    redoSteps.length = 0;
+    if (undoSteps.length > 12) undoSteps.shift();
+  }
   byId("undo").disabled = busy || !undoSteps.length;
   byId("redo").disabled = busy || !redoSteps.length;
 }
@@ -203,8 +227,168 @@ async function openFormat(obj, opener, action) {
           objectList.find(o => o.formatIndex === target.index);
         select(target.group ? layout.groups.find(g => g.id === target.group) : placement);
       }
-    }, restoreFocus, preview, target.placement == null ? target.section : undefined, expertTitle, docs.get("").formulaVocabulary, layout.formulaReferences, action === "Edit Text Object");
+    }, restoreFocus, preview, target.placement == null ? target.section : undefined, expertTitle, docs.get("").formulaVocabulary, layout.formulaReferences);
   } catch (error) { notify(error.message,true); }
+}
+
+// The sidebar label field and Edit Text Object both change a caption here. The edit goes
+// into the labels map, so the host's existing edit, undo and save path writes it.
+function setCaption(obj, value, gesture) {
+  storeCaption(obj, value === obj.text ? undefined : value, gesture);
+}
+
+// stored is the pending label: undefined shows the caption stored in the report again.
+function storeCaption(obj, stored, gesture) {
+  if (stored === undefined) labels.delete(obj.id); else labels.set(obj.id, stored);
+  const value = currentText(obj);
+  const item = canvasItems.get(obj);
+  if (item) {
+    item.textContent = value;
+    item.title = (obj.name || obj.kind) + (value ? " · " + value : "");
+    if (!preview) item.classList.toggle("single-line", singleLine(obj));
+  }
+  const entry = outlineItems.get(obj);
+  if (entry) {
+    entry.textContent = outlineText(obj);
+    entry.setAttribute("aria-label", objectLabel(obj));
+  }
+  const index = String(objectList.indexOf(obj));
+  const option = [...byId("object-picker").options].find(choice => choice.value === index);
+  if (option) option.textContent = objectLabel(obj);
+  if (captionField?.obj === obj && captionField.input.isConnected) {
+    if (captionField.input.value !== value) captionField.input.value = value;
+    captionField.reset.disabled = !labels.has(obj.id);
+  }
+  notify(); updateActions(gesture);
+}
+
+let textEditCount = 0;
+const textEditPrefix = Math.random().toString(36).slice(2);
+window.addEventListener("blur", () => {
+  // A workbench command can undo a caption while its tab is in the background.
+  if (editorHost && textEdit) editorHost.endGesture(textEdit.gesture);
+});
+
+// Edit Text Object (Crystal Reports): edit the caption in place on the canvas, with no dialog.
+// Every keystroke goes into the labels map at once, so the first change marks the report
+// dirty and Save, Save All, a backup or Close always see the typed text. All changes of one
+// session are one undo step. Ctrl+Enter or moving focus away ends the session, Escape puts
+// back the caption the object had before it. Enter starts a new paragraph.
+function editTextObject(obj, opener) {
+  if (busy || preview || !layout || layout.legacyArchive || !isTextObject(obj) || !formatTargets.has(obj)) return;
+  const item = canvasItems.get(obj);
+  if (item?.tagName !== "BUTTON" || !item.isConnected) return;
+  endTextEdit("commit", false);
+  if (selected !== obj) select(obj);
+  let hint = byId("inline-text-hint");
+  if (!hint) {
+    hint = element("span");
+    hint.id = "inline-text-hint";
+    hint.hidden = true;
+    document.body.append(hint);
+  }
+  hint.textContent = "Enter adds a line. Ctrl+Enter applies the text. Escape cancels.";
+  const editor = element("textarea", undefined, "inline-text-editor");
+  editor.id = "inline-text-editor";
+  editor.maxLength = 2048;
+  editor.spellcheck = false;
+  editor.setAttribute("aria-label", "Text of " + (obj.name || obj.kind));
+  editor.setAttribute("aria-describedby", hint.id);
+  editor.style.cssText = item.style.cssText;
+  editor.style.color = getComputedStyle(item).color;
+  editor.style.transform = "";
+  editor.classList.toggle("single-line", item.classList.contains("single-line"));
+  const original = currentText(obj);
+  editor.value = original;
+  // label is the pending label when the session started (undefined: the stored caption).
+  // applied is the pending label that this session wrote last.
+  const label = labels.get(obj.id);
+  const session = {obj, item, editor, original, opener, layout, scope:byId("scope").value, label, applied:label,
+    gesture:textEditPrefix + ":" + (++textEditCount)};
+  textEdit = session;
+  item.after(editor);
+  item.style.visibility = "hidden";
+  editor.addEventListener("input", () => applyTextEdit(session));
+  editor.addEventListener("keydown", event => {
+    const command = event.ctrlKey || event.metaKey;
+    if (event.isComposing) {
+      event.stopPropagation();
+    } else if (command && !event.altKey && ["z", "y"].includes(event.key.toLowerCase())) {
+      // While typing, undo belongs to the text box.
+      event.stopPropagation();
+    } else if (event.key === "Escape") {
+      event.preventDefault(); event.stopPropagation();
+      endTextEdit("cancel", true);
+    } else if (event.key === "Enter" && command && !event.altKey && !event.shiftKey) {
+      event.preventDefault(); event.stopPropagation();
+      endTextEdit("commit", true);
+    } else if ((!command && !event.altKey && !/^F\d+$/.test(event.key)) || (event.shiftKey && event.key === "F10")) {
+      // Keep editing keys (Delete, Enter, the menu key) away from the band and item handlers.
+      // Shortcuts with Ctrl or Alt (Save, Undo) and function keys still reach the host.
+      event.stopPropagation();
+    }
+  });
+  editor.addEventListener("contextmenu", event => event.stopPropagation());
+  editor.addEventListener("blur", () => {
+    // The typed text is already in the edits. A blur because the window or the VS Code
+    // workbench took focus (another tab, a dialog, Save All) keeps the box open.
+    if (textEdit !== session || !document.hasFocus()) return;
+    endTextEdit("commit", false);
+    setTimeout(() => {
+      const active = document.activeElement;
+      if (document.hasFocus() && (!active || active === document.body) && item.isConnected) item.focus({preventScroll:true});
+    });
+  });
+  // Focus after the menu key event has finished, so its Enter cannot reach the new field.
+  setTimeout(() => {
+    if (textEdit !== session) return;
+    editor.focus({preventScroll:true});
+    editor.select();
+    editor.scrollIntoView({block:"nearest", inline:"nearest"});
+  });
+}
+
+// The session still edits the item and the caption it opened on.
+function textEditIsCurrent(session) {
+  return !busy && !preview && layout === session.layout && byId("scope").value === session.scope
+    && canvasItems.get(session.obj) === session.item && session.item.isConnected && labels.get(session.obj.id) === session.applied;
+}
+
+// Puts the text of the box into the labels map, as the sidebar field does for each keystroke.
+function applyTextEdit(session) {
+  if (textEdit !== session || !textEditIsCurrent(session)) return;
+  const {obj, editor, original} = session;
+  // A text area reports line breaks as LF. Text that is unchanged keeps its own breaks (CRLF),
+  // and new breaks follow the convention of the caption.
+  const typed = editor.value;
+  const text = typed === original.replace(/\r\n?/g, "\n") ? original : original.includes("\r") ? typed.replace(/\n/g, "\r\n") : typed;
+  const stored = text === original ? session.label : text === obj.text ? undefined : text;
+  if (labels.get(obj.id) === stored) return;
+  storeCaption(obj, stored, session.gesture);
+  editor.classList.toggle("single-line", singleLine(obj));
+  session.applied = stored;
+}
+
+// mode "commit" keeps the typed text, "cancel" (Escape) puts back the caption from before the
+// session, also a blank one or one with CRLF line breaks, and "drop" (a rerender) leaves the
+// edits as they are, because the typed text is already in them.
+function endTextEdit(mode, restoreFocus) {
+  const session = textEdit;
+  if (!session) return;
+  if (mode === "commit") applyTextEdit(session);
+  textEdit = undefined;
+  const {obj, item, editor, opener} = session;
+  editor.remove();
+  item.style.visibility = "";
+  if (mode === "cancel" && textEditIsCurrent(session) && labels.get(obj.id) !== session.label) {
+    storeCaption(obj, session.label, session.gesture);
+    session.applied = session.label;
+  }
+  // The host can now drop the undo step of a session that ended where it started.
+  if (editorHost) editorHost.endGesture?.(session.gesture); else endWebGesture(session.gesture);
+  if (!restoreFocus || !document.hasFocus()) return;
+  const target = opener?.isConnected && opener !== item && opener.offsetWidth ? opener : item;
+  if (target.isConnected) target.focus({preventScroll:true});
 }
 
 function bindPropertyMenu(node, obj, sectionIndex) {
@@ -235,8 +419,7 @@ function webPropertiesMenu(event,obj) {
     menu.append(button);
   };
   if (!preview && obj.formulaOrdinal != null) add("Edit Formula…", () => openWorkshop(obj,opener));
-  if (!preview && obj.editable && ["Text","Field heading"].includes(obj.kind))
-    add("Edit Text Object", () => openFormat(obj,opener,"Edit Text Object"));
+  if (!preview && isTextObject(obj)) add("Edit Text Object", () => editTextObject(obj,opener));
   if (obj.subreportId) add("Edit Subreport", () => editSubreport(obj));
   add(formatCaption(obj), () => openFormat(obj,opener));
   if (obj.subreportId) add("Change Subreport Links…", () => openSubreportLinks(obj,opener));
@@ -521,6 +704,10 @@ function sizeSheet() {
 new ResizeObserver(sizeSheet).observe(byId("scroll"));
 
 function renderReport() {
+  // A rerender replaces the item and may replace its object. Close an open caption edit
+  // without applying it again to whatever the new layout puts there. Its text is already
+  // in the edits, unless the host has just undone it.
+  endTextEdit("drop", false);
   const tree = byId("tree"), sheet = byId("sheet"), picker = byId("object-picker");
   tree.replaceChildren(); sheet.replaceChildren(); picker.replaceChildren();
   canvasItems.clear(); outlineItems.clear(); sectionsByObject.clear(); formatTargets.clear();
@@ -641,8 +828,7 @@ function renderReport() {
       }
       for (const control of [item,entry]) bindPropertyMenu(control, obj, sectionIndex);
       const b = boundsOf(obj);
-      if (b.height / 15 <= (obj.fontSize || 10) * 2 && !currentText(obj).includes("\n"))
-        item.classList.add("single-line");
+      if (singleLine(obj)) item.classList.add("single-line");
       Object.assign(item.style, {
         left: b.left / 15 + "px", top: b.top / 15 + "px",
         width: Math.max(1, b.width / 15) + "px", height: Math.max(1, b.height / 15) + "px",
@@ -1123,6 +1309,7 @@ function select(obj, scrollTo = false) {
   byId("object-picker").value = isGroup ? "group:" + obj.id : isSection ? "section:" + obj.id : String(objectList.indexOf(obj));
   if (scrollTo && obj) canvasItems.get(obj)?.scrollIntoView({ block: "nearest", inline: "nearest" });
   properties.replaceChildren();
+  captionField = undefined;
   if (isGroup) { showGroup(properties, obj); addFormatButton(properties, obj); return; }
   if (isSection) { showSection(properties, obj); addFormatButton(properties, obj); return; }
   if (!obj) {
@@ -1189,24 +1376,17 @@ function select(obj, scrollTo = false) {
   if (obj.canSetDestination && editorHost?.setDrawingDestination && !preview) addDrawingDestination(obj, properties);
   if (obj.editable) {
     const isTitle = obj.kind === "Chart" || obj.kind === "Map";
-    const label = element("label", isTitle ? obj.kind + " title" : "Label text"), input = element("input");
+    const label = element("label", isTitle ? obj.kind + " title" : "Label text"), input = element(isTextObject(obj) ? "textarea" : "input");
     label.htmlFor = input.id = "label-text";
-    input.type = "text"; input.maxLength = 2048; input.value = currentText(obj);
+    if (input.tagName === "TEXTAREA") input.rows = 2; else input.type = "text";
+    input.maxLength = 2048; input.value = currentText(obj);
     const reset = element("button", isTitle ? "Revert title" : "Revert label", "revert");
     reset.type = "button";
     reset.disabled = !labels.has(obj.id);
-    const change = () => {
-      if (input.value === obj.text) labels.delete(obj.id); else labels.set(obj.id, input.value);
-      const item = canvasItems.get(obj);
-      item.textContent = input.value; item.title = obj.name + " · " + input.value;
-      outlineItems.get(obj).textContent = outlineText(obj);
-      outlineItems.get(obj).setAttribute("aria-label", objectLabel(obj));
-      byId("object-picker").selectedOptions[0].textContent = objectLabel(obj);
-      reset.disabled = !labels.has(obj.id);
-      notify(); updateActions();
-    };
+    const change = () => setCaption(obj, input.value);
     input.oninput = change;
     reset.onclick = () => { input.value = obj.text; change(); input.focus(); };
+    captionField = {obj, input, reset};
     properties.append(label, input, reset);
   }
   const measures = element("details", undefined, "measurements");

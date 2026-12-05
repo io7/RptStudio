@@ -254,6 +254,8 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
     private bool ChangeControl(Func<byte[], TemplateChanges, Task<byte[]>> change, string? selectId, string? selectGroup = null, int? pictureIndex = null, int? formatIndex = null, bool focusOutline = true)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
+        // The change is applied on top of the pending edits, so an open caption edit goes in first.
+        surface.CommitTextEdit();
         if (!QueryEdit()) return false;
         int result = RunOperation(() =>
         {
@@ -331,6 +333,8 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
     public int Save(string name, int remember, uint format)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
+        // Saving while Edit Text Object is open writes the typed caption, as Crystal Reports does.
+        surface.CommitTextEdit();
         return RunOperation(() =>
         {
             if (format != 0 || original.Length == 0) throw new InvalidOperationException("No report is open.");
@@ -367,6 +371,7 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
         ThreadHelper.ThrowIfNotOnUIThread();
         newName = null;
         canceled = 0;
+        surface.CommitTextEdit();
         if (flags is VSSAVEFLAGS.VSSAVE_Save or VSSAVEFLAGS.VSSAVE_SilentSave)
         {
             if (site.GetService(typeof(SVsQueryEditQuerySave)) is not IVsQueryEditQuerySave2 query) return VSConstants.E_UNEXPECTED;

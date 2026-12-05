@@ -57,16 +57,19 @@ public sealed record NativeEdit(string Revision, DesignChanges? Changes = null, 
         byte[]? edited = pending == null ? null : document.SaveDesign(pending);
         if (structural == 0) return edited!;
         var current = edited == null ? document : ReportDocument.Open(edited);
+        string Placement(string id) => document.ResolveAfterDesignEdit(id, current);
+        SubreportLinkChange Link(SubreportLinkChange change) => change == null
+            ? throw new ArgumentException("Choose a subreport link.") : change with { Id = Placement(change.Id) };
         if (Insert != null) return current.InsertControl(Insert);
         if (InsertGroup != null) return current.InsertGroup(InsertGroup);
-        if (SetDrawingDestination != null) return current.SetDrawingDestination(SetDrawingDestination);
+        if (SetDrawingDestination != null) return current.SetDrawingDestination(SetDrawingDestination with { Id = Placement(SetDrawingDestination.Id) });
         if (InsertSummary != null) return current.InsertGroupSummary(InsertSummary);
-        if (SetSubreportLink != null) return current.SetSubreportLink(SetSubreportLink);
-        if (SetSubreportLinks != null) return current.SetSubreportLinks(SetSubreportLinks);
+        if (SetSubreportLink != null) return current.SetSubreportLink(Link(SetSubreportLink));
+        if (SetSubreportLinks != null) return current.SetSubreportLinks(SetSubreportLinks.Select(Link).ToArray());
         if (SetDatabasePictureField != null) return current.SetDatabasePictureField(SetDatabasePictureField);
         if (SetScript != null) return current.SetScript(SetScript);
         if (SetObjectFormat != null) return current.SetObjectFormat(SetObjectFormat);
-        return current.DeleteControl(DeleteControl!);
+        return current.DeleteControl(Placement(DeleteControl!));
     }
 
     private static DesignChanges StripDeleted(DesignChanges source, string id)
