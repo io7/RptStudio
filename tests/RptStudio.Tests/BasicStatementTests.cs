@@ -96,6 +96,32 @@ public sealed class BasicStatementTests
             System.Text.RegularExpressions.Regex.Matches(text, @"(?:Write|Read)\d+").Select(m => m.Value));
     }
 
+    [Theory]
+    [InlineData("{customer.name}[1] = \"E\"", true)]
+    [InlineData("{customer.name}[1 to 3] = \"Exa\"", false)]
+    public async Task CrystalStringSubscriptsSelectTheMatchingRecords(string source, bool includesEast)
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
+        doc = ReportDocument.Open(doc.InsertGroup(new("", "customer.tier", "Ascending")));
+        var slot = doc.Layout.Scripts.Single(s => s.Kind == "Record selection");
+        var report = doc.SetScript(new("", slot.Name, "Crystal", "Boolean", source) { Ordinal = slot.Ordinal, Kind = slot.Kind });
+        var rows = JsonSerializer.SerializeToElement(new[] { "Example", "Another", "East" }
+            .Select(name => new { name, tier = "A", credit_limit = 1 }));
+        var print = await PrintedReport.RenderAsync(report, rows);
+        Assert.Empty(print.Warnings);
+        var text = PrintedReport.ReadPage(print.Pdf, 1).Text;
+        Assert.Contains("Example", text);
+        Assert.Equal(includesEast, text.Contains("East", StringComparison.Ordinal));
+        Assert.DoesNotContain("Another", text);
+    }
+
+    [Fact]
+    public void BasicArrayReadChecksItsSubscriptInTheWorkshop()
+    {
+        var formula = new ReportFormula("Dim a(3) As Number\nFormula=a(\"x\")", true);
+        Assert.Equal("A number is required here.", FormulaEngine.CheckFormulas([formula])[0].Error);
+    }
+
     [Fact]
     public async Task ContinuedCustomFunctionPersistsAndPrintsFromACrystalCaller()
     {

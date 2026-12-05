@@ -399,7 +399,7 @@ impl Expansion<'_, '_> {
     ) -> Result<(), String> {
         if matches!(
             node.kind,
-            NodeKind::AssignIndex { .. } | NodeKind::ReDim { .. } | NodeKind::Index { .. }
+            NodeKind::AssignIndex { .. } | NodeKind::ReDim { .. }
         ) && let Some(bindings) = &mut self.bindings
         {
             bindings.array_operation = true;
@@ -479,6 +479,10 @@ impl Expansion<'_, '_> {
                 {
                     if args.len() != 1 {
                         return Err(format!("Use one subscript for array '{name}'."));
+                    }
+                    self.require_number(&args[0])?;
+                    if let Some(bindings) = &mut self.bindings {
+                        bindings.array_operation = true;
                     }
                     node.kind = NodeKind::Index {
                         base: Box::new(Node::new(NodeKind::Ident(bound.to_owned()), node.span)),
@@ -742,6 +746,13 @@ impl Expansion<'_, '_> {
             NodeKind::Index { base, index } => {
                 self.expand(base, locals)?;
                 self.expand(index, locals)?;
+                if let Some(bindings) = &mut self.bindings {
+                    // Crystal also uses square brackets for characters and substrings.
+                    // Only claim an array operation when we know the indexed value is an array.
+                    let kind =
+                        super::script_result_type(base, self.lookup, &mut self.variable_types);
+                    bindings.array_operation |= kind.is_array() || kind.is_range_array();
+                }
             }
             NodeKind::Seq(nodes) | NodeKind::Array(nodes) | NodeKind::Unparsed(nodes) => {
                 for child in nodes {
