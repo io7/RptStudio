@@ -10,7 +10,7 @@ namespace RptStudio.Printing;
 
 internal static partial class PrintScripts
 {
-    // Use the row-preview interpreter for record-level loops, custom functions and calendar conversions.
+    // Use the row-preview interpreter when Crystal types or record-level scripts affect the result.
     // The print engine supplies values that depend on a page, summary or linked subreport.
     internal static Dictionary<ReportDefinition, HashSet<string>> Configure(ReportDefinition report, ReportLayout layout, bool savedRows)
     {
@@ -41,27 +41,30 @@ internal static partial class PrintScripts
                     field.DateOnly = script.ResultType == "Date";
                 }
             }
-            bool NeedsRecordInterpreter(FormulaEngine.Check check, bool convertNulls = false)
+            bool NeedsRecordInterpreter(FormulaEngine.Check check, bool convertNulls = false, bool currencyResult = false)
             {
                 if (PrintVariables.UsesRecord(check) || definition == report && PrintVariables.UsesPage(check)) return false;
                 if (PrintVariables.UsesSelectionText(check) && definition != report && check.References.Any(r => r.Name.StartsWith('?'))) return false;
                 if (PrintVariables.UsesSelectionText(check) || check.Identifiers.Any(t => t is "for" or "while" or "do") || check.Calls.Any(scope.Functions.ContainsKey)) return true;
+                bool currency = currencyResult || check.Calls.Contains("ccur") || check.Identifiers.Any(t => t is "currency" or "currencyvar") ||
+                    check.References.Any(r => r.Name.StartsWith('@') ? scope.Formulas.GetValueOrDefault(r.Name[1..])?.ResultKind == 2
+                        : scope.Inputs?.Nulls?.Fields.GetValueOrDefault(r.Name.ToLowerInvariant()) == 2);
                 // Linked parameters, summaries and page state acquire their values later.
                 return check.Variables.Count == 0 &&
-                    (convertNulls || check.Calls.Any(t => t is "date" or "time" or "datetime" or "cdate" or "ctime" or "cdatetime" or "datevalue" or "timevalue" or "datetimevalue")) &&
+                    (currency || check.NumericPicture || convertNulls || check.Calls.Any(t => t is "date" or "time" or "datetime" or "cdate" or "ctime" or "cdatetime" or "datevalue" or "timevalue" or "datetimevalue")) &&
                     !check.Identifiers.Any(t => t is "whileprintingrecords" or "pagenumber" or "totalpagecount" or "pagenofm") &&
                     !check.References.Any(r => r.Summary != null || r.Name.StartsWith('#') || definition != report && r.Name.StartsWith('?'));
             }
             string selection = definition.RecordSelectionFormula ?? "";
             bool ConvertsNulls(FormulaField field) => !definition.ConvertDatabaseNulls && scope.Formulas[field.Name].DefaultValuesForNulls;
-            if (scope.Functions.Count != 0 || fields.Any(ConvertsNulls) || fields.Select(f => f.FormulaText).Append(selection).Any(text => InterpreterToken().Matches(text).Any(m => m.Groups[1].Success)))
+            if (scope.Functions.Count != 0 || fields.Any(f => ConvertsNulls(f) || f.ResultType == "Currency") || fields.Select(f => f.FormulaText).Append(selection).Any(text => InterpreterToken().Matches(text).Any(m => m.Groups[1].Success)))
             {
                 var checks = FormulaEngine.CheckFormulas(fields.Select(f => scope.Formulas[f.Name]).ToArray(), functions: scope.Functions);
                 var callers = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
                 var interpret = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 for (int i = 0; i < fields.Length; i++)
                 {
-                    if (checks[i].Variables.Count == 0 && NeedsRecordInterpreter(checks[i], ConvertsNulls(fields[i])))
+                    if (checks[i].Variables.Count == 0 && NeedsRecordInterpreter(checks[i], ConvertsNulls(fields[i]), fields[i].ResultType == "Currency"))
                         interpret.Add(fields[i].Name);
                     foreach (var reference in checks[i].References.Where(r => r.Name.StartsWith('@')))
                     {
@@ -95,7 +98,7 @@ internal static partial class PrintScripts
     }
 
     // Skip quoted literals, comments and field references before starting a WASM parser for print.
-    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|\b(for|while|do|recordselection|groupselection|(?:c?date(?:time)?|c?time|date(?:time)?value|timevalue)(?=\s*\())\b""",
+    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|\b(for|while|do|recordselection|groupselection|currencyvar|currency|(?:ccur|totext|cstr|c?date(?:time)?|c?time|date(?:time)?value|timevalue)(?=\s*\())\b""",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex InterpreterToken();
 

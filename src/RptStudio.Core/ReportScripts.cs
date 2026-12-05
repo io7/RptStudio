@@ -115,8 +115,7 @@ internal static class ReportScripts
             return new(original, name, stored.Text, basic, Storage(storedType), stored.Dependencies, [], -1, null, [])
                 { ChangesOnlyNullTreatment = true };
         }
-        var types = new Dictionary<string, int>();
-        foreach (var field in part.DatabaseFields.Declared) types[field.Source.ToLowerInvariant()] = ResultKind(field.NativeType!.Type);
+        var types = new Dictionary<string, int>(part.DatabaseTypes, StringComparer.OrdinalIgnoreCase);
         foreach (var field in part.Formulas.OfType<NativeFormula>().Where(f => f.Purpose == 0))
             types["@" + field.Name.ToLowerInvariant()] = ResultKind(field.ResultCode);
         var functions = Functions(part);

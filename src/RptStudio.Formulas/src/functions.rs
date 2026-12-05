@@ -207,6 +207,8 @@ pub(super) fn compile(
         scopes,
         lookup,
         variable_types: HashMap::new(),
+        declared_numeric: HashMap::new(),
+        currency_formats: 0,
     };
     if let Some(name) = checking {
         // A zero-value declaration for each formal lets us check an uncalled function's body.
@@ -244,9 +246,54 @@ struct Expansion<'a, 'b> {
     scopes: &'a HashMap<usize, VarScope>,
     lookup: &'a dyn Fn(RefKind, &str) -> Option<ResultKind>,
     variable_types: HashMap<String, ResultKind>,
+    declared_numeric: HashMap<String, VarKind>,
+    currency_formats: usize,
 }
 
 impl Expansion<'_, '_> {
+    fn coerce_numeric(&mut self, target: VarKind, value: &mut Node) -> Result<(), String> {
+        if !matches!(target, VarKind::Number | VarKind::Currency) {
+            return Ok(());
+        }
+        let source = super::script_result_type(value, self.lookup, &mut self.variable_types);
+        if target == VarKind::Number && source == ResultKind::Currency {
+            return Err("A number is required here. Use CDbl to convert a currency amount.".into());
+        }
+        if target == VarKind::Currency && matches!(source, ResultKind::Number | ResultKind::Unknown)
+        {
+            let argument = std::mem::replace(value, Node::new(NodeKind::Empty, value.span));
+            value.kind = NodeKind::Call {
+                name: "CCur".into(),
+                args: vec![argument],
+            };
+        }
+        Ok(())
+    }
+
+    fn format_currency(&mut self, node: &mut Node, concatenate: bool) {
+        let value = if concatenate {
+            &*node
+        } else if let NodeKind::Call { args, .. } = &node.kind
+            && let Some(first) = args.first()
+        {
+            first
+        } else {
+            return;
+        };
+        let kind = super::script_result_type(value, self.lookup, &mut self.variable_types);
+        if let Some(bindings) = &mut self.bindings {
+            if kind.is_numeric() && !concatenate && super::currency::has_numeric_picture(node) {
+                bindings.numeric_picture = true;
+            }
+            return;
+        }
+        if !kind.is_numeric() && kind != ResultKind::Unknown {
+            return;
+        }
+        self.currency_formats += 1;
+        super::currency::format(node, concatenate, kind, self.currency_formats);
+    }
+
     fn expand(
         &mut self,
         node: &mut Node,
@@ -295,6 +342,10 @@ impl Expansion<'_, '_> {
                     if rpt_formula::is_record_nav(&key) {
                         return adjacent_call(node, self.dialect, self.bindings.as_deref_mut());
                     }
+                    if matches!(key.as_str(), "totext" | "cstr") {
+                        self.format_currency(node, false);
+                        return Ok(());
+                    }
                     return calendar_call(node, self.dialect, self.nodes);
                 };
                 if self.stack.contains(&key) || self.stack.len() >= 24 {
@@ -313,10 +364,14 @@ impl Expansion<'_, '_> {
                 let mut statements = Vec::new();
                 let mut actual = std::mem::take(args).into_iter();
                 for param in function.params {
-                    let argument = actual.next().or(param.default).ok_or_else(|| {
+                    let mut argument = actual.next().or(param.default).ok_or_else(|| {
                         format!("Missing argument '{}' for '{name}'.", param.name)
                     })?;
                     let variable = format!("{prefix}_{}", param.name);
+                    if !param.array && matches!(param.kind, VarKind::Currency | VarKind::Number) {
+                        self.coerce_numeric(param.kind, &mut argument)?;
+                        self.declared_numeric.insert(variable.clone(), param.kind);
+                    }
                     bindings.insert(param.name, variable.clone());
                     let declaration = Node::new(
                         NodeKind::Declare {
@@ -343,12 +398,22 @@ impl Expansion<'_, '_> {
             NodeKind::Assign { name, value } => {
                 self.expand(value, locals)?;
                 local(name, locals);
+                if let Some(target) = self.declared_numeric.get(&name.to_lowercase()).copied() {
+                    self.coerce_numeric(target, value)?;
+                }
             }
             NodeKind::Declare {
-                names, scope, init, ..
+                names,
+                scope,
+                init,
+                kind,
+                array,
             } => {
                 if let Some(init) = init {
                     self.expand(init, locals)?;
+                    if !*array {
+                        self.coerce_numeric(*kind, init)?;
+                    }
                 }
                 if !self.stack.is_empty() {
                     *scope = VarScope::Local;
@@ -360,17 +425,41 @@ impl Expansion<'_, '_> {
                             .clone();
                     }
                 }
+                if !*array && matches!(kind, VarKind::Currency | VarKind::Number) {
+                    for name in names.iter() {
+                        self.declared_numeric.insert(name.to_lowercase(), *kind);
+                    }
+                }
             }
             NodeKind::Unary { expr, .. } => self.expand(expr, locals)?,
             NodeKind::Binary { op, left, right } => {
                 self.expand(left, locals)?;
                 self.expand(right, locals)?;
-                if *op == rpt_formula::op::PLUS {
+                if *op == op::AMP {
+                    self.format_currency(left, true);
+                    self.format_currency(right, true);
+                }
+                if *op == op::PERCENT {
+                    if self.dialect == Syntax::Basic {
+                        return Err("The percent operator requires Crystal syntax.".into());
+                    }
+                    let value = std::mem::replace(node, Node::new(NodeKind::Empty, node.span));
+                    node.kind = NodeKind::Call {
+                        name: "CDbl".into(),
+                        args: vec![value],
+                    };
+                    return Ok(());
+                }
+                if matches!(*op, op::PLUS | op::CARET) {
                     let first =
                         super::script_result_type(left, self.lookup, &mut self.variable_types);
                     let second =
                         super::script_result_type(right, self.lookup, &mut self.variable_types);
-                    if first == ResultKind::Date && second == ResultKind::Time {
+                    if *op == op::CARET {
+                        if first == ResultKind::Currency || second == ResultKind::Currency {
+                            return Err("Exponentiation requires Number operands. Use CDbl to convert a currency amount.".into());
+                        }
+                    } else if first == ResultKind::Date && second == ResultKind::Time {
                         let NodeKind::Binary { left, right, .. } =
                             std::mem::replace(&mut node.kind, NodeKind::Empty)
                         else {

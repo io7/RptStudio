@@ -1,3 +1,4 @@
+mod currency;
 mod functions;
 mod record_layout;
 
@@ -62,6 +63,7 @@ struct GroupField {
 
 #[derive(Default)]
 struct Bindings {
+    numeric_picture: bool,
     groups: Vec<GroupField>,
     variables: Vec<Variable>,
     adjacent: Vec<AdjacentField>,
@@ -261,7 +263,12 @@ impl EvalContext for Row<'_> {
             && kind == RefKind::Formula
             && let Some(value) = self.values.get(&(kind, key.clone()))
         {
-            return Some(value.clone());
+            return Some(
+                match (self.definitions.get(&key).map(|f| f.result_kind), value) {
+                    (Some(2), Value::Number(n)) => Value::Currency(*n),
+                    _ => value.clone(),
+                },
+            );
         }
         if kind == RefKind::Formula
             && let Some(formula) = self.definitions.get(&key)
@@ -466,7 +473,11 @@ fn evaluate(formula: &Formula, row: &Row) -> Result<Value, String> {
     } else {
         NullTreatment::Exception
     };
-    eval_with(ast, row, nulls).map_err(|e| e.to_string())
+    let result = eval_with(ast, row, nulls).map_err(|e| e.to_string())?;
+    Ok(match (formula.result_kind, result) {
+        (2, Value::Number(n)) => Value::Currency(n),
+        (_, value) => value,
+    })
 }
 
 fn value(input: &Json) -> Result<Value, String> {
@@ -476,11 +487,16 @@ fn value(input: &Json) -> Result<Value, String> {
         Json::Number(v) => Value::Number(v.as_f64().ok_or("Invalid number")?),
         Json::String(v) => Value::Str(v.clone()),
         Json::Array(list) => Value::Array(list.iter().map(value).collect::<Result<_, _>>()?),
+        Json::Object(obj) if obj.len() == 1 && obj.get("currency").is_some_and(Json::is_number) => {
+            Value::Currency(obj["currency"].as_f64().ok_or("Invalid currency amount")?)
+        }
         Json::Object(obj) if obj.len() == 1 && obj.get("date").and_then(Json::as_str).is_some() => {
             parse_date_literal(obj["date"].as_str().unwrap()).map_err(|e| e.to_string())?
         }
         Json::Object(_) => {
-            return Err("Use a scalar, array, or an object with a date property.".into());
+            return Err(
+                "Use a scalar, array, or an object with a date or currency property.".into(),
+            );
         }
     })
 }
@@ -534,14 +550,41 @@ fn sigil(kind: RefKind) -> &'static str {
     }
 }
 
-// A stored formula's dependency list must cover what its body names. A check reports
-// the first syntax error, every {...} reference with the aggregation that encloses it,
-// and the bare identifiers, so the writer can compare them with the original body.
+// Give the library's operator and built-in return rules the types of evaluated
+// operands, including local variables. These declarations are never executed.
+fn type_operand(kind: ResultKind, span: rpt_formula::Span) -> Node {
+    use rpt_formula::ast::VarKind;
+    let scalar = kind.to_scalar();
+    let variable = match scalar {
+        ResultKind::Number => VarKind::Number,
+        ResultKind::Currency => VarKind::Currency,
+        ResultKind::Boolean => VarKind::Boolean,
+        ResultKind::Date => VarKind::Date,
+        ResultKind::Time => VarKind::Time,
+        ResultKind::DateTime => VarKind::DateTime,
+        ResultKind::String => VarKind::String,
+        _ => return Node::new(NodeKind::Empty, span),
+    };
+    Node::new(
+        NodeKind::Declare {
+            kind: variable,
+            array: scalar != kind,
+            scope: VarScope::Local,
+            names: vec![],
+            init: None,
+        },
+        span,
+    )
+}
+
 fn script_result_type(
     node: &Node,
     lookup: &dyn Fn(RefKind, &str) -> Option<ResultKind>,
     variables: &mut HashMap<String, ResultKind>,
 ) -> ResultKind {
+    let operand = |node: &Node, variables: &mut HashMap<String, ResultKind>| {
+        type_operand(script_result_type(node, lookup, variables), node.span)
+    };
     match &node.kind {
         NodeKind::Seq(nodes) => nodes.iter().fold(ResultKind::Unknown, |_, n| {
             script_result_type(n, lookup, variables)
@@ -564,22 +607,45 @@ fn script_result_type(
             .get(&name.to_lowercase())
             .copied()
             .unwrap_or_else(|| deduce_type(node, lookup)),
-        NodeKind::Binary { op, left, right }
-            if *op == rpt_formula::op::PLUS || *op == rpt_formula::op::MINUS =>
-        {
-            let left_kind = script_result_type(left, lookup, variables);
-            let right_kind = script_result_type(right, lookup, variables);
-            if left_kind.is_temporal() && right_kind.is_numeric() {
-                left_kind
-            } else if *op == rpt_formula::op::PLUS
-                && left_kind.is_numeric()
-                && right_kind.is_temporal()
-            {
-                right_kind
-            } else {
-                deduce_type(node, lookup)
-            }
-        }
+        NodeKind::Unary { op, expr } => deduce_type(
+            &Node::new(
+                NodeKind::Unary {
+                    op: *op,
+                    expr: Box::new(operand(expr, variables)),
+                },
+                node.span,
+            ),
+            lookup,
+        ),
+        NodeKind::Binary { op, left, right } => deduce_type(
+            &Node::new(
+                NodeKind::Binary {
+                    op: *op,
+                    left: Box::new(operand(left, variables)),
+                    right: Box::new(operand(right, variables)),
+                },
+                node.span,
+            ),
+            lookup,
+        ),
+        NodeKind::Call { name, args } => deduce_type(
+            &Node::new(
+                NodeKind::Call {
+                    name: name.clone(),
+                    args: args.iter().map(|arg| operand(arg, variables)).collect(),
+                },
+                node.span,
+            ),
+            lookup,
+        ),
+        NodeKind::Index { base, .. } => script_result_type(base, lookup, variables).to_scalar(),
+        NodeKind::Array(items) => deduce_type(
+            &Node::new(
+                NodeKind::Array(items.iter().map(|item| operand(item, variables)).collect()),
+                node.span,
+            ),
+            lookup,
+        ),
         NodeKind::If {
             then, elifs, els, ..
         } => {
@@ -794,7 +860,7 @@ fn check(
         .collect();
     identifiers.sort();
     identifiers.dedup();
-    json!({"error": function_error.or(error), "references": references, "identifiers": identifiers, "resultKind": result_kind.raw(), "parameterCount":count.ok().flatten(), "calls":calls, "variables":bindings.variables, "adjacent":bindings.adjacent, "groups":bindings.groups, "recordLayout":record_layout, "balance":balance})
+    json!({"error": function_error.or(error), "references": references, "identifiers": identifiers, "resultKind": result_kind.raw(), "parameterCount":count.ok().flatten(), "calls":calls, "variables":bindings.variables, "adjacent":bindings.adjacent, "groups":bindings.groups, "recordLayout":record_layout, "balance":balance, "numericPicture":bindings.numeric_picture})
 }
 
 fn preview(input: &[u8]) -> Result<Json, String> {

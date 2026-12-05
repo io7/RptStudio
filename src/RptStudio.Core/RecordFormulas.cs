@@ -66,7 +66,9 @@ internal sealed class FormulaInputs
         foreach (var field in record.EnumerateObject())
         {
             var value = field.Value;
-            if (dateFormats.TryGetValue(field.Name, out var format) && value.ValueKind == JsonValueKind.String)
+            if (value.ValueKind == JsonValueKind.Number && Nulls?.Fields.GetValueOrDefault(field.Name.ToLowerInvariant()) == 2)
+                value = JsonSerializer.SerializeToElement(new { currency = value });
+            else if (dateFormats.TryGetValue(field.Name, out var format) && value.ValueKind == JsonValueKind.String)
             {
                 if (!value.TryGetDateTime(out var date))
                     throw new ArgumentException($"Use an ISO date for '{field.Name}'.");

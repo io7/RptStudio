@@ -114,6 +114,7 @@ internal sealed class NativeDatabaseFields
                 var descriptor = matching.Length switch
                 {
                     1 => matching[0],
+                    0 when column is { Type: 7, Length: 8 } => new StorageType(7, 8, 8),
                     0 when column is { Type: 14, Length: -1 } => new StorageType(14, 255, -1),
                     0 when wideStrings => WideString(column),
                     _ => null

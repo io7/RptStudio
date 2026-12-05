@@ -121,6 +121,8 @@ Open **Formula Workshop** in the report outline. Choose **New formula field** or
 
 Choose **Null treatment** for a formula field in Formula Workshop or for a property formula in Format Editor or Section Expert. Each formula stores its own choice. With **Exceptions for Nulls**, use `IsNull({customer.credit_limit})` to detect a missing amount. With **Default Values for Nulls**, the same amount reads as zero. When the report converts database nulls globally, every formula receives the converted value.
 
+Currency formulas retain their type when you multiply an amount by a quantity. In either syntax, `ToText(CCur(-37.5) * 2, 2)` displays `($75.00)`. Use `CDbl` when assigning a Currency result to a Number variable.
+
 For example, create a Crystal custom function named `ReviewLabel` using the following source.
 
 ```text
