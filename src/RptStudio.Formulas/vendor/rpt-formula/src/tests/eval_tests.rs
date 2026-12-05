@@ -860,7 +860,8 @@ mod null_treatment {
     use crate::token::RefKind;
     use crate::{parse, EvalContext, NullTreatment, Syntax};
 
-    /// Resolves `{orders.total}` to Null, with a Number(0) type default for the DefaultValue path.
+    /// Resolves the database field `{orders.total}` to Null, with a Number(0) type default for the
+    /// DefaultValue path.
     struct NullField;
 
     impl EvalContext for NullField {
@@ -872,6 +873,9 @@ mod null_treatment {
             (kind == RefKind::Field && name.eq_ignore_ascii_case("orders.total"))
                 .then_some(Value::Number(0.0))
         }
+        fn is_database_field(&self, kind: RefKind, _name: &str) -> bool {
+            kind == RefKind::Field
+        }
     }
 
     fn ast(src: &str) -> crate::Node {
@@ -882,7 +886,7 @@ mod null_treatment {
 
     #[test]
     fn exception_propagates_null_through_arithmetic() {
-        // The engine default: a null operand makes the whole expression null.
+        // The engine default: a null database field ends the formula without a value.
         let a = ast("{orders.total} + 1");
         assert_eq!(eval(&a, &NullField), Ok(Value::Null));
         assert_eq!(
@@ -903,9 +907,10 @@ mod null_treatment {
 
     #[test]
     fn default_value_changes_null_comparison() {
-        // Under Exception a null comparison is false; under DefaultValue it compares the 0 default.
+        // Under Exception the null database field ends the formula without a value (SP40 ground
+        // truth: the comparison is not False); under DefaultValue it compares the 0 default.
         let a = ast("{orders.total} = 0");
-        assert_eq!(eval(&a, &NullField), Ok(Value::Bool(false)));
+        assert_eq!(eval(&a, &NullField), Ok(Value::Null));
         assert_eq!(
             eval_with(&a, &NullField, NullTreatment::DefaultValue),
             Ok(Value::Bool(true))
@@ -927,6 +932,375 @@ mod null_treatment {
             eval_with(&a, &NoDefault, NullTreatment::DefaultValue),
             Ok(Value::Null)
         );
+    }
+}
+
+/// SAP "Exceptions for Nulls", verified on 13 native files after an SP40 save and reopen: a null
+/// database field ends the formula without a value, `IsNull` reads it, and `And`/`Or` stop at a
+/// left operand that decides them. Each case runs on the VM and the tree-walker, which must agree.
+mod strict_nulls {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    use crate::ast::VarScope;
+    use crate::eval::{eval, vm, EvalContext, EvalError, Evaluator, MapContext, Value};
+    use crate::token::RefKind;
+    use crate::{parse, NullTreatment, Syntax};
+
+    /// One report record. Its `{customer.*}` fields are database fields; its parameters are
+    /// context-free. `Shared` variables persist in `shared`, so a test sees which assignments ran.
+    struct Record {
+        values: MapContext,
+        shared: RefCell<HashMap<String, Value>>,
+    }
+
+    impl EvalContext for Record {
+        fn resolve(&self, kind: RefKind, name: &str) -> Option<Value> {
+            self.values.resolve(kind, name)
+        }
+        fn is_database_field(&self, kind: RefKind, _name: &str) -> bool {
+            kind == RefKind::Field
+        }
+        fn null_default(&self, kind: RefKind, name: &str) -> Option<Value> {
+            match (kind, name) {
+                (RefKind::Field, "customer.balance") => Some(Value::Number(0.0)),
+                (RefKind::Field, _) => Some(Value::Str(String::new())),
+                _ => None,
+            }
+        }
+        fn var_get(&self, _scope: VarScope, name: &str) -> Option<Value> {
+            self.shared.borrow().get(name).cloned()
+        }
+        fn var_set(&self, _scope: VarScope, name: &str, value: Value) -> bool {
+            self.shared.borrow_mut().insert(name.to_string(), value);
+            true
+        }
+    }
+
+    /// The SP40 records: Bound has no tier and Missing has no name. Every record has a null
+    /// balance, credit and start date, an unset optional parameter, a tier list and an amount range
+    /// that is open below.
+    fn record(name: Option<&str>, tier: Option<&str>) -> Record {
+        let text = |v: Option<&str>| v.map_or(Value::Null, |s| Value::Str(s.into()));
+        let values = MapContext::default()
+            .with_field(RefKind::Field, "customer.name", text(name))
+            .with_field(RefKind::Field, "customer.tier", text(tier))
+            .with_field(RefKind::Field, "customer.balance", Value::Null)
+            .with_field(RefKind::Field, "customer.credit", Value::Null)
+            .with_field(RefKind::Field, "customer.since", Value::Null)
+            .with_field(RefKind::Parameter, "optional", Value::Null)
+            .with_field(
+                RefKind::Parameter,
+                "tiers",
+                Value::Array(vec![Value::Str("AB".into())]),
+            )
+            .with_field(
+                RefKind::Parameter,
+                "amount",
+                Value::Range {
+                    lo: Box::new(Value::Null),
+                    hi: Box::new(Value::Number(100.0)),
+                    lo_incl: false,
+                    hi_incl: true,
+                },
+            );
+        Record {
+            values,
+            shared: RefCell::default(),
+        }
+    }
+
+    fn bound() -> Record {
+        record(Some("Echo"), None)
+    }
+
+    fn eagle() -> Record {
+        record(Some("Eagle"), Some("AB"))
+    }
+
+    fn missing() -> Record {
+        record(None, Some("AB"))
+    }
+
+    fn beta() -> Record {
+        record(Some("Beta"), Some("ABC"))
+    }
+
+    /// Run `src` on the VM and on the tree-walker, each against a fresh record, and require both
+    /// to give the same answer.
+    fn run(
+        syntax: Syntax,
+        src: &str,
+        nulls: NullTreatment,
+        row: &dyn Fn() -> Record,
+    ) -> Result<Value, EvalError> {
+        let (ast, diags) = parse(src, syntax);
+        assert!(diags.is_empty(), "parse diagnostics for `{src}`: {diags:?}");
+        let machine = vm::run_with(&vm::compile(&ast), &row(), nulls);
+        let walker = Evaluator::new(&row()).with_nulls(nulls).eval(&ast);
+        assert_eq!(machine, walker, "VM != tree-walker for {src:?}");
+        machine
+    }
+
+    fn crystal(src: &str, row: &dyn Fn() -> Record) -> Result<Value, EvalError> {
+        run(Syntax::Crystal, src, NullTreatment::Exception, row)
+    }
+
+    fn basic(src: &str, row: &dyn Fn() -> Record) -> Result<Value, EvalError> {
+        run(Syntax::Basic, src, NullTreatment::Exception, row)
+    }
+
+    #[test]
+    fn a_null_database_field_ends_the_formula_without_a_value() {
+        for src in [
+            r#"{customer.name} = "Eagle""#,
+            r#"{customer.name} <> "Eagle""#,
+            r#"Not ({customer.name}[1] = "E")"#,
+            r#"Not (Not ({customer.name}[1] = "E"))"#,
+            r#"CStr(Not ({customer.name}[1] = "E"))"#,
+            r#""Name: " & {customer.name}"#,
+            r#"{customer.name} In ["Eagle", "Beta"]"#,
+            r#"If {customer.name} = "Eagle" Then 1 Else 2"#,
+            r#"IIf({customer.name} = "Eagle", 1, 2)"#,
+            // The left operand runs first, so a deciding right operand comes too late.
+            r#"{customer.name} = "Eagle" Or True"#,
+        ] {
+            assert_eq!(crystal(src, &missing), Ok(Value::Null), "{src}");
+        }
+        // Number, currency and date fields, and membership in a parameter's values or range.
+        for src in [
+            "{customer.balance} > 0",
+            "{customer.balance} = {?amount}",
+            "{customer.balance} In 1 To 10",
+            "{customer.credit} >= CCur(0)",
+            "{customer.since} < Date(2020, 1, 1)",
+            "Year({customer.since})",
+        ] {
+            assert_eq!(crystal(src, &eagle), Ok(Value::Null), "{src}");
+        }
+        assert_eq!(
+            crystal("{customer.tier} In {?tiers}", &bound),
+            Ok(Value::Null)
+        );
+        assert_eq!(
+            basic(r#"Formula = Not ({customer.name}(1) = "E")"#, &missing),
+            Ok(Value::Null)
+        );
+        // The same formulas keep their values where the field has one.
+        let negative = r#"Not ({customer.name}[1] = "E")"#;
+        assert_eq!(crystal(negative, &eagle), Ok(Value::Bool(false)));
+        assert_eq!(crystal(negative, &beta), Ok(Value::Bool(true)));
+        assert_eq!(
+            crystal("{customer.tier} In {?tiers}", &eagle),
+            Ok(Value::Bool(true))
+        );
+    }
+
+    #[test]
+    fn a_bound_from_a_null_field_has_no_value_but_an_open_range_still_works() {
+        let lower = r#""ABCDE"[1 to Len({customer.tier})]"#;
+        let upper = r#""ABCDE"[Len({customer.tier}) to 5]"#;
+        assert_eq!(crystal(lower, &bound), Ok(Value::Null));
+        assert_eq!(crystal(upper, &bound), Ok(Value::Null));
+        assert_eq!(
+            crystal(&format!("Not ({lower} = \"ABCDE\")"), &bound),
+            Ok(Value::Null)
+        );
+        assert_eq!(crystal(lower, &eagle), Ok(Value::Str("AB".into())));
+        assert_eq!(crystal(lower, &beta), Ok(Value::Str("ABC".into())));
+        assert_eq!(crystal(upper, &eagle), Ok(Value::Str("BCDE".into())));
+        // A range left open on purpose holds no field.
+        assert_eq!(
+            crystal(r#""ABCDE"[UpTo_ 3]"#, &bound),
+            Ok(Value::Str("AB".into()))
+        );
+        assert_eq!(
+            crystal(r#""ABCDE"[UpFrom 4]"#, &bound),
+            Ok(Value::Str("DE".into()))
+        );
+        assert_eq!(
+            basic(r#"Formula = "ABCDE"(1 To Len({customer.tier}))"#, &bound),
+            Ok(Value::Null)
+        );
+    }
+
+    #[test]
+    fn isnull_reads_the_null_field_and_guards_the_rest() {
+        let or_guard = r#"IsNull({customer.name}) Or Not ({customer.name}[1] = "E")"#;
+        assert_eq!(crystal(or_guard, &missing), Ok(Value::Bool(true)));
+        assert_eq!(crystal(or_guard, &eagle), Ok(Value::Bool(false)));
+        assert_eq!(crystal(or_guard, &beta), Ok(Value::Bool(true)));
+        // SAP evaluates Or from left to right, so a guard written last comes too late.
+        assert_eq!(
+            crystal(
+                r#"Not ({customer.name}[1] = "E") Or IsNull({customer.name})"#,
+                &missing
+            ),
+            Ok(Value::Null)
+        );
+        let and_guard = r#"Not IsNull({customer.name}) And Not ({customer.name}[1] = "E")"#;
+        assert_eq!(crystal(and_guard, &missing), Ok(Value::Bool(false)));
+        assert_eq!(crystal(and_guard, &beta), Ok(Value::Bool(true)));
+        let pre_guard =
+            r#"If IsNull({customer.name}) Then True Else Not ({customer.name}[1] = "E")"#;
+        assert_eq!(crystal(pre_guard, &missing), Ok(Value::Bool(true)));
+        assert_eq!(crystal(pre_guard, &eagle), Ok(Value::Bool(false)));
+        assert_eq!(
+            crystal(
+                "IIf(IsNull({customer.balance}), -1, {customer.balance})",
+                &missing
+            ),
+            Ok(Value::Number(-1.0))
+        );
+        assert_eq!(
+            crystal(
+                "If IsNull({customer.since}) Then 0 Else Year({customer.since})",
+                &missing
+            ),
+            Ok(Value::Number(0.0))
+        );
+        // Record navigation names a field of another record: the current null does not end it.
+        assert!(matches!(
+            crystal("PreviousIsNull({customer.name})", &missing),
+            Err(EvalError::Unsupported(_))
+        ));
+        assert_eq!(
+            basic(
+                "If IsNull({customer.name}) Then\nFormula = \"none\"\nElse\nFormula = {customer.name}\nEnd If",
+                &missing
+            ),
+            Ok(Value::Str("none".into()))
+        );
+        assert_eq!(
+            basic(
+                r#"Formula = IsNull({customer.name}) Or {customer.name} = "Eagle""#,
+                &missing
+            ),
+            Ok(Value::Bool(true))
+        );
+        assert_eq!(
+            basic(
+                r#"Formula = Not IsNull({customer.name}) And {customer.name} = "Eagle""#,
+                &missing
+            ),
+            Ok(Value::Bool(false))
+        );
+    }
+
+    #[test]
+    fn a_decided_and_or_skips_its_right_operand() {
+        assert_eq!(
+            crystal("False And (1 / 0 = 1)", &eagle),
+            Ok(Value::Bool(false))
+        );
+        assert_eq!(
+            crystal("True Or (1 / 0 = 1)", &eagle),
+            Ok(Value::Bool(true))
+        );
+        assert_eq!(
+            crystal("True And (1 / 0 = 1)", &eagle),
+            Err(EvalError::DivideByZero)
+        );
+        assert_eq!(
+            crystal("False Or (1 / 0 = 1)", &eagle),
+            Err(EvalError::DivideByZero)
+        );
+        assert_eq!(
+            crystal(r#"False And {customer.name} = "E""#, &missing),
+            Ok(Value::Bool(false))
+        );
+        assert_eq!(
+            crystal(r#"True And {customer.name} = "E""#, &missing),
+            Ok(Value::Null)
+        );
+        for (src, expected) in [
+            ("Local NumberVar n := 1; False And ((n := 2) = 2); n", 1.0),
+            ("Local NumberVar n := 1; True Or ((n := 2) = 2); n", 1.0),
+            ("Local NumberVar n := 1; True And ((n := 2) = 2); n", 2.0),
+        ] {
+            assert_eq!(crystal(src, &eagle), Ok(Value::Number(expected)), "{src}");
+        }
+        assert_eq!(
+            basic(
+                "Dim n As Number\nn = 1\nIf False And n / 0 = 1 Then n = 2\nFormula = n",
+                &eagle
+            ),
+            Ok(Value::Number(1.0))
+        );
+    }
+
+    #[test]
+    fn a_null_field_that_is_never_evaluated_changes_nothing() {
+        for src in [
+            r#"If False Then {customer.name} Else "kept""#,
+            r#"IIf(True, "kept", {customer.name})"#,
+            r#"Switch(False, {customer.name}, True, "kept")"#,
+            r#"Choose(2, {customer.name}, "kept")"#,
+        ] {
+            assert_eq!(
+                crystal(src, &missing),
+                Ok(Value::Str("kept".into())),
+                "{src}"
+            );
+        }
+    }
+
+    #[test]
+    fn assignments_before_the_null_field_stay_and_later_ones_never_run() {
+        let src = "Shared NumberVar started := 1; Shared NumberVar finished; \
+                   If {customer.name} = \"Eagle\" Then 0; finished := 1; started + finished";
+        assert_eq!(crystal(src, &missing), Ok(Value::Null));
+        let (ast, _) = parse(src, Syntax::Crystal);
+        let chunk = vm::compile(&ast);
+        let row = missing();
+        assert_eq!(vm::run(&chunk, &row), Ok(Value::Null));
+        assert_eq!(
+            row.shared.borrow().get("started"),
+            Some(&Value::Number(1.0))
+        );
+        assert_eq!(
+            row.shared.borrow().get("finished"),
+            Some(&Value::Number(0.0))
+        );
+        let row = eagle();
+        assert_eq!(vm::run(&chunk, &row), Ok(Value::Number(2.0)));
+        assert_eq!(
+            row.shared.borrow().get("finished"),
+            Some(&Value::Number(1.0))
+        );
+    }
+
+    #[test]
+    fn parameters_and_context_free_values_keep_propagating() {
+        // An unset optional parameter and the open end of a range parameter are not fields.
+        assert_eq!(
+            crystal("HasValue({?optional})", &missing),
+            Ok(Value::Bool(false))
+        );
+        assert_eq!(crystal("{?optional} = 1", &missing), Ok(Value::Bool(false)));
+        assert_eq!(
+            crystal(
+                "Not HasValue({?optional}) Or {customer.name} = {?optional}",
+                &missing
+            ),
+            Ok(Value::Bool(true))
+        );
+        assert_eq!(crystal("50 In {?amount}", &missing), Ok(Value::Bool(true)));
+        // A MapContext marks no database field, so its null keeps the comparison False.
+        let (ast, _) = parse(r#"{customer.name} = "Eagle""#, Syntax::Crystal);
+        let values = MapContext::default().with_field(RefKind::Field, "customer.name", Value::Null);
+        assert_eq!(eval(&ast, &values), Ok(Value::Bool(false)));
+    }
+
+    #[test]
+    fn default_values_for_nulls_never_end_the_formula() {
+        let defaults = |src: &str| run(Syntax::Crystal, src, NullTreatment::DefaultValue, &missing);
+        assert_eq!(
+            defaults(r#"Not ({customer.name}[1] = "E")"#),
+            Ok(Value::Bool(true))
+        );
+        assert_eq!(defaults(r#"{customer.name} = """#), Ok(Value::Bool(true)));
+        assert_eq!(defaults("{customer.balance} + 1"), Ok(Value::Number(1.0)));
     }
 }
 

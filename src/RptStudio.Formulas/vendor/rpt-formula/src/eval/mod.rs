@@ -8,8 +8,9 @@
 //! across calls except for its variable store.
 //!
 //! Unimplemented builtins and constructs fail loudly ([`EvalError::Unsupported`]) — never
-//! silently wrong. Null propagates through operators and most builtins (the engine's
-//! "convert null values" report options are a later concern, handled by the caller/context).
+//! silently wrong. Under the default [`NullTreatment::Exception`] a null database field ends the
+//! formula without a value; other nulls propagate through operators and most builtins.
+//! [`NullTreatment::DefaultValue`] substitutes the context's typed default instead.
 
 mod builtins;
 mod context;
@@ -60,7 +61,8 @@ pub fn eval_spanned(node: &Node, ctx: &dyn EvalContext) -> Result<Value, Spanned
 }
 
 /// [`eval`] with an explicit [`NullTreatment`] — under [`NullTreatment::DefaultValue`], a null
-/// `{...}` field is replaced by [`EvalContext::null_default`] before it enters the computation.
+/// `{...}` field is replaced by [`EvalContext::null_default`] before it enters the computation;
+/// under [`NullTreatment::Exception`], a null database field ends the formula with [`Value::Null`].
 ///
 /// # Errors
 ///

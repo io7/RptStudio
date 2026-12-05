@@ -58,8 +58,9 @@ pub enum Value {
         /// Whether the high bound is included (irrelevant when it is open).
         hi_incl: bool,
     },
-    /// A null database/parameter value. Propagates through operators and most builtins
-    /// (the engine's "convert nulls" options are a later, per-report concern).
+    /// A null database/parameter value, or the result of a formula that ended without a value.
+    /// Propagates through operators and most builtins; see
+    /// [`NullTreatment`](crate::eval::NullTreatment) for a null database field.
     Null,
 }
 

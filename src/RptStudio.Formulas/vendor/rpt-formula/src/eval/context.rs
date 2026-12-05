@@ -121,7 +121,13 @@ impl From<SpannedEvalError> for EvalError {
 /// consumer maps its model enum onto this at the evaluation site.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NullTreatment {
-    /// A null field propagates (comparisons are false, arithmetic yields null) — the engine default.
+    /// "Exceptions for nulls", the engine default. When the formula evaluates a null **database
+    /// field** ([`EvalContext::is_database_field`]), the formula ends at once without a value: the
+    /// result is [`Value::Null`], and no later operand, branch or assignment runs. The operand of
+    /// `IsNull({field})` or of record navigation (`Previous({field})`, …) reads the null instead. A
+    /// field that is never evaluated (an untaken branch, the right operand of a decided `And`/`Or`)
+    /// has no effect. Other nulls (an unset parameter, a formula result, a context-free value)
+    /// propagate: comparisons are false, arithmetic is null.
     #[default]
     Exception,
     /// A null field is replaced by its type's default value (`0` / `""` / `False` / the zero date)
@@ -145,6 +151,16 @@ pub trait EvalContext {
     fn null_default(&self, kind: RefKind, name: &str) -> Option<Value> {
         let _ = (kind, name);
         None
+    }
+
+    /// Whether `{...}` names a real database field of the report (a table column or an SQL
+    /// expression of the current record), as opposed to a context-free value. Under
+    /// [`NullTreatment::Exception`] a null database field ends the formula without a value; a null
+    /// context-free value propagates. Only consulted for a null value. The default `false` suits a
+    /// context that knows no report, such as [`MapContext`], whose values keep the propagating rules.
+    fn is_database_field(&self, kind: RefKind, name: &str) -> bool {
+        let _ = (kind, name);
+        false
     }
     /// A print-state special by lowercase name (`"pagenumber"`, `"currentdate"`, …).
     fn special(&self, name: &str) -> Option<Value> {
@@ -209,6 +225,10 @@ impl EvalContext for EmptyContext {
 
 /// A map-backed context: field values keyed by `(RefKind, lowercase name)`, specials by
 /// lowercase name. The workhorse for tests and row-driven evaluation.
+///
+/// Its values are context-free: it marks no reference as a database field, so a null value
+/// propagates under [`NullTreatment::Exception`] instead of ending the formula. A host that
+/// evaluates a report's records implements [`EvalContext::is_database_field`] itself.
 #[derive(Debug, Clone, Default)]
 pub struct MapContext {
     /// Field/reference values, keyed by `(RefKind, lowercase name)`.

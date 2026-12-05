@@ -12,7 +12,8 @@ internal static partial class PrintScripts
 {
     // Use the row-preview interpreter when Crystal types or record-level scripts affect the result.
     // The print engine supplies values that depend on a page, summary or linked subreport.
-    internal static Dictionary<ReportDefinition, HashSet<string>> Configure(ReportDefinition report, ReportLayout layout, bool savedRows)
+    internal static Dictionary<ReportDefinition, HashSet<string>> Configure(ReportDefinition report, ReportLayout layout, bool savedRows,
+        Dictionary<ReportDefinition, HashSet<string>>? linkedRecords = null)
     {
         var needsInterpreter = new Dictionary<ReportDefinition, HashSet<string>>();
         var visited = new HashSet<ReportDefinition>();
@@ -41,32 +42,38 @@ internal static partial class PrintScripts
                     field.DateOnly = script.ResultType == "Date";
                 }
             }
-            bool NeedsRecordInterpreter(FormulaEngine.Check check, bool convertNulls = false, bool currencyResult = false)
-            {
-                if (PrintVariables.UsesRecord(check) || definition == report && PrintVariables.UsesPage(check)) return false;
-                if (PrintVariables.UsesSelectionText(check) && definition != report && check.References.Any(r => r.Name.StartsWith('?'))) return false;
-                if (PrintVariables.UsesSelectionText(check) || check.Identifiers.Any(t => t is "for" or "while" or "do" or "select") || check.Calls.Any(scope.Functions.ContainsKey)) return true;
-                bool currency = currencyResult || check.Calls.Contains("ccur") || check.Identifiers.Any(t => t is "currency" or "currencyvar") ||
-                    check.References.Any(r => r.Name.StartsWith('@') ? scope.Formulas.GetValueOrDefault(r.Name[1..])?.ResultKind == 2
-                        : scope.Inputs?.Nulls?.Fields.GetValueOrDefault(r.Name.ToLowerInvariant()) == 2);
-                // Linked parameters, summaries and page state acquire their values later.
-                return check.Variables.Count == 0 &&
-                    (currency || check.NumericPicture || check.ArrayOperation || convertNulls || check.Calls.Any(PrintParameters.IsBoundFunction) || check.Calls.Any(t => t is "date" or "time" or "datetime" or "cdate" or "ctime" or "cdatetime" or "datevalue" or "timevalue" or "datetimevalue")) &&
-                    !check.Identifiers.Any(t => t is "whileprintingrecords" or "pagenumber" or "totalpagecount" or "pagenofm") &&
-                    !check.References.Any(r => r.Summary != null || r.Name.StartsWith('#') || definition != report && r.Name.StartsWith('?'));
-            }
             string selection = definition.RecordSelectionFormula ?? "";
             bool ConvertsNulls(FormulaField field) => !definition.ConvertDatabaseNulls && scope.Formulas[field.Name].DefaultValuesForNulls;
-            if (scope.Functions.Count != 0 || fields.Any(f => ConvertsNulls(f) || f.ResultType == "Currency" ||
-                f.Syntax == FormulaSyntax.Basic && f.FormulaText.Contains('(')) ||
-                fields.Select(f => f.FormulaText).Append(selection).Any(text => InterpreterToken().Matches(text).Any(m => m.Groups[1].Success)))
+            bool checkScripts = scope.Functions.Count != 0 || fields.Any(f => ConvertsNulls(f) || f.ResultType == "Currency") ||
+                fields.Select(f => f.FormulaText).Append(selection).Any(text => InterpreterToken().Matches(text).Any(m => m.Groups[1].Success));
+            bool NeedsPrintContext(FormulaEngine.Check check) => check.Variables.Count != 0 || PrintVariables.UsesRecord(check) ||
+                PrintVariables.UsesPage(check) || check.Identifiers.Any(t => t is "whileprintingrecords" or "whilereadingrecords" or "beforereadingrecords") ||
+                check.References.Any(r => r.After || r.Summary != null || r.Name.StartsWith('#'));
+            bool NeedsChildParameter(FormulaEngine.Check check) => definition != report && check.References.Any(r => r.Name.StartsWith('?'));
+
+            bool NeedsRecordInterpreter(FormulaEngine.Check check, bool convertNulls = false, bool currencyResult = false)
+            {
+                // A direct Basic subscript alone enables only its own calculations.
+                if (!checkScripts) return check.ArrayOperation;
+                if (PrintVariables.UsesSelectionText(check) || check.Identifiers.Any(t => t is "for" or "while" or "do" or "select") || check.Calls.Any(scope.Functions.ContainsKey)) return true;
+                return currencyResult || check.Calls.Contains("ccur") || check.Identifiers.Any(t => t is "currency" or "currencyvar") ||
+                    check.References.Any(r => r.Name.StartsWith('@') ? scope.Formulas.GetValueOrDefault(r.Name[1..])?.ResultKind == 2
+                        : scope.Inputs?.Nulls?.Fields.GetValueOrDefault(r.Name.ToLowerInvariant()) == 2) ||
+                    check.NumericPicture || check.ArrayOperation || convertNulls || check.Calls.Any(PrintParameters.IsBoundFunction) ||
+                    check.Calls.Any(t => t is "date" or "time" or "datetime" or "cdate" or "ctime" or "cdatetime" or "datevalue" or "timevalue" or "datetimevalue");
+            }
+            if (checkScripts || fields.Any(f => f.Syntax == FormulaSyntax.Basic && BasicSubscript().Matches(f.FormulaText).Any(m => m.Groups[1].Success)))
             {
                 var checks = FormulaEngine.CheckFormulas(fields.Select(f => scope.Formulas[f.Name]).ToArray(), functions: scope.Functions);
                 var callers = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
                 var interpret = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var printOnly = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var childParameters = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 for (int i = 0; i < fields.Length; i++)
                 {
-                    if (checks[i].Variables.Count == 0 && NeedsRecordInterpreter(checks[i], ConvertsNulls(fields[i]), fields[i].ResultType == "Currency"))
+                    if (NeedsChildParameter(checks[i])) childParameters.Add(fields[i].Name);
+                    if (NeedsPrintContext(checks[i])) printOnly.Add(fields[i].Name);
+                    else if (NeedsRecordInterpreter(checks[i], ConvertsNulls(fields[i]), fields[i].ResultType == "Currency"))
                         interpret.Add(fields[i].Name);
                     foreach (var reference in checks[i].References.Where(r => r.Name.StartsWith('@')))
                     {
@@ -74,15 +81,29 @@ internal static partial class PrintScripts
                         names.Add(fields[i].Name);
                     }
                 }
-                var queue = new Queue<string>(interpret);
-                while (queue.TryDequeue(out var name))
-                    if (callers.TryGetValue(name, out var names))
-                        foreach (string caller in names)
-                            if (interpret.Add(caller)) queue.Enqueue(caller);
+                // A caller needs every callee's context. Linked parameters are bound for each child invocation.
+                IncludeCallers(interpret);
+                IncludeCallers(printOnly);
+                interpret.ExceptWith(printOnly);
+                IncludeCallers(childParameters);
+                var bound = interpret.Where(childParameters.Contains).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                if (bound.Count > 0) linkedRecords?.Add(definition, bound);
+                interpret.ExceptWith(childParameters);
+
+                void IncludeCallers(HashSet<string> names)
+                {
+                    var pending = new Queue<string>(names);
+                    while (pending.TryDequeue(out var name))
+                        if (callers.TryGetValue(name, out var references))
+                            foreach (string caller in references)
+                                if (names.Add(caller)) pending.Enqueue(caller);
+                }
                 if (selection.Length != 0)
                 {
                     var filter = FormulaEngine.CheckFormulas([new(selection)], functions: scope.Functions)[0];
-                    if (NeedsRecordInterpreter(filter))
+                    var references = filter.References.Where(r => r.Name.StartsWith('@')).Select(r => r.Name[1..]).ToArray();
+                    if (!NeedsPrintContext(filter) && !NeedsChildParameter(filter) && !references.Any(n => printOnly.Contains(n) || childParameters.Contains(n)) &&
+                        (NeedsRecordInterpreter(filter) || references.Any(interpret.Contains)))
                     {
                         string name = "RptStudioRecordSelection";
                         while (definition.Fields.Any(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase))) name += "_";
@@ -103,6 +124,12 @@ internal static partial class PrintScripts
     [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|(\[|\b(?:dim|redim|array|for|while|do|select|recordselection|groupselection|currencyvar|currency|(?:(?:has|includes)(?:lower|upper)bound|ccur|totext|cstr|c?date(?:time)?|c?time|date(?:time)?value|timevalue)(?=\s*\())\b)""",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex InterpreterToken();
+
+    // Dim'd array/string names are already caught by InterpreterToken. A field, literal or returned
+    // value can also be subscripted directly in Basic. Ordinary function arguments do not trigger it.
+    [GeneratedRegex("""'[^\r\n]*|\bRem\b[^\r\n]*|(?:\{[^}]*\}|"(?:""|[^"])*"|\))(\s*\()?""",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex BasicSubscript();
 
     internal static void FoldConstants(ReportDefinition report, ReportLayout layout, HashSet<string> names, DateOnly date,
         IReadOnlyDictionary<string, object?> parameters, bool selectionOnly = false)

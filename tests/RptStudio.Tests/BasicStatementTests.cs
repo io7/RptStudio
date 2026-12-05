@@ -137,6 +137,52 @@ public sealed class BasicStatementTests
     }
 
     [Theory]
+    [InlineData("Not ({customer.name}[1] = \"E\")", "MarkBeta")]
+    [InlineData("Not (If {customer.name}[1] = \"E\" Then True Else False)", "MarkBeta")]
+    [InlineData("IsNull({customer.name}) Or Not ({customer.name}[1] = \"E\")", "MarkBeta,MarkMissing")]
+    [InlineData("Not (\"ABCDE\"[1 to Len({customer.tier})] = \"ZZ\")", "MarkBeta,MarkEagle,MarkMissing")]
+    [InlineData("\"ABCDE\"[Len({customer.tier}) to 4] = \"ABCD\"", "")]
+    public async Task ASubscriptFilterHandlesDatabaseNullsInExpressionOrder(string condition, string included)
+    {
+        var source = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
+        var doc = ReportDocument.Open(source.InsertGroup(new("", "customer.tier", "Ascending")));
+        var field = doc.Layout.Scripts.Single(s => s.Name == "BasicHello");
+        doc = ReportDocument.Open(doc.SetScript(new("", field.Name, "Crystal", "String", "\"Mark\" & {customer.account_code}") { Ordinal = field.Ordinal }));
+        var selection = doc.Layout.Scripts.Single(s => s.Kind == "Record selection");
+        var bytes = doc.SetScript(new("", selection.Name, "Crystal", "Boolean", condition) { Ordinal = selection.Ordinal, Kind = selection.Kind });
+        var result = await PrintedReport.RenderAsync(bytes, SubscriptRows());
+        Assert.Empty(result.Warnings);
+        var text = PrintedReport.ReadPage(result.Pdf, 1).Text;
+        var names = System.Text.RegularExpressions.Regex.Matches(text, @"Mark\w+").Select(m => m.Value).Order(StringComparer.Ordinal);
+        Assert.Equal(included, string.Join(",", names));
+    }
+
+    [Theory]
+    [InlineData("Crystal", """CStr(Not ({customer.name}[1] = "E"))""", "MarkMissing", "MarkBetaTrue")]
+    [InlineData("Basic", """CStr(Not ({customer.name}(1) = "E"))""", "MarkMissing", "MarkBetaTrue")]
+    [InlineData("Crystal", "\"ABCDE\"[1 to Len({customer.tier})]", "MarkBound", "MarkBetaABC")]
+    [InlineData("Basic", "\"ABCDE\"(1 To Len({customer.tier}))", "MarkBound", "MarkBetaABC")]
+    public async Task APrintedFormulaWithANullSubscriptOperandProducesNoCaption(string syntax, string expression, string absent, string present)
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
+        var field = doc.Layout.Scripts.Single(s => s.Name == "BasicHello");
+        string source = (syntax == "Basic" ? "Formula = " : "") + "\"Mark\" & {customer.account_code} & " + expression;
+        var bytes = doc.SetScript(new("", field.Name, syntax, "String", source) { Ordinal = field.Ordinal });
+        var result = await PrintedReport.RenderAsync(bytes, SubscriptRows());
+        Assert.Empty(result.Warnings);
+        string text = PrintedReport.ReadPage(result.Pdf, 1).Text;
+        Assert.Contains(present, text);
+        Assert.DoesNotContain(absent, text);
+    }
+
+    private static JsonElement SubscriptRows() => JsonSerializer.SerializeToElement(new[] {
+        new { name = (string?)"Eagle", account_code = "Eagle", tier = (string?)"TT", credit_limit = 1 },
+        new { name = (string?)"Beta", account_code = "Beta", tier = (string?)"TTT", credit_limit = 1 },
+        new { name = (string?)null, account_code = "Missing", tier = (string?)"TT", credit_limit = 1 },
+        new { name = (string?)"East", account_code = "Bound", tier = (string?)null, credit_limit = 1 }
+    });
+
+    [Theory]
     [InlineData("Basic", "Formula=\"Token\" & {customer.name}(-1)", "Tokene")]
     [InlineData("Crystal", """Local StringVar Array p := Split({customer.name}, " "); "Token" & p[1][1 to 2]""", "TokenEx")]
     [InlineData("Basic", "Dim a() As String\na=Array(\"A\",\"B\",\"C\")\nFormula=\"Token\" & Join(a(-1 To -2),\"\")", "TokenBC")]

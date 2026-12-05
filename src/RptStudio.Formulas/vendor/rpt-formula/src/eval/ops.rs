@@ -4,8 +4,43 @@
 //! already-evaluated [`Value`]s.
 
 use crate::ast::{Node, Resize, VarKind};
-use crate::eval::{Date, EvalError, Time, Value};
-use crate::token::op;
+use crate::eval::{Date, EvalContext, EvalError, NullTreatment, Time, Value};
+use crate::token::{op, RefKind};
+
+/// Resolve a `{...}` reference for either evaluator. `Ok(None)` means that the formula ends here
+/// without a value: the reference is a null database field under [`NullTreatment::Exception`].
+/// `probe` marks the operand of `IsNull({field})` or of record navigation (`Previous({field})`, …),
+/// which reads the null instead. Under
+/// [`NullTreatment::DefaultValue`] a null takes the context's typed default, and stays null when the
+/// context has none.
+pub(super) fn load_reference(
+    ctx: &dyn EvalContext,
+    kind: RefKind,
+    name: &str,
+    nulls: NullTreatment,
+    probe: bool,
+) -> Result<Option<Value>, EvalError> {
+    let v = ctx
+        .resolve(kind, name)
+        .ok_or_else(|| EvalError::UnknownName(format!("{{{name}}}")))?;
+    if !v.is_null() {
+        return Ok(Some(v));
+    }
+    Ok(match nulls {
+        NullTreatment::DefaultValue => Some(ctx.null_default(kind, name).unwrap_or(v)),
+        NullTreatment::Exception if !probe && ctx.is_database_field(kind, name) => None,
+        NullTreatment::Exception => Some(v),
+    })
+}
+
+/// Whether the left operand alone decides `And`/`Or` (`False And …`, `True Or …`). SAP evaluates
+/// both operators left to right and stops there, so neither evaluator runs the right operand.
+pub(super) fn short_circuits(code: u8, left: &Value) -> bool {
+    matches!(
+        (code, left),
+        (op::AND, Value::Bool(false)) | (op::OR, Value::Bool(true))
+    )
+}
 
 /// Apply a unary operator to an already-evaluated value. Shared by the tree-walker
 /// (`Evaluator::eval_unary`) and the bytecode VM so both have identical semantics.
@@ -51,8 +86,8 @@ pub(super) fn apply_unary(code: u8, v: Value) -> Result<Value, EvalError> {
     }
 }
 
-/// Apply a binary operator to two already-evaluated values (both operands are eager — even `And`/
-/// `Or`, matching the engine). Shared by the tree-walker and the bytecode VM.
+/// Apply a binary operator to two already-evaluated values. `And`/`Or` reach it only when the left
+/// operand did not decide them ([`short_circuits`]). Shared by the tree-walker and the bytecode VM.
 pub(super) fn apply_binary(code: u8, l: Value, r: Value) -> Result<Value, EvalError> {
     // Ranges are built even from null bounds; everything else propagates Null.
     if !op::is_range(code) && (l.is_null() || r.is_null()) {
@@ -365,7 +400,16 @@ pub(super) fn exit_outside_loop() -> EvalError {
     EvalError::BadArg("`Exit` outside a loop".into())
 }
 
-/// The default value of a freshly declared variable.
+/// A Crystal array has no elements until assigned or sized.
+pub(super) fn declaration_default(kind: VarKind, array: bool) -> Value {
+    if array {
+        Value::Array(Vec::new())
+    } else {
+        var_default(kind)
+    }
+}
+
+/// The default value of a scalar or a newly allocated array element.
 pub(super) fn var_default(kind: VarKind) -> Value {
     match kind {
         VarKind::Number => Value::Number(0.0),

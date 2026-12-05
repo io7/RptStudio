@@ -39,7 +39,9 @@ internal sealed class PrintVariables
         _ => null
     };
 
-    private static bool BeforeRecords(Formula f) => f.Condition == null && f.Check.Identifiers.Contains("beforereadingrecords");
+    // On an empty report no record exists to carry the value of an implicit constant to its heading.
+    private static bool BeforeRecords(Formula f) => f.Condition == null && (f.Check.Identifiers.Contains("beforereadingrecords") ||
+        ReadTimeFormulas.ConstantGlobalArray(f.Check));
     private static IEnumerable<VariableKey> Variables(Formula formula, bool assignedOnly = false) => formula.Check.Variables
         .Where(v => !assignedOnly || v.Assigned).Select(v => new VariableKey(v.Scope == 0 ? null : formula.Scope.Stem, v.Name.ToUpperInvariant()));
 

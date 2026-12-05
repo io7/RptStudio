@@ -80,13 +80,18 @@ internal static class PrintRecordFormulas
             var formula = report.Fields.OfType<FormulaField>().FirstOrDefault(f => f.Name.TrimStart('@').Equals(field[1..], StringComparison.OrdinalIgnoreCase));
             columns.Add(field, AddColumn(formula?.ResultType ?? "String", DBNull.Value));
         }
+        var selectionInputs = SelectionInputs(layout, selectionField);
         foreach (var (table, names) in sourceColumns)
         {
             // Pair results with the row that supplied the inputs, including sparse overrides.
             JsonElement Inputs(DataRow row)
             {
                 var supplied = originals.TryGetValue(row, out var sparse) ? sparse.EnumerateObject().Select(f => f.Name) : names;
-                var values = supplied.ToDictionary(name => name, name => row.IsNull(name) ? null : row[name]);
+                var values = supplied.ToDictionary(name => name, name => row.IsNull(name) ? null : row[name], StringComparer.OrdinalIgnoreCase);
+                // A missing declared database field is SQL NULL. An omitted @formula override must
+                // still be evaluated, and qualified and unique short column names denote the same input.
+                foreach (var (field, alias) in selectionInputs)
+                    if (!values.ContainsKey(field)) values.Add(field, alias == null ? null : values.GetValueOrDefault(alias));
                 foreach (var parameter in parameters) values.TryAdd("?" + parameter.Key.TrimStart('?'), parameter.Value);
                 return JsonSerializer.SerializeToElement(values);
             }
@@ -151,5 +156,31 @@ internal static class PrintRecordFormulas
             report.Fields.Add(new DatabaseField { Name = name, ColumnName = name, DataType = type });
             return name;
         }
+    }
+
+    private static (string Field, string? Alias)[] SelectionInputs(ReportLayout layout, string? selection)
+    {
+        if (selection == null || layout.Inputs?.Nulls?.Fields is not { } schema) return [];
+        var checkedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var fields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var pending = new List<string> { selection[1..] };
+        while (pending.Count > 0)
+        {
+            var formulas = pending.Where(checkedNames.Add).Where(layout.Formulas.ContainsKey).Select(n => layout.Formulas[n]).ToArray();
+            if (formulas.Length == 0) break;
+            pending.Clear();
+            foreach (var check in FormulaEngine.CheckFormulas(formulas, functions: layout.Functions))
+                foreach (var reference in check.References)
+                    if (reference.Name.StartsWith('@')) pending.Add(reference.Name[1..]);
+                    else if (schema.ContainsKey(reference.Name.ToLowerInvariant())) fields.Add(reference.Name);
+        }
+        var aliases = schema.Keys.Where(n => n.Contains('.')).ToLookup(n => n[(n.LastIndexOf('.') + 1)..], StringComparer.OrdinalIgnoreCase);
+        return fields.Select(field =>
+        {
+            int dot = field.LastIndexOf('.');
+            string shortName = field[(dot + 1)..];
+            string? alias = aliases[shortName].Take(2).ToArray() is [var qualified] ? (dot >= 0 ? shortName : qualified) : null;
+            return (field, alias);
+        }).ToArray();
     }
 }

@@ -514,7 +514,7 @@ fn crystal_arrays_use_the_same_subscript_rules() {
     // A declaration alone and a read from an assigned Crystal array take distinct paths.
     assert_eq!(
         run("Local NumberVar Array x;\nx", Syntax::Crystal),
-        Ok(Value::Number(0.0))
+        Ok(Value::Array(Vec::new()))
     );
     assert_eq!(
         run("Local NumberVar Array x := [1, 2];\nx[3]", Syntax::Crystal),
@@ -524,6 +524,30 @@ fn crystal_arrays_use_the_same_subscript_rules() {
         run("Local NumberVar Array x := [1, 2];\nx[2]", Syntax::Crystal),
         Ok(Value::Number(2.0))
     );
+}
+
+#[test]
+fn initially_empty_crystal_arrays_keep_their_contents_when_redeclared() {
+    for (source, expected) in [
+        ("Local NumberVar Array a; UBound(a)", Ok(Value::Number(0.0))),
+        (
+            "Shared StringVar Array a; a[1]",
+            Err(EvalError::Formula(SUBSCRIPT_ERROR.into())),
+        ),
+        (
+            r#"StringVar Array a; a := [Join(a, "") & "A"]; StringVar Array a; Join(a, "")"#,
+            Ok(Value::Str("A".into())),
+        ),
+    ] {
+        let (ast, diagnostics) = parse(source, Syntax::Crystal);
+        assert!(diagnostics.is_empty(), "{source}: {diagnostics:?}");
+        assert_eq!(eval(&ast, &EmptyContext), expected, "{source}");
+        assert_eq!(
+            crate::eval::Evaluator::new(&EmptyContext).eval(&ast),
+            expected,
+            "{source}"
+        );
+    }
 }
 
 #[test]
