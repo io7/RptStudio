@@ -21,8 +21,10 @@ internal sealed class PrintFormulaPlacements : IDisposable
         // A page-header print formula needs to know if the next page starts in the same detail.
         // Carry the native Keep Object Together setting to the measurable growing fields.
         // A header field that only names an unplaced writer, as bare {@HiddenUpdate} does, is such a formula too.
-        if (report.Groups.Count == 0 && positions.Any(p => report.Sections[p.Section].Type == SectionType.PageHeader &&
-                layout.Formulas.TryGetValue(p.Field.FieldName[1..], out var script) && PrintVariables.MayUsePrintState(report, layout, script.Text)))
+        if (positions.Any(p => report.Sections[p.Section].Type == SectionType.PageHeader &&
+                layout.Formulas.TryGetValue(p.Field.FieldName[1..], out var script) && PrintVariables.MayUsePrintState(report, layout, script.Text)) ||
+            layout.Sections.Where(s => s.FileIndex >= 0 && s.FileIndex < report.Sections.Count && report.Sections[s.FileIndex].Type == SectionType.PageHeader)
+                .SelectMany(s => s.Objects).Any(o => o.StoredSuppression is { } rule && PrintVariables.MayUsePrintState(report, layout, rule.Text)))
         {
             foreach (var band in layout.Sections.Where(s => s.FileIndex >= 0 && s.FileIndex < report.Sections.Count &&
                          report.Sections[s.FileIndex].Type == SectionType.Details))

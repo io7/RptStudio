@@ -140,19 +140,20 @@ internal sealed class PrintVariables
 
     // The field's own check with the variables and identifiers of the named formulas it calls, as print preview
     // runs them inside the field. A call that print preview cannot run leaves the own check and the field's former route.
-    internal static FormulaEngine.Check WithCalledFormulas(ReportDefinition report, ReportLayout layout, FormulaEngine.Check own)
+    internal static FormulaEngine.Check WithCalledFormulas(ReportDefinition report, ReportLayout layout, FormulaEngine.Check own, ReadTimeFormulas? reading)
     {
         var placed = PlacedSources(report);
-        bool Callable(string name) => layout.Formulas.TryGetValue(name, out var f) && (!placed.Contains("@" + name) || ExplicitPrintFormula(f));
+        bool ReadColumn(string name) => reading?.Columns.ContainsKey("@" + name) == true;
+        bool Callable(string name) => !ReadColumn(name) && layout.Formulas.TryGetValue(name, out var f) && (!placed.Contains("@" + name) || ExplicitPrintFormula(f));
         var closure = new List<FormulaEngine.Check>();
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var names = Plain(own).Where(Callable).ToArray();
         while ((names = names.Where(visited.Add).ToArray()).Length > 0)
         {
             var checks = FormulaEngine.CheckFormulas(names.Select(name => layout.Formulas[name]).ToArray(), functions: layout.Functions);
-            if (checks.Any(check => UnsupportedCall(check) != null || Plain(check).Any(name => !Callable(name)))) return own;
+            if (checks.Any(check => UnsupportedCall(check) != null || Plain(check).Any(name => !ReadColumn(name) && !Callable(name)))) return own;
             closure.AddRange(checks);
-            names = checks.SelectMany(Plain).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            names = checks.SelectMany(Plain).Where(Callable).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         }
         return closure.Count == 0 ? own : own with
         {
@@ -508,8 +509,8 @@ internal sealed class PrintVariables
         var repeatedNames = repeatedCells.Values.Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var calledNames = formulas.SelectMany(f => f.Helpers).Select(h => h.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var definition = formulas.First().Scope.Definition;
-        var detailCalls = definition.Sections.Select((band, index) => (band, index))
-            .Where(s => s.band.Type == SectionType.Details && s.band.Objects.OfType<FieldObject>()
+        var calledBands = definition.Sections.Select((band, index) => (band, index))
+            .Where(s => s.band.Type is (SectionType.Details or SectionType.PageHeader or SectionType.GroupHeader or SectionType.GroupFooter) && s.band.Objects.OfType<FieldObject>()
                 .Any(field => field.FieldName.StartsWith('@') && calledNames.Contains(field.FieldName[1..])))
             .Select(s => s.index).ToHashSet();
         var sizingReaders = formulas.Where(f => Sizing(f) && !pageDependent.Contains(f) &&
@@ -590,10 +591,10 @@ internal sealed class PrintVariables
                     if (InTableHeader(cell) && WaitsForFirstRecord(sources)) headerReaders.Add(cell);
         }
 
-        static bool WaitsForFirstRecord(List<Formula> sources) => sources.Any(f => f.Check.Variables.Count > 0) &&
+        bool WaitsForFirstRecord(List<Formula> sources) => sources.Any(f => f.Check.Variables.Count > 0) &&
             sources.All(f => f.Tab == null && (f.Condition == null || f.Condition.Property == "Suppress" && WritesThroughCalls(f)) &&
                 f.Check.Error == null && f.Dependencies.Length == 0 && !UsesRecord(f.Check) && !NeedsBoundSelection(f) &&
-                !f.Check.References.Any(r => r.Name.StartsWith('@') || r.Summary != null));
+                !f.Check.References.Any(r => r.Summary != null || r.Name.StartsWith('@') && reading?.GetValueOrDefault(f.Scope.Layout)?.Columns.ContainsKey(r.Name) != true));
 
         if (headerReaders.Count > 0 && detailRows != null)
             foreach (var box in detailRows.Descendants(ns + "Textbox"))
@@ -686,8 +687,9 @@ internal sealed class PrintVariables
             int id = placements.Count;
             // A called formula runs once in each section and record of each linked instance. Without the instance,
             // a later instance's record finds the call of the first instance's record with the same number.
+            bool calledField = first.Condition == null && first.Tab == null && calledNames.Contains(first.Name);
             bool childInstance = first.Scope.Stem != "Report" && (duplicate != null || readingScopes.ContainsKey(scope) || orderedScope || early.Length > 0 ||
-                calls.Count > 0 || ordered.Any(f => f.Check.Variables.Any(v => v.Scope == 1)));
+                calls.Count > 0 || calledField || ordered.Any(f => f.Check.Variables.Any(v => v.Scope == 1)));
             bool repeatedValue = repeatedCells.TryGetValue((string?)cell.Attribute("Name") ?? "", out var repeatedField) &&
                 first.Condition == null && first.Tab == null && repeatedField.Name.Equals(first.Name, StringComparison.OrdinalIgnoreCase);
             int band = repeatedValue ? repeatedField!.Section : PlacedSection(first);
@@ -696,13 +698,13 @@ internal sealed class PrintVariables
             var after = ordered.SelectMany(f => f.Dependencies.Where(name => f.Condition == null || first.Condition != null ||
                 !name.Equals(first.Name, StringComparison.OrdinalIgnoreCase))).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             bool needsRecord = ids.Any(i => scripts[i].NeedsRecord);
-            // A detail field can move left of or above another field without changing the order in which
+            // A placed field can move left of or above another field without changing the order in which
             // SAP evaluates a called formula. The native placement survives font metrics and page rendering.
-            int nativeOrder = detailCalls.Contains(band)
+            int nativeOrder = calledBands.Contains(band)
                 ? repeatedField?.Order ?? definition.Sections[band].Objects.FindIndex(o => first.Condition is { } rule
                     ? ReferenceEquals(rule.Object, o) : string.Equals(ValueSource(o), "@" + first.Name, StringComparison.OrdinalIgnoreCase))
                 : -1;
-            bool hasRowNumber = orderedScope || needsRecord || sectionRow >= 0 || headerReaders.Contains(cell) || calls.Count > 0 || nativeOrder >= 0;
+            bool hasRowNumber = orderedScope || needsRecord || sectionRow >= 0 || headerReaders.Contains(cell) || calls.Count > 0 || calledField || nativeOrder >= 0;
             placements.Add(new(ids.ToArray(), inputs, childInstance, orderedScope, needsRecord, section, after)
             {
                 Band = band,
@@ -710,7 +712,7 @@ internal sealed class PrintVariables
                 CallsByScript = calls,
                 // Only a detail record shows the header's later run. A report-header field also reads row 1, before it.
                 LateDisplay = sectionRow >= 0 && definition.Sections.ElementAtOrDefault(band)?.Type == SectionType.Details &&
-                    first.Helpers.Length > 0 && !repeatedValue && !headerReaders.Contains(cell) &&
+                    first.Helpers.Length > 0 && !headerReaders.Contains(cell) &&
                     ordered.All(f => f.Helpers.Length > 0 ? WritesThroughCalls(f) : Pure(f)),
                 AfterDetailValues = ordered.All(sizingReaders.Contains),
                 DuplicateRule = duplicate,
@@ -768,16 +770,25 @@ internal sealed class PrintVariables
         // that prints shows it: a field hidden on this record leaves the others, and the band rectangle shows a section
         // whose fields are all hidden. Tag only items without a tooltip. No item is added or resized.
         if (headerReaders.Count > 0 && sectionRows.Length > 1)
+        {
+            var emptyItems = doc.Descendants().Where(item => ((string?)item.Attribute("Name"))?.EndsWith("_NoRows", StringComparison.Ordinal) == true)
+                .ToLookup(item => (string)item.Attribute("Name")!, StringComparer.Ordinal);
             for (int i = 0; i < sectionRows.Length; i++)
             {
                 var row = sectionRows[i];
                 string tag = $"=\"{prefix}band|{i.ToString(CultureInfo.InvariantCulture)}|\" & CStr(RowNumber(Nothing)) & \"|\"";
                 foreach (var item in row.Descendants().Where(e => e.Name == ns + "Textbox" || e.Name == ns + "Rectangle" ||
                              e.Name == ns + "Line" || e.Name == ns + "Image").ToArray())
-                    if (item.Element(ns + "ToolTip") == null && item.Ancestors(ns + "TableRow").First() == row &&
-                        ((string?)item.Attribute("Name"))?.EndsWith("_NoRows", StringComparison.Ordinal) != true)
-                        item.Add(new XElement(ns + "ToolTip", tag));
+                {
+                    if (item.Ancestors(ns + "TableRow").First() != row || (string?)item.Attribute("Name") is not { } name) continue;
+                    if (item.Element(ns + "ToolTip") == null) item.Add(new XElement(ns + "ToolTip", tag));
+                    // On an empty dataset the converter prints its copied group and detail rows once.
+                    foreach (var empty in emptyItems[name + "_NoRows"])
+                        if (empty.Element(ns + "ToolTip") == null)
+                            empty.Add(new XElement(ns + "ToolTip", prefix + "band|" + i.ToString(CultureInfo.InvariantCulture) + "|1|"));
+                }
             }
+        }
 
         bool ApplyGrowingFormat(Formula formula, XElement box)
         {
@@ -1008,7 +1019,7 @@ internal sealed class PrintVariables
                     var callPosition = (script.Scope, printed.Instance, key.Name, site.Band, printed.Page, printed.Row);
                     bool placedCallee = script.Property == null && helperScripts.ContainsKey((script.Scope, key.Name));
                     if (script.BeforeRecords) { result[i] = lastValues[key]; continue; }
-                    if (site.RepeatedValue && script.Property == null && repeatedValues.TryGetValue(position, out int repeated))
+                    if (site.RepeatedValue && script.Property == null && !redisplaying && repeatedValues.TryGetValue(position, out int repeated))
                     {
                         result[i] = repeated;
                         continue;

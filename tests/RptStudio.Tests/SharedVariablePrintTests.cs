@@ -1298,21 +1298,23 @@ public sealed class SharedVariablePrintTests
         Assert.Equal("Write1 Read1 Write2 Read2 Write3 Read3".Split(' '), Regex.Matches(text, @"(?:Write|Read)\d+").Select(m => m.Value));
     }
 
-    // Review blocker 1: a subreport field that calls an unplaced Shared writer runs it in each section and record of
-    // every linked instance. The later instances print their first record on the same page as the first instance.
-    [Fact]
-    public async Task ASubreportCallToAnUnplacedWriterRunsInEveryLinkedInstance()
+    [Theory]
+    [InlineData(null, "10 20 30 40 50", "50")]
+    [InlineData("Details", "10 10 20 20 30 30 40 40 50 50", "50")]
+    [InlineData("Report header", "10 20 30 40 50 60 70 80", "80")]
+    public async Task ASubreportWriterRunsOncePerSectionAndRecordOfEachLinkedInstance(string? placement, string values, string final)
     {
         var bytes = ReportDocument.Open(Report()).SetScript(new("/1", "SubBump", "Crystal", "String",
             "WhilePrintingRecords; Shared NumberVar n; n := n + 10; \"[Sub\" & ToText(n,0) & \"]\""));
         bytes = Change(bytes, "/1", "SharedAccumulate", "Crystal", "String", "WhilePrintingRecords; {@SubBump}");
         bytes = Change(bytes, "", "SharedRead", "Crystal", "String", "WhilePrintingRecords; Shared NumberVar n; \"[Main\" & ToText(n,0) & \"]\"");
+        if (placement != null) bytes = DuplicateField(bytes, "SubBump", "/1", placement, 4400, 10);
         var input = Data();
         var parents = input["rows"]!.AsArray();
         parents.Insert(1, parents[0]!.DeepClone());
         var text = await Print(bytes, input);
-        Assert.Equal(["10", "20", "30", "40", "50"], Bracketed(text, "Sub"));
-        Assert.Equal("50", Bracketed(text, "Main")[^1]);
+        Assert.Equal(values.Split(' '), Bracketed(text, "Sub"));
+        Assert.Equal(final, Bracketed(text, "Main")[^1]);
     }
 
     // Review blocker 2: a caller that print preview cannot run still takes the variables of every formula it calls.
@@ -1379,18 +1381,89 @@ public sealed class SharedVariablePrintTests
         Assert.Equal("Head0 Up10 Write11 Read11 Write12 Read12 Write13 Read13".Split(' '), await PrintedTokens(bytes, 3));
     }
 
-    [Fact]
-    public async Task AnOpeningGroupHeaderKeepsTheValueBeforeTheFirstDetail()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(4)]
+    public async Task AnOpeningGroupHeaderKeepsTheValueBeforeTheFirstDetail(int rows)
     {
         var bytes = HeaderField(CounterFields(false), "OpeningValue", "Crystal",
             "WhilePrintingRecords; Shared NumberVar n; \"[Head\" & ToText(n,0) & \"]\"", 4000);
         var grouped = ReportDocument.Open(bytes).InsertGroup(new("", "customer.tier", "Ascending"));
-        var result = await PrintedReport.RenderAsync(grouped, PageRows(4));
+        var result = await PrintedReport.RenderAsync(grouped, PageRows(rows));
         Assert.Empty(result.Warnings);
         using var pdf = PdfDocument.Open(result.Pdf);
         var text = ContentOrderTextExtractor.GetText(pdf.GetPage(1));
         Assert.Equal(["0"], Bracketed(text, "Head"));
         Assert.Contains("Write1", text);
+    }
+
+    [Fact]
+    public async Task EmptyDetailsStillEndTheFirstSectionBeforeTheNextSectionsWriter()
+    {
+        var report = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "HeaderDetailSections.rpt"));
+        var print = await PrintedReport.RenderAsync(report, PageRows(0));
+        Assert.Empty(print.Warnings);
+        string text = PrintedReport.ReadPage(print.Pdf, 1).Text;
+        Assert.Equal(["Head0", "Write1", "Read1"], Regex.Matches(text, @"(?:Head|Write|Read)\d+").Select(m => m.Value));
+    }
+
+    [Theory]
+    [InlineData("Group header", "100 201 302 402 503 604 704 805 906")]
+    [InlineData("Group footer", "101 202 302 403 504 604 705 806 906")]
+    public async Task ACalledWriterAlsoPlacedInAGroupRunsInEveryGroup(string band, string expected)
+    {
+        var bytes = Unplaced(CounterFields(false), "GroupBump",
+            """WhilePrintingRecords; Shared NumberVar n; n := n + 100; "[Up" & ToText(n,0) & "]" """);
+        bytes = Change(bytes, "", "BasicTierLabel", "Crystal", "String", "WhilePrintingRecords; {@GroupBump}");
+        bytes = ReportDocument.Open(bytes).InsertGroup(new("", "customer.tier", "Ascending"));
+        string section = ReportDocument.Open(bytes).Layout.Sections.Single(s => s.Name.StartsWith(band, StringComparison.Ordinal)).Name;
+        bytes = DuplicateField(bytes, "GroupBump", "", section, 2100, 10);
+        var rows = "AABBCC".Select((tier, i) => new { name = $"Row{i + 1:000}", tier = tier.ToString() });
+        var print = await PrintedReport.RenderAsync(bytes, JsonSerializer.SerializeToElement(rows));
+        Assert.Empty(print.Warnings);
+        Assert.Equal(expected.Split(' '), Bracketed(PrintedReport.ReadPage(print.Pdf, 1).Text, "Up"));
+    }
+
+    [Fact]
+    public async Task ACallerAndItsPlacedWriterInTheSamePageHeaderShareTheRun()
+    {
+        var bytes = HeaderField(CounterFields(false), "HeadBump", "Crystal", "WhilePrintingRecords; " + HiddenUpdate, 4000);
+        bytes = HeaderField(bytes, "HeadAlias", "Crystal", "WhilePrintingRecords; {@HeadBump}", 6200);
+        Assert.Equal("Up10 Up10 Write11 Read11 Write12 Read12".Split(' '), await PrintedTokens(bytes, 2));
+    }
+
+    [Fact]
+    public async Task RepeatedCallerShowsTheLastHeaderValueOnTheFirstDetail()
+    {
+        var bytes = HiddenWriter("Crystal", HiddenUpdate);
+        bytes = Change(bytes, "", "BasicTierLabel", "Crystal", "String", "WhilePrintingRecords; {@HiddenUpdate}");
+        bytes = Change(bytes, "", "LblName", "Crystal", "String", HeadReader);
+        bytes = Change(bytes, "", "LblAccount", "Crystal", "String", "{@BasicTierLabel}");
+        bytes = DuplicateField(bytes, "BasicTierLabel", "", "Page header", 5800, 10);
+        var print = await PrintedReport.RenderAsync(bytes, PageRows(2));
+        Assert.Empty(print.Warnings);
+        var text = PrintedReport.ReadPage(print.Pdf, 1).Text;
+        Assert.Equal(["11"], Bracketed(text, "Head"));
+        Assert.Equal(["21", "21", "21", "32"], Bracketed(text, "Up"));
+    }
+
+    [Fact]
+    public async Task HeaderSuppressCanCallAWriterThatReadsTheSavedReadTimeColumn()
+    {
+        var bytes = Unplaced(CounterFields(false), "ReadAmount", "WhileReadingRecords; ToText({customer.credit_limit},0)");
+        bytes = Unplaced(bytes, "HiddenUpdate", """WhilePrintingRecords; Shared NumberVar n; n := n + ToNumber({@ReadAmount}); "[Up" & ToText(n,0) & "]" """);
+        bytes = Change(bytes, "", "LblName", "Crystal", "String", HeadReader);
+        var doc = ReportDocument.Open(bytes);
+        var item = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "HeadAccount");
+        bytes = doc.SetObjectFormat(new(new("", item.FormatIndex!.Value), [new("Suppress", "false", """WhilePrintingRecords; {@HiddenUpdate} = "[Up999]" """, "Crystal")]));
+        var print = await PrintedReport.RenderAsync(bytes, JsonSerializer.SerializeToElement(new[]
+        {
+            new { name = "One", credit_limit = 2 }, new { name = "Two", credit_limit = 3 }
+        }));
+        Assert.Empty(print.Warnings);
+        var text = PrintedReport.ReadPage(print.Pdf, 1).Text;
+        Assert.Equal(["1"], Bracketed(text, "Head"));
+        Assert.Equal(["Write1", "Write4"], Regex.Matches(text, @"Write\d+").Select(m => m.Value));
     }
 
     private static byte[] WithOpeningGroupWriter(byte[] report)
@@ -1413,6 +1486,38 @@ public sealed class SharedVariablePrintTests
         var page = PrintedReport.ReadPage(print.Pdf, 1);
         Assert.Equal(1, page.Count);
         Assert.Equal(expected.Split(' '), Regex.Matches(page.Text, @"(?:Head|Write|Read|Up)\d+").Select(m => m.Value));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AGroupedDetailCanSplitUnderAHeaderFieldOrStaticLabelCondition(bool staticLabel)
+    {
+        var bytes = WithOpeningGroupWriter(Change(CounterFields(false), "", "LblName", "Crystal", "String", staticLabel ? "\"Header\"" : HeadReader));
+        if (staticLabel)
+        {
+            var source = Unplaced(bytes, "HiddenUpdate", HiddenUpdate);
+            var doc = ReportDocument.Open(source);
+            int header = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Page header");
+            doc = ReportDocument.Open(doc.InsertControl(new("", header, "Text", "StaticHeaderRule", new(6100, 10, 1500, 180)) { Text = "Marker" }));
+            var label = doc.Layout.Sections[header].Objects.Single(o => o.Name == "StaticHeaderRule");
+            bytes = doc.SetObjectFormat(new(new("", label.FormatIndex!.Value),
+                [new("Suppress", "false", """{@HiddenUpdate} = "Never" """, "Crystal")]));
+        }
+        var grouped = ReportDocument.Open(bytes);
+        var field = grouped.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "DetName");
+        bytes = grouped.SetObjectFormat(new(new("", field.FormatIndex!.Value), [new("CanGrow", "true"), new("KeepTogether", "false")]));
+        string wrapped = string.Join("\r\n", Enumerable.Range(1, 41).Select(i => $"Cont{i:000}"));
+        var rows = Enumerable.Range(1, 121).Select(i => new { name = i == 49 ? wrapped : $"Row{i:000}", tier = i <= 56 ? "A" : i <= 113 ? "B" : "C" });
+        var print = await PrintedReport.RenderAsync(bytes, JsonSerializer.SerializeToElement(rows));
+        Assert.Empty(print.Warnings);
+        using var pdf = PdfDocument.Open(print.Pdf);
+        var pages = pdf.GetPages().Select(page => ContentOrderTextExtractor.GetText(page)).ToArray();
+        Assert.Equal(3, pages.Length);
+        Assert.Contains("Cont009", pages[0]);
+        Assert.DoesNotContain("Cont010", pages[0]);
+        Assert.Contains("Cont010", pages[1]);
+        Assert.Contains("Row080", pages[2]);
     }
 
     [Fact]
