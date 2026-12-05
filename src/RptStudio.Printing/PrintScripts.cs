@@ -45,7 +45,7 @@ internal static partial class PrintScripts
             {
                 if (PrintVariables.UsesRecord(check) || definition == report && PrintVariables.UsesPage(check)) return false;
                 if (PrintVariables.UsesSelectionText(check) && definition != report && check.References.Any(r => r.Name.StartsWith('?'))) return false;
-                if (PrintVariables.UsesSelectionText(check) || check.Identifiers.Any(t => t is "for" or "while" or "do") || check.Calls.Any(scope.Functions.ContainsKey)) return true;
+                if (PrintVariables.UsesSelectionText(check) || check.Identifiers.Any(t => t is "for" or "while" or "do" or "select") || check.Calls.Any(scope.Functions.ContainsKey)) return true;
                 bool currency = currencyResult || check.Calls.Contains("ccur") || check.Identifiers.Any(t => t is "currency" or "currencyvar") ||
                     check.References.Any(r => r.Name.StartsWith('@') ? scope.Formulas.GetValueOrDefault(r.Name[1..])?.ResultKind == 2
                         : scope.Inputs?.Nulls?.Fields.GetValueOrDefault(r.Name.ToLowerInvariant()) == 2);
@@ -98,7 +98,7 @@ internal static partial class PrintScripts
     }
 
     // Skip quoted literals, comments and field references before starting a WASM parser for print.
-    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|\b(for|while|do|recordselection|groupselection|currencyvar|currency|(?:(?:has|includes)(?:lower|upper)bound|ccur|totext|cstr|c?date(?:time)?|c?time|date(?:time)?value|timevalue)(?=\s*\())\b""",
+    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|\b(for|while|do|select|recordselection|groupselection|currencyvar|currency|(?:(?:has|includes)(?:lower|upper)bound|ccur|totext|cstr|c?date(?:time)?|c?time|date(?:time)?value|timevalue)(?=\s*\())\b""",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex InterpreterToken();
 

@@ -24,26 +24,39 @@ internal static class ModelPrinter
         try
         {
             using var fontSizes = formats == null ? null : new PrintFontSize(report.PrinterName != null);
+            using var flow = new PrintObjectFlow();
             var date = reportDate ?? DateOnly.FromDateTime(DateTime.Today);
-            var (loaded, drawings, variables, drilldowns) = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames, formats, date, layout, reading);
-            using var result = loaded;
-            using var lineLimits = formats?.HasLineLimits == true ? new PrintLineLimits(result) : null;
+            var (loaded, drawings, variables, drilldowns, reload) = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames, formats, date, layout, reading, flow);
             using var output = new MemoryStreamGen();
             IReadOnlyList<SubreportLink> links = [];
-            if (drawings is null && variables is null && drilldowns is null && fontSizes?.HasJustifiedFields != true)
-                await result.RunRender(output, OutputPresentationType.PDF);
-            else
+            for (int pass = 0; ; pass++)
             {
-                using var pages = await result.BuildPages();
-                if (fontSizes?.HasJustifiedFields == true) fontSizes.Justify(pages);
-                drawings?.ExtendOnSamePage(pages);
-                variables?.Apply(pages, date, warnings);
-                links = drilldowns?.Read(pages) ?? [];
-                await result.RunRenderPdf(output, pages);
+                using var result = pass == 0 ? loaded : await reload!();
+                using var lineLimits = formats?.HasLineLimits == true || flow.NeedsMeasurement && variables != null ? new PrintLineLimits(result) : null;
+                if (drawings is null && variables is null && drilldowns is null && fontSizes?.HasJustifiedFields != true)
+                    await result.RunRender(output, OutputPresentationType.PDF);
+                else
+                {
+                    using var pages = await result.BuildPages();
+                    flow.BindPieces(pages);
+                    if (fontSizes?.HasJustifiedFields == true) fontSizes.Justify(pages);
+                    drawings?.ExtendOnSamePage(pages);
+                    variables?.Apply(pages, date, warnings, flow, lineLimits);
+                    // Suppress If Duplicated starts over on a new page. A newly visible field can
+                    // move the next page break, so use the final page assignments to settle the layout.
+                    if (reload != null && flow.Replan())
+                    {
+                        if (pass < 7) continue;
+                        warnings.Add("Conditional object visibility did not settle after eight pagination passes.");
+                    }
+                    links = drilldowns?.Read(pages) ?? [];
+                    await result.RunRenderPdf(output, pages);
+                }
+                break;
             }
             var pdf = (MemoryStream)output.GetStream();
             if (pdf.Length > PrintedReport.MaxPdfSize) throw new InvalidDataException("The printed PDF exceeds 32 MiB. Choose fewer preview rows.");
-            return new(pdf.ToArray(), warnings) { Links = links };
+            return new(pdf.ToArray(), warnings.Distinct().ToList()) { Links = links };
         }
         finally { directory.Delete(recursive: true); }
     }
@@ -73,8 +86,8 @@ internal static class ModelPrinter
         }
     }
 
-    private static async Task<(Report, GroupDrawingPrint?, PrintVariables?, PrintDrilldowns?)> LoadAsync(ReportDefinition report, RuntimeOverrides overrides, string tempDir,
-        List<string> warnings, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats, DateOnly reportDate, ReportLayout? layout, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading)
+    private static async Task<(Report, GroupDrawingPrint?, PrintVariables?, PrintDrilldowns?, Func<Task<Report>>?)> LoadAsync(ReportDefinition report, RuntimeOverrides overrides, string tempDir,
+        List<string> warnings, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats, DateOnly reportDate, ReportLayout? layout, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading, PrintObjectFlow flow)
     {
         warnings.AddRange(RenderPrep.ApplyBakeTimeOverrides(report, overrides));
         // Interval predicates already have typed bounds. The upstream coercer handles scalars.
@@ -162,47 +175,62 @@ internal static class ModelPrinter
                 if (!warnings.Contains(warning)) warnings.Add(warning);
             }
 
-        foreach (var (name, rdl) in printSubreports ?? subreportRdls)
-            File.WriteAllText(Path.Combine(tempDir, name + ".rdl"), rdl);
-
-        var rdlp = new RDLParser(printRdl) { Folder = tempDir, SkipDatabaseSchemaValidation = true };
-        var engineReport = await rdlp.Parse();
-
+        DataTable? rows = null;
         if (rootData != null)
         {
             var sections = layout == null ? null : formats?.GroupSections.GetValueOrDefault(layout);
-            var rows = await PrintGroupSelection.PrepareRowsAsync(report, mainRdl, rootData, parms, overrides.Parameters, reportDate, layout, sections);
-            await engineReport.DataSets["DataSet1"].SetData(rows);
+            rows = await PrintGroupSelection.PrepareRowsAsync(report, mainRdl, rootData, parms, overrides.Parameters, reportDate, layout, sections);
         }
 
-        // A subreport's data. The engine raises SubreportDataRetrieval as each subreport is
-        // about to fetch its data, with the report switched to that subreport's definition, so
-        // a table set on its dataset then is what it renders from; its Description is the
-        // companion's stem, written for this. Each companion also carries a dataset no data
-        // region reads, given one row here, because the engine draws a subreport's body only
-        // when some dataset of it has a row: Crystal prints a subreport's headers and footers
-        // however few rows it has (#38). With a handler attached the engine stops caching a
-        // subreport's data between its instances, since the handler might change it.
-        if (subreportRdls.Count > 0)
+        var initial = await Load(true);
+        if (!flow.NeedsMeasurement) return (initial, drawings, variables, drilldowns, null);
+        using (initial)
+        using (var metrics = new PrintLineLimits(initial))
+        using (var pages = await initial.BuildPages())
         {
-            // The sentinel value identifies this child even when consecutive parent rows have the same link.
-            int instance = 0;
-            engineReport.SubreportDataRetrieval += (_, e) =>
-            {
-                if (e.Report.DataSets?[RdlConverter.RowSentinelDataSetName] is { } sentinel)
-                    sentinel.SetData(SentinelRow(++instance)).GetAwaiter().GetResult();
-                if (e.Report.Description is string stem && subreportData.TryGetValue(stem, out var table)
-                    && e.Report.DataSets?["DataSet1"] is { } dataSet)
-                {
-                    if (linkedSelections.TryGetValue(stem, out var selection))
-                        table = selection.RowsAsync(e.Report, instance).GetAwaiter().GetResult();
-                    dataSet.SetData(table).GetAwaiter().GetResult();
-                }
-            };
+            variables?.Apply(pages, reportDate, warnings, flow, metrics, measuring: true);
+            flow.Measure(pages, metrics);
         }
+        return (await Load(false), drawings, variables, drilldowns, () => Load(false));
 
-        await engineReport.RunGetData(parms ?? new System.Collections.Hashtable());
-        return (engineReport, drawings, variables, drilldowns);
+        async Task<Report> Load(bool measure)
+        {
+            foreach (var (name, rdl) in printSubreports ?? subreportRdls)
+                File.WriteAllText(Path.Combine(tempDir, name + ".rdl"), flow.Rewrite(name, rdl, measure));
+
+            var parser = new RDLParser(flow.Rewrite("Report", printRdl, measure)) { Folder = tempDir, SkipDatabaseSchemaValidation = true };
+            var engineReport = await parser.Parse();
+            if (rows != null) await engineReport.DataSets["DataSet1"].SetData(rows);
+
+            // A subreport's data. The engine raises SubreportDataRetrieval as each subreport is
+            // about to fetch its data, with the report switched to that subreport's definition, so
+            // a table set on its dataset then is what it renders from; its Description is the
+            // companion's stem, written for this. Each companion also carries a dataset no data
+            // region reads, given one row here, because the engine draws a subreport's body only
+            // when some dataset of it has a row: Crystal prints a subreport's headers and footers
+            // however few rows it has (#38). With a handler attached the engine stops caching a
+            // subreport's data between its instances, since the handler might change it.
+            if (subreportRdls.Count > 0)
+            {
+                // The sentinel value identifies this child even when consecutive parent rows have the same link.
+                int instance = 0;
+                engineReport.SubreportDataRetrieval += (_, e) =>
+                {
+                    if (e.Report.DataSets?[RdlConverter.RowSentinelDataSetName] is { } sentinel)
+                        sentinel.SetData(SentinelRow(++instance)).GetAwaiter().GetResult();
+                    if (e.Report.Description is string stem && subreportData.TryGetValue(stem, out var table)
+                        && e.Report.DataSets?["DataSet1"] is { } dataSet)
+                    {
+                        if (linkedSelections.TryGetValue(stem, out var selection))
+                            table = selection.RowsAsync(e.Report, instance).GetAwaiter().GetResult();
+                        dataSet.SetData(table).GetAwaiter().GetResult();
+                    }
+                };
+            }
+
+            await engineReport.RunGetData(parms ?? new System.Collections.Hashtable());
+            return engineReport;
+        }
     }
 
     // The one row a subreport's sentinel dataset gets (see RdlConverter.RowSentinel).

@@ -39,6 +39,8 @@ internal sealed class PrintLineLimits : IDisposable
         Active.Value = this;
     }
 
+    internal string[] Lines(PageText text) => measure(text, graphics, out _, out _);
+
     public void Dispose()
     {
         Active.Value = previous;

@@ -184,6 +184,54 @@ public sealed class SharedVariablePrintTests
     }
 
     [Theory]
+    [InlineData("{customer.tier} = \"A\"")]
+    [InlineData("WhilePrintingRecords; Shared NumberVar n; n = 1")]
+    public async Task ConditionalGrowthPreservesRepeatedWritersAndReaders(string condition)
+    {
+        var bytes = CounterFields(true);
+        var doc = ReportDocument.Open(bytes);
+        var writer = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "DetBasicHello");
+        bytes = doc.SetObjectFormat(new(new("", writer.FormatIndex!.Value), [new("CanGrow", "false", condition, "Crystal")]));
+        var rows = Data()["rows"]!.DeepClone().AsArray();
+        for (int i = 0; i < rows.Count; i++) rows[i]!["customer.tier"] = i == 0 ? "A" : "B";
+        var text = await Print(bytes, new JsonObject { ["rows"] = rows });
+        Assert.Equal("Write1 Read1 Write1 Write2 Read2 Write2 Write3 Read3 Write3".Split(' '),
+            Regex.Matches(text, @"(?:Write|Read)\d+").Select(m => m.Value));
+    }
+
+    [Fact]
+    public async Task SharedGrowthMeasuresThePrintedMultilineValueAndClipsTheFollowingRecords()
+    {
+        var bytes = CounterFields(false);
+        bytes = Change(bytes, "", "BasicHello", "Crystal", "String",
+            "WhilePrintingRecords; Shared NumberVar n; n := n+1; \"Write\" & ToText(n,0) & Chr(13) & Chr(10) & \"Tail\" & ToText(n,0)");
+        var doc = ReportDocument.Open(bytes);
+        var writer = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "DetBasicHello");
+        bytes = doc.SetObjectFormat(new(new("", writer.FormatIndex!.Value), [
+            new("CanGrow", "false", "WhilePrintingRecords; Shared NumberVar n; n = 1"), new("KeepTogether", "false")]));
+        var text = await Print(bytes, new JsonObject { ["rows"] = Data()["rows"]!.DeepClone() });
+        Assert.Equal(["Tail1"], Regex.Matches(text, @"Tail\d+").Select(m => m.Value));
+        Assert.Equal(["Write1", "Write2", "Write3"], Regex.Matches(text, @"Write\d+").Select(m => m.Value));
+        Assert.Equal(["Read1", "Read2", "Read3"], Regex.Matches(text, @"Read\d+").Select(m => m.Value));
+    }
+
+    [Fact]
+    public async Task SharedStateWrittenOnEachPageDefersOnlyTheDependentSizingRule()
+    {
+        var bytes = DuplicateField(CounterFields(false), "BasicHello", "", "Page header", 0, 10);
+        var doc = ReportDocument.Open(bytes);
+        var field = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "DetName");
+        const string rule = "WhilePrintingRecords; Shared NumberVar n; n > 0";
+        bytes = doc.SetObjectFormat(new(new("", field.FormatIndex!.Value), [new("CanGrow", "false", rule)]));
+        var preview = await PrintedReport.RenderAsync(bytes, JsonSerializer.SerializeToElement(new JsonObject { ["rows"] = Data()["rows"]!.DeepClone() }));
+        Assert.Contains("DetName: print preview uses the saved Can grow", Assert.Single(preview.Warnings));
+        using var pdf = PdfDocument.Open(preview.Pdf);
+        var text = string.Concat(pdf.GetPages().Select(p => ContentOrderTextExtractor.GetText(p)));
+        Assert.Contains("Write", text);
+        Assert.Contains("Read", text);
+    }
+
+    [Theory]
     [InlineData(false, false, "Read1 Read2 Read3")]
     [InlineData(true, false, "Read1 Write1 Read2 Write2 Read3 Write3")]
     [InlineData(true, true, "Read1 Read2 Read3")]

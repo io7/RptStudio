@@ -30,6 +30,8 @@ internal static class PrintConditionalFormats
     internal sealed record PrintCondition(string Property, ReportFormula Source, FormulaEngine.Check Check, string? Field, int Section, ReportObject Object, ObjectLinkFormat? Link = null)
     {
         internal bool DuplicateDefault { get; init; }
+        internal bool GrowDefault { get; init; }
+        internal bool KeepTogether { get; init; }
         internal bool UsesPrintedField { get; init; }
     }
     internal sealed record FormulaPlacement(string Name, int Section, bool Suppressed);
@@ -45,6 +47,8 @@ internal static class PrintConditionalFormats
             internal ReportObject? GrowingFont { get; init; }
             internal FormulaPlacement? FormulaField { get; set; }
             internal int MaxLines { get; set; }
+            internal bool KeepTogether { get; init; }
+            internal bool? NeighborKeep { get; set; }
             internal string? Hyperlink { get; set; }
             internal List<PrintCondition> Conditions { get; } = [];
         }
@@ -62,6 +66,10 @@ internal static class PrintConditionalFormats
 
         internal Dictionary<ReportLayout, List<ConditionalCell>> Images { get; } = new(ReferenceEqualityComparer.Instance);
 
+        internal Dictionary<ReportObject, bool> NeighborKeeps { get; } = [];
+        internal bool UsesObjectFlow(ReportObject obj) => StyleTokens.TryGetValue(obj.Format.ForeColor ?? "", out var target) &&
+            (target.NeighborKeep.HasValue || target.Columns.ContainsKey("CanGrow") || target.Columns.ContainsKey("KeepTogether") ||
+             target.Conditions.Any(r => r.Property is "CanGrow" or "KeepTogether"));
         internal bool WaitsForNamedFormula { get; private set; }
 
         internal void AddPrintCondition(ReportLayout layout, ReportObject obj, PrintCondition condition)
@@ -78,11 +86,13 @@ internal static class PrintConditionalFormats
                 if (!printConditions.TryGetValue(obj, out var rules)) printConditions.Add(obj, rules = []);
                 rules.Add(condition);
             }
+            if (condition.Property == "CanGrow") obj.Format = obj.Format with { CanGrow = true };
             if (condition.Property == "Suppress") { obj.SuppressFormula = null; obj.SuppressOverride = null; }
         }
 
         internal void MarkPrintConditions()
         {
+            foreach (var (obj, keep) in NeighborKeeps) Target(obj).NeighborKeep = keep;
             foreach (var (obj, link) in Links)
             {
                 var address = link.Column == null ? link.Format.Address(link.Format.Target) : $"=Fields!{link.Column}.Value";
@@ -176,7 +186,11 @@ internal static class PrintConditionalFormats
                     {
                         if (!Cells.TryGetValue(scope, out var sites)) Cells.Add(scope, sites = []);
                         sites.Add(new(name, box.Element(ns + "Value")?.Value, target.Conditions) { FormulaField = target.FormulaField });
+                        foreach (var rule in target.Conditions.Where(c => c.Property is "CanGrow" or "KeepTogether"))
+                            ApplyRecordFormat(box, rule, (rule.Property == "CanGrow" ? rule.GrowDefault : rule.KeepTogether) ? "True" : "False");
                     }
+                    if (target.NeighborKeep is bool neighborKeep && style.Parent is { Name.LocalName: "Textbox" } neighbor)
+                        neighbor.SetAttributeValue(PrintObjectFlow.NeighborKeep, neighborKeep ? "True" : "False");
                     if (color.Value == token && target.Foreground == null) color.Remove();
                     else color.Value = color.Value.Replace(token, target.Foreground ?? "#000000", StringComparison.Ordinal);
                     if (target.Hyperlink is string address && style.Parent is XElement linked && linked.Name.LocalName is "Textbox" or "Rectangle" or "Chart" or "Line")
@@ -189,13 +203,23 @@ internal static class PrintConditionalFormats
                             if (style.Ancestors(ns + "Textbox").FirstOrDefault() is { } item)
                                 SuppressTextbox(item, expr[1..]);
                         }
+                        else if (key is "CanGrow" or "KeepTogether" && style.Parent is { Name.LocalName: "Textbox" } flow)
+                        {
+                            if (key == "CanGrow")
+                            {
+                                flow.SetAttributeValue(PrintObjectFlow.GrowWhen, expr[1..]);
+                                if (flow.Attribute(PrintObjectFlow.KeepWhen) == null)
+                                    flow.SetAttributeValue(PrintObjectFlow.KeepWhen, target.KeepTogether ? "True" : "False");
+                            }
+                            else flow.SetAttributeValue(PrintObjectFlow.KeepWhen, expr[1..]);
+                        }
                         else if (key == "DisplayString")
                         {
                             var value = style.Ancestors(ns + "Textbox").FirstOrDefault()?.Element(ns + "Value");
                             if (value != null)
                             {
                                 string fallback = ValueExpression(value);
-                                value.Value = $"=IIF(IsNothing(Fields!{column}.Value), {fallback}, Fields!{column}.Value)";
+                                value.Value = $"=IIF(Not IsNothing(Fields!{column}.Value), Fields!{column}.Value, {fallback})";
                             }
                         }
                         else if (key == "FontSize" && target.GrowingFont != null) continue;
@@ -238,6 +262,17 @@ internal static class PrintConditionalFormats
         internal static void ApplyRecordFormat(XElement box, PrintCondition rule, string condition)
         {
             if (rule.Property == "Suppress") { SuppressTextbox(box, condition); return; }
+            if (rule.Property is "KeepTogether" or "CanGrow")
+            {
+                if (rule.Property == "KeepTogether") box.SetAttributeValue(PrintObjectFlow.KeepWhen, condition);
+                else
+                {
+                    box.SetAttributeValue(PrintObjectFlow.GrowWhen, condition);
+                    if (box.Attribute(PrintObjectFlow.KeepWhen) == null)
+                        box.SetAttributeValue(PrintObjectFlow.KeepWhen, rule.KeepTogether ? "True" : "False");
+                }
+                return;
+            }
             var points = rule.Check.RecordLayout!.Numbers!;
             XNamespace ns = box.Name.Namespace;
             var style = box.Element(ns + "Style");
@@ -299,6 +334,7 @@ internal static class PrintConditionalFormats
     {
         var rules = new List<FormulaEngine.Rule>();
         var objectTargets = new List<(ReportObject Obj, FormatRule Rule, string Key)>();
+        var keepTogether = new Dictionary<ReportObject, bool>();
         var groupInputs = new Dictionary<string, PrintGroupSelection.PrintedInputs>();
         var sectionTargets = new List<(int FileIndex, Section Section, FormatRule Rule, string Key)>();
 
@@ -319,11 +355,16 @@ internal static class PrintConditionalFormats
                 rules.Add(new(key, source));
                 sectionTargets.Add((fileIndex, section, rule, key));
             }
-            foreach (var layoutObj in layoutSection.Objects.Where(HasObjectFormatting))
+            bool hasFlow = layoutSection.Objects.Any(o => o.StoredFormatRules?.Any(r => r.Property is "CanGrow" or "KeepTogether") == true);
+            foreach (var layoutObj in layoutSection.Objects.Where(o => hasFlow || HasObjectFormatting(o)))
             {
                 var matches = section.Objects.Where(o => o.Name == layoutObj.Name && o.Bounds == layoutObj.Bounds).Take(2).ToArray();
                 if (matches.Length != 1) continue;
                 var modelObj = matches[0];
+                if (layoutObj.StoredFormatRules?.Any(rule => rule.Property is "CanGrow" or "KeepTogether") == true)
+                    keepTogether[modelObj] = layoutObj.KeepObjectTogether;
+                else if (hasFlow && modelObj.Format.CanGrow && modelObj is FieldObject or TextObject)
+                    plan.NeighborKeeps[modelObj] = layoutObj.KeepObjectTogether;
                 if (layoutObj.LinkFormat is { External: true } link) plan.Links[modelObj] = new(layout, link);
                 IEnumerable<FormatRule> objectRules = layoutObj.StoredFormatRules ?? [];
                 if (layoutObj.StoredSuppression is { } suppression)
@@ -371,7 +412,7 @@ internal static class PrintConditionalFormats
             var (obj, rule, key) = possible[i];
             var script = byKey[key];
             plan.AddPrintCondition(layout, obj, new(rule.Property, script.Formula, checks[i], script.Current, report.Sections.FindIndex(section => section.Objects.Contains(obj)), obj, plan.Links.GetValueOrDefault(obj)?.Format)
-                { DuplicateDefault = obj.Format.SuppressIfDuplicated, UsesPrintedField = printedFieldRules.Contains(key) });
+                { GrowDefault = obj.Format.CanGrow, DuplicateDefault = obj.Format.SuppressIfDuplicated, UsesPrintedField = printedFieldRules.Contains(key), KeepTogether = keepTogether.GetValueOrDefault(obj) });
             if (rule.Property == "SuppressDuplicate") obj.Format = obj.Format with { SuppressIfDuplicated = false };
             deferred.Add(key);
         }
@@ -405,6 +446,7 @@ internal static class PrintConditionalFormats
                         var link = plan.Links[obj];
                         plan.Links[obj] = link with { Format = link.Format with { Target = value } };
                         break;
+                    case "CanGrow": obj.Format = obj.Format with { CanGrow = value == "true" }; break;
                     case "Suppress": obj.SuppressOverride = value == "true"; break;
                     case "FontSize": obj.Format = obj.Format with { FontSize = double.Parse(value, CultureInfo.InvariantCulture) }; break;
                     case "FontName": obj.Format = obj.Format with { FontName = value }; break;
@@ -441,6 +483,10 @@ internal static class PrintConditionalFormats
             return name;
         }
 
+        // The renderer measures a numeric point size for any placement that can grow on any row.
+        var conditionalGrowth = objectTargets.Where(t => t.Rule.Property == "CanGrow").Select(t => t.Obj).ToHashSet();
+        bool MeasuresFont(ReportObject obj) => obj.Format.CanGrow || conditionalGrowth.Contains(obj);
+
         // Allocate synthetic columns up front.
         var objectColumns = new List<(ReportObject Obj, FormatRule Rule, string Key, string Primary, string? Secondary)>();
         foreach (var (obj, rule, key) in objectTargets)
@@ -449,12 +495,14 @@ internal static class PrintConditionalFormats
                 objectColumns.Add((obj, rule, key, AddColumn("String", obj.Format.ForeColor ?? "#000000"), null));
             else if (rule.Property == "BackColor")
                 objectColumns.Add((obj, rule, key, AddColumn("String", obj.Format.BackColor ?? "Transparent"), null));
-            else if (rule.Property == "FontSize" && obj.Format.CanGrow)
+            else if (rule.Property == "FontSize" && MeasuresFont(obj))
                 objectColumns.Add((obj, rule, key, AddColumn("Double", obj.Format.FontSize ?? 10), null));
             else if (rule.Property == "FontStyle")
                 objectColumns.Add((obj, rule, key,
                     AddColumn("String", obj.Format.Bold ? "Bold" : "Normal"),
                     AddColumn("String", obj.Format.Italic ? "Italic" : "Normal")));
+            else if (rule.Property is "CanGrow" or "KeepTogether")
+                objectColumns.Add((obj, rule, key, AddColumn("Boolean", rule.Property == "CanGrow" ? obj.Format.CanGrow : keepTogether[obj]), null));
             else if (rule.Property == "Suppress")
                 objectColumns.Add((obj, rule, key, AddColumn("Boolean", obj.SuppressOverride == true), null));
             else
@@ -561,11 +609,11 @@ internal static class PrintConditionalFormats
                             resolved.Add(key);
                             row[primary] = rule.Property switch
                             {
-                                "FontSize" when obj.Format.CanGrow => double.Parse(value, CultureInfo.InvariantCulture),
+                                "FontSize" when MeasuresFont(obj) => double.Parse(value, CultureInfo.InvariantCulture),
                                 "FontSize" => FontPoints(obj.Format, double.Parse(value, CultureInfo.InvariantCulture)),
                                 "Underline" => value == "true" ? "Underline" : "None",
                                 "Strikeout" => value == "true" ? "LineThrough" : "None",
-                                "Suppress" => value == "true",
+                                "Suppress" or "CanGrow" or "KeepTogether" => value == "true",
                                 "Hyperlink" => (object?)plan.Links[obj].Format.Address(value) ?? DBNull.Value,
                                 _ => value
                             };
@@ -613,6 +661,8 @@ internal static class PrintConditionalFormats
             {
                 switch (rule.Property)
                 {
+                    case "CanGrow": obj.Format = obj.Format with { CanGrow = true }; columns["CanGrow"] = primary; break;
+                    case "KeepTogether": columns["KeepTogether"] = primary; break;
                     case "Suppress":
                         obj.SuppressOverride = null; obj.SuppressFormula = "{" + primary + "}";
                         if (obj is FieldObject or TextObject) columns["Suppress"] = primary;
@@ -646,7 +696,7 @@ internal static class PrintConditionalFormats
             if (columns.Count == 0) continue;
             string token = plan.NextToken();
             plan.StyleTokens[token] = new(obj.Format.ForeColor, columns)
-                { GrowingFont = obj.Format.CanGrow && columns.Keys.Any(key => key is "FontSize" or "FontFamily" or "FontStyle") ? obj : null };
+                { GrowingFont = MeasuresFont(obj) && columns.Keys.Any(key => key is "FontSize" or "FontFamily" or "FontStyle") ? obj : null, KeepTogether = keepTogether.GetValueOrDefault(obj) };
             obj.Format = obj.Format with { ForeColor = token };
         }
 
