@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using Majorsilence.Crystal.Parser.Chunks;
 using static RptStudio.Core.NativeControlWriter;
 
 namespace RptStudio.Core;
@@ -54,15 +55,55 @@ internal static class NativeGroupRecords
         return Frame(127, [..definition, ..UInt16(1), ..UInt16(level + 1)]);
     }
 
-    private static byte[] Condition(NativeGroupField field, int level, int formulaSlot, byte direction, byte interval)
-    {
-        // The optional final Top-N cache is omitted for a group with no ranking. Preserve the
-        // empty name/parent/instance references and empty specified-order array before it.
-        return Frame(229, [..Reference(field.Source, field.Pool, field.Slot), interval, direction, direction,
+    // SP40 reads all 13 trailing bytes even when the group has no ranking.
+    private static readonly byte[] UnrankedTrailer = new byte[13];
+
+    private static byte[] OrdinaryCondition(byte[] fieldReference, int level, int formulaSlot, byte direction, byte interval) =>
+        [..fieldReference, interval, direction, direction,
             ..String("Others"), ..UInt16(0), ..UInt16(1), ..String("Others"),
             ..Reference(GroupName(level), 4, level), ..Reference("@" + OrderName(level), 1, formulaSlot),
             ..UInt16(ushort.MaxValue), ..new byte[10], ..NoField, ..UInt16(0), ..NoField, ..NoField,
-            0, ..new byte[8], ..UInt16(0), ..UInt16(0), ..NoField, ..UInt16(0), ..NoField]);
+            0, ..new byte[8], ..UInt16(0), ..UInt16(0), ..NoField, ..UInt16(0), ..NoField];
+
+    // Earlier RptStudio versions stopped after the last empty field reference. Match their
+    // entire unranked condition in a report group, including its two generated field names.
+    internal static byte[]? RepairPreviousConditions(byte[] payload, List<TslvRecord> records)
+    {
+        using var output = new MemoryStream();
+        int copied = 0, level = -1;
+        for (int i = 0; i + 2 < records.Count; i++)
+        {
+            var r = records[i];
+            if (r.Tag == 136)
+            {
+                var owner = records[i + 1];
+                level = owner is { Tag: 155, Schema: 0x700, Data: [3, _, _] } ? owner.ReadInt16BE(1) : -1;
+            }
+            if (level < 0 || r.Tag != 229 || r.Schema != 0x700 || records[i + 1].Tag != 230 || records[i + 2].Tag != 137 ||
+                payload[r.StreamOffset] != 0xf8 || !r.Data.AsSpan().EndsWith(NoField) || !IsPreviousCondition(r, level)) continue;
+            byte[] frame = Frame(229, [.. r.Data, .. UnrankedTrailer]);
+            output.Write(payload.AsSpan(copied, r.StreamOffset - copied));
+            output.Write(frame);
+            copied = r.StreamOffset + 8 + r.Data.Length;
+        }
+        if (copied == 0) return null;
+        output.Write(payload.AsSpan(copied));
+        return output.ToArray();
+    }
+
+    private static bool IsPreviousCondition(TslvRecord record, int level)
+    {
+        var data = record.Data.AsSpan();
+        int nameLength = record.ReadInt32BE(0); // length includes the terminating zero
+        if (nameLength < 2 || nameLength > data.Length - 10) return false;
+        int fieldEnd = 4 + nameLength + 3;
+        if (data[fieldEnd - 4] != 0 || data[fieldEnd - 3] > 1 ||
+            data[fieldEnd] >= CalendarIntervals.Length || data[fieldEnd + 1] > 1) return false;
+        byte[] orderName = String("@" + OrderName(level));
+        int nameAt = data.LastIndexOf(orderName);
+        if (nameAt < fieldEnd || nameAt + orderName.Length > data.Length - 3) return false;
+        int formulaSlot = record.ReadInt16BE(nameAt + orderName.Length + 1);
+        return data.SequenceEqual(OrdinaryCondition(data[..fieldEnd].ToArray(), level, formulaSlot, data[fieldEnd + 1], data[fieldEnd]));
     }
 
     internal static void WriteBands(Stream output, ReportLayout layout, NativeGroupField field,
@@ -84,7 +125,8 @@ internal static class NativeGroupRecords
         output.Write(owner);
         Area(header: true, GroupName(level), 4, level, Unique("GroupName"));
         Area(header: false, sum == null ? null : "Sum of " + sum.Source, 2, summarySlot, sum == null ? "" : Unique("GroupSum"));
-        output.Write(Condition(field, level, formulaSlot, direction, interval));
+        byte[] condition = OrdinaryCondition(Reference(field.Source, field.Pool, field.Slot), level, formulaSlot, direction, interval);
+        output.Write(Frame(229, [.. condition, .. UnrankedTrailer]));
         output.Write(Frame(230, []));
         output.Write(Frame(137, []));
 

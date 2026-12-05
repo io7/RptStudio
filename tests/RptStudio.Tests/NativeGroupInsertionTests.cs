@@ -103,6 +103,39 @@ public sealed class NativeGroupInsertionTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void EditingAnOlderGroupRestoresOnlyTheKnownIncompleteCondition(bool differentCondition)
+    {
+        var grouped = ReportDocument.Open(Sample()).InsertGroup(Group);
+        byte[] ReadCondition(byte[] file) => TslvReader.ReadAll(Payload(file)).Single(r => r.Tag == 229).Data;
+        var complete = ReadCondition(grouped);
+        Assert.Equal(new byte[13], complete[^13..]);
+        var old = complete[..^13];
+        if (differentCondition)
+        {
+            // A different specified-order label has the same length and the same final empty reference.
+            int others = old.AsSpan().IndexOf("Others"u8);
+            Assert.InRange(others, 1, old.Length - 6);
+            old[others] = (byte)'A';
+        }
+        byte[] legacy = ReplaceContents(grouped, "", encoded =>
+        {
+            var body = ContentsCodec.Decode(encoded);
+            var record = TslvReader.ReadAll(body).Single(r => r.Tag == 229);
+            byte[] frame = NativeControlWriter.Frame(229, old);
+            return ContentsCodec.Encode([.. body.AsSpan(0, record.StreamOffset), .. frame,
+                .. body.AsSpan(record.StreamOffset + 8 + complete.Length)], encoded);
+        });
+        var report = ReportDocument.Open(legacy);
+        Assert.Equal(legacy, report.SaveDesign(new()));
+        int footer = report.Layout.Sections.ToList().FindIndex(s => s.Name.StartsWith("Group footer"));
+        var saved = report.InsertControl(new("", footer, "Text", "FooterNote", new(0, 0, 500, 200), "Total"));
+        Assert.Equal(differentCondition ? old : complete, ReadCondition(saved));
+        Assert.Equal(Group.Field, Assert.Single(ReportDocument.Open(saved).Layout.Groups).Field);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void ExistingBoxReachesItsOriginalFooterWithBothCoordinateWidths(bool wide)
     {
         byte[] point = wide ? [0x80, 0, 0xc3, 0x50, 1, 44] : [0x12, 0x34, 1, 44];

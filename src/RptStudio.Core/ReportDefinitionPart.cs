@@ -54,16 +54,24 @@ internal sealed class ReportDefinitionPart
             contents.ReadExactly(encoded);
         }
         var payload = ContentsCodec.Decode(encoded);
-        expanded += payload.Length;
-        if (expanded > 64 * 1024 * 1024) throw new InvalidDataException("The combined report designs exceed 64 MiB.");
+        const int expandedLimit = 64 * 1024 * 1024;
+        if (payload.Length > expandedLimit - expanded) throw new InvalidDataException("The combined report designs exceed 64 MiB.");
         TextRecord.ValidateFrames(payload);
         var chunks = TslvReader.ReadAll(payload);
-        if (RepairPreviousBlank(source, encoded, payload, chunks) is { } repaired)
+        byte[] originalPayload = payload;
+        if (RepairPreviousBlank(source, encoded, payload, chunks) is { } blank)
         {
-            payload = repaired;
-            encoded = ContentsCodec.Encode(payload, encoded);
+            payload = blank;
             chunks = TslvReader.ReadAll(payload);
         }
+        if (NativeGroupRecords.RepairPreviousConditions(payload, chunks) is { } groups)
+        {
+            payload = groups;
+            chunks = TslvReader.ReadAll(payload);
+        }
+        expanded += payload.Length;
+        if (expanded > expandedLimit) throw new InvalidDataException("The combined report designs exceed 64 MiB.");
+        if (payload != originalPayload) encoded = ContentsCodec.Encode(payload, encoded);
         var olap = NativeOlapGrid.Read(payload, chunks);
         var controls = ControlRecord.Read(payload, chunks, scope, olap);
         var schema = SavedDatabaseSchema.Read(source, maxInput, ref schemaBudget);
