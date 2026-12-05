@@ -5,7 +5,7 @@ namespace RptStudio.Core;
 internal static class ObjectPropertySheet
 {
     internal static readonly HashSet<string> EditableKeys =
-        ["Left", "Top", "Width", "Height", "ScaleWidth", "ScaleHeight", "Caption", "SourceField", "StrokePattern", "StrokeWidth", "ShowGrid", "RowTotals", "ColumnTotals"];
+        ["ObjectName", "Left", "Top", "Width", "Height", "ScaleWidth", "ScaleHeight", "Caption", "Subtitle", "Footnote", "CategoryAxis", "ValueAxis", "SourceField", "ReportName", "OnDemand", "SuppressBlankSubreport", "StrokePattern", "StrokeWidth", "ShowGrid", "RowTotals", "ColumnTotals"];
 
     internal static FormatProperty Row(string key, string tab, string label, string value, string input = "readonly", IReadOnlyList<FormatChoice>? choices = null) =>
         new(key, tab, label, value, input, choices, null, null, null);
@@ -21,7 +21,7 @@ internal static class ObjectPropertySheet
         {
             if (value != null) rows.Add(Row(key, tab, label, value, native ? input : "readonly", native ? choices : null));
         }
-        Add("ObjectName", "Common", "Object name", string.IsNullOrEmpty(obj.Name) ? "Unnamed" : obj.Name);
+        rows.Add(Row("ObjectName", "Common", "Object name", obj.CanRename || obj.Name.Length > 0 ? obj.Name : "Unnamed", obj.CanRename ? "text" : "readonly"));
         Add("ObjectType", "Common", "Object type", obj.Kind);
         Add("SectionName", "Common", "Section", section.Name);
         if (obj.GridId != null)
@@ -71,9 +71,11 @@ internal static class ObjectPropertySheet
         {
             Add("ChartFamily", tab, "Chart type", chart.Family);
             Add("ChartSubtype", tab, "Stored subtype", Number(chart.Subtype));
-            Add("Subtitle", tab, "Subtitle", chart.Subtitle);
-            Add("CategoryAxis", tab, "Category axis", chart.CategoryAxis);
-            Add("ValueAxis", tab, "Value axis", chart.ValueAxis);
+            void ChartText(string key, string label, string value) => Add(key, tab, label, value, chart.CanEditText(key) ? "text" : "readonly");
+            ChartText("Subtitle", "Subtitle", chart.Subtitle);
+            ChartText("Footnote", "Footnote", chart.Footnote);
+            ChartText("CategoryAxis", "Group title", chart.CategoryAxis);
+            ChartText("ValueAxis", "Data title", chart.ValueAxis);
         }
         if (obj.PictureId != null && layout.Pictures.TryGetValue(obj.PictureId, out var image))
         {
@@ -88,7 +90,15 @@ internal static class ObjectPropertySheet
         }
         if (obj.Kind == "Subreport")
         {
-            Add("ReportName", tab, "Report name", obj.Text);
+            string name = obj.StoredSubreportName ?? "";
+            Add("ReportName", tab, "Subreport name", name.Length > 0 || obj.CanRenameSubreport ? name : "Not stored",
+                obj.CanRenameSubreport ? "text" : "readonly");
+            if (obj.SubreportFormat is { } sub)
+            {
+                Add("OnDemand", tab, "On-demand subreport", sub.OnDemand ? "true" : "false", "boolean");
+                if (sub.SuppressBlank is bool blank)
+                    Add("SuppressBlankSubreport", tab, "Suppress blank subreport", blank ? "true" : "false", "boolean");
+            }
             if (obj.SubreportLinks is { Count: > 0 } links)
                 Add("Links", tab, "Linked fields", string.Join("\n", links.Select(l => l.Source + " → " + l.Parameter)));
         }

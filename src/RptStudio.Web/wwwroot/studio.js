@@ -33,12 +33,12 @@ const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 function formatCommand(obj) {
   if (obj?.formatCommand) return obj.formatCommand;
   if (layout?.groups?.includes(obj)) return "Format Group";
-  if (layout?.sections?.includes(obj)) return "Format Section";
+  if (layout?.sections?.includes(obj)) return "Section Expert";
   return "Format Object";
 }
 
 const authoring = editorHost?.createCanvas({
-  formatCommand,
+  formatCommand, navigateMenu,
   boundsOf, select,
   move(obj, bounds) {
     if (Object.keys(bounds).every(k => bounds[k] === obj.bounds[k])) boxes.delete(obj.id);
@@ -62,9 +62,9 @@ const authoring = editorHost?.createCanvas({
     if (!obj?.canDelete || !editorHost?.deleteControl) return;
     await operation(() => editorHost.deleteControl(obj.id, byId("scope").value));
   },
-  properties(obj, opener) {
+  properties(obj, opener, chartExpert) {
     select(obj);
-    openFormat(obj, opener);
+    openFormat(obj, opener, chartExpert);
   }
 });
 
@@ -158,7 +158,7 @@ async function operation(action) {
   }
 }
 
-async function openFormat(obj, opener) {
+async function openFormat(obj, opener, chartExpert = false) {
   if (busy || !formatTargets.has(obj)) return;
   const scope = byId("scope").value, revision = docs.get("").revision;
   const target = {scope,...formatTargets.get(obj)};
@@ -170,26 +170,31 @@ async function openFormat(obj, opener) {
   };
   const current = () => { if (docs.get("").revision !== revision) throw new Error("The report changed. Reopen the Format Editor."); };
   try {
-    const model = editorHost ? await editorHost.inspectFormat(target)
-      : await (await post("/api/inspect-format",file,design(),{target:JSON.stringify(target)})).json();
+    const inspect = chartExpert ? {...target,chartExpert:true} :
+      target.section != null && target.placement == null ? {...target,includeSections:true} : target;
+    const model = editorHost ? await editorHost.inspectFormat(inspect)
+      : await (await post("/api/inspect-format",file,design(),{target:JSON.stringify(inspect)})).json();
     current();
     if (selected !== obj || scope !== byId("scope").value || !formatTargets.has(obj)) return;
-    showFormatEditor(model, async draft => {
+    showFormatEditor(model, async (draft, section) => {
       current();
-      const format = {target,properties:[draft]};
+      const format = {target:section == null ? target : {...target,section},properties:[draft]};
       if (editorHost) await editorHost.checkObjectFormat(format);
       else await post("/api/check-object-format",file,design(),{format:JSON.stringify(format)});
-    }, async properties => {
+    }, async (properties, otherSections) => {
       current();
       const format = {target,properties};
+      if (otherSections.length) format.otherSections = otherSections;
       if (editorHost) await editorHost.setObjectFormat(format);
       else {
         const response = await post("/api/save",file,design(),{},{setObjectFormat:format});
         const edited = new File([await response.blob()],file.name,{type:file.type});
         setDocument(edited,await read(edited),undefined,scope);
-        select(target.group ? layout.groups.find(g => g.id === target.group) : objectList.find(o => o.formatIndex === target.index));
+        const placement = target.section != null ? (target.placement == null ? layout.sections[target.section] : layout.sections[target.section].objects[target.placement]) :
+          objectList.find(o => o.formatIndex === target.index);
+        select(target.group ? layout.groups.find(g => g.id === target.group) : placement);
       }
-    }, restoreFocus, preview);
+    }, restoreFocus, preview, target.placement == null ? target.section : undefined, chartExpert);
   } catch (error) { notify(error.message,true); }
 }
 
@@ -201,21 +206,37 @@ function bindPropertyMenu(node, obj, sectionIndex) {
   });
 }
 
+function navigateMenu(event) {
+  const items = [...event.currentTarget.querySelectorAll('[role="menuitem"]:not([hidden]):not(:disabled)')];
+  const i = items.indexOf(document.activeElement);
+  const next = {ArrowDown:(i+1)%items.length, ArrowUp:(i+items.length-1)%items.length, Home:0, End:items.length-1}[event.key];
+  if (items.length && next != null) { event.preventDefault(); items[next].focus(); }
+}
+
 function webPropertiesMenu(event,obj) {
   event.preventDefault(); event.stopPropagation(); select(obj);
   document.querySelector(".web-properties-menu")?.remove();
-  const menu = element("div",undefined,"web-properties-menu"), action = element("button",formatCommand(obj) + "…");
-  menu.setAttribute("role","menu"); action.setAttribute("role","menuitem");
+  const menu = element("div",undefined,"web-properties-menu"), opener = event.currentTarget;
+  menu.setAttribute("role","menu");
   const close = () => menu.remove();
-  const opener = event.currentTarget;
-  action.onclick = () => { close(); openFormat(obj, opener); };
-  menu.onfocusout = close;
-  menu.onkeydown = e => { if (e.key === "Escape") { close(); opener.focus(); } };
-  menu.append(action); document.body.append(menu);
+  const add = (label, chartExpert = false) => {
+    const button = element("button",label + "…");
+    button.setAttribute("role","menuitem");
+    button.onclick = () => { close(); openFormat(obj,opener,chartExpert); };
+    menu.append(button);
+  };
+  add(formatCommand(obj));
+  if (obj.hasChartExpert) add("Chart Expert",true);
+  menu.onfocusout = e => { if (!menu.contains(e.relatedTarget)) close(); };
+  menu.onkeydown = e => {
+    if (e.key === "Escape") { e.preventDefault(); close(); opener.focus(); }
+    else navigateMenu(e);
+  };
+  document.body.append(menu);
   const b = event.currentTarget.getBoundingClientRect();
   menu.style.left = Math.max(0,Math.min(event.clientX || b.left,innerWidth-menu.offsetWidth)) + "px";
   menu.style.top = Math.max(0,Math.min(event.clientY || b.bottom,innerHeight-menu.offsetHeight)) + "px";
-  action.focus();
+  menu.firstElementChild.focus();
 }
 
 function openWorkshop() {
@@ -322,7 +343,7 @@ function showScope(id, selectId, selectName, pictureIndex) {
   const groups = layout.groups ?? [];
   const target = pictureIndex != null ? objectList.find(obj => obj.databasePictureIndex === pictureIndex)
     : selectName ? objectList.find(obj => obj.name === selectName)
-    : objectList.find(obj => obj.id === selectId) ?? groups.find(group => group.id === selectId);
+    : objectList.find(obj => obj.id === selectId) ?? groups.find(group => group.id === selectId) ?? layout.sections.find(section => section.id === selectId);
   select(target ?? objectList.find(obj => obj.editable) ?? objectList[0] ?? groups[0]);
   if (!busy && selectName && selected?.name === selectName) canvasItems.get(selected)?.focus({preventScroll:true});
   updateActions();

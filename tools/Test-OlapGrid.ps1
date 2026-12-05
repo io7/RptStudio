@@ -26,7 +26,7 @@ function Test-OlapGrid([string]$fixture) {
     InvokeFormat 'RptStudioFormatOK'
     Wait-For { -not (FindFormatControl 'RptStudioFormatEditor') } 'close cube properties' | Out-Null
     if (!$ide.ActiveDocument.Saved) { throw 'Inspection changed the cube report.' }
-    Write-Host 'Installed Visual Studio opened and closed the read-only OLAP grid property sheet.'
+    Write-Host 'Installed Visual Studio inspected the stored cube properties and closed the Format Editor.'
     Select-CubeObject 'Footnote'
     Set-EditorValue 'RptStudioLabelText' 'Reviewed beside the cube'
     Wait-For { !$ide.ActiveDocument.Saved } 'edited cube neighbor' | Out-Null
