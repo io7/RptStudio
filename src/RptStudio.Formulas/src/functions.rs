@@ -1,9 +1,10 @@
-use super::{Formula, syntax};
+use super::{Formula, basic, syntax};
 use rpt_formula::ast::VarKind;
 use rpt_formula::{
     Node, NodeKind, RefKind, ResultKind, Severity, Span, Syntax, Token, TokenKind, VarScope, op,
     parse, tokenize,
 };
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 struct Parameter {
@@ -54,7 +55,8 @@ fn word(token: Option<&Token>, value: &str) -> bool {
 }
 
 fn parse_body(text: &str, dialect: Syntax) -> Result<Node, String> {
-    let (ast, diagnostics) = parse(text, dialect);
+    let (grouped, _) = basic::group_expressions(Cow::Borrowed(text), dialect);
+    let (ast, diagnostics) = parse(&grouped, dialect);
     if let Some(error) = diagnostics.iter().find(|d| d.severity == Severity::Error) {
         return Err(error.message.clone());
     }
@@ -127,14 +129,15 @@ fn parameter(tokens: &[Token], text: &str, dialect: Syntax) -> Result<Parameter,
 
 fn definition(name: &str, formula: &Formula) -> Result<Function, String> {
     let dialect = syntax(formula);
-    let text = &formula.text;
+    let logical = basic::logical_lines(&formula.text, dialect).map_err(|error| error.message)?;
+    let text = logical.as_ref();
     let tokens: Vec<_> = tokenize(text, dialect)
         .into_iter()
         .filter(|t| {
             !matches!(
                 t.kind,
                 TokenKind::Comment | TokenKind::Newline | TokenKind::Eof
-            ) && !(dialect == Syntax::Basic && t.kind == TokenKind::Ident && t.text == "_")
+            )
         })
         .collect();
     if !word(tokens.first(), "function") {

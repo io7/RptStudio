@@ -61,6 +61,16 @@ async function testScripts(session, workspace) {
   assert.equal(await source.inputValue(), 'Formula = ReviewLabel("approved", 2 To_ 8)');
   await source.press('End');
   await page.keyboard.insertText(' & Left({customer.name},0)');
+  const creditSource = [
+    'Dim level As Number : level = 2',
+    'If ((level = 9) Or _',
+    '    (level = 2)) Then',
+    '    ' + await source.inputValue(),
+    'Else',
+    '    Formula = "Unexpected branch"',
+    'End If'
+  ].join('\n');
+  await source.fill(creditSource);
   await dialog.getByRole('button', {name:'Check formula'}).press('Enter');
   await until(async () => (await dialog.locator('output').textContent()) === 'Formula checked.', 'Valid script was not checked');
   await dialog.getByRole('button', {name:'Save and close'}).press('Enter');
@@ -77,6 +87,7 @@ async function testScripts(session, workspace) {
   dialog = view.getByRole('dialog', {name:'Formula Workshop'});
   source = dialog.getByLabel('Formula', {exact:true});
   await dialog.getByLabel('Script', {exact:true}).selectOption({label:'@WorkshopCredit'});
+  assert.equal(await source.inputValue(), creditSource);
   assert.equal(await dialog.getByLabel('Null treatment', {exact:true}).inputValue(), 'default');
   await dialog.getByRole('button', {name:'Cancel',exact:true}).press('Enter');
   const field = name => view.locator('#sheet').getByRole('button', {name:'Select '+name,exact:true});

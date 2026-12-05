@@ -1,3 +1,4 @@
+mod basic;
 mod currency;
 mod functions;
 mod ranges;
@@ -372,12 +373,28 @@ impl EvalContext for Row<'_> {
 fn parse_script(
     text: &str,
     dialect: Syntax,
-) -> (Node, Vec<rpt_formula::Diagnostic>, HashMap<usize, VarScope>) {
+) -> (
+    Node,
+    Vec<rpt_formula::Diagnostic>,
+    HashMap<usize, VarScope>,
+    basic::Offsets,
+) {
     let mut scopes = HashMap::new();
-    let mut normalized = std::borrow::Cow::Borrowed(text);
+    let joined = match basic::logical_lines(text, dialect) {
+        Ok(source) => source,
+        Err(error) => {
+            return (
+                Node::new(NodeKind::Error, Default::default()),
+                vec![error],
+                scopes,
+                Default::default(),
+            );
+        }
+    };
+    let (mut normalized, offsets) = basic::group_expressions(joined, dialect);
     if dialect == Syntax::Basic {
         let mut start = true;
-        let mut tokens = tokenize(text, dialect).into_iter().peekable();
+        let mut tokens = tokenize(&normalized, dialect).into_iter().peekable();
         while let Some(token) = tokens.next() {
             if start && token.kind == TokenKind::Ident {
                 let scope = match token.text.to_ascii_lowercase().as_str() {
@@ -412,7 +429,7 @@ fn parse_script(
         }
     }
     let (ast, diagnostics) = parse(&normalized, dialect);
-    (ast, diagnostics, scopes)
+    (ast, diagnostics, scopes, offsets)
 }
 
 // EvaluateAfter names a scheduling dependency. Evaluating its argument here would run the
@@ -461,7 +478,7 @@ fn evaluate(formula: &Formula, row: &Row) -> Result<Value, String> {
             refs.borrow_mut().insert((kind, name.to_owned()), result);
             result
         };
-        let (mut ast, diagnostics, scopes) = parse_script(&formula.text, syntax(formula));
+        let (mut ast, diagnostics, scopes, _) = parse_script(&formula.text, syntax(formula));
         let compiled = order_directives(&mut ast, row.globals.is_some()).and_then(|()| {
             if let Some(issue) = diagnostics.iter().find(|d| d.severity == Severity::Error) {
                 return Err(issue.message.clone());
@@ -737,7 +754,7 @@ fn script_result_type(
 // Recognize a numeric accumulator followed by a separate display expression. The PDF
 // converter handles the accumulator in actual print order. Return its original source and
 // a display formula that can be wrapped around the resulting running aggregate.
-fn formatted_balance(ast: &Node, formula: &Formula) -> Option<Json> {
+fn formatted_balance(ast: &Node, formula: &Formula, offsets: &basic::Offsets) -> Option<Json> {
     let ast = if formula.basic {
         let NodeKind::Seq(wrapper) = &ast.kind else {
             return None;
@@ -812,7 +829,9 @@ fn formatted_balance(ast: &Node, formula: &Formula) -> Option<Json> {
         return None;
     }
     let dialect = syntax(formula);
-    let snippet = formula.text.get(output.span.start..output.span.end)?;
+    let snippet = formula
+        .text
+        .get(offsets.original(output.span.start)..offsets.original(output.span.end))?;
     let tokens = tokenize(snippet, dialect);
     if tokens
         .iter()
@@ -833,7 +852,10 @@ fn formatted_balance(ast: &Node, formula: &Formula) -> Option<Json> {
     if !seen {
         return None;
     }
-    let mut numeric = formula.text.get(..assign.span.end)?.to_owned();
+    let mut numeric = formula
+        .text
+        .get(..offsets.original(assign.span.end))?
+        .to_owned();
     if formula.basic {
         numeric.push_str(&format!("\r\nFormula = {name}"));
     }
@@ -849,7 +871,7 @@ fn check(
 ) -> Json {
     let syntax = syntax(formula);
     let custom = formula.function_name.as_deref();
-    let (mut ast, mut diagnostics, scopes) =
+    let (mut ast, mut diagnostics, scopes, offsets) =
         parse_script(if custom.is_some() { "" } else { &formula.text }, syntax);
     let record_layout = record_layout::analyze(&ast, formula.basic, functions);
     let lookup = |kind, name: &str| {
@@ -874,7 +896,7 @@ fn check(
         .transpose();
     let function_error = compiled.as_ref().err().or(count.as_ref().err()).cloned();
     let ast = compiled.unwrap_or_else(|_| Node::new(NodeKind::Error, Default::default()));
-    let balance = formatted_balance(&ast, formula);
+    let balance = formatted_balance(&ast, formula, &offsets);
     if types.is_some() {
         diagnostics.extend(validate(
             &ast,
@@ -889,12 +911,14 @@ fn check(
             if types.is_none() {
                 return d.message.clone();
             }
-            let prefix = formula.text.get(..d.start).unwrap_or("");
+            let prefix = formula.text.get(..offsets.original(d.start)).unwrap_or("");
             let line = prefix.bytes().filter(|c| *c == b'\n').count() + 1;
             let col = prefix.rsplit('\n').next().unwrap_or("").chars().count() + 1;
             format!("Line {line}, column {col}: {}", d.message)
         });
-    let references: Vec<Json> = references_with_syntax(&formula.text, syntax)
+    let logical = basic::logical_lines(&formula.text, syntax)
+        .unwrap_or_else(|_| std::borrow::Cow::Borrowed(&formula.text));
+    let references: Vec<Json> = references_with_syntax(&logical, syntax)
         .into_iter()
         .map(|r| {
             let after = r.enclosing_fn.as_deref().is_some_and(|name| name.eq_ignore_ascii_case("evaluateafter"));
@@ -905,7 +929,7 @@ fn check(
             json!({"name": format!("{}{}", sigil(r.kind), r.name), "summary": summary, "after": after})
         })
         .collect();
-    let tokens: Vec<_> = tokenize(&formula.text, syntax)
+    let tokens: Vec<_> = tokenize(&logical, syntax)
         .into_iter()
         .filter(|t| !matches!(t.kind, TokenKind::Comment | TokenKind::Newline))
         .collect();
