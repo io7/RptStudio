@@ -4,7 +4,11 @@ using static RptStudio.Core.NativeControlWriter;
 
 namespace RptStudio.Core;
 
-public sealed record SubreportLinkChange(string Id, string Parameter, string? Source, string Action = "Change");
+public sealed record SubreportLinkChange(string Id, string Parameter, string? Source, string Action = "Change")
+{
+    public bool? SelectData { get; init; }
+    public string? SelectionField { get; init; }
+}
 public sealed record SubreportLinkField(string Source, byte Type)
 {
     public byte ParameterType => NativeSubreportLink.ParameterType(Type);
@@ -14,10 +18,12 @@ public sealed record SubreportLinkField(string Source, byte Type)
 public sealed record SubreportLinkParameter(string Parameter, byte Type)
 {
     internal int EngineId { get; init; }
+    public bool CanSetSelection { get; init; }
 }
 public sealed record SubreportFieldLink(string Parameter, string Source, byte Type)
 {
     public bool CanRemove { get; init; }
+    public bool CanSetSelection { get; init; }
     public bool? SelectData { get; init; }
     public string? SelectionField { get; init; }
     internal int RecordIndex { get; init; }
@@ -56,6 +62,7 @@ internal static class NativeSubreportLink
         var targets = parameters.GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() == 1)
             .Select(g => g.First()).Where(p => p.ScalarType.HasValue && uniqueIds.Contains(p.Id) && scalarNames.Contains("?" + p.Name))
             .ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase);
+        var selection = NativeSubreportSelection.Formula(child);
         var found = new List<SubreportFieldLink>();
         for (int i = start + 1; i < end; i++)
         {
@@ -80,14 +87,17 @@ internal static class NativeSubreportLink
                 selectionField = pool == 0 ? child.DatabaseFields.Declared.FirstOrDefault(f => f.Slot == slot)?.Source
                     : child.ReportFields.LinkSources.FirstOrDefault(f => f.Pool == pool && f.Slot == slot)?.Source;
             }
+            bool canSelect = selection != null && (direct || selectionField != null &&
+                NativeSubreportSelection.Find(selection.Text, selectionField, matches[0].Name) != null);
             found.Add(new(matches[0].Name, field.Source, field.Type) { RecordIndex = i, SelectData = filtered, SelectionField = selectionField,
-                CanRemove = direct && targets.TryGetValue(matches[0].Name, out var target) && target.ScalarType == field.ParameterType });
+                CanSetSelection = canSelect,
+                CanRemove = (direct || canSelect) && targets.TryGetValue(matches[0].Name, out var target) && target.ScalarType == field.ParameterType });
         }
         var unique = found.GroupBy(link => link.Parameter, StringComparer.OrdinalIgnoreCase)
             .Where(group => group.Count() == 1).Select(group => group.First()).ToArray();
         var fieldTypes = sources.Values.Select(f => f.ParameterType).ToHashSet();
         var available = targets.Values.Where(p => length < ushort.MaxValue && !links.ContainsKey(p.Name) && fieldTypes.Contains(p.ScalarType!.Value))
-            .OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase).Select(p => new SubreportLinkParameter(p.Name, p.ScalarType!.Value) { EngineId = p.Id }).ToArray();
+            .OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase).Select(p => new SubreportLinkParameter(p.Name, p.ScalarType!.Value) { EngineId = p.Id, CanSetSelection = selection != null }).ToArray();
         return unique.Length == 0 && available.Length == 0 ? null : new(start, end, unique, available);
     }
 
@@ -111,6 +121,26 @@ internal static class NativeSubreportLink
         int afterHeader = manager.StreamOffset + header.Length;
         byte[] payload = [..part.Payload.AsSpan(0, manager.StreamOffset), ..header, ..part.Payload.AsSpan(afterHeader, offset - afterHeader),
             ..insert, ..part.Payload.AsSpan(offset + remove)];
+        if (payload.Length > ContentsCodec.MaxPayloadSize) throw new InvalidDataException("The subreport link exceeds the report design size limit.");
+        TextRecord.ValidateFrames(payload);
+        return ContentsCodec.Encode(payload, part.Envelope);
+    }
+
+    internal static byte[] SetSelection(ReportDefinitionPart part, IEnumerable<SubreportFieldLink> links, SubreportLinkField? field)
+    {
+        using var stream = new MemoryStream();
+        int position = 0;
+        foreach (var link in links.OrderBy(l => l.RecordIndex))
+        {
+            var record = part.Records[link.RecordIndex];
+            int suffix = link.SelectData == true ? 5 : 2;
+            byte[] handle = field == null ? UInt16(1) : [..UInt16(0), field.Pool, ..UInt16(field.Slot)];
+            stream.Write(part.Payload.AsSpan(position, record.StreamOffset - position));
+            stream.Write(Frame(262, [..record.Data.AsSpan(0, record.Data.Length - suffix), ..handle]));
+            position = record.StreamOffset + 8 + record.Data.Length;
+        }
+        stream.Write(part.Payload.AsSpan(position));
+        var payload = stream.ToArray();
         if (payload.Length > ContentsCodec.MaxPayloadSize) throw new InvalidDataException("The subreport link exceeds the report design size limit.");
         TextRecord.ValidateFrames(payload);
         return ContentsCodec.Encode(payload, part.Envelope);

@@ -109,6 +109,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
     public IReadOnlyList<string> DatabaseFields { get; init; } = [];
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<SubreportLinkField>? SubreportLinkFields { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<SubreportLinkField>? SubreportSelectionFields { get; init; }
     public IReadOnlyList<string> GroupFields { get; init; } = [];
     public IReadOnlyList<string> GroupDateFields { get; init; } = [];
     public IReadOnlyList<string> GroupDateIntervals => GroupDateFields.Count > 0 || Groups.Any(g => g.CanEditInterval) ? NativeGroupRecords.CalendarIntervals : [];
@@ -400,6 +402,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             GroupSelectionFormula = groupSelection,
             Selections = new(recordSelection, groupSelection ?? ""),
             DatabaseFields = part.DatabaseFields.Sources,
+            SubreportSelectionFields = part.Scope.Length == 0 || NativeSubreportSelection.Formula(part) == null ? null :
+                NativeSubreportSelection.Fields(part).OrderBy(f => f.Source, StringComparer.OrdinalIgnoreCase).ToArray(),
             SubreportLinkFields = linkTypes.Count == 0 && linkParameterTypes.Count == 0 ? null : linkSources.Values
                 .Where(f => linkTypes.Contains(f.Type) || linkParameterTypes.Contains(f.ParameterType))
                 .OrderBy(f => f.Source, StringComparer.OrdinalIgnoreCase).ToArray(),

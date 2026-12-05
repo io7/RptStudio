@@ -262,12 +262,21 @@ public sealed partial class ReportDocument
         var current = this;
         byte[] bytes = original;
         var edited = new HashSet<(string Id, string Parameter)>();
+        var selections = new Dictionary<(string Child, string Parameter), string?>();
         foreach (var change in changes)
         {
             if (change == null || string.IsNullOrEmpty(change.Id) ||
                 !controls.TryGetValue(change.Id, out var originalControl) || originalControl.SubreportId == null ||
                 originalControl.FormatIndex is not int index || !edited.Add((change.Id, change.Parameter)))
                 throw new ArgumentException("Choose each subreport link once on its original placement.");
+            if (change.SelectData is bool enabled)
+            {
+                var key = (originalControl.SubreportId, change.Parameter);
+                string? field = enabled ? change.SelectionField : null;
+                if (selections.TryGetValue(key, out var earlier) && !string.Equals(earlier, field, StringComparison.OrdinalIgnoreCase))
+                    throw new ArgumentException("Choose one selection field for each parameter in a shared subreport.");
+                selections[key] = field;
+            }
             string scope = change.Id[..change.Id.LastIndexOf(':')];
             var (part, _) = current.WritableScope(scope);
             bytes = current.SetSubreportLink(change with { Id = part.Controls[index].Id });
@@ -279,6 +288,8 @@ public sealed partial class ReportDocument
     public byte[] SetSubreportLink(SubreportLinkChange change)
     {
         ArgumentNullException.ThrowIfNull(change);
+        if (change.SelectData.HasValue) return SetLinkSelection(change);
+        if (change.SelectionField != null) throw new ArgumentException("Choose whether to select data using the child field.");
         if (string.IsNullOrEmpty(change.Id) || !controls.TryGetValue(change.Id, out var obj) || obj.LinkTable is not { } table)
             throw new ArgumentException("Choose a placement with editable subreport links.");
         var (part, layout) = WritableScope(change.Id[..change.Id.LastIndexOf(':')]);
@@ -293,7 +304,15 @@ public sealed partial class ReportDocument
         var link = table.Existing.SingleOrDefault(l => l.Parameter == change.Parameter)
             ?? throw new ArgumentException("Choose an existing editable subreport link on this placement.");
         if (change.Action == "Remove" && change.Source == null && link.CanRemove)
+        {
+            if (link.SelectData == true && !layout.Sections.SelectMany(s => s.Objects).Any(o => o.Id != obj.Id &&
+                o.SubreportId == obj.SubreportId && o.SubreportLinks?.Any(l => l.Parameter == link.Parameter && l.SelectData == true) == true))
+            {
+                var cleared = SetLinkSelection(change with { Action = "Change", Source = link.Source, SelectData = false });
+                return Open(cleared).SetSubreportLink(change);
+            }
             return WriteContents(part, NativeSubreportLink.Remove(part, table, link));
+        }
         if (change.Action != "Change") throw new ArgumentException("Choose an available action for this subreport link.");
         if (field?.Type != link.Type)
             throw new ArgumentException("Choose a declared parent source of the same type as the current source.");

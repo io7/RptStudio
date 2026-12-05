@@ -213,6 +213,7 @@ internal sealed class TemplateLayout
     [DataMember] public bool CanCreateScript { get; set; }
     [DataMember] public string[] DatabaseFields { get; set; } = Array.Empty<string>();
     [DataMember] public TemplateLinkField[]? SubreportLinkFields { get; set; }
+    [DataMember] public TemplateLinkField[]? SubreportSelectionFields { get; set; }
     [DataMember] public TemplateFieldChoice[] ReportFields { get; set; } = Array.Empty<TemplateFieldChoice>();
     [DataMember] public TemplateBinding[] Bindings { get; set; } = Array.Empty<TemplateBinding>();
     [DataMember] public TemplateSubreport[] Subreports { get; set; } = Array.Empty<TemplateSubreport>();
@@ -516,6 +517,7 @@ internal sealed class TemplateSubreportFieldLink
     [DataMember] public string? Source { get; set; }
     [DataMember] public byte Type { get; set; }
     [DataMember] public bool CanRemove { get; set; }
+    [DataMember] public bool CanSetSelection { get; set; }
     [DataMember] public bool? SelectData { get; set; }
     [DataMember] public string? SelectionField { get; set; }
     public override string ToString() => Source == null ? Parameter + " (unlinked)" : Parameter;
@@ -536,6 +538,8 @@ internal sealed class TemplateSubreportLinkChange
     [DataMember] public string Parameter { get; set; } = "";
     [DataMember] public string? Source { get; set; }
     [DataMember] public string Action { get; set; } = "Change";
+    [DataMember(EmitDefaultValue = false)] public bool? SelectData { get; set; }
+    [DataMember(EmitDefaultValue = false)] public string? SelectionField { get; set; }
 }
 
 [DataContract]

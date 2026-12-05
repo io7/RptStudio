@@ -258,4 +258,74 @@ function Test-LinkedSubreport([string]$template, [string]$dataFile, [switch]$Col
     }
     Close-Report $changedFile
     Write-Host 'Installed Visual Studio saved, undid and reopened native formula and parameter subreport links and verified both exported PDFs.'
+
+    $changedFile = Join-Path $temp 'Child selection fields.rpt'
+    Copy-Item -LiteralPath $template -Destination $changedFile
+    Open-Report $changedFile -Designer
+    $inputModel = Read-Report $changedFile
+    $byName = $inputModel.Sections.Objects | Where-Object Name -ceq 'ByName'
+    $byCity = $inputModel.Sections.Objects | Where-Object Name -ceq 'ByCity'
+    $country = 'CReport_Models_Customer.CustomerCountry'
+    function Toggle-ChildSelection {
+        (FormatControl 'RptStudioLinkFilter').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
+    }
+    function Choose-ChildSelection([string]$source) {
+        $control = FormatControl 'RptStudioLinkSelectionField'
+        $drop = $control.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
+        $drop.Expand()
+        $query = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $source)
+        $entry = Wait-For { $control.FindFirst([Windows.Automation.TreeScope]::Descendants, $query) } "child field $source"
+        $entry.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        if ($drop.Current.ExpandCollapseState -eq [Windows.Automation.ExpandCollapseState]::Expanded) { $drop.Collapse() }
+    }
+    function Assert-ChildSelection($placement, [string]$source) {
+        Open-LinkDialog $placement
+        $enabled = (FormatControl 'RptStudioLinkFilter').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Current.ToggleState
+        if (($enabled -eq [Windows.Automation.ToggleState]::On) -ne [bool]$source) { throw 'Unexpected child selection state.' }
+        if ($source) {
+            $list = (FormatControl 'RptStudioLinkSelectionField').GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern)
+            if ($list.Current.GetSelection()[0].Current.Name -cne $source) { throw 'Unexpected child selection field.' }
+        }
+        Close-LinkDialog 'RptStudioLinksCancel'
+    }
+    Open-LinkDialog $byName
+    Toggle-ChildSelection
+    Choose-ChildSelection $country
+    Close-LinkDialog 'RptStudioLinksCancel'
+    Assert-ChildSelection $byName ''
+    Open-LinkDialog $byName
+    Toggle-ChildSelection
+    Choose-ChildSelection $country
+    Close-LinkDialog 'RptStudioLinksOK'
+    (Editor-Control 'RptStudioToolSelect').SetFocus()
+    $ide.ExecuteCommand('Edit.Undo')
+    Assert-ChildSelection $byCity ''
+    (Editor-Control 'RptStudioToolSelect').SetFocus()
+    $ide.ExecuteCommand('Edit.Redo')
+    $ide.ExecuteCommand('File.SaveSelectedItems')
+    Wait-For { $ide.ActiveDocument.Saved } 'saved child selection' | Out-Null
+    Close-Report $changedFile
+    Open-Report $changedFile -Designer
+    Assert-ChildSelection $byCity $country
+    $values = $inputJson | ConvertFrom-Json
+    $countries = 'ParentA','Elsewhere','CityA','Absent'
+    for ($i = 0; $i -lt $countries.Count; $i++) {
+        $values.subreports.OrderLines[$i] | Add-Member -NotePropertyName CustomerCountry -NotePropertyValue $countries[$i]
+    }
+    $withCountry = $values | ConvertTo-Json -Depth 10
+    Open-LinkPreview
+    $filtered = Print-LinkRows $withCountry '1,1,0,0' 'Child selection.pdf'
+    if (!$filtered.Contains('LineOne') -or $filtered.Contains('LineTwo')) { throw 'The linked subreport printed the wrong rows.' }
+    Open-LinkDialog $byCity
+    Toggle-ChildSelection
+    Close-LinkDialog 'RptStudioLinksOK'
+    $ide.ExecuteCommand('File.SaveSelectedItems')
+    Wait-For { $ide.ActiveDocument.Saved } 'saved cleared child selection' | Out-Null
+    Close-Report $changedFile
+    Open-Report $changedFile -Designer
+    Assert-ChildSelection $byName ''
+    Open-LinkPreview
+    Print-LinkRows $withCountry '2,1,0,0' 'Cleared selection.pdf' | Out-Null
+    Close-Report $changedFile
+    Write-Host 'Installed Visual Studio canceled, saved, undid, redid, reopened and printed shared child selection fields.'
 }
