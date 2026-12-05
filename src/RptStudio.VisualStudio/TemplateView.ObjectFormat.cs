@@ -465,7 +465,7 @@ internal sealed partial class TemplateView
         AutomationProperties.SetName(source, property.Label + " formula"); AutomationProperties.SetAutomationId(source, "RptStudioPropertyFormulaText");
         AutomationProperties.SetAutomationId(language, "RptStudioPropertyFormulaSyntax");
         AutomationProperties.SetAutomationId(message, "RptStudioPropertyFormulaStatus");
-        var components = AddFormulaComponents(top, source, current);
+        var components = AddFormulaComponents(top, source, () => current);
         void RefreshComponents() => components(language.SelectedItem as string ?? "Crystal", "Formatting", null);
         RefreshComponents();
         language.SelectionChanged += (_, _) => { RefreshComponents(); message.Text = ""; };

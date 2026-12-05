@@ -22,8 +22,14 @@ function Test-FormulaWorkshop([string]$template) {
     $file = Join-Path $temp 'Workshop report.rpt'
     Copy-Item $template $file
     Open-Report $file -Designer
+    function Set-WorkshopValue([string]$id, [string]$text) {
+        (FormatControl $id).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($text)
+    }
+    function Wait-WorkshopClosed {
+        Wait-For { !(FindFormatControl 'RptStudioWorkshopDialog') } 'closed Formula Workshop' | Out-Null
+    }
     function Select-WorkshopItem([string]$id, [string]$item, $control = $null) {
-        if (!$control) { $control = Editor-Control $id }
+        if (!$control) { $control = FormatControl $id }
         $drop = $control.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
         $drop.Expand()
         $name = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $item)
@@ -38,28 +44,37 @@ function Test-FormulaWorkshop([string]$template) {
     }
 
     Invoke-EditorButton 'RptStudioFormulaWorkshop'
+    $window = FormatControl 'RptStudioWorkshopDialog'
+    if (![RptStudioTestAutomation]::HasDisabledOwner($window.Current.NativeWindowHandle)) { throw 'Formula Workshop must disable its owner while open.' }
     Select-WorkshopItem 'RptStudioScriptList' 'New custom function'
-    Set-EditorValue 'RptStudioScriptName' 'ReviewLabel'
-    Set-EditorValue 'RptStudioScriptText' ('Function (StringVar value)' + [Environment]::NewLine + '"Workshop " & value')
-    Invoke-EditorButton 'RptStudioScriptApply'
-    Editor-Control 'RptStudioFormulaWorkshop' | Out-Null
+    Set-WorkshopValue 'RptStudioScriptName' 'ReviewLabel'
+    Set-WorkshopValue 'RptStudioScriptText' ('Function (StringVar value)' + [Environment]::NewLine + '"First " & value')
+    InvokeFormat 'RptStudioScriptSave'
+    Wait-For { (FormatControl 'RptStudioScriptStatus').Current.Name.Contains('Saved') } 'saved function without closing' | Out-Null
+    if ((FormatControl 'RptStudioWorkshopDialog').Current.NativeWindowHandle -ne $window.Current.NativeWindowHandle) { throw 'Save replaced the Workshop window.' }
+    if ((Read-Report $file).Scripts | Where-Object Name -ceq 'ReviewLabel') { throw 'Saving a formula wrote the document before File Save.' }
+    Set-WorkshopValue 'RptStudioScriptText' ('Function (StringVar value)' + [Environment]::NewLine + '"Workshop " & value')
+    InvokeFormat 'RptStudioScriptSave'
+    Wait-For { (FormatControl 'RptStudioScriptStatus').Current.Name.Contains('Saved') } 'saved a second edit in the same Workshop' | Out-Null
+    InvokeFormat 'RptStudioScriptClose'
+    Wait-WorkshopClosed
     $ide.ExecuteCommand('File.SaveSelectedItems')
     Wait-For { (Read-Report $file).Scripts | Where-Object { $_.Name -ceq 'ReviewLabel' -and $_.Kind -ceq 'Custom function' } } 'saved custom function' | Out-Null
     Invoke-EditorButton 'RptStudioFormulaWorkshop'
-    Set-EditorValue 'RptStudioScriptName' 'WorkshopCredit'
+    Set-WorkshopValue 'RptStudioScriptName' 'WorkshopCredit'
     Select-WorkshopItem 'RptStudioScriptSyntax' 'Basic'
     Select-WorkshopItem 'RptStudioScriptNulls' 'Default Values for Nulls'
-    Set-EditorValue 'RptStudioScriptText' 'Formula = ('
-    Invoke-EditorButton 'RptStudioScriptCheck'
-    Wait-For { (Editor-Control 'RptStudioScriptStatus').Current.Name -match 'Line 1' } 'invalid draft diagnostic' | Out-Null
-    Set-EditorValue 'RptStudioScriptText' 'Formula = placeholder'
-    $sourceBox = Editor-Control 'RptStudioScriptText'
+    Set-WorkshopValue 'RptStudioScriptText' 'Formula = ('
+    InvokeFormat 'RptStudioScriptCheck'
+    Wait-For { (FormatControl 'RptStudioScriptStatus').Current.Name -match 'Line 1' } 'invalid draft diagnostic' | Out-Null
+    Set-WorkshopValue 'RptStudioScriptText' 'Formula = placeholder'
+    $sourceBox = FormatControl 'RptStudioScriptText'
     Select-FormulaPlaceholder $sourceBox
-    Insert-FormulaComponent (Editor-Control 'RptStudioFormulaFunctions') 'Custom functions' 'ReviewLabel' (Editor-Control 'RptStudioFormulaInsert')
+    Insert-FormulaComponent (FormatControl 'RptStudioFormulaFunctions') 'Custom functions' 'ReviewLabel' (FormatControl 'RptStudioFormulaInsert')
     Wait-For { $sourceBox.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'Formula = ReviewLabel()' } 'custom function inserted at the selection' | Out-Null
-    Set-EditorValue 'RptStudioScriptText' 'Formula = ReviewLabel("approved") & Left({customer.name},0)'
-    Invoke-EditorButton 'RptStudioScriptApply'
-    Editor-Control 'RptStudioFormulaWorkshop' | Out-Null
+    Set-WorkshopValue 'RptStudioScriptText' 'Formula = ReviewLabel("approved") & Left({customer.name},0)'
+    InvokeFormat 'RptStudioScriptApply'
+    Wait-WorkshopClosed
     $ide.ExecuteCommand('Edit.Undo')
     Wait-For { $ide.ActiveDocument.Saved } 'undo formula creation' | Out-Null
     $ide.ExecuteCommand('Edit.Redo')
@@ -71,11 +86,11 @@ function Test-FormulaWorkshop([string]$template) {
     Invoke-EditorButton 'RptStudioFormulaWorkshop'
     Select-WorkshopItem 'RptStudioScriptList' '@BasicHello'
     Select-WorkshopItem 'RptStudioScriptSyntax' 'Crystal'
-    Set-EditorValue 'RptStudioScriptText' 'placeholder & " " & ToText(Date(2024, 2, 29), "yyyy-MM-dd")'
-    Select-FormulaPlaceholder (Editor-Control 'RptStudioScriptText')
-    Insert-FormulaComponent (Editor-Control 'RptStudioFormulaReportFields') 'Formula fields' '@WorkshopCredit' (Editor-Control 'RptStudioFormulaInsert')
-    Invoke-EditorButton 'RptStudioScriptApply'
-    Editor-Control 'RptStudioFormulaWorkshop' | Out-Null
+    Set-WorkshopValue 'RptStudioScriptText' 'placeholder & " " & ToText(Date(2024, 2, 29) + Time(13,45,7), "HH:mm:ss")'
+    Select-FormulaPlaceholder (FormatControl 'RptStudioScriptText')
+    Insert-FormulaComponent (FormatControl 'RptStudioFormulaReportFields') 'Formula fields' '@WorkshopCredit' (FormatControl 'RptStudioFormulaInsert')
+    InvokeFormat 'RptStudioScriptApply'
+    Wait-WorkshopClosed
     $ide.ExecuteCommand('File.SaveSelectedItems')
     Wait-For { (Read-Report $file).Scripts | Where-Object { $_.Name -ceq 'BasicHello' -and $_.Syntax -ceq 'Crystal' } } 'saved Crystal caller' | Out-Null
     Close-Report $file
@@ -86,7 +101,7 @@ function Test-FormulaWorkshop([string]$template) {
     Set-EditorValue 'RptStudioPrintInput' '{"rows":[{"customer.name":null,"customer.tier":"Strategic","customer.credit_limit":90000}]}'
     Invoke-EditorButton 'RptStudioPrintApply'
     (Editor-Control 'RptStudioPrintTextSection').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-    Wait-For { (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value.Contains('Workshop approved 2024-02-29') } 'printed Basic script through its Crystal caller' | Out-Null
+    Wait-For { (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value.Contains('Workshop approved 13:45:07') } 'printed Basic script through its Crystal caller' | Out-Null
     Invoke-EditorButton 'RptStudioPrintClose'
     Close-Report $file
     Write-Host 'Installed Visual Studio checked, applied, undid, redid, reopened and printed cross-dialect scripts.'
@@ -97,9 +112,9 @@ function Test-FormulaWorkshop([string]$template) {
     Invoke-EditorButton 'RptStudioFormulaWorkshop'
     Select-WorkshopItem 'RptStudioScriptList' '@SharedRead'
     Select-WorkshopItem 'RptStudioScriptSyntax' 'Basic'
-    Set-EditorValue 'RptStudioScriptText' (('WhilePrintingRecords','Shared acc As Number','Formula = acc + IIf(OnLastRecord, RecordNumber, 0)') -join [Environment]::NewLine)
-    Invoke-EditorButton 'RptStudioScriptApply'
-    Editor-Control 'RptStudioFormulaWorkshop' | Out-Null
+    Set-WorkshopValue 'RptStudioScriptText' (('WhilePrintingRecords','Shared acc As Number','Formula = acc + IIf(OnLastRecord, RecordNumber, 0)') -join [Environment]::NewLine)
+    InvokeFormat 'RptStudioScriptApply'
+    Wait-WorkshopClosed
     $label = (Read-Report $shared).Sections.Objects | Where-Object Name -ceq 'SharedReadLbl'
     (Editor-Control ('RptStudioCanvas' + $label.Id)).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
     InvokeFormat 'RptStudioFormatCondition_Suppress'

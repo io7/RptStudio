@@ -11,10 +11,8 @@ namespace RptStudio.VisualStudio;
 
 internal sealed partial class TemplateView
 {
-    private Action<string, string, string?> AddFormulaComponents(Panel parent, TextBox source, TemplateLayout report)
+    private Action<string, string, string?> AddFormulaComponents(Panel parent, TextBox source, Func<TemplateLayout> report)
     {
-        var groups = (report.FormulaReferences ?? Array.Empty<TemplateComponentGroup>())
-            .Concat(RootLayout.FormulaVocabulary ?? Array.Empty<TemplateComponentGroup>()).ToArray();
         var grid = new Grid { Margin = new Thickness(0, 4, 0, 4) };
         parent.Children.Add(grid);
         var actions = new DockPanel { Margin = new Thickness(0, 0, 6, 4) };
@@ -66,6 +64,8 @@ internal sealed partial class TemplateView
         }
         return (syntax, kind, name) =>
         {
+            var groups = (report().FormulaReferences ?? Array.Empty<TemplateComponentGroup>())
+                .Concat(RootLayout.FormulaVocabulary ?? Array.Empty<TemplateComponentGroup>()).ToArray();
             selectedLeaf = null; insert.IsEnabled = false;
             bool custom = kind == "Custom function";
             string? self = custom ? name + "()" : kind == "Formula field" ? "{@" + name + "}" : null;

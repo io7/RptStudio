@@ -105,7 +105,7 @@ internal sealed partial class TemplateView : UserControl
         DockPanel.SetDock(printButton, Dock.Bottom);
         outline.Children.Add(printButton);
         AutomationProperties.SetAutomationId(scriptsButton, "RptStudioFormulaWorkshop");
-        scriptsButton.Click += (_, _) => OpenWorkshop(checkScript, applyScript);
+        scriptsButton.Click += (_, _) => _ = OpenWorkshopAsync(checkScript, applyScript);
         DockPanel.SetDock(scriptsButton, Dock.Bottom);
         outline.Children.Add(scriptsButton);
         AutomationProperties.SetAutomationId(toolsToggle, "RptStudioShowReportTools");
@@ -184,7 +184,7 @@ internal sealed partial class TemplateView : UserControl
         designer.Children.Add(scroll);
         grid.Children.Add(designer);
         Content = grid;
-        WireCanvasInput((ordinal, fromOutline) => OpenWorkshop(checkScript, applyScript, ordinal, fromOutline));
+        WireCanvasInput((ordinal, fromOutline) => _ = OpenWorkshopAsync(checkScript, applyScript, ordinal, fromOutline));
     }
 
     private static void UseDesignerTextColor(FrameworkElement element) =>

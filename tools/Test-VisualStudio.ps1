@@ -69,6 +69,12 @@ public static class RptStudioTestAutomation {
         }
         return IntPtr.Zero;
     }
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr window, uint relation);
+    [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr window);
+    public static bool HasDisabledOwner(int handle) {
+        IntPtr owner = GetWindow(new IntPtr(handle), 4);
+        return owner != IntPtr.Zero && !IsWindowEnabled(owner);
+    }
     public static List<IntPtr> DocumentWindows(Process process) {
         var found = new List<IntPtr>();
         foreach (ProcessThread thread in process.Threads) {

@@ -23,8 +23,18 @@ async function testScripts(session, workspace) {
   assert.equal(await functions.getByLabel('Null treatment', {exact:true}).isVisible(), false);
   assert.equal(await (await componentTree(functions,'Report Fields')).getByRole('treeitem').count(), 0);
   await functions.getByLabel('Name', {exact:true}).fill('ReviewLabel');
-  await functions.getByLabel('Formula', {exact:true}).fill('Function (StringVar value)\n"Workshop " & value');
-  await functions.getByRole('button', {name:'Apply to report'}).press('Enter');
+  const functionSource = functions.getByLabel('Formula', {exact:true});
+  await functionSource.fill('Function (StringVar value)\n"First " & value');
+  await functions.getByRole('button', {name:'Save',exact:true}).press('Enter');
+  await until(async () => (await functions.locator('output').textContent()).includes('Saved'), 'Save did not keep the custom function open');
+  assert.equal(await functions.getByLabel('Name', {exact:true}).inputValue(),'ReviewLabel');
+  assert.equal(await functions.getByLabel('Name', {exact:true}).getAttribute('readonly'),'');
+  assert.equal((await run('inspect',await fs.readFile(file))).scripts.some(s=>s.name==='ReviewLabel'),false);
+  await functionSource.fill('Function (StringVar value)\n"Workshop " & value');
+  await functionSource.press('Control+s');
+  await until(async () => (await functions.locator('output').textContent()).includes('Saved'), 'Ctrl+S did not save the current function');
+  await functionSource.fill('Function (StringVar value)\n"Discard this" & value');
+  await functions.getByRole('button',{name:'Cancel',exact:true}).press('Enter');
   await functions.waitFor({state:'hidden'});
   await saveFile(file);
   await workshop();
@@ -50,7 +60,7 @@ async function testScripts(session, workspace) {
   await page.keyboard.insertText(' & Left({customer.name},0)');
   await dialog.getByRole('button', {name:'Check formula'}).press('Enter');
   await until(async () => (await dialog.locator('output').textContent()) === 'Formula checked.', 'Valid script was not checked');
-  await dialog.getByRole('button', {name:'Apply to report'}).press('Enter');
+  await dialog.getByRole('button', {name:'Save and close'}).press('Enter');
   await dialog.waitFor({state:'hidden'});
   await history('Undo');
   await workshop();
@@ -100,8 +110,8 @@ async function testScripts(session, workspace) {
   await operators.getByRole('treeitem', {name:'&',exact:true}).click();
   await dialog.getByRole('button', {name:'Insert',exact:true}).click();
   assert.equal(await source.inputValue(), '{@WorkshopCredit} & ');
-  await page.keyboard.insertText('" " & ToText(Date(2024, 2, 29), "yyyy-MM-dd")');
-  await dialog.getByRole('button', {name:'Apply to report'}).press('Enter');
+  await page.keyboard.insertText('" " & ToText(Date(2024, 2, 29) + Time(13,45,7), "HH:mm:ss")');
+  await dialog.getByRole('button', {name:'Save and close'}).press('Enter');
   await dialog.waitFor({state:'hidden'});
   await saveFile(file);
   await closeFile(file);
@@ -120,7 +130,7 @@ async function testScripts(session, workspace) {
   await print.getByText('Preview data',{exact:true}).click();
   await print.getByLabel('JSON preview data').fill(JSON.stringify({rows:[{'customer.name':null,'customer.tier':'Strategic','customer.credit_limit':90000}]}));
   await print.getByRole('button',{name:'Apply data'}).click();
-  await until(async () => (await print.locator('pre').textContent()).includes('Workshop approved 2024-02-29'), 'Expected saved formula on the printed page');
+  await until(async () => (await print.locator('pre').textContent()).includes('Workshop approved 13:45:07'), 'Expected saved formula on the printed page');
   await print.getByRole('button',{name:'Return to design'}).click();
   await closeFile(file);
   console.log('Installed VS Code checked, applied, undid, redid, reopened and printed cross-dialect scripts.');
@@ -197,7 +207,7 @@ async function testSharedInvoices({page, openFile, closeFile, saveFile}, workspa
   await workshop.getByLabel('Script', {exact:true}).selectOption({label:'@SharedRead'});
   await workshop.getByLabel('Syntax', {exact:true}).selectOption('Basic');
   await workshop.getByLabel('Formula', {exact:true}).fill('WhilePrintingRecords\nShared acc As Number\nFormula = acc + IIf(OnLastRecord, RecordNumber, 0)');
-  await workshop.getByRole('button', {name:'Apply to report'}).press('Enter');
+  await workshop.getByRole('button', {name:'Save and close'}).press('Enter');
   await workshop.waitFor({state:'hidden'});
   const label = view.getByRole('button', {name:'Select SharedReadLbl', exact:true});
   await label.click({button:'right'});

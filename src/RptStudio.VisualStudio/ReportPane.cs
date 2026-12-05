@@ -247,7 +247,7 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
     private bool SetScript(TemplateScript script)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
-        return ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, script: script), null);
+        return ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, script: script), null, focusOutline: false);
     }
 
     private bool ChangeControl(Func<byte[], TemplateChanges, Task<byte[]>> change, string? selectId, string? selectGroup = null, int? pictureIndex = null, int? formatIndex = null, bool focusOutline = true)
