@@ -80,12 +80,14 @@ internal static class FormulaEngine
     internal sealed record PrintScript(string Name, ReportFormula Formula, int Scope, string? Property = null, string? Current = null,
         [property: System.Text.Json.Serialization.JsonIgnore] string[]? OrderedInputs = null,
         [property: System.Text.Json.Serialization.JsonIgnore] bool BeforeRecords = false,
-        [property: System.Text.Json.Serialization.JsonIgnore] bool NeedsPage = false);
-    internal sealed record PrintPage(int Number, int Count);
+        [property: System.Text.Json.Serialization.JsonIgnore] bool NeedsPage = false,
+        [property: System.Text.Json.Serialization.JsonIgnore] bool NeedsRecord = false);
+    internal sealed record PrintPosition(int Number, int Count);
     internal sealed record PrintEvent(int Script, int Instance, Dictionary<string, object?> Values, bool UsePlacedValue = false,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Dictionary<string, int>? EarlierValues = null,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? Reuse = null,
-        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] PrintPage? Page = null);
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] PrintPosition? Page = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] PrintPosition? Record = null);
 
     internal static JsonElement[] EvaluatePrintEvents(IReadOnlyList<PrintScript> printScripts,
         IReadOnlyList<IReadOnlyDictionary<string, ReportFormula>> printFunctions, List<PrintEvent> events, DateOnly reportDate)

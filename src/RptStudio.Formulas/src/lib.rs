@@ -46,14 +46,15 @@ struct PrintScript {
 }
 
 #[derive(Deserialize)]
-struct PrintPage {
+struct PrintPosition {
     number: u32,
     count: u32,
 }
 
 #[derive(Deserialize)]
 struct PrintEvent {
-    page: Option<PrintPage>,
+    page: Option<PrintPosition>,
+    record: Option<PrintPosition>,
     script: usize,
     instance: usize,
     reuse: Option<usize>,
@@ -90,7 +91,8 @@ struct Request {
 }
 
 struct Row<'a> {
-    page: Option<&'a PrintPage>,
+    page: Option<&'a PrintPosition>,
+    record: Option<&'a PrintPosition>,
     shared: Option<&'a RefCell<HashMap<String, Value>>>,
     globals: Option<&'a RefCell<HashMap<String, Value>>>,
     values: HashMap<(RefKind, String), Value>,
@@ -174,6 +176,14 @@ impl EvalContext for Row<'_> {
     }
 
     fn special(&self, name: &str) -> Option<Value> {
+        if let Some(record) = self.record {
+            match name {
+                "recordnumber" => return Some(Value::Number(f64::from(record.number))),
+                "onfirstrecord" => return Some(Value::Bool(record.number == 1)),
+                "onlastrecord" => return Some(Value::Bool(record.number == record.count.max(1))),
+                _ => {}
+            }
+        }
         if let Some(page) = self.page {
             match name {
                 "pagenumber" => return Some(Value::Number(f64::from(page.number))),
@@ -689,6 +699,7 @@ fn preview(input: &[u8]) -> Result<Json, String> {
             }
             let row = Row {
                 page: event.page.as_ref(),
+                record: event.record.as_ref(),
                 values,
                 shared: Some(&shared),
                 globals: Some(
@@ -732,6 +743,7 @@ fn preview(input: &[u8]) -> Result<Json, String> {
     for record in &request.rows {
         let mut row = Row {
             page: None,
+            record: None,
             values: row_values(record)?,
             shared: None,
             globals: None,

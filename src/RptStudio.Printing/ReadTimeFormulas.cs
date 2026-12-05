@@ -90,7 +90,7 @@ internal sealed class ReadTimeFormulas
             if (complete.Contains(field)) return;
             if (!pending.Add(field) || pending.Count > 128) throw new ArgumentException($"Circular or excessively nested record formula @{field.Name}.");
             if (field.Check.Error is { } error) throw new ArgumentException($"@{field.Name}: {error}");
-            if (field.Check.Identifiers.Any(id => id is "whileprintingrecords" or "pagenumber" or "totalpagecount" or "pagenofm" or "currentfieldvalue") ||
+            if (PrintVariables.UsesRecord(field.Check) || field.Check.Identifiers.Any(id => id is "whileprintingrecords" or "pagenumber" or "totalpagecount" or "pagenofm" or "currentfieldvalue") ||
                 field.Check.References.Any(r => r.Summary != null || r.Name.StartsWith('#')))
                 throw new ArgumentException($"@{field.Name} needs a value that is available only when the report prints.");
             if (before && (field.Reading || field.Check.References.Any(r => !r.Name.StartsWith('@') && !r.Name.StartsWith('?'))))

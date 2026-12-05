@@ -229,8 +229,8 @@ public sealed class SubreportFormatTests
     }
 
     [Theory]
-    [InlineData("Crystal", "WhilePrintingRecords; NumberVar visits; visits := visits + 1; \"Visit \" & ToText(visits,0) & \" page \" & ToText(PageNumber,0)")]
-    [InlineData("Basic", "WhilePrintingRecords\nGlobal visits As Number\nvisits = visits + 1\nFormula = \"Visit \" & ToText(visits,0) & \" page \" & ToText(PageNumber,0)")]
+    [InlineData("Crystal", "WhilePrintingRecords; NumberVar visits; visits := visits + 1; \"Visit \" & ToText(visits,0) & \" row \" & ToText(RecordNumber,0) & \" page \" & ToText(PageNumber,0)")]
+    [InlineData("Basic", "WhilePrintingRecords\nGlobal visits As Number\nvisits = visits + 1\nFormula = \"Visit \" & ToText(visits,0) & \" row \" & ToText(RecordNumber,0) & \" page \" & ToText(PageNumber,0)")]
     public async Task PrintTimeTabScriptsKeepTheFrameCaptionAndIdentifyTheCurrentPage(string syntax, string expression)
     {
         var doc = ReportDocument.Open(WithCaptionReferences(Read("LinkedSubreport.rpt"), [0, 0]));
@@ -238,7 +238,7 @@ public sealed class SubreportFormatTests
             new("OnDemandCaption", Formula: "\"Open order\""), new("PreviewTabCaption", Formula: expression, Syntax: syntax)]));
         var result = await PrintedReport.RenderAsync(template, JsonSerializer.Deserialize<JsonElement>(Read("LinkedSubreport.json")));
         Assert.Empty(result.Warnings);
-        Assert.Equal(new[] { "Visit 1 page 1", "Visit 2 page 1" }, result.Links.OrderBy(l => l.Y).Select(l => l.Caption));
+        Assert.Equal(new[] { "Visit 1 row 1 page 1", "Visit 2 row 2 page 1" }, result.Links.OrderBy(l => l.Y).Select(l => l.Caption));
         string printed = PrintedReport.ReadPage(result.Pdf, 1).Text;
         Assert.Contains("Open order", printed);
         Assert.DoesNotContain("Visit", printed);

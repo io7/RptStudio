@@ -233,7 +233,7 @@ internal static class PrintConditionalFormats
         var deferred = new HashSet<string>();
         for (int i = 0; i < possible.Length; i++)
         {
-            if (checks[i].Variables.Count == 0 && !checks[i].References.Any(r => r.After) && !(mainReport && PrintVariables.UsesPage(checks[i]))) continue;
+            if (checks[i].Variables.Count == 0 && !checks[i].References.Any(r => r.After) && !PrintVariables.UsesRecord(checks[i]) && !(mainReport && PrintVariables.UsesPage(checks[i]))) continue;
             var (obj, rule, key) = possible[i];
             var script = byKey[key];
             plan.AddPrintCondition(layout, obj, new(rule.Property, script.Formula, checks[i], script.Current, report.Sections.FindIndex(section => section.Objects.Contains(obj))));

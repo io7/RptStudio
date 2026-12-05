@@ -22,11 +22,11 @@ internal sealed class PrintVariables
         internal string[] Dependencies { get; set; } = [];
     }
     private sealed record VariableKey(string? Report, string Name);
-    private sealed record Placement(int[] Scripts, Input[] Inputs, bool ChildInstance, bool Ordered, int Section, string[] After)
+    private sealed record Placement(int[] Scripts, Input[] Inputs, bool ChildInstance, bool Ordered, bool NeedsRecord, int Section, string[] After)
     {
         internal int[] Prerequisites { get; set; } = [];
     }
-    private sealed record Occurrence(PageItem Item, int Placement, int Instance, int Page, int Row, Dictionary<string, object?> Values);
+    private sealed record Occurrence(PageItem Item, int Placement, int Instance, int Page, int Row, int RecordCount, Dictionary<string, object?> Values);
 
     private static string? ValueSource(ReportObject obj) => obj switch
     {
@@ -42,8 +42,12 @@ internal sealed class PrintVariables
     internal static bool UsesPage(FormulaEngine.Check check) =>
         check.Identifiers.Any(id => id is "pagenumber" or "totalpagecount" or "pagenofm");
 
+    internal static bool UsesRecord(FormulaEngine.Check check) =>
+        check.Identifiers.Any(id => id is "recordnumber" or "onfirstrecord" or "onlastrecord");
+
     internal static bool MayUsePrintState(string source) => source.Contains("pagenumber", StringComparison.OrdinalIgnoreCase) ||
-        source.Contains("totalpagecount", StringComparison.OrdinalIgnoreCase) || source.Contains("pagenofm", StringComparison.OrdinalIgnoreCase) || source.Contains("var", StringComparison.OrdinalIgnoreCase) ||
+        source.Contains("recordnumber", StringComparison.OrdinalIgnoreCase) || source.Contains("onfirstrecord", StringComparison.OrdinalIgnoreCase) ||
+        source.Contains("onlastrecord", StringComparison.OrdinalIgnoreCase) || source.Contains("totalpagecount", StringComparison.OrdinalIgnoreCase) || source.Contains("pagenofm", StringComparison.OrdinalIgnoreCase) || source.Contains("var", StringComparison.OrdinalIgnoreCase) ||
         source.Contains("global", StringComparison.OrdinalIgnoreCase) || source.Contains("shared", StringComparison.OrdinalIgnoreCase) ||
         source.Contains("evaluateafter", StringComparison.OrdinalIgnoreCase) || source.Contains("beforereadingrecords", StringComparison.OrdinalIgnoreCase);
     private sealed record Input(string Name, string Expression, string Type);
@@ -68,7 +72,7 @@ internal sealed class PrintVariables
         Collect(new("Report", report, layout));
         var users = candidates.SelectMany(f => Variables(f).Select(variable => (variable, formula: f)))
             .ToLookup(pair => pair.variable, pair => pair.formula);
-        var active = users.Where(group => group.Any(f => f.Condition != null || f.Scope.Stem == "Report" && UsesPage(f.Check)) ||
+        var active = users.Where(group => group.Any(f => f.Condition != null || UsesRecord(f.Check) || f.Scope.Stem == "Report" && UsesPage(f.Check)) ||
             ((group.Key.Report == null || group.Key.Report == "Report") && reading?.Uses(group.Key.Report == null, group.Key.Name) == true) ||
             (group.Key.Report == null ? group.Select(f => f.Scope.Stem).Distinct().Skip(1).Any() :
                 group.Any(f => f.Check.Balance == null && f.Check.Identifiers.Contains("whileprintingrecords"))))
@@ -80,7 +84,8 @@ internal sealed class PrintVariables
                 (formula.Scope.Stem != "Report" || reading?.Columns.ContainsKey(r.Name) != true))
                 .Select(r => r.Name[1..]).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var ordered = candidates.Where(f => f.Dependencies.Length > 0 || BeforeRecords(f) ||
-            f.Tab != null && (f.Check.Variables.Count > 0 || UsesPage(f.Check)) ||
+            f.Tab != null && (f.Check.Variables.Count > 0 || UsesPage(f.Check) || UsesRecord(f.Check)) ||
+            UsesRecord(f.Check) && f.Check.References.All(r => r.Summary == null && !r.Name.StartsWith('#')) ||
             f.Scope.Stem == "Report" && UsesPage(f.Check) && (f.Condition != null ||
                 f.Check.Identifiers.Any(id => id is "whileprintingrecords" or "for" or "while" or "do") ||
                 f.Check.Calls.Any(f.Scope.Layout.Functions.ContainsKey)) ||
@@ -188,19 +193,25 @@ internal sealed class PrintVariables
         foreach (var formula in formulas)
         {
             string name = formula.Name;
+            bool independent = formula.Condition == null && formula.Tab == null && UsesRecord(formula.Check) &&
+                formula.Check.Variables.Count == 0 && formula.Dependencies.Length == 0;
             var matches = formula.Tab is { } tab ? cells.Where(b => (string?)b.Attribute("Name") == tab.Cell) : formula.Cell != null
                 ? doc.Descendants(ns + formula.Cell.Element).Where(b => (string?)b.Attribute("Name") == formula.Cell.Name)
                 : ValueCells();
-            if (matches.Take(2).ToArray() is not [var cell] || cell.Element(ns + "ToolTip") != null ||
-                cell.Element(ns + "CanGrow")?.Value == "true")
+            var positions = matches.ToArray();
+            if (positions.Length == 0 || !independent && positions.Length != 1 ||
+                positions.Any(cell => cell.Element(ns + "ToolTip") != null || !independent && cell.Element(ns + "CanGrow")?.Value == "true"))
                 throw new NotSupportedException($"@{name}: print preview needs one fixed-size field or text object at this placement.");
-            if (!targets.TryGetValue(cell, out var list)) targets.Add(cell, list = []);
-            list.Add(formula);
+            foreach (var cell in positions)
+            {
+                if (!targets.TryGetValue(cell, out var list)) targets.Add(cell, list = []);
+                list.Add(formula);
+            }
 
             IEnumerable<XElement> ValueCells()
             {
                 string source = "@" + name.TrimStart('@');
-                if (formula.Scope.Definition.Sections.SelectMany(s => s.Objects)
+                if (!independent && formula.Scope.Definition.Sections.SelectMany(s => s.Objects)
                     .Count(o => source.Equals(ValueSource(o), StringComparison.OrdinalIgnoreCase)) != 1)
                     throw new NotSupportedException($"@{name}: the same print formula has multiple placements in this report.");
                 var value = FormulaTranspiler.ToRdlExpression(new FormulaField { FormulaText = "{" + source + "}" });
@@ -227,7 +238,7 @@ internal sealed class PrintVariables
                     throw new NotSupportedException($"@{formula.Name}: BeforeReadingRecords needs a named formula field.");
                 bool before = BeforeRecords(formula);
                 if (before && (formula.Check.References.Any(r => !r.Name.StartsWith('?') && !r.Name.StartsWith('@')) ||
-                    formula.Check.Identifiers.Any(id => id is "currentfieldvalue" or "recordnumber" or "pagenumber" or "totalpagecount" or "pagenofm" or "whileprintingrecords")))
+                    formula.Check.Identifiers.Any(id => id is "currentfieldvalue" or "recordnumber" or "onfirstrecord" or "onlastrecord" or "pagenumber" or "totalpagecount" or "pagenofm" or "whileprintingrecords")))
                     throw new NotSupportedException($"@{formula.Name}: BeforeReadingRecords needs a value available before the first record.");
                 string? current = formula.Check.Identifiers.Contains("currentfieldvalue", StringComparer.OrdinalIgnoreCase) ? formula.Condition?.Field : null;
                 var names = formula.Check.References.Where(r => !r.After).Select(r => r.Name);
@@ -240,7 +251,7 @@ internal sealed class PrintVariables
                 if (formula.Tab != null) tabScripts.Add(scripts.Count);
                 ids.Add(scripts.Count);
                 scripts.Add(new(formula.Name, formula.Source, scope, formula.Condition?.Property, current, earlier.Length == 0 ? null : earlier, before,
-                    NeedsPage: formula.Scope.Stem == "Report" && UsesPage(formula.Check)));
+                    NeedsPage: formula.Scope.Stem == "Report" && UsesPage(formula.Check), NeedsRecord: UsesRecord(formula.Check)));
             }
             var inputs = bindings.Values.ToArray();
             int id = placements.Count;
@@ -250,26 +261,33 @@ internal sealed class PrintVariables
                 .Any(obj => string.Equals(ValueSource(obj), "@" + first.Name.TrimStart('@'), StringComparison.OrdinalIgnoreCase))) : -1;
             var after = ordered.SelectMany(f => f.Dependencies.Where(name => f.Condition == null || first.Condition != null ||
                 !name.Equals(first.Name, StringComparison.OrdinalIgnoreCase))).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-            placements.Add(new(ids.ToArray(), inputs, childInstance, orderedScope, section, after));
-            string tag = $"=\"{prefix}{id.ToString(CultureInfo.InvariantCulture)}|\"";
-            if (childInstance)
-            {
-                string sentinel = RdlConverter.RowSentinelDataSetName;
-                tag += $" & CStr(First(Fields!{sentinel}.Value, \"{sentinel}\")) & \"|\"";
-            }
-            if (orderedScope) tag += " & CStr(RowNumber(Nothing)) & \"|\"";
-            foreach (var input in inputs)
-            {
-                string expr = input.Expression;
-                string value = input.Type == "DateTime" ? $"Format({expr}, \"yyyy-MM-ddTHH:mm:ss\")" : $"CStr({expr})";
-                tag += $" & IIf(IsNothing({expr}), \"-1:\", CStr(Len({value})) & \":\" & {value})";
-            }
-            cell.Add(new XElement(ns + "ToolTip", tag));
-            // The converter duplicates detail cells in a separate pass for an empty dataset.
-            // A before-reading value is already available when that pass prints.
-            if (BeforeRecords(first) && (string?)cell.Attribute("Name") is string cellName)
+            bool needsRecord = ids.Any(i => scripts[i].NeedsRecord);
+            placements.Add(new(ids.ToArray(), inputs, childInstance, orderedScope, needsRecord, section, after));
+            cell.Add(new XElement(ns + "ToolTip", Tag(false)));
+            // The empty pass prints once. A formula that requires a database field has no data to display.
+            if ((BeforeRecords(first) || needsRecord && inputs.All(input => input.Name.StartsWith('?'))) &&
+                (string?)cell.Attribute("Name") is string cellName)
                 doc.Descendants(ns + "Textbox").FirstOrDefault(b => (string?)b.Attribute("Name") == cellName + "_NoRows")?
-                    .Add(new XElement(ns + "ToolTip", tag));
+                    .Add(new XElement(ns + "ToolTip", Tag(true)));
+
+            string Tag(bool empty)
+            {
+                string expression = $"=\"{prefix}{id.ToString(CultureInfo.InvariantCulture)}|\"";
+                if (childInstance)
+                {
+                    string sentinel = RdlConverter.RowSentinelDataSetName;
+                    expression += $" & CStr(First(Fields!{sentinel}.Value, \"{sentinel}\")) & \"|\"";
+                }
+                if (orderedScope || needsRecord) expression += empty ? " & \"1|\"" : " & CStr(RowNumber(Nothing)) & \"|\"";
+                if (needsRecord) expression += empty ? " & \"0|\"" : " & CStr(CountRows(\"DataSet1\")) & \"|\"";
+                foreach (var input in inputs)
+                {
+                    string expr = input.Expression;
+                    string value = input.Type == "DateTime" ? $"Format({expr}, \"yyyy-MM-ddTHH:mm:ss\")" : $"CStr({expr})";
+                    expression += $" & IIf(IsNothing({expr}), \"-1:\", CStr(Len({value})) & \":\" & {value})";
+                }
+                return expression;
+            }
         }
     }
 
@@ -337,9 +355,9 @@ internal sealed class PrintVariables
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "LogicalTotalPages")]
     private static extern int LogicalTotalPages(Pages pages, Page page);
 
-    private static FormulaEngine.PrintPage[] NumberPages(Pages pages)
+    private static FormulaEngine.PrintPosition[] NumberPages(Pages pages)
     {
-        var result = new FormulaEngine.PrintPage[pages.Count];
+        var result = new FormulaEngine.PrintPosition[pages.Count];
         for (int start = 0; start < pages.Count;)
         {
             int count = LogicalTotalPages(pages, pages[start]);
@@ -369,7 +387,8 @@ internal sealed class PrintVariables
                     var values = new Dictionary<string, object?>();
                     var site = placements[id];
                     int instance = site.ChildInstance ? ReadNumber(ref tag, "subreport instance", 1) : 0;
-                    int row = site.Ordered ? ReadNumber(ref tag, "record number", 0) : 0;
+                    int row = site.Ordered || site.NeedsRecord ? ReadNumber(ref tag, "record number", 0) : 0;
+                    int recordCount = site.NeedsRecord ? ReadNumber(ref tag, "record count", 0) : 0;
                     foreach (var input in site.Inputs)
                     {
                         int colon = tag.IndexOf(':');
@@ -380,7 +399,7 @@ internal sealed class PrintVariables
                         if (length >= 0) tag = tag[length..];
                     }
                     if (!tag.IsEmpty) throw new FormatException("The renderer returned unexpected print formula inputs.");
-                    occurrences.Add(new(cell, id, instance, n, row, values));
+                    occurrences.Add(new(cell, id, instance, n, row, recordCount, values));
                 }
             }
             if (occurrences.Count == 0) return;
@@ -410,7 +429,8 @@ internal sealed class PrintVariables
                         var earlier = Inputs(script, printed.Instance);
                         if (site.Ordered && script.Property == null) lastValues[key] = events.Count;
                         events.Add(new(id, printed.Instance, printed.Values, hasValue && script.Current != null, earlier,
-                            Page: script.NeedsPage ? pageNumbers[printed.Page] : null));
+                            Page: script.NeedsPage ? pageNumbers[printed.Page] : null,
+                            Record: script.NeedsRecord ? new(Math.Max(1, printed.Row), printed.RecordCount) : null));
                     }
                 }
             }

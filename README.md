@@ -130,6 +130,8 @@ Use `BeforeReadingRecords` in a placed Basic or Crystal formula field to set an 
 
 A main-report `WhileReadingRecords` formula runs on each input row before local record selection, grouping and sorting. It can supply the selection formula or a Format Editor condition. For example, if the second of four input rows is filtered out, the other rows keep their original counts of 1, 3 and 4 when the report sorts them. A print-time formula can read the final counter of 4.
 
+In a print-time formula, `RecordNumber`, `OnFirstRecord` and `OnLastRecord` follow the selected and sorted rows. Record numbers start at 1 for each linked subreport. A data-free formula that displays `RecordNumber` shows 1 even when selection leaves the report empty. You can use these functions in a Format Editor condition or in a subreport preview-tab caption.
+
 Main-report print scripts can use `PageNumber`, `TotalPageCount` and `PageNofM` after pagination. A group that resets page numbering starts its own page count. On a fixed-size object, a **Suppress** formula such as `PageNumber = TotalPageCount` hides that object on the last page of the range.
 
 ## Object Properties

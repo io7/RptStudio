@@ -234,6 +234,91 @@ public sealed class SharedVariablePrintTests
         Assert.Contains("Circular", error.Message);
     }
 
+    [Theory]
+    [InlineData("Crystal", "WhilePrintingRecords; NumberVar n; n := n + 1; \"R\" & ToText(RecordNumber, 0) & (If OnFirstRecord Then \"F\" Else \"-\") & (If OnLastRecord Then \"L\" Else \"-\") & ToText(n, 0)")]
+    [InlineData("Basic", "WhilePrintingRecords\nGlobal n As Number\nn = n + 1\nFormula = \"R\" & ToText(RecordNumber, 0) & IIf(OnFirstRecord, \"F\", \"-\") & IIf(OnLastRecord, \"L\", \"-\") & ToText(n, 0)")]
+    public async Task PrintRecordFunctionsFollowTheSelectedAndSortedRows(string syntax, string source)
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var doc = ReportDocument.Open(Change(original, "", "BasicHello", syntax, "String", source));
+        var selection = doc.Layout.Scripts.Single(s => s.Kind == "Record selection");
+        doc = ReportDocument.Open(doc.SetScript(new("", selection.Name, "Crystal", "Boolean", "{customer.name} <> \"Drop\"")
+            { Ordinal = selection.Ordinal, Kind = selection.Kind }));
+        var report = doc.InsertGroup(new("", "customer.tier", "Descending"));
+        var data = JsonNode.Parse("""{"rows":[{"name":"Drop","tier":"X"},{"name":"Cedar","tier":"A"},{"name":"Alder","tier":"Z"},{"name":"Birch","tier":"Z"}]}""")!.AsObject();
+        string printed = await Print(report, data);
+        Assert.Matches(@"Alder[^\n]*R1F-1", printed);
+        Assert.Matches(@"Birch[^\n]*R2--2", printed);
+        Assert.Matches(@"Cedar[^\n]*R3-L3", printed);
+        Assert.DoesNotContain("Drop", printed);
+    }
+
+    [Theory]
+    [InlineData("Crystal", "WhilePrintingRecords; NumberVar visits; visits := visits + 1; \"Empty record \" & ToText(RecordNumber,0)")]
+    [InlineData("Basic", "Formula = \"Empty record \" & ToText(RecordNumber,0)")]
+    public async Task EmptyReportsPrintRecordNumberOne(string syntax, string source)
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var report = Change(original, "", "BasicHello", syntax, "String", source);
+        var text = await Print(report, new JsonObject { ["rows"] = new JsonArray() });
+        Assert.Contains("Empty record 1", text);
+    }
+
+    [Fact]
+    public async Task RepeatedRecordNumbersAlsoPrintWhenSelectionDropsEveryRow()
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var doc = ReportDocument.Open(Change(original, "", "BasicHello", "Crystal", "String", "\"TagR\" & ToText(RecordNumber, 0)"));
+        int detail = doc.Layout.Sections.Select(s => s.Name).ToList().IndexOf("Details");
+        doc = ReportDocument.Open(doc.InsertControl(new("", detail, "Field", "SecondNumber", new(90, 250, 1300, 240))
+            { BindingKind = "Formula", Binding = "@BasicHello" }));
+        var selection = doc.Layout.Scripts.Single(s => s.Kind == "Record selection");
+        var report = doc.SetScript(new("", selection.Name, "Crystal", "Boolean", "{customer.name} <> \"Drop\"")
+            { Ordinal = selection.Ordinal, Kind = selection.Kind });
+        var selected = JsonNode.Parse("""{"rows":[{"name":"Alder"},{"name":"Birch"}]}""")!.AsObject();
+        var text = await Print(report, selected);
+        Assert.Equal(2, Regex.Matches(text, "TagR1").Count);
+        Assert.Equal(2, Regex.Matches(text, "TagR2").Count);
+        var excluded = JsonNode.Parse("""{"rows":[{"name":"Drop"}]}""")!.AsObject();
+        text = await Print(report, excluded);
+        Assert.Equal(2, Regex.Matches(text, "TagR1").Count);
+        Assert.DoesNotContain("Drop", text);
+    }
+
+    [Fact]
+    public async Task ReportFooterReadsTheLastSelectedRecord()
+    {
+        var report = Change(Report(), "", "SharedRead", "Basic", "Number",
+            "WhilePrintingRecords\nShared acc As Number\nFormula = acc + IIf(OnLastRecord, RecordNumber, 0)");
+        var text = await Print(report, Data());
+        Assert.Contains("89.00", text);
+    }
+
+    [Fact]
+    public async Task PrintRecordFunctionsRestartForEachLinkedSubreport()
+    {
+        var report = Change(Report(), "/1", "SharedAccumulate", "Basic", "Number",
+            "WhilePrintingRecords\nGlobal visits As Number\nvisits = visits + 1\nFormula = visits * 1000 + RecordNumber * 100 + IIf(OnFirstRecord, 10, 0) + IIf(OnLastRecord, 1, 0)");
+        var printed = await Print(report, Data());
+        Assert.Matches(@"11 17\.00 1,?110\.00", printed);
+        Assert.Matches(@"12 29\.00 2,?201\.00", printed);
+        Assert.Matches(@"21 41\.00 1,?111\.00", printed);
+    }
+
+    [Fact]
+    public async Task AFormatEditorConditionCanHideTheFirstAndLastRecords()
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "ReportCustomer.rpt")));
+        var field = doc.Layout.Sections.Single(s => s.Name == "Details").Objects.Single(o => o.Binding?.EndsWith(".CustomerName") == true);
+        var report = doc.SetObjectFormat(new(new("", field.FormatIndex!.Value), [
+            new("Suppress", Formula: "Formula = OnFirstRecord Or OnLastRecord", Syntax: "Basic")]));
+        var data = JsonNode.Parse("""{"rows":[{"CustomerName":"Alder"},{"CustomerName":"Beech"},{"CustomerName":"Cedar"}]}""")!.AsObject();
+        var text = await Print(report, data);
+        Assert.DoesNotContain("Alder", text);
+        Assert.Contains("Beech", text);
+        Assert.DoesNotContain("Cedar", text);
+    }
+
     private static JsonElement PageRows(int count) => JsonSerializer.SerializeToElement(new
     {
         rows = Enumerable.Range(1, count).Select(i => new { name = $"Shop{i:000}", tier = i <= 65 ? "A" : "B", credit_limit = 999 })
