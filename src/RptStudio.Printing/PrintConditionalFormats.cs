@@ -202,7 +202,7 @@ internal static class PrintConditionalFormats
             var section = report.Sections[fileIndex];
             foreach (var rule in layoutSection.FormatRules ?? [])
             {
-                if (rule.Property is not ("SectionBackColor" or "SectionSuppress")) continue;
+                if (rule.Property is not ("SectionBackColor" or "SectionSuppress" or "NewPageBefore" or "NewPageAfter")) continue;
                 if (rule.Property == "SectionSuppress" && rule.Syntax != "Basic") continue;
                 string key = "sec_" + rules.Count.ToString(CultureInfo.InvariantCulture);
                 rules.Add(new(key, new(rule.Formula, rule.Syntax == "Basic")));
@@ -339,13 +339,18 @@ internal static class PrintConditionalFormats
         var sectionColumns = new List<(int FileIndex, Section Section, FormatRule Rule, string Key, string Column)>();
         foreach (var (fileIndex, section, rule, key) in sectionTargets)
         {
-            string col = rule.Property == "SectionSuppress"
-                ? AddColumn("Boolean", section.Suppress)
-                : AddColumn("String", section.BackColor ?? "Transparent");
+            string col = rule.Property switch
+            {
+                "SectionBackColor" => AddColumn("String", section.BackColor ?? "Transparent"),
+                "NewPageBefore" => AddColumn("Boolean", section.NewPageBefore),
+                "NewPageAfter" => AddColumn("Boolean", section.NewPageAfter),
+                _ => AddColumn("Boolean", section.Suppress)
+            };
             sectionColumns.Add((fileIndex, section, rule, key, col));
         }
 
         var resolved = new HashSet<string>(StringComparer.Ordinal);
+        var unboundPageRules = new HashSet<string>(StringComparer.Ordinal);
         // Evaluate all rules per row in bounded batches using the same WASM engine and typed bindings as design preview.
         foreach (var (table, names) in sourceColumns)
         {
@@ -416,11 +421,18 @@ internal static class PrintConditionalFormats
                     }
                     foreach (var (_, _, rule, key, col) in sectionColumns)
                     {
-                        if (!answers.TryGetValue(key, out var answer)) continue;
-                        if (rule.Property == "SectionSuppress")
+                        if (!answers.TryGetValue(key, out var answer) || answer.Error != null)
+                        {
+                            if (rule.Property is "NewPageBefore" or "NewPageAfter") unboundPageRules.Add(key);
+                            continue;
+                        }
+                        if (rule.Property != "SectionBackColor")
                         {
                             if (answer.Error == null && answer.Value.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                            {
                                 row[col] = answer.Value.GetBoolean();
+                                resolved.Add(key);
+                            }
                         }
                         else if (FormulaEngine.TryDecodeColor(answer, out var color, out _) && color != null)
                         {
@@ -493,16 +505,25 @@ internal static class PrintConditionalFormats
             var oldSection = report.Sections[idx];
             string? backFormula = oldSection.BackColorFormula;
             string? suppressFormula = oldSection.SuppressFormula;
+            string? before = null, after = null;
             foreach (var item in group)
             {
-                if (item.Rule.Property == "SectionBackColor") backFormula = "{" + item.Column + "}";
-                else if (item.Rule.Property == "SectionSuppress") suppressFormula = "{" + item.Column + "}";
+                string field = "{" + item.Column + "}";
+                if (item.Rule.Property == "SectionBackColor") backFormula = field;
+                else if (item.Rule.Property == "SectionSuppress") suppressFormula = field;
+                // Record-position formulas need the sorted, selected records in the renderer.
+                else if (resolved.Contains(item.Key) && !unboundPageRules.Contains(item.Key))
+                {
+                    if (item.Rule.Property == "NewPageBefore") before = field;
+                    if (item.Rule.Property == "NewPageAfter") after = field;
+                }
             }
-            ReplaceSection(report, idx, oldSection.Suppress, suppressFormula, backFormula);
+            ReplaceSection(report, idx, oldSection.Suppress, suppressFormula, backFormula, before, after);
         }
     }
 
-    internal static void ReplaceSection(ReportDefinition report, int idx, bool suppress, string? suppressFormula, string? backFormula)
+    internal static void ReplaceSection(ReportDefinition report, int idx, bool suppress, string? suppressFormula, string? backFormula,
+        string? newPageBeforeFormula = null, string? newPageAfterFormula = null)
     {
         var oldSection = report.Sections[idx];
         var replacement = new Section
@@ -514,9 +535,9 @@ internal static class PrintConditionalFormats
             SuppressFormula = suppressFormula,
             SuppressBlank = oldSection.SuppressBlank,
             NewPageBefore = oldSection.NewPageBefore,
-            NewPageBeforeFormula = oldSection.NewPageBeforeFormula,
+            NewPageBeforeFormula = newPageBeforeFormula ?? oldSection.NewPageBeforeFormula,
             NewPageAfter = oldSection.NewPageAfter,
-            NewPageAfterFormula = oldSection.NewPageAfterFormula,
+            NewPageAfterFormula = newPageAfterFormula ?? oldSection.NewPageAfterFormula,
             NewPageAfterRecords = oldSection.NewPageAfterRecords,
             NewPageAfterRecordsFormula = oldSection.NewPageAfterRecordsFormula,
             ResetPageNumber = oldSection.ResetPageNumber,

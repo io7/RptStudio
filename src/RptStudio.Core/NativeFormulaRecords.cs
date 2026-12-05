@@ -323,6 +323,8 @@ internal static class NativeConditions
             {
                 if (Unique(ordinal, name, formulas, uses) is not { } formula) continue;
                 if (entry == 0) rules.Add(new(sectionId + "#SectionSuppress", "SectionSuppress", "Section suppress", formula));
+                else if (entry == 2) rules.Add(new(sectionId + "#NewPageBefore", "NewPageBefore", "New page before", formula));
+                else if (entry == 3) rules.Add(new(sectionId + "#NewPageAfter", "NewPageAfter", "New page after", formula));
                 else if (entry == 9) rules.Add(new(sectionId + "#SectionBackColor", "SectionBackColor", "Section background color", formula));
             }
             if (rules.Count > 0) result[sectionIndex] = rules;

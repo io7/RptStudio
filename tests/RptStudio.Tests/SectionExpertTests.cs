@@ -99,4 +99,79 @@ public sealed class SectionExpertTests
         Assert.Null(Property(ReportDocument.Open(cleared), target, "SectionSuppress").Formula);
         Assert.Contains("Alder Cycles", await Print(cleared));
     }
+
+    [Theory]
+    [InlineData("Crystal", false)]
+    [InlineData("Basic", true)]
+    public async Task PagingRulesSplitAtIndependentDetailBoundaries(string syntax, bool basic)
+    {
+        var doc = ReportDocument.Open(Read("ReportCustomer"));
+        var detail = new FormatTarget("", Section: 2);
+        string Rule(string suffix) => (basic ? "Formula = " : "") + "{CReport_Models_Customer.CustomerName} = \"" + suffix + "\"";
+        string before = Rule("Cedar"), after = Rule("Alder");
+        byte[] saved = doc.SetObjectFormat(new(detail, [
+            new("NewPageBefore", Formula: before, Syntax: syntax), new("NewPageAfter", Formula: after, Syntax: syntax)]));
+        var reopened = ReportDocument.Open(saved);
+        var parsed = RptParser.Parse(new MemoryStream(saved)).Report!.Sections[doc.Layout.Sections[2].FileIndex];
+        Assert.Equal((before, after), (parsed.NewPageBeforeFormula, parsed.NewPageAfterFormula));
+        Assert.Equal(syntax, Property(reopened, detail, "NewPageAfter").Syntax);
+        Assert.Equal(syntax, Property(reopened, detail, "NewPageBefore").Syntax);
+        string[] labels = ["Alder", "Beech", "Cedar", "Dogwood"];
+        async Task<string[][]> Pages(byte[] report)
+        {
+            var data = JsonSerializer.SerializeToElement(labels.Select((name, i) => new { CustomerID = i + 1, CustomerName = name }));
+            var result = await PrintedReport.RenderAsync(report, data);
+            Assert.Empty(result.Warnings);
+            var first = PrintedReport.ReadPage(result.Pdf, 1);
+            return Enumerable.Range(1, first.Count).Select(page =>
+                labels.Where((page == 1 ? first : PrintedReport.ReadPage(result.Pdf, page)).Text.Contains).ToArray()).ToArray();
+        }
+        Assert.Equal(new[] { "Alder", "Beech", "Cedar/Dogwood" }, (await Pages(saved)).Select(p => string.Join("/", p)));
+        var adjacent = reopened.SetObjectFormat(new(detail, [new("NewPageBefore", Formula: Rule("Beech"), Syntax: syntax)]));
+        Assert.Equal(new[] { "Alder", "Beech/Cedar/Dogwood" }, (await Pages(adjacent)).Select(p => string.Join("/", p)));
+        var suppressed = reopened.SetObjectFormat(new(detail, [new("SectionSuppress", Formula: Rule("Cedar"), Syntax: syntax)]));
+        Assert.Equal(new[] { "Alder", "Beech/Dogwood" }, (await Pages(suppressed)).Select(p => string.Join("/", p)));
+        byte[] cleared = reopened.SetObjectFormat(new(detail, [new("NewPageBefore", Formula: "")]));
+        Assert.Null(Property(ReportDocument.Open(cleared), detail, "NewPageBefore").Formula);
+        Assert.Equal(new[] { "Alder", "Beech/Cedar/Dogwood" }, (await Pages(cleared)).Select(p => string.Join("/", p)));
+    }
+
+    [Fact]
+    public async Task ConditionalPagingCountsTheSelectedRecordsInGroupSortOrder()
+    {
+        var doc = ReportDocument.Open(Read("BasicSyntax"));
+        doc = ReportDocument.Open(doc.InsertGroup(new("", "customer.tier", "Descending", "customer.credit_limit")));
+        var selection = doc.Layout.Scripts.Single(s => s.Kind == "Record selection");
+        doc = ReportDocument.Open(doc.SetScript(new("", selection.Name, "Crystal", "Boolean", "{customer.name} <> \"Omitted\"")
+            { Ordinal = selection.Ordinal, Kind = selection.Kind }));
+        int detail = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        var bytes = doc.SetObjectFormat(new(new("", Section: detail),
+            [new("NewPageAfter", Formula: "RecordNumber = 2 And Not OnLastRecord", Syntax: "Crystal")]));
+        var names = new[] { ("Omitted", "East"), ("Cedar", "East"), ("Dogwood", "West"), ("Elm", "East"), ("Birch", "West") };
+        var rows = JsonSerializer.SerializeToElement(names.Select(row => new Dictionary<string, object> {
+            ["customer.name"] = row.Item1, ["customer.tier"] = row.Item2, ["customer.credit_limit"] = 10, ["customer.account_code"] = row.Item1 }));
+        var result = await PrintedReport.RenderAsync(bytes, rows);
+        Assert.Empty(result.Warnings);
+        var first = PrintedReport.ReadPage(result.Pdf, 1);
+        Assert.Equal(2, first.Count);
+        var last = PrintedReport.ReadPage(result.Pdf, 2);
+        Assert.Equal(["Dogwood", "Birch"], names.Select(row => row.Item1).Where(first.Text.Contains));
+        Assert.Equal(["Cedar", "Elm"], names.Select(row => row.Item1).Where(last.Text.Contains));
+    }
+
+    [Theory]
+    [InlineData("Crystal", "NewPageBefore", "Not OnFirstRecord")]
+    [InlineData("Basic", "NewPageAfter", "Formula = Not OnLastRecord")]
+    public async Task ConditionalPagingUsesThePrintedRecordPosition(string syntax, string property, string formula)
+    {
+        var doc = ReportDocument.Open(Read("ReportCustomer"));
+        var bytes = doc.SetObjectFormat(new(new("", Section: 2), [new(property, Formula: formula, Syntax: syntax)]));
+        string[] names = ["Alder", "Beech", "Cedar"];
+        var data = JsonSerializer.SerializeToElement(names.Select((name, i) => new { CustomerID = i + 1, CustomerName = name }));
+        var result = await PrintedReport.RenderAsync(bytes, data);
+        Assert.Empty(result.Warnings);
+        var pages = names.Select((_, i) => PrintedReport.ReadPage(result.Pdf, i + 1)).ToArray();
+        Assert.All(pages, p => Assert.Equal(names.Length, p.Count));
+        for (int i = 0; i < pages.Length; ++i) Assert.Equal([names[i]], names.Where(pages[i].Text.Contains));
+    }
 }

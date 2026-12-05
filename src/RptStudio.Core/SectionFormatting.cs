@@ -11,8 +11,8 @@ internal static class SectionFormatting
         new("SuppressBlankSection", "Common", "Suppress Blank Section", 255, 8, Input: "boolean"),
         new("PrintAtBottom", "Common", "Print at Bottom of Page", 255, 10, Input: "boolean"),
         new("Underlay", "Common", "Underlay Following Sections", 255, 11, Input: "boolean"),
-        new("NewPageBefore", "Paging", "New Page Before", 255, 5, Input: "boolean"),
-        new("NewPageAfter", "Paging", "New Page After", 255, 6, Input: "boolean"),
+        new("NewPageBefore", "Paging", "New Page Before", 255, 5, 2, "New_Page_Before", "boolean", Result: "Boolean"),
+        new("NewPageAfter", "Paging", "New Page After", 255, 6, 3, "New_Page_After", "boolean", Result: "Boolean"),
         new("ResetPageNumberAfter", "Paging", "Reset Page Number After", 255, 9, Input: "boolean"),
         new("SectionBackColor", "Color", "Background Color", 255, 12, 9, "Section_Back_Color", "fill", Result: "Number")
     ];
