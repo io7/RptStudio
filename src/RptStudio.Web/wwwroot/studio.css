@@ -215,6 +215,7 @@ dialog th, dialog td { border: 1px solid #bbc6d6; padding: .3rem .65rem; }
 .formula-body .format-hint { margin: 10px 0 6px; }
 .formula-body textarea { font-family: var(--vscode-editor-font-family, Consolas, monospace); }
 .web-properties-menu { position: fixed; z-index: 10; padding: 3px; background: white; border: 1px solid var(--border); }
+.web-properties-menu button { display: block; width: 100%; text-align: start; }
 @media (max-width: 460px) {
   .format-tabs { flex-wrap: wrap; padding-inline: 9px; }
   .format-panels { padding-inline: 12px; }

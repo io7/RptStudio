@@ -209,6 +209,10 @@ internal sealed partial class TemplateView
         AutomationProperties.SetAutomationId(item, "RptStudioObjectFormat");
         item.Click += (_, _) => _ = OpenObjectFormatAsync();
         objectMenu.Items.Add(item);
+        var chartExpert = new MenuItem { Header = "_Chart Expert…" };
+        AutomationProperties.SetAutomationId(chartExpert, "RptStudioChartExpert");
+        chartExpert.Click += (_, _) => _ = OpenObjectFormatAsync(chartExpert: true);
+        objectMenu.Items.Add(chartExpert);
         var showProperties = new MenuItem { Header = "_Properties", InputGestureText = "F4" };
         AutomationProperties.SetAutomationId(showProperties, "RptStudioObjectProperties");
         showProperties.Click += (_, _) => PropertiesRequested?.Invoke();
@@ -230,6 +234,7 @@ internal sealed partial class TemplateView
                 Select(null, null, current.Sections[section]);
             }
             item.Header = "_" + FormatCommand + "…";
+            chartExpert.Visibility = selected?.HasChartExpert == true ? Visibility.Visible : Visibility.Collapsed;
             deleteMenuItem.IsEnabled = !readOnly && !showingPreview && selected is { CanDelete: true };
             deleteMenuItem.Visibility = selected is { CanDelete: true } ? Visibility.Visible : Visibility.Collapsed;
         };

@@ -108,6 +108,13 @@ public sealed partial class ReportDocument
 {
     public byte[] SetObjectFormat(ObjectFormatChange change)
     {
+        if (change.Target.ChartExpert)
+        {
+            var sheet = InspectFormat(change.Target);
+            if (change.OtherSections != null || change.Properties.Any(e => e.Formula != null ||
+                !sheet.Properties.Any(p => p.Key == e.Key && p.Input == "text")))
+                throw new ArgumentException("Choose a writable chart title.");
+        }
         if (change.Target is { Index: -1, Section: not null, Placement: null, Declaration: null, Group: null })
             return SetSectionProperties(change);
         if (change.OtherSections != null) throw new ArgumentException("Select a section to edit section properties.");

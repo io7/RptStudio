@@ -71,6 +71,37 @@ public class ControlPropertySheetTests
     }
 
     [Fact]
+    public void ChartExpertSavesEveryTitleTogetherAndPreservesOtherPlacements()
+    {
+        var doc = Open("ComponentGallery");
+        var chart = Find(doc.Layout, "Chart0");
+        var target = new FormatTarget("", chart.FormatIndex!.Value) { ChartExpert = true };
+        var sheet = doc.InspectFormat(target);
+        Assert.Equal(new[] { "Text", "Type" }, sheet.Properties.Select(p => p.Tab).Distinct());
+        Assert.Equal(new[] { "Caption", "Subtitle", "Footnote", "CategoryAxis", "ValueAxis" },
+            sheet.Properties.Where(p => p.Tab == "Text" && p.Input == "text").Select(p => p.Key));
+        PropertyEdit[] edits = [new("Caption", "Orders by region"), new("Subtitle", "Second quarter"),
+            new("Footnote", "Source: merged sales"), new("CategoryAxis", "Région"), new("ValueAxis", "Net sales")];
+        var bytes = doc.SetObjectFormat(new(target, edits));
+        var changed = ReportDocument.Open(bytes);
+        var model = Find(changed.Layout, "Chart0").Chart!;
+        Assert.Equal(("Orders by region", "Second quarter", "Source: merged sales", "Région", "Net sales"),
+            (model.Title, model.Subtitle, model.Footnote, model.CategoryAxis, model.ValueAxis));
+        Assert.Equal(Find(doc.Layout, "Chart1").Chart, Find(changed.Layout, "Chart1").Chart);
+        Assert.Equal(bytes, changed.SetObjectFormat(new(target, edits)));
+        var cleared = ReportDocument.Open(changed.SetObjectFormat(new(target, [new("Subtitle", ""), new("Footnote", "")])));
+        var clear = Find(cleared.Layout, "Chart0").Chart!;
+        Assert.Equal(("", "", "Net sales"), (clear.Subtitle, clear.Footnote, clear.ValueAxis));
+        Assert.Throws<ArgumentException>(() => changed.SetObjectFormat(new(target, [new("Caption", "Other"), new("Footnote", "two\nlines")])));
+        Assert.Throws<ArgumentException>(() => changed.SetObjectFormat(new(target, [new("ObjectName", "A different chart")])));
+        var label = new FormatTarget("", Find(doc.Layout, "Text1").FormatIndex!.Value) { ChartExpert = true };
+        Assert.Throws<ArgumentException>(() => doc.InspectFormat(label));
+        var pie = new FormatTarget("", Find(doc.Layout, "Chart3").FormatIndex!.Value) { ChartExpert = true };
+        Assert.All(doc.InspectFormat(pie).Properties.Where(p => p.Key is "CategoryAxis" or "ValueAxis"), p => Assert.Equal("readonly", p.Input));
+        Assert.Throws<ArgumentException>(() => doc.SetObjectFormat(new(pie, [new("ValueAxis", "Unused")])));
+    }
+
+    [Fact]
     public void GroupPropertiesUseTheSelectedReportGroup()
     {
         var doc = Open("GroupDrawings");

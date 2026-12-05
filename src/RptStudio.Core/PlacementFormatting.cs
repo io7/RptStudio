@@ -7,6 +7,13 @@ public sealed partial class ReportDocument
 {
     public ObjectFormatEditor InspectFormat(FormatTarget target)
     {
+        if (target.ChartExpert)
+        {
+            var sheet = InspectFormat(target with { ChartExpert = false });
+            var chart = sheet.Properties.Where(p => p.Tab == "Chart").ToArray();
+            if (!chart.Any(p => p.Key == "ChartFamily")) throw new ArgumentException("Select a chart to open the Chart Expert.");
+            return new(sheet.Name, chart.Select(p => p with { Tab = p.Key is "ChartFamily" or "ChartSubtype" ? "Type" : "Text" }).ToArray());
+        }
         if (target.Group != null)
         {
             var (groupLayout, group) = PropertyGroup(target);
@@ -105,6 +112,7 @@ public sealed partial class ReportDocument
         var sizing = NativePictureFormat.Read(part, control);
         var supported = Describe(layout, section, obj, sizing).ToDictionary(p => p.Key);
         string? objectName = null, subreportName = null;
+        var chartText = new Dictionary<string, string>();
         bool? onDemand = null, suppressBlank = null;
         int? scaleWidth = null, scaleHeight = null;
         var changes = new DesignChanges();
@@ -134,6 +142,10 @@ public sealed partial class ReportDocument
                 case "Height": bounds = bounds with {Height = Integer()}; break;
                 case "ScaleWidth": scaleWidth = sizing!.Width!.ParsePercent(value); break;
                 case "ScaleHeight": scaleHeight = sizing!.Height!.ParsePercent(value); break;
+                case "Caption" when obj.Chart?.CanEditText("Caption") == true:
+                case "Subtitle" or "Footnote" or "CategoryAxis" or "ValueAxis":
+                    if (value != property.Value) chartText.Add(edit.Key, value);
+                    break;
                 case "Caption": changes.Labels.Add(obj.Id, value); break;
                 case "SourceField" when obj.DatabasePictureIndex is int index: picture = new(target.Scope, index, value); break;
                 case "SourceField": changes.Bindings.Add(obj.Id, value); break;
@@ -158,6 +170,11 @@ public sealed partial class ReportDocument
         if (drawing != null && drawing != obj.DrawingStyle) changes.DrawingStyles.Add(obj.Id, drawing);
         if (grid != null && grid != obj.CrossTab?.Options) changes.Grids.Add(obj.Id, grid);
         var edited = Open(SaveDesign(changes));
+        if (chartText.Count > 0)
+        {
+            var (after, _) = edited.WritableScope(target.Scope);
+            edited = Open(edited.WriteContents(after, ChartDefinition.WriteText(after, after.Controls[target.Index], chartText)));
+        }
         if (scaleWidth.HasValue && scaleWidth != sizing?.Width?.Scale || scaleHeight.HasValue && scaleHeight != sizing?.Height?.Scale)
         {
             var (after, _) = edited.WritableScope(target.Scope);

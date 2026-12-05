@@ -22,6 +22,7 @@ internal sealed class TemplateFormatTarget
     [DataMember(EmitDefaultValue = false)] public int? Placement { get; set; }
     [DataMember(EmitDefaultValue = false)] public string? Declaration { get; set; }
     [DataMember(EmitDefaultValue = false)] public string? Group { get; set; }
+    [DataMember(EmitDefaultValue = false)] public bool ChartExpert { get; set; }
     [DataMember(EmitDefaultValue = false)] public bool IncludeSections { get; set; }
 }
 [DataContract]
@@ -148,9 +149,9 @@ internal sealed partial class TemplateView
         return null;
     }
 
-    private async Task OpenObjectFormatAsync()
+    private async Task OpenObjectFormatAsync(bool chartExpert = false)
     {
-        if (openingFormat) return;
+        if (openingFormat || (chartExpert && selected?.HasChartExpert != true)) return;
         var target = FormatTargetForSelection();
         if (target == null) return;
         openingFormat = true;
@@ -161,13 +162,15 @@ internal sealed partial class TemplateView
         try
         {
             target.IncludeSections = target.Section.HasValue && !target.Placement.HasValue;
+            target.ChartExpert = chartExpert;
             var model = await inspectFormat(target);
+            target.ChartExpert = false;
             if (RootLayout.Revision != revision || selectedObject != selected || sectionAtOpen != selectedSection ||
                 target.Scope != Selection.Scope || target.Group != selectedGroup?.Id || (target.Declaration != null && originalNode != tree.SelectedItem)) return;
             var sections = model.Sections;
             bool viewOnly = readOnly || showingPreview || (sections == null ? model.Properties.AsEnumerable() :
                 sections.SelectMany(s => s.Properties)).All(p => p.Input == "readonly");
-            string title = sections == null ? "Format Editor — " + model.Name : "Section Expert";
+            string title = sections != null ? "Section Expert" : (chartExpert ? "Chart Expert — " : "Format Editor — ") + model.Name;
             var dialog = FormatWindow(Window.GetWindow(this), title, "RptStudioFormatEditor", sections == null ? 580 : 785, 465);
             var shell = new DockPanel { Margin = new Thickness(14) };
             var footer = new DockPanel { Margin = new Thickness(0, 12, 0, 0) };

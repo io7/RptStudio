@@ -5,6 +5,7 @@ using RptStudio.Core;
 using Majorsilence.Crystal.Converter;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Fields;
+using Majorsilence.Crystal.Model.Objects;
 using Majorsilence.Crystal.Runtime;
 using Majorsilence.Reporting.Rdl;
 
@@ -47,6 +48,27 @@ internal static class ModelPrinter
         finally { directory.Delete(recursive: true); }
     }
 
+    private static void ApplyLayout(ReportDefinition report, ref string main, Dictionary<string, string> children,
+        Func<ReportDefinition, ReportLayout?> scopeFor)
+    {
+        string Rewrite(ReportDefinition definition, string rdl) =>
+            PrintChartText.Apply(scopeFor(definition), PrintSectionPageBreaks.Rewrite(definition, rdl));
+
+        main = Rewrite(report, main);
+        Visit(report, "Report");
+        void Visit(ReportDefinition parent, string scope)
+        {
+            foreach (var placement in parent.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>()
+                .Where(s => s.Report != null).DistinctBy(s => s.SubreportName, StringComparer.Ordinal))
+            {
+                var name = RdlConverter.SubreportRdlName(scope + "_", placement.SubreportName);
+                if (!children.TryGetValue(name, out var rdl)) continue;
+                children[name] = Rewrite(placement.Report!, rdl);
+                Visit(placement.Report!, name);
+            }
+        }
+    }
+
     private static async Task<(Report, GroupDrawingPrint?, PrintVariables?, PrintDrilldowns?)> LoadAsync(ReportDefinition report, RuntimeOverrides overrides, string tempDir,
         List<string> warnings, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats, DateOnly reportDate, ReportLayout? layout, ReadTimeFormulas? reading)
     {
@@ -72,7 +94,7 @@ internal static class ModelPrinter
         // connect path return before opening anything, so neither change alone is load-bearing.
         // Data comes from SetData; a dataset given none renders empty.
         var (mainRdl, subreportRdls) = RenderPrep.ConvertWithSubreports(printModel, omitConnections: true, keyedDescriptions: true, rowSentinel: true);
-        PrintSectionPageBreaks.Apply(printModel, ref mainRdl, subreportRdls);
+        ApplyLayout(printModel, ref mainRdl, subreportRdls, definition => scopes?.GetValueOrDefault(definition).Layout);
         SubreportCompanions.ApplyBlankSuppression(printModel, subreportRdls);
         var unresolvedBalances = PrintBalances.Apply(printModel, ref mainRdl, subreportRdls);
 

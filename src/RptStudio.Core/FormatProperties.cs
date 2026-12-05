@@ -8,6 +8,7 @@ namespace RptStudio.Core;
 public sealed record FormatTarget(string Scope, int Index = -1, int? Section = null, int? Placement = null, string? Declaration = null, string? Group = null)
 {
     public bool IncludeSections { get; init; }
+    public bool ChartExpert { get; init; }
 }
 public sealed record PropertyEdit(string Key, string? Value = null, string? Formula = null, string? Syntax = null);
 public sealed record SectionPropertyChange(int Section, IReadOnlyList<PropertyEdit> Properties);

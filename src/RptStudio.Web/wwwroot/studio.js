@@ -38,7 +38,7 @@ function formatCommand(obj) {
 }
 
 const authoring = editorHost?.createCanvas({
-  formatCommand,
+  formatCommand, navigateMenu,
   boundsOf, select,
   move(obj, bounds) {
     if (Object.keys(bounds).every(k => bounds[k] === obj.bounds[k])) boxes.delete(obj.id);
@@ -62,9 +62,9 @@ const authoring = editorHost?.createCanvas({
     if (!obj?.canDelete || !editorHost?.deleteControl) return;
     await operation(() => editorHost.deleteControl(obj.id, byId("scope").value));
   },
-  properties(obj, opener) {
+  properties(obj, opener, chartExpert) {
     select(obj);
-    openFormat(obj, opener);
+    openFormat(obj, opener, chartExpert);
   }
 });
 
@@ -158,7 +158,7 @@ async function operation(action) {
   }
 }
 
-async function openFormat(obj, opener) {
+async function openFormat(obj, opener, chartExpert = false) {
   if (busy || !formatTargets.has(obj)) return;
   const scope = byId("scope").value, revision = docs.get("").revision;
   const target = {scope,...formatTargets.get(obj)};
@@ -170,7 +170,8 @@ async function openFormat(obj, opener) {
   };
   const current = () => { if (docs.get("").revision !== revision) throw new Error("The report changed. Reopen the Format Editor."); };
   try {
-    const inspect = target.section != null && target.placement == null ? {...target,includeSections:true} : target;
+    const inspect = chartExpert ? {...target,chartExpert:true} :
+      target.section != null && target.placement == null ? {...target,includeSections:true} : target;
     const model = editorHost ? await editorHost.inspectFormat(inspect)
       : await (await post("/api/inspect-format",file,design(),{target:JSON.stringify(inspect)})).json();
     current();
@@ -193,7 +194,7 @@ async function openFormat(obj, opener) {
           objectList.find(o => o.formatIndex === target.index);
         select(target.group ? layout.groups.find(g => g.id === target.group) : placement);
       }
-    }, restoreFocus, preview, target.placement == null ? target.section : undefined);
+    }, restoreFocus, preview, target.placement == null ? target.section : undefined, chartExpert);
   } catch (error) { notify(error.message,true); }
 }
 
@@ -205,21 +206,37 @@ function bindPropertyMenu(node, obj, sectionIndex) {
   });
 }
 
+function navigateMenu(event) {
+  const items = [...event.currentTarget.querySelectorAll('[role="menuitem"]:not([hidden]):not(:disabled)')];
+  const i = items.indexOf(document.activeElement);
+  const next = {ArrowDown:(i+1)%items.length, ArrowUp:(i+items.length-1)%items.length, Home:0, End:items.length-1}[event.key];
+  if (items.length && next != null) { event.preventDefault(); items[next].focus(); }
+}
+
 function webPropertiesMenu(event,obj) {
   event.preventDefault(); event.stopPropagation(); select(obj);
   document.querySelector(".web-properties-menu")?.remove();
-  const menu = element("div",undefined,"web-properties-menu"), action = element("button",formatCommand(obj) + "…");
-  menu.setAttribute("role","menu"); action.setAttribute("role","menuitem");
+  const menu = element("div",undefined,"web-properties-menu"), opener = event.currentTarget;
+  menu.setAttribute("role","menu");
   const close = () => menu.remove();
-  const opener = event.currentTarget;
-  action.onclick = () => { close(); openFormat(obj, opener); };
-  menu.onfocusout = close;
-  menu.onkeydown = e => { if (e.key === "Escape") { close(); opener.focus(); } };
-  menu.append(action); document.body.append(menu);
+  const add = (label, chartExpert = false) => {
+    const button = element("button",label + "…");
+    button.setAttribute("role","menuitem");
+    button.onclick = () => { close(); openFormat(obj,opener,chartExpert); };
+    menu.append(button);
+  };
+  add(formatCommand(obj));
+  if (obj.hasChartExpert) add("Chart Expert",true);
+  menu.onfocusout = e => { if (!menu.contains(e.relatedTarget)) close(); };
+  menu.onkeydown = e => {
+    if (e.key === "Escape") { e.preventDefault(); close(); opener.focus(); }
+    else navigateMenu(e);
+  };
+  document.body.append(menu);
   const b = event.currentTarget.getBoundingClientRect();
   menu.style.left = Math.max(0,Math.min(event.clientX || b.left,innerWidth-menu.offsetWidth)) + "px";
   menu.style.top = Math.max(0,Math.min(event.clientY || b.bottom,innerHeight-menu.offsetHeight)) + "px";
-  action.focus();
+  menu.firstElementChild.focus();
 }
 
 function openWorkshop() {

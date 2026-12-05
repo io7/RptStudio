@@ -1,5 +1,5 @@
 // Object Properties shares one draft across all tabs. A nested formula dialog edits that draft.
-export function showFormatEditor(model, check, apply, restoreFocus, readOnly = false, initialSection) {
+export function showFormatEditor(model, check, apply, restoreFocus, readOnly = false, initialSection, chartExpert = false) {
   const node = (tag, text, cls) => {
     const item = document.createElement(tag);
     if (cls) item.className = cls;
@@ -10,10 +10,18 @@ export function showFormatEditor(model, check, apply, restoreFocus, readOnly = f
     const b = node("button", text, cls);
     b.type = "button"; b.onclick = action; return b;
   };
+  // The browser dispatches close after focus can already have moved to a new menu
+  // or dialog. Leave an explicit navigation intact while restoring the usual opener.
+  function returnFocus(closed, previous, restore) {
+    const focused = document.activeElement;
+    closed.remove();
+    if (focused === previous || focused === document.body || !focused?.isConnected) restore();
+  }
+  const previous = document.activeElement;
   const dialog = node("dialog", null, "format-dialog");
   dialog.setAttribute("aria-labelledby", "format-title");
   const sections = model.sections;
-  const heading = node("h2", sections ? "Section Expert" : "Format Editor");
+  const heading = node("h2", sections ? "Section Expert" : chartExpert ? "Chart Expert" : "Format Editor");
   heading.id = "format-title";
   const header = node("header");
   header.append(heading);
@@ -23,7 +31,7 @@ export function showFormatEditor(model, check, apply, restoreFocus, readOnly = f
   let working = false;
   function makePage(properties, section) {
     const tabs = node("div", null, "format-tabs");
-    tabs.setAttribute("role", "tablist"); tabs.setAttribute("aria-label", "Format properties");
+    tabs.setAttribute("role", "tablist"); tabs.setAttribute("aria-label", chartExpert ? "Chart properties" : "Format properties");
     const panels = node("div", null, "format-panels");
     const edits = new Map();
     function update(prop, fields) {
@@ -69,7 +77,8 @@ export function showFormatEditor(model, check, apply, restoreFocus, readOnly = f
       const remove = button("Remove formula",()=>{ update(prop,{formula:"",syntax:lang.value}); mark(owner,prop); child.close(); });
       if (edit?.formula || prop.formula) body.append(remove);
       child.oncancel = e => { if (checking) e.preventDefault(); };
-      child.onclose = () => { child.remove(); owner.focus(); };
+      const previousFormulaFocus = document.activeElement;
+      child.onclose = () => returnFocus(child, previousFormulaFocus, () => owner.focus());
       child.append(titlebar,body,footer); document.body.append(child); child.showModal(); source.focus();
     }
     function mark(b,p) {
@@ -211,7 +220,7 @@ export function showFormatEditor(model, check, apply, restoreFocus, readOnly = f
     finally { working = false; body.inert = footer.inert = false; }
   },"primary"));
   dialog.oncancel = e => { if (working) e.preventDefault(); };
-  dialog.onclose = () => { dialog.remove(); restoreFocus(); };
+  dialog.onclose = () => returnFocus(dialog, previous, restoreFocus);
   dialog.append(header,body,footer); document.body.append(dialog); dialog.showModal();
   if (sections) body.querySelector("select").focus(); else active.focus();
 }

@@ -47,6 +47,8 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public OlapGridDefinition? OlapGrid { get; init; }
     public ChartDefinition? Chart { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool HasChartExpert => Chart != null;
     public string? PictureId { get; init; }
     public ReportFont? Font { get; init; }
     public bool WholePointFont { get; init; }

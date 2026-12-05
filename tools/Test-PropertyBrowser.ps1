@@ -32,6 +32,8 @@ function Test-PropertyBrowser([string]$fixture) {
     $title = ShellRow 'Title'
     $title.SetValue('Edited in Visual Studio Properties')
     Wait-For { !$ide.ActiveDocument.Saved } 'an edit from the Properties window' | Out-Null
+    (ShellRow 'Subtitle').SetValue('Quarterly sales')
+    Wait-For { (ShellRow 'Subtitle').Current.Value -ceq 'Quarterly sales' } 'updated chart subtitle' | Out-Null
     $ide.ActiveDocument.Activate()
     $ide.ExecuteCommand('File.SaveSelectedItems')
     Wait-For { $ide.ActiveDocument.Saved } 'saved property grid edit' | Out-Null
@@ -40,6 +42,8 @@ function Test-PropertyBrowser([string]$fixture) {
     Close-Report $file
     Open-Report $file -Designer -CanvasOnly
     $layout = Read-Report $file
+    Select-ForProperties 'Chart0'
+    $null = ShellRow 'Subtitle' 'Quarterly sales'
     Select-ForProperties 'Customer portrait'
     $picture = @($layout.Sections.Objects | Where-Object Name -ceq 'Customer portrait')
     if ($picture.Count -ne 1 -or $picture[0].Binding -cne 'Customer.Photo') { throw 'The saved report lost its picture name or field.' }

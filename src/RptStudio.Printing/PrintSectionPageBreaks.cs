@@ -2,7 +2,6 @@ using System.Runtime.CompilerServices;
 using System.Xml.Linq;
 using Majorsilence.Crystal.Converter;
 using Majorsilence.Crystal.Model;
-using Majorsilence.Crystal.Model.Objects;
 
 namespace RptStudio.Printing;
 
@@ -13,24 +12,7 @@ internal static class PrintSectionPageBreaks
     [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "TranspileSectionFormula")]
     private static extern string? Condition(RdlConverter? converter, string? formula, string property, ReportDefinition report);
 
-    internal static void Apply(ReportDefinition report, ref string main, Dictionary<string, string> children)
-    {
-        main = Rewrite(report, main);
-        Visit(report, "Report");
-        void Visit(ReportDefinition parent, string scope)
-        {
-            foreach (var placement in parent.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>()
-                .Where(s => s.Report != null).DistinctBy(s => s.SubreportName, StringComparer.Ordinal))
-            {
-                var name = RdlConverter.SubreportRdlName(scope + "_", placement.SubreportName);
-                if (!children.TryGetValue(name, out var rdl)) continue;
-                children[name] = Rewrite(placement.Report!, rdl);
-                Visit(placement.Report!, name);
-            }
-        }
-    }
-
-    private static string Rewrite(ReportDefinition report, string rdl)
+    internal static string Rewrite(ReportDefinition report, string rdl)
     {
         var bands = report.Sections.Where(s => s.Type == SectionType.Details &&
             !(s.Suppress && s.SuppressFormula == null) && (s.HeightTwips > 0 || s.Objects.Count > 0)).ToArray();

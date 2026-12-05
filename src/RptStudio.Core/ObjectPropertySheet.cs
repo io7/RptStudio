@@ -5,7 +5,7 @@ namespace RptStudio.Core;
 internal static class ObjectPropertySheet
 {
     internal static readonly HashSet<string> EditableKeys =
-        ["ObjectName", "Left", "Top", "Width", "Height", "ScaleWidth", "ScaleHeight", "Caption", "SourceField", "ReportName", "OnDemand", "SuppressBlankSubreport", "StrokePattern", "StrokeWidth", "ShowGrid", "RowTotals", "ColumnTotals"];
+        ["ObjectName", "Left", "Top", "Width", "Height", "ScaleWidth", "ScaleHeight", "Caption", "Subtitle", "Footnote", "CategoryAxis", "ValueAxis", "SourceField", "ReportName", "OnDemand", "SuppressBlankSubreport", "StrokePattern", "StrokeWidth", "ShowGrid", "RowTotals", "ColumnTotals"];
 
     internal static FormatProperty Row(string key, string tab, string label, string value, string input = "readonly", IReadOnlyList<FormatChoice>? choices = null) =>
         new(key, tab, label, value, input, choices, null, null, null);
@@ -71,9 +71,11 @@ internal static class ObjectPropertySheet
         {
             Add("ChartFamily", tab, "Chart type", chart.Family);
             Add("ChartSubtype", tab, "Stored subtype", Number(chart.Subtype));
-            Add("Subtitle", tab, "Subtitle", chart.Subtitle);
-            Add("CategoryAxis", tab, "Category axis", chart.CategoryAxis);
-            Add("ValueAxis", tab, "Value axis", chart.ValueAxis);
+            void ChartText(string key, string label, string value) => Add(key, tab, label, value, chart.CanEditText(key) ? "text" : "readonly");
+            ChartText("Subtitle", "Subtitle", chart.Subtitle);
+            ChartText("Footnote", "Footnote", chart.Footnote);
+            ChartText("CategoryAxis", "Group title", chart.CategoryAxis);
+            ChartText("ValueAxis", "Data title", chart.ValueAxis);
         }
         if (obj.PictureId != null && layout.Pictures.TryGetValue(obj.PictureId, out var image))
         {
