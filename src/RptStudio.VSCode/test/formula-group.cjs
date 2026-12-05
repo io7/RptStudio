@@ -39,6 +39,9 @@ async function testFormulaGroup({page,openFile,saveFile,closeFile,history}, work
   // pending order verifies that the host received it before asking VS Code to undo.
   const pendingPreview = await printGroups();
   await pendingPreview.getByRole('button',{name:'Return to design'}).press('Enter');
+  // The dialog's close event returns focus to the designer. Let that finish
+  // before sending the workbench shortcut to the active report tab.
+  await view.locator('dialog.print-preview').waitFor({state:'detached'});
   await history('Undo');
   await until(() => radio(initialOrder).isChecked(), 'Undo did not restore the saved group order');
   await history('Redo');

@@ -38,6 +38,8 @@ public sealed class ReportFieldPlacementTests
         for (int i = 0; i < placed.Length; i++)
         {
             var (_, source, pool, slot) = Fields[i];
+            var obj = reopened.Sections[detail].Objects.Single(o => o.Name == "StatementField" + i);
+            Assert.Equal(pool == 1 ? (int?)slot : null, obj.FormulaOrdinal);
             int at = 8 + placed[i].ParseChildren()[0].Data.Length;
             Assert.Equal(source, placed[i].ReadMutf8String(at, out int used));
             Assert.Equal(new byte[] { pool, 0, slot, 0, 0, 0, 0, 0, 0, 0, slot, pool }, placed[i].Data[(at + used)..]);
@@ -51,6 +53,50 @@ public sealed class ReportFieldPlacementTests
         Assert.Equal(3, page.Count);
         Assert.Contains("81.25 12.34 417 81.25 Page 1 of 3", page.Text);
         Assert.Contains("93.50 12.34 417 174.75 Page 1 of 3", page.Text);
+    }
+
+    [Theory]
+    [InlineData(1, 0, 1, 1)] // The two native indices disagree.
+    [InlineData(1, 1, 1, 1)] // The referenced slot contains a different named formula.
+    [InlineData(0, 0, 0, 0)] // A formula-looking name in a database reference.
+    public void UnmatchedFieldReferencesDoNotOfferAnUnrelatedFormula(int pool, int slot, int endSlot, int endPool)
+    {
+        byte[] damaged = ReplaceContents(Sample("BasicSyntax.rpt"), "", envelope =>
+        {
+            byte[] payload = ContentsCodec.Decode(envelope);
+            var wrapper = TslvReader.ReadAll(payload).Single(r => r.Tag == 159 &&
+                r.ParseChildren()[0].ReadMutf8String(16, out _) == "DetBasicHello");
+            int tail = wrapper.StreamOffset + 8 + wrapper.Data.Length - 12;
+            foreach (var (offset, value) in new[] { (0, pool), (2, slot), (10, endSlot), (11, endPool) })
+                payload[tail + offset] = (byte)(value ^ wrapper.Tag);
+            return ContentsCodec.Encode(payload, envelope);
+        });
+        var fields = ReportDocument.Open(damaged).Layout.Sections.SelectMany(s => s.Objects).ToArray();
+        Assert.Null(fields.Single(o => o.Name == "DetBasicHello").FormulaOrdinal);
+        Assert.NotNull(fields.Single(o => o.Name == "DetBasicTierLabel").FormulaOrdinal);
+    }
+
+    [Fact]
+    public void SameNamedFormulaFieldsOpenTheirOwnReportsScript()
+    {
+        var basic = Sample("BasicSyntax.rpt");
+        var parent = ReportDocument.Open(basic);
+        var both = ReportDocument.Open(parent.InsertControl(new("", 0, "Subreport", "EmbeddedBasic", new(0, 0, 3600, 720))
+            { Report = basic, ReportName = "Local formulas" }));
+        var child = Assert.Single(both.Layout.Subreports);
+        static LayoutScript ScriptAtPlacement(ReportLayout layout)
+        {
+            var field = layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "DetBasicHello");
+            return layout.Scripts.Single(s => s.Ordinal == field.FormulaOrdinal && s.Kind == "Formula field");
+        }
+        var mainScript = ScriptAtPlacement(both.Layout);
+        var childScript = ScriptAtPlacement(child.Layout);
+        Assert.Equal(("BasicHello", 0), (mainScript.Name, mainScript.Ordinal));
+        Assert.Equal(mainScript.Name, childScript.Name);
+        var change = new ScriptChange(child.Id, childScript.Name, "Basic", "String", "Formula = \"Only the child\"") { Ordinal = childScript.Ordinal };
+        var reopened = ReportDocument.Open(both.SetScript(change)).Layout;
+        Assert.Equal(mainScript.Text, ScriptAtPlacement(reopened).Text);
+        Assert.Equal(change.Text, ScriptAtPlacement(Assert.Single(reopened.Subreports).Layout).Text);
     }
 
     [Fact]

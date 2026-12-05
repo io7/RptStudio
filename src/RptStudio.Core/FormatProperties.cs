@@ -5,17 +5,49 @@ using static RptStudio.Core.NativeControlWriter;
 
 namespace RptStudio.Core;
 
-public sealed record FormatTarget(string Scope, int Index = -1, int? Section = null, int? Placement = null, string? Declaration = null, string? Group = null);
-public sealed record PropertyEdit(string Key, string? Value = null, string? Formula = null, string? Syntax = null);
-public sealed record ObjectFormatChange(FormatTarget Target, IReadOnlyList<PropertyEdit> Properties);
+public sealed record FormatTarget(string Scope, int Index = -1, int? Section = null, int? Placement = null, string? Declaration = null, string? Group = null)
+{
+    public bool IncludeSections { get; init; }
+    public bool ChartExpert { get; init; }
+    public bool FormatDialog { get; init; }
+}
+public sealed record PropertyEdit(string Key, string? Value = null, string? Formula = null, string? Syntax = null)
+{
+    public bool? DefaultValuesForNulls { get; init; }
+    internal bool ChangesFormula => Formula != null || DefaultValuesForNulls.HasValue;
+
+    internal bool Matches(NativeFormula saved, string source, string syntax) =>
+        saved.Syntax == syntax && NativeFormula.NormalizeLineBreaks(saved.Text) == NativeFormula.NormalizeLineBreaks(source) &&
+        (!DefaultValuesForNulls.HasValue || DefaultValuesForNulls == saved.DefaultValuesForNulls);
+
+    internal bool? NullModeFor(NativeFormula? saved, NativeFormula? destination)
+    {
+        if (saved == destination) return DefaultValuesForNulls;
+        if (saved is { DefaultValuesForNulls: null })
+            throw new ArgumentException("The shared formula has an unrecognized null treatment.");
+        return DefaultValuesForNulls ?? saved?.DefaultValuesForNulls ?? false;
+    }
+}
+public sealed record SectionPropertyChange(int Section, IReadOnlyList<PropertyEdit> Properties);
+public sealed record ObjectFormatChange(FormatTarget Target, IReadOnlyList<PropertyEdit> Properties)
+{
+    public IReadOnlyList<SectionPropertyChange>? OtherSections { get; init; }
+}
 public sealed record FormatChoice(string Value, string Label);
 public sealed record FormatProperty(string Key, string Tab, string Label, string? Value, string Input,
     IReadOnlyList<FormatChoice>? Choices, string? ResultType, string? Formula, string? Syntax)
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public decimal? UnscaledTwips { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? DefaultValuesForNulls { get; init; }
 }
-public sealed record ObjectFormatEditor(string Name, IReadOnlyList<FormatProperty> Properties);
+public sealed record SectionFormatPage(int Section, string Name, IReadOnlyList<FormatProperty> Properties);
+public sealed record ObjectFormatEditor(string Name, IReadOnlyList<FormatProperty> Properties)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<SectionFormatPage>? Sections { get; init; }
+}
 
 internal sealed record PropertySpec(string Key, string Tab, string Label, int Tag, int Field, int Slot = -1,
     string? Hook = null, string Input = "number", string? Options = null, string? Result = null)
@@ -38,6 +70,7 @@ internal static class FormatProperties
         new("VerticalAlignment", "Common", "Vertical alignment", 253, 2, 2, "Vertical_Alignment", Options:"6=Top|7=Center|8=Bottom", Result:"Number"),
         new("KeepTogether", "Common", "Keep object together", 253, 3, Input:"boolean"),
         new("CanGrow", "Common", "Can grow", 253, 5, Input:"boolean"),
+        new("MaxLines", "Common", "Maximum number of lines (0 for no limit)", 251, 4),
         new("Rotation", "Common", "Text rotation", 253, 8, Options:"0=0°|90=90°|270=270°"),
         new("ToolTip", "Common", "Tool tip text", 253, 6, Input:"text"),
         new("DisplayString", "Common", "Display string", 253, -1, 10, "Display_String", "formula", Result:"String"),
@@ -61,7 +94,6 @@ internal static class FormatProperties
         new("FirstIndent", "Paragraph", "First line indent (twips)", 251, 1),
         new("LeftIndent", "Paragraph", "Left indent (twips)", 251, 2),
         new("RightIndent", "Paragraph", "Right indent (twips)", 251, 3),
-        new("MaxLines", "Paragraph", "Maximum lines", 251, 4),
         new("Interpretation", "Paragraph", "Text interpretation", 251, 5, Options:"None|RTF text|HTML text"),
         new("SuppressDuplicate", "Common", "Suppress if duplicated", 241, 0, Input:"boolean"),
         new("SystemDefaults", "Field", "Use system defaults", 241, 1, Input:"boolean"),
@@ -95,6 +127,7 @@ internal static class FormatProperties
     // e: native ordinal, w: 16-bit integer, i: 32-bit integer, s: modified UTF-8, c: COLORREF.
     private static string Schema(int tag) => tag switch
     {
+        255 => "ewwwwwwwwwwwc",
         253 => "weewwwsswswwse",
         237 => "eeeewwwcci",
         257 => "c",
@@ -108,6 +141,9 @@ internal static class FormatProperties
         245 => "es",
         _ => ""
     };
+
+    internal static byte[] HookBytes(string name, int ordinal) => name.Length == 0
+        ? [0, 0, 0, 1, 0, 0, 255, 255] : [..FormulaString.Native("@" + name), 1, ..UInt16(ordinal)];
 
     internal sealed record Cell(int Start, int End, char Type, string Value);
     internal sealed class Block
@@ -217,8 +253,7 @@ internal static class FormatProperties
         internal byte[] SetHook(int slot, string name, int ordinal)
         {
             var s = Slots[slot];
-            byte[] link = name.Length == 0 ? [0, 0, 0, 1, 0, 0, 255, 255] :
-                [.. FormulaString.Native("@" + name), 1, .. UInt16(ordinal)];
+            byte[] link = HookBytes(name, ordinal);
             return Frame(Record.Tag, [.. Record.Data.AsSpan(0, s.Start), .. link, .. Record.Data.AsSpan(s.End)]);
         }
     }
