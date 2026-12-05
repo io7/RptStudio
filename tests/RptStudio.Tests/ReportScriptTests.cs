@@ -11,6 +11,81 @@ public sealed class ReportScriptTests
     private static ScriptChange Edit(LayoutScript script, string source, string scope = "") =>
         new(scope, script.Name, script.Syntax, script.ResultType, source) { Ordinal = script.Ordinal };
 
+    [Theory]
+    [InlineData("Crystal", "\"REC[\" & RecordSelection & \"] GRP[\" & GroupSelection & \"]\"")]
+    [InlineData("Basic", "Formula = \"REC[\" & RecordSelection & \"] GRP[\" & GroupSelection & \"]\"")]
+    public async Task SelectionTextIsAvailableInBothRowPreviewAndPrint(string syntax, string source)
+    {
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var doc = ReportDocument.Open(ReportDocument.Open(original).InsertGroup(new("", "customer.tier", "Ascending")));
+        const string record = "{customer.name} <> \"Skip\"";
+        const string group = "GroupNumber = 1";
+        foreach (var (kind, text) in new[] { ("Record selection", record), ("Group selection", group) })
+        {
+            var slot = doc.Layout.Scripts.Single(s => s.Kind == kind);
+            doc = ReportDocument.Open(doc.SetScript(new("", slot.Name, "Crystal", "Boolean", text) { Kind = kind, Ordinal = slot.Ordinal }));
+        }
+        var field = doc.Layout.Scripts.Single(s => s.Name == "BasicHello");
+        var bytes = doc.SetScript(new("", field.Name, syntax, "String", source) { Ordinal = field.Ordinal });
+        doc = ReportDocument.Open(bytes);
+        string expected = $"REC[{record}] GRP[{group}]";
+        var preview = doc.PreviewRow("", """{"name":"Alder","tier":"East","recordselection":"spoofed"}""");
+        Assert.Contains(preview.Sections.SelectMany(s => s.Objects), o => o.Text == expected);
+        var input = JsonSerializer.SerializeToElement(new[] { new { name = "Skip", tier = "East" },
+            new { name = "Alder", tier = "East" }, new { name = "Birch", tier = "West" } });
+        var pdf = await PrintedReport.RenderAsync(bytes, input);
+        Assert.Empty(pdf.Warnings);
+        string printed = PrintedReport.ReadPage(pdf.Pdf, 1).Text;
+        Assert.Contains(expected, printed);
+        Assert.DoesNotContain("Birch", printed);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnEmptySelectionCanBePrintedInTheHeaderEvenWithoutRows(bool withRows)
+    {
+        var doc = ReportDocument.Open(Sample("BasicSyntax.rpt"));
+        var header = doc.Layout.Scripts.Single(s => s.Name == "LblName");
+        var change = Edit(header, "Formula = \"Empty[\" & RecordSelection & \"|\" & GroupSelection & \"]\"") with { Syntax = "Basic" };
+        var saved = doc.SetScript(change);
+        var rows = withRows ? new[] { new { name = "Alder" } } : [];
+        var pdf = await PrintedReport.RenderAsync(saved, JsonSerializer.SerializeToElement(rows));
+        Assert.Empty(pdf.Warnings);
+        Assert.Contains("Empty[|]", PrintedReport.ReadPage(pdf.Pdf, 1).Text);
+    }
+
+    [Fact]
+    public async Task MultilineSelectionSourceSurvivesFormattingAndClearingTheRule()
+    {
+        var doc = ReportDocument.Open(Sample("BasicSyntax.rpt"));
+        var slot = doc.Layout.Scripts.Single(s => s.Kind == "Record selection");
+        const string record = "{customer.name} <> \"GroupSelection\"\r\nAnd {customer.name} <> \"RecordSelection\"";
+        doc = ReportDocument.Open(doc.SetScript(Edit(slot, record)));
+        var field = doc.Layout.Scripts.Single(s => s.Name == "LblName");
+        doc = ReportDocument.Open(doc.SetScript(Edit(field, "Formula = \"L\" & ToText(Len(RecordSelection),0) & \"Z\"") with { Syntax = "Basic" }));
+        var name = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "DetName");
+        var target = new FormatTarget("", name.FormatIndex!.Value);
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(target, [new("Suppress", Formula:
+            """Formula = InStr(RecordSelection,"GroupSelection") > 0 And Len(GroupSelection) = 0""", Syntax: "Basic")])));
+        var data = JsonSerializer.SerializeToElement(new[] { new { name = "Alder" } });
+        var savedSlot = doc.Layout.Scripts.Single(s => s.Kind == "Record selection");
+        foreach (bool clear in new[] { false, true })
+        {
+            var bytes = clear ? doc.SetScript(Edit(savedSlot, "")) : doc.SaveDesign(new());
+            var current = ReportDocument.Open(bytes);
+            string expected = clear ? "" : record;
+            Assert.Equal(expected, current.Layout.Scripts.Single(s => s.Kind == "Record selection").Text);
+            var label = "L" + expected.Length + "Z";
+            Assert.Contains(current.PreviewRow("", """{"name":"Alder"}""").Sections.SelectMany(s => s.Objects), o => o.Text == label);
+            var pdf = await PrintedReport.RenderAsync(bytes, data);
+            Assert.Empty(pdf.Warnings);
+            var printed = PrintedReport.ReadPage(pdf.Pdf, 1).Text;
+            Assert.Contains(label, printed);
+            Assert.Equal(clear, printed.Contains("Alder", StringComparison.Ordinal));
+        }
+    }
+
     [Fact]
     public async Task CrossDialectLoopsRunInRowPreviewAndPrintedReportAfterNativeReopen()
     {
@@ -31,6 +106,33 @@ public sealed class ReportScriptTests
         using var data = JsonDocument.Parse("""{"rows":[{"customer.name":"Example","customer.tier":"Strategic","customer.credit_limit":90000}]}""");
         var printed = await PrintedReport.RenderAsync(saved, data.RootElement);
         Assert.Contains("Loop total 12", PrintedReport.ReadPage(printed.Pdf, 1).Text);
+    }
+
+    [Fact]
+    public void WorkshopComponentsComeFromTheActiveReportAndInsertUsableSource()
+    {
+        var doc = ReportDocument.Open(Sample("EmbeddedGroupDrawings.rpt"));
+        string childId = Assert.Single(doc.Layout.Subreports).Id;
+        doc = ReportDocument.Open(doc.SetScript(new(childId, "Child label", "Basic", "String", "Formula = \"Child\"")));
+        doc = ReportDocument.Open(doc.SetScript(new("", "Triple", "Crystal", "Auto", "Function (NumberVar n) n * 3") { Kind = "Custom function" }));
+        var child = Assert.Single(doc.Layout.Subreports).Layout;
+        Assert.NotNull(doc.Layout.FormulaVocabulary);
+        Assert.Null(child.FormulaVocabulary);
+        Assert.DoesNotContain(doc.Layout.FormulaReferences.SelectMany(g => g.Items), i => i.Insert == "{@Child label}");
+        Assert.Contains(child.FormulaReferences.SelectMany(g => g.Items), i => i.Insert == "{@Child label}");
+        Assert.DoesNotContain(child.FormulaReferences.SelectMany(g => g.Items), i => i.Insert == "Triple()");
+        Assert.Contains(doc.Layout.FormulaReferences.SelectMany(g => g.Items), i => i.Insert == "Triple()");
+        var groupDoc = ReportDocument.Open(ReportDocument.Open(Sample("BasicSyntax.rpt")).InsertGroup(new("", "customer.tier", "Ascending")));
+        var groups = groupDoc.Layout.FormulaReferences;
+        var reference = Assert.Single(groups, g => g.Name == "Group names").Items.Single();
+        Assert.Equal("GroupName({customer.tier})", reference.Insert);
+        Assert.Contains(Assert.Single(groups, g => g.Name == "customer").Items, i => i.Insert == "{customer.name}");
+        var field = groupDoc.Layout.Scripts.Single(s => s.Name == "BasicHello");
+        foreach (var (syntax, source) in new[] { ("Basic", "Formula = " + reference.Insert), ("Crystal", reference.Insert) })
+            groupDoc.CheckScript(Edit(field, source) with { Syntax = syntax });
+        var vocabulary = doc.Layout.FormulaVocabulary!;
+        Assert.Contains(vocabulary, g => g.Syntax == "Basic" && g.Items.Any(i => i.Insert == "PreviousValue()"));
+        Assert.Contains(vocabulary, g => g.Syntax == "Crystal" && g.Items.Any(i => i.Insert == "Previous()"));
     }
 
     [Fact]

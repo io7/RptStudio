@@ -5,12 +5,17 @@ const {run} = require('./engine');
 const {writeReport} = require('./document');
 
 function printPreview(doc) {
-  let pdf, refreshing, revision = 0;
+  let root, active, refreshing, revision = 0;
+  const tabs = new Map();
+  function visiblePage(tab, page) {
+    return {...page, activeTab:tab.id, tabs:[...tabs.values()].map(t => ({id:t.id,caption:t.caption})),
+      links:tab.links.flatMap((link,index) => link.page === page.number ? [{...link,target:undefined,index}] : [])};
+  }
   return async (action, value) => {
     if (action === 'close' || action === 'cancel') {
       revision++;
       refreshing?.cancel();
-      if (action === 'close') pdf = undefined;
+      if (action === 'close') { root = active = undefined; tabs.clear(); }
       return;
     }
     if (action === 'render' || action === 'sqlite' || action === 'saved') {
@@ -23,7 +28,7 @@ function printPreview(doc) {
       const source = new vscode.CancellationTokenSource();
       refreshing = source;
       try {
-        let sqlitePath;
+        let sqlitePath, report;
         if (action === 'sqlite') {
           const chosen = await vscode.window.showOpenDialog({canSelectMany:false, filters:{'SQLite databases':['sqlite','sqlite3','db']},
             defaultUri:vscode.Uri.file(path.dirname(doc.uri.fsPath)), title:'Refresh from SQLite'});
@@ -31,13 +36,15 @@ function printPreview(doc) {
           if (chosen[0].scheme !== 'file') throw new Error('Choose a local SQLite database.');
           sqlitePath = chosen[0].fsPath;
         }
-        const result = await doc.print(data,ranges,sqlitePath,source.token,action === 'saved');
+        const result = await doc.print(data,ranges,sqlitePath,source.token,action === 'saved', bytes => { report = bytes; });
         if (current !== revision) return;
-        const snapshot = Buffer.from(result.pdf, 'base64');
-        const first = await run('print-page', snapshot, 1, source.token);
+        const pdf = Buffer.from(result.pdf, 'base64');
+        const first = await run('print-page', pdf, 1, source.token);
         if (current !== revision) return;
-        pdf = snapshot;
-        return {...first, warnings:result.warnings, tableGuide:result.tableGuide, ranges:result.ranges,
+        root = active = {id:'main',caption:'Main report',path:[],page:1,pdf,report,links:result.links ?? [],
+          data:result.refreshedData ?? data,saved:action === 'saved',warnings:result.warnings};
+        tabs.clear(); tabs.set(root.id,root);
+        return {...visiblePage(root,first), warnings:result.warnings, tableGuide:result.tableGuide, ranges:result.ranges,
           refreshedData:result.refreshedData, savedRowCount:result.savedRowCount, savedRowsMessage:result.savedRowsMessage};
       } finally {
         if (refreshing === source) refreshing = undefined;
@@ -51,12 +58,49 @@ function printPreview(doc) {
       if ((await vscode.workspace.fs.stat(chosen[0])).size > 8*1024*1024) throw new Error('Choose up to 8 MiB of preview data.');
       return new TextDecoder('utf-8', {fatal:true}).decode(await vscode.workspace.fs.readFile(chosen[0]));
     }
-    if (!pdf) throw new Error('Prepare a print preview first.');
-    if (action === 'page' && Number.isInteger(value)) return run('print-page', pdf, value);
+    if (!active) throw new Error('Prepare a print preview first.');
+    if (action === 'page' && Number.isInteger(value)) {
+      const current = revision, tab = active;
+      const page = await run('print-page', tab.pdf, value);
+      if (current !== revision || tab !== active) return;
+      tab.page = page.number;
+      return visiblePage(tab,page);
+    }
+    if (action === 'drill' || action === 'tab' || action === 'close-tab') {
+      let tab;
+      const previous = active;
+      if (action === 'drill') {
+        const link = Number.isInteger(value) && previous.links[value];
+        if (!link || link.page !== previous.page) throw new Error('Choose a subreport on this page.');
+        const id = previous.id+'/'+value;
+        tab = tabs.get(id) ?? {id,caption:link.caption,parent:previous.id,path:[...previous.path,link.target],page:1};
+      } else {
+        tab = tabs.get(action === 'close-tab' ? previous.parent : value);
+        if (!tab) throw new Error('Choose an open report tab.');
+      }
+      const current = ++revision;
+      let pdf = tab.pdf, links = tab.links, warnings = tab.warnings;
+      if (!pdf) {
+        const request = Buffer.from('{"data":'+root.data+',"path":'+JSON.stringify(tab.path)+',"savedSelection":'+root.saved+'}');
+        const result = await run('print-subreport',root.report,request);
+        pdf = Buffer.from(result.pdf,'base64'); links = result.links; warnings = result.warnings;
+      }
+      if (current !== revision) return;
+      const page = await run('print-page',pdf,tab.page);
+      if (current !== revision) return;
+      if (action === 'close-tab') {
+        for (const id of tabs.keys()) if (id === previous.id || id.startsWith(previous.id+'/')) tabs.delete(id);
+      }
+      // Retain the main PDF and the visible child. Other tabs keep their linked values and page.
+      if (previous !== root && previous !== tab) { delete previous.pdf; delete previous.links; }
+      Object.assign(tab,{pdf,links:links ?? [],warnings}); tabs.set(tab.id,tab); active = tab;
+      return {...visiblePage(tab,page),warnings};
+    }
     if (action === 'export') {
-      const snapshot = pdf;
+      const snapshot = active.pdf;
+      const stem = path.parse(doc.uri.fsPath).name+(active === root ? '' : '-subreport');
       const target = await vscode.window.showSaveDialog({title:'Save printed PDF', filters:{PDF:['pdf']},
-        defaultUri:vscode.Uri.file(path.join(path.dirname(doc.uri.fsPath), path.parse(doc.uri.fsPath).name+'.pdf'))});
+        defaultUri:vscode.Uri.file(path.join(path.dirname(doc.uri.fsPath), stem+'.pdf'))});
       if (!target) return;
       if (target.scheme !== 'file' || path.extname(target.fsPath).toLowerCase() !== '.pdf') throw new Error('Choose a local file with the .pdf extension.');
       await writeReport(target.fsPath, snapshot, null);

@@ -73,12 +73,19 @@ async function testPlaceDatabasePicture({page,openFile,closeFile,saveFile,histor
     ['image1',120,0,495,300]);
   await verifyCatalogPictures(view,page,workspace,'Rebound catalog.pdf',[[green,red],[]]);
 
-  const openFormat = async () => {
-    await view.locator('#sheet').getByRole('button',{name:'Select image1',exact:true}).click({button:'right'});
-    await view.getByRole('menuitem',{name:'Format Graphic…',exact:true}).click();
+  const openFormat = async (objectName = 'image1') => {
+    await view.locator('#sheet').getByRole('button',{name:'Select '+objectName,exact:true}).click({button:'right'});
+    await view.getByRole('menuitem',{name:'Format Object',exact:true}).click();
     return view.getByRole('dialog',{name:'Format Editor',exact:true});
   };
   let sheet = await openFormat();
+  await sheet.getByLabel('Object name',{exact:true}).fill('Discarded name');
+  await sheet.getByRole('button',{name:'Cancel',exact:true}).click();
+  sheet = await openFormat();
+  await sheet.getByRole('tab',{name:'Common',exact:true}).waitFor();
+  assert.deepEqual(await sheet.getByRole('tab').allTextContents(),['Common','Picture','Border','Hyperlink']);
+  assert.equal(await sheet.getByLabel('Object name',{exact:true}).inputValue(),'image1');
+  await sheet.getByLabel('Object name',{exact:true}).fill('Supplier logo');
   await sheet.getByRole('button',{name:'Add Suppress formula'}).click();
   const formula = view.getByRole('dialog',{name:'Suppress formula'});
   await formula.getByRole('textbox').fill('{product.name} = "Fir Desk"');
@@ -92,10 +99,17 @@ async function testPlaceDatabasePicture({page,openFile,closeFile,saveFile,histor
   await scale.fill('1100.1');
   assert.equal(await width.inputValue(),'660');
   await sheet.getByRole('button',{name:'OK',exact:true}).click();
+  const named = () => view.locator('#sheet').getByRole('button',{name:'Select Supplier logo',exact:true}).count();
+  await until(async()=>await named() === 1,'Renamed picture missing from canvas');
+  await history('Undo');
+  await until(async()=>await named() === 0,'Undo kept the picture name');
+  await history('Redo');
+  await until(async()=>await named() === 1,'Redo lost the picture name');
   await saveFile(rebound);
   await closeFile(rebound);
   view = await openFile(rebound);
-  sheet = await openFormat();
+  sheet = await openFormat('Supplier logo');
+  assert.equal(await sheet.getByLabel('Object name',{exact:true}).inputValue(),'Supplier logo');
   await sheet.getByRole('tab',{name:'Picture',exact:true}).click();
   assert.equal(await sheet.getByLabel('Scale width (%)',{exact:true}).inputValue(),'1100.1');
   await sheet.getByRole('button',{name:'Cancel'}).click();
