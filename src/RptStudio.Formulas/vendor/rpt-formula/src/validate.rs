@@ -207,6 +207,11 @@ impl Walker<'_> {
             }
             NodeKind::Assign { value, .. } => self.visit(value),
             NodeKind::Declare { init: Some(i), .. } => self.visit(i),
+            NodeKind::ReDim { size: Some(s), .. } => self.visit(s),
+            NodeKind::AssignIndex { index, value, .. } => {
+                self.visit(index);
+                self.visit(value);
+            }
             NodeKind::While { cond, body, .. } => {
                 self.visit(cond);
                 self.visit(body);
@@ -232,6 +237,7 @@ impl Walker<'_> {
             | NodeKind::DateLit(_)
             | NodeKind::Ident(_)
             | NodeKind::Declare { init: None, .. }
+            | NodeKind::ReDim { size: None, .. }
             | NodeKind::Exit(_)
             | NodeKind::Error
             | NodeKind::Empty => {}

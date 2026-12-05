@@ -180,9 +180,29 @@ fn group_inline_branches(line: &[Token], insert: &mut Vec<(usize, char)>) {
     }
 }
 
-// The shared parser treats "name =" at statement start as assignment. Inside
-// parentheses Basic needs expression equality, so group just its left operand.
-// All insertions are mapped back to the user's text for diagnostics and excerpts.
+// The index of the `)` closing the `(` at `open`, on the same logical line.
+fn closing_paren(tokens: &[Token], open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (at, token) in tokens.iter().enumerate().skip(open) {
+        match token.kind {
+            TokenKind::Op(op::LPAREN) => depth += 1,
+            TokenKind::Op(op::RPAREN) => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(at);
+                }
+            }
+            TokenKind::Op(op::SEMI) | TokenKind::Newline | TokenKind::Eof => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+// The shared parser treats "name =" and "name(index) =" at statement start as
+// assignment. Inside parentheses Basic needs expression equality, so group just
+// its left operand. All insertions are mapped back to the user's text for
+// diagnostics and excerpts.
 pub(super) fn group_expressions<'a>(
     source: Cow<'a, str>,
     dialect: Syntax,
@@ -202,6 +222,23 @@ pub(super) fn group_expressions<'a>(
         {
             insert.push((name.start, '('));
             insert.push((name.end, ')'));
+        }
+    }
+    // "(a(i) = x)": group the element read. `Not(x) = y` is left alone, since
+    // grouping would bind Not tighter than the comparison.
+    for (at, group) in tokens.windows(3).enumerate() {
+        let name = &group[1];
+        if group[0].kind == TokenKind::Op(op::LPAREN)
+            && name.kind == TokenKind::Ident
+            && !name.text.eq_ignore_ascii_case("not")
+            && group[2].kind == TokenKind::Op(op::LPAREN)
+            && let Some(close) = closing_paren(&tokens, at + 2)
+            && tokens
+                .get(close + 1)
+                .is_some_and(|token| token.kind == TokenKind::Op(op::EQ))
+        {
+            insert.push((name.start, '('));
+            insert.push((tokens[close].end, ')'));
         }
     }
     for line in tokens.split(|token| matches!(token.kind, TokenKind::Newline | TokenKind::Eof)) {

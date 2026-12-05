@@ -16,9 +16,9 @@ use super::lazy::{
 };
 use super::ops::{
     apply_binary, apply_index, apply_unary, branch_default, exit_outside_loop, parse_date_literal,
-    type_mismatch, var_default, LOOP_LIMIT,
+    redim, store_index, type_mismatch, var_default, LOOP_LIMIT,
 };
-use crate::ast::{Node, NodeKind, VarKind, VarScope};
+use crate::ast::{Node, NodeKind, Resize, VarKind, VarScope};
 use crate::eval::{EvalContext, EvalError, SpannedEvalError, Value};
 use crate::token::{op, RefKind, Span};
 
@@ -48,6 +48,18 @@ enum Op {
     StoreVar(String),
     /// Bring a declared variable into scope with a default if absent (no stack effect).
     DeclareDefault(String, Value),
+    /// Resize a Basic array variable (`ReDim`, or the sizing of `Dim a(n)`): pop the size when
+    /// `sized`, store the new array (an `Initial` sizing keeps an existing one), push the
+    /// variable's value.
+    ReDim {
+        name: String,
+        sized: bool,
+        mode: Resize,
+        kind: Option<VarKind>,
+    },
+    /// Basic `name(index) = value`: pop value and index, write the element in place, push the value
+    /// back (the assignment's value).
+    StoreIndex(String),
     /// Pop `argc` args (in order) and call a builtin.
     Call(String, usize),
     /// Resolve a summary-function reference (`Op({field}[, {group}])`) against the context's computed
@@ -260,6 +272,29 @@ impl Compiler {
                 init,
                 ..
             } => self.compile_declare(*scope, *kind, names, init.as_deref()),
+            NodeKind::ReDim {
+                name,
+                size,
+                mode,
+                kind,
+            } => {
+                if let Some(size) = size {
+                    self.node(size);
+                }
+                self.cur_span = span;
+                self.emit(Op::ReDim {
+                    name: name.to_lowercase(),
+                    sized: size.is_some(),
+                    mode: *mode,
+                    kind: *kind,
+                });
+            }
+            NodeKind::AssignIndex { name, index, value } => {
+                self.node(index);
+                self.node(value);
+                self.cur_span = span;
+                self.emit(Op::StoreIndex(name.to_lowercase()));
+            }
             NodeKind::Seq(stmts) => {
                 if stmts.is_empty() {
                     self.emit(Op::Push(Value::Null));
@@ -682,6 +717,40 @@ fn run_loop(
     Ok(st.stack.pop().unwrap_or(Value::Null))
 }
 
+/// A variable's current value (`name` lowercased): a `Global`/`Shared` one from the context's
+/// persistent store when it holds it, else the per-run locals; `None` when unset.
+fn load_var(
+    chunk: &Chunk,
+    ctx: &dyn EvalContext,
+    vars: &HashMap<String, Value>,
+    name: &str,
+) -> Option<Value> {
+    chunk
+        .scopes
+        .get(name)
+        .and_then(|&s| ctx.var_get(s, name))
+        .or_else(|| vars.get(name).cloned())
+}
+
+/// Store a variable (`name` lowercased). A `Global`/`Shared` write goes to the persistent store; if
+/// there is none (default context), it falls back to the per-run locals — identical to the old
+/// behavior.
+fn store_var(
+    chunk: &Chunk,
+    ctx: &dyn EvalContext,
+    vars: &mut HashMap<String, Value>,
+    name: &str,
+    v: Value,
+) {
+    let persisted = match chunk.scopes.get(name) {
+        Some(&scope) => ctx.var_set(scope, name, v.clone()),
+        None => false,
+    };
+    if !persisted {
+        vars.insert(name.to_string(), v);
+    }
+}
+
 /// Execute the single op at `ip`, returning the next instruction pointer. All mutable state lives in
 /// `st`; loop-limit accounting and error-span attachment are the caller's ([`run_loop`]).
 fn exec_op(
@@ -730,24 +799,57 @@ fn exec_op(
             }
         }
         Op::LoadVar(name) => {
-            let scoped = chunk.scopes.get(name).and_then(|&s| ctx.var_get(s, name));
-            stack.push(
-                scoped
-                    .or_else(|| vars.get(name).cloned())
-                    .unwrap_or(Value::Null),
-            );
+            stack.push(load_var(chunk, ctx, vars, name).unwrap_or(Value::Null));
         }
         Op::StoreVar(name) => {
             let v = stack.last().ok_or_else(underflow)?.clone();
-            // A `Global`/`Shared` write goes to the persistent store; if there is none (default
-            // context), it falls back to the per-run locals — identical to the old behavior.
-            let persisted = match chunk.scopes.get(name) {
-                Some(&scope) => ctx.var_set(scope, name, v.clone()),
-                None => false,
+            store_var(chunk, ctx, vars, name, v);
+        }
+        Op::ReDim {
+            name,
+            sized,
+            mode,
+            kind,
+        } => {
+            let size = if *sized {
+                Some(stack.pop().ok_or_else(underflow)?)
+            } else {
+                None
             };
-            if !persisted {
-                vars.insert(name.clone(), v);
+            let cur = load_var(chunk, ctx, vars, name);
+            let v = match redim(cur.as_ref(), size.as_ref(), *mode, *kind)? {
+                Some(new) => {
+                    store_var(chunk, ctx, vars, name, new.clone());
+                    new
+                }
+                None => cur.unwrap_or(Value::Null),
+            };
+            stack.push(v);
+        }
+        Op::StoreIndex(name) => {
+            let value = stack.pop().ok_or_else(underflow)?;
+            let index = stack.pop().ok_or_else(underflow)?;
+            let scoped = chunk
+                .scopes
+                .get(name)
+                .and_then(|&s| ctx.var_get(s, name).map(|v| (s, v)));
+            match scoped {
+                // A persistent array is read, changed and written back as a whole.
+                Some((scope, mut array)) => {
+                    store_index(&mut array, &index, value.clone())?;
+                    if !ctx.var_set(scope, name, array.clone()) {
+                        vars.insert(name.clone(), array);
+                    }
+                }
+                // A per-run array is changed in place, without copying it.
+                None => {
+                    let array = vars
+                        .get_mut(name)
+                        .ok_or_else(|| EvalError::UnknownName(name.clone()))?;
+                    store_index(array, &index, value.clone())?;
+                }
             }
+            stack.push(value);
         }
         Op::DeclareDefault(name, default) => {
             // A persistent var initialises only when unset, so an accumulated value survives

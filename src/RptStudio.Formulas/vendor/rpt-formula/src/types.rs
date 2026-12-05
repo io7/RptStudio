@@ -401,6 +401,10 @@ pub fn deduce_type(
                 scalar
             }
         }
+        // A `ReDim`'s value is the resized array, typed by its element kind when known.
+        NodeKind::ReDim { kind, .. } => kind.map_or(K::Unknown, |k| var_kind_result(k).to_array()),
+        // An element assignment's value is the assigned value, as for `Assign`.
+        NodeKind::AssignIndex { value, .. } => deduce_type(value, ref_lookup),
         // Loops and `Exit` are statements; their value is Null.
         NodeKind::While { .. } | NodeKind::For { .. } | NodeKind::Exit(_) => K::Unknown,
         NodeKind::Unparsed(_) | NodeKind::Error | NodeKind::Empty => K::Unknown,

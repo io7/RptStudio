@@ -5,12 +5,16 @@
 //! eval/validation/LSP.
 //!
 //! Control flow (`If`/`Select…Case`, `For`/`While`/`Do` loops), declarations (`Local/Global/Shared
-//! <Type>Var`, Basic `Dim`), and Basic statement bodies all parse to real AST nodes. Crystal
+//! <Type>Var`, Basic `Dim`, including one-dimensional arrays), Basic `ReDim [Preserve]`, Basic
+//! element assignment `name(index) = value`, and Basic statement bodies all parse to real AST
+//! nodes. Crystal
 //! `If`/`Select` are expressions; the loops are statements. `Exit For/While/Do` parses to a
 //! [`NodeKind::Exit`] that breaks the innermost enclosing loop. Reference *extraction* never depends
 //! on this parser (see [`super::refs`]).
 
-use super::ast::{ExitKind, Node, NodeKind, VarKind, VarScope};
+use std::collections::HashMap;
+
+use super::ast::{ExitKind, Node, NodeKind, Resize, VarKind, VarScope};
 use super::lexer::tokenize;
 use super::token::{op, Span, Syntax, Token, TokenKind};
 
@@ -94,6 +98,7 @@ pub fn parse(src: &str, syntax: Syntax) -> (Node, Vec<Diagnostic>) {
         syntax,
         diags: Vec::new(),
         depth: 0,
+        arrays: HashMap::new(),
     };
     let node = p.parse_stmt_seq();
     // In Basic syntax the return value is whatever was assigned to the implicit `formula` variable,
@@ -141,6 +146,9 @@ struct Parser {
     diags: Vec<Diagnostic>,
     /// Current expression-nesting depth, against [`MAX_DEPTH`].
     depth: u32,
+    /// Lowercased name → element type of each Basic array declared so far (`Dim a(…) As T`), so a
+    /// later `ReDim a(n)` without `As` knows which default fills new elements.
+    arrays: HashMap<String, VarKind>,
 }
 
 impl Parser {
@@ -326,11 +334,20 @@ impl Parser {
             if self.is_kw("select") {
                 return self.parse_select();
             }
-            if self.is_kw("dim") || self.is_kw("redim") {
+            if self.is_kw("dim") {
                 return self.parse_dim();
+            }
+            if self.is_kw("redim") {
+                return self.parse_redim();
             }
             if self.is_kw("exit") {
                 return self.parse_exit();
+            }
+            // Element assignment `name(index) = value` — recognised exactly where `name = value`
+            // is (statement position, which includes the statements of a parenthesised group);
+            // in a condition such as `If a(1) = 4 Then` the `=` stays equality.
+            if self.at_index_assign() {
+                return self.parse_assign_index();
             }
             // Assignment `name = expr` — only at statement position. Inside a condition or any
             // other expression a Basic `=` is the equality operator (see `parse_atom`). A
@@ -1095,29 +1112,32 @@ impl Parser {
         }
     }
 
-    /// Basic `Dim name[(dims)][, name…] [As Type]` — lowered to a `Local` [`NodeKind::Declare`].
+    /// Basic `Dim name[(size)][, name…] [As Type]` — lowered to a `Local` [`NodeKind::Declare`].
+    ///
+    /// An array name (`name(size)` or the dynamic `name()`) also gets its start value from a
+    /// [`Resize::Initial`] [`NodeKind::ReDim`] after the declaration: `size` typed defaults, or an
+    /// empty array for `()`. Every declaration node of the statement spans the whole statement, so a
+    /// host that keys declarations by their start offset finds each of them.
     fn parse_dim(&mut self) -> Node {
         let start = self.cur().start;
-        self.advance(); // Dim / ReDim
-        let mut names = Vec::new();
-        let mut array = false;
+        self.advance(); // Dim
+                        // Each name, with `Some(size)` when it is an array (`None` inside for `()`), and the span of
+                        // `name(…)` for the sizing node.
+        let mut decls: Vec<(String, Option<Option<Node>>, Span)> = Vec::new();
         loop {
-            if let TokenKind::Ident = self.cur().kind {
-                names.push(self.advance().text);
+            let name_start = self.cur().start;
+            let name = if let TokenKind::Ident = self.cur().kind {
+                self.advance().text
             } else {
                 self.diag("expected variable name");
                 break;
-            }
-            if self.eat_op(op::LPAREN) {
-                array = true;
-                while !self.is_op(op::RPAREN)
-                    && !self.at_eof()
-                    && !matches!(self.cur().kind, TokenKind::Newline)
-                {
-                    self.advance();
-                }
-                self.eat_op(op::RPAREN);
-            }
+            };
+            let dims = if self.eat_op(op::LPAREN) {
+                Some(self.parse_array_size(&name, false))
+            } else {
+                None
+            };
+            decls.push((name, dims, self.span_from(name_start)));
             if !self.eat_op(op::COMMA) {
                 break;
             }
@@ -1131,13 +1151,205 @@ impl Parser {
         } else {
             VarKind::Number
         };
+        let span = self.span_from(start);
+        for (name, dims, _) in &decls {
+            if dims.is_some() {
+                self.arrays.insert(name.to_lowercase(), kind);
+            } else {
+                self.arrays.remove(&name.to_lowercase());
+            }
+        }
+        let declare = |names: Vec<String>, array: bool| {
+            Node::new(
+                NodeKind::Declare {
+                    scope: VarScope::Local,
+                    kind,
+                    array,
+                    names,
+                    init: None,
+                },
+                span,
+            )
+        };
+        let any_array = decls.iter().any(|(_, dims, _)| dims.is_some());
+        if !any_array {
+            let names = decls.into_iter().map(|(name, ..)| name).collect();
+            return declare(names, false);
+        }
+        let mut stmts = Vec::new();
+        if decls.iter().all(|(_, dims, _)| dims.is_some()) {
+            stmts.push(declare(
+                decls.iter().map(|(n, ..)| n.clone()).collect(),
+                true,
+            ));
+        } else {
+            // `Dim a(2), n`: each name keeps its own shape.
+            for (name, dims, _) in &decls {
+                stmts.push(declare(vec![name.clone()], dims.is_some()));
+            }
+        }
+        for (name, dims, item_span) in decls {
+            if let Some(size) = dims {
+                stmts.push(Node::new(
+                    NodeKind::ReDim {
+                        name,
+                        size: size.map(Box::new),
+                        mode: Resize::Initial,
+                        kind: Some(kind),
+                    },
+                    item_span,
+                ));
+            }
+        }
+        Node::new(NodeKind::Seq(stmts), span)
+    }
+
+    /// Parse Basic `ReDim [Preserve] name(size)[, name(size)…]`. The array declaration
+    /// supplies the element type.
+    fn parse_redim(&mut self) -> Node {
+        let start = self.cur().start;
+        self.advance(); // ReDim
+                        // `Preserve` is the keyword only when a variable name follows it.
+        let mode = if self.is_kw("preserve")
+            && self
+                .toks
+                .get(self.pos + 1)
+                .is_some_and(|t| matches!(t.kind, TokenKind::Ident))
+        {
+            self.advance();
+            Resize::Preserve
+        } else {
+            Resize::Clear
+        };
+        let mut items: Vec<(String, Option<Node>, Span)> = Vec::new();
+        loop {
+            let name_start = self.cur().start;
+            let name = if let TokenKind::Ident = self.cur().kind {
+                self.advance().text
+            } else {
+                self.diag("expected variable name");
+                break;
+            };
+            let size = if self.eat_op(op::LPAREN) {
+                self.parse_array_size(&name, true)
+            } else {
+                self.diag(format!("expected `(`: ReDim {name}(size)"));
+                None
+            };
+            items.push((name, size, self.span_from(name_start)));
+            if !self.eat_op(op::COMMA) {
+                break;
+            }
+        }
+        if self.is_kw("as") {
+            self.diag("The remaining text does not appear to be part of the formula.");
+        }
+        let mut stmts: Vec<Node> = items
+            .into_iter()
+            .map(|(name, size, span)| {
+                let kind = self.arrays.get(&name.to_lowercase()).copied();
+                match size {
+                    Some(size) => Node::new(
+                        NodeKind::ReDim {
+                            name,
+                            size: Some(Box::new(size)),
+                            mode,
+                            kind,
+                        },
+                        span,
+                    ),
+                    // Already diagnosed; keep the tree total.
+                    None => Node::new(NodeKind::Error, span),
+                }
+            })
+            .collect();
+        match stmts.len() {
+            0 => Node::new(NodeKind::Error, self.span_from(start)),
+            1 => stmts.pop().unwrap(),
+            _ => Node::new(NodeKind::Seq(stmts), self.span_from(start)),
+        }
+    }
+
+    /// The dimension of `name(…)` after its `(`, through the closing `)`: `None` for `()`, else the
+    /// single size expression. Basic formula arrays have one dimension, so a second one is reported
+    /// and skipped; `required` (a `ReDim`) also reports an empty `()`.
+    fn parse_array_size(&mut self, name: &str, required: bool) -> Option<Node> {
+        if self.is_op(op::RPAREN) {
+            if required {
+                self.diag(format!("expected the array size: ReDim {name}(size)"));
+            }
+            self.advance();
+            return None;
+        }
+        let size = self.parse_expr();
+        if !self.is_op(op::RPAREN) {
+            if self.is_op(op::COMMA) {
+                self.diag(format!("Use one dimension for array '{name}'."));
+            } else {
+                self.diag("expected `)`");
+            }
+            // Resume after the dimension list so the rest of the statement still parses.
+            while !self.is_op(op::RPAREN)
+                && !self.at_eof()
+                && !matches!(self.cur().kind, TokenKind::Newline)
+            {
+                self.advance();
+            }
+        }
+        self.eat_op(op::RPAREN);
+        Some(size)
+    }
+
+    /// Whether the cursor starts the Basic element assignment `name(index) = value`: an identifier,
+    /// a balanced `( … )` on the same line holding a single argument, then `=`. A call with several
+    /// arguments (`f(a, b) = c`) keeps its old reading as an expression.
+    fn at_index_assign(&self) -> bool {
+        if !matches!(self.cur().kind, TokenKind::Ident)
+            || self.is_kw("not")
+            || !self.peek_op(1, op::LPAREN)
+        {
+            return false;
+        }
+        let mut depth = 0usize;
+        for (i, t) in self.toks.iter().enumerate().skip(self.pos + 1) {
+            match t.kind {
+                TokenKind::Op(op::LPAREN) | TokenKind::Op(op::LBRACKET) => depth += 1,
+                TokenKind::Op(op::RPAREN) | TokenKind::Op(op::RBRACKET) => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return self
+                            .toks
+                            .get(i + 1)
+                            .is_some_and(|n| matches!(n.kind, TokenKind::Op(c) if c == op::EQ));
+                    }
+                }
+                TokenKind::Op(op::COMMA) if depth == 1 => return false,
+                TokenKind::Op(op::SEMI) | TokenKind::Newline | TokenKind::Eof => return false,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// Basic element assignment `name(index) = value`; the caller checked the shape with
+    /// [`at_index_assign`](Self::at_index_assign).
+    fn parse_assign_index(&mut self) -> Node {
+        let start = self.cur().start;
+        let name = self.advance().text;
+        self.advance(); // `(`
+        let index = self.parse_expr();
+        if !self.eat_op(op::RPAREN) {
+            self.diag("expected `)`");
+        }
+        if !self.eat_op(op::EQ) {
+            self.diag("expected `=`");
+        }
+        let value = self.parse_expr();
         Node::new(
-            NodeKind::Declare {
-                scope: VarScope::Local,
-                kind,
-                array,
-                names,
-                init: None,
+            NodeKind::AssignIndex {
+                name,
+                index: Box::new(index),
+                value: Box::new(value),
             },
             self.span_from(start),
         )

@@ -120,7 +120,7 @@ internal static class FormulaEngine
     }
     internal sealed record Balance(string Source, string Display, bool Currency);
     internal sealed record Check(string? Error, IReadOnlyList<Reference> References, IReadOnlyList<string> Identifiers, int ResultKind, int? ParameterCount,
-        IReadOnlyList<string> Calls, IReadOnlyList<Variable> Variables, IReadOnlyList<AdjacentField> Adjacent, IReadOnlyList<GroupField> Groups, RecordLayout? RecordLayout, Balance? Balance, bool NumericPicture);
+        IReadOnlyList<string> Calls, IReadOnlyList<Variable> Variables, IReadOnlyList<AdjacentField> Adjacent, IReadOnlyList<GroupField> Groups, RecordLayout? RecordLayout, Balance? Balance, bool NumericPicture, bool ArrayOperation = false);
 
     /// <summary>Parse each formula in its stored dialect without evaluating it.</summary>
     internal static Check[] CheckFormulas(IReadOnlyList<ReportFormula> checks, IReadOnlyDictionary<string, int>? types = null,

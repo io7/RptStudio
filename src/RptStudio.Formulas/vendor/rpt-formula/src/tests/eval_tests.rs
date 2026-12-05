@@ -319,7 +319,14 @@ fn iif_isnull_guard_yields_zero_not_null() {
 #[test]
 fn array_subscript_is_one_based() {
     assert_eq!(num("[10, 20, 30][2]"), 20.0);
-    assert!(matches!(run("[10][0]"), Err(EvalError::BadArg(_))));
+    assert_eq!(num("[10, 20, 30][1.6]"), 20.0);
+    assert_eq!(num("[10, 20, 30][-1.6]"), 20.0);
+    assert_eq!(
+        run("[10][0]"),
+        Err(EvalError::Formula(
+            "A subscript must be between 1 and the size of the array.".into()
+        ))
+    );
 }
 
 // ---- control flow, variables ----

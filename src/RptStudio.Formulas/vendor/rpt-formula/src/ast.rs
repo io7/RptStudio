@@ -48,6 +48,20 @@ pub enum VarKind {
     String,
 }
 
+/// How a [`NodeKind::ReDim`] treats the elements an array already holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Resize {
+    /// The sizing written in a Basic declaration, `Dim a(n)` / `Dim a()`. Like an uninitialised
+    /// scalar declaration, it gives the variable its typed start value only when the variable does
+    /// not already hold an array (a non-empty one when a size is given), so a `Global`/`Shared` array
+    /// keeps its contents when another formula or record declares it again.
+    Initial,
+    /// `ReDim a(n)`: replace the contents with `n` typed default elements.
+    Clear,
+    /// `ReDim Preserve a(n)`: keep the first `n` elements and pad with typed defaults.
+    Preserve,
+}
+
 /// A parsed formula node: its [`NodeKind`] plus the source [`Span`] it covers.
 ///
 /// The span lets diagnostics and evaluation errors underline the exact sub-expression they concern
@@ -163,6 +177,33 @@ pub enum NodeKind {
         names: Vec<String>,
         /// The optional `:=` initialiser expression.
         init: Option<Box<Node>>,
+    },
+    /// Basic one-dimensional array sizing: `ReDim [Preserve] name(size)`, or the size part of
+    /// `Dim name(size)` / `Dim name()`. Indices run from 1 to `size`; a size outside 1..=1000 is an
+    /// evaluation error. The node's value is the resized array.
+    ReDim {
+        /// The array variable.
+        name: String,
+        /// The new element count; `None` only for [`Resize::Initial`] of a dynamic `Dim name()`,
+        /// which starts as an empty array.
+        size: Option<Box<Node>>,
+        /// Whether existing elements are cleared, preserved, or only initialised.
+        mode: Resize,
+        /// The element type whose default fills new elements, when the parser knows it (from an
+        /// `As` clause or an earlier `Dim` in the same formula). `None` takes it from the elements the
+        /// array already holds.
+        kind: Option<VarKind>,
+    },
+    /// Basic array element assignment `name(index) = value`. The index is 1-based and rounded to
+    /// the nearest whole number; writing outside the array's bounds is an evaluation error. The
+    /// node's value is the assigned value.
+    AssignIndex {
+        /// The array variable.
+        name: String,
+        /// The 1-based subscript expression.
+        index: Box<Node>,
+        /// The assigned value expression.
+        value: Box<Node>,
     },
     /// A `While`/`Do` loop. `test_after` is the post-test form (`Do … Loop While`); `Until` is
     /// desugared to a `Not`-wrapped condition at parse time, so this node is always "loop while

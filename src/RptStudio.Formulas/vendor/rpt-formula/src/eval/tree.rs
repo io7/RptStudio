@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use crate::ast::{Node, NodeKind, VarKind};
+use crate::ast::{Node, NodeKind, Resize, VarKind};
 use crate::eval::{EvalContext, EvalError, Value};
 
 use super::builtins;
@@ -15,7 +15,7 @@ use super::lazy::{
 };
 use super::ops::{
     apply_binary, apply_index, apply_unary, branch_default, exit_outside_loop, loop_limit,
-    parse_date_literal, type_mismatch, var_default, LOOP_LIMIT,
+    parse_date_literal, redim, store_index, type_mismatch, var_default, LOOP_LIMIT,
 };
 
 /// The tree-walking evaluator — the **differential-test reference** for the bytecode
@@ -98,6 +98,15 @@ impl<'c> Evaluator<'c> {
             NodeKind::Declare {
                 kind, names, init, ..
             } => self.eval_declare(*kind, names, init.as_deref()),
+            NodeKind::ReDim {
+                name,
+                size,
+                mode,
+                kind,
+            } => self.eval_redim(name, size.as_deref(), *mode, *kind),
+            NodeKind::AssignIndex { name, index, value } => {
+                self.eval_assign_index(name, index, value)
+            }
             NodeKind::Seq(stmts) => {
                 let mut last = Value::Null;
                 for s in stmts {
@@ -347,6 +356,45 @@ impl<'c> Evaluator<'c> {
         }
         self.loop_depth -= 1;
         Ok(Value::Null)
+    }
+
+    /// A Basic `ReDim` / `Dim a(n)` sizing ([`NodeKind::ReDim`]); the new rule lives in
+    /// [`redim`] so the VM applies the same one.
+    fn eval_redim(
+        &mut self,
+        name: &str,
+        size: Option<&Node>,
+        mode: Resize,
+        kind: Option<VarKind>,
+    ) -> Result<Value, EvalError> {
+        let size = size.map(|s| self.eval(s)).transpose()?;
+        let lname = name.to_lowercase();
+        let cur = self.vars.get(&lname);
+        match redim(cur, size.as_ref(), mode, kind)? {
+            Some(new) => {
+                self.vars.insert(lname, new.clone());
+                Ok(new)
+            }
+            None => Ok(cur.cloned().unwrap_or(Value::Null)),
+        }
+    }
+
+    /// Basic `name(index) = value` ([`NodeKind::AssignIndex`]): write the element in place.
+    fn eval_assign_index(
+        &mut self,
+        name: &str,
+        index: &Node,
+        value: &Node,
+    ) -> Result<Value, EvalError> {
+        let i = self.eval(index)?;
+        let v = self.eval(value)?;
+        let lname = name.to_lowercase();
+        let array = self
+            .vars
+            .get_mut(&lname)
+            .ok_or(EvalError::UnknownName(lname))?;
+        store_index(array, &i, v.clone())?;
+        Ok(v)
     }
 
     fn eval_declare(

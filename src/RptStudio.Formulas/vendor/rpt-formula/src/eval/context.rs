@@ -44,6 +44,10 @@ pub enum EvalError {
     },
     /// A bad argument (count, range, unparseable literal…).
     BadArg(String),
+    /// A formula error worded as Crystal Reports words it (for example "A subscript must be between
+    /// 1 and the size of the array."), displayed verbatim with no prefix so a host can show the same
+    /// text the engine prints.
+    Formula(String),
     /// An internal invariant of the evaluator was violated — a bug in this crate, not in the formula.
     ///
     /// Reported rather than panicked because formula text comes from an arbitrary `.rpt` and this
@@ -69,6 +73,7 @@ impl std::fmt::Display for EvalError {
                 "wrong number of arguments to `{name}`: expected {expected}, got {got}"
             ),
             EvalError::BadArg(s) => write!(f, "bad argument: {s}"),
+            EvalError::Formula(s) => f.write_str(s),
             EvalError::Internal(s) => {
                 write!(f, "internal evaluator error: {s} (please report this)")
             }

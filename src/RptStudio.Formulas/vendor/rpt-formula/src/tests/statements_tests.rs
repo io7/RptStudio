@@ -252,6 +252,361 @@ fn basic_dim_declares_typed_default() {
     assert_eq!(basic_num(src2), 1.0);
 }
 
+// ---- Basic arrays: Dim (…), ReDim [Preserve], element assignment ----
+//
+// The expectations are the results SAP Crystal Reports for Visual Studio SP40 printed for the same
+// Basic formulas. This crate leaves `a(i)` reads as calls (RptStudio rewrites them to an `Index`
+// node once it knows `a` is an array), so the reads here are written `a[i]`, which parses to that
+// same node.
+
+const SUBSCRIPT_ERROR: &str = "A subscript must be between 1 and the size of the array.";
+const DIMENSION_ERROR: &str = "An array's dimension must be an integer between 1 and 1000.";
+
+#[test]
+fn basic_dim_array_has_size_and_typed_defaults() {
+    // SP40 "Bounds" → 3 and "EmptyString" → "[]".
+    assert_eq!(basic_num("Dim a(3) As Number\nFormula = UBound(a)"), 3.0);
+    assert_eq!(
+        basic_text("Dim words(2) As String\nFormula = \"[\" & words[1] & \"]\""),
+        "[]"
+    );
+    assert_eq!(
+        run("Dim c(2) As Currency\nFormula = c[2]", Syntax::Basic),
+        Ok(Value::Currency(0.0))
+    );
+    assert_eq!(
+        run("Dim f(1) As Boolean\nFormula = f[1]", Syntax::Basic),
+        Ok(Value::Bool(false))
+    );
+    // A dynamic array starts empty.
+    assert_eq!(basic_num("Dim a() As Number\nFormula = UBound(a)"), 0.0);
+}
+
+#[test]
+fn basic_element_assignment_writes_one_element() {
+    // SP40 "Assign" → 42, "StringWrite" → "northstar", "ComputeIndex" → 35.
+    assert_eq!(
+        basic_num("Dim a(3) As Number\na(2) = 41\nFormula = a[2] + 1"),
+        42.0
+    );
+    assert_eq!(
+        basic_text(
+            "Dim words(2) As String\nwords(1) = \"north\"\nwords(2) = \"star\"\nFormula = words[1] & words[2]"
+        ),
+        "northstar"
+    );
+    assert_eq!(
+        basic_num("Dim a(3) As Number\nDim i As Number\ni = 1\na(i+1) = 35\nFormula = a[2]"),
+        35.0
+    );
+    // SP40 "FromLiteral" → 43 (RptStudio turns `Array(5,6,7)` into this literal).
+    assert_eq!(
+        basic_num("Dim a() As Number\na = [5, 6, 7]\na(2) = 40\nFormula = a[2] + UBound(a)"),
+        43.0
+    );
+    // SP40 "Fraction" → 30: the subscript 1.6 is rounded, so the write lands in a(2).
+    assert_eq!(
+        basic_num("Dim a(3) As Number\na(1.6) = 3\nFormula = a[1] + 10 * a[2]"),
+        30.0
+    );
+    // A write inside a loop body and inside a single-line If.
+    assert_eq!(
+        basic_num(
+            "Dim a(2) As Number\nFor i = 1 To 2\na(i) = i * 10\nNext\nIf True Then a(1) = 5\nFormula = a[1] + a[2]"
+        ),
+        25.0
+    );
+}
+
+#[test]
+fn basic_redim_clears_or_preserves() {
+    // SP40 "Dynamic" → 44, "KeepGrow" → 41, "KeepShrink" → 42, "Reset" → 0.
+    assert_eq!(
+        basic_num("Dim a() As Number\nReDim a(3)\na(2) = 41\nFormula = a[2] + UBound(a)"),
+        44.0
+    );
+    assert_eq!(
+        basic_num("Dim a(2) As Number\na(2) = 41\nReDim Preserve a(4)\nFormula = a[2] + a[4]"),
+        41.0
+    );
+    assert_eq!(
+        basic_num(
+            "Dim a(3) As Number\na(1) = 41\na(3) = 99\nReDim Preserve a(1)\nFormula = a[1] + UBound(a)"
+        ),
+        42.0
+    );
+    assert_eq!(
+        basic_num("Dim a(2) As Number\na(2) = 41\nReDim a(3)\nFormula = a[2]"),
+        0.0
+    );
+    // New string elements are "" after a grow.
+    assert_eq!(
+        basic_text(
+            "Dim s(1) As String\ns(1) = \"x\"\nReDim Preserve s(2)\nFormula = s[1] & \"|\" & s[2]"
+        ),
+        "x|"
+    );
+}
+
+#[test]
+fn basic_element_comparison_in_if_stays_equality() {
+    // SP40 "Relation" → 7.
+    let src =
+        "Dim a(1) As Number\na(1) = 4\nIf a[1] = 4 Then\n Formula = 7\nElse\n Formula = 8\nEnd If";
+    assert_eq!(basic_num(src), 7.0);
+    // The condition written the Basic way, `a(1) = 4`, parses as a comparison, not a write.
+    let (ast, diags) = parse("If a(1) = 4 Then\n Formula = 7\nEnd If", Syntax::Basic);
+    assert!(diags.is_empty(), "{diags:?}");
+    let NodeKind::Seq(parts) = &ast.kind else {
+        panic!("expected the formula wrapper, got {ast:?}");
+    };
+    let NodeKind::If { cond, .. } = &parts[0].kind else {
+        panic!("expected an If, got {:?}", parts[0]);
+    };
+    assert!(
+        matches!(
+            cond.kind,
+            NodeKind::Binary {
+                op: crate::token::op::EQ,
+                ..
+            }
+        ),
+        "{cond:?}"
+    );
+}
+
+#[test]
+fn basic_array_range_errors_use_the_engine_wording() {
+    // SP40 "IndexZero" / "IndexLarge" / "ZeroLength": print-time errors with these texts.
+    let subscript = Err(EvalError::Formula(SUBSCRIPT_ERROR.into()));
+    let dimension = Err(EvalError::Formula(DIMENSION_ERROR.into()));
+    assert_eq!(
+        run(
+            "Dim a(2) As Number\na(0) = 41\nFormula = a[1]",
+            Syntax::Basic
+        ),
+        subscript
+    );
+    assert_eq!(
+        run(
+            "Dim a(2) As Number\na(3) = 41\nFormula = a[1]",
+            Syntax::Basic
+        ),
+        subscript
+    );
+    assert_eq!(
+        run(
+            "Dim a() As Number\nReDim a(0)\nFormula = UBound(a)",
+            Syntax::Basic
+        ),
+        dimension
+    );
+    // The 1000-element limit is checked before anything is allocated.
+    assert_eq!(
+        basic_num("Dim a(1000) As Number\nFormula = UBound(a)"),
+        1000.0
+    );
+    assert_eq!(
+        run("Dim a(1001) As Number\nFormula = UBound(a)", Syntax::Basic),
+        dimension
+    );
+    assert_eq!(
+        run("Dim a() As Number\nReDim a(-1)\nFormula = 1", Syntax::Basic),
+        dimension
+    );
+    // The engine wording is shown as is, with no prefix.
+    assert_eq!(
+        EvalError::Formula(SUBSCRIPT_ERROR.into()).to_string(),
+        SUBSCRIPT_ERROR
+    );
+}
+
+#[test]
+fn basic_array_statements_parse_to_array_nodes() {
+    use crate::ast::{Node, Resize, VarKind, VarScope};
+    use crate::token::Span;
+    let node = |kind| Node::new(kind, Span::default());
+
+    let (ast, diags) = parse("Dim a(3) As Number", Syntax::Basic);
+    assert!(diags.is_empty(), "{diags:?}");
+    assert_eq!(
+        ast.kind,
+        NodeKind::Seq(vec![
+            node(NodeKind::Declare {
+                scope: VarScope::Local,
+                kind: VarKind::Number,
+                array: true,
+                names: vec!["a".into()],
+                init: None,
+            }),
+            node(NodeKind::ReDim {
+                name: "a".into(),
+                size: Some(Box::new(node(NodeKind::Number("3".into())))),
+                mode: Resize::Initial,
+                kind: Some(VarKind::Number),
+            }),
+        ])
+    );
+    // Every declaration of the statement starts where `Dim` does.
+    let NodeKind::Seq(parts) = &ast.kind else {
+        unreachable!()
+    };
+    assert_eq!(parts[0].span.start, 0);
+
+    // `ReDim` takes the element type from the `Dim` in the same formula.
+    let (ast, diags) = parse("Dim s() As String\nReDim Preserve s(2)", Syntax::Basic);
+    assert!(diags.is_empty(), "{diags:?}");
+    let NodeKind::Seq(parts) = &ast.kind else {
+        panic!("{ast:?}")
+    };
+    assert_eq!(
+        parts[1].kind,
+        NodeKind::ReDim {
+            name: "s".into(),
+            size: Some(Box::new(node(NodeKind::Number("2".into())))),
+            mode: Resize::Preserve,
+            kind: Some(VarKind::String),
+        }
+    );
+
+    let (ast, diags) = parse("a(i + 1) = 35", Syntax::Basic);
+    assert!(diags.is_empty(), "{diags:?}");
+    assert!(matches!(&ast.kind, NodeKind::AssignIndex { name, .. } if name == "a"));
+
+    // A call with two arguments keeps its old reading as an expression.
+    let (ast, _) = parse("f(1, 2) = 3", Syntax::Basic);
+    assert!(matches!(ast.kind, NodeKind::Binary { .. }), "{ast:?}");
+
+    // Mixed array and scalar names each keep their own shape.
+    let (ast, diags) = parse("Dim a(2), n As Number", Syntax::Basic);
+    assert!(diags.is_empty(), "{diags:?}");
+    let NodeKind::Seq(parts) = &ast.kind else {
+        panic!("{ast:?}")
+    };
+    assert!(
+        matches!(&parts[0].kind, NodeKind::Declare { array: true, names, .. } if names == &["a"])
+    );
+    assert!(
+        matches!(&parts[1].kind, NodeKind::Declare { array: false, names, .. } if names == &["n"])
+    );
+    assert!(matches!(&parts[2].kind, NodeKind::ReDim { name, .. } if name == "a"));
+}
+
+#[test]
+fn basic_array_shape_errors_are_diagnosed_at_the_text() {
+    // One dimension only; reported at the comma.
+    let src = "Dim a(2, 3) As Number";
+    let (_, diags) = parse(src, Syntax::Basic);
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    assert_eq!(diags[0].message, "Use one dimension for array 'a'.");
+    assert_eq!(&src[diags[0].start..diags[0].end], ",");
+    // `ReDim` needs a size.
+    let (_, diags) = parse("Dim a() As Number\nReDim a()", Syntax::Basic);
+    assert_eq!(diags.len(), 1, "{diags:?}");
+}
+
+#[test]
+fn crystal_arrays_use_the_same_subscript_rules() {
+    // A declaration alone and a read from an assigned Crystal array take distinct paths.
+    assert_eq!(
+        run("Local NumberVar Array x;\nx", Syntax::Crystal),
+        Ok(Value::Number(0.0))
+    );
+    assert_eq!(
+        run("Local NumberVar Array x := [1, 2];\nx[3]", Syntax::Crystal),
+        Err(EvalError::Formula(SUBSCRIPT_ERROR.into()))
+    );
+    assert_eq!(
+        run("Local NumberVar Array x := [1, 2];\nx[2]", Syntax::Crystal),
+        Ok(Value::Number(2.0))
+    );
+}
+
+#[test]
+fn basic_arrays_vm_matches_tree_walker() {
+    use crate::eval::vm;
+
+    let cases = [
+        "Dim a(3) As Number\nFormula = UBound(a)",
+        "Dim a(3) As Number\na(2) = 41\nFormula = a[2] + 1",
+        "Dim words(2) As String\nwords(1) = \"north\"\nwords(2) = \"star\"\nFormula = words[1] & words[2]",
+        "Dim a() As Number\nReDim a(3)\na(2) = 41\nFormula = a[2] + UBound(a)",
+        "Dim a(2) As Number\na(2) = 41\nReDim Preserve a(4)\nFormula = a[2] + a[4]",
+        "Dim a(3) As Number\na(1) = 41\na(3) = 99\nReDim Preserve a(1)\nFormula = a[1] + UBound(a)",
+        "Dim a(2) As Number\na(2) = 41\nReDim a(3)\nFormula = a[2]",
+        "Dim a() As Number\na = [5, 6, 7]\na(2) = 40\nFormula = a[2] + UBound(a)",
+        "Dim a(3) As Number\na(1.6) = 3\nFormula = a[1] + 10 * a[2]",
+        "Dim a(2) As Number\na(0) = 41\nFormula = a[1]",
+        "Dim a(2) As Number\na(3) = 41\nFormula = a[1]",
+        "Dim a() As Number\nReDim a(0)\nFormula = UBound(a)",
+        "Dim a(2) As Number\nFor i = 1 To 2\na(i) = i * 10\nNext\nFormula = a[1] + a[2]",
+        // A write to a name that holds no array, and a ReDim with no element type in sight.
+        "b(1) = 2",
+        "ReDim c(2)",
+    ];
+    for src in cases {
+        let (ast, _) = parse(src, Syntax::Basic);
+        let tw = format!(
+            "{:?}",
+            crate::eval::Evaluator::new(&EmptyContext).eval(&ast)
+        );
+        let chunk = vm::compile(&ast);
+        let vmr = format!("{:?}", vm::run(&chunk, &EmptyContext));
+        assert_eq!(tw, vmr, "VM != tree-walker for {src:?}");
+    }
+}
+
+#[test]
+fn basic_shared_array_persists_through_the_context_store() {
+    use crate::ast::VarScope;
+    use crate::eval::{vm, EvalContext};
+    use crate::token::RefKind;
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    // A report-lifetime store, as a host's print pass keeps for `Shared` variables.
+    struct Store(RefCell<HashMap<String, Value>>);
+    impl EvalContext for Store {
+        fn resolve(&self, _: RefKind, _: &str) -> Option<Value> {
+            None
+        }
+        fn var_get(&self, _: VarScope, name: &str) -> Option<Value> {
+            self.0.borrow().get(name).cloned()
+        }
+        fn var_set(&self, _: VarScope, name: &str, value: Value) -> bool {
+            self.0.borrow_mut().insert(name.to_string(), value);
+            true
+        }
+    }
+    fn share(node: &mut crate::ast::Node) {
+        match &mut node.kind {
+            NodeKind::Declare { scope, .. } => *scope = VarScope::Shared,
+            NodeKind::Seq(parts) => parts.iter_mut().for_each(share),
+            _ => {}
+        }
+    }
+
+    // RptStudio parses `Shared a() As Number` as this `Dim` and then restores the scope.
+    let src = "Dim a() As Number\nReDim Preserve a(UBound(a) + 1)\na(UBound(a)) = UBound(a)\nFormula = UBound(a)";
+    let (mut ast, diags) = parse(src, Syntax::Basic);
+    assert!(diags.is_empty(), "{diags:?}");
+    share(&mut ast);
+    let chunk = vm::compile(&ast);
+    let store = Store(RefCell::new(HashMap::new()));
+    // Each record grows the same array by one element.
+    for expected in [1.0, 2.0, 3.0] {
+        assert_eq!(vm::run(&chunk, &store), Ok(Value::Number(expected)));
+    }
+    assert_eq!(
+        store.0.borrow().get("a"),
+        Some(&Value::Array(vec![
+            Value::Number(1.0),
+            Value::Number(2.0),
+            Value::Number(3.0)
+        ]))
+    );
+}
+
 // ---- #..# date-literal internals ----
 
 #[test]

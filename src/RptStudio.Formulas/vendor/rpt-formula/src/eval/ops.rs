@@ -3,7 +3,7 @@
 //! evaluators produce byte-identical results. Nothing here is evaluator-specific: it operates on
 //! already-evaluated [`Value`]s.
 
-use crate::ast::{Node, VarKind};
+use crate::ast::{Node, Resize, VarKind};
 use crate::eval::{Date, EvalError, Time, Value};
 use crate::token::op;
 
@@ -161,18 +161,130 @@ pub(super) fn apply_index(b: Value, i: Value) -> Result<Value, EvalError> {
     if b.is_null() || i.is_null() {
         return Ok(Value::Null);
     }
-    let idx = i
-        .as_number()
-        .ok_or_else(|| type_mismatch("subscript", &i))?
-        .trunc() as i64;
     match b {
-        Value::Array(items) => items
-            .get((idx - 1).max(0) as usize)
-            .filter(|_| idx >= 1)
-            .cloned()
-            .ok_or_else(|| EvalError::BadArg(format!("subscript {idx} out of bounds"))),
+        Value::Array(items) => Ok(items[array_index(&i, items.len())?].clone()),
         v => Err(type_mismatch("subscript base", &v)),
     }
+}
+
+// Both dialects round a subscript. Positive indexes count from the beginning, negative
+// indexes from the end. Zero has no corresponding element.
+fn array_index(index: &Value, len: usize) -> Result<usize, EvalError> {
+    if index.is_null() {
+        return Err(subscript_out_of_range());
+    }
+    let n = index
+        .as_number()
+        .ok_or_else(|| type_mismatch("subscript", index))?
+        .round();
+    if !(1.0..=len as f64).contains(&n.abs()) {
+        return Err(subscript_out_of_range());
+    }
+    Ok(if n < 0.0 {
+        len - (-n) as usize
+    } else {
+        n as usize - 1
+    })
+}
+
+/// The largest number of elements a Basic `Dim`/`ReDim` may give an array.
+pub(crate) const MAX_ARRAY_SIZE: usize = 1000;
+
+/// The engine's error for an element write outside the array (`a(0) = 1` on any array).
+pub(super) fn subscript_out_of_range() -> EvalError {
+    EvalError::Formula("A subscript must be between 1 and the size of the array.".into())
+}
+
+/// The engine's error for a `Dim`/`ReDim` size outside 1..=[`MAX_ARRAY_SIZE`].
+pub(super) fn bad_dimension() -> EvalError {
+    EvalError::Formula("An array's dimension must be an integer between 1 and 1000.".into())
+}
+
+/// A declared or resized dimension must be an integer between 1 and [`MAX_ARRAY_SIZE`].
+fn array_size(size: &Value) -> Result<usize, EvalError> {
+    let n = match size {
+        Value::Null => return Err(bad_dimension()),
+        v => v
+            .as_number()
+            .ok_or_else(|| type_mismatch("array dimension", v))?,
+    };
+    if n.fract() == 0.0 && (1.0..=MAX_ARRAY_SIZE as f64).contains(&n) {
+        Ok(n as usize)
+    } else {
+        Err(bad_dimension())
+    }
+}
+
+/// The default that fills new elements: the declared element type's, else one taken from the type
+/// of an element the array already holds.
+fn element_default(kind: Option<VarKind>, existing: &[Value]) -> Result<Value, EvalError> {
+    if let Some(kind) = kind {
+        return Ok(var_default(kind));
+    }
+    match existing.iter().find(|v| !v.is_null()) {
+        Some(Value::Number(_)) => Ok(Value::Number(0.0)),
+        Some(Value::Currency(_)) => Ok(Value::Currency(0.0)),
+        Some(Value::Bool(_)) => Ok(Value::Bool(false)),
+        Some(Value::Str(_)) => Ok(Value::Str(String::new())),
+        // Dates and times start out null, as a declared date/time variable does.
+        Some(_) => Ok(Value::Null),
+        None => Err(EvalError::Unsupported(
+            "ReDim of an array whose element type is unknown".into(),
+        )),
+    }
+}
+
+/// The value a Basic array variable holds after a [`NodeKind::ReDim`](crate::ast::NodeKind::ReDim),
+/// given its current value (`None` when unset). Shared by both evaluators.
+///
+/// `size` is the evaluated size, `None` only for the dynamic `Dim a()` (an empty array).
+/// Returns `None` when the variable keeps its current value: a [`Resize::Initial`] sizing of a
+/// variable that already holds an array (a non-empty one when a size is given).
+pub(super) fn redim(
+    cur: Option<&Value>,
+    size: Option<&Value>,
+    mode: Resize,
+    kind: Option<VarKind>,
+) -> Result<Option<Value>, EvalError> {
+    let existing: &[Value] = match cur {
+        Some(Value::Array(items)) => items,
+        _ => &[],
+    };
+    let Some(size) = size else {
+        let keep = mode == Resize::Initial && matches!(cur, Some(Value::Array(_)));
+        return Ok(if keep {
+            None
+        } else {
+            Some(Value::Array(Vec::new()))
+        });
+    };
+    if mode == Resize::Initial && !existing.is_empty() {
+        return Ok(None);
+    }
+    let n = array_size(size)?;
+    let mut items: Vec<Value> = match mode {
+        Resize::Preserve => existing.iter().take(n).cloned().collect(),
+        Resize::Initial | Resize::Clear => Vec::with_capacity(n),
+    };
+    if items.len() < n {
+        let fill = element_default(kind, existing)?;
+        items.resize(n, fill);
+    }
+    Ok(Some(Value::Array(items)))
+}
+
+/// Basic element assignment uses the same subscript as an array read.
+pub(super) fn store_index(
+    target: &mut Value,
+    index: &Value,
+    value: Value,
+) -> Result<(), EvalError> {
+    let Value::Array(items) = target else {
+        return Err(type_mismatch("subscript base", target));
+    };
+    let index = array_index(index, items.len())?;
+    items[index] = value;
+    Ok(())
 }
 
 /// The maximum iterations a single loop runs before evaluation aborts — a guard against a
