@@ -216,7 +216,7 @@ public sealed class SharedVariablePrintTests
     public async Task BeforeReadingRecordsInitializesEachLinkedInvocationWithItsOwnParameter()
     {
         var report = Change(Report(), "/1", "SharedAccumulate", "Crystal", "Number",
-            "BeforeReadingRecords; NumberVar visits; Shared NumberVar acc; visits := visits + 10 * {?Pm-customer.customer_id}; acc := acc + visits; visits");
+            "BeforeReadingRecords; NumberVar visits; visits := visits + 10 * {?Pm-customer.customer_id}; visits");
         var data = Data();
         var rows = data["rows"]!.AsArray();
         rows.Insert(1, rows[0]!.DeepClone());
@@ -224,7 +224,17 @@ public sealed class SharedVariablePrintTests
         Assert.Equal(2, Regex.Matches(text, @"11 17\.00 10\.00").Count);
         Assert.Equal(2, Regex.Matches(text, @"12 29\.00 10\.00").Count);
         Assert.Contains("21 41.00 20.00", text);
-        Assert.Contains("40.00", text);
+    }
+
+    [Theory]
+    [InlineData("Crystal", "BeforeReadingRecords; Shared NumberVar acc; acc")]
+    [InlineData("Crystal", "WhileReadingRecords; Shared NumberVar acc; acc")]
+    [InlineData("Basic", "BeforeReadingRecords\nShared acc As Number\nFormula = acc")]
+    [InlineData("Basic", "WhileReadingRecords\nShared acc As Number\nFormula = acc")]
+    public void FormulaWorkshopRejectsSharedVariablesBeforePrintTime(string syntax, string source)
+    {
+        var error = Assert.Throws<ArgumentException>(() => Change(Report(), "/1", "SharedAccumulate", syntax, "Number", source));
+        Assert.Contains("shared variable can only be used while printing", error.Message);
     }
 
     [Fact]
@@ -810,7 +820,7 @@ public sealed class SharedVariablePrintTests
     [Theory]
     [InlineData("Crystal", "WhileReadingRecords; NumberVar visited; visited := visited + 1; \"Input \" & ToText(visited, 0)")]
     [InlineData("Basic", "WhileReadingRecords\nGlobal visited As Number\nvisited = visited + 1\nFormula = \"Input \" & ToText(visited, 0)")]
-    public async Task ReadingFormulasKeepTheirInputRowThroughFilteringAndSorting(string dialect, string source)
+    public async Task MainAndChildReadFormulasUseSelectedAndOrderedDatabaseRecords(string dialect, string source)
     {
         var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
         var report = Change(original, "", "BasicHello", dialect, "String", source);
@@ -824,12 +834,57 @@ public sealed class SharedVariablePrintTests
              {"customer.name":"Alpha","customer.tier":"A","customer.credit_limit":3},
              {"customer.name":"Mike","customer.tier":"B","customer.credit_limit":8}]
             """) };
-        var text = await Print(report, rows);
-        Assert.DoesNotContain("Hidden", text);
-        Assert.Contains("Total 4 / Input 3", text);
-        Assert.Contains("Total 4 / Input 4", text);
-        Assert.Contains("Total 4 / Input 1", text);
-        Assert.True(text.IndexOf("Alpha", StringComparison.Ordinal) < text.IndexOf("Zulu", StringComparison.Ordinal));
+        var embedded = ReportDocument.Open(ReportDocument.CreateBlank()).InsertControl(new("", 0, "Subreport", "Child", new(0, 0, 10500, 700))
+            { ReportName = "Child.rpt", Report = report });
+        var childRows = new JsonObject { ["rows"] = new JsonArray(new JsonObject()),
+            ["subreports"] = new JsonObject { ["Child.rpt"] = rows["rows"]!.DeepClone() } };
+        foreach (var text in new[] { await Print(report, rows), await Print(embedded, childRows) })
+        {
+            Assert.DoesNotContain("Hidden", text);
+            Assert.Matches(@"Alpha[^\n]*Total 3 / Input 1", text);
+            Assert.Matches(@"Mike[^\n]*Total 3 / Input 2", text);
+            Assert.Matches(@"Zulu[^\n]*Total 3 / Input 3", text);
+            Assert.True(text.IndexOf("Alpha", StringComparison.Ordinal) < text.IndexOf("Zulu", StringComparison.Ordinal));
+        }
+    }
+
+    [Theory]
+    [InlineData("Crystal", "WhileReadingRecords; NumberVar v; v := v + 1; 10 * {?Pm-customer.customer_id} + v")]
+    [InlineData("Basic", "WhileReadingRecords\nGlobal v As Number\nv = v + 1\nFormula = 10 * {?Pm-customer.customer_id} + v")]
+    public async Task ReadGlobalsAndLinkedParametersBelongToEachChildInvocation(string syntax, string source)
+    {
+        var report = Change(Report(), "/1", "SharedAccumulate", syntax, "Number", source);
+        var doc = ReportDocument.Open(report);
+        doc = ReportDocument.Open(doc.SetScript(new("/1", "PrintCount", "Crystal", "String",
+            "WhilePrintingRecords; NumberVar v; \"N\" & ToText(v,0) & \"/\" & ToText({@SharedAccumulate},0)")));
+        var detail = doc.Layout.Subreports.Single().Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        report = doc.InsertControl(new("/1", detail, "Field", "ReadCount", new(0, 320, 2600, 230)) { BindingKind = "Formula", Binding = "@PrintCount" });
+        var input = Data();
+        var rows = input["rows"]!.AsArray();
+        rows.Insert(1, rows[0]!.DeepClone());
+        string text = await Print(report, input);
+        Assert.Equal(2, Regex.Matches(text, "N2/11").Count);
+        Assert.Equal(2, Regex.Matches(text, "N2/12").Count);
+        Assert.Single(Regex.Matches(text, "N1/21"));
+        Assert.DoesNotContain("520.00", text);
+
+        var open = ReportDocument.Open(report);
+        var child = open.Layout.Subreports.Single();
+        var count = child.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "ReadCount");
+        byte[] hidden = open.SetObjectFormat(new(new(child.Id, count.FormatIndex!.Value),
+            [new("Suppress", Formula: "{@SharedAccumulate} = 12")]));
+        text = await Print(hidden, input);
+        Assert.Equal(2, Regex.Matches(text, "N2/11").Count);
+        Assert.DoesNotContain("N2/12", text);
+        Assert.Single(Regex.Matches(text, "N1/21"));
+
+        var value = child.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Binding == "@SharedAccumulate");
+        hidden = open.SetObjectFormat(new(new(child.Id, value.FormatIndex!.Value),
+            [new("Suppress", Formula: "Formula = CurrentFieldValue = 12", Syntax: "Basic")]));
+        text = await Print(hidden, input);
+        Assert.Contains("11 17.00 11.00", text);
+        Assert.DoesNotContain("12 29.00 12.00", text);
+        Assert.Equal(2, Regex.Matches(text, "N2/12").Count);
     }
 
     [Fact]

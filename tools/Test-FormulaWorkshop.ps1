@@ -112,6 +112,9 @@ function Test-FormulaWorkshop([string]$template) {
     Invoke-EditorButton 'RptStudioFormulaWorkshop'
     Select-WorkshopItem 'RptStudioScriptList' '@SharedRead'
     Select-WorkshopItem 'RptStudioScriptSyntax' 'Basic'
+    Set-WorkshopValue 'RptStudioScriptText' (('WhileReadingRecords','Shared acc As Number','Formula = acc') -join [Environment]::NewLine)
+    InvokeFormat 'RptStudioScriptCheck'
+    Wait-For { (FormatControl 'RptStudioScriptStatus').Current.Name -match 'shared variable can only be used while printing' } 'shared-variable evaluation time' | Out-Null
     Set-WorkshopValue 'RptStudioScriptText' (('WhilePrintingRecords','Shared acc As Number','Formula = acc + IIf(OnLastRecord, RecordNumber, 0)') -join [Environment]::NewLine)
     InvokeFormat 'RptStudioScriptApply'
     Wait-WorkshopClosed

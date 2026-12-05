@@ -83,9 +83,13 @@ async function testCanvas({page, history, openFile, closeFile, saveFile}, file, 
     await size.waitFor({state:'hidden'});
     await format.getByRole('button',{name:'OK',exact:true}).press('Enter');
     await format.waitFor({state:'hidden'});
+    const appliedSize = view.locator('#properties .format-rule[data-property="FontSize"] .format-summary').filter({hasText:'IIf(OnLastRecord'});
+    await appliedSize.waitFor({state:'attached'});
     await history('Undo');
-    await until(async()=>await view.locator('#properties h3').textContent()===name,'Format undo lost object selection');
+    await appliedSize.waitFor({state:'detached'});
+    assert.equal(await view.locator('#properties h3').textContent(), name);
     await history('Redo');
+    await appliedSize.waitFor({state:'attached'});
     await saveFile(file);
     const bytes=await fs.readFile(file), layout=await run('inspect',bytes);
     const target=layout.sections.flatMap(section=>section.objects).find(o=>o.name===name);

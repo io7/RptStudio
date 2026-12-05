@@ -17,7 +17,7 @@ internal static class ModelPrinter
 {
     static ModelPrinter() => Majorsilence.Crystal.RptEngine.ReportEngine.Init();
 
-    internal static async Task<PrintedReport> RenderAsync(ReportDefinition report, RuntimeOverrides overrides, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats = null, DateOnly? reportDate = null, ReportLayout? layout = null, ReadTimeFormulas? reading = null)
+    internal static async Task<PrintedReport> RenderAsync(ReportDefinition report, RuntimeOverrides overrides, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats = null, DateOnly? reportDate = null, ReportLayout? layout = null, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading = null)
     {
         var warnings = new List<string>();
         var directory = Directory.CreateTempSubdirectory("rptstudio-print-");
@@ -70,7 +70,7 @@ internal static class ModelPrinter
     }
 
     private static async Task<(Report, GroupDrawingPrint?, PrintVariables?, PrintDrilldowns?)> LoadAsync(ReportDefinition report, RuntimeOverrides overrides, string tempDir,
-        List<string> warnings, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats, DateOnly reportDate, ReportLayout? layout, ReadTimeFormulas? reading)
+        List<string> warnings, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats, DateOnly reportDate, ReportLayout? layout, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading)
     {
         warnings.AddRange(RenderPrep.ApplyBakeTimeOverrides(report, overrides));
         // Interval predicates already have typed bounds. The upstream coercer handles scalars.
@@ -121,9 +121,10 @@ internal static class ModelPrinter
                 }
                 var childLayout = scopes?.GetValueOrDefault(child).Layout;
                 var sections = childLayout == null ? null : formats?.GroupSections.GetValueOrDefault(childLayout);
-                if (staticValues == null && (sections != null || !string.IsNullOrWhiteSpace(child.GroupSelectionFormula)) && child.Fields.OfType<ParameterField>().Any())
+                var readPass = childLayout == null ? null : reading?.GetValueOrDefault(childLayout);
+                if (readPass != null || staticValues == null && (sections != null || !string.IsNullOrWhiteSpace(child.GroupSelectionFormula)) && child.Fields.OfType<ParameterField>().Any())
                 {
-                    linkedSelections[stem] = new(child, subreportRdls[stem], subreportData[stem], childValues, reportDate, childLayout, sections);
+                    linkedSelections[stem] = new(child, subreportRdls[stem], subreportData[stem], childValues, reportDate, childLayout, sections, readPass);
                     continue;
                 }
                 subreportData[stem] = await PrintGroupSelection.PrepareRowsAsync(child, subreportRdls[stem], subreportData[stem], staticValues, childValues, reportDate, childLayout, sections);
@@ -182,7 +183,7 @@ internal static class ModelPrinter
                     && e.Report.DataSets?["DataSet1"] is { } dataSet)
                 {
                     if (linkedSelections.TryGetValue(stem, out var selection))
-                        table = selection.RowsAsync(e.Report).GetAwaiter().GetResult();
+                        table = selection.RowsAsync(e.Report, instance).GetAwaiter().GetResult();
                     dataSet.SetData(table).GetAwaiter().GetResult();
                 }
             };

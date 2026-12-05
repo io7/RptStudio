@@ -10,8 +10,8 @@ using RptStudio.Core;
 
 namespace RptStudio.Printing;
 
-// Crystal evaluates recurring formulas in retrieval order, before local selection, sorting and grouping.
-// Persist each answer on its input row so the existing renderer can filter, sort and format it.
+// Keep the value calculated while reading a record with that record through pagination.
+// The same compiled field schedule can run with different rows and parameters for each child invocation.
 internal sealed class ReadTimeFormulas
 {
     private sealed record Field(string Name, ReportFormula Source, FormulaEngine.Check Check)
@@ -19,35 +19,125 @@ internal sealed class ReadTimeFormulas
         internal bool Before => Check.Identifiers.Contains("beforereadingrecords");
         internal bool Reading => Check.Identifiers.Contains("whilereadingrecords");
     }
-    internal List<FormulaEngine.PrintScript> Scripts { get; } = [];
-    internal List<FormulaEngine.PrintEvent> Events { get; } = [];
+    private readonly List<Field> fields;
+    private readonly HashSet<Field> early;
+    private readonly ReportDefinition definition;
+    private readonly ReportLayout source;
+    private readonly string? orderRdl;
+    private readonly ReportDefinition? orderModel;
+    private readonly Dictionary<string, Type> types = new(StringComparer.OrdinalIgnoreCase);
+    internal IReadOnlyList<FormulaEngine.PrintScript> Scripts { get; }
+    internal Dictionary<int, List<FormulaEngine.PrintEvent>> Invocations { get; } = [];
+    internal bool ReplayAtPrint { get; set; }
     internal Dictionary<string, string> Columns { get; } = new(StringComparer.OrdinalIgnoreCase);
-    private readonly HashSet<(bool Shared, string Name)> variables = [];
-    internal bool Uses(bool shared, string name) => variables.Contains((shared, name.ToUpperInvariant()));
+    internal bool Uses(bool shared, string name) => fields.Any(f => f.Check.Variables.Any(v =>
+        (v.Scope == 0) == shared && v.Name.Equals(name, StringComparison.OrdinalIgnoreCase)));
 
-    internal static ReadTimeFormulas? Apply(ReportDefinition report, ref ReportLayout layout, RuntimeOverrides data,
-        Dictionary<DataRow, JsonElement> originals, DateOnly date, IReadOnlySet<string> ranges)
+    internal bool ReadsStoredValue(FormulaEngine.Check check, string? current) =>
+        check.References.Any(r => Columns.ContainsKey(r.Name)) ||
+        current != null && Columns.ContainsKey(current) && check.Identifiers.Contains("currentfieldvalue");
+
+    private ReadTimeFormulas(ReportDefinition report, ReportLayout layout, List<Field> fields, HashSet<Field> early, IReadOnlySet<string> ranges)
     {
-        var schedule = Order(report, layout, data.Data?.Rows.Count > 0);
-        if (schedule == null) return null;
-        var (fields, early) = schedule.Value;
-        var table = data.Data ??= new DataTable();
-        if ((long)table.Rows.Count * fields.Count > PrintData.AvailableCells(data))
-            throw new ArgumentException("Choose fewer rows or calculated fields. Print preview can contain up to two million cells.");
-        var plan = new ReadTimeFormulas();
-        foreach (var field in fields)
+        definition = report;
+        source = layout;
+        this.fields = fields;
+        this.early = early;
+        Scripts = fields.Select(f => new FormulaEngine.PrintScript(f.Name, f.Source, 0)).ToArray();
+        orderModel = ReadTimeOrder.From(report, layout.Selections.Record, ranges, layout.Functions);
+        if (orderModel != null) orderRdl = new RdlConverter { OmitConnections = true }.Convert(orderModel);
+    }
+
+    internal static bool Present(ReportLayout layout) => layout.Formulas.Values.Any(f =>
+        f.Text.Contains("whilereadingrecords", StringComparison.OrdinalIgnoreCase)) || layout.Subreports.Any(c => Present(c.Layout));
+
+    internal static async Task<(ReportLayout Layout, Dictionary<ReportLayout, ReadTimeFormulas> Plans)> PrepareAsync(
+        ReportDefinition report, ReportLayout layout, RuntimeOverrides data, Dictionary<DataRow, JsonElement> originals,
+        DateOnly date, IReadOnlySet<string> ranges)
+    {
+        var scopes = PrintData.Scopes(report, layout, data);
+        var prepared = new Dictionary<ReportDefinition, ReportLayout>();
+        var plans = new Dictionary<ReportLayout, ReadTimeFormulas>(ReferenceEqualityComparer.Instance);
+        long available = PrintData.AvailableCells(data);
+        var updated = await Prepare(report, layout);
+        return (updated, plans);
+
+        async Task<ReportLayout> Prepare(ReportDefinition definition, ReportLayout scope)
         {
-            plan.Scripts.Add(new(field.Name, field.Source, 0));
-            foreach (var variable in field.Check.Variables)
-                plan.variables.Add((variable.Scope == 0, variable.Name.ToUpperInvariant()));
+            if (prepared.TryGetValue(definition, out var prior)) return prior;
+            if (!Present(scope)) return scope;
+            var children = new List<LayoutSubreport>();
+            foreach (var child in scope.Subreports)
+            {
+                var placement = definition.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>().FirstOrDefault(p =>
+                    !p.OnDemand && p.Report != null && child.Id.Split('/')[^1] == p.SubdocumentIndex.ToString(CultureInfo.InvariantCulture));
+                var nested = placement?.Report == null ? child.Layout : await Prepare(placement.Report, child.Layout);
+                children.Add(ReferenceEquals(nested, child.Layout) ? child : child with { Layout = nested });
+            }
+            if (!children.SequenceEqual(scope.Subreports, ReferenceEqualityComparer.Instance)) scope = scope with { Subreports = children };
+            var tables = scopes[definition].Tables;
+            var schedule = Order(definition, scope, tables.Any(t => t.Rows.Count != 0));
+            if (schedule is { } active)
+            {
+                if (definition == report && data.Data == null) tables.Add(data.Data = new DataTable());
+                var scopeRanges = definition == report ? ranges : EmptyRanges;
+                var plan = new ReadTimeFormulas(definition, scope, active.Fields, active.Early, scopeRanges);
+                available -= tables.Sum(t => (long)t.Rows.Count * active.Fields.Count);
+                if (available < 0) throw new ArgumentException("Choose fewer rows or calculated fields. Print preview can contain up to two million cells.");
+                scope = plan.DefineColumns(tables);
+                foreach (var table in tables)
+                {
+                    foreach (var (name, type) in plan.types) table.Columns.Add(name, type);
+                    // Parent-linked parameter values are supplied when the renderer opens the child.
+                    if (definition == report || !definition.Fields.OfType<ParameterField>().Any())
+                    {
+                        var events = await plan.EvaluateAsync(table, data.Parameters, scopeRanges, originals, date);
+                        if (definition == report) plan.Invocations[0] = events;
+                        else plan.fixedTables.Add(table, events);
+                    }
+                }
+                plans.Add(scope, plan);
+            }
+            prepared.Add(definition, scope);
+            return scope;
         }
-        var names = table.Columns.Cast<DataColumn>().Where(c => c.DataType != typeof(byte[])).Select(c => c.ColumnName).ToArray();
-        var parameters = Parameters(report, fields, data, ranges);
+    }
+
+    private static readonly HashSet<string> EmptyRanges = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<DataTable, List<FormulaEngine.PrintEvent>> fixedTables = [];
+
+    internal async Task<DataTable> ChildRowsAsync(DataTable input, IReadOnlyDictionary<string, object?> parameters, DateOnly date, int instance)
+    {
+        if (fixedTables.TryGetValue(input, out var fixedEvents))
+        {
+            if (ReplayAtPrint && instance > 0) Invocations[instance] = fixedEvents;
+            return input;
+        }
+        var table = input.Copy();
+        var events = await EvaluateAsync(table, parameters, EmptyRanges, null, date);
+        if (ReplayAtPrint && instance > 0) Invocations[instance] = events;
+        return table;
+    }
+
+    private async Task<List<FormulaEngine.PrintEvent>> EvaluateAsync(DataTable table, IReadOnlyDictionary<string, object?> supplied,
+        IReadOnlySet<string> ranges, Dictionary<DataRow, JsonElement>? originals, DateOnly date)
+    {
+        var parameters = Parameters(definition, fields, supplied, ranges);
+        var names = table.Columns.Cast<DataColumn>().Where(c => c.DataType != typeof(byte[]) && !types.ContainsKey(c.ColumnName))
+            .Select(c => c.ColumnName).ToArray();
+        var rows = table.Rows.Cast<DataRow>().ToArray();
+        if (orderModel != null && rows.Length > 0)
+        {
+            var bound = ParameterCoercion.Coerce(orderModel, supplied.Where(p => !ranges.Contains(p.Key)).ToDictionary(StringComparer.OrdinalIgnoreCase)).Values;
+            var ordered = await SelectionProbe.GroupRowsAsync(orderModel, orderRdl!, TableJoiner.QualifyColumns(orderModel, table), bound, []);
+            rows = rows.Zip(ordered).Where(pair => pair.Second != null).OrderBy(pair => pair.Second!.RecordNumber).Select(pair => pair.First).ToArray();
+        }
         var initialResults = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        plan.ScheduleEvents(table, names, layout.Inputs, fields, early, parameters, initialResults);
-        var results = FormulaEngine.EvaluatePrintEvents(plan.Scripts, [layout], plan.Events, date);
-        layout = plan.BindResults(report, layout, table, names, fields, originals, initialResults, results);
-        return plan;
+        var events = new List<FormulaEngine.PrintEvent>();
+        ScheduleEvents(rows, names, source.Inputs, fields, early, parameters, initialResults, events);
+        var results = FormulaEngine.EvaluatePrintEvents(Scripts, [source], events, date);
+        BindResults(rows, names, originals, initialResults, results);
+        return events;
     }
 
     private static (List<Field> Fields, HashSet<Field> Early)? Order(ReportDefinition report, ReportLayout layout, bool hasRows)
@@ -107,17 +197,17 @@ internal sealed class ReadTimeFormulas
     }
 
     private static Dictionary<string, object?> Parameters(ReportDefinition report, List<Field> order,
-        RuntimeOverrides data, IReadOnlySet<string> ranges)
+        IReadOnlyDictionary<string, object?> values, IReadOnlySet<string> ranges)
     {
         var usedParameters = order.SelectMany(f => f.Check.References).Where(r => r.Name.StartsWith('?')).Select(r => r.Name[1..]).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var supplied = data.Parameters.Where(p => !ranges.Contains(p.Key)).ToDictionary(StringComparer.OrdinalIgnoreCase);
+        var supplied = values.Where(p => !ranges.Contains(p.Key)).ToDictionary(StringComparer.OrdinalIgnoreCase);
         var declared = report.Fields.OfType<ParameterField>().Where(p => usedParameters.Contains(p.Name.TrimStart('?'))).ToArray();
         foreach (var parameter in declared.Where(p => !ranges.Contains(p.Name) && !string.IsNullOrEmpty(p.DefaultValue))) supplied.TryAdd(parameter.Name, parameter.DefaultValue);
         var coerced = ParameterCoercion.Coerce(report, supplied).Values;
         var parameters = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
         foreach (var parameter in declared)
         {
-            object? value = ranges.Contains(parameter.Name) ? data.Parameters[parameter.Name]
+            object? value = ranges.Contains(parameter.Name) ? values[parameter.Name]
                 : coerced?[RdlConverter.ParameterRdlName(parameter)];
             if (value is DateTime civil)
                 value = new { date = civil.ToString(parameter.DateOnly ? "yyyy-MM-dd" : "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) };
@@ -126,8 +216,8 @@ internal sealed class ReadTimeFormulas
         return parameters;
     }
 
-    private void ScheduleEvents(DataTable table, string[] sourceNames, FormulaInputs? inputs, List<Field> order, HashSet<Field> early,
-        Dictionary<string, object?> parameters, Dictionary<string, int> initialResults)
+    private static void ScheduleEvents(DataRow[] rows, string[] sourceNames, FormulaInputs? inputs, List<Field> order, HashSet<Field> early,
+        Dictionary<string, object?> parameters, Dictionary<string, int> initialResults, List<FormulaEngine.PrintEvent> events)
     {
         var last = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 
@@ -151,7 +241,7 @@ internal sealed class ReadTimeFormulas
                 (!n.Contains('.') || !name.Contains('.'))).Take(2).ToArray();
             return matches.Length switch { 0 => null, 1 => matches[0], _ => throw new ArgumentException($"Record formula field {name} is ambiguous.") };
         }
-        foreach (DataRow row in table.Rows)
+        foreach (DataRow row in rows)
         {
             var raw = new Dictionary<string, object?>(parameters, StringComparer.OrdinalIgnoreCase);
             foreach (var (name, column) in inputColumns) raw[name] = column == null || row.IsNull(column) ? null : row[column];
@@ -164,19 +254,19 @@ internal sealed class ReadTimeFormulas
             var field = order[id];
             var values = reads[id].ToDictionary(n => n, n => bound.GetValueOrDefault(n), StringComparer.OrdinalIgnoreCase);
             var refs = answerRefs[id].Length == 0 ? null : answerRefs[id].ToDictionary(n => n, n => last[n]);
-            last[field.Name] = Events.Count;
-            Events.Add(new(id, 0, values, EarlierValues: refs));
+            last[field.Name] = events.Count;
+            events.Add(new(id, 0, values, EarlierValues: refs));
         }
     }
 
-    private ReportLayout BindResults(ReportDefinition report, ReportLayout layout, DataTable table, string[] sourceNames, List<Field> order,
-        Dictionary<DataRow, JsonElement> originals, Dictionary<string, int> initialResults, JsonElement[] results)
+    private ReportLayout DefineColumns(IReadOnlySet<DataTable> tables)
     {
-        var nativeFields = report.Fields.OfType<FormulaField>().ToDictionary(f => f.Name, StringComparer.OrdinalIgnoreCase);
-        var rewritten = new Dictionary<string, ReportFormula>(layout.Formulas, StringComparer.OrdinalIgnoreCase);
-        var usedNames = report.Fields.Select(f => f.Name).Concat(table.Columns.Cast<DataColumn>().Select(c => c.ColumnName)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var nativeFields = definition.Fields.OfType<FormulaField>().ToDictionary(f => f.Name, StringComparer.OrdinalIgnoreCase);
+        var rewritten = new Dictionary<string, ReportFormula>(source.Formulas, StringComparer.OrdinalIgnoreCase);
+        var usedNames = definition.Fields.Select(f => f.Name).Concat(tables.SelectMany(t => t.Columns.Cast<DataColumn>()).Select(c => c.ColumnName))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
         int suffix = 0;
-        foreach (var field in order)
+        foreach (var field in fields)
         {
             var native = nativeFields[field.Name];
             string column;
@@ -184,20 +274,26 @@ internal sealed class ReadTimeFormulas
             string type = native.ResultType ?? "String";
             Type columnType = type switch { "DateTime" => typeof(DateTime), "Boolean" => typeof(bool),
                 "Int16" or "Int32" or "Int64" or "Float32" or "Float64" or "Currency" or "Decimal" => typeof(decimal), _ => typeof(string) };
-            table.Columns.Add(column, columnType);
-            report.Fields.Add(new DatabaseField { Name = column, ColumnName = column, DataType = type, DateOnly = native.DateOnly });
+            types.Add(column, columnType);
+            definition.Fields.Add(new DatabaseField { Name = column, ColumnName = column, DataType = type, DateOnly = native.DateOnly });
             native.FormulaText = "{" + column + "}";
             native.Syntax = FormulaSyntax.Crystal;
             rewritten[field.Name] = new(native.FormulaText);
             Columns.Add("@" + field.Name, column);
         }
+        return source with { Formulas = rewritten, Inputs = new(definition, source.Inputs?.Nulls) };
+    }
+
+    private void BindResults(DataRow[] rows, string[] sourceNames, Dictionary<DataRow, JsonElement>? originals,
+        Dictionary<string, int> initialResults, JsonElement[] results)
+    {
         int next = initialResults.Count;
-        foreach (DataRow row in table.Rows)
+        foreach (DataRow row in rows)
         {
-            var source = originals.TryGetValue(row, out var sparse)
+            var values = originals == null ? null : originals.TryGetValue(row, out var sparse)
                 ? sparse.EnumerateObject().ToDictionary(p => p.Name, p => (object?)p.Value, StringComparer.OrdinalIgnoreCase)
                 : sourceNames.ToDictionary(n => n, n => row.IsNull(n) ? null : row[n], StringComparer.OrdinalIgnoreCase);
-            foreach (var field in order)
+            foreach (var field in fields)
             {
                 string column = Columns["@" + field.Name];
                 var answer = results[initialResults.TryGetValue(field.Name, out int initial) ? initial : next++];
@@ -207,10 +303,9 @@ internal sealed class ReadTimeFormulas
                     JsonValueKind.Object when answer.TryGetProperty("iso", out var iso) => iso.GetDateTime(),
                     _ => throw new ArgumentException($"@{field.Name} must return a scalar value.") };
                 row[column] = value ?? DBNull.Value;
-                source[column] = value;
+                if (values != null) values[column] = value;
             }
-            originals[row] = JsonSerializer.SerializeToElement(source);
+            if (values != null) originals![row] = JsonSerializer.SerializeToElement(values);
         }
-        return layout with { Formulas = rewritten, Inputs = new(report, layout.Inputs?.Nulls) };
     }
 }

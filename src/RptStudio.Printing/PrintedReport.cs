@@ -54,7 +54,7 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         NativeShapeModel.ApplyForPrint(parsed, template);
         bool hasFormatRules = PrintConditionalFormats.HasRules(layout);
         bool calculate = scripts.Count != 0 || PrintRecordFormulas.HasFormulas(parsed.Report);
-        bool hasReadTime = layout.Formulas.Values.Any(f => f.Text.Contains("whilereadingrecords", StringComparison.OrdinalIgnoreCase));
+        bool hasReadTime = ReadTimeFormulas.Present(layout);
         var originals = calculate || hasFormatRules || hasReadTime ? new Dictionary<DataRow, JsonElement>() : null;
         var overrides = PrintData.Read(data, parsed.Report, originals, pictures);
         string guide = PrintData.Describe(parsed.Report);
@@ -62,12 +62,14 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         if (PlacedFieldBindings.HasSharedColumns(parsed.Report)) PlacedFieldBindings.Apply(parsed.Report, layout);
         var stored = SavedParameterRanges.Read(template, parsed.Report);
         var ranges = PrintParameters.Apply(parsed.Report, overrides, stored, data, rangeEdits, scripts.GetValueOrDefault(parsed.Report), layout.Functions);
-        var reading = hasReadTime ? ReadTimeFormulas.Apply(parsed.Report, ref layout, overrides, originals!, reportDate, stored.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase)) : null;
+        var rangeNames = stored.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        Dictionary<ReportLayout, ReadTimeFormulas>? reading = null;
+        if (hasReadTime) (layout, reading) = await ReadTimeFormulas.PrepareAsync(parsed.Report, layout, overrides, originals!, reportDate, rangeNames);
         if (calculate) PrintRecordFormulas.Apply(parsed.Report, layout, overrides, originals!, reportDate, scripts);
         if (pictures.Values.Any(fields => fields.Count > 0)) DatabasePictures.Apply(parsed.Report, layout, overrides);
-        var formatPlan = hasFormatRules ? PrintConditionalFormats.Apply(parsed.Report, layout, overrides, originals, reportDate) : null;
+        var formatPlan = hasFormatRules ? PrintConditionalFormats.Apply(parsed.Report, layout, overrides, originals, reportDate, reading) : null;
         PrintLineLimits.Mark(parsed.Report, ref formatPlan);
-        var result = await ModelPrinter.RenderAsync(parsed.Report, overrides, stored.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase), formatPlan, reportDate, layout, reading);
+        var result = await ModelPrinter.RenderAsync(parsed.Report, overrides, rangeNames, formatPlan, reportDate, layout, reading);
         return result with { TableGuide = guide, Ranges = ranges, RefreshedData = refreshed?.RootElement.GetRawText(),
             SavedRowCount = useSavedRows ? data.GetProperty("rows").GetArrayLength() : null, SavedSubreports = childCounts };
     }

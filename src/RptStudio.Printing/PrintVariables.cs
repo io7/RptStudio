@@ -72,22 +72,25 @@ internal sealed class PrintVariables
     private readonly HashSet<int> tabScripts = [];
     private PrintDrilldowns? drilldowns;
     private int mainScope = -1;
-    private ReadTimeFormulas? reading;
+    private IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading;
+    private readonly Dictionary<int, (ReadTimeFormulas Plan, int ScriptOffset)> readingScopes = [];
     private IReadOnlyDictionary<string, object?>? rangeParameters;
 
     internal bool Evaluates(string stem, string name) => evaluatedFields.Contains((stem, name.TrimStart('@').ToUpperInvariant()));
 
     internal static PrintVariables? Mark(ReportDefinition report, ReportLayout? layout, ref string main,
-        Dictionary<string, string>? children, PrintConditionalFormats.Plan? formats, List<string> warnings, ReadTimeFormulas? reading, PrintDrilldowns? drilldowns,
+        Dictionary<string, string>? children, PrintConditionalFormats.Plan? formats, List<string> warnings, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading, PrintDrilldowns? drilldowns,
         IReadOnlyDictionary<string, object?>? rangeParameters = null)
     {
         if (layout == null) return null;
         var candidates = new List<Formula>();
         Collect(new("Report", report, layout));
+        ReadTimeFormulas? ReadPass(Scope scope) => reading?.GetValueOrDefault(scope.Layout);
         var users = candidates.SelectMany(f => Variables(f).Select(variable => (variable, formula: f)))
             .ToLookup(pair => pair.variable, pair => pair.formula);
         var active = users.Where(group => group.Any(f => f.Condition != null || UsesRecord(f.Check) || f.Scope.Stem == "Report" && UsesPage(f.Check)) ||
-            ((group.Key.Report == null || group.Key.Report == "Report") && reading?.Uses(group.Key.Report == null, group.Key.Name) == true) ||
+            (group.Key.Report == null ? reading?.Values.Any(p => p.Uses(true, group.Key.Name)) == true :
+                group.Any(f => ReadPass(f.Scope)?.Uses(false, group.Key.Name) == true)) ||
             (group.Key.Report == null ? group.Select(f => f.Scope.Stem).Distinct().Skip(1).Any() :
                 group.Any(f => f.Check.Balance == null && f.Check.Identifiers.Contains("whileprintingrecords"))))
             .Select(group => group.Key).ToHashSet();
@@ -95,29 +98,35 @@ internal sealed class PrintVariables
         foreach (var formula in candidates)
             formula.Dependencies = formula.Check.References.Where(r => r.Name.StartsWith('@') &&
                 (r.After || beforeFields.Contains((formula.Scope, r.Name[1..].ToUpperInvariant()))) &&
-                (formula.Scope.Stem != "Report" || reading?.Columns.ContainsKey(r.Name) != true))
+                ReadPass(formula.Scope)?.Columns.ContainsKey(r.Name) != true)
                 .Select(r => r.Name[1..]).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         bool UsesPrintRange(Formula f) => f.Scope.Stem == "Report" && rangeParameters != null &&
             f.Check.Identifiers.Contains("whileprintingrecords") &&
             f.Check.References.Any(r => r.Name.StartsWith('?') && rangeParameters.ContainsKey(r.Name[1..]));
         var ordered = candidates.Where(f => f.Dependencies.Length > 0 || BeforeRecords(f) || NeedsBoundSelection(f) || UsesPrintRange(f) ||
+            f.Condition != null && ReadPass(f.Scope)?.ReadsStoredValue(f.Check, f.Condition.Field) == true ||
             f.Tab != null && (f.Check.Variables.Count > 0 || UsesPage(f.Check) || UsesRecord(f.Check)) ||
             UsesRecord(f.Check) && f.Check.References.All(r => r.Summary == null && !r.Name.StartsWith('#')) ||
             f.Scope.Stem == "Report" && UsesPage(f.Check) && (f.Condition != null ||
                 f.Check.Identifiers.Any(id => id is "whileprintingrecords" or "for" or "while" or "do") ||
                 f.Check.Calls.Any(f.Scope.Layout.Functions.ContainsKey)) ||
-            f.Scope.Stem == "Report" && f.Check.References.Any(r => r.After && reading?.Columns.ContainsKey(r.Name) == true)).ToArray();
+            f.Check.References.Any(r => r.After && ReadPass(f.Scope)?.Columns.ContainsKey(r.Name) == true)).ToArray();
         if (active.Count == 0 && ordered.Length == 0) return null;
 
         var plan = new PrintVariables { reading = reading, drilldowns = drilldowns, rangeParameters = rangeParameters };
-        if (reading != null)
+        int Register(Scope scope)
         {
-            // The record pass ran before the renderer grouped or discarded rows. Replay its typed
-            // events only when print-time formulas need to inherit the job's final variable state.
-            plan.layouts.Add(layout);
-            plan.scripts.AddRange(reading.Scripts);
-            plan.mainScope = 0;
+            int index = plan.layouts.Count;
+            plan.layouts.Add(scope.Layout);
+            if (ReadPass(scope) is { } pass)
+            {
+                pass.ReplayAtPrint = true;
+                plan.readingScopes.Add(index, (pass, plan.scripts.Count));
+                plan.scripts.AddRange(pass.Scripts.Select(script => script with { Scope = index }));
+            }
+            return index;
         }
+        if (reading?.ContainsKey(layout) == true) plan.mainScope = Register(new("Report", report, layout));
         var changed = new Dictionary<string, string>();
         try
         {
@@ -143,8 +152,7 @@ internal sealed class PrintVariables
             {
                 var scope = group.Key;
                 var doc = XDocument.Parse(scope.Stem == "Report" ? main : children![scope.Stem], LoadOptions.PreserveWhitespace);
-                int index = scope.Stem == "Report" && reading != null ? 0 : plan.layouts.Count;
-                if (index == plan.layouts.Count) plan.layouts.Add(scope.Layout);
+                int index = scope.Stem == "Report" && plan.mainScope >= 0 ? plan.mainScope : Register(scope);
                 if (scope.Stem == "Report") plan.mainScope = index;
                 plan.MarkCells(doc, group, index, formats?.Cells.GetValueOrDefault(scope.Stem) ?? []);
                 foreach (var field in group.Where(f => f.Condition == null))
@@ -300,7 +308,7 @@ internal sealed class PrintVariables
             var inputs = bindings.Values.ToArray();
             int id = placements.Count;
             var first = ordered[0];
-            bool childInstance = first.Scope.Stem != "Report" && (orderedScope || early.Length > 0 || ordered.Any(f => f.Check.Variables.Any(v => v.Scope == 1)));
+            bool childInstance = first.Scope.Stem != "Report" && (readingScopes.ContainsKey(scope) || orderedScope || early.Length > 0 || ordered.Any(f => f.Check.Variables.Any(v => v.Scope == 1)));
             int section = orderedScope ? first.Condition?.Section ?? first.Tab?.Section ?? first.Scope.Definition.Sections.FindIndex(s => s.Objects
                 .Any(obj => string.Equals(ValueSource(obj), "@" + first.Name.TrimStart('@'), StringComparison.OrdinalIgnoreCase))) : -1;
             var after = ordered.SelectMany(f => f.Dependencies.Where(name => f.Condition == null || first.Condition != null ||
@@ -422,7 +430,7 @@ internal sealed class PrintVariables
             if (xml == null || xml.Element(ns + "MultiValue")?.Value == "true") throw new NotSupportedException($"Cannot read the scalar parameter {name}.");
             return new(name, "Parameters!" + rdlName + ".Value", xml.Element(ns + "DataType")?.Value ?? "String");
         }
-        string fieldName = scope.Stem == "Report" && reading?.Columns.TryGetValue(name, out var column) == true ? column : name;
+        string fieldName = reading?.GetValueOrDefault(scope.Layout)?.Columns.TryGetValue(name, out var column) == true ? column : name;
         if (adjacent && fieldName.StartsWith('@') && scope.Layout.Formulas.TryGetValue(fieldName[1..], out var formula))
         {
             var check = FormulaEngine.CheckFormulas([formula], functions: scope.Layout.Functions)[0];
@@ -499,11 +507,11 @@ internal sealed class PrintVariables
             }
             if (occurrences.Count == 0) return;
             var pageNumbers = scripts.Any(s => s.NeedsPage) ? NumberPages(pages) : [];
-            var events = reading?.Events.ToList() ?? [];
+            var events = new List<FormulaEngine.PrintEvent>();
             var cellsToFormat = new List<(PageItem Item, int Start, Placement Site)>();
             var lastValues = new Dictionary<(int Scope, int Instance, string Name), int>();
             var started = new HashSet<(int Scope, int Instance)>();
-            if (initializers.ContainsKey(mainScope))
+            if (readingScopes.ContainsKey(mainScope) || initializers.ContainsKey(mainScope))
             {
                 var parent = occurrences.FirstOrDefault(o => scripts[placements[o.Placement].Scripts[0]].Scope == mainScope);
                 Start(mainScope, 0, parent?.Values ?? []);
@@ -537,7 +545,15 @@ internal sealed class PrintVariables
 
             void Start(int scope, int instance, Dictionary<string, object?> values)
             {
-                if (!initializers.TryGetValue(scope, out var order) || !started.Add((scope, instance))) return;
+                if (!started.Add((scope, instance))) return;
+                if (readingScopes.TryGetValue(scope, out var entry) && entry.Plan.Invocations.TryGetValue(instance, out var records))
+                {
+                    int start = events.Count;
+                    foreach (var record in records)
+                        events.Add(record with { Script = entry.ScriptOffset + record.Script, Instance = instance,
+                            EarlierValues = record.EarlierValues?.ToDictionary(p => p.Key, p => start + p.Value) });
+                }
+                if (!initializers.TryGetValue(scope, out var order)) return;
                 foreach (int id in order)
                 {
                     var script = scripts[id];

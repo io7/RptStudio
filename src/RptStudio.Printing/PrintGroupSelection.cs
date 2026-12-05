@@ -27,9 +27,9 @@ internal static class PrintGroupSelection
     // A child may have a different set of groups for every parent. The renderer installs
     // the actual parent link and inherited parameters just before its data-retrieval event.
     internal sealed record Linked(ReportDefinition Definition, string Rdl, DataTable Source,
-        IReadOnlyDictionary<string, object?> Supplied, DateOnly Date, ReportLayout? Layout, PrintGroupSectionFormats? Sections)
+        IReadOnlyDictionary<string, object?> Supplied, DateOnly Date, ReportLayout? Layout, PrintGroupSectionFormats? Sections, ReadTimeFormulas? Reading = null)
     {
-        internal async Task<DataTable> RowsAsync(Report instance)
+        internal async Task<DataTable> RowsAsync(Report instance, int invocation)
         {
             var bound = new Hashtable(StringComparer.OrdinalIgnoreCase);
             var native = new Dictionary<string, object?>(Supplied, StringComparer.OrdinalIgnoreCase);
@@ -41,7 +41,8 @@ internal static class PrintGroupSelection
                 bound[parameter.Name] = value;
                 native[field.Name] = value;
             }
-            return await PrepareRowsAsync(Definition, Rdl, Source, bound, native, Date, Layout, Sections).ConfigureAwait(false);
+            var rows = Reading == null ? Source : await Reading.ChildRowsAsync(Source, native, Date, invocation).ConfigureAwait(false);
+            return await PrepareRowsAsync(Definition, Rdl, rows, bound, native, Date, Layout, Sections).ConfigureAwait(false);
         }
     }
 

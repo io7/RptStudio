@@ -256,6 +256,8 @@ pub(super) fn compile(
         variable_types: HashMap::new(),
         declared_numeric: HashMap::new(),
         currency_formats: 0,
+        reads_records: false,
+        uses_shared: false,
     };
     if let Some(name) = checking {
         // A zero-value declaration for each formal lets us check an uncalled function's body.
@@ -269,6 +271,9 @@ pub(super) fn compile(
         node = Node::new(NodeKind::Call { name: key, args }, Span::default());
     }
     state.expand(&mut node, &mut HashMap::new())?;
+    if state.reads_records && state.uses_shared {
+        return Err("A shared variable can only be used while printing records.".into());
+    }
     Ok(node)
 }
 
@@ -284,6 +289,8 @@ struct Expansion<'a, 'b> {
     variable_types: HashMap<String, ResultKind>,
     declared_numeric: HashMap<String, VarKind>,
     currency_formats: usize,
+    reads_records: bool,
+    uses_shared: bool,
 }
 
 impl Expansion<'_, '_> {
@@ -349,6 +356,21 @@ impl Expansion<'_, '_> {
             && let Some(restored) = self.scopes.get(&node.span.start)
         {
             *scope = *restored;
+        }
+        if self.stack.is_empty() {
+            match &node.kind {
+                NodeKind::Declare {
+                    scope: VarScope::Shared,
+                    ..
+                } => self.uses_shared = true,
+                NodeKind::Ident(name) | NodeKind::Call { name, .. }
+                    if name.eq_ignore_ascii_case("BeforeReadingRecords")
+                        || name.eq_ignore_ascii_case("WhileReadingRecords") =>
+                {
+                    self.reads_records = true
+                }
+                _ => {}
+            }
         }
         if self.stack.is_empty()
             && let NodeKind::Declare { names, scope, .. } = &node.kind
