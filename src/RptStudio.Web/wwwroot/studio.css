@@ -178,6 +178,20 @@ dialog th, dialog td { border: 1px solid #bbc6d6; padding: .3rem .65rem; }
 }
 .format-dialog[open] { display: flex; flex-direction: column; }
 .format-body, .format-page-host, .format-content { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.format-dialog.subreport-links { width: min(48rem, calc(100vw - 24px)); }
+.links-body { display: grid; gap: 14px; padding: 4px 20px 18px; overflow: auto; }
+.links-body label { display: grid; gap: 4px; min-width: 0; color: inherit; }
+.links-fields { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 9px; }
+.links-fields select { min-width: 0; width: 100%; }
+.links-fields option { padding: 3px 5px; }
+.links-actions { display: grid; gap: 6px; }
+.links-body .links-filter { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.links-body [hidden] { display: none; }
+@media (max-width: 480px) {
+  .links-fields { grid-template-columns: 1fr; }
+  .links-actions { display: flex; }
+  .links-fields select { height: 5rem; }
+}
 .format-dialog.section-expert { width: min(48rem, 94vw); }
 .section-expert .format-body { flex-direction: row; }
 .section-expert .section-picker { align-self: stretch; margin: 0 0 0 16px; flex: 0 1 12rem; min-width: 6rem; }

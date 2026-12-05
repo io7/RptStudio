@@ -31,7 +31,7 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
     {
         this.site = site;
         Content = surface = new TemplateView(QueryEdit, NotifyDirty, PreviewGridAsync, PreviewRowAsync, CheckSuppressAsync, CheckFormatAsync,
-            InsertControl, InsertGroup, InsertGroupSummary, DeleteControl, SetDrawingDestination, SetSubreportLink, SetPictureBinding, s => EngineClient.CheckScriptAsync(Working, s), SetScript, InspectFormatAsync, CheckObjectFormatAsync, SetObjectFormat, PrintAsync, () => moniker);
+            InsertControl, InsertGroup, InsertGroupSummary, DeleteControl, SetDrawingDestination, SetSubreportLinks, SetPictureBinding, s => EngineClient.CheckScriptAsync(Working, s), SetScript, InspectFormatAsync, CheckObjectFormatAsync, SetObjectFormat, PrintAsync, () => moniker);
     }
 
     protected override void Initialize()
@@ -213,10 +213,11 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
         ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, destination: destination), destination.Id);
     }
 
-    private void SetSubreportLink(TemplateSubreportLinkChange link)
+    private bool SetSubreportLinks(TemplateSubreportLinkChange[] links, int? index)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
-        ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, subreportLink: link), link.Id);
+        return ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, subreportLinks: links), null,
+            formatIndex: index, focusOutline: false);
     }
 
     private void SetPictureBinding(TemplatePictureBinding binding)

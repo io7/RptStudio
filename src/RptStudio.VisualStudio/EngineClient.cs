@@ -20,7 +20,7 @@ internal static class EngineClient
 
     public static Task<byte[]> SaveAsync(byte[] report, TemplateChanges edits, TemplateInsertion? insert = null, TemplateNewGroup? insertGroup = null,
         string? deleteControl = null, TemplateDestination? destination = null, TemplateGroupSummary? summary = null,
-        TemplateSubreportLinkChange? subreportLink = null, TemplatePictureBinding? pictureBinding = null, TemplateScript? script = null, TemplateObjectFormat? format = null)
+        TemplateSubreportLinkChange? subreportLink = null, TemplatePictureBinding? pictureBinding = null, TemplateScript? script = null, TemplateObjectFormat? format = null, TemplateSubreportLinkChange[]? subreportLinks = null)
     {
         if (edits.WriteVersion != 1 || edits.Revision is not { Length: > 0 } revision)
             throw new InvalidOperationException("The report engine and editor use different save protocols. Reopen the report with matching versions.");
@@ -28,12 +28,12 @@ internal static class EngineClient
         {
             Revision = revision,
             Changes = edits.Count == 0 && (insert != null || insertGroup != null || deleteControl != null || destination != null ||
-                summary != null || subreportLink != null || pictureBinding != null || script != null || format != null) ? null : edits,
+                summary != null || subreportLink != null || subreportLinks != null || pictureBinding != null || script != null || format != null) ? null : edits,
             Insert = insert,
             InsertGroup = insertGroup,
             DeleteControl = deleteControl,
             SetDrawingDestination = destination,
-            SetSubreportLink = subreportLink,
+            SetSubreportLink = subreportLink, SetSubreportLinks = subreportLinks,
             SetDatabasePictureField = pictureBinding,
             SetScript = script,
             SetObjectFormat = format,
@@ -353,6 +353,7 @@ internal sealed class TemplateObject
     [DataMember] public TemplateFormatRule[]? FormatRules { get; set; }
     [DataMember] public string? SubreportId { get; set; }
     [DataMember] public TemplateSubreportFieldLink[]? SubreportLinks { get; set; }
+    [DataMember] public TemplateSubreportFieldLink[]? OtherSubreportLinks { get; set; }
     [DataMember] public TemplateSubreportFieldLink[]? SubreportLinkParameters { get; set; }
     [DataMember] public bool CanSetBounds { get; set; }
     [DataMember] public bool CanSetDestination { get; set; }
@@ -515,6 +516,8 @@ internal sealed class TemplateSubreportFieldLink
     [DataMember] public string? Source { get; set; }
     [DataMember] public byte Type { get; set; }
     [DataMember] public bool CanRemove { get; set; }
+    [DataMember] public bool? SelectData { get; set; }
+    [DataMember] public string? SelectionField { get; set; }
     public override string ToString() => Source == null ? Parameter + " (unlinked)" : Parameter;
 }
 
@@ -615,6 +618,7 @@ internal sealed class TemplateWrite
     [DataMember(EmitDefaultValue = false)] public string? DeleteControl { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplateDestination? SetDrawingDestination { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplateSubreportLinkChange? SetSubreportLink { get; set; }
+    [DataMember(EmitDefaultValue = false)] public TemplateSubreportLinkChange[]? SetSubreportLinks { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplateObjectFormat? SetObjectFormat { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplateScript? SetScript { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplatePictureBinding? SetDatabasePictureField { get; set; }

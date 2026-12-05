@@ -222,6 +222,10 @@ internal sealed partial class TemplateView
         AutomationProperties.SetAutomationId(editSubreport, "RptStudioEditSubreport");
         editSubreport.Click += (_, _) => OpenSelectedSubreport();
         objectMenu.Items.Insert(0, editSubreport);
+        var subreportLinks = new MenuItem { Header = "_Change Subreport Links…" };
+        AutomationProperties.SetAutomationId(subreportLinks, "RptStudioChangeSubreportLinks");
+        subreportLinks.Click += (_, _) => OpenSubreportLinks();
+        objectMenu.Items.Add(subreportLinks);
         var formula = new MenuItem { Header = "_Edit Formula…" };
         AutomationProperties.SetAutomationId(formula, "RptStudioEditFormula");
         formula.Click += (_, _) =>
@@ -255,7 +259,7 @@ internal sealed partial class TemplateView
                 Select(null, null, current.Sections[section]);
             }
             item.Header = "_" + FormatCaption;
-            editSubreport.Visibility = selected?.SubreportId != null ? Visibility.Visible : Visibility.Collapsed;
+            subreportLinks.Visibility = editSubreport.Visibility = selected?.SubreportId != null ? Visibility.Visible : Visibility.Collapsed;
             crossTabExpert.Visibility = selected?.CrossTab != null ? Visibility.Visible : Visibility.Collapsed;
             chartExpert.Visibility = selected?.HasChartExpert == true ? Visibility.Visible : Visibility.Collapsed;
             editText.Visibility = !readOnly && !showingPreview && selected is { Editable: true, Kind: "Text" or "Field heading" }

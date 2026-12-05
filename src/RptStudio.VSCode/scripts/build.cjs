@@ -13,8 +13,10 @@ for (const name of ['index.html', 'studio.js', 'studio.css']) {
 const bundle = path.join(media, 'studio.js');
 const componentImport = 'import {createFormulaComponents} from "./formula-components.js";';
 const components = fs.readFileSync(path.join(root, 'src/RptStudio.Web/wwwroot/formula-components.js'), 'utf8');
+const subreportLinks = fs.readFileSync(path.join(root, 'src/RptStudio.Web/wwwroot/subreport-links.js'), 'utf8');
 const formatEditor = fs.readFileSync(path.join(root, 'src/RptStudio.Web/wwwroot/format-editor.js'), 'utf8');
 fs.writeFileSync(bundle, fs.readFileSync(bundle, 'utf8').replace(componentImport, () => components)
+  .replace('import {showSubreportLinks} from "./subreport-links.js";', () => subreportLinks)
   .replace('import {showFormatEditor} from "./format-editor.js";', () => formatEditor.replace(componentImport, '')));
 fs.writeFileSync(path.join(media, 'host.js'), ['canvas.js', 'print-ranges.js', 'print-view.js', 'webview.js'].map(name => fs.readFileSync(path.join(dir, name), 'utf8')).join('\n'));
 fs.appendFileSync(path.join(media, 'studio.css'), '\n' + fs.readFileSync(path.join(dir, 'canvas.css'), 'utf8'));

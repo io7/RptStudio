@@ -15,6 +15,29 @@ namespace RptStudio.Tests;
 public sealed partial class ControlTests
 {
     [Fact]
+    public void DialogAppliesBothPlacementsInOneRevisionAndRejectsIncompleteChanges()
+    {
+        byte[] original = CreateLinkedSubreportSample();
+        var document = ReportDocument.Open(original);
+        var first = Placement(document, "ByName");
+        var second = Placement(document, "ByCity");
+        string source = Assert.Single(first.SubreportLinks!).Source;
+        var changes = new[] { new SubreportLinkChange(first.Id, ChildKey, null, "Remove"),
+            new SubreportLinkChange(second.Id, ChildKey, source) };
+        var edit = new NativeEdit(document.Layout.Revision!, SetSubreportLinks: changes);
+        var result = ReportDocument.Open(edit.Apply(document));
+        Assert.Null(Placement(result, "ByName").SubreportLinks);
+        var updated = Placement(result, "ByCity");
+        Assert.NotEqual(second.Id, updated.Id);
+        Assert.Equal(source, Assert.Single(updated.SubreportLinks!).Source);
+        Assert.Equal(original, document.SaveDesign(new()));
+        Assert.Throws<InvalidDataException>(() => edit.Apply(result));
+        var invalid = edit with { SetSubreportLinks = [changes[0], changes[1] with { Source = "missing" }] };
+        Assert.Throws<ArgumentException>(() => invalid.Apply(document));
+        Assert.Equal(source, Assert.Single(Placement(document, "ByName").SubreportLinks!).Source);
+    }
+
+    [Fact]
     public void RemovingAndRestoringADirectLinkRoundTripsTheOriginalNativeRecords()
     {
         byte[] original = CreateLinkedSubreportSample();

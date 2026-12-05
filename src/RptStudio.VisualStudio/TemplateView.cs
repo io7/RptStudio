@@ -53,7 +53,7 @@ internal sealed partial class TemplateView : UserControl
         Func<string, string, Task<TemplateRow>> previewRow, Func<string, string, Task<string>> checkSuppress,
         Func<string, string, Task<string>> checkFormat, Action<TemplateInsertion> insertControl, Action<TemplateNewGroup> insertGroup,
         Action<TemplateGroupSummary> insertSummary, Action<string> deleteControl, Action<TemplateDestination> setDestination,
-        Action<TemplateSubreportLinkChange> setSubreportLink, Action<TemplatePictureBinding> setPictureBinding,
+        Func<TemplateSubreportLinkChange[], int?, bool> setSubreportLinks, Action<TemplatePictureBinding> setPictureBinding,
         Func<TemplateScript, Task<string>> checkScript, Func<TemplateScript, bool> applyScript,
         Func<TemplateFormatTarget, Task<TemplatePropertySheet>> inspectFormat, Func<TemplateObjectFormat, Task<string>> validateObjectFormat,
         Func<TemplateObjectFormat, bool> setObjectFormat, RenderPreview print, Func<string> reportPath)
@@ -69,7 +69,7 @@ internal sealed partial class TemplateView : UserControl
         this.insertSummary = insertSummary;
         this.deleteControl = deleteControl;
         this.setDestination = setDestination;
-        this.setSubreportLink = setSubreportLink;
+        this.setSubreportLinks = setSubreportLinks;
         this.setPictureBinding = setPictureBinding;
         this.inspectFormat = inspectFormat;
         this.validateObjectFormat = validateObjectFormat;
@@ -109,7 +109,7 @@ internal sealed partial class TemplateView : UserControl
         DockPanel.SetDock(scriptsButton, Dock.Bottom);
         outline.Children.Add(scriptsButton);
         AutomationProperties.SetAutomationId(toolsToggle, "RptStudioShowReportTools");
-        toolsToggle.ToolTip = "Open report-specific tools for groups, drawings, subreport links and data previews";
+        toolsToggle.ToolTip = "Open report-specific tools for groups, drawings and data previews";
         toolsToggle.Checked += (_, _) => reportTools.Visibility = Visibility.Visible;
         toolsToggle.Unchecked += (_, _) => reportTools.Visibility = Visibility.Collapsed;
         DockPanel.SetDock(toolsToggle, Dock.Bottom);

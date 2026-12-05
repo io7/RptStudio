@@ -63,29 +63,63 @@ async function testLinkedSubreport({page, openFile, closeFile, saveFile, history
   await preview.getByRole('button', {name:'Return to design'}).press('Enter');
 
   const name = 'CReport_Models_Customer.CustomerName', city = 'CReport_Models_Customer.CustomerCity';
-  const parentField = () => view.getByRole('group', {name:'Subreport links'}).getByLabel('Parent source');
-  const apply = () => view.getByRole('button', {name:'Apply link',exact:true});
-  async function expectSource(expected) {
-    await select('Subreport', 'ByName');
-    await until(async () => await parentField().inputValue() === expected && await apply().isDisabled(),
-      'The stored parent field did not become '+expected);
+  const links = () => view.getByRole('dialog',{name:'Subreport Links',exact:true});
+  const parentField = () => links().getByLabel('Available fields',{exact:true});
+  const linkedFields = () => links().getByLabel('Fields to link to',{exact:true});
+  const action = name => links().getByRole('button',{name,exact:true});
+  const placementButton = placement => view.locator('#sheet').getByRole('button',{name:'Select '+placement,exact:true});
+  async function stepHistory(command) {
+    const previous = await placementButton('ByName').elementHandle();
+    await history(command);
+    await until(() => previous.evaluate(node => !node.isConnected), command+' did not update the report design');
+    await previous.dispose();
   }
-  await expectSource(name);
-  assert.equal(await view.getByLabel('Child parameter', {exact:true}).inputValue(), 'Child key');
-  assert.ok(!(await parentField().locator('option').allTextContents()).some(field => field.endsWith('.CustomerID')));
+  async function openLinks(placement = 'ByName', keyboard = false) {
+    await view.locator('dialog.print-preview').waitFor({state:'detached'});
+    const node = placementButton(placement);
+    if (keyboard) await node.press('Shift+F10');
+    else await node.click({button:'right'});
+    await view.getByRole('menuitem',{name:'Change Subreport Links…',exact:true}).press('Enter');
+    await links().waitFor();
+  }
+  async function closeLinks(button) {
+    await action(button).click();
+    await view.locator('dialog.subreport-links').waitFor({state:'detached'});
+  }
+  async function expectSource(expected,placement = 'ByName') {
+    await openLinks(placement);
+    assert.equal(await parentField().inputValue(),expected);
+    assert.equal(await linkedFields().locator('option:checked').getAttribute('title'),expected);
+    assert.equal(await action('Change link').isDisabled(),true);
+    await closeLinks('Cancel');
+  }
+  async function chooseSource(source,button) {
+    await openLinks();
+    await parentField().selectOption(source);
+    await action(button).click();
+    await closeLinks('OK');
+  }
+  await openLinks('ByName',true);
+  assert.equal(await links().getByLabel('Subreport parameter field to use').inputValue(),'Child key');
+  assert.ok((await parentField().locator('option').allTextContents()).includes('CustomerCity'));
+  assert.equal(await parentField().locator('option[value$=".CustomerID"]').count(),0);
   await parentField().selectOption(city);
-  await apply().click();
-  await until(() => apply().isDisabled(), 'The native link change did not finish');
-  await history('Undo');
+  await action('Change link').click();
+  await links().getByLabel('For subreport').selectOption({label:'OrderLines.rpt — ByCity'});
+  await action('Remove link').click();
+  await closeLinks('Cancel');
   await expectSource(name);
-  await history('Redo');
+  await expectSource(city,'ByCity');
+  await chooseSource(city,'Change link');
+  await stepHistory('Undo');
+  await expectSource(name);
+  await stepHistory('Redo');
   await expectSource(city);
   await saveFile(file);
   await closeFile(file);
   view = await openFile(file);
   await expectSource(city);
-  await select('Subreport','ByCity');
-  assert.equal(await parentField().inputValue(), city);
+  await expectSource(city,'ByCity');
   async function startPreview() {
     await view.getByRole('button', {name:'Print preview',exact:true}).click();
     const dialog = view.getByRole('dialog', {name:'Print preview'});
@@ -115,20 +149,22 @@ async function testLinkedSubreport({page, openFile, closeFile, saveFile, history
   await exportPage(updatedPreview, updatedText, 'Changed link.pdf');
   await updatedPreview.getByRole('button', {name:'Return to design'}).press('Enter');
 
-  const add = () => view.getByRole('button', {name:'Add link',exact:true});
   async function expectUnlinked() {
-    await select('Subreport', 'ByName');
-    await until(async () => await add().isVisible() && await add().isDisabled() && await parentField().inputValue() === '',
-      'Missing unlinked child parameter');
-    assert.equal(await view.getByLabel('Child parameter', {exact:true}).locator('option:checked').textContent(), 'Child key (unlinked)');
-    assert.equal(await view.getByRole('button', {name:'Remove link',exact:true}).isVisible(), false);
+    await openLinks();
+    assert.equal(await parentField().inputValue(),'');
+    assert.equal(await linkedFields().locator('option').count(),0);
+    assert.equal(await action('Add link').isDisabled(),true);
+    assert.equal(await action('Remove link').isDisabled(),true);
+    await closeLinks('Cancel');
   }
   await expectSource(city);
-  await view.getByRole('button', {name:'Remove link',exact:true}).click();
+  await openLinks();
+  await action('Remove link').click();
+  await closeLinks('OK');
   await expectUnlinked();
-  await history('Undo');
+  await stepHistory('Undo');
   await expectSource(city);
-  await history('Redo');
+  await stepHistory('Redo');
   await expectUnlinked();
   await saveFile(file);
   await closeFile(file);
@@ -146,15 +182,13 @@ async function testLinkedSubreport({page, openFile, closeFile, saveFile, history
   await unlinkedPreview.getByRole('button', {name:'Return to design'}).press('Enter');
 
   await expectUnlinked();
-  await parentField().selectOption(name);
-  await add().click();
+  await chooseSource(name,'Add link');
   await expectSource(name);
   await saveFile(file);
   await closeFile(file);
   view = await openFile(file);
   await expectSource(name);
-  await select('Subreport','ByCity');
-  assert.equal(await parentField().inputValue(), city);
+  await expectSource(city,'ByCity');
   const restored = await startPreview();
   await applyRows(restored, rows);
   assert.equal(await expectCounts(restored, '2,1,0,0'), text);
@@ -173,19 +207,17 @@ async function testLinkedSubreport({page, openFile, closeFile, saveFile, history
     ['@Placement city','1,1,0,0','Formula link.pdf'],
     ['?Report key','2,1,2,0','Parameter link.pdf']
   ]) {
-    await parentField().selectOption(source);
-    await apply().click();
+    await chooseSource(source,'Change link');
     await expectSource(source);
-    await history('Undo');
+    await stepHistory('Undo');
     await expectSource(previous);
-    await history('Redo');
+    await stepHistory('Redo');
     await expectSource(source);
     await saveFile(file);
     await closeFile(file);
     view = await openFile(file);
     await expectSource(source);
-    await select('Subreport','ByCity');
-    assert.equal(await parentField().inputValue(), city);
+    await expectSource(city,'ByCity');
     const dialog = await startPreview();
     if (source === '?Report key') {
       const before = await dialog.locator('.print-text pre').textContent();

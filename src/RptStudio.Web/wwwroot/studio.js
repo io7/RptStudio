@@ -1,4 +1,5 @@
 import {showFormatEditor} from "./format-editor.js";
+import {showSubreportLinks} from "./subreport-links.js";
 import {createFormulaComponents} from "./formula-components.js";
 const editorHost = globalThis.rptStudioHost;
 const byId = id => document.getElementById(id);
@@ -9,7 +10,7 @@ const element = (tag, text, className) => {
   return node;
 };
 
-let file, layout, selected, rowPreview, lastLinkParameter, busy = false, preview = false;
+let file, layout, selected, rowPreview, busy = false, preview = false;
 const bindings = new Map(), labels = new Map(), boxes = new Map(), grids = new Map(), fonts = new Map(), groupOrders = new Map(), groupIntervals = new Map(), suppressFormulas = new Map(), formatFormulas = new Map(), docs = new Map();
 const drawingStyles = new Map();
 const previewSummaries = new WeakMap();
@@ -39,7 +40,7 @@ function formatCaption(obj) {
 }
 
 const authoring = editorHost?.createCanvas({
-  formatCaption, navigateMenu, editFormula:openWorkshop, editSubreport,
+  formatCaption, navigateMenu, editFormula:openWorkshop, editSubreport, subreportLinks:openSubreportLinks,
   boundsOf, select,
   move(obj, bounds) {
     if (Object.keys(bounds).every(k => bounds[k] === obj.bounds[k])) boxes.delete(obj.id);
@@ -238,6 +239,7 @@ function webPropertiesMenu(event,obj) {
     add("Edit Text Object", () => openFormat(obj,opener,"Edit Text Object"));
   if (obj.subreportId) add("Edit Subreport", () => editSubreport(obj));
   add(formatCaption(obj), () => openFormat(obj,opener));
+  if (obj.subreportId) add("Change Subreport Links…", () => openSubreportLinks(obj,opener));
   if (obj.hasChartExpert) add("Chart Expert…", () => openFormat(obj,opener,"Chart Expert"));
   if (obj.crossTab) add("Cross-Tab Expert…", () => openFormat(obj,opener,"Cross-Tab Expert"));
   menu.onfocusout = e => { if (!menu.contains(e.relatedTarget)) close(); };
@@ -943,43 +945,23 @@ function addDrawingDestination(obj, properties) {
   properties.append(panel);
 }
 
-function addSubreportLinks(obj, properties) {
-  const panel = element("fieldset", undefined, "drawing-settings");
-  panel.append(element("legend", "Subreport links"));
-  const parameter = element("select"), parent = element("select");
-  const parameterLabel = element("label", "Child parameter"), parentLabel = element("label", "Parent source");
-  parameter.setAttribute("aria-label", parameterLabel.textContent);
-  parent.setAttribute("aria-label", parentLabel.textContent);
-  parameterLabel.append(parameter);
-  parentLabel.append(parent);
-  const choices = [...(obj.subreportLinks ?? []), ...(obj.subreportLinkParameters ?? [])];
-  for (const link of choices)
-    parameter.add(new Option(link.source ? link.parameter : link.parameter + " (unlinked)", link.parameter));
-  if (lastLinkParameter?.id === obj.id && choices.some(p => p.parameter === lastLinkParameter.name))
-    parameter.value = lastLinkParameter.name;
-  const apply = element("button"), remove = element("button", "Remove link");
-  apply.type = remove.type = "button";
-  const selectedLink = () => choices[parameter.selectedIndex];
-  function showSources() {
-    const link = selectedLink();
-    lastLinkParameter = {id:obj.id, name:link.parameter};
-    parent.replaceChildren();
-    if (!link.source) parent.add(new Option("Choose a parent source…", ""));
-    for (const field of layout.subreportLinkFields.filter(f => (link.source ? f.type : f.parameterType) === link.type))
-      parent.add(new Option(field.source, field.source));
-    parent.value = link.source ?? "";
-    apply.textContent = link.source ? "Apply link" : "Add link";
-    apply.disabled = true;
-    remove.hidden = !link.canRemove;
-  }
-  parameter.onchange = showSources;
-  parent.onchange = () => { apply.disabled = !parent.value || parent.value === selectedLink().source; };
-  apply.onclick = () => operation(() => editorHost.setSubreportLink({id:obj.id, parameter:parameter.value,
-    source:parent.value, action:selectedLink().source ? "Change" : "Add"}));
-  remove.onclick = () => operation(() => editorHost.setSubreportLink({id:obj.id, parameter:parameter.value, source:null, action:"Remove"}));
-  showSources();
-  panel.append(parameterLabel, parentLabel, apply, remove);
-  properties.append(panel);
+function openSubreportLinks(obj, opener) {
+  if (busy || !obj.subreportId) return;
+  const scope = byId("scope").value, index = obj.formatIndex, revision = docs.get("").revision;
+  const fromOutline = opener === outlineItems.get(obj);
+  showSubreportLinks(layout, obj, preview, async changes => {
+    if (revision !== docs.get("").revision) throw new Error("The report changed. Reopen Subreport Links.");
+    if (editorHost) await editorHost.setSubreportLinks(changes,{scope,index});
+    else {
+      const response = await post("/api/save",file,design(),{},{setSubreportLinks:changes});
+      const edited = new File([await response.blob()],file.name,{type:file.type});
+      setDocument(edited, await read(edited), undefined, scope);
+      select(objectList.find(o => o.formatIndex === index));
+    }
+  }, () => {
+    const node = fromOutline ? outlineItems.get(selected) : canvasItems.get(selected);
+    (node?.offsetWidth ? node : byId("object-picker"))?.focus({preventScroll:true});
+  });
 }
 
 function addDrawingInspector(obj, properties) {
@@ -1197,8 +1179,9 @@ function select(obj, scrollTo = false) {
   if (obj.suppressSyntax && suppressSummary) addSuppressInspector(obj, properties, suppressSummary);
   for (const rule of obj.formatRules ?? []) addFormatRuleInspector(rule, properties, obj);
   if (obj.subreportId) {
-    const open = element("button", "Open subreport"); open.onclick = () => editSubreport(obj); properties.append(open);
-    if (!preview && (obj.subreportLinks?.length || obj.subreportLinkParameters?.length) && editorHost?.setSubreportLink) addSubreportLinks(obj, properties);
+    const open = element("button", "Open subreport"); open.onclick = () => editSubreport(obj);
+    const links = element("button", "Change subreport links…"); links.onclick = () => openSubreportLinks(obj,links);
+    properties.append(open,links);
   }
   if (obj.crossTab) addGridInspector(obj, properties);
   if (obj.font) addFontInspector(obj, properties);

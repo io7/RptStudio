@@ -255,6 +255,27 @@ public sealed partial class ReportDocument
         return WriteContents(part, storage => NativeDatabasePicture.Rebind(part, control, field, NativeDatabasePicture.UnusedCache(part, storage)));
     }
 
+    internal byte[] SetSubreportLinks(IReadOnlyList<SubreportLinkChange> changes)
+    {
+        // Adding and removing link records can renumber later placements. Resolve each
+        // original target by its stable placement index in the current in-memory copy.
+        var current = this;
+        byte[] bytes = original;
+        var edited = new HashSet<(string Id, string Parameter)>();
+        foreach (var change in changes)
+        {
+            if (change == null || string.IsNullOrEmpty(change.Id) ||
+                !controls.TryGetValue(change.Id, out var originalControl) || originalControl.SubreportId == null ||
+                originalControl.FormatIndex is not int index || !edited.Add((change.Id, change.Parameter)))
+                throw new ArgumentException("Choose each subreport link once on its original placement.");
+            string scope = change.Id[..change.Id.LastIndexOf(':')];
+            var (part, _) = current.WritableScope(scope);
+            bytes = current.SetSubreportLink(change with { Id = part.Controls[index].Id });
+            if (edited.Count < changes.Count) current = Open(bytes);
+        }
+        return changes.Count == 0 ? (byte[])original.Clone() : bytes;
+    }
+
     public byte[] SetSubreportLink(SubreportLinkChange change)
     {
         ArgumentNullException.ThrowIfNull(change);

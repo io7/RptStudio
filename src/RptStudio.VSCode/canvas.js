@@ -88,7 +88,7 @@ function createGroupForm(toolbar, scroll, openForm, submit) {
   };
 }
 
-function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, deleteControl, properties, editFormula, editSubreport, formatCaption, navigateMenu}) {
+function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, deleteControl, properties, editFormula, editSubreport, subreportLinks, formatCaption, navigateMenu}) {
   const tools = document.createElement('div');
   tools.className = 'report-tools';
   tools.setAttribute('role', 'group');
@@ -127,6 +127,10 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
   subreportButton.type = 'button';
   subreportButton.textContent = 'Edit Subreport';
   subreportButton.setAttribute('role', 'menuitem');
+  const linksButton = document.createElement('button');
+  linksButton.type = 'button';
+  linksButton.textContent = 'Change Subreport Links…';
+  linksButton.setAttribute('role', 'menuitem');
   const formulaButton = document.createElement('button');
   formulaButton.type = 'button';
   formulaButton.textContent = 'Edit Formula…';
@@ -135,7 +139,7 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
   deleteButton.type = 'button';
   deleteButton.textContent = 'Delete';
   deleteButton.setAttribute('role', 'menuitem');
-  menu.append(formulaButton, textButton, subreportButton, propertyButton, expertButton, deleteButton);
+  menu.append(formulaButton, textButton, subreportButton, propertyButton, expertButton, linksButton, deleteButton);
   menu.onkeydown = navigateMenu;
   document.body.append(menu);
   const buttons = new Map();
@@ -184,7 +188,7 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
     select(obj);
     context = {obj, node};
     propertyButton.textContent = formatCaption(obj);
-    subreportButton.hidden = !obj?.subreportId;
+    subreportButton.hidden = linksButton.hidden = !obj?.subreportId;
     expertButton.hidden = !obj?.hasChartExpert && !obj?.crossTab;
     expertButton.textContent = obj?.crossTab ? 'Cross-Tab Expert…' : 'Chart Expert…';
     formulaButton.hidden = previewMode || obj?.formulaOrdinal == null;
@@ -216,6 +220,11 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
   propertyButton.onclick = () => openProperties();
   expertButton.onclick = () => openProperties(context?.obj?.crossTab ? 'Cross-Tab Expert' : 'Chart Expert');
   textButton.onclick = () => openProperties('Edit Text Object');
+  linksButton.onclick = () => {
+    const opener = context;
+    hideMenu();
+    if (opener?.obj?.subreportId) subreportLinks(opener.obj, opener.node);
+  };
   subreportButton.onclick = () => {
     const obj = context?.obj;
     hideMenu();

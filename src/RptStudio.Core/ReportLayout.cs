@@ -40,6 +40,8 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     public IReadOnlyList<SubreportFieldLink>? SubreportLinks { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<SubreportLinkParameter>? SubreportLinkParameters { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<SubreportFieldLink>? OtherSubreportLinks { get; init; }
     internal NativeSubreportLink.Table? LinkTable { get; init; }
     public string? Detail { get; init; }
     public CrossTabDefinition? CrossTab { get; init; }
@@ -280,7 +282,9 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                         linkTypes.UnionWith(links.Existing.Select(link => link.Type));
                         linkParameterTypes.UnionWith(links.Available.Select(parameter => parameter.Type));
                     }
-                    display = display with { SubreportId = child.Scope, CanRenameSubreport = NativeSubreport.DocumentName(child) != null, LinkTable = links,
+                    var editable = links?.Existing.Select(l => l.Parameter).ToHashSet(StringComparer.OrdinalIgnoreCase) ?? [];
+                    var otherLinks = sub.Links.Where(l => !editable.Contains(l.Key)).Select(l => new SubreportFieldLink(l.Key, l.Value, 0)).ToArray();
+                    display = display with { OtherSubreportLinks = otherLinks.Length > 0 ? otherLinks : null, SubreportId = child.Scope, CanRenameSubreport = NativeSubreport.DocumentName(child) != null, LinkTable = links,
                         SubreportLinks = links?.Existing.Count > 0 ? links.Existing : null,
                         SubreportLinkParameters = links?.Available.Count > 0 ? links.Available : null };
                 }

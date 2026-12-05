@@ -153,6 +153,9 @@ class Report {
   setSubreportLink(link, epoch, token) {
     return this.structuralEdit({setSubreportLink:link}, epoch, token);
   }
+  setSubreportLinks(links, target, epoch, token) {
+    return this.structuralEdit({setSubreportLinks:links}, epoch, token, target.scope, target);
+  }
   queryFormat(command, request) {
     return this.serial(async () => run(command, await this.materialize(structuredClone(this.edits)), request));
   }
@@ -169,7 +172,7 @@ class Report {
   setDatabasePictureField(binding, epoch, token) {
     return this.structuralEdit({setDatabasePictureField:binding}, epoch, token);
   }
-  structuralEdit(operation, epoch, token, targetScope = '') {
+  structuralEdit(operation, epoch, token, targetScope = '', focusTarget) {
     return this.serial(async () => {
       if (epoch !== this.epoch) throw new Error('The report changed before placement. Select the control again.');
       const before = this.snapshot(), version = this.editVersion;
@@ -186,8 +189,8 @@ class Report {
         selection = {scope, id:added[0].id};
       } else if (operation.deleteControl) {
         selection = {scope:targetScope};
-      } else if (operation.setObjectFormat) {
-        const {scope,index,group,section,placement} = operation.setObjectFormat.target;
+      } else if (operation.setObjectFormat || focusTarget) {
+        const {scope,index,group,section,placement} = focusTarget ?? operation.setObjectFormat.target;
         const idIn = model => {
           const sections = layoutInScope(model, scope).sections;
           return group ?? (section != null ? (placement == null ? sections[section]?.id : sections[section]?.objects[placement]?.id) :

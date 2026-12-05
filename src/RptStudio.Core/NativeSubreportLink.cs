@@ -18,6 +18,8 @@ public sealed record SubreportLinkParameter(string Parameter, byte Type)
 public sealed record SubreportFieldLink(string Parameter, string Source, byte Type)
 {
     public bool CanRemove { get; init; }
+    public bool? SelectData { get; init; }
+    public string? SelectionField { get; init; }
     internal int RecordIndex { get; init; }
 }
 
@@ -71,7 +73,14 @@ internal static class NativeSubreportLink
             var matches = byId[BinaryPrimitives.ReadUInt16BigEndian(r.Data)].Take(2).ToArray();
             if (matches.Length != 1 || !links.TryGetValue(matches[0].Name, out var parent) ||
                 !string.Equals(parent, name, StringComparison.OrdinalIgnoreCase)) continue;
-            found.Add(new(matches[0].Name, field.Source, field.Type) { RecordIndex = i,
+            string? selectionField = null;
+            if (filtered)
+            {
+                int pool = tail[5], slot = BinaryPrimitives.ReadUInt16BigEndian(tail[6..]);
+                selectionField = pool == 0 ? child.DatabaseFields.Declared.FirstOrDefault(f => f.Slot == slot)?.Source
+                    : child.ReportFields.LinkSources.FirstOrDefault(f => f.Pool == pool && f.Slot == slot)?.Source;
+            }
+            found.Add(new(matches[0].Name, field.Source, field.Type) { RecordIndex = i, SelectData = filtered, SelectionField = selectionField,
                 CanRemove = direct && targets.TryGetValue(matches[0].Name, out var target) && target.ScalarType == field.ParameterType });
         }
         var unique = found.GroupBy(link => link.Parameter, StringComparer.OrdinalIgnoreCase)

@@ -75,7 +75,9 @@ internal sealed partial class TemplateView
         };
         inspector.Children.Add(bindings);
         inspector.Children.Add(openSubreport);
-        BuildSubreportLinks(inspector);
+        AutomationProperties.SetAutomationId(openLinks, "RptStudioOpenSubreportLinks");
+        openLinks.Click += (_, _) => OpenSubreportLinks();
+        inspector.Children.Add(openLinks);
         string[] names = { "Left", "Top", "Width", "Height" };
         for (int i = 0; i < names.Length; i++)
         {
@@ -196,11 +198,10 @@ internal sealed partial class TemplateView
         ShowFont(obj);
         ShowDrawingStyle(obj);
         ShowDestination(obj);
-        ShowSubreportLinks(obj);
         previewTable.Visibility = previewPanel.Visibility = Visibility.Collapsed;
         previewError.Text = "";
         label.Visibility = caption.Visibility = obj?.Editable == true ? Visibility.Visible : Visibility.Collapsed;
-        openSubreport.Visibility = obj?.SubreportId != null ? Visibility.Visible : Visibility.Collapsed;
+        openLinks.Visibility = openSubreport.Visibility = obj?.SubreportId != null ? Visibility.Visible : Visibility.Collapsed;
         geometry.Visibility = obj?.CanSetBounds == true ? Visibility.Visible : Visibility.Collapsed;
         geometry.IsEnabled = !readOnly;
         gridOptions.Visibility = obj?.CrossTab != null ? Visibility.Visible : Visibility.Collapsed;
