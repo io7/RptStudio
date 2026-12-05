@@ -1320,6 +1320,21 @@ function select(obj, scrollTo = false) {
   properties.append(element("h3", obj.name || obj.kind), element("p", section ? section + " · " + obj.kind : obj.kind));
   addFormatButton(properties, obj);
   if (layout.legacyArchive) return;
+  if (obj.editable) {
+    const isTitle = obj.kind === "Chart" || obj.kind === "Map";
+    const label = element("label", isTitle ? obj.kind + " title" : "Label text"), input = element(isTextObject(obj) ? "textarea" : "input");
+    label.htmlFor = input.id = "label-text";
+    if (input.tagName === "TEXTAREA") input.rows = 2; else input.type = "text";
+    input.maxLength = 2048; input.value = currentText(obj);
+    const reset = element("button", isTitle ? "Revert title" : "Revert label", "revert");
+    reset.type = "button";
+    reset.disabled = !labels.has(obj.id);
+    const change = () => setCaption(obj, input.value);
+    input.oninput = change;
+    reset.onclick = () => { input.value = obj.text; change(); input.focus(); };
+    captionField = {obj, input, reset};
+    properties.append(label, input, reset);
+  }
   if (obj.databasePictureIndex != null && !preview) {
     const label = element("label", "Picture field");
     const field = element("select");
@@ -1374,21 +1389,6 @@ function select(obj, scrollTo = false) {
   if (obj.font) addFontInspector(obj, properties);
   if (obj.drawingStyle) addDrawingInspector(obj, properties);
   if (obj.canSetDestination && editorHost?.setDrawingDestination && !preview) addDrawingDestination(obj, properties);
-  if (obj.editable) {
-    const isTitle = obj.kind === "Chart" || obj.kind === "Map";
-    const label = element("label", isTitle ? obj.kind + " title" : "Label text"), input = element(isTextObject(obj) ? "textarea" : "input");
-    label.htmlFor = input.id = "label-text";
-    if (input.tagName === "TEXTAREA") input.rows = 2; else input.type = "text";
-    input.maxLength = 2048; input.value = currentText(obj);
-    const reset = element("button", isTitle ? "Revert title" : "Revert label", "revert");
-    reset.type = "button";
-    reset.disabled = !labels.has(obj.id);
-    const change = () => setCaption(obj, input.value);
-    input.oninput = change;
-    reset.onclick = () => { input.value = obj.text; change(); input.focus(); };
-    captionField = {obj, input, reset};
-    properties.append(label, input, reset);
-  }
   const measures = element("details", undefined, "measurements");
   measures.open = boundsOpen ?? window.innerWidth > 700;
   measures.append(element("summary", "Position and size"));
