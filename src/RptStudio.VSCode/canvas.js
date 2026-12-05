@@ -88,7 +88,7 @@ function createGroupForm(toolbar, scroll, openForm, submit) {
   };
 }
 
-function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, deleteControl, properties, formatCommand}) {
+function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, deleteControl, properties, formatCommand, navigateMenu}) {
   const tools = document.createElement('div');
   tools.className = 'report-tools';
   tools.setAttribute('role', 'group');
@@ -116,11 +116,16 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
   const propertyButton = document.createElement('button');
   propertyButton.type = 'button';
   propertyButton.setAttribute('role', 'menuitem');
+  const chartButton = document.createElement('button');
+  chartButton.type = 'button';
+  chartButton.textContent = 'Chart Expert…';
+  chartButton.setAttribute('role', 'menuitem');
   const deleteButton = document.createElement('button');
   deleteButton.type = 'button';
   deleteButton.textContent = 'Delete';
   deleteButton.setAttribute('role', 'menuitem');
-  menu.append(propertyButton, deleteButton);
+  menu.append(propertyButton, chartButton, deleteButton);
+  menu.onkeydown = navigateMenu;
   document.body.append(menu);
   const buttons = new Map();
   const fragments = new WeakMap();
@@ -168,6 +173,7 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
     select(obj);
     context = {obj, node};
     propertyButton.textContent = formatCommand(obj) + "…";
+    chartButton.hidden = !obj?.hasChartExpert;
     deleteButton.hidden = previewMode || !obj?.canDelete || !deleteControl;
     menu.hidden = false;
     const bounds = node.getBoundingClientRect();
@@ -187,11 +193,13 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
       }
     });
   }
-  propertyButton.onclick = () => {
+  function openProperties(chartExpert) {
     const opener = context;
     hideMenu();
-    if (opener?.obj) properties(opener.obj, opener.node);
-  };
+    if (opener?.obj) properties(opener.obj, opener.node, chartExpert);
+  }
+  propertyButton.onclick = () => openProperties(false);
+  chartButton.onclick = () => openProperties(true);
   deleteButton.onclick = () => {
     const obj = context?.obj;
     hideMenu();

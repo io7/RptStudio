@@ -14,6 +14,7 @@ internal sealed class ReportDefinitionPart
     public required List<NativeOlapGrid> OlapGrids { get; init; }
     public required Dictionary<int, NativeSection> WritableSections { get; init; }
     public required NativeDatabaseFields DatabaseFields { get; init; }
+    public required IReadOnlyDictionary<string, int> DatabaseTypes { get; init; }
     public NativeReportFields ReportFields { get; set; } = new();
     public NativeGroupInsertion? GroupInsertion { get; set; }
     public NativeGroupSummary? SummaryPool { get; set; }
@@ -26,6 +27,7 @@ internal sealed class ReportDefinitionPart
     public List<NativeFormula?> Formulas { get; private init; } = [];
     public Dictionary<ControlRecord, NativeFormula> Conditions { get; private init; } = [];
     public Dictionary<ControlRecord, List<NativeFormatRule>> ObjectFormatRules { get; private init; } = [];
+    public required Dictionary<int, TslvRecord> SectionFormats { get; init; }
     public Dictionary<int, List<NativeFormatRule>> SectionFormatRules { get; private init; } = [];
 
     internal IEnumerable<NativeFormatRule> AllFormatRules() =>
@@ -51,16 +53,19 @@ internal sealed class ReportDefinitionPart
         if (expanded > 64 * 1024 * 1024) throw new InvalidDataException("The combined report designs exceed 64 MiB.");
         TextRecord.ValidateFrames(payload);
         var chunks = TslvReader.ReadAll(payload);
-        var olap = NativeOlapGrid.Read(chunks);
+        var olap = NativeOlapGrid.Read(payload, chunks);
         var controls = ControlRecord.Read(payload, chunks, scope, olap);
         var schema = SavedDatabaseSchema.Read(source, maxInput, ref schemaBudget);
+        var databaseFields = NativeDatabaseFields.Read(payload, chunks, controls, schema);
         var formulas = NativeFormula.Read(payload, chunks);
         var uses = NativeConditions.CountUses(chunks);
+        var sectionFormats = NativeConditions.SectionFormats(chunks);
         var part = new ReportDefinitionPart { Scope = scope, Envelope = encoded, Payload = payload,
-            Records = chunks, Controls = controls, OlapGrids = olap, DatabaseFields = NativeDatabaseFields.Read(payload, chunks, controls, schema), WritableSections = NativeSection.Read(payload, chunks),
+            Records = chunks, Controls = controls, OlapGrids = olap, DatabaseFields = databaseFields,
+            DatabaseTypes = FormulaNulls.DatabaseTypes(schema, databaseFields), WritableSections = NativeSection.Read(payload, chunks),
             CustomFunctions = NativeFormula.Read(payload, chunks, 335), Formulas = formulas, Conditions = NativeConditions.ReadSuppression(chunks, controls, formulas, uses),
             ObjectFormatRules = NativeConditions.ReadObjectFormatRules(chunks, controls, formulas, uses),
-            SectionFormatRules = NativeConditions.ReadSectionFormatRules(chunks, scope, formulas, uses) };
+            SectionFormats = sectionFormats, SectionFormatRules = NativeConditions.ReadSectionFormatRules(sectionFormats, scope, formulas, uses) };
         using (var stream = projection.CreateStream("Contents")) NativeOlapGrid.WriteProjection(stream, payload, chunks, olap);
         foreach (int index in part.Controls.Select(c => c.Embedding).OfType<int>().Where(i => i >= 0).Distinct())
         {

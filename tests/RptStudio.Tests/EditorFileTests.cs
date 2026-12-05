@@ -12,23 +12,24 @@ public sealed class EditorFileTests : IDisposable
     [Fact]
     public async Task OnlyOneCreatorCanPublishANewReport()
     {
-        string path = PathFor("New.rpt");
-        using var start = new ManualResetEventSlim();
-        Task<bool> Create(byte marker) => Task.Run(() =>
+        for (int i = 0; i < 8; i++)
         {
-            start.Wait();
-            try { EditorFile.Write(path, [marker], null, createNew: true); return true; }
-            catch (IOException) { return false; }
-        });
-        var attempts = new[] { Create(1), Create(2) };
-        start.Set();
-        bool[] results = await Task.WhenAll(attempts);
-        Assert.Single(results, success => success);
-        var original = new byte[] { (byte)(results[0] ? 1 : 2) };
-        Assert.Equal(original, File.ReadAllBytes(path));
-        Assert.Throws<IOException>(() => EditorFile.Write(path, [3], null, createNew: true));
-        Assert.Equal(original, File.ReadAllBytes(path));
-        Assert.Equal(path, Assert.Single(Directory.EnumerateFiles(folder)));
+            string path = PathFor($"Nytt råutkast {i}.rpt");
+            using var start = new Barrier(2);
+            Task<bool> Create(byte marker) => Task.Factory.StartNew(() =>
+            {
+                start.SignalAndWait();
+                try { EditorFile.Write(path, [marker], null, createNew: true); return true; }
+                catch (IOException) { return false; }
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            bool[] results = await Task.WhenAll(Create(1), Create(2));
+            Assert.Single(results, success => success);
+            var original = new byte[] { (byte)(results[0] ? 1 : 2) };
+            Assert.Equal(original, File.ReadAllBytes(path));
+            Assert.Throws<IOException>(() => EditorFile.Write(path, [3], null, createNew: true));
+            Assert.Equal(original, File.ReadAllBytes(path));
+        }
+        Assert.Equal(8, Directory.GetFiles(folder).Length);
     }
 
     [Fact]

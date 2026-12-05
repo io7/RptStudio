@@ -36,6 +36,8 @@ internal sealed partial class TemplateView
         var result = new ComboBox { MinWidth = 145, ItemsSource = new[] { "Auto", "Number", "Currency", "Boolean", "Date", "Time", "DateTime", "String" } };
         Labelled(settings, "Syntax", language, "RptStudioScriptSyntax");
         Labelled(settings, "Result type", result, "RptStudioScriptType");
+        var nulls = new ComboBox { MinWidth = 165, ItemsSource = new[] { "Exceptions for Nulls", "Default Values for Nulls" } };
+        var nullColumn = Labelled(settings, "Null treatment", nulls, "RptStudioScriptNulls");
         var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
         DockPanel.SetDock(buttons, Dock.Bottom);
         form.Children.Add(buttons);
@@ -53,6 +55,7 @@ internal sealed partial class TemplateView
         var source = new TextBox { AcceptsReturn = true, AcceptsTab = false, FontFamily = new FontFamily("Consolas"),
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
             Padding = new Thickness(7), MaxLength = 65534, MinHeight = 64 };
+        var components = AddFormulaComponents(fields, source, report);
         var caption = new Label { Content = "_Formula", Target = source };
         UseDesignerTextColor(caption);
         fields.Children.Add(caption);
@@ -75,8 +78,11 @@ internal sealed partial class TemplateView
         }
         name.TextChanged += (_, _) => Dirty();
         source.TextChanged += (_, _) => Dirty();
-        language.SelectionChanged += (_, _) => Dirty();
+        void RefreshComponents() => components(language.SelectedItem as string ?? "Crystal",
+            selectedScript?.Kind ?? (Equals(scripts.SelectedItem, "New custom function") ? "Custom function" : "Formula field"), name.Text);
+        language.SelectionChanged += (_, _) => { Dirty(); if (!loading) RefreshComponents(); };
         result.SelectionChanged += (_, _) => Dirty();
+        nulls.SelectionChanged += (_, _) => Dirty();
         scripts.SelectionChanged += (_, _) =>
         {
             if (loading) return;
@@ -95,13 +101,17 @@ internal sealed partial class TemplateView
             bool selection = selectedScript?.Kind.EndsWith("selection", StringComparison.Ordinal) == true;
             language.IsEnabled = !selection;
             result.IsEnabled = !Equals(scripts.SelectedItem, "New custom function") && (selectedScript == null || selectedScript.Kind == "Formula field");
+            nullColumn.Visibility = Equals(scripts.SelectedItem, "New formula field") || selectedScript?.DefaultValuesForNulls != null
+                ? Visibility.Visible : Visibility.Collapsed;
+            nulls.SelectedIndex = selectedScript?.DefaultValuesForNulls == true ? 1 : 0;
             source.Text = selectedScript?.Text ?? (Equals(scripts.SelectedItem, "New custom function") ? "Function (NumberVar value)\r\nvalue" : "");
-            changed = false; loading = false; message.Text = "";
+            changed = false; loading = false; message.Text = ""; RefreshComponents();
         };
         async Task SubmitAsync(bool commit)
         {
             var request = new TemplateScript { Scope = scope, Ordinal = selectedScript?.Ordinal, Name = name.Text,
                 Kind = Equals(scripts.SelectedItem, "New custom function") ? "Custom function" : selectedScript?.Kind ?? "Formula field",
+                DefaultValuesForNulls = nullColumn.Visibility == Visibility.Visible ? (bool?)(nulls.SelectedIndex == 1) : null,
                 Syntax = (string)language.SelectedItem, ResultType = (string)result.SelectedItem, Text = source.Text };
             fields.IsEnabled = source.IsEnabled = buttons.IsEnabled = false;
             try
@@ -117,7 +127,7 @@ internal sealed partial class TemplateView
         cancel.Click += (_, _) => { if (DiscardDraft()) CloseWorkshop(); };
         form.KeyDown += (_, e) =>
         {
-            if (e.Key == Key.Escape && buttons.IsEnabled && !scripts.IsDropDownOpen && !language.IsDropDownOpen && !result.IsDropDownOpen)
+            if (e.Key == Key.Escape && buttons.IsEnabled && !scripts.IsDropDownOpen && !language.IsDropDownOpen && !result.IsDropDownOpen && !nulls.IsDropDownOpen)
             {
                 e.Handled = true;
                 if (DiscardDraft()) CloseWorkshop();
@@ -133,7 +143,7 @@ internal sealed partial class TemplateView
             AutomationProperties.SetAutomationId(button, id);
             return button;
         }
-        static void Labelled(Panel parent, string title, Control field, string id)
+        static FrameworkElement Labelled(Panel parent, string title, Control field, string id)
         {
             var column = new StackPanel { Margin = new Thickness(0, 0, 8, 4) };
             var label = new Label { Content = title, Target = field, Padding = new Thickness(0, 3, 0, 3) };
@@ -142,6 +152,7 @@ internal sealed partial class TemplateView
             AutomationProperties.SetLabeledBy(field, label);
             column.Children.Add(label); column.Children.Add(field);
             parent.Children.Add(column);
+            return column;
         }
     }
 }
