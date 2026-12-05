@@ -85,6 +85,7 @@ pub(super) fn analyze(
             NodeKind::Ident(id) if id.eq_ignore_ascii_case("recordnumber") => Some("{0}".into()),
             NodeKind::Ident(id) if id.eq_ignore_ascii_case("onfirstrecord") => Some("{1}".into()),
             NodeKind::Ident(id) if id.eq_ignore_ascii_case("onlastrecord") => Some("{2}".into()),
+            NodeKind::Ident(id) if id.eq_ignore_ascii_case("groupnumber") => Some("{3}".into()),
             NodeKind::Bool(value) => Some(if *value { "True" } else { "False" }.into()),
             NodeKind::Number(n) => Some(n.parse::<i32>().ok()?.to_string()),
             NodeKind::Call { name, args }
@@ -131,7 +132,7 @@ pub(super) fn analyze(
             _ => None,
         }
     }
-    let mut next_field = 3;
+    let mut next_field = 4;
     let predicate = expression(predicate, &mut next_field, functions, 0)?;
     predicate
         .contains('{')

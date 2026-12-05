@@ -87,6 +87,8 @@ struct Request {
     #[serde(default)]
     events: Vec<PrintEvent>,
     rows: Vec<BTreeMap<String, Json>>,
+    #[serde(default, rename = "groupSelection")]
+    group_selection: bool,
     definitions: HashMap<String, Formula>,
     #[serde(default)]
     functions: HashMap<String, Formula>,
@@ -106,6 +108,7 @@ struct Request {
 struct Row<'a> {
     page: Option<&'a PrintPosition>,
     record: Option<&'a PrintPosition>,
+    has_group_order: bool,
     shared: Option<&'a RefCell<HashMap<String, Value>>>,
     globals: Option<&'a RefCell<HashMap<String, Value>>>,
     values: HashMap<(RefKind, String), Value>,
@@ -194,6 +197,17 @@ impl EvalContext for Row<'_> {
     }
 
     fn special(&self, name: &str) -> Option<Value> {
+        if name == "groupnumber" {
+            if !self.has_group_order {
+                *self.error.borrow_mut() =
+                    Some("GroupNumber needs the printed group order.".into());
+                return None;
+            }
+            return self
+                .values
+                .get(&(RefKind::Field, "\u{1}groupnumber".into()))
+                .cloned();
+        }
         if let Some(record) = self.record {
             match name {
                 "recordnumber" => return Some(Value::Number(f64::from(record.number))),
@@ -712,6 +726,7 @@ fn preview(input: &[u8]) -> Result<Json, String> {
             let row = Row {
                 page: event.page.as_ref(),
                 record: event.record.as_ref(),
+                has_group_order: event.record.is_some(),
                 values,
                 shared: Some(&shared),
                 globals: Some(
@@ -756,6 +771,7 @@ fn preview(input: &[u8]) -> Result<Json, String> {
         let mut row = Row {
             page: None,
             record: None,
+            has_group_order: request.group_selection,
             values: row_values(record)?,
             shared: None,
             globals: None,

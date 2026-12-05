@@ -12,7 +12,7 @@ namespace RptStudio.Printing;
 internal static class SubreportPresence
 {
     internal static async Task<bool[]> ReadAsync(XElement parent, XElement sub, XElement child, DataTable parentRows,
-        DataTable childRows, IDictionary? parameters, string directory)
+        DataTable childRows, IDictionary? parameters, string directory, PrintGroupSelection.Linked? selection)
     {
         XNamespace ns = parent.Name.Namespace;
         var parentSet = new XElement(parent.Element(ns + "DataSets")!.Elements(ns + "DataSet")
@@ -58,7 +58,8 @@ internal static class SubreportPresence
         report.SubreportDataRetrieval += (_, args) =>
         {
             args.Report.DataSets?[RdlConverter.RowSentinelDataSetName]?.SetData(sentinel).GetAwaiter().GetResult();
-            args.Report.DataSets!["DataSet1"].SetData(childRows).GetAwaiter().GetResult();
+            var selected = selection == null ? childRows : selection.RowsAsync(args.Report).GetAwaiter().GetResult();
+            args.Report.DataSets!["DataSet1"].SetData(selected).GetAwaiter().GetResult();
         };
         await report.RunGetData(parameters ?? new Hashtable());
         using var pages = await report.BuildPages();

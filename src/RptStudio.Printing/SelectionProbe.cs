@@ -22,8 +22,6 @@ namespace RptStudio.Printing;
 /// </summary>
 internal static class SelectionProbe
 {
-    private const string RowIdField = "CrystalRowId";
-
     /// <summary>
     /// The data with its top or bottom N ranks (<see cref="TableJoiner.AddTopNRanks"/>) and
     /// its runs of groups in original order (<see cref="TableJoiner.AddGroupRuns"/>), counted
@@ -44,6 +42,27 @@ internal static class SelectionProbe
 
     public static async Task<ISet<int>?> SelectedIndicesAsync(string rdl, DataTable data, IDictionary? parms) =>
         (await SelectedRowsAsync(rdl, data, parms, [])).Selected;
+
+    // Evaluate group selection against the report's own group expressions and sort order,
+    // before that selection removes any group. A null entry is a record already filtered out.
+    internal static async Task<int[]?[]> GroupNumbersAsync(ReportDefinition report, string rdl, DataTable data, IDictionary? parms)
+    {
+        var ranked = await RankAsync(report, rdl, data, parms);
+        var (_, values) = await ProbeAsync(rdl, ranked, parms, [], groupLevels: report.Groups.Count);
+        if (values == null || values.Count != report.Groups.Count)
+            throw new NotSupportedException("GroupNumber needs the report's printed group order.");
+        var numbers = new int[]?[data.Rows.Count];
+        for (int row = 0; row < numbers.Length; row++)
+        {
+            if (values[0][row] == null) continue;
+            var levels = new int[values.Count];
+            for (int level = 0; level < levels.Length; level++)
+                if (!int.TryParse(values[level][row] as string, out levels[level]) || levels[level] < 1)
+                    throw new InvalidDataException("The renderer did not return a valid group number.");
+            numbers[row] = levels;
+        }
+        return numbers;
+    }
 
     // The selection null when it keeps every row, or cannot be evaluated here: a subreport's
     // selection can read parameters its parent passes per instance. The ranks are then
@@ -74,7 +93,7 @@ internal static class SelectionProbe
     }
 
     private static async Task<(ISet<int>? Selected, IReadOnlyDictionary<int, IReadOnlyList<object?>>? FormulaValues)> ProbeAsync(
-        string rdl, DataTable data, IDictionary? parms, List<(GroupDefinition Group, int Index)> formulaGroups)
+        string rdl, DataTable data, IDictionary? parms, List<(GroupDefinition Group, int Index)> formulaGroups, int groupLevels = 0)
     {
         var source = XDocument.Parse(rdl);
         XNamespace ns = source.Root!.Name.Namespace;
@@ -94,15 +113,39 @@ internal static class SelectionProbe
             if (expression is null) return (null, null);
             expressions.Add((group.Level, expression));
         }
+        XElement? probeGroups = null;
+        XElement? tableFilters = null;
+        XElement? detailSorting = null;
+        if (groupLevels > 0)
+        {
+            var table = source.Descendants(ns + "Table").FirstOrDefault(t => (string?)t.Attribute("Name") == "Table1");
+            var groups = table?.Element(ns + "TableGroups")?.Elements(ns + "TableGroup").ToArray();
+            if (groups?.Length != groupLevels) return (null, null);
+            probeGroups = new XElement(ns + "TableGroups");
+            for (int level = 0; level < groups.Length; level++)
+            {
+                var group = groups[level];
+                var grouping = group.Element(ns + "Grouping")!;
+                probeGroups.Add(new XElement(ns + "TableGroup", new XElement(ns + "Grouping",
+                    grouping.Attribute("Name"), grouping.Element(ns + "GroupExpressions"), grouping.Element(ns + "Filters")),
+                    group.Element(ns + "Sorting")));
+                expressions.Add((level, "=" + PrintGroupNumbers.Expression(groups, level, "Probe")));
+            }
+            detailSorting = table!.Element(ns + "Details")?.Element(ns + "Sorting");
+            tableFilters = table.Element(ns + "Filters");
+        }
         // With no filter on the dataset and no formula to evaluate, every row is kept, and
         // nothing needs rendering.
         if (!filtered && expressions.Count == 0) return (null, null);
 
         var probeSet = new XElement(dataSet);
-        probeSet.Element(ns + "Fields")?.Add(new XElement(ns + "Field", new XAttribute("Name", RowIdField),
-            new XElement(ns + "DataField", RowIdField), new XElement(ns + "TypeName", "Int32")));
+        string rowIdField = "CrystalRowId";
+        var fieldNames = probeSet.Descendants(ns + "Field").Attributes("Name").Select(a => a.Value).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        while (fieldNames.Contains(rowIdField) || data.Columns.Contains(rowIdField)) rowIdField += "_";
+        probeSet.Element(ns + "Fields")?.Add(new XElement(ns + "Field", new XAttribute("Name", rowIdField),
+            new XElement(ns + "DataField", rowIdField), new XElement(ns + "TypeName", "Int32")));
 
-        var cells = expressions.Select(e => e.Expression).Prepend($"=Fields!{RowIdField}.Value")
+        var cells = expressions.Select(e => e.Expression).Prepend($"=Fields!{rowIdField}.Value")
             .Select((value, i) => new XElement(ns + "TableCell",
                 new XElement(ns + "ReportItems", new XElement(ns + "Textbox", new XAttribute("Name", $"Probe{i}"),
                     new XElement(ns + "Value", value)))));
@@ -120,12 +163,13 @@ internal static class SelectionProbe
                         new XElement(ns + "DataSetName", "DataSet1"),
                         new XElement(ns + "TableColumns", expressions.Select(_ => 0).Prepend(0)
                             .Select(_ => new XElement(ns + "TableColumn", new XElement(ns + "Width", "1in")))),
-                        new XElement(ns + "Details", new XElement(ns + "TableRows", new XElement(ns + "TableRow",
+                        tableFilters, probeGroups,
+                        new XElement(ns + "Details", detailSorting, new XElement(ns + "TableRows", new XElement(ns + "TableRow",
                             new XElement(ns + "Height", "0.2in"),
                             new XElement(ns + "TableCells", cells)))))))));
 
         var withIds = data.Copy();
-        var idColumn = withIds.Columns.Add(RowIdField, typeof(int));
+        var idColumn = withIds.Columns.Add(rowIdField, typeof(int));
         for (int i = 0; i < withIds.Rows.Count; i++)
             withIds.Rows[i][idColumn] = i;
 

@@ -43,10 +43,10 @@ internal sealed class PrintVariables
         check.Identifiers.Any(id => id is "pagenumber" or "totalpagecount" or "pagenofm");
 
     internal static bool UsesRecord(FormulaEngine.Check check) =>
-        check.Adjacent.Count != 0 || check.Identifiers.Any(id => id is "recordnumber" or "onfirstrecord" or "onlastrecord");
+        check.Adjacent.Count != 0 || check.Identifiers.Any(id => id is "recordnumber" or "onfirstrecord" or "onlastrecord" or "groupnumber");
 
     internal static bool MayUsePrintState(string source) => source.Contains("pagenumber", StringComparison.OrdinalIgnoreCase) ||
-        source.Contains("previous", StringComparison.OrdinalIgnoreCase) || source.Contains("next", StringComparison.OrdinalIgnoreCase) ||
+        source.Contains("groupnumber", StringComparison.OrdinalIgnoreCase) || source.Contains("previous", StringComparison.OrdinalIgnoreCase) || source.Contains("next", StringComparison.OrdinalIgnoreCase) ||
         source.Contains("recordnumber", StringComparison.OrdinalIgnoreCase) || source.Contains("onfirstrecord", StringComparison.OrdinalIgnoreCase) ||
         source.Contains("onlastrecord", StringComparison.OrdinalIgnoreCase) || source.Contains("totalpagecount", StringComparison.OrdinalIgnoreCase) || source.Contains("pagenofm", StringComparison.OrdinalIgnoreCase) || source.Contains("var", StringComparison.OrdinalIgnoreCase) ||
         source.Contains("global", StringComparison.OrdinalIgnoreCase) || source.Contains("shared", StringComparison.OrdinalIgnoreCase) ||
@@ -240,9 +240,11 @@ internal sealed class PrintVariables
                     throw new NotSupportedException($"@{formula.Name}: BeforeReadingRecords needs a named formula field.");
                 bool before = BeforeRecords(formula);
                 if (before && (formula.Check.References.Any(r => !r.Name.StartsWith('?') && !r.Name.StartsWith('@')) ||
-                    formula.Check.Identifiers.Any(id => id is "currentfieldvalue" or "recordnumber" or "onfirstrecord" or "onlastrecord" or "pagenumber" or "totalpagecount" or "pagenofm" or "whileprintingrecords")))
+                    formula.Check.Identifiers.Any(id => id is "currentfieldvalue" or "recordnumber" or "groupnumber" or "onfirstrecord" or "onlastrecord" or "pagenumber" or "totalpagecount" or "pagenofm" or "whileprintingrecords")))
                     throw new NotSupportedException($"@{formula.Name}: BeforeReadingRecords needs a value available before the first record.");
                 string? current = formula.Check.Identifiers.Contains("currentfieldvalue", StringComparer.OrdinalIgnoreCase) ? formula.Condition?.Field : null;
+                if (formula.Check.Identifiers.Contains("groupnumber") && !bindings.ContainsKey(PrintGroupNumbers.Input))
+                    bindings.Add(PrintGroupNumbers.Input, new(PrintGroupNumbers.Input, PrintGroupNumbers.At(cell), "Int32", "1:0"));
                 var adjacent = formula.Check.Adjacent.ToLookup(a => a.Name, StringComparer.OrdinalIgnoreCase);
                 var names = formula.Check.References.Where(r => !r.After).GroupBy(r => r.Name, StringComparer.OrdinalIgnoreCase)
                     .Where(g => g.Count() > adjacent[g.Key].Count()).Select(g => g.Key);
@@ -312,11 +314,12 @@ internal sealed class PrintVariables
                 rule.Property == "FontSize" && layout.Numbers is [>= 1 and <= 255, >= 1 and <= 255])) return false;
 
             var inputs = new List<object> { "RowNumber(Nothing)", "(RowNumber(Nothing) = 1)", "(RowNumber(Nothing) = CountRows(\"DataSet1\"))" };
+            inputs.Add(formula.Check.Identifiers.Contains("groupnumber") ? PrintGroupNumbers.At(box) : "0");
             inputs.AddRange(formula.Check.Adjacent.Select(neighbor => AdjacentInput(formula.Scope, box, neighbor).Expression));
             PrintConditionalFormats.Plan.ApplyRecordFormat(box, rule, string.Format(CultureInfo.InvariantCulture, layout.Predicate, inputs.ToArray()));
             if (doc.Descendants(ns + "Textbox").FirstOrDefault(b => (string?)b.Attribute("Name") == (string?)box.Attribute("Name") + "_NoRows") is { } empty)
             {
-                object[] emptyInputs = inputs.Select((_, i) => (object)(i == 0 ? "1" : "True")).ToArray();
+                object[] emptyInputs = inputs.Select((_, i) => (object)(i switch { 0 => "1", 3 => "0", _ => "True" })).ToArray();
                 PrintConditionalFormats.Plan.ApplyRecordFormat(empty, rule, string.Format(CultureInfo.InvariantCulture, layout.Predicate, emptyInputs));
             }
             return true;

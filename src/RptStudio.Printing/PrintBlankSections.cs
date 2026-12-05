@@ -65,7 +65,8 @@ internal static class PrintBlankSections
     }
 
     internal static async Task BindAsync(List<Band> bands, DataTable? root, IReadOnlyDictionary<string, DataTable> children,
-        string mainRdl, IReadOnlyDictionary<string, string> rdls, IDictionary? rootParameters, string directory)
+        string mainRdl, IReadOnlyDictionary<string, string> rdls, IDictionary? rootParameters, string directory,
+        IReadOnlyDictionary<string, PrintGroupSelection.Linked> linkedSelections)
     {
         foreach (var band in bands)
         {
@@ -81,9 +82,10 @@ internal static class PrintBlankSections
                 if (sub == null || !rdls.TryGetValue(stem, out var rdl)) { Array.Fill(hidden, false); break; }
                 var child = XElement.Parse(rdl);
                 var data = child.Element(ns + "DataSets")?.Elements(ns + "DataSet").FirstOrDefault(d => (string?)d.Attribute("Name") == "DataSet1");
-                if (data?.Element(ns + "Filters") == null) { Array.Fill(hidden, false); break; }
+                var selection = linkedSelections.GetValueOrDefault(stem);
+                if (selection == null && data?.Element(ns + "Filters") == null) { Array.Fill(hidden, false); break; }
                 var present = await SubreportPresence.ReadAsync(parent, sub, child, rows, children[stem],
-                    band.Parent == "Report" ? rootParameters : band.Parameters, Path.Combine(directory, "presence"));
+                    band.Parent == "Report" ? rootParameters : band.Parameters, Path.Combine(directory, "presence"), selection);
                 for (int i = 0; i < rows.Rows.Count; i++) hidden[i] &= !present[i];
             }
             var column = rows.Columns.Add(band.Column, typeof(bool));

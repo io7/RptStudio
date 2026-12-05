@@ -50,6 +50,27 @@ public sealed partial class ControlTests
     }
 
     [Fact]
+    public async Task GroupNumberSelectionRestartsForEachLinkedParentAndPlacement()
+    {
+        var report = RptParser.Parse(new MemoryStream(CreateLinkedSubreportSample())).Report!;
+        var placements = report.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>().ToArray();
+        var child = placements[0].Report!;
+        child.Groups.Add(new GroupDefinition { TableName = CustomerTable, FieldName = "CustomerID", SortOrder = GroupSortOrder.Descending });
+        child.GroupSelectionFormula = "GroupNumber = 1";
+        placements[1].Report = child;
+        var data = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "LinkedSubreport.json")))!.AsObject();
+        data["subreports"]!["OrderLines"]!.AsArray().Add(JsonNode.Parse("""{"CustomerID":21,"CustomerName":"BirchFirst","CustomerCity":"ParentB"}"""));
+        var json = JsonSerializer.SerializeToElement(data);
+        var result = await ModelPrinter.RenderAsync(report, PrintData.Read(json, report), new HashSet<string>());
+        var text = PrintedReport.ReadPage(result.Pdf, 1).Text;
+        Assert.Contains("LineTwo", text);
+        Assert.Contains("LineAlt", text);
+        Assert.Contains("BirchFirst", text);
+        Assert.DoesNotContain("LineOne", text);
+        Assert.DoesNotContain("Orphan", text);
+    }
+
+    [Fact]
     public async Task AnUnlinkedChildSelectionNeedsAValueOnlyForThePlacementWithRows()
     {
         var doc = ReportDocument.Open(CreateLinkedSubreportSample());

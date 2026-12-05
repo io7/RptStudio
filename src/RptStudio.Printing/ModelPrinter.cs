@@ -76,6 +76,7 @@ internal static class ModelPrinter
         SubreportCompanions.ApplyBlankSuppression(printModel, subreportRdls);
         var unresolvedBalances = PrintBalances.Apply(printModel, ref mainRdl, subreportRdls);
 
+        var linkedSelections = new Dictionary<string, PrintGroupSelection.Linked>(StringComparer.Ordinal);
         // A subreport's group selection and top/bottom N run over the rows its own record selection keeps.
         if (subreportData.Count > 0)
         {
@@ -94,13 +95,18 @@ internal static class ModelPrinter
                     if (child.Fields.OfType<ParameterField>().All(p => supplied.ContainsKey(p.Name)))
                         staticValues = ParameterCoercion.Coerce(child, supplied).Values;
                 }
-                var filtered = await PrintGroupSelection.FilterAsync(child, subreportRdls[stem], subreportData[stem], staticValues, childValues, reportDate,
-                    scopes?.GetValueOrDefault(child).Layout?.Functions);
+                var functions = scopes?.GetValueOrDefault(child).Layout?.Functions;
+                if (staticValues == null && !string.IsNullOrWhiteSpace(child.GroupSelectionFormula) && child.Fields.OfType<ParameterField>().Any())
+                {
+                    linkedSelections[stem] = new(child, subreportRdls[stem], subreportData[stem], childValues, reportDate, functions);
+                    continue;
+                }
+                var filtered = await PrintGroupSelection.FilterAsync(child, subreportRdls[stem], subreportData[stem], staticValues, childValues, reportDate, functions);
                 subreportData[stem] = await SelectionProbe.RankAsync(child, subreportRdls[stem], filtered, staticValues);
             }
         }
 
-        await PrintBlankSections.BindAsync(blankSections, rootData, subreportData, mainRdl, subreportRdls, parms, tempDir);
+        await PrintBlankSections.BindAsync(blankSections, rootData, subreportData, mainRdl, subreportRdls, parms, tempDir, linkedSelections);
         var printRdl = mainRdl;
         var printSubreports = subreportRdls.Count > 0 ? new Dictionary<string, string>(subreportRdls, StringComparer.Ordinal) : null;
         formats?.RewriteRdl(ref printRdl, printSubreports);
@@ -147,7 +153,11 @@ internal static class ModelPrinter
                     sentinel.SetData(SentinelRow(++instance)).GetAwaiter().GetResult();
                 if (e.Report.Description is string stem && subreportData.TryGetValue(stem, out var table)
                     && e.Report.DataSets?["DataSet1"] is { } dataSet)
+                {
+                    if (linkedSelections.TryGetValue(stem, out var selection))
+                        table = selection.RowsAsync(e.Report).GetAwaiter().GetResult();
                     dataSet.SetData(table).GetAwaiter().GetResult();
+                }
             };
         }
 

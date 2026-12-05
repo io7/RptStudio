@@ -264,6 +264,98 @@ public sealed class SharedVariablePrintTests
         Assert.Contains("Empty record 1", text);
     }
 
+    [Theory]
+    [InlineData("Crystal", "WhilePrintingRecords; NumberVar n; n := n + 1; \"G\" & ToText(GroupNumber,0) & \"R\" & ToText(n,0)")]
+    [InlineData("Basic", "WhilePrintingRecords\nGlobal n As Number\nn = n + 1\nFormula = \"G\" & ToText(GroupNumber,0) & \"R\" & ToText(n,0)")]
+    public async Task GroupNumbersFollowSelectedSortedGroupsAndCountNullAsOneGroup(string syntax, string code)
+    {
+        var source = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var doc = ReportDocument.Open(Change(source, "", "BasicHello", syntax, "String", code));
+        var selection = doc.Layout.Scripts.Single(s => s.Kind == "Record selection");
+        doc = ReportDocument.Open(doc.SetScript(new("", selection.Name, "Crystal", "Boolean", "{customer.name} <> \"Drop\"")
+            { Ordinal = selection.Ordinal, Kind = selection.Kind }));
+        var grouped = doc.InsertGroup(new("", "customer.tier", "Descending"));
+        var rows = JsonNode.Parse("""
+            {"rows":[{"name":"Ash","tier":"Bronze"},{"name":"Drop","tier":"Top"},
+              {"name":"Birch","tier":"Gold"},{"name":"Cedar","tier":"Bronze"},
+              {"name":"Dahlia","tier":"Silver"},{"name":"Elm","tier":null},{"name":"Fir","tier":null}]}
+            """)!.AsObject();
+        var printed = await Print(grouped, rows);
+        Assert.DoesNotContain("Drop", printed);
+        Assert.Equal(new[] { "G1R1", "G2R2", "G3R3", "G3R4", "G4R5", "G4R6" },
+            Regex.Matches(printed, @"G\d+R\d+").Select(m => m.Value));
+    }
+
+    [Theory]
+    [InlineData("GroupNumber Mod 2 = 1")]
+    [InlineData("{@OddGroup}")]
+    [InlineData("GroupNumber Mod 2 = 1 And Count({customer.name}, {customer.tier}) >= 1")]
+    public async Task GroupNumberSelectionUsesTheWholeSortedGroupAfterRecordSelection(string predicate)
+    {
+        var source = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var doc = ReportDocument.Open(ReportDocument.Open(source).InsertGroup(new("", "customer.tier", "Descending")));
+        doc = ReportDocument.Open(doc.SetScript(new("", "OddGroup", "Basic", "Boolean", "Formula = GroupNumber Mod 2 = 1")));
+        foreach (var (kind, sourceText) in new[] { ("Record selection", "{customer.name} <> \"Drop\""), ("Group selection", predicate) })
+        {
+            var slot = doc.Layout.Scripts.Single(s => s.Kind == kind);
+            doc = ReportDocument.Open(doc.SetScript(new("", slot.Name, "Crystal", "Boolean", sourceText) { Ordinal = slot.Ordinal, Kind = kind }));
+        }
+        var rows = JsonNode.Parse("""{"rows":[{"name":"Ash","tier":"Bronze"},{"name":"Drop","tier":"Top"},{"name":"Birch","tier":"Gold"},{"name":"Cedar","tier":"Bronze"},{"name":"Dahlia","tier":"Silver"},{"name":"Elm","tier":null}]}""")!.AsObject();
+        string printed = await Print(doc.SaveDesign(new()), rows);
+        foreach (string kept in new[] { "Ash", "Cedar", "Dahlia" }) Assert.Contains(kept, printed);
+        foreach (string excluded in new[] { "Drop", "Birch", "Elm" }) Assert.DoesNotContain(excluded, printed);
+    }
+
+    [Fact]
+    public async Task NestedGroupNumbersFollowTheContainingHeaderAndCompositeDetailKey()
+    {
+        var source = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var doc = ReportDocument.Open(Change(source, "", "BasicHello", "Crystal", "String", "\"DetailG\" & ToText(GroupNumber,0)"));
+        doc = ReportDocument.Open(doc.InsertGroup(new("", "customer.tier", "Ascending")));
+        doc = ReportDocument.Open(doc.InsertGroup(new("", "customer.account_code", "Ascending")));
+        foreach (var (section, name) in new[] { ("Group header 0", "Outer"), ("Group header 1", "Inner") })
+        {
+            doc = ReportDocument.Open(doc.SetScript(new("", name, "Basic", "String", $"Formula = \"{name}G\" & ToText(GroupNumber,0)")));
+            int index = doc.Layout.Sections.Select(s => s.Name).ToList().IndexOf(section);
+            doc = ReportDocument.Open(doc.InsertControl(new("", index, "Field", name + "Number", new(2800, 0, 2000, 240))
+                { BindingKind = "Formula", Binding = "@" + name }));
+        }
+        var rows = JsonNode.Parse("""{"rows":[{"name":"Ash","tier":"A","account_code":"Y"},{"name":"Beech","tier":"B","account_code":"X"},{"name":"Cedar","tier":"A","account_code":"X"},{"name":"Dogwood","tier":"A","account_code":"Y"}]}""")!.AsObject();
+        var printed = await Print(doc.SaveDesign(new()), rows);
+        Assert.Equal(new[] { "DetailG1", "DetailG2", "DetailG2", "DetailG3" }, Regex.Matches(printed, @"DetailG\d+").Select(m => m.Value));
+        Assert.Equal(new[] { "OuterG1", "OuterG2" }, Regex.Matches(printed, @"OuterG\d+").Select(m => m.Value));
+        Assert.Equal(new[] { "InnerG1", "InnerG2", "InnerG3" }, Regex.Matches(printed, @"InnerG\d+").Select(m => m.Value));
+    }
+
+    [Fact]
+    public async Task GrowingGroupNumberConditionsUseTheSelectedGroupBeforePagination()
+    {
+        var source = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var doc = ReportDocument.Open(ReportDocument.Open(source).InsertGroup(new("", "customer.tier", "Descending")));
+        var field = doc.Layout.Sections.Single(s => s.Name == "Details").Objects.Single(o => o.Name == "DetName");
+        var report = doc.SetObjectFormat(new(new("", field.FormatIndex!.Value),
+            [new("CanGrow","true"), new("Suppress", Formula:"GroupNumber = 2 Or (GroupNumber = 3 And NextIsNull({customer.name}))")]));
+        var rows = JsonNode.Parse("""{"rows":[{"name":"Alder","tier":"A"},{"name":"Birch","tier":"B"},{"name":"Cedar","tier":"C"}]}""")!.AsObject();
+        var printed = await Print(report, rows);
+        Assert.Contains("Cedar", printed);
+        Assert.DoesNotContain("Birch", printed);
+        Assert.DoesNotContain("Alder", printed);
+    }
+
+    [Fact]
+    public async Task GroupNumberWithoutAPrintedGroupIsZeroAndRowPreviewNeedsGroupOrder()
+    {
+        var source = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        const string code = "\"Group\" & ToText(GroupNumber,0)";
+        var bytes = Change(source, "", "BasicHello", "Crystal", "String", code);
+        var report = ReportDocument.Open(bytes);
+        Assert.Contains(report.PreviewRow("", """{"customer.name":"Alder"}""").Diagnostics,
+            warning => warning.Contains("group order", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains("Group0", await Print(bytes, JsonNode.Parse("""{"rows":[{"name":"Alder"}]}""")!.AsObject()));
+        var grouped = report.InsertGroup(new("", "customer.tier", "Ascending"));
+        Assert.Contains("Group0", await Print(grouped, JsonNode.Parse("""{"rows":[]}""")!.AsObject()));
+    }
+
     [Fact]
     public async Task RepeatedRecordNumbersAlsoPrintWhenSelectionDropsEveryRow()
     {
