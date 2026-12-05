@@ -31,6 +31,9 @@ internal sealed class NativeDatabaseFields
     private int countOffset, appendOffset;
     public string[] Sources => fields.Values.Select(f => f.Source).Order(StringComparer.OrdinalIgnoreCase).ToArray();
 
+    internal Field? FindForFormula(string source, bool allowPicture) =>
+        fields.GetValueOrDefault(source) ?? (allowPicture ? pictures.GetValueOrDefault(source) : null);
+
     public Field Resolve(string? source) => source != null && fields.TryGetValue(source, out var field)
         ? field : throw new ArgumentException("Choose a scalar database field from the current report.");
 
