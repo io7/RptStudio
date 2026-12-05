@@ -294,20 +294,26 @@ internal static class NativeConditions
         return result;
     }
 
-    /// <summary>Editable section-level suppression and background color rules keyed by section file index.</summary>
-    internal static Dictionary<int, List<NativeFormatRule>> ReadSectionFormatRules(List<TslvRecord> records,
+    internal static Dictionary<int, TslvRecord> SectionFormats(List<TslvRecord> records)
+    {
+        var formats = new Dictionary<int, TslvRecord>();
+        int index = -1;
+        bool inside = false;
+        foreach (var record in records)
+        {
+            if (TslvRecord.IsSectionStart(record.Tag)) { index++; inside = true; }
+            else if (TslvRecord.IsSectionEnd(record.Tag)) inside = false;
+            else if (inside && record.Tag == SectionProperties) { formats[index] = record; inside = false; }
+        }
+        return formats;
+    }
+
+    internal static Dictionary<int, List<NativeFormatRule>> ReadSectionFormatRules(Dictionary<int, TslvRecord> formats,
         string scope, IReadOnlyList<NativeFormula?> formulas, Dictionary<int, int> uses)
     {
         var result = new Dictionary<int, List<NativeFormatRule>>();
-        int sectionIndex = -1;
-        bool inSection = false;
-        bool seenProps = false;
-        foreach (var record in records)
+        foreach (var (sectionIndex, record) in formats)
         {
-            if (TslvRecord.IsSectionStart(record.Tag)) { sectionIndex++; inSection = true; seenProps = false; continue; }
-            if (TslvRecord.IsSectionEnd(record.Tag)) { inSection = false; continue; }
-            if (!inSection || seenProps || record.Tag != SectionProperties) continue;
-            seenProps = true;
             var rules = new List<NativeFormatRule>();
             string sectionId = "s" + scope + ":" + sectionIndex.ToString(System.Globalization.CultureInfo.InvariantCulture);
             foreach (var (entry, name, ordinal) in Hooks(record, SectionPropertiesInner))
