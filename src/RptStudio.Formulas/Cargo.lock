@@ -40,7 +40,6 @@ source = "git+https://github.com/MrSrsen/rpt-rs?rev=3f5beb51dd34d36c4a4326280d25
 [[package]]
 name = "rpt-formula"
 version = "0.4.0"
-source = "git+https://github.com/MrSrsen/rpt-rs?rev=3f5beb51dd34d36c4a4326280d25f473b44889d1#3f5beb51dd34d36c4a4326280d25f473b44889d1"
 dependencies = [
  "rpt-format-value",
 ]
