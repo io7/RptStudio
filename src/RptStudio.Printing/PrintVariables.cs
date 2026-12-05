@@ -377,9 +377,10 @@ internal sealed class PrintVariables
         }
         bool ApplyGrowingFormat(Formula formula, XElement box)
         {
-            if (box.Name != ns + "Textbox" || box.Element(ns + "CanGrow")?.Value != "true" ||
-                formula.Condition is not { } rule || formula.Check is not { Error: null, RecordLayout: { } layout }) return false;
-            if (!(rule.Property == "Suppress" && layout.Numbers == null ||
+            if (box.Name != ns + "Textbox" || formula.Condition is not { } rule ||
+                formula.Check is not { Error: null, RecordLayout: { } layout }) return false;
+            if (box.Element(ns + "CanGrow")?.Value != "true") return rule.Property == "KeepTogether";
+            if (!(rule.Property is "Suppress" or "CanGrow" or "KeepTogether" && layout.Numbers == null ||
                 rule.Property == "FontSize" && layout.Numbers is [>= 1 and <= 255, >= 1 and <= 255])) return false;
 
             var inputs = new List<object> { "RowNumber(Nothing)", "(RowNumber(Nothing) = 1)", "(RowNumber(Nothing) = CountRows(\"DataSet1\"))" };

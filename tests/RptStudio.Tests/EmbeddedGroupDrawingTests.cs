@@ -128,11 +128,11 @@ public sealed class EmbeddedGroupDrawingTests
         var page = Assert.Single(pdf.GetPages());
         AssertNoAnnotations(pdf);
 
-        // Compare glyphs against the same edited model with child shapes removed.
-        var plainModel = ReadModel(edited);
-        foreach (var sub in plainModel.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>())
-            sub.Report!.Sections.Single(s => s.Type == SectionType.GroupHeader).Objects.RemoveAll(o => o is ShapeObject);
-        using var baseline = PdfDocument.Open((await ModelPrinter.RenderAsync(plainModel, PrintData.Read(dataDoc.RootElement, plainModel), new HashSet<string>())).Pdf);
+        // Use the same print pipeline on both designs, including the child report's Basic formulas.
+        var withoutGuide = ReportDocument.Open(reopened.DeleteControl(savedGuide.Id));
+        var remainingFrame = withoutGuide.Layout.Subreports.Single().Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "GroupFrame");
+        var withoutShapes = withoutGuide.DeleteControl(remainingFrame.Id);
+        using var baseline = PdfDocument.Open((await PrintedReport.RenderAsync(withoutShapes, dataDoc.RootElement)).Pdf);
         AssertIdenticalGlyphs(baseline, pdf);
 
         // Two parent rows match batch A (2 placements x 2 groups = 8 extended guides).

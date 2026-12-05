@@ -215,6 +215,9 @@ async function testObjectLinks({openFile, closeFile, saveFile}, workspace) {
   await open();
   await format().getByLabel('Tool tip text',{exact:true}).fill('Customer information');
   await setRule('Tool tip text', 'Crystal', '"Customer " & CurrentFieldValue');
+  await format().getByLabel('Can grow',{exact:true}).uncheck();
+  await setRule('Can grow', 'Basic', 'Formula = {customer.tier} = "A"');
+  await setRule('Keep object together', 'Crystal', 'OnFirstRecord');
   await format().getByRole('tab',{name:'Hyperlink',exact:true}).click();
   assert.equal(await format().getByLabel('Link target',{exact:true}).isDisabled(), true);
   await format().getByLabel('Link type',{exact:true}).selectOption('0');
@@ -228,6 +231,13 @@ async function testObjectLinks({openFile, closeFile, saveFile}, workspace) {
   await open();
   assert.equal(await format().getByLabel('Tool tip text',{exact:true}).inputValue(), 'Customer information');
   await format().getByRole('button',{name:'Edit Tool tip text formula',exact:true}).waitFor();
+  assert.equal(await format().getByLabel('Can grow',{exact:true}).isChecked(), false);
+  await format().getByRole('button',{name:'Edit Can grow formula',exact:true}).click();
+  const grow = view.getByRole('dialog',{name:'Can grow formula',exact:true});
+  assert.equal(await grow.getByLabel('Syntax',{exact:true}).inputValue(), 'Basic');
+  assert.equal(await grow.getByRole('textbox',{name:'Can grow formula',exact:true}).inputValue(), 'Formula = {customer.tier} = "A"');
+  await grow.getByRole('button',{name:'Cancel',exact:true}).click();
+  await format().getByRole('button',{name:'Edit Keep object together formula',exact:true}).waitFor();
   await format().getByRole('tab',{name:'Hyperlink',exact:true}).click();
   assert.equal(await format().getByLabel('Link target',{exact:true}).inputValue(), 'https://example.invalid/all');
   await format().getByRole('button',{name:'Edit Link target formula',exact:true}).waitFor();

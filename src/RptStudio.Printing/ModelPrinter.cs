@@ -24,8 +24,9 @@ internal static class ModelPrinter
         try
         {
             using var fontSizes = formats == null ? null : new PrintFontSize(report.PrinterName != null);
+            using var flow = new PrintObjectFlow();
             var date = reportDate ?? DateOnly.FromDateTime(DateTime.Today);
-            var (loaded, drawings, variables, drilldowns) = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames, formats, date, layout, reading);
+            var (loaded, drawings, variables, drilldowns) = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames, formats, date, layout, reading, flow);
             using var result = loaded;
             using var lineLimits = formats?.HasLineLimits == true ? new PrintLineLimits(result) : null;
             using var output = new MemoryStreamGen();
@@ -74,7 +75,7 @@ internal static class ModelPrinter
     }
 
     private static async Task<(Report, GroupDrawingPrint?, PrintVariables?, PrintDrilldowns?)> LoadAsync(ReportDefinition report, RuntimeOverrides overrides, string tempDir,
-        List<string> warnings, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats, DateOnly reportDate, ReportLayout? layout, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading)
+        List<string> warnings, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats, DateOnly reportDate, ReportLayout? layout, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading, PrintObjectFlow flow)
     {
         warnings.AddRange(RenderPrep.ApplyBakeTimeOverrides(report, overrides));
         // Interval predicates already have typed bounds. The upstream coercer handles scalars.
@@ -162,47 +163,59 @@ internal static class ModelPrinter
                 if (!warnings.Contains(warning)) warnings.Add(warning);
             }
 
-        foreach (var (name, rdl) in printSubreports ?? subreportRdls)
-            File.WriteAllText(Path.Combine(tempDir, name + ".rdl"), rdl);
-
-        var rdlp = new RDLParser(printRdl) { Folder = tempDir, SkipDatabaseSchemaValidation = true };
-        var engineReport = await rdlp.Parse();
-
+        DataTable? rows = null;
         if (rootData != null)
         {
             var sections = layout == null ? null : formats?.GroupSections.GetValueOrDefault(layout);
-            var rows = await PrintGroupSelection.PrepareRowsAsync(report, mainRdl, rootData, parms, overrides.Parameters, reportDate, layout, sections);
-            await engineReport.DataSets["DataSet1"].SetData(rows);
+            rows = await PrintGroupSelection.PrepareRowsAsync(report, mainRdl, rootData, parms, overrides.Parameters, reportDate, layout, sections);
         }
 
-        // A subreport's data. The engine raises SubreportDataRetrieval as each subreport is
-        // about to fetch its data, with the report switched to that subreport's definition, so
-        // a table set on its dataset then is what it renders from; its Description is the
-        // companion's stem, written for this. Each companion also carries a dataset no data
-        // region reads, given one row here, because the engine draws a subreport's body only
-        // when some dataset of it has a row: Crystal prints a subreport's headers and footers
-        // however few rows it has (#38). With a handler attached the engine stops caching a
-        // subreport's data between its instances, since the handler might change it.
-        if (subreportRdls.Count > 0)
+        var initial = await Load(true);
+        if (!flow.NeedsMeasurement) return (initial, drawings, variables, drilldowns);
+        using (initial)
+        using (var metrics = new PrintLineLimits(initial))
+        using (var pages = await initial.BuildPages())
+            flow.Measure(pages, metrics);
+        return (await Load(false), drawings, variables, drilldowns);
+
+        async Task<Report> Load(bool measure)
         {
-            // The sentinel value identifies this child even when consecutive parent rows have the same link.
-            int instance = 0;
-            engineReport.SubreportDataRetrieval += (_, e) =>
-            {
-                if (e.Report.DataSets?[RdlConverter.RowSentinelDataSetName] is { } sentinel)
-                    sentinel.SetData(SentinelRow(++instance)).GetAwaiter().GetResult();
-                if (e.Report.Description is string stem && subreportData.TryGetValue(stem, out var table)
-                    && e.Report.DataSets?["DataSet1"] is { } dataSet)
-                {
-                    if (linkedSelections.TryGetValue(stem, out var selection))
-                        table = selection.RowsAsync(e.Report, instance).GetAwaiter().GetResult();
-                    dataSet.SetData(table).GetAwaiter().GetResult();
-                }
-            };
-        }
+            foreach (var (name, rdl) in printSubreports ?? subreportRdls)
+                File.WriteAllText(Path.Combine(tempDir, name + ".rdl"), flow.Rewrite(name, rdl, measure));
 
-        await engineReport.RunGetData(parms ?? new System.Collections.Hashtable());
-        return (engineReport, drawings, variables, drilldowns);
+            var parser = new RDLParser(flow.Rewrite("Report", printRdl, measure)) { Folder = tempDir, SkipDatabaseSchemaValidation = true };
+            var engineReport = await parser.Parse();
+            if (rows != null) await engineReport.DataSets["DataSet1"].SetData(rows);
+
+            // A subreport's data. The engine raises SubreportDataRetrieval as each subreport is
+            // about to fetch its data, with the report switched to that subreport's definition, so
+            // a table set on its dataset then is what it renders from; its Description is the
+            // companion's stem, written for this. Each companion also carries a dataset no data
+            // region reads, given one row here, because the engine draws a subreport's body only
+            // when some dataset of it has a row: Crystal prints a subreport's headers and footers
+            // however few rows it has (#38). With a handler attached the engine stops caching a
+            // subreport's data between its instances, since the handler might change it.
+            if (subreportRdls.Count > 0)
+            {
+                // The sentinel value identifies this child even when consecutive parent rows have the same link.
+                int instance = 0;
+                engineReport.SubreportDataRetrieval += (_, e) =>
+                {
+                    if (e.Report.DataSets?[RdlConverter.RowSentinelDataSetName] is { } sentinel)
+                        sentinel.SetData(SentinelRow(++instance)).GetAwaiter().GetResult();
+                    if (e.Report.Description is string stem && subreportData.TryGetValue(stem, out var table)
+                        && e.Report.DataSets?["DataSet1"] is { } dataSet)
+                    {
+                        if (linkedSelections.TryGetValue(stem, out var selection))
+                            table = selection.RowsAsync(e.Report, instance).GetAwaiter().GetResult();
+                        dataSet.SetData(table).GetAwaiter().GetResult();
+                    }
+                };
+            }
+
+            await engineReport.RunGetData(parms ?? new System.Collections.Hashtable());
+            return engineReport;
+        }
     }
 
     // The one row a subreport's sentinel dataset gets (see RdlConverter.RowSentinel).
