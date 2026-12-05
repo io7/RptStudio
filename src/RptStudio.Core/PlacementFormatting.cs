@@ -107,7 +107,8 @@ public sealed partial class ReportDocument
         var section = layout.Sections.First(s => s.Objects.Contains(obj));
         var sizing = NativePictureFormat.Read(part, control);
         var supported = Describe(layout, section, obj, sizing).ToDictionary(p => p.Key);
-        string? objectName = null;
+        string? objectName = null, subreportName = null;
+        bool? onDemand = null, suppressBlank = null;
         int? scaleWidth = null, scaleHeight = null;
         var changes = new DesignChanges();
         var bounds = obj.Bounds;
@@ -127,6 +128,9 @@ public sealed partial class ReportDocument
             switch (edit.Key)
             {
                 case "ObjectName": objectName = value; break;
+                case "ReportName": subreportName = value; break;
+                case "OnDemand": onDemand = value == "true"; break;
+                case "SuppressBlankSubreport": suppressBlank = value == "true"; break;
                 case "Left": bounds = bounds with {Left = Integer()}; break;
                 case "Top": bounds = bounds with {Top = Integer()}; break;
                 case "Width": bounds = bounds with {Width = Integer()}; break;
@@ -163,6 +167,23 @@ public sealed partial class ReportDocument
             var selected = after.Controls[target.Index];
             var format = NativePictureFormat.Read(after, selected)!;
             edited = Open(edited.WriteContents(after, format.WithScale(after, selected, scaleWidth, scaleHeight)));
+        }
+        if (onDemand.HasValue && onDemand != obj.SubreportFormat?.OnDemand ||
+            suppressBlank.HasValue && suppressBlank != obj.SubreportFormat?.SuppressBlank)
+        {
+            var (after, _) = edited.WritableScope(target.Scope);
+            var format = NativeSubreportFormat.Read(after, after.Controls[target.Index])
+                ?? throw new ArgumentException("The subreport placement settings are unavailable.");
+            edited = Open(edited.WriteContents(after, format.Write(after, onDemand, suppressBlank)));
+        }
+        if (subreportName != null && subreportName != obj.StoredSubreportName)
+        {
+            NativeSubreport.ValidateName(subreportName);
+            if (layout.Sections.SelectMany(s => s.Objects).Any(p => p.Kind == "Subreport" && p.SubreportId != obj.SubreportId &&
+                NativeSubreport.HasName(p, subreportName)))
+                throw new ArgumentException("Choose a unique subreport name in this report.");
+            var (child, _) = edited.WritableScope(obj.SubreportId!);
+            edited = Open(edited.WriteContents(child, NativeSubreport.Rename(child, subreportName)));
         }
         if (picture != null) edited = Open(edited.SetDatabasePictureField(picture));
         if (objectName == null || objectName == obj.Name) return edited;

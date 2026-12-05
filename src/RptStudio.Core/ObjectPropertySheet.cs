@@ -5,7 +5,7 @@ namespace RptStudio.Core;
 internal static class ObjectPropertySheet
 {
     internal static readonly HashSet<string> EditableKeys =
-        ["ObjectName", "Left", "Top", "Width", "Height", "ScaleWidth", "ScaleHeight", "Caption", "SourceField", "StrokePattern", "StrokeWidth", "ShowGrid", "RowTotals", "ColumnTotals"];
+        ["ObjectName", "Left", "Top", "Width", "Height", "ScaleWidth", "ScaleHeight", "Caption", "SourceField", "ReportName", "OnDemand", "SuppressBlankSubreport", "StrokePattern", "StrokeWidth", "ShowGrid", "RowTotals", "ColumnTotals"];
 
     internal static FormatProperty Row(string key, string tab, string label, string value, string input = "readonly", IReadOnlyList<FormatChoice>? choices = null) =>
         new(key, tab, label, value, input, choices, null, null, null);
@@ -88,7 +88,15 @@ internal static class ObjectPropertySheet
         }
         if (obj.Kind == "Subreport")
         {
-            Add("ReportName", tab, "Report name", string.IsNullOrEmpty(obj.StoredSubreportName) ? "Not stored" : obj.StoredSubreportName);
+            string name = obj.StoredSubreportName ?? "";
+            Add("ReportName", tab, "Subreport name", name.Length > 0 || obj.CanRenameSubreport ? name : "Not stored",
+                obj.CanRenameSubreport ? "text" : "readonly");
+            if (obj.SubreportFormat is { } sub)
+            {
+                Add("OnDemand", tab, "On-demand subreport", sub.OnDemand ? "true" : "false", "boolean");
+                if (sub.SuppressBlank is bool blank)
+                    Add("SuppressBlankSubreport", tab, "Suppress blank subreport", blank ? "true" : "false", "boolean");
+            }
             if (obj.SubreportLinks is { Count: > 0 } links)
                 Add("Links", tab, "Linked fields", string.Join("\n", links.Select(l => l.Source + " → " + l.Parameter)));
         }

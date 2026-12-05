@@ -38,7 +38,7 @@ public sealed class ObjectNameTests
         Assert.Equal(obj.Bounds, placed.Bounds);
         Assert.Equal(obj.Binding, placed.Binding);
         if (obj.Kind == "Subreport")
-            Assert.Equal("Not stored", after.InspectFormat(target).Properties.Single(p => p.Key == "ReportName").Value);
+            Assert.Equal("", after.InspectFormat(target).Properties.Single(p => p.Key == "ReportName").Value);
         Assert.Equal("Résumé de ventes", after.InspectFormat(target).Name);
         Assert.Equal(renamed, after.SetObjectFormat(new(target, [new("ObjectName", placed.Name)])));
         Assert.Equal(StreamBytes(file, "Subdocument 7"), StreamBytes(renamed, "Subdocument 7"));

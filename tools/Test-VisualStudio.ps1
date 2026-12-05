@@ -289,6 +289,7 @@ EndGlobal
     . "$PSScriptRoot/Test-ImportSubreport.ps1"
     Test-ImportSubreport "$root/src/RptStudio.Core/BlankReport.rpt" "$root/samples/ReportCustomer.rpt"
     . "$PSScriptRoot/Test-Canvas.ps1"
+    Test-SubreportFormat (Join-Path $temp 'Embedded customers.rpt') 'Subreport1' 'Customer list.rpt'
     . "$PSScriptRoot/Test-PropertyBrowser.ps1"
     Test-PropertyBrowser "$root/tests/fixtures/ComponentGallery.rpt"
     Assert-PersistedHeading $report 'Customers List'

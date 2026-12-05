@@ -33,6 +33,8 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     public int? DatabasePictureIndex { get; init; }
     public string? SubreportId { get; init; }
     internal string? StoredSubreportName { get; init; }
+    internal bool CanRenameSubreport { get; init; }
+    internal NativeSubreportFormat? SubreportFormat { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<SubreportFieldLink>? SubreportLinks { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -237,7 +239,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             if (obj is SubreportObject sub)
             {
                 string reportName = sub.ReportName.Length > 0 ? sub.ReportName : sub.SubreportName;
-                display = display with { Text = reportName, StoredSubreportName = sub.ReportName, Detail = string.Join("\n", sub.Links.Select(p => p.Value + " → " + p.Key)) };
+                display = display with { Text = reportName, StoredSubreportName = sub.ReportName,
+                    SubreportFormat = control == null ? null : NativeSubreportFormat.Read(part, control), Detail = string.Join("\n", sub.Links.Select(p => p.Value + " → " + p.Key)) };
                 if (sub.Report is not null && part.Children.TryGetValue(sub.SubdocumentIndex, out var child))
                 {
                     if (!children.ContainsKey(sub.SubdocumentIndex))
@@ -248,7 +251,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                         linkTypes.UnionWith(links.Existing.Select(link => link.Type));
                         linkParameterTypes.UnionWith(links.Available.Select(parameter => parameter.Type));
                     }
-                    display = display with { SubreportId = child.Scope, LinkTable = links,
+                    display = display with { SubreportId = child.Scope, CanRenameSubreport = NativeSubreport.DocumentName(child) != null, LinkTable = links,
                         SubreportLinks = links?.Existing.Count > 0 ? links.Existing : null,
                         SubreportLinkParameters = links?.Available.Count > 0 ? links.Available : null };
                 }
