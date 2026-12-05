@@ -1,0 +1,76 @@
+using System.Text.Json;
+using Majorsilence.Crystal.Model.Fields;
+using Majorsilence.Crystal.Model.Objects;
+using Majorsilence.Crystal.Parser;
+using OpenMcdf;
+using RptStudio.Core;
+
+namespace RptStudio.Printing;
+
+public static class SubreportPreview
+{
+    public static async Task<PrintedReport> RenderAsync(byte[] template, JsonElement data, IReadOnlyList<SubreportTarget> path, bool savedSelection = false)
+    {
+        if (path is not { Count: >= 1 and <= 16 }) throw new ArgumentException("Choose a subreport in the printed preview.");
+        foreach (var target in path)
+        {
+            if (target is null || target.Section < 0 || target.Placement < 0)
+                throw new ArgumentException("Choose a subreport in the printed preview.");
+            using var file = new MemoryStream(template, writable: false);
+            var parsed = RptParser.Parse(file);
+            var sub = parsed.Report?.Sections.ElementAtOrDefault(target.Section)?.Objects.OfType<SubreportObject>().ElementAtOrDefault(target.Placement);
+            if (sub is not { OnDemand: true, Report: not null } || target.Parameters == null)
+                throw new ArgumentException("The selected on-demand subreport is unavailable. Refresh the main report.");
+            data = ChildData(sub, data, target);
+            file.Position = 0;
+            using var source = RootStorage.Open(file, StorageModeFlags.LeaveOpen);
+            using var output = new MemoryStream();
+            using (var root = RootStorage.Create(output, OpenMcdf.Version.V3, StorageModeFlags.LeaveOpen))
+                NativeSubreport.CopyStorage(source.OpenStorage(FormattableString.Invariant($"Subdocument {sub.SubdocumentIndex}")), root);
+            template = output.ToArray();
+        }
+        return await PrintedReport.RenderAsync(template, data, applySavedSelection: savedSelection);
+    }
+
+    private static JsonElement ChildData(SubreportObject sub, JsonElement input, SubreportTarget target)
+    {
+        string scope = PrintData.ChildScope("", sub);
+        var result = new Dictionary<string, object?>();
+        var parameters = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+        var declared = sub.Report!.Fields.OfType<ParameterField>().Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, value) in target.Parameters)
+        {
+            if (!declared.Contains(key)) throw new ArgumentException($"Unknown subreport parameter '{key}'.");
+            parameters.Add(key, value);
+        }
+        if (input.ValueKind == JsonValueKind.Object)
+        {
+            if (input.TryGetProperty("reportDate", out var date)) result["reportDate"] = date;
+            Select("subreports", isData: true);
+            Select("subreportParameters", isData: false);
+        }
+        if (!result.ContainsKey("tables") && !result.ContainsKey("rows")) result["rows"] = Array.Empty<object>();
+        if (parameters.Count > 0) result["parameters"] = parameters;
+        return JsonSerializer.SerializeToElement(result);
+
+        void Select(string category, bool isData)
+        {
+            if (!input.TryGetProperty(category, out var entries)) return;
+            var nested = new Dictionary<string, JsonElement>();
+            foreach (var entry in entries.EnumerateObject())
+            {
+                if (PrintData.Matches(sub, scope, entry.Name))
+                {
+                    if (isData && entry.Value.ValueKind == JsonValueKind.Array) result["rows"] = entry.Value;
+                    else if (isData) result["tables"] = entry.Value.GetProperty("tables");
+                    else foreach (var p in entry.Value.EnumerateObject()) parameters.Add(p.Name, p.Value);
+                }
+                if (entry.Name.StartsWith(scope + "/", StringComparison.Ordinal))
+                    nested.Add(entry.Name[scope.Length..], entry.Value);
+                else if (!PrintData.IsScope(entry.Name) && PrintData.ScopedSubreports(sub.Report!).Any(c => c.Placement.IsNamed(entry.Name)))
+                    nested.Add(entry.Name, entry.Value);
+            }
+            if (nested.Count > 0) result[category] = nested;
+        }
+    }
+}

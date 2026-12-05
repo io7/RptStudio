@@ -88,19 +88,41 @@ function Test-LinkedSubreport([string]$template, [string]$dataFile, [switch]$Col
     $byCity = $model.Sections.Objects | Where-Object Name -ceq 'ByCity'
     $name = 'CReport_Models_Customer.CustomerName'
     $city = 'CReport_Models_Customer.CustomerCity'
-    function Assert-LinkSource($placement, $expected) {
+    function Open-LinkDialog($placement) {
         Select-ReportObject $placement
-        Wait-For {
-            $selectedSource = (Editor-Control 'RptStudioLinkSource').GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
-            $actual = @($selectedSource | ForEach-Object { $_.Current.Name }) -join ', '
-            $enabled = (Editor-Control 'RptStudioApplyLink').Current.IsEnabled
-            if ($actual -cne $expected -or $enabled) { throw "Selected '$actual', Apply enabled: $enabled." }
-            return $true
-        } "$expected on $($placement.Name)" | Out-Null
+        Invoke-EditorButton 'RptStudioOpenSubreportLinks'
+        $null = FormatControl 'RptStudioSubreportLinks'
+    }
+    function Close-LinkDialog([string]$id) {
+        InvokeFormat $id
+        Wait-For { !(FindFormatControl 'RptStudioSubreportLinks') } 'closed Subreport Links' | Out-Null
+    }
+    function Choose-LinkField([string]$source) {
+        $list = FormatControl 'RptStudioLinkSource'
+        $query = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$source)
+        $item = Wait-For { $list.FindFirst([Windows.Automation.TreeScope]::Children,$query) } "parent field $source"
+        $item.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        InvokeFormat 'RptStudioApplyLink'
+    }
+    function Assert-LinkSource($placement, $expected) {
+        Open-LinkDialog $placement
+        $list = FormatControl 'RptStudioLinkSource'
+        $selection = $list.GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+        $actual = @($selection | ForEach-Object { $_.Current.Name }) -join ', '
+        if ($actual -cne $expected -or (FormatControl 'RptStudioApplyLink').Current.IsEnabled) { throw "Unexpected link '$actual' on $($placement.Name)" }
+        Close-LinkDialog 'RptStudioLinksCancel'
+    }
+    function Set-LinkField($placement, [string]$source) {
+        Open-LinkDialog $placement
+        Choose-LinkField $source
+        Close-LinkDialog 'RptStudioLinksOK'
     }
     Assert-LinkSource $byName $name
-    Select-GroupChoice 'RptStudioLinkSource' $city
-    Invoke-EditorButton 'RptStudioApplyLink'
+    Open-LinkDialog $byName
+    Choose-LinkField $city
+    Close-LinkDialog 'RptStudioLinksCancel'
+    Assert-LinkSource $byName $name
+    Set-LinkField $byName $city
     Wait-For { !$ide.ActiveDocument.Saved } 'changed native link' | Out-Null
     Assert-LinkSource $byName $city
     (Editor-Control 'RptStudioToolSelect').SetFocus()
@@ -139,16 +161,14 @@ function Test-LinkedSubreport([string]$template, [string]$dataFile, [switch]$Col
         return $page
     }
     function Assert-Unlinked {
-        Select-ReportObject $byName
-        Wait-For {
-            $source = (Editor-Control 'RptStudioLinkSource').GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
-            $apply = Editor-Control 'RptStudioApplyLink'
-            $action = $apply.Current.Name.Replace('_', '')
-            if ($source.Count -ne 0 -or $action -cne 'Add link' -or $apply.Current.IsEnabled) {
-                throw "Action '$action', enabled: $($apply.Current.IsEnabled), selected sources: $($source.Count)."
-            }
-            return $true
-        } 'unlinked child parameter on ByName' | Out-Null
+        Open-LinkDialog $byName
+        $list = FormatControl 'RptStudioLinkSource'
+        $source = $list.GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+        $apply = FormatControl 'RptStudioApplyLink'
+        if ($source.Count -ne 0 -or $apply.Current.Name -cne 'Add link' -or $apply.Current.IsEnabled -or (FormatControl 'RptStudioRemoveLink').Current.IsEnabled) {
+            throw 'Expected one unlinked child parameter with no source selected.'
+        }
+        Close-LinkDialog 'RptStudioLinksCancel'
     }
     Open-LinkPreview
     $changedPage = Print-LinkRows $inputJson '1,1,0,0' 'Rebound placement.pdf'
@@ -156,7 +176,9 @@ function Test-LinkedSubreport([string]$template, [string]$dataFile, [switch]$Col
         throw "Unexpected rows after changing the subreport link: $changedPage"
     }
     Assert-LinkSource $byName $city
-    Invoke-EditorButton 'RptStudioRemoveLink'
+    Open-LinkDialog $byName
+    InvokeFormat 'RptStudioRemoveLink'
+    Close-LinkDialog 'RptStudioLinksOK'
     Assert-Unlinked
     (Editor-Control 'RptStudioToolSelect').SetFocus()
     Wait-For { $ide.Commands.Item('Edit.Undo').IsAvailable } 'remove link undo' | Out-Null
@@ -179,8 +201,7 @@ function Test-LinkedSubreport([string]$template, [string]$dataFile, [switch]$Col
     $explicit | Add-Member -NotePropertyName 'subreportParameters' -NotePropertyValue @{ ByName = @{ 'Child key' = 'ParentA' } }
     Print-LinkRows ($explicit | ConvertTo-Json -Depth 10) '2,1,2,0' 'Explicit child parameter.pdf' | Out-Null
     Assert-Unlinked
-    Select-GroupChoice 'RptStudioLinkSource' $name
-    Invoke-EditorButton 'RptStudioApplyLink'
+    Set-LinkField $byName $name
     Assert-LinkSource $byName $name
     $ide.ExecuteCommand('File.SaveSelectedItems')
     Wait-For { $ide.ActiveDocument.Saved } 'saved added link' | Out-Null
@@ -210,8 +231,7 @@ function Test-LinkedSubreport([string]$template, [string]$dataFile, [switch]$Col
         @{ Source = '?Report key'; Counts = '2,1,2,0'; Pdf = 'Parameter link.pdf' }
     )) {
         Assert-LinkSource $byName $previous
-        Select-GroupChoice 'RptStudioLinkSource' $case.Source
-        Invoke-EditorButton 'RptStudioApplyLink'
+        Set-LinkField $byName $case.Source
         Assert-LinkSource $byName $case.Source
         (Editor-Control 'RptStudioToolSelect').SetFocus()
         Wait-For { $ide.Commands.Item('Edit.Undo').IsAvailable } 'source change undo' | Out-Null
@@ -238,4 +258,74 @@ function Test-LinkedSubreport([string]$template, [string]$dataFile, [switch]$Col
     }
     Close-Report $changedFile
     Write-Host 'Installed Visual Studio saved, undid and reopened native formula and parameter subreport links and verified both exported PDFs.'
+
+    $changedFile = Join-Path $temp 'Child selection fields.rpt'
+    Copy-Item -LiteralPath $template -Destination $changedFile
+    Open-Report $changedFile -Designer
+    $inputModel = Read-Report $changedFile
+    $byName = $inputModel.Sections.Objects | Where-Object Name -ceq 'ByName'
+    $byCity = $inputModel.Sections.Objects | Where-Object Name -ceq 'ByCity'
+    $country = 'CReport_Models_Customer.CustomerCountry'
+    function Toggle-ChildSelection {
+        (FormatControl 'RptStudioLinkFilter').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
+    }
+    function Choose-ChildSelection([string]$source) {
+        $control = FormatControl 'RptStudioLinkSelectionField'
+        $drop = $control.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
+        $drop.Expand()
+        $query = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $source)
+        $entry = Wait-For { $control.FindFirst([Windows.Automation.TreeScope]::Descendants, $query) } "child field $source"
+        $entry.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        if ($drop.Current.ExpandCollapseState -eq [Windows.Automation.ExpandCollapseState]::Expanded) { $drop.Collapse() }
+    }
+    function Assert-ChildSelection($placement, [string]$source) {
+        Open-LinkDialog $placement
+        $enabled = (FormatControl 'RptStudioLinkFilter').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Current.ToggleState
+        if (($enabled -eq [Windows.Automation.ToggleState]::On) -ne [bool]$source) { throw 'Unexpected child selection state.' }
+        if ($source) {
+            $list = (FormatControl 'RptStudioLinkSelectionField').GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern)
+            if ($list.Current.GetSelection()[0].Current.Name -cne $source) { throw 'Unexpected child selection field.' }
+        }
+        Close-LinkDialog 'RptStudioLinksCancel'
+    }
+    Open-LinkDialog $byName
+    Toggle-ChildSelection
+    Choose-ChildSelection $country
+    Close-LinkDialog 'RptStudioLinksCancel'
+    Assert-ChildSelection $byName ''
+    Open-LinkDialog $byName
+    Toggle-ChildSelection
+    Choose-ChildSelection $country
+    Close-LinkDialog 'RptStudioLinksOK'
+    (Editor-Control 'RptStudioToolSelect').SetFocus()
+    $ide.ExecuteCommand('Edit.Undo')
+    Assert-ChildSelection $byCity ''
+    (Editor-Control 'RptStudioToolSelect').SetFocus()
+    $ide.ExecuteCommand('Edit.Redo')
+    $ide.ExecuteCommand('File.SaveSelectedItems')
+    Wait-For { $ide.ActiveDocument.Saved } 'saved child selection' | Out-Null
+    Close-Report $changedFile
+    Open-Report $changedFile -Designer
+    Assert-ChildSelection $byCity $country
+    $values = $inputJson | ConvertFrom-Json
+    $countries = 'ParentA','Elsewhere','CityA','Absent'
+    for ($i = 0; $i -lt $countries.Count; $i++) {
+        $values.subreports.OrderLines[$i] | Add-Member -NotePropertyName CustomerCountry -NotePropertyValue $countries[$i]
+    }
+    $withCountry = $values | ConvertTo-Json -Depth 10
+    Open-LinkPreview
+    $filtered = Print-LinkRows $withCountry '1,1,0,0' 'Child selection.pdf'
+    if (!$filtered.Contains('LineOne') -or $filtered.Contains('LineTwo')) { throw 'The linked subreport printed the wrong rows.' }
+    Open-LinkDialog $byCity
+    Toggle-ChildSelection
+    Close-LinkDialog 'RptStudioLinksOK'
+    $ide.ExecuteCommand('File.SaveSelectedItems')
+    Wait-For { $ide.ActiveDocument.Saved } 'saved cleared child selection' | Out-Null
+    Close-Report $changedFile
+    Open-Report $changedFile -Designer
+    Assert-ChildSelection $byName ''
+    Open-LinkPreview
+    Print-LinkRows $withCountry '2,1,0,0' 'Cleared selection.pdf' | Out-Null
+    Close-Report $changedFile
+    Write-Host 'Installed Visual Studio canceled, saved, undid, redid, reopened and printed shared child selection fields.'
 }

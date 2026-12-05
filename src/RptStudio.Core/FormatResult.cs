@@ -8,7 +8,7 @@ internal static class FormatResult
 {
     internal static string? Value(string key, FormulaEngine.Answer answer)
     {
-        if (answer.Default) return null;
+        if (answer.Default) return key == "DisplayString" ? "" : null;
         if (answer.Error != null) throw new ArgumentException(answer.Error);
         var v = answer.Value;
         if (key is "BorderColor" or "FontColor" or "BackColor")
@@ -16,9 +16,9 @@ internal static class FormatResult
             if (FormulaEngine.TryDecodeColor(answer, out var color, out var error)) return color;
             throw new ArgumentException(error);
         }
-        if (key is "Underline" or "Strikeout" or "Suppress")
+        if (key is "Underline" or "Strikeout" or "Suppress" or "SuppressDuplicate")
             return v.ValueKind is JsonValueKind.True or JsonValueKind.False ? (v.GetBoolean() ? "true" : "false") : throw new ArgumentException("Expected True or False.");
-        if (key is "DisplayString" or "FontName")
+        if (key is "DisplayString" or "FontName" or "ToolTip" or "Hyperlink")
             return v.ValueKind == JsonValueKind.String ? v.GetString() : throw new ArgumentException("Expected a string.");
         if (!v.TryGetDoubleSafe(out double n)) throw new ArgumentException("Expected a number.");
         if (key == "FontSize" && n is >= 1 and <= 255) return n.ToString("0.##", CultureInfo.InvariantCulture);

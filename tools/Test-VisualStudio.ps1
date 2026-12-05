@@ -69,6 +69,12 @@ public static class RptStudioTestAutomation {
         }
         return IntPtr.Zero;
     }
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr window, uint relation);
+    [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr window);
+    public static bool HasDisabledOwner(int handle) {
+        IntPtr owner = GetWindow(new IntPtr(handle), 4);
+        return owner != IntPtr.Zero && !IsWindowEnabled(owner);
+    }
     public static List<IntPtr> DocumentWindows(Process process) {
         var found = new List<IntPtr>();
         foreach (ProcessThread thread in process.Threads) {
@@ -229,7 +235,11 @@ EndGlobal
         (Editor-Control $id).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($value)
     }
     function Invoke-EditorButton([string]$id) {
-        (Editor-Control $id).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $button = Wait-For {
+            $control = Editor-Control $id
+            if ($control.Current.IsEnabled) { $control }
+        } "enabled $id"
+        $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
     }
     function Close-Report([string]$path) {
         Wait-For { $ide.ActiveDocument.FullName -eq $path } "active document $path" | Out-Null
@@ -289,6 +299,9 @@ EndGlobal
     . "$PSScriptRoot/Test-ImportSubreport.ps1"
     Test-ImportSubreport "$root/src/RptStudio.Core/BlankReport.rpt" "$root/samples/ReportCustomer.rpt"
     . "$PSScriptRoot/Test-Canvas.ps1"
+    Test-SubreportFormat (Join-Path $temp 'Embedded customers.rpt') 'Subreport1' 'Customer list.rpt'
+    . "$PSScriptRoot/Test-SectionExpert.ps1"
+    Test-SectionExpert "$root/samples/ReportCustomer.rpt"
     . "$PSScriptRoot/Test-PropertyBrowser.ps1"
     Test-PropertyBrowser "$root/tests/fixtures/ComponentGallery.rpt"
     Assert-PersistedHeading $report 'Customers List'
@@ -410,6 +423,13 @@ EndGlobal
     Copy-Item "$root/tests/fixtures/meridian/InvoiceAging.rpt" $aging
     Open-Report $aging -Designer
     $crossTab = (Read-Report $aging).Sections.Objects | Where-Object Name -eq 'CrossTab1'
+    (Editor-Control ('RptStudioCanvas' + $crossTab.Id)).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $formatTabs = FormatControl 'RptStudioFormatTabs'
+    $tabFilter = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::ControlTypeProperty), ([Windows.Automation.ControlType]::TabItem)
+    $tabNames = $formatTabs.FindAll([Windows.Automation.TreeScope]::Children,$tabFilter) | ForEach-Object { $_.Current.Name }
+    if (($tabNames -join ',') -cne 'Common,Border,Hyperlink') { throw "Unexpected cross-tab Format Editor tabs: $tabNames" }
+    InvokeFormat 'RptStudioFormatCancel'
+    Wait-For { -not (FindFormatControl 'RptStudioFormatEditor') } 'close cross-tab Format Editor' | Out-Null
     (Editor-Control ('RptStudioObject' + $crossTab.Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     (Editor-Control 'RptStudioGridLines').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
     Wait-For { !$ide.ActiveDocument.Saved } 'dirty grid' | Out-Null

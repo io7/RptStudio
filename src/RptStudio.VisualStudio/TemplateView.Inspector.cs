@@ -25,6 +25,13 @@ internal sealed partial class TemplateView
     private readonly Button calculate = new() { Content = "Calculate preview" };
     private readonly Button deleteControlButton = new() { Content = "Delete control", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 6, 0, 0), Visibility = Visibility.Collapsed };
 
+    private void OpenSelectedSubreport()
+    {
+        if (selected?.SubreportId is not string id) return;
+        var target = documents.Items.Cast<TemplateSubreport>().FirstOrDefault(d => d.Id == id);
+        if (target != null) documents.SelectedItem = target;
+    }
+
     private void BuildInspector(StackPanel inspector)
     {
         formatObjectButton.Click += (_, _) => _ = OpenObjectFormatAsync();
@@ -37,11 +44,7 @@ internal sealed partial class TemplateView
         BuildDrawingInspector(inspector);
         openSubreport.Margin = new Thickness(0, 4, 0, 0);
         AutomationProperties.SetAutomationId(openSubreport, "RptStudioOpenSubreport");
-        openSubreport.Click += (_, _) =>
-        {
-            var target = documents.Items.Cast<TemplateSubreport>().FirstOrDefault(d => d.Id == selected?.SubreportId);
-            if (target != null) documents.SelectedItem = target;
-        };
+        openSubreport.Click += (_, _) => OpenSelectedSubreport();
         pictureFieldLabel.Target = bindings;
         inspector.Children.Add(pictureFieldLabel);
         AutomationProperties.SetAutomationId(bindings, "RptStudioBinding");
@@ -72,7 +75,9 @@ internal sealed partial class TemplateView
         };
         inspector.Children.Add(bindings);
         inspector.Children.Add(openSubreport);
-        BuildSubreportLinks(inspector);
+        AutomationProperties.SetAutomationId(openLinks, "RptStudioOpenSubreportLinks");
+        openLinks.Click += (_, _) => OpenSubreportLinks();
+        inspector.Children.Add(openLinks);
         string[] names = { "Left", "Top", "Width", "Height" };
         for (int i = 0; i < names.Length; i++)
         {
@@ -193,11 +198,10 @@ internal sealed partial class TemplateView
         ShowFont(obj);
         ShowDrawingStyle(obj);
         ShowDestination(obj);
-        ShowSubreportLinks(obj);
         previewTable.Visibility = previewPanel.Visibility = Visibility.Collapsed;
         previewError.Text = "";
         label.Visibility = caption.Visibility = obj?.Editable == true ? Visibility.Visible : Visibility.Collapsed;
-        openSubreport.Visibility = obj?.SubreportId != null ? Visibility.Visible : Visibility.Collapsed;
+        openLinks.Visibility = openSubreport.Visibility = obj?.SubreportId != null ? Visibility.Visible : Visibility.Collapsed;
         geometry.Visibility = obj?.CanSetBounds == true ? Visibility.Visible : Visibility.Collapsed;
         geometry.IsEnabled = !readOnly;
         gridOptions.Visibility = obj?.CrossTab != null ? Visibility.Visible : Visibility.Collapsed;

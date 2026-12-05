@@ -37,7 +37,7 @@
     insertSummary(summary) { return insert({type:'insertSummary', summary}); },
     deleteControl(id, scope) { return insert({type:'deleteControl', id, scope}); },
     setDrawingDestination(destination) { return insert({type:'setDrawingDestination', destination}); },
-    setSubreportLink(link) { return insert({type:'setSubreportLink', link}); },
+    setSubreportLinks(links,target) { return insert({type:'setSubreportLinks',links,target}); },
     inspectFormat(target) { return insert({type:'inspectFormat', target}); },
     checkObjectFormat(format) { return insert({type:'checkObjectFormat', format}); },
     setObjectFormat(format) { return insert({type:'setObjectFormat', format}); },

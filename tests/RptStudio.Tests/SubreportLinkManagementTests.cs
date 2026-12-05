@@ -15,6 +15,29 @@ namespace RptStudio.Tests;
 public sealed partial class ControlTests
 {
     [Fact]
+    public void DialogAppliesBothPlacementsInOneRevisionAndRejectsIncompleteChanges()
+    {
+        byte[] original = CreateLinkedSubreportSample();
+        var document = ReportDocument.Open(original);
+        var first = Placement(document, "ByName");
+        var second = Placement(document, "ByCity");
+        string source = Assert.Single(first.SubreportLinks!).Source;
+        var changes = new[] { new SubreportLinkChange(first.Id, ChildKey, null, "Remove"),
+            new SubreportLinkChange(second.Id, ChildKey, source) };
+        var edit = new NativeEdit(document.Layout.Revision!, SetSubreportLinks: changes);
+        var result = ReportDocument.Open(edit.Apply(document));
+        Assert.Null(Placement(result, "ByName").SubreportLinks);
+        var updated = Placement(result, "ByCity");
+        Assert.NotEqual(second.Id, updated.Id);
+        Assert.Equal(source, Assert.Single(updated.SubreportLinks!).Source);
+        Assert.Equal(original, document.SaveDesign(new()));
+        Assert.Throws<InvalidDataException>(() => edit.Apply(result));
+        var invalid = edit with { SetSubreportLinks = [changes[0], changes[1] with { Source = "missing" }] };
+        Assert.Throws<ArgumentException>(() => invalid.Apply(document));
+        Assert.Equal(source, Assert.Single(Placement(document, "ByName").SubreportLinks!).Source);
+    }
+
+    [Fact]
     public void RemovingAndRestoringADirectLinkRoundTripsTheOriginalNativeRecords()
     {
         byte[] original = CreateLinkedSubreportSample();
@@ -47,6 +70,52 @@ public sealed partial class ControlTests
         var together = ReportDocument.Open(edit.Apply(reopened));
         Assert.Equal("Parent orders", Placement(together, "Text1").Text);
         Assert.Equal(CustomerTable + ".CustomerCity", Assert.Single(Placement(together, "ByName").SubreportLinks!).Source);
+    }
+
+    [Fact]
+    public async Task GroupNumberSelectionRestartsForEachLinkedParentAndPlacement()
+    {
+        var report = RptParser.Parse(new MemoryStream(CreateLinkedSubreportSample())).Report!;
+        var placements = report.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>().ToArray();
+        var child = placements[0].Report!;
+        child.Groups.Add(new GroupDefinition { TableName = CustomerTable, FieldName = "CustomerID", SortOrder = GroupSortOrder.Descending });
+        child.GroupSelectionFormula = "GroupNumber = 1";
+        placements[1].Report = child;
+        var data = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "LinkedSubreport.json")))!.AsObject();
+        data["subreports"]!["OrderLines"]!.AsArray().Add(JsonNode.Parse("""{"CustomerID":21,"CustomerName":"BirchFirst","CustomerCity":"ParentB"}"""));
+        var json = JsonSerializer.SerializeToElement(data);
+        var result = await ModelPrinter.RenderAsync(report, PrintData.Read(json, report), new HashSet<string>());
+        var text = PrintedReport.ReadPage(result.Pdf, 1).Text;
+        Assert.Contains("LineTwo", text);
+        Assert.Contains("LineAlt", text);
+        Assert.Contains("BirchFirst", text);
+        Assert.DoesNotContain("LineOne", text);
+        Assert.DoesNotContain("Orphan", text);
+    }
+
+    [Fact]
+    public async Task SectionSuppressionUsesTheGroupsOfEachLinkedChild()
+    {
+        var doc = ReportDocument.Open(CreateLinkedSubreportSample());
+        var child = Assert.Single(doc.Layout.Subreports);
+        int detail = child.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        var file = doc.SetObjectFormat(new(new(child.Id, Section: detail), [new("SectionSuppress", Formula: "Formula = GroupNumber > 1", Syntax: "Basic")]));
+        var layout = ReportDocument.Open(file).Layout;
+        var report = RptParser.Parse(new MemoryStream(file)).Report!;
+        foreach (var model in report.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>().Select(s => s.Report!).Distinct())
+            model.Groups.Add(new GroupDefinition { TableName = CustomerTable, FieldName = "CustomerID", SortOrder = GroupSortOrder.Descending });
+        var data = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "LinkedSubreport.json")))!.AsObject();
+        data["subreports"]!["OrderLines"]!.AsArray().Add(JsonNode.Parse("""{"CustomerID":21,"CustomerName":"BirchFirst","CustomerCity":"ParentB"}"""));
+        var input = PrintData.Read(JsonSerializer.SerializeToElement(data), report);
+        var date = new DateOnly(2026, 1, 2);
+        var formats = PrintConditionalFormats.Apply(report, layout, input, null, date);
+        var result = await ModelPrinter.RenderAsync(report, input, new HashSet<string>(), formats, date, layout);
+        var first = PrintedReport.ReadPage(result.Pdf, 1);
+        Assert.Contains("LineTwo", first.Text);
+        Assert.Contains("LineAlt", first.Text);
+        Assert.Contains("BirchFirst", first.Text);
+        Assert.DoesNotContain("LineOne", first.Text);
+        Assert.DoesNotContain("Orphan", first.Text);
     }
 
     [Fact]

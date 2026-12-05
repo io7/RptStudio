@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Parser.Chunks;
 using OpenMcdf;
@@ -14,22 +15,29 @@ internal sealed class ReportDefinitionPart
     public required List<NativeOlapGrid> OlapGrids { get; init; }
     public required Dictionary<int, NativeSection> WritableSections { get; init; }
     public required NativeDatabaseFields DatabaseFields { get; init; }
+    public required IReadOnlyDictionary<string, int> DatabaseTypes { get; init; }
     public NativeReportFields ReportFields { get; set; } = new();
     public NativeGroupInsertion? GroupInsertion { get; set; }
     public NativeGroupSummary? SummaryPool { get; set; }
     public Dictionary<string, (int Level, int FooterSection)> SummaryTargets { get; } = [];
     public Dictionary<string, NativeGroupOrder> GroupOrders { get; } = [];
     public Dictionary<string, int> GroupIntervals { get; } = [];
+    internal bool HasSubreportRepair { get; private init; }
     public Dictionary<int, ReportDefinitionPart> Children { get; } = [];
     public Dictionary<int, PictureResource> Pictures { get; } = [];
     public List<NativeFormula?> CustomFunctions { get; private init; } = [];
     public List<NativeFormula?> Formulas { get; private init; } = [];
     public Dictionary<ControlRecord, NativeFormula> Conditions { get; private init; } = [];
     public Dictionary<ControlRecord, List<NativeFormatRule>> ObjectFormatRules { get; private init; } = [];
+    public required Dictionary<int, TslvRecord> SectionFormats { get; init; }
     public Dictionary<int, List<NativeFormatRule>> SectionFormatRules { get; private init; } = [];
 
+    private Dictionary<int, int> conditionUses = [];
+    internal bool IsShared(NativeFormula formula) => conditionUses.GetValueOrDefault(formula.Ordinal) > 1;
+
     internal IEnumerable<NativeFormatRule> AllFormatRules() =>
-        ObjectFormatRules.Values.SelectMany(list => list).Concat(SectionFormatRules.Values.SelectMany(list => list));
+        ObjectFormatRules.Values.SelectMany(list => list).Concat(SectionFormatRules.Values.SelectMany(list => list))
+            .Where(rule => !IsShared(rule.Formula));
 
     internal IEnumerable<ReportDefinitionPart> Parts() => Children.Values.SelectMany(c => c.Parts()).Prepend(this);
 
@@ -47,20 +55,43 @@ internal sealed class ReportDefinitionPart
             contents.ReadExactly(encoded);
         }
         var payload = ContentsCodec.Decode(encoded);
-        expanded += payload.Length;
-        if (expanded > 64 * 1024 * 1024) throw new InvalidDataException("The combined report designs exceed 64 MiB.");
+        const int expandedLimit = 64 * 1024 * 1024;
+        if (payload.Length > expandedLimit - expanded) throw new InvalidDataException("The combined report designs exceed 64 MiB.");
         TextRecord.ValidateFrames(payload);
         var chunks = TslvReader.ReadAll(payload);
-        var olap = NativeOlapGrid.Read(chunks);
+        byte[] originalPayload = payload;
+        if (RepairPreviousBlank(source, encoded, payload, chunks) is { } blank)
+        {
+            payload = blank;
+            chunks = TslvReader.ReadAll(payload);
+        }
+        if (NativeGroupRecords.RepairPreviousConditions(payload, chunks) is { } groups)
+        {
+            payload = groups;
+            chunks = TslvReader.ReadAll(payload);
+        }
+        var subreports = scope.Length == 0 ? NativeSubreportDirectory.RepairPrevious(source, payload, chunks) : null;
+        if (subreports != null)
+        {
+            payload = subreports;
+            chunks = TslvReader.ReadAll(payload);
+        }
+        expanded += payload.Length;
+        if (expanded > expandedLimit) throw new InvalidDataException("The combined report designs exceed 64 MiB.");
+        if (payload != originalPayload) encoded = ContentsCodec.Encode(payload, encoded);
+        var olap = NativeOlapGrid.Read(payload, chunks);
         var controls = ControlRecord.Read(payload, chunks, scope, olap);
         var schema = SavedDatabaseSchema.Read(source, maxInput, ref schemaBudget);
+        var databaseFields = NativeDatabaseFields.Read(payload, chunks, controls, schema);
         var formulas = NativeFormula.Read(payload, chunks);
-        var uses = NativeConditions.CountUses(chunks);
-        var part = new ReportDefinitionPart { Scope = scope, Envelope = encoded, Payload = payload,
-            Records = chunks, Controls = controls, OlapGrids = olap, DatabaseFields = NativeDatabaseFields.Read(payload, chunks, controls, schema), WritableSections = NativeSection.Read(payload, chunks),
-            CustomFunctions = NativeFormula.Read(payload, chunks, 335), Formulas = formulas, Conditions = NativeConditions.ReadSuppression(chunks, controls, formulas, uses),
-            ObjectFormatRules = NativeConditions.ReadObjectFormatRules(chunks, controls, formulas, uses),
-            SectionFormatRules = NativeConditions.ReadSectionFormatRules(chunks, scope, formulas, uses) };
+        var sectionFormats = NativeConditions.SectionFormats(chunks);
+        var part = new ReportDefinitionPart { Scope = scope, Envelope = encoded, Payload = payload, HasSubreportRepair = subreports != null,
+            Records = chunks, Controls = controls, OlapGrids = olap, DatabaseFields = databaseFields,
+            DatabaseTypes = FormulaNulls.DatabaseTypes(schema, databaseFields), WritableSections = NativeSection.Read(payload, chunks),
+            CustomFunctions = NativeFormula.Read(payload, chunks, 335), Formulas = formulas, conditionUses = NativeConditions.CountUses(chunks),
+            Conditions = NativeConditions.ReadSuppression(chunks, controls, formulas),
+            ObjectFormatRules = NativeConditions.ReadObjectFormatRules(chunks, controls, formulas),
+            SectionFormats = sectionFormats, SectionFormatRules = NativeConditions.ReadSectionFormatRules(sectionFormats, scope, formulas) };
         using (var stream = projection.CreateStream("Contents")) NativeOlapGrid.WriteProjection(stream, payload, chunks, olap);
         foreach (int index in part.Controls.Select(c => c.Embedding).OfType<int>().Where(i => i >= 0).Distinct())
         {
@@ -88,6 +119,26 @@ internal sealed class ReportDefinitionPart
             part.Children[index] = Read(child, projection.CreateStorage(name), scope + "/" + index, depth + 1, maxInput, ref expanded, ref parts, ref schemaBudget, ref pictureBudget);
         }
         return part;
+    }
+
+    // Versions through 0.3.79 removed the sample's database but left its connector ID in DataInterface.
+    // Keep the original compound file for unmodified saves. Actual edits use this corrected working layout.
+    private static byte[]? RepairPreviousBlank(Storage source, byte[] envelope, byte[] payload, List<TslvRecord> records)
+    {
+        if (envelope.AsSpan(16, 16).ContainsAnyExcept((byte)0xff)) return null;
+        var connector = records.FirstOrDefault(r => r.Tag == 351);
+        if (connector is not { Schema: 0x0700, Data.Length: 55 } || connector.Data is not [0, 1, 0, 0, 0, 47, ..] ||
+            !payload.AsSpan(connector.StreamOffset, 4).SequenceEqual(new byte[] { 0xf9, 0x5f, 7, 0 }) ||
+            records.Any(r => r.Tag == 115) || !source.TryOpenStream("QESession", out var session)) return null;
+        using (session)
+        {
+            // The shipped template always had this exact 64-byte empty QESession.
+            if (session.Length != 64 || Convert.ToHexString(SHA256.HashData(session)) !=
+                "48510CBD07BA8DB6EA5D204EEAF2EEFF5359F37651D174EABF61DA5E3E589DBD") return null;
+        }
+        int start = connector.StreamOffset;
+        var empty = NativeControlWriter.Frame(351, [0, 0, .. connector.Data.AsSpan(6)]);
+        return [.. payload.AsSpan(0, start), .. empty, .. payload.AsSpan(start + 8 + connector.Data.Length)];
     }
 
     public byte[] EncodeChanges(IReadOnlyDictionary<ControlRecord, ObjectBounds> bounds,

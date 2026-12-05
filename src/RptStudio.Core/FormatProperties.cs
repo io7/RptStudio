@@ -5,17 +5,70 @@ using static RptStudio.Core.NativeControlWriter;
 
 namespace RptStudio.Core;
 
-public sealed record FormatTarget(string Scope, int Index = -1, int? Section = null, int? Placement = null, string? Declaration = null, string? Group = null);
-public sealed record PropertyEdit(string Key, string? Value = null, string? Formula = null, string? Syntax = null);
-public sealed record ObjectFormatChange(FormatTarget Target, IReadOnlyList<PropertyEdit> Properties);
+public sealed record FormatTarget(string Scope, int Index = -1, int? Section = null, int? Placement = null, string? Declaration = null, string? Group = null)
+{
+    public bool IncludeSections { get; init; }
+    public bool ChartExpert { get; init; }
+    public bool CrossTabExpert { get; init; }
+    public bool FormatDialog { get; init; }
+}
+public sealed record PropertyEdit(string Key, string? Value = null, string? Formula = null, string? Syntax = null)
+{
+    public bool? DefaultValuesForNulls { get; init; }
+    internal bool ChangesFormula => Formula != null || DefaultValuesForNulls.HasValue;
+
+    internal bool Matches(NativeFormula saved, string source, string syntax) =>
+        saved.Syntax == syntax && NativeFormula.NormalizeLineBreaks(saved.Text) == NativeFormula.NormalizeLineBreaks(source) &&
+        (!DefaultValuesForNulls.HasValue || DefaultValuesForNulls == saved.DefaultValuesForNulls);
+
+    internal bool? NullModeFor(NativeFormula? saved, NativeFormula? destination)
+    {
+        if (saved == destination) return DefaultValuesForNulls;
+        if (saved is { DefaultValuesForNulls: null })
+            throw new ArgumentException("The shared formula has an unrecognized null treatment.");
+        return DefaultValuesForNulls ?? saved?.DefaultValuesForNulls ?? false;
+    }
+}
+public sealed record SectionPropertyChange(int Section, IReadOnlyList<PropertyEdit> Properties);
+public sealed record ObjectFormatChange(FormatTarget Target, IReadOnlyList<PropertyEdit> Properties)
+{
+    public IReadOnlyList<SectionPropertyChange>? OtherSections { get; init; }
+}
 public sealed record FormatChoice(string Value, string Label);
 public sealed record FormatProperty(string Key, string Tab, string Label, string? Value, string Input,
     IReadOnlyList<FormatChoice>? Choices, string? ResultType, string? Formula, string? Syntax)
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public decimal? UnscaledTwips { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? DefaultValuesForNulls { get; init; }
 }
-public sealed record ObjectFormatEditor(string Name, IReadOnlyList<FormatProperty> Properties);
+public sealed record SectionFormatPage(int Section, string Name, IReadOnlyList<FormatProperty> Properties);
+public sealed record ObjectFormatEditor(string Name, IReadOnlyList<FormatProperty> Properties)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<SectionFormatPage>? Sections { get; init; }
+}
+
+internal sealed record ObjectLinkFormat(string? ToolTip, string? Target, string Type)
+{
+    internal bool External => Type is "0" or "1" or "2" or "4" or "5";
+
+    internal string? Address(string? target) =>
+        External && Uri.TryCreate(target, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" or "mailto" or "ftp" ? target : null;
+
+    internal static ObjectLinkFormat? Read(IEnumerable<TslvRecord> records)
+    {
+        var record = records.FirstOrDefault(r => r.Tag is 253 or 159 or 161 or 163 or 165 or 167 or 170 or 172 or 175 or 177 or 180 or 182 or 185);
+        if (record?.Tag != 253 || FormatProperties.Block.Read(record, 0, 0) is not { } block) return null;
+        string? tip = block.Cells.ElementAtOrDefault(12)?.Value;
+        string? link = block.Cells.ElementAtOrDefault(7)?.Value;
+        string type = block.Cells.ElementAtOrDefault(13)?.Value ?? "6";
+        // SAP interprets a retained target or formula on a legacy No Hyperlink record as a file link.
+        if (type == "6" && (!string.IsNullOrEmpty(link) || block.Slots.Count > 7 && block.Slots[7] is { Pool: 1, Ordinal: >= 0 })) type = "2";
+        return string.IsNullOrEmpty(tip) && type == "6" ? null : new(tip, link, type);
+    }
+}
 
 internal sealed record PropertySpec(string Key, string Tab, string Label, int Tag, int Field, int Slot = -1,
     string? Hook = null, string Input = "number", string? Options = null, string? Result = null)
@@ -38,8 +91,9 @@ internal static class FormatProperties
         new("VerticalAlignment", "Common", "Vertical alignment", 253, 2, 2, "Vertical_Alignment", Options:"6=Top|7=Center|8=Bottom", Result:"Number"),
         new("KeepTogether", "Common", "Keep object together", 253, 3, Input:"boolean"),
         new("CanGrow", "Common", "Can grow", 253, 5, Input:"boolean"),
+        new("MaxLines", "Common", "Maximum number of lines (0 for no limit)", 251, 4),
         new("Rotation", "Common", "Text rotation", 253, 8, Options:"0=0°|90=90°|270=270°"),
-        new("ToolTip", "Common", "Tool tip text", 253, 6, Input:"text"),
+        new("ToolTip", "Common", "Tool tip text", 253, 12, 6, "Tool_Tip_Text", "text", Result:"String"),
         new("DisplayString", "Common", "Display string", 253, -1, 10, "Display_String", "formula", Result:"String"),
         new("LeftLine", "Border", "Left line", 237, 0, 0, "Left_Line_Style", Options:Lines, Result:"Number"),
         new("RightLine", "Border", "Right line", 237, 1, 1, "Right_Line_Style", Options:Lines, Result:"Number"),
@@ -61,9 +115,8 @@ internal static class FormatProperties
         new("FirstIndent", "Paragraph", "First line indent (twips)", 251, 1),
         new("LeftIndent", "Paragraph", "Left indent (twips)", 251, 2),
         new("RightIndent", "Paragraph", "Right indent (twips)", 251, 3),
-        new("MaxLines", "Paragraph", "Maximum lines", 251, 4),
         new("Interpretation", "Paragraph", "Text interpretation", 251, 5, Options:"None|RTF text|HTML text"),
-        new("SuppressDuplicate", "Common", "Suppress if duplicated", 241, 0, Input:"boolean"),
+        new("SuppressDuplicate", "Common", "Suppress if duplicated", 241, 0, 0, "Suppress_If_Duplicate", "boolean", Result:"Boolean"),
         new("SystemDefaults", "Field", "Use system defaults", 241, 1, Input:"boolean"),
         new("Zero", "Number", "Suppress if zero", 249, 0, Input:"boolean"),
         new("Negative", "Number", "Negative numbers", 249, 1, Options:"Unsigned|Leading minus|Trailing minus|Parentheses"),
@@ -87,14 +140,15 @@ internal static class FormatProperties
         new("HourSeparator", "Time", "Hour separator", 247, 7, Input:"text"),
         new("MinuteSeparator", "Time", "Minute separator", 247, 8, Input:"text"),
         new("DateTimeSeparator", "Date and time", "Separator", 245, 1, Input:"text"),
-        new("HyperlinkType", "Hyperlink", "Link type", 253, 13, Options:"0=Website|1=Email address|2=HTML|4=Website field|5=Email field|6=No hyperlink|7=Report part drill-down|8=Report object"),
-        new("Hyperlink", "Hyperlink", "Link target", 253, 7, Input:"text")
+        new("HyperlinkType", "Hyperlink", "Link type", 253, 13, Options:"6=No Hyperlink|0=A Website on the Internet|4=Current Website Field Value|1=An E-mail Address|2=A File|5=Current E-mail Field Value|7=Report Part Drilldown|8=Another Report Object"),
+        new("Hyperlink", "Hyperlink", "Link target", 253, 7, 7, "Hyperlink_Text", "text", Result:"String")
     ];
 
     // Each letter describes one stored field. Optional trailing values end at the record boundary.
     // e: native ordinal, w: 16-bit integer, i: 32-bit integer, s: modified UTF-8, c: COLORREF.
     private static string Schema(int tag) => tag switch
     {
+        255 => "ewwwwwwwwwwwc",
         253 => "weewwwsswswwse",
         237 => "eeeewwwcci",
         257 => "c",
@@ -108,6 +162,9 @@ internal static class FormatProperties
         245 => "es",
         _ => ""
     };
+
+    internal static byte[] HookBytes(string name, int ordinal) => name.Length == 0
+        ? [0, 0, 0, 1, 0, 0, 255, 255] : [..FormulaString.Native("@" + name), 1, ..UInt16(ordinal)];
 
     internal sealed record Cell(int Start, int End, char Type, string Value);
     internal sealed class Block
@@ -217,8 +274,7 @@ internal static class FormatProperties
         internal byte[] SetHook(int slot, string name, int ordinal)
         {
             var s = Slots[slot];
-            byte[] link = name.Length == 0 ? [0, 0, 0, 1, 0, 0, 255, 255] :
-                [.. FormulaString.Native("@" + name), 1, .. UInt16(ordinal)];
+            byte[] link = HookBytes(name, ordinal);
             return Frame(Record.Tag, [.. Record.Data.AsSpan(0, s.Start), .. link, .. Record.Data.AsSpan(s.End)]);
         }
     }

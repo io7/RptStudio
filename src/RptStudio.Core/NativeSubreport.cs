@@ -9,7 +9,7 @@ internal static class NativeSubreport
 {
     internal static int FindSlot(ReportDefinitionPart parent, Storage storage)
     {
-        var occupied = parent.Controls.Select(c => c.Subdocument).OfType<int>().ToHashSet();
+        var occupied = NativeSubreportDirectory.For(parent).Slots.ToHashSet();
         foreach (var record in parent.Records.Where(r => r.Tag == 163))
         {
             var header = record.ParseChildren().FirstOrDefault();
@@ -26,7 +26,7 @@ internal static class NativeSubreport
         using var input = new MemoryStream(source, writable: false);
         using var document = RootStorage.Open(input);
         var embedded = parent.CreateStorage(FormattableString.Invariant($"Subdocument {slot}"));
-        document.CopyTo(embedded);
+        CopyStorage(document, embedded);
         embedded.CLSID = Guid.Empty;
         embedded.CreationTime = embedded.ModifiedTime = DateTime.FromFileTimeUtc(0);
         using (var design = embedded.OpenStream("Contents"))
@@ -34,7 +34,11 @@ internal static class NativeSubreport
             design.SetLength(0);
             design.Write(encodedDesign);
         }
+    }
 
+    internal static void CopyStorage(Storage document, Storage embedded)
+    {
+        document.CopyTo(embedded);
         // CopyTo preserves the streams but leaves new storage metadata at its defaults.
         // Restore it after all entries exist. OLE pictures use the storage class to identify their bitmap format.
         var pending = new Stack<(Storage From, Storage To)>();
@@ -54,11 +58,38 @@ internal static class NativeSubreport
         }
     }
 
-    internal static byte[] Prepare(ReportDefinitionPart source, string name, bool fromBlank)
+    internal static void ValidateName(string name)
     {
         if (string.IsNullOrWhiteSpace(name) || name.Length > 255 || name.IndexOfAny(['/', '\\', ':']) >= 0 ||
             name.Any(char.IsControl) || !TextRecord.IsSupported(name))
             throw new ArgumentException("Use a subreport name of up to 255 characters, without a path or control characters.");
+    }
+
+    internal static bool HasName(LayoutObject placement, string name)
+    {
+        static string Bare(string text) => text.EndsWith(".rpt", StringComparison.OrdinalIgnoreCase) ? text[..^4] : text;
+        string wanted = Bare(name.Trim());
+        return string.Equals(Bare(placement.Name), wanted, StringComparison.OrdinalIgnoreCase) ||
+            placement.StoredSubreportName is { Length: > 0 } stored && string.Equals(Bare(stored), wanted, StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static TextRecord? DocumentName(ReportDefinitionPart child) =>
+        child.Records.FirstOrDefault() is { Tag: 100, Schema: 0x700 } root
+            ? TextRecord.AtString(child.Payload, root, 7, "") : null;
+
+    internal static byte[] Rename(ReportDefinitionPart child, string name)
+    {
+        var text = DocumentName(child) ?? throw new ArgumentException("The subreport has no writable native document name.");
+        using var output = new MemoryStream();
+        output.Write(child.Payload.AsSpan(0, text.Offset));
+        text.Write(output, child.Payload, name);
+        output.Write(child.Payload.AsSpan(text.End));
+        return ContentsCodec.Encode(output.ToArray(), child.Envelope);
+    }
+
+    internal static byte[] Prepare(ReportDefinitionPart source, string name, bool fromBlank)
+    {
+        ValidateName(name);
         if (source.Records.Any(r => r.Tag == 163))
             throw new ArgumentException("Crystal subreports cannot contain another subreport.");
 

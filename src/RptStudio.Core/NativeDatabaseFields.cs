@@ -31,6 +31,9 @@ internal sealed class NativeDatabaseFields
     private int countOffset, appendOffset;
     public string[] Sources => fields.Values.Select(f => f.Source).Order(StringComparer.OrdinalIgnoreCase).ToArray();
 
+    internal Field? FindForFormula(string source, bool allowPicture) =>
+        fields.GetValueOrDefault(source) ?? (allowPicture ? pictures.GetValueOrDefault(source) : null);
+
     public Field Resolve(string? source) => source != null && fields.TryGetValue(source, out var field)
         ? field : throw new ArgumentException("Choose a scalar database field from the current report.");
 
@@ -111,6 +114,7 @@ internal sealed class NativeDatabaseFields
                 var descriptor = matching.Length switch
                 {
                     1 => matching[0],
+                    0 when column is { Type: 7, Length: 8 } => new StorageType(7, 8, 8),
                     0 when column is { Type: 14, Length: -1 } => new StorageType(14, 255, -1),
                     0 when wideStrings => WideString(column),
                     _ => null

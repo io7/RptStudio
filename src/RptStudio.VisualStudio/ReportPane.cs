@@ -31,7 +31,7 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
     {
         this.site = site;
         Content = surface = new TemplateView(QueryEdit, NotifyDirty, PreviewGridAsync, PreviewRowAsync, CheckSuppressAsync, CheckFormatAsync,
-            InsertControl, InsertGroup, InsertGroupSummary, DeleteControl, SetDrawingDestination, SetSubreportLink, SetPictureBinding, s => EngineClient.CheckScriptAsync(Working, s), SetScript, InspectFormatAsync, CheckObjectFormatAsync, SetObjectFormat, PrintAsync, () => moniker);
+            InsertControl, InsertGroup, InsertGroupSummary, DeleteControl, SetDrawingDestination, SetSubreportLinks, SetPictureBinding, s => EngineClient.CheckScriptAsync(Working, s), SetScript, InspectFormatAsync, CheckObjectFormatAsync, SetObjectFormat, PrintAsync, () => moniker);
     }
 
     protected override void Initialize()
@@ -71,8 +71,13 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
         EngineClient.CheckFormatAsync(Working, id, formula);
 
     private async Task<PrintSnapshot> PrintAsync(string json, Dictionary<string, PrintInterval[]> ranges, string? sqlitePath, bool useSavedRows,
-        System.Threading.CancellationToken token) =>
-        await EngineClient.PrintAsync(await PreviewBytesAsync().ConfigureAwait(false), json, ranges, sqlitePath, useSavedRows, token).ConfigureAwait(false);
+        System.Threading.CancellationToken token)
+    {
+        var bytes = await PreviewBytesAsync().ConfigureAwait(false);
+        var result = await EngineClient.PrintAsync(bytes, json, ranges, sqlitePath, useSavedRows, token).ConfigureAwait(false);
+        result.Source = bytes;
+        return result;
+    }
 
     private bool QueryEdit()
     {
@@ -208,10 +213,11 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
         ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, destination: destination), destination.Id);
     }
 
-    private void SetSubreportLink(TemplateSubreportLinkChange link)
+    private bool SetSubreportLinks(TemplateSubreportLinkChange[] links, int? index)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
-        ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, subreportLink: link), link.Id);
+        return ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, subreportLinks: links), null,
+            formatIndex: index, focusOutline: false);
     }
 
     private void SetPictureBinding(TemplatePictureBinding binding)
@@ -235,14 +241,14 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
     private bool SetObjectFormat(TemplateObjectFormat format, bool focusOutline)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
-        return ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, format:format), null,
+        return ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, format:format), format.Target.Section.HasValue ? surface.Selection.Control : null,
             selectGroup:format.Target.Group, formatIndex:format.Target.Index >= 0 ? format.Target.Index : null, focusOutline:focusOutline);
     }
 
     private bool SetScript(TemplateScript script)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
-        return ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, script: script), null);
+        return ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, script: script), null, focusOutline: false);
     }
 
     private bool ChangeControl(Func<byte[], TemplateChanges, Task<byte[]>> change, string? selectId, string? selectGroup = null, int? pictureIndex = null, int? formatIndex = null, bool focusOutline = true)

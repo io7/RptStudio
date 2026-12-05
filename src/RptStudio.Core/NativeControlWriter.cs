@@ -78,8 +78,11 @@ internal sealed record NativeSection(int Header, byte Mask, int End)
     internal byte[] InsertDatabasePicture(ReportDefinitionPart part, NewControl control, NativeDatabaseFields.Field field, int cache) =>
         ContentsCodec.Encode(AddRecords(part, control, NativeControlWriter.DatabasePicture(control, field, cache), field), part.Envelope);
 
-    internal byte[] InsertSubreport(ReportDefinitionPart part, NewControl control, int ordinal) =>
-        ContentsCodec.Encode(AddRecords(part, control, NativeControlWriter.Subreport(control, ordinal), null), part.Envelope);
+    internal byte[] InsertSubreport(ReportDefinitionPart part, NewControl control, int ordinal)
+    {
+        var payload = AddRecords(part, control, NativeControlWriter.Subreport(control, ordinal), null);
+        return ContentsCodec.Encode(NativeSubreportDirectory.For(part).Add(payload, ordinal), part.Envelope);
+    }
 
     private byte[] AddRecords(ReportDefinitionPart part, NewControl control, byte[] records, NativeDatabaseFields.Field? field)
     {
@@ -103,7 +106,7 @@ internal sealed record NativeSection(int Header, byte Mask, int End)
         return bytes;
     }
 
-    public byte[] Delete(ReportDefinitionPart part, ControlRecord control)
+    public byte[] Delete(ReportDefinitionPart part, ControlRecord control, int? removedSubreport)
     {
         if (control.GridId != null)
             throw new ArgumentException("Delete the cross-tab rather than an individual cell.");
@@ -130,6 +133,7 @@ internal sealed record NativeSection(int Header, byte Mask, int End)
         BinaryPrimitives.WriteUInt16BigEndian(header[6..], (ushort)(count - 1));
         for (int i = 0; i < header.Length; i++) header[i] ^= Mask;
 
+        if (removedSubreport is int slot) bytes = NativeSubreportDirectory.For(part).Remove(bytes, slot);
         TextRecord.ValidateFrames(bytes);
         return ContentsCodec.Encode(bytes, part.Envelope);
     }
@@ -140,6 +144,8 @@ internal static class NativeControlWriter
     private static readonly List<TslvRecord> Blank = TslvReader.ReadAll(Resource("BlankText"));
     private static readonly TslvRecord BlankHeader = Blank[0].ParseChildren()[0];
     private static readonly byte[] FieldFormat = Resource("FieldFormat");
+    internal static readonly byte[] SubreportFont = TslvReader.ReadAll(FieldFormat)
+        .Where(r => r.Tag is 257 or 8 or 258).SelectMany(r => Frame(r.Tag, r.Data)).ToArray();
 
     internal static TslvRecord PictureFormatTemplate(int tag) => Blank.Single(r => r.Tag == tag);
 
@@ -225,7 +231,7 @@ internal static class NativeControlWriter
         return [..Frame(163, [..header, ..Int32(ordinal), ..UInt16(1), ..UInt16(0),
                 ..noFormula, ..noFormula, ..UInt16(0)]), ..position,
             ..Frame(253, Blank.Single(r => r.Tag == 253).Data), ..Frame(237, Blank.Single(r => r.Tag == 237).Data),
-            ..Frame(260, Frame(259, UInt16(0))), ..Frame(261, []), ..Frame(164, [])];
+            ..SubreportFont, ..Frame(260, Frame(259, UInt16(0))), ..Frame(261, []), ..Frame(164, [])];
     }
 
     internal static byte[] Picture(NewControl control, NativePicture picture, int ordinal)

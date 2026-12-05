@@ -47,6 +47,53 @@ public sealed class SubreportImportTests
             Assert.Contains(text, page.Text);
     }
 
+    [Fact]
+    public void TwoIndependentDefinitionsAreRegisteredAndDeletingOnePreservesTheOther()
+    {
+        var parent = ReportDocument.Open(ReportDocument.CreateBlank());
+        byte[] first = parent.InsertControl(Placement(Customers));
+        byte[] both = ReportDocument.Open(first).InsertControl(Placement(Customers, "Second") with { ReportName = "Second.rpt" });
+        static int[] DirectoryOf(byte[] file) =>
+            NativeSubreportDirectory.Read(TslvReader.ReadAll(NativeReportFixture.Payload(file))[0])!.Slots.ToArray();
+
+        Assert.Equal([1], DirectoryOf(first));
+        Assert.Equal([1, 2], DirectoryOf(both));
+        var doc = ReportDocument.Open(both);
+        var placed = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Subreport1");
+        var after = doc.DeleteControl(placed.Id);
+        Assert.Equal([2], DirectoryOf(after));
+        Assert.Equal("Second.rpt", Assert.Single(ReportDocument.Open(after).Layout.Subreports).Name);
+        Assert.Equal(NativeReportFixture.StreamBytes(both, "Subdocument 2"), NativeReportFixture.StreamBytes(after, "Subdocument 2"));
+    }
+
+    [Fact]
+    public void EditingAnEarlierEmbeddedChildRepairsItsParentAndKeepsAnUnmodifiedSaveByteExact()
+    {
+        var blank = ReportDocument.CreateBlank();
+        var parent = ReportDocument.Open(blank);
+        var inserted = parent.InsertControl(Placement(Customers));
+        // Earlier versions kept the original report header and wrote no font before the link table.
+        var previous = NativeReportFixture.ReplaceContents(inserted, "", envelope =>
+        {
+            var payload = ContentsCodec.Decode(envelope);
+            var records = TslvReader.ReadAll(payload);
+            int start = records.FindIndex(r => r.Tag == 163);
+            int font = records.FindIndex(start, r => r.Tag == 257), links = records.FindIndex(font, r => r.Tag == 260);
+            var empty = NativeReportFixture.Payload(blank);
+            int headerEnd = TslvReader.ReadAll(empty)[1].StreamOffset;
+            return ContentsCodec.Encode([..empty.AsSpan(0, headerEnd), ..payload.AsSpan(records[1].StreamOffset, records[font].StreamOffset - records[1].StreamOffset),
+                ..payload.AsSpan(records[links].StreamOffset)], envelope);
+        });
+        var doc = ReportDocument.Open(previous);
+        Assert.Equal(previous, doc.SaveDesign(new()));
+        var updated = doc.InsertControl(new("/1", 0, "Text", "NewLabel", new(0, 0, 1440, 300), "New child label"));
+        var revised = TslvReader.ReadAll(NativeReportFixture.Payload(updated));
+        Assert.Equal([1], NativeSubreportDirectory.Read(revised[0])!.Slots);
+        int at = revised.FindIndex(r => r.Tag == 163);
+        Assert.Equal(new[] { 163, 190, 253, 237, 257, 8, 258, 260, 261, 164 }, revised.Skip(at).Take(10).Select(r => r.Tag));
+        Assert.Contains(ReportDocument.Open(updated).Layout.Subreports.Single().Layout.Sections[0].Objects, o => o.Text == "New child label");
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

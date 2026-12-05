@@ -15,12 +15,28 @@ function Test-InsertPicture([string]$template, [string]$mark) {
     Wait-For { [RptStudioTestAutomation]::FindFileDialog($process, 'Insert picture') -eq [IntPtr]::Zero } 'Windows picker to accept the picture path' | Out-Null
     Wait-For { $ide.ActiveDocument.FullName -eq $file -and $ide.ActiveDocument.Saved -eq $false -and
         (Editor-Control 'RptStudioSelection').Current.Name -like 'Picture1 *' } 'selected picture in the active report' | Out-Null
+    # Closing the file picker can leave the report disabled for one more UI dispatch.
+    # Resolve the active control again after activation instead of holding the old UIA element.
+    function Focus-PictureDesigner {
+        $selector = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::AutomationIdProperty, 'RptStudioToolSelect')
+        Wait-For {
+            if ($ide.ActiveDocument.FullName -ne $file) { return $false }
+            $ide.ActiveDocument.Activate()
+            foreach ($tool in Find-EditorControls $selector) {
+                if ($tool.Current.IsOffscreen -or !$tool.Current.IsEnabled -or !$tool.Current.IsKeyboardFocusable) { continue }
+                $tool.SetFocus()
+                if ($tool.Current.HasKeyboardFocus) { return $true }
+            }
+            return $false
+        } 'keyboard focus in the active picture designer' | Out-Null
+    }
+
     # The size box has its own edit history. Focus the designer toolbar to undo the placement.
-    (Editor-Control 'RptStudioToolSelect').SetFocus()
+    Focus-PictureDesigner
     Wait-For { $ide.Commands.Item('Edit.Undo').IsAvailable } 'designer undo command' | Out-Null
     $ide.ExecuteCommand('Edit.Undo')
     Wait-For { $ide.ActiveDocument.FullName -eq $file -and $ide.ActiveDocument.Saved } 'undo picture' | Out-Null
-    (Editor-Control 'RptStudioToolSelect').SetFocus()
+    Focus-PictureDesigner
     Wait-For { $ide.Commands.Item('Edit.Redo').IsAvailable } 'designer redo command' | Out-Null
     $ide.ExecuteCommand('Edit.Redo')
     Wait-For { $ide.ActiveDocument.Saved -eq $false -and

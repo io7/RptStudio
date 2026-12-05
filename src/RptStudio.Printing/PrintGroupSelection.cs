@@ -3,7 +3,9 @@ using System.Data;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Majorsilence.Crystal.Converter;
 using Majorsilence.Crystal.Model;
+using Majorsilence.Reporting.Rdl;
 using Majorsilence.Crystal.Model.Fields;
 using RptStudio.Core;
 
@@ -22,8 +24,38 @@ internal static class PrintGroupSelection
 
     private sealed record AggregateSpec(string Key, string Function, string ValueField, int GroupLevel);
 
+    // A child may have a different set of groups for every parent. The renderer installs
+    // the actual parent link and inherited parameters just before its data-retrieval event.
+    internal sealed record Linked(ReportDefinition Definition, string Rdl, DataTable Source,
+        IReadOnlyDictionary<string, object?> Supplied, DateOnly Date, ReportLayout? Layout, PrintGroupSectionFormats? Sections, ReadTimeFormulas? Reading = null)
+    {
+        internal async Task<DataTable> RowsAsync(Report instance, int invocation)
+        {
+            var bound = new Hashtable(StringComparer.OrdinalIgnoreCase);
+            var native = new Dictionary<string, object?>(Supplied, StringComparer.OrdinalIgnoreCase);
+            var fields = Definition.Fields.OfType<ParameterField>().ToDictionary(RdlConverter.ParameterRdlName, StringComparer.OrdinalIgnoreCase);
+            foreach (UserReportParameter parameter in instance.UserReportParameters)
+            {
+                if (!fields.TryGetValue(parameter.Name, out var field)) continue;
+                var value = await parameter.GetValueAsync().ConfigureAwait(false);
+                bound[parameter.Name] = value;
+                native[field.Name] = value;
+            }
+            var rows = Reading == null ? Source : await Reading.ChildRowsAsync(Source, native, Date, invocation).ConfigureAwait(false);
+            return await PrepareRowsAsync(Definition, Rdl, rows, bound, native, Date, Layout, Sections).ConfigureAwait(false);
+        }
+    }
+
+    internal static async Task<DataTable> PrepareRowsAsync(ReportDefinition report, string rdl, DataTable data, IDictionary? bound,
+        IReadOnlyDictionary<string, object?> supplied, DateOnly date, ReportLayout? layout, PrintGroupSectionFormats? sections)
+    {
+        var filtered = await FilterAsync(report, rdl, data, bound, supplied, date, layout);
+        var ranked = await SelectionProbe.RankAsync(report, rdl, filtered, bound);
+        return sections == null ? ranked : await sections.ApplyAsync(report, rdl, ranked, bound, supplied, date);
+    }
+
     internal static async Task<DataTable> FilterAsync(ReportDefinition report, string rdl, DataTable data, IDictionary? parms,
-        IReadOnlyDictionary<string, object?>? rawParameters, DateOnly reportDate, IReadOnlyDictionary<string, ReportFormula>? functions = null)
+        IReadOnlyDictionary<string, object?>? rawParameters, DateOnly reportDate, ReportLayout? layout = null)
     {
         if (string.IsNullOrWhiteSpace(report.GroupSelectionFormula) || report.Groups.Count == 0 || data.Rows.Count == 0)
             return data;
@@ -37,8 +69,6 @@ internal static class PrintGroupSelection
         ISet<int>? selected = null;
         bool hasUnboundLinkParam = parms == null && !string.IsNullOrWhiteSpace(report.RecordSelectionFormula) &&
             report.RecordSelectionFormula.Contains("{?", StringComparison.Ordinal);
-        if (!hasUnboundLinkParam)
-            selected = await SelectionProbe.SelectedIndicesAsync(rdl, data, parms);
 
         var groupColumns = new DataColumn?[report.Groups.Count];
         var groupLevelByField = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -71,9 +101,26 @@ internal static class PrintGroupSelection
             return "{" + key + "}";
         });
 
+        var functions = layout?.Functions;
+        var predicate = new ReportFormula(rewritten);
+        var definitions = report.Fields.OfType<FormulaField>()
+            .GroupBy(f => f.Name, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => new ReportFormula(g.First().FormulaText, g.First().Syntax == FormulaSyntax.Basic) { DefaultValuesForNulls = g.First().DefaultValuesForNulls }, StringComparer.OrdinalIgnoreCase);
+        SelectionProbe.GroupRow?[]? groupNumbers = null;
+        if (GroupInputs(predicate, definitions, functions) is { } groupInputs)
+        {
+            if (hasUnboundLinkParam)
+                throw new NotSupportedException("Group selection needs the subreport's bound record-selection parameters.");
+            var ranked = await SelectionProbe.RankAsync(report, rdl, data, parms);
+            groupNumbers = await SelectionProbe.GroupRowsAsync(report, rdl, ranked, parms, groupInputs.Names);
+            targetLevel = report.Groups.Count - 1;
+        }
+        else if (!hasUnboundLinkParam)
+            selected = await SelectionProbe.SelectedIndicesAsync(rdl, data, parms);
+
         // If any group column up to targetLevel is missing from the table, we cannot partition safely.
         for (int i = 0; i <= targetLevel; i++)
-            if (groupColumns[i] == null)
+            if (groupNumbers == null && groupColumns[i] == null)
                 return data;
 
         // Partition surviving row indices by composite group key at each level 0..targetLevel.
@@ -85,13 +132,18 @@ internal static class PrintGroupSelection
         var rowLevelKeys = new string[data.Rows.Count][];
         for (int r = 0; r < data.Rows.Count; r++)
         {
-            if (selected != null && !selected.Contains(r)) continue;
+            if (selected != null && !selected.Contains(r) || groupNumbers != null && groupNumbers[r] == null) continue;
             var keys = new string[targetLevel + 1];
             string prefix = "";
             for (int lvl = 0; lvl <= targetLevel; lvl++)
             {
-                string part = FormatKeyPart(data.Rows[r][groupColumns[lvl]!], report.Groups[lvl].Condition);
-                prefix = lvl == 0 ? part : prefix + "\u001f" + part;
+                if (groupNumbers != null)
+                    prefix = groupNumbers[r]!.Levels[lvl].ToString(CultureInfo.InvariantCulture);
+                else
+                {
+                    string part = FormatKeyPart(data.Rows[r][groupColumns[lvl]!], report.Groups[lvl].Condition);
+                    prefix = lvl == 0 ? part : prefix + "\u001f" + part;
+                }
                 keys[lvl] = prefix;
                 if (!levelPartitions[lvl].TryGetValue(prefix, out var list))
                 {
@@ -110,9 +162,6 @@ internal static class PrintGroupSelection
 
         var partitionKeys = targetPartitions.Keys.ToList();
         var evalRows = new List<JsonElement>(partitionKeys.Count);
-        var definitions = report.Fields.OfType<FormulaField>()
-            .GroupBy(f => f.Name, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(g => g.Key, g => new ReportFormula(g.First().FormulaText, g.First().Syntax == FormulaSyntax.Basic), StringComparer.OrdinalIgnoreCase);
         var declaredParameters = report.Fields.OfType<ParameterField>().Select(p => p.Name).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var tables = report.DataSources.SelectMany(s => s.Tables).ToList();
         string? primaryTable = tables.Count == 1 ? (string.IsNullOrEmpty(tables[0].Alias) ? tables[0].Name : tables[0].Alias) : null;
@@ -159,13 +208,19 @@ internal static class PrintGroupSelection
                 values[agg.Key] = ComputeAggregate(agg.Function, data, FindColumn(data, agg.ValueField), aggRows);
             }
 
+            if (groupNumbers?[firstRowIndex] is { } printed)
+            {
+                values[PrintGroupNumbers.Input] = printed.Levels[targetLevel];
+                foreach (var (name, value) in printed.Names) values[name] = value;
+            }
             evalRows.Add(JsonSerializer.SerializeToElement(values));
         }
 
-        var rules = new List<FormulaEngine.Rule> { new("keep", new ReportFormula(rewritten, false)) };
+        var rules = new List<FormulaEngine.Rule> { new("keep", predicate) };
         var results = new List<IReadOnlyDictionary<string, FormulaEngine.Answer>>(evalRows.Count);
         foreach (var batch in evalRows.Chunk(64))
-            results.AddRange(FormulaEngine.EvaluateRows(batch, definitions, rules, reportDate, preferInputs: false, parameters: declaredParameters, functions: functions));
+            results.AddRange(FormulaEngine.EvaluateRows(batch, definitions, rules, reportDate, preferInputs: false, parameters: declaredParameters, functions: functions,
+                groupSelection: groupNumbers != null, selections: layout?.Selections ?? new(report.RecordSelectionFormula ?? "", formula), inputs: layout?.Inputs));
 
         var keptPartitions = new HashSet<string>(StringComparer.Ordinal);
         for (int i = 0; i < partitionKeys.Count; i++)
@@ -190,6 +245,39 @@ internal static class PrintGroupSelection
                 filtered.ImportRow(data.Rows[r]);
         }
         return filtered;
+    }
+
+    internal sealed record PrintedInputs(FormulaEngine.AdjacentField[] Neighbors, FormulaEngine.GroupField[] Names);
+
+    internal static PrintedInputs? GroupInputs(ReportFormula selection, IReadOnlyDictionary<string, ReportFormula> definitions,
+        IReadOnlyDictionary<string, ReportFormula>? functions)
+    {
+        static bool MayUseGroups(ReportFormula f) => f.Text.Contains("GroupNumber", StringComparison.OrdinalIgnoreCase) ||
+            f.Text.Contains("GroupName", StringComparison.OrdinalIgnoreCase);
+        if (!MayUseGroups(selection) && !definitions.Values.Any(MayUseGroups) && functions?.Values.Any(MayUseGroups) != true) return null;
+        var checks = Dependencies(selection, definitions, functions).ToList();
+        var names = checks.SelectMany(c => c.Groups).Distinct().ToArray();
+        return names.Length > 0 || checks.Any(c => c.Identifiers.Contains("groupnumber")) ?
+            new(checks.SelectMany(c => c.Adjacent).Distinct().ToArray(), names) : null;
+    }
+
+    internal static IEnumerable<FormulaEngine.Check> Dependencies(ReportFormula selection, IReadOnlyDictionary<string, ReportFormula> definitions,
+        IReadOnlyDictionary<string, ReportFormula>? functions)
+    {
+        var pending = new Queue<ReportFormula>();
+        var visited = new HashSet<ReportFormula>();
+        pending.Enqueue(selection);
+        while (pending.TryDequeue(out var formula))
+        {
+            if (!visited.Add(formula)) continue;
+            var check = FormulaEngine.CheckFormulas([formula], functions: functions)[0];
+            yield return check;
+            foreach (var name in check.Calls)
+                if (functions?.TryGetValue(name, out var callee) == true) pending.Enqueue(callee);
+            foreach (var reference in check.References)
+                if (reference.Name.StartsWith('@') && definitions.TryGetValue(reference.Name[1..], out var field))
+                    pending.Enqueue(field);
+        }
     }
 
     private static bool TryResolveGroupLevel(string field, Dictionary<string, int> byField, out int level)

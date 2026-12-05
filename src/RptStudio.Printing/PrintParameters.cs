@@ -12,24 +12,32 @@ namespace RptStudio.Printing;
 internal static class PrintParameters
 {
     internal static IReadOnlyList<RangePrompt> Apply(ReportDefinition report, RuntimeOverrides overrides,
-        Dictionary<string, List<ParameterInterval>> ranges, JsonElement data, JsonElement edits = default)
+        Dictionary<string, List<ParameterInterval>> ranges, JsonElement data, JsonElement edits = default,
+        IReadOnlySet<string>? interpreted = null, IReadOnlyDictionary<string, ReportFormula>? functions = null)
     {
         var fields = report.Fields.OfType<ParameterField>().ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase);
         if (data.ValueKind == JsonValueKind.Object && data.TryGetProperty("parameters", out var parameters)) Read(parameters);
         if (edits.ValueKind != JsonValueKind.Undefined) Read(edits);
         RewriteOptionalParameters(report, overrides, ranges, recurseSubreports: false);
         if (ranges.Count == 0) return [];
+        foreach (var (name, intervals) in ranges)
+        {
+            var field = fields[name];
+            var values = intervals.Select(interval => interval.FormulaValue(field)).ToArray();
+            overrides.Parameters[name] = values.Length == 1 && !field.AllowMultipleValues ? values[0] : values;
+        }
+        string BindRanges(string source) => Rewrite(source, fields, ranges, functions: functions);
         if (!string.IsNullOrWhiteSpace(report.GroupSelectionFormula))
-            report.GroupSelectionFormula = Rewrite(report.GroupSelectionFormula, fields, ranges);
-        foreach (var formula in report.Fields.OfType<FormulaField>().Where(f => f.Syntax == FormulaSyntax.Crystal))
-            formula.FormulaText = Rewrite(formula.FormulaText, fields, ranges);
+            report.GroupSelectionFormula = BindRanges(report.GroupSelectionFormula);
+        foreach (var formula in report.Fields.OfType<FormulaField>().Where(f => f.Syntax == FormulaSyntax.Crystal && interpreted?.Contains(f.Name) != true))
+            formula.FormulaText = BindRanges(formula.FormulaText);
         foreach (var obj in report.Sections.SelectMany(s => s.Objects).Where(o => o.SuppressFormula != null))
-            obj.SuppressFormula = Rewrite(obj.SuppressFormula!, fields, ranges);
+            obj.SuppressFormula = BindRanges(obj.SuppressFormula!);
         for (int i = 0; i < report.Sections.Count; i++)
         {
             var section = report.Sections[i];
-            string? suppress = section.SuppressFormula != null ? Rewrite(section.SuppressFormula, fields, ranges) : null;
-            string? backColor = section.BackColorFormula != null ? Rewrite(section.BackColorFormula, fields, ranges) : null;
+            string? suppress = section.SuppressFormula != null ? BindRanges(section.SuppressFormula) : null;
+            string? backColor = section.BackColorFormula != null ? BindRanges(section.BackColorFormula) : null;
             if (suppress == section.SuppressFormula && backColor == section.BackColorFormula) continue;
             var replacement = new Section
             {
@@ -99,7 +107,8 @@ internal static class PrintParameters
     // Rewrite only real parameter expressions in the parsed Crystal formula. Text, comments,
     // surrounding Boolean operators and predicates belonging to other fields keep their meaning.
     internal static string Rewrite(string formula, IReadOnlyDictionary<string, ParameterField> fields,
-        IReadOnlyDictionary<string, List<ParameterInterval>> ranges, Action<string>? requireParameter = null)
+        IReadOnlyDictionary<string, List<ParameterInterval>> ranges, Action<string>? requireParameter = null,
+        IReadOnlyDictionary<string, ReportFormula>? functions = null)
     {
         if (!ranges.Keys.Any(n => formula.Contains("{?" + n + "}", StringComparison.OrdinalIgnoreCase))) return formula;
         var tree = CrystalExpressions.Parse(formula);
@@ -145,6 +154,9 @@ internal static class PrintParameters
                     return;
                 }
             }
+            if (node.Token?.Terminal.Name == CrystalFormulaGrammar.FieldRefTerm && Parameter(node) != null &&
+                functionName != null && (IsBoundFunction(functionName.ToLowerInvariant()) || functions?.ContainsKey(functionName) == true))
+                return;
             if (node.Token?.Terminal.Name == CrystalFormulaGrammar.FieldRefTerm && Parameter(node) is { } unhandled)
                 throw new ArgumentException(functionName == null
                     ? $"The formula uses '{unhandled}' outside a supported range comparison."
@@ -168,6 +180,9 @@ internal static class PrintParameters
 
         void Replace(ParseTreeNode n, string replacement) => changes.Add((n.Span.Location.Position, n.Span.Length, replacement));
     }
+
+    internal static bool IsBoundFunction(string name) =>
+        name is "haslowerbound" or "hasupperbound" or "includeslowerbound" or "includesupperbound";
 
     internal static void RewriteSubreportOptionalParameters(ReportDefinition report, RuntimeOverrides overrides,
         IReadOnlySet<string> rangeNames)

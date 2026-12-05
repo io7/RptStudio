@@ -7,7 +7,30 @@ async function testInvoiceAging({page, openFile, closeFile, saveFile}, workspace
   const aging = path.join(workspace, 'InvoiceAging.rpt');
   let view = await openFile(aging);
   await selectGrid();
-  await view.getByLabel('Grid lines').uncheck();
+  const grid = () => view.locator('#sheet').getByRole('button',{name:'Select CrossTab1',exact:true});
+  const expert = () => view.getByRole('dialog',{name:'Cross-Tab Expert',exact:true});
+  await grid().click({button:'right'});
+  await view.getByRole('menuitem',{name:'Format Object',exact:true}).click();
+  const format = view.getByRole('dialog',{name:'Format Editor',exact:true});
+  await format.getByRole('tab',{name:'Common',exact:true}).waitFor();
+  assert.deepEqual(await format.getByRole('tab').allTextContents(),['Common','Border','Hyperlink']);
+  await format.getByRole('button',{name:'Cancel',exact:true}).click();
+  async function openExpert() {
+    await grid().focus();
+    await grid().press('Shift+F10');
+    await view.getByRole('menuitem',{name:'Cross-Tab Expert…',exact:true}).click();
+    await expert().getByRole('tab',{name:'Cross-Tab',exact:true}).waitFor();
+    assert.ok((await expert().textContent()).includes('@AgingBucket'));
+    await expert().getByRole('tab',{name:'Customize Style',exact:true}).click();
+  }
+  await openExpert();
+  await expert().getByLabel('Suppress row grand totals',{exact:true}).check();
+  await expert().getByRole('button',{name:'Cancel',exact:true}).click();
+  await openExpert();
+  assert.equal(await expert().getByLabel('Suppress row grand totals',{exact:true}).isChecked(),false);
+  await expert().getByLabel('Grid lines',{exact:true}).uncheck();
+  await expert().getByRole('button',{name:'OK',exact:true}).click();
+  await expert().waitFor({state:'hidden'});
   await saveFile(aging);
   await closeFile(aging);
   view = await openFile(aging);

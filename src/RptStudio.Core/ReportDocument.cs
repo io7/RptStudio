@@ -112,6 +112,13 @@ public sealed partial class ReportDocument
         controls.TryGetValue(id, out var obj) && obj.CrossTab is { } grid
             ? CrossTabPreview.Build(grid, data, measure, FindLayout(id[..id.LastIndexOf(':')])) : throw new ArgumentException("Choose a cross-tab to preview.");
 
+    private static void ValidateControlName(ReportLayout layout, string name, LayoutObject? selected = null)
+    {
+        if (string.IsNullOrWhiteSpace(name) || name.Length > 128 || !TextRecord.IsSupported(name) ||
+            layout.Sections.SelectMany(s => s.Objects).Any(o => !ReferenceEquals(o, selected) && string.Equals(o.Name, name, StringComparison.OrdinalIgnoreCase)))
+            throw new ArgumentException("Choose a unique control name of up to 128 characters in this report.");
+    }
+
     /// <summary>Insert one native object in a display-order section and return a new report revision.</summary>
     public byte[] InsertControl(NewControl request)
     {
@@ -120,9 +127,7 @@ public sealed partial class ReportDocument
         if ((uint)request.Section >= layout.Sections.Count ||
             !part.WritableSections.TryGetValue(layout.Sections[request.Section].FileIndex, out var section))
             throw new ArgumentException("Choose a writable report section.");
-        if (string.IsNullOrWhiteSpace(request.Name) || request.Name.Length > 128 || !TextRecord.IsSupported(request.Name) ||
-            layout.Sections.SelectMany(s => s.Objects).Any(o => string.Equals(o.Name, request.Name, StringComparison.OrdinalIgnoreCase)))
-            throw new ArgumentException("Choose a unique control name of up to 128 characters in this report.");
+        ValidateControlName(layout, request.Name);
         if (request.Kind == "Subreport")
         {
             if (request.Scope.Length != 0 || request.Binding != null || request.BindingKind != null || request.Text != null || request.Image != null)
@@ -200,7 +205,8 @@ public sealed partial class ReportDocument
             if (control == null) continue;
             if (!part.WritableSections.TryGetValue(control.Section, out var section))
                 throw new ArgumentException("The selected control is not in a writable section.");
-            var design = section.Delete(part, control);
+            int? removedChild = control.Subdocument is int child && part.Controls.Count(c => c.Subdocument == child) == 1 ? child : null;
+            var design = section.Delete(part, control, removedChild);
             if (control.Embedding is int slot)
             {
                 return WriteContents(part, storage =>
@@ -209,8 +215,7 @@ public sealed partial class ReportDocument
                     return design;
                 });
             }
-            if (control.Subdocument is int subSlot &&
-                part.Controls.Count(c => c.Subdocument == subSlot) == 1)
+            if (removedChild is int subSlot)
             {
                 return WriteContents(part, storage =>
                 {
@@ -235,8 +240,7 @@ public sealed partial class ReportDocument
     {
         ArgumentNullException.ThrowIfNull(change);
         var (part, _) = WritableScope(change.Scope);
-        ReportScripts.Prepare(part, change);
-        return "Formula checked.";
+        return ReportScripts.Prepare(part, change).ChangesOnlyNullTreatment ? "Null treatment checked." : "Formula checked.";
     }
 
     public byte[] SetDatabasePictureField(DatabasePictureBinding change)
@@ -251,9 +255,41 @@ public sealed partial class ReportDocument
         return WriteContents(part, storage => NativeDatabasePicture.Rebind(part, control, field, NativeDatabasePicture.UnusedCache(part, storage)));
     }
 
+    internal byte[] SetSubreportLinks(IReadOnlyList<SubreportLinkChange> changes)
+    {
+        // Adding and removing link records can renumber later placements. Resolve each
+        // original target by its stable placement index in the current in-memory copy.
+        var current = this;
+        byte[] bytes = original;
+        var edited = new HashSet<(string Id, string Parameter)>();
+        var selections = new Dictionary<(string Child, string Parameter), string?>();
+        foreach (var change in changes)
+        {
+            if (change == null || string.IsNullOrEmpty(change.Id) ||
+                !controls.TryGetValue(change.Id, out var originalControl) || originalControl.SubreportId == null ||
+                originalControl.FormatIndex is not int index || !edited.Add((change.Id, change.Parameter)))
+                throw new ArgumentException("Choose each subreport link once on its original placement.");
+            if (change.SelectData is bool enabled)
+            {
+                var key = (originalControl.SubreportId, change.Parameter);
+                string? field = enabled ? change.SelectionField : null;
+                if (selections.TryGetValue(key, out var earlier) && !string.Equals(earlier, field, StringComparison.OrdinalIgnoreCase))
+                    throw new ArgumentException("Choose one selection field for each parameter in a shared subreport.");
+                selections[key] = field;
+            }
+            string scope = change.Id[..change.Id.LastIndexOf(':')];
+            var (part, _) = current.WritableScope(scope);
+            bytes = current.SetSubreportLink(change with { Id = part.Controls[index].Id });
+            if (edited.Count < changes.Count) current = Open(bytes);
+        }
+        return changes.Count == 0 ? (byte[])original.Clone() : bytes;
+    }
+
     public byte[] SetSubreportLink(SubreportLinkChange change)
     {
         ArgumentNullException.ThrowIfNull(change);
+        if (change.SelectData.HasValue) return SetLinkSelection(change);
+        if (change.SelectionField != null) throw new ArgumentException("Choose whether to select data using the child field.");
         if (string.IsNullOrEmpty(change.Id) || !controls.TryGetValue(change.Id, out var obj) || obj.LinkTable is not { } table)
             throw new ArgumentException("Choose a placement with editable subreport links.");
         var (part, layout) = WritableScope(change.Id[..change.Id.LastIndexOf(':')]);
@@ -268,7 +304,15 @@ public sealed partial class ReportDocument
         var link = table.Existing.SingleOrDefault(l => l.Parameter == change.Parameter)
             ?? throw new ArgumentException("Choose an existing editable subreport link on this placement.");
         if (change.Action == "Remove" && change.Source == null && link.CanRemove)
+        {
+            if (link.SelectData == true && !layout.Sections.SelectMany(s => s.Objects).Any(o => o.Id != obj.Id &&
+                o.SubreportId == obj.SubreportId && o.SubreportLinks?.Any(l => l.Parameter == link.Parameter && l.SelectData == true) == true))
+            {
+                var cleared = SetLinkSelection(change with { Action = "Change", Source = link.Source, SelectData = false });
+                return Open(cleared).SetSubreportLink(change);
+            }
             return WriteContents(part, NativeSubreportLink.Remove(part, table, link));
+        }
         if (change.Action != "Change") throw new ArgumentException("Choose an available action for this subreport link.");
         if (field?.Type != link.Type)
             throw new ArgumentException("Choose a declared parent source of the same type as the current source.");
@@ -452,7 +496,16 @@ public sealed partial class ReportDocument
         using var output = new MemoryStream();
         output.Write(original);
         output.Position = 0;
-        using (var root = RootStorage.Open(output, StorageModeFlags.LeaveOpen)) apply(root);
+        using (var root = RootStorage.Open(output, StorageModeFlags.LeaveOpen))
+        {
+            if (rootPart?.HasSubreportRepair == true)
+            {
+                using var contents = root.OpenStream("Contents");
+                contents.SetLength(0);
+                contents.Write(rootPart.Envelope);
+            }
+            apply(root);
+        }
         if (output.Length > MaxFileSize) throw new InvalidDataException("The edited report exceeds the 16 MiB file limit.");
         return output.ToArray();
     }

@@ -23,26 +23,143 @@ internal static class PrintConditionalFormats
     private static readonly Func<string?, double, bool, bool, double> EmPoints =
         typeof(Majorsilence.Crystal.Converter.RdlConverter).GetMethod("EmPointsFor", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
             .CreateDelegate<Func<string?, double, bool, bool, double>>();
+    internal static double FontEmPoints(string? family, double points, bool bold, bool italic) => EmPoints(family, points, bold, italic);
     private static string FontPoints(ObjectFormat font, double points) =>
-        EmPoints(font.FontName, points, font.Bold, font.Italic).ToString("0.###", CultureInfo.InvariantCulture) + "pt";
+        FontEmPoints(font.FontName, points, font.Bold, font.Italic).ToString("0.###", CultureInfo.InvariantCulture) + "pt";
+
+    internal sealed record PrintCondition(string Property, ReportFormula Source, FormulaEngine.Check Check, string? Field, int Section, ReportObject Object, ObjectLinkFormat? Link = null)
+    {
+        internal bool DuplicateDefault { get; init; }
+        internal bool UsesPrintedField { get; init; }
+    }
+    internal sealed record FormulaPlacement(string Name, int Section, bool Suppressed);
+    internal sealed record ConditionalCell(string Name, string? OriginalValue, IReadOnlyList<PrintCondition> Rules, string Element = "Textbox")
+    {
+        internal FormulaPlacement? FormulaField { get; init; }
+    }
 
     internal sealed class Plan
     {
-        internal sealed record FormatTarget(string? Foreground, Dictionary<string, string> Columns);
+        internal sealed record FormatTarget(string? Foreground, Dictionary<string, string> Columns)
+        {
+            internal ReportObject? GrowingFont { get; init; }
+            internal FormulaPlacement? FormulaField { get; set; }
+            internal int MaxLines { get; set; }
+            internal string? Hyperlink { get; set; }
+            internal List<PrintCondition> Conditions { get; } = [];
+        }
+        private readonly Dictionary<ReportObject, List<PrintCondition>> printConditions = [];
+        internal sealed record ObjectLink(ReportLayout Layout, ObjectLinkFormat Format)
+        {
+            internal string? Column { get; set; }
+        }
+        internal Dictionary<ReportObject, ObjectLink> Links { get; } = [];
+        private readonly Dictionary<ReportLayout, Dictionary<string, string>> imageLinks = new(ReferenceEqualityComparer.Instance);
+        internal bool HasImageLinks => imageLinks.Count > 0;
+        internal Dictionary<string, List<ConditionalCell>> Cells { get; } = [];
+
+        internal Dictionary<ReportLayout, PrintGroupSectionFormats> GroupSections { get; } = new(ReferenceEqualityComparer.Instance);
+
+        internal Dictionary<ReportLayout, List<ConditionalCell>> Images { get; } = new(ReferenceEqualityComparer.Instance);
+
+        internal bool WaitsForNamedFormula { get; private set; }
+
+        internal void AddPrintCondition(ReportLayout layout, ReportObject obj, PrintCondition condition)
+        {
+            WaitsForNamedFormula |= condition.Check.References.Any(r => r.After);
+            if (obj is ImageObject)
+            {
+                if (!Images.TryGetValue(layout, out var images)) Images.Add(layout, images = []);
+                string name = Majorsilence.Crystal.Converter.RdlConverter.SubreportRdlName("", obj.Name);
+                images.Add(new(name, null, [condition], "Image"));
+            }
+            else
+            {
+                if (!printConditions.TryGetValue(obj, out var rules)) printConditions.Add(obj, rules = []);
+                rules.Add(condition);
+            }
+            if (condition.Property == "Suppress") { obj.SuppressFormula = null; obj.SuppressOverride = null; }
+        }
+
+        internal void MarkPrintConditions()
+        {
+            foreach (var (obj, link) in Links)
+            {
+                var address = link.Column == null ? link.Format.Address(link.Format.Target) : $"=Fields!{link.Column}.Value";
+                if (address == null) continue;
+                if (obj is ImageObject)
+                {
+                    if (!imageLinks.TryGetValue(link.Layout, out var names)) imageLinks.Add(link.Layout, names = []);
+                    names[Majorsilence.Crystal.Converter.RdlConverter.SubreportRdlName("", obj.Name)] = address;
+                }
+                else Target(obj).Hyperlink = address;
+            }
+            foreach (var (obj, rules) in printConditions)
+                Target(obj).Conditions.AddRange(rules);
+        }
+
+        internal FormatTarget Target(ReportObject obj)
+        {
+            if (StyleTokens.TryGetValue(obj.Format.ForeColor ?? "", out var target)) return target;
+            string token = NextToken();
+            StyleTokens.Add(token, target = new(obj.Format.ForeColor, []));
+            obj.Format = obj.Format with { ForeColor = token };
+            return target;
+        }
+
+        private readonly Dictionary<string, Dictionary<string, int>> lineLimits = new(StringComparer.Ordinal);
+
+        internal bool HasLineLimits => StyleTokens.Values.Any(target => target.MaxLines > 0);
+
+        internal string NextToken() => SentinelPrefix + (StyleTokens.Count + 1).ToString(CultureInfo.InvariantCulture) + "__";
         internal Dictionary<string, FormatTarget> StyleTokens { get; } = new(StringComparer.Ordinal);
 
         internal void RewriteRdl(ref string mainRdl, Dictionary<string, string>? subreportRdls)
         {
             if (StyleTokens.Count == 0) return;
             if (mainRdl.Contains(SentinelPrefix, StringComparison.Ordinal))
-                mainRdl = RewriteOne(mainRdl);
+                mainRdl = RewriteOne("Report", mainRdl);
             if (subreportRdls == null) return;
             foreach (var key in subreportRdls.Keys.ToList())
                 if (subreportRdls[key].Contains(SentinelPrefix, StringComparison.Ordinal))
-                    subreportRdls[key] = RewriteOne(subreportRdls[key]);
+                    subreportRdls[key] = RewriteOne(key, subreportRdls[key]);
         }
 
-        private string RewriteOne(string rdl)
+        // The line cap measures the final conditional font, including record-dependent
+        // changes made after the renderer's table and field names have been resolved.
+        internal void ApplyLineLimits(ref string main, Dictionary<string, string>? children)
+        {
+            foreach (var (scope, limits) in lineLimits)
+            {
+                var doc = XDocument.Parse(scope == "Report" ? main : children![scope], LoadOptions.PreserveWhitespace);
+                XNamespace ns = doc.Root!.Name.Namespace;
+                foreach (var box in doc.Descendants(ns + "Textbox"))
+                    if ((string?)box.Attribute("Name") is { } name && limits.TryGetValue(name, out var count) && box.Element(ns + "Style") is { } style)
+                        PrintLineLimits.Apply(box, style, count);
+                string updated = doc.ToString(SaveOptions.DisableFormatting);
+                if (scope == "Report") main = updated; else children![scope] = updated;
+            }
+        }
+
+        internal string ApplyImageLinks(ReportLayout? layout, string rdl)
+        {
+            if (layout == null || !imageLinks.TryGetValue(layout, out var names)) return rdl;
+            var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
+            foreach (var image in doc.Descendants(doc.Root!.Name.Namespace + "Image"))
+                if ((string?)image.Attribute("Name") is string name && names.TryGetValue(name, out string? address))
+                    SetHyperlink(image, address);
+            return doc.ToString(SaveOptions.DisableFormatting);
+        }
+
+        private static void SetHyperlink(XElement item, string address)
+        {
+            var ns = item.Name.Namespace;
+            var action = item.Element(ns + "Action");
+            if (action == null) item.Add(new XElement(ns + "Action", new XElement(ns + "Hyperlink", address)));
+            else action.SetElementValue(ns + "Hyperlink", address);
+        }
+
+        private string RewriteOne(string scope, string rdl)
         {
             var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
             XNamespace ns = doc.Root!.Name.Namespace;
@@ -54,25 +171,23 @@ internal static class PrintConditionalFormats
                 foreach (var (token, target) in StyleTokens)
                 {
                     if (!color.Value.Contains(token, StringComparison.Ordinal)) continue;
+                    if ((target.Conditions.Count > 0 || target.FormulaField != null) && style.Ancestors(ns + "Textbox").FirstOrDefault() is { } box &&
+                        (string?)box.Attribute("Name") is { } name && !name.EndsWith("_NoRows", StringComparison.Ordinal))
+                    {
+                        if (!Cells.TryGetValue(scope, out var sites)) Cells.Add(scope, sites = []);
+                        sites.Add(new(name, box.Element(ns + "Value")?.Value, target.Conditions) { FormulaField = target.FormulaField });
+                    }
                     if (color.Value == token && target.Foreground == null) color.Remove();
                     else color.Value = color.Value.Replace(token, target.Foreground ?? "#000000", StringComparison.Ordinal);
+                    if (target.Hyperlink is string address && style.Parent is XElement linked && linked.Name.LocalName is "Textbox" or "Rectangle" or "Chart" or "Line")
+                        SetHyperlink(linked, address);
                     foreach (var (key, column) in target.Columns)
                     {
                         string expr = $"=Fields!{column}.Value";
                         if (key == "Suppress")
                         {
-                            var item = style.Ancestors(ns + "Textbox").FirstOrDefault();
-                            if (item != null)
-                            {
-                                var visibility = item.Element(ns + "Visibility");
-                                if (visibility == null) { visibility = new XElement(ns + "Visibility"); item.Add(visibility); }
-                                var old = visibility.Element(ns + "Hidden")?.Value;
-                                SetStyleElement(visibility, ns, "Hidden", old is null or "false" ? expr :
-                                    "=(" + old.TrimStart('=') + ") Or " + expr[1..]);
-                                // The table-cell PDF path in the RDL engine can still render a hidden textbox's value.
-                                if (item.Element(ns + "Value") is { } value)
-                                    value.Value = $"=IIF({expr[1..]}, Nothing, {ValueExpression(value)})";
-                            }
+                            if (style.Ancestors(ns + "Textbox").FirstOrDefault() is { } item)
+                                SuppressTextbox(item, expr[1..]);
                         }
                         else if (key == "DisplayString")
                         {
@@ -83,9 +198,29 @@ internal static class PrintConditionalFormats
                                 value.Value = $"=IIF(IsNothing(Fields!{column}.Value), {fallback}, Fields!{column}.Value)";
                             }
                         }
+                        else if (key == "FontSize" && target.GrowingFont != null) continue;
                         else if (key == "BorderColor") SetChild("BorderColor", "Default", expr);
                         else if (key.EndsWith("Line", StringComparison.Ordinal)) SetChild("BorderStyle", key[..^4], expr);
                         else SetStyleElement(style, ns, key, expr);
+                    }
+                    if (target.GrowingFont is { } growing && !target.Conditions.Any(c => c.Property == "FontSize" && c.Check.RecordLayout?.Numbers != null))
+                    {
+                        string points = target.Columns.TryGetValue("FontSize", out var size)
+                            ? $"Fields!{size}.Value" : (growing.Format.FontSize ?? 10).ToString("R", CultureInfo.InvariantCulture);
+                        PrintFontSize.Apply(style, growing, points);
+                    }
+                    if (target.MaxLines > 0 && style.Parent is { Name.LocalName: "Textbox" } textbox && (string?)textbox.Attribute("Name") is { } limitedName)
+                    {
+                        if (!lineLimits.TryGetValue(scope, out var limits)) lineLimits.Add(scope, limits = new(StringComparer.Ordinal));
+                        limits[limitedName] = target.MaxLines;
+                    }
+                    if (target.FormulaField is { Suppressed: true } && style.Parent is { Name.LocalName: "Textbox" } hidden)
+                    {
+                        // Keep an evaluation position even when the report has no rows or a script fails.
+                        // The placeholder must contribute no text, decoration or link to the output.
+                        hidden.SetElementValue(ns + "Value", " ");
+                        hidden.Element(ns + "Action")?.Remove();
+                        style.Remove();
                     }
                     changed = true;
                     break;
@@ -100,6 +235,29 @@ internal static class PrintConditionalFormats
             return changed ? doc.ToString(SaveOptions.DisableFormatting) : rdl;
         }
 
+        internal static void ApplyRecordFormat(XElement box, PrintCondition rule, string condition)
+        {
+            if (rule.Property == "Suppress") { SuppressTextbox(box, condition); return; }
+            var points = rule.Check.RecordLayout!.Numbers!;
+            XNamespace ns = box.Name.Namespace;
+            var style = box.Element(ns + "Style");
+            if (style == null) { style = new XElement(ns + "Style"); box.Add(style); }
+            PrintFontSize.Apply(style, rule.Object, FormattableString.Invariant($"IIf({condition}, {points[0]:R}, {points[1]:R})"));
+        }
+
+        private static void SuppressTextbox(XElement box, string condition)
+        {
+            XNamespace ns = box.Name.Namespace;
+            var visibility = box.Element(ns + "Visibility");
+            if (visibility == null) { visibility = new XElement(ns + "Visibility"); box.Add(visibility); }
+            var old = visibility.Element(ns + "Hidden")?.Value;
+            SetStyleElement(visibility, ns, "Hidden", old is null or "false" ? "=" + condition :
+                "=(" + old.TrimStart('=') + ") Or (" + condition + ")");
+            // The table-cell PDF path may still measure and draw the value of a hidden textbox.
+            if (box.Element(ns + "Value") is { } value)
+                value.Value = $"=IIF({condition}, Nothing, {ValueExpression(value)})";
+        }
+
         private static string ValueExpression(XElement value) => value.Value.StartsWith('=') ? value.Value[1..] : "\"" + value.Value.Replace("\"", "\"\"") + "\"";
 
         private static void SetStyleElement(XElement style, XNamespace ns, string name, string value)
@@ -110,19 +268,23 @@ internal static class PrintConditionalFormats
         }
     }
 
+    private static bool HasObjectFormatting(LayoutObject obj) => obj.StoredFormatRules is { Count: > 0 } ||
+        obj.StoredSuppression != null || obj.LinkFormat?.External == true || obj.SuppressIfDuplicated;
+
     internal static bool HasRules(ReportLayout layout) =>
-        layout.Sections.Any(s => s.FormatRules is { Count: > 0 } || s.Objects.Any(o => o.FormatRules is { Count: > 0 } || o.SuppressSyntax != null)) ||
+        layout.Sections.Any(s => s.StoredFormatRules is { Count: > 0 } || s.Objects.Any(HasObjectFormatting)) ||
         layout.Subreports.Any(sub => HasRules(sub.Layout));
 
     internal static Plan? Apply(ReportDefinition report, ReportLayout layout, RuntimeOverrides data,
-        IReadOnlyDictionary<DataRow, JsonElement>? originals, DateOnly reportDate)
+        IReadOnlyDictionary<DataRow, JsonElement>? originals, DateOnly reportDate, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading = null)
     {
         if (!HasRules(layout)) return null;
         var plan = new Plan();
         long remaining = PrintData.AvailableCells(data);
         foreach (var (definition, scope) in PrintData.Scopes(report, layout, data))
-            Bind(definition, scope.Layout, scope.Tables, data.Parameters, originals, reportDate, plan, Reserve);
-        return plan.StyleTokens.Count > 0 ? plan : null;
+            Bind(definition, scope.Layout, scope.Tables, data.Parameters, originals, reportDate, plan, Reserve, definition == report, definition == report ? null : reading?.GetValueOrDefault(scope.Layout));
+        plan.MarkPrintConditions();
+        return plan.StyleTokens.Count > 0 || plan.Images.Count > 0 || plan.HasImageLinks || plan.GroupSections.Count > 0 ? plan : null;
 
         void Reserve(long cells)
         {
@@ -133,10 +295,11 @@ internal static class PrintConditionalFormats
 
     private static void Bind(ReportDefinition report, ReportLayout layout, HashSet<DataTable> tables,
         IReadOnlyDictionary<string, object?> parameters, IReadOnlyDictionary<DataRow, JsonElement>? originals,
-        DateOnly reportDate, Plan plan, Action<long> reserve)
+        DateOnly reportDate, Plan plan, Action<long> reserve, bool mainReport, ReadTimeFormulas? childReading)
     {
         var rules = new List<FormulaEngine.Rule>();
         var objectTargets = new List<(ReportObject Obj, FormatRule Rule, string Key)>();
+        var groupInputs = new Dictionary<string, PrintGroupSelection.PrintedInputs>();
         var sectionTargets = new List<(int FileIndex, Section Section, FormatRule Rule, string Key)>();
 
         foreach (var layoutSection in layout.Sections)
@@ -144,30 +307,76 @@ internal static class PrintConditionalFormats
             int fileIndex = layoutSection.FileIndex;
             if (fileIndex < 0 || fileIndex >= report.Sections.Count) continue;
             var section = report.Sections[fileIndex];
-            foreach (var rule in layoutSection.FormatRules ?? [])
+            foreach (var rule in layoutSection.StoredFormatRules ?? [])
             {
-                if (rule.Property is not ("SectionBackColor" or "SectionSuppress")) continue;
-                if (rule.Property == "SectionSuppress" && rule.Syntax != "Basic") continue;
+                if (rule.Property is not ("SectionBackColor" or "SectionSuppress" or "NewPageBefore" or "NewPageAfter")) continue;
                 string key = "sec_" + rules.Count.ToString(CultureInfo.InvariantCulture);
-                rules.Add(new(key, new(rule.Formula, rule.Syntax == "Basic")));
+                var source = rule.Expression;
+                if (section.Type is SectionType.Details or SectionType.GroupHeader or SectionType.GroupFooter &&
+                    PrintGroupSelection.GroupInputs(source, layout.Formulas, layout.Functions) is { } neighbors)
+                    groupInputs.Add(key, neighbors);
+                else if (rule.Property == "SectionSuppress" && !source.Basic && !source.DefaultValuesForNulls) continue;
+                rules.Add(new(key, source));
                 sectionTargets.Add((fileIndex, section, rule, key));
             }
-            foreach (var layoutObj in layoutSection.Objects.Where(o => o.FormatRules is { Count: > 0 } || o.SuppressSyntax != null))
+            foreach (var layoutObj in layoutSection.Objects.Where(HasObjectFormatting))
             {
                 var matches = section.Objects.Where(o => o.Name == layoutObj.Name && o.Bounds == layoutObj.Bounds).Take(2).ToArray();
                 if (matches.Length != 1) continue;
                 var modelObj = matches[0];
-                IEnumerable<FormatRule> objectRules = layoutObj.FormatRules ?? [];
-                if (layoutObj.SuppressSyntax != null && layoutObj.SuppressFormula != null)
-                    objectRules = objectRules.Append(new FormatRule("", "Suppress", "Suppress", layoutObj.SuppressFormula, layoutObj.SuppressSyntax));
+                if (layoutObj.LinkFormat is { External: true } link) plan.Links[modelObj] = new(layout, link);
+                IEnumerable<FormatRule> objectRules = layoutObj.StoredFormatRules ?? [];
+                if (layoutObj.StoredSuppression is { } suppression)
+                    objectRules = objectRules.Append(new FormatRule("", "Suppress", "Suppress", suppression.Text, suppression.Basic ? "Basic" : "Crystal")
+                        { DefaultValuesForNulls = suppression.DefaultValuesForNulls });
+                bool duplicateField = section.Type == SectionType.Details && modelObj is FieldObject { SummaryFunction: null } &&
+                    layoutObj.Binding is { Length: > 0 } field && (layout.DatabaseFields.Contains(field, StringComparer.OrdinalIgnoreCase) ||
+                    field.StartsWith('@') && layout.Formulas.ContainsKey(field[1..]) ||
+                    field.StartsWith('?') && report.Fields.OfType<ParameterField>().Any(p => !p.AllowMultipleValues &&
+                        p.Name.TrimStart('?').Equals(field[1..], StringComparison.OrdinalIgnoreCase)));
+                if (duplicateField && layoutObj.SuppressIfDuplicated && !objectRules.Any(rule => rule.Property == "SuppressDuplicate"))
+                    objectRules = objectRules.Append(new FormatRule("", "SuppressDuplicate", "Suppress if duplicated", "True", "Crystal"));
                 foreach (var rule in objectRules)
                 {
+                    if (rule.Property == "ToolTip" || rule.Property == "Hyperlink" && !plan.Links.ContainsKey(modelObj)) continue;
+                    if (rule.Property == "SuppressDuplicate" && !duplicateField) continue;
                     string key = "obj_" + rules.Count.ToString(CultureInfo.InvariantCulture);
-                    rules.Add(new(key, new(rule.Formula, rule.Syntax == "Basic"), layoutObj.Binding));
+                    rules.Add(new(key, rule.Expression, layoutObj.Binding));
                     objectTargets.Add((modelObj, rule, key));
                 }
             }
         }
+        // A printed field's condition sees the report or shared variables at that placement.
+        // A database-row pass cannot see the child instances or the preceding printed fields.
+        var byKey = rules.ToDictionary(r => r.Id);
+        var fieldRules = objectTargets.Where(t => t.Obj is FieldObject && byKey[t.Key].Current is { Length: > 1 } field && field[0] == '@' &&
+            (t.Rule.Property == "DisplayString" || t.Rule.Formula.Contains("currentfieldvalue", StringComparison.OrdinalIgnoreCase)) &&
+            layout.Formulas.TryGetValue(field[1..], out var source) && PrintVariables.MayUsePrintState(source.Text))
+            .ToLookup(t => byKey[t.Key].Current![1..], StringComparer.OrdinalIgnoreCase);
+        var calculated = fieldRules.Select(group => group.Key).ToArray();
+        var fieldChecks = FormulaEngine.CheckFormulas(calculated.Select(name => layout.Formulas[name]).ToArray(), functions: layout.Functions);
+        var printedFieldRules = calculated.Where((_, i) => !fieldChecks[i].Identifiers.Contains("whilereadingrecords") &&
+            (fieldChecks[i].Variables.Count > 0 || fieldChecks[i].Identifiers.Contains("whileprintingrecords") ||
+             fieldChecks[i].Identifiers.Contains("beforereadingrecords") || PrintVariables.UsesRecord(fieldChecks[i]) || mainReport && PrintVariables.UsesPage(fieldChecks[i])))
+            .SelectMany(name => fieldRules[name].Select(t => t.Key)).ToHashSet();
+        var possible = objectTargets.Where(t => (t.Obj is FieldObject or TextObject ||
+            t.Obj is ImageObject && t.Rule.Property is "Suppress" or "Hyperlink") && (t.Rule.Property == "SuppressDuplicate" ||
+            printedFieldRules.Contains(t.Key) || childReading != null || PrintVariables.MayUsePrintState(t.Rule.Formula))).ToArray();
+        var checks = FormulaEngine.CheckFormulas(possible.Select(t => byKey[t.Key].Formula).ToArray(), functions: layout.Functions);
+        var deferred = new HashSet<string>();
+        for (int i = 0; i < possible.Length; i++)
+        {
+            if (possible[i].Rule.Property != "SuppressDuplicate" && !printedFieldRules.Contains(possible[i].Key) && checks[i].Variables.Count == 0 && !checks[i].References.Any(r => r.After) && !PrintVariables.UsesRecord(checks[i]) && !(mainReport && PrintVariables.UsesPage(checks[i])) &&
+                childReading?.ReadsStoredValue(checks[i], byKey[possible[i].Key].Current) != true) continue;
+            var (obj, rule, key) = possible[i];
+            var script = byKey[key];
+            plan.AddPrintCondition(layout, obj, new(rule.Property, script.Formula, checks[i], script.Current, report.Sections.FindIndex(section => section.Objects.Contains(obj)), obj, plan.Links.GetValueOrDefault(obj)?.Format)
+                { DuplicateDefault = obj.Format.SuppressIfDuplicated, UsesPrintedField = printedFieldRules.Contains(key) });
+            if (rule.Property == "SuppressDuplicate") obj.Format = obj.Format with { SuppressIfDuplicated = false };
+            deferred.Add(key);
+        }
+        rules.RemoveAll(r => deferred.Contains(r.Id));
+        objectTargets.RemoveAll(t => deferred.Contains(t.Key));
         if (rules.Count == 0) return;
         if (!tables.Any(t => t.Rows.Count > 0))
         {
@@ -176,7 +385,7 @@ internal static class PrintConditionalFormats
             var raw = JsonSerializer.SerializeToElement(parameters.ToDictionary(p => "?" + p.Key, p => p.Value));
             var values = layout.Inputs?.Bind(raw) ?? raw;
             var answers = FormulaEngine.EvaluateRows([values], layout.Formulas, rules, reportDate, false,
-                layout.Parameters.Select(p => p.Name).ToArray(), layout.Functions)[0];
+                layout.Parameters.Select(p => p.Name).ToArray(), layout.Functions, selections: layout.Selections, inputs: layout.Inputs)[0];
             foreach (var (obj, rule, key) in objectTargets)
             {
                 if (!answers.TryGetValue(key, out var answer) || answer.Default || answer.Error != null) continue;
@@ -192,6 +401,10 @@ internal static class PrintConditionalFormats
                 if (value == null) continue;
                 switch (rule.Property)
                 {
+                    case "Hyperlink":
+                        var link = plan.Links[obj];
+                        plan.Links[obj] = link with { Format = link.Format with { Target = value } };
+                        break;
                     case "Suppress": obj.SuppressOverride = value == "true"; break;
                     case "FontSize": obj.Format = obj.Format with { FontSize = double.Parse(value, CultureInfo.InvariantCulture) }; break;
                     case "FontName": obj.Format = obj.Format with { FontName = value }; break;
@@ -221,7 +434,7 @@ internal static class PrintConditionalFormats
             reserve(rowCount);
             string name;
             do { name = "RptStudioFormatValue" + (++next).ToString(CultureInfo.InvariantCulture); } while (!used.Add(name));
-            Type dataType = type == "Boolean" ? typeof(bool) : typeof(string);
+            Type dataType = type switch { "Boolean" => typeof(bool), "Double" => typeof(double), _ => typeof(string) };
             foreach (var table in tables)
                 table.Columns.Add(new DataColumn(name, dataType) { DefaultValue = defaultValue });
             report.Fields.Add(new DatabaseField { Name = name, ColumnName = name, DataType = type });
@@ -236,6 +449,8 @@ internal static class PrintConditionalFormats
                 objectColumns.Add((obj, rule, key, AddColumn("String", obj.Format.ForeColor ?? "#000000"), null));
             else if (rule.Property == "BackColor")
                 objectColumns.Add((obj, rule, key, AddColumn("String", obj.Format.BackColor ?? "Transparent"), null));
+            else if (rule.Property == "FontSize" && obj.Format.CanGrow)
+                objectColumns.Add((obj, rule, key, AddColumn("Double", obj.Format.FontSize ?? 10), null));
             else if (rule.Property == "FontStyle")
                 objectColumns.Add((obj, rule, key,
                     AddColumn("String", obj.Format.Bold ? "Bold" : "Normal"),
@@ -252,6 +467,7 @@ internal static class PrintConditionalFormats
                     "Strikeout" => "None",
                     "Alignment" => obj.Format.HAlign == HorizontalAlignment.Default ? "General" : obj.Format.HAlign.ToString(),
                     "VerticalAlignment" => "Top",
+                    "Hyperlink" => (object?)plan.Links[obj].Format.Address(plan.Links[obj].Format.Target) ?? DBNull.Value,
                     "BorderColor" => obj.Format.BorderColor ?? "#000000",
                     "LeftLine" => Line(obj.Format.BorderLeft),
                     "RightLine" => Line(obj.Format.BorderRight),
@@ -266,18 +482,30 @@ internal static class PrintConditionalFormats
         var sectionColumns = new List<(int FileIndex, Section Section, FormatRule Rule, string Key, string Column)>();
         foreach (var (fileIndex, section, rule, key) in sectionTargets)
         {
-            string col = rule.Property == "SectionSuppress"
-                ? AddColumn("Boolean", section.Suppress)
-                : AddColumn("String", section.BackColor ?? "Transparent");
+            string col = rule.Property switch
+            {
+                "SectionBackColor" => AddColumn("String", section.BackColor ?? "Transparent"),
+                "NewPageBefore" => AddColumn("Boolean", section.NewPageBefore),
+                "NewPageAfter" => AddColumn("Boolean", section.NewPageAfter),
+                _ => AddColumn("Boolean", section.Suppress)
+            };
             sectionColumns.Add((fileIndex, section, rule, key, col));
+            if (groupInputs.TryGetValue(key, out var neighbors))
+            {
+                if (!plan.GroupSections.TryGetValue(layout, out var formats)) plan.GroupSections.Add(layout, formats = new(layout));
+                int level = section.Type == SectionType.Details ? report.Groups.Count - 1 : section.GroupLevel;
+                formats.Add(level, rule.Property, new(col, byKey[key].Formula), neighbors);
+            }
         }
+        rules.RemoveAll(rule => groupInputs.ContainsKey(rule.Id));
 
         var resolved = new HashSet<string>(StringComparer.Ordinal);
+        var unboundPageRules = new HashSet<string>(StringComparer.Ordinal);
         // Evaluate all rules per row in bounded batches using the same WASM engine and typed bindings as design preview.
         foreach (var (table, names) in sourceColumns)
         {
             var rows = table.Rows.Cast<DataRow>().ToArray();
-            if (rows.Length == 0) continue;
+            if (rows.Length == 0 || rules.Count == 0) continue;
             foreach (var batch in rows.Chunk(64))
             {
                 var inputs = batch.Select(row =>
@@ -300,7 +528,7 @@ internal static class PrintConditionalFormats
                     return layout.Inputs?.Bind(raw) ?? raw;
                 }).ToArray();
 
-                var evaluated = FormulaEngine.EvaluateRows(inputs, layout.Formulas, rules, reportDate, false, declaredParameters, layout.Functions);
+                var evaluated = FormulaEngine.EvaluateRows(inputs, layout.Formulas, rules, reportDate, false, declaredParameters, layout.Functions, selections: layout.Selections, inputs: layout.Inputs);
                 for (int r = 0; r < batch.Length; r++)
                 {
                     var row = batch[r];
@@ -333,21 +561,30 @@ internal static class PrintConditionalFormats
                             resolved.Add(key);
                             row[primary] = rule.Property switch
                             {
+                                "FontSize" when obj.Format.CanGrow => double.Parse(value, CultureInfo.InvariantCulture),
                                 "FontSize" => FontPoints(obj.Format, double.Parse(value, CultureInfo.InvariantCulture)),
                                 "Underline" => value == "true" ? "Underline" : "None",
                                 "Strikeout" => value == "true" ? "LineThrough" : "None",
                                 "Suppress" => value == "true",
+                                "Hyperlink" => (object?)plan.Links[obj].Format.Address(value) ?? DBNull.Value,
                                 _ => value
                             };
                         }
                     }
                     foreach (var (_, _, rule, key, col) in sectionColumns)
                     {
-                        if (!answers.TryGetValue(key, out var answer)) continue;
-                        if (rule.Property == "SectionSuppress")
+                        if (!answers.TryGetValue(key, out var answer) || answer.Error != null)
+                        {
+                            if (rule.Property is "NewPageBefore" or "NewPageAfter") unboundPageRules.Add(key);
+                            continue;
+                        }
+                        if (rule.Property != "SectionBackColor")
                         {
                             if (answer.Error == null && answer.Value.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                            {
                                 row[col] = answer.Value.GetBoolean();
+                                resolved.Add(key);
+                            }
                         }
                         else if (FormulaEngine.TryDecodeColor(answer, out var color, out _) && color != null)
                         {
@@ -381,6 +618,7 @@ internal static class PrintConditionalFormats
                         if (obj is FieldObject or TextObject) columns["Suppress"] = primary;
                         break;
                     case "FontColor": case "BackColor": break;
+                    case "Hyperlink": plan.Links[obj].Column = primary; break;
                     case "FontStyle": columns["FontWeight"] = primary; columns["FontStyle"] = secondary!; break;
                     case "FontName": columns["FontFamily"] = primary; break;
                     case "Alignment": columns["TextAlign"] = primary; break;
@@ -406,8 +644,9 @@ internal static class PrintConditionalFormats
                 columns["TextDecoration"] = combined;
             }
             if (columns.Count == 0) continue;
-            string token = SentinelPrefix + (plan.StyleTokens.Count + 1).ToString(CultureInfo.InvariantCulture) + "__";
-            plan.StyleTokens[token] = new(obj.Format.ForeColor, columns);
+            string token = plan.NextToken();
+            plan.StyleTokens[token] = new(obj.Format.ForeColor, columns)
+                { GrowingFont = obj.Format.CanGrow && columns.Keys.Any(key => key is "FontSize" or "FontFamily" or "FontStyle") ? obj : null };
             obj.Format = obj.Format with { ForeColor = token };
         }
 
@@ -420,37 +659,52 @@ internal static class PrintConditionalFormats
             var oldSection = report.Sections[idx];
             string? backFormula = oldSection.BackColorFormula;
             string? suppressFormula = oldSection.SuppressFormula;
+            string? before = null, after = null;
             foreach (var item in group)
             {
-                if (item.Rule.Property == "SectionBackColor") backFormula = "{" + item.Column + "}";
-                else if (item.Rule.Property == "SectionSuppress") suppressFormula = "{" + item.Column + "}";
+                string field = "{" + item.Column + "}";
+                if (item.Rule.Property == "SectionBackColor") backFormula = field;
+                else if (item.Rule.Property == "SectionSuppress") suppressFormula = field;
+                // Record-position formulas need the sorted, selected records in the renderer.
+                else if (groupInputs.ContainsKey(item.Key) || resolved.Contains(item.Key) && !unboundPageRules.Contains(item.Key))
+                {
+                    if (item.Rule.Property == "NewPageBefore") before = field;
+                    if (item.Rule.Property == "NewPageAfter") after = field;
+                }
             }
-            var replacement = new Section
-            {
-                Type = oldSection.Type,
-                GroupLevel = oldSection.GroupLevel,
-                HeightTwips = oldSection.HeightTwips,
-                Suppress = oldSection.Suppress,
-                SuppressFormula = suppressFormula,
-                SuppressBlank = oldSection.SuppressBlank,
-                NewPageBefore = oldSection.NewPageBefore,
-                NewPageBeforeFormula = oldSection.NewPageBeforeFormula,
-                NewPageAfter = oldSection.NewPageAfter,
-                NewPageAfterFormula = oldSection.NewPageAfterFormula,
-                NewPageAfterRecords = oldSection.NewPageAfterRecords,
-                NewPageAfterRecordsFormula = oldSection.NewPageAfterRecordsFormula,
-                ResetPageNumber = oldSection.ResetPageNumber,
-                PrintAtBottomOfPage = oldSection.PrintAtBottomOfPage,
-                Underlay = oldSection.Underlay,
-                KeepTogether = oldSection.KeepTogether,
-                RepeatGroupHeader = oldSection.RepeatGroupHeader,
-                BackColor = oldSection.BackColor,
-                BackColorFormula = backFormula
-            };
-            foreach (var obj in oldSection.Objects) replacement.Objects.Add(obj);
-            report.Sections[idx] = replacement;
-            foreach (var shape in report.Sections.SelectMany(s => s.Objects).OfType<ShapeObject>())
-                if (ReferenceEquals(shape.EndSection, oldSection)) shape.EndSection = replacement;
+            ReplaceSection(report, idx, oldSection.Suppress, suppressFormula, backFormula, before, after);
         }
+    }
+
+    internal static void ReplaceSection(ReportDefinition report, int idx, bool suppress, string? suppressFormula, string? backFormula,
+        string? newPageBeforeFormula = null, string? newPageAfterFormula = null)
+    {
+        var oldSection = report.Sections[idx];
+        var replacement = new Section
+        {
+            Type = oldSection.Type,
+            GroupLevel = oldSection.GroupLevel,
+            HeightTwips = oldSection.HeightTwips,
+            Suppress = suppress,
+            SuppressFormula = suppressFormula,
+            SuppressBlank = oldSection.SuppressBlank,
+            NewPageBefore = oldSection.NewPageBefore,
+            NewPageBeforeFormula = newPageBeforeFormula ?? oldSection.NewPageBeforeFormula,
+            NewPageAfter = oldSection.NewPageAfter,
+            NewPageAfterFormula = newPageAfterFormula ?? oldSection.NewPageAfterFormula,
+            NewPageAfterRecords = oldSection.NewPageAfterRecords,
+            NewPageAfterRecordsFormula = oldSection.NewPageAfterRecordsFormula,
+            ResetPageNumber = oldSection.ResetPageNumber,
+            PrintAtBottomOfPage = oldSection.PrintAtBottomOfPage,
+            Underlay = oldSection.Underlay,
+            KeepTogether = oldSection.KeepTogether,
+            RepeatGroupHeader = oldSection.RepeatGroupHeader,
+            BackColor = oldSection.BackColor,
+            BackColorFormula = backFormula
+        };
+        foreach (var obj in oldSection.Objects) replacement.Objects.Add(obj);
+        report.Sections[idx] = replacement;
+        foreach (var shape in report.Sections.SelectMany(s => s.Objects).OfType<ShapeObject>())
+            if (ReferenceEquals(shape.EndSection, oldSection)) shape.EndSection = replacement;
     }
 }

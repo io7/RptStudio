@@ -47,13 +47,13 @@ internal sealed partial class TemplateView : UserControl
     public TemplateChanges Changes() => edits;
     public TemplateLayout RootLayout => ((TemplateSubreport)documents.Items[0]).Layout;
     public (string Scope, string? Control, string? Group) Selection =>
-        ((documents.SelectedItem as TemplateSubreport)?.Id ?? "", selected?.Id, selectedGroup?.Id);
+        ((documents.SelectedItem as TemplateSubreport)?.Id ?? "", selected?.Id ?? (selectedGroup == null ? selectedSection?.Id : null), selectedGroup?.Id);
 
     public TemplateView(Func<bool> canEdit, Action<bool> dirtyChanged, Func<string, string, int?, Task<PreviewTable>> previewGrid,
         Func<string, string, Task<TemplateRow>> previewRow, Func<string, string, Task<string>> checkSuppress,
         Func<string, string, Task<string>> checkFormat, Action<TemplateInsertion> insertControl, Action<TemplateNewGroup> insertGroup,
         Action<TemplateGroupSummary> insertSummary, Action<string> deleteControl, Action<TemplateDestination> setDestination,
-        Action<TemplateSubreportLinkChange> setSubreportLink, Action<TemplatePictureBinding> setPictureBinding,
+        Func<TemplateSubreportLinkChange[], int?, bool> setSubreportLinks, Action<TemplatePictureBinding> setPictureBinding,
         Func<TemplateScript, Task<string>> checkScript, Func<TemplateScript, bool> applyScript,
         Func<TemplateFormatTarget, Task<TemplatePropertySheet>> inspectFormat, Func<TemplateObjectFormat, Task<string>> validateObjectFormat,
         Func<TemplateObjectFormat, bool> setObjectFormat, RenderPreview print, Func<string> reportPath)
@@ -69,7 +69,7 @@ internal sealed partial class TemplateView : UserControl
         this.insertSummary = insertSummary;
         this.deleteControl = deleteControl;
         this.setDestination = setDestination;
-        this.setSubreportLink = setSubreportLink;
+        this.setSubreportLinks = setSubreportLinks;
         this.setPictureBinding = setPictureBinding;
         this.inspectFormat = inspectFormat;
         this.validateObjectFormat = validateObjectFormat;
@@ -105,11 +105,11 @@ internal sealed partial class TemplateView : UserControl
         DockPanel.SetDock(printButton, Dock.Bottom);
         outline.Children.Add(printButton);
         AutomationProperties.SetAutomationId(scriptsButton, "RptStudioFormulaWorkshop");
-        scriptsButton.Click += (_, _) => OpenWorkshop(checkScript, applyScript);
+        scriptsButton.Click += (_, _) => _ = OpenWorkshopAsync(checkScript, applyScript);
         DockPanel.SetDock(scriptsButton, Dock.Bottom);
         outline.Children.Add(scriptsButton);
         AutomationProperties.SetAutomationId(toolsToggle, "RptStudioShowReportTools");
-        toolsToggle.ToolTip = "Open report-specific tools for groups, drawings, subreport links and data previews";
+        toolsToggle.ToolTip = "Open report-specific tools for groups, drawings and data previews";
         toolsToggle.Checked += (_, _) => reportTools.Visibility = Visibility.Visible;
         toolsToggle.Unchecked += (_, _) => reportTools.Visibility = Visibility.Collapsed;
         DockPanel.SetDock(toolsToggle, Dock.Bottom);
@@ -184,7 +184,7 @@ internal sealed partial class TemplateView : UserControl
         designer.Children.Add(scroll);
         grid.Children.Add(designer);
         Content = grid;
-        WireCanvasInput();
+        WireCanvasInput((ordinal, fromOutline) => _ = OpenWorkshopAsync(checkScript, applyScript, ordinal, fromOutline));
     }
 
     private static void UseDesignerTextColor(FrameworkElement element) =>
@@ -229,7 +229,7 @@ internal sealed partial class TemplateView : UserControl
         updating = false;
         var objects = active.Layout.Sections.SelectMany(s => s.Objects);
         Render(active.Layout, insertedName == null ? objects.FirstOrDefault(o => o.Id == previous.Control) :
-            objects.FirstOrDefault(o => o.Name == insertedName), keepGroup: previousGroup);
+            objects.FirstOrDefault(o => o.Name == insertedName), keepGroup: previousGroup, keepSection: insertedName == null ? previous.Control : null);
         dirtyChanged(IsDirty);
     }
 
@@ -237,7 +237,7 @@ internal sealed partial class TemplateView : UserControl
     private string TextOf(TemplateObject obj) => edits.Labels.TryGetValue(obj.Id, out var t) ? t :
         edits.Bindings.TryGetValue(obj.Id, out var source) ? "{" + source + "}" : obj.Text;
 
-    private void Render(TemplateLayout layout, TemplateObject? keep = null, TemplateRow? row = null, string? keepGroup = null)
+    private void Render(TemplateLayout layout, TemplateObject? keep = null, TemplateRow? row = null, string? keepGroup = null, string? keepSection = null)
     {
         EndCanvasMove();
         showingPreview = row != null;
@@ -345,6 +345,13 @@ internal sealed partial class TemplateView : UserControl
             previousGroupNode.IsSelected = true;
             return;
         }
+        int sectionIndex = keep == null && keepSection != null ? Array.FindIndex(layout.Sections, s => s.Id == keepSection) : -1;
+        if (sectionIndex >= 0)
+        {
+            if (nodes[sectionIndex].Tag is int) nodes[sectionIndex].IsSelected = true;
+            Select(null, null, layout.Sections[sectionIndex]);
+            return;
+        }
         var first = keep ?? visuals.Keys.FirstOrDefault(o => o.Editable) ?? visuals.Keys.FirstOrDefault();
         if (first != null) visuals[first].Node.IsSelected = true;
         Select(first);
@@ -412,7 +419,7 @@ internal sealed partial class TemplateView : UserControl
         {
             Child = text, Background = Brushes.Transparent, BorderBrush = Brushes.SlateGray, ClipToBounds = true,
             Width = Math.Max(1, box.Width / 15d), Height = Math.Max(1, box.Height / 15d),
-            BorderThickness = Outline(obj), ToolTip = obj.Name, RenderTransform = new TranslateTransform()
+            BorderThickness = Outline(obj), ToolTip = FormatValue("ToolTip") ?? FormatValue("Hyperlink") ?? obj.Name, RenderTransform = new TranslateTransform()
         };
         if (obj.PictureId != null && current.Pictures.TryGetValue(obj.PictureId, out var picture) && picture.DataUrl is string url)
         {
@@ -553,7 +560,7 @@ internal sealed partial class TemplateView : UserControl
             frame.BorderBrush = Brushes.RoyalBlue;
             frame.BorderThickness = new Thickness(1);
         }
-        formatObjectButton.Content = FormatCommand + "…";
+        formatObjectButton.Content = FormatCaption;
         PropertySelectionChanged?.Invoke();
     }
 

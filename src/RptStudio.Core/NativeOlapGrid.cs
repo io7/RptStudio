@@ -12,6 +12,7 @@ public sealed record OlapGridDefinition(IReadOnlyList<string> Rows, IReadOnlyLis
 internal sealed record NativeOlapGrid(int Section, int Start, int End, string Name, ObjectBounds Bounds,
     OlapGridDefinition? Definition)
 {
+    internal NativeObjectName? ObjectName { get; init; }
     internal string Id(string scope) => FormattableString.Invariant($"{scope}:{Start}");
 
     internal string Description => Definition is not { } d ? "The stored cube grid layout is unavailable." :
@@ -23,7 +24,7 @@ internal sealed record NativeOlapGrid(int Section, int Start, int End, string Na
             FormattableString.Invariant($"Data cell definitions · {d.DataCells}"), "Cube values are unavailable in print preview."
         }.Where(line => line != null));
 
-    internal static List<NativeOlapGrid> Read(List<TslvRecord> records)
+    internal static List<NativeOlapGrid> Read(byte[] payload, List<TslvRecord> records)
     {
         var grids = new List<NativeOlapGrid>();
         int section = -1;
@@ -41,19 +42,21 @@ internal sealed record NativeOlapGrid(int Section, int Start, int End, string Na
             var bounds = new ObjectBounds(0, 0, 0, 0);
             OlapGridDefinition? definition = null;
             var wrapper = records[i];
+            NativeObjectName? objectName = null;
             if (wrapper.Schema == 0x700 && i + 1 < end && records[i + 1] is { Tag: 190, Data.Length: 4 } position &&
                 NativeDatabaseFields.Nested(wrapper.Data, 184, out var grid) &&
                 NativeDatabaseFields.Nested(grid, 158, out var header) && header.Length >= 20)
             {
                 var record = new TslvRecord { Tag = 158, Data = header };
-                name = StoredName(record, 16, out _) ?? "";
+                if (closed && payload[wrapper.StreamOffset] == 0xf9) objectName = NativeObjectName.Read(record);
+                name = objectName?.Value ?? StoredName(record, 16, out _) ?? "";
                 int width = record.ReadInt32BE(0), height = record.ReadInt32BE(4);
                 if (width >= 0 && height >= 0)
                     bounds = new(position.ReadInt16BE(0), position.ReadInt16BE(2), width, height);
                 if (closed) definition = ReadDimensions(records, i + 2, end);
             }
             int after = closed ? end + 1 : end;
-            grids.Add(new(section, i, after, name, bounds, definition));
+            grids.Add(new(section, i, after, name, bounds, definition) { ObjectName = objectName });
             i = after - 1;
         }
         return grids;

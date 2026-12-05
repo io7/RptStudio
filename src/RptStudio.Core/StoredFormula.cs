@@ -10,7 +10,7 @@ internal sealed record StoredFormula(string Name, ReportFormula Formula)
         {
             if (wrapper.ParseChildren().FirstOrDefault() is not { Tag: 118 } body ||
                 body.ParseChildren().FirstOrDefault() is not { Tag: 113 } definition ||
-                definition.ReadMutf8String(0, out _) is not { Length: > 0 } name ||
+                definition.ReadMutf8String(0, out int nameSize) is not { Length: > 0 } name ||
                 body.Data.Length < definition.Data.Length + 10) continue;
             int offset = definition.Data.Length + 8;
             int references = body.ReadInt16BE(offset);
@@ -27,7 +27,10 @@ internal sealed record StoredFormula(string Name, ReportFormula Formula)
                 body.Data.Length - offset < 14) continue;
             offset += 14; // Seven option words precede the optional authoring dialect.
             int dialect = body.ReadOrdinal(ref offset);
-            yield return new(name.TrimStart('@'), new(text, Basic: dialect == 1));
+            yield return new(name.TrimStart('@'), new(text, Basic: dialect == 1) {
+                DefaultValuesForNulls = body.ReadOrdinal(ref offset) == 1,
+                ResultKind = nameSize < definition.Data.Length ? ReportScripts.ResultKind(definition.Data[nameSize]) : 0
+            });
         }
     }
 

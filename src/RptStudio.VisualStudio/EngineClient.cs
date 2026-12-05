@@ -20,7 +20,7 @@ internal static class EngineClient
 
     public static Task<byte[]> SaveAsync(byte[] report, TemplateChanges edits, TemplateInsertion? insert = null, TemplateNewGroup? insertGroup = null,
         string? deleteControl = null, TemplateDestination? destination = null, TemplateGroupSummary? summary = null,
-        TemplateSubreportLinkChange? subreportLink = null, TemplatePictureBinding? pictureBinding = null, TemplateScript? script = null, TemplateObjectFormat? format = null)
+        TemplateSubreportLinkChange? subreportLink = null, TemplatePictureBinding? pictureBinding = null, TemplateScript? script = null, TemplateObjectFormat? format = null, TemplateSubreportLinkChange[]? subreportLinks = null)
     {
         if (edits.WriteVersion != 1 || edits.Revision is not { Length: > 0 } revision)
             throw new InvalidOperationException("The report engine and editor use different save protocols. Reopen the report with matching versions.");
@@ -28,12 +28,12 @@ internal static class EngineClient
         {
             Revision = revision,
             Changes = edits.Count == 0 && (insert != null || insertGroup != null || deleteControl != null || destination != null ||
-                summary != null || subreportLink != null || pictureBinding != null || script != null || format != null) ? null : edits,
+                summary != null || subreportLink != null || subreportLinks != null || pictureBinding != null || script != null || format != null) ? null : edits,
             Insert = insert,
             InsertGroup = insertGroup,
             DeleteControl = deleteControl,
             SetDrawingDestination = destination,
-            SetSubreportLink = subreportLink,
+            SetSubreportLink = subreportLink, SetSubreportLinks = subreportLinks,
             SetDatabasePictureField = pictureBinding,
             SetScript = script,
             SetObjectFormat = format,
@@ -79,6 +79,18 @@ internal static class EngineClient
         request.WriteByte((byte)'}');
         string command = useSavedRows ? "print-saved" : sqlitePath == null ? "print-with-ranges" : "print-sqlite";
         return Deserialize<PrintSnapshot>(await RunAsync(report, command, request.ToArray(), token).ConfigureAwait(false));
+    }
+
+    public static async Task<PrintSnapshot> PrintSubreportAsync(byte[] report, string data, PrintSubreportTarget[] path, bool saved, CancellationToken token)
+    {
+        var json = Encoding.UTF8.GetBytes(data);
+        var route = Serialize(path);
+        if (json.Length > 8 * 1024 * 1024 || route.Length > 250 * 1024) throw new ArgumentException("The subreport preview data exceeds the supported size.");
+        using var request = new MemoryStream();
+        void Write(byte[] part) => request.Write(part, 0, part.Length);
+        Write(Encoding.UTF8.GetBytes("{\"Path\":")); Write(route);
+        Write(Encoding.UTF8.GetBytes(saved ? ",\"SavedSelection\":true,\"Data\":" : ",\"Data\":")); Write(json); request.WriteByte((byte)'}');
+        return Deserialize<PrintSnapshot>(await RunAsync(report, "print-subreport", request.ToArray(), token).ConfigureAwait(false));
     }
 
     public static async Task<PrintPage> PrintPageAsync(byte[] pdf, int page, CancellationToken token = default) =>
@@ -195,10 +207,13 @@ internal sealed class TemplateLayout
     [DataMember] public string? Revision { get; set; }
     [DataMember] public int WriteVersion { get; set; }
     [DataMember] public TemplateArchive? LegacyArchive { get; set; }
+    [DataMember] public TemplateComponentGroup[]? FormulaVocabulary { get; set; }
+    [DataMember] public TemplateComponentGroup[]? FormulaReferences { get; set; }
     [DataMember] public TemplateScriptInfo[] Scripts { get; set; } = Array.Empty<TemplateScriptInfo>();
     [DataMember] public bool CanCreateScript { get; set; }
     [DataMember] public string[] DatabaseFields { get; set; } = Array.Empty<string>();
     [DataMember] public TemplateLinkField[]? SubreportLinkFields { get; set; }
+    [DataMember] public TemplateLinkField[]? SubreportSelectionFields { get; set; }
     [DataMember] public TemplateFieldChoice[] ReportFields { get; set; } = Array.Empty<TemplateFieldChoice>();
     [DataMember] public TemplateBinding[] Bindings { get; set; } = Array.Empty<TemplateBinding>();
     [DataMember] public TemplateSubreport[] Subreports { get; set; } = Array.Empty<TemplateSubreport>();
@@ -212,6 +227,23 @@ internal sealed class TemplateLayout
     [DataMember] public TemplateSummaryFunction[] SummaryFunctions { get; set; } = Array.Empty<TemplateSummaryFunction>();
     [DataMember] public TemplateGroup[] Groups { get; set; } = Array.Empty<TemplateGroup>();
     [DataMember] public TemplateSection[] Sections { get; set; } = Array.Empty<TemplateSection>();
+}
+
+[DataContract]
+internal sealed class TemplateComponentGroup
+{
+    [DataMember] public string Pane { get; set; } = "";
+    [DataMember] public string Name { get; set; } = "";
+    [DataMember] public string? Syntax { get; set; }
+    [DataMember] public bool ReportOnly { get; set; }
+    [DataMember] public TemplateComponent[] Items { get; set; } = Array.Empty<TemplateComponent>();
+}
+
+[DataContract]
+internal sealed class TemplateComponent
+{
+    [DataMember] public string Name { get; set; } = "";
+    [DataMember] public string Insert { get; set; } = "";
 }
 
 [DataContract]
@@ -307,7 +339,9 @@ internal sealed class TemplateSection
 [DataContract]
 internal sealed class TemplateObject
 {
+    [DataMember] public bool HasChartExpert { get; set; }
     [DataMember] public int? FormatIndex { get; set; }
+    [DataMember] public int? FormulaOrdinal { get; set; }
     [DataMember] public string Name { get; set; } = "";
     [DataMember] public string Id { get; set; } = "";
     [DataMember] public string? GridId { get; set; }
@@ -320,6 +354,7 @@ internal sealed class TemplateObject
     [DataMember] public TemplateFormatRule[]? FormatRules { get; set; }
     [DataMember] public string? SubreportId { get; set; }
     [DataMember] public TemplateSubreportFieldLink[]? SubreportLinks { get; set; }
+    [DataMember] public TemplateSubreportFieldLink[]? OtherSubreportLinks { get; set; }
     [DataMember] public TemplateSubreportFieldLink[]? SubreportLinkParameters { get; set; }
     [DataMember] public bool CanSetBounds { get; set; }
     [DataMember] public bool CanSetDestination { get; set; }
@@ -482,6 +517,9 @@ internal sealed class TemplateSubreportFieldLink
     [DataMember] public string? Source { get; set; }
     [DataMember] public byte Type { get; set; }
     [DataMember] public bool CanRemove { get; set; }
+    [DataMember] public bool CanSetSelection { get; set; }
+    [DataMember] public bool? SelectData { get; set; }
+    [DataMember] public string? SelectionField { get; set; }
     public override string ToString() => Source == null ? Parameter + " (unlinked)" : Parameter;
 }
 
@@ -500,6 +538,8 @@ internal sealed class TemplateSubreportLinkChange
     [DataMember] public string Parameter { get; set; } = "";
     [DataMember] public string? Source { get; set; }
     [DataMember] public string Action { get; set; } = "Change";
+    [DataMember(EmitDefaultValue = false)] public bool? SelectData { get; set; }
+    [DataMember(EmitDefaultValue = false)] public string? SelectionField { get; set; }
 }
 
 [DataContract]
@@ -582,6 +622,7 @@ internal sealed class TemplateWrite
     [DataMember(EmitDefaultValue = false)] public string? DeleteControl { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplateDestination? SetDrawingDestination { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplateSubreportLinkChange? SetSubreportLink { get; set; }
+    [DataMember(EmitDefaultValue = false)] public TemplateSubreportLinkChange[]? SetSubreportLinks { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplateObjectFormat? SetObjectFormat { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplateScript? SetScript { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplatePictureBinding? SetDatabasePictureField { get; set; }
@@ -596,12 +637,14 @@ internal sealed class TemplateScript
     [DataMember] public string Syntax { get; set; } = "Crystal";
     [DataMember] public string ResultType { get; set; } = "Auto";
     [DataMember] public string Kind { get; set; } = "Formula field";
+    [DataMember(EmitDefaultValue = false)] public bool? DefaultValuesForNulls { get; set; }
     [DataMember] public string Text { get; set; } = "";
 }
 
 [DataContract]
 internal sealed class TemplateScriptInfo
 {
+    [DataMember] public bool? DefaultValuesForNulls { get; set; }
     [DataMember] public int Ordinal { get; set; }
     [DataMember] public string Name { get; set; } = "";
     [DataMember] public string Kind { get; set; } = "";
@@ -669,12 +712,34 @@ internal sealed class TemplateBinding
 [DataContract]
 internal sealed class PrintSnapshot
 {
+    internal byte[] Source { get; set; } = Array.Empty<byte>();
+    [DataMember] public PrintSubreportLink[] Links { get; set; } = Array.Empty<PrintSubreportLink>();
     [DataMember] public string? RefreshedData { get; set; }
     [DataMember] public string? SavedRowsMessage { get; set; }
     [DataMember] public string Pdf { get; set; } = "";
     [DataMember] public string TableGuide { get; set; } = "";
     [DataMember] public string[] Warnings { get; set; } = Array.Empty<string>();
     [DataMember] public PrintRangePrompt[] Ranges { get; set; } = Array.Empty<PrintRangePrompt>();
+}
+
+[DataContract]
+internal sealed class PrintSubreportLink
+{
+    [DataMember] public int Page { get; set; }
+    [DataMember] public double X { get; set; }
+    [DataMember] public double Y { get; set; }
+    [DataMember] public double Width { get; set; }
+    [DataMember] public double Height { get; set; }
+    [DataMember] public string Caption { get; set; } = "";
+    [DataMember] public PrintSubreportTarget Target { get; set; } = new();
+}
+
+[DataContract]
+internal sealed class PrintSubreportTarget
+{
+    [DataMember] public int Section { get; set; }
+    [DataMember] public int Placement { get; set; }
+    [DataMember] public Dictionary<string, string?> Parameters { get; set; } = new();
 }
 
 [DataContract]

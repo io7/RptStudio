@@ -62,7 +62,7 @@ internal sealed class NativeReportFields
                 if (supported && part.Payload[record.StreamOffset] == 0xf8 &&
                     sourceOf(record) is { Length: > 0 } source && TextRecord.IsSupported(source))
                 {
-                    byte? type = part.Children.Count == 0 ? null : tag switch { 119 => FormulaType(record), 122 => NativeLinkParameter.Read(record)?.ScalarType, _ => null };
+                    byte? type = part.Children.Count == 0 && part.Scope.Length == 0 ? null : tag switch { 119 => FormulaType(record), 122 => NativeLinkParameter.Read(record)?.ScalarType, _ => null };
                     candidates.Add(new(new(kind, source), pool, i, type));
                 }
             }
