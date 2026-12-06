@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Runtime.CompilerServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Majorsilence.Crystal.Converter;
 using Majorsilence.Crystal.Model;
@@ -15,6 +16,8 @@ namespace RptStudio.Printing;
 // that value. The same database field can appear more than once with different styles.
 internal sealed class PrintTextElements
 {
+    internal const string PrintedValue = "TextElementValue";
+
     internal sealed class ElementStyle(LayoutTextElement element)
     {
         private sealed record FontState(ReportFont Font, string Color);
@@ -25,6 +28,8 @@ internal sealed class PrintTextElements
         internal string? Column { get; set; }
         internal string? EmptySpan { get; set; }
         internal bool AtPrint { get; set; }
+        internal string? PrintedName { get; set; }
+        internal string? ValueFormat { get; set; }
         // The pinned HTML renderer recognizes one attribute on a span. An unused
         // style declaration keeps its real font visible to the row-height calculation.
         private string SpanPrefix => FormattableString.Invariant($"<span style=\"rpt-field-{Element.Index}:");
@@ -48,7 +53,7 @@ internal sealed class PrintTextElements
             return SpanPrefix + index.ToString(CultureInfo.InvariantCulture) + ";" + Css(state) + "\">";
         }
 
-        internal string ApplyPrinted(string html, IReadOnlyDictionary<string, FormulaEngine.Answer>? answers = null, double? measuredPoints = null)
+        internal string ApplyPrinted(string html, IReadOnlyDictionary<string, FormulaEngine.Answer>? answers = null, double? measuredPoints = null, string? text = null)
         {
             string prefix = SpanPrefix;
             int start = html.IndexOf(prefix, StringComparison.Ordinal);
@@ -65,6 +70,16 @@ internal sealed class PrintTextElements
             }
             if (answers != null)
                 foreach (var (property, answer) in answers) state = Apply(state, property, answer);
+            if (text != null)
+            {
+                // Only this field's escaped value lies between the marked span and its closing tag.
+                int close = html.IndexOf("</span>", end + 2, StringComparison.Ordinal);
+                // Match the converter's HtmlValue for ordinary embedded fields, including
+                // a multiline string or consecutive spaces returned by the named formula.
+                string value = text.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;")
+                    .ReplaceLineEndings("<br>").Replace("  ", " &nbsp;");
+                if (close >= 0) html = string.Concat(html.AsSpan(0, end + 2), value, html.AsSpan(close));
+            }
             return string.Concat(html.AsSpan(0, start), "<span style=\"", Css(state), html.AsSpan(end));
         }
 
@@ -100,6 +115,9 @@ internal sealed class PrintTextElements
     internal static bool NeedsFormatting(LayoutObject obj) => obj.TextElements?.Any(e => e.Font.Strikeout || e.FontRules.Count != 0 ||
         e.Color is { } color && !color.Equals("#000000", StringComparison.OrdinalIgnoreCase)) == true;
 
+    internal static string? NamedField(LayoutTextElement element) =>
+        element.IsField && element.Text.StartsWith("{@", StringComparison.Ordinal) && element.Text.EndsWith('}') ? element.Text[2..^1] : null;
+
     internal ElementStyle[] Add(ReportLayout layout, LayoutObject obj)
     {
         if (!scopes.TryGetValue(layout, out var names)) scopes.Add(layout, names = new(StringComparer.Ordinal));
@@ -125,37 +143,57 @@ internal sealed class PrintTextElements
                 box.Element(ns + "Style") is not { } style || box.Element(ns + "Value") is not { } value) continue;
             var format = EmbeddedFormats(null, source, report);
             var expression = new List<string>();
+            var empty = !elements.Any(e => e.PrintedName != null) ? null : boxes[name + "_NoRows"].SingleOrDefault();
+            var emptyValue = empty?.Element(ns + "Value");
+            List<string>? emptyExpression = string.IsNullOrEmpty(emptyValue?.Value) ? null : [];
+            void Add(string normal, string? noRows = null)
+            {
+                expression.Add(normal);
+                emptyExpression?.Add(noRows ?? normal);
+            }
             var paragraphs = elements.ToLookup(e => e.Element.Paragraph);
             int count = Math.Max(elements.Max(e => e.Element.Paragraph) + 1, source.Text.Count(c => c == '\n') + 1);
             var baseFont = HtmlBaseFormat(null, source) ?? source.Format;
             bool separate = source.Paragraphs.Count == count && AlignsParagraphsApart(null, source);
             for (int p = 0; p < count; p++)
             {
-                if (separate) expression.Add(Quote(PrintFontSize.ParagraphTag(source.Paragraphs[p], baseFont)));
-                else if (p > 0) expression.Add(Quote("<br>"));
+                if (separate) Add(Quote(PrintFontSize.ParagraphTag(source.Paragraphs[p], baseFont)));
+                else if (p > 0) Add(Quote("<br>"));
                 var runs = paragraphs[p].Where(e => e.Element.Text.Length != 0).ToArray();
                 for (int i = 0; i < runs.Length; i++)
                 {
                     var element = runs[i];
                     var run = element.Element;
-                    expression.Add(element.Column == null ? Quote(element.EmptySpan ?? element.OpenSpan()) : "Fields!" + element.Column + ".Value");
+                    string span = Quote(element.EmptySpan ?? element.OpenSpan());
+                    Add(element.Column == null ? span : "Fields!" + element.Column + ".Value", span);
                     if (run.IsField)
                     {
+                        if (element.PrintedName != null) element.ValueFormat = format(run.Text[1..^1]);
                         // Text beside the reference selects the converter's joined date/number
                         // display and HTML escaping for the actual field or parameter value.
                         string field = FieldValue(null, run.Text + "</span>", fields, groups, report.ReportComments, report.ReportTitle, parameters, format, e => HtmlValue(null, e));
-                        expression.Add(field.StartsWith('=') ? "(" + field[1..] + ")" : Quote(WebUtility.HtmlEncode(field)));
+                        // The converter has already removed row-dependent fields from the no-record copy.
+                        // Keep that decision for other embedded fields and supply this named field at print time.
+                        string? blank = null;
+                        if (emptyExpression != null && (element.PrintedName != null || FieldReference(null).Match(field) is { Success: true } match &&
+                            !emptyValue!.Value.Contains(match.Value, StringComparison.OrdinalIgnoreCase))) blank = Quote("</span>");
+                        Add(field.StartsWith('=') ? "(" + field[1..] + ")" : Quote(WebUtility.HtmlEncode(field)), blank);
                     }
-                    else expression.Add(Quote(LiteralHtml(run.Text, i == 0, i + 1 < runs.Length && runs[i + 1].Element.Text[0] == ' ') + "</span>"));
+                    else Add(Quote(LiteralHtml(run.Text, i == 0, i + 1 < runs.Length && runs[i + 1].Element.Text[0] == ' ') + "</span>"));
                 }
                 if (!separate) continue;
-                if (runs.Length == 0) expression.Add(Quote("&nbsp;"));
-                else if (p + 1 < count && runs.All(r => r.Element.IsField || string.IsNullOrWhiteSpace(r.Element.Text))) expression.Add(Quote("<br>"));
-                expression.Add(Quote("</div>"));
+                if (runs.Length == 0) Add(Quote("&nbsp;"));
+                else if (p + 1 < count && runs.All(r => r.Element.IsField || string.IsNullOrWhiteSpace(r.Element.Text))) Add(Quote("<br>"));
+                Add(Quote("</div>"));
             }
             if (expression.Count == 0) continue;
             value.Value = "=" + string.Join(" & ", expression);
             style.SetElementValue(ns + "Format", "html");
+            if (emptyExpression != null && empty!.Element(ns + "Style") is { } emptyStyle)
+            {
+                emptyValue!.Value = "=" + string.Join(" & ", emptyExpression);
+                emptyStyle.SetElementValue(ns + "Format", "html");
+            }
         }
         return doc.ToString(SaveOptions.DisableFormatting);
     }
@@ -174,6 +212,8 @@ internal sealed class PrintTextElements
 
     private static string Quote(string value) => "\"" + value.Replace("\"", "\"\"") + "\"";
 
+    [UnsafeAccessor(UnsafeAccessorKind.StaticField, Name = "FieldReference")]
+    private static extern ref Regex FieldReference(RdlConverter? _);
     [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "AlignsParagraphsApart")]
     private static extern bool AlignsParagraphsApart(RdlConverter? _, TextObject source);
     [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "HtmlBaseFormat")]

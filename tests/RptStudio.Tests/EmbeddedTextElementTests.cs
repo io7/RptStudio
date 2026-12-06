@@ -15,6 +15,99 @@ public sealed class EmbeddedTextElementTests
     private static LayoutObject Owner(ReportDocument doc) => doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "SizeProbe");
     private static FormatTarget Target(ReportDocument doc, int element) => new("", Owner(doc).FormatIndex!.Value) { TextElement = element };
     private static IReadOnlyList<FormatProperty> Fields(ReportDocument doc, int element) => doc.InspectFormat(Target(doc, element)).Properties;
+    private static readonly JsonElement SequenceRows = JsonSerializer.SerializeToElement(new
+    {
+        rows = new[] { new Dictionary<string, object> { ["customer.customer_id"] = 1, ["customer.account_code"] = "AL-1" },
+            new Dictionary<string, object> { ["customer.customer_id"] = 2, ["customer.account_code"] = "BI-2" } },
+        subreports = new Dictionary<string, object[]> { ["/1"] = [] }
+    });
+
+    private static byte[] PrintSequence(string expression, string type = "Number")
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "EmbeddedPrintCounter.rpt")));
+        var field = doc.Layout.Scripts.Single(s => s.Name == "SelectedSequence");
+        return doc.SetScript(new("", field.Name, "Crystal", type, expression) { Ordinal = field.Ordinal });
+    }
+
+    [Theory]
+    [InlineData("WhilePrintingRecords; Global NumberVar PositionCount; PositionCount := PositionCount + 1; PositionCount", true, false, "2.00")]
+    [InlineData("WhilePrintingRecords; Global NumberVar PositionCount; PositionCount := PositionCount + 1; PositionCount", false, false, "2.00")]
+    [InlineData("WhilePrintingRecords; RecordNumber", true, false, "2.00")]
+    [InlineData("WhilePrintingRecords; PageNumber", true, false, "1.00")]
+    [InlineData("WhilePrintingRecords; PageNumber", true, true, "2.00")]
+    [InlineData("{customer.customer_id}", true, false, "2.00")]
+    public async Task EmbeddedNamedFormulaPrintsOnceAndItsSelectedConditionUsesThatValue(string expression, bool condition, bool pageBreak, string secondRow)
+    {
+        // SP40 saved this report with two instances of the same formula in one paragraph.
+        // Its second occurrence tests the raw number for blue (1) or red (>1).
+        var bytes = PrintSequence(expression);
+        if (!condition)
+        {
+            var doc = ReportDocument.Open(bytes);
+            bytes = doc.SetObjectFormat(new(Target(doc, 3), [new("FontColor", Formula: "")]));
+        }
+        if (pageBreak)
+            bytes = ReportDocument.Open(bytes).SetObjectFormat(new(new("", Section: 2), [new("NewPageAfter", Formula: "Not OnLastRecord")]));
+        var print = await PrintedReport.RenderAsync(bytes, SequenceRows);
+        Assert.Empty(print.Warnings);
+        using var pdf = PdfDocument.Open(print.Pdf);
+        Assert.Equal(pageBreak ? 2 : 1, pdf.NumberOfPages);
+        int row = 0;
+        foreach (var page in pdf.GetPages())
+        {
+            var words = page.GetWords().ToArray();
+            for (int i = 0; i < words.Length; i++)
+            {
+                if (words[i].Text != "SEQLEFT") continue;
+                string number = row++ == 0 ? "1.00" : secondRow;
+                Assert.Equal(new[] { "SEQLEFT", number, "SEQMIDDLE", number, "SEQEND" }, words.Skip(i).Take(5).Select(w => w.Text));
+                Assert.Equal((0d, 0d, 0d), words[i + 1].Letters[0].Color.ToRGBValues());
+                Assert.Equal(!condition ? (0d, 0d, 0d) : number == "1.00" ? (0d, 0d, 1d) : (1d, 0d, 0d),
+                    words[i + 3].Letters[0].Color.ToRGBValues());
+            }
+        }
+        Assert.Equal(2, row);
+    }
+
+    [Theory]
+    [InlineData("Number", "WhilePrintingRecords; RecordNumber + 0.004", "CurrentFieldValue > 1.003 And CurrentFieldValue < 1.005", "1.00", "2.00")]
+    [InlineData("String", "WhilePrintingRecords; If RecordNumber = 1 Then \"<&>\" Else \"END&OK\"", "CurrentFieldValue = \"<&>\"", "<&>", "END&OK")]
+    public async Task SelectedFontReadsTheTypedValueBeforeFormattingOrHtmlEscaping(string type, string expression, string predicate, string first, string second)
+    {
+        var doc = ReportDocument.Open(PrintSequence(expression, type));
+        var file = doc.SetObjectFormat(new(Target(doc, 3), [new("FontColor", Formula: $"If {predicate} Then crBlue Else crRed")]));
+        var print = await PrintedReport.RenderAsync(file, SequenceRows);
+        Assert.Empty(print.Warnings);
+        using var pdf = PdfDocument.Open(print.Pdf);
+        var words = pdf.GetPage(1).GetWords().ToArray();
+        var starts = words.Select((word, index) => (word, index)).Where(w => w.word.Text == "SEQLEFT").Select(w => w.index).ToArray();
+        Assert.Equal(2, starts.Length);
+        foreach (var (start, index) in starts.Select((start, i) => (start, i)))
+        {
+            Assert.Equal(index == 0 ? first : second, words[start + 1].Text);
+            Assert.Equal(words[start + 1].Text, words[start + 3].Text);
+            Assert.Equal((0d, 0d, 0d), words[start + 1].Letters[0].Color.ToRGBValues());
+            Assert.Equal(index == 0 ? (0d, 0d, 1d) : (1d, 0d, 0d), words[start + 3].Letters[0].Color.ToRGBValues());
+        }
+    }
+
+    [Theory]
+    [InlineData("WhilePrintingRecords; Global NumberVar PositionCount; PositionCount := PositionCount + 1; PositionCount")]
+    [InlineData("WhilePrintingRecords; RecordNumber")]
+    [InlineData("WhilePrintingRecords; PageNumber")]
+    public async Task EmptyDetailsStillPrintTheNamedValueAndItsSelectedFont(string expression)
+    {
+        using var empty = JsonDocument.Parse("""{"rows":[],"subreports":{"/1":[]}}""");
+        var print = await PrintedReport.RenderAsync(PrintSequence(expression), empty.RootElement);
+        Assert.Empty(print.Warnings);
+        using var pdf = PdfDocument.Open(print.Pdf);
+        var words = pdf.GetPage(1).GetWords().ToArray();
+        int at = Array.FindIndex(words, word => word.Text == "SEQLEFT");
+        Assert.InRange(at, 0, words.Length - 5);
+        Assert.Equal(new[] { "SEQLEFT", "1.00", "SEQMIDDLE", "1.00", "SEQEND" }, words.Skip(at).Take(5).Select(w => w.Text));
+        Assert.Equal((0d, 0d, 0d), words[at + 1].Letters[0].Color.ToRGBValues());
+        Assert.Equal((0d, 0d, 1d), words[at + 3].Letters[0].Color.ToRGBValues());
+    }
 
     [Fact]
     public void NativeFontScopeDistinguishesTheTwoOccurrencesAndTheAdjacentWords()
