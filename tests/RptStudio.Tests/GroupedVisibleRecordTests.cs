@@ -10,7 +10,7 @@ namespace RptStudio.Tests;
 
 public sealed class GroupedVisibleRecordTests
 {
-    private static byte[] SetPaging(byte[] source, short limit, int? repeatHeader) => NativeReportFixture.ReplaceContents(source, "", envelope =>
+    private static byte[] SetPaging(byte[] source, short limit, int? repeatHeader, int? keepGroup = null) => NativeReportFixture.ReplaceContents(source, "", envelope =>
     {
         var payload = ContentsCodec.Decode(envelope);
         var records = TslvReader.ReadAll(payload);
@@ -26,6 +26,12 @@ public sealed class GroupedVisibleRecordTests
             Assert.Equal(0, group.ReadInt16BE(0));
             payload[group.StreamOffset + 9] ^= 1; // the group area's first Int16 enables Repeat Group Header
         }
+        if (keepGroup is int keep)
+        {
+            var group = records.Where(r => r.Tag == 136).ElementAt(keep);
+            Assert.Equal(0, group.ReadInt16BE(2));
+            payload[group.StreamOffset + 11] ^= 1; // Keep Group Together is the following Int16
+        }
         return ContentsCodec.Encode(payload, envelope);
     });
 
@@ -40,12 +46,35 @@ public sealed class GroupedVisibleRecordTests
         var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
         doc = ReportDocument.Open(doc.InsertGroup(new("", "customer.tier", "Ascending")));
         doc = Label(Label(doc, "Group header 0", "GroupHead"), "Group footer 0", "GroupEnd");
-        if (variant is "nested" or "nestedInnerRepeat")
+        if (variant is "nested" or "nestedInnerRepeat" or "nestedCaption" or "nestedKeep" or "nestedKeptInner" or "nestedKeptOuter")
         {
             doc = ReportDocument.Open(doc.InsertGroup(new("", "customer.account_code", "Ascending")));
             doc = Label(Label(doc, "Group header 1", "InnerHead"), "Group footer 1", "InnerEnd");
         }
-        if (variant == "tall") doc = Label(doc, "Details", "Spacer", 3400);
+        if (variant is "tall" or "keepNatural") doc = Label(doc, "Details", "Spacer", 3400);
+        if (variant == "nestedKeep") doc = Label(doc, "Details", "Spacer", 2600);
+        if (variant == "naturalCount") doc = Label(doc, "Details", "Spacer", 3250);
+        if (variant == "fullNaturalPage") doc = Label(doc, "Details", "Spacer", 4000);
+        if (variant == "groupFormat")
+        {
+            int detail = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+            doc = ReportDocument.Open(doc.SetObjectFormat(new(new("", Section: detail),
+                [new("SectionSuppress", Formula: "GroupNumber = 2", Syntax: "Crystal")])));
+        }
+        if (variant == "groupSelection")
+        {
+            var selection = doc.Layout.Scripts.Single(s => s.Kind == "Group selection");
+            doc = ReportDocument.Open(doc.SetScript(new("", selection.Name, "Crystal", "Boolean",
+                """GroupName({customer.tier}) <> "TierB" """) { Kind = selection.Kind, Ordinal = selection.Ordinal }));
+        }
+        if (variant == "nestedCaption")
+        {
+            var caption = doc.Layout.Scripts.Single(s => s.Name == "BasicHello");
+            doc = ReportDocument.Open(doc.SetScript(new("", caption.Name, "Crystal", "String",
+                """WhilePrintingRecords; NumberVar n; n := n + 1; "Key" & GroupName({customer.account_code})""")
+                { Kind = caption.Kind, Ordinal = caption.Ordinal }));
+        }
+
         if (variant == "reset")
         {
             doc = Label(doc, "Report footer", "LastBand");
@@ -69,12 +98,24 @@ public sealed class GroupedVisibleRecordTests
         var input = JsonSerializer.SerializeToElement(new { rows = tiers.Select((tier, index) =>
             new Dictionary<string, object> { ["customer.name"] = "Line" + (char)('A' + index),
                 ["customer.tier"] = "Tier" + tier, ["customer.account_code"] = "Sub" + (char)('A' + index / 2 % 2) }) });
-        var report = SetPaging(doc.SaveDesign(new()), limit, variant switch { "repeat" => 0, "nestedInnerRepeat" => 1, _ => null });
+        int? repeat = variant switch
+        {
+            "repeat" or "groupFormat" or "groupSelection" or "keepNatural" or "keptCount" or "naturalCount" or "fullNaturalPage" => 0,
+            "nestedInnerRepeat" or "nestedCaption" or "nestedKeep" or "nestedKeptInner" or "nestedKeptOuter" => 1,
+            _ => null
+        };
+        int? keep = variant switch
+        {
+            "keepNatural" or "nestedKeep" or "keptCount" or "keptPlain" or "nestedKeptOuter" or "naturalCount" or "fullNaturalPage" => 0,
+            "nestedKeptInner" => 1,
+            _ => null
+        };
+        var report = SetPaging(doc.SaveDesign(new()), limit, repeat, keep);
         var result = await PrintedReport.RenderAsync(report, input);
         Assert.Empty(result.Warnings);
         var first = PrintedReport.ReadPage(result.Pdf, 1);
         return string.Join("|", Enumerable.Range(1, first.Count).Select(i => string.Join(" ",
-            Regex.Matches((i == 1 ? first : PrintedReport.ReadPage(result.Pdf, i)).Text, "GroupHead|GroupEnd|InnerHead|InnerEnd|LastBand|Line[A-Z]")
+            Regex.Matches((i == 1 ? first : PrintedReport.ReadPage(result.Pdf, i)).Text, "GroupHead|GroupEnd|InnerHead|InnerEnd|LastBand|Line[A-Z]|KeySub[A-Z]")
                 .Select(m => m.Value))));
     }
 
@@ -96,8 +137,68 @@ public sealed class GroupedVisibleRecordTests
     [InlineData(3, "AAABBBBCCC", "after", "GroupHead LineA LineB|LineC GroupEnd GroupHead LineD LineE|LineF LineG GroupEnd GroupHead LineH|LineI LineJ GroupEnd")]
     [InlineData(5, "AAAABBBCCCC", "tall", "GroupHead LineA LineB LineC|LineD GroupEnd GroupHead LineE LineF|LineG GroupEnd GroupHead LineH LineI|LineJ LineK GroupEnd")]
     [InlineData(3, "ABBBBCCCCC", "reset", "GroupHead LineA GroupEnd|GroupHead LineB LineC LineD|LineE GroupEnd|GroupHead LineF LineG LineH|LineI LineJ GroupEnd|LastBand")]
+    [InlineData(2, "AABBCC", "groupFormat", "GroupHead LineA LineB GroupEnd|GroupHead GroupEnd GroupHead LineE LineF GroupEnd")]
+    [InlineData(2, "AABBCC", "groupSelection", "GroupHead LineA LineB GroupEnd|GroupHead LineE LineF GroupEnd")]
+    [InlineData(2, "AAAABBBB", "nestedCaption", "GroupHead InnerHead LineA KeySubA LineB KeySubA InnerEnd|InnerHead LineC KeySubB LineD KeySubB InnerEnd GroupEnd|GroupHead InnerHead LineE KeySubA LineF KeySubA InnerEnd|InnerHead LineG KeySubB LineH KeySubB InnerEnd GroupEnd")]
+    [InlineData(50, "AABBCC", "keepNatural", "GroupHead LineA LineB GroupEnd|GroupHead LineC LineD GroupEnd|GroupHead LineE LineF GroupEnd")]
+    [InlineData(50, "AAAABBBBCC", "nestedKeep", "GroupHead InnerHead LineA LineB InnerEnd InnerHead LineC LineD InnerEnd GroupEnd|GroupHead InnerHead LineE LineF InnerEnd InnerHead LineG LineH InnerEnd GroupEnd|GroupHead InnerHead LineI LineJ InnerEnd GroupEnd")]
+    [InlineData(3, "AABBBCC", "keptCount", "GroupHead LineA LineB GroupEnd GroupHead LineC|GroupHead LineD LineE GroupEnd|GroupHead LineF LineG GroupEnd")]
+    [InlineData(3, "AABBBCC", "keptPlain", "GroupHead LineA LineB GroupEnd GroupHead LineC|LineD LineE GroupEnd|GroupHead LineF LineG GroupEnd")]
+    [InlineData(2, "ABBBBCCCCC", "keptCount", "GroupHead LineA GroupEnd GroupHead LineB|GroupHead LineC LineD|GroupHead LineE GroupEnd|GroupHead LineF LineG|GroupHead LineH LineI|GroupHead LineJ GroupEnd")]
+    [InlineData(3, "AAAABBBBCC", "nestedKeptInner", "GroupHead InnerHead LineA LineB InnerEnd InnerHead LineC|InnerHead LineD InnerEnd GroupEnd GroupHead InnerHead LineE LineF InnerEnd|InnerHead LineG LineH InnerEnd GroupEnd GroupHead|InnerHead LineI LineJ InnerEnd GroupEnd")]
+    [InlineData(3, "AAAABBBBCC", "nestedKeptOuter", "GroupHead InnerHead LineA LineB InnerEnd InnerHead LineC|InnerHead LineD InnerEnd GroupEnd|GroupHead InnerHead LineE LineF InnerEnd InnerHead LineG|InnerHead LineH InnerEnd GroupEnd GroupHead InnerHead LineI LineJ InnerEnd GroupEnd")]
+    [InlineData(3, "AABBCCDD", "naturalCount", "GroupHead LineA LineB GroupEnd|GroupHead LineC LineD GroupEnd|GroupHead LineE LineF GroupEnd|GroupHead LineG LineH GroupEnd")]
+    [InlineData(3, "ABBBCCDD", "fullNaturalPage", "GroupHead LineA GroupEnd GroupHead LineB LineC|GroupHead LineD GroupEnd GroupHead LineE LineF GroupEnd|GroupHead LineG LineH GroupEnd")]
     public async Task VisibleRecordLimitKeepsEachHeadingAndFooterWithItsRecords(short limit, string tiers, string variant, string expected)
     {
         Assert.Equal(expected, await Pages(limit, tiers, variant));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OnlyGrowingSubreportPlacementsStartMoreParentPages(bool grow)
+    {
+        var parent = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
+        var child = ReportDocument.Open(parent.InsertGroup(new("", "customer.tier", "Ascending")));
+        child = Label(Label(child, "Report header", "ReportStart"), "Report footer", "FooterAnchor");
+        child = Label(Label(child, "Group header 0", "GroupHead"), "Group footer 0", "GroupEnd");
+        int detail = parent.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        var report = parent.InsertControl(new("", detail, "Subreport", "GroupedChild", new(0, 380, 9800, 3200))
+            { Report = SetPaging(child.SaveDesign(new()), 2, 0), ReportName = "GroupedChild.rpt" });
+        if (grow)
+            report = NativeReportFixture.ReplaceContents(report, "", envelope =>
+            {
+                var bytes = ContentsCodec.Decode(envelope);
+                var records = TslvReader.ReadAll(bytes);
+                var format = records.Skip(records.FindIndex(r => r.Tag == 163) + 1).TakeWhile(r => r.Tag != 164).Single(r => r.Tag == 253);
+                var flags = format.ParseChildren().Single(r => r.Tag == 252);
+                Assert.Equal(0, flags.Data[9]);
+                bytes[format.StreamOffset + 8 + flags.StreamOffset + 8 + 9] ^= 1;
+                return ContentsCodec.Encode(bytes, envelope);
+            });
+        Assert.Equal(grow, ReportDocument.Open(report).Layout.Sections[detail].Objects.Single(o => o.Kind == "Subreport").SubreportFormat!.CanGrow);
+        static Dictionary<string, object>[] Rows(string tiers, string prefix) => tiers.Select((tier, i) => new Dictionary<string, object>
+        {
+            ["customer.name"] = prefix + (char)('A' + i), ["customer.tier"] = "Tier" + tier,
+            ["customer.account_code"] = "Sub" + (char)('A' + i / 2 % 2), ["customer.credit_limit"] = 1
+        }).ToArray();
+        var data = JsonSerializer.SerializeToElement(new { rows = Rows("AA", "Main"),
+            subreports = new Dictionary<string, Dictionary<string, object>[]> { ["/1"] = Rows("AABBCC", "Line") } });
+        var result = await PrintedReport.RenderAsync(report, data);
+        Assert.Empty(result.Warnings);
+        var first = PrintedReport.ReadPage(result.Pdf, 1);
+        if (!grow)
+        {
+            Assert.Equal(1, first.Count);
+            Assert.Contains("MainA", first.Text);
+            Assert.Contains("MainB", first.Text);
+            return;
+        }
+        const string pattern = "Main[A-Z]|ReportStart|Line[A-Z]|FooterAnchor";
+        var pages = Enumerable.Range(1, first.Count).Select(i => string.Join(" ",
+            Regex.Matches((i == 1 ? first : PrintedReport.ReadPage(result.Pdf, i)).Text, pattern).Select(m => m.Value)));
+        Assert.Equal("MainA|ReportStart LineA LineB|LineC LineD|LineE LineF FooterAnchor MainB|ReportStart LineA LineB|LineC LineD|LineE LineF FooterAnchor",
+            string.Join("|", pages));
     }
 }

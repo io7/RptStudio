@@ -30,7 +30,7 @@ internal static class ModelPrinter
             var clock = printClock ?? PrintClock.Read();
             using var matrixFormats = new PrintCrossTabFormats(clock, overrides);
             string? childError = null;
-            var (loaded, drawings, variables, drilldowns, reload) = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames, formats, clock, layout, reading, flow, decorations, message => childError ??= message);
+            var (loaded, drawings, variables, drilldowns, reload) = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames, formats, clock, layout, reading, flow, visibleRecords, decorations, message => childError ??= message);
             using var output = new MemoryStreamGen();
             IReadOnlyList<SubreportLink> links = [];
             for (int pass = 0; ; pass++)
@@ -100,7 +100,7 @@ internal static class ModelPrinter
     }
 
     private static async Task<(Report, GroupDrawingPrint?, PrintVariables?, PrintDrilldowns?, Func<Task<Report>>?)> LoadAsync(ReportDefinition report, RuntimeOverrides overrides, string tempDir,
-        List<string> warnings, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats, PrintClock printClock, ReportLayout? layout, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading, PrintObjectFlow flow, PrintCaptionDecorations decorations, Action<string> recordError)
+        List<string> warnings, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats, PrintClock printClock, ReportLayout? layout, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading, PrintObjectFlow flow, PrintVisibleRecords visibleRecords, PrintCaptionDecorations decorations, Action<string> recordError)
     {
         warnings.AddRange(RenderPrep.ApplyBakeTimeOverrides(report, overrides));
         // Interval predicates already have typed bounds. The upstream coercer handles scalars.
@@ -129,7 +129,7 @@ internal static class ModelPrinter
         // Data comes from SetData; a dataset given none renders empty.
         string mainRdl;
         Dictionary<string, string> subreportRdls;
-        using (var footers = new PrintReportFooterBreaks(printModel))
+        using (var footers = new PrintReportFooterBreaks(printModel, definition => scopes?.GetValueOrDefault(definition).Layout))
         {
             using (var fields = new PrintFormulaPlacements())
             {
@@ -202,6 +202,16 @@ internal static class ModelPrinter
         }
 
         var initial = await Load(true);
+        if (visibleRecords.NeedsNaturalPages)
+        {
+            // A kept group moves when it does not fit naturally. Crystal can still split it
+            // at its first numerical cutoff; the renderer otherwise retries the whole group.
+            visibleRecords.BeginNaturalPages();
+            using (initial)
+            using (await initial.BuildPages()) { }
+            visibleRecords.EndNaturalPages();
+            initial = await Load(true);
+        }
         if (!flow.NeedsMeasurement) return (initial, drawings, variables, drilldowns, null);
         using (initial)
         using (var metrics = new PrintLineLimits(initial))
@@ -215,9 +225,9 @@ internal static class ModelPrinter
         async Task<Report> Load(bool measure)
         {
             foreach (var (name, rdl) in printSubreports ?? subreportRdls)
-                File.WriteAllText(Path.Combine(tempDir, name + ".rdl"), flow.Rewrite(name, rdl, measure));
+                File.WriteAllText(Path.Combine(tempDir, name + ".rdl"), flow.Rewrite(name, visibleRecords.ApplyGroupLayout(name, rdl), measure));
 
-            var parser = new RDLParser(flow.Rewrite("Report", printRdl, measure)) { Folder = tempDir, SkipDatabaseSchemaValidation = true };
+            var parser = new RDLParser(flow.Rewrite("Report", visibleRecords.ApplyGroupLayout("Report", printRdl), measure)) { Folder = tempDir, SkipDatabaseSchemaValidation = true };
             var engineReport = await parser.Parse();
             if (rows != null) await engineReport.DataSets["DataSet1"].SetData(rows);
 
