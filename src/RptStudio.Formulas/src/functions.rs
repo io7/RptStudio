@@ -482,10 +482,11 @@ impl Expansion<'_, '_> {
     }
 
     fn format_concatenated_currency(&mut self, node: &mut Node) {
-        if self.bindings.is_some() {
+        let kind = super::script_result_type(node, self.lookup, &mut self.variable_types);
+        if let Some(bindings) = &mut self.bindings {
+            bindings.numeric_text |= kind == ResultKind::Currency;
             return;
         }
-        let kind = super::script_result_type(node, self.lookup, &mut self.variable_types);
         if matches!(kind, ResultKind::Currency | ResultKind::Unknown) {
             // The value must be evaluated once, even when it is a currency assignment.
             let value = std::mem::replace(node, Node::new(NodeKind::Empty, node.span));

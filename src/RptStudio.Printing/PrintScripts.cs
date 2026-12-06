@@ -44,8 +44,10 @@ internal static partial class PrintScripts
             }
             string selection = definition.RecordSelectionFormula ?? "";
             bool ConvertsNulls(FormulaField field) => !definition.ConvertDatabaseNulls && scope.Formulas[field.Name].DefaultValuesForNulls;
+            var sources = fields.Select(f => f.FormulaText).Append(selection);
             bool checkScripts = scope.Functions.Count != 0 || fields.Any(f => ConvertsNulls(f) || f.ResultType == "Currency") ||
-                fields.Select(f => f.FormulaText).Append(selection).Any(text => InterpreterToken().Matches(text).Any(m => m.Groups[1].Success));
+                sources.Any(text => InterpreterToken().Matches(text).Any(m => m.Groups[1].Success));
+            bool checkCurrencyText = scope.Inputs?.Types.Values.Contains(2) == true && sources.Any(text => text.Contains('&'));
             bool NeedsPrintContext(FormulaEngine.Check check) => check.Variables.Count != 0 || PrintVariables.UsesRecord(check) ||
                 PrintVariables.UsesPage(check) || check.Identifiers.Any(t => t is "whileprintingrecords" or "whilereadingrecords" or "beforereadingrecords") ||
                 check.References.Any(r => r.After || r.Summary != null || r.Name.StartsWith('#'));
@@ -53,8 +55,8 @@ internal static partial class PrintScripts
 
             bool NeedsRecordInterpreter(FormulaEngine.Check check, bool convertNulls = false, bool currencyResult = false)
             {
-                // A direct Basic subscript alone enables only its own calculations.
-                if (!checkScripts) return check.ArrayOperation;
+                // Check the individual expression when only a subscript or typed concatenation enabled parsing.
+                if (!checkScripts) return check.ArrayOperation || check.NumericText;
                 if (PrintVariables.UsesSelectionText(check) || check.Identifiers.Any(t => t is "for" or "while" or "do" or "select") || check.Calls.Any(scope.Functions.ContainsKey)) return true;
                 return currencyResult || check.Calls.Contains("ccur") || check.Identifiers.Any(t => t is "currency" or "currencyvar") ||
                     check.References.Any(r => r.Name.StartsWith('@') ? scope.Formulas.GetValueOrDefault(r.Name[1..])?.ResultKind == 2
@@ -62,17 +64,21 @@ internal static partial class PrintScripts
                     check.NumericText || check.ArrayOperation || convertNulls || check.Calls.Any(PrintParameters.IsBoundFunction) ||
                     check.Calls.Any(t => t is "date" or "time" or "datetime" or "cdate" or "ctime" or "cdatetime" or "datevalue" or "timevalue" or "datetimevalue");
             }
-            if (checkScripts || fields.Any(f => f.Syntax == FormulaSyntax.Basic && BasicSubscript().Matches(f.FormulaText).Any(m => m.Groups[1].Success)))
+            if (checkScripts || checkCurrencyText || fields.Any(f => f.Syntax == FormulaSyntax.Basic && BasicSubscript().Matches(f.FormulaText).Any(m => m.Groups[1].Success)))
             {
                 var checks = FormulaEngine.CheckFormulas(fields.Select(f => scope.Formulas[f.Name]).ToArray(), scope.Inputs?.Types, scope.Functions);
                 var callers = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
                 var interpret = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var printOnly = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var whileReading = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var numericText = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var childParameters = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 for (int i = 0; i < fields.Length; i++)
                 {
                     if (NeedsChildParameter(checks[i])) childParameters.Add(fields[i].Name);
-                    if (NeedsPrintContext(checks[i])) printOnly.Add(fields[i].Name);
+                    if (checks[i].NumericText) numericText.Add(fields[i].Name);
+                    if (checks[i].Identifiers.Contains("whilereadingrecords")) whileReading.Add(fields[i].Name);
+                    else if (NeedsPrintContext(checks[i])) printOnly.Add(fields[i].Name);
                     else if (NeedsRecordInterpreter(checks[i], ConvertsNulls(fields[i]), fields[i].ResultType == "Currency"))
                         interpret.Add(fields[i].Name);
                     foreach (var reference in checks[i].References.Where(r => r.Name.StartsWith('@')))
@@ -85,6 +91,15 @@ internal static partial class PrintScripts
                 IncludeCallers(interpret);
                 IncludeCallers(printOnly);
                 interpret.ExceptWith(printOnly);
+                // Retrieval writes these values to the current row before ordinary formula projection.
+                // A typed caller can use the stored value without running its read-time formula again.
+                interpret.ExceptWith(whileReading);
+                if (whileReading.Count > 0)
+                {
+                    IncludeCallers(whileReading);
+                    IncludeCallers(numericText);
+                    interpret.RemoveWhere(name => whileReading.Contains(name) && !numericText.Contains(name));
+                }
                 IncludeCallers(childParameters);
                 var bound = interpret.Where(childParameters.Contains).ToHashSet(StringComparer.OrdinalIgnoreCase);
                 if (bound.Count > 0) linkedRecords?.Add(definition, bound);
@@ -102,7 +117,7 @@ internal static partial class PrintScripts
                 {
                     var filter = FormulaEngine.CheckFormulas([new(selection)], scope.Inputs?.Types, scope.Functions)[0];
                     var references = filter.References.Where(r => r.Name.StartsWith('@')).Select(r => r.Name[1..]).ToArray();
-                    if (!NeedsPrintContext(filter) && !NeedsChildParameter(filter) && !references.Any(n => printOnly.Contains(n) || childParameters.Contains(n)) &&
+                    if (!NeedsPrintContext(filter) && !NeedsChildParameter(filter) && !references.Any(n => printOnly.Contains(n) || whileReading.Contains(n) || childParameters.Contains(n)) &&
                         (NeedsRecordInterpreter(filter) || references.Any(interpret.Contains)))
                     {
                         string name = "RptStudioRecordSelection";

@@ -58,7 +58,10 @@ internal static class PrintConditionalFormats
         private string? recordErrorPrefix;
         internal bool HasRecordErrors => recordErrorPrefix != null;
 
-        internal void MarkRecordError(FieldObject obj, string expression)
+        internal void MarkRecordError(FieldObject obj, string column) =>
+            MarkRecordErrorExpression(obj, $"Fields!{column}.Value");
+
+        internal void MarkRecordErrorExpression(FieldObject obj, string expression)
         {
             recordErrorPrefix ??= "RptStudioFormulaError" + Guid.NewGuid().ToString("N");
             var target = Target(obj);

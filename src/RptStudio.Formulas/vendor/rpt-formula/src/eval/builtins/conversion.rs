@@ -161,8 +161,20 @@ fn numeric_display(
     let scientific = format!("{:e}", value.abs());
     let (mantissa, exponent) = scientific.split_once('e')?;
     let mut exponent: i64 = exponent.parse().ok()?;
-    let exponential = exponent >= 17;
+    // SP40 also prints the representable value immediately below 10^17 exponentially.
+    // The next value down still rounds to a fixed "100,000,000,000,000,000.00".
+    let exponential = value.abs() >= 1e17_f64.next_down();
     let mut digits: Vec<u8> = mantissa.bytes().filter(u8::is_ascii_digit).collect();
+    if !exponential && exponent >= 15 {
+        // SP40 reduces a large fixed number stored in hundredths to 15 significant digits.
+        // For example, 9,999,999,999,999,994 displays as 10,000,000,000,000,000.
+        let magnitude = 10_f64.powi(-(exponent as i32 + 2));
+        let significant = (value.abs() * 100.0 * magnitude * 1e14).round() as u64;
+        digits = significant.to_string().into_bytes();
+        if digits.len() > 15 {
+            exponent += 1;
+        }
+    }
     // The mantissa has one digit before its point, so the value has `1 + exponent` integer
     // digits. A value below 1 gets one leading zero as its integer part.
     let mut whole = if exponential { 1 } else { 1 + exponent };
@@ -221,7 +233,6 @@ fn numeric_display(
 fn digit_picture(value: f64, mask: &str) -> Option<(bool, String)> {
     let (integer, fraction) = mask.split_once('.').unwrap_or((mask, ""));
     if integer.is_empty()
-        || mask.len() > 128
         || !integer.bytes().all(|c| matches!(c, b'0' | b'#' | b','))
         || !integer.bytes().any(|c| matches!(c, b'0' | b'#'))
         || !fraction.bytes().all(|c| matches!(c, b'0' | b'#'))
@@ -232,11 +243,12 @@ fn digit_picture(value: f64, mask: &str) -> Option<(bool, String)> {
     let (number, exponent) = text.split_once('e').unwrap_or((&text, ""));
     let (whole, cents) = number.split_once('.')?;
     let mut digits = whole.chars().rev();
+    let first_required = integer.find('0');
     let mut left = Vec::new();
     for (i, c) in integer.char_indices().rev() {
         match c {
             ',' if exponent.is_empty()
-                && (digits.clone().next().is_some() || integer[..i].contains('0')) =>
+                && (digits.clone().next().is_some() || first_required.is_some_and(|slot| slot < i)) =>
             {
                 left.push(',')
             }
@@ -415,6 +427,16 @@ mod tests {
     }
 
     #[test]
+    fn numeric_pictures_follow_each_native_slot() {
+        assert_eq!(text(r##"ToText(1234567, "#,##0.00")"##), "1234,567.00");
+        assert_eq!(text(r##"CStr(12345678, "#,##0.00")"##), "12345,678.00");
+        assert_eq!(text(r##"ToText(12, "#,##0.00")"##), "  12.00");
+        assert_eq!(text(r##"ToText(-12, "#,##0.00")"##), "-  12.00");
+        let mask = "0".repeat(140);
+        assert_eq!(text(&format!("ToText(12, \"{mask}\")")), format!("{:0140}", 12));
+    }
+
+    #[test]
     fn totext_date_picture() {
         assert_eq!(
             text(r#"ToText(Date(2023,1,31), "dd-MMM-yyyy")"#),
@@ -521,6 +543,12 @@ mod tests {
             ("ToText(0.5, 0)", "1"),
             (r#"ToText(99999.995, 2, "")"#, "100000.00"),
             ("ToText(9007199254740992, 0)", "9,007,199,254,740,990"),
+            ("ToText(9999999999999994, 2)", "10,000,000,000,000,000.00"),
+            ("CStr(-9999999999999984, 2)", "-9,999,999,999,999,990.00"),
+            ("ToText(1234567890123454, 2)", "1,234,567,890,123,450.00"),
+            ("ToText(99999999999999968, 2)", "100,000,000,000,000,000.00"),
+            ("ToText(99999999999999984, 2)", "1.00e+017"),
+            ("ToText(-99999999999999984, 2)", "-1.00e+017"),
             ("ToText(100000000000000000, 1)", "1.0e+017"),
             (r#"ToText(123456789012345678, 4, "_", ":")"#, "1:2346e+017"),
             ("ToText(0.000000000001, 10)", "0.0000000000"),

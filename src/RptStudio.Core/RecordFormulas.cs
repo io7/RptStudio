@@ -40,14 +40,13 @@ internal sealed class FormulaInputs
 
     internal FormulaNulls? Nulls { get; }
     internal IReadOnlyDictionary<string, int> Types { get; }
-    internal FormulaInputs(ReportDefinition report, FormulaNulls? nulls = null, IEnumerable<NativeFormula?>? formulas = null)
+    internal FormulaInputs(ReportDefinition report, FormulaNulls? nulls = null, IEnumerable<KeyValuePair<string, int>>? referenceTypes = null)
     {
         Nulls = nulls;
         var types = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         if (nulls != null)
             foreach (var field in nulls.Fields) types[field.Key] = field.Value;
-        foreach (var field in (formulas ?? []).OfType<NativeFormula>().Where(f => f.Purpose == 0))
-            types["@" + field.Name.ToLowerInvariant()] = ReportScripts.ResultKind(field.ResultCode);
+        foreach (var (name, kind) in referenceTypes ?? []) types[name.ToLowerInvariant()] = kind;
         foreach (var parameter in report.Fields.OfType<ParameterField>().Where(f => !f.AllowMultipleValues))
         {
             int kind = parameter.DataType switch {

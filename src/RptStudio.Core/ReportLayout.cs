@@ -163,7 +163,9 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
         }
         var used = new HashSet<ControlRecord>();
         part.ReportFields = NativeReportFields.Read(part, report);
-        var inputs = new FormulaInputs(report, new(part.DatabaseTypes, report.ConvertDatabaseNulls), part.Formulas);
+        var namedTypes = part.Formulas.OfType<NativeFormula>().Where(f => f.Purpose == 0)
+            .Select(f => KeyValuePair.Create("@" + f.Name, ReportScripts.ResultKind(f.ResultCode)));
+        var inputs = new FormulaInputs(report, new(part.DatabaseTypes, report.ConvertDatabaseNulls), namedTypes);
         part.ScriptTypes = inputs.Types;
         var linkSources = NativeSubreportLink.Sources(part);
         var linkTypes = new HashSet<byte>();

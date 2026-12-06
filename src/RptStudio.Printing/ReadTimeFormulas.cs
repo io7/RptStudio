@@ -312,6 +312,9 @@ internal sealed class ReadTimeFormulas
     {
         var nativeFields = definition.Fields.OfType<FormulaField>().ToDictionary(f => f.Name, StringComparer.OrdinalIgnoreCase);
         var rewritten = new Dictionary<string, ReportFormula>(source.Formulas, StringComparer.OrdinalIgnoreCase);
+        var referenceTypes = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        if (source.Inputs != null)
+            foreach (var (name, kind) in source.Inputs.Types) referenceTypes[name] = kind;
         var usedNames = definition.Fields.Select(f => f.Name).Concat(tables.SelectMany(t => t.Columns.Cast<DataColumn>()).Select(c => c.ColumnName))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         int suffix = 0;
@@ -327,10 +330,11 @@ internal sealed class ReadTimeFormulas
             definition.Fields.Add(new DatabaseField { Name = column, ColumnName = column, DataType = type, DateOnly = native.DateOnly });
             native.FormulaText = "{" + column + "}";
             native.Syntax = FormulaSyntax.Crystal;
-            rewritten[field.Name] = new(native.FormulaText);
+            rewritten[field.Name] = new(native.FormulaText) { ResultKind = field.Source.ResultKind };
+            if (field.Source.ResultKind != 0) referenceTypes[column] = field.Source.ResultKind;
             Columns.Add("@" + field.Name, column);
         }
-        return source with { Formulas = rewritten, Inputs = new(definition, source.Inputs?.Nulls) };
+        return source with { Formulas = rewritten, Inputs = new(definition, source.Inputs?.Nulls, referenceTypes) };
     }
 
     private void BindResults(DataRow[] rows, string[] sourceNames, Dictionary<DataRow, JsonElement>? originals,

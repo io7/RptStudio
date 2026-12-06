@@ -63,4 +63,65 @@ public sealed class NumericTextScriptTests
         var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintedReport.RenderAsync(withField, data.RootElement));
         Assert.Contains("The number of decimal places is too large or not an integer.", error.Message);
     }
+
+    [Theory]
+    [InlineData("Crystal", "\"Rate \" & {?ReportingCurrency}")]
+    [InlineData("Basic", "Formula = \"Rate \" & {?ReportingCurrency}")]
+    public async Task AConcatenatedCurrencyParameterKeepsItsSignInPreviewAndPrint(string syntax, string source)
+    {
+        var fixture = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "CustomerStatement.rpt")));
+        var field = fixture.Layout.Scripts.Single(f => f.Name == "InvoiceNumber");
+        var change = new ScriptChange("", field.Name, syntax, "String", source) { Ordinal = field.Ordinal };
+        Assert.Equal("Formula checked.", fixture.CheckScript(change));
+        var bytes = fixture.SetScript(change);
+        var doc = ReportDocument.Open(bytes);
+        var row = doc.PreviewRow("", """{"?ReportingCurrency":12.34}""");
+        Assert.Contains(row.Sections.SelectMany(s => s.Objects), o => o.Text == "Rate $12.34");
+        using var data = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "StatementFields.json")));
+        var result = await PrintedReport.RenderAsync(bytes, data.RootElement);
+        Assert.Contains("Rate $12.34", PrintedReport.ReadPage(result.Pdf, 1).Text);
+    }
+
+    [Theory]
+    [InlineData("WhileReadingRecords; CCur({customer.credit_limit})", "\"Rate \" & {@CapturedRate}", "Rate $12.34", "Rate $56.78")]
+    [InlineData("CCur(9)", "\"Rate \" & {@CapturedRate} & \"/\" & ToText({@Tick}, 0)", "Rate $9.00/1", "Rate $56.78/2")]
+    public async Task PrintedTextKeepsCurrencyThroughReadTimeFormulasAndSuppliedValues(string amount, string display, string first, string second)
+    {
+        var fixture = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
+        var doc = ReportDocument.Open(fixture.SetScript(new("", "CapturedRate", "Crystal", "Currency", amount)));
+        doc = ReportDocument.Open(doc.SetScript(new("", "Tick", "Crystal", "Number", "WhileReadingRecords; NumberVar tally; tally := tally + 1")));
+        var field = doc.Layout.Scripts.Single(f => f.Name == "BasicHello");
+        var change = new ScriptChange("", field.Name, "Crystal", "String", display) { Ordinal = field.Ordinal };
+        Assert.Equal("Formula checked.", doc.CheckScript(change));
+        var bytes = doc.SetScript(change);
+        using var data = JsonDocument.Parse("""
+            [{"customer.name":"A","customer.tier":"A","customer.credit_limit":12.34},
+             {"customer.name":"B","customer.tier":"B","customer.credit_limit":98.76,"@CapturedRate":56.78}]
+            """);
+        var print = await PrintedReport.RenderAsync(bytes, data.RootElement);
+        Assert.Empty(print.Warnings);
+        string text = PrintedReport.ReadPage(print.Pdf, 1).Text;
+        Assert.Contains(first, text);
+        Assert.Contains(second, text);
+    }
+
+    [Theory]
+    [InlineData("Crystal", """ "[" & Right(ToText({customer.credit_limit}, 2), 6) & "]" """)]
+    [InlineData("Basic", """Formula = "[" & Right(CStr({customer.credit_limit}, 2), 6) & "]" """)]
+    public async Task LargeDatabaseValuesUseTheNativeSignificantDigits(string syntax, string source)
+    {
+        var bytes = SetDisplay(syntax, source);
+        var report = ReportDocument.Open(bytes);
+        var cases = new (long Amount, string Suffix)[] {
+            (9_999_999_999_999_984, "[990.00]"), (9_999_999_999_999_994, "[000.00]"),
+            (99_999_999_999_999_920, "[900.00]"), (99_999_999_999_999_936, "[000.00]"),
+            (99_999_999_999_999_984, "[0e+017]") };
+        var rows = cases.Select(c => new { name = "A", tier = "A", credit_limit = c.Amount }).ToArray();
+        foreach (var (row, example) in rows.Zip(cases))
+            Assert.Contains(report.PreviewRow("", JsonSerializer.Serialize(row)).Sections.SelectMany(s => s.Objects), o => o.Text == example.Suffix);
+        var print = await PrintedReport.RenderAsync(bytes, JsonSerializer.SerializeToElement(rows));
+        Assert.Empty(print.Warnings);
+        string text = PrintedReport.ReadPage(print.Pdf, 1).Text;
+        foreach (var example in cases) Assert.Contains(example.Suffix, text);
+    }
 }
