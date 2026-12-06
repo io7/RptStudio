@@ -165,7 +165,7 @@ public sealed class CrossTabFormulaTests
             subreports = new { Orders = new[] { new { name = "East" } } } });
         var sources = new Dictionary<DataRow, JsonElement>();
         var data = PrintData.Read(input, parent, sources);
-        PrintRecordFormulas.Apply(parent, layout, data, sources, RecordFormulas.ReportDate(input));
+        PrintRecordFormulas.Apply(parent, layout, data, sources, PrintClock.Read(input));
         static string Group(ReportDefinition report) =>
             report.Sections.SelectMany(s => s.Objects).OfType<CrossTabObject>().Single().RowGroupFields.Single();
         Assert.Equal("31-60", data.Data!.Rows[0][Group(parent)]);
@@ -181,7 +181,7 @@ public sealed class CrossTabFormulaTests
         var sources = new Dictionary<DataRow, JsonElement>();
         var data = PrintData.Read(input, report, sources);
         data.Data!.Rows.RemoveAt(0);
-        PrintRecordFormulas.Apply(report, ReportDocument.Open(Template).Layout, data, sources, RecordFormulas.ReportDate(input));
+        PrintRecordFormulas.Apply(report, ReportDocument.Open(Template).Layout, data, sources, PrintClock.Read(input));
         var group = report.Sections.SelectMany(s => s.Objects).OfType<CrossTabObject>().Single().RowGroupFields.Single();
         Assert.Equal("31-60", data.Data.Rows[0][group]);
     }

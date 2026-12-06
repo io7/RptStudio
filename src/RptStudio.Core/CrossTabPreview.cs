@@ -66,7 +66,7 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
         using var doc = JsonDocument.Parse(json);
         var data = doc.RootElement;
         if (data.ValueKind == JsonValueKind.Object && data.TryGetProperty("input", out var input)) data = input;
-        var reportDate = RecordFormulas.ReportDate(data);
+        var printClock = PrintClock.Read(data, layout?.FixedPrintClock);
         if (data.ValueKind == JsonValueKind.Object && data.TryGetProperty("rows", out var supplied)) data = supplied;
         if (data.ValueKind != JsonValueKind.Array || data.GetArrayLength() > 5000)
             throw new ArgumentException("Choose a JSON array of up to 5,000 rows.");
@@ -75,7 +75,7 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
         var columns = new SortedDictionary<Group, int>();
         var formulaFields = grid.Rows.Concat(grid.Columns).Select(a => a.Field).Concat(measures.Select(m => m.Definition.Field))
             .Where(f => f.StartsWith('@')).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        foreach (var row in RecordFormulas.Project(data.EnumerateArray(), layout, formulaFields, reportDate))
+        foreach (var row in RecordFormulas.Project(data.EnumerateArray(), layout, formulaFields, printClock))
         {
             if (row.ValueKind != JsonValueKind.Object) throw new ArgumentException("Every preview row must be a JSON object.");
             int y = Index(rows, Axis(row, grid.Rows));

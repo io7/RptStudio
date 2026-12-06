@@ -34,7 +34,7 @@ internal static class SavedPreviewData
             writer.WriteStartObject();
             if (previous.ValueKind == JsonValueKind.Object)
                 foreach (var property in previous.EnumerateObject())
-                    if (property.Name is "parameters" or "subreportParameters" or "reportDate") property.WriteTo(writer);
+                    if (property.Name is "parameters" or "subreportParameters" or "reportDate" or "reportTime") property.WriteTo(writer);
 
             if (targets.Length > 0)
             {

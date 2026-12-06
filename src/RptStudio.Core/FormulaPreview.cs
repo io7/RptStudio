@@ -69,17 +69,17 @@ internal static class FormulaEngine
     internal static Dictionary<string, Answer> Evaluate(JsonElement values, IReadOnlyDictionary<string, ReportFormula> definitions, List<Rule> rules)
     {
         if (rules.Count == 0) return [];
-        return EvaluateRows([values], definitions, rules, DateOnly.FromDateTime(DateTime.Today), false)[0];
+        return EvaluateRows([values], definitions, rules, PrintClock.Read(), false)[0];
     }
 
     internal static Dictionary<string, Answer>[] EvaluateRows(JsonElement[] rows, IReadOnlyDictionary<string, ReportFormula> definitions,
-        List<Rule> rules, DateOnly reportDate, bool preferInputs, IReadOnlyList<string>? parameters = null, IReadOnlyDictionary<string, ReportFormula>? functions = null,
+        List<Rule> rules, PrintClock printClock, bool preferInputs, IReadOnlyList<string>? parameters = null, IReadOnlyDictionary<string, ReportFormula>? functions = null,
         bool groupSelection = false, PrintPosition[]? recordPositions = null, ReportLayout.SelectionText? selections = null, FormulaInputs? inputs = null)
     {
         var nulls = inputs?.Nulls;
         if (nulls?.ConvertDatabase != true && !rules.Any(r => r.Formula.DefaultValuesForNulls) && !definitions.Values.Any(f => f.DefaultValuesForNulls))
             nulls = null;
-        byte[] request = JsonSerializer.SerializeToUtf8Bytes(new { rows, definitions, rules, reportDate, preferInputs, groupSelection, recordPositions, selections, nulls, modification = inputs?.Modification,
+        byte[] request = JsonSerializer.SerializeToUtf8Bytes(new { rows, definitions, rules, reportDate = printClock.Date, reportTime = printClock.Time, nowText = printClock.LocalTimeText, fixedPrint = printClock.Stored, preferInputs, groupSelection, recordPositions, selections, nulls, modification = inputs?.Modification,
             parameters = parameters ?? [], functions = functions ?? new Dictionary<string, ReportFormula>() }, JsonSerializerOptions.Web);
         if (request.Length > 4 * 1024 * 1024) throw new ArgumentException("The preview formulas and row exceed 4 MiB.");
         return Call(request, response => response.GetProperty("results").Deserialize<Dictionary<string, Answer>[]>(JsonSerializerOptions.Web)!);
@@ -98,12 +98,12 @@ internal static class FormulaEngine
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] PrintPosition? Record = null);
 
     internal static JsonElement[] EvaluatePrintEvents(IReadOnlyList<PrintScript> printScripts,
-        IReadOnlyList<ReportLayout> scopes, List<PrintEvent> events, DateOnly reportDate)
+        IReadOnlyList<ReportLayout> scopes, List<PrintEvent> events, PrintClock printClock)
     {
         var defaultScopes = printScripts.Where(s => s.Formula.DefaultValuesForNulls).Select(s => s.Scope).ToHashSet();
         var printNulls = scopes.Select((s, i) => s.Inputs?.Nulls is { } n && (n.ConvertDatabase || defaultScopes.Contains(i)) ? n : null);
         byte[] request = JsonSerializer.SerializeToUtf8Bytes(new { rows = Array.Empty<object>(), definitions = new Dictionary<string, ReportFormula>(),
-            rules = Array.Empty<Rule>(), reportDate, preferInputs = true, printScripts, printNulls, printModifications = scopes.Select(s => s.Inputs?.Modification), printFunctions = scopes.Select(s => s.Functions), printSelections = scopes.Select(s => s.Selections), events }, JsonSerializerOptions.Web);
+            rules = Array.Empty<Rule>(), reportDate = printClock.Date, reportTime = printClock.Time, nowText = printClock.LocalTimeText, fixedPrint = printClock.Stored, preferInputs = true, printScripts, printNulls, printModifications = scopes.Select(s => s.Inputs?.Modification), printFunctions = scopes.Select(s => s.Functions), printSelections = scopes.Select(s => s.Selections), events }, JsonSerializerOptions.Web);
         if (request.Length > 4 * 1024 * 1024) throw new ArgumentException("The print formulas and their inputs exceed 4 MiB. Choose fewer preview rows.");
         var values = Call(request, response => response.GetProperty("results").Deserialize<JsonElement[]>()!);
         if (values.Length != events.Count) throw new InvalidDataException("The formula engine returned an incomplete set of print values.");
@@ -164,13 +164,15 @@ internal static class FormulaEngine
         using var data = JsonDocument.Parse(json);
         if (data.RootElement.ValueKind != JsonValueKind.Object) throw new ArgumentException("Use one JSON object for the preview row.");
         var row = data.RootElement;
-        var clock = DateOnly.FromDateTime(DateTime.Today);
+        PrintClock clock;
         if (row.TryGetProperty("row", out var wrapped) && wrapped.ValueKind == JsonValueKind.Object &&
-            row.TryGetProperty("reportDate", out _) && row.EnumerateObject().All(p => p.Name is "row" or "reportDate"))
+            (row.TryGetProperty("reportDate", out _) || row.TryGetProperty("reportTime", out _)) &&
+            row.EnumerateObject().All(p => p.Name is "row" or "reportDate" or "reportTime"))
         {
-            clock = RecordFormulas.ReportDate(row);
+            clock = PrintClock.Read(row, layout.FixedPrintClock);
             row = wrapped;
         }
+        else clock = PrintClock.Read(stored: layout.FixedPrintClock);
         var rules = new List<Rule>();
         var diagnostics = new List<string>();
         var byText = layout.Formulas.Values.ToLookup(f => f.Text);

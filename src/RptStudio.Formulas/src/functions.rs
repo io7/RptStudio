@@ -630,6 +630,9 @@ impl Expansion<'_, '_> {
                         }
                         return Ok(());
                     }
+                    if !args.is_empty() && super::PrintClock::function(&key).is_some() {
+                        return Err("Too many arguments have been given to this function.".into());
+                    }
                     if key == "groupname" {
                         return group_name(node, self.bindings.as_deref_mut());
                     }
@@ -640,7 +643,8 @@ impl Expansion<'_, '_> {
                         self.check_numeric_text(args)?;
                         return Ok(());
                     }
-                    let calendar_part = match key.as_str() {
+                    let scalar_argument = match key.as_str() {
+                        "len" | "length" => Some((ResultKind::String, "A string is required here.")),
                         "year" | "month" | "day" => {
                             Some((ResultKind::Date, "A date is required here."))
                         }
@@ -649,11 +653,12 @@ impl Expansion<'_, '_> {
                         }
                         _ => None,
                     };
-                    if let (Some((expected, message)), [value]) = (calendar_part, args.as_slice()) {
+                    if let (Some((expected, message)), [value]) = (scalar_argument, args.as_slice()) {
                         let actual =
                             super::script_result_type(value, self.lookup, &mut self.variable_types);
-                        if actual != expected
-                            && !matches!(actual, ResultKind::DateTime | ResultKind::Unknown)
+                        let accepts_datetime = matches!(expected, ResultKind::Date | ResultKind::Time);
+                        if actual != ResultKind::Unknown && actual != expected
+                            && !(accepts_datetime && actual == ResultKind::DateTime)
                         {
                             return Err(message.into());
                         }

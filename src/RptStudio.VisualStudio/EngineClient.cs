@@ -784,6 +784,7 @@ internal sealed class PrintSubreportTarget
 {
     [DataMember] public int Section { get; set; }
     [DataMember] public int Placement { get; set; }
+    [DataMember(EmitDefaultValue = false)] public long? StartedAtUnixSeconds { get; set; }
     [DataMember] public Dictionary<string, string?> Parameters { get; set; } = new();
 }
 
