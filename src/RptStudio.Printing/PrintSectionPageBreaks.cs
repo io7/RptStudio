@@ -13,12 +13,14 @@ internal static class PrintSectionPageBreaks
     [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "TranspileSectionFormula")]
     internal static extern string? Condition(RdlConverter? converter, string? formula, string property, ReportDefinition report);
 
+    internal static Section[] DetailBands(ReportDefinition report) => report.Sections.Where(s => s.Type == SectionType.Details &&
+        !(s.Suppress && s.SuppressFormula == null) && (s.HeightTwips > 0 || s.Objects.Count > 0)).ToArray();
+
     internal static string Rewrite(ReportDefinition report, string rdl, PrintReportFooterBreaks footers, string reportScope, ReportLayout? layout)
     {
-        var bands = report.Sections.Where(s => s.Type == SectionType.Details &&
-            !(s.Suppress && s.SuppressFormula == null) && (s.HeightTwips > 0 || s.Objects.Count > 0)).ToArray();
+        var bands = DetailBands(report);
         bool detailBreaks = bands.Any(s => s.NewPageBeforeFormula != null || s.NewPageAfterFormula != null);
-        int pageLimit = PrintVisibleRecords.GroupedLimit(report, bands);
+        int pageLimit = footers.CountsRecords(report) ? PrintVisibleRecords.GroupedLimit(report, bands) : 0;
         var dualGroups = report.Sections.Where(s => s.Type == SectionType.GroupFooter).GroupBy(s => s.GroupLevel)
             .Select(group => group.Last()).Where(footer => (footer.NewPageAfter || footer.NewPageAfterFormula != null) &&
                 report.Sections.Any(s => s.Type == SectionType.GroupHeader && s.GroupLevel == footer.GroupLevel && s.NewPageBeforeFormula != null)).ToArray();

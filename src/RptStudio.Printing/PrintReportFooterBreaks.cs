@@ -13,15 +13,17 @@ internal sealed class PrintReportFooterBreaks : IDisposable
     private readonly Dictionary<ReportDefinition, Dictionary<string, Section>> bands = [];
     private readonly Dictionary<Section, string> blankVisibility = [];
     private readonly HashSet<ReportDefinition> affected = [];
+    private readonly HashSet<ReportDefinition> recordPages = [];
     private readonly List<(Section Band, TextObject Marker)> markers = [];
 
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "BlankSectionHidden")]
     private static extern string? BlankHidden(RdlConverter converter, Section section, ReportDefinition report);
 
-    internal PrintReportFooterBreaks(ReportDefinition report)
+    internal PrintReportFooterBreaks(ReportDefinition report, Func<ReportDefinition, ReportLayout?> layoutFor)
     {
+        recordPages.Add(report);
         var visited = new HashSet<ReportDefinition>();
-        void Visit(ReportDefinition definition)
+        void Visit(ReportDefinition definition, bool canExtend)
         {
             if (!visited.Add(definition)) return;
             var footers = definition.Sections.Where(s => s.Type == SectionType.ReportFooter).ToArray();
@@ -47,16 +49,25 @@ internal sealed class PrintReportFooterBreaks : IDisposable
                 }
                 affected.Add(definition);
             }
-            foreach (var placement in definition.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>())
+            foreach (var (_, child, design) in Placements(definition, layoutFor(definition)))
             {
-                if (placement.OnDemand || placement.Report is not { } child) continue;
-                Visit(child);
+                bool childCanExtend = canExtend && design?.SubreportFormat?.CanGrow == true;
+                if (childCanExtend &&
+                    PrintVisibleRecords.GroupedLimit(child, PrintSectionPageBreaks.DetailBands(child)) > 0)
+                {
+                    // A fixed child clips its later pages inside the parent frame. A growing
+                    // placement can move following objects and open physical pages.
+                    recordPages.Add(child);
+                    affected.Add(child);
+                }
+                Visit(child, childCanExtend);
                 if (affected.Contains(child)) affected.Add(definition);
             }
         }
-        Visit(report);
+        Visit(report, true);
     }
 
+    internal bool CountsRecords(ReportDefinition report) => recordPages.Contains(report);
     internal bool Affects(ReportDefinition report) => affected.Contains(report);
 
     internal bool Rewrite(ReportDefinition report, XElement table, string scope, ReportLayout? layout, Func<string, bool, XElement> boundary, Func<string> name, Dictionary<int, string> groupEnds)
@@ -132,25 +143,33 @@ internal sealed class PrintReportFooterBreaks : IDisposable
         }
     }
 
-    private Dictionary<string, bool?> SplittingChildren(ReportDefinition report, string scope, ReportLayout? layout)
+    private static IEnumerable<(SubreportObject Placement, ReportDefinition Child, LayoutObject? Design)> Placements(ReportDefinition report, ReportLayout? layout)
     {
-        var splitting = new Dictionary<string, bool?>(StringComparer.Ordinal);
         for (int i = 0; i < report.Sections.Count; i++)
         {
-            var design = layout?.Sections.FirstOrDefault(section => section.FileIndex == i)?.Objects.Where(o => o.Kind == "Subreport").ToArray();
-            var placements = report.Sections[i].Objects.OfType<SubreportObject>().ToArray();
-            for (int j = 0; j < placements.Length; j++)
+            var design = layout?.Sections.FirstOrDefault(s => s.FileIndex == i)?.Objects.Where(o => o.Kind == "Subreport").ToArray();
+            int index = 0;
+            foreach (var placement in report.Sections[i].Objects.OfType<SubreportObject>())
             {
-                var placement = placements[j];
-                if (placement.OnDemand || placement.Report == null || !Affects(placement.Report)) continue;
-                string stem = RdlConverter.SubreportRdlName(scope + "_", placement.SubreportName);
-                splitting[stem] = design?.ElementAtOrDefault(j) is { FormatIndex: not null } item ? item.KeepObjectTogether : null;
+                var item = design?.ElementAtOrDefault(index++);
+                if (!placement.OnDemand && placement.Report is { } child) yield return (placement, child, item);
             }
+        }
+    }
+
+    private Dictionary<string, (bool? Keep, bool Counted)> SplittingChildren(ReportDefinition report, string scope, ReportLayout? layout)
+    {
+        var splitting = new Dictionary<string, (bool? Keep, bool Counted)>(StringComparer.Ordinal);
+        foreach (var (placement, child, design) in Placements(report, layout))
+        {
+            if (!Affects(child)) continue;
+            string stem = RdlConverter.SubreportRdlName(scope + "_", placement.SubreportName);
+            splitting[stem] = (design?.FormatIndex != null ? design.KeepObjectTogether : null, CountsRecords(child));
         }
         return splitting;
     }
 
-    private static bool PositionChildren(XElement table, Dictionary<string, bool?> splitting, Func<string, bool, XElement> boundary, Func<string> name)
+    private static bool PositionChildren(XElement table, Dictionary<string, (bool? Keep, bool Counted)> splitting, Func<string, bool, XElement> boundary, Func<string> name)
     {
         XNamespace ns = table.Name.Namespace;
         bool changed = false;
@@ -161,11 +180,14 @@ internal sealed class PrintReportFooterBreaks : IDisposable
         {
             var band = placements.Key;
             if (band?.Element(ns + "ReportItems") is not { } items) continue;
-            bool keep = placements.Any(sub => splitting[(string)sub.Element(ns + "ReportName")!] ?? (bool?)band.Element(ns + "KeepTogether") == true);
+            bool keep = placements.Any(sub => splitting[(string)sub.Element(ns + "ReportName")!].Keep ?? (bool?)band.Element(ns + "KeepTogether") == true);
             // A child report's own Keep Object Together flag controls how the parent
             // places its initial page, independently of the containing section's flag.
             band.SetElementValue(ns + "KeepTogether", keep);
             changed = true;
+            var first = placements.First();
+            if (keep && placements.Count() == 1 && splitting[(string)first.Element(ns + "ReportName")!].Counted &&
+                PlaceBelowFields(band, items, first, name)) continue;
             if (keep && band.Ancestors(ns + "TableRow").First().Parent?.Parent?.Name == ns + "Details") keptDetail = true;
             foreach (var sub in placements) PositionNeighbours(items, sub, name);
         }
@@ -188,6 +210,37 @@ internal sealed class PrintReportFooterBreaks : IDisposable
         return changed;
     }
 
+    private static bool PlaceBelowFields(XElement band, XElement items, XElement sub, Func<string> name)
+    {
+        XNamespace ns = items.Name.Namespace;
+        var row = band.Ancestors(ns + "TableRow").First();
+        var frame = sub.AncestorsAndSelf().First(item => item.Parent == items);
+        double top = Size(frame, "Top");
+        var above = items.Elements().Where(item => item != frame).ToArray();
+        if (row.Parent?.Parent?.Name != ns + "Details" || top <= 0 || above.Length == 0 ||
+            above.Any(item => Size(item, "Top") + Size(item, "Height") > top)) return false;
+
+        // The fields above a kept child can print on this page even when the child
+        // continues onto a later page. Let the renderer move only the child row.
+        var tail = new XElement(row);
+        var tailBand = tail.Descendants(ns + "Rectangle").First();
+        tailBand.SetAttributeValue("Name", name());
+        tailBand.Element(ns + "PageBreakAtStart")?.Remove();
+        band.Element(ns + "PageBreakAtEnd")?.Remove();
+        tailBand.Element(ns + "ReportItems")!.RemoveNodes();
+        frame.Remove();
+        frame.SetElementValue(ns + "Top", "0pt");
+        tailBand.Element(ns + "ReportItems")!.Add(frame);
+        tail.SetElementValue(ns + "Height", Points(Math.Max(0, Size(row, "Height") - top)));
+        row.SetElementValue(ns + "Height", Points(top));
+        row.AddAfterSelf(tail);
+        return true;
+    }
+
+    private static double Size(XElement item, string key) => (string?)item.Element(item.Name.Namespace + key) is { Length: > 2 } value
+        && double.TryParse(value.AsSpan(0, value.Length - 2), NumberStyles.Float, CultureInfo.InvariantCulture, out var points) ? points : 0;
+    private static string Points(double size) => FormattableString.Invariant($"{size:0.###}pt");
+
     private static void PositionNeighbours(XElement items, XElement sub, Func<string> name)
     {
         XNamespace ns = items.Name.Namespace;
@@ -208,10 +261,6 @@ internal sealed class PrintReportFooterBreaks : IDisposable
         foreach (var obj in beside) obj.Remove();
         group.Add(new XElement(ns + "ReportItems", beside));
         items.AddFirst(group);
-
-        double Size(XElement item, string key) => (string?)item.Element(ns + key) is { Length: > 2 } value
-            && double.TryParse(value.AsSpan(0, value.Length - 2), NumberStyles.Float, CultureInfo.InvariantCulture, out var points) ? points : 0;
-        static string Points(double size) => FormattableString.Invariant($"{size:0.###}pt");
     }
 
     public void Dispose()
