@@ -519,7 +519,10 @@ internal sealed partial class TemplateView
         byKey.TryGetValue("SystemDefaults", out var systemDefaults);
         var customProperties = properties.Where(p => p.Key != "SystemDefaults").ToArray();
         var presetById = presets.ToDictionary(p => p.Id);
-        bool HasActiveFormula() => customProperties.Any(p => p.ResultType != null && !string.IsNullOrWhiteSpace(drafts[p.Key].Formula ?? p.Formula));
+        string[] ActiveFormulaLabels() => customProperties
+            .Where(p => p.ResultType != null && !string.IsNullOrWhiteSpace(drafts[p.Key].Formula ?? p.Formula))
+            .Select(p => p.Label).ToArray();
+        bool HasActiveFormula() => ActiveFormulaLabels().Length > 0;
         void StageValue(string key, string? value)
         {
             if (!byKey.TryGetValue(key, out var prop) || prop.Input == "readonly") return;
@@ -607,7 +610,7 @@ internal sealed partial class TemplateView
             sampleBox.Text = currentStyle == ""
                 ? "Multiple values"
                 : FormatNumberSample(useSystem, customProperties, drafts);
-            summary.Text = FormatNumberSummary(currentStyle, presetById, HasActiveFormula());
+            summary.Text = FormatNumberSummary(currentStyle, presetById, ActiveFormulaLabels());
         }
         void ApplyStyleSelection(string chosen)
         {
@@ -780,14 +783,19 @@ internal sealed partial class TemplateView
         return NumberCustomStyleId;
     }
 
-    private static string FormatNumberSummary(string currentStyle, Dictionary<string, TemplateNumberStylePreset> presetById, bool hasFormula)
+    private static string FormatNumberSummary(string currentStyle, Dictionary<string, TemplateNumberStylePreset> presetById, string[] activeFormulaLabels)
     {
+        bool hasFormula = activeFormulaLabels.Length > 0;
+        string formulaDesc = activeFormulaLabels.Length == 1
+            ? activeFormulaLabels[0] + " formula"
+            : string.Join(" and ", activeFormulaLabels) + " formulas";
+        string verb = activeFormulaLabels.Length == 1 ? "is" : "are";
         if (currentStyle == "")
-            return hasFormula ? "Multiple number styles. Decimals formula is set." : "Multiple number styles.";
+            return hasFormula ? $"Multiple number styles. {formulaDesc} {verb} set." : "Multiple number styles.";
         if (currentStyle == NumberCustomStyleId)
-            return hasFormula ? "Decimals formula is set." : "Custom number style.";
+            return hasFormula ? $"{formulaDesc} {verb} set." : "Custom number style.";
         if (hasFormula)
-            return "Decimals formula will be removed on OK.";
+            return $"{formulaDesc} will be removed on OK.";
         return currentStyle == NumberSystemStyleId ? "" : presetById.TryGetValue(currentStyle, out var preset) ? preset.Label : "";
     }
 
@@ -960,6 +968,8 @@ internal sealed partial class TemplateView
         top.Children.Add(new TextBlock
         {
             Text = property.Key == "Suppress" ? "Return True to hide this object." :
+            property.Key == "DecimalPlaces" ? "Return a whole number from 0 to 10." :
+            property.Key == "Rounding" ? "Return a whole number from -6 to 10." :
             "Return " + property.ResultType + (property.Key == "FontSize" ? " in points." : "."),
             Margin = new Thickness(0, 3, 0, 8)
         });

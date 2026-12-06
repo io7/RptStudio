@@ -130,9 +130,9 @@ internal static class PrintConditionalFormats
 
         internal void AddSuppressedColumn(ReportObject obj, string column) => suppressedColumns[obj] = column;
 
-        internal bool TryGetDecimalTarget(ReportObject obj, out FormatTarget target) =>
+        internal bool TryGetNumericFormatTarget(ReportObject obj, out FormatTarget target) =>
             StyleTokens.TryGetValue(obj.Format.ForeColor ?? "", out target!) &&
-            target.Conditions.Any(c => c.Property == "DecimalPlaces");
+            target.Conditions.Any(c => c.Property is "DecimalPlaces" or "Rounding");
 
         internal void MarkPrintConditions()
         {
@@ -510,16 +510,18 @@ internal static class PrintConditionalFormats
                         p.Name.TrimStart('?').Equals(field[1..], StringComparison.OrdinalIgnoreCase)));
                 if (duplicateField && layoutObj.SuppressIfDuplicated && !objectRules.Any(rule => rule.Property == "SuppressDuplicate"))
                     objectRules = objectRules.Append(new FormatRule("", "SuppressDuplicate", "Suppress if duplicated", "True", "Crystal"));
+                bool addedCurrency = false;
                 foreach (var rule in objectRules)
                 {
                     if (rule.Property == "ToolTip" || rule.Property == "Hyperlink" && !plan.Links.ContainsKey(modelObj)) continue;
-                    if (rule.Property == "SuppressDuplicate" && !duplicateField || rule.Property == "DecimalPlaces" && layoutObj.NumberDisplay == null) continue;
+                    if (rule.Property == "SuppressDuplicate" && !duplicateField || rule.Property is "DecimalPlaces" or "Rounding" && layoutObj.NumberDisplay == null) continue;
                     string key = "obj_" + rules.Count.ToString(CultureInfo.InvariantCulture);
                     rules.Add(new(key, rule.Expression, layoutObj.Binding));
                     placedRules.Add((modelObj, rule, key));
                     ruleSites.Add(key, (section, modelObj.Name, rule));
-                    if (rule.Property == "DecimalPlaces" && layoutObj.NumberDisplay?.Currency is { HasFormulas: true } currency)
+                    if (!addedCurrency && rule.Property is "DecimalPlaces" or "Rounding" && layoutObj.NumberDisplay?.Currency is { HasFormulas: true } currency)
                     {
+                        addedCurrency = true;
                         void AddCurrencyRule(string property, string label, ReportFormula? formula)
                         {
                             if (formula == null) return;
@@ -540,7 +542,7 @@ internal static class PrintConditionalFormats
         // A database-row pass cannot see the child instances or the preceding printed fields.
         var byKey = rules.ToDictionary(r => r.Id);
         var fieldRules = placedRules.Where(t => t.Obj is FieldObject && byKey[t.Key].Current is { Length: > 1 } field && field[0] == '@' &&
-            (t.Rule.Property is "DisplayString" or "DecimalPlaces" or "Suppress" || t.Rule.Formula.Contains("currentfieldvalue", StringComparison.OrdinalIgnoreCase)) &&
+            (t.Rule.Property is "DisplayString" or "DecimalPlaces" or "Rounding" or "Suppress" || t.Rule.Formula.Contains("currentfieldvalue", StringComparison.OrdinalIgnoreCase)) &&
             layout.Formulas.TryGetValue(field[1..], out var source) && PrintVariables.MayUsePrintState(report, layout, source.Text))
             .ToLookup(t => byKey[t.Key].Current![1..], StringComparer.OrdinalIgnoreCase);
         var calculated = fieldRules.Select(group => group.Key).ToArray();
@@ -555,8 +557,8 @@ internal static class PrintConditionalFormats
         printedFieldRules.UnionWith(elementRules.Where(pair => pair.Value.PrintedName != null &&
             byKey[pair.Key].Formula.Text.Contains("currentfieldvalue", StringComparison.OrdinalIgnoreCase)).Select(pair => pair.Key));
         bool FormatPrintedNumber(ReportObject obj, FormatRule rule) =>
-            rule.Property is "DecimalPlaces" or "DisplayString" or "CurrencySymbol" or "CurrencySymbolType" && numberFields.ContainsKey(obj);
-        var decimalFields = placedRules.Where(t => t.Rule.Property == "DecimalPlaces" && numberFields.ContainsKey(t.Obj))
+            rule.Property is "DecimalPlaces" or "Rounding" or "DisplayString" or "CurrencySymbol" or "CurrencySymbolType" && numberFields.ContainsKey(obj);
+        var numericFormatFields = placedRules.Where(t => t.Rule.Property is "DecimalPlaces" or "Rounding" && numberFields.ContainsKey(t.Obj))
             .Select(t => t.Obj).ToHashSet();
         var possible = placedRules.Where(t => (t.Obj is FieldObject or TextObject ||
             t.Obj is ImageObject && t.Rule.Property is "Suppress" or "Hyperlink") && (t.Rule.Property == "SuppressDuplicate" || FormatPrintedNumber(t.Obj, t.Rule) ||
@@ -853,9 +855,9 @@ internal static class PrintConditionalFormats
                     case "CanGrow": obj.Format = obj.Format with { CanGrow = true }; columns["CanGrow"] = primary; break;
                     case "KeepTogether": columns["KeepTogether"] = primary; break;
                     case "Suppress":
-                        if (decimalFields.Contains(obj))
+                        if (numericFormatFields.Contains(obj))
                         {
-                            // Crystal evaluates N_Decimal_Places before applying the object's Suppress.
+                            // Crystal evaluates N_Decimal_Places and Rounding_Type before applying the object's Suppress.
                             obj.SuppressOverride = null; obj.SuppressFormula = null;
                             plan.AddSuppressedColumn(obj, primary);
                             break;

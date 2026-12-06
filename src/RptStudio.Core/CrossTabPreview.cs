@@ -186,13 +186,13 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
 
     private sealed class Measure
     {
-        private sealed record DecimalRule(FormulaEngine.Rule Formula, NumberDisplay Number, string? Pattern, string? Language, CurrencyDisplay? Currency);
+        private sealed record NumberRule(FormulaEngine.Rule? Decimals, FormulaEngine.Rule? Rounding, NumberDisplay Number, string? Pattern, string? Language, CurrencyDisplay? Currency);
         public CrossTabMeasure Definition { get; }
         private readonly CrossTabDefinition grid;
         private readonly Dictionary<(int? Row, int? Column), Accumulator> values = [];
         private readonly Dictionary<(int RowLevel, int ColumnLevel), (string? Format, int? RoundPlaces)> formats = [];
-        private readonly Dictionary<(int RowLevel, int ColumnLevel), DecimalRule> decimalRules = [];
-        private readonly Dictionary<((int RowLevel, int ColumnLevel) Level, decimal Raw), string?> evaluatedDecimals = [];
+        private readonly Dictionary<(int RowLevel, int ColumnLevel), NumberRule> numberRules = [];
+        private readonly Dictionary<((int RowLevel, int ColumnLevel) Level, decimal Raw), string?> evaluatedNumbers = [];
 
         public Measure(CrossTabDefinition grid, int index, Dictionary<int, LayoutObject>? fields)
         {
@@ -207,13 +207,16 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
                     !format.Contains(ObjectFormat.CurrencySymbolStandIn))
                     formats.TryAdd((cell.RowLevel, cell.ColumnLevel), (format, roundPlaces));
                 if (fields != null && formatIndex is int id && fields.TryGetValue(id, out var placement) &&
-                    placement.AppliedFormatRules.FirstOrDefault(r => r.Property == "DecimalPlaces") is { } rule &&
                     (placement.NumberDisplay ?? grid.SummaryNumber(cell, index)) is { } number)
                 {
-                    decimalRules.TryAdd((cell.RowLevel, cell.ColumnLevel), new(
-                        new FormulaEngine.Rule("DecimalPlaces", rule.Expression, "RptStudioMatrixValue"),
-                        number, placement.NumberPattern ?? style?.FormatString, placement.NumberLanguage ?? grid.NumberLanguage,
-                        number.ResolveCurrency(style)));
+                    var decRule = placement.AppliedFormatRules.FirstOrDefault(r => r.Property == "DecimalPlaces");
+                    var rndRule = placement.AppliedFormatRules.FirstOrDefault(r => r.Property == "Rounding");
+                    if (decRule != null || rndRule != null)
+                        numberRules.TryAdd((cell.RowLevel, cell.ColumnLevel), new(
+                            decRule == null ? null : new FormulaEngine.Rule("DecimalPlaces", decRule.Expression, "RptStudioMatrixValue"),
+                            rndRule == null ? null : new FormulaEngine.Rule("Rounding", rndRule.Expression, "RptStudioMatrixValue"),
+                            number, placement.NumberPattern ?? style?.FormatString, placement.NumberLanguage ?? grid.NumberLanguage,
+                            number.ResolveCurrency(style)));
                 }
             }
         }
@@ -234,11 +237,11 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
         }
 
         private decimal? RawValue(int? row, int? column, out (int RowLevel, int ColumnLevel) level,
-            out (string? Format, int? RoundPlaces) format, out DecimalRule? rule)
+            out (string? Format, int? RoundPlaces) format, out NumberRule? rule)
         {
             level = (row.HasValue ? grid.Rows.Count : 0, column.HasValue ? grid.Columns.Count : 0);
             formats.TryGetValue(level, out format);
-            decimalRules.TryGetValue(level, out rule);
+            numberRules.TryGetValue(level, out rule);
             values.TryGetValue((row, column), out var acc);
             decimal? value = acc?.Result(Definition.Function);
             if (value == null && (acc != null || (row.HasValue && column.HasValue))
@@ -250,7 +253,7 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
         public void EvaluateDecimals(List<(int? Index, string Label)> ys, List<(int? Index, string Label)> xs,
             ReportLayout layout, PrintClock printClock, JsonElement boundaryRow, Dictionary<string, JsonElement>? parameters)
         {
-            if (decimalRules.Count == 0) return;
+            if (numberRules.Count == 0) return;
             var pending = new Dictionary<(int RowLevel, int ColumnLevel), List<decimal>>();
             var seen = new HashSet<((int RowLevel, int ColumnLevel), decimal)>();
             foreach (var row in ys)
@@ -272,7 +275,10 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
                     baseInput[name] = value;
             foreach (var (level, rawValues) in pending)
             {
-                var rule = decimalRules[level];
+                var rule = numberRules[level];
+                var activeRules = new List<FormulaEngine.Rule>(2);
+                if (rule.Decimals != null) activeRules.Add(rule.Decimals);
+                if (rule.Rounding != null) activeRules.Add(rule.Rounding);
                 var inputs = new JsonElement[rawValues.Count];
                 for (int i = 0; i < rawValues.Count; i++)
                 {
@@ -283,12 +289,11 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
                     var serialized = JsonSerializer.SerializeToElement(input);
                     inputs[i] = layout.Inputs?.Bind(serialized) ?? serialized;
                 }
-                var evalRules = new List<FormulaEngine.Rule> { rule.Formula };
                 if (rule.Currency?.SymbolFormula is { } symbolFormula)
-                    evalRules.Add(new("CurrencySymbol", symbolFormula, "RptStudioMatrixValue"));
+                    activeRules.Add(new("CurrencySymbol", symbolFormula, "RptStudioMatrixValue"));
                 if (rule.Currency?.SymbolTypeFormula is { } typeFormula)
-                    evalRules.Add(new("CurrencySymbolType", typeFormula, "RptStudioMatrixValue"));
-                var results = FormulaEngine.EvaluateRows(inputs, layout.Formulas, evalRules, printClock, false,
+                    activeRules.Add(new("CurrencySymbolType", typeFormula, "RptStudioMatrixValue"));
+                var results = FormulaEngine.EvaluateRows(inputs, layout.Formulas, activeRules, printClock, false,
                     declaredParameters, layout.Functions, selections: layout.Selections, inputs: layout.Inputs);
                 for (int i = 0; i < rawValues.Count; i++)
                 {
@@ -302,16 +307,32 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
                     int? symbolType = rowResult.TryGetValue("CurrencySymbolType", out var typeAnswer) && typeAnswer.Error == null && !typeAnswer.Default
                         ? FormatResult.CurrencySymbolType(typeAnswer.Value) : null;
                     string? pattern = rule.Currency is { HasFormulas: true } ? rule.Currency.ResolvePattern(symbolType, symbol) : rule.Pattern;
-                    var answer = rowResult["DecimalPlaces"];
-                    if (answer.Default && answer.Error == null)
+                    int? digits = null, rounding = null;
+                    bool invalid = false;
+                    if (rule.Decimals != null)
                     {
-                        evaluatedDecimals[(level, rawValues[i])] = rule.Currency is { HasFormulas: true }
-                            ? rule.Number.Format(rawValues[i], rule.Number.DefaultDecimals, pattern, rule.Language) : null;
-                        continue;
+                        var answer = rowResult["DecimalPlaces"];
+                        if (answer.Error != null) invalid = true;
+                        else if (!answer.Default)
+                        {
+                            if (FormatResult.DecimalPlaces(answer.Value) is { } d) digits = d;
+                            else invalid = true;
+                        }
                     }
-                    // Crystal leaves this intersection empty when its conditional precision is invalid.
-                    evaluatedDecimals[(level, rawValues[i])] = answer.Error == null && FormatResult.DecimalPlaces(answer.Value) is { } digits
-                        ? rule.Number.Format(rawValues[i], digits, pattern, rule.Language) : "";
+                    if (!invalid && rule.Rounding != null)
+                    {
+                        var answer = rowResult["Rounding"];
+                        if (answer.Error != null) invalid = true;
+                        else if (!answer.Default)
+                        {
+                            if (FormatResult.RoundingPlaces(answer.Value) is { } r) rounding = r;
+                            else invalid = true;
+                        }
+                    }
+                    // Crystal leaves this intersection empty when its conditional precision or rounding is invalid.
+                    evaluatedNumbers[(level, rawValues[i])] = invalid ? "" :
+                        digits.HasValue || rounding.HasValue || rule.Currency is { HasFormulas: true }
+                            ? rule.Number.Format(rawValues[i], digits, rounding, pattern, rule.Language) : null;
                 }
             }
         }
@@ -320,7 +341,7 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
         {
             decimal? value = RawValue(row, column, out var level, out var format, out var rule);
             if (!value.HasValue) return "";
-            if (rule != null && evaluatedDecimals.TryGetValue((level, value.Value), out var text) && text != null)
+            if (rule != null && evaluatedNumbers.TryGetValue((level, value.Value), out var text) && text != null)
                 return text;
             if (format.RoundPlaces is { } places) value = CrossTabDefinition.RoundSummary(value.Value, places);
             return value.Value.ToString(format.Format ?? "G29", culture);

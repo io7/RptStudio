@@ -26,21 +26,31 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
     private Dictionary<PrintTextElements.ElementStyle, ElementChange>? elementStyles;
     internal string? Text { get; set; }
     private string? numberText, displayString;
-    private LayoutObject? decimalField;
-    private decimal? decimalAmount;
-    private int? decimalDigits;
+    private LayoutObject? numberField;
+    private decimal? numberAmount;
+    private int? decimalDigits, roundingPlaces;
     private bool hasCurrencySymbol, hasCurrencySymbolType;
     private string? currencySymbol;
     private int? currencySymbolType;
 
     internal void SetDecimalPlaces(LayoutObject field, JsonElement value, decimal? amount)
     {
-        decimalField = field;
-        decimalAmount = amount;
+        numberField = field;
+        numberAmount = amount;
         if (FormatResult.IsDefault(value)) { decimalDigits = null; return; }
         if (FormatResult.DecimalPlaces(value) is not { } digits)
             throw new InvalidOperationException($"{field.Name}: the Decimal places formula must return a whole number from 0 to 10 (N_Decimal_Places).");
         decimalDigits = digits;
+    }
+
+    internal void SetRounding(LayoutObject field, JsonElement value, decimal? amount)
+    {
+        numberField = field;
+        numberAmount = amount;
+        if (FormatResult.IsDefault(value)) { roundingPlaces = null; return; }
+        if (FormatResult.RoundingPlaces(value) is not { } places)
+            throw new InvalidOperationException($"{field.Name}: the Rounding formula must return a whole number from -6 to 10 (Rounding_Type).");
+        roundingPlaces = places;
     }
 
     internal void SetCurrencySymbol(JsonElement value)
@@ -57,15 +67,12 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
 
     internal void FinishNumber()
     {
-        if (decimalField == null || decimalAmount is not decimal number) return;
-        var display = decimalField.NumberDisplay!;
-        if (decimalDigits is not int digits)
-        {
-            if (!hasCurrencySymbol && !hasCurrencySymbolType) return;
-            digits = display.DefaultDecimals;
-        }
-        string? pattern = display.ResolvePattern(decimalField.NumberPattern, currencySymbolType, currencySymbol);
-        numberText = display.Format(number, digits, pattern, decimalField.NumberLanguage);
+        if (numberField == null || numberAmount is not decimal number) return;
+        var display = numberField.NumberDisplay!;
+        if (!decimalDigits.HasValue && !roundingPlaces.HasValue && !hasCurrencySymbol && !hasCurrencySymbolType &&
+            display.DefaultRoundPlaces >= display.DefaultDecimals) return;
+        string? pattern = display.ResolvePattern(numberField.NumberPattern, currencySymbolType, currencySymbol);
+        numberText = display.Format(number, decimalDigits, roundingPlaces, pattern, numberField.NumberLanguage);
     }
 
     internal void SetElement(PrintTextElements.ElementStyle element, string? property, JsonElement value)

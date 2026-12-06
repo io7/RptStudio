@@ -132,14 +132,18 @@ internal sealed record NumberDisplay(int Decimals, int? SystemDecimals, int Roun
             });
     }
 
-    internal string Format(decimal value, int decimals, string? pattern, string? language)
+    internal int DefaultRoundPlaces => SystemDecimals ?? RoundPlaces;
+
+    internal string Format(decimal value, int? decimals, int? roundPlaces, string? pattern, string? language)
     {
+        int displayDecimals = decimals ?? DefaultDecimals;
+        int effectiveRounding = roundPlaces ?? DefaultRoundPlaces;
         var culture = string.IsNullOrEmpty(language) ? CultureInfo.CurrentCulture : CultureInfo.GetCultureInfo(language);
         // Crystal rounds the original value once, even when reducing the displayed precision.
-        value = CrossTabDefinition.RoundSummary(value, Math.Min(decimals, SystemDecimals ?? RoundPlaces));
+        value = CrossTabDefinition.RoundSummary(value, Math.Min(displayDecimals, effectiveRounding));
         var format = (NumberFormatInfo)culture.NumberFormat.Clone();
         if (GroupSeparator != null) format.NumberGroupSeparator = GroupSeparator;
         if (!string.IsNullOrEmpty(DecimalSeparator)) format.NumberDecimalSeparator = DecimalSeparator;
-        return value.ToString(WithDecimals(pattern, decimals, GroupSeparator != null), format);
+        return value.ToString(WithDecimals(pattern, displayDecimals, GroupSeparator != null), format);
     }
 }

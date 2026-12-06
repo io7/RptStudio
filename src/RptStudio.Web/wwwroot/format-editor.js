@@ -222,7 +222,11 @@ export function showFormatEditor(model, check, apply, restoreFocus, readOnly = f
       source.value = edit?.formula ?? prop.formula ?? "";
       source.rows = 8; source.maxLength = 65534; source.spellcheck = false;
       source.setAttribute("aria-label",prop.label + " formula");
-      const hint = prop.key === "SectionSuppress" ? "Return True to hide this section." : prop.key === "Suppress" ? "Return True to hide this object." : "Return " + prop.resultType + (prop.key === "FontSize" ? " in points." : ".");
+      const hint = prop.key === "SectionSuppress" ? "Return True to hide this section."
+        : prop.key === "Suppress" ? "Return True to hide this object."
+        : prop.key === "DecimalPlaces" ? "Return a whole number from 0 to 10."
+        : prop.key === "Rounding" ? "Return a whole number from -6 to 10."
+        : "Return " + prop.resultType + (prop.key === "FontSize" ? " in points." : ".");
       const components = createFormulaComponents(source, vocabulary, references);
       const refresh = () => components.update(lang.value, "Formatting");
       refresh(); lang.onchange = refresh;
@@ -309,7 +313,10 @@ export function showFormatEditor(model, check, apply, restoreFocus, readOnly = f
       const systemDefaults = byKey.get("SystemDefaults");
       const customProps = list.filter(p => p.key !== "SystemDefaults");
       const presetById = new Map(numberPresets.map(p => [p.id, p]));
-      const hasActiveFormula = () => customProps.some(p => p.resultType && (edits.get(p.key)?.formula ?? p.formula)?.trim());
+      const activeFormulaLabels = () => customProps
+        .filter(p => p.resultType && (edits.get(p.key)?.formula ?? p.formula)?.trim())
+        .map(p => p.label);
+      const hasActiveFormula = () => activeFormulaLabels().length > 0;
       function stageValue(key, value) {
         const prop = byKey.get(key);
         if (!prop || prop.input === "readonly") return;
@@ -354,13 +361,17 @@ export function showFormatEditor(model, check, apply, restoreFocus, readOnly = f
         sampleOutput.textContent = currentStyle === ""
           ? "Multiple values"
           : formatNumberSample(useSystem, customProps, edits);
-        const formulaActive = hasActiveFormula();
+        const activeLabels = activeFormulaLabels();
+        const formulaDesc = activeLabels.length === 1
+          ? activeLabels[0] + " formula"
+          : activeLabels.join(" and ") + " formulas";
+        const verb = activeLabels.length === 1 ? "is" : "are";
         if (currentStyle === "")
-          summary.textContent = formulaActive ? "Multiple number styles. Decimals formula is set." : "Multiple number styles.";
+          summary.textContent = activeLabels.length ? "Multiple number styles. " + formulaDesc + " " + verb + " set." : "Multiple number styles.";
         else if (currentStyle === NUMBER_CUSTOM_ID)
-          summary.textContent = formulaActive ? "Decimals formula is set." : "Custom number style.";
-        else if (formulaActive)
-          summary.textContent = "Decimals formula will be removed on OK.";
+          summary.textContent = activeLabels.length ? formulaDesc + " " + verb + " set." : "Custom number style.";
+        else if (activeLabels.length)
+          summary.textContent = formulaDesc + " will be removed on OK.";
         else
           summary.textContent = currentStyle === NUMBER_SYSTEM_ID ? "" : (presetById.get(currentStyle)?.label ?? "");
       }

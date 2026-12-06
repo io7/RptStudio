@@ -61,7 +61,7 @@ public sealed class NumberStylePresetsTests
 
         var rounding = dialog.Properties.Single(p => p.Key == "Rounding");
         Assert.Equal("Rounding", rounding.Label);
-        Assert.Null(rounding.ResultType);
+        Assert.Equal("Number", rounding.ResultType);
         Assert.Equal(17, rounding.Choices!.Count);
         Assert.Equal("1", rounding.Choices[0].Value);
         Assert.Equal("0.0000000001", rounding.Choices[0].Label);
@@ -170,6 +170,10 @@ public sealed class NumberStylePresetsTests
         var withFormulaOnSystem = ReportDocument.Open(basic.SetObjectFormat(new(target, [new("DecimalPlaces", Formula: "3")])));
         Assert.Equal("true", withFormulaOnSystem.InspectFormat(target).Properties.Single(p => p.Key == "SystemDefaults").Value);
         Assert.Equal(NumberFormatPresets.CustomId, NumberFormatPresets.Classify(withFormulaOnSystem.InspectFormat(target).Properties));
+
+        var withRoundingOnSystem = ReportDocument.Open(basic.SetObjectFormat(new(target, [new("Rounding", Formula: "-1")])));
+        Assert.Equal("true", withRoundingOnSystem.InspectFormat(target).Properties.Single(p => p.Key == "SystemDefaults").Value);
+        Assert.Equal(NumberFormatPresets.CustomId, NumberFormatPresets.Classify(withRoundingOnSystem.InspectFormat(target).Properties));
     }
 
     [Fact]
@@ -193,6 +197,12 @@ public sealed class NumberStylePresetsTests
         Assert.Equal("4", directProps.Single(p => p.Key == "DecimalPlaces").Value);
         Assert.Equal("9", directProps.Single(p => p.Key == "Rounding").Value);
         Assert.Equal(NumberFormatPresets.CustomId, NumberFormatPresets.Classify(directProps));
+
+        var directRounding = ReportDocument.Open(doc.SetObjectFormat(new(target, [new("Rounding", "12")])));
+        var directRoundingProps = directRounding.InspectFormat(target).Properties;
+        Assert.Equal("false", directRoundingProps.Single(p => p.Key == "SystemDefaults").Value);
+        Assert.Equal("12", directRoundingProps.Single(p => p.Key == "Rounding").Value);
+        Assert.Equal(NumberFormatPresets.CustomId, NumberFormatPresets.Classify(directRoundingProps));
     }
 
     [Fact]
@@ -203,7 +213,8 @@ public sealed class NumberStylePresetsTests
         var withFormula = ReportDocument.Open(doc.SetObjectFormat(new(target, [
             new("SystemDefaults", "false"),
             new("FontColor", Formula: "crBlue", Syntax: "Crystal"),
-            new("DecimalPlaces", Formula: "If CurrentFieldValue < 0 Then 3 Else 1", Syntax: "Crystal")
+            new("DecimalPlaces", Formula: "If CurrentFieldValue < 0 Then 3 Else 1", Syntax: "Crystal"),
+            new("Rounding", Formula: "If CurrentFieldValue < 0 Then 1 Else 0", Syntax: "Crystal")
         ])));
         Assert.Equal(NumberFormatPresets.CustomId, NumberFormatPresets.Classify(withFormula.InspectFormat(target).Properties));
 
@@ -213,11 +224,12 @@ public sealed class NumberStylePresetsTests
             new("Negative", preset.Negative),
             new("Thousands", preset.Thousands),
             new("DecimalPlaces", Value: preset.DecimalPlaces, Formula: ""),
-            new("Rounding", preset.Rounding)
+            new("Rounding", Value: preset.Rounding, Formula: "")
         ])));
         var props = cleared.InspectFormat(target).Properties;
         Assert.Equal(preset.Id, NumberFormatPresets.Classify(props));
         Assert.Null(props.Single(p => p.Key == "DecimalPlaces").Formula);
+        Assert.Null(props.Single(p => p.Key == "Rounding").Formula);
         Assert.Equal("0", props.Single(p => p.Key == "DecimalPlaces").Value);
         Assert.Equal("11", props.Single(p => p.Key == "Rounding").Value);
         Assert.Equal("crBlue", props.Single(p => p.Key == "FontColor").Formula);
