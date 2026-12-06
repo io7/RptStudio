@@ -166,7 +166,18 @@ public static class RptCanvasMouse {
     function Edit-TextObject([string]$frameId, [string]$nodeId) {
         if ($Mouse) {
             $rect = (Editor-Control $frameId).Current.BoundingRectangle
-            ClickCanvas ([int]$rect.Left + 8) ([int]$rect.Top + 6) -right
+            # A later drawing can cover part of the caption. Right-click a visible part of the text frame.
+            $point = $null
+            foreach ($x in @(($rect.Left + 8), ($rect.Right - 5), ($rect.Left + $rect.Width / 2))) {
+                $candidate = New-Object Windows.Point ([int]$x), ([int]$rect.Top + 6)
+                $hit = [Windows.Automation.AutomationElement]::FromPoint($candidate)
+                while ($hit -and $hit.Current.AutomationId -ne $frameId) {
+                    $hit = [Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($hit)
+                }
+                if ($hit) { $point = $candidate; break }
+            }
+            if (!$point) { throw "No exposed point on caption $frameId." }
+            ClickCanvas $point.X $point.Y -right
         } else {
             $node = Editor-Control $nodeId
             $node.SetFocus()
@@ -213,7 +224,11 @@ public static class RptCanvasMouse {
             $n = 1
             while (@((Read-Report $file).Sections.Objects.Name) -contains ($kind + $n)) { $n++ }
             $name = $kind + $n
-            (Editor-Control ('RptStudioTool' + $kind)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+            $tool = Editor-Control ('RptStudioTool' + $kind)
+            $tool.SetFocus()
+            $choice = $tool.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern)
+            $choice.Select()
+            Wait-For { $choice.Current.IsSelected } "selected insertion tool $kind" | Out-Null
             (Editor-Control ('RptStudioBand' + $bandIndex)).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
             Wait-For { Is-Selected $name } "inserted $name" | Out-Null
             $name
@@ -251,7 +266,11 @@ public static class RptCanvasMouse {
         Wait-For { !$ide.ActiveDocument.Saved } 'pending second paragraph' | Out-Null
         Select-Named $box
         Set-EditorValue 'RptStudioLineWidth' $styled
+        $frameId = 'RptStudioCanvas' + $boxBefore.Id
+        $beforeApply = Editor-Control $frameId
         Invoke-EditorButton 'RptStudioApplyDrawingStyle'
+        # WPF queues Invoke. The rebuilt frame confirms that Apply ran before the shell saves.
+        Wait-For { ![Windows.Automation.Automation]::Compare($beforeApply, (Editor-Control $frameId)) } 'applied box style' | Out-Null
         SaveCanvas
         $boxAfter = Persisted $box
         if ($boxAfter.Id -ceq $boxBefore.Id) { throw 'The added paragraph did not move the later box record; the check cannot reproduce a shifted drawing.' }

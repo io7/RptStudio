@@ -2,7 +2,7 @@
 <PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011"
                  xmlns:d="http://schemas.microsoft.com/developer/vsx-schema-design/2011">
   <Metadata>
-    <Identity Id="io7.RptStudio" Version="0.3.109" Language="en-US" Publisher="io7" />
+    <Identity Id="io7.RptStudio" Version="0.3.113" Language="en-US" Publisher="io7" />
     <DisplayName>RptStudio Report Editor</DisplayName>
     <Description xml:space="preserve">Design native Crystal Reports templates, including embedded subreports and cross-tabs. Requires the x64 .NET 10 runtime.</Description>
     <MoreInfo>https://github.com/io7/RptStudio</MoreInfo>
