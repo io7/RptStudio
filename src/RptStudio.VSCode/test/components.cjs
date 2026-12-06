@@ -32,10 +32,11 @@ const {testGroupDrawings} = require('./group-drawings.cjs');
 const {testEmbeddedGroupDrawings} = require('./embedded-group-drawings.cjs');
 const {testSuppressionFormulas} = require('./suppression-formulas.cjs');
 const {testConditionalFormats} = require('./conditional-formats.cjs');
+const {testTextElements} = require('./text-elements.cjs');
 const {testDeleteControls} = require('./delete-controls.cjs');
 
 const fixtures = ['StringRangeCustomers.rpt','StringRangeCustomers.json','RangeCustomers.rpt','RangeCustomers.json','PrintPreview.json','LinkedProducts.json',
-  'LinkedSubreport.rpt','LinkedSubreport.json','SubreportNames.rpt','LinkSources.rpt',
+  'LinkedSubreport.rpt','LinkedSubreport.json','SubreportNames.rpt','LinkSources.rpt','MixedTextFields.rpt',
   'ComponentGallery.rpt','PictureMark.png','meridian/ProductCatalog.rpt','meridian/BasicSyntax.rpt','meridian/SharedInvoices.rpt','meridian/SharedInvoices.json','meridian/WideShape.rpt','LegacyArchive.rpt','LegacyFields.rpt','OlapGrid.rpt',
   'meridian/TransitTime.rpt','meridian/TransitShipments.json','meridian/CustomerGroups.json','meridian/GroupDrawings.rpt',
   'meridian/EmbeddedGroupDrawings.rpt','meridian/EmbeddedGroupDrawings.json',
@@ -52,6 +53,7 @@ async function exercise(session) {
   const report = path.join(workspace, 'ComponentGallery.rpt');
   const shard = process.env.RPTSTUDIO_DESKTOP_SHARD || 'all';
   if (shard === 'all' || shard === '1/2') {
+    await testTextElements(session, workspace);
     await testLegacyFields(session, workspace);
     await testOlapGrid(session, workspace);
     await testBlankReport(session, workspace);

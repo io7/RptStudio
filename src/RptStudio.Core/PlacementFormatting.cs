@@ -7,6 +7,13 @@ public sealed partial class ReportDocument
 {
     public ObjectFormatEditor InspectFormat(FormatTarget target)
     {
+        if (target.TextElement.HasValue)
+        {
+            var (owner, _) = WritableScope(target.Scope);
+            var element = SelectedTextElement(owner, target);
+            string scope = owner.Controls[target.Index].Name + " · " + (element.Index + 1) + ". " + element.Text.Trim();
+            return new(scope, element.Entries(owner).Select(e => e.Property).ToArray());
+        }
         if (target.CrossTabExpert)
         {
             if (target.ChartExpert || target.IncludeSections) throw new ArgumentException("Choose one expert.");
@@ -66,6 +73,15 @@ public sealed partial class ReportDocument
             foreach (var obj in section.Objects)
                 if (obj.FormatIndex == target.Index) return DescribePlacement(layout, section, obj, formats, target.FormatDialog, NativePictureFormat.Read(part, native.Control));
         return new(native.Control.Name, formats);
+    }
+
+    private static NativeTextElement SelectedTextElement(ReportDefinitionPart part, FormatTarget target)
+    {
+        if (target.Section == null && target.Group == null && target.Placement == null && target.Declaration == null &&
+            !target.ChartExpert && !target.CrossTabExpert && !target.IncludeSections && (uint)target.Index < part.Controls.Count &&
+            target.TextElement is int index && part.Controls[target.Index].TextElements is { } elements && (uint)index < elements.Count)
+            return elements[index];
+        throw new ArgumentException("Select a text element in this report.");
     }
 
     private (ReportLayout Layout, LayoutGroup Group) PropertyGroup(FormatTarget target)

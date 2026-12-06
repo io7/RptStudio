@@ -14,6 +14,8 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool CanEditParagraphs { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<LayoutTextElement>? TextElements { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? FormulaOrdinal { get; init; }
     internal string? TemporalFormat { get; init; }
     internal (byte Type, int ModelIndex)? SavedClock { get; init; }
@@ -256,7 +258,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 Suppressed = obj.SuppressOverride == true, SuppressFormula = obj.SuppressFormula, SuppressSyntax = suppression != null && !part.IsShared(suppression) ? suppression.Syntax : null,
                 StoredSuppression = suppression?.Expression,
                 SuppressIfDuplicated = obj is FieldObject { SummaryFunction: null } && obj.Format.SuppressIfDuplicated,
-                FormatRules = ObjectRules(control) };
+                FormatRules = ObjectRules(control),
+                TextElements = control?.TextElements?.Select(e => e.Describe(part, control.Id)).ToArray() };
             if (control != null && (obj.Format.CanGrow || display.StoredFormatRules?.Any(rule => rule.Property is "CanGrow" or "KeepTogether") == true))
                 display = display with { KeepObjectTogether = new ObjectFormatting(part, control.FormatIndex).Entries.FirstOrDefault(e => e.Spec.Key == "KeepTogether")?.Property.Value != "false" };
             if (obj is FieldObject { SummaryFunction: null } && control?.FormulaOrdinal is int ordinal &&

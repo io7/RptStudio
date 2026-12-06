@@ -189,6 +189,7 @@ internal sealed class PrintVariables
     private readonly HashSet<int> tabScripts = [];
     private readonly HashSet<int> savedLayoutDefaults = [];
     private readonly Dictionary<int, ObjectLinkFormat> hyperlinkScripts = [];
+    private readonly Dictionary<int, PrintTextElements.ElementStyle> textElements = [];
     private readonly Dictionary<(int Scope, string Name), int> helperScripts = [];
     private PrintDrilldowns? drilldowns;
     private int mainScope = -1;
@@ -360,7 +361,10 @@ internal sealed class PrintVariables
                 candidates.Add(Calling(new(scope, tabs[i].Field.TrimStart('@'), tabSources[i], tabChecks[i], Tab: tabs[i]), called));
             foreach (var site in sites)
                 foreach (var rule in site.Rules)
-                    candidates.Add(Calling(new(scope, site.Name + "." + rule.Property, rule.Source, rule.Check, site, rule), called));
+                {
+                    string owner = rule.TextElement is { } element ? FormattableString.Invariant($"{site.Name}[{element.Element.Index}]") : site.Name;
+                    candidates.Add(Calling(new(scope, owner + "." + rule.Property, rule.Source, rule.Check, site, rule), called));
+                }
             foreach (var sub in placed.OfType<SubreportObject>())
             {
                 var stem = RdlConverter.SubreportRdlName(scope.Stem + "_", sub.SubreportName);
@@ -490,7 +494,7 @@ internal sealed class PrintVariables
     private static bool WritesThroughCalls(Formula formula) => formula.Helpers.Length > 0 && !formula.Own.Variables.Any(v => v.Assigned) &&
         !formula.Own.Calls.Any(formula.Scope.Layout.Functions.ContainsKey) && !BeforeRecords(formula);
 
-    private static bool Sizing(Formula formula) => formula.Condition?.Property is "CanGrow" or "KeepTogether" or "FontSize";
+    private static bool Sizing(Formula formula) => formula.Condition is { TextElement: null, Property: "CanGrow" or "KeepTogether" or "FontSize" };
 
     // SAP reevaluates a page-sensitive sizing rule even partway through a field. Our print
     // events run once per logical placement. Keep its saved size until split-page evaluation is supported.
@@ -563,7 +567,7 @@ internal sealed class PrintVariables
             var positions = matches.ToArray();
             if (positions is [var growing] && ApplyGrowingFormat(formula, growing)) continue;
             if (positions.Length == 0 || !independent && !repeated && positions.Length != 1 ||
-                positions.Any(cell => cell.Element(ns + "ToolTip") != null || !independent && formula.Condition?.Property != "SuppressDuplicate" && cell.Element(ns + "CanGrow")?.Value == "true" && !PrintObjectFlow.Measures(cell)))
+                positions.Any(cell => cell.Element(ns + "ToolTip") != null || !independent && formula.Condition?.TextElement == null && formula.Condition?.Property != "SuppressDuplicate" && cell.Element(ns + "CanGrow")?.Value == "true" && !PrintObjectFlow.Measures(cell)))
                 throw new NotSupportedException($"@{name}: print preview needs one fixed-size field or text object at this placement.");
             foreach (var cell in positions)
             {
@@ -684,6 +688,7 @@ internal sealed class PrintVariables
                     if (!warnings.Contains(warning)) warnings.Add(warning);
                 }
                 if (formula.Tab != null) tabScripts.Add(scripts.Count);
+                if (formula.Condition?.TextElement is { } element) textElements.Add(scripts.Count, element);
                 if (formula.Condition is { Property: "Hyperlink", Link: { } link }) hyperlinkScripts.Add(scripts.Count, link);
                 ids.Add(scripts.Count);
                 scripts.Add(new(formula.Name, formula.Source, scope, formula.Condition?.Property, current, earlier.Length == 0 ? null : earlier, before,
@@ -837,7 +842,9 @@ internal sealed class PrintVariables
                 object[] emptyInputs = inputs.Select((_, i) => (object)(i switch { 0 => "1", 3 => "0", _ => "True" })).ToArray();
                 PrintConditionalFormats.Plan.ApplyRecordFormat(empty, rule, string.Format(CultureInfo.InvariantCulture, layout.Predicate, emptyInputs));
             }
-            return true;
+            // The field size now contributes to row height. Keep its print event too,
+            // so its final style combines this size with any page-dependent font rules.
+            return rule.TextElement == null;
         }
 
         Input AdjacentInput(Scope report, XElement cell, FormulaEngine.AdjacentField neighbor)
@@ -1175,6 +1182,7 @@ internal sealed class PrintVariables
                         {
                             if (repeated) format.SuppressDuplicate(results[indices[i]], site.DuplicateRule!.DuplicateDefault);
                         }
+                        else if (textElements.TryGetValue(id, out var element)) format.SetElement(element, script.Property!, results[indices[i]]);
                         else if (script.Property != null) format.Set(script.Property, results[indices[i]], hyperlinkScripts.GetValueOrDefault(id));
                         else
                         {

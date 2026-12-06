@@ -256,7 +256,7 @@ class Report {
       } else if (operation.deleteControl) {
         selection = {scope:targetScope};
       } else if (operation.setObjectFormat || focusTarget) {
-        const {scope,index,group,section,placement} = focusTarget ?? operation.setObjectFormat.target;
+        const {scope,index,group,section,placement,textElement} = focusTarget ?? operation.setObjectFormat.target;
         const idIn = model => {
           const sections = layoutInScope(model, scope).sections;
           return group ?? (section != null ? (placement == null ? sections[section]?.id : sections[section]?.objects[placement]?.id) :
@@ -264,6 +264,7 @@ class Report {
         };
         selection = {scope,id:idIn(layout)};
         undoSelection = {scope,id:idIn(before.layout)};
+        if (textElement != null) selection.textElement = undoSelection.textElement = textElement;
       } else if (operation.setScript) {
         selection = {scope:operation.setScript.scope};
       } else if (operation.setDatabasePictureField) {

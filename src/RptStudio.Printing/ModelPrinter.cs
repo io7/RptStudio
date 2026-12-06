@@ -74,6 +74,7 @@ internal static class ModelPrinter
         {
             var layout = scopeFor(definition);
             var updated = PrintPlainCaptions.ApplySingleLineIndents(definition, layout, rdl);
+            if (formats != null) updated = formats.TextElements.Rewrite(definition, layout, updated);
             updated = PrintCrossTabFormats.Rewrite(definition, layout, updated);
             updated = PrintChartText.Apply(layout, PrintSectionPageBreaks.Rewrite(definition, PrintRunningTotals.Apply(definition, updated)));
             return decorations.Mark(layout, formats?.ApplyImageLinks(layout, updated) ?? updated);
