@@ -2,7 +2,7 @@ name: Reproduce closing an edited RptStudio caption
 on:
   push:
     branches: ['feature/vscode-inspector-stability-CZ']
-    paths: ['.github/workflows/diagnose-report-close.yml','tools/diagnose-report-close.py']
+    paths: ['.github/workflows/diagnose-report-close.yml','tools/diagnose-report-close.py','tools/diagnose-close-choice.ps1']
 permissions:
   contents: read
 jobs:
@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [suppressed, visible]
+        mode: [save, discard]
     steps:
       - uses: actions/checkout@v6
       - uses: actions/checkout@v6
