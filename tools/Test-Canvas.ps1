@@ -224,13 +224,24 @@ public static class RptCanvasMouse {
             $n = 1
             while (@((Read-Report $file).Sections.Objects.Name) -contains ($kind + $n)) { $n++ }
             $name = $kind + $n
+            # The installed editor places the active tool in the selected section on Enter.
+            # Choose the section explicitly after Redo and send the key to the same focused tool.
+            $section = Editor-Control $sectionNode
+            $section.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
             $tool = Editor-Control ('RptStudioTool' + $kind)
             $tool.SetFocus()
             $choice = $tool.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern)
             $choice.Select()
-            Wait-For { $choice.Current.IsSelected } "selected insertion tool $kind" | Out-Null
-            (Editor-Control ('RptStudioBand' + $bandIndex)).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
-            Wait-For { Is-Selected $name } "inserted $name" | Out-Null
+            Wait-For {
+                $tool.Current.HasKeyboardFocus -and $choice.Current.IsSelected -and $tool.Current.IsEnabled -and
+                    $ide.ActiveDocument.FullName -ieq $file
+            } "focused $kind tool in $file" | Out-Null
+            PressKey 0x0D $tool
+            Wait-For {
+                $selection = (Editor-Control 'RptStudioSelection').Current.Name
+                if ($selection -like ($name + ' *')) { return $true }
+                throw "Selected '$selection' in '$($ide.ActiveDocument.Name)' after placing $name."
+            } "inserted $name" | Out-Null
             $name
         }
         function Line-Width { (Editor-Control 'RptStudioLineWidth').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value }
