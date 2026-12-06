@@ -1,0 +1,283 @@
+using System.Data;
+using System.Globalization;
+using System.Runtime.CompilerServices;
+using System.Text.Json;
+using System.Xml.Linq;
+using Majorsilence.Crystal.Converter;
+using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Fields;
+using Majorsilence.Crystal.Model.Objects;
+using Majorsilence.Crystal.Runtime;
+using Majorsilence.Reporting.Rdl;
+using RptStudio.Core;
+
+namespace RptStudio.Printing;
+
+// The RDL Matrix reuses one textbox per measure for detail, row totals, column totals
+// and their intersection. Crystal stores a separate field and format at each intersection.
+internal sealed class PrintCrossTabFormats : IDisposable
+{
+    private const string RdlType = "RptStudio.Printing.PrintCrossTabFormats";
+    private static readonly AsyncLocal<PrintCrossTabFormats?> Active = new();
+    private readonly PrintCrossTabFormats? previous = Active.Value;
+    private readonly DateOnly date;
+    private readonly IReadOnlyDictionary<string, object?> parameters;
+    private readonly List<DataRow> rows = [];
+    private readonly Dictionary<ReportLayout, string> rowFields = [];
+    private readonly List<Conditional> conditions = [];
+    private readonly Dictionary<(ReportLayout Layout, string Id), string> names = [];
+    private long remaining;
+
+    private sealed record Conditional(ReportLayout Layout, CellFont Literal, List<FormulaEngine.Rule> Rules)
+    {
+        internal Dictionary<(object? Value, int Row), CellFont> Evaluated { get; } = [];
+    }
+
+    private sealed record CellFont(string Family, double Points, bool Bold, bool Italic, bool Underline, bool Strikeout, string Color)
+    {
+        internal string Get(string key) => key switch
+        {
+            "FontFamily" => Family,
+            "FontSize" => PrintConditionalFormats.FontEmPoints(Family, Points, Bold, Italic).ToString("0.###", CultureInfo.InvariantCulture) + "pt",
+            "FontWeight" => Bold ? "Bold" : "Normal",
+            "FontStyle" => Italic ? "Italic" : "Normal",
+            "TextDecoration" => Strikeout ? "LineThrough" : Underline ? "Underline" : "None",
+            _ => Color,
+        };
+    }
+
+    private static bool FontRule(FormatRule rule) => rule.Property is "FontName" or "FontSize" or "FontStyle" or "Underline" or "Strikeout" or "FontColor";
+
+    static PrintCrossTabFormats() => RdlEngineConfig.RegisterType(RdlType, typeof(PrintCrossTabFormats));
+
+    internal PrintCrossTabFormats(DateOnly date, RuntimeOverrides data)
+    {
+        this.date = date;
+        parameters = data.Parameters;
+        remaining = PrintData.AvailableCells(data);
+        Active.Value = this;
+    }
+
+    public void Dispose() => Active.Value = previous;
+
+    // The parser leaves several matrices unnamed. Associate each with its native placement before
+    // the converter assigns counter-based names that depend on all preceding report objects.
+    private void NameGrids(ReportDefinition report, ReportLayout layout)
+    {
+        var taken = report.Sections.SelectMany(b => b.Objects).Select(o => RdlConverter.SubreportRdlName("", o.Name)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        int next = 0;
+        foreach (var section in layout.Sections.Where(s => s.FileIndex >= 0 && s.FileIndex < report.Sections.Count))
+        {
+            var objects = report.Sections[section.FileIndex].Objects;
+            foreach (var placement in section.Objects.Where(o => o.CrossTab is { CellLayouts.Count: > 0 }))
+            {
+                var matches = objects.OfType<CrossTabObject>().Where(g => g.Bounds == placement.Bounds &&
+                    (g.Name.Length == 0 || g.Name == placement.Name)).Take(2).ToArray();
+                if (matches is not [var grid]) continue;
+                if (grid.Name.Length > 0 && report.Sections.SelectMany(s => s.Objects).Count(o => o.Name == grid.Name) == 1)
+                {
+                    names[(layout, placement.Id)] = RdlConverter.SubreportRdlName("", grid.Name);
+                    continue;
+                }
+                string name;
+                do { name = "RptStudioCrossTab" + (++next).ToString(CultureInfo.InvariantCulture); } while (!taken.Add(name));
+                names[(layout, placement.Id)] = name;
+                objects[objects.IndexOf(grid)] = new CrossTabObject
+                {
+                    Name = name, Bounds = grid.Bounds, Format = grid.Format, SuppressOverride = grid.SuppressOverride, SuppressFormula = grid.SuppressFormula,
+                    RowGroupFields = grid.RowGroupFields, ColumnGroupFields = grid.ColumnGroupFields, Cells = grid.Cells, ShowGrid = grid.ShowGrid,
+                    SuppressRowGrandTotals = grid.SuppressRowGrandTotals, SuppressColumnGrandTotals = grid.SuppressColumnGrandTotals,
+                    ColumnHeaderHeightTwips = grid.ColumnHeaderHeightTwips, RowHeaderWidthTwips = grid.RowHeaderWidthTwips,
+                    CellLayouts = grid.CellLayouts, RowLevels = grid.RowLevels, ColumnLevels = grid.ColumnLevels,
+                };
+            }
+        }
+    }
+
+    internal static void Bind(ReportDefinition report, ReportLayout layout, HashSet<DataTable> tables)
+    {
+        var active = Active.Value;
+        if (active == null || !layout.Sections.Any(s => s.Objects.Any(o => o.CrossTab is { CellLayouts.Count: > 0 }))) return;
+        active.NameGrids(report, layout);
+        if (tables.Count == 0 || !layout.Sections.SelectMany(s => s.Objects)
+            .Any(o => o.GridId != null && o.Kind == "Field" && o.AppliedFormatRules.Any(FontRule))) return;
+        active.remaining -= tables.Sum(t => (long)t.Rows.Count);
+        if (active.remaining < 0) throw new ArgumentException("Choose fewer preview rows or cross-tab formatting rules.");
+        string name = "RptStudioMatrixRow";
+        for (int suffix = 2; report.Fields.Any(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) || tables.Any(t => t.Columns.Contains(name)); suffix++)
+            name = "RptStudioMatrixRow" + suffix.ToString(CultureInfo.InvariantCulture);
+        report.Fields.Add(new DatabaseField { Name = name, ColumnName = name, DataType = "Int32" });
+        active.rowFields[layout] = name;
+        foreach (var table in tables)
+        {
+            table.Columns.Add(name, typeof(int));
+            foreach (DataRow row in table.Rows)
+            {
+                active.rows.Add(row);
+                row[name] = active.rows.Count;
+            }
+        }
+    }
+
+    internal static string Rewrite(ReportLayout? layout, string rdl)
+    {
+        if (layout == null || !rdl.Contains("<Matrix ", StringComparison.Ordinal)) return rdl;
+        var document = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
+        XNamespace ns = document.Root!.Name.Namespace;
+        var matrices = document.Descendants(ns + "Matrix").ToLookup(m => (string?)m.Attribute("Name"), StringComparer.Ordinal);
+        bool changed = false;
+        foreach (var section in layout.Sections)
+        foreach (var obj in section.Objects)
+        {
+            if (obj.CrossTab is not { CellLayouts.Count: > 0 } grid || Active.Value is not { } active || !active.names.TryGetValue((layout, obj.Id), out string? name)) continue;
+            var matches = matrices[name].Take(2).ToArray();
+            if (matches.Length != 1) continue;
+            var fields = section.Objects.Where(o => o.GridId == obj.Id && o.FormatIndex != null).ToDictionary(o => o.FormatIndex!.Value);
+            changed |= active.RewriteGrid(matches[0], grid, fields, layout);
+        }
+        return changed ? document.ToString(SaveOptions.DisableFormatting) : rdl;
+    }
+
+    private bool RewriteGrid(XElement matrix, CrossTabDefinition grid, Dictionary<int, LayoutObject> fields, ReportLayout layout)
+    {
+        XNamespace ns = matrix.Name.Namespace;
+        string[] Groups(string axis) => matrix.Element(ns + axis + "Groupings")?.Elements(ns + axis + "Grouping")
+            .Select(g => (string?)g.Element(ns + "Dynamic" + axis + "s")?.Element(ns + "Grouping")?.Attribute("Name"))
+            .OfType<string>().ToArray() ?? [];
+        var rowGroups = Groups("Row");
+        var columnGroups = Groups("Column");
+        var boxes = matrix.Element(ns + "MatrixRows")?.Descendants(ns + "MatrixCell")
+            .Select(c => c.Element(ns + "ReportItems")?.Element(ns + "Textbox")).ToArray() ?? [];
+        if (boxes.Length != grid.Measures.Count) return false;
+        bool changed = false;
+        for (int i = 0; i < boxes.Length; i++)
+        {
+            var box = boxes[i];
+            if (box?.Element(ns + "Style") is not { } style || box.Element(ns + "Value")?.Value is not { } aggregate) continue;
+            var roles = new Dictionary<(int Row, int Column), Dictionary<string, string>>();
+            foreach (var intersection in grid.CellLayouts)
+            {
+                var (format, formatIndex, roundPlaces) = grid.SummaryCell(intersection, i);
+                if (format == null) continue;
+                fields.TryGetValue(formatIndex ?? -1, out var placement);
+                roles[(intersection.RowLevel, intersection.ColumnLevel)] = Expressions(format, placement, aggregate, layout, roundPlaces);
+            }
+            if (!roles.TryGetValue((rowGroups.Length, columnGroups.Length), out var detail)) continue;
+            foreach (var (key, normal) in detail)
+            {
+                string Cell(int row, int col) => roles.GetValueOrDefault((row, col))?.GetValueOrDefault(key) ?? normal;
+                string expression = Scope(rowGroups, row => Scope(columnGroups, col => Cell(row, col)));
+                // An old document may leave the same dormant custom precision on all four cells.
+                // The converter would then write it to the shared textbox as a literal.
+                string storedFormat = style.Element(ns + "Format")?.Value ?? "";
+                bool existingFormatDiffers = key == "Format" && normal != (storedFormat.StartsWith('=') ? storedFormat[1..] : Literal(storedFormat));
+                bool storedStrikeout = key == "TextDecoration" && normal == Literal("LineThrough");
+                if (expression == normal && !normal.StartsWith(RdlType, StringComparison.Ordinal) && !existingFormatDiffers && !storedStrikeout) continue;
+                (key == "Value" ? box : style).SetElementValue(ns + key, "=" + expression);
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    private static string Scope(string[] groups, Func<int, string> value)
+    {
+        string expression = value(groups.Length);
+        for (int level = groups.Length - 1; level >= 0; level--)
+        {
+            string other = value(level);
+            if (other != expression) expression = $"IIf(InScope({Literal(groups[level])}), {expression}, {other})";
+        }
+        return expression;
+    }
+
+    private Dictionary<string, string> Expressions(ObjectFormat format, LayoutObject? placement, string aggregate, ReportLayout layout, int? roundPlaces)
+    {
+        var literal = new CellFont(format.FontName ?? "Arial", format.FontSize ?? 10, format.Bold, format.Italic,
+            format.Underline, placement?.Font?.Strikeout == true, format.ForeColor ?? "#000000");
+        string[] keys = ["FontFamily", "FontSize", "FontWeight", "FontStyle", "TextDecoration", "Color"];
+        var values = keys.ToDictionary(key => key, key => Literal(literal.Get(key)));
+        values["Format"] = (DateFormat(null, format) ?? CurrencyFormat(null, format)) is { Length: > 1 } expression && expression[0] == '='
+            ? expression[1..] : Literal(format.FormatString ?? "");
+        string summary = aggregate.TrimStart('=');
+        values["Value"] = roundPlaces.HasValue ? $"{RdlType}.Rounded({summary}, {roundPlaces.Value})" : summary;
+        var rules = placement?.AppliedFormatRules.Where(FontRule).Select(r => new FormulaEngine.Rule(r.Property, r.Expression, "RptStudioMatrixValue")).ToList();
+        if (rules is not { Count: > 0 }) return values;
+        int index = conditions.Count;
+        conditions.Add(new(layout, literal, rules));
+        string input = rowFields.TryGetValue(layout, out var row) ? $"First(Fields!{row}.Value)" : "0";
+        foreach (string key in keys)
+        {
+            bool variable = rules.Any(r => r.Id switch
+            {
+                "FontName" => key is "FontFamily" or "FontSize", "FontStyle" => key is "FontWeight" or "FontStyle" or "FontSize",
+                "FontSize" => key == "FontSize", "FontColor" => key == "Color", _ => key == "TextDecoration"
+            });
+            if (variable) values[key] = $"{RdlType}.Value({index}, {summary}, {input}, {Literal(key)})";
+        }
+        return values;
+    }
+
+    [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "DateOrderFormat")]
+    private static extern string? DateFormat(RdlConverter? converter, ObjectFormat format);
+    [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "CurrencySymbolFormat")]
+    private static extern string? CurrencyFormat(RdlConverter? converter, ObjectFormat format);
+
+    private static string Literal(string value) => "\"" + value.Replace("\"", "\"\"") + "\"";
+
+    // Crystal rounds after aggregation, independently of how many decimal positions it prints.
+    public static object? Rounded(object? value, int places)
+    {
+        if (value is null or DBNull || !decimal.TryParse(Convert.ToString(value, CultureInfo.InvariantCulture),
+            NumberStyles.Float, CultureInfo.InvariantCulture, out decimal amount)) return value;
+        return CrossTabDefinition.RoundSummary(amount, places);
+    }
+
+    // RDL supplies the aggregate for this intersection and the first original record in its scope.
+    public static string Value(int index, object? summary, int row, string property)
+    {
+        var active = Active.Value ?? throw new InvalidOperationException("Missing cross-tab formatting context.");
+        var condition = active.conditions[index];
+        if (!condition.Evaluated.TryGetValue((summary, row), out var font))
+        {
+            var input = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+            if (row > 0 && row <= active.rows.Count)
+            {
+                var record = active.rows[row - 1];
+                foreach (DataColumn col in record.Table.Columns)
+                    if (col.DataType != typeof(byte[])) input[col.ColumnName] = record.IsNull(col) ? null : record[col];
+            }
+            foreach (var (name, value) in active.parameters) input["?" + name] = value;
+            input["RptStudioMatrixValue"] = summary is DBNull ? null : summary;
+            var data = JsonSerializer.SerializeToElement(input);
+            var layout = condition.Layout;
+            var results = FormulaEngine.EvaluateRows([layout.Inputs?.Bind(data) ?? data], layout.Formulas, condition.Rules,
+                active.date, false, layout.Parameters.Select(p => p.Name).ToArray(), layout.Functions, selections: layout.Selections, inputs: layout.Inputs)[0];
+            font = condition.Literal;
+            foreach (var (key, result) in results)
+            {
+                if (result.Default || result.Error != null) continue;
+                if (key == "FontStyle")
+                {
+                    if (FormulaEngine.TryDecodeFontStyle(result, out var bold, out var italic, out _))
+                        font = font with { Bold = bold ?? font.Bold, Italic = italic ?? font.Italic };
+                }
+                else
+                {
+                    string? text;
+                    try { text = FormatResult.Value(key, result); }
+                    catch (ArgumentException) { continue; }
+                    if (text == null) continue;
+                    font = key switch
+                    {
+                        "FontName" => font with { Family = text }, "FontSize" => font with { Points = double.Parse(text, CultureInfo.InvariantCulture) },
+                        "Underline" => font with { Underline = text == "true" }, "Strikeout" => font with { Strikeout = text == "true" },
+                        "FontColor" => font with { Color = text }, _ => font,
+                    };
+                }
+            }
+            condition.Evaluated.Add((summary, row), font);
+        }
+        return font.Get(property);
+    }
+}

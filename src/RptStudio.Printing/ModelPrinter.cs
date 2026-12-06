@@ -26,6 +26,7 @@ internal static class ModelPrinter
             using var fontSizes = formats == null ? null : new PrintFontSize(report.PrinterName != null);
             using var flow = new PrintObjectFlow();
             var date = reportDate ?? DateOnly.FromDateTime(DateTime.Today);
+            using var matrixFormats = new PrintCrossTabFormats(date, overrides);
             var (loaded, drawings, variables, drilldowns, reload) = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames, formats, date, layout, reading, flow);
             using var output = new MemoryStreamGen();
             IReadOnlyList<SubreportLink> links = [];
@@ -68,6 +69,7 @@ internal static class ModelPrinter
         {
             var layout = scopeFor(definition);
             var updated = PrintPlainCaptions.ApplySingleLineIndents(definition, layout, rdl);
+            updated = PrintCrossTabFormats.Rewrite(layout, updated);
             updated = PrintChartText.Apply(layout, PrintSectionPageBreaks.Rewrite(definition, updated));
             return formats?.ApplyImageLinks(layout, updated) ?? updated;
         }
@@ -101,6 +103,8 @@ internal static class ModelPrinter
         var companions = SubreportCompanions.Resolve(report, overrides.SubreportData.Keys.Any(PrintData.IsScope));
         var printModel = companions?.Report ?? report;
         var scopes = layout == null ? null : PrintData.Scopes(printModel, layout, overrides);
+        if (scopes != null)
+            foreach (var (definition, scope) in scopes) PrintCrossTabFormats.Bind(definition, scope.Layout, scope.Tables);
         PrintParameters.RewriteSubreportOptionalParameters(printModel, overrides, rangeNames);
         PrintSubreportParameters.BindFormulaSources(printModel);
         var subreportData = companions?.Bind(overrides, warnings) ?? RenderPrep.SubreportDataByCompanion(report, overrides, warnings);

@@ -2,6 +2,7 @@ using System.Text.Json;
 using Majorsilence.Crystal.Parser.Chunks;
 using RptStudio.Core;
 using RptStudio.Printing;
+using UglyToad.PdfPig;
 using Xunit;
 
 namespace RptStudio.Tests;
@@ -30,6 +31,65 @@ public sealed class CrossTabMeasureTests
         for (int i = 0; i < expected.Length; i += 2)
             Assert.Contains(expected[i][0] + " " + string.Join(" ", expected[i][2..]) + "\n" + string.Join(" ", expected[i + 1][2..]), printed);
         Assert.Equal(Invoice, report.SaveDesign(new()));
+    }
+
+    [Theory]
+    [InlineData("8", null, 7.15)]
+    [InlineData("12", null, 10.75)]
+    [InlineData("8", "If CurrentFieldValue > 200 Then 18 Else 6", 16.10)]
+    [InlineData("8", "If CurrentFieldValue < 200 Then 18 Else 6", 5.40)]
+    public async Task SummaryFontUsesItsOwnStoredCellAndAggregatedValue(string fixedSize, string? rule, double selected)
+    {
+        var target = new FormatTarget("", 10) { FormatDialog = true };
+        var formatted = ReportDocument.Open(Invoice).SetObjectFormat(new(target, [new("FontSize", fixedSize, rule)]));
+        using var data = JsonDocument.Parse("""
+            [{"@AgingBucket":"Current","name":"East","amount_gross":125.03,"invoice_id":1},
+             {"@AgingBucket":"Current","name":"East","amount_gross":150.09,"invoice_id":2}]
+            """);
+        var result = await PrintedReport.RenderAsync(formatted, data.RootElement);
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        var amounts = pdf.GetPage(1).GetWords().Where(w => w.Text == "275.12").ToArray();
+        Assert.Equal(4, amounts.Length);
+        var upperRight = amounts.OrderByDescending(w => w.BoundingBox.Bottom).Take(2).MaxBy(w => w.BoundingBox.Left)!;
+        Assert.Equal(selected, upperRight.Letters[0].PointSize, 2);
+        Assert.All(amounts.Except([upperRight]), w => Assert.Equal(8.95, w.Letters[0].PointSize, 2));
+    }
+
+    [Theory]
+    [InlineData("246.8537", "246.8500", "246.85")]
+    [InlineData("1.225", "1.2300", "1.23")]
+    [InlineData("-1.225", "-1.2300", "-1.23")]
+    public async Task DecimalPlacesAndRoundingApplyOnlyToTheSelectedSubtotal(string amount, string expected, string unchanged)
+    {
+        var target = new FormatTarget("", 10) { FormatDialog = true };
+        var formatted = ReportDocument.Open(Invoice).SetObjectFormat(new(target, [new("SystemDefaults", "false"), new("DecimalPlaces", "4")]));
+        using var data = JsonDocument.Parse($$"""[{"@AgingBucket":"Current","name":"East","amount_gross":{{amount}},"invoice_id":1}]""");
+        var reopened = ReportDocument.Open(formatted);
+        var preview = reopened.PreviewCrossTab(GridId(reopened), data.RootElement.GetRawText(), 0);
+        Assert.Equal(expected, preview.Rows[0][^1]);
+        var result = await PrintedReport.RenderAsync(formatted, data.RootElement);
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        var words = pdf.GetPage(1).GetWords().ToArray();
+        var selected = Assert.Single(words, w => w.Text == expected);
+        var adjacent = words.Where(w => w.Text == unchanged).ToArray();
+        Assert.Equal(3, adjacent.Length);
+        Assert.True(selected.BoundingBox.Left > adjacent.OrderByDescending(w => w.BoundingBox.Bottom).First().BoundingBox.Left);
+    }
+
+    [Fact]
+    public async Task SystemFormattedSummaryIgnoresADormantCustomDecimalSetting()
+    {
+        var report = ReportDocument.Open(Invoice);
+        // Explicitly preserve the machine setting as some historical files do.
+        foreach (int index in new[] { 8, 10, 12, 14 })
+            report = ReportDocument.Open(report.SetObjectFormat(new(new("", index),
+                [new("SystemDefaults", "true"), new("DecimalPlaces", "4")])));
+        using var data = JsonDocument.Parse("""[{"@AgingBucket":"Current","name":"East","amount_gross":246.8537,"invoice_id":1}]""");
+        var result = await PrintedReport.RenderAsync(report.SaveDesign(new()), data.RootElement);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        Assert.Equal(4, pdf.GetPage(1).GetWords().Count(w => w.Text == "246.85"));
     }
 
     [Fact]
