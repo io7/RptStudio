@@ -186,7 +186,7 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
 
     private sealed class Measure
     {
-        private sealed record DecimalRule(FormulaEngine.Rule Formula, NumberDisplay Number, string? Pattern, string? Language);
+        private sealed record DecimalRule(FormulaEngine.Rule Formula, NumberDisplay Number, string? Pattern, string? Language, CurrencyDisplay? Currency);
         public CrossTabMeasure Definition { get; }
         private readonly CrossTabDefinition grid;
         private readonly Dictionary<(int? Row, int? Column), Accumulator> values = [];
@@ -212,7 +212,8 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
                 {
                     decimalRules.TryAdd((cell.RowLevel, cell.ColumnLevel), new(
                         new FormulaEngine.Rule("DecimalPlaces", rule.Expression, "RptStudioMatrixValue"),
-                        number, placement.NumberPattern ?? style?.FormatString, placement.NumberLanguage ?? grid.NumberLanguage));
+                        number, placement.NumberPattern ?? style?.FormatString, placement.NumberLanguage ?? grid.NumberLanguage,
+                        number.ResolveCurrency(style)));
                 }
             }
         }
@@ -282,19 +283,35 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
                     var serialized = JsonSerializer.SerializeToElement(input);
                     inputs[i] = layout.Inputs?.Bind(serialized) ?? serialized;
                 }
-                var results = FormulaEngine.EvaluateRows(inputs, layout.Formulas, [rule.Formula], printClock, false,
+                var evalRules = new List<FormulaEngine.Rule> { rule.Formula };
+                if (rule.Currency?.SymbolFormula is { } symbolFormula)
+                    evalRules.Add(new("CurrencySymbol", symbolFormula, "RptStudioMatrixValue"));
+                if (rule.Currency?.SymbolTypeFormula is { } typeFormula)
+                    evalRules.Add(new("CurrencySymbolType", typeFormula, "RptStudioMatrixValue"));
+                var results = FormulaEngine.EvaluateRows(inputs, layout.Formulas, evalRules, printClock, false,
                     declaredParameters, layout.Functions, selections: layout.Selections, inputs: layout.Inputs);
                 for (int i = 0; i < rawValues.Count; i++)
                 {
-                    var answer = results[i]["DecimalPlaces"];
+                    var rowResult = results[i];
+                    string? symbol = null;
+                    if (rowResult.TryGetValue("CurrencySymbol", out var symAnswer) && symAnswer.Error == null && !symAnswer.Default)
+                    {
+                        try { symbol = FormatResult.CurrencySymbol(symAnswer.Value); }
+                        catch (ArgumentException) { /* Keep stored symbol on non-string result. */ }
+                    }
+                    int? symbolType = rowResult.TryGetValue("CurrencySymbolType", out var typeAnswer) && typeAnswer.Error == null && !typeAnswer.Default
+                        ? FormatResult.CurrencySymbolType(typeAnswer.Value) : null;
+                    string? pattern = rule.Currency is { HasFormulas: true } ? rule.Currency.ResolvePattern(symbolType, symbol) : rule.Pattern;
+                    var answer = rowResult["DecimalPlaces"];
                     if (answer.Default && answer.Error == null)
                     {
-                        evaluatedDecimals[(level, rawValues[i])] = null;
+                        evaluatedDecimals[(level, rawValues[i])] = rule.Currency is { HasFormulas: true }
+                            ? rule.Number.Format(rawValues[i], rule.Number.DefaultDecimals, pattern, rule.Language) : null;
                         continue;
                     }
                     // Crystal leaves this intersection empty when its conditional precision is invalid.
-                    evaluatedDecimals[(level, rawValues[i])] = FormatResult.DecimalPlaces(answer.Value) is { } digits
-                        ? rule.Number.Format(rawValues[i], digits, rule.Pattern, rule.Language) : "";
+                    evaluatedDecimals[(level, rawValues[i])] = answer.Error == null && FormatResult.DecimalPlaces(answer.Value) is { } digits
+                        ? rule.Number.Format(rawValues[i], digits, pattern, rule.Language) : "";
                 }
             }
         }

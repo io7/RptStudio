@@ -200,6 +200,12 @@ internal static class FormulaEngine
                 foreach (var rule in obj.AppliedFormatRules)
                     if (obj.GridId == null || rule.Property != "DecimalPlaces")
                         rules.Add(new($"f{i}/{j}/{rule.Property}", rule.Expression, obj.Binding));
+                if (obj.GridId == null && obj.NumberDisplay?.Currency is { HasFormulas: true } currency &&
+                    obj.AppliedFormatRules.Any(r => r.Property == "DecimalPlaces"))
+                {
+                    if (currency.SymbolFormula is { } symbolFormula) rules.Add(new($"cs{i}/{j}", symbolFormula, obj.Binding));
+                    if (currency.SymbolTypeFormula is { } typeFormula) rules.Add(new($"ct{i}/{j}", typeFormula, obj.Binding));
+                }
                 if (obj.Kind == "Field" && obj.GridId == null && obj.Binding is { Length: > 0 } field)
                 {
                     string expression = "{" + field + "}";
@@ -249,6 +255,22 @@ internal static class FormulaEngine
                 var styles = new Dictionary<string,string>();
                 if (o.LinkFormat?.ToolTip is { Length: > 0 } tip) styles["ToolTip"] = tip;
                 if (o.LinkFormat?.Address(o.LinkFormat.Target) is string address) styles["Hyperlink"] = address;
+                string? currencySymbol = null;
+                int? currencySymbolType = null;
+                if (results.TryGetValue($"cs{i}/{j}", out var symResult))
+                {
+                    if (symResult.Error != null) diagnostics.Add(label + " Currency symbol: " + symResult.Error);
+                    else if (!symResult.Default)
+                    {
+                        try { currencySymbol = FormatResult.CurrencySymbol(symResult.Value); }
+                        catch (ArgumentException ex) { diagnostics.Add(label + " Currency symbol: " + ex.Message); }
+                    }
+                }
+                if (results.TryGetValue($"ct{i}/{j}", out var typeResult))
+                {
+                    if (typeResult.Error != null) diagnostics.Add(label + " Currency symbol type: " + typeResult.Error);
+                    else if (!typeResult.Default) currencySymbolType = FormatResult.CurrencySymbolType(typeResult.Value);
+                }
                 string? displayString = null, numberText = null;
                 foreach (var rule in o.AppliedFormatRules)
                 {
@@ -256,10 +278,16 @@ internal static class FormulaEngine
                     try
                     {
                         var decoded = FormatResult.Value(rule.Property,result);
-                        if (decoded == null) continue;
+                        if (decoded == null)
+                        {
+                            if (rule.Property == "DecimalPlaces" && o.NumberDisplay is { Currency.HasFormulas: true } display &&
+                                answer?.Value is { ValueKind: JsonValueKind.Number } defaultRaw && defaultRaw.TryGetDecimal(out var defaultAmount))
+                                numberText = display.Format(defaultAmount, display.DefaultDecimals, display.ResolvePattern(o.NumberPattern, currencySymbolType, currencySymbol), o.NumberLanguage);
+                            continue;
+                        }
                         if (rule.Property == "DisplayString") displayString = decoded;
                         else if (rule.Property == "DecimalPlaces" && o.NumberDisplay != null && answer?.Value is { ValueKind: JsonValueKind.Number } raw && raw.TryGetDecimal(out var amount))
-                            numberText = o.NumberDisplay.Format(amount, int.Parse(decoded, CultureInfo.InvariantCulture), o.NumberPattern, o.NumberLanguage);
+                            numberText = o.NumberDisplay.Format(amount, int.Parse(decoded, CultureInfo.InvariantCulture), o.NumberDisplay.ResolvePattern(o.NumberPattern, currencySymbolType, currencySymbol), o.NumberLanguage);
                         else if (rule.Property == "Hyperlink")
                         {
                             if (o.LinkFormat?.Address(decoded) is string link) styles["Hyperlink"] = link;

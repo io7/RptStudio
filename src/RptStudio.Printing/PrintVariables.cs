@@ -369,7 +369,18 @@ internal sealed class PrintVariables
                 {
                     string owner = rule.TextElement is { } element ? FormattableString.Invariant($"{site.Name}[{element.Element.Index}]") : site.Name;
                     string name = rule.Property == PrintTextElements.PrintedValue ? rule.TextElement!.PrintedName! : owner + "." + rule.Property;
-                    candidates.Add(Calling(new(scope, name, rule.Source, rule.Check, site, rule), called));
+                    var candidate = Calling(new(scope, name, rule.Source, rule.Check, site, rule), called);
+                    if (candidate.CallError == null && rule.Property is "CurrencySymbol" or "CurrencySymbolType")
+                    {
+                        string? unsupported = candidate.Check.Error
+                            ?? (candidate.Check.References.Any(r => r.Summary != null) || candidate.Check.Identifiers.Contains("whilereadingrecords")
+                                ? "this script needs a record or summary evaluation phase before printing."
+                                : candidate.Check.Identifiers.Contains("beforereadingrecords")
+                                    ? "BeforeReadingRecords needs a named formula field."
+                                    : null);
+                        if (unsupported != null) candidate = candidate with { CallError = $"@{name}: {unsupported}" };
+                    }
+                    candidates.Add(candidate);
                 }
             foreach (var sub in placed.OfType<SubreportObject>())
             {
@@ -490,7 +501,12 @@ internal sealed class PrintVariables
 
     // Two formulas that share a variable, an evaluation order or a printed value give one print result together.
     private static bool Linked(Formula a, Formula b) => Variables(a).Intersect(Variables(b)).Any() ||
-        a.Scope == b.Scope && (Uses(a, b) || Uses(b, a));
+        a.Scope == b.Scope && (Uses(a, b) || Uses(b, a) || SameNumberFormat(a, b));
+
+    private static bool SameNumberFormat(Formula a, Formula b) =>
+        a.Cell != null && ReferenceEquals(a.Cell, b.Cell) &&
+        a.Condition?.Property is "DecimalPlaces" or "CurrencySymbol" or "CurrencySymbolType" &&
+        b.Condition?.Property is "DecimalPlaces" or "CurrencySymbol" or "CurrencySymbolType";
 
     private static bool Uses(Formula user, Formula target) => (target.Condition == null || target.EmbeddedValue) && target.Tab == null &&
         (user.Dependencies.Contains(target.Name, StringComparer.OrdinalIgnoreCase) ||
@@ -1222,6 +1238,8 @@ internal sealed class PrintVariables
                                 : printed.Values.GetValueOrDefault(PlacedNumber) as decimal?;
                             format.SetDecimalPlaces(numberField, results[indices[i]], amount);
                         }
+                        else if (script.Property == "CurrencySymbol") format.SetCurrencySymbol(results[indices[i]]);
+                        else if (script.Property == "CurrencySymbolType") format.SetCurrencySymbolType(results[indices[i]]);
                         else if (textElements.TryGetValue(id, out var element)) format.SetElement(element, script.Property, results[indices[i]]);
                         else if (script.Property != null) format.Set(script.Property, results[indices[i]], hyperlinkScripts.GetValueOrDefault(id));
                         else
@@ -1232,6 +1250,7 @@ internal sealed class PrintVariables
                                 changes.Add(() => drilldowns.CalculatedCaptions[cell] = value);
                         }
                     }
+                    format.FinishNumber();
                     changes.Add(() => format.Apply(flow, metrics, measuring));
                 }
             }

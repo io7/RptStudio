@@ -26,14 +26,46 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
     private Dictionary<PrintTextElements.ElementStyle, ElementChange>? elementStyles;
     internal string? Text { get; set; }
     private string? numberText, displayString;
+    private LayoutObject? decimalField;
+    private decimal? decimalAmount;
+    private int? decimalDigits;
+    private bool hasCurrencySymbol, hasCurrencySymbolType;
+    private string? currencySymbol;
+    private int? currencySymbolType;
 
     internal void SetDecimalPlaces(LayoutObject field, JsonElement value, decimal? amount)
     {
-        if (value.ValueKind == JsonValueKind.Object && value.TryGetProperty("default", out _)) return;
+        decimalField = field;
+        decimalAmount = amount;
+        if (FormatResult.IsDefault(value)) { decimalDigits = null; return; }
         if (FormatResult.DecimalPlaces(value) is not { } digits)
             throw new InvalidOperationException($"{field.Name}: the Decimal places formula must return a whole number from 0 to 10 (N_Decimal_Places).");
-        if (amount is decimal number)
-            numberText = field.NumberDisplay!.Format(number, digits, field.NumberPattern, field.NumberLanguage);
+        decimalDigits = digits;
+    }
+
+    internal void SetCurrencySymbol(JsonElement value)
+    {
+        hasCurrencySymbol = true;
+        currencySymbol = FormatResult.CurrencySymbol(value);
+    }
+
+    internal void SetCurrencySymbolType(JsonElement value)
+    {
+        hasCurrencySymbolType = true;
+        currencySymbolType = FormatResult.IsDefault(value) ? null : FormatResult.CurrencySymbolType(value);
+    }
+
+    internal void FinishNumber()
+    {
+        if (decimalField == null || decimalAmount is not decimal number) return;
+        var display = decimalField.NumberDisplay!;
+        if (decimalDigits is not int digits)
+        {
+            if (!hasCurrencySymbol && !hasCurrencySymbolType) return;
+            digits = display.DefaultDecimals;
+        }
+        string? pattern = display.ResolvePattern(decimalField.NumberPattern, currencySymbolType, currencySymbol);
+        numberText = display.Format(number, digits, pattern, decimalField.NumberLanguage);
     }
 
     internal void SetElement(PrintTextElements.ElementStyle element, string? property, JsonElement value)

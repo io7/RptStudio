@@ -231,7 +231,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
 
         LayoutObject NumberFormat(LayoutObject item, ControlRecord control, ObjectFormat format) =>
             item.StoredFormatRules?.Any(rule => rule.Property == "DecimalPlaces") == true
-                ? item with { NumberDisplay = NumberDisplay.Read(part.Records, control, part.FieldType(control)),
+                ? item with { NumberDisplay = NumberDisplay.Read(part.Records, control, part.FieldType(control), part.Formulas, format, reserveRoom: control.GridId == null),
                     NumberPattern = format.FormatString, NumberLanguage = report.Language } : item;
 
         IEnumerable<LayoutObject> Describe(ReportObject obj, int sectionIndex, int modelIndex)
@@ -345,7 +345,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             if (obj is CrossTabObject grid && control is not null)
             {
                 var cells = gridCells[control.Id].ToArray();
-                var definition = CrossTabDefinition.Read(part.Records, control, grid, cells, report.Language, part.ReportFields);
+                var definition = CrossTabDefinition.Read(part.Records, control, grid, cells, report.Language, part.ReportFields, part.Formulas);
                 yield return display with { CrossTab = definition, Text = "", Detail = definition.Description };
                 foreach (var cell in cells)
                 {

@@ -518,6 +518,21 @@ internal static class PrintConditionalFormats
                     rules.Add(new(key, rule.Expression, layoutObj.Binding));
                     placedRules.Add((modelObj, rule, key));
                     ruleSites.Add(key, (section, modelObj.Name, rule));
+                    if (rule.Property == "DecimalPlaces" && layoutObj.NumberDisplay?.Currency is { HasFormulas: true } currency)
+                    {
+                        void AddCurrencyRule(string property, string label, ReportFormula? formula)
+                        {
+                            if (formula == null) return;
+                            var currencyRule = new FormatRule("", property, label, formula.Text, formula.Basic ? "Basic" : "Crystal")
+                                { DefaultValuesForNulls = formula.DefaultValuesForNulls };
+                            string currencyKey = "obj_" + rules.Count.ToString(CultureInfo.InvariantCulture);
+                            rules.Add(new(currencyKey, formula, layoutObj.Binding));
+                            placedRules.Add((modelObj, currencyRule, currencyKey));
+                            ruleSites.Add(currencyKey, (section, modelObj.Name, currencyRule));
+                        }
+                        AddCurrencyRule("CurrencySymbol", "Currency symbol", currency.SymbolFormula);
+                        AddCurrencyRule("CurrencySymbolType", "Currency symbol type", currency.SymbolTypeFormula);
+                    }
                 }
             }
         }
@@ -540,7 +555,7 @@ internal static class PrintConditionalFormats
         printedFieldRules.UnionWith(elementRules.Where(pair => pair.Value.PrintedName != null &&
             byKey[pair.Key].Formula.Text.Contains("currentfieldvalue", StringComparison.OrdinalIgnoreCase)).Select(pair => pair.Key));
         bool FormatPrintedNumber(ReportObject obj, FormatRule rule) =>
-            rule.Property is "DecimalPlaces" or "DisplayString" && numberFields.ContainsKey(obj);
+            rule.Property is "DecimalPlaces" or "DisplayString" or "CurrencySymbol" or "CurrencySymbolType" && numberFields.ContainsKey(obj);
         var decimalFields = placedRules.Where(t => t.Rule.Property == "DecimalPlaces" && numberFields.ContainsKey(t.Obj))
             .Select(t => t.Obj).ToHashSet();
         var possible = placedRules.Where(t => (t.Obj is FieldObject or TextObject ||
