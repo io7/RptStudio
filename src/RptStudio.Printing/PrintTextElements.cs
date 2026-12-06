@@ -25,7 +25,9 @@ internal sealed class PrintTextElements
         internal string? Column { get; set; }
         internal string? EmptySpan { get; set; }
         internal bool AtPrint { get; set; }
-        private string SpanPrefix => FormattableString.Invariant($"<span data-rpt-field=\"{Element.Index}\" data-rpt-style=\"");
+        // The pinned HTML renderer recognizes one attribute on a span. An unused
+        // style declaration keeps its real font visible to the row-height calculation.
+        private string SpanPrefix => FormattableString.Invariant($"<span style=\"rpt-field-{Element.Index}:");
 
         internal string OpenSpan(IReadOnlyDictionary<string, FormulaEngine.Answer>? answers = null)
         {
@@ -43,18 +45,26 @@ internal sealed class PrintTextElements
                 indices.Add(state, index = states.Count);
                 states.Add(state);
             }
-            return SpanPrefix + index.ToString(CultureInfo.InvariantCulture) + "\" style=\"" + Css(state) + "\">";
+            return SpanPrefix + index.ToString(CultureInfo.InvariantCulture) + ";" + Css(state) + "\">";
         }
 
-        internal string ApplyPrinted(string html, IReadOnlyDictionary<string, FormulaEngine.Answer> answers)
+        internal string ApplyPrinted(string html, IReadOnlyDictionary<string, FormulaEngine.Answer>? answers = null, double? measuredPoints = null)
         {
             string prefix = SpanPrefix;
             int start = html.IndexOf(prefix, StringComparison.Ordinal);
             if (start < 0 || states == null) return html;
-            int indexStart = start + prefix.Length, indexEnd = html.IndexOf('"', indexStart);
+            int indexStart = start + prefix.Length, indexEnd = html.IndexOf(';', indexStart);
             int end = html.IndexOf("\">", indexEnd, StringComparison.Ordinal);
             var state = states[int.Parse(html.AsSpan(indexStart, indexEnd - indexStart), CultureInfo.InvariantCulture)];
-            foreach (var (property, answer) in answers) state = Apply(state, property, answer);
+            if (measuredPoints is double points)
+            {
+                // Retain the occurrence marker: other properties can still depend on
+                // the physical page or variables evaluated after the row was laid out.
+                state = state with { Font = state.Font with { Size = points } };
+                return string.Concat(html.AsSpan(0, indexEnd + 1), Css(state), html.AsSpan(end));
+            }
+            if (answers != null)
+                foreach (var (property, answer) in answers) state = Apply(state, property, answer);
             return string.Concat(html.AsSpan(0, start), "<span style=\"", Css(state), html.AsSpan(end));
         }
 

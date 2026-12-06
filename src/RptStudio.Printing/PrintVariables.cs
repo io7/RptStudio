@@ -827,7 +827,7 @@ internal sealed class PrintVariables
 
         bool ApplyGrowingFormat(Formula formula, XElement box)
         {
-            if (box.Name != ns + "Textbox" || formula.Condition is not { TextElement: null } rule ||
+            if (box.Name != ns + "Textbox" || formula.Condition is not { } rule ||
                 formula.Check is not { Error: null, RecordLayout: { } layout }) return false;
             if (box.Element(ns + "CanGrow")?.Value != "true") return rule.Property == "KeepTogether";
             if (!(rule.Property is "Suppress" or "CanGrow" or "KeepTogether" && layout.Numbers == null ||
@@ -842,7 +842,9 @@ internal sealed class PrintVariables
                 object[] emptyInputs = inputs.Select((_, i) => (object)(i switch { 0 => "1", 3 => "0", _ => "True" })).ToArray();
                 PrintConditionalFormats.Plan.ApplyRecordFormat(empty, rule, string.Format(CultureInfo.InvariantCulture, layout.Predicate, emptyInputs));
             }
-            return true;
+            // The field size now contributes to row height. Keep its print event too,
+            // so its final style combines this size with any page-dependent font rules.
+            return rule.TextElement == null;
         }
 
         Input AdjacentInput(Scope report, XElement cell, FormulaEngine.AdjacentField neighbor)

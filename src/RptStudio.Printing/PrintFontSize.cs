@@ -22,6 +22,7 @@ internal sealed class PrintFontSize : IDisposable
     private static readonly PropertyInfo InsetLeft = LineBreakInset.ReturnType.GetProperty("Left")!;
     private static readonly PropertyInfo InsetRight = LineBreakInset.ReturnType.GetProperty("Right")!;
     private readonly List<Placement> fonts = [];
+    private readonly List<PrintTextElements.ElementStyle> elements = [];
     private readonly string bookmarkPrefix = "RptStudioJustify" + Guid.NewGuid().ToString("N");
     private readonly Dictionary<string, float> justified = new(StringComparer.Ordinal);
     internal bool HasJustifiedFields => justified.Count > 0;
@@ -35,6 +36,18 @@ internal sealed class PrintFontSize : IDisposable
     }
 
     public void Dispose() => Active.Value = previous;
+
+    internal static void ApplyElementSize(XElement box, PrintTextElements.ElementStyle element, string points)
+    {
+        var job = Active.Value ?? throw new InvalidOperationException("Missing report font layout.");
+        if (box.Element(box.Name.Namespace + "Value") is not { } value || !value.Value.StartsWith('=')) return;
+        int index = job.elements.Count;
+        job.elements.Add(element);
+        value.Value = FormattableString.Invariant($"={RdlType}.ElementSize({index}, {points}, ({value.Value[1..]}))");
+    }
+
+    public static string? ElementSize(int index, double points, string? html) =>
+        html == null ? null : Active.Value!.elements[index].ApplyPrinted(html, measuredPoints: points);
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_printerBound")]
     private static extern ref bool PrinterBound(RdlConverter converter);

@@ -81,6 +81,28 @@ public sealed class EmbeddedTextElementTests
     }
 
     [Fact]
+    public async Task GrowingRowsMeasureTheSelectedFieldAtItsRecordDependentSize()
+    {
+        var source = ReportDocument.Open(Template);
+        var owner = Owner(source);
+        source = ReportDocument.Open(source.SaveDesign(new DesignChanges { Bounds = { [owner.Id] = owner.Bounds with { Width = 1080, Height = 180 } } }));
+        source = ReportDocument.Open(source.SetObjectFormat(new(new("", Owner(source).FormatIndex!.Value), [new("CanGrow", "true")])));
+        using var json = JsonDocument.Parse("""{"rows":[{"customer.customer_id":1,"customer.account_code":"AL-1"},{"customer.customer_id":2,"customer.account_code":"BI-2"}],"subreports":{"/1":[]}}""");
+        async Task<double[]> Baselines(PropertyEdit size)
+        {
+            var saved = source.SetObjectFormat(new(Target(source, 3), [size]));
+            var result = await PrintedReport.RenderAsync(saved, json.RootElement);
+            Assert.DoesNotContain(result.Warnings, s => s.StartsWith("Print variables:"));
+            using var pdf = PdfDocument.Open(result.Pdf);
+            return pdf.GetPages().SelectMany(p => p.GetWords()).Where(w => w.Text == "LITLEFT").Select(w => w.Letters[0].StartBaseLine.Y).ToArray();
+        }
+        // SP40 lays out these two reports identically, including the record below the growing label.
+        var fixedSize = await Baselines(new("FontSize", "28"));
+        Assert.Equal(2, fixedSize.Length);
+        Assert.Equal(fixedSize, await Baselines(new("FontSize", Formula: "If RecordNumber>0 Then 28 Else 8")));
+    }
+
+    [Fact]
     public async Task PrintedWordsKeepTheirOwnSizeWeightAndBothStrokesAcrossRows()
     {
         var source = ReportDocument.Open(Template);

@@ -315,10 +315,16 @@ internal static class PrintConditionalFormats
                 return;
             }
             var points = rule.Check.RecordLayout!.Numbers!;
+            var size = FormattableString.Invariant($"IIf({condition}, {points[0]:R}, {points[1]:R})");
+            if (rule.TextElement is { } element)
+            {
+                PrintFontSize.ApplyElementSize(box, element, size);
+                return;
+            }
             XNamespace ns = box.Name.Namespace;
             var style = box.Element(ns + "Style");
             if (style == null) { style = new XElement(ns + "Style"); box.Add(style); }
-            PrintFontSize.Apply(style, rule.Object, FormattableString.Invariant($"IIf({condition}, {points[0]:R}, {points[1]:R})"));
+            PrintFontSize.Apply(style, rule.Object, size);
         }
 
         private static void SuppressTextbox(XElement box, string condition)
