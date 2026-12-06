@@ -165,13 +165,32 @@ public sealed class GroupedVisibleRecordTests
     [InlineData(true, "NewPageAfter", "True", "MainA|ReportStart LineA LineB|LineC LineD|LineE LineF FooterAnchor|MainB ReportStart LineA LineB|LineC LineD|LineE LineF FooterAnchor|")]
     public async Task OnlyGrowingSubreportPlacementsStartMoreParentPages(bool grow, string? property, string? formula, string? expected)
     {
+        Assert.Equal(expected, await ChildPages(grow, property, formula, "AABBCC", keep: false, hideDetails: false));
+    }
+
+    [Theory]
+    [InlineData(false, "AAABBBCCC", "MainA|ReportStart LineA LineB LineC LineD|LineE LineF|LineG LineH LineI FooterAnchor MainB|ReportStart LineA LineB LineC LineD|LineE LineF|LineG LineH LineI FooterAnchor")]
+    [InlineData(true, "AAAABBBCCCC", "MainA|ReportStart LineA LineC LineD LineE|LineF LineG|LineH LineJ LineK FooterAnchor MainB|ReportStart LineA LineC LineD LineE|LineF LineG|LineH LineJ LineK FooterAnchor")]
+    public async Task KeptGroupsCountTheVisibleRecordsOfEachGrowingChild(bool hideDetails, string tiers, string expected)
+    {
+        Assert.Equal(expected, await ChildPages(true, null, null, tiers, keep: true, hideDetails));
+    }
+
+    private static async Task<string?> ChildPages(bool grow, string? property, string? formula, string tiers, bool keep, bool hideDetails)
+    {
         var parent = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
         var child = ReportDocument.Open(parent.InsertGroup(new("", "customer.tier", "Ascending")));
         child = Label(Label(child, "Report header", "ReportStart"), "Report footer", "FooterAnchor");
         child = Label(Label(child, "Group header 0", "GroupHead"), "Group footer 0", "GroupEnd");
         int detail = parent.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        if (hideDetails)
+        {
+            int childDetail = child.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+            child = ReportDocument.Open(child.SetObjectFormat(new(new("", Section: childDetail),
+                [new("SectionSuppress", Formula: "{customer.name} = \"LineB\" Or {customer.name} = \"LineI\"", Syntax: "Crystal")])));
+        }
         var report = parent.InsertControl(new("", detail, "Subreport", "GroupedChild", new(0, 380, 9800, 3200))
-            { Report = SetPaging(child.SaveDesign(new()), 2, 0), ReportName = "GroupedChild.rpt" });
+            { Report = SetPaging(child.SaveDesign(new()), keep ? (short)4 : (short)2, 0, keep ? 0 : null), ReportName = "GroupedChild.rpt" });
         if (property != null)
             report = ReportDocument.Open(report).SetObjectFormat(new(new("", Section: detail),
                 [new(property, Formula: formula, Syntax: "Crystal")]));
@@ -193,7 +212,7 @@ public sealed class GroupedVisibleRecordTests
             ["customer.account_code"] = "Sub" + (char)('A' + i / 2 % 2), ["customer.credit_limit"] = 1
         }).ToArray();
         var data = JsonSerializer.SerializeToElement(new { rows = Rows("AA", "Main"),
-            subreports = new Dictionary<string, Dictionary<string, object>[]> { ["/1"] = Rows("AABBCC", "Line") } });
+            subreports = new Dictionary<string, Dictionary<string, object>[]> { ["/1"] = Rows(tiers, "Line") } });
         var result = await PrintedReport.RenderAsync(report, data);
         Assert.Empty(result.Warnings);
         var first = PrintedReport.ReadPage(result.Pdf, 1);
@@ -202,11 +221,11 @@ public sealed class GroupedVisibleRecordTests
             Assert.Equal(1, first.Count);
             Assert.Contains("MainA", first.Text);
             Assert.Contains("MainB", first.Text);
-            return;
+            return null;
         }
         const string pattern = "Main[A-Z]|ReportStart|Line[A-Z]|FooterAnchor";
         var pages = Enumerable.Range(1, first.Count).Select(i => string.Join(" ",
             Regex.Matches((i == 1 ? first : PrintedReport.ReadPage(result.Pdf, i)).Text, pattern).Select(m => m.Value)));
-        Assert.Equal(expected, string.Join("|", pages));
+        return string.Join("|", pages);
     }
 }

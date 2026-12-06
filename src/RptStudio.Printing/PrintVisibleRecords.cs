@@ -78,7 +78,6 @@ internal sealed class PrintVisibleRecords : IDisposable
     private readonly HashSet<string> numericScopes = [];
     private readonly record struct NaturalRow(int Page, bool Visible, bool OpensGroup);
     private readonly Dictionary<(string Scope, int Instance), (int Limit, List<NaturalRow> Rows)> measuredRows = [];
-    private readonly Dictionary<(string, int), int[]> visiblePrefixes = [];
     internal bool NeedsNaturalPages => keptScopes.Count > 0;
     private bool MeasuringNaturalPages { get; set; }
     internal void BeginNaturalPages() => MeasuringNaturalPages = true;
@@ -89,18 +88,16 @@ internal sealed class PrintVisibleRecords : IDisposable
         {
             // The renderer may lay a kept group on one page and retry it on the next.
             // Only the last page observed for each record belongs to the printed group.
-            var prefix = new int[measure.Rows.Count + 1];
             int page = 0, count = 0;
+            // Once any full page has a following record, this report also needs
+            // record-count breaks. Blank detail rows alone do not start another page.
             bool reachedLimit = false;
-            for (int i = 0; i < measure.Rows.Count; ++i)
+            foreach (var row in measure.Rows)
             {
-                var row = measure.Rows[i];
                 if (page != row.Page) { page = row.Page; count = 0; }
                 if (reachedLimit && (row.Visible || row.OpensGroup)) numericScopes.Add(key.Scope);
                 if (row.Visible && ++count >= measure.Limit) reachedLimit = true;
-                prefix[i + 1] = prefix[i] + (row.Visible ? 1 : 0);
             }
-            visiblePrefixes.Add(key, prefix);
         }
         measuredRows.Clear();
         Reset();
@@ -146,7 +143,11 @@ internal sealed class PrintVisibleRecords : IDisposable
                 (string?)group.Element(ns + "Grouping")?.Attribute("Name") is not { } groupName) continue;
             bool kept = (bool?)group.Element(ns + "KeepTogether") == true;
             if (kept) group.SetAttributeValue(KeptGroup, "true");
-            string condition = At(boundary, headerLevel++, kept ? $"CInt(CountRows(\"{groupName}\"))" : "0");
+            // A kept child's size must come from its current, filtered group. The renderer
+            // can retry a growing child on another page between measurement and printing.
+            string groupSize = visible == "True" ? $"CountRows(\"{groupName}\")" :
+                $"Sum(IIf({visible}, 1, 0), \"{groupName}\")";
+            string condition = At(boundary, headerLevel++, kept ? $"CInt({groupSize})" : "0");
             var row = makeBreak(condition);
             if (repeat) row.SetAttributeValue(RepeatingBreak, newName());
             headers.AddFirst(row);
@@ -229,9 +230,6 @@ internal sealed class PrintVisibleRecords : IDisposable
             return false;
         }
         if (state.keptScopes.Contains(scope) && !state.numericScopes.Contains(scope)) return false;
-        int keptRows = 0;
-        if (groupRows > 0 && state.numericScopes.Contains(scope) && state.visiblePrefixes.TryGetValue(key, out var prefix) && row <= prefix.Length)
-            keptRows = prefix[row - 1 + Math.Min(groupRows, prefix.Length - row)] - prefix[row - 1];
-        return counter.BreakBefore(row, page, limit, visible, boundary, headerLevel, keptRows);
+        return counter.BreakBefore(row, page, limit, visible, boundary, headerLevel, groupRows);
     }
 }
