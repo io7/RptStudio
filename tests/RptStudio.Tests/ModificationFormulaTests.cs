@@ -9,7 +9,7 @@ using Xunit;
 
 namespace RptStudio.Tests;
 
-public sealed class ModificationFormulaTests
+public sealed partial class ModificationFormulaTests
 {
     // Native clocks are local to the Contents stream of each report.
     private static byte[] WithClock(byte[] report, string storage, int day, int seconds) =>
