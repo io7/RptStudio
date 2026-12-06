@@ -89,12 +89,16 @@ export function showPrintDateAndTime(setting, save, restoreFocus) {
     }
     saving = true;
     form.inert = true;
+    let failure;
     try { await save(value); dialog.close(); }
-    catch (error) { status.textContent = error.message; }
+    catch (error) { failure = error.message; }
     finally {
       saving = false;
       form.inert = false;
-      if (dialog.open) (other.checked ? date : today).focus();
+      if (dialog.open) {
+        (other.checked ? date : today).focus();
+        if (failure) status.textContent = failure;
+      }
     }
   };
   form.querySelector('button[type="button"]').onclick = () => dialog.close();
