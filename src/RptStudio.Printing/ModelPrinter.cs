@@ -71,7 +71,7 @@ internal static class ModelPrinter
         {
             var layout = scopeFor(definition);
             var updated = PrintPlainCaptions.ApplySingleLineIndents(definition, layout, rdl);
-            updated = PrintCrossTabFormats.Rewrite(layout, updated);
+            updated = PrintCrossTabFormats.Rewrite(definition, layout, updated);
             updated = PrintChartText.Apply(layout, PrintSectionPageBreaks.Rewrite(definition, updated));
             return decorations.Mark(layout, formats?.ApplyImageLinks(layout, updated) ?? updated);
         }
@@ -154,7 +154,8 @@ internal static class ModelPrinter
                 var childLayout = scopes?.GetValueOrDefault(child).Layout;
                 var sections = childLayout == null ? null : formats?.GroupSections.GetValueOrDefault(childLayout);
                 var readPass = childLayout == null ? null : reading?.GetValueOrDefault(childLayout);
-                if (readPass != null || staticValues == null && (sections != null || !string.IsNullOrWhiteSpace(child.GroupSelectionFormula)) && child.Fields.OfType<ParameterField>().Any())
+                if (readPass != null || staticValues == null && (sections != null || PrintCrossTabFormats.NeedsOrder(childLayout) ||
+                    !string.IsNullOrWhiteSpace(child.GroupSelectionFormula)) && child.Fields.OfType<ParameterField>().Any())
                 {
                     linkedSelections[stem] = new(child, subreportRdls[stem], subreportData[stem], childValues, reportDate, childLayout, sections, readPass);
                     continue;

@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Data;
 using System.Globalization;
 using System.Runtime.CompilerServices;
@@ -24,6 +25,7 @@ internal sealed class PrintCrossTabFormats : IDisposable
     private readonly IReadOnlyDictionary<string, object?> parameters;
     private readonly List<DataRow> rows = [];
     private readonly Dictionary<ReportLayout, string> rowFields = [];
+    private readonly Dictionary<ReportLayout, Dictionary<(int Level, bool Last), string>> boundaryFields = [];
     private readonly List<Conditional> conditions = [];
     private readonly Dictionary<(ReportLayout Layout, string Id), string> names = [];
     private long remaining;
@@ -99,18 +101,35 @@ internal sealed class PrintCrossTabFormats : IDisposable
         var active = Active.Value;
         if (active == null || !layout.Sections.Any(s => s.Objects.Any(o => o.CrossTab is { CellLayouts.Count: > 0 }))) return;
         active.NameGrids(report, layout);
-        if (tables.Count == 0 || !layout.Sections.SelectMany(s => s.Objects)
-            .Any(o => o.GridId != null && o.Kind == "Field" && o.AppliedFormatRules.Any(FontRule))) return;
-        active.remaining -= tables.Sum(t => (long)t.Rows.Count);
+        if (tables.Count == 0) return;
+        var bands = layout.Sections.Where(s => s.FileIndex >= 0 && s.FileIndex < report.Sections.Count)
+            .Select(s => (Band: report.Sections[s.FileIndex], Rules: s.Objects
+                .Where(o => o.Kind == "Field" && o.GridId is { } id && active.names.ContainsKey((layout, id)))
+                .SelectMany(o => o.AppliedFormatRules).Where(FontRule).Select(r => r.Expression).Distinct().ToArray()))
+            .Where(s => s.Rules.Length > 0).ToArray();
+        if (bands.Length == 0) return;
+        // Rules that only inspect CurrentFieldValue or parameters need no sorted record probe.
+        var boundaries = bands.Where(s => (report.Groups.Count > 0 || report.SortFields.Count > 0) &&
+                FormulaEngine.CheckFormulas(s.Rules, functions: layout.Functions).Any(check =>
+                    check.References.Any(r => !r.Name.StartsWith('?')) || check.Calls.Any(layout.Functions.ContainsKey)))
+            .Select(s => Boundary(s.Band)).OfType<(int Level, bool Last)>().Distinct().ToArray();
+        active.remaining -= tables.Sum(t => (long)t.Rows.Count) * (1 + boundaries.Length);
         if (active.remaining < 0) throw new ArgumentException("Choose fewer preview rows or cross-tab formatting rules.");
-        string name = "RptStudioMatrixRow";
-        for (int suffix = 2; report.Fields.Any(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) || tables.Any(t => t.Columns.Contains(name)); suffix++)
-            name = "RptStudioMatrixRow" + suffix.ToString(CultureInfo.InvariantCulture);
-        report.Fields.Add(new DatabaseField { Name = name, ColumnName = name, DataType = "Int32" });
+        string AddField(string stem)
+        {
+            string field = stem;
+            for (int suffix = 2; report.Fields.Any(f => f.Name.Equals(field, StringComparison.OrdinalIgnoreCase)) || tables.Any(t => t.Columns.Contains(field)); suffix++)
+                field = stem + suffix.ToString(CultureInfo.InvariantCulture);
+            report.Fields.Add(new DatabaseField { Name = field, ColumnName = field, DataType = "Int32" });
+            foreach (var table in tables) table.Columns.Add(field, typeof(int));
+            return field;
+        }
+        string name = AddField("RptStudioMatrixRow");
         active.rowFields[layout] = name;
+        if (boundaries.Length > 0)
+            active.boundaryFields[layout] = boundaries.ToDictionary(key => key, key => AddField("RptStudioMatrixBand"));
         foreach (var table in tables)
         {
-            table.Columns.Add(name, typeof(int));
             foreach (DataRow row in table.Rows)
             {
                 active.rows.Add(row);
@@ -119,7 +138,34 @@ internal sealed class PrintCrossTabFormats : IDisposable
         }
     }
 
-    internal static string Rewrite(ReportLayout? layout, string rdl)
+    private static (int Level, bool Last)? Boundary(Section band) => band.Type switch
+    {
+        SectionType.ReportHeader => (-1, false), SectionType.ReportFooter => (-1, true),
+        SectionType.GroupHeader => (band.GroupLevel, false), SectionType.GroupFooter => (band.GroupLevel, true),
+        _ => null
+    };
+
+    internal static bool NeedsOrder(ReportLayout? layout) => layout != null && Active.Value?.boundaryFields.ContainsKey(layout) == true;
+
+    // The probe uses the converted report's record selection, group sorting and detail sorting.
+    // A linked child can see a different first or last record for each parent invocation.
+    internal static async Task<DataTable> PrepareRowsAsync(ReportDefinition report, ReportLayout? layout, string rdl, DataTable data, IDictionary? parameters)
+    {
+        if (layout == null || data.Rows.Count == 0 || Active.Value is not { } active ||
+            !active.boundaryFields.TryGetValue(layout, out var boundaries)) return data;
+        var positions = await SelectionProbe.GroupRowsAsync(report, rdl, data, parameters, [], includeSortsWithoutDetails: true);
+        var order = Enumerable.Range(0, positions.Length).Where(i => positions[i] != null).OrderBy(i => positions[i]!.RecordNumber).ToArray();
+        var result = data.Copy();
+        foreach (var ((level, last), column) in boundaries)
+        foreach (var group in order.GroupBy(i => level < 0 ? 0 : positions[i]!.Levels[level]))
+        {
+            object record = data.Rows[last ? group.Last() : group.First()][active.rowFields[layout]];
+            foreach (int index in group) result.Rows[index][column] = record;
+        }
+        return result;
+    }
+
+    internal static string Rewrite(ReportDefinition definition, ReportLayout? layout, string rdl)
     {
         if (layout == null || !rdl.Contains("<Matrix ", StringComparison.Ordinal)) return rdl;
         var document = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
@@ -133,12 +179,12 @@ internal sealed class PrintCrossTabFormats : IDisposable
             var matches = matrices[name].Take(2).ToArray();
             if (matches.Length != 1) continue;
             var fields = section.Objects.Where(o => o.GridId == obj.Id && o.FormatIndex != null).ToDictionary(o => o.FormatIndex!.Value);
-            changed |= active.RewriteGrid(matches[0], grid, fields, layout);
+            changed |= active.RewriteGrid(matches[0], grid, fields, layout, definition.Sections[section.FileIndex]);
         }
         return changed ? document.ToString(SaveOptions.DisableFormatting) : rdl;
     }
 
-    private bool RewriteGrid(XElement matrix, CrossTabDefinition grid, Dictionary<int, LayoutObject> fields, ReportLayout layout)
+    private bool RewriteGrid(XElement matrix, CrossTabDefinition grid, Dictionary<int, LayoutObject> fields, ReportLayout layout, Section section)
     {
         XNamespace ns = matrix.Name.Namespace;
         string[] Groups(string axis) => matrix.Element(ns + axis + "Groupings")?.Elements(ns + axis + "Grouping")
@@ -149,6 +195,7 @@ internal sealed class PrintCrossTabFormats : IDisposable
         var boxes = matrix.Element(ns + "MatrixRows")?.Descendants(ns + "MatrixCell")
             .Select(c => c.Element(ns + "ReportItems")?.Element(ns + "Textbox")).ToArray() ?? [];
         if (boxes.Length != grid.Measures.Count) return false;
+        string input = RecordInput(matrix, section, layout, rowGroups.FirstOrDefault() ?? columnGroups.FirstOrDefault());
         bool changed = false;
         for (int i = 0; i < boxes.Length; i++)
         {
@@ -160,7 +207,7 @@ internal sealed class PrintCrossTabFormats : IDisposable
                 var (format, formatIndex, roundPlaces) = grid.SummaryCell(intersection, i);
                 if (format == null) continue;
                 fields.TryGetValue(formatIndex ?? -1, out var placement);
-                roles[(intersection.RowLevel, intersection.ColumnLevel)] = Expressions(format, placement, aggregate, layout, roundPlaces);
+                roles[(intersection.RowLevel, intersection.ColumnLevel)] = Expressions(format, placement, aggregate, input, layout, roundPlaces);
             }
             if (!roles.TryGetValue((rowGroups.Length, columnGroups.Length), out var detail)) continue;
             foreach (var (key, normal) in detail)
@@ -191,7 +238,26 @@ internal sealed class PrintCrossTabFormats : IDisposable
         return expression;
     }
 
-    private Dictionary<string, string> Expressions(ObjectFormat format, LayoutObject? placement, string aggregate, ReportLayout layout, int? roundPlaces)
+    // A field in a cell's condition reads the current record of the band that owns the grid,
+    // even in empty intersections. CurrentFieldValue still uses that intersection's aggregate.
+    private string RecordInput(XElement matrix, Section section, ReportLayout layout, string? axis)
+    {
+        if (!rowFields.TryGetValue(layout, out string? row)) return "0";
+        XNamespace ns = matrix.Name.Namespace;
+        if (Boundary(section) is not { } boundary) return $"First(Fields!{row}.Value)";
+        // Every row of a group matrix carries its band's boundary. The outer axis still
+        // has a row when this particular row/column intersection is empty.
+        string? scope = boundary.Level < 0 ? matrix.Element(ns + "DataSetName")?.Value : axis;
+        string function = boundary.Last ? "Last" : "First";
+        if (boundaryFields.TryGetValue(layout, out var fields) && fields.TryGetValue(boundary, out var prepared))
+        {
+            row = prepared;
+            function = "First";
+        }
+        return $"{function}(Fields!{row}.Value{(scope == null ? "" : ", " + Literal(scope))})";
+    }
+
+    private Dictionary<string, string> Expressions(ObjectFormat format, LayoutObject? placement, string aggregate, string input, ReportLayout layout, int? roundPlaces)
     {
         var literal = new CellFont(format.FontName ?? "Arial", format.FontSize ?? 10, format.Bold, format.Italic,
             format.Underline, placement?.Font?.Strikeout == true, format.ForeColor ?? "#000000");
@@ -205,7 +271,6 @@ internal sealed class PrintCrossTabFormats : IDisposable
         if (rules is not { Count: > 0 }) return values;
         int index = conditions.Count;
         conditions.Add(new(layout, literal, rules));
-        string input = rowFields.TryGetValue(layout, out var row) ? $"First(Fields!{row}.Value)" : "0";
         foreach (string key in keys)
         {
             bool variable = rules.Any(r => r.Id switch
@@ -233,7 +298,7 @@ internal sealed class PrintCrossTabFormats : IDisposable
         return CrossTabDefinition.RoundSummary(amount, places);
     }
 
-    // RDL supplies the aggregate for this intersection and the first original record in its scope.
+    // RDL supplies the intersection's aggregate and the original record for the enclosing band.
     public static string Value(int index, object? summary, int row, string property)
     {
         var active = Active.Value ?? throw new InvalidOperationException("Missing cross-tab formatting context.");

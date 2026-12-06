@@ -51,7 +51,8 @@ internal static class PrintGroupSelection
     {
         var filtered = await FilterAsync(report, rdl, data, bound, supplied, date, layout);
         var ranked = await SelectionProbe.RankAsync(report, rdl, filtered, bound);
-        return sections == null ? ranked : await sections.ApplyAsync(report, rdl, ranked, bound, supplied, date);
+        var formatted = sections == null ? ranked : await sections.ApplyAsync(report, rdl, ranked, bound, supplied, date);
+        return await PrintCrossTabFormats.PrepareRowsAsync(report, layout, rdl, formatted, bound);
     }
 
     internal static async Task<DataTable> FilterAsync(ReportDefinition report, string rdl, DataTable data, IDictionary? parms,
