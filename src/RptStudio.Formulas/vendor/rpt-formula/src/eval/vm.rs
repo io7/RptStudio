@@ -7,6 +7,8 @@
 //! Control flow lowers to jumps: `If` uses a *null-guard* stack (a later true branch wins; if no
 //! branch fires but some condition was Null, the result is Null), `IIf`/`Switch` are conditional
 //! chains, and `Choose` is a runtime jump table — matching the tree-walker's laziness exactly.
+//! `And`/`Or` jump past their right operand when the left one decides the result. A null database
+//! field under `NullTreatment::Exception` ends the run at once with no value.
 
 use std::collections::HashMap;
 
@@ -15,8 +17,9 @@ use super::lazy::{
     group_name_needs_context, summary_needs_context, GroupNameCall, LazyForm, SummaryCall,
 };
 use super::ops::{
-    apply_binary, apply_index, apply_unary, branch_default, exit_outside_loop, parse_date_literal,
-    redim, store_index, type_mismatch, var_default, LOOP_LIMIT,
+    apply_binary, apply_index, apply_unary, branch_default, declaration_default, exit_outside_loop,
+    load_reference, parse_date_literal, redim, short_circuits, store_index, type_mismatch,
+    LOOP_LIMIT,
 };
 use crate::ast::{Node, NodeKind, Resize, VarKind, VarScope};
 use crate::eval::{EvalContext, EvalError, SpannedEvalError, Value};
@@ -38,8 +41,10 @@ enum NullMode {
 enum Op {
     /// Push a constant.
     Push(Value),
-    /// Resolve a `{ref}` (field/formula/param) and push it.
-    LoadRef(RefKind, String),
+    /// Resolve a `{ref}` (field/formula/param) and push it. A null database field under
+    /// `NullTreatment::Exception` ends the run without a value, unless the flag is set: the
+    /// reference is the operand of `IsNull` or of record navigation, which reads the null.
+    LoadRef(RefKind, String, bool),
     /// Resolve a bare identifier: a variable, else a no-arg builtin/constant.
     LoadIdent(String),
     /// Push a variable's current value.
@@ -83,6 +88,9 @@ enum Op {
     MakeArray(usize),
     /// Unconditional jump.
     Jump(usize),
+    /// Peek at the left operand of `And`/`Or` (the code): when it decides the result, keep it as
+    /// the result and jump past the right operand and its `Bin`; otherwise fall through.
+    ShortCircuit(u8, usize),
     /// Pop a condition: `Bool(true)` → jump; `Bool(false)` → fall through; `Null` → per [`NullMode`];
     /// otherwise a type error.
     CondJump(usize, NullMode),
@@ -186,6 +194,7 @@ impl Compiler {
             | Op::CondJump(t, _)
             | Op::GuardJump(t)
             | Op::CondJumpFalse(t)
+            | Op::ShortCircuit(_, t)
             | Op::LoopEnter(t) => *t = to,
             // The compiler only ever patches an op it emitted as a jump, so reaching this is a bug
             // in `compile`, not in the formula. `compile` has no error channel and this crate must
@@ -224,7 +233,7 @@ impl Compiler {
                 }
             },
             NodeKind::Reference { kind, name } => {
-                self.emit(Op::LoadRef(*kind, name.clone()));
+                self.emit(Op::LoadRef(*kind, name.clone(), false));
             }
             NodeKind::Ident(name) => {
                 self.emit(Op::LoadIdent(name.clone()));
@@ -236,9 +245,17 @@ impl Compiler {
             }
             NodeKind::Binary { op, left, right } => {
                 self.node(left);
+                let decided = matches!(*op, op::AND | op::OR).then(|| {
+                    self.cur_span = span;
+                    self.emit(Op::ShortCircuit(*op, 0))
+                });
                 self.node(right);
                 self.cur_span = span;
                 self.emit(Op::Bin(*op));
+                if let Some(at) = decided {
+                    let end = self.here();
+                    self.patch(at, end);
+                }
             }
             NodeKind::Index { base, index } => {
                 self.node(base);
@@ -268,10 +285,10 @@ impl Compiler {
             NodeKind::Declare {
                 scope,
                 kind,
+                array,
                 names,
                 init,
-                ..
-            } => self.compile_declare(*scope, *kind, names, init.as_deref()),
+            } => self.compile_declare(*scope, *kind, *array, names, init.as_deref()),
             NodeKind::ReDim {
                 name,
                 size,
@@ -374,8 +391,17 @@ impl Compiler {
             Some(LazyForm::Switch) => self.compile_switch(args),
             Some(LazyForm::Choose) if !args.is_empty() => self.compile_choose(args),
             _ => {
+                // `IsNull({field})` reads a null database field instead of ending the formula.
+                // Record navigation names a field of another record, not the current value.
+                let probe = name.eq_ignore_ascii_case("isnull") || builtins::is_record_nav(name);
                 for a in args {
-                    self.node(a);
+                    match &a.kind {
+                        NodeKind::Reference { kind, name } if probe => {
+                            self.cur_span = a.span;
+                            self.emit(Op::LoadRef(*kind, name.clone(), true));
+                        }
+                        _ => self.node(a),
+                    }
                 }
                 self.cur_span = span;
                 self.emit(Op::Call(name.to_lowercase(), args.len()));
@@ -589,6 +615,7 @@ impl Compiler {
         &mut self,
         scope: VarScope,
         kind: VarKind,
+        array: bool,
         names: &[String],
         init: Option<&Node>,
     ) {
@@ -606,7 +633,7 @@ impl Compiler {
             }
             return;
         }
-        let default = var_default(kind);
+        let default = declaration_default(kind, array);
         for name in names {
             self.emit(Op::DeclareDefault(name.to_lowercase(), default.clone()));
         }
@@ -621,8 +648,8 @@ impl Compiler {
     }
 }
 
-/// Run a compiled [`Chunk`] against an evaluation context (null fields propagate — the engine
-/// default; see [`NullTreatment::Exception`](super::NullTreatment::Exception)).
+/// Run a compiled [`Chunk`] against an evaluation context under the engine default
+/// [`NullTreatment::Exception`](super::NullTreatment::Exception).
 ///
 /// # Errors
 ///
@@ -632,7 +659,8 @@ pub fn run(chunk: &Chunk, ctx: &dyn EvalContext) -> Result<Value, EvalError> {
 }
 
 /// [`run`] with an explicit [`NullTreatment`](super::NullTreatment): under `DefaultValue`, a null
-/// `{...}` field is replaced by [`EvalContext::null_default`] before it enters the computation.
+/// `{...}` field is replaced by [`EvalContext::null_default`] before it enters the computation;
+/// under `Exception`, a null database field ends the run with [`Value::Null`].
 ///
 /// # Errors
 ///
@@ -770,20 +798,14 @@ fn exec_op(
     let underflow = || EvalError::Unsupported("VM stack underflow".into());
     match &chunk.ops[ip] {
         Op::Push(v) => stack.push(v.clone()),
-        Op::LoadRef(kind, name) => {
-            let v = ctx
-                .resolve(*kind, name)
-                .ok_or_else(|| EvalError::UnknownName(format!("{{{name}}}")))?;
-            // Under DefaultValue null-treatment, a null field is replaced by its type default
-            // (0 / "" / False / zero date) before it enters the computation; the context supplies
-            // the typed default, so a context without type info leaves the null in place.
-            let v = if nulls == super::NullTreatment::DefaultValue && v.is_null() {
-                ctx.null_default(*kind, name).unwrap_or(v)
-            } else {
-                v
-            };
-            stack.push(v);
-        }
+        Op::LoadRef(kind, name, probe) => match load_reference(ctx, *kind, name, nulls, *probe)? {
+            Some(v) => stack.push(v),
+            // A null database field ends the formula without a value. Nothing after it runs.
+            None => {
+                stack.clear();
+                next = chunk.ops.len();
+            }
+        },
         Op::LoadIdent(name) => {
             let lname = name.to_lowercase();
             let scoped = chunk
@@ -910,6 +932,11 @@ fn exec_op(
             stack.push(Value::Array(items));
         }
         Op::Jump(t) => next = *t,
+        Op::ShortCircuit(code, t) => {
+            if short_circuits(*code, stack.last().ok_or_else(underflow)?) {
+                next = *t;
+            }
+        }
         Op::CondJump(t, null_mode) => {
             let cond = stack.pop().ok_or_else(underflow)?;
             match cond {

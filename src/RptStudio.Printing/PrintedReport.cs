@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Data;
+using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Parser;
 using RptStudio.Core;
 using SkiaSharp;
@@ -45,7 +46,8 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         if (layout.HasOlapGrid)
             throw new InvalidDataException("This report contains an OLAP grid. Printing its cube values is not yet supported.");
         if (useSavedRows && sqlitePath != null) throw new ArgumentException("Choose one preview data source.");
-        var scripts = PrintScripts.Configure(parsed.Report, layout, useSavedRows || applySavedSelection);
+        var linkedRecords = new Dictionary<ReportDefinition, HashSet<string>>();
+        var scripts = PrintScripts.Configure(parsed.Report, layout, useSavedRows || applySavedSelection, linkedRecords);
         var pictures = DatabasePictures.Sources(parsed.Report, layout);
         SavedSubreportCounts? childCounts = null;
         using var refreshed = useSavedRows ? SavedPreviewData.Read(template, parsed.Report, layout, data, out childCounts)
@@ -54,7 +56,7 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         NativeShapeModel.ApplyForPrint(parsed, template);
         bool hasFormatRules = PrintConditionalFormats.HasRules(layout);
         bool calculate = scripts.Count != 0 || PrintRecordFormulas.HasFormulas(parsed.Report);
-        bool hasReadTime = ReadTimeFormulas.Present(layout);
+        bool hasReadTime = linkedRecords.Count > 0 || ReadTimeFormulas.Present(layout);
         var originals = calculate || hasFormatRules || hasReadTime ? new Dictionary<DataRow, JsonElement>() : null;
         var overrides = PrintData.Read(data, parsed.Report, originals, pictures);
         string guide = PrintData.Describe(parsed.Report);
@@ -64,12 +66,13 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         var ranges = PrintParameters.Apply(parsed.Report, overrides, stored, data, rangeEdits, scripts.GetValueOrDefault(parsed.Report), layout.Functions);
         var rangeNames = stored.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
         Dictionary<ReportLayout, ReadTimeFormulas>? reading = null;
-        if (hasReadTime) (layout, reading) = await ReadTimeFormulas.PrepareAsync(parsed.Report, layout, overrides, originals!, reportDate, rangeNames);
-        if (calculate) PrintRecordFormulas.Apply(parsed.Report, layout, overrides, originals!, reportDate, scripts);
+        if (hasReadTime) (layout, reading) = await ReadTimeFormulas.PrepareAsync(parsed.Report, layout, overrides, originals!, reportDate, rangeNames, linkedRecords);
+        var errors = calculate ? PrintRecordFormulas.Apply(parsed.Report, layout, overrides, originals!, reportDate, scripts) : [];
         if (pictures.Values.Any(fields => fields.Count > 0)) DatabasePictures.Apply(parsed.Report, layout, overrides);
         foreach (var (definition, scope) in PrintData.Scopes(parsed.Report, layout, overrides))
             PrintPlainCaptions.MeasureUniformParagraphRuns(definition, scope.Layout);
         var formatPlan = hasFormatRules ? PrintConditionalFormats.Apply(parsed.Report, layout, overrides, originals, reportDate, reading) : null;
+        foreach (var (site, column) in errors) (formatPlan ??= new()).MarkRecordError(site, column);
         PrintLineLimits.Mark(parsed.Report, ref formatPlan);
         var result = await ModelPrinter.RenderAsync(parsed.Report, overrides, rangeNames, formatPlan, reportDate, layout, reading);
         return result with { TableGuide = guide, Ranges = ranges, RefreshedData = refreshed?.RootElement.GetRawText(),

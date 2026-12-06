@@ -149,10 +149,11 @@ public sealed class FormulaGroupTests
             _ => JsonSerializer.SerializeToElement(new { denominator = 2 })
         });
         var errors = new List<int>();
-        var results = RecordFormulas.Project(rows, layout, ["@Ratio"], DateOnly.MinValue, (index, field, message) =>
+        var results = RecordFormulas.Project(rows, layout, ["@Ratio"], DateOnly.MinValue, (index, field, answer) =>
         {
             Assert.Equal("@Ratio", field);
-            Assert.Contains("zero", message);
+            Assert.Contains("zero", answer.Error);
+            Assert.False(answer.NativeError);
             errors.Add(index);
         }).ToArray();
         Assert.Equal(new[] { 0, 65 }, errors);
