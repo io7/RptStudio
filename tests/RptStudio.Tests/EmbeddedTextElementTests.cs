@@ -30,13 +30,14 @@ public sealed class EmbeddedTextElementTests
     }
 
     [Theory]
-    [InlineData("WhilePrintingRecords; Global NumberVar PositionCount; PositionCount := PositionCount + 1; PositionCount", true, false, "2.00")]
-    [InlineData("WhilePrintingRecords; Global NumberVar PositionCount; PositionCount := PositionCount + 1; PositionCount", false, false, "2.00")]
-    [InlineData("WhilePrintingRecords; RecordNumber", true, false, "2.00")]
-    [InlineData("WhilePrintingRecords; PageNumber", true, false, "1.00")]
-    [InlineData("WhilePrintingRecords; PageNumber", true, true, "2.00")]
-    [InlineData("{customer.customer_id}", true, false, "2.00")]
-    public async Task EmbeddedNamedFormulaPrintsOnceAndItsSelectedConditionUsesThatValue(string expression, bool condition, bool pageBreak, string secondRow)
+    [InlineData("WhilePrintingRecords; Global NumberVar PositionCount; PositionCount := PositionCount + 1; PositionCount", true, false, false, "2.00")]
+    [InlineData("WhilePrintingRecords; Global NumberVar PositionCount; PositionCount := PositionCount + 1; PositionCount", false, false, false, "2.00")]
+    [InlineData("WhilePrintingRecords; RecordNumber", true, false, false, "2.00")]
+    [InlineData("WhilePrintingRecords; PageNumber", true, false, false, "1.00")]
+    [InlineData("WhilePrintingRecords; PageNumber", true, true, false, "2.00")]
+    [InlineData("WhilePrintingRecords; PageNumber", true, true, true, "2.00")]
+    [InlineData("{customer.customer_id}", true, false, false, "2.00")]
+    public async Task EmbeddedNamedFormulaPrintsOnceAndItsSelectedConditionUsesThatValue(string expression, bool condition, bool pageBreak, bool grow, string secondRow)
     {
         // SP40 saved this report with two instances of the same formula in one paragraph.
         // Its second occurrence tests the raw number for blue (1) or red (>1).
@@ -48,6 +49,11 @@ public sealed class EmbeddedTextElementTests
         }
         if (pageBreak)
             bytes = ReportDocument.Open(bytes).SetObjectFormat(new(new("", Section: 2), [new("NewPageAfter", Formula: "Not OnLastRecord")]));
+        if (grow)
+        {
+            var doc = ReportDocument.Open(bytes);
+            bytes = doc.SetObjectFormat(new(new("", Owner(doc).FormatIndex!.Value), [new("CanGrow", "true")]));
+        }
         var print = await PrintedReport.RenderAsync(bytes, SequenceRows);
         Assert.Empty(print.Warnings);
         using var pdf = PdfDocument.Open(print.Pdf);
@@ -107,6 +113,47 @@ public sealed class EmbeddedTextElementTests
         Assert.Equal(new[] { "SEQLEFT", "1.00", "SEQMIDDLE", "1.00", "SEQEND" }, words.Skip(at).Take(5).Select(w => w.Text));
         Assert.Equal((0d, 0d, 0d), words[at + 1].Letters[0].Color.ToRGBValues());
         Assert.Equal((0d, 0d, 1d), words[at + 3].Letters[0].Color.ToRGBValues());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ATextObjectContainingOnlyTheCounterShowsTheValueReadByTheReportFooter(bool empty)
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "EmbeddedSingleCounter.rpt")));
+        Assert.Equal("{@SelectedSequence}", Assert.Single(Owner(doc).TextElements!).Text);
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(Target(doc, 0), [new("FontColor", Formula: "If CurrentFieldValue=1 Then crBlue Else crRed")])));
+        doc = ReportDocument.Open(doc.SetScript(new("", "CounterAtFooter", "Crystal", "String",
+            """WhilePrintingRecords; Global NumberVar PositionCount; "ONLYEND" & ToText(PositionCount,0,"")""")));
+        var bytes = doc.InsertControl(new("", 3, "Field", "FinalCounter", new(1900, 0, 3200, 240)) { BindingKind = "Formula", Binding = "@CounterAtFooter" });
+        using var blank = JsonDocument.Parse("""{"rows":[],"subreports":{"/1":[]}}""");
+        var print = await PrintedReport.RenderAsync(bytes, empty ? blank.RootElement : SequenceRows);
+        Assert.Empty(print.Warnings);
+        using var pdf = PdfDocument.Open(print.Pdf);
+        var words = pdf.GetPages().SelectMany(p => p.GetWords()).ToArray();
+        Assert.Contains(words, w => w.Text == (empty ? "ONLYEND1" : "ONLYEND2"));
+        Assert.Single(words, w => w.Text == "1.00" && w.Letters[0].Color.ToRGBValues() == (0d, 0d, 1d));
+        Assert.Equal(empty ? 0 : 1, words.Count(w => w.Text == "2.00" && w.Letters[0].Color.ToRGBValues() == (1d, 0d, 0d)));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task EmbeddedPrintFormulaKeepsItsNullTreatmentWhenTheDatabaseHasNoRows(bool defaults)
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "EmbeddedSingleCounter.rpt")));
+        var formula = doc.Layout.Scripts.Single(s => s.Name == "SelectedSequence");
+        doc = ReportDocument.Open(doc.SetScript(new("", formula.Name, "Crystal", "Number",
+            "WhilePrintingRecords; {customer.customer_id} * 2") { Ordinal = formula.Ordinal, DefaultValuesForNulls = defaults }));
+        var bytes = doc.SetObjectFormat(new(Target(doc, 0), [new("FontColor", Formula: "If CurrentFieldValue=1 Then crBlue Else crRed")]));
+        using var empty = JsonDocument.Parse("""{"rows":[],"subreports":{"/1":[]}}""");
+        var print = await PrintedReport.RenderAsync(bytes, empty.RootElement);
+        Assert.Empty(print.Warnings);
+        using var pdf = PdfDocument.Open(print.Pdf);
+        // The report contains a separate grand total to the right. Inspect the selected detail field.
+        var printed = pdf.GetPage(1).GetWords().Where(w => w.BoundingBox.Left is > 92 and < 100 && w.Text == "0.00");
+        if (defaults) Assert.Equal((1d, 0d, 0d), Assert.Single(printed).Letters[0].Color.ToRGBValues());
+        else Assert.Empty(printed);
     }
 
     [Fact]

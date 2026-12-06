@@ -33,6 +33,8 @@ internal sealed class PrintTextElements
         // The pinned HTML renderer recognizes one attribute on a span. An unused
         // style declaration keeps its real font visible to the row-height calculation.
         private string SpanPrefix => FormattableString.Invariant($"<span style=\"rpt-field-{Element.Index}:");
+        internal bool MarksEmptyCopy(XElement cell) => cell.Element(cell.Name.Namespace + "Value")?.Value
+            .Contains(SpanPrefix.Replace("\"", "\"\""), StringComparison.Ordinal) == true;
 
         internal string OpenSpan(IReadOnlyDictionary<string, FormulaEngine.Answer>? answers = null)
         {
@@ -145,7 +147,8 @@ internal sealed class PrintTextElements
             var expression = new List<string>();
             var empty = !elements.Any(e => e.PrintedName != null) ? null : boxes[name + "_NoRows"].SingleOrDefault();
             var emptyValue = empty?.Element(ns + "Value");
-            List<string>? emptyExpression = string.IsNullOrEmpty(emptyValue?.Value) ? null : [];
+            var emptyStyle = empty?.Element(ns + "Style");
+            List<string>? emptyExpression = emptyValue == null || emptyStyle == null ? null : [];
             void Add(string normal, string? noRows = null)
             {
                 expression.Add(normal);
@@ -189,10 +192,10 @@ internal sealed class PrintTextElements
             if (expression.Count == 0) continue;
             value.Value = "=" + string.Join(" & ", expression);
             style.SetElementValue(ns + "Format", "html");
-            if (emptyExpression != null && empty!.Element(ns + "Style") is { } emptyStyle)
+            if (emptyExpression != null)
             {
                 emptyValue!.Value = "=" + string.Join(" & ", emptyExpression);
-                emptyStyle.SetElementValue(ns + "Format", "html");
+                emptyStyle!.SetElementValue(ns + "Format", "html");
             }
         }
         return doc.ToString(SaveOptions.DisableFormatting);

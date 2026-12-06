@@ -764,13 +764,17 @@ internal sealed class PrintVariables
                 // A header field that writes through a called formula moves with the readers (see PassedByHeader).
                 PassesHeader = ordered.All(Pure) || first.Scope.Definition.Sections.ElementAtOrDefault(band)?.Type == SectionType.ReportHeader
             });
-            cell.Add(new XElement(ns + "ToolTip", Tag(false)));
             // The empty pass prints once. A formula that requires a database field has no data to display.
-            bool emptySection = ordered.Any(f => f.EmbeddedValue) || (needsRecord || sectionRow >= 0 || headerReaders.Contains(cell)) &&
+            // A blank-suppressed subreport has no copy of its embedded placements. Only
+            // a rewritten text object can show (and therefore evaluate) its empty-pass values.
+            var embeddedValue = ordered.FirstOrDefault(f => f.EmbeddedValue)?.Condition?.TextElement;
+            bool emptySection = embeddedValue != null || (needsRecord || sectionRow >= 0 || headerReaders.Contains(cell)) &&
                 inputs.All(input => input.Name.StartsWith('?') || input.EmptyRecord != null);
-            if ((BeforeRecords(first) || emptySection) && (string?)cell.Attribute("Name") is string cellName)
-                doc.Descendants(ns + "Textbox").FirstOrDefault(b => (string?)b.Attribute("Name") == cellName + "_NoRows")?
-                    .Add(new XElement(ns + "ToolTip", Tag(true)));
+            cell.Add(new XElement(ns + "ToolTip", Tag(false)));
+            if ((BeforeRecords(first) || emptySection) && (string?)cell.Attribute("Name") is string cellName &&
+                doc.Descendants(ns + "Textbox").FirstOrDefault(b => (string?)b.Attribute("Name") == cellName + "_NoRows") is { } emptyCell &&
+                (embeddedValue == null || embeddedValue.MarksEmptyCopy(emptyCell)))
+                emptyCell.Add(new XElement(ns + "ToolTip", Tag(true)));
 
             string Tag(bool empty)
             {
@@ -794,7 +798,7 @@ internal sealed class PrintVariables
                 foreach (var input in inputs)
                 {
                     if (input.Constant != null) continue;
-                    if (empty && (input.EmptyRecord != null || !input.Name.StartsWith('?')))
+                    if (empty && (input.EmptyRecord != null || embeddedValue != null && !input.Name.StartsWith('?')))
                     {
                         expression += $" & \"{input.EmptyRecord ?? "-1:"}\"";
                         continue;
