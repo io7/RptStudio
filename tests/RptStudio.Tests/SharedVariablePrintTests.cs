@@ -1811,7 +1811,7 @@ public sealed class SharedVariablePrintTests
             "WhileReadingRecords; ToText(Day({?StatementDate}),0) & \"-\" & ToText(Day({invoice.invoice_date}),0) & \"-\" & ToText({?ReportingCurrency},2)");
         var data = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "StatementFields.json")))!.AsObject();
         var text = await Print(report, data);
-        Assert.Contains("31-10-12.34", text);
+        Assert.Contains("31-10-$12.34", text);
     }
 
     [Fact]

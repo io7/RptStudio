@@ -109,6 +109,26 @@ public sealed class ModificationFormulaTests
     }
 
     [Fact]
+    public async Task RecordTimeCurrencyAndSavedClockSurviveInTheSamePrintFormula()
+    {
+        var bytes = WithClock(Fixture("BasicSyntax"), "", new DateOnly(2002, 3, 4).DayNumber + 1_721_425, 11_045);
+        var doc = ReportDocument.Open(bytes);
+        bytes = doc.SetScript(new("", "CapturedRate", "Crystal", "Currency", "WhileReadingRecords; CCur({customer.credit_limit})"));
+        doc = ReportDocument.Open(bytes);
+        bytes = doc.SetScript(Placed(doc, "", "BasicHello", "Crystal",
+            """If Year(ModificationDate) = 2002 Then "Rate " & {@CapturedRate} Else "WrongClock" """));
+        using var data = JsonDocument.Parse("""
+            {"reportDate":"2050-09-08","rows":[{"customer.name":"A","customer.tier":"A","customer.credit_limit":12.34},
+                                                {"customer.name":"B","customer.tier":"B","customer.credit_limit":56.78}]}
+            """);
+        var printed = await PrintedReport.RenderAsync(bytes, data.RootElement);
+        Assert.Empty(printed.Warnings);
+        string text = PrintedReport.ReadPage(printed.Pdf, 1).Text;
+        Assert.Contains("Rate $12.34", text);
+        Assert.Contains("Rate $56.78", text);
+    }
+
+    [Fact]
     public async Task LinkedChildAndMainPrintUsingTheirOwnSavedClocks()
     {
         var bytes = WithClock(Fixture("SharedInvoices"), "", new DateOnly(2002, 3, 4).DayNumber + 1_721_425, 11_045);

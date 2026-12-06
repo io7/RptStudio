@@ -152,17 +152,17 @@ public class ObjectFormatEditorTests
     }
 
     [Theory]
-    [InlineData("Crystal", "IsNull({customer.credit_limit})")]
-    [InlineData("Basic", "Formula = IsNull({customer.credit_limit})")]
+    [InlineData("Crystal", "{customer.credit_limit} = 0")]
+    [InlineData("Basic", "Formula = {customer.credit_limit} = 0")]
     public async Task IdenticalSuppressConditionsKeepTheirOwnNullTreatmentInPreviewAndPdf(string dialect, string formula)
     {
         var doc = ReportDocument.Open(Example);
         var target = Target(doc, "DetName");
         var section = doc.Layout.Sections.ToList().FindIndex(s => s.Objects.Any(o => o.Name == "DetName"));
         var band = new FormatTarget("", Section: section);
-        var condition = new PropertyEdit("Suppress", Formula: formula, Syntax: dialect) { DefaultValuesForNulls = false };
+        var condition = new PropertyEdit("Suppress", Formula: formula, Syntax: dialect) { DefaultValuesForNulls = true };
         doc = ReportDocument.Open(doc.SetObjectFormat(new(target, [condition])));
-        doc = ReportDocument.Open(doc.SetObjectFormat(new(band, [condition with { Key = "SectionSuppress", DefaultValuesForNulls = true }])));
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(band, [condition with { Key = "SectionSuppress", DefaultValuesForNulls = false }])));
         using var data = JsonDocument.Parse("""[{"name":"Alder","tier":"Silver","credit_limit":null},{"name":"Birch","tier":"Gold","credit_limit":5}]""");
         var row = data.RootElement[0].GetRawText();
         int placement = doc.Layout.Sections[section].Objects.ToList().FindIndex(o => o.Name == "DetName");
@@ -174,16 +174,16 @@ public class ObjectFormatEditorTests
         Assert.DoesNotContain("Alder", text);
         Assert.Contains("Birch", text);
         Assert.Equal(formula, Property(doc, band, "SectionSuppress").Formula);
-        var mode = new PropertyEdit("Suppress") { DefaultValuesForNulls = true };
+        var mode = new PropertyEdit("Suppress") { DefaultValuesForNulls = false };
         var before = NativeReportFixture.Payload(doc.SaveDesign(new()));
         var toggled = doc.SetObjectFormat(new(target, [mode]));
         Assert.Single(before.Zip(NativeReportFixture.Payload(toggled)), pair => pair.First != pair.Second);
         doc = ReportDocument.Open(toggled);
-        Assert.True(Property(doc, target, "Suppress").DefaultValuesForNulls);
+        Assert.False(Property(doc, target, "Suppress").DefaultValuesForNulls);
         Assert.False(doc.PreviewRow("", row).Sections[section].Objects[placement].Hidden);
         pdf = await PrintedReport.RenderAsync(toggled, data.RootElement);
         Assert.Contains("Alder", PrintedReport.ReadPage(pdf.Pdf, 1).Text);
-        doc = ReportDocument.Open(doc.SetObjectFormat(new(band, [mode with { Key = "SectionSuppress", DefaultValuesForNulls = false }])));
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(band, [mode with { Key = "SectionSuppress", DefaultValuesForNulls = true }])));
         Assert.True(doc.PreviewRow("", row).Sections[section].Hidden);
         pdf = await PrintedReport.RenderAsync(doc.SaveDesign(new()), data.RootElement);
         Assert.DoesNotContain("Alder", PrintedReport.ReadPage(pdf.Pdf, 1).Text);
@@ -195,8 +195,8 @@ public class ObjectFormatEditorTests
         var doc = ReportDocument.Open(Example);
         var name = Target(doc, "DetName");
         var account = Target(doc, "DetAccount");
-        const string source = "If IsNull({customer.credit_limit}) Then 8 Else 18";
-        doc = ReportDocument.Open(doc.SetObjectFormat(new(name, [new("FontSize", Formula: source) { DefaultValuesForNulls = true }])));
+        const string source = "If {customer.credit_limit} = 0 Then 18 Else 8";
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(name, [new("FontSize", "8", Formula: source) { DefaultValuesForNulls = true }])));
         var bytes = doc.SetObjectFormat(new(account, [new("FontSize", Formula: "12")]));
         // Both placements reference the same private formula in this native template.
         var shared = NativeReportFixture.ReplaceContents(bytes, "", contents =>
@@ -219,14 +219,14 @@ public class ObjectFormatEditorTests
             return ContentsCodec.Encode(payload, contents);
         });
         using var data = JsonDocument.Parse("""[{"name":"Alder","account_no":"RefOne","tier":"Silver","credit_limit":null}]""");
-        async Task<double> Check(byte[] template, string nameSize)
+        async Task<double> Check(byte[] template, string? nameSize)
         {
             var design = ReportDocument.Open(template);
-            var expected = new Dictionary<string, string> { ["DetName"] = nameSize, ["DetAccount"] = "18" };
+            var expected = new Dictionary<string, string?> { ["DetName"] = nameSize, ["DetAccount"] = "18" };
             var preview = design.PreviewRow("", data.RootElement[0].GetRawText());
             foreach (var (section, i) in design.Layout.Sections.Select((section, i) => (section, i)))
                 foreach (var (obj, j) in section.Objects.Select((obj, j) => (obj, j)))
-                    if (expected.TryGetValue(obj.Name, out var size)) Assert.Equal(size, preview.Sections[i].Objects[j].Styles!["FontSize"]);
+                    if (expected.TryGetValue(obj.Name, out var size)) Assert.Equal(size, preview.Sections[i].Objects[j].Styles?.GetValueOrDefault("FontSize"));
             var print = await PrintedReport.RenderAsync(template, data.RootElement);
             using var pdf = PdfDocument.Open(print.Pdf);
             return Assert.Single(pdf.GetPages().SelectMany(p => p.GetWords()), word => word.Text == "Alder").Letters[0].PointSize;
@@ -236,7 +236,7 @@ public class ObjectFormatEditorTests
         Assert.Throws<ArgumentException>(() => doc.ValidateFormatFormula(
             doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "DetName").Id + "#FontSize", "24"));
         var revised = doc.SetObjectFormat(new(name, [new("FontSize") { DefaultValuesForNulls = false }]));
-        var small = await Check(revised, "8");
+        var small = await Check(revised, null);
         Assert.True(big > small * 1.9);
         doc = ReportDocument.Open(revised);
         Assert.True(Property(doc, account, "FontSize").DefaultValuesForNulls);

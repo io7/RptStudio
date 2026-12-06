@@ -305,7 +305,8 @@ public sealed class SubscriptPrintRoutingTests
 
     [Theory]
     [InlineData("Formula = Abs({Orders.Amount})", false)]
-    [InlineData("Formula = Left(\"(value)\",1) & {Orders.Amount}", false)]
+    [InlineData("Formula = Left(\"(value)\",1) & {Orders.Name}", false)]
+    [InlineData("Formula = Left(\"(value)\",1) & {Orders.Amount}", true)]
     [InlineData("Formula = {Orders.Name}(-1)", true)]
     [InlineData("Formula = \"example\" (2)", true)]
     [InlineData("Dim item As String\nitem={Orders.Name}\nFormula=item(2)", true)]

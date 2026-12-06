@@ -1,5 +1,7 @@
 use super::{Formula, basic, syntax};
 use rpt_formula::ast::{Resize, VarKind};
+use rpt_formula::eval::{self, Value};
+use rpt_formula::parser::EXPRESSION_REQUIRED;
 use rpt_formula::{
     Node, NodeKind, RefKind, ResultKind, Severity, Span, Syntax, Token, TokenKind, VarScope, op,
     parse, tokenize,
@@ -255,7 +257,6 @@ pub(super) fn compile(
         lookup,
         variable_types: HashMap::new(),
         declared_numeric: HashMap::new(),
-        currency_formats: 0,
         reads_records: false,
         uses_shared: false,
     };
@@ -288,7 +289,6 @@ struct Expansion<'a, 'b> {
     lookup: &'a dyn Fn(RefKind, &str) -> Option<ResultKind>,
     variable_types: HashMap<String, ResultKind>,
     declared_numeric: HashMap<String, VarKind>,
-    currency_formats: usize,
     reads_records: bool,
     uses_shared: bool,
 }
@@ -375,7 +375,7 @@ impl Expansion<'_, '_> {
         if let Some(bindings) = &mut self.bindings {
             // Use the same subscript semantics for record selection, preview and print.
             bindings.array_operation = true;
-            if matches!(base.kind, NodeKind::Str(_)) && literal_index(index) {
+            if matches!(base.kind, NodeKind::Str(_)) && literal_expression(index, false) {
                 let expr = Node::new(
                     NodeKind::Index {
                         base: Box::new(base.clone()),
@@ -415,28 +415,86 @@ impl Expansion<'_, '_> {
         self.coerce_numeric(element, value)
     }
 
-    fn format_currency(&mut self, node: &mut Node, concatenate: bool) {
-        let value = if concatenate {
-            &*node
-        } else if let NodeKind::Call { args, .. } = &node.kind
-            && let Some(first) = args.first()
-        {
-            first
-        } else {
-            return;
+    // SP40 checks a numeric ToText or CStr when the formula is checked: the argument count, the
+    // argument types, a picture without digit placeholders and a constant number of decimal
+    // places. A variable number of decimal places fails only while printing, so the evaluator
+    // checks that one. Other first-argument types keep the general checks.
+    fn check_numeric_text(&mut self, args: &[Node]) -> Result<(), String> {
+        const STRING_REQUIRED: &str = "A string is required here.";
+        let Some(value) = args.first() else {
+            return Err("Not enough arguments have been given to this function.".into());
         };
-        let kind = super::script_result_type(value, self.lookup, &mut self.variable_types);
+        let value = super::script_result_type(value, self.lookup, &mut self.variable_types);
+        if !value.is_numeric() {
+            return Ok(());
+        }
         if let Some(bindings) = &mut self.bindings {
-            if kind.is_numeric() && !concatenate && super::currency::has_numeric_picture(node) {
-                bindings.numeric_picture = true;
+            bindings.numeric_text = true;
+        }
+        if args.len() > 4 {
+            return Err("Too many arguments have been given to this function.".into());
+        }
+        let Some(format) = args.get(1) else {
+            return Ok(());
+        };
+        match super::script_result_type(format, self.lookup, &mut self.variable_types) {
+            ResultKind::String => {
+                if args.len() != 2 {
+                    return Err("A number is required here.".into());
+                }
+                if let Some(Value::Str(picture)) = constant_value(format)
+                    && !picture.chars().any(|c| matches!(c, '0' | '#'))
+                {
+                    return Err("Bad number format string.".into());
+                }
+                return Ok(());
             }
+            ResultKind::Currency
+            | ResultKind::Boolean
+            | ResultKind::Date
+            | ResultKind::Time
+            | ResultKind::DateTime => {
+                return Err(STRING_REQUIRED.into());
+            }
+            _ => {}
+        }
+        let whole_places = |n: f64| n.fract() == 0.0 && (0.0..=10.0).contains(&n);
+        if let Some(Value::Number(places)) = constant_value(format)
+            && !whole_places(places)
+        {
+            return Err("The number of decimal places is too large or not an integer.".into());
+        }
+        for separator in &args[2..] {
+            let kind = super::script_result_type(separator, self.lookup, &mut self.variable_types);
+            if matches!(
+                kind,
+                ResultKind::Number
+                    | ResultKind::Currency
+                    | ResultKind::Boolean
+                    | ResultKind::Date
+                    | ResultKind::Time
+                    | ResultKind::DateTime
+            ) {
+                return Err(STRING_REQUIRED.into());
+            }
+        }
+        Ok(())
+    }
+
+    fn format_concatenated_currency(&mut self, node: &mut Node) {
+        let kind = super::script_result_type(node, self.lookup, &mut self.variable_types);
+        if let Some(bindings) = &mut self.bindings {
+            bindings.numeric_text |= kind == ResultKind::Currency;
             return;
         }
-        if !kind.is_numeric() && kind != ResultKind::Unknown {
-            return;
+        if matches!(kind, ResultKind::Currency | ResultKind::Unknown) {
+            // The value must be evaluated once, even when it is a currency assignment.
+            let value = std::mem::replace(node, Node::new(NodeKind::Empty, node.span));
+            node.kind = NodeKind::Call {
+                name: "ToText".into(),
+                args: vec![value],
+            };
         }
-        self.currency_formats += 1;
-        super::currency::format(node, concatenate, kind, self.currency_formats);
     }
 
     fn expand(
@@ -513,7 +571,21 @@ impl Expansion<'_, '_> {
         }
         match &mut node.kind {
             NodeKind::Call { name, args } => {
-                for arg in args.iter_mut() {
+                for (position, arg) in args.iter_mut().enumerate() {
+                    if matches!(&arg.kind, NodeKind::Ident(name) if name.eq_ignore_ascii_case("null"))
+                        && !locals.contains_key("null")
+                        && !self.variable_types.contains_key("null")
+                    {
+                        return Err(if position == 0
+                            && (self.dialect == Syntax::Crystal
+                                || arg.span.end - arg.span.start == "Null".len())
+                        {
+                            "The ) is missing."
+                        } else {
+                            EXPRESSION_REQUIRED
+                        }
+                        .into());
+                    }
                     self.expand(arg, locals)?;
                 }
                 let key = name.to_lowercase();
@@ -565,7 +637,7 @@ impl Expansion<'_, '_> {
                         return adjacent_call(node, self.dialect, self.bindings.as_deref_mut());
                     }
                     if matches!(key.as_str(), "totext" | "cstr") {
-                        self.format_currency(node, false);
+                        self.check_numeric_text(args)?;
                         return Ok(());
                     }
                     let calendar_part = match key.as_str() {
@@ -689,7 +761,17 @@ impl Expansion<'_, '_> {
                 statements.push(body);
                 node.kind = NodeKind::Seq(statements);
             }
-            NodeKind::Ident(name) => local(name, locals),
+            NodeKind::Ident(name) => {
+                local(name, locals);
+                if name.eq_ignore_ascii_case("null") && !self.variable_types.contains_key("null") {
+                    return Err(if self.dialect == Syntax::Basic {
+                        EXPRESSION_REQUIRED
+                    } else {
+                        "The remaining text does not appear to be part of the formula."
+                    }
+                    .into());
+                }
+            }
             NodeKind::Assign { name, value } => {
                 self.expand(value, locals)?;
                 local(name, locals);
@@ -777,8 +859,8 @@ impl Expansion<'_, '_> {
                 self.expand(left, locals)?;
                 self.expand(right, locals)?;
                 if *op == op::AMP {
-                    self.format_currency(left, true);
-                    self.format_currency(right, true);
+                    self.format_concatenated_currency(left);
+                    self.format_concatenated_currency(right);
                 }
                 if *op == op::PERCENT {
                     if self.dialect == Syntax::Basic {
@@ -799,6 +881,12 @@ impl Expansion<'_, '_> {
                     if *op == op::CARET {
                         if first == ResultKind::Currency || second == ResultKind::Currency {
                             return Err("Exponentiation requires Number operands. Use CDbl to convert a currency amount.".into());
+                        }
+                        if let (Some(Value::Number(base)), Some(Value::Number(exponent))) =
+                            (constant_value(left), constant_value(right))
+                            && base.powf(exponent).abs() > f64::MAX / 100.0
+                        {
+                            return Err("Numeric overflow.".into());
                         }
                     } else if first == ResultKind::Date && second == ResultKind::Time {
                         let NodeKind::Binary { left, right, .. } =
@@ -877,12 +965,24 @@ impl Expansion<'_, '_> {
 
 // SAP diagnoses invalid subscripts on literal strings when the formula is checked.
 // A variable or a field can supply a different string for each record.
-fn literal_index(node: &Node) -> bool {
+fn literal_expression(node: &Node, strings: bool) -> bool {
     match &node.kind {
         NodeKind::Number(_) => true,
-        NodeKind::Unary { expr, .. } => literal_index(expr),
-        NodeKind::Binary { left, right, .. } => literal_index(left) && literal_index(right),
+        NodeKind::Str(_) => strings,
+        NodeKind::Unary { expr, .. } => literal_expression(expr, strings),
+        NodeKind::Binary { left, right, .. } => {
+            literal_expression(left, strings) && literal_expression(right, strings)
+        }
         _ => false,
+    }
+}
+
+// Checking a constant count or picture must never read a record or run a user function.
+fn constant_value(node: &Node) -> Option<Value> {
+    if literal_expression(node, true) {
+        eval::eval(node, &eval::EmptyContext).ok()
+    } else {
+        None
     }
 }
 

@@ -72,7 +72,7 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         foreach (var (definition, scope) in PrintData.Scopes(parsed.Report, layout, overrides))
             PrintPlainCaptions.MeasureUniformParagraphRuns(definition, scope.Layout);
         var formatPlan = hasFormatRules ? PrintConditionalFormats.Apply(parsed.Report, layout, overrides, originals, reportDate, reading) : null;
-        foreach (var (site, column) in errors) (formatPlan ??= new()).MarkRecordError(site, column);
+        foreach (var (site, expression) in errors) (formatPlan ??= new()).MarkRecordErrorExpression(site, expression);
         PrintLineLimits.Mark(parsed.Report, ref formatPlan);
         var result = await ModelPrinter.RenderAsync(parsed.Report, overrides, rangeNames, formatPlan, reportDate, layout, reading);
         return result with { TableGuide = guide, Ranges = ranges, RefreshedData = refreshed?.RootElement.GetRawText(),
