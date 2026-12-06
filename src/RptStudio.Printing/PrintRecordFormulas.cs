@@ -41,7 +41,8 @@ internal static class PrintRecordFormulas
     {
         var helpers = report.Fields.OfType<FormulaField>().Where(f => scripts.Contains(f.Name) && !layout.Formulas.ContainsKey(f.Name)).ToArray();
         var selectionField = helpers.Select(f => "@" + f.Name)
-            .FirstOrDefault(field => report.RecordSelectionFormula == "{" + field + "}");
+            .FirstOrDefault(field => report.RecordSelectionFormula?.EndsWith("{" + field + "}", StringComparison.Ordinal) == true);
+        bool linkedSelection = selectionField != null && report.RecordSelectionFormula != "{" + selectionField + "}";
         if (helpers.Length > 0)
         {
             var formulas = new Dictionary<string, ReportFormula>(layout.Formulas, StringComparer.OrdinalIgnoreCase);
@@ -76,6 +77,11 @@ internal static class PrintRecordFormulas
         var columns = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var fallbackFlags = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var placed = report.Sections.SelectMany(s => s.Objects).OfType<FieldObject>().ToLookup(o => o.FieldName, StringComparer.OrdinalIgnoreCase);
+        var chartInputs = layout.Sections.SelectMany(s => s.Objects).SelectMany(o => o.Chart?.FormulaInputs ?? []);
+        var selectedFields = groupKeys.Concat(report.SortFields.Select(sort => sort.FieldName)).Concat(chartInputs)
+            .Concat(placed.SelectMany(group => group).Where(site => site.SummaryFunction != null).Select(site => site.FieldName))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        HashSet<string>? formulaAggregates = null;
         var errorColumns = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         long rowCount = tables.Sum(t => (long)t.Rows.Count);
         int next = 0;
@@ -88,6 +94,12 @@ internal static class PrintRecordFormulas
         // internal sort formula can read the same field, so project the two input sets separately.
         var recordFields = fields.Where(f => !gridKeys.Contains(f)).ToArray();
         var databaseInputs = DatabaseInputs(layout, recordFields);
+        bool UsedForEverySelectedRow(string field)
+        {
+            if (selectedFields.Contains(field)) return true;
+            formulaAggregates ??= SummaryInputs(layout, placed.Select(g => g.Key).Concat(selectedFields));
+            return formulaAggregates.Contains(field);
+        }
         foreach (var (table, names) in sourceColumns)
         {
             // Pair results with the row that supplied the inputs, including sparse overrides.
@@ -105,19 +117,38 @@ internal static class PrintRecordFormulas
             void OnFieldError(int index, string field, FormulaEngine.Answer answer)
             {
                 if (field == selectionField)
-                    throw new ArgumentException($"Record selection on row {index + 1}: {answer.Error}");
+                {
+                    string diagnostic = $"Record selection on row {index + 1}: {answer.Error}";
+                    if (!linkedSelection) throw new ArgumentException(diagnostic);
+                    if (answer.NativeError)
+                    {
+                        // Keep the row eligible for the actual parent link. Only an invocation
+                        // selecting this record reports the diagnostic.
+                        table.Rows[index].RowError = diagnostic;
+                        table.Rows[index][columns[field]] = true;
+                        return;
+                    }
+                    // Let the renderer evaluate unsupported expressions after binding the parent.
+                }
                 if (gridKeys.Contains(field)) throw new ArgumentException($"{field}: {answer.Error}");
                 if (answer.NativeError)
                 {
                     // The same formula may appear in Details or just a header. Carry the
                     // diagnostic with the record until its actual placement has been paginated.
+                    string message = $"{field} on row {index + 1}: {answer.Error}";
+                    if (UsedForEverySelectedRow(field))
+                    {
+                        // Group keys, sorts and summaries read every selected record before formatting.
+                        if (!table.Rows[index].HasErrors) table.Rows[index].RowError = message;
+                        return;
+                    }
                     if (!placed.Contains(field)) return;
                     if (!errorColumns.TryGetValue(field, out var column))
                     {
                         errorColumns.Add(field, column = AddColumn("String", DBNull.Value));
                         foreach (var site in placed[field]) errors.Add(site, $"Fields!{column}.Value");
                     }
-                    table.Rows[index][column] = $"{field} on row {index + 1}: {answer.Error}";
+                    table.Rows[index][column] = message;
                     return;
                 }
                 if (!fallbackFlags.TryGetValue(field, out var flag))
@@ -170,8 +201,8 @@ internal static class PrintRecordFormulas
             }
             formula.FormulaText = value;
             formula.Syntax = FormulaSyntax.Crystal;
-            if (field == selectionField)
-                report.RecordSelectionFormula = $"{{{columns[field]}}} = True";
+            if (field == selectionField && !fallbackFlags.ContainsKey(field))
+                report.RecordSelectionFormula = report.RecordSelectionFormula!.Replace("{" + field + "}", $"({{{columns[field]}}} = True)", StringComparison.Ordinal);
         }
         foreach (var grid in grids)
         {
@@ -195,6 +226,36 @@ internal static class PrintRecordFormulas
                 table.Columns.Add(new DataColumn(name, dataType) { DefaultValue = defaultValue });
             report.Fields.Add(new DatabaseField { Name = name, ColumnName = name, DataType = type });
             return name;
+        }
+    }
+
+    private static HashSet<string> SummaryInputs(ReportLayout layout, IEnumerable<string> placed)
+    {
+        var names = layout.Formulas.Keys.ToArray();
+        var checks = FormulaEngine.CheckFormulas(names.Select(name => layout.Formulas[name]).ToArray(), functions: layout.Functions);
+        var byName = names.Zip(checks).ToDictionary(p => "@" + p.First, p => p.Second.References, StringComparer.OrdinalIgnoreCase);
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var pending = new Queue<string>(placed.Where(field => field.StartsWith('@')));
+        var aggregateFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var objects = layout.Sections.SelectMany(section => section.Objects).ToArray();
+        var conditions = layout.Sections.SelectMany(section => section.StoredFormatRules ?? [])
+            .Concat(objects.SelectMany(site => site.StoredFormatRules ?? [])).Select(rule => rule.Expression)
+            .Concat(objects.Select(site => site.StoredSuppression).OfType<ReportFormula>())
+            .Append(new(layout.Selections.Group))
+            .Where(source => source.Text.Contains("{@", StringComparison.Ordinal)).Distinct().ToArray();
+        foreach (var check in FormulaEngine.CheckFormulas(conditions, functions: layout.Functions))
+            Visit(check.References);
+        while (pending.TryDequeue(out var name))
+            if (visited.Add(name) && byName.TryGetValue(name, out var references)) Visit(references);
+        return aggregateFields;
+
+        void Visit(IReadOnlyList<FormulaEngine.Reference> references)
+        {
+            foreach (var reference in references.Where(r => r.Name.StartsWith('@')))
+            {
+                if (reference.Summary != null) aggregateFields.Add(reference.Name);
+                pending.Enqueue(reference.Name);
+            }
         }
     }
 

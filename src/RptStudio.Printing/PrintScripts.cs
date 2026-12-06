@@ -23,6 +23,7 @@ internal static partial class PrintScripts
         void Visit(ReportDefinition definition, ReportLayout scope)
         {
             if (!visited.Add(definition)) return;
+            PrintChartFields.Apply(definition, scope);
             definition.RecordSelectionFormula = scope.Selections.Record;
             definition.GroupSelectionFormula = scope.Selections.Group;
             var savedFilter = scope.Scripts.FirstOrDefault(s => s.Kind == "Saved data selection")?.Text;
@@ -119,6 +120,14 @@ internal static partial class PrintScripts
                 if (selection.Length != 0)
                 {
                     var filter = FormulaEngine.CheckFormulas([new(selection)], scope.Inputs?.Types, scope.Functions)[0];
+                    string? link = null;
+                    if (NeedsChildParameter(filter) && PrintSubreportParameters.SeparateLink(selection,
+                        PrintData.Descendants(report).Where(s => s.Report == definition).SelectMany(s => s.Links.Keys)) is { } parts)
+                    {
+                        link = parts.Link;
+                        selection = parts.Other;
+                        filter = FormulaEngine.CheckFormulas([new(selection)], scope.Inputs?.Types, scope.Functions)[0];
+                    }
                     var references = filter.References.Where(r => r.Name.StartsWith('@')).Select(r => r.Name[1..]).ToArray();
                     if (!NeedsPrintContext(filter) && !NeedsChildParameter(filter) && !references.Any(n => printOnly.Contains(n) || whileReading.Contains(n) || childParameters.Contains(n)) &&
                         (NeedsRecordInterpreter(filter) || references.Any(interpret.Contains)))
@@ -126,7 +135,8 @@ internal static partial class PrintScripts
                         string name = "RptStudioRecordSelection";
                         while (definition.Fields.Any(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase))) name += "_";
                         definition.Fields.Add(new FormulaField { Name = name, FormulaText = selection, ResultType = "Boolean" });
-                        definition.RecordSelectionFormula = "{@" + name + "}";
+                        string helper = "{@" + name + "}";
+                        definition.RecordSelectionFormula = link == null ? helper : link + " And " + helper;
                         interpret.Add(name);
                     }
                 }

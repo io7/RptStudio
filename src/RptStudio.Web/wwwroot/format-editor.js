@@ -1,7 +1,7 @@
 import {createFormulaComponents} from "./formula-components.js";
 
 // Object Properties shares one draft across all tabs. A nested formula dialog edits that draft.
-export function showFormatEditor(model, check, apply, restoreFocus, readOnly = false, initialSection, expertTitle, vocabulary, references, editText = false) {
+export function showFormatEditor(model, check, apply, restoreFocus, readOnly = false, initialSection, expertTitle, vocabulary, references) {
   const node = (tag, text, cls) => {
     const item = document.createElement(tag);
     if (cls) item.className = cls;
@@ -38,7 +38,7 @@ export function showFormatEditor(model, check, apply, restoreFocus, readOnly = f
     const edits = new Map();
     function update(prop, fields) {
       const entry = {...edits.get(prop.key), key:prop.key, ...fields};
-      if (entry.value === prop.value) delete entry.value;
+      if (entry.value === prop.value || (prop.mixed && entry.value === "")) delete entry.value;
       if (entry.formula != null) {
         if (!entry.formula) { delete entry.syntax; delete entry.defaultValuesForNulls; }
         const original = (prop.formula ?? "").replace(/\r\n?/g,"\n");
@@ -138,20 +138,22 @@ export function showFormatEditor(model, check, apply, restoreFocus, readOnly = f
         if (readOnly || p.input === "readonly") {
           const value = p.choices?.find(c => c.value === p.value)?.label ??
             (p.input === "boolean" && p.value != null ? (p.value === "true" ? "Yes" : "No") : p.value);
-          const output = node("output", [value, p.formula].filter(v => v != null && v !== "").join("\n") || "—", "format-fact");
+          const output = node("output", [p.mixed ? "Multiple values" : value, p.formula].filter(v => v != null && v !== "").join("\n") || "—", "format-fact");
           output.id = id; label.htmlFor = id;
           row.append(output); panel.append(row); continue;
         }
         let input;
         if (p.choices) {
           input = node("select");
-          if (!p.choices.some(c=>c.value===p.value)) input.append(new Option("Stored value " + p.value,p.value));
+          if (p.mixed) input.append(new Option("Multiple values",""));
+          else if (!p.choices.some(c=>c.value===p.value)) input.append(new Option("Stored value " + p.value,p.value));
           for (const c of p.choices) input.append(new Option(c.label,c.value));
         } else if (p.key === "Caption" && p.tab === "Text") {
           input = node("textarea"); input.rows = 3; input.maxLength = 2048;
-        } else if (p.value != null) {
+        } else if (p.value != null || p.mixed) {
           input = node("input");
-          input.type = p.input === "boolean" ? "checkbox" : ["size","number","percent"].includes(p.input) ? "number" : p.input === "color" ? "color" : "text";
+          input.type = p.input === "boolean" ? "checkbox" : ["size","number","percent"].includes(p.input) ? "number" : p.input === "color" && !p.mixed ? "color" : "text";
+          if (p.mixed) input.placeholder = "Multiple values";
           if (p.input === "size") { input.min = 1; input.max = 255; input.step = "0.05"; }
           if (p.input === "percent") { input.min = "0.1"; input.step = "0.1"; }
           if (p.key === "MaxLines") { input.min = "0"; input.step = "1"; }
@@ -160,7 +162,7 @@ export function showFormatEditor(model, check, apply, restoreFocus, readOnly = f
         }
         if (input) {
           input.id = id; label.htmlFor = id;
-          if (input.type === "checkbox") input.checked = p.value === "true";
+          if (input.type === "checkbox") { input.checked = p.value === "true"; input.indeterminate = Boolean(p.mixed); }
           else input.value = p.value ?? "";
           input.oninput = input.onchange = () => update(p,{value:input.type === "checkbox" ? String(input.checked) : input.value});
           row.append(input);
@@ -257,10 +259,5 @@ export function showFormatEditor(model, check, apply, restoreFocus, readOnly = f
   dialog.oncancel = e => { if (working) e.preventDefault(); };
   dialog.onclose = () => returnFocus(dialog, previous, restoreFocus);
   dialog.append(header,body,footer); document.body.append(dialog); dialog.showModal();
-  if (editText && !readOnly) {
-    active.activate("Text",false);
-    const caption = pageHost.querySelector("textarea#format-value-Caption");
-    if (caption) { caption.focus(); caption.select(); return; }
-  }
   if (sections) body.querySelector("select").focus(); else active.focus();
 }

@@ -177,7 +177,7 @@ internal sealed class ReadTimeFormulas
             .Concat(report.Fields.OfType<RunningTotalField>().SelectMany(f => new[] { f.EvaluateCondition, f.ResetCondition }));
         var usages = layout.Scripts.Where(s => s.Kind is not ("Formula field" or "Custom function") && !string.IsNullOrWhiteSpace(s.Text))
             .Select(s => new ReportFormula(s.Text, s.Syntax == "Basic"))
-            .Concat(layout.Sections.SelectMany(s => s.Objects).SelectMany(o => o.StoredFormatRules ?? []).Select(r => r.Expression))
+            .Concat(layout.Sections.SelectMany(s => s.Objects).SelectMany(o => o.AppliedFormatRules).Select(r => r.Expression))
             .Concat(conditions.OfType<string>().Where(t => t.Contains("{@", StringComparison.Ordinal)).Select(t => new ReportFormula(t)))
             .ToArray();
         var otherRefs = FormulaEngine.CheckFormulas(usages, functions: layout.Functions).SelectMany(c => c.References.Select(r => r.Name));

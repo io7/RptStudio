@@ -166,13 +166,27 @@ internal sealed class ReportDefinitionPart
         int cursor = 0;
         foreach (var (control, text) in labels)
         {
+            if (control.Caption is { } caption)
+            {
+                string[] lines = text.Split('\n');
+                if (lines.Length != caption.Count) control.SetParagraphCount(bytes, lines.Length);
+                fonts.TryGetValue(control, out var font);
+                replacements.Add(caption.Start, (caption.End, output => caption.Write(output, bytes, lines, font)));
+                continue;
+            }
+            if (!TextRecord.IsSupported(text))
+                throw new ArgumentException("This text record only supports a single line of BMP characters.");
             var run = control.Label!;
             replacements.Add(run.Offset, (run.End, output => run.Write(output, bytes, text)));
         }
         var donors = Controls.Where(c => c.BindingTailAt >= 0).ToLookup(c => c.Reference);
         foreach (var (control, style) in fonts)
             foreach (var font in control.Fonts)
+            {
+                if (labels.ContainsKey(control) && control.Caption is { } caption &&
+                    font.Face.Offset >= caption.Start && font.Face.Offset < caption.End) continue;
                 replacements.Add(font.Face.Offset, (font.Face.End, output => font.Write(output, bytes, style)));
+            }
         foreach (var (control, source) in bindings)
         {
             var candidate = donors[source].First();

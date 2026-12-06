@@ -16,11 +16,75 @@ function InvokeFormat([string]$id) {
     (FormatControl $id).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
 
+function Find-ReportCloseButton([string]$fileName, [string]$buttonName) {
+    $type = [Windows.Automation.AutomationElement]::ControlTypeProperty
+    $files = New-Object Windows.Automation.PropertyCondition $type, ([Windows.Automation.ControlType]::ListItem)
+    $buttons = New-Object Windows.Automation.PropertyCondition $type, ([Windows.Automation.ControlType]::Button)
+    $scope = [Windows.Automation.TreeScope]::Descendants
+    foreach ($handle in [RptStudioTestAutomation]::DocumentWindows($process)) {
+        try {
+            if (![RptStudioTestAutomation]::HasDisabledOwner($handle.ToInt32())) { continue }
+            $window = [Windows.Automation.AutomationElement]::FromHandle($handle)
+            $listed = $window.FindAll($scope, $files)
+            if ($listed.Count -ne 1 -or $listed[0].Current.Name.TrimEnd('*') -ine $fileName) { continue }
+            foreach ($button in $window.FindAll($scope, $buttons)) {
+                if ($button.Current.Name -ceq $buttonName -and $button.Current.IsEnabled) { return $button }
+            }
+        } catch { continue } # A popup can disappear during UI Automation enumeration.
+    }
+}
+
+function Close-EditedReport([string]$path, [ValidateSet('Save',"Don't Save",'Cancel')][string]$choice) {
+    if ($ide.ActiveDocument.FullName -ine $path -or $ide.ActiveDocument.Saved) { throw 'Expected the active dirty report.' }
+    $fileName = [IO.Path]::GetFileName($path)
+    $suppress = $ide.SuppressUI
+    $ide.SuppressUI = $false
+    # Document.Close(1) can discard a dirty file. Exercise the user's tab-close command and dialog.
+    $command = [PowerShell]::Create()
+    $null = $command.AddScript({
+        param($id, $file)
+        $shell = [RptStudioTestAutomation]::Find($id)
+        if ($shell.ActiveDocument.FullName -ine $file) { throw 'The report tab lost activation.' }
+        $shell.ExecuteCommand('Window.CloseDocumentWindow')
+    }).AddArgument($process.Id).AddArgument($path)
+    $finished = $false
+    $task = $null
+    try {
+        $task = $command.BeginInvoke()
+        # Some shell versions return from ExecuteCommand before displaying the queued dialog.
+        $button = Wait-For { Find-ReportCloseButton $fileName $choice } "the $choice button for $fileName" 40
+        $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Wait-For { $task.IsCompleted } 'the tab-close command to finish' 20 | Out-Null
+        $null = $command.EndInvoke($task)
+        if ($command.HadErrors) { throw ($command.Streams.Error -join ' ') }
+        Wait-For {
+            $open = @($ide.Documents | Where-Object { $_.FullName -ieq $path }).Count
+            if ($choice -eq 'Cancel') { return $open -eq 1 -and !$ide.ActiveDocument.Saved }
+            return $open -eq 0
+        } "the report tab after $choice" | Out-Null
+        $finished = $true
+    } finally {
+        try {
+            if (!$finished) {
+                $cancel = Find-ReportCloseButton $fileName 'Cancel'
+                if ($cancel) { $cancel.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() }
+            }
+            Wait-For { $ide.SuppressUI = $suppress; return $true } 'the shell after the close dialog' 20 | Out-Null
+        } catch {
+            if ($finished) { throw }
+            Write-Warning $_.Exception.Message
+        } finally {
+            if (!$task -or $task.IsCompleted) { $command.Dispose() }
+        }
+    }
+}
+
 # The hosted Windows runner has a service desktop. Use UI Automation there and real mouse input
 # with -Mouse on a dedicated interactive desktop. Both paths operate on the installed VSIX.
 function Test-CanvasAuthoring([string]$path, [switch]$Mouse) {
-    if ($Mouse) {
-        Add-Type -TypeDefinition @'
+    # Mouse input needs an interactive desktop. Posted keys reach the focused window on the
+    # service desktop too: the menu key opens the keyboard context menu and Escape cancels.
+    Add-Type -TypeDefinition @'
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
@@ -28,12 +92,19 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 public static class RptCanvasMouse {
     [StructLayout(LayoutKind.Sequential)] public struct Point { public int X,Y; }
+    [StructLayout(LayoutKind.Sequential)] struct Rect { public int Left,Top,Right,Bottom; }
+    [StructLayout(LayoutKind.Sequential)] struct GuiThreadInfo {
+        public int Size; public uint Flags; public IntPtr Active,Focus,Capture,MenuOwner,MoveSize,Caret; public Rect CaretRect;
+    }
     delegate bool WindowCallback(IntPtr h, IntPtr state);
     [DllImport("user32.dll")] static extern bool EnumThreadWindows(uint thread, WindowCallback fn, IntPtr state);
     [DllImport("user32.dll",SetLastError=true)] static extern bool SetCursorPos(int x,int y);
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point p);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out int pid);
     [DllImport("user32.dll")] static extern void mouse_event(uint flags,int dx,int dy,int data,UIntPtr extra);
+    [DllImport("user32.dll",SetLastError=true)] static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);
+    [DllImport("user32.dll",SetLastError=true)] static extern bool PostMessage(IntPtr h, uint message, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")] static extern uint MapVirtualKey(uint code, uint type);
     public static List<IntPtr> Windows(Process process) {
         var result = new List<IntPtr>();
         foreach (ProcessThread t in process.Threads)
@@ -47,14 +118,70 @@ public static class RptCanvasMouse {
         if(!SetCursorPos(x,y)) throw new Win32Exception();
     }
     public static void Button(uint flag) { mouse_event(flag,0,0,0,UIntPtr.Zero); }
+    // Press and release one key in the window that has keyboard focus on the UI thread of the given window.
+    public static void Key(IntPtr window, int processId, int key) {
+        int owner;
+        uint thread = GetWindowThreadProcessId(window, out owner);
+        if (thread == 0 || owner != processId) throw new InvalidOperationException("The focused control has no Visual Studio window.");
+        var info = new GuiThreadInfo { Size = Marshal.SizeOf(typeof(GuiThreadInfo)) };
+        if (GetGUIThreadInfo(thread, ref info) && info.Focus != IntPtr.Zero &&
+            GetWindowThreadProcessId(info.Focus, out owner) == thread && owner == processId)
+            window = info.Focus;
+        int scan = (int)(MapVirtualKey((uint)key, 0) & 0xFF) << 16;
+        if (!PostMessage(window, 0x0100, new IntPtr(key), new IntPtr(1 | scan))) throw new Win32Exception();
+        if (!PostMessage(window, 0x0101, new IntPtr(key), new IntPtr(unchecked((int)0xC0000001) | scan))) throw new Win32Exception();
+    }
 }
 '@
-    }
     function ClickCanvas($x, $y, [switch]$right) {
         [RptCanvasMouse]::Position($x, $y, $process.Id)
         Start-Sleep -Milliseconds 100
         if ($right) { [RptCanvasMouse]::Button(8); [RptCanvasMouse]::Button(16) }
         else { [RptCanvasMouse]::Button(2); [RptCanvasMouse]::Button(4) }
+    }
+    function PressKey([int]$key, $control) {
+        if (!$control -or !$control.Current.HasKeyboardFocus -or $control.Current.ProcessId -ne $process.Id) {
+            throw 'The expected Visual Studio control must have keyboard focus before posting a key.'
+        }
+        # A floating report can own the focused native window while DTE.MainWindow.HWnd is zero.
+        $walker = [Windows.Automation.TreeWalker]::RawViewWalker
+        while ($control -and !$control.Current.NativeWindowHandle) { $control = $walker.GetParent($control) }
+        if (!$control) { throw 'No native window contains the focused Visual Studio control.' }
+        [RptCanvasMouse]::Key([IntPtr]$control.Current.NativeWindowHandle, $process.Id, $key)
+    }
+    # A context menu is a popup window of its own.
+    function Find-ThreadControl([string]$id) {
+        $query = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::AutomationIdProperty), $id
+        foreach ($handle in [RptCanvasMouse]::Windows($process)) {
+            try {
+                $window = [Windows.Automation.AutomationElement]::FromHandle($handle)
+                $item = $window.FindFirst([Windows.Automation.TreeScope]::Subtree, $query)
+                if ($item -and !$item.Current.IsOffscreen) { return $item }
+            } catch { continue }
+        }
+    }
+    $inlineQuery = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::AutomationIdProperty), 'RptStudioInlineText'
+    function Find-InlineText { Find-EditorControls $inlineQuery | Select-Object -First 1 }
+    # Right-click (or the menu key on the outline node) and choose Edit Text Object.
+    function Edit-TextObject([string]$frameId, [string]$nodeId) {
+        if ($Mouse) {
+            $rect = (Editor-Control $frameId).Current.BoundingRectangle
+            ClickCanvas ([int]$rect.Left + 8) ([int]$rect.Top + 6) -right
+        } else {
+            $node = Editor-Control $nodeId
+            $node.SetFocus()
+            Wait-For { $node.Current.HasKeyboardFocus } 'keyboard focus on the text in the outline' | Out-Null
+            PressKey 0x5D $node
+        }
+        $item = Wait-For { Find-ThreadControl 'RptStudioEditTextObject' } 'Edit Text Object in the context menu' 15
+        $item.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Wait-For {
+            $box = Find-InlineText
+            if ($box -and $box.Current.HasKeyboardFocus) { $box }
+        } 'focused caption box on the canvas'
+    }
+    function LabelText {
+        (Editor-Control 'RptStudioLabelText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -replace "`r`n", "`n"
     }
     function Coordinate([string]$axis) {
         [int](Editor-Control ("RptStudioPosition" + $axis)).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
@@ -94,6 +221,90 @@ public static class RptCanvasMouse {
         if ($kind -ne 'Text') { continue }
 
         $frameId = 'RptStudioCanvas' + $added[0].Id
+        $nodeId = 'RptStudioObject' + $added[0].Id
+        # The Edit Text Object workflow starts from the clean report that SaveCanvas just wrote.
+        if (!$ide.ActiveDocument.Saved) { throw 'The report is not clean before Edit Text Object.' }
+        $start = 'Inserted text survived reopening'
+        # Edit Text Object edits the caption on the canvas. It opens no Format Editor.
+        $inline = Edit-TextObject $frameId $nodeId
+        if (FindFormatControl 'RptStudioFormatEditor') { throw 'Edit Text Object opened the Format Editor.' }
+        if ($inline.Current.Name -cne ('Text of ' + $names.Text)) { throw 'The caption box has the wrong accessible name.' }
+        $box = $inline.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+        if ($box.Current.Value -cne $start) { throw 'The caption box did not start with the caption.' }
+        # The first change marks the clean report dirty at once: Save is available and Close asks to save.
+        $box.SetValue('Cancel this edit')
+        Wait-For { !$ide.ActiveDocument.Saved } 'dirty report after the first change in the caption box' | Out-Null
+        if (!(Find-InlineText)) { throw 'The first change closed the caption box.' }
+        if ((LabelText) -cne 'Cancel this edit') { throw 'The first change in the caption box did not reach the pending edits.' }
+        # Escape as the only change puts back the caption and leaves the report clean.
+        PressKey 0x1B $inline
+        Wait-For { -not (Find-InlineText) } 'Escape to close the caption box' | Out-Null
+        Wait-For { (Editor-Control $nodeId).Current.HasKeyboardFocus } 'keyboard focus back on the text after Escape' | Out-Null
+        if ((LabelText) -cne $start) { throw 'Escape did not put back the caption.' }
+        Wait-For { $ide.ActiveDocument.Saved } 'clean report after Escape as the only change' | Out-Null
+        # Text edited back to the original caption is no change either.
+        $box = (Edit-TextObject $frameId $nodeId).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+        $box.SetValue($start + ' and more')
+        Wait-For { !$ide.ActiveDocument.Saved } 'dirty report while the caption differs' | Out-Null
+        $box.SetValue($start)
+        Wait-For { $ide.ActiveDocument.Saved } 'clean report after editing back to the original caption' | Out-Null
+        (Editor-Control $nodeId).SetFocus()
+        Wait-For { -not (Find-InlineText) } 'focus change to end the unchanged caption box' | Out-Null
+        if (!$ide.ActiveDocument.Saved -or (LabelText) -cne $start) { throw 'Ending an unchanged caption edit changed the report.' }
+        # A plain caption can grow from one line to multiple native paragraphs.
+        $box = (Edit-TextObject $frameId $nodeId).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+        $box.SetValue('Edited on the canvas')
+        $inline = Find-InlineText
+        PressKey 0x23 $inline # End
+        PressKey 0x0D $inline # Enter
+        Wait-For { ($box.Current.Value -replace "`r`n", "`n") -ceq "Edited on the canvas`n" } 'Enter inserts a new paragraph in the caption' | Out-Null
+        $multiline = "Edited on the canvas`r`n`r`nLast`tline " + [char]0x03A9 + [char]::ConvertFromUtf32(0x1F600)
+        $box.SetValue($multiline)
+        (Editor-Control $nodeId).SetFocus()
+        Wait-For { -not (Find-InlineText) } 'focus change to apply the caption box' | Out-Null
+        Wait-For {
+            $value = LabelText
+            ($value -replace "`r`n", "`n") -ceq ($multiline -replace "`r`n", "`n")
+        } 'applied multiline caption' | Out-Null
+        SaveCanvas
+        $written = (Read-Report $path).Sections[$bandIndex].Objects | Where-Object Name -ceq $names.Text
+        if (($written.Text -replace "`r`n", "`n") -cne ($multiline -replace "`r`n", "`n")) { throw 'The saved multiline caption differs.' }
+        # On a clean report, Save with the box still open writes its first change.
+        $box = (Edit-TextObject $frameId $nodeId).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+        $box.SetValue('Saved while editing')
+        SaveCanvas
+        Wait-For { -not (Find-InlineText) } 'save to close the open caption box' | Out-Null
+        $written = (Read-Report $path).Sections[$bandIndex].Objects | Where-Object Name -ceq $names.Text
+        if ($written.Text -cne 'Saved while editing') { throw 'Saving while editing did not write the typed caption.' }
+        # Close a dirty caption through the same dialog that the user sees when closing the tab.
+        $savedHash = (Get-FileHash -LiteralPath $path).Hash
+        $box = (Edit-TextObject $frameId $nodeId).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+        $box.SetValue('Closed while editing')
+        Wait-For { !$ide.ActiveDocument.Saved } 'dirty report that Close asks to save' | Out-Null
+        if (!(Find-InlineText)) { throw 'The caption box closed before the report.' }
+        Close-EditedReport $path 'Cancel'
+        if ((LabelText) -cne 'Closed while editing' -or (Get-FileHash -LiteralPath $path).Hash -cne $savedHash) {
+            throw 'Cancel did not preserve the pending caption and the saved file.'
+        }
+        Close-EditedReport $path 'Save'
+        Open-Report $path -Designer
+        $layout = Read-Report $path
+        $reopened = @($layout.Sections[$bandIndex].Objects | Where-Object Name -ceq $names.Text)
+        if ($reopened.Count -ne 1 -or $reopened[0].Text -cne 'Closed while editing') { throw 'Close with Save did not write the caption typed in the open box.' }
+        if (!$ide.ActiveDocument.Saved) { throw 'The reopened report is dirty.' }
+        $frameId = 'RptStudioCanvas' + $reopened[0].Id
+        $nodeId = 'RptStudioObject' + $reopened[0].Id
+        (Editor-Control $nodeId).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        Wait-For { (LabelText) -ceq 'Closed while editing' } 'reopened caption in the designer' | Out-Null
+        $savedHash = (Get-FileHash -LiteralPath $path).Hash
+        $box = (Edit-TextObject $frameId $nodeId).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+        $box.SetValue('Discard this caption')
+        Wait-For { !$ide.ActiveDocument.Saved } 'dirty report before discarding the caption' | Out-Null
+        Close-EditedReport $path "Don't Save"
+        if ((Get-FileHash -LiteralPath $path).Hash -cne $savedHash) { throw "Don't Save changed the saved file." }
+        Open-Report $path -Designer
+        (Editor-Control $nodeId).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        Wait-For { $ide.ActiveDocument.Saved -and (LabelText) -ceq 'Closed while editing' } 'last saved caption after discarding' | Out-Null
         $frame = Editor-Control $frameId
         $rect = $frame.Current.BoundingRectangle
         $before = Coordinate 'Left'
@@ -147,19 +358,23 @@ public static class RptCanvasMouse {
         (FormatControl 'RptStudioPropertyFormulaText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('False')
         InvokeFormat 'RptStudioPropertyFormulaOK'
         Wait-For { -not (FindFormatControl 'RptStudioPropertyFormula') } 'return from Suppress formula' | Out-Null
+        # A static text object has six literal font controls and no font conditions.
         (FormatControl 'RptStudioFormatTabFont').GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
-        InvokeFormat 'RptStudioFormatCondition_FontSize'
-        (FormatControl 'RptStudioPropertyFormulaText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('18')
-        InvokeFormat 'RptStudioPropertyFormulaCheck'
-        Wait-For { (FormatControl 'RptStudioPropertyFormulaStatus').Current.Name -eq 'Formula checked.' } 'valid font size formula' | Out-Null
-        InvokeFormat 'RptStudioPropertyFormulaOK'
-        Wait-For { -not (FindFormatControl 'RptStudioPropertyFormula') } 'return from size formula' | Out-Null
+        $null = FormatControl 'RptStudioFormatValue_FontSize'
+        $fontControls = @((FormatControl 'RptStudioFormatTabs').FindAll([Windows.Automation.TreeScope]::Descendants,
+            [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.AutomationId })
+        $values = @($fontControls | Where-Object { $_ -like 'RptStudioFormatValue_*' })
+        $conditions = @($fontControls | Where-Object { $_ -like 'RptStudioFormatCondition_*' })
+        if ($values.Count -ne 6 -or $conditions.Count -ne 0) {
+            throw "The text Font tab must offer six literal controls and no formula buttons: $($values -join ', ') / $($conditions -join ', ')"
+        }
+        (FormatControl 'RptStudioFormatValue_FontSize').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('14')
         InvokeFormat 'RptStudioFormatOK'
         Wait-For { -not (FindFormatControl 'RptStudioFormatEditor') } 'apply the object format' | Out-Null
         SaveCanvas
         $changed = (Read-Report $path).Sections.Objects | Where-Object Name -ceq $names.Text
-        if ($changed.SuppressFormula -cne 'False' -or ($changed.FormatRules | Where-Object Property -eq 'FontSize').Formula -cne '18') {
-            throw 'The native format dialog did not persist both conditions.'
+        if ($changed.SuppressFormula -cne 'False' -or $changed.Font.Size -ne 14 -or ($changed.FormatRules | Where-Object { $_.Property -eq 'FontSize' -and $_.Formula })) {
+            throw 'The native format dialog did not persist the conditional Suppress and the literal font size.'
         }
         (Editor-Control ('RptStudioCanvas' + $changed.Id)).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
         $savedLimit = FormatControl 'RptStudioFormatValue_MaxLines'
@@ -168,16 +383,16 @@ public static class RptCanvasMouse {
         }
         InvokeFormat 'RptStudioFormatCancel'
         Wait-For { -not (FindFormatControl 'RptStudioFormatEditor') } 'return from the saved text format' | Out-Null
-        Write-Host 'Installed Visual Studio saved both modal property formulas and reopened the two-line limit.'
+        Write-Host 'Installed Visual Studio edited the text in place from a clean report (dirty at once, Escape and edit-back clean, save and close while editing), saved its Suppress condition and literal size, and reopened the two-line limit.'
     }
     Close-Report $path
     Open-Report $path -Designer
     $section = (Read-Report $path).Sections[$bandIndex]
     $text = $section.Objects | Where-Object Name -ceq $names.Text
-    if ($text.Bounds.Left -ne $movedLeft -or $text.Text -cne 'Inserted text survived reopening') { throw 'Lost the moved text or its caption.' }
+    if ($text.Bounds.Left -ne $movedLeft -or $text.Text -cne 'Closed while editing') { throw 'Lost the moved text or its caption.' }
     if (@($section.Objects).Count -ne $initial.Sections[$bandIndex].Objects.Count + 3) { throw 'Unexpected object count after reopening.' }
     Close-Report $path
-    Write-Host "Inserted text, line and box, opened properties and reopened the moved text at $movedLeft twips."
+    Write-Host "Inserted text, line and box, edited the caption in place and reopened the moved text at $movedLeft twips."
 }
 
 function Select-FieldSource([string]$source) {
@@ -215,6 +430,25 @@ function Test-DatabaseFieldAuthoring([string]$path, [string]$source) {
     }
     (Editor-Control ('RptStudioObject' + $added[0].Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     Wait-For { (Editor-Control 'RptStudioSelection').Current.Name -like ($name + ' *') } 'reopened field in the designer' | Out-Null
+    # A database field keeps its conditional font size, unlike a static text object.
+    (Editor-Control ('RptStudioCanvas' + $added[0].Id)).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $null = FormatControl 'RptStudioFormatEditor'
+    (FormatControl 'RptStudioFormatTabFont').GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    InvokeFormat 'RptStudioFormatCondition_FontSize'
+    (FormatControl 'RptStudioPropertyFormulaText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('18')
+    InvokeFormat 'RptStudioPropertyFormulaCheck'
+    Wait-For { (FormatControl 'RptStudioPropertyFormulaStatus').Current.Name -eq 'Formula checked.' } 'valid field font size formula' | Out-Null
+    InvokeFormat 'RptStudioPropertyFormulaOK'
+    Wait-For { -not (FindFormatControl 'RptStudioPropertyFormula') } 'return from the field size formula' | Out-Null
+    InvokeFormat 'RptStudioFormatOK'
+    Wait-For { -not (FindFormatControl 'RptStudioFormatEditor') } 'apply the field format' | Out-Null
+    Wait-For { !$ide.ActiveDocument.Saved } 'unsaved field format' | Out-Null
+    $ide.ExecuteCommand('File.SaveSelectedItems')
+    Wait-For { $ide.ActiveDocument.Saved } 'saved field format' | Out-Null
     Close-Report $path
-    Write-Host 'Selected, placed, saved and reopened a qualified database field in Visual Studio.'
+    Open-Report $path -Designer
+    $formatted = (Read-Report $path).Sections[0].Objects | Where-Object Name -ceq $name
+    if (($formatted.FormatRules | Where-Object Property -eq 'FontSize').Formula -cne '18') { throw 'The database field did not reopen with its font size formula.' }
+    Close-Report $path
+    Write-Host 'Selected, placed, saved and reopened a qualified database field, and saved its font size formula in Visual Studio.'
 }
