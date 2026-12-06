@@ -56,7 +56,7 @@ internal sealed partial class TemplateView : UserControl
         Func<TemplateSubreportLinkChange[], int?, bool> setSubreportLinks, Action<TemplatePictureBinding> setPictureBinding,
         Func<TemplateScript, Task<string>> checkScript, Func<TemplateScript, bool> applyScript,
         Func<TemplateFormatTarget, Task<TemplatePropertySheet>> inspectFormat, Func<TemplateObjectFormat, Task<string>> validateObjectFormat,
-        Func<TemplateObjectFormat, bool> setObjectFormat, RenderPreview print, Func<string> reportPath)
+        Func<TemplateObjectFormat, bool> setObjectFormat, Func<TemplatePrintDateAndTime, bool> setPrintDateAndTime, RenderPreview print, Func<string> reportPath)
     {
         this.previewGrid = previewGrid;
         this.previewRow = previewRow;
@@ -74,6 +74,7 @@ internal sealed partial class TemplateView : UserControl
         this.inspectFormat = inspectFormat;
         this.validateObjectFormat = validateObjectFormat;
         this.setObjectFormat = setObjectFormat;
+        this.setPrintDateAndTime = setPrintDateAndTime;
         ThemedDialogStyleLoader.SetUseDefaultThemedDialogStyles(this, true);
         SetResourceReference(BackgroundProperty, EnvironmentColors.ToolWindowBackgroundBrushKey);
         SetResourceReference(ForegroundProperty, EnvironmentColors.ToolWindowTextBrushKey);
