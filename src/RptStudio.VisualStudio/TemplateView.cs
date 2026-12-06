@@ -538,7 +538,7 @@ internal sealed partial class TemplateView : UserControl
         updating = true;
         label.IsUndoEnabled = false;
         label.IsReadOnly = obj == null || !obj.Editable || readOnly;
-        label.AcceptsReturn = obj?.Kind is "Text" or "Field heading";
+        label.AcceptsReturn = obj?.CanEditParagraphs == true;
         label.Text = obj == null ? "" : TextOf(obj);
         string labelName = obj?.Kind is "Chart" or "Map" ? obj.Kind + " title" : "Label text";
         caption.Content = "_" + labelName;

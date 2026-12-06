@@ -11,6 +11,8 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
 {
     public string Id { get; init; } = "";
     public int? FormatIndex { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CanEditParagraphs { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? FormulaOrdinal { get; init; }
     internal bool CanRename { get; init; }
@@ -443,6 +445,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
         {
             Id = c?.Id ?? "", CanRename = c?.ObjectName != null, FormatIndex = c?.FormatIndex, GridId = c?.GridId, Binding = c?.Reference, Font = c?.UniformFont, Endpoint = c?.Endpoint, DrawingStyle = c?.Drawing?.Original,
             LinkFormat = c?.LinkFormat,
+            CanEditParagraphs = c?.Caption != null,
             WholePointFont = c?.Fonts.Any(font => !font.HasTwips) == true,
             CanSetBounds = c is { HasWritableGeometry: true, GridId: null } && c.Kind != "Cross-tab",
             CanDelete = c is { GridId: null } && part.WritableSections.ContainsKey(c.Section) &&

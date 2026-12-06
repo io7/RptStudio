@@ -106,7 +106,7 @@ public sealed partial class ReportDocument
             if (obj.Color != null) rows.Add(Row("StoredColor", "Font", "Font color", obj.Color));
         }
         IEnumerable<FormatProperty> properties = rows.Where(p => p.Tab == "Common").Concat(formats).Concat(rows.Where(p => p.Tab != "Common"));
-        if (formatDialog && obj.Kind == "Text")
+        if (formatDialog && obj.Kind is "Text" or "Field heading")
         {
             // SAP's text-object Font tab edits the literal text run. Fields offer conditional fonts.
             properties = properties.Where(p => p.Tab is ("Common" or "Border" or "Font" or "Paragraph" or "Hyperlink")

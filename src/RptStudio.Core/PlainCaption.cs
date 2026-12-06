@@ -7,7 +7,7 @@ namespace RptStudio.Core;
 // field sections and multiple styled runs have their own semantics and stay intact.
 internal sealed class PlainCaption
 {
-    private sealed record Paragraph(int Start, int End, TextRecord Run, FontRecord? Font);
+    private sealed record Paragraph(int Start, int End, TextRecord Run, FontRecord? Font, int StyleEnd, byte[]? NewParagraphStyle);
     private static readonly int[] StyledParagraph = [192, 194, 257, 8, 258, 195, 193];
     private static readonly int[] UnstyledParagraph = [192, 194, 195, 193];
     private readonly List<Paragraph> paragraphs;
@@ -62,8 +62,19 @@ internal sealed class PlainCaption
             if (TextRecord.AtString(bytes, records[i + 1], 0, id, caption: true) is not { } run) return null;
             total += run.Text.Length + (paragraphs.Count > 0 ? 1 : 0);
             if (total > ReportDocument.MaxLabelLength) return null;
+            byte[]? newStyle = null;
+            if (styled)
+            {
+                var style = records[i + 2];
+                if (bytes[style.StreamOffset] != (0xf8 | style.Tag >> 8)) return null;
+                var block = FormatProperties.Block.Read(style, style.StreamOffset, 8 + style.Data.Length);
+                if (block == null || (block.Slots.Count == 0 ? block.Prefix : block.Slots[^1].End) != style.Data.Length)
+                    return null;
+                newStyle = block.WithoutConditions();
+            }
             var font = styled ? FontRecord.Read(bytes, records[i + 3], id) : null;
-            paragraphs.Add(new(at, records[i + tags.Length].StreamOffset, run, font));
+            paragraphs.Add(new(at, records[i + tags.Length].StreamOffset, run, font,
+                styled ? records[i + 3].StreamOffset : run.End, newStyle));
             i += tags.Length - 1;
         }
         // Some early authored one-line headings leave their count at zero.
@@ -92,6 +103,12 @@ internal sealed class PlainCaption
             if (lines[i] == run.Text) output.Write(bytes, run.Offset, run.End - run.Offset);
             else run.Write(output, bytes, lines[i]);
             int tail = run.End;
+            // A new paragraph inherits the literal font. A stored formula belongs to its original run.
+            if (i >= paragraphs.Count - suffix && i < lines.Length - suffix && paragraph.NewParagraphStyle is { } style)
+            {
+                output.Write(style);
+                tail = paragraph.StyleEnd;
+            }
             if (font != null && paragraph.Font is { } record)
             {
                 output.Write(bytes, tail, record.Face.Offset - tail);

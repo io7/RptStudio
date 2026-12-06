@@ -62,7 +62,7 @@ internal sealed partial class TemplateView
         string original = TextOf(obj);
         var editor = new TextBox
         {
-            AcceptsReturn = true, AcceptsTab = false, MaxLength = 2048,
+            AcceptsReturn = obj.CanEditParagraphs, AcceptsTab = false, MaxLength = 2048,
             TextWrapping = text.TextWrapping,
             FontFamily = text.FontFamily, FontSize = text.FontSize, FontWeight = text.FontWeight, FontStyle = text.FontStyle,
             TextDecorations = text.TextDecorations, TextAlignment = text.TextAlignment,
@@ -77,7 +77,9 @@ internal sealed partial class TemplateView
         editor.IsUndoEnabled = true;
         AutomationProperties.SetAutomationId(editor, "RptStudioInlineText");
         AutomationProperties.SetName(editor, "Text of " + (obj.Name.Length > 0 ? obj.Name : obj.Kind));
-        AutomationProperties.SetHelpText(editor, "Enter adds a line. Ctrl+Enter applies the text. Escape cancels.");
+        AutomationProperties.SetHelpText(editor, obj.CanEditParagraphs
+            ? "Enter adds a line. Ctrl+Enter applies the text. Escape cancels."
+            : "Enter applies the text. Escape cancels.");
         var edit = new TextEdit(obj, visual.Frame, text, editor, current, documents.SelectedItem, original,
             edits.Labels.TryGetValue(obj.Id, out var pending) ? pending : null);
         textEdit = edit;
@@ -90,7 +92,8 @@ internal sealed partial class TemplateView
                 e.Handled = true;
                 EndTextEdit(TextEditEnd.Cancel, true);
             }
-            else if (e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.Control)
+            else if (e.Key == Key.Enter && (Keyboard.Modifiers == ModifierKeys.Control ||
+                !obj.CanEditParagraphs && Keyboard.Modifiers == ModifierKeys.None))
             {
                 e.Handled = true;
                 EndTextEdit(TextEditEnd.Commit, true);

@@ -1,11 +1,63 @@
+using System.Text.Json;
 using Majorsilence.Crystal.Parser.Chunks;
 using RptStudio.Core;
+using RptStudio.Printing;
+using UglyToad.PdfPig;
 using Xunit;
 
 namespace RptStudio.Tests;
 
 public sealed class PlainCaptionFormattingTests
 {
+    [Theory]
+    [InlineData("1", "240", "120", "-120", 6)]
+    [InlineData("2", "240", "120", "120", 6)]
+    [InlineData("3", "240", "120", "120", -6)]
+    [InlineData("1", "0", "0", "-120", 0)]
+    public async Task OneLineCaptionKeepsTheFirstParagraphInsideItsBox(string alignment, string left, string right, string first, double shift)
+    {
+        var inserted = ReportDocument.Open(ReportDocument.CreateBlank()).InsertControl(
+            new("", 0, "Text", "Caption", new(0, 0, 4400, 200), "Alpha\nBravo"));
+        var target = new FormatTarget("", 0) { FormatDialog = true };
+        var baseline = ReportDocument.Open(inserted).SetObjectFormat(new(target, [new("FontName", "Arial"),
+            new("FontSize", "12"), new("FontStyle", "1"), new("ParagraphAlignment", alignment), new("CanGrow", "false")]));
+        var indented = ReportDocument.Open(baseline).SetObjectFormat(new(target, [new("TextLeftIndent", left),
+            new("TextRightIndent", right), new("TextFirstIndent", first)]));
+        async Task<double> StartOfLine(byte[] bytes)
+        {
+            var print = await PrintedReport.RenderAsync(bytes, JsonSerializer.SerializeToElement(new { rows = new[] { new { } } }));
+            using var pdf = PdfDocument.Open(print.Pdf);
+            var word = Assert.Single(Assert.Single(pdf.GetPages()).GetWords());
+            Assert.Equal("Alpha", word.Text);
+            return word.Letters[0].Location.X;
+        }
+        Assert.Equal(shift, await StartOfLine(indented) - await StartOfLine(baseline), 1);
+    }
+
+    [Theory]
+    [InlineData(300, 1)]
+    [InlineData(600, 2)]
+    [InlineData(700, 3)]
+    public async Task IndentedBoldCaptionPrintsTheLinesThatFitItsFixedHeight(int height, int expectedLines)
+    {
+        string[] lines = ["Alpha", "Bravo", "Charlie", "Delta"];
+        var inserted = ReportDocument.Open(ReportDocument.CreateBlank()).InsertControl(new("", 0, "Text", "Caption",
+            new(0, 0, 4400, height), string.Join("\n", lines)));
+        var target = new FormatTarget("", 0) { FormatDialog = true };
+        var formatted = ReportDocument.Open(inserted).SetObjectFormat(new(target, [new("FontName", "Arial"),
+            new("FontSize", "12"), new("FontStyle", "1"), new("TextLeftIndent", "30"), new("CanGrow", "false")]));
+        var print = await PrintedReport.RenderAsync(formatted, JsonSerializer.SerializeToElement(new { rows = new[] { new { } } }));
+        Assert.Empty(print.Warnings);
+        using var pdf = PdfDocument.Open(print.Pdf);
+        var words = Assert.Single(pdf.GetPages()).GetWords().ToArray();
+        Assert.Equal(lines.Take(expectedLines), words.Select(w => w.Text));
+        for (int i = 1; i < words.Length; i++)
+        {
+            Assert.Equal(words[0].Letters[0].Location.X, words[i].Letters[0].Location.X, 1);
+            Assert.InRange(words[i - 1].Letters[0].Location.Y - words[i].Letters[0].Location.Y, 14.0, 14.4);
+        }
+    }
+
     private static (List<TslvRecord> Records, byte[] Bytes) Control(byte[] file, string name)
     {
         var bytes = NativeReportFixture.Payload(file);
@@ -49,14 +101,38 @@ public sealed class PlainCaptionFormattingTests
         foreach (var para in records.Where(r => r.Tag == 192))
             Assert.Equal(["240", "120", "60", "3"], FormatProperties.Block.Read(para, 0, 0)!.Cells.Take(4).Select(c => c.Value));
         var before = Control(typed, "Text1").Records;
+        Assert.Equal(["Font_Size", "", "", ""], before.Where(r => r.Tag == 257)
+            .Select(r => FormatProperties.Block.Read(r, 0, 0)!.Slots[1].Name));
         foreach (var (a, b) in before.Where(r => r.Tag == 257).Zip(records.Where(r => r.Tag == 257)))
         {
             var color = FormatProperties.Block.Read(b, 0, 0)!;
             Assert.Equal("#285A71", color.Cells[0].Value);
-            Assert.Equal("Font_Size", color.Slots[1].Name);
             Assert.Equal(a.Data[color.Prefix..], b.Data[color.Prefix..]);
         }
         Assert.Contains(NativeFormula.Read(bytes, TslvReader.ReadAll(bytes)), f => f?.Text == formula && f.Syntax == "Basic");
+    }
+
+    [Theory]
+    [InlineData("First\nAdded", 0)]
+    [InlineData("Added\nFirst", 1)]
+    [InlineData("Added\nMiddle\nFirst", 2)]
+    public void InsertingParagraphsKeepsTheOriginalRunsFontCondition(string caption, int original)
+    {
+        var file = ReportDocument.Open(ReportDocument.CreateBlank()).InsertControl(
+            new("", 0, "Text", "Caption", new(0, 0, 2400, 900), "First"));
+        var formatted = ReportDocument.Open(file).SetObjectFormat(new(new("", 0),
+            [new("FontColor", "#123456"), new("FontSize", Formula: "Formula = 18", Syntax: "Basic")]));
+        var saved = ReportDocument.Open(formatted).SaveCopy(new Dictionary<string, string> { ["Caption"] = caption });
+        var (records, bytes) = Control(saved, "Caption");
+        var styles = records.Where(r => r.Tag == 257).Select(r => FormatProperties.Block.Read(r, 0, 0)!).ToArray();
+        Assert.Equal(caption.Split('\n').Length, styles.Length);
+        for (int i = 0; i < styles.Length; i++)
+        {
+            Assert.Equal("#123456", styles[i].Cells[0].Value);
+            Assert.Equal(i == original ? "Font_Size" : "", styles[i].Slots[1].Name);
+            Assert.Equal(i == original, styles[i].Slots[1].Ordinal >= 0);
+        }
+        Assert.Contains(NativeFormula.Read(bytes, TslvReader.ReadAll(bytes)), f => f?.Text == "Formula = 18");
     }
 
     [Fact]

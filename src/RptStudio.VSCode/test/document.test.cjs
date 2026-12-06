@@ -315,6 +315,45 @@ test('a keystroke that arrives while the report is written is reported and writt
   assert.equal(heading((await Report.open(uri)).layout).text, 'During the write');
 });
 
+test('undo after the first caption write lets Save finish with the same caption on disk and in the editor', async t => {
+  const {doc,uri} = await fixture(t);
+  const id = heading(doc.layout).id;
+  const original = await fs.readFile(uri.fsPath);
+  const caption = doc.change([{group:'labels',id,value:'Caption at Ctrl+S'}], doc.epoch, 'typing');
+  doc.endGesture('typing');
+  doc.newest = caption;
+  doc.inlineDirty = true;
+
+  // File publication has finished by the time writeReport removes the temporary file.
+  // Hold it there so the undo always lands between publication and the save-version check.
+  const committed = Promise.withResolvers(), resume = Promise.withResolvers();
+  const remove = fs.rm.bind(fs);
+  let firstWrite = true;
+  t.mock.method(fs, 'rm', async (file, options) => {
+    await remove(file, options);
+    if (firstWrite && path.dirname(file) === path.dirname(uri.fsPath) && path.basename(file).startsWith('.rptstudio-')) {
+      firstWrite = false;
+      committed.resolve();
+      await resume.promise;
+    }
+  });
+  const token = {isCancellationRequested:false, onCancellationRequested:() => ({dispose() {}})};
+  const saving = doc.saveLatest(uri, true, token, () => doc.endGesture(doc.gesture?.id));
+  await committed.promise;
+  try {
+    assert.equal(heading((await Report.open(uri)).layout).text, 'Caption at Ctrl+S');
+    doc.newest = undefined;
+    assert.equal(caption.undo(), true);
+    // A programmatic clean request here would cancel the save in VS Code.
+    token.isCancellationRequested = doc.canClearCaption;
+  } finally { resume.resolve(); }
+  await saving;
+  assert.equal(token.isCancellationRequested, false);
+  assert.equal(doc.edits.labels[id], undefined);
+  assert.equal(doc.inlineDirty, false);
+  assert.deepEqual(await fs.readFile(uri.fsPath), original);
+});
+
 test('revert and structural edits end an open Edit Text Object session', async t => {
   const {doc} = await fixture(t);
   const item = heading(doc.layout);

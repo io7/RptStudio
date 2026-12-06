@@ -287,8 +287,9 @@ function editTextObject(obj, opener) {
     hint.hidden = true;
     document.body.append(hint);
   }
-  hint.textContent = "Enter adds a line. Ctrl+Enter applies the text. Escape cancels.";
-  const editor = element("textarea", undefined, "inline-text-editor");
+  hint.textContent = obj.canEditParagraphs ? "Enter adds a line. Ctrl+Enter applies the text. Escape cancels."
+    : "Enter applies the text. Escape cancels.";
+  const editor = element(obj.canEditParagraphs ? "textarea" : "input", undefined, "inline-text-editor");
   editor.id = "inline-text-editor";
   editor.maxLength = 2048;
   editor.spellcheck = false;
@@ -319,7 +320,7 @@ function editTextObject(obj, opener) {
     } else if (event.key === "Escape") {
       event.preventDefault(); event.stopPropagation();
       endTextEdit("cancel", true);
-    } else if (event.key === "Enter" && command && !event.altKey && !event.shiftKey) {
+    } else if (event.key === "Enter" && (command || !obj.canEditParagraphs) && !event.altKey && !event.shiftKey) {
       event.preventDefault(); event.stopPropagation();
       endTextEdit("commit", true);
     } else if ((!command && !event.altKey && !/^F\d+$/.test(event.key)) || (event.shiftKey && event.key === "F10")) {
@@ -1322,7 +1323,7 @@ function select(obj, scrollTo = false) {
   if (layout.legacyArchive) return;
   if (obj.editable) {
     const isTitle = obj.kind === "Chart" || obj.kind === "Map";
-    const label = element("label", isTitle ? obj.kind + " title" : "Label text"), input = element(isTextObject(obj) ? "textarea" : "input");
+    const label = element("label", isTitle ? obj.kind + " title" : "Label text"), input = element(obj.canEditParagraphs ? "textarea" : "input");
     label.htmlFor = input.id = "label-text";
     if (input.tagName === "TEXTAREA") input.rows = 2; else input.type = "text";
     input.maxLength = 2048; input.value = currentText(obj);

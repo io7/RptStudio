@@ -33,7 +33,10 @@ function activate(context) {
   // A live caption makes the working copy dirty immediately. Register its undo step when it
   // ends, so Escape or typing back to the original cannot leave an empty step in the history.
   function clearUnchangedCaption(doc) {
-    if (!doc.inlineDirty || doc.gesture || doc.newest !== doc.savedNewest || doc.fromBackup || doc.cleanRequest) return;
+    if (!doc.canClearCaption || doc.cleanRequest) return;
+    // workspace.save addresses a resource. Leave another editor's unsaved copy of it alone.
+    if (vscode.window.tabGroups.all.some(group => group.tabs.some(tab =>
+      tab.isDirty && tab.input?.uri?.toString() === doc.uri.toString() && tab.input.viewType !== viewType))) return;
     const request = {version:doc.editVersion, epoch:doc.epoch};
     doc.cleanRequest = request;
     // The API clears the dirty flag through the save provider for this specific report.
@@ -62,19 +65,6 @@ function activate(context) {
       record(doc, 'Edit text object', change,
         async () => { if (change.undo()) await show(doc); }, async () => { if (change.redo()) await show(doc); });
     }
-  }
-  // The webview sends every edit when it is made, so the document always holds the typed text.
-  // VS Code takes the document as saved when this returns, so an edit that arrived during the
-  // write (a keystroke in Edit Text Object) is written too before it returns.
-  async function saveLatest(doc, target, sameFile, token) {
-    for (let attempt = 0; attempt < 3; attempt++) {
-      finishCaption(doc, doc.gesture?.id, false);
-      if (!await doc.save(target, sameFile, token)) {
-        if (sameFile) { doc.savedNewest = doc.newest; doc.inlineDirty = false; doc.fromBackup = false; }
-        return;
-      }
-    }
-    throw new Error('The report changed while it was being saved. Save again to write the latest text.');
   }
   const provider = {
     onDidChangeCustomDocument: events.event,
@@ -221,17 +211,19 @@ function activate(context) {
     // Save, Save All from another tab, a backup and Close read the document. They never wait
     // for a (possibly hidden) webview, because it has already sent each edit.
     async saveCustomDocument(doc, token) {
-      if (doc.cleanRequest) {
-        if (doc.cleanRequest.version !== doc.editVersion || doc.cleanRequest.epoch !== doc.epoch ||
-            doc.gesture || doc.newest !== doc.savedNewest) throw new vscode.CancellationError();
+      const request = doc.cleanRequest;
+      if (request && !request.handled) {
+        request.handled = true;
+        if (!doc.canClearCaption || request.version !== doc.editVersion || request.epoch !== doc.epoch)
+          throw new vscode.CancellationError();
         doc.inlineDirty = false;
         return;
       }
-      await saveLatest(doc, doc.uri, true, token);
+      await doc.saveLatest(doc.uri, true, token, () => finishCaption(doc, doc.gesture?.id, false));
     },
     async saveCustomDocumentAs(doc, target, token) {
       if (target.scheme !== 'file') throw new Error('Choose a local file on the extension host.');
-      await saveLatest(doc, target, target.toString() === doc.uri.toString(), token);
+      await doc.saveLatest(target, target.toString() === doc.uri.toString(), token, () => finishCaption(doc, doc.gesture?.id, false));
     },
     async revertCustomDocument(doc, token) {
       await doc.revert(token);

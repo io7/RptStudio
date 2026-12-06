@@ -28,6 +28,7 @@ public sealed class PlainCaptionTests
         var document = ReportDocument.Open(created);
         var caption = Named(document, "Caption");
         Assert.True(caption.Editable);
+        Assert.True(caption.CanEditParagraphs);
         Assert.Equal(text, caption.Text);
         Assert.Equal(created, document.SaveCopy(new Dictionary<string, string> { ["Caption"] = text.Replace("\n", "\r\n") }));
         var frames = CaptionFrames(created);
@@ -90,6 +91,27 @@ public sealed class PlainCaptionTests
         var updated = ReportDocument.Open(withOther).SaveCopy(new Dictionary<string, string> { ["Other"] = "After\nedit" });
         Assert.Equal(CaptionFrames(original).Select(r => (r.Tag, Convert.ToHexString(r.Data))),
             CaptionFrames(updated).Select(r => (r.Tag, Convert.ToHexString(r.Data))));
+    }
+
+    [Fact]
+    public void AnUnrecognizedParagraphCountKeepsTheExistingSingleLineEditor()
+    {
+        var source = NativeReportFixture.ReplaceContents(Insert("First"), "", encoded =>
+        {
+            var payload = ContentsCodec.Decode(encoded);
+            var text = TslvReader.ReadAll(payload).Single(r => r.Tag == 165);
+            int countOffset = 8 + text.ParseChildren()[0].Data.Length + 8;
+            Assert.Equal(1, text.ReadInt16BE(countOffset));
+            payload[text.StreamOffset + 8 + countOffset + 1] ^= 3; // declared count 1 becomes 2
+            return ContentsCodec.Encode(payload, encoded);
+        });
+        var doc = ReportDocument.Open(source);
+        var caption = Named(doc, "Caption");
+        Assert.True(caption.Editable);
+        Assert.False(caption.CanEditParagraphs);
+        var edited = doc.SaveDesign(new() { Labels = { [caption.Id] = "Second" } });
+        Assert.Equal("Second", Named(ReportDocument.Open(edited), "Caption").Text);
+        Assert.Throws<ArgumentException>(() => doc.SaveDesign(new() { Labels = { [caption.Id] = "Two\nlines" } }));
     }
 
     [Fact]

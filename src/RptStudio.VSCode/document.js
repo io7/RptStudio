@@ -64,6 +64,7 @@ class Report {
   constructor(uri, sourcePath, bytes, layout, expected) {
     this.uri = uri; this.sourcePath = sourcePath; this.expected = expected; this.epoch = 0; this.editVersion = 0; this.queue = Promise.resolve();
     this.pendingHistory = 0;
+    this.savesInProgress = 0;
     this.reset(bytes, layout);
   }
   static async open(uri, backup, token) {
@@ -270,6 +271,29 @@ class Report {
     const saved = await this.writeEdits(edits, token);
     await run('inspect', saved, undefined, token);
     return saved;
+  }
+  get canClearCaption() {
+    return !!this.inlineDirty && !this.gesture && this.newest === this.savedNewest && !this.fromBackup && !this.savesInProgress;
+  }
+  async saveLatest(target, sameFile, token, finishGesture) {
+    // VS Code cancels an earlier save when another starts for the same document. Undo must
+    // let this write and any retry finish before it can request a clean working copy.
+    this.savesInProgress++;
+    try {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        finishGesture();
+        if (!await this.save(target, sameFile, token)) {
+          if (sameFile) { this.savedNewest = this.newest; this.inlineDirty = false; this.fromBackup = false; }
+          return;
+        }
+      }
+      throw new Error('The report changed while it was being saved. Save again to write the latest text.');
+    } catch (error) {
+      // A cancelled or failed retry may already have changed the file. The next explicit
+      // save or revert establishes a known saved history position again.
+      if (sameFile) this.savedNewest = Symbol('unconfirmed save');
+      throw error;
+    } finally { this.savesInProgress--; }
   }
   // Resolves true when an edit arrived while the report was written. The file then lacks it,
   // so the caller writes again before the workbench marks the document saved.

@@ -422,6 +422,22 @@ public class ObjectFormatEditorTests
     }
 
     [Fact]
+    public void LinkedFieldHeadingHasTheTextFormatDialogAndKeepsItsFieldInProperties()
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "ProductCatalog.rpt")));
+        var heading = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Text7");
+        Assert.Equal("Field heading", heading.Kind);
+        Assert.Equal("Format Object", heading.FormatCommand);
+        var target = Target(doc, "Text7");
+        var dialog = doc.InspectFormat(target with { FormatDialog = true }).Properties;
+        Assert.Equal(["Common", "Border", "Font", "Paragraph", "Hyperlink"], dialog.Select(p => p.Tab).Distinct());
+        var fonts = dialog.Where(p => p.Tab == "Font").ToArray();
+        Assert.Equal(6, fonts.Length);
+        Assert.All(fonts, p => { Assert.NotNull(p.Value); Assert.Null(p.ResultType); });
+        Assert.Contains(doc.InspectFormat(target).Properties, p => p.Value == "name2");
+    }
+
+    [Fact]
     public void TextObjectFormatKeepsLiteralFontsAndPreservesRulesFromOlderFiles()
     {
         var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "ReportCustomer.rpt")));

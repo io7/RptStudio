@@ -371,6 +371,7 @@ internal sealed class TemplateObject
     [DataMember] public string Kind { get; set; } = "";
     [DataMember] public string Text { get; set; } = "";
     [DataMember] public bool Editable { get; set; }
+    [DataMember] public bool CanEditParagraphs { get; set; }
     [DataMember] public TemplateBounds Bounds { get; set; } = new();
     [DataMember] public string? FontName { get; set; }
     [DataMember] public double? FontSize { get; set; }

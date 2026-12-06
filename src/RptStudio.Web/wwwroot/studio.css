@@ -106,7 +106,8 @@ select { border: 1px solid #bbc6d6; background: white; color: var(--ink); border
 }
 @media (max-width: 600px) {
   .workspace { display: flex; flex-direction: column; }
-  .canvas-scroll { max-height: 46dvh; }
+  /* Keep Fit Width steady when the scaled sheet is close to the vertical scroll limit. */
+  .canvas-scroll { max-height: 46dvh; scrollbar-gutter: stable; }
   .inspector { border-left: 0; border-top: 1px solid var(--border); padding: 16px; }
   .inspector h2 { margin-bottom: 6px; }
 }
