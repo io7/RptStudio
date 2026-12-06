@@ -322,7 +322,8 @@ internal static class FormulaEngine
                     }
                     catch (ArgumentException ex) { diagnostics.Add(label + " " + rule.Label + ": " + ex.Message); }
                 }
-                if ((decimalPlaces.HasValue || roundingPlaces.HasValue || hasNumberRule && o.NumberDisplay?.Currency is { HasFormulas: true }) &&
+                if ((decimalPlaces.HasValue || roundingPlaces.HasValue ||
+                    hasNumberRule && o.NumberDisplay is { } nd && (nd.Currency is { HasFormulas: true } || nd.DefaultRoundPlaces < nd.DefaultDecimals)) &&
                     o.NumberDisplay != null && fieldAnswer?.Value is { ValueKind: JsonValueKind.Number } raw && raw.TryGetDecimal(out var amount))
                     numberText = o.NumberDisplay.Format(amount, decimalPlaces, roundingPlaces, o.NumberDisplay.ResolvePattern(o.NumberPattern, currencySymbolType, currencySymbol), o.NumberLanguage);
                 return new PreviewObject(Hidden($"h{i}/{j}", o.Name, o.Suppressed), displayString ?? numberText ?? text, color, bg, bold, italic, styles.Count > 0 ? styles : null);

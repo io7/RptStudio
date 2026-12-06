@@ -427,4 +427,59 @@ public sealed class ConditionalRoundingTests
             .Select(match => match.Groups[1].Value.Trim()).ToArray();
         Assert.Equal(["kr 124.35", "kr -243.32"], currencyCells);
     }
+
+    [Fact]
+    public async Task UnsupportedRoundingFormulaWarnsAndPreservesOtherVariables()
+    {
+        var bytes = ChangeScript(Sample, "BasicHello", "Crystal", "String",
+            "WhilePrintingRecords; Shared NumberVar n; n := n + 1; \"Var\" & ToText(n, 0)");
+        var doc = ReportDocument.Open(bytes);
+        var target = Target(doc, "DetCreditLimit");
+        byte[] combined = doc.SetObjectFormat(new(target, [
+            new("SystemDefaults", "false"),
+            new("Rounding", Value: "9", Formula: "If Sum({customer.credit_limit}) > 0 Then -1 Else 0", Syntax: "Crystal")
+        ]));
+
+        using var input = JsonDocument.Parse("""
+            [{"customer.name":"Aster","customer.tier":"A","customer.credit_limit":124.3489,"customer.account_code":"D1"},
+             {"customer.name":"Birch","customer.tier":"B","customer.credit_limit":-243.3218,"customer.account_code":"D2"}]
+            """);
+        var printed = await PrintedReport.RenderAsync(combined, input.RootElement);
+        Assert.Contains(printed.Warnings, w => w.Contains("Rounding", StringComparison.Ordinal));
+        string text = PrintedReport.ReadPage(printed.Pdf, 1).Text;
+        Assert.Equal(["Var1", "Var2"], Regex.Matches(text, @"Var\d+").Select(m => m.Value));
+    }
+
+    [Fact]
+    public async Task RoundingFinerThanDecimalsRoundsOnceAndStoredCoarseRoundingSurvivesDefaultAttribute()
+    {
+        var doc = ReportDocument.Open(Sample);
+        var target = Target(doc, "DetCreditLimit");
+        // Stored rounding = 12 (-1, tens) is coarser than stored decimals = 2; row 1 returns DefaultAttribute
+        // (must still apply stored tens rounding), row 2 returns 3 (finer than 2 decimals: -246.8549 must round
+        // once at 2 decimals -> -246.85, NOT twice 3->2 -> -246.86).
+        byte[] edited = doc.SetObjectFormat(new(target, [
+            new("SystemDefaults", "false"),
+            new("DecimalPlaces", Value: "2"),
+            new("Rounding", Value: "12", Formula: "If {customer.tier} = \"A\" Then DefaultAttribute Else 3", Syntax: "Crystal")
+        ]));
+        using var input = JsonDocument.Parse("""
+            [{"customer.name":"Aster","customer.tier":"A","customer.credit_limit":124.3489,"customer.account_code":"D1"},
+             {"customer.name":"Birch","customer.tier":"B","customer.credit_limit":-246.8549,"customer.account_code":"D2"}]
+            """);
+        var updated = ReportDocument.Open(edited);
+        var (band, index) = updated.Layout.Sections.SelectMany((s, b) => s.Objects.Select((o, i) => (o, b, i)))
+            .Where(x => x.o.Name == "DetCreditLimit").Select(x => (x.b, x.i)).Single();
+        var previewed = input.RootElement.EnumerateArray().Select(r =>
+        {
+            var preview = updated.PreviewRow("", r.GetRawText());
+            Assert.Empty(preview.Diagnostics);
+            return Assert.IsType<string>(preview.Sections[band].Objects[index].Text);
+        }).ToArray();
+        Assert.Equal(["120.00", "-246.85"], previewed);
+
+        var printed = await PrintedReport.RenderAsync(edited, input.RootElement);
+        Assert.Empty(printed.Warnings);
+        Assert.Equal(["120.00", "-246.85"], ConditionalDecimalsTests.PrintedCreditLimitLines(printed.Pdf));
+    }
 }

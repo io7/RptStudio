@@ -68,8 +68,9 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
     internal void FinishNumber()
     {
         if (numberField == null || numberAmount is not decimal number) return;
-        if (!decimalDigits.HasValue && !roundingPlaces.HasValue && !hasCurrencySymbol && !hasCurrencySymbolType) return;
         var display = numberField.NumberDisplay!;
+        if (!decimalDigits.HasValue && !roundingPlaces.HasValue && !hasCurrencySymbol && !hasCurrencySymbolType &&
+            display.DefaultRoundPlaces >= display.DefaultDecimals) return;
         string? pattern = display.ResolvePattern(numberField.NumberPattern, currencySymbolType, currencySymbol);
         numberText = display.Format(number, decimalDigits, roundingPlaces, pattern, numberField.NumberLanguage);
     }

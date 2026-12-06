@@ -370,7 +370,8 @@ internal sealed class PrintVariables
                     string owner = rule.TextElement is { } element ? FormattableString.Invariant($"{site.Name}[{element.Element.Index}]") : site.Name;
                     string name = rule.Property == PrintTextElements.PrintedValue ? rule.TextElement!.PrintedName! : owner + "." + rule.Property;
                     var candidate = Calling(new(scope, name, rule.Source, rule.Check, site, rule), called);
-                    if (candidate.CallError == null && rule.Property is "CurrencySymbol" or "CurrencySymbolType")
+                    if (candidate.CallError == null && (rule.Property is "CurrencySymbol" or "CurrencySymbolType" or "DecimalPlaces" or "Rounding" ||
+                        rule.Property == "DisplayString" && rule.NumberField != null))
                     {
                         string? unsupported = candidate.Check.Error
                             ?? (candidate.Check.References.Any(r => r.Summary != null) || candidate.Check.Identifiers.Contains("whilereadingrecords")
