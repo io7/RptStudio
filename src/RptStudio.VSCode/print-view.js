@@ -101,7 +101,18 @@ function createPrintPreview(request, closeSnapshot) {
           item('.print-tables').hidden = !result.tableGuide;
         }
       } catch (error) {
-        if (dialog.open && current === generation) { message.textContent = error.message; if (!page) position.textContent = ''; }
+        if (dialog.open && current === generation) {
+          message.textContent = error.message;
+          if (!page) {
+            position.textContent = '';
+            const dataPanel = item('.print-data');
+            if (error.message.startsWith('Missing parameter values.') && !dataPanel.open) {
+              dataPanel.open = true;
+              if (input.value.trim() === '[]') input.value = JSON.stringify({rows: [], parameters: {}}, null, 2);
+              input.focus();
+            }
+          }
+        }
       } finally {
         if (current === generation) {
           input.readOnly = false; button('cancel').hidden = true; state(false);

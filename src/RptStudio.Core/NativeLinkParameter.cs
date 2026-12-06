@@ -4,6 +4,14 @@ namespace RptStudio.Core;
 
 internal sealed record NativeLinkParameter(int Id, string Name, byte? ScalarType)
 {
+    internal NativeParameterPrompt? Prompt { get; init; }
+
+    internal static IReadOnlyDictionary<string, NativeParameterPrompt> Prompts(ReportDefinitionPart part, IReadOnlySet<int>? uniqueIds) =>
+        part.Records.Where(r => r.Tag == 122).Select(Read).OfType<NativeLinkParameter>()
+            .GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
+            .Where(g => g.Count() == 1).Select(g => g.Single().Prompt).OfType<NativeParameterPrompt>()
+            .ToDictionary(p => p.Name, p => p with { CanReadSaved = uniqueIds?.Contains(p.Id) != false }, StringComparer.OrdinalIgnoreCase);
+
     internal static HashSet<int> UniqueIds(ReportDefinitionPart root)
     {
         var ids = new HashSet<int>();
@@ -22,9 +30,19 @@ internal sealed record NativeLinkParameter(int Id, string Name, byte? ScalarType
     internal static NativeLinkParameter? Read(TslvRecord record)
     {
         if (Header(record) is not { } header) return null;
-        byte? type = record.Schema is 0x0700 or 0x0701 && !header.Name.StartsWith("Pm-", StringComparison.OrdinalIgnoreCase)
-            && IsSingleValue(record, header.AfterId, header.Type) ? header.Type : null;
-        return new(header.Id, header.Name, type);
+        int at = record.Schema is 0x0700 or 0x0701 ? AcceptanceFlags(record, header.AfterId, header.Type) : -1;
+        bool linkable = at >= 0 && record.ReadInt16BE(at) == 0 && record.ReadInt16BE(at + 2) <= 1 &&
+            record.ReadInt16BE(at + 4) == 0 && !header.Name.StartsWith("Pm-", StringComparison.OrdinalIgnoreCase);
+        NativeParameterPrompt? prompt = null;
+        if (at >= 0 && record.Data.Length - at >= 14 && record.ReadInt16BE(at + 4) <= 1 &&
+            record.ReadInt16BE(at + 6) <= 1 && record.ReadInt16BE(at + 8) <= 1)
+        {
+            bool discrete = record.ReadInt16BE(at + 6) == 1, range = record.ReadInt16BE(at + 8) == 1;
+            if (discrete || range)
+                prompt = new(header.Id, header.Name, header.Type, record.ReadInt16BE(at + 4) == 1, discrete, range,
+                    record.ReadInt16BE(record.Data.Length - 2) == 1);
+        }
+        return new(header.Id, header.Name, linkable ? header.Type : null) { Prompt = prompt };
     }
 
     private static (int Id, string Name, byte Type, int AfterId)? Header(TslvRecord record)
@@ -37,35 +55,34 @@ internal sealed record NativeLinkParameter(int Id, string Name, byte? ScalarType
         return (record.ReadInt16BE(index), name.TrimStart('?'), type, index + 2);
     }
 
-    private static bool IsSingleValue(TslvRecord record, int at, byte type)
+    private static int AcceptanceFlags(TslvRecord record, int at, byte type)
     {
-        if (type is not (6 or 7 or 8 or 9 or 10 or 11 or 15) || !SkipString(record, ref at)) return false;
+        if (type is not (6 or 7 or 8 or 9 or 10 or 11 or 15) || !SkipString(record, ref at)) return -1;
         at += 2;
-        if (!SkipString(record, ref at) || record.Data.Length - at < 4) return false;
+        if (!SkipString(record, ref at) || record.Data.Length - at < 4) return -1;
         at += 3; // Source field handle.
-        if (record.ReadOrdinal(ref at) != type || record.Data.Length - at < 2) return false;
+        if (record.ReadOrdinal(ref at) != type || record.Data.Length - at < 2) return -1;
         int values = record.ReadInt16BE(at);
         at += 2;
         int countWidth = record.Schema == 0x0700 ? 2 : 4;
         for (int i = 0; i < values; i++)
         {
-            if (record.Data.Length - at < countWidth) return false;
+            if (record.Data.Length - at < countWidth) return -1;
             int length = countWidth == 2 ? record.ReadInt16BE(at) : record.ReadInt32BE(at);
             at += countWidth;
-            if (length < 0) return false;
+            if (length < 0) return -1;
             if (length == 0) continue;
             if (type == 11)
             {
-                if (!SkipString(record, ref at)) return false;
+                if (!SkipString(record, ref at)) return -1;
             }
             else at += type switch { 8 => 2, 9 or 10 => 4, _ => 8 };
         }
         at += 18; // Numeric bound flag and two doubles.
-        if (!SkipString(record, ref at) || record.Data.Length - at < 33) return false;
+        if (!SkipString(record, ref at) || record.Data.Length - at < 33) return -1;
         at += 32; // Native date/time bounds precede the parameter kind and acceptance flags.
         int kind = record.ReadOrdinal(ref at);
-        return kind is 0 or 2 && record.Data.Length - at >= 6 && record.ReadInt16BE(at) == 0 &&
-            record.ReadInt16BE(at + 2) <= 1 && record.ReadInt16BE(at + 4) == 0;
+        return kind is 0 or 2 && record.Data.Length - at >= 6 ? at : -1;
     }
 
     private static bool SkipString(TslvRecord record, ref int at)

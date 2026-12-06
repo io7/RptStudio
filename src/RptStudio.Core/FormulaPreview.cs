@@ -158,21 +158,43 @@ internal static class FormulaEngine
         catch (WasmtimeException ex) { throw new InvalidDataException("The formula preview exceeded its execution limits.", ex); }
     }
 
-    internal static FormulaPreview Preview(ReportLayout layout, string json)
+    internal static FormulaPreview Preview(ReportLayout layout, string json, IReadOnlyDictionary<string, JsonElement>? saved = null)
     {
         if (Encoding.UTF8.GetByteCount(json) > 256 * 1024) throw new ArgumentException("Use a preview row of 256 KiB or less.");
         using var data = JsonDocument.Parse(json);
         if (data.RootElement.ValueKind != JsonValueKind.Object) throw new ArgumentException("Use one JSON object for the preview row.");
         var row = data.RootElement;
+        JsonElement supplied = default;
         PrintClock clock;
         if (row.TryGetProperty("row", out var wrapped) && wrapped.ValueKind == JsonValueKind.Object &&
-            (row.TryGetProperty("reportDate", out _) || row.TryGetProperty("reportTime", out _)) &&
-            row.EnumerateObject().All(p => p.Name is "row" or "reportDate" or "reportTime"))
+            (row.TryGetProperty("parameters", out _) || row.TryGetProperty("reportDate", out _) || row.TryGetProperty("reportTime", out _)) &&
+            row.EnumerateObject().All(p => p.Name is "row" or "reportDate" or "reportTime" or "parameters"))
         {
             clock = PrintClock.Read(row, layout.FixedPrintClock);
+            row.TryGetProperty("parameters", out supplied);
             row = wrapped;
         }
         else clock = PrintClock.Read(stored: layout.FixedPrintClock);
+        if (saved?.Count > 0 || supplied.ValueKind != JsonValueKind.Undefined)
+        {
+            var fields = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+            foreach (var field in row.EnumerateObject())
+                if (!fields.TryAdd(field.Name, field.Value)) throw new ArgumentException($"Duplicate input field '{field.Name}'.");
+            if (supplied.ValueKind != JsonValueKind.Undefined)
+            {
+                if (supplied.ValueKind != JsonValueKind.Object) throw new ArgumentException("Supply preview parameters as a JSON object.");
+                foreach (var parameter in supplied.EnumerateObject())
+                {
+                    if (!layout.Parameters.Any(p => p.Name.Equals(parameter.Name, StringComparison.OrdinalIgnoreCase)))
+                        throw new ArgumentException($"Unknown preview parameter '{parameter.Name}'.");
+                    layout.Inputs?.Prompts.GetValueOrDefault(parameter.Name)?.CheckSingleShape(parameter.Value);
+                    if (!fields.TryAdd("?" + parameter.Name, parameter.Value)) throw new ArgumentException($"Duplicate preview parameter '{parameter.Name}'.");
+                }
+            }
+            if (saved != null)
+                foreach (var item in saved) fields.TryAdd(item.Key, item.Value);
+            row = JsonSerializer.SerializeToElement(fields);
+        }
         var rules = new List<Rule>();
         var diagnostics = new List<string>();
         var byText = layout.Formulas.Values.ToLookup(f => f.Text);
@@ -209,7 +231,10 @@ internal static class FormulaEngine
                     rules.Add(new($"v{i}/{j}", caption));
             }
         }
-        var results = rules.Count == 0 ? [] : EvaluateRows([layout.Inputs?.Bind(row) ?? row], layout.Formulas, rules, clock, false,
+        NativeParameterPrompt.RequireAnswers(layout, row.EnumerateObject().Select(p => p.Name), rules.Select(r => r.Formula));
+        var bound = layout.Inputs?.Bind(row) ?? row;
+        var selections = bound.EnumerateObject().Where(f => f.Name.StartsWith('?')).ToDictionary(f => f.Name, f => f.Value, StringComparer.OrdinalIgnoreCase);
+        var results = rules.Count == 0 ? [] : EvaluateRows([bound], layout.Formulas, rules, clock, false,
             layout.Parameters.Select(p => p.Name).ToArray(), layout.Functions, selections: layout.Selections, inputs: layout.Inputs)[0];
         bool Hidden(string id, string name, bool fallback)
         {
@@ -230,7 +255,9 @@ internal static class FormulaEngine
             s.Objects.Select((o, j) =>
             {
                 string? text = null;
-                if (results.TryGetValue($"v{i}/{j}", out var answer))
+                if (o.PlacedParameter is { } placed && selections.TryGetValue("?" + placed.Prompt.Name, out var selected))
+                    text = placed.Text(selected);
+                else if (results.TryGetValue($"v{i}/{j}", out var answer))
                 {
                     if (answer.Error == null) text = answer.Value.ToString();
                     else diagnostics.Add((o.Name.Length == 0 ? o.Text : o.Name) + ": " + answer.Error);

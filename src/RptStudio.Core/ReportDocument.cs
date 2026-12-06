@@ -72,7 +72,9 @@ public sealed partial class ReportDocument
     public FormulaPreview PreviewRow(string scope, string data)
     {
         if (Layout.LegacyArchive != null) throw new ArgumentException("Row preview needs a decoded section layout.");
-        return FormulaEngine.Preview(PlacedReportClocks.Project(FindLayout(scope)), data);
+        var layout = PlacedReportClocks.Project(FindLayout(scope));
+        var saved = layout.Inputs?.Prompts is { Count: > 0 } prompts ? NativeParameterSelection.ReadForRow(original, prompts) : null;
+        return FormulaEngine.Preview(layout, data, saved);
     }
 
     private ReportLayout FindLayout(string scope)
