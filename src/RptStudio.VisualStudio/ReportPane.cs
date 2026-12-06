@@ -38,7 +38,7 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
     {
         this.site = site;
         Content = surface = new TemplateView(QueryEdit, NotifyDirty, PreviewGridAsync, PreviewRowAsync, CheckSuppressAsync, CheckFormatAsync,
-            InsertControl, InsertGroup, InsertGroupSummary, DeleteControl, SetDrawingDestination, SetSubreportLinks, SetPictureBinding, s => EngineClient.CheckScriptAsync(Working, s), SetScript, InspectFormatAsync, CheckObjectFormatAsync, SetObjectFormat, PrintAsync, () => moniker);
+            InsertControl, InsertGroup, InsertGroupSummary, DeleteControl, SetDrawingDestination, SetSubreportLinks, SetPictureBinding, s => EngineClient.CheckScriptAsync(Working, s), SetScript, InspectFormatAsync, CheckObjectFormatAsync, SetObjectFormat, SetPrintDateAndTime, PrintAsync, () => moniker);
         surface.HistoryStepped += SettleHistoryStep;
     }
 
@@ -310,6 +310,14 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
         ThreadHelper.ThrowIfNotOnUIThread();
         return ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, format:format), format.Target.Section.HasValue ? surface.Selection.Control : null,
             selectGroup:format.Target.Group, formatIndex:format.Target.Index >= 0 ? format.Target.Index : null, focusOutline:focusOutline);
+    }
+
+    private bool SetPrintDateAndTime(TemplatePrintDateAndTime setting)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        int? placement = surface.FormatTargetForSelection() is { Index: >= 0 } target ? target.Index : null;
+        return ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, printDateAndTime: setting),
+            surface.Selection.Control, selectGroup: surface.Selection.Group, formatIndex: placement, focusOutline: false);
     }
 
     private bool SetScript(TemplateScript script)

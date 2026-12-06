@@ -40,12 +40,18 @@ internal sealed class NativeSubreportDirectory(TslvRecord root, int bodyAt, int 
         return Convert.ToHexString(hash.GetHashAndReset());
     }
 
-    internal byte[] SetModification(byte[] payload, SavedReportClock value)
+    internal byte[] SetModification(byte[] payload, SavedReportClock value) => SetClock(payload, ClockOffset, value);
+
+    internal byte[] SetPrintClock(byte[] payload, SavedReportClock? value) =>
+        SetClock(payload, ClockOffset - 24, value ?? new(-1, -1), value == null ? (short)0 : (short)1);
+
+    private static byte[] SetClock(byte[] payload, int offset, SavedReportClock value, short? printMode = null)
     {
         byte[] updated = (byte[])payload.Clone();
-        var bytes = updated.AsSpan(ClockOffset, 8);
+        var bytes = updated.AsSpan(offset, printMode.HasValue ? 10 : 8);
         BinaryPrimitives.WriteInt32BigEndian(bytes, value.Day);
         BinaryPrimitives.WriteInt32BigEndian(bytes[4..], value.Seconds);
+        if (printMode is short mode) BinaryPrimitives.WriteInt16BigEndian(bytes[8..], mode);
         for (int i = 0; i < bytes.Length; i++) bytes[i] ^= 100;
         return updated;
     }

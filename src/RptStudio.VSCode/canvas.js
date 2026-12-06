@@ -88,7 +88,7 @@ function createGroupForm(toolbar, scroll, openForm, submit) {
   };
 }
 
-function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, deleteControl, properties, editText, editFormula, editSubreport, subreportLinks, formatCaption, navigateMenu}) {
+function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, deleteControl, properties, editText, editFormula, editSubreport, subreportLinks, formatCaption, navigateMenu, reportMenu}) {
   const tools = document.createElement('div');
   tools.className = 'report-tools';
   tools.setAttribute('role', 'group');
@@ -140,6 +140,7 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
   deleteButton.textContent = 'Delete';
   deleteButton.setAttribute('role', 'menuitem');
   menu.append(formulaButton, textButton, subreportButton, propertyButton, expertButton, linksButton, deleteButton);
+  const refreshReportMenu = reportMenu(menu, () => context?.node, hideMenu);
   menu.onkeydown = navigateMenu;
   document.body.append(menu);
   const buttons = new Map();
@@ -194,6 +195,7 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
     formulaButton.hidden = previewMode || obj?.formulaOrdinal == null;
     textButton.hidden = previewMode || !obj?.editable || !['Text','Field heading'].includes(obj.kind);
     deleteButton.hidden = previewMode || !obj?.canDelete || !deleteControl;
+    refreshReportMenu();
     menu.hidden = false;
     const bounds = node.getBoundingClientRect();
     const x = event.clientX || bounds.left, y = event.clientY || bounds.bottom;
