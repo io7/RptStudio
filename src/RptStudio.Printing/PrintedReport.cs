@@ -66,9 +66,13 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         string guide = PrintData.Describe(parsed.Report);
         var printClock = parentClock ?? PrintClock.Read(data, layout.FixedPrintClock);
         if (PlacedFieldBindings.HasSharedColumns(parsed.Report)) PlacedFieldBindings.Apply(parsed.Report, layout);
-        var stored = SavedParameterRanges.Read(template, parsed.Report);
-        var ranges = PrintParameters.Apply(parsed.Report, overrides, stored, data, rangeEdits, scripts.GetValueOrDefault(parsed.Report), layout.Functions);
-        var rangeNames = stored.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var prompts = layout.Inputs?.Prompts;
+        var stored = SavedParameterRanges.Read(template, parsed.Report, prompts, overrides.Parameters);
+        var ranges = PrintParameters.Apply(parsed.Report, overrides, stored, data, rangeEdits, scripts.GetValueOrDefault(parsed.Report), layout.Functions, prompts);
+        NativeParameterPrompt.RequireAnswers(layout, overrides.Parameters.Keys.Select(n => "?" + n), PrintParameters.Uses(parsed.Report, layout));
+        // The RDL engine coerces parameters as scalars. The Crystal evaluator consumes the
+        // native range and array values when it calculates record and print-time formulas.
+        var rangeNames = stored.Keys.Concat(prompts?.Values.Where(p => p.Multiple).Select(p => p.Name) ?? []).ToHashSet(StringComparer.OrdinalIgnoreCase);
         Dictionary<ReportLayout, ReadTimeFormulas>? reading = null;
         if (hasReadTime) (layout, reading) = await ReadTimeFormulas.PrepareAsync(parsed.Report, layout, overrides, originals!, printClock, rangeNames, linkedRecords);
         var civilText = new Dictionary<Majorsilence.Crystal.Model.Objects.FieldObject, string>();

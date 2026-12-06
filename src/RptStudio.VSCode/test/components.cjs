@@ -22,6 +22,7 @@ const {testInvoiceAging} = require('./invoice-aging.cjs');
 const {testSqlitePreview, testDatabasePictures} = require('./sqlite-preview.cjs');
 const {testSavedRows} = require('./saved-rows.cjs');
 const {testStringRange} = require('./string-range.cjs');
+const {testMultiValueParameters} = require('./multi-value-parameters.cjs');
 const {testLegacyFields} = require('./legacy-fields.cjs');
 const {testOlapGrid} = require('./olap-grid.cjs');
 const {testSummaryFunctions} = require('./summary-functions.cjs');
@@ -35,7 +36,7 @@ const {testConditionalFormats} = require('./conditional-formats.cjs');
 const {testTextElements} = require('./text-elements.cjs');
 const {testDeleteControls} = require('./delete-controls.cjs');
 
-const fixtures = ['StringRangeCustomers.rpt','StringRangeCustomers.json','RangeCustomers.rpt','RangeCustomers.json','PrintPreview.json','LinkedProducts.json',
+const fixtures = ['MultiValuePrompts.rpt','MultiValuePrompts.json','StringRangeCustomers.rpt','StringRangeCustomers.json','RangeCustomers.rpt','RangeCustomers.json','PrintPreview.json','LinkedProducts.json',
   'LinkedSubreport.rpt','LinkedSubreport.json','SubreportNames.rpt','LinkSources.rpt','MixedTextFields.rpt',
   'ComponentGallery.rpt','PictureMark.png','meridian/ProductCatalog.rpt','meridian/BasicSyntax.rpt','meridian/SharedInvoices.rpt','meridian/SharedInvoices.json','meridian/WideShape.rpt','LegacyArchive.rpt','LegacyFields.rpt','OlapGrid.rpt',
   'meridian/TransitTime.rpt','meridian/TransitShipments.json','meridian/CustomerGroups.json','meridian/GroupDrawings.rpt',
@@ -67,6 +68,7 @@ async function exercise(session) {
     await testPlaceDatabasePicture(session, workspace);
     await testSavedRows(session, workspace);
     await testStringRange(session, workspace);
+    await testMultiValueParameters(session, workspace);
     await testSummaryFunctions(session, workspace);
     await testCarrierGroups(session,workspace);
     await testSubreportNames(session,path.join(workspace,'SubreportNames.rpt'),path.join(workspace,'LinkedSubreport.json'));

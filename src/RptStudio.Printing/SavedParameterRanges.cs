@@ -16,7 +16,8 @@ internal static class SavedParameterRanges
 
     // A parameter's saved current values are independent of the pick list in its
     // definition. The two streams identify the parameter by its engine index.
-    internal static Dictionary<string, List<ParameterInterval>> Read(byte[] template, ReportDefinition report)
+    internal static Dictionary<string, List<ParameterInterval>> Read(byte[] template, ReportDefinition report,
+        IReadOnlyDictionary<string, NativeParameterPrompt>? prompts = null, IDictionary<string, object?>? selections = null)
     {
         var result = new Dictionary<string, List<ParameterInterval>>(StringComparer.OrdinalIgnoreCase);
         var fields = report.Fields.OfType<ParameterField>().ToDictionary(f => f.Name, StringComparer.OrdinalIgnoreCase);
@@ -47,8 +48,23 @@ internal static class SavedParameterRanges
             foreach (var record in TslvReader.ReadAll(payload).Where(r => r.Tag == 49 && r.Data.Length >= 4))
             {
                 if (!names.TryGetValue(record.ReadInt32BE(0), out var name) || name.Length == 0) continue;
+                var current = Values(record);
+                if (current.Length == 0 && prompts?.TryGetValue(name, out var prompt) == true && selections != null &&
+                    NativeParameterSelection.Read(record, prompt) is { } selected)
+                {
+                    if (selected.Ranges)
+                        result[name] = selected.Values.EnumerateArray().Select(item => ParameterInterval.FromJson(fields[name], item, report.CaseInsensitiveStrings)).ToList();
+                    else selections[name] = selected.Values.ValueKind switch
+                    {
+                        System.Text.Json.JsonValueKind.Null => null,
+                        System.Text.Json.JsonValueKind.Number => selected.Values.GetDecimal(),
+                        System.Text.Json.JsonValueKind.String => selected.Values.GetString(),
+                        System.Text.Json.JsonValueKind.True or System.Text.Json.JsonValueKind.False => selected.Values.GetBoolean(),
+                        _ => prompt.BindArray(selected.Values)
+                    };
+                }
                 if (!saved.TryGetValue(name, out var values)) saved.Add(name, values = []);
-                values.AddRange(Values(record));
+                values.AddRange(current);
             }
         }
         foreach (var (name, values) in saved)

@@ -181,7 +181,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
         var header = NativeSubreportDirectory.Read(part.Records.FirstOrDefault());
         // An embedded report uses its parent's print clock even when its own file has a fixed one.
         if (part.Scope.Length == 0) fixedPrintClock = header?.FixedPrintClock;
-        var inputs = new FormulaInputs(report, new(part.DatabaseTypes, report.ConvertDatabaseNulls), namedTypes, header?.Modification);
+        var inputs = new FormulaInputs(report, new(part.DatabaseTypes, report.ConvertDatabaseNulls), namedTypes, header?.Modification,
+            NativeLinkParameter.Prompts(part));
         part.ScriptTypes = inputs.Types;
         var linkSources = NativeSubreportLink.Sources(part);
         var linkTypes = new HashSet<byte>();
