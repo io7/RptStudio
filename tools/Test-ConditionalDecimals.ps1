@@ -2,6 +2,7 @@ function Test-ConditionalDecimals([string]$source) {
     $file = Join-Path $temp 'Customer decimal places.rpt'
     Copy-Item -LiteralPath $source -Destination $file
     $expression = 'If CurrentFieldValue < 0 Then 3 Else 1'
+    $roundingExpression = 'If CurrentFieldValue < 0 Then 1 Else 0'
     $expectedStyles = @(
         'System Default Number Format',
         '-1,123.00',
@@ -65,6 +66,16 @@ function Test-ConditionalDecimals([string]$source) {
         Wait-For { !(FindFormatControl 'RptStudioPropertyFormula') } 'return from decimal formula' | Out-Null
         $after = FormatControl 'RptStudioFormatCondition_DecimalPlaces'
         if ($after.Current.Name -cne 'Edit Decimals formula') { throw "Unexpected active Decimals formula label: $($after.Current.Name)" }
+        $rbtn = FormatControl 'RptStudioFormatCondition_Rounding'
+        if ($rbtn.Current.Name -cne 'Add Rounding formula') { throw "Unexpected Rounding formula button label: $($rbtn.Current.Name)" }
+        InvokeFormat 'RptStudioFormatCondition_Rounding'
+        (FormatControl 'RptStudioPropertyFormulaText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($roundingExpression)
+        InvokeFormat 'RptStudioPropertyFormulaCheck'
+        Wait-For { (FormatControl 'RptStudioPropertyFormulaStatus').Current.Name -eq 'Formula checked.' } 'valid rounding formula' | Out-Null
+        InvokeFormat 'RptStudioPropertyFormulaOK'
+        Wait-For { !(FindFormatControl 'RptStudioPropertyFormula') } 'return from rounding formula' | Out-Null
+        $rafter = FormatControl 'RptStudioFormatCondition_Rounding'
+        if ($rafter.Current.Name -cne 'Edit Rounding formula') { throw "Unexpected active Rounding formula label: $($rafter.Current.Name)" }
     }
 
     Open-Report $file -Designer
@@ -130,6 +141,11 @@ function Test-ConditionalDecimals([string]$source) {
     if ($reopened -cne $expression) { throw 'The saved conditional precision did not reopen in the numeric Format Editor.' }
     InvokeFormat 'RptStudioPropertyFormulaCancel'
     Wait-For { !(FindFormatControl 'RptStudioPropertyFormula') } 'closed saved decimal formula' | Out-Null
+    InvokeFormat 'RptStudioFormatCondition_Rounding'
+    $reopenedRounding = (FormatControl 'RptStudioPropertyFormulaText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+    if ($reopenedRounding -cne $roundingExpression) { throw 'The saved conditional rounding did not reopen in the numeric Format Editor.' }
+    InvokeFormat 'RptStudioPropertyFormulaCancel'
+    Wait-For { !(FindFormatControl 'RptStudioPropertyFormula') } 'closed saved rounding formula' | Out-Null
     InvokeFormat 'RptStudioNumberCustomStyleCancel'
     Wait-For { !(FindFormatControl 'RptStudioNumberCustomStyle') } 'closed saved style' | Out-Null
 
@@ -164,6 +180,8 @@ function Test-ConditionalDecimals([string]$source) {
     FormatControl 'RptStudioNumberCustomStyle' | Out-Null
     $clearedBtn = FormatControl 'RptStudioFormatCondition_DecimalPlaces'
     if ($clearedBtn.Current.Name -cne 'Add Decimals formula') { throw 'Preset replacement did not remove the previous formula.' }
+    $clearedRoundBtn = FormatControl 'RptStudioFormatCondition_Rounding'
+    if ($clearedRoundBtn.Current.Name -cne 'Add Rounding formula') { throw 'Preset replacement did not remove the previous rounding formula.' }
     InvokeFormat 'RptStudioNumberCustomStyleCancel'
     Wait-For { !(FindFormatControl 'RptStudioNumberCustomStyle') } 'closed reopened style' | Out-Null
     InvokeFormat 'RptStudioFormatCancel'

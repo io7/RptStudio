@@ -203,14 +203,17 @@ public sealed partial class ReportDocument
         // resolve the selected placement by its stable ordinal after each structural change.
         var objectEdits = change.Properties.Where(p => ObjectPropertySheet.EditableKeys.Contains(p.Key)).ToArray();
         var current = objectEdits.Length == 0 ? this : ApplyPlacementProperties(change.Target, objectEdits);
-        if (change.Properties.FirstOrDefault(p => p.Key == "DecimalPlaces")?.Value is { } decimals &&
+        if ((change.Properties.FirstOrDefault(p => p.Key == "DecimalPlaces")?.Value != null ||
+             change.Properties.FirstOrDefault(p => p.Key == "Rounding")?.Value != null) &&
             !change.Properties.Any(p => p.Key == "SystemDefaults" && p.Value != null))
         {
             var (part, _) = current.WritableScope(change.Target.Scope);
             var sheet = new ObjectFormatting(part, change.Target.Index);
-            // Crystal changes the selected number style to Custom when its decimal count changes.
-            if (sheet.Get("DecimalPlaces").Property.Value != decimals &&
-                sheet.Entries.Any(e => e.Property is { Key: "SystemDefaults", Value: "true" }))
+            // Crystal changes the selected number style to Custom when its decimal or rounding setting changes.
+            bool changedLiteral =
+                change.Properties.FirstOrDefault(p => p.Key == "DecimalPlaces")?.Value is { } decimals && sheet.Get("DecimalPlaces").Property.Value != decimals ||
+                change.Properties.FirstOrDefault(p => p.Key == "Rounding")?.Value is { } rounding && sheet.Get("Rounding").Property.Value != rounding;
+            if (changedLiteral && sheet.Entries.Any(e => e.Property is { Key: "SystemDefaults", Value: "true" }))
                 current = current.ChangeFormat(change.Target, new("SystemDefaults", "false"), formula: false);
         }
         foreach (var edit in current.HyperlinkEdits(change).Where(p => !ObjectPropertySheet.EditableKeys.Contains(p.Key)))

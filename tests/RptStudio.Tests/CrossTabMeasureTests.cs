@@ -357,6 +357,60 @@ public sealed class CrossTabMeasureTests
         Assert.Equal(5.40, Assert.Single(words, w => w.Text == "234,6").Letters[0].PointSize, 2);
     }
 
+    [Theory]
+    [InlineData("Crystal", "If CurrentFieldValue < 0 Then -6 Else If CurrentFieldValue > 200 Then -1 Else DefaultAttribute")]
+    [InlineData("Basic", "If CurrentFieldValue < 0 Then\nFormula = -6\nElseIf CurrentFieldValue > 200 Then\nFormula = -1\nElse\nFormula = DefaultAttribute\nEnd If")]
+    public async Task ConditionalRoundingOnCrossTabCellSupportsSignedPlacesAndCombinesWithDecimals(string syntax, string roundingFormula)
+    {
+        var target = new FormatTarget("", 10) { FormatDialog = true };
+        byte[] formatted = ReportDocument.Open(Invoice).SetObjectFormat(new(target,
+        [
+            new("SystemDefaults", "false"),
+            new("DecimalPlaces", "2", "If CurrentFieldValue < 0 Then 3 Else 2", "Crystal"),
+            new("Rounding", "9", roundingFormula, syntax)
+        ]));
+        const string rows = """
+            [{"@AgingBucket":"Current","name":"East","amount_gross":256.98,"invoice_id":1},
+             {"@AgingBucket":"Late","name":"East","amount_gross":-12.34,"invoice_id":2},
+             {"@AgingBucket":"Zero","name":"East","amount_gross":15.25,"invoice_id":3}]
+            """;
+        var reopened = ReportDocument.Open(formatted);
+        var preview = reopened.PreviewCrossTab(GridId(reopened), rows, 0);
+        Assert.Equal(new[] { "Current", "256.98", "260.00" }, preview.Rows[0]);
+        Assert.Equal(new[] { "Late", "-12.34", "0.000" }, preview.Rows[1]);
+        Assert.Equal(new[] { "Zero", "15.25", "15.25" }, preview.Rows[2]);
+
+        using var input = JsonDocument.Parse(rows);
+        var printed = await PrintedReport.RenderAsync(formatted, input.RootElement);
+        Assert.Empty(printed.Warnings);
+        string text = PrintedReport.ReadPage(printed.Pdf, 1).Text;
+        Assert.Contains("260.00", text);
+        Assert.Contains("0.000", text);
+        Assert.DoesNotContain("-0.000", text);
+    }
+
+    [Theory]
+    [InlineData("-7")]
+    [InlineData("11")]
+    [InlineData("2.5")]
+    [InlineData("1 / (CurrentFieldValue - CurrentFieldValue)")]
+    public async Task InvalidConditionalRoundingLeavesOnlyTheSelectedIntersectionBlank(string formula)
+    {
+        byte[] formatted = ReportDocument.Open(Invoice).SetObjectFormat(new(new("", 10) { FormatDialog = true },
+            [new("Rounding", Formula: formula)]));
+        const string rows = """[{"@AgingBucket":"Current","name":"East","amount_gross":12.34,"invoice_id":1}]""";
+        var reopened = ReportDocument.Open(formatted);
+        var preview = reopened.PreviewCrossTab(GridId(reopened), rows, 0);
+        Assert.Equal(new[] { "Current", "12.34", "" }, preview.Rows[0]);
+        Assert.Equal(new[] { "Total", "12.34", "12.34" }, preview.Rows[1]);
+
+        using var input = JsonDocument.Parse(rows);
+        var printed = await PrintedReport.RenderAsync(formatted, input.RootElement);
+        Assert.Empty(printed.Warnings);
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        Assert.Equal(3, pdf.GetPage(1).GetWords().Count(w => w.Text == "12.34"));
+    }
+
     [Fact]
     public async Task TotalsRecountInvoiceIdsSharedByRowsAndColumns()
     {

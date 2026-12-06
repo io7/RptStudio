@@ -27,11 +27,13 @@ module.exports = async function testConditionalDecimals({page, openFile, closeFi
   const format = () => view.getByRole('dialog', {name: 'Format Editor', exact: true});
   const custom = () => view.getByRole('dialog', {name: 'Custom Style', exact: true});
   const formula = () => view.getByRole('dialog', {name: 'Decimals formula', exact: true});
+  const roundingFormula = () => view.getByRole('dialog', {name: 'Rounding formula', exact: true});
   const warning = () => view.getByRole('dialog', {name: 'Warning!', exact: true});
   const stylePicker = () => format().getByRole('tabpanel', {name: 'Number', exact: true}).getByRole('listbox', {name: 'Style', exact: true});
   const sample = () => format().locator('#format-number-sample');
   const action = (dialog, label) => dialog.getByRole('button', {name: label, exact: true}).click();
   const source = 'If CurrentFieldValue < 0 Then\n Formula = 3\nElse\n Formula = 1\nEnd If';
+  const roundingSource = 'If CurrentFieldValue < 0 Then 1 Else 0';
   const tab = page.getByRole('tab', {name: path.basename(file), exact: true});
   const dirty = () => tab.evaluate(item => item.classList.contains('dirty'));
 
@@ -54,6 +56,12 @@ module.exports = async function testConditionalDecimals({page, openFile, closeFi
     await formula().getByText('Formula checked.', {exact: true}).waitFor();
     await action(formula(), 'OK');
     await custom().getByRole('button', {name: 'Edit Decimals formula'}).waitFor();
+    await action(custom(), 'Add Rounding formula');
+    await roundingFormula().getByRole('textbox', {name: 'Rounding formula'}).fill(roundingSource);
+    await action(roundingFormula(), 'Check');
+    await roundingFormula().getByText('Formula checked.', {exact: true}).waitFor();
+    await action(roundingFormula(), 'OK');
+    await custom().getByRole('button', {name: 'Edit Rounding formula'}).waitFor();
   }
 
   // Non-numeric fields keep Common as the default tab and do not expose a Number style picker.
@@ -116,7 +124,11 @@ module.exports = async function testConditionalDecimals({page, openFile, closeFi
   await action(custom(), 'Edit Decimals formula');
   assert.equal(await formula().getByLabel('Syntax').inputValue(), 'Basic');
   assert.equal(await formula().getByRole('textbox', {name: 'Decimals formula'}).inputValue(), source);
-  await action(formula(), 'Cancel'); await action(custom(), 'Cancel'); await action(format(), 'Cancel');
+  await action(formula(), 'Cancel');
+  await action(custom(), 'Edit Rounding formula');
+  assert.equal(await roundingFormula().getByLabel('Syntax').inputValue(), 'Crystal');
+  assert.equal(await roundingFormula().getByRole('textbox', {name: 'Rounding formula'}).inputValue(), roundingSource);
+  await action(roundingFormula(), 'Cancel'); await action(custom(), 'Cancel'); await action(format(), 'Cancel');
 
   const rows = [{'customer.name': 'Aster', 'customer.credit_limit': 124.3489}, {'customer.name': 'Birch', 'customer.credit_limit': -243.3218}];
   await view.getByRole('button', {name: 'Print preview', exact: true}).click();
@@ -125,9 +137,9 @@ module.exports = async function testConditionalDecimals({page, openFile, closeFi
   await print.getByText('Preview data', {exact: true}).click();
   await print.getByLabel('JSON preview data').fill(JSON.stringify({rows}));
   await action(print, 'Apply data');
-  await until(async () => (await print.locator('pre').textContent()).includes('-243.320'), 'negative amount with three decimal places');
+  await until(async () => (await print.locator('pre').textContent()).includes('-243.300'), 'negative amount rounded to tenths with three decimal places');
   const visible = await print.locator('pre').textContent();
-  assert.match(visible, /124\.3(?!\d)/);
+  assert.match(visible, /124\.0(?!\d)/);
   const saved = await fs.readFile(file);
   const printed = await run('print-report', saved, {rows});
   assert.deepEqual(printed.warnings, []);
@@ -160,6 +172,7 @@ module.exports = async function testConditionalDecimals({page, openFile, closeFi
   assert.equal(await sample().textContent(), '(55,555.5556)');
   await action(format(), 'Customize…');
   await custom().getByRole('button', {name: 'Add Decimals formula'}).waitFor();
+  await custom().getByRole('button', {name: 'Add Rounding formula'}).waitFor();
   assert.equal(await custom().getByLabel('Decimals', {exact: true}).inputValue(), '4');
   assert.equal(await custom().getByLabel('Rounding', {exact: true}).inputValue(), '7');
   await action(custom(), 'Cancel');

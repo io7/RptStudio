@@ -220,10 +220,10 @@ internal static class FormulaEngine
                     rules.Add(new($"h{i}/{j}", obj.StoredSuppression ?? byText[obj.SuppressFormula].FirstOrDefault() ??
                         new(obj.SuppressFormula, obj.SuppressSyntax == "Basic" || obj.SuppressSyntax == null && layout.BasicConditions.Contains(obj.SuppressFormula)), obj.Binding));
                 foreach (var rule in obj.AppliedFormatRules)
-                    if (obj.GridId == null || rule.Property != "DecimalPlaces")
+                    if (obj.GridId == null || rule.Property is not ("DecimalPlaces" or "Rounding"))
                         rules.Add(new($"f{i}/{j}/{rule.Property}", rule.Expression, obj.Binding));
                 if (obj.GridId == null && obj.NumberDisplay?.Currency is { HasFormulas: true } currency &&
-                    obj.AppliedFormatRules.Any(r => r.Property == "DecimalPlaces"))
+                    obj.AppliedFormatRules.Any(r => r.Property is "DecimalPlaces" or "Rounding"))
                 {
                     if (currency.SymbolFormula is { } symbolFormula) rules.Add(new($"cs{i}/{j}", symbolFormula, obj.Binding));
                     if (currency.SymbolTypeFormula is { } typeFormula) rules.Add(new($"ct{i}/{j}", typeFormula, obj.Binding));
@@ -300,22 +300,19 @@ internal static class FormulaEngine
                     else if (!typeResult.Default) currencySymbolType = FormatResult.CurrencySymbolType(typeResult.Value);
                 }
                 string? displayString = null, numberText = null;
+                int? decimalPlaces = null, roundingPlaces = null;
+                bool hasNumberRule = false;
                 foreach (var rule in o.AppliedFormatRules)
                 {
                     if (rule.Property is "FontStyle" or "FontColor" or "BackColor" || !results.TryGetValue($"f{i}/{j}/{rule.Property}", out var result)) continue;
                     try
                     {
+                        if (rule.Property is "DecimalPlaces" or "Rounding") hasNumberRule = true;
                         var decoded = FormatResult.Value(rule.Property,result);
-                        if (decoded == null)
-                        {
-                            if (rule.Property == "DecimalPlaces" && o.NumberDisplay is { Currency.HasFormulas: true } display &&
-                                fieldAnswer?.Value is { ValueKind: JsonValueKind.Number } defaultRaw && defaultRaw.TryGetDecimal(out var defaultAmount))
-                                numberText = display.Format(defaultAmount, display.DefaultDecimals, display.ResolvePattern(o.NumberPattern, currencySymbolType, currencySymbol), o.NumberLanguage);
-                            continue;
-                        }
+                        if (decoded == null) continue;
                         if (rule.Property == "DisplayString") displayString = decoded;
-                        else if (rule.Property == "DecimalPlaces" && o.NumberDisplay != null && fieldAnswer?.Value is { ValueKind: JsonValueKind.Number } raw && raw.TryGetDecimal(out var amount))
-                            numberText = o.NumberDisplay.Format(amount, int.Parse(decoded, CultureInfo.InvariantCulture), o.NumberDisplay.ResolvePattern(o.NumberPattern, currencySymbolType, currencySymbol), o.NumberLanguage);
+                        else if (rule.Property == "DecimalPlaces") decimalPlaces = int.Parse(decoded, CultureInfo.InvariantCulture);
+                        else if (rule.Property == "Rounding") roundingPlaces = int.Parse(decoded, CultureInfo.InvariantCulture);
                         else if (rule.Property == "Hyperlink")
                         {
                             if (o.LinkFormat?.Address(decoded) is string link) styles["Hyperlink"] = link;
@@ -325,6 +322,10 @@ internal static class FormulaEngine
                     }
                     catch (ArgumentException ex) { diagnostics.Add(label + " " + rule.Label + ": " + ex.Message); }
                 }
+                if ((decimalPlaces.HasValue || roundingPlaces.HasValue ||
+                    hasNumberRule && o.NumberDisplay is { } nd && (nd.Currency is { HasFormulas: true } || nd.DefaultRoundPlaces < nd.DefaultDecimals)) &&
+                    o.NumberDisplay != null && fieldAnswer?.Value is { ValueKind: JsonValueKind.Number } raw && raw.TryGetDecimal(out var amount))
+                    numberText = o.NumberDisplay.Format(amount, decimalPlaces, roundingPlaces, o.NumberDisplay.ResolvePattern(o.NumberPattern, currencySymbolType, currencySymbol), o.NumberLanguage);
                 return new PreviewObject(Hidden($"h{i}/{j}", o.Name, o.Suppressed), displayString ?? numberText ?? text, color, bg, bold, italic, styles.Count > 0 ? styles : null);
             }).ToArray(), ColorOf($"sb{i}", s.Name + " background color"))).ToArray();
         return new(sections, diagnostics.Distinct().ToArray());

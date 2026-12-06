@@ -362,7 +362,7 @@ public sealed class ConditionalDecimalsTests
         });
     }
 
-    private static string[] PrintedCreditLimitLines(byte[] pdfBytes)
+    internal static string[] PrintedCreditLimitLines(byte[] pdfBytes)
     {
         // Extract the exact rendered DetCreditLimit cell from each detail row (between Tier and BasicHello).
         string text = PrintedReport.ReadPage(pdfBytes, 1).Text.ReplaceLineEndings("\n");
