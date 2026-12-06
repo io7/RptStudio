@@ -353,8 +353,15 @@ internal static class PrintConditionalFormats
     private static bool HasObjectFormatting(LayoutObject obj) => PrintTextElements.NeedsFormatting(obj) || obj.AppliedFormatRules.Any() ||
         obj.StoredSuppression != null || obj.LinkFormat?.External == true || obj.SuppressIfDuplicated;
 
+    private static IEnumerable<string> EmbeddedFormulas(LayoutObject obj) =>
+        obj.TextElements?.Select(PrintTextElements.NamedField).OfType<string>() ?? [];
+
+    private static bool PossibleEmbeddedValue(ReportFormula source) =>
+        PrintVariables.MayUsePrintState(source.Text) || source.Text.Contains("{@", StringComparison.Ordinal);
+
     internal static bool HasRules(ReportLayout layout) =>
-        layout.Sections.Any(s => s.StoredFormatRules is { Count: > 0 } || s.Objects.Any(HasObjectFormatting)) ||
+        layout.Sections.Any(s => s.StoredFormatRules is { Count: > 0 } || s.Objects.Any(o => HasObjectFormatting(o) ||
+            EmbeddedFormulas(o).Any(name => layout.Formulas.TryGetValue(name, out var source) && PossibleEmbeddedValue(source)))) ||
         layout.Subreports.Any(sub => HasRules(sub.Layout));
 
     internal static Plan? Apply(ReportDefinition report, ReportLayout layout, RuntimeOverrides data,
@@ -390,6 +397,22 @@ internal static class PrintConditionalFormats
         var ruleSites = new Dictionary<string, (Section Section, string Name, FormatRule Rule)>();
         var rendererSuppression = new HashSet<string>();
 
+        // An embedded named formula is a print placement in its own right, even with no font rules.
+        // Read-time formulas retain the converter's normal typed dataset column.
+        var namedFields = layout.Sections.SelectMany(s => s.Objects).SelectMany(EmbeddedFormulas).Distinct(StringComparer.OrdinalIgnoreCase)
+            .Where(name => reading?.Columns.ContainsKey("@" + name) != true && layout.Formulas.TryGetValue(name, out var source) &&
+                PossibleEmbeddedValue(source) && PrintVariables.MayUsePrintState(report, layout, source.Text)).ToArray();
+        var namedChecks = FormulaEngine.CheckFormulas(namedFields.Select(name => layout.Formulas[name]).ToArray(), functions: layout.Functions);
+        var printedValues = new Dictionary<string, FormulaEngine.Check>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < namedFields.Length; i++)
+        {
+            var check = PrintVariables.WithCalledFormulas(report, layout, namedChecks[i], reading);
+            if (check.Error != null || check.Identifiers.Any(id => id is "whilereadingrecords" or "beforereadingrecords") ||
+                check.References.Any(r => r.Summary != null) || !mainReport && PrintVariables.UsesPage(check)) continue;
+            if (check.Variables.Count > 0 || check.Identifiers.Contains("whileprintingrecords") || PrintVariables.UsesRecord(check) || PrintVariables.UsesPage(check))
+                printedValues.Add(namedFields[i], namedChecks[i]);
+        }
+
         foreach (var layoutSection in layout.Sections)
         {
             int fileIndex = layoutSection.FileIndex;
@@ -416,15 +439,22 @@ internal static class PrintConditionalFormats
                 sectionTargets.Add((fileIndex, section, rule, key));
             }
             bool hasFlow = layoutSection.Objects.Any(o => o.StoredFormatRules?.Any(r => r.Property is "CanGrow" or "KeepTogether") == true);
-            foreach (var layoutObj in layoutSection.Objects.Where(o => hasFlow || HasObjectFormatting(o)))
+            foreach (var layoutObj in layoutSection.Objects.Where(o => hasFlow || HasObjectFormatting(o) || EmbeddedFormulas(o).Any(printedValues.ContainsKey)))
             {
                 var matches = section.Objects.Where(o => o.Name == layoutObj.Name && o.Bounds == layoutObj.Bounds).Take(2).ToArray();
                 if (matches.Length != 1) continue;
                 var modelObj = matches[0];
-                if (modelObj is TextObject && PrintTextElements.NeedsFormatting(layoutObj))
+                if (modelObj is TextObject && (PrintTextElements.NeedsFormatting(layoutObj) || EmbeddedFormulas(layoutObj).Any(printedValues.ContainsKey)))
                 {
-                    foreach (var style in plan.TextElements.Add(layout, layoutObj).Where(s => s.Element.FontRules.Count != 0))
+                    foreach (var style in plan.TextElements.Add(layout, layoutObj))
                     {
+                        if (PrintTextElements.NamedField(style.Element) is { } name && printedValues.TryGetValue(name, out var check))
+                        {
+                            style.AtPrint = true;
+                            style.PrintedName = name;
+                            plan.AddPrintCondition(layout, modelObj, new(PrintTextElements.PrintedValue, layout.Formulas[name], check, "@" + name, fileIndex, modelObj) { TextElement = style });
+                        }
+                        if (style.Element.FontRules.Count == 0) continue;
                         elementTargets.Add(style);
                         foreach (var rule in style.Element.FontRules)
                         {
@@ -480,6 +510,8 @@ internal static class PrintConditionalFormats
             (fieldChecks[i].Variables.Count > 0 || fieldChecks[i].Identifiers.Contains("whileprintingrecords") ||
              fieldChecks[i].Identifiers.Contains("beforereadingrecords") || PrintVariables.UsesRecord(fieldChecks[i]) || mainReport && PrintVariables.UsesPage(fieldChecks[i])))
             .SelectMany(name => fieldRules[name].Select(t => t.Key)).ToHashSet();
+        printedFieldRules.UnionWith(elementRules.Where(pair => pair.Value.PrintedName != null &&
+            byKey[pair.Key].Formula.Text.Contains("currentfieldvalue", StringComparison.OrdinalIgnoreCase)).Select(pair => pair.Key));
         var possible = placedRules.Where(t => (t.Obj is FieldObject or TextObject ||
             t.Obj is ImageObject && t.Rule.Property is "Suppress" or "Hyperlink") && (t.Rule.Property == "SuppressDuplicate" ||
             printedFieldRules.Contains(t.Key) || childReading != null || (t.Rule.Property == "Suppress" ? PrintVariables.MayUsePrintState(report, layout, t.Rule.Formula) : PrintVariables.MayUsePrintState(t.Rule.Formula)))).ToArray();
