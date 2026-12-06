@@ -66,7 +66,7 @@ internal static class PrintSectionPageBreaks
         }
         changed |= footers.Rewrite(report, table, reportScope, layout, BreakRow, NewName, groupEnds);
         var countRow = pageLimit > 0 && rows is { Length: > 0 }
-            ? PrintVisibleRecords.Insert(table, rows, bands.Length, reportScope, pageLimit, condition => BreakRow(condition)) : null;
+            ? PrintVisibleRecords.Insert(table, rows, bands.Length, reportScope, pageLimit, condition => BreakRow(condition), NewName) : null;
         changed |= countRow != null;
         if (!detailBreaks || rows == null || rows.Length < bands.Length || rows.Length > bands.Length + 1)
             return changed ? doc.ToString(SaveOptions.DisableFormatting) : rdl;
