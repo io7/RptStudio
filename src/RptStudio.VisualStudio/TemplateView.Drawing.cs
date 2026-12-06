@@ -112,20 +112,26 @@ internal sealed partial class TemplateView
             WidthTwips = width, Fill = obj.Kind == "Box" && fill.Length > 0 ? fill : null };
         var previous = edits.DrawingStyles.TryGetValue(obj.Id, out var pending) ? pending : original;
         if (style.SameAs(previous)) return;
-        string scope = Selection.Scope;
-        if (!SetStyle(scope, obj.Id, style)) return;
-        RecordGroupEdit(() => SetStyle(scope, obj.Id, previous), () => SetStyle(scope, obj.Id, style));
+        string scope = Selection.Scope, id = obj.Id;
+        int? placement = obj.FormatIndex;
+        if (!SetStyle(scope, placement, id, style)) return;
+        RecordGroupEdit(() => SetStyle(scope, placement, id, previous), () => SetStyle(scope, placement, id, style));
     }
 
-    private bool SetStyle(string scopeId, string id, TemplateDrawingStyle style)
+    // Saving a caption with more paragraphs moves the record IDs of later objects. The placement
+    // ordinal survives that save, so Undo and Redo find the drawing by placement.
+    private bool SetStyle(string scopeId, int? placement, string id, TemplateDrawingStyle style)
     {
-        var scope = documents.Items.Cast<TemplateSubreport>().First(s => s.Id == scopeId);
+        var scope = documents.Items.Cast<TemplateSubreport>().FirstOrDefault(s => s.Id == scopeId);
+        if (scope == null) return MissingHistoryTarget();
         documents.SelectedItem = scope;
-        var obj = scope.Layout.Sections.SelectMany(section => section.Objects).Single(o => o.Id == id);
+        var objects = scope.Layout.Sections.SelectMany(section => section.Objects);
+        var obj = placement is int index ? objects.FirstOrDefault(o => o.FormatIndex == index) : objects.FirstOrDefault(o => o.Id == id);
+        if (obj?.DrawingStyle == null) return MissingHistoryTarget();
         bool wasDirty = IsDirty;
         if (!wasDirty && !canEdit()) { ShowDrawingStyle(obj); return false; }
-        if (style.SameAs(obj.DrawingStyle!)) edits.DrawingStyles.Remove(id);
-        else edits.DrawingStyles[id] = style;
+        if (style.SameAs(obj.DrawingStyle)) edits.DrawingStyles.Remove(obj.Id);
+        else edits.DrawingStyles[obj.Id] = style;
         Render(current, obj);
         if (wasDirty != IsDirty) dirtyChanged(IsDirty);
         return true;
