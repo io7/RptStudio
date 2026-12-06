@@ -39,9 +39,22 @@ internal sealed class FormulaInputs
             .Concat(report.Fields.OfType<DatabaseField>().Select(f => (f.TableName, f.ColumnName, f.DataType)));
 
     internal FormulaNulls? Nulls { get; }
-    internal FormulaInputs(ReportDefinition report, FormulaNulls? nulls = null)
+    internal IReadOnlyDictionary<string, int> Types { get; }
+    internal FormulaInputs(ReportDefinition report, FormulaNulls? nulls = null, IEnumerable<KeyValuePair<string, int>>? referenceTypes = null)
     {
         Nulls = nulls;
+        var types = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        if (nulls != null)
+            foreach (var field in nulls.Fields) types[field.Key] = field.Value;
+        foreach (var (name, kind) in referenceTypes ?? []) types[name.ToLowerInvariant()] = kind;
+        foreach (var parameter in report.Fields.OfType<ParameterField>().Where(f => !f.AllowMultipleValues))
+        {
+            int kind = parameter.DataType switch {
+                "Currency" => 2, "Float64" when parameter.Currency => 2,
+                "Float64" or "Float32" or "Int64" or "Int32" or "Int16" or "Decimal" => 1, _ => 0 };
+            if (kind != 0) types["?" + parameter.Name.ToLowerInvariant()] = kind;
+        }
+        Types = types;
         var nativeDates = report.Fields.OfType<DatabaseField>().Where(f => f.DataType == "DateTime")
             .GroupBy(f => f.TableName.Length == 0 ? f.ColumnName : f.TableName + "." + f.ColumnName, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.All(f => f.DateOnly) ? "yyyy-MM-dd" : g.All(f => f.TimeOnly) ? "HH:mm:ss" : DateTimeFormat,
@@ -66,7 +79,7 @@ internal sealed class FormulaInputs
         foreach (var field in record.EnumerateObject())
         {
             var value = field.Value;
-            if (value.ValueKind == JsonValueKind.Number && Nulls?.Fields.GetValueOrDefault(field.Name.ToLowerInvariant()) == 2)
+            if (value.ValueKind == JsonValueKind.Number && Types.GetValueOrDefault(field.Name) == 2)
                 value = JsonSerializer.SerializeToElement(new { currency = value });
             else if (dateFormats.TryGetValue(field.Name, out var format) && value.ValueKind == JsonValueKind.String)
             {
