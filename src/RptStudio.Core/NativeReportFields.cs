@@ -16,6 +16,12 @@ internal sealed class NativeReportFields
     private readonly Dictionary<(byte Pool, int Slot), byte> gridTypes = [];
     internal byte? GridType((byte Pool, int Slot)? field) =>
         field is { } key && gridTypes.TryGetValue(key, out byte type) ? type : null;
+    internal byte? SavedClockType(int? slot, string? source)
+    {
+        if (slot == null || source == null || !fields.TryGetValue(source, out var field) || field.Pool != 3 || field.Slot != slot) return null;
+        return field.Choice.Source switch { "Modification Date" => 9, "Modification Time" => 10, _ => null };
+    }
+
     public ReportFieldChoice[] Choices => fields.Values.Select(f => f.Choice)
         .OrderBy(f => f.Kind, StringComparer.Ordinal).ThenBy(f => f.Source, StringComparer.OrdinalIgnoreCase).ToArray();
     internal IEnumerable<SubreportLinkField> LinkSources => fields.Values.Where(f => f.ScalarType.HasValue)
@@ -112,7 +118,7 @@ internal sealed class NativeReportFields
         if (!NativeDatabaseFields.Nested(record.Data, 113, out var definition) || record.Data.Length != definition.Length + 9) return null;
         // These identifiers are stored separately from the slot. For example, Page
         // Number is identifier 7 at slot 17 in the public reports.
-        return record.Data[^1] switch { 0 => "Print Date", 7 => "Page Number", 10 => "Report Title", 17 => "Page N of M", _ => null };
+        return record.Data[^1] switch { 0 => "Print Date", 2 => "Modification Date", 3 => "Modification Time", 7 => "Page Number", 10 => "Report Title", 17 => "Page N of M", _ => null };
     }
 
     private static string? GroupName(TslvRecord record, HashSet<int> levels)
