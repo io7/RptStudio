@@ -475,5 +475,8 @@ public sealed class ConditionalDecimalsTests
         Assert.Contains(printed.Warnings, w => w.Contains("CurrencySymbol", StringComparison.Ordinal));
         string text = PrintedReport.ReadPage(printed.Pdf, 1).Text;
         Assert.Equal(["Var1", "Var2"], Regex.Matches(text, @"Var\d+").Select(m => m.Value));
+        string[] currencyCells = Regex.Matches(text, @"\b[AB]\s+(.+?)Var[12]\b")
+            .Select(match => match.Groups[1].Value.Trim()).ToArray();
+        Assert.Equal(["kr 124.35", "kr -243.32"], currencyCells);
     }
 }
