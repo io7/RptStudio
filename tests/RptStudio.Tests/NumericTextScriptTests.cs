@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using RptStudio.Core;
 using RptStudio.Printing;
 using Xunit;
@@ -123,5 +124,32 @@ public sealed class NumericTextScriptTests
         Assert.Empty(print.Warnings);
         string text = PrintedReport.ReadPage(print.Pdf, 1).Text;
         foreach (var example in cases) Assert.Contains(example.Suffix, text);
+    }
+
+    [Theory]
+    [InlineData("Crystal", false)]
+    [InlineData("Basic", true)]
+    public async Task LinkedChildFormatsReadTimeCurrencyForEachPrintedInvoice(string syntax, bool throughAlias)
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "SharedInvoices.rpt")));
+        string formula = syntax == "Basic" ? "Formula = " : "";
+        string readDirective = syntax == "Basic" ? "WhileReadingRecords\n" + formula : "WhileReadingRecords; ";
+        doc = ReportDocument.Open(doc.SetScript(new("/1", "CapturedRate", syntax, "Currency", readDirective + "CCur({invoice.amount_gross})")));
+        string name = "CapturedRate";
+        if (throughAlias)
+        {
+            doc = ReportDocument.Open(doc.SetScript(new("/1", "AliasRate", syntax, "Currency", formula + "{@CapturedRate}")));
+            name = "AliasRate";
+        }
+        var slot = doc.Layout.Subreports.Single().Layout.Scripts.Single(s => s.Name == "SharedAccumulate");
+        var display = new ScriptChange("/1", slot.Name, syntax, "String", formula + "\"Rate \" & {@" + name + "}") { Ordinal = slot.Ordinal };
+        Assert.Equal("Formula checked.", doc.CheckScript(display));
+        var bytes = doc.SetScript(display);
+        using var data = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "SharedInvoices.json")));
+        var print = await PrintedReport.RenderAsync(bytes, data.RootElement);
+        Assert.Empty(print.Warnings);
+        string text = PrintedReport.ReadPage(print.Pdf, 1).Text;
+        Assert.Equal(["Rate $17.00", "Rate $29.00", "Rate $41.00"],
+            Regex.Matches(text, @"Rate \$[\d.]+").Select(m => m.Value));
     }
 }

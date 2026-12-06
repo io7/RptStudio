@@ -99,6 +99,9 @@ internal static partial class PrintScripts
                     IncludeCallers(whileReading);
                     IncludeCallers(numericText);
                     interpret.RemoveWhere(name => whileReading.Contains(name) && !numericText.Contains(name));
+                    // A parameterized child fills its read-time columns for each placement.
+                    if (ReadTimeFormulas.ReadsPerChildInvocation(report, definition))
+                        childParameters.UnionWith(whileReading);
                 }
                 IncludeCallers(childParameters);
                 var bound = interpret.Where(childParameters.Contains).ToHashSet(StringComparer.OrdinalIgnoreCase);

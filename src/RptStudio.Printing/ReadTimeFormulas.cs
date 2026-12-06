@@ -56,6 +56,9 @@ internal sealed class ReadTimeFormulas
 
     internal static bool Present(ReportLayout layout) => layout.Formulas.Values.Any(MayRead) || layout.Subreports.Any(c => Present(c.Layout));
 
+    internal static bool ReadsPerChildInvocation(ReportDefinition root, ReportDefinition scope) =>
+        scope != root && scope.Fields.OfType<ParameterField>().Any();
+
     // Crystal's NumberArray through StringArray result kinds are 0x0f through 0x15.
     private static bool HasGlobalArray(FormulaEngine.Check check) => check.Variables.Any(v => v.Scope == 1 && v.Kind is >= 0x0f and <= 0x15);
 
@@ -105,7 +108,7 @@ internal sealed class ReadTimeFormulas
                 {
                     foreach (var (name, type) in plan.types) table.Columns.Add(name, type);
                     // Parent-linked parameter values are supplied when the renderer opens the child.
-                    if (definition == report || !definition.Fields.OfType<ParameterField>().Any())
+                    if (!ReadsPerChildInvocation(report, definition))
                     {
                         var events = await plan.EvaluateAsync(table, data.Parameters, scopeRanges, originals, date);
                         if (definition == report) plan.Invocations[0] = events;
