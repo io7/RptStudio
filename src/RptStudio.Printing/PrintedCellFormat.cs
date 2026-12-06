@@ -53,16 +53,26 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
         roundingPlaces = places;
     }
 
-    internal void SetCurrencySymbol(JsonElement value)
+    internal void SetCurrencySymbol(LayoutObject field, JsonElement value, decimal? amount)
     {
+        numberField = field;
+        numberAmount = amount;
         hasCurrencySymbol = true;
-        currencySymbol = FormatResult.CurrencySymbol(value);
+        if (FormatResult.IsDefault(value)) { currencySymbol = null; return; }
+        if (value.ValueKind != JsonValueKind.String)
+            throw new InvalidOperationException($"{field.Name}: the Currency symbol formula must return a string (Currency_Symbol).");
+        currencySymbol = value.GetString();
     }
 
-    internal void SetCurrencySymbolType(JsonElement value)
+    internal void SetCurrencySymbolType(LayoutObject field, JsonElement value, decimal? amount)
     {
+        numberField = field;
+        numberAmount = amount;
         hasCurrencySymbolType = true;
-        currencySymbolType = FormatResult.IsDefault(value) ? null : FormatResult.CurrencySymbolType(value);
+        if (FormatResult.IsDefault(value)) { currencySymbolType = null; return; }
+        if (FormatResult.CurrencySymbolType(value) is not { } type)
+            throw new InvalidOperationException($"{field.Name}: the Currency symbol type formula must return 0, 1, or 2 (Currency_Symbol_Type).");
+        currencySymbolType = type;
     }
 
     internal void FinishNumber()

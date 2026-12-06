@@ -73,7 +73,7 @@ internal sealed class PrintFormulaPlacements : IDisposable
         }
 
         if (formats == null) return;
-        // Crystal evaluates N_Decimal_Places and Rounding_Type for a placed numeric field before applying its object's Suppress.
+        // Crystal evaluates numeric formatting hooks for a placed numeric field before applying its object's Suppress.
         // Keep hidden numeric objects in the conversion pass without altering section suppression.
         foreach (var band in report.Sections)
         {

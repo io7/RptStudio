@@ -387,9 +387,10 @@ public sealed class ConditionalDecimalsTests
         var target = Target(original, "DetCreditLimit");
         byte[] withCurrency = WithCurrencyFormulas(Sample, target.Index, symbolFormula, typeFormula, syntax);
         var withCurrencyDoc = ReportDocument.Open(withCurrency);
-        // Native data is preserved byte-for-byte on an unmodified save, and Format Editor does not add currency formula slots.
+        // Native data is preserved byte-for-byte on an unmodified save, and Format Editor exposes both currency formula slots.
         Assert.Equal(withCurrency, withCurrencyDoc.SaveDesign(new()));
-        Assert.Null(withCurrencyDoc.InspectFormat(target).Properties.Single(p => p.Key == "CurrencySymbol").ResultType);
+        Assert.Equal("String", withCurrencyDoc.InspectFormat(target).Properties.Single(p => p.Key == "CurrencySymbol").ResultType);
+        Assert.Equal("Number", withCurrencyDoc.InspectFormat(target).Properties.Single(p => p.Key == "CurrencySymbolType").ResultType);
 
         byte[] combined = withCurrencyDoc.SetObjectFormat(new(target, [
             new("SystemDefaults", "false"),
@@ -430,7 +431,7 @@ public sealed class ConditionalDecimalsTests
         var target = Target(original, "DetCreditLimit");
         byte[] withCurrency = WithCurrencyFormulas(Sample, target.Index,
             "If {customer.tier} = \"A\" Then \"¥\" Else \" kr\"",
-            "If {customer.tier} = \"C\" Then 0 Else 99",
+            "If {customer.tier} = \"C\" Then 0 Else DefaultAttribute",
             storedSymbol: "$", symbolType: 2, position: 2, negative: 3);
         byte[] combined = ReportDocument.Open(withCurrency).SetObjectFormat(new(target, [
             new("SystemDefaults", "false"),
