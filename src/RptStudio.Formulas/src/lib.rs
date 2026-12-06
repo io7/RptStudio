@@ -428,7 +428,11 @@ impl EvalContext for Row<'_> {
             });
         }
         if let Some(read) = PrintClock::function(name) {
-            return Some(read(self.print_clock));
+            return read(self.print_clock)
+                .map_err(|message| {
+                    *self.error.borrow_mut() = Some(message.into());
+                })
+                .ok();
         }
         if !name.eq_ignore_ascii_case("currentfieldvalue") {
             return None;

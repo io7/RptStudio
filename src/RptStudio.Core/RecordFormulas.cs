@@ -107,9 +107,9 @@ internal readonly record struct PrintClock(DateOnly? Date, TimeOnly? Time, DateT
     // In SP40 the legacy Now function reads the workstation even when the report has a fixed time.
     internal string LocalTimeText => StartedAt.ToString("T", CultureInfo.CurrentCulture);
 
-    internal static PrintClock Read(JsonElement input = default, SavedReportClock? stored = null)
+    internal static PrintClock Read(JsonElement input = default, SavedReportClock? stored = null, DateTime? startedAt = null)
     {
-        var local = DateTime.Now;
+        var local = startedAt ?? DateTime.Now;
         DateOnly? date = stored == null ? DateOnly.FromDateTime(local) : null;
         TimeOnly? time = stored == null ? new TimeOnly(local.Hour, local.Minute, local.Second) : null;
         if (input.ValueKind == JsonValueKind.Object)

@@ -44,8 +44,8 @@ impl SavedReportClock {
 
 pub(super) struct PrintClock {
     date: Date,
-    time: Time,
-    text: String,
+    time: Option<Time>,
+    text: Option<String>,
 }
 
 impl PrintClock {
@@ -64,24 +64,31 @@ impl PrintClock {
             (None, None) => return Err("Invalid report date.".into()),
         };
         let time = match (time, fixed) {
-            (None, Some(saved)) => saved.time().ok_or("Invalid report time.")?,
-            (None, None) => Time::new(0, 0, 0),
+            (None, Some(saved)) => saved.time(),
+            (None, None) => Some(Time::new(0, 0, 0)),
             (Some(clock), _) => match parse_date_literal(clock).map_err(|e| e.to_string())? {
-                Value::Time(value) => value,
+                Value::Time(value) => Some(value),
                 _ => return Err("Invalid report time.".into()),
             },
         };
-        let text = text
-            .unwrap_or_else(|| format!("{:02}:{:02}:{:02}", time.hour, time.minute, time.second));
         Ok(Self { date, time, text })
     }
 
-    pub(super) fn function(name: &str) -> Option<fn(&Self) -> Value> {
+    pub(super) fn function(name: &str) -> Option<fn(&Self) -> Result<Value, &'static str>> {
+        const BAD_TIME: &str = "The report's saved print time is out of range.";
         Some(match name {
-            "currentdate" | "printdate" | "today" => |clock| Value::Date(clock.date),
-            "currenttime" | "printtime" => |clock| Value::Time(clock.time),
-            "currentdatetime" => |clock| Value::DateTime(clock.date, clock.time),
-            "now" => |clock| Value::Str(clock.text.clone()),
+            "currentdate" | "printdate" | "today" => |clock| Ok(Value::Date(clock.date)),
+            "currenttime" | "printtime" => |clock| clock.time.map(Value::Time).ok_or(BAD_TIME),
+            "currentdatetime" => {
+                |clock| Ok(Value::DateTime(clock.date, clock.time.ok_or(BAD_TIME)?))
+            }
+            "now" => |clock| {
+                clock
+                    .text
+                    .clone()
+                    .map(Value::Str)
+                    .ok_or("The workstation time is unavailable.")
+            },
             _ => return None,
         })
     }

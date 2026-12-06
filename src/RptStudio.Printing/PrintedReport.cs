@@ -35,8 +35,12 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
     }
     public const int MaxPdfSize = 32 * 1024 * 1024;
 
-    public static async Task<PrintedReport> RenderAsync(byte[] template, JsonElement data, JsonElement rangeEdits = default, string? sqlitePath = null,
-        bool useSavedRows = false, bool applySavedSelection = false)
+    public static Task<PrintedReport> RenderAsync(byte[] template, JsonElement data, JsonElement rangeEdits = default, string? sqlitePath = null,
+        bool useSavedRows = false, bool applySavedSelection = false) =>
+        RenderCoreAsync(template, data, null, rangeEdits, sqlitePath, useSavedRows, applySavedSelection);
+
+    internal static async Task<PrintedReport> RenderCoreAsync(byte[] template, JsonElement data, PrintClock? parentClock,
+        JsonElement rangeEdits = default, string? sqlitePath = null, bool useSavedRows = false, bool applySavedSelection = false)
     {
         using var input = new MemoryStream(template, writable: false);
         var parsed = RptParser.Parse(input);
@@ -60,7 +64,7 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         var originals = calculate || hasFormatRules || hasReadTime ? new Dictionary<DataRow, JsonElement>() : null;
         var overrides = PrintData.Read(data, parsed.Report, originals, pictures);
         string guide = PrintData.Describe(parsed.Report);
-        var printClock = PrintClock.Read(data, layout.FixedPrintClock);
+        var printClock = parentClock ?? PrintClock.Read(data, layout.FixedPrintClock);
         if (PlacedFieldBindings.HasSharedColumns(parsed.Report)) PlacedFieldBindings.Apply(parsed.Report, layout);
         var stored = SavedParameterRanges.Read(template, parsed.Report);
         var ranges = PrintParameters.Apply(parsed.Report, overrides, stored, data, rangeEdits, scripts.GetValueOrDefault(parsed.Report), layout.Functions);

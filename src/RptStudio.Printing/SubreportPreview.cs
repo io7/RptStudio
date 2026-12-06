@@ -12,6 +12,11 @@ public static class SubreportPreview
     public static async Task<PrintedReport> RenderAsync(byte[] template, JsonElement data, IReadOnlyList<SubreportTarget> path, bool savedSelection = false)
     {
         if (path is not { Count: >= 1 and <= 16 }) throw new ArgumentException("Choose a subreport in the printed preview.");
+        // A drill-down renders a child storage on its own. Its inherited clock must come
+        // from the original main report, including when the user opens a tab later.
+        var startedAt = path[0]?.StartedAtUnixSeconds;
+        var clock = PrintClock.Read(data, ReportDocument.Open(template).Layout.FixedPrintClock,
+            startedAt.HasValue ? DateTimeOffset.FromUnixTimeSeconds(startedAt.Value).LocalDateTime : null);
         foreach (var target in path)
         {
             if (target is null || target.Section < 0 || target.Placement < 0)
@@ -29,7 +34,7 @@ public static class SubreportPreview
                 NativeSubreport.CopyStorage(source.OpenStorage(FormattableString.Invariant($"Subdocument {sub.SubdocumentIndex}")), root);
             template = output.ToArray();
         }
-        return await PrintedReport.RenderAsync(template, data, applySavedSelection: savedSelection);
+        return await PrintedReport.RenderCoreAsync(template, data, clock, applySavedSelection: savedSelection);
     }
 
     private static JsonElement ChildData(SubreportObject sub, JsonElement input, SubreportTarget target)
@@ -45,7 +50,6 @@ public static class SubreportPreview
         }
         if (input.ValueKind == JsonValueKind.Object)
         {
-            if (input.TryGetProperty("reportDate", out var date)) result["reportDate"] = date;
             Select("subreports", isData: true);
             Select("subreportParameters", isData: false);
         }

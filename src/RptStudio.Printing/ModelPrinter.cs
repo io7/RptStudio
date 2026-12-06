@@ -53,7 +53,7 @@ internal static class ModelPrinter
                         if (pass < 7) continue;
                         warnings.Add("Conditional object visibility did not settle after eight pagination passes.");
                     }
-                    links = drilldowns?.Read(pages) ?? [];
+                    links = drilldowns?.Read(pages, clock.StartedAt) ?? [];
                     if (decorations.HasCaptions) await decorations.Apply(result, pages);
                     await result.RunRenderPdf(output, pages);
                 }

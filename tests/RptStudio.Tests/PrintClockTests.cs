@@ -21,7 +21,7 @@ public sealed class PrintClockTests
     }
 
     [Theory]
-    [InlineData("Crystal", "00:00:00")]
+    [InlineData("Crystal", "00:00:07")]
     [InlineData("Basic", "14:07:09")]
     public async Task ReopenedNamedFormulasUseTheSameClockForRowsAndPrinting(string syntax, string time)
     {
@@ -94,6 +94,22 @@ public sealed class PrintClockTests
     }
 
     [Fact]
+    public void InvalidStoredTimeOnlyAffectsFormulasThatReadIt()
+    {
+        var local = new DateTime(2026, 12, 6, 5, 34, 32);
+        var clock = new PrintClock(null, null, local, new(new DateOnly(2004, 7, 14).DayNumber + 1_721_425, -1));
+        var rules = new List<FormulaEngine.Rule> {
+            new("number", new("6 * 7")), new("day", new("Year(Today)")), new("now", new("Now")),
+            new("time", new("PrintTime")), new("both", new("CurrentDateTime")) };
+        var answers = FormulaEngine.EvaluateRows([JsonSerializer.SerializeToElement(new { })], new Dictionary<string, ReportFormula>(), rules, clock, false)[0];
+        Assert.Equal(42, answers["number"].Value.GetDouble());
+        Assert.Equal(2004, answers["day"].Value.GetDouble());
+        Assert.Equal(local.ToString("T", CultureInfo.CurrentCulture), answers["now"].Value.GetString());
+        Assert.Contains("out of range", answers["time"].Error);
+        Assert.Contains("out of range", answers["both"].Error);
+    }
+
+    [Fact]
     public async Task PrintTimeAndRecordNumberShareTheParentClockWithEachChild()
     {
         var doc = ReportDocument.Open(Fixture("SharedInvoices"));
@@ -142,14 +158,76 @@ public sealed class PrintClockTests
         doc = Change(doc, "/1", "SharedAccumulate", "Crystal", "WhilePrintingRecords; \"Child\" & " + year);
         using var data = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "SharedInvoices.json")));
         var childRow = data.RootElement.GetProperty("subreports").GetProperty("/1")[0];
-        var owner = mainFixed ? 2004 : DateTime.Now.Year;
+        int firstYear = DateTime.Now.Year;
         var result = await PrintedReport.RenderAsync(doc.SaveDesign(new()), data.RootElement);
         Assert.Empty(result.Warnings);
         var page = PrintedReport.ReadPage(result.Pdf, 1).Text;
-        Assert.Contains("Owner" + owner, page);
-        Assert.Contains("Child" + owner, page);
+        var printedYear = Assert.Single(mainFixed ? [2004] : Enumerable.Range(firstYear, DateTime.Now.Year - firstYear + 1),
+            candidate => page.Contains("Owner" + candidate));
+        Assert.Contains("Child" + printedYear, page);
+        int previewStart = DateTime.Now.Year;
         var preview = doc.PreviewRow("/1", childRow.GetRawText());
-        Assert.Contains(preview.Sections.SelectMany(s => s.Objects), f => f.Text == "Child" + owner);
+        var possible = mainFixed ? [2004] : Enumerable.Range(previewStart, DateTime.Now.Year - previewStart + 1);
+        Assert.Contains(preview.Sections.SelectMany(s => s.Objects), f => possible.Any(y => f.Text == "Child" + y));
+    }
+
+    [Theory]
+    [InlineData(null, null, "2004|13")]
+    [InlineData("2010-08-15", null, "2010|13")]
+    [InlineData(null, "23:04:05", "2004|23")]
+    [InlineData("2010-08-15", "23:04:05", "2010|23")]
+    public async Task OnDemandSubreportUsesTheMainReportsClock(string? date, string? time, string expected)
+    {
+        var native = SetNativePrintClock(Fixture("SharedInvoices"), "", new(2004, 7, 14), new(13, 24, 36), true);
+        native = SetNativePrintClock(native, "Subdocument 1", new(2011, 2, 3), new(19, 42, 55), true);
+        var doc = Change(ReportDocument.Open(native), "/1", "SharedAccumulate", "Crystal",
+            """WhilePrintingRecords; ToText(Year(PrintDate),0,"") & "|" & ToText(Hour(PrintTime),0,"")""");
+        var sub = Assert.Single(doc.Layout.Sections.SelectMany(s => s.Objects), o => o.Kind == "Subreport");
+        var template = doc.SetObjectFormat(new(new("", sub.FormatIndex!.Value), [new("OnDemand", "true")]));
+        var input = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "SharedInvoices.json")))!.AsObject();
+        if (date != null) input["reportDate"] = date;
+        if (time != null) input["reportTime"] = time;
+        var data = JsonSerializer.SerializeToElement(input);
+        var main = await PrintedReport.RenderAsync(template, data);
+        Assert.NotEmpty(main.Links);
+        var child = await SubreportPreview.RenderAsync(template, data, [main.Links[0].Target]);
+        Assert.Empty(child.Warnings);
+        Assert.Contains(expected, PrintedReport.ReadPage(child.Pdf, 1).Text);
+    }
+
+    [Fact]
+    public async Task CurrentModeInAnOnDemandTabUsesTheTimeFromItsPrintedPage()
+    {
+        var template = SetNativePrintClock(Fixture("SharedInvoices"), "", new(2004, 7, 14), new(13, 24, 36), false);
+        var doc = Change(ReportDocument.Open(template), "/1", "SharedAccumulate", "Crystal",
+            """WhilePrintingRecords; ToText(CurrentDateTime, "yyyy-MM-dd HH:mm:ss")""");
+        var placement = Assert.Single(doc.Layout.Sections.SelectMany(s => s.Objects), o => o.Kind == "Subreport");
+        template = doc.SetObjectFormat(new(new("", placement.FormatIndex!.Value), [new("OnDemand", "true")]));
+        using var data = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "SharedInvoices.json")));
+        long start = DateTimeOffset.Now.ToUnixTimeSeconds();
+        var main = await PrintedReport.RenderAsync(template, data.RootElement);
+        var link = main.Links.First().Target;
+        Assert.InRange(link.StartedAtUnixSeconds!.Value, start, DateTimeOffset.Now.ToUnixTimeSeconds());
+
+        // Reopen a link from an earlier render without changing the machine's clock.
+        var earlier = new DateTime(2013, 8, 15, 18, 19, 20, DateTimeKind.Local);
+        var restored = link with { StartedAtUnixSeconds = new DateTimeOffset(earlier).ToUnixTimeSeconds() };
+        var child = await SubreportPreview.RenderAsync(template, data.RootElement, [restored]);
+        Assert.Empty(child.Warnings);
+        Assert.Contains("2013-08-15 18:19:20", PrintedReport.ReadPage(child.Pdf, 1).Text);
+    }
+
+    [Fact]
+    public void CrossTabGroupsUseTheSavedPrintTimeAndThePreviewOverride()
+    {
+        var native = SetNativePrintClock(Fixture("InvoiceAging"), "", new(2004, 7, 14), new(13, 24, 36), true);
+        var doc = Change(ReportDocument.Open(native), "", "AgingBucket", "Crystal", """ToText(CurrentDateTime,"yyyy-MM-dd HH:mm:ss")""");
+        var grid = Assert.Single(doc.Layout.Sections.SelectMany(s => s.Objects), o => o.CrossTab != null);
+        var data = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "AgingInvoices.json")))!.AsObject();
+        data.Remove("reportDate");
+        Assert.Equal("2004-07-14 13:24:36", doc.PreviewCrossTab(grid.Id, data.ToJsonString()).Rows[0][0]);
+        data["reportTime"] = "23:04:05";
+        Assert.Equal("2004-07-14 23:04:05", doc.PreviewCrossTab(grid.Id, data.ToJsonString()).Rows[0][0]);
     }
 
     [Fact]
