@@ -8,7 +8,7 @@ namespace RptStudio.Core;
 
 internal static class NativeShapeModel
 {
-    private sealed record Placement(int Section, bool Box, ObjectBounds Bounds, NativeShapeGeometry Geometry);
+    private sealed record Placement(int Section, int Record, bool Box, ObjectBounds? Bounds, NativeShapeGeometry? Geometry);
 
     internal static Section[] PrintOrder(ReportDefinition report) =>
         report.Sections.OrderBy(s => s.Type switch
@@ -16,41 +16,53 @@ internal static class NativeShapeModel
             SectionType.ReportFooter => 5, SectionType.PageFooter => 6, _ => (int)s.Type
         }).ThenBy(s => s.Type == SectionType.GroupFooter ? -s.GroupLevel : s.GroupLevel).ToArray();
 
-    // Parser shapes often have no name. Match only a unique native and model object of
-    // the same kind and bounds in the same physical section. Endpoint indexes instead use
-    // print order, which puts page/report footers after the last details and group footer.
-    internal static HashSet<ShapeObject> Apply(ReportDefinition report, Section[] display, List<TslvRecord> records)
+    // The parser adds each drawing to its physical section in wrapper order. Coincident
+    // drawings can share kind and bounds, so verify that whole sequence before using the index.
+    internal static Dictionary<ShapeObject, (int Record, bool CanMove)> Apply(ReportDefinition report, Section[] display, List<TslvRecord> records)
     {
-        var shapes = report.Sections.SelectMany((s, i) => s.Objects.OfType<ShapeObject>()
-            .Select(o => (Section: i, Box: o is BoxObject, o.Bounds, Object: o)))
-            .ToLookup(p => (p.Section, p.Box, p.Bounds), p => p.Object);
-        var supported = new HashSet<ShapeObject>();
-        if (shapes.Count == 0) return supported;
-        var ordinals = display.Select((s, i) => (s, i)).ToDictionary(p => p.s, p => p.i);
-        foreach (var group in ReadPlacements(records).GroupBy(p => (p.Section, p.Box, p.Bounds)))
+        var result = new Dictionary<ShapeObject, (int, bool)>();
+        if (!report.Sections.Any(s => s.Objects.Any(o => o is ShapeObject))) return result;
+        var ordinals = display.Select((section, i) => (section, i)).ToDictionary(p => p.section, p => p.i);
+        foreach (var group in ReadPlacements(records).GroupBy(p => p.Section))
         {
-            var matches = shapes[group.Key];
-            if (group.Count() != 1 || matches.Count() != 1)
+            if ((uint)group.Key >= report.Sections.Count) continue;
+            var section = report.Sections[group.Key];
+            var shapes = section.Objects.OfType<ShapeObject>().ToArray();
+            var source = group.ToArray();
+            bool inOrder = source.Length == shapes.Length && source.Zip(shapes).All(pair =>
+                pair.First.Geometry != null && pair.First.Bounds == pair.Second.Bounds && pair.First.Box == (pair.Second is BoxObject));
+            if (inOrder)
             {
-                // A fixed-tail read can produce a plausible but unrelated index when either
-                // coordinate is wide. Avoid showing or printing that unverified span.
-                if (group.Any(p => p.Geometry.RightSize == 4 || p.Geometry.BottomSize == 4))
+                for (int i = 0; i < source.Length; i++) Bind(shapes[i], source[i], ordinals[section]);
+                continue;
+            }
+
+            // An unsupported or omitted wrapper breaks the sequence. Only a unique match can
+            // still be identified. Clear ambiguous wide spans decoded from a fixed tail offset.
+            var byBounds = shapes.ToLookup(s => (Box: s is BoxObject, s.Bounds));
+            foreach (var placed in source.Where(p => p.Bounds != null && p.Geometry != null).GroupBy(p => (p.Box, Bounds: p.Bounds!)))
+            {
+                var matches = byBounds[placed.Key].ToArray();
+                if (matches.Length == 1 && placed.Count() == 1)
+                    Bind(matches[0], placed.First(), ordinals[section]);
+                else if (placed.Any(p => p.Geometry!.RightSize == 4 || p.Geometry!.BottomSize == 4))
                     foreach (var ambiguous in matches)
                     {
                         ambiguous.EndSection = null;
                         ambiguous.EndBottomTwips = 0;
                     }
-                continue;
             }
-            var shape = matches.First();
-            var geometry = group.First().Geometry;
-            int own = ordinals[report.Sections[group.Key.Section]];
+        }
+        return result;
+
+        void Bind(ShapeObject shape, Placement placement, int own)
+        {
+            var geometry = placement.Geometry!;
             int target = geometry.Section;
             shape.EndSection = target > own && target < display.Length ? display[target] : null;
             shape.EndBottomTwips = shape.EndSection != null ? geometry.Bottom : 0;
-            if (target >= own && target < display.Length) supported.Add(shape);
+            result.Add(shape, (placement.Record, target >= own && target < display.Length));
         }
-        return supported;
     }
 
     // ParseResult exposes the main Contents records directly; child models do not expose
@@ -130,13 +142,14 @@ internal static class NativeShapeModel
             var r = records[i];
             if (TslvRecord.IsSectionStart(r.Tag)) { section++; inSection = true; }
             if (TslvRecord.IsSectionEnd(r.Tag)) inSection = false;
-            if (!inSection || r.Tag is not (170 or 172) || NativeShapeGeometry.Read(r) is not { } geometry) continue;
+            if (!inSection || r.Tag is not (170 or 172)) continue;
             var position = records[i + 1];
-            // The current parser assigns positions from compact twips. A wider origin
-            // cannot be identified by that geometry and is left to the original reader.
-            if (position.Tag != 190 || position.Data.Length != 4 || position.Data[0] >= 128 || position.Data[2] >= 128) continue;
-            yield return new(section, r.Tag == 172, new ObjectBounds(position.ReadInt16BE(0), position.ReadInt16BE(2),
-                Math.Abs(geometry.SignedWidth), Math.Abs(geometry.SignedHeight)), geometry);
+            var geometry = NativeShapeGeometry.Read(r);
+            // Count every wrapper. An unknown origin or geometry must prevent an ordinal match.
+            ObjectBounds? bounds = position.Tag == 190 && position.Data.Length == 4 && position.Data[0] < 128 &&
+                position.Data[2] < 128 && geometry != null
+                ? new(position.ReadInt16BE(0), position.ReadInt16BE(2), Math.Abs(geometry.SignedWidth), Math.Abs(geometry.SignedHeight)) : null;
+            yield return new(section, i, r.Tag == 172, bounds, geometry);
         }
     }
 }

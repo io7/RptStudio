@@ -259,7 +259,8 @@ public static class RptCanvasMouse {
                 if (!$band) { throw "No report band $bandIndex belongs to the focused $kind tool in '$file'." }
                 if ($Mouse) {
                     $rect = $band.Current.BoundingRectangle
-                    ClickCanvas ([int]$rect.Left + 4) ([int]$rect.Top + 4)
+                    # Place the second box directly over the first, as the band's automation command does.
+                    ClickCanvas ([int]$rect.Left + 25) ([int]$rect.Top + [int][Math]::Min(8, $rect.Height / 2))
                 } else {
                     $band.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
                 }
