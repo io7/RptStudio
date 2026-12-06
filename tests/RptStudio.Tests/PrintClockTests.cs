@@ -200,7 +200,7 @@ public sealed class PrintClockTests
     {
         var template = SetNativePrintClock(Fixture("SharedInvoices"), "", new(2004, 7, 14), new(13, 24, 36), false);
         var doc = Change(ReportDocument.Open(template), "/1", "SharedAccumulate", "Crystal",
-            """WhilePrintingRecords; ToText(CurrentDateTime, "yyyy-MM-dd HH:mm:ss")""");
+            """WhilePrintingRecords; "S" & ToText(Second(CurrentDateTime),0,"") & "N" & Now & "Z" """);
         var placement = Assert.Single(doc.Layout.Sections.SelectMany(s => s.Objects), o => o.Kind == "Subreport");
         template = doc.SetObjectFormat(new(new("", placement.FormatIndex!.Value), [new("OnDemand", "true")]));
         using var data = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "SharedInvoices.json")));
@@ -212,9 +212,14 @@ public sealed class PrintClockTests
         // Reopen a link from an earlier render without changing the machine's clock.
         var earlier = new DateTime(2013, 8, 15, 18, 19, 20, DateTimeKind.Local);
         var restored = link with { StartedAtUnixSeconds = new DateTimeOffset(earlier).ToUnixTimeSeconds() };
+        var opened = DateTime.Now;
         var child = await SubreportPreview.RenderAsync(template, data.RootElement, [restored]);
+        var completed = DateTime.Now;
         Assert.Empty(child.Warnings);
-        Assert.Contains("2013-08-15 18:19:20", PrintedReport.ReadPage(child.Pdf, 1).Text);
+        string text = PrintedReport.ReadPage(child.Pdf, 1).Text.Replace('\u202f', ' ');
+        var possible = Enumerable.Range(0, (int)(completed - opened).TotalSeconds + 2)
+            .Select(i => "S20N" + opened.AddSeconds(i).ToString("T", CultureInfo.CurrentCulture).Replace('\u202f', ' ') + "Z");
+        Assert.Contains(possible, marker => text.Contains(marker));
     }
 
     [Fact]

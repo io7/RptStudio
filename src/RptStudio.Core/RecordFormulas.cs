@@ -104,12 +104,14 @@ internal sealed class FormulaInputs
 // One civil date and time for a complete preview, including all pages and subreports.
 internal readonly record struct PrintClock(DateOnly? Date, TimeOnly? Time, DateTime StartedAt, SavedReportClock? Stored = null)
 {
-    // In SP40 the legacy Now function reads the workstation even when the report has a fixed time.
-    internal string LocalTimeText => StartedAt.ToString("T", CultureInfo.CurrentCulture);
+    // A later drill-down retains the main print time but evaluates Now on the workstation again.
+    private DateTime EvaluatedAt { get; init; } = StartedAt;
+    internal string LocalTimeText => EvaluatedAt.ToString("T", CultureInfo.CurrentCulture);
 
     internal static PrintClock Read(JsonElement input = default, SavedReportClock? stored = null, DateTime? startedAt = null)
     {
-        var local = startedAt ?? DateTime.Now;
+        var evaluatedAt = DateTime.Now;
+        var local = startedAt ?? evaluatedAt;
         DateOnly? date = stored == null ? DateOnly.FromDateTime(local) : null;
         TimeOnly? time = stored == null ? new TimeOnly(local.Hour, local.Minute, local.Second) : null;
         if (input.ValueKind == JsonValueKind.Object)
@@ -129,7 +131,7 @@ internal readonly record struct PrintClock(DateOnly? Date, TimeOnly? Time, DateT
                 time = parsed;
             }
         }
-        return new(date, time, local, stored);
+        return new(date, time, local, stored) { EvaluatedAt = evaluatedAt };
     }
 
     public static implicit operator PrintClock(DateOnly day) => new(day, TimeOnly.MinValue, day.ToDateTime(TimeOnly.MinValue));
