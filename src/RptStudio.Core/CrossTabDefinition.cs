@@ -57,10 +57,15 @@ public sealed record CrossTabDefinition(IReadOnlyList<CrossTabAxis> Rows, IReadO
 
     internal static decimal RoundSummary(decimal amount, int places)
     {
-        if (places >= 0) return decimal.Round(amount, places, MidpointRounding.AwayFromZero);
-        decimal scale = (decimal)Math.Pow(10, -places);
-        try { return decimal.Round(amount / scale, 0, MidpointRounding.AwayFromZero) * scale; }
-        catch (OverflowException) { return amount; }
+        decimal rounded;
+        if (places >= 0) rounded = decimal.Round(amount, places, MidpointRounding.AwayFromZero);
+        else
+        {
+            decimal scale = (decimal)Math.Pow(10, -places);
+            try { rounded = decimal.Round(amount / scale, 0, MidpointRounding.AwayFromZero) * scale; }
+            catch (OverflowException) { return amount; }
+        }
+        return rounded == 0m ? 0m : rounded;
     }
 
     internal (bool Stacked, bool TotalAbove, bool TotalLeft) PreviewArrangement()

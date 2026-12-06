@@ -230,7 +230,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 ? list.Select(r => r.Describe(part.IsShared(r.Formula))).ToArray() : null;
 
         LayoutObject NumberFormat(LayoutObject item, ControlRecord control, ObjectFormat format) =>
-            item.StoredFormatRules?.Any(rule => rule.Property == "DecimalPlaces") == true
+            item.StoredFormatRules?.Any(rule => rule.Property is "DecimalPlaces" or "Rounding") == true
                 ? item with { NumberDisplay = NumberDisplay.Read(part.Records, control, part.FieldType(control)),
                     NumberPattern = format.FormatString, NumberLanguage = report.Language } : item;
 

@@ -25,15 +25,32 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
     }
     private Dictionary<PrintTextElements.ElementStyle, ElementChange>? elementStyles;
     internal string? Text { get; set; }
-    private string? numberText, displayString;
+    private string? displayString;
+    private LayoutObject? numberField;
+    private decimal? numberAmount;
+    private int? decimalPlaces, roundingPlaces;
+    private bool hasNumberOverride;
 
     internal void SetDecimalPlaces(LayoutObject field, JsonElement value, decimal? amount)
     {
         if (value.ValueKind == JsonValueKind.Object && value.TryGetProperty("default", out _)) return;
         if (FormatResult.DecimalPlaces(value) is not { } digits)
             throw new InvalidOperationException($"{field.Name}: the Decimal places formula must return a whole number from 0 to 10 (N_Decimal_Places).");
-        if (amount is decimal number)
-            numberText = field.NumberDisplay!.Format(number, digits, field.NumberPattern, field.NumberLanguage);
+        numberField = field;
+        numberAmount = amount;
+        decimalPlaces = digits;
+        hasNumberOverride = true;
+    }
+
+    internal void SetRounding(LayoutObject field, JsonElement value, decimal? amount)
+    {
+        if (value.ValueKind == JsonValueKind.Object && value.TryGetProperty("default", out _)) return;
+        if (FormatResult.RoundingPlaces(value) is not { } places)
+            throw new InvalidOperationException($"{field.Name}: the Rounding formula must return a whole number from -6 to 10 (Rounding_Type).");
+        numberField = field;
+        numberAmount = amount;
+        roundingPlaces = places;
+        hasNumberOverride = true;
     }
 
     internal void SetElement(PrintTextElements.ElementStyle element, string? property, JsonElement value)
@@ -103,6 +120,9 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
             flow.CheckVisibility(cell, suppress);
             if (suppress) { RemoveObject(cell.Page, cell); return; }
         }
+        string? numberText = hasNumberOverride && numberAmount is decimal amount
+            ? numberField!.NumberDisplay!.Format(amount, decimalPlaces, roundingPlaces, numberField.NumberPattern, numberField.NumberLanguage)
+            : null;
         var text = displayString ?? numberText ?? Text;
         if (cell is PageText field && text != null) field.Text = text;
         if (cell is PageTextHtml html && elementStyles != null)

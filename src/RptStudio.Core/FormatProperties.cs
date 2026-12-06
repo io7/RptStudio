@@ -128,7 +128,7 @@ internal static class FormatProperties
         new("Thousands", "Number", "Thousands separator", 249, 2, Input:"boolean"),
         new("LeadingZero", "Number", "Leading zero", 249, 3, Input:"boolean"),
         new("DecimalPlaces", "Number", "Decimals", 249, 4, 4, "N_Decimal_Places", Options:"0|1|2|3|4|5|6|7|8|9|10", Result:"Number"),
-        new("Rounding", "Number", "Rounding", 249, 5, Options:"1=0.0000000001|2=0.000000001|3=0.00000001|4=0.0000001|5=0.000001|6=0.00001|7=0.0001|8=0.001|9=0.01|10=0.1|11=1|12=10|13=100|14=1000|15=10000|16=100000|17=1000000"),
+        new("Rounding", "Number", "Rounding", 249, 5, 5, "Rounding_Type", Options:"1=0.0000000001|2=0.000000001|3=0.00000001|4=0.0000001|5=0.000001|6=0.00001|7=0.0001|8=0.001|9=0.01|10=0.1|11=1|12=10|13=100|14=1000|15=10000|16=100000|17=1000000", Result:"Number"),
         new("ThousandsSymbol", "Number", "Thousands symbol", 249, 9, Input:"text"),
         new("DecimalSymbol", "Number", "Decimal symbol", 249, 10, Input:"text"),
         new("CurrencySymbol", "Number", "Currency symbol", 249, 11, Input:"text"),
