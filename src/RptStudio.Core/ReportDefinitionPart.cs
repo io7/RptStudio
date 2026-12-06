@@ -16,6 +16,7 @@ internal sealed class ReportDefinitionPart
     public required Dictionary<int, NativeSection> WritableSections { get; init; }
     public required NativeDatabaseFields DatabaseFields { get; init; }
     public required IReadOnlyDictionary<string, int> DatabaseTypes { get; init; }
+    internal IReadOnlyDictionary<string, int> ScriptTypes { get; set; } = new Dictionary<string, int>();
     public NativeReportFields ReportFields { get; set; } = new();
     public NativeGroupInsertion? GroupInsertion { get; set; }
     public NativeGroupSummary? SummaryPool { get; set; }

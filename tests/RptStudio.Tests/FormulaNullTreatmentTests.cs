@@ -79,9 +79,9 @@ public sealed class FormulaNullTreatmentTests
 
     [Theory]
     [InlineData("Crystal", false, false, "Missing value")]
-    [InlineData("Basic", false, true, "Amount 2 []")]
+    [InlineData("Basic", false, true, "Missing value")]
     [InlineData("Basic", true, false, "Amount 2 []")]
-    [InlineData("Crystal", false, true, "Amount 2 []")]
+    [InlineData("Crystal", false, true, "Missing value")]
     public async Task NullTreatmentReopensInBothDialectsAndAgreesInRowPreviewAndPdf(string syntax, bool global, bool useDefaults, string expected)
     {
         var doc = ReportDocument.Open(Sample(global));
@@ -108,7 +108,7 @@ public sealed class FormulaNullTreatmentTests
 
     [Theory]
     [InlineData(false, "Row 1 missing")]
-    [InlineData(true, "Row 1 total 2")]
+    [InlineData(true, "Row 1 missing")]
     public async Task PrintOrderHonorsTheStoredFormulaModeForEachRecord(bool defaults, string first)
     {
         var doc = ReportDocument.Open(Sample());
@@ -157,7 +157,7 @@ public sealed class FormulaNullTreatmentTests
             { Ordinal = field.Ordinal, DefaultValuesForNulls = true };
         var updated = ReportDocument.Open(doc.SetScript(change));
         const string row = """{"credit_limit":null,"name":"Alder","tier":"Gold"}""";
-        Assert.Contains(updated.PreviewRow("", row).Sections.SelectMany(s => s.Objects), o => o.Text == "-1 / 2");
+        Assert.Contains(updated.PreviewRow("", row).Sections.SelectMany(s => s.Objects), o => o.Text == "-1 / -1");
         Assert.Contains(updated.PreviewRow("", """{"name":"Alder","tier":"Gold"}""").Diagnostics,
             message => message.Contains("credit_limit", StringComparison.OrdinalIgnoreCase));
     }

@@ -59,12 +59,12 @@ internal static partial class PrintScripts
                 return currencyResult || check.Calls.Contains("ccur") || check.Identifiers.Any(t => t is "currency" or "currencyvar") ||
                     check.References.Any(r => r.Name.StartsWith('@') ? scope.Formulas.GetValueOrDefault(r.Name[1..])?.ResultKind == 2
                         : scope.Inputs?.Nulls?.Fields.GetValueOrDefault(r.Name.ToLowerInvariant()) == 2) ||
-                    check.NumericPicture || check.ArrayOperation || convertNulls || check.Calls.Any(PrintParameters.IsBoundFunction) ||
+                    check.NumericText || check.ArrayOperation || convertNulls || check.Calls.Any(PrintParameters.IsBoundFunction) ||
                     check.Calls.Any(t => t is "date" or "time" or "datetime" or "cdate" or "ctime" or "cdatetime" or "datevalue" or "timevalue" or "datetimevalue");
             }
             if (checkScripts || fields.Any(f => f.Syntax == FormulaSyntax.Basic && BasicSubscript().Matches(f.FormulaText).Any(m => m.Groups[1].Success)))
             {
-                var checks = FormulaEngine.CheckFormulas(fields.Select(f => scope.Formulas[f.Name]).ToArray(), functions: scope.Functions);
+                var checks = FormulaEngine.CheckFormulas(fields.Select(f => scope.Formulas[f.Name]).ToArray(), scope.Inputs?.Types, scope.Functions);
                 var callers = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
                 var interpret = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var printOnly = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -100,7 +100,7 @@ internal static partial class PrintScripts
                 }
                 if (selection.Length != 0)
                 {
-                    var filter = FormulaEngine.CheckFormulas([new(selection)], functions: scope.Functions)[0];
+                    var filter = FormulaEngine.CheckFormulas([new(selection)], scope.Inputs?.Types, scope.Functions)[0];
                     var references = filter.References.Where(r => r.Name.StartsWith('@')).Select(r => r.Name[1..]).ToArray();
                     if (!NeedsPrintContext(filter) && !NeedsChildParameter(filter) && !references.Any(n => printOnly.Contains(n) || childParameters.Contains(n)) &&
                         (NeedsRecordInterpreter(filter) || references.Any(interpret.Contains)))
@@ -132,7 +132,7 @@ internal static partial class PrintScripts
     private static partial Regex BasicSubscript();
 
     internal static void FoldConstants(ReportDefinition report, ReportLayout layout, HashSet<string> names, DateOnly date,
-        IReadOnlyDictionary<string, object?> parameters, bool selectionOnly = false)
+        IReadOnlyDictionary<string, object?> parameters, bool selectionOnly = false, Dictionary<FieldObject, string>? errors = null)
     {
         if (names.Count == 0) return;
         var fields = report.Fields.OfType<FormulaField>().Where(f => names.Contains(f.Name)).ToArray();
@@ -152,15 +152,27 @@ internal static partial class PrintScripts
         foreach (var field in fields)
         {
             var answer = answers[field.Name];
-            if (answer.Error != null) continue;
+            if (answer.Error != null)
+            {
+                if (errors != null && answer.NativeError)
+                {
+                    string diagnostic = Quote($"@{field.Name}: {answer.Error}");
+                    foreach (var site in report.Sections.SelectMany(s => s.Objects).OfType<FieldObject>()
+                        .Where(o => o.FieldName.Equals("@" + field.Name, StringComparison.OrdinalIgnoreCase)))
+                        errors[site] = diagnostic;
+                }
+                continue;
+            }
             string? literal = answer.Value.ValueKind switch {
                 JsonValueKind.True => "True", JsonValueKind.False => "False", JsonValueKind.Number => answer.Value.GetRawText(),
-                JsonValueKind.String when field.ResultType == "String" => "\"" + answer.Value.GetString()!.Replace("\"", "\"\"") + "\"",
+                JsonValueKind.String when field.ResultType == "String" => Quote(answer.Value.GetString()!),
                 _ => null };
             if (literal == null) continue;
             field.FormulaText = literal;
             field.Syntax = FormulaSyntax.Crystal;
             if (selectionOnly) names.Remove(field.Name);
         }
+
+        static string Quote(string text) => "\"" + text.Replace("\"", "\"\"") + "\"";
     }
 }

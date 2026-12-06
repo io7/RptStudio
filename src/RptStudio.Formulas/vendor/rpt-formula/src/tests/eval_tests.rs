@@ -444,7 +444,7 @@ fn totext_forms() {
     assert_eq!(text("ToText(#1/3/2004#)"), "1/3/2004");
     // Picture-string form: `#,##0.00`-style masks format.
     assert_eq!(text("ToText(1234.5, \"#,##0.00\")"), "1,234.50");
-    assert_eq!(text("ToText(12, \"###\")"), "12");
+    assert_eq!(text("ToText(12, \"###\")"), " 12");
     // Percent/section pictures remain unsupported (parser declines rather than guess).
     assert!(matches!(
         run("ToText(12, \"0.0%\")"),

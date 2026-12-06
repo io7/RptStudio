@@ -1,5 +1,4 @@
 mod basic;
-mod currency;
 mod functions;
 mod ranges;
 mod record_layout;
@@ -66,7 +65,7 @@ struct GroupField {
 
 #[derive(Default)]
 struct Bindings {
-    numeric_picture: bool,
+    numeric_text: bool,
     array_operation: bool,
     groups: Vec<GroupField>,
     variables: Vec<Variable>,
@@ -545,8 +544,9 @@ fn evaluate(formula: &Formula, row: &Row) -> Result<Value, RowError> {
     }
     let saved = formula.parsed.borrow();
     let ast = saved.as_ref().unwrap().ast.as_ref().map_err(Clone::clone)?;
-    let nulls = if formula.default_values_for_nulls || row.nulls.is_some_and(|n| n.convert_database)
-    {
+    let nulls = if row.nulls.is_some_and(|n| n.convert_database) {
+        NullTreatment::ConvertDatabase
+    } else if formula.default_values_for_nulls {
         NullTreatment::DefaultValue
     } else {
         NullTreatment::Exception
@@ -998,7 +998,7 @@ fn check(
         .collect();
     identifiers.sort();
     identifiers.dedup();
-    json!({"error": function_error.or(error), "references": references, "identifiers": identifiers, "resultKind": result_kind.raw(), "parameterCount":count.ok().flatten(), "calls":calls, "variables":bindings.variables, "adjacent":bindings.adjacent, "groups":bindings.groups, "recordLayout":record_layout, "balance":balance, "numericPicture":bindings.numeric_picture, "arrayOperation":bindings.array_operation})
+    json!({"error": function_error.or(error), "references": references, "identifiers": identifiers, "resultKind": result_kind.raw(), "parameterCount":count.ok().flatten(), "calls":calls, "variables":bindings.variables, "adjacent":bindings.adjacent, "groups":bindings.groups, "recordLayout":record_layout, "balance":balance, "numericText":bindings.numeric_text, "arrayOperation":bindings.array_operation})
 }
 
 fn preview(input: &[u8]) -> Result<Json, String> {
@@ -1720,6 +1720,9 @@ mod null_tests {
         assert_eq!(each(formula, &typed()), flags("FFTT"));
         let mut converted = typed();
         converted["convertDatabase"] = json!(true);
+        let guard = json!({"text": "IsNull({customer.balance})", "defaultValuesForNulls": true});
+        assert_eq!(each(guard.clone(), &typed()), flags("FFTF"));
+        assert_eq!(each(guard, &converted), flags("FFFF"));
         assert_eq!(each(json!({ "text": text }), &converted), flags("FFTT"));
         let sum = json!({"text": "{customer.balance} + 1", "defaultValuesForNulls": true});
         assert_eq!(
@@ -1804,5 +1807,237 @@ mod null_tests {
                 "open": {"value": true}
             })
         );
+    }
+}
+
+// Numeric ToText and CStr, from sap-sp40-comparison.json: native reports saved and reopened in
+// SAP Crystal Reports for Visual Studio SP40. Each case runs through the formula check (the
+// "compile" phase), the record preview, and a print event.
+#[cfg(test)]
+mod numeric_text_tests {
+    use super::preview;
+    use serde_json::{Value as Json, json};
+
+    const DECIMALS: &str = "The number of decimal places is too large or not an integer.";
+    const STRING: &str = "A string is required here.";
+    const PICTURE: &str = "Bad number format string.";
+    const TOO_MANY: &str = "Too many arguments have been given to this function.";
+    const NOT_ENOUGH: &str = "Not enough arguments have been given to this function.";
+
+    // The formula check the editor runs, with report types supplied as the worker does.
+    fn checked(text: &str, basic: bool) -> Json {
+        let request = json!({
+            "rows": [], "definitions": {}, "rules": [], "reportDate": "2026-01-01",
+            "preferInputs": false, "types": {},
+            "checks": [{"text": text, "basic": basic}],
+        });
+        let answer = preview(request.to_string().as_bytes()).expect("the check runs");
+        answer["checks"][0]["error"].clone()
+    }
+
+    // One rule on one empty record, as the record preview runs a formula.
+    fn record(text: &str, basic: bool) -> Json {
+        let request = json!({
+            "rows": [{}], "definitions": {}, "reportDate": "2026-01-01", "preferInputs": false,
+            "rules": [{"id": "case", "formula": {"text": text, "basic": basic}}],
+        });
+        let answer = preview(request.to_string().as_bytes()).expect("the preview runs");
+        answer["results"][0]["case"].clone()
+    }
+
+    // One print event of one placed formula, as the PDF renderer runs it.
+    fn printed(text: &str, basic: bool) -> Result<Json, String> {
+        let request = json!({
+            "rows": [], "definitions": {}, "rules": [], "reportDate": "2026-01-01",
+            "preferInputs": true,
+            "printScripts": [{"name": "Amount", "formula": {"text": text, "basic": basic}, "scope": 0}],
+            "printFunctions": [{}],
+            "events": [{"script": 0, "instance": 0, "values": {}}]
+        });
+        preview(request.to_string().as_bytes()).map(|answer| answer["results"][0].clone())
+    }
+
+    // The same call as a Crystal ToText, a Crystal CStr, a Basic CStr and a Basic ToText.
+    fn spellings(arguments: &str) -> [(String, bool); 4] {
+        [
+            (format!("ToText{arguments}"), false),
+            (format!("CStr{arguments}"), false),
+            (format!("Formula = CStr{arguments}"), true),
+            (format!("Formula = ToText{arguments}"), true),
+        ]
+    }
+
+    #[test]
+    fn numeric_text_values_match_sp40() {
+        let cases = [
+            (r#"(123456789.12345679, 8, "")"#, "123456789.12345700"),
+            (r#"(1234567890123456.5, 1, "")"#, "1234567890123460.0"),
+            (r#"(1.0049999999999997, 2, "")"#, "1.00"),
+            (r#"(1.005, "0.00")"#, "1.01"),
+            (r#"(-0.004, "0.00")"#, "0.00"),
+            ("(999)", "999.00"),
+            ("(1000)", "1,000.00"),
+            ("(1234567.895)", "1,234,567.90"),
+            ("(1234.5, 0)", "1,235"),
+            ("(1234.5, 2)", "1,234.50"),
+            ("(1234567.5, 2, \"\")", "1234567.50"),
+            ("(1234567.5, 2, \",\")", "1,234,567.50"),
+            ("(1234567.5, 2, \"_\", \":\")", "1_234_567:50"),
+            ("(1234567.5, 2, \" \")", "1 234 567.50"),
+            ("(-1234.125, 3, \"\", \",\")", "-1234,125"),
+            ("(2.5, 0)", "3"),
+            ("(3.5, 0)", "4"),
+            ("(-2.5, 0)", "-3"),
+            ("(-3.5, 0)", "-4"),
+            ("(2.25, 1)", "2.3"),
+            ("(2.35, 1)", "2.4"),
+            ("(-2.25, 1)", "-2.3"),
+            ("(2.675, 2)", "2.68"),
+            ("(1.005, 2)", "1.01"),
+            ("(-0.004, 2)", "0.00"),
+            ("(999.5, 0)", "1,000"),
+            ("(-1234.56, 1)", "-1,234.6"),
+            ("(1234.56, 2, \",\", \"\")", "1,23456"),
+            ("(1234.56, 2, \"\", \"\")", "123456"),
+            ("(1234567.5, 2, \"ab\")", "1ab234ab567.50"),
+            ("(1234.5, 2, \"_\", \"ab\")", "1_234ab50"),
+            ("(1234.5, 2, \".\", \".\")", "1.234.50"),
+            ("(1234.5, \"#,##0.00\")", "1,234.50"),
+            ("(1234.5, \"0.00\")", "1234.50"),
+            ("(1234567.89, 4, \"\")", "1234567.8900"),
+            ("(12.125, 4)", "12.1250"),
+            ("(12.125, 5)", "12.12500"),
+            ("(12.125, 6)", "12.125000"),
+            ("(12.125, 7)", "12.1250000"),
+            ("(12.125, 8)", "12.12500000"),
+            ("(12.125, 9)", "12.125000000"),
+            ("(12.125, 10)", "12.1250000000"),
+            ("(1000, 0, \"\")", "1000"),
+            ("(1234.5, 2, \"01\", \"20\")", "1012342050"),
+        ];
+        for (arguments, expected) in cases {
+            for (text, basic) in spellings(arguments) {
+                assert_eq!(checked(&text, basic), Json::Null, "{text}");
+                assert_eq!(record(&text, basic), json!({"value": expected}), "{text}");
+                assert_eq!(printed(&text, basic), Ok(json!(expected)), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn crystal_currency_keeps_its_default_format() {
+        assert_eq!(
+            record("ToText($1234.5)", false),
+            json!({"value": "$1,234.50"})
+        );
+        assert_eq!(
+            record("CStr(-$1234.5)", false),
+            json!({"value": "($1,234.50)"})
+        );
+        assert_eq!(
+            record("ToText(-$0.004, 2)", false),
+            json!({"value": "$0.00"})
+        );
+        assert_eq!(
+            record("ToText($1.005, 2, \"\")", false),
+            json!({"value": "$1.01"})
+        );
+    }
+
+    // SP40 reports these when the formula is checked, so neither preview evaluates them.
+    #[test]
+    fn constant_argument_errors_match_sp40() {
+        let cases = [
+            ("(1234.56, -1)", DECIMALS),
+            ("(12345.6, -2)", DECIMALS),
+            ("(1234.567, 1.5)", DECIMALS),
+            ("(12.125, 11)", DECIMALS),
+            ("(12, 6*2)", DECIMALS),
+            ("(12, CCur(2))", STRING),
+            (r#"(12, "bad" & "format")"#, PICTURE),
+            (r#"(12, "0.00", "X")"#, "A number is required here."),
+            (r#"(12, , "")"#, rpt_formula::parser::EXPRESSION_REQUIRED),
+            ("(, 0)", "The ) is missing."),
+            ("(Null)", "The ) is missing."),
+            ("(12.125, 12)", DECIMALS),
+            ("(1234.5, True)", STRING),
+            ("(1234.5, 2, 4)", STRING),
+            ("(1234.5, 2, \",\", 4)", STRING),
+            ("(1234.5, 2, \",\", \".\", 0)", TOO_MANY),
+            ("()", NOT_ENOUGH),
+            ("(1234.5, \"\")", PICTURE),
+            ("(1234.5, \"x\")", PICTURE),
+        ];
+        for (arguments, expected) in cases {
+            for (text, basic) in spellings(arguments) {
+                assert!(
+                    checked(&text, basic)
+                        .as_str()
+                        .is_some_and(|e| e.ends_with(expected)),
+                    "{text}"
+                );
+                assert!(
+                    record(&text, basic)["error"]
+                        .as_str()
+                        .is_some_and(|e| e.ends_with(expected)),
+                    "{text}"
+                );
+            }
+        }
+    }
+
+    // A variable number of decimal places passes the check and fails while printing.
+    #[test]
+    fn variable_decimal_places_fail_while_printing() {
+        let crystal = |places: &str| format!("Local NumberVar d := {places}; ToText(1234.5, d)");
+        let basic =
+            |places: &str| format!("Dim d As Number\nd = {places}\nFormula = CStr(1234.5, d)");
+        for (text, is_basic) in [
+            (crystal("-1"), false),
+            (crystal("1.5"), false),
+            (basic("-1"), true),
+            (basic("1.5"), true),
+        ] {
+            assert_eq!(checked(&text, is_basic), Json::Null, "{text}");
+            assert_eq!(
+                record(&text, is_basic),
+                json!({"error": DECIMALS, "nativeError": true}),
+                "{text}"
+            );
+            assert_eq!(
+                printed(&text, is_basic),
+                Err(format!("@Amount: {DECIMALS}")),
+                "{text}"
+            );
+        }
+        for (text, is_basic) in [(crystal("3"), false), (basic("3"), true)] {
+            assert_eq!(checked(&text, is_basic), Json::Null, "{text}");
+            assert_eq!(printed(&text, is_basic), Ok(json!("1,234.500")), "{text}");
+        }
+    }
+
+    // A picture longer than ten decimal places still pads through the host's picture rewrite.
+    #[test]
+    fn long_pictures_still_pad_their_zero_slots() {
+        assert_eq!(
+            record("ToText(1234.5, \"0.000000000000\")", false),
+            json!({"value": "1234.500000000000"})
+        );
+    }
+
+    #[test]
+    fn other_overloads_are_unchanged() {
+        assert_eq!(
+            record("ToText(#1/3/2004#)", false),
+            json!({"value": "1/3/2004"})
+        );
+        assert_eq!(
+            record("Formula = CStr(True)", true),
+            json!({"value": "True"})
+        );
+        assert_eq!(record("ToText(\"abc\")", false), json!({"value": "abc"}));
+        let picture = "ToText(#1/31/2023#, \"x yyyy\")";
+        assert_eq!(checked(picture, false), Json::Null);
+        assert_eq!(record(picture, false), json!({"value": "x 2023"}));
     }
 }

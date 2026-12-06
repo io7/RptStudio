@@ -163,6 +163,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
         }
         var used = new HashSet<ControlRecord>();
         part.ReportFields = NativeReportFields.Read(part, report);
+        var inputs = new FormulaInputs(report, new(part.DatabaseTypes, report.ConvertDatabaseNulls), part.Formulas);
+        part.ScriptTypes = inputs.Types;
         var linkSources = NativeSubreportLink.Sources(part);
         var linkTypes = new HashSet<byte>();
         var linkParameterTypes = new HashSet<byte>();
@@ -421,7 +423,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             Functions = ReportScripts.Functions(part),
             Scripts = scripts, CanCreateScript = ReportScripts.Pool(part) != null,
             ReportFields = part.ReportFields.Choices.Concat(part.DatabaseFields.Pictures).ToArray(),
-            Inputs = new(report, new(part.DatabaseTypes, report.ConvertDatabaseNulls)),
+            Inputs = inputs,
             Bindings = bands.SelectMany(s => s.Objects).Where(o => o.BindingType != null)
                 .Select(o => new LayoutBinding(o.Binding!, o.BindingType!)).Distinct().ToArray() };
     }

@@ -16,7 +16,7 @@ use std::collections::HashMap;
 
 use super::ast::{ExitKind, Node, NodeKind, Resize, VarKind, VarScope};
 use super::lexer::tokenize;
-use super::token::{op, Span, Syntax, Token, TokenKind};
+use super::token::{Span, Syntax, Token, TokenKind, op};
 
 /// A binary-operator node spanning both operands (`left.span ∪ right.span`).
 fn binary(op: u8, left: Node, right: Node) -> Node {
@@ -138,6 +138,9 @@ fn assigns_formula(node: &Node) -> bool {
 /// reportable. The limit is far above the single-digit depth a real formula reaches, and well below
 /// what the default stack can take.
 const MAX_DEPTH: u32 = 128;
+/// Crystal Reports diagnostic for a missing scalar expression.
+pub const EXPRESSION_REQUIRED: &str =
+    "A number, currency amount, boolean, date, time, date-time, or string is expected here.";
 
 struct Parser {
     toks: Vec<Token>,
@@ -538,6 +541,9 @@ impl Parser {
         } else if self.is_op(op::PLUS) {
             Some(op::UNARY_PLUS)
         } else if self.is_op(op::DOLLAR) {
+            if self.syntax == Syntax::Basic {
+                self.diag(EXPRESSION_REQUIRED);
+            }
             Some(op::DOLLAR)
         } else if self.word_op(&[("not", op::NOT)]).is_some() {
             Some(op::NOT)
@@ -657,10 +663,14 @@ impl Parser {
                 Node::new(NodeKind::Reference { kind, name: t.text }, span)
             }
             TokenKind::Op(op::LPAREN) => {
+                let start = self.cur().start;
                 self.advance();
-                let inner = self.parse_paren_body();
+                let mut inner = self.parse_paren_body();
                 if !self.eat_op(op::RPAREN) {
                     self.diag("expected `)`");
+                } else if matches!(inner.kind, NodeKind::Ident(_)) {
+                    // An unbound name in parentheses is a required expression in Basic.
+                    inner.span = self.span_from(start);
                 }
                 inner
             }
@@ -739,13 +749,28 @@ impl Parser {
             self.advance();
             let mut args = Vec::new();
             if !self.is_op(op::RPAREN) {
-                args.push(self.parse_expr());
-                while self.eat_op(op::COMMA) {
-                    args.push(self.parse_expr());
+                loop {
+                    if self.is_op(op::COMMA) || self.is_op(op::RPAREN) {
+                        self.diag(if args.is_empty() {
+                            "The ) is missing."
+                        } else {
+                            EXPRESSION_REQUIRED
+                        });
+                        args.push(Node::new(NodeKind::Error, self.cur().span()));
+                    } else {
+                        if args.is_empty() && self.syntax == Syntax::Basic && self.is_op(op::DOLLAR)
+                        {
+                            self.diag("The ) is missing.");
+                        }
+                        args.push(self.parse_expr());
+                    }
+                    if !self.eat_op(op::COMMA) {
+                        break;
+                    }
                 }
             }
             if !self.eat_op(op::RPAREN) {
-                self.diag("expected `)`");
+                self.diag("The ) is missing.");
             }
             let kind = if self.syntax == Syntax::Basic && name.eq_ignore_ascii_case("Array") {
                 NodeKind::Array(args)
@@ -1253,7 +1278,7 @@ impl Parser {
     fn parse_redim(&mut self) -> Node {
         let start = self.cur().start;
         self.advance(); // ReDim
-                        // `Preserve` is the keyword only when a variable name follows it.
+        // `Preserve` is the keyword only when a variable name follows it.
         let mode = if self.is_kw("preserve")
             && self
                 .toks

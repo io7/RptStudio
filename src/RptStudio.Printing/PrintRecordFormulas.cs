@@ -50,7 +50,7 @@ internal static class PrintRecordFormulas
         }
         if (tables.Count == 0)
         {
-            PrintScripts.FoldConstants(report, layout, scripts, reportDate, parameters);
+            PrintScripts.FoldConstants(report, layout, scripts, reportDate, parameters, errors: errors);
             return;
         }
         // A heading can show the report's selection even when filtering removes every record.
@@ -115,7 +115,7 @@ internal static class PrintRecordFormulas
                     if (!errorColumns.TryGetValue(field, out var column))
                     {
                         errorColumns.Add(field, column = AddColumn("String", DBNull.Value));
-                        foreach (var site in placed[field]) errors.Add(site, column);
+                        foreach (var site in placed[field]) errors.Add(site, $"Fields!{column}.Value");
                     }
                     table.Rows[index][column] = $"{field} on row {index + 1}: {answer.Error}";
                     return;

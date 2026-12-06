@@ -131,8 +131,10 @@ pub enum NullTreatment {
     #[default]
     Exception,
     /// A null field is replaced by its type's default value (`0` / `""` / `False` / the zero date)
-    /// before the formula runs, so the computation continues over the substituted value.
+    /// when the formula reads it. An explicit null probe still sees the original field.
     DefaultValue,
+    /// The report converts database nulls before the formula or its null probes read them.
+    ConvertDatabase,
 }
 
 /// Resolves the names a formula pulls from its surroundings: `{...}` references and the 0-ary
