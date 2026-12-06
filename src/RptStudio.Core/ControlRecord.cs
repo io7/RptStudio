@@ -32,6 +32,7 @@ internal sealed class ControlRecord
     public int? Subdocument { get; init; }
     public TextRecord? Label { get; init; }
     internal PlainCaption? Caption { get; private set; }
+    internal IReadOnlyList<NativeTextElement>? TextElements { get; private set; }
     public int? Embedding { get; init; }
     internal NativeDatabasePicture? DatabasePicture { get; init; }
     internal int? DatabasePictureIndex { get; init; }
@@ -190,6 +191,7 @@ internal sealed class ControlRecord
                 if (location.Schema7 && inner.Data.Length >= afterHeader + 10)
                 {
                     record.Caption = PlainCaption.Read(bytes, chunks, i, end, id, inner.ReadInt16BE(afterHeader + 8));
+                    if (record.Caption == null && !cell) record.TextElements = NativeTextElement.Read(bytes, chunks, record);
                     record.paragraphCount = new(location.Offset + afterHeader + 8, location.Mask);
                 }
                 int limit = inner.ReadInt32BE(afterHeader + 4);

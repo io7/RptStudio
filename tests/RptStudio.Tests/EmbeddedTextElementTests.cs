@@ -1,0 +1,121 @@
+using System.Text.Json;
+using RptStudio.Core;
+using RptStudio.Printing;
+using UglyToad.PdfPig;
+using Xunit;
+
+namespace RptStudio.Tests;
+
+public sealed class EmbeddedTextElementTests
+{
+    // SP40 wrote two occurrences of customer.account_code. Only the first has three
+    // conditional fonts. The adjoining words are plain Arial, 8 points.
+    private static readonly byte[] Template = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "MixedTextFields.rpt"));
+    private static readonly string[] FontKeys = ["FontName", "FontStyle", "FontSize", "Underline", "Strikeout", "FontColor"];
+    private static LayoutObject Owner(ReportDocument doc) => doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "SizeProbe");
+    private static FormatTarget Target(ReportDocument doc, int element) => new("", Owner(doc).FormatIndex!.Value) { TextElement = element };
+    private static IReadOnlyList<FormatProperty> Fields(ReportDocument doc, int element) => doc.InspectFormat(Target(doc, element)).Properties;
+
+    [Fact]
+    public void NativeFontScopeDistinguishesTheTwoOccurrencesAndTheAdjacentWords()
+    {
+        var report = ReportDocument.Open(Template);
+        var obj = Owner(report);
+        Assert.Equal(new[] { "LITLEFT ", "{customer.account_code}", " LITRIGHT ", "{customer.account_code}" }, obj.TextElements!.Select(e => e.Text));
+        foreach (int index in new[] { 0, 1, 2, 3 })
+        {
+            var rows = Fields(report, index);
+            Assert.Equal(FontKeys, rows.Select(p => p.Key));
+            Assert.All(rows, property => Assert.Equal(index is 1 or 3, property.ResultType != null));
+            Assert.Equal(index == 1 ? 3 : 0, rows.Count(p => p.Formula != null));
+        }
+        Assert.All(report.InspectFormat(new("", obj.FormatIndex!.Value) { FormatDialog = true }).Properties.Where(p => p.Tab == "Font"),
+            p => Assert.Null(p.ResultType));
+        Assert.Throws<ArgumentException>(() => report.SetObjectFormat(new(Target(report, 0), [new("Strikeout", Formula: "True")])));
+        Assert.Throws<ArgumentException>(() => report.SetObjectFormat(new(Target(report, 3), [new("ObjectName", "Other")])));
+        Assert.Throws<ArgumentException>(() => report.InspectFormat(Target(report, 4)));
+    }
+
+    [Fact]
+    public void CombinedEditWritesOnlyTheSelectedOccurrenceAndPreservesConditionalDefaults()
+    {
+        var source = ReportDocument.Open(Template);
+        var before = source.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "SizeProbe");
+        var edit = new ObjectFormatChange(Target(source, 3), [
+            new("FontName", "Courier New", Formula: "\"Arial\""), new("FontStyle", "3", Formula: "1"),
+            new("FontSize", "10", Formula: "16"), new("Underline", "true", Formula: "False"),
+            new("Strikeout", "true", Formula: "True"), new("FontColor", "#285A71", Formula: "crRed") ]);
+        var saved = source.SetObjectFormat(edit);
+        var after = ReportDocument.Open(saved);
+        for (int i = 0; i < 3; i++) Assert.Equal(JsonSerializer.Serialize(Fields(source, i)), JsonSerializer.Serialize(Fields(after, i)));
+        var rows = Fields(after, 3);
+        foreach (var setting in edit.Properties)
+        {
+            var property = Assert.Single(rows, p => p.Key == setting.Key);
+            Assert.Equal(setting.Value, property.Value);
+            Assert.Equal(setting.Formula, property.Formula);
+        }
+        Assert.Equal(saved, after.SetObjectFormat(edit));
+        var changed = ReportDocument.Open(after.SetObjectFormat(new(Target(after, 2), [new("FontName", "Courier New"), new("Strikeout", "true")])));
+        Assert.Equal(JsonSerializer.Serialize(Fields(after, 3)), JsonSerializer.Serialize(Fields(changed, 3)));
+        Assert.Equal(before.Text, Owner(changed).Text);
+        Assert.True(Owner(changed).TextElements![2].Font.Strikeout);
+    }
+
+    [Fact]
+    public async Task CenteredAndIndentedMixedParagraphsKeepTheirOwnLineOrigins()
+    {
+        // In the genuine SP40 PDF the first paragraph is centered and the second starts at
+        // 132pt on both records (object at 96pt with a 720-twip indent).
+        var report = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "MixedTextParagraphs.rpt"));
+        using var json = JsonDocument.Parse("""{"rows":[{"customer.customer_id":1,"customer.account_code":"AL-1"},{"customer.customer_id":2,"customer.account_code":"BI-2"}],"subreports":{"/1":[]}}""");
+        using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(report, json.RootElement)).Pdf);
+        var words = pdf.GetPages().SelectMany(p => p.GetWords()).ToArray();
+        var first = words.Where(w => w.Text == "LITLEFT").ToArray();
+        var second = words.Where(w => w.Text == "INDENTED").ToArray();
+        Assert.Equal(2, first.Length);
+        Assert.Equal(2, second.Length);
+        Assert.All(first, w => Assert.InRange(w.Letters[0].StartBaseLine.X, 217, 235));
+        Assert.All(second, w => Assert.Equal(132, w.Letters[0].StartBaseLine.X, 1));
+    }
+
+    [Fact]
+    public async Task PrintedWordsKeepTheirOwnSizeWeightAndBothStrokesAcrossRows()
+    {
+        var source = ReportDocument.Open(Template);
+        // The second occurrence has a fixed strike and a row-specific underline. Its
+        // sibling's original size/strike/underline must survive this edit and reopen.
+        var saved = source.SetObjectFormat(new(Target(source, 3), [
+            new("Strikeout", "true"), new("Underline", Formula: "CurrentFieldValue = \"BI-2\"") ]));
+        using var json = JsonDocument.Parse("""{"rows":[{"customer.customer_id":1,"customer.account_code":"AL-1"},{"customer.customer_id":2,"customer.account_code":"BI-2"}],"subreports":{"/1":[]}}""");
+        var printed = await PrintedReport.RenderAsync(saved, json.RootElement);
+        using var pdf = PdfDocument.Open(printed.Pdf, new ParsingOptions { ClipPaths = true });
+        int count = 0;
+        foreach (var page in pdf.GetPages())
+        {
+            var words = page.GetWords().ToArray();
+            var marks = page.Paths.Where(p => p.IsStroked).Select(p => p.GetBoundingRectangle()).Where(r => r.HasValue && r.Value.Height < 1).ToArray();
+            foreach (var marker in words.Where(w => w.Text == "LITLEFT"))
+            {
+                double y = marker.Letters[0].StartBaseLine.Y;
+                var siblings = words.Where(w => (w.Text is "AL-1" or "BI-2") && Math.Abs(w.Letters[0].StartBaseLine.Y - y) < 6 &&
+                    w.Letters[0].StartBaseLine.X > marker.BoundingBox.Left).OrderBy(w => w.BoundingBox.Left).ToArray();
+                Assert.Equal(2, siblings.Length);
+                bool firstRow = siblings[0].Text == "AL-1";
+                foreach (var (word, i) in siblings.Select((w, i) => (w, i)))
+                {
+                    var letter = word.Letters[0];
+                    Assert.Equal(i == 0 && firstRow ? 14.3 : 7.15, letter.PointSize, 2);
+                    Assert.DoesNotContain("Bold", letter.FontName, StringComparison.OrdinalIgnoreCase);
+                    double x = (word.BoundingBox.Left + word.BoundingBox.Right) / 2;
+                    var ink = marks.Where(m => m!.Value.Left < x && m.Value.Right > x && Math.Abs(m.Value.Top - letter.StartBaseLine.Y) < letter.PointSize * .6).ToArray();
+                    Assert.Equal(i == 1 || firstRow, ink.Any(m => m!.Value.Top > letter.StartBaseLine.Y));
+                    Assert.Equal(i == 0 ? firstRow : !firstRow, ink.Any(m => m!.Value.Top < letter.StartBaseLine.Y));
+                }
+                Assert.Equal(7.15, marker.Letters[0].PointSize, 2);
+                count++;
+            }
+        }
+        Assert.Equal(2, count);
+    }
+}

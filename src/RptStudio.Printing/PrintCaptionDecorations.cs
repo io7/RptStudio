@@ -16,17 +16,23 @@ internal sealed class PrintCaptionDecorations
     internal string Mark(ReportLayout? layout, string rdl)
     {
         if (layout == null) return rdl;
-        var names = layout.Sections.SelectMany(section => section.Objects)
-            .Where(obj => obj.CanEditParagraphs && obj.Font?.Strikeout == true && obj.Name.Length > 0)
+        var labels = layout.Sections.SelectMany(section => section.Objects).Where(o => o.Name.Length > 0).ToArray();
+        var names = labels.Where(obj => obj.CanEditParagraphs && obj.Font?.Strikeout == true)
             .Select(obj => RdlConverter.SubreportRdlName("", obj.Name)).ToHashSet(StringComparer.Ordinal);
-        if (names.Count == 0) return rdl;
+        var mixed = labels.Where(o => o.TextElements?.Any(e => (e.Font.Underline || e.FontRules.Any(r => r.Property == "Underline")) &&
+                (e.Font.Strikeout || e.FontRules.Any(r => r.Property == "Strikeout"))) == true)
+            .Select(obj => RdlConverter.SubreportRdlName("", obj.Name)).ToHashSet(StringComparer.Ordinal);
+        if (names.Count == 0 && mixed.Count == 0) return rdl;
         var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         XNamespace ns = doc.Root!.Name.Namespace;
-        foreach (var box in doc.Descendants(ns + "Textbox").Where(box => names.Contains((string?)box.Attribute("Name") ?? "")))
+        foreach (var box in doc.Descendants(ns + "Textbox"))
         {
+            string name = (string?)box.Attribute("Name") ?? "";
+            bool perRun = mixed.Contains(name);
+            if (!perRun && !names.Contains(name)) continue;
             var bookmark = box.Element(ns + "Bookmark")?.Value;
             var original = bookmark?.StartsWith('=') == true ? bookmark[1..] : "\"" + bookmark?.Replace("\"", "\"\"") + "\"";
-            box.SetElementValue(ns + "Bookmark", $"=\"{prefix}\" & ({original})");
+            box.SetElementValue(ns + "Bookmark", $"=\"{prefix}{(perRun ? 'R' : 'T')}\" & ({original})");
             HasCaptions = true;
         }
         return doc.ToString(SaveOptions.DisableFormatting);
@@ -48,13 +54,23 @@ internal sealed class PrintCaptionDecorations
                 foreach (var box in pages[i].OfType<PageText>())
                 {
                     if (box.Bookmark?.StartsWith(prefix, StringComparison.Ordinal) != true) continue;
-                    box.Bookmark = box.Bookmark.Length == prefix.Length ? null! : box.Bookmark[prefix.Length..];
+                    bool perRun = box.Bookmark[prefix.Length] == 'R';
+                    box.Bookmark = box.Bookmark.Length == prefix.Length + 1 ? null! : box.Bookmark[(prefix.Length + 1)..];
                     if (box is PageTextHtml html)
                     {
                         await html.Build(pages.G);
-                        foreach (var run in html.OfType<PageText>()) Decorate(box, run, page, ink);
+                        foreach (var run in html.OfType<PageText>())
+                        {
+                            if (perRun)
+                            {
+                                if (run.SI.TextDecoration != TextDecorationEnum.Overline) continue;
+                                run.SI = (StyleInfo)run.SI.Clone();
+                                run.SI.TextDecoration = TextDecorationEnum.Underline;
+                            }
+                            Decorate(box, run, page, ink);
+                        }
                     }
-                    else Decorate(box, box, page, ink);
+                    else if (!perRun) Decorate(box, box, page, ink);
                 }
                 if (ink.Count == 0) continue;
                 strokes.AddPage(page);

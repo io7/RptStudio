@@ -494,6 +494,45 @@ EndGlobal
     Test-SuppressionFormulas "$root/tests/fixtures/meridian/SuppressionDialects.rpt" "$root/tests/fixtures/meridian/SuppressionDialects.json"
     . "$PSScriptRoot/Test-ConditionalFormats.ps1"
     Test-ConditionalFormats "$root/tests/fixtures/meridian/ConditionalFormatDialects.rpt" "$root/tests/fixtures/meridian/CarrierScorecard.json"
+    $mixed = Join-Path $temp 'MixedTextFields.rpt'
+    Copy-Item "$root/tests/fixtures/MixedTextFields.rpt" $mixed
+    Open-Report $mixed -Designer
+    $owner = (Read-Report $mixed).Sections.Objects | Where-Object Name -ceq 'SizeProbe'
+    $ownerNode = Editor-Control ('RptStudioObject' + $owner.Id)
+    $ownerNode.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    $tools = (Editor-Control 'RptStudioShowReportTools').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+    if ($tools.Current.ToggleState -ne 'On') { $tools.Toggle() }
+    foreach ($index in 0,3) {
+        $node = Editor-Control ('RptStudioTextElement' + $owner.Id + '.' + $index)
+        $node.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        $caption = if ($index -eq 0) { 'Text Formatting' } else { 'Format Embedded Field' }
+        Wait-For { (Editor-Control 'RptStudioFormatObject').Current.Name.StartsWith($caption) } "$caption for the selected occurrence" | Out-Null
+        Invoke-EditorButton 'RptStudioFormatObject'
+        $sheet = FormatControl 'RptStudioFormatEditor'
+        if ($sheet.Current.Name -notlike ("Text Format*SizeProbe*" + ($index + 1) + '.*')) { throw "Wrong text occurrence: $($sheet.Current.Name)" }
+        $null = FormatControl 'RptStudioFormatValue_FontSize'
+        $ids = @((FormatControl 'RptStudioFormatTabs').FindAll([Windows.Automation.TreeScope]::Descendants,
+            [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.AutomationId })
+        $expected = if ($index -eq 0) { 0 } else { 6 }
+        if (@($ids -like 'RptStudioFormatValue_*').Count -ne 6 -or @($ids -like 'RptStudioFormatCondition_*').Count -ne $expected) {
+            throw "Unexpected Font controls for $caption."
+        }
+        if ($index -eq 0) { InvokeFormat 'RptStudioFormatCancel' } else {
+            (FormatControl 'RptStudioFormatValue_FontSize').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('11')
+            InvokeFormat 'RptStudioFormatOK'
+        }
+        Wait-For { -not (FindFormatControl 'RptStudioFormatEditor') } 'return from Text Format' | Out-Null
+    }
+    Wait-For { !$ide.ActiveDocument.Saved } 'dirty second embedded field' | Out-Null
+    $ide.ExecuteCommand('File.SaveSelectedItems')
+    Wait-For { $ide.ActiveDocument.Saved } 'saved second embedded field' | Out-Null
+    Close-Report $mixed
+    Open-Report $mixed -Designer
+    $runs = ((Read-Report $mixed).Sections.Objects | Where-Object Name -ceq 'SizeProbe').TextElements
+    if ($runs[1].Font.Size -ne 8 -or $runs[3].Font.Size -ne 11 -or $runs[1].Text -cne $runs[3].Text) {
+        throw 'The repeated embedded database field lost its independent fonts on reopening.'
+    }
+    Close-Report $mixed
     . "$PSScriptRoot/Test-DeleteControls.ps1"
     Test-DeleteControls "$root/tests/fixtures/ComponentGallery.rpt" "$root/tests/fixtures/PrintPreview.json"
     Test-PrintPreview "$root/tests/fixtures/ComponentGallery.rpt" "$root/tests/fixtures/PrintPreview.json"

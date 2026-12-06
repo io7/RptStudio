@@ -7,6 +7,7 @@ namespace RptStudio.Core;
 
 public sealed record FormatTarget(string Scope, int Index = -1, int? Section = null, int? Placement = null, string? Declaration = null, string? Group = null)
 {
+    public int? TextElement { get; init; }
     public bool IncludeSections { get; init; }
     public bool ChartExpert { get; init; }
     public bool CrossTabExpert { get; init; }

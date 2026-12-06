@@ -318,6 +318,8 @@ internal static class NativeConditions
         {
             var rules = new List<NativeFormatRule>();
             int end = Math.Min(control.End, records.Count);
+            if (control.TextElements != null)
+                end = records.FindIndex(control.Start, end - control.Start, r => r.Tag == 192);
             void Add(int tag, int inner, int slot, string property, string label)
             {
                 int at = records.FindIndex(control.Start, Math.Max(0, end - control.Start), r => r.Tag == tag);

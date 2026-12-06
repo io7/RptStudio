@@ -45,6 +45,21 @@ internal sealed class PrintFontSize : IDisposable
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "BaselineDropTwips")]
     private static extern int Baseline(RdlConverter converter, ObjectFormat font);
 
+    // A rich text object's paragraphs can each have their own alignment, indents and spacing.
+    internal static string ParagraphTag(TextParagraph paragraph, ObjectFormat font)
+    {
+        var job = Active.Value ?? throw new InvalidOperationException("Missing report font layout.");
+        return "<div style=\"text-align:" + HtmlTextAlign(null, paragraph.Alignment) + HtmlIndents(null, paragraph) +
+            ParagraphLineHeight(job.converter, paragraph, font) + "\">";
+    }
+
+    [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "HtmlTextAlign")]
+    private static extern string HtmlTextAlign(RdlConverter? _, HorizontalAlignment alignment);
+    [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "HtmlIndents")]
+    private static extern string HtmlIndents(RdlConverter? _, TextParagraph paragraph);
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "ParagraphLineHeight")]
+    private static extern string ParagraphLineHeight(RdlConverter converter, TextParagraph paragraph, ObjectFormat font);
+
     // The pinned converter returns its private CellInset type, in twentieths of a point.
     private (int Left, int Right) BreakInset(ObjectFormat font, int width, int room)
     {

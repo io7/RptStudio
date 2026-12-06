@@ -85,6 +85,7 @@ internal static class PrintConditionalFormats
         internal Dictionary<ReportObject, ObjectLink> Links { get; } = [];
         private readonly Dictionary<ReportLayout, Dictionary<string, string>> imageLinks = new(ReferenceEqualityComparer.Instance);
         internal bool HasImageLinks => imageLinks.Count > 0;
+        internal PrintTextElements TextElements { get; } = new();
         internal Dictionary<string, List<ConditionalCell>> Cells { get; } = [];
 
         internal Dictionary<ReportLayout, PrintGroupSectionFormats> GroupSections { get; } = new(ReferenceEqualityComparer.Instance);
@@ -339,7 +340,7 @@ internal static class PrintConditionalFormats
         }
     }
 
-    private static bool HasObjectFormatting(LayoutObject obj) => obj.AppliedFormatRules.Any() ||
+    private static bool HasObjectFormatting(LayoutObject obj) => PrintTextElements.NeedsFormatting(obj) || obj.AppliedFormatRules.Any() ||
         obj.StoredSuppression != null || obj.LinkFormat?.External == true || obj.SuppressIfDuplicated;
 
     internal static bool HasRules(ReportLayout layout) =>
@@ -355,7 +356,7 @@ internal static class PrintConditionalFormats
         foreach (var (definition, scope) in PrintData.Scopes(report, layout, data))
             Bind(definition, scope.Layout, scope.Tables, data.Parameters, originals, reportDate, plan, Reserve, definition == report, reading?.GetValueOrDefault(scope.Layout));
         plan.MarkPrintConditions();
-        return plan.StyleTokens.Count > 0 || plan.Images.Count > 0 || plan.HasImageLinks || plan.GroupSections.Count > 0 ? plan : null;
+        return plan.StyleTokens.Count > 0 || plan.Images.Count > 0 || plan.HasImageLinks || plan.GroupSections.Count > 0 || plan.TextElements.HasObjects ? plan : null;
 
         void Reserve(long cells)
         {
@@ -371,6 +372,7 @@ internal static class PrintConditionalFormats
         var childReading = mainReport ? null : reading;
         var rules = new List<FormulaEngine.Rule>();
         var objectTargets = new List<(ReportObject Obj, FormatRule Rule, string Key)>();
+        var elementTargets = new List<PrintTextElements.ElementStyle>();
         var keepTogether = new Dictionary<ReportObject, bool>();
         var groupInputs = new Dictionary<string, PrintGroupSelection.PrintedInputs>();
         var sectionTargets = new List<(int FileIndex, Section Section, FormatRule Rule, string Key)>();
@@ -404,6 +406,20 @@ internal static class PrintConditionalFormats
                 var matches = section.Objects.Where(o => o.Name == layoutObj.Name && o.Bounds == layoutObj.Bounds).Take(2).ToArray();
                 if (matches.Length != 1) continue;
                 var modelObj = matches[0];
+                if (modelObj is TextObject && PrintTextElements.NeedsFormatting(layoutObj))
+                {
+                    foreach (var style in plan.TextElements.Add(layout, layoutObj).Where(s => s.Element.FontRules.Count != 0))
+                    {
+                        elementTargets.Add(style);
+                        foreach (var rule in style.Element.FontRules)
+                        {
+                            string key = "run_" + rules.Count.ToString(CultureInfo.InvariantCulture);
+                            rules.Add(new(key, rule.Expression, style.Element.Text[1..^1]));
+                            ruleSites.Add(key, (section, modelObj.Name + " " + style.Element.Text, rule));
+                            style.Keys.Add(key, rule.Property);
+                        }
+                    }
+                }
                 if (layoutObj.StoredFormatRules?.Any(rule => rule.Property is "CanGrow" or "KeepTogether") == true)
                     keepTogether[modelObj] = layoutObj.KeepObjectTogether;
                 else if (hasFlow && modelObj.Format.CanGrow && modelObj is FieldObject or TextObject)
@@ -477,6 +493,7 @@ internal static class PrintConditionalFormats
             var values = layout.Inputs?.Bind(raw) ?? raw;
             var answers = FormulaEngine.EvaluateRows([values], layout.Formulas, rules, reportDate, false,
                 layout.Parameters.Select(p => p.Name).ToArray(), layout.Functions, selections: layout.Selections, inputs: layout.Inputs)[0];
+            foreach (var element in elementTargets) element.EmptyStyle = element.Css(answers);
             foreach (var (obj, rule, key) in objectTargets)
             {
                 if (!answers.TryGetValue(key, out var answer) || answer.Default || answer.Error != null) continue;
@@ -538,6 +555,7 @@ internal static class PrintConditionalFormats
         bool MeasuresFont(ReportObject obj) => obj.Format.CanGrow || conditionalGrowth.Contains(obj);
 
         // Allocate synthetic columns up front.
+        foreach (var element in elementTargets) element.Column = AddColumn("String", element.Css());
         var objectColumns = new List<(ReportObject Obj, FormatRule Rule, string Key, string Primary, string? Secondary)>();
         foreach (var (obj, rule, key) in objectTargets)
         {
@@ -652,6 +670,7 @@ internal static class PrintConditionalFormats
                     var row = batch[r];
                     var answers = evaluated[r];
                     foreach (var (key, answer) in answers) NoteError(row, offset + r + 1, key, answer);
+                    foreach (var element in elementTargets) row[element.Column!] = element.Css(answers);
                     foreach (var (obj, rule, key, primary, secondary) in objectColumns)
                     {
                         if (!answers.TryGetValue(key, out var answer)) continue;

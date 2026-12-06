@@ -188,10 +188,11 @@ function editSubreport(obj) {
   if (obj.subreportId && docs.has(obj.subreportId)) showScope(obj.subreportId);
 }
 
-async function openFormat(obj, opener, action) {
+async function openFormat(obj, opener, action, textElement) {
   if (busy || !formatTargets.has(obj)) return;
   const scope = byId("scope").value, revision = docs.get("").revision;
   const target = {scope,...formatTargets.get(obj)};
+  if (textElement != null) target.textElement = textElement.index;
   const expertTitle = action === "Chart Expert" || action === "Cross-Tab Expert" ? action : null;
   if (expertTitle === "Chart Expert") target.chartExpert = true;
   if (expertTitle === "Cross-Tab Expert") target.crossTabExpert = true;
@@ -225,9 +226,9 @@ async function openFormat(obj, opener, action) {
         setDocument(edited,await read(edited),undefined,scope);
         const placement = target.section != null ? (target.placement == null ? layout.sections[target.section] : layout.sections[target.section].objects[target.placement]) :
           objectList.find(o => o.formatIndex === target.index);
-        select(target.group ? layout.groups.find(g => g.id === target.group) : placement);
+        select(target.group ? layout.groups.find(g => g.id === target.group) : placement, false, target.textElement);
       }
-    }, restoreFocus, preview, target.placement == null ? target.section : undefined, expertTitle, docs.get("").formulaVocabulary, layout.formulaReferences);
+    }, restoreFocus, preview, target.placement == null ? target.section : undefined, textElement ? "Text Format" : expertTitle, docs.get("").formulaVocabulary, layout.formulaReferences);
   } catch (error) { notify(error.message,true); }
 }
 
@@ -401,6 +402,14 @@ function bindPropertyMenu(node, obj, sectionIndex) {
   });
 }
 
+function textElementMenu(event, obj, run, opener) {
+  showPropertyMenu(event, obj, opener, add => {
+    const edit = () => openFormat(obj, opener, undefined, run);
+    add("Text Formatting…", edit);
+    if (run.isField) add("Format Embedded Field…", edit);
+  }, run.index);
+}
+
 function navigateMenu(event) {
   const items = [...event.currentTarget.querySelectorAll('[role="menuitem"]:not([hidden]):not(:disabled)')];
   const i = items.indexOf(document.activeElement);
@@ -409,31 +418,40 @@ function navigateMenu(event) {
 }
 
 function webPropertiesMenu(event,obj) {
-  event.preventDefault(); event.stopPropagation(); select(obj);
-  document.querySelector(".web-properties-menu")?.remove();
-  const menu = element("div",undefined,"web-properties-menu"), opener = event.currentTarget;
+  const opener = event.currentTarget;
+  showPropertyMenu(event, obj, opener, add => {
+    if (!preview && obj.formulaOrdinal != null) add("Edit Formula…", () => openWorkshop(obj,opener));
+    if (!preview && isTextObject(obj)) add("Edit Text Object", () => editTextObject(obj,opener));
+    if (obj.subreportId) add("Edit Subreport", () => editSubreport(obj));
+    add(formatCaption(obj), () => openFormat(obj,opener));
+    if (obj.subreportId) add("Change Subreport Links…", () => openSubreportLinks(obj,opener));
+    if (obj.hasChartExpert) add("Chart Expert…", () => openFormat(obj,opener,"Chart Expert"));
+    if (obj.crossTab) add("Cross-Tab Expert…", () => openFormat(obj,opener,"Cross-Tab Expert"));
+  });
+}
+
+function showPropertyMenu(event, obj, opener, populate, textElement) {
+  event.preventDefault(); event.stopPropagation(); select(obj, false, textElement);
+  const previous = document.querySelector(".web-properties-menu");
+  if (previous) { previous.onfocusout = null; previous.remove(); }
+  const menu = element("div", undefined, editorHost ? "web-properties-menu control-context-menu" : "web-properties-menu");
   menu.setAttribute("role","menu");
-  const close = () => menu.remove();
-  const add = (label, action) => {
+  // Chromium sends focusout synchronously when a focused menu is removed.
+  const close = () => { menu.onfocusout = null; menu.remove(); };
+  populate((label, action) => {
     const button = element("button",label);
+    button.type = "button";
     button.setAttribute("role","menuitem");
     button.onclick = () => { close(); action(); };
     menu.append(button);
-  };
-  if (!preview && obj.formulaOrdinal != null) add("Edit Formula…", () => openWorkshop(obj,opener));
-  if (!preview && isTextObject(obj)) add("Edit Text Object", () => editTextObject(obj,opener));
-  if (obj.subreportId) add("Edit Subreport", () => editSubreport(obj));
-  add(formatCaption(obj), () => openFormat(obj,opener));
-  if (obj.subreportId) add("Change Subreport Links…", () => openSubreportLinks(obj,opener));
-  if (obj.hasChartExpert) add("Chart Expert…", () => openFormat(obj,opener,"Chart Expert"));
-  if (obj.crossTab) add("Cross-Tab Expert…", () => openFormat(obj,opener,"Cross-Tab Expert"));
+  });
   menu.onfocusout = e => { if (!menu.contains(e.relatedTarget)) close(); };
   menu.onkeydown = e => {
     if (e.key === "Escape") { e.preventDefault(); close(); opener.focus(); }
     else navigateMenu(e);
   };
   document.body.append(menu);
-  const b = event.currentTarget.getBoundingClientRect();
+  const b = opener.getBoundingClientRect();
   menu.style.left = Math.max(0,Math.min(event.clientX || b.left,innerWidth-menu.offsetWidth)) + "px";
   menu.style.top = Math.max(0,Math.min(event.clientY || b.bottom,innerHeight-menu.offsetHeight)) + "px";
   menu.firstElementChild.focus();
@@ -577,7 +595,7 @@ async function read(input) {
   return (await post("/api/open", input)).json();
 }
 
-function setDocument(input, model, selectId, scope = "", changes = {}, selectName, pictureIndex) {
+function setDocument(input, model, selectId, scope = "", changes = {}, selectName, pictureIndex, textElement) {
   delete byId("row-preview").dataset.row;
   file = input;
   docs.clear();
@@ -595,9 +613,9 @@ function setDocument(input, model, selectId, scope = "", changes = {}, selectNam
   byId("scope-label").hidden = docs.size < 2;
   byId("filename").textContent = file.name;
   document.title = file.name + " · RptStudio";
-  showScope(docs.has(scope) ? scope : "", selectId, selectName, pictureIndex);
+  showScope(docs.has(scope) ? scope : "", selectId, selectName, pictureIndex, textElement);
 }
-function showScope(id, selectId, selectName, pictureIndex) {
+function showScope(id, selectId, selectName, pictureIndex, textElement) {
   rowPreview = undefined;
   byId("scope").value = id;
   layout = docs.get(id);
@@ -607,7 +625,7 @@ function showScope(id, selectId, selectName, pictureIndex) {
   const target = pictureIndex != null ? objectList.find(obj => obj.databasePictureIndex === pictureIndex)
     : selectName ? objectList.find(obj => obj.name === selectName)
     : objectList.find(obj => obj.id === selectId) ?? groups.find(group => group.id === selectId) ?? layout.sections.find(section => section.id === selectId);
-  select(target ?? objectList.find(obj => obj.editable) ?? objectList[0] ?? groups[0]);
+  select(target ?? objectList.find(obj => obj.editable) ?? objectList[0] ?? groups[0], false, textElement);
   if (!busy && selectName && selected?.name === selectName) canvasItems.get(selected)?.focus({preventScroll:true});
   updateActions();
 }
@@ -879,6 +897,24 @@ function renderReport() {
         picture.alt = obj.name || "Embedded picture";
         picture.src = layout.pictures[obj.pictureId].dataUrl;
         item.replaceChildren(picture);
+      }
+      if (!preview && obj.textElements?.length) {
+        item.replaceChildren();
+        let paragraph = 0;
+        for (const run of obj.textElements) {
+          while (paragraph < run.paragraph) { item.append(document.createElement("br")); paragraph++; }
+          const span = element("span", run.text);
+          span.dataset.textElement = String(run.index);
+          span.style.fontFamily = run.font.family;
+          span.style.fontSize = run.font.size + "pt";
+          span.style.fontWeight = run.font.bold ? "bold" : "normal";
+          span.style.fontStyle = run.font.italic ? "italic" : "normal";
+          span.style.textDecoration = [run.font.underline && "underline",run.font.strikeout && "line-through"].filter(Boolean).join(" ") || "none";
+          if (run.color) span.style.color = run.color;
+          span.oncontextmenu = e => textElementMenu(e, obj, run, item);
+          item.append(span);
+        }
+        item.style.textDecoration = "none";
       }
       item.title = fx.ToolTip ?? fx.Hyperlink ?? ((obj.name || obj.kind) + (currentText(obj) ? " · " + currentText(obj) : ""));
       canvasItems.set(obj, item);
@@ -1293,13 +1329,31 @@ function showSection(properties, section) {
   for (const rule of section.formatRules ?? []) addFormatRuleInspector(rule, properties, section);
 }
 
-function addFormatButton(panel, obj) {
+function addFormatButton(panel, obj, textElement) {
   const format = element("button",formatCaption(obj));
   format.type = "button"; format.id = "open-object-format";
   format.onclick = () => openFormat(obj, format); panel.append(format);
+  if (obj.textElements?.length) {
+    const group = element("div", undefined, "text-element-tools");
+    const label = element("label", "Text element ");
+    const picker = element("select");
+    picker.setAttribute("aria-label", "Text element");
+    const edit = element("button");
+    edit.type = "button";
+    for (const run of obj.textElements) {
+      const value = run.text.trim() || "(blank text)";
+      picker.add(new Option((run.index + 1) + ". " + value, String(run.index)));
+    }
+    if (obj.textElements.some(run => run.index === textElement)) picker.value = String(textElement);
+    const current = () => obj.textElements[picker.selectedIndex];
+    picker.onchange = () => { edit.textContent = current().isField ? "Format Embedded Field…" : "Text Formatting…"; };
+    picker.onchange();
+    edit.onclick = () => openFormat(obj, edit, undefined, current());
+    label.append(picker); group.append(label, edit); panel.append(group);
+  }
 }
 
-function select(obj, scrollTo = false) {
+function select(obj, scrollTo = false, textElement) {
   const properties = byId("properties");
   const sameObject = selected === obj || (obj?.id && obj.id === selected?.id);
   const boundsOpen = sameObject ? properties.querySelector(".measurements")?.open : undefined;
@@ -1312,15 +1366,15 @@ function select(obj, scrollTo = false) {
   if (scrollTo && obj) canvasItems.get(obj)?.scrollIntoView({ block: "nearest", inline: "nearest" });
   properties.replaceChildren();
   captionField = undefined;
-  if (isGroup) { showGroup(properties, obj); addFormatButton(properties, obj); return; }
-  if (isSection) { showSection(properties, obj); addFormatButton(properties, obj); return; }
+  if (isGroup) { showGroup(properties, obj); addFormatButton(properties, obj, textElement); return; }
+  if (isSection) { showSection(properties, obj); addFormatButton(properties, obj, textElement); return; }
   if (!obj) {
     properties.append(element("p", layout.legacyArchive ? "The outline lists the control classes declared in this archive." : "This report has no visible objects."));
     return;
   }
   const section = sectionsByObject.get(obj);
   properties.append(element("h3", obj.name || obj.kind), element("p", section ? section + " · " + obj.kind : obj.kind));
-  addFormatButton(properties, obj);
+  addFormatButton(properties, obj, textElement);
   if (layout.legacyArchive) return;
   if (obj.editable) {
     const isTitle = obj.kind === "Chart" || obj.kind === "Map";
@@ -1430,7 +1484,7 @@ function select(obj, scrollTo = false) {
 
 if (editorHost) {
   editorHost.start((name, model, edits, selection) =>
-    setDocument({name}, model, selection?.id ?? selected?.id, selection?.scope ?? byId("scope").value, edits, selection?.name, selection?.pictureIndex));
+    setDocument({name}, model, selection?.id ?? selected?.id, selection?.scope ?? byId("scope").value, edits, selection?.name, selection?.pictureIndex, selection?.textElement));
 } else operation(async () => {
   const response = await fetch("/sample.rpt");
   if (!response.ok) throw new Error("The sample is unavailable. Use Open report to choose a file.");
