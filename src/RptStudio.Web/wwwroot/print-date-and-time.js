@@ -1,3 +1,5 @@
+let reportMenuId = 0;
+
 export function attachReportMenu(menu, available, open) {
   const item = document.createElement("button");
   item.type = "button";
@@ -8,6 +10,8 @@ export function attachReportMenu(menu, available, open) {
   item.setAttribute("aria-haspopup", "menu");
   const panel = document.createElement("div");
   panel.className = "report-submenu";
+  panel.id = "print-settings-menu-" + ++reportMenuId;
+  item.setAttribute("aria-controls", panel.id);
   panel.setAttribute("role", "menu");
   panel.setAttribute("aria-label", "Report");
   const command = document.createElement("button");

@@ -111,11 +111,14 @@ async function fixture(t) {
 test('report print date has one undo step and survives native save and reopen', async t => {
   const {doc, uri} = await fixture(t);
   const original = doc.layout.printDateAndTime;
-  const target = {scope:'',id:heading(doc.layout).id};
+  const label = heading(doc.layout);
+  const selected = doc.layout.sections.flatMap(s => s.objects).find(o => o.formatIndex > label.formatIndex);
+  doc.change([{group:'labels',id:label.id,value:'A caption with multiple lines\nNew paragraph'}],doc.epoch);
+  const target = {scope:'',id:selected.id,index:selected.formatIndex};
   const fixed = {current:false,date:'2000-02-29',time:'23:59:58'};
   const edit = await doc.setPrintDateAndTime(fixed, target, doc.epoch);
-  assert.deepEqual(edit.selection, target);
-  assert.deepEqual(edit.undoSelection, target);
+  assert.deepEqual(edit.selection, {scope:'',id:doc.layout.sections.flatMap(s => s.objects).find(o => o.formatIndex === selected.formatIndex).id});
+  assert.deepEqual(edit.undoSelection, {scope:'',id:selected.id});
   assert.deepEqual(doc.layout.printDateAndTime, fixed);
   await edit.undo();
   assert.deepEqual(doc.layout.printDateAndTime, original);

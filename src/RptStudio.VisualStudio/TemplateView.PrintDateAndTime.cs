@@ -4,7 +4,6 @@ using System.Runtime.Serialization;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
-using System.Windows.Markup;
 
 namespace RptStudio.VisualStudio;
 
@@ -31,6 +30,7 @@ internal sealed partial class TemplateView
         var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         var ok = DialogButton(readOnly ? "Close" : "OK", "RptStudioPrintDateOK");
         ok.IsDefault = true;
+        ok.IsCancel = readOnly;
         actions.Children.Add(ok);
         if (!readOnly) actions.Children.Add(DialogButton("Cancel", "RptStudioPrintDateCancel", true));
         DockPanel.SetDock(actions, Dock.Bottom);
@@ -44,11 +44,12 @@ internal sealed partial class TemplateView
         content.Children.Add(today); content.Children.Add(other);
         var now = DateTime.Now;
         var date = new DatePicker { DisplayDateStart = new DateTime(1601, 1, 1), MinWidth = 150,
-            Language = XmlLanguage.GetLanguage(CultureInfo.CurrentCulture.IetfLanguageTag),
+            SelectedDateFormat = DatePickerFormat.Short,
             SelectedDate = setting.Current ? now.Date : DateTime.TryParseExact(setting.Date, "yyyy-MM-dd", CultureInfo.InvariantCulture,
                 DateTimeStyles.None, out var stored) ? stored : null };
         var time = new TextBox { MinWidth = 100, Text = setting.Current ? now.ToString("HH:mm:ss", CultureInfo.InvariantCulture) : setting.Time ?? "",
             VerticalContentAlignment = VerticalAlignment.Center };
+        AutomationProperties.SetHelpText(time, "Enter hours, minutes and seconds as HH:mm:ss.");
         AutomationProperties.SetName(date, "Date"); AutomationProperties.SetName(time, "Time");
         AutomationProperties.SetAutomationId(date, "RptStudioPrintDate"); AutomationProperties.SetAutomationId(time, "RptStudioPrintTime");
         var fields = new Grid { Margin = new Thickness(18, 4, 0, 6), IsEnabled = !readOnly && !setting.Current };
@@ -64,7 +65,11 @@ internal sealed partial class TemplateView
         AddField(0, "_Date", date); AddField(1, "Ti_me", time);
         content.Children.Add(fields);
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
         UseDesignerTextColor(status); content.Children.Add(status);
+        bool invalidDate = false;
+        date.DateValidationError += (_, _) => { invalidDate = true; status.Text = "Choose a print date."; };
+        date.SelectedDateChanged += (_, _) => { invalidDate = false; status.Text = ""; };
         today.Checked += (_, _) => fields.IsEnabled = false;
         other.Checked += (_, _) => fields.IsEnabled = !readOnly;
         ok.Click += (_, _) =>
@@ -74,11 +79,11 @@ internal sealed partial class TemplateView
             var value = new TemplatePrintDateAndTime { Current = today.IsChecked == true };
             if (!value.Current)
             {
-                // Enter can invoke the default button while the date's text editor still has focus.
-                var entered = date.Template.FindName("PART_TextBox", date) is TextBox editor ? editor.Text : date.Text;
-                if (!DateTime.TryParse(entered, CultureInfo.CurrentCulture, DateTimeStyles.NoCurrentDateDefault, out var selected) ||
-                    selected < date.DisplayDateStart)
-                { status.Text = "Choose a print date."; date.Focus(); return; }
+                // Moving focus commits typed text through WPF's own regional calendar and validation.
+                // Calendar selections, including two-digit years, keep their original DateTime.
+                if (date.IsKeyboardFocusWithin) ok.Focus();
+                if (invalidDate || date.SelectedDate is not DateTime selected)
+                { invalidDate = false; status.Text = "Choose a print date."; date.Focus(); return; }
                 if (!TimeSpan.TryParseExact(time.Text.Trim(), @"hh\:mm\:ss", CultureInfo.InvariantCulture, out var clock))
                 { status.Text = "Enter a time as HH:mm:ss."; time.Focus(); return; }
                 value.Date = selected.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
@@ -86,6 +91,7 @@ internal sealed partial class TemplateView
             }
             if ((value.Current == setting.Current && value.Date == setting.Date && value.Time == setting.Time) || setPrintDateAndTime(value))
                 window.DialogResult = true;
+            else status.Text = "The report could not be changed. Check write access and try again.";
         };
         window.Content = body;
         window.ContentRendered += (_, _) => { if (readOnly) ok.Focus(); else (setting.Current ? today : other).Focus(); };

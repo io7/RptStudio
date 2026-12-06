@@ -258,14 +258,13 @@ class Report {
         selection = {scope, id:added[0].id};
       } else if (operation.deleteControl) {
         selection = {scope:targetScope};
-      } else if (operation.setPrintDateAndTime) {
-        selection = undoSelection = {scope:targetScope, id:focusTarget.id};
+
       } else if (operation.setObjectFormat || focusTarget) {
         const {scope,index,group,section,placement,textElement} = focusTarget ?? operation.setObjectFormat.target;
         const idIn = model => {
           const sections = layoutInScope(model, scope).sections;
           return group ?? (section != null ? (placement == null ? sections[section]?.id : sections[section]?.objects[placement]?.id) :
-            sections.flatMap(s => s.objects).find(o => o.formatIndex === index)?.id);
+            (index == null ? focusTarget?.id : sections.flatMap(s => s.objects).find(o => o.formatIndex === index)?.id));
         };
         selection = {scope,id:idIn(layout)};
         undoSelection = {scope,id:idIn(before.layout)};
