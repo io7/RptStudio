@@ -29,6 +29,7 @@ internal static class PrintConditionalFormats
 
     internal sealed record PrintCondition(string Property, ReportFormula Source, FormulaEngine.Check Check, string? Field, int Section, ReportObject Object, ObjectLinkFormat? Link = null)
     {
+        internal PrintTextElements.ElementStyle? TextElement { get; init; }
         internal bool DuplicateDefault { get; init; }
         internal bool GrowDefault { get; init; }
         internal bool KeepTogether { get; init; }
@@ -371,8 +372,9 @@ internal static class PrintConditionalFormats
     {
         var childReading = mainReport ? null : reading;
         var rules = new List<FormulaEngine.Rule>();
-        var objectTargets = new List<(ReportObject Obj, FormatRule Rule, string Key)>();
+        var placedRules = new List<(ReportObject Obj, FormatRule Rule, string Key)>();
         var elementTargets = new List<PrintTextElements.ElementStyle>();
+        var elementRules = new Dictionary<string, PrintTextElements.ElementStyle>();
         var keepTogether = new Dictionary<ReportObject, bool>();
         var groupInputs = new Dictionary<string, PrintGroupSelection.PrintedInputs>();
         var sectionTargets = new List<(int FileIndex, Section Section, FormatRule Rule, string Key)>();
@@ -417,6 +419,8 @@ internal static class PrintConditionalFormats
                             rules.Add(new(key, rule.Expression, style.Element.Text[1..^1]));
                             ruleSites.Add(key, (section, modelObj.Name + " " + style.Element.Text, rule));
                             style.Keys.Add(key, rule.Property);
+                            placedRules.Add((modelObj, rule, key));
+                            elementRules.Add(key, style);
                         }
                     }
                 }
@@ -442,7 +446,7 @@ internal static class PrintConditionalFormats
                     if (rule.Property == "SuppressDuplicate" && !duplicateField) continue;
                     string key = "obj_" + rules.Count.ToString(CultureInfo.InvariantCulture);
                     rules.Add(new(key, rule.Expression, layoutObj.Binding));
-                    objectTargets.Add((modelObj, rule, key));
+                    placedRules.Add((modelObj, rule, key));
                     ruleSites.Add(key, (section, modelObj.Name, rule));
                 }
             }
@@ -450,7 +454,7 @@ internal static class PrintConditionalFormats
         // A printed field's condition sees the report or shared variables at that placement.
         // A database-row pass cannot see the child instances or the preceding printed fields.
         var byKey = rules.ToDictionary(r => r.Id);
-        var fieldRules = objectTargets.Where(t => t.Obj is FieldObject && byKey[t.Key].Current is { Length: > 1 } field && field[0] == '@' &&
+        var fieldRules = placedRules.Where(t => t.Obj is FieldObject && byKey[t.Key].Current is { Length: > 1 } field && field[0] == '@' &&
             (t.Rule.Property is "DisplayString" or "Suppress" || t.Rule.Formula.Contains("currentfieldvalue", StringComparison.OrdinalIgnoreCase)) &&
             layout.Formulas.TryGetValue(field[1..], out var source) && PrintVariables.MayUsePrintState(report, layout, source.Text))
             .ToLookup(t => byKey[t.Key].Current![1..], StringComparer.OrdinalIgnoreCase);
@@ -463,7 +467,7 @@ internal static class PrintConditionalFormats
             (fieldChecks[i].Variables.Count > 0 || fieldChecks[i].Identifiers.Contains("whileprintingrecords") ||
              fieldChecks[i].Identifiers.Contains("beforereadingrecords") || PrintVariables.UsesRecord(fieldChecks[i]) || mainReport && PrintVariables.UsesPage(fieldChecks[i])))
             .SelectMany(name => fieldRules[name].Select(t => t.Key)).ToHashSet();
-        var possible = objectTargets.Where(t => (t.Obj is FieldObject or TextObject ||
+        var possible = placedRules.Where(t => (t.Obj is FieldObject or TextObject ||
             t.Obj is ImageObject && t.Rule.Property is "Suppress" or "Hyperlink") && (t.Rule.Property == "SuppressDuplicate" ||
             printedFieldRules.Contains(t.Key) || childReading != null || (t.Rule.Property == "Suppress" ? PrintVariables.MayUsePrintState(report, layout, t.Rule.Formula) : PrintVariables.MayUsePrintState(t.Rule.Formula)))).ToArray();
         var checks = FormulaEngine.CheckFormulas(possible.Select(t => byKey[t.Key].Formula).ToArray(), functions: layout.Functions);
@@ -477,13 +481,16 @@ internal static class PrintConditionalFormats
                 childReading?.ReadsStoredValue(check, byKey[possible[i].Key].Current) != true) continue;
             var (obj, rule, key) = possible[i];
             var script = byKey[key];
+            var element = elementRules.GetValueOrDefault(key);
+            if (element != null) element.AtPrint = true;
             plan.AddPrintCondition(layout, obj, new(rule.Property, script.Formula, checks[i], script.Current, report.Sections.FindIndex(section => section.Objects.Contains(obj)), obj, plan.Links.GetValueOrDefault(obj)?.Format)
-                { GrowDefault = obj.Format.CanGrow, DuplicateDefault = obj.Format.SuppressIfDuplicated, UsesPrintedField = printedFieldRules.Contains(key), KeepTogether = keepTogether.GetValueOrDefault(obj) });
+                { TextElement = element, GrowDefault = obj.Format.CanGrow, DuplicateDefault = obj.Format.SuppressIfDuplicated, UsesPrintedField = printedFieldRules.Contains(key), KeepTogether = keepTogether.GetValueOrDefault(obj) });
             if (rule.Property == "SuppressDuplicate") obj.Format = obj.Format with { SuppressIfDuplicated = false };
             deferred.Add(key);
         }
         rules.RemoveAll(r => deferred.Contains(r.Id));
-        objectTargets.RemoveAll(t => deferred.Contains(t.Key));
+        var objectTargets = placedRules.Where(t => !deferred.Contains(t.Key) && !elementRules.ContainsKey(t.Key)).ToList();
+        elementTargets.RemoveAll(e => e.Keys.Keys.All(deferred.Contains));
         if (rules.Count == 0) return;
         if (!tables.Any(t => t.Rows.Count > 0))
         {
@@ -493,7 +500,7 @@ internal static class PrintConditionalFormats
             var values = layout.Inputs?.Bind(raw) ?? raw;
             var answers = FormulaEngine.EvaluateRows([values], layout.Formulas, rules, reportDate, false,
                 layout.Parameters.Select(p => p.Name).ToArray(), layout.Functions, selections: layout.Selections, inputs: layout.Inputs)[0];
-            foreach (var element in elementTargets) element.EmptyStyle = element.Css(answers);
+            foreach (var element in elementTargets) element.EmptySpan = element.OpenSpan(answers);
             foreach (var (obj, rule, key) in objectTargets)
             {
                 if (!answers.TryGetValue(key, out var answer) || answer.Default || answer.Error != null) continue;
@@ -555,7 +562,7 @@ internal static class PrintConditionalFormats
         bool MeasuresFont(ReportObject obj) => obj.Format.CanGrow || conditionalGrowth.Contains(obj);
 
         // Allocate synthetic columns up front.
-        foreach (var element in elementTargets) element.Column = AddColumn("String", element.Css());
+        foreach (var element in elementTargets) element.Column = AddColumn("String", element.OpenSpan());
         var objectColumns = new List<(ReportObject Obj, FormatRule Rule, string Key, string Primary, string? Secondary)>();
         foreach (var (obj, rule, key) in objectTargets)
         {
@@ -670,7 +677,7 @@ internal static class PrintConditionalFormats
                     var row = batch[r];
                     var answers = evaluated[r];
                     foreach (var (key, answer) in answers) NoteError(row, offset + r + 1, key, answer);
-                    foreach (var element in elementTargets) row[element.Column!] = element.Css(answers);
+                    foreach (var element in elementTargets) row[element.Column!] = element.OpenSpan(answers);
                     foreach (var (obj, rule, key, primary, secondary) in objectColumns)
                     {
                         if (!answers.TryGetValue(key, out var answer)) continue;

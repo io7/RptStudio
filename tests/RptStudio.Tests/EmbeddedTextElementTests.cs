@@ -29,8 +29,9 @@ public sealed class EmbeddedTextElementTests
             Assert.All(rows, property => Assert.Equal(index is 1 or 3, property.ResultType != null));
             Assert.Equal(index == 1 ? 3 : 0, rows.Count(p => p.Formula != null));
         }
-        Assert.All(report.InspectFormat(new("", obj.FormatIndex!.Value) { FormatDialog = true }).Properties.Where(p => p.Tab == "Font"),
-            p => Assert.Null(p.ResultType));
+        var wholeFont = report.InspectFormat(new("", obj.FormatIndex!.Value) { FormatDialog = true }).Properties.Where(p => p.Tab == "Font").ToArray();
+        Assert.Equal(new[] { "StoredFace", "StoredSize" }, wholeFont.Select(p => p.Key));
+        Assert.All(wholeFont, p => Assert.Null(p.ResultType));
         Assert.Throws<ArgumentException>(() => report.SetObjectFormat(new(Target(report, 0), [new("Strikeout", Formula: "True")])));
         Assert.Throws<ArgumentException>(() => report.SetObjectFormat(new(Target(report, 3), [new("ObjectName", "Other")])));
         Assert.Throws<ArgumentException>(() => report.InspectFormat(Target(report, 4)));
@@ -113,6 +114,50 @@ public sealed class EmbeddedTextElementTests
                     Assert.Equal(i == 0 ? firstRow : !firstRow, ink.Any(m => m!.Value.Top < letter.StartBaseLine.Y));
                 }
                 Assert.Equal(7.15, marker.Letters[0].PointSize, 2);
+                count++;
+            }
+        }
+        Assert.Equal(2, count);
+    }
+
+    [Theory]
+    [InlineData("PageNumber", true)]
+    [InlineData("RecordNumber", true)]
+    [InlineData("PageNumber", false)]
+    [InlineData("RecordNumber", false)]
+    public async Task PrintedFieldColorUsesItsPlacementAndPreservesTheRecordFont(string position, bool pageBreak)
+    {
+        var source = ReportDocument.Open(Template);
+        if (pageBreak) source = ReportDocument.Open(source.SetObjectFormat(new(new("", Section: 2), [new("NewPageAfter", Formula: "Not OnLastRecord")])));
+        source = ReportDocument.Open(source.SetObjectFormat(new(Target(source, 1), [new("FontColor", Formula: "If RecordNumber=1 Then crBlack Else crYellow")])));
+        var saved = source.SetObjectFormat(new(Target(source, 3), [
+            new("FontColor", Formula: $"If {position}=1 Then crRed Else crBlue"),
+            new("FontName", Formula: "If CurrentFieldValue = \"AL-1\" Then \"Courier New\" Else \"Arial\"") ]));
+        using var json = JsonDocument.Parse("""{"rows":[{"customer.customer_id":1,"customer.account_code":"AL-1"},{"customer.customer_id":2,"customer.account_code":"BI-2"}],"subreports":{"/1":[]}}""");
+        var printed = await PrintedReport.RenderAsync(saved, json.RootElement);
+        Assert.DoesNotContain(printed.Warnings, w => w.StartsWith("Print variables:"));
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        Assert.Equal(pageBreak ? 2 : 1, pdf.NumberOfPages);
+        int count = 0;
+        foreach (var page in pdf.GetPages())
+        {
+            var words = page.GetWords().ToArray();
+            foreach (var marker in words.Where(w => w.Text == "LITLEFT").Select(w => w.Letters[0]))
+            {
+                var siblings = words.Where(w => (w.Text is "AL-1" or "BI-2") && w.BoundingBox.Left > marker.StartBaseLine.X &&
+                    Math.Abs(w.Letters[0].StartBaseLine.Y - marker.StartBaseLine.Y) < 6).OrderBy(w => w.BoundingBox.Left).ToArray();
+                Assert.Equal(2, siblings.Length);
+                bool firstRecord = siblings[0].Text == "AL-1";
+                Assert.Equal(firstRecord ? (0d, 0d, 0d) : (1d, 1d, 0d), siblings[0].Letters[0].Color.ToRGBValues());
+                var selected = siblings[1].Letters[0];
+                bool red = position == "PageNumber" ? page.Number == 1 : firstRecord;
+                Assert.Equal(red ? (1d, 0d, 0d) : (0d, 0d, 1d), selected.Color.ToRGBValues());
+                if (firstRecord)
+                {
+                    string face = Assert.IsType<string>(selected.FontName);
+                    Assert.True(face.Contains("Courier", StringComparison.OrdinalIgnoreCase) || face.Contains("Mono", StringComparison.OrdinalIgnoreCase), face);
+                }
+                else Assert.Equal(siblings[0].Letters[0].FontName, selected.FontName);
                 count++;
             }
         }

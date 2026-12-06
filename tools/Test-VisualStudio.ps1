@@ -532,6 +532,7 @@ EndGlobal
     if ($runs[1].Font.Size -ne 8 -or $runs[3].Font.Size -ne 11 -or $runs[1].Text -cne $runs[3].Text) {
         throw 'The repeated embedded database field lost its independent fonts on reopening.'
     }
+    Write-Host 'Installed Visual Studio distinguished the literal and field font formulas, saved the second occurrence and reopened both independent sizes.'
     Close-Report $mixed
     . "$PSScriptRoot/Test-DeleteControls.ps1"
     Test-DeleteControls "$root/tests/fixtures/ComponentGallery.rpt" "$root/tests/fixtures/PrintPreview.json"

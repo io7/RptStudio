@@ -17,32 +17,63 @@ internal sealed class PrintTextElements
 {
     internal sealed class ElementStyle(LayoutTextElement element)
     {
+        private sealed record FontState(ReportFont Font, string Color);
+        private Dictionary<FontState, int>? indices;
+        private List<FontState>? states;
         internal LayoutTextElement Element { get; } = element;
         internal Dictionary<string, string> Keys { get; } = [];
         internal string? Column { get; set; }
-        internal string? EmptyStyle { get; set; }
+        internal string? EmptySpan { get; set; }
+        internal bool AtPrint { get; set; }
+        private string SpanPrefix => FormattableString.Invariant($"<span data-rpt-field=\"{Element.Index}\" data-rpt-style=\"");
 
-        internal string Css(IReadOnlyDictionary<string, FormulaEngine.Answer>? answers = null)
+        internal string OpenSpan(IReadOnlyDictionary<string, FormulaEngine.Answer>? answers = null)
         {
-            var font = Element.Font;
-            string color = Element.Color ?? "#000000";
+            var state = new FontState(Element.Font, Element.Color ?? "#000000");
             if (answers != null)
                 foreach (var (id, property) in Keys)
-                {
-                    if (!answers.TryGetValue(id, out var answer) || answer.Default || answer.Error != null) continue;
-                    if (property == "FontStyle")
-                    {
-                        if (FormulaEngine.TryDecodeFontStyle(answer, out var bold, out var italic, out _))
-                            font = font with { Bold = bold ?? font.Bold, Italic = italic ?? font.Italic };
-                        continue;
-                    }
-                    string? result;
-                    try { result = FormatResult.Value(property, answer); }
-                    catch (ArgumentException) { continue; }
-                    if (result == null) continue;
-                    if (property == "FontColor") color = result;
-                    else font = ObjectFormatting.ChangeFont(font, property, result);
-                }
+                    if (answers.TryGetValue(id, out var answer)) state = Apply(state, property, answer);
+            if (!AtPrint) return "<span style=\"" + Css(state) + "\">";
+            // Pagination can change one attribute after all record-dependent values were
+            // measured. Retain the actual native point size alongside the rendered em size.
+            indices ??= [];
+            states ??= [];
+            if (!indices.TryGetValue(state, out int index))
+            {
+                indices.Add(state, index = states.Count);
+                states.Add(state);
+            }
+            return SpanPrefix + index.ToString(CultureInfo.InvariantCulture) + "\" style=\"" + Css(state) + "\">";
+        }
+
+        internal string ApplyPrinted(string html, IReadOnlyDictionary<string, FormulaEngine.Answer> answers)
+        {
+            string prefix = SpanPrefix;
+            int start = html.IndexOf(prefix, StringComparison.Ordinal);
+            if (start < 0 || states == null) return html;
+            int indexStart = start + prefix.Length, indexEnd = html.IndexOf('"', indexStart);
+            int end = html.IndexOf("\">", indexEnd, StringComparison.Ordinal);
+            var state = states[int.Parse(html.AsSpan(indexStart, indexEnd - indexStart), CultureInfo.InvariantCulture)];
+            foreach (var (property, answer) in answers) state = Apply(state, property, answer);
+            return string.Concat(html.AsSpan(0, start), "<span style=\"", Css(state), html.AsSpan(end));
+        }
+
+        private static FontState Apply(FontState state, string property, FormulaEngine.Answer answer)
+        {
+            if (answer.Default || answer.Error != null) return state;
+            if (property == "FontStyle")
+                return FormulaEngine.TryDecodeFontStyle(answer, out var bold, out var italic, out _)
+                    ? state with { Font = state.Font with { Bold = bold ?? state.Font.Bold, Italic = italic ?? state.Font.Italic } } : state;
+            string? value;
+            try { value = FormatResult.Value(property, answer); }
+            catch (ArgumentException) { return state; }
+            return value == null ? state : property == "FontColor" ? state with { Color = value } :
+                state with { Font = ObjectFormatting.ChangeFont(state.Font, property, value) };
+        }
+
+        private static string Css(FontState state)
+        {
+            var (font, color) = state;
             // The HTML engine exposes only one decoration on a run. Overline is unused by
             // Crystal. The PDF decoration pass resolves this marker into both native strokes.
             string decoration = font.Underline && font.Strikeout ? "overline" : font.Underline ? "underline" : font.Strikeout ? "line-through" : "none";
@@ -97,9 +128,7 @@ internal sealed class PrintTextElements
                 {
                     var element = runs[i];
                     var run = element.Element;
-                    string css = element.EmptyStyle ?? element.Css();
-                    expression.Add(element.Column == null ? Quote("<span style=\"" + css + "\">") :
-                        Quote("<span style=\"") + " & Fields!" + element.Column + ".Value & " + Quote("\">"));
+                    expression.Add(element.Column == null ? Quote(element.EmptySpan ?? element.OpenSpan()) : "Fields!" + element.Column + ".Value");
                     if (run.IsField)
                     {
                         // Text beside the reference selects the converter's joined date/number
