@@ -1,6 +1,7 @@
 using Majorsilence.Crystal.Model.Objects;
 using Majorsilence.Crystal.Parser.Chunks;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 
 namespace RptStudio.Core;
 
@@ -16,21 +17,71 @@ public sealed record CrossTabDefinition(IReadOnlyList<CrossTabAxis> Rows, IReadO
     public bool CanEditOptions { get; init; } = true;
     internal IReadOnlyList<CrossTabCellLayout> CellLayouts { get; init; } = [];
     internal string? NumberLanguage { get; init; }
-    private IReadOnlyList<string?> SummaryReferences { get; init; } = [];
-
-    internal ObjectFormat? SummaryFormat(CrossTabCellLayout cell, int index)
+    private sealed record SummaryPlacement(string? Reference, int? FormatIndex, NumberDisplay? Number);
+    private sealed record NumberDisplay(int Decimals, int? SystemDecimals, int RoundPlaces)
     {
-        // Each native grid intersection repeats the same ordered summary definitions.
-        // The model collapses repeated measures but retains every display format.
-        if (SummaryReferences.Count == cell.SummaryFormats.Count)
+        internal static NumberDisplay? Read(List<TslvRecord> records, ControlRecord control, byte? fieldType)
         {
-            var measure = Measures[index];
-            string name = measure.Function + " of " + measure.Field;
-            for (int slot = 0; slot < SummaryReferences.Count; slot++)
-                if (string.Equals(SummaryReferences[slot], name, StringComparison.OrdinalIgnoreCase))
-                    return cell.SummaryFormats[slot];
+            if (fieldType is not { } type || type > 7) return null;
+            var blocks = records.GetRange(control.Start + 1, control.End - control.Start - 1);
+            var formats = blocks.Where(r => r.Tag == 249).ToArray();
+            var field = formats.Length switch { 1 => formats[0], 2 => formats[type == 7 ? 0 : 1], _ => null };
+            if (field?.ParseChildren().FirstOrDefault(r => r.Tag == 248) is not { Data.Length: >= 10 } numeric ||
+                numeric.Data[8] > 10 || numeric.Data[9] > 22) return null;
+            var common = blocks.FirstOrDefault(r => r.Tag == 241)?.ParseChildren().FirstOrDefault(r => r.Tag == 240);
+            bool system = common is { Data.Length: >= 4 } && common.ReadInt16BE(2) == 1;
+            bool count = control.Reference?.StartsWith("Count of ", StringComparison.OrdinalIgnoreCase) == true ||
+                control.Reference?.StartsWith("DistinctCount of ", StringComparison.OrdinalIgnoreCase) == true;
+            return new(numeric.Data[8], system ? type <= 5 || count ? 0 : 2 : null, 11 - numeric.Data[9]);
         }
-        return cell.SummaryFormats.Count == Measures.Count ? cell.SummaryFormats[index] : null;
+
+        internal ObjectFormat Apply(ObjectFormat format)
+        {
+            if (SystemDecimals is not { } decimals || decimals == Decimals || format.FormatString == null) return format;
+            // Keep quoted literals, currency, negative and zero sections while selecting the
+            // machine's displayed precision instead of a dormant custom decimal setting.
+            string fraction = decimals == 0 ? "" : "." + new string('0', decimals);
+            string pattern = Regex.Replace(format.FormatString, @"""[^""]*""|'[^']*'|(?<integer>[#,0]+)(?:\.[0#]+)?",
+                match => match.Groups["integer"] is { Success: true } group ? group.Value + fraction : match.Value);
+            return format with { FormatString = pattern };
+        }
+    }
+    private IReadOnlyDictionary<(int Row, int Column), List<SummaryPlacement>> SummaryPlacements { get; init; }
+        = new Dictionary<(int, int), List<SummaryPlacement>>();
+    private IReadOnlyList<SummaryPlacement> SummaryOrder { get; init; } = [];
+
+    internal (ObjectFormat? Format, int? FormatIndex, int? RoundPlaces) SummaryCell(CrossTabCellLayout cell, int index)
+    {
+        // Repeated native summary definitions may collapse to one measure in the model. Keep
+        // the display format and its editable placement together, even when that shifts a slot.
+        var positions = SummaryPlacements.GetValueOrDefault((cell.RowLevel, cell.ColumnLevel));
+        var order = positions ?? SummaryOrder;
+        int slot = -1;
+        if (order.Count == cell.SummaryFormats.Count)
+        {
+            string name = Measures[index].Function + " of " + Measures[index].Field;
+            for (int i = 0; i < order.Count; i++)
+            {
+                if (!string.Equals(order[i].Reference, name, StringComparison.OrdinalIgnoreCase)) continue;
+                slot = i;
+                break;
+            }
+        }
+        if (slot < 0 && cell.SummaryFormats.Count == Measures.Count) slot = index;
+        if (slot < 0) return default;
+        var placement = positions != null && positions.Count == cell.SummaryFormats.Count ? positions[slot] : null;
+        var format = cell.SummaryFormats[slot];
+        var number = placement?.Number;
+        return (number?.Apply(format) ?? format, placement?.FormatIndex,
+            number is { SystemDecimals: null } && number.RoundPlaces < number.Decimals ? number.RoundPlaces : null);
+    }
+
+    internal static decimal RoundSummary(decimal amount, int places)
+    {
+        if (places >= 0) return decimal.Round(amount, places, MidpointRounding.AwayFromZero);
+        decimal scale = (decimal)Math.Pow(10, -places);
+        try { return decimal.Round(amount / scale, 0, MidpointRounding.AwayFromZero) * scale; }
+        catch (OverflowException) { return amount; }
     }
 
     internal (bool Stacked, bool TotalAbove, bool TotalLeft) PreviewArrangement()
@@ -54,22 +105,35 @@ public sealed record CrossTabDefinition(IReadOnlyList<CrossTabAxis> Rows, IReadO
 
     private static string AxisName(CrossTabAxis axis) => axis.Period == null ? axis.Field : axis.Field + " (" + axis.Period + ")";
 
-    internal static CrossTabDefinition Read(List<TslvRecord> records, ControlRecord control, CrossTabObject grid, ControlRecord[] cells, string? language)
+    internal static CrossTabDefinition Read(List<TslvRecord> records, ControlRecord control, CrossTabObject grid, ControlRecord[] cells, string? language,
+        NativeReportFields? reportFields = null)
     {
         var rows = new List<CrossTabAxis>();
         var columns = new List<CrossTabAxis>();
         List<CrossTabAxis>? axis = null;
         var fieldsByStart = cells.ToDictionary(c => c.Start);
-        List<string?>? currentSummaries = null;
-        List<string?> summaryReferences = [];
+        List<SummaryPlacement>? currentSummaries = null;
+        var placements = new Dictionary<(int Row, int Column), List<SummaryPlacement>>();
+        (int Row, int Column)? levels = null;
+        List<SummaryPlacement> summaryOrder = [];
         for (int i = control.Start + 1; i < control.End; i++)
         {
             var rec = records[i];
-            if (rec.Tag == 215) currentSummaries = [];
-            if (rec.Tag == 161) currentSummaries?.Add(fieldsByStart.GetValueOrDefault(i)?.Reference);
+            if (rec.Tag == 215)
+            {
+                currentSummaries = [];
+                var box = rec.ParseChildren().FirstOrDefault(child => child.Tag == 214 && child.Data.Length >= 20);
+                levels = box == null ? null : (box.ReadInt16BE(16), box.ReadInt16BE(18));
+            }
+            if (rec.Tag == 161 && currentSummaries != null)
+            {
+                var placement = fieldsByStart.GetValueOrDefault(i);
+                currentSummaries.Add(new(placement?.Reference, placement?.FormatIndex, placement == null ? null : NumberDisplay.Read(records, placement, reportFields?.GridType(placement.GridField))));
+            }
             if (rec.Tag == 216 && currentSummaries != null)
             {
-                if (currentSummaries.Count > summaryReferences.Count) summaryReferences = currentSummaries;
+                if (currentSummaries.Count > summaryOrder.Count) summaryOrder = currentSummaries;
+                if (levels is { } key) placements.TryAdd(key, currentSummaries);
                 currentSummaries = null;
             }
             if (rec.Tag == 206) axis = columns;
@@ -91,6 +155,6 @@ public sealed record CrossTabDefinition(IReadOnlyList<CrossTabAxis> Rows, IReadO
             return new CrossTabMeasure(reference?[prefix.Length..] ?? s.FieldName, fn);
         }).Distinct().ToArray();
         return new(rows, columns, measures, new(control.GridLines ?? grid.ShowGrid, !grid.SuppressRowGrandTotals, !grid.SuppressColumnGrandTotals))
-            { CanEditOptions = control.SupportsGridOptions, CellLayouts = grid.CellLayouts, NumberLanguage = language, SummaryReferences = summaryReferences };
+            { CanEditOptions = control.SupportsGridOptions, CellLayouts = grid.CellLayouts, NumberLanguage = language, SummaryOrder = summaryOrder, SummaryPlacements = placements };
     }
 }

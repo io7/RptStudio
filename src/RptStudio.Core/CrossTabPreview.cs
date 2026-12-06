@@ -153,7 +153,7 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
         public CrossTabMeasure Definition { get; }
         private readonly CrossTabDefinition grid;
         private readonly Dictionary<(int? Row, int? Column), Accumulator> values = [];
-        private readonly Dictionary<(int RowLevel, int ColumnLevel), string> formats = [];
+        private readonly Dictionary<(int RowLevel, int ColumnLevel), (string? Format, int? RoundPlaces)> formats = [];
 
         public Measure(CrossTabDefinition grid, int index)
         {
@@ -162,9 +162,12 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
             if (Definition.Function is not ("Sum" or "Average" or "Count" or "DistinctCount" or "Minimum" or "Maximum"))
                 throw new ArgumentException($"The preview does not support {Definition.Label}.");
             foreach (var cell in grid.CellLayouts)
-                if (grid.SummaryFormat(cell, index)?.FormatString is { Length: > 0 } format
-                    && format.IndexOfAny(['0', '#']) >= 0 && !format.Contains(ObjectFormat.CurrencySymbolStandIn))
-                    formats.TryAdd((cell.RowLevel, cell.ColumnLevel), format);
+            {
+                var (style, _, roundPlaces) = grid.SummaryCell(cell, index);
+                if (style?.FormatString is { Length: > 0 } format && format.IndexOfAny(['0', '#']) >= 0 &&
+                    !format.Contains(ObjectFormat.CurrencySymbolStandIn))
+                    formats.TryAdd((cell.RowLevel, cell.ColumnLevel), (format, roundPlaces));
+            }
         }
 
         public void Add(int row, int column, JsonElement value)
@@ -188,9 +191,10 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
             values.TryGetValue((row, column), out var acc);
             decimal? value = acc?.Result(Definition.Function);
             if (value == null && (acc != null || (row.HasValue && column.HasValue))
-                && (Definition.Function == "DistinctCount" || (format != null && Definition.Function is "Sum" or "Count")))
+                && (Definition.Function == "DistinctCount" || (format.Format != null && Definition.Function is "Sum" or "Count")))
                 value = 0;
-            return value?.ToString(format ?? "G29", culture) ?? "";
+            if (value.HasValue && format.RoundPlaces is { } places) value = CrossTabDefinition.RoundSummary(value.Value, places);
+            return value?.ToString(format.Format ?? "G29", culture) ?? "";
         }
     }
 

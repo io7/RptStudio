@@ -1,7 +1,9 @@
+using System.Globalization;
 using System.Text.Json;
 using Majorsilence.Crystal.Parser.Chunks;
 using RptStudio.Core;
 using RptStudio.Printing;
+using UglyToad.PdfPig;
 using Xunit;
 
 namespace RptStudio.Tests;
@@ -30,6 +32,144 @@ public sealed class CrossTabMeasureTests
         for (int i = 0; i < expected.Length; i += 2)
             Assert.Contains(expected[i][0] + " " + string.Join(" ", expected[i][2..]) + "\n" + string.Join(" ", expected[i + 1][2..]), printed);
         Assert.Equal(Invoice, report.SaveDesign(new()));
+    }
+
+    [Theory]
+    [InlineData("8", null, 7.15)]
+    [InlineData("12", null, 10.75)]
+    [InlineData("8", "If CurrentFieldValue > 200 Then 18 Else 6", 16.10)]
+    [InlineData("8", "If CurrentFieldValue < 200 Then 18 Else 6", 5.40)]
+    public async Task SummaryFontUsesItsOwnStoredCellAndAggregatedValue(string fixedSize, string? rule, double selected)
+    {
+        var target = new FormatTarget("", 10) { FormatDialog = true };
+        var formatted = ReportDocument.Open(Invoice).SetObjectFormat(new(target, [new("FontSize", fixedSize, rule)]));
+        using var data = JsonDocument.Parse("""
+            [{"@AgingBucket":"Current","name":"East","amount_gross":125.03,"invoice_id":1},
+             {"@AgingBucket":"Current","name":"East","amount_gross":150.09,"invoice_id":2}]
+            """);
+        var result = await PrintedReport.RenderAsync(formatted, data.RootElement);
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        var amounts = pdf.GetPage(1).GetWords().Where(w => w.Text == "275.12").ToArray();
+        Assert.Equal(4, amounts.Length);
+        var upperRight = amounts.OrderByDescending(w => w.BoundingBox.Bottom).Take(2).MaxBy(w => w.BoundingBox.Left)!;
+        Assert.Equal(selected, upperRight.Letters[0].PointSize, 2);
+        Assert.All(amounts.Except([upperRight]), w => Assert.Equal(8.95, w.Letters[0].PointSize, 2));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReportHeaderCellRulesReadTheFirstRecordForEveryIntersection(bool reverse)
+    {
+        const string condition = "If {invoice.amount_net} = 111 Then crRed Else crBlue";
+        var report = ReportDocument.Open(Invoice);
+        foreach (int index in new[] { 8, 10, 12, 14 })
+            report = ReportDocument.Open(report.SetObjectFormat(new(new("", index), [new("FontColor", Formula: condition)])));
+        var rows = new[]
+        {
+            new Dictionary<string, object> { ["@AgingBucket"] = "Current", ["name"] = "West", ["amount_net"] = 111, ["amount_gross"] = 1.11, ["invoice_id"] = 1 },
+            new Dictionary<string, object> { ["@AgingBucket"] = "Late", ["name"] = "East", ["amount_net"] = 222, ["amount_gross"] = 2.22, ["invoice_id"] = 2 }
+        };
+        var data = JsonSerializer.SerializeToElement(reverse ? rows.Reverse() : rows);
+        var printed = await PrintedReport.RenderAsync(report.SaveDesign(new()), data);
+        Assert.Empty(printed.Warnings);
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        var amounts = pdf.GetPage(1).GetWords().Where(w => w.Text is "0.00" or "1.11" or "2.22" or "3.33").ToArray();
+        Assert.Equal(9, amounts.Length);
+        Assert.Equal(2, amounts.Count(w => w.Text == "0.00"));
+        Assert.All(amounts, word => Assert.Equal(reverse ? (0d, 0d, 1d) : (1d, 0d, 0d), word.Letters[0].Color.ToRGBValues()));
+    }
+
+    [Theory]
+    [InlineData("InvoiceAgingGroupFooter.rpt", false, 0x0000ff, 0x00ffff)]
+    [InlineData("InvoiceAgingGroupFooter.rpt", true, 0xff0000, 0x008000)]
+    [InlineData("InvoiceAgingReportFooter.rpt", false, 0xff00ff, null)]
+    [InlineData("InvoiceAgingReportFooter.rpt", true, 0xff0000, null)]
+    [InlineData("InvoiceAgingRecordSort.rpt", false, 0x00ffff, null)]
+    [InlineData("InvoiceAgingRecordSort.rpt", true, 0x00ffff, null)]
+    public async Task CellRulesUseTheEnclosingBandsPrintedRecord(string sample, bool reverse, int firstGrid, int? secondGrid)
+    {
+        // These InvoiceAging variants were reopened and exported by Crystal SP40. The rule
+        // colors each sum by the containing band's invoice.amount_net. The group-footer
+        // report groups on currency, the report footer groups on region, and the final
+        // report sorts invoices by descending net amount without a details object.
+        using var input = JsonDocument.Parse("""
+            [{"@AgingBucket":"Late","name":"West","currency_code":"A","amount_net":111,"amount_gross":1.11,"invoice_id":11},
+             {"@AgingBucket":"Current","name":"East","currency_code":"A","amount_net":222,"amount_gross":2.22,"invoice_id":22},
+             {"@AgingBucket":"Late","name":"East","currency_code":"B","amount_net":333,"amount_gross":4.44,"invoice_id":33},
+             {"@AgingBucket":"Current","name":"West","currency_code":"B","amount_net":444,"amount_gross":8.88,"invoice_id":44},
+             {"@AgingBucket":"Late","name":"East","currency_code":"B","amount_net":555,"amount_gross":16.16,"invoice_id":55}]
+            """);
+        var rows = input.RootElement.EnumerateArray();
+        var data = JsonSerializer.SerializeToElement(reverse ? rows.Reverse() : rows);
+        var result = await PrintedReport.RenderAsync(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, sample)), data);
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        var amounts = pdf.GetPages().SelectMany(page => page.GetWords()
+            .Where(w => w.Text.Contains('.') && decimal.TryParse(w.Text, NumberStyles.Number, CultureInfo.InvariantCulture, out _))
+            .OrderByDescending(w => w.BoundingBox.Bottom).ThenBy(w => w.BoundingBox.Left)).ToArray();
+        int[] colors = secondGrid.HasValue ? [firstGrid, secondGrid.Value] : [firstGrid];
+        Assert.Equal(9 * colors.Length, amounts.Length);
+        for (int i = 0; i < amounts.Length; i++)
+        {
+            var (r, g, b) = amounts[i].Letters[0].Color.ToRGBValues();
+            int color = (int)Math.Round(r * 255) << 16 | (int)Math.Round(g * 255) << 8 | (int)Math.Round(b * 255);
+            Assert.Equal(colors[i / 9], color);
+        }
+    }
+
+    [Theory]
+    [InlineData(246.8549, "246.8500", "CurrentFieldValue > 246.852", 16.10)]
+    [InlineData(246.8551, "246.8600", "CurrentFieldValue > 246.858", 5.40)]
+    public async Task CellFormatRulesSeeTheAggregateBeforeDisplayRounding(decimal amount, string displayed, string comparison, double points)
+    {
+        var target = new FormatTarget("", 10) { FormatDialog = true };
+        var report = ReportDocument.Open(Invoice).SetObjectFormat(new(target,
+            [new("SystemDefaults", "false"), new("DecimalPlaces", "4"), new("FontSize", "8", $"If {comparison} Then 18 Else 6")]));
+        var data = JsonSerializer.SerializeToElement(new[] { new Dictionary<string, object> {
+            ["@AgingBucket"] = "Current", ["name"] = "East", ["amount_gross"] = amount, ["invoice_id"] = 1 } });
+        var printed = await PrintedReport.RenderAsync(report, data);
+        Assert.Empty(printed.Warnings);
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        var subtotal = Assert.Single(pdf.GetPage(1).GetWords(), w => w.Text == displayed);
+        Assert.Equal(points, subtotal.Letters[0].PointSize, 2);
+    }
+
+    [Theory]
+    [InlineData("246.8537", "246.8500", "246.85")]
+    [InlineData("1.225", "1.2300", "1.23")]
+    [InlineData("-1.225", "-1.2300", "-1.23")]
+    public async Task DecimalPlacesAndRoundingApplyOnlyToTheSelectedSubtotal(string amount, string expected, string unchanged)
+    {
+        var target = new FormatTarget("", 10) { FormatDialog = true };
+        var formatted = ReportDocument.Open(Invoice).SetObjectFormat(new(target, [new("SystemDefaults", "false"), new("DecimalPlaces", "4")]));
+        using var data = JsonDocument.Parse($$"""[{"@AgingBucket":"Current","name":"East","amount_gross":{{amount}},"invoice_id":1}]""");
+        var reopened = ReportDocument.Open(formatted);
+        var preview = reopened.PreviewCrossTab(GridId(reopened), data.RootElement.GetRawText(), 0);
+        Assert.Equal(expected, preview.Rows[0][^1]);
+        var result = await PrintedReport.RenderAsync(formatted, data.RootElement);
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        var words = pdf.GetPage(1).GetWords().ToArray();
+        var selected = Assert.Single(words, w => w.Text == expected);
+        var adjacent = words.Where(w => w.Text == unchanged).ToArray();
+        Assert.Equal(3, adjacent.Length);
+        Assert.True(selected.BoundingBox.Left > adjacent.OrderByDescending(w => w.BoundingBox.Bottom).First().BoundingBox.Left);
+    }
+
+    [Fact]
+    public async Task SystemFormattedSummaryIgnoresADormantCustomDecimalSetting()
+    {
+        var report = ReportDocument.Open(Invoice);
+        // Explicitly preserve the machine setting as some historical files do.
+        foreach (int index in new[] { 8, 10, 12, 14 })
+            report = ReportDocument.Open(report.SetObjectFormat(new(new("", index),
+                [new("SystemDefaults", "true"), new("DecimalPlaces", "4")])));
+        using var data = JsonDocument.Parse("""[{"@AgingBucket":"Current","name":"East","amount_gross":246.8537,"invoice_id":1}]""");
+        var result = await PrintedReport.RenderAsync(report.SaveDesign(new()), data.RootElement);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        Assert.Equal(4, pdf.GetPage(1).GetWords().Count(w => w.Text == "246.85"));
     }
 
     [Fact]
