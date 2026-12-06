@@ -307,12 +307,12 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             if (obj is CrossTabObject grid && control is not null)
             {
                 var cells = gridCells[control.Id].ToArray();
-                var definition = CrossTabDefinition.Read(part.Records, control, grid, cells, report.Language);
+                var definition = CrossTabDefinition.Read(part.Records, control, grid, cells, report.Language, part.ReportFields);
                 yield return display with { CrossTab = definition, Text = "", Detail = definition.Description };
                 foreach (var cell in cells)
                 {
                     string value = cell.Kind == "Text" ? cell.Display : cell.Reference ?? "";
-                    yield return Make(part, cell, "", cell.Kind, value, cell.Bounds, cell.CellFormat(part.Records));
+                    yield return Make(part, cell, "", cell.Kind, value, cell.Bounds, cell.CellFormat(part.Records)) with { FormatRules = cell.Kind == "Field" ? ObjectRules(cell) : null };
                 }
             }
             else yield return display;

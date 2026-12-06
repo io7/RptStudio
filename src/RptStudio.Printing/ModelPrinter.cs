@@ -27,6 +27,7 @@ internal static class ModelPrinter
             using var flow = new PrintObjectFlow();
             var decorations = new PrintCaptionDecorations();
             var date = reportDate ?? DateOnly.FromDateTime(DateTime.Today);
+            using var matrixFormats = new PrintCrossTabFormats(date, overrides);
             string? childError = null;
             var (loaded, drawings, variables, drilldowns, reload) = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames, formats, date, layout, reading, flow, decorations, message => childError ??= message);
             using var output = new MemoryStreamGen();
@@ -73,6 +74,7 @@ internal static class ModelPrinter
         {
             var layout = scopeFor(definition);
             var updated = PrintPlainCaptions.ApplySingleLineIndents(definition, layout, rdl);
+            updated = PrintCrossTabFormats.Rewrite(definition, layout, updated);
             updated = PrintChartText.Apply(layout, PrintSectionPageBreaks.Rewrite(definition, PrintRunningTotals.Apply(definition, updated)));
             return decorations.Mark(layout, formats?.ApplyImageLinks(layout, updated) ?? updated);
         }
@@ -106,6 +108,8 @@ internal static class ModelPrinter
         var companions = SubreportCompanions.Resolve(report, overrides.SubreportData.Keys.Any(PrintData.IsScope));
         var printModel = companions?.Report ?? report;
         var scopes = layout == null ? null : PrintData.Scopes(printModel, layout, overrides);
+        if (scopes != null)
+            foreach (var (definition, scope) in scopes) PrintCrossTabFormats.Bind(definition, scope.Layout, scope.Tables);
         PrintParameters.RewriteSubreportOptionalParameters(printModel, overrides, rangeNames);
         PrintSubreportParameters.BindFormulaSources(printModel);
         var subreportData = companions?.Bind(overrides, warnings) ?? RenderPrep.SubreportDataByCompanion(report, overrides, warnings);
@@ -153,7 +157,8 @@ internal static class ModelPrinter
                 var childLayout = scopes?.GetValueOrDefault(child).Layout;
                 var sections = childLayout == null ? null : formats?.GroupSections.GetValueOrDefault(childLayout);
                 var readPass = childLayout == null ? null : reading?.GetValueOrDefault(childLayout);
-                if (subreportData[stem].HasErrors || readPass != null || staticValues == null && (sections != null || !string.IsNullOrWhiteSpace(child.GroupSelectionFormula)) && child.Fields.OfType<ParameterField>().Any())
+                if (subreportData[stem].HasErrors || readPass != null || staticValues == null && (sections != null || PrintCrossTabFormats.NeedsOrder(childLayout) ||
+                    !string.IsNullOrWhiteSpace(child.GroupSelectionFormula)) && child.Fields.OfType<ParameterField>().Any())
                 {
                     linkedSelections[stem] = new(child, subreportRdls[stem], subreportData[stem], childValues, reportDate, childLayout, sections, readPass, recordError);
                     continue;
