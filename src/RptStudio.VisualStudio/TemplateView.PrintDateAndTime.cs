@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Runtime.Serialization;
 using System.Windows;
 using System.Windows.Automation;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 
 namespace RptStudio.VisualStudio;
@@ -43,7 +44,8 @@ internal sealed partial class TemplateView
         AutomationProperties.SetAutomationId(other, "RptStudioOtherPrintDate");
         content.Children.Add(today); content.Children.Add(other);
         var now = DateTime.Now;
-        var date = new DatePicker { DisplayDateStart = new DateTime(1601, 1, 1), MinWidth = 150,
+        var firstDate = new DateTime(1601, 1, 1);
+        var date = new DatePicker { DisplayDateStart = firstDate, MinWidth = 150,
             SelectedDateFormat = DatePickerFormat.Short,
             SelectedDate = setting.Current ? now.Date : DateTime.TryParseExact(setting.Date, "yyyy-MM-dd", CultureInfo.InvariantCulture,
                 DateTimeStyles.None, out var stored) ? stored : null };
@@ -65,17 +67,24 @@ internal sealed partial class TemplateView
         AddField(0, "_Date", date); AddField(1, "Ti_me", time);
         content.Children.Add(fields);
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        AutomationProperties.SetAutomationId(status, "RptStudioPrintDateStatus");
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
         UseDesignerTextColor(status); content.Children.Add(status);
+        void ShowStatus(string message)
+        {
+            status.Text = message;
+            if (AutomationPeer.ListenerExists(AutomationEvents.LiveRegionChanged))
+                UIElementAutomationPeer.CreatePeerForElement(status)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
+        }
         bool invalidDate = false;
-        date.DateValidationError += (_, _) => { invalidDate = true; status.Text = "Choose a print date."; };
-        date.SelectedDateChanged += (_, _) => { invalidDate = false; status.Text = ""; };
+        date.DateValidationError += (_, _) => { invalidDate = true; ShowStatus("Choose a print date."); };
+        date.SelectedDateChanged += (_, _) => { invalidDate = false; ShowStatus(""); };
         today.Checked += (_, _) => fields.IsEnabled = false;
         other.Checked += (_, _) => fields.IsEnabled = !readOnly;
         ok.Click += (_, _) =>
         {
             if (readOnly) { window.Close(); return; }
-            if (RootLayout.Revision != revision) { status.Text = "The report changed. Reopen Set Print Date and Time."; return; }
+            if (RootLayout.Revision != revision) { ShowStatus("The report changed. Reopen Set Print Date and Time."); return; }
             var value = new TemplatePrintDateAndTime { Current = today.IsChecked == true };
             if (!value.Current)
             {
@@ -83,15 +92,17 @@ internal sealed partial class TemplateView
                 // Calendar selections, including two-digit years, keep their original DateTime.
                 if (date.IsKeyboardFocusWithin) ok.Focus();
                 if (invalidDate || date.SelectedDate is not DateTime selected)
-                { invalidDate = false; status.Text = "Choose a print date."; date.Focus(); return; }
+                { invalidDate = false; ShowStatus("Choose a print date."); date.Focus(); return; }
+                if (selected < firstDate)
+                { ShowStatus("Choose a date in 1601 or later."); date.Focus(); return; }
                 if (!TimeSpan.TryParseExact(time.Text.Trim(), @"hh\:mm\:ss", CultureInfo.InvariantCulture, out var clock))
-                { status.Text = "Enter a time as HH:mm:ss."; time.Focus(); return; }
+                { ShowStatus("Enter a time as HH:mm:ss."); time.Focus(); return; }
                 value.Date = selected.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
                 value.Time = clock.ToString(@"hh\:mm\:ss", CultureInfo.InvariantCulture);
             }
             if ((value.Current == setting.Current && value.Date == setting.Date && value.Time == setting.Time) || setPrintDateAndTime(value))
                 window.DialogResult = true;
-            else status.Text = "The report could not be changed. Check write access and try again.";
+            else ShowStatus("The report could not be changed. Check write access and try again.");
         };
         window.Content = body;
         window.ContentRendered += (_, _) => { if (readOnly) ok.Focus(); else (setting.Current ? today : other).Focus(); };

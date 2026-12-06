@@ -12,6 +12,7 @@ export function attachReportMenu(menu, available, open) {
   panel.className = "report-submenu";
   panel.id = "print-settings-menu-" + ++reportMenuId;
   item.setAttribute("aria-controls", panel.id);
+  item.setAttribute("aria-owns", panel.id);
   panel.setAttribute("role", "menu");
   panel.setAttribute("aria-label", "Report");
   const command = document.createElement("button");
@@ -90,7 +91,11 @@ export function showPrintDateAndTime(setting, save, restoreFocus) {
     form.inert = true;
     try { await save(value); dialog.close(); }
     catch (error) { status.textContent = error.message; }
-    finally { saving = false; form.inert = false; }
+    finally {
+      saving = false;
+      form.inert = false;
+      if (dialog.open) (other.checked ? date : today).focus();
+    }
   };
   form.querySelector('button[type="button"]').onclick = () => dialog.close();
   dialog.oncancel = e => { if (saving) e.preventDefault(); };
