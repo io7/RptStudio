@@ -1,4 +1,5 @@
 import {showFormatEditor} from "./format-editor.js";
+import {attachReportMenu, showPrintDateAndTime} from "./print-date-and-time.js";
 import {showSubreportLinks} from "./subreport-links.js";
 import {createFormulaComponents} from "./formula-components.js";
 const editorHost = globalThis.rptStudioHost;
@@ -43,7 +44,7 @@ function formatCaption(obj) {
 
 const authoring = editorHost?.createCanvas({
   formatCaption, navigateMenu, editFormula:openWorkshop, editSubreport, subreportLinks:openSubreportLinks,
-  boundsOf, select,
+  boundsOf, select, reportMenu,
   move(obj, bounds) {
     if (Object.keys(bounds).every(k => bounds[k] === obj.bounds[k])) boxes.delete(obj.id);
     else boxes.set(obj.id, bounds);
@@ -410,8 +411,36 @@ function textElementMenu(event, obj, run, opener) {
   }, run.index);
 }
 
+function reportMenu(menu, selectedOpener, close) {
+  return attachReportMenu(menu, () => !preview && !!docs.get("")?.printDateAndTime, () => {
+    const opener = selectedOpener();
+    close();
+    const root = docs.get("");
+    if (busy || preview || !root?.printDateAndTime) return;
+    const scope = byId("scope").value, id = selected?.id;
+    const fromOutline = opener === outlineItems.get(selected);
+    showPrintDateAndTime(root.printDateAndTime, async setting => {
+      const current = () => {
+        if (docs.get("")?.revision !== root.revision) throw new Error("The report changed. Reopen Set Print Date and Time.");
+      };
+      current();
+      if (editorHost) await editorHost.setPrintDateAndTime(setting, {scope,id});
+      else {
+        const response = await post("/api/save", file, design(), {}, {setPrintDateAndTime:setting});
+        const edited = new File([await response.blob()], file.name, {type:file.type});
+        const model = await read(edited);
+        current();
+        setDocument(edited, model, id, scope);
+      }
+    }, () => {
+      const node = opener?.isConnected ? opener : fromOutline ? outlineItems.get(selected) : canvasItems.get(selected);
+      (node?.offsetWidth ? node : byId("object-picker"))?.focus({preventScroll:true});
+    });
+  });
+}
+
 function navigateMenu(event) {
-  const items = [...event.currentTarget.querySelectorAll('[role="menuitem"]:not([hidden]):not(:disabled)')];
+  const items = [...event.currentTarget.querySelectorAll(':scope > [role="menuitem"]:not([hidden]):not(:disabled)')];
   const i = items.indexOf(document.activeElement);
   const next = {ArrowDown:(i+1)%items.length, ArrowUp:(i+items.length-1)%items.length, Home:0, End:items.length-1}[event.key];
   if (items.length && next != null) { event.preventDefault(); items[next].focus(); }
@@ -445,6 +474,7 @@ function showPropertyMenu(event, obj, opener, populate, textElement) {
     button.onclick = () => { close(); action(); };
     menu.append(button);
   });
+  if (textElement == null) reportMenu(menu, () => opener, close)();
   menu.onfocusout = e => { if (!menu.contains(e.relatedTarget)) close(); };
   menu.onkeydown = e => {
     if (e.key === "Escape") { e.preventDefault(); close(); opener.focus(); }

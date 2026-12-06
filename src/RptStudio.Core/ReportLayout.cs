@@ -151,6 +151,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
     internal IReadOnlyDictionary<string, ReportFormula> Functions { get; init; } = new Dictionary<string, ReportFormula>();
     internal IReadOnlySet<string> BasicConditions { get; init; } = new HashSet<string>();
     internal FormulaInputs? Inputs { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PrintDateAndTime? PrintDateAndTime { get; init; }
     internal SavedReportClock? FixedPrintClock { get; init; }
     internal bool HasOlapGrid => Sections.Any(s => s.Objects.Any(o => o.Kind == "OLAP grid")) ||
         Subreports.Any(s => s.Layout.HasOlapGrid);
@@ -462,6 +464,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             Scripts = scripts, CanCreateScript = ReportScripts.Pool(part) != null,
             ReportFields = part.ReportFields.Choices.Concat(part.DatabaseFields.Pictures).ToArray(),
             Inputs = inputs, FixedPrintClock = fixedPrintClock,
+            PrintDateAndTime = part.Scope.Length == 0 && header != null ? Core.PrintDateAndTime.From(fixedPrintClock) : null,
             Bindings = bands.SelectMany(s => s.Objects).Where(o => o.BindingType != null)
                 .Select(o => new LayoutBinding(o.Binding!, o.BindingType!)).Distinct().ToArray() };
     }

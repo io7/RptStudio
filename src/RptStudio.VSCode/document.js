@@ -217,6 +217,9 @@ class Report {
   queryFormat(command, request) {
     return this.serial(async () => run(command, await this.materialize(structuredClone(this.edits)), request));
   }
+  setPrintDateAndTime(setting, selection, epoch, token) {
+    return this.structuralEdit({setPrintDateAndTime:setting}, epoch, token, selection.scope, selection);
+  }
   setObjectFormat(format, epoch, token) {
     return this.structuralEdit({setObjectFormat:format}, epoch, token);
   }
@@ -255,6 +258,8 @@ class Report {
         selection = {scope, id:added[0].id};
       } else if (operation.deleteControl) {
         selection = {scope:targetScope};
+      } else if (operation.setPrintDateAndTime) {
+        selection = undoSelection = {scope:targetScope, id:focusTarget.id};
       } else if (operation.setObjectFormat || focusTarget) {
         const {scope,index,group,section,placement,textElement} = focusTarget ?? operation.setObjectFormat.target;
         const idIn = model => {

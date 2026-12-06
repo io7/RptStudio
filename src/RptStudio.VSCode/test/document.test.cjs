@@ -108,6 +108,22 @@ async function fixture(t) {
   await fs.copyFile(sample, uri.fsPath);
   return {uri, doc:await Report.open(uri)};
 }
+test('report print date has one undo step and survives native save and reopen', async t => {
+  const {doc, uri} = await fixture(t);
+  const original = doc.layout.printDateAndTime;
+  const target = {scope:'',id:heading(doc.layout).id};
+  const fixed = {current:false,date:'2000-02-29',time:'23:59:58'};
+  const edit = await doc.setPrintDateAndTime(fixed, target, doc.epoch);
+  assert.deepEqual(edit.selection, target);
+  assert.deepEqual(edit.undoSelection, target);
+  assert.deepEqual(doc.layout.printDateAndTime, fixed);
+  await edit.undo();
+  assert.deepEqual(doc.layout.printDateAndTime, original);
+  await edit.redo();
+  await assert.rejects(doc.setPrintDateAndTime({...fixed, time:'24:00:12'}, target, doc.epoch), /print time/i);
+  await doc.save(uri, true);
+  assert.deepEqual((await Report.open(uri)).layout.printDateAndTime, fixed);
+});
 test('native Save, undo after saving, redo, Save As and external changes', async t => {
   const {doc,uri} = await fixture(t);
   const item = heading(doc.layout);

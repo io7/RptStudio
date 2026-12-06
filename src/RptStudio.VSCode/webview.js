@@ -44,6 +44,7 @@
     setSubreportLinks(links,target) { return insert({type:'setSubreportLinks',links,target}); },
     inspectFormat(target) { return insert({type:'inspectFormat', target}); },
     checkObjectFormat(format) { return insert({type:'checkObjectFormat', format}); },
+    setPrintDateAndTime(setting, selection) { return insert({type:'setPrintDateAndTime', setting, selection}); },
     setObjectFormat(format) { return insert({type:'setObjectFormat', format}); },
     setScript(script) { return insert({type:'setScript', script}); },
     checkScript(script) { return insert({type:'checkScript', script}); },
