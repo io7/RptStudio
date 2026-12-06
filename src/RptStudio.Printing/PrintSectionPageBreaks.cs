@@ -66,7 +66,7 @@ internal static class PrintSectionPageBreaks
             after.Remove();
             changed = true;
         }
-        changed |= footers.Rewrite(report, table, reportScope, layout, BreakRow, NewName, groupEnds);
+        changed |= footers.Rewrite(report, table, reportScope, layout, BreakRow, NewName, groupEnds, out bool placedBelow);
         var countRow = pageLimit > 0 && rows is { Length: > 0 }
             ? PrintVisibleRecords.Insert(table, rows, bands.Length, reportScope, pageLimit, condition => BreakRow(condition), NewName) : null;
         changed |= countRow != null;
@@ -116,7 +116,15 @@ internal static class PrintSectionPageBreaks
             // Count from the page opened by a detail's own New Page Before.
             if (i == 0 && countRow != null) countRow.AddBeforeSelf(row);
             else if (i < bands.Length) rows[i].AddBeforeSelf(row);
-            else rows[^1].AddAfterSelf(row);
+            // A kept, growing child below its parent fields may occupy a separate
+            // final physical row of the same detail section.
+            else
+            {
+                var end = rows[^1].Parent!;
+                end.Add(row);
+                if (placedBelow)
+                    end.Add(BreakRow($"({condition}) AndAlso RowNumber(\"Table1\") = CountRows(\"Table1\")", false));
+            }
         }
         return doc.ToString(SaveOptions.DisableFormatting);
 

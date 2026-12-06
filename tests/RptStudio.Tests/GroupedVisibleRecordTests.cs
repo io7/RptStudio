@@ -46,13 +46,14 @@ public sealed class GroupedVisibleRecordTests
         var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
         doc = ReportDocument.Open(doc.InsertGroup(new("", "customer.tier", "Ascending")));
         doc = Label(Label(doc, "Group header 0", "GroupHead"), "Group footer 0", "GroupEnd");
-        if (variant is "nested" or "nestedInnerRepeat" or "nestedCaption" or "nestedKeep" or "nestedKeptInner" or "nestedKeptOuter")
+        if (variant is "nested" or "nestedInnerRepeat" or "nestedCaption" or "nestedKeep" or "nestedKeptInner" or "nestedKeptOuter" or "naturalOuter")
         {
             doc = ReportDocument.Open(doc.InsertGroup(new("", "customer.account_code", "Ascending")));
             doc = Label(Label(doc, "Group header 1", "InnerHead"), "Group footer 1", "InnerEnd");
         }
         if (variant is "tall" or "keepNatural") doc = Label(doc, "Details", "Spacer", 3400);
         if (variant == "nestedKeep") doc = Label(doc, "Details", "Spacer", 2600);
+        if (variant == "naturalOuter") doc = Label(doc, "Details", "Spacer", 4600);
         if (variant == "naturalCount") doc = Label(doc, "Details", "Spacer", 3250);
         if (variant == "fullNaturalPage") doc = Label(doc, "Details", "Spacer", 4000);
         if (variant == "groupFormat")
@@ -101,7 +102,7 @@ public sealed class GroupedVisibleRecordTests
         int? repeat = variant switch
         {
             "repeat" or "groupFormat" or "groupSelection" or "keepNatural" or "keptCount" or "naturalCount" or "fullNaturalPage" => 0,
-            "nestedInnerRepeat" or "nestedCaption" or "nestedKeep" or "nestedKeptInner" or "nestedKeptOuter" => 1,
+            "nestedInnerRepeat" or "nestedCaption" or "nestedKeep" or "nestedKeptInner" or "nestedKeptOuter" or "naturalOuter" => 1,
             _ => null
         };
         int? keep = variant switch
@@ -149,15 +150,20 @@ public sealed class GroupedVisibleRecordTests
     [InlineData(3, "AAAABBBBCC", "nestedKeptOuter", "GroupHead InnerHead LineA LineB InnerEnd InnerHead LineC|InnerHead LineD InnerEnd GroupEnd|GroupHead InnerHead LineE LineF InnerEnd InnerHead LineG|InnerHead LineH InnerEnd GroupEnd GroupHead InnerHead LineI LineJ InnerEnd GroupEnd")]
     [InlineData(3, "AABBCCDD", "naturalCount", "GroupHead LineA LineB GroupEnd|GroupHead LineC LineD GroupEnd|GroupHead LineE LineF GroupEnd|GroupHead LineG LineH GroupEnd")]
     [InlineData(3, "ABBBCCDD", "fullNaturalPage", "GroupHead LineA GroupEnd GroupHead LineB LineC|GroupHead LineD GroupEnd GroupHead LineE LineF GroupEnd|GroupHead LineG LineH GroupEnd")]
+    [InlineData(40, "AABBCC", "naturalOuter", "GroupHead InnerHead LineA LineB InnerEnd GroupEnd GroupHead InnerHead|InnerHead LineC LineD InnerEnd GroupEnd GroupHead InnerHead|InnerHead LineE LineF InnerEnd GroupEnd")]
     public async Task VisibleRecordLimitKeepsEachHeadingAndFooterWithItsRecords(short limit, string tiers, string variant, string expected)
     {
         Assert.Equal(expected, await Pages(limit, tiers, variant));
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task OnlyGrowingSubreportPlacementsStartMoreParentPages(bool grow)
+    [InlineData(false, null, null, null)]
+    [InlineData(true, null, null, "MainA|ReportStart LineA LineB|LineC LineD|LineE LineF FooterAnchor MainB|ReportStart LineA LineB|LineC LineD|LineE LineF FooterAnchor")]
+    [InlineData(true, "NewPageAfter", "Not OnLastRecord", "MainA|ReportStart LineA LineB|LineC LineD|LineE LineF FooterAnchor|MainB ReportStart LineA LineB|LineC LineD|LineE LineF FooterAnchor")]
+    [InlineData(true, "NewPageBefore", "Not OnFirstRecord", "MainA|ReportStart LineA LineB|LineC LineD|LineE LineF FooterAnchor|MainB ReportStart LineA LineB|LineC LineD|LineE LineF FooterAnchor")]
+    [InlineData(true, "NewPageAfter", "OnLastRecord", "MainA|ReportStart LineA LineB|LineC LineD|LineE LineF FooterAnchor MainB|ReportStart LineA LineB|LineC LineD|LineE LineF FooterAnchor|")]
+    [InlineData(true, "NewPageAfter", "True", "MainA|ReportStart LineA LineB|LineC LineD|LineE LineF FooterAnchor|MainB ReportStart LineA LineB|LineC LineD|LineE LineF FooterAnchor|")]
+    public async Task OnlyGrowingSubreportPlacementsStartMoreParentPages(bool grow, string? property, string? formula, string? expected)
     {
         var parent = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
         var child = ReportDocument.Open(parent.InsertGroup(new("", "customer.tier", "Ascending")));
@@ -166,6 +172,9 @@ public sealed class GroupedVisibleRecordTests
         int detail = parent.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
         var report = parent.InsertControl(new("", detail, "Subreport", "GroupedChild", new(0, 380, 9800, 3200))
             { Report = SetPaging(child.SaveDesign(new()), 2, 0), ReportName = "GroupedChild.rpt" });
+        if (property != null)
+            report = ReportDocument.Open(report).SetObjectFormat(new(new("", Section: detail),
+                [new(property, Formula: formula, Syntax: "Crystal")]));
         if (grow)
             report = NativeReportFixture.ReplaceContents(report, "", envelope =>
             {
@@ -198,7 +207,6 @@ public sealed class GroupedVisibleRecordTests
         const string pattern = "Main[A-Z]|ReportStart|Line[A-Z]|FooterAnchor";
         var pages = Enumerable.Range(1, first.Count).Select(i => string.Join(" ",
             Regex.Matches((i == 1 ? first : PrintedReport.ReadPage(result.Pdf, i)).Text, pattern).Select(m => m.Value)));
-        Assert.Equal("MainA|ReportStart LineA LineB|LineC LineD|LineE LineF FooterAnchor MainB|ReportStart LineA LineB|LineC LineD|LineE LineF FooterAnchor",
-            string.Join("|", pages));
+        Assert.Equal(expected, string.Join("|", pages));
     }
 }
