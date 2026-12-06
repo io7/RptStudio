@@ -45,11 +45,25 @@ async function testBlankReport({page, palette, editor, saveFile, closeFile, open
 }
 
 async function testBlankSubreport({page, openFile, closeFile, saveFile, history}, workspace) {
+  async function assertChildClock(file, before, after) {
+    const clock = await run('new-subreport-clock',await fs.readFile(file),{scope:'/1',created:false});
+    const local = date => Math.floor(date.getTime()/1000) - date.getTimezoneOffset()*60;
+    const written = (clock.day - 2440587)*86400 + clock.seconds;
+    assert.ok(written >= local(before) && written <= local(after), `Saved child clock ${written} outside ${local(before)} to ${local(after)}`);
+  }
   const file = path.join(workspace, 'Packing sheet.rpt');
   await run('new-report', Buffer.alloc(0), file);
   let view = await openFile(file);
   const tool = name => view.getByRole('group',{name:'Report controls'}).getByRole('button',{name,exact:true});
   const placed = () => view.locator('#object-picker option').filter({hasText:'Subreport1'});
+  async function addChildHeading() {
+    const object = view.locator('#tree').getByTitle('Subreport · Subreport1',{exact:true});
+    await view.locator('#object-picker').selectOption({label:await object.getAttribute('aria-label')});
+    await view.getByRole('button',{name:'Open subreport'}).click();
+    await until(() => tool('Subreport').isDisabled(), 'The designer did not enter the child');
+    await tool('Text').click();
+    await view.getByLabel('Report header section',{exact:true}).press('Enter');
+  }
   await tool('Subreport').click();
   await view.getByLabel('Subreport source').selectOption('blank');
   await view.getByLabel('Subreport name').fill('Shipping/notes');
@@ -59,28 +73,28 @@ async function testBlankSubreport({page, openFile, closeFile, saveFile, history}
   await tool('Subreport').click();
   assert.equal(await view.getByLabel('Subreport name').inputValue(),'Shipping/notes');
   await view.getByLabel('Subreport name').fill('Shipping notes');
+  const beforeCreation = new Date();
   await view.getByLabel('Report header section',{exact:true}).press('Enter');
   await until(async () => await placed().count() === 1, 'New subreport placement missing');
+  const afterCreation = new Date();
   await history('Undo');
   await until(async () => await placed().count() === 0, 'Undo kept the blank subreport');
   await history('Redo');
   await until(async () => await placed().count() === 1, 'Redo did not restore the blank subreport');
   await saveFile(file);
+  await assertChildClock(file,beforeCreation,afterCreation);
   await closeFile(file);
   view = await openFile(file);
   const {subreports:[child]} = await run('inspect', await fs.readFile(file));
   assert.equal(child.name,'Shipping notes');
   assert.deepEqual(child.layout.sections.map(s => s.name),['Report header','Details','Report footer']);
   assert.ok(child.layout.sections.every(s => s.canInsert && !s.objects.length));
-  const object = view.locator('#tree').getByTitle('Subreport · Subreport1',{exact:true});
-  await view.locator('#object-picker').selectOption({label:await object.getAttribute('aria-label')});
-  await view.getByRole('button',{name:'Open subreport'}).click();
-  await until(() => tool('Subreport').isDisabled(), 'The designer did not enter the child');
-  await tool('Text').click();
-  await view.getByLabel('Report header section',{exact:true}).press('Enter');
+  await addChildHeading();
   await view.getByLabel('Label text').fill('Keep upright');
   await view.getByLabel('Label text').press('Tab');
+  const beforeExistingSave = new Date();
   await saveFile(file);
+  await assertChildClock(file,beforeExistingSave,new Date());
   await closeFile(file);
   view = await openFile(file);
   await view.getByRole('button',{name:'Print preview',exact:true}).click();
@@ -96,6 +110,28 @@ async function testBlankSubreport({page, openFile, closeFile, saveFile, history}
   assert.match(first.text,/Keep upright/);
   await preview.getByRole('button',{name:'Return to design'}).press('Enter');
   await closeFile(file);
+  const fresh = path.join(workspace,'First edited child.rpt');
+  await run('new-report',Buffer.alloc(0),fresh);
+  view = await openFile(fresh);
+  await tool('Subreport').click();
+  await view.getByLabel('Subreport source').selectOption('blank');
+  await view.getByLabel('Subreport name').fill('First child');
+  await view.getByLabel('Report header section',{exact:true}).press('Enter');
+  await until(async () => await placed().count() === 1, 'First child missing');
+  await addChildHeading();
+  const heading = view.locator('#object-picker option').filter({hasText:'Text1'});
+  await until(async () => await heading.count() === 1, 'First child heading missing');
+  await view.locator('#filename').click();
+  await history('Undo');
+  await until(async () => await heading.count() === 0, 'Undo kept the child heading');
+  await history('Redo');
+  await until(async () => await heading.count() === 1, 'Redo lost the child heading');
+  const beforeFirstSave = new Date();
+  await saveFile(fresh);
+  await assertChildClock(fresh,beforeFirstSave,new Date());
+  const restored = await run('inspect',await fs.readFile(fresh));
+  assert.equal(restored.subreports[0].layout.sections[0].objects[0].name,'Text1');
+  await closeFile(fresh);
   console.log('Installed VS Code created, undid and reopened a named blank subreport, added its first heading and exported it without supplying data.');
 }
 
