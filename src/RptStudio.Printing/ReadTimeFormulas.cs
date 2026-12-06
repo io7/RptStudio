@@ -259,7 +259,7 @@ internal sealed class ReadTimeFormulas
         var parameters = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
         foreach (var parameter in declared)
         {
-            object? value = ranges.Contains(parameter.Name) ? values[parameter.Name]
+            object? value = ranges.Contains(parameter.Name) ? values.GetValueOrDefault(parameter.Name)
                 : coerced?[RdlConverter.ParameterRdlName(parameter)];
             if (value is DateTime civil)
                 value = new { date = civil.ToString(parameter.DateOnly ? "yyyy-MM-dd" : "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) };

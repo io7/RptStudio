@@ -17,6 +17,7 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     public IReadOnlyList<LayoutTextElement>? TextElements { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? FormulaOrdinal { get; init; }
+    internal PlacedParameter? PlacedParameter { get; init; }
     internal string? TemporalFormat { get; init; }
     internal NumberDisplay? NumberDisplay { get; init; }
     internal string? NumberPattern { get; init; }
@@ -186,7 +187,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
         var header = NativeSubreportDirectory.Read(part.Records.FirstOrDefault());
         // An embedded report uses its parent's print clock even when its own file has a fixed one.
         if (part.Scope.Length == 0) fixedPrintClock = header?.FixedPrintClock;
-        var inputs = new FormulaInputs(report, new(part.DatabaseTypes, report.ConvertDatabaseNulls), namedTypes, header?.Modification);
+        var inputs = new FormulaInputs(report, new(part.DatabaseTypes, report.ConvertDatabaseNulls), namedTypes, header?.Modification,
+            NativeLinkParameter.Prompts(part, part.Scope.Length > 0 || part.Children.Count > 0 ? uniqueParameterIds : null));
         part.ScriptTypes = inputs.Types;
         var linkSources = NativeSubreportLink.Sources(part);
         var linkTypes = new HashSet<byte>();
@@ -284,6 +286,10 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             if (control != null && obj is FieldObject) display = NumberFormat(display, control, obj.Format);
             if (control != null && (obj is SubreportObject || obj.Format.CanGrow || display.StoredFormatRules?.Any(rule => rule.Property is "CanGrow" or "KeepTogether") == true))
                 display = display with { KeepObjectTogether = new ObjectFormatting(part, control.FormatIndex).Entries.FirstOrDefault(e => e.Spec.Key == "KeepTogether")?.Property.Value != "false" };
+            if (obj is FieldObject { SummaryFunction: null } && control?.Reference is { Length: > 1 } sourceParameter &&
+                sourceParameter.StartsWith('?') && inputs.Prompts.GetValueOrDefault(sourceParameter[1..]) is { Multiple: true, Discrete: true, Range: false } prompt)
+                display = display with { PlacedParameter = new(prompt, modelIndex,
+                    Majorsilence.Crystal.Parser.RptParser.ParameterFieldFormat(part.Records, control.Start, control.End, prompt.NativeType, obj.Format.FormatString), report.Language) };
             if (obj is FieldObject { SummaryFunction: null } && control?.FormulaOrdinal is int ordinal &&
                 part.Formulas.ElementAtOrDefault(ordinal) is { Purpose: 0 } formula && ReportScripts.ResultKind(formula.ResultCode) != 0 &&
                 string.Equals(control.Reference, "@" + formula.Name, StringComparison.OrdinalIgnoreCase))

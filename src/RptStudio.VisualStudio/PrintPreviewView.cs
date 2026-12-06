@@ -127,7 +127,21 @@ internal sealed partial class PrintPreviewView : DockPanel
             if (result.SavedRowsMessage is string loaded)
                 message.Text = (loaded + "\n" + message.Text).TrimEnd();
         }
-        catch (Exception ex) { if (version == revision) { if (page == 0) position.Text = ""; message.Text = ex.Message; } }
+        catch (Exception ex)
+        {
+            if (version != revision) return;
+            message.Text = ex.Message;
+            if (page == 0)
+            {
+                position.Text = "";
+                if (ex.Message.StartsWith("Missing parameter values.", StringComparison.Ordinal) && !dataPanel.IsExpanded)
+                {
+                    dataPanel.IsExpanded = true;
+                    if (input.Text.Trim() == "[]") input.Text = "{\n  \"rows\": [],\n  \"parameters\": {}\n}";
+                    input.Focus();
+                }
+            }
+        }
         finally
         {
             if (ReferenceEquals(refresh, operation)) refresh = null;

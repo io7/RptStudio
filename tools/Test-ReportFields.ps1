@@ -40,8 +40,11 @@ function Test-ReportFields([string]$template, [string]$dataFile) {
     Close-Report $file
     Open-Report $file -Designer
     Invoke-EditorButton 'RptStudioPrintPreview'
-    Wait-For { (Editor-Control 'RptStudioPrintPosition').Current.Name -match '^Page 1 of' } 'statement preview' | Out-Null
-    (Editor-Control 'RptStudioPrintData').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    Wait-For { (Editor-Control 'RptStudioPrintMessage').Current.Name -like "Missing parameter values*'Customer'*" } 'unanswered Customer prompt' | Out-Null
+    $panel = (Editor-Control 'RptStudioPrintData').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
+    if ($panel.Current.ExpandCollapseState -ne [Windows.Automation.ExpandCollapseState]::Expanded) { throw 'Preview data did not open for the unanswered Customer prompt.' }
+    $initial = (Editor-Control 'RptStudioPrintInput').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value | ConvertFrom-Json
+    if ($null -eq $initial.parameters -or $initial.rows.Count -ne 0) { throw 'The prompt entry needs empty rows and a parameters object.' }
     Set-EditorValue 'RptStudioPrintInput' (Get-Content $dataFile -Raw)
     Invoke-EditorButton 'RptStudioPrintApply'
     (Editor-Control 'RptStudioPrintTextSection').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()

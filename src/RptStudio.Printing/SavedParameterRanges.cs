@@ -1,5 +1,4 @@
 using System.Buffers.Binary;
-using System.Xml;
 using System.Xml.Linq;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Fields;
@@ -11,12 +10,12 @@ namespace RptStudio.Printing;
 
 internal static class SavedParameterRanges
 {
-    private static readonly XNamespace ReportNamespace = "http://www.crystaldecisions.com/report";
     private static readonly XNamespace SchemaInstance = "http://www.w3.org/2001/XMLSchema-instance";
 
     // A parameter's saved current values are independent of the pick list in its
     // definition. The two streams identify the parameter by its engine index.
-    internal static Dictionary<string, List<ParameterInterval>> Read(byte[] template, ReportDefinition report)
+    internal static Dictionary<string, List<ParameterInterval>> Read(byte[] template, ReportDefinition report,
+        IReadOnlyDictionary<string, NativeParameterPrompt>? prompts = null, IDictionary<string, object?>? selections = null)
     {
         var result = new Dictionary<string, List<ParameterInterval>>(StringComparer.OrdinalIgnoreCase);
         var fields = report.Fields.OfType<ParameterField>().ToDictionary(f => f.Name, StringComparer.OrdinalIgnoreCase);
@@ -47,8 +46,25 @@ internal static class SavedParameterRanges
             foreach (var record in TslvReader.ReadAll(payload).Where(r => r.Tag == 49 && r.Data.Length >= 4))
             {
                 if (!names.TryGetValue(record.ReadInt32BE(0), out var name) || name.Length == 0) continue;
+                var prompt = prompts?.GetValueOrDefault(name);
+                if (prompt is { CanReadSaved: false }) continue;
+                var current = NativeParameterXml.Values(record);
+                if (prompt != null && selections != null && NativeParameterSelection.Read(record, prompt, current) is { } selected)
+                {
+                    if (selected.Ranges)
+                        result[name] = selected.Values.EnumerateArray().Select(item => ParameterInterval.FromJson(fields[name], item, report.CaseInsensitiveStrings)).ToList();
+                    else selections[name] = selected.Values.ValueKind switch
+                    {
+                        System.Text.Json.JsonValueKind.Null => null,
+                        System.Text.Json.JsonValueKind.Number => selected.Values.GetDecimal(),
+                        System.Text.Json.JsonValueKind.String => selected.Values.GetString(),
+                        System.Text.Json.JsonValueKind.True or System.Text.Json.JsonValueKind.False => selected.Values.GetBoolean(),
+                        _ => prompt.BindArray(selected.Values)
+                    };
+                    continue;
+                }
                 if (!saved.TryGetValue(name, out var values)) saved.Add(name, values = []);
-                values.AddRange(Values(record));
+                values.AddRange(current);
             }
         }
         foreach (var (name, values) in saved)
@@ -58,28 +74,15 @@ internal static class SavedParameterRanges
             foreach (var value in values)
             {
                 string? kind = (string?)value.Attribute(SchemaInstance + "type");
-                if ((string?)value.Element(ReportNamespace + "IsNull") == "true")
+                if ((string?)value.Element(value.Name.Namespace + "IsNull") == "true")
                     throw new InvalidDataException($"The saved range of '{name}' contains a null.");
                 if (kind == "RangeValue") intervals.Add(ParameterInterval.FromNative(fields[name], value, report.CaseInsensitiveStrings));
-                else if (kind == "DiscreteValue" && (string?)value.Element(ReportNamespace + "Value") is string discrete)
+                else if (kind == "DiscreteValue" && (string?)value.Element(value.Name.Namespace + "Value") is string discrete)
                     intervals.Add(ParameterInterval.NativePoint(fields[name], discrete));
                 else throw new InvalidDataException($"The saved range of '{name}' contains an unreadable value.");
             }
             result.Add(name, intervals);
         }
         return result;
-    }
-
-    private static XElement[] Values(TslvRecord record)
-    {
-        var data = record.Data.AsSpan();
-        int at = data.IndexOf("<CRMetaObjects"u8);
-        if (at < 4 || BinaryPrimitives.ReadInt32BigEndian(data[(at - 4)..]) != data.Length - at) return [];
-        using var bytes = new MemoryStream(record.Data, at, data.Length - at - (data[^1] == 0 ? 1 : 0), writable: false);
-        using var reader = XmlReader.Create(bytes, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = data.Length });
-        var xml = XDocument.Load(reader);
-        return xml.Element(ReportNamespace + "CRMetaObjects")?.Elements(ReportNamespace + "MetaObject")
-            .Elements(ReportNamespace + "Object").Where(e => (string?)e.Attribute(SchemaInstance + "type") == "Values")
-            .Elements(ReportNamespace + "Value").ToArray() ?? [];
     }
 }

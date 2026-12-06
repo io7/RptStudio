@@ -48,7 +48,9 @@ async function testReportFields({page, openFile, closeFile, saveFile, history}, 
   assert.deepEqual(names.map(n => saved.find(o => o.name === n).binding), fields.map(f => f[1]));
   await view.getByRole('button',{name:'Print preview',exact:true}).click();
   const preview = view.getByRole('dialog',{name:'Print preview'});
-  await preview.getByText('Preview data',{exact:true}).click();
+  await until(async () => (await preview.locator('.print-message').textContent()).includes("Supply 'Customer'"), 'Missing Customer prompt');
+  assert.equal(await preview.getByLabel('JSON preview data').isVisible(), true);
+  assert.deepEqual(JSON.parse(await preview.getByLabel('JSON preview data').inputValue()), {rows: [], parameters: {}});
   await preview.getByLabel('JSON preview data').fill(await fs.readFile(path.join(workspace,'StatementFields.json'),'utf8'));
   await preview.getByRole('button',{name:'Apply data'}).click();
   const printed = preview.locator('.print-text pre');
