@@ -15,7 +15,8 @@ namespace RptStudio.VisualStudio;
 // first change of a clean report checks it out and marks it dirty: Save is available, Close asks
 // to save, and Save or an operation writes the typed text. Ctrl+Enter or moving the focus
 // elsewhere in the designer ends the edit. Escape puts back the caption that the object had
-// when the edit started; when that was the only change, the report is clean again.
+// when the edit started; when that was the only change, the report is clean again. While the
+// box has focus, Ctrl+Z is the box's own; the ended edit is one step of the designer's Undo.
 internal sealed partial class TemplateView
 {
     private TextEdit? textEdit;
@@ -120,9 +121,14 @@ internal sealed partial class TemplateView
         }).Task.FileAndForget("RptStudio/EditTextObject");
     }
 
-    // Save, Format Object and other operations call this before they read the pending edits.
-    // Keyboard focus moves from the closed box to the object's outline node.
-    internal void CommitTextEdit() => EndTextEdit(TextEditEnd.Commit, textEdit?.Editor.IsKeyboardFocusWithin == true);
+    // Save, Format Object, Undo and other operations call this before they read the pending edits.
+    // Keyboard focus moves from the closed box to the object's outline node. The caption change of
+    // the box or the sidebar label goes into the undo history first, as one step.
+    internal void CommitTextEdit()
+    {
+        EndTextEdit(TextEditEnd.Commit, textEdit?.Editor.IsKeyboardFocusWithin == true);
+        SealCaptionSession();
+    }
 
     // The edit still belongs to the frame, scope and layout that it opened on.
     private bool TextEditIsCurrent(TextEdit edit) =>
@@ -167,6 +173,8 @@ internal sealed partial class TemplateView
         // the only change, SetLabel reports the report as clean again.
         if (end == TextEditEnd.Cancel && TextEditIsCurrent(edit) && PendingLabel(obj) != edit.Label && SetLabel(obj, edit.Label))
             ShowLabelText(obj);
+        // The edit is one undo step. Escape has put back its starting caption, so it adds none.
+        SealCaptionSession();
         if (restoreFocus && IsEnabled && visuals.TryGetValue(obj, out var entry)) entry.Node.Focus();
     }
 

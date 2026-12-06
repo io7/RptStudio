@@ -201,6 +201,10 @@ public static class RptCanvasMouse {
         Wait-For { -not (Find-InlineText) } 'save to close the open caption box' | Out-Null
         $written = (Read-Report $path).Sections[$bandIndex].Objects | Where-Object Name -ceq $names.Text
         if ($written.Text -cne 'Saved while editing') { throw 'Saving while editing did not write the typed caption.' }
+        Invoke-DesignerHistory 'Edit.Undo' $nodeId
+        Wait-For { ((LabelText) -replace "`r`n", "`n") -ceq ($multiline -replace "`r`n", "`n") -and !$ide.ActiveDocument.Saved } 'undo of the complete saved inline session' | Out-Null
+        Invoke-DesignerHistory 'Edit.Redo' $nodeId
+        Wait-For { (LabelText) -ceq 'Saved while editing' -and $ide.ActiveDocument.Saved } 'redo of the saved inline caption' | Out-Null
         # On a clean report, the box's first change makes Close ask to save. Close with Save writes it.
         $box = (Edit-TextObject $frameId $nodeId).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
         $box.SetValue('Closed while editing')

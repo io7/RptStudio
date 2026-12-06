@@ -128,6 +128,13 @@ internal sealed partial class TemplateView
 
     internal void RecordGroupEdit(Func<bool> undo, Func<bool> redo)
     {
+        // A caption change that is still open happened before this edit, so it goes in first.
+        SealCaptionSession();
+        PushHistory(undo, redo);
+    }
+
+    private void PushHistory(Func<bool> undo, Func<bool> redo)
+    {
         undoGroups.Push((undo, redo));
         redoGroups.Clear();
     }
@@ -136,15 +143,21 @@ internal sealed partial class TemplateView
     {
         undoGroups.Clear();
         redoGroups.Clear();
+        captionSession = null;
     }
 
     // Navigating the design preserves undo. A text box owns undo while it has focus.
-    // Edits outside this history start a new undo boundary.
+    // Edits outside this history start a new undo boundary. A caption change that is not yet
+    // in the history can be undone, and it makes the redo steps out of date.
     internal bool CanStepGroupEdit(bool redo) => !readOnly && !showingPreview &&
-        IsEnabled && Keyboard.FocusedElement is not TextBoxBase && ReferenceEquals(Content, designSurface) && (redo ? redoGroups : undoGroups).Count > 0;
+        IsEnabled && Keyboard.FocusedElement is not TextBoxBase && ReferenceEquals(Content, designSurface) &&
+        (redo ? redoGroups.Count > 0 && !CaptionChanged : undoGroups.Count > 0 || CaptionChanged);
 
     internal void StepGroupEdit(bool redo)
     {
+        if (!CanStepGroupEdit(redo)) return;
+        // An open Edit Text Object box or sidebar caption change is one step. Close it first.
+        CommitTextEdit();
         if (!CanStepGroupEdit(redo)) return;
         var from = redo ? redoGroups : undoGroups;
         var to = redo ? undoGroups : redoGroups;

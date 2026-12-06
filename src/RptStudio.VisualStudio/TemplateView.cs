@@ -155,6 +155,8 @@ internal sealed partial class TemplateView : UserControl
         AutomationProperties.SetName(label, "Label text");
         AutomationProperties.SetAutomationId(label, "RptStudioLabelText");
         label.TextChanged += (_, _) => ChangeText();
+        // Leaving the sidebar label ends its caption change as one undo step. Its own Cut, Copy and Paste menu does not.
+        label.LostKeyboardFocus += (_, e) => { if (!InMenuOf(e.NewFocus as DependencyObject, label)) SealCaptionSession(); };
         inspector.Children.Add(label);
         BuildInspector(inspector);
         reportTools.Content = inspectorArea;
@@ -213,8 +215,12 @@ internal sealed partial class TemplateView : UserControl
         (string Scope, string? Control, string? Group)? selection = null, TemplateChanges? pending = null)
     {
         var previous = selection ?? (preserveSelection ? Selection : default);
+        int? savedPlacement = preserveSelection && selection == null && insertedName == null ? selected?.FormatIndex : null;
         string? previousGroup = insertedName == null ? previous.Group : null;
+        // Load and reload start a new history. Save, operations and Undo keep it; an open caption
+        // change goes into it before its frames and pending edits are replaced.
         if (!preserveSelection) ClearGroupHistory();
+        else SealCaptionSession();
         ClosePrintPreview();
         printButton.IsEnabled = layout.LegacyArchive == null;
         readOnly = isReadOnly;
@@ -228,8 +234,10 @@ internal sealed partial class TemplateView : UserControl
         documents.Visibility = documents.Items.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
         updating = false;
         var objects = active.Layout.Sections.SelectMany(s => s.Objects);
-        Render(active.Layout, insertedName == null ? objects.FirstOrDefault(o => o.Id == previous.Control) :
-            objects.FirstOrDefault(o => o.Name == insertedName), keepGroup: previousGroup, keepSection: insertedName == null ? previous.Control : null);
+        var keep = insertedName != null ? objects.FirstOrDefault(o => o.Name == insertedName)
+            : savedPlacement is int index ? objects.FirstOrDefault(o => o.FormatIndex == index)
+            : objects.FirstOrDefault(o => o.Id == previous.Control);
+        Render(active.Layout, keep, keepGroup: previousGroup, keepSection: insertedName == null ? previous.Control : null);
         dirtyChanged(IsDirty);
     }
 
@@ -577,24 +585,80 @@ internal sealed partial class TemplateView : UserControl
     }
 
     // The sidebar label and Edit Text Object both change a caption here. They share the
-    // pending edits that the native save writes, the undo boundary and the dirty state.
+    // pending edits that the native save writes, the undo history and the dirty state.
     private bool SetCaption(TemplateObject obj, string text) => SetLabel(obj, text == obj.Text ? null : text);
 
     // pending is the pending label; null shows the stored caption again. The first change of a clean
     // report asks for the checkout, and every change from or to clean notifies the dirty state.
-    private bool SetLabel(TemplateObject obj, string? pending)
+    // A typed change (record) joins the open caption change; Undo and Redo pass false.
+    private bool SetLabel(TemplateObject obj, string? pending, bool record = true)
     {
         bool wasDirty = IsDirty;
         if (!wasDirty && pending != null && !canEdit()) return false;
         // The checkout can reload the report. Then this object is gone, and the change is not made.
         if (!visuals.TryGetValue(obj, out var visual)) return false;
-        ClearGroupHistory();
+        string before = CaptionOf(obj);
         if (pending == null) edits.Labels.Remove(obj.Id);
         else edits.Labels[obj.Id] = pending;
+        if (record) TrackCaption(obj, before);
         string text = TextOf(obj);
         visual.Text.Text = text;
         visual.Node.Header = ObjectTitle(obj, text);
         if (wasDirty != IsDirty) dirtyChanged(IsDirty);
+        return true;
+    }
+
+    // A caption change that is not yet an undo step, because its inline box or sidebar label is still
+    // in use. It keeps captions, not pending labels, so the step also applies after Save has made the
+    // typed caption the stored one.
+    private sealed class CaptionSession(string scope, TemplateObject obj, string before)
+    {
+        public string Scope { get; } = scope;
+        public string Id { get; } = obj.Id;
+        public int? Placement { get; } = obj.FormatIndex;
+        public string Before { get; } = before;
+        public string After { get; set; } = before;
+    }
+
+    private CaptionSession? captionSession;
+
+    private bool CaptionChanged => captionSession is { } session && session.After != session.Before;
+
+    private string CaptionOf(TemplateObject obj) => edits.Labels.TryGetValue(obj.Id, out var pending) ? pending : obj.Text;
+
+    // All typed changes to one object, until its box or label is left, make one step.
+    private void TrackCaption(TemplateObject obj, string before)
+    {
+        string scope = Selection.Scope;
+        if (captionSession is { } open && (open.Id != obj.Id || open.Scope != scope)) SealCaptionSession();
+        captionSession ??= new CaptionSession(scope, obj, before);
+        captionSession.After = CaptionOf(obj);
+    }
+
+    // Puts the open caption change into the undo history. A change that came back to its
+    // starting caption, such as Escape, adds no step and keeps the redo steps.
+    private void SealCaptionSession()
+    {
+        if (captionSession is not { } session) return;
+        captionSession = null;
+        if (session.After == session.Before) return;
+        PushHistory(() => RestoreCaption(session, session.Before), () => RestoreCaption(session, session.After));
+    }
+
+    // Adding paragraphs changes the record offsets used in later object IDs. The placement
+    // ordinal survives a text save and identifies the same object in its report or subreport.
+    private bool RestoreCaption(CaptionSession session, string caption)
+    {
+        var scope = documents.Items.Cast<TemplateSubreport>().FirstOrDefault(d => d.Id == session.Scope);
+        if (scope == null) return false;
+        documents.SelectedItem = scope;
+        var obj = session.Placement is int index ? visuals.Keys.FirstOrDefault(o => o.FormatIndex == index)
+            : visuals.Keys.FirstOrDefault(o => o.Id == session.Id);
+        if (obj == null || !SetLabel(obj, caption == obj.Text ? null : caption, record: false)) return false;
+        var node = visuals[obj].Node;
+        if (node.IsSelected) Select(obj);
+        else node.IsSelected = true;
+        node.BringIntoView();
         return true;
     }
 
