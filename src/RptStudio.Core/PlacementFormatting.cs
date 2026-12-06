@@ -72,7 +72,12 @@ public sealed partial class ReportDocument
         foreach (var section in layout.Sections)
             foreach (var obj in section.Objects)
                 if (obj.FormatIndex == target.Index) return DescribePlacement(layout, section, obj, formats, target.FormatDialog, NativePictureFormat.Read(part, native.Control));
-        return new(native.Control.Name, formats);
+        return new(native.Control.Name, formats)
+        {
+            NumberStyles = target.FormatDialog && native.Control.Kind == "Field" &&
+                formats.Any(p => p.Tab == "Number" && p.Key != "SystemDefaults")
+                ? NumberFormatPresets.All : null
+        };
     }
 
     private static NativeTextElement SelectedTextElement(ReportDefinitionPart part, FormatTarget target)
@@ -142,7 +147,13 @@ public sealed partial class ReportDocument
         if (formatDialog && obj.Kind == "Subreport")
             properties = properties.Where(p => p.Key != "Links" && p.Tab is ("Common" or "Border" or "Font" or "Subreport"))
                 .OrderBy(p => p.Tab switch { "Common" => 0, "Border" => 1, "Font" => 2, _ => 3 });
-        return new(string.IsNullOrEmpty(obj.Name) ? obj.Kind : obj.Name, properties.ToArray());
+        var finalProperties = properties.ToArray();
+        bool hasNumberStyles = formatDialog && obj.Kind == "Field" &&
+            finalProperties.Any(p => p.Tab == "Number" && p.Key != "SystemDefaults");
+        return new(string.IsNullOrEmpty(obj.Name) ? obj.Kind : obj.Name, finalProperties)
+        {
+            NumberStyles = hasNumberStyles ? NumberFormatPresets.All : null
+        };
     }
 
     private ReportDocument ApplyPlacementProperties(FormatTarget target, IReadOnlyList<PropertyEdit> edits)

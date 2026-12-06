@@ -18,6 +18,9 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? FormulaOrdinal { get; init; }
     internal string? TemporalFormat { get; init; }
+    internal NumberDisplay? NumberDisplay { get; init; }
+    internal string? NumberPattern { get; init; }
+    internal string? NumberLanguage { get; init; }
     internal (string Function, byte Type, int ModelIndex)? PlacedClock { get; init; }
     internal bool CanRename { get; init; }
     public string FormatCommand => Kind switch
@@ -177,7 +180,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             bindingTypes[c.Reference!] = f.DateOnly ? "Date" : f.TimeOnly ? "Time" : f.Currency ? "Currency" : f.DataType;
         }
         var used = new HashSet<ControlRecord>();
-        part.ReportFields = NativeReportFields.Read(part, report);
+        part.ReadFieldsAndFormatRules(report);
         var namedTypes = part.Formulas.OfType<NativeFormula>().Where(f => f.Purpose == 0)
             .Select(f => KeyValuePair.Create("@" + f.Name, ReportScripts.ResultKind(f.ResultCode)));
         var header = NativeSubreportDirectory.Read(part.Records.FirstOrDefault());
@@ -226,6 +229,11 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             control != null && part.ObjectFormatRules.TryGetValue(control, out var list) && list.Count > 0
                 ? list.Select(r => r.Describe(part.IsShared(r.Formula))).ToArray() : null;
 
+        LayoutObject NumberFormat(LayoutObject item, ControlRecord control, ObjectFormat format) =>
+            item.StoredFormatRules?.Any(rule => rule.Property == "DecimalPlaces") == true
+                ? item with { NumberDisplay = NumberDisplay.Read(part.Records, control, part.FieldType(control)),
+                    NumberPattern = format.FormatString, NumberLanguage = report.Language } : item;
+
         IEnumerable<LayoutObject> Describe(ReportObject obj, int sectionIndex, int modelIndex)
         {
             var (kind, text) = obj switch
@@ -273,6 +281,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 SuppressIfDuplicated = obj is FieldObject { SummaryFunction: null } && obj.Format.SuppressIfDuplicated,
                 FormatRules = ObjectRules(control),
                 TextElements = control?.TextElements?.Select(e => e.Describe(part, control.Id)).ToArray() };
+            if (control != null && obj is FieldObject) display = NumberFormat(display, control, obj.Format);
             if (control != null && (obj is SubreportObject || obj.Format.CanGrow || display.StoredFormatRules?.Any(rule => rule.Property is "CanGrow" or "KeepTogether") == true))
                 display = display with { KeepObjectTogether = new ObjectFormatting(part, control.FormatIndex).Entries.FirstOrDefault(e => e.Spec.Key == "KeepTogether")?.Property.Value != "false" };
             if (obj is FieldObject { SummaryFunction: null } && control?.FormulaOrdinal is int ordinal &&
@@ -341,7 +350,9 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 foreach (var cell in cells)
                 {
                     string value = cell.Kind == "Text" ? cell.Display : cell.Reference ?? "";
-                    yield return Make(part, cell, "", cell.Kind, value, cell.Bounds, cell.CellFormat(part.Records)) with { FormatRules = cell.Kind == "Field" ? ObjectRules(cell) : null };
+                    var format = cell.CellFormat(part.Records);
+                    var member = Make(part, cell, "", cell.Kind, value, cell.Bounds, format) with { FormatRules = cell.Kind == "Field" ? ObjectRules(cell) : null };
+                    yield return NumberFormat(member, cell, format);
                 }
             }
             else yield return display;

@@ -151,6 +151,7 @@ async function testScripts(session, workspace) {
   await testConditionalNulls(session, workspace);
   await testObjectLinks(session, workspace);
   await testDuplicateField(session, workspace);
+  await require("./conditional-decimals.cjs")(session, workspace);
   await testSharedFields(session, workspace);
   await testSharedInvoices(session, workspace);
 }

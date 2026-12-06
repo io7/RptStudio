@@ -71,6 +71,58 @@ internal sealed class PrintFormulaPlacements : IDisposable
                 };
             }
         }
+
+        if (formats == null) return;
+        // Crystal evaluates N_Decimal_Places for a placed numeric field before applying its object's Suppress.
+        // Keep hidden numeric objects in the conversion pass without altering section suppression.
+        foreach (var band in report.Sections)
+        {
+            for (int index = 0; index < band.Objects.Count; index++)
+            {
+                if (band.Objects[index] is not FieldObject field || !formats.TryGetDecimalTarget(field, out var target) ||
+                    target.FormulaField is { Suppressed: true }) continue;
+                if (field.SuppressOverride == true || target.RecordErrorSuppressed)
+                {
+                    target.Suppressed = true;
+                    objects.Add((band, index, field));
+                    band.Objects[index] = new FieldObject
+                    {
+                        Name = field.Name, Bounds = field.Bounds, FieldName = field.FieldName,
+                        SummaryFunction = field.SummaryFunction, PercentageOfGroupLevel = field.PercentageOfGroupLevel,
+                        Format = new ObjectFormat { ForeColor = field.Format.ForeColor },
+                        SuppressOverride = null, SuppressFormula = null
+                    };
+                }
+                else if (field.SuppressFormula is { Length: > 0 } &&
+                    PrintConditionalFormats.ObjectSuppressExpression(field, report) is { } expr)
+                {
+                    if (expr.Equals("true", StringComparison.OrdinalIgnoreCase))
+                    {
+                        target.Suppressed = true;
+                        objects.Add((band, index, field));
+                        band.Objects[index] = new FieldObject
+                        {
+                            Name = field.Name, Bounds = field.Bounds, FieldName = field.FieldName,
+                            SummaryFunction = field.SummaryFunction, PercentageOfGroupLevel = field.PercentageOfGroupLevel,
+                            Format = new ObjectFormat { ForeColor = field.Format.ForeColor },
+                            SuppressOverride = null, SuppressFormula = null
+                        };
+                    }
+                    else if (expr.StartsWith('='))
+                    {
+                        string inner = expr[1..];
+                        target.SuppressedExpression = $"IIf(IsNothing({inner}), False, CBool({inner}))";
+                        objects.Add((band, index, field));
+                        band.Objects[index] = new FieldObject
+                        {
+                            Name = field.Name, Bounds = field.Bounds, FieldName = field.FieldName,
+                            SummaryFunction = field.SummaryFunction, PercentageOfGroupLevel = field.PercentageOfGroupLevel,
+                            Format = field.Format, SuppressOverride = null, SuppressFormula = null
+                        };
+                    }
+                }
+            }
+        }
     }
 
     public void Dispose()

@@ -400,6 +400,8 @@ public static class RptCanvasMouse {
     }
     . "$PSScriptRoot/Test-PrintDateAndTime.ps1"
     Test-PrintDateAndTime $path
+    . "$PSScriptRoot/Test-ConditionalDecimals.ps1"
+    Test-ConditionalDecimals "$root/tests/fixtures/meridian/BasicSyntax.rpt"
     Open-Report $path -Designer
     $initial = Read-Report $path
     $names = @{}

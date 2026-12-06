@@ -1,7 +1,6 @@
 using Majorsilence.Crystal.Model.Objects;
 using Majorsilence.Crystal.Parser.Chunks;
 using System.Text.Json.Serialization;
-using System.Text.RegularExpressions;
 
 namespace RptStudio.Core;
 
@@ -18,39 +17,11 @@ public sealed record CrossTabDefinition(IReadOnlyList<CrossTabAxis> Rows, IReadO
     internal IReadOnlyList<CrossTabCellLayout> CellLayouts { get; init; } = [];
     internal string? NumberLanguage { get; init; }
     private sealed record SummaryPlacement(string? Reference, int? FormatIndex, NumberDisplay? Number);
-    private sealed record NumberDisplay(int Decimals, int? SystemDecimals, int RoundPlaces)
-    {
-        internal static NumberDisplay? Read(List<TslvRecord> records, ControlRecord control, byte? fieldType)
-        {
-            if (fieldType is not { } type || type > 7) return null;
-            var blocks = records.GetRange(control.Start + 1, control.End - control.Start - 1);
-            var formats = blocks.Where(r => r.Tag == 249).ToArray();
-            var field = formats.Length switch { 1 => formats[0], 2 => formats[type == 7 ? 0 : 1], _ => null };
-            if (field?.ParseChildren().FirstOrDefault(r => r.Tag == 248) is not { Data.Length: >= 10 } numeric ||
-                numeric.Data[8] > 10 || numeric.Data[9] > 22) return null;
-            var common = blocks.FirstOrDefault(r => r.Tag == 241)?.ParseChildren().FirstOrDefault(r => r.Tag == 240);
-            bool system = common is { Data.Length: >= 4 } && common.ReadInt16BE(2) == 1;
-            bool count = control.Reference?.StartsWith("Count of ", StringComparison.OrdinalIgnoreCase) == true ||
-                control.Reference?.StartsWith("DistinctCount of ", StringComparison.OrdinalIgnoreCase) == true;
-            return new(numeric.Data[8], system ? type <= 5 || count ? 0 : 2 : null, 11 - numeric.Data[9]);
-        }
-
-        internal ObjectFormat Apply(ObjectFormat format)
-        {
-            if (SystemDecimals is not { } decimals || decimals == Decimals || format.FormatString == null) return format;
-            // Keep quoted literals, currency, negative and zero sections while selecting the
-            // machine's displayed precision instead of a dormant custom decimal setting.
-            string fraction = decimals == 0 ? "" : "." + new string('0', decimals);
-            string pattern = Regex.Replace(format.FormatString, @"""[^""]*""|'[^']*'|(?<integer>[#,0]+)(?:\.[0#]+)?",
-                match => match.Groups["integer"] is { Success: true } group ? group.Value + fraction : match.Value);
-            return format with { FormatString = pattern };
-        }
-    }
     private IReadOnlyDictionary<(int Row, int Column), List<SummaryPlacement>> SummaryPlacements { get; init; }
         = new Dictionary<(int, int), List<SummaryPlacement>>();
     private IReadOnlyList<SummaryPlacement> SummaryOrder { get; init; } = [];
 
-    internal (ObjectFormat? Format, int? FormatIndex, int? RoundPlaces) SummaryCell(CrossTabCellLayout cell, int index)
+    private (ObjectFormat? Format, SummaryPlacement? Placement) SummarySlot(CrossTabCellLayout cell, int index)
     {
         // Repeated native summary definitions may collapse to one measure in the model. Keep
         // the display format and its editable placement together, even when that shifts a slot.
@@ -70,11 +41,19 @@ public sealed record CrossTabDefinition(IReadOnlyList<CrossTabAxis> Rows, IReadO
         if (slot < 0 && cell.SummaryFormats.Count == Measures.Count) slot = index;
         if (slot < 0) return default;
         var placement = positions != null && positions.Count == cell.SummaryFormats.Count ? positions[slot] : null;
-        var format = cell.SummaryFormats[slot];
+        return (cell.SummaryFormats[slot], placement);
+    }
+
+    internal (ObjectFormat? Format, int? FormatIndex, int? RoundPlaces) SummaryCell(CrossTabCellLayout cell, int index)
+    {
+        var (format, placement) = SummarySlot(cell, index);
+        if (format == null) return default;
         var number = placement?.Number;
         return (number?.Apply(format) ?? format, placement?.FormatIndex,
             number is { SystemDecimals: null } && number.RoundPlaces < number.Decimals ? number.RoundPlaces : null);
     }
+
+    internal NumberDisplay? SummaryNumber(CrossTabCellLayout cell, int index) => SummarySlot(cell, index).Placement?.Number;
 
     internal static decimal RoundSummary(decimal amount, int places)
     {

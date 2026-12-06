@@ -20,6 +20,8 @@ internal static class FormatResult
             return v.ValueKind is JsonValueKind.True or JsonValueKind.False ? (v.GetBoolean() ? "true" : "false") : throw new ArgumentException("Expected True or False.");
         if (key is "DisplayString" or "FontName" or "ToolTip" or "Hyperlink")
             return v.ValueKind == JsonValueKind.String ? v.GetString() : throw new ArgumentException("Expected a string.");
+        if (key == "DecimalPlaces")
+            return DecimalPlaces(v)?.ToString(CultureInfo.InvariantCulture) ?? throw new ArgumentException("Expected a whole number from 0 to 10.");
         if (!v.TryGetDoubleSafe(out double n)) throw new ArgumentException("Expected a number.");
         if (key == "FontSize" && n is >= 1 and <= 255) return n.ToString("0.##", CultureInfo.InvariantCulture);
         int index = (int)n;
@@ -34,6 +36,10 @@ internal static class FormatResult
         if (Math.Truncate(n) == n && (uint)index < (uint)choices.Length) return choices[index];
         throw new ArgumentException("The result is outside this property's range.");
     }
+
+    internal static int? DecimalPlaces(JsonElement value) =>
+        value.ValueKind == JsonValueKind.Number && value.TryGetDecimal(out decimal n) &&
+        n is >= 0 and <= 10 && decimal.Truncate(n) == n ? (int)n : null;
 
     private static bool TryGetDoubleSafe(this JsonElement value, out double number)
     {

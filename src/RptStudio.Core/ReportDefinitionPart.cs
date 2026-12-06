@@ -29,7 +29,23 @@ internal sealed class ReportDefinitionPart
     public List<NativeFormula?> CustomFunctions { get; private init; } = [];
     public List<NativeFormula?> Formulas { get; private init; } = [];
     public Dictionary<ControlRecord, NativeFormula> Conditions { get; private init; } = [];
-    public Dictionary<ControlRecord, List<NativeFormatRule>> ObjectFormatRules { get; private init; } = [];
+    public Dictionary<ControlRecord, List<NativeFormatRule>> ObjectFormatRules { get; private set; } = [];
+
+    internal void ReadFieldsAndFormatRules(ReportDefinition report)
+    {
+        ReportFields = NativeReportFields.Read(this, report);
+        ObjectFormatRules = NativeConditions.ReadObjectFormatRules(this);
+    }
+
+    internal byte? FieldType(ControlRecord control)
+    {
+        if (control.Reference?.StartsWith('@') == true)
+            return Formulas.OfType<NativeFormula>().FirstOrDefault(f => f.Purpose == 0 &&
+                f.Name.Equals(control.Reference[1..], StringComparison.OrdinalIgnoreCase))?.ResultCode;
+        return ReportFields.ClockField(control.SpecialFieldSlot, control.Reference)?.Type ??
+            ReportFields.GridType(control.GridField) ?? DatabaseFields.FindDeclared(control.Reference)?.NativeType?.Type ??
+            ReportFields.LinkSources.FirstOrDefault(f => f.Source.Equals(control.Reference, StringComparison.OrdinalIgnoreCase))?.Type;
+    }
     public required Dictionary<int, TslvRecord> SectionFormats { get; init; }
     public Dictionary<int, List<NativeFormatRule>> SectionFormatRules { get; private init; } = [];
 
@@ -91,7 +107,6 @@ internal sealed class ReportDefinitionPart
             DatabaseTypes = FormulaNulls.DatabaseTypes(schema, databaseFields), WritableSections = NativeSection.Read(payload, chunks),
             CustomFunctions = NativeFormula.Read(payload, chunks, 335), Formulas = formulas, conditionUses = NativeConditions.CountUses(chunks),
             Conditions = NativeConditions.ReadSuppression(chunks, controls, formulas),
-            ObjectFormatRules = NativeConditions.ReadObjectFormatRules(chunks, controls, formulas),
             SectionFormats = sectionFormats, SectionFormatRules = NativeConditions.ReadSectionFormatRules(sectionFormats, scope, formulas) };
         using (var stream = projection.CreateStream("Contents")) NativeOlapGrid.WriteProjection(stream, payload, chunks, olap);
         foreach (int index in part.Controls.Select(c => c.Embedding).OfType<int>().Where(i => i >= 0).Distinct())

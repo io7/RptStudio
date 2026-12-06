@@ -180,6 +180,8 @@ internal sealed class PrintVariables
     }
     private sealed record Input(string Name, string Expression, string Type, string? EmptyRecord = null, object? Constant = null);
     private const string Marker = "RptVariable";
+    private const string PlacedNumber = "\u0002PlacedNumber";
+    private const string SuppressedCell = "\u0002SuppressedCell";
     private readonly string prefix = Marker + Guid.NewGuid().ToString("N") + "|";
     internal static bool IsMarked(string? tooltip) => tooltip?.StartsWith("=\"" + Marker, StringComparison.Ordinal) == true;
     private readonly List<FormulaEngine.PrintScript> scripts = [];
@@ -190,6 +192,7 @@ internal sealed class PrintVariables
     private readonly HashSet<int> tabScripts = [];
     private readonly HashSet<int> savedLayoutDefaults = [];
     private readonly Dictionary<int, ObjectLinkFormat> hyperlinkScripts = [];
+    private readonly Dictionary<int, LayoutObject> numberFormats = [];
     private readonly Dictionary<int, PrintTextElements.ElementStyle> textElements = [];
     private readonly HashSet<(int Scope, string Name)> embeddedNames = [];
     private readonly Dictionary<(int Scope, string Name), int> helperScripts = [];
@@ -236,7 +239,7 @@ internal sealed class PrintVariables
         var duplicateSources = candidates.Where(f => f.Condition is { Property: "SuppressDuplicate", Field: { } field } && field.StartsWith('@'))
             .Select(f => (f.Scope, f.Condition!.Field![1..].ToUpperInvariant())).ToHashSet();
         var ordered = candidates.Where(f => UsesPrintClock(f.Check, f.Source, f.Scope.Layout) ||
-            f.Condition?.Property == "SuppressDuplicate" || f.EmbeddedValue || f.Condition?.UsesPrintedField == true ||
+            f.Condition?.Property == "SuppressDuplicate" || f.Condition?.NumberField != null || f.EmbeddedValue || f.Condition?.UsesPrintedField == true ||
             f.Condition == null && displayedSources.Contains((f.Scope, f.Name.ToUpperInvariant())) ||
             f.Condition == null && f.Check.Identifiers.Contains("whileprintingrecords") && duplicateSources.Contains((f.Scope, f.Name.ToUpperInvariant())) || f.Dependencies.Length > 0 || BeforeRecords(f) || NeedsBoundSelection(f) || UsesPrintRange(f) ||
             f.Condition != null && ReadPass(f.Scope)?.ReadsStoredValue(f.Check, f.Condition.Field) == true ||
@@ -572,7 +575,9 @@ internal sealed class PrintVariables
             var positions = matches.ToArray();
             if (positions is [var growing] && ApplyGrowingFormat(formula, growing)) continue;
             if (positions.Length == 0 || !independent && !repeated && positions.Length != 1 ||
-                positions.Any(cell => cell.Element(ns + "ToolTip") != null || !independent && formula.Condition?.TextElement == null && formula.Condition?.Property != "SuppressDuplicate" && cell.Element(ns + "CanGrow")?.Value == "true" && !PrintObjectFlow.Measures(cell)))
+                positions.Any(cell => cell.Element(ns + "ToolTip") != null || !independent && formula.Condition?.TextElement == null && formula.Condition?.Property != "SuppressDuplicate" && formula.Condition?.NumberField == null &&
+                    !(formula.Condition?.Property == "Suppress" && formula.Cell?.Rules.Any(r => r.Property == "DecimalPlaces") == true) &&
+                    cell.Element(ns + "CanGrow")?.Value == "true" && !PrintObjectFlow.Measures(cell)))
                 throw new NotSupportedException($"@{name}: print preview needs one fixed-size field or text object at this placement.");
             foreach (var cell in positions)
             {
@@ -659,6 +664,16 @@ internal sealed class PrintVariables
                     formula.Check.Identifiers.Any(id => id is "currentfieldvalue" or "recordnumber" or "groupnumber" or "onfirstrecord" or "onlastrecord" or "pagenumber" or "totalpagecount" or "pagenofm" or "whileprintingrecords")))
                     throw new NotSupportedException($"@{formula.Name}: BeforeReadingRecords needs a value available before the first record.");
                 string? current = formula.Check.Identifiers.Contains("currentfieldvalue", StringComparer.OrdinalIgnoreCase) ? formula.Condition?.Field : null;
+                if (formula.Condition?.NumberField is { } numberField)
+                {
+                    if (formula.Condition.Property == "DecimalPlaces") numberFormats.Add(scripts.Count, numberField);
+                    if (ordered[0].Condition != null && formula.Cell?.OriginalValue is { Length: > 1 } expression && expression[0] == '=')
+                    {
+                        // This is the value at this physical placement. A grouped summary can differ from its detail field.
+                        bindings.TryAdd(PlacedNumber, new(PlacedNumber, expression[1..], "Decimal"));
+                        if (current != null) current = PlacedNumber;
+                    }
+                }
                 if (formula.Check.Identifiers.Contains("groupnumber") && !bindings.ContainsKey(PrintGroupNumbers.Input))
                     bindings.Add(PrintGroupNumbers.Input, new(PrintGroupNumbers.Input, PrintGroupNumbers.At(cell), "Int32", "1:0"));
                 foreach (var group in formula.Check.Groups)
@@ -723,6 +738,9 @@ internal sealed class PrintVariables
                 if (first.Scope.Definition.Groups.Count > 0 && !bindings.ContainsKey(PrintGroupNumbers.Input))
                     bindings.Add(PrintGroupNumbers.Input, new(PrintGroupNumbers.Input, PrintGroupNumbers.At(cell), "Int32"));
             }
+            var cellSite = ordered.Select(f => f.Cell).FirstOrDefault(c => c != null);
+            if (cellSite?.SuppressedExpression is string suppressedExpr)
+                bindings.TryAdd(SuppressedCell, new(SuppressedCell, suppressedExpr, "Boolean", "5:False"));
             var inputs = bindings.Values.ToArray();
             int id = placements.Count;
             // A called formula runs once in each section and record of each linked instance. Without the instance,
@@ -757,7 +775,7 @@ internal sealed class PrintVariables
                 AfterDetailValues = ordered.All(sizingReaders.Contains),
                 DuplicateRule = duplicate,
                 RepeatedValue = repeatedValue,
-                Suppressed = repeatedField?.Suppressed == true,
+                Suppressed = cellSite?.Suppressed == true || repeatedField?.Suppressed == true,
                 HeaderReader = headerReaders.Contains(cell),
                 SectionRow = sectionRow,
                 HasRowNumber = hasRowNumber,
@@ -838,6 +856,7 @@ internal sealed class PrintVariables
         {
             if (box.Name != ns + "Textbox" || formula.Condition is not { } rule ||
                 formula.Check is not { Error: null, RecordLayout: { } layout }) return false;
+            if (rule.Property == "Suppress" && formula.Cell?.Rules.Any(r => r.Property == "DecimalPlaces") == true) return false;
             if (box.Element(ns + "CanGrow")?.Value != "true") return rule.Property == "KeepTogether";
             if (!(rule.Property is "Suppress" or "CanGrow" or "KeepTogether" && layout.Numbers == null ||
                 rule.Property == "FontSize" && layout.Numbers is [>= 1 and <= 255, >= 1 and <= 255])) return false;
@@ -1183,9 +1202,10 @@ internal sealed class PrintVariables
                         Equals(last.Group, group) && SameDuplicateValue(last.Value, raw);
                     previous[key] = (printed.Page, group, raw);
                 }
+                bool hidden = site.Suppressed || printed.Values.GetValueOrDefault(SuppressedCell) is true;
                 foreach (var cell in flow.Pieces(printed.Item))
                 {
-                    var format = new PrintedCellFormat(cell, site.Suppressed);
+                    var format = new PrintedCellFormat(cell, hidden);
                     for (int i = 0; i < site.Scripts.Length; i++)
                     {
                         int id = site.Scripts[i];
@@ -1194,6 +1214,13 @@ internal sealed class PrintVariables
                         if (script.Property == "SuppressDuplicate")
                         {
                             if (repeated) format.SuppressDuplicate(results[indices[i]], site.DuplicateRule!.DuplicateDefault);
+                        }
+                        else if (numberFormats.TryGetValue(id, out var numberField))
+                        {
+                            decimal? amount = scripts[site.Scripts[0]].Property == null
+                                ? results[indices[0]] is { ValueKind: JsonValueKind.Number } raw && raw.TryGetDecimal(out decimal value) ? value : null
+                                : printed.Values.GetValueOrDefault(PlacedNumber) as decimal?;
+                            format.SetDecimalPlaces(numberField, results[indices[i]], amount);
                         }
                         else if (textElements.TryGetValue(id, out var element)) format.SetElement(element, script.Property, results[indices[i]]);
                         else if (script.Property != null) format.Set(script.Property, results[indices[i]], hyperlinkScripts.GetValueOrDefault(id));
@@ -1383,8 +1410,9 @@ internal sealed class PrintVariables
 
     private static object Scalar(string value, string type) => type switch
     {
-        "Byte" or "Int16" or "Int32" or "Int64" or "Integer" or "Single" or "Double" or "Float" or "Decimal" =>
+        "Byte" or "Int16" or "Int32" or "Int64" or "Integer" or "Single" or "Double" or "Float" =>
             double.Parse(value, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.CurrentCulture),
+        "Decimal" => decimal.Parse(value, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.CurrentCulture),
         "Boolean" => bool.Parse(value),
         "DateTime" => new { date = value.Replace('T', ' ') },
         "String" => value,
