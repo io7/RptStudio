@@ -27,11 +27,11 @@ button.primary:hover:enabled { background: #203c80; }
 .brandmark::before, .brandmark::after { content: ""; display: block; border-top: 2px solid white; border-bottom: 2px solid #a8c3ff; }
 .brandmark::after { width: 68%; border-bottom: 0; }
 .file-actions, .modes { display: flex; gap: .5rem; align-items: center; }
-.document-bar { min-height: 93px; background: #f8fafd; border-bottom: 1px solid var(--border); }
-.document-title { min-width: 0; }
+.document-bar { flex-wrap: wrap; row-gap: .55rem; min-height: 93px; background: #f8fafd; border-bottom: 1px solid var(--border); }
+.document-title { flex: 1 0 min(100%, 14rem); min-width: 0; }
 h1 { margin: 0; color: var(--ink); font-size: clamp(1.35rem, 2vw, 1.7rem); font-weight: 650; letter-spacing: -.045em; overflow-wrap: anywhere; }
 .document-title p { margin: 3px 0 0; color: var(--muted); font-size: .86rem; }
-.modes { flex-shrink: 0; background: #e9eef5; padding: 3px; gap: 3px; border-radius: 6px; }
+.modes { flex-wrap: wrap; max-width: 100%; background: #e9eef5; padding: 3px; gap: 3px; border-radius: 6px; }
 .modes button { background: transparent; border: 1px solid transparent; color: var(--muted); font-size: .86rem; }
 .modes button[aria-pressed=true] { background: white; border-color: #c9d2df; color: var(--ink); }
 #notice { background: #e9f1ff; color: #203f76; padding: 8px clamp(14px, 2.3vw, 38px); overflow-wrap: anywhere; white-space: pre-line; max-height: 8em; overflow-y: auto; }
@@ -65,17 +65,23 @@ select { border: 1px solid #bbc6d6; background: white; color: var(--ink); border
 .item.selected { outline: 2px solid #4369b2; outline-offset: 1px; z-index: 1; }
 .item.field { color: #425d77; }
 .item.single-line { white-space: pre; }
+/* Edit Text Object: the caption editor takes the place and look of the canvas item. */
+.inline-text-editor { position: absolute; z-index: 2; display: block; margin: 0; padding: 0; border: 0; border-radius: 0; resize: none; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.13; color: #20242a; background: #fff; outline: 2px solid #4369b2; outline-offset: 1px; }
+.inline-text-editor.single-line { white-space: pre; }
 .item.box { border: 1px solid #5b6470; }
 .item.line { border-top: 1px solid #5b6470; }
 .preview .bandname, .preview .ruler { display: none; }
 .preview #sheet { min-height: 580px; padding-top: 32px; }
 .inspector { border-left: 1px solid var(--border); }
+.inspector fieldset { min-width: 0; }
 #properties { font-size: .89rem; }
 #properties h3 { margin: 0; color: var(--ink); font-size: 1.12rem; overflow-wrap: anywhere; }
 #properties p { color: var(--muted); margin: 3px 0 18px; overflow-wrap: anywhere; }
 #properties label, .mobile-picker { display: block; margin: 20px 0 5px; font-weight: 650; color: #294065; }
-#properties input, .mobile-picker select { width: 100%; min-width: 0; border: 1px solid #acbbce; border-radius: 4px; padding: .55rem; line-height: 1.45; }
+#properties input, #properties #label-text, .mobile-picker select { width: 100%; min-width: 0; border: 1px solid #acbbce; border-radius: 4px; padding: .55rem; line-height: 1.45; }
 #properties input:read-only { background: #f4f6f9; color: #526174; }
+#properties #label-text { display: block; font: inherit; resize: vertical; }
+#properties textarea#label-text { min-height: 3.8em; }
 #properties .revert { margin: 8px 0; font-size: .8rem; padding: .28rem .55rem; }
 .measurements { margin-top: 22px; border-top: 1px solid var(--border); padding-top: 12px; color: var(--muted); }
 .measurements dl { display: grid; grid-template-columns: 1fr auto; margin: 0; gap: 5px 10px; }
@@ -83,6 +89,7 @@ select { border: 1px solid #bbc6d6; background: white; color: var(--ink); border
 .measurements summary { cursor: pointer; font-weight: 600; color: var(--ink); margin-bottom: 8px; }
 .mobile-picker { display: none; }
 @media (min-width: 981px) { .outline, .inspector { max-height: calc(100dvh - 150px); overflow: auto; } }
+@media (min-width: 601px) { .inspector { position: sticky; top: 0; align-self: start; max-height: 100dvh; overflow: auto; } }
 @media (max-width: 980px) {
   .workspace { grid-template-columns: minmax(0, 1fr) 225px; }
   .outline { display: none; }
@@ -93,12 +100,16 @@ select { border: 1px solid #bbc6d6; background: white; color: var(--ink); border
   .file-actions { gap: 5px; }
   .file-actions button { font-size: .85rem; padding: .44rem .65rem; }
   .document-bar { flex-wrap: wrap; align-items: flex-start; padding-block: 14px; gap: 9px; }
-  .workspace { display: flex; flex-direction: column; }
-  .inspector { border-left: 0; border-top: 1px solid var(--border); padding: 16px; }
-  .inspector h2 { margin-bottom: 6px; }
   .canvas-scroll { padding: 12px 8px; }
   .canvas-toolbar { padding: 7px 14px; }
   .measurements { max-width: 300px; }
+}
+@media (max-width: 600px) {
+  .workspace { display: flex; flex-direction: column; }
+  /* Keep Fit Width steady when the scaled sheet is close to the vertical scroll limit. */
+  .canvas-scroll { max-height: 46dvh; scrollbar-gutter: stable; }
+  .inspector { border-left: 0; border-top: 1px solid var(--border); padding: 16px; }
+  .inspector h2 { margin-bottom: 6px; }
 }
 .binding-detail { white-space: pre-line; overflow-wrap: anywhere; }
 .grid-settings { display: flex; flex-wrap: wrap; gap: .55rem; margin: .5rem 0; }
@@ -114,8 +125,9 @@ select { border: 1px solid #bbc6d6; background: white; color: var(--ink); border
 .group-order { margin: 12px 0; border: 1px solid var(--border); }
 #properties .group-order label { display: flex; gap: .5rem; align-items: center; margin: .5rem 0; }
 #properties .group-order input { width: auto; }
-.font-settings label, #properties .drawing-settings label { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
-.font-settings input:not([type=checkbox]) { min-width: 0; width: 55%; }
+#properties .font-settings label, #properties .drawing-settings label { display: flex; gap: 8px; align-items: center; justify-content: space-between; margin: 0; }
+#properties .font-settings input:not([type=checkbox]) { width: 52%; }
+#properties input:is([type=checkbox], [type=radio]) { width: auto; padding: 0; }
 #workspace:not(.preview) .drawn-shape.line:has(svg), #workspace:not(.preview) .drawn-shape.line svg { overflow: visible; pointer-events: none; }
 #workspace:not(.preview) .drawn-shape.line svg line { pointer-events: stroke; }
 .shape-fragment svg :is(line, rect) { pointer-events: visiblePainted; }
@@ -131,6 +143,37 @@ dialog th, dialog td { border: 1px solid #bbc6d6; padding: .3rem .65rem; }
 .vscode-editor .appbar { display: none; }
 .vscode-editor { color-scheme: light; }
 .vscode-editor .document-bar { padding-block: 9px; }
+.vscode-editor :is(.document-bar, .panel, .canvas-toolbar) {
+  --ink: var(--vscode-foreground, #192a50);
+  --muted: var(--vscode-descriptionForeground, #526174);
+  --border: var(--vscode-panel-border, #d7dfe9);
+  color: var(--ink);
+}
+.vscode-editor :is(.document-bar, .canvas-toolbar) { background: var(--vscode-editor-background, #f8fafd); }
+.vscode-editor .panel { background: var(--vscode-sideBar-background, white); }
+.vscode-editor .modes { background: var(--vscode-editorWidget-background, #e9eef5); }
+.vscode-editor .modes button[aria-pressed=true], .vscode-editor .modes button:hover:enabled {
+  background: var(--vscode-toolbar-hoverBackground, #e9eef5); color: var(--ink); border-color: var(--border);
+}
+.vscode-editor .outline :is(summary, button), .vscode-editor .mobile-picker,
+.vscode-editor #properties :is(label, legend, summary, dd) { color: var(--ink); }
+.vscode-editor .outline details, .vscode-editor .inspector fieldset { border-color: var(--border); }
+.vscode-editor .outline button:hover:enabled { background: var(--vscode-list-hoverBackground, #e9eef5); }
+.vscode-editor .outline button[aria-current=true] { color: var(--vscode-list-activeSelectionForeground, white); background: var(--vscode-list-activeSelectionBackground, #28528d); }
+.vscode-editor :is(.panel, .canvas-toolbar) select {
+  color: var(--vscode-dropdown-foreground, #192a50); background: var(--vscode-dropdown-background, white);
+  border-color: var(--vscode-dropdown-border, var(--border));
+}
+.vscode-editor #properties :is(input, textarea) {
+  color: var(--vscode-input-foreground, #192a50); background: var(--vscode-input-background, white);
+  border-color: var(--vscode-input-border, var(--border));
+}
+.vscode-editor #properties button {
+  color: var(--vscode-button-secondaryForeground, #192a50); background: var(--vscode-button-secondaryBackground, #e9eef5);
+  border-color: var(--vscode-button-border, transparent);
+}
+.vscode-editor #properties button:hover:enabled { background: var(--vscode-button-secondaryHoverBackground, #d7dfe9); }
+.vscode-editor #properties :focus-visible { outline: 2px solid var(--vscode-focusBorder, #375da8); outline-offset: 1px; }
 
 .archive-fields { padding: 0 12px 12px; }
 .archive-fields h4 { margin: 16px 0 6px; }

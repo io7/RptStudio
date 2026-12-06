@@ -236,7 +236,8 @@ internal sealed partial class TemplateView
         objectMenu.Items.Insert(0, formula);
         var editText = new MenuItem { Header = "_Edit Text Object" };
         AutomationProperties.SetAutomationId(editText, "RptStudioEditTextObject");
-        editText.Click += (_, _) => _ = OpenObjectFormatAsync(FormatAction.EditText);
+        // Crystal Reports edits the caption in place on the canvas. Format Object keeps the dialog.
+        editText.Click += (_, _) => BeginTextEdit();
         objectMenu.Items.Insert(0, editText);
         var showProperties = new MenuItem { Header = "_Properties", InputGestureText = "F4" };
         AutomationProperties.SetAutomationId(showProperties, "RptStudioObjectProperties");
@@ -267,6 +268,14 @@ internal sealed partial class TemplateView
             formula.Visibility = !readOnly && !showingPreview && selected?.FormulaOrdinal != null ? Visibility.Visible : Visibility.Collapsed;
             deleteMenuItem.IsEnabled = !readOnly && !showingPreview && selected is { CanDelete: true };
             deleteMenuItem.Visibility = selected is { CanDelete: true } ? Visibility.Visible : Visibility.Collapsed;
+        };
+        // The bands and frames take no keyboard focus, so a click on them would not end the edit.
+        paper.PreviewMouseDown += (_, e) =>
+        {
+            if (textEdit is not { } edit || IsWithin(e.OriginalSource as DependencyObject, edit.Editor)) return;
+            bool focused = edit.Editor.IsKeyboardFocusWithin;
+            EndTextEdit(TextEditEnd.Commit, false);
+            if (focused) paper.Focus();
         };
         paper.MouseMove += (_, e) => TrackCanvasMove(e.GetPosition(paper));
         paper.MouseLeftButtonUp += (_, e) =>
@@ -322,6 +331,8 @@ internal sealed partial class TemplateView
     private void BeginCanvasMove(object sender, MouseButtonEventArgs e)
     {
         var obj = (TemplateObject)((FrameworkElement)sender).Tag;
+        // A click inside the caption editor places the caret. It does not move the control.
+        if (textEdit is { } edit && IsWithin(e.OriginalSource as DependencyObject, edit.Editor)) return;
         var visual = visuals[obj];
         visual.Node.IsSelected = true;
         visual.Node.BringIntoView();

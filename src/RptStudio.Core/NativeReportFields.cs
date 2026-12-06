@@ -13,6 +13,9 @@ internal sealed class NativeReportFields
 {
     private sealed record Entry(ReportFieldChoice Choice, byte Pool, int Slot, byte? ScalarType);
     private readonly Dictionary<string, Entry> fields = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<(byte Pool, int Slot), byte> gridTypes = [];
+    internal byte? GridType((byte Pool, int Slot)? field) =>
+        field is { } key && gridTypes.TryGetValue(key, out byte type) ? type : null;
     public ReportFieldChoice[] Choices => fields.Values.Select(f => f.Choice)
         .OrderBy(f => f.Kind, StringComparer.Ordinal).ThenBy(f => f.Source, StringComparer.OrdinalIgnoreCase).ToArray();
     internal IEnumerable<SubreportLinkField> LinkSources => fields.Values.Where(f => f.ScalarType.HasValue)
@@ -42,6 +45,11 @@ internal sealed class NativeReportFields
         var totals = report.Fields.OfType<RunningTotalField>().Select(f => f.Name.TrimStart('#')).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var levels = report.Groups.Select(g => g.Level).ToHashSet();
         var candidates = new List<Entry>();
+        if (part.Controls.Any(c => c.GridField.HasValue))
+        {
+            ReadGridTypes(127, 8, 2, 126); // Summary value
+            ReadGridTypes(121, 10, 4, null); // Row or column group name
+        }
         ReadPool(119, 4, 1, "Formula", r => Named(r, 118, formulas, "@"));
         ReadPool(120, 6, 3, "Special", Special);
         ReadPool(121, 10, 4, "Group name", r => GroupName(r, levels));
@@ -50,6 +58,15 @@ internal sealed class NativeReportFields
         foreach (var group in candidates.GroupBy(e => e.Choice.Source, StringComparer.OrdinalIgnoreCase))
             if (group.Count() == 1) result.fields.Add(group.Key, group.First());
         return result;
+
+        void ReadGridTypes(int tag, int countAt, byte pool, int? parentTag)
+        {
+            var entries = pools[tag].ToArray();
+            if (entries.Length != BinaryPrimitives.ReadUInt16BigEndian(census.AsSpan(countAt))) return;
+            for (int i = 0; i < entries.Length; i++)
+                if (entries[i].Schema == 0x700 && FieldType(entries[i], parentTag) is byte type)
+                    result.gridTypes.Add((pool, i), type);
+        }
 
         void ReadPool(int tag, int countAt, byte pool, string kind, Func<TslvRecord, string?> sourceOf)
         {
@@ -71,10 +88,16 @@ internal sealed class NativeReportFields
 
     private static byte? FormulaType(TslvRecord record)
     {
-        var header = record.ParseChildren().FirstOrDefault(r => r.Tag == 118)?.ParseChildren().FirstOrDefault(r => r.Tag == 113);
-        if (header == null || header.ReadMutf8String(0, out int used) == null || used >= header.Data.Length) return null;
-        byte type = header.Data[used];
+        byte? type = FieldType(record, 118);
         return type is 6 or 7 or 8 or 9 or 10 or 11 or 15 ? type : null;
+    }
+
+    private static byte? FieldType(TslvRecord record, int? parentTag)
+    {
+        var parent = parentTag is int tag ? record.ParseChildren().FirstOrDefault(r => r.Tag == tag) : record;
+        var header = parent?.ParseChildren().FirstOrDefault(r => r.Tag == 113);
+        return header != null && header.ReadMutf8String(0, out int used) != null && used < header.Data.Length
+            ? header.Data[used] : null;
     }
 
     private static string? Named(TslvRecord record, int? parentTag, HashSet<string> known, string prefix)

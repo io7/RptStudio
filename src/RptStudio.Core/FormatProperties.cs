@@ -38,6 +38,8 @@ public sealed record FormatChoice(string Value, string Label);
 public sealed record FormatProperty(string Key, string Tab, string Label, string? Value, string Input,
     IReadOnlyList<FormatChoice>? Choices, string? ResultType, string? Formula, string? Syntax)
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Mixed { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public decimal? UnscaledTwips { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
@@ -276,6 +278,23 @@ internal static class FormatProperties
             var s = Slots[slot];
             byte[] link = HookBytes(name, ordinal);
             return Frame(Record.Tag, [.. Record.Data.AsSpan(0, s.Start), .. link, .. Record.Data.AsSpan(s.End)]);
+        }
+
+        internal byte[]? WithoutConditions()
+        {
+            if (!Slots.Any(slot => slot.Name.Length != 0 || slot.Ordinal >= 0)) return null;
+            using var data = new MemoryStream();
+            byte[] empty = HookBytes("", -1);
+            int start = 0;
+            foreach (var slot in Slots)
+            {
+                if (slot.Name.Length == 0 && slot.Ordinal < 0) continue;
+                data.Write(Record.Data.AsSpan(start, slot.Start - start));
+                data.Write(empty);
+                start = slot.End;
+            }
+            data.Write(Record.Data.AsSpan(start));
+            return Frame(Record.Tag, data.ToArray());
         }
     }
 }

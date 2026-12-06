@@ -24,22 +24,47 @@ function activate(context) {
   }));
   const media = vscode.Uri.joinPath(context.extensionUri, 'media');
   const template = fs.readFileSync(path.join(context.extensionPath, 'media', 'index.html'), 'utf8');
-  const requests = new Map();
-  let next = 0;
   function show(doc, selection) {
     if (!doc.panel) return;
     doc.generation = (doc.generation ?? 0) + 1;
     return doc.panel.webview.postMessage({type:'document', generation:doc.generation, name:path.basename(doc.uri.fsPath),
       layout:doc.layout, edits:doc.edits, selection});
   }
-  async function flush(doc) {
-    if (!doc.ready || !doc.panel?.visible) return;
-    const id = ++next;
-    await new Promise((resolve,reject) => {
-      const timer = setTimeout(() => { requests.delete(id); reject(new Error('The report editor did not respond. Try saving again.')); }, 5000);
-      requests.set(id, {doc,done:()=>{clearTimeout(timer); requests.delete(id); resolve();}});
-      doc.panel.webview.postMessage({type:'flush',requestId:id}).then(sent => { if (!sent) requests.get(id)?.done(); }, () => requests.get(id)?.done());
-    });
+  // A live caption makes the working copy dirty immediately. Register its undo step when it
+  // ends, so Escape or typing back to the original cannot leave an empty step in the history.
+  function clearUnchangedCaption(doc) {
+    if (!doc.canClearCaption || doc.cleanRequest) return;
+    // workspace.save addresses every editor for this URI, including a clean editor with its own buffer.
+    if (vscode.window.tabGroups.all.some(group => group.tabs.some(tab =>
+      tab.input?.uri?.toString() === doc.uri.toString() && tab.input.viewType !== viewType))) return;
+    const request = {version:doc.editVersion, epoch:doc.epoch};
+    doc.cleanRequest = request;
+    // The API clears the dirty flag through the save provider for this specific report.
+    // At its saved history position no file write is necessary.
+    void vscode.workspace.save(doc.uri).finally(() => {
+      if (doc.cleanRequest === request) {
+        doc.cleanRequest = undefined;
+        if (doc.editVersion !== request.version) clearUnchangedCaption(doc);
+      }
+    }).catch(() => {});
+  }
+  function record(doc, label, step, undo, redo) {
+    const below = doc.newest;
+    doc.newest = step;
+    events.fire({document:doc, label,
+      undo:async () => { doc.newest = below; await undo(); clearUnchangedCaption(doc); },
+      redo:async () => { doc.newest = step; await redo(); clearUnchangedCaption(doc); }});
+  }
+  function finishCaption(doc, gesture, clear = true) {
+    const ended = doc.endGesture(gesture);
+    if (!ended) return;
+    if (ended.unchanged) {
+      if (clear) clearUnchangedCaption(doc);
+    } else {
+      const change = ended.entry;
+      record(doc, 'Edit text object', change,
+        async () => { if (change.undo()) await show(doc); }, async () => { if (change.redo()) await show(doc); });
+    }
   }
   const provider = {
     onDidChangeCustomDocument: events.event,
@@ -51,7 +76,9 @@ function activate(context) {
         if ((await vscode.workspace.fs.stat(key)).size > MAX_FILE + 36) throw new Error('Invalid report backup size.');
         backup = Buffer.from(await vscode.workspace.fs.readFile(key));
       }
-      return Report.open(uri, backup, token);
+      const doc = await Report.open(uri, backup, token);
+      doc.fromBackup = !!backup;
+      return doc;
     },
     async resolveCustomEditor(doc, panel) {
       doc.panel = panel;
@@ -105,22 +132,29 @@ function activate(context) {
         try {
           if (msg?.type === 'ready') { doc.ready = true; await show(doc); }
           else if (msg?.type === 'edit' && msg.generation === doc.generation) {
-            const change = doc.change(msg.patches, doc.epoch);
-            if (change) events.fire({document:doc, label:'Edit report control',
-              undo:async()=>{ change.undo(); await show(doc); }, redo:async()=>{ change.redo(); await show(doc); }});
+            const gesture = typeof msg.gesture === 'string' ? msg.gesture : undefined;
+            if (doc.gesture && doc.gesture.id !== gesture) finishCaption(doc, doc.gesture.id, false);
+            const change = doc.change(msg.patches, doc.epoch, gesture);
+            if (change && gesture) {
+              doc.inlineDirty = true;
+              events.fire({document:doc});
+            } else if (change) record(doc, 'Edit report control', change,
+              async()=>{ if (change.undo()) await show(doc); }, async()=>{ if (change.redo()) await show(doc); });
+          } else if (msg?.type === 'gestureEnd' && msg.generation === doc.generation) {
+            finishCaption(doc, msg.gesture);
           } else if (Object.hasOwn(nativeCommands, msg?.type)) {
             if (msg.generation !== doc.generation) throw new Error('This report view is out of date. Select the control again.');
+            finishCaption(doc, doc.gesture?.id, false);
             const [label, pending] = nativeCommands[msg.type](msg);
             const change = await pending;
             if (!change) { await web.postMessage({type:'insertResult',requestId:msg.requestId}); return; }
             const {selection} = change;
-            events.fire({document:doc, label,
-              undo:async()=>{ await change.undo(); await show(doc, change.undoSelection); },
-              redo:async()=>{ await change.redo(); await show(doc, selection); }});
+            record(doc, label, change,
+              async()=>{ await change.undo(); await show(doc, change.undoSelection); },
+              async()=>{ await change.redo(); await show(doc, selection); });
             await show(doc, selection);
             await web.postMessage({type:'insertResult',requestId:msg.requestId});
-          } else if (msg?.type === 'flushed' && requests.get(msg.requestId)?.doc === doc) requests.get(msg.requestId).done();
-          else if (msg?.type === 'inspectFormat' || msg?.type === 'checkObjectFormat') {
+          } else if (msg?.type === 'inspectFormat' || msg?.type === 'checkObjectFormat') {
             if (msg.generation !== doc.generation) throw new Error('The report changed. Reopen the Format Editor.');
             const result = msg.type === 'inspectFormat' ? await doc.queryFormat('inspect-format', msg.target)
               : await doc.queryFormat('check-object-format', msg.format);
@@ -168,21 +202,35 @@ function activate(context) {
       });
       panel.onDidDispose(() => {
         void print('close'); onMessage.dispose(); doc.panel = undefined; doc.ready = false;
-        for (const item of requests.values()) if (item.doc === doc) item.done();
       });
       web.html = template.replace('<head>', '<head><meta http-equiv="Content-Security-Policy" content="' + policy + '">')
         .replace('href="studio.css"', 'href="' + uri('studio.css') + '"')
         .replace('<script type="module" src="studio.js"></script>', '<script nonce="' + nonce + '" src="' + web.asWebviewUri(bridge) + '"></script><script nonce="' + nonce + '" type="module" src="' + uri('studio.js') + '"></script>')
         .replace('<body>', '<body class="vscode-editor">').replace('Opening sample…','Opening report…');
     },
-    async saveCustomDocument(doc, token) { await flush(doc); await doc.save(doc.uri,true,token); },
+    // Save, Save All from another tab, a backup and Close read the document. They never wait
+    // for a (possibly hidden) webview, because it has already sent each edit.
+    async saveCustomDocument(doc, token) {
+      const request = doc.cleanRequest;
+      if (request && !request.handled) {
+        request.handled = true;
+        if (!doc.canClearCaption || request.version !== doc.editVersion || request.epoch !== doc.epoch)
+          throw new vscode.CancellationError();
+        doc.inlineDirty = false;
+        return;
+      }
+      await doc.saveLatest(doc.uri, true, token, () => finishCaption(doc, doc.gesture?.id, false));
+    },
     async saveCustomDocumentAs(doc, target, token) {
       if (target.scheme !== 'file') throw new Error('Choose a local file on the extension host.');
-      await flush(doc); await doc.save(target,target.toString() === doc.uri.toString(),token);
+      await doc.saveLatest(target, target.toString() === doc.uri.toString(), token, () => finishCaption(doc, doc.gesture?.id, false));
     },
-    async revertCustomDocument(doc, token) { await doc.revert(token); await show(doc); },
+    async revertCustomDocument(doc, token) {
+      await doc.revert(token);
+      doc.savedNewest = doc.newest = undefined; doc.inlineDirty = doc.fromBackup = false;
+      await show(doc);
+    },
     async backupCustomDocument(doc, info, token) {
-      await flush(doc);
       await vscode.workspace.fs.writeFile(info.destination, await doc.backup(token));
       return {id:info.destination.toString(), delete:()=>vscode.workspace.fs.delete(info.destination)};
     }

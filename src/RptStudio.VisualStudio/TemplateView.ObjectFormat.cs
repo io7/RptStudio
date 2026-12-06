@@ -49,6 +49,7 @@ internal sealed class TemplateProperty
     [DataMember] public string? Value { get; set; }
     [DataMember] public string Input { get; set; } = "";
     [DataMember] public decimal? UnscaledTwips { get; set; }
+    [DataMember] public bool Mixed { get; set; }
     [DataMember] public TemplateFormatChoice[]? Choices { get; set; }
     [DataMember] public string? ResultType { get; set; }
     [DataMember] public string? Formula { get; set; }
@@ -153,14 +154,14 @@ internal sealed partial class TemplateView
         return null;
     }
 
-    private enum FormatAction { FormatObject, EditText, ChartExpert, CrossTabExpert }
+    private enum FormatAction { FormatObject, ChartExpert, CrossTabExpert }
 
     private async Task OpenObjectFormatAsync(FormatAction action = FormatAction.FormatObject)
     {
-        bool editText = action == FormatAction.EditText;
         if (openingFormat || (action == FormatAction.ChartExpert && selected?.HasChartExpert != true) ||
-            (action == FormatAction.CrossTabExpert && selected?.CrossTab == null) ||
-            (editText && (SelectionReadOnly || selected is not { Editable: true, Kind: "Text" or "Field heading" }))) return;
+            (action == FormatAction.CrossTabExpert && selected?.CrossTab == null)) return;
+        // The Format Editor reads the pending edits. Apply an open caption edit first.
+        CommitTextEdit();
         var target = FormatTargetForSelection();
         if (target == null) return;
         openingFormat = true;
@@ -210,7 +211,7 @@ internal sealed partial class TemplateView
                 {
                     var pageTarget = sections == null ? target : new TemplateFormatTarget { Scope = target.Scope, Section = index };
                     drafts[index] = new Dictionary<string, TemplatePropertyEdit>();
-                    pages[index] = tabs = CreateFormatTabs(sheet, pageTarget, drafts[index], viewOnly, dialog, status, editText);
+                    pages[index] = tabs = CreateFormatTabs(sheet, pageTarget, drafts[index], viewOnly, dialog, status);
                 }
                 content.Content = tabs;
                 tabs.SelectedItem = tabs.Items.Cast<TabItem>().FirstOrDefault(t => Equals(t.Header, active)) ?? tabs.Items.Cast<TabItem>().FirstOrDefault();
@@ -265,7 +266,7 @@ internal sealed partial class TemplateView
     }
 
     private TabControl CreateFormatTabs(TemplatePropertySheet model, TemplateFormatTarget target,
-        Dictionary<string, TemplatePropertyEdit> drafts, bool viewOnly, Window dialog, TextBlock status, bool editText)
+        Dictionary<string, TemplatePropertyEdit> drafts, bool viewOnly, Window dialog, TextBlock status)
     {
         var tabs = new TabControl { Style = (Style)FormatStyles.Value["FormatTabs"] };
         tabs.SetResourceReference(BackgroundProperty, EnvironmentColors.ToolWindowBackgroundBrushKey);
@@ -295,13 +296,25 @@ internal sealed partial class TemplateView
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(50) });
                 var label = new Label { Content = p.Label, Padding = new Thickness(0, 2, 8, 2), VerticalAlignment = VerticalAlignment.Center };
                 UseDesignerTextColor(label); row.Children.Add(label);
-                void Update(string? value) { draft.Value = value == p.Value ? null : value; status.Text = ""; }
                 Control? input = null;
+                void ShowMixed()
+                {
+                    if (!p.Mixed || input == null) return;
+                    bool mixed = draft.Value == null;
+                    if (p.Choices == null && p.Input != "boolean") label.Content = mixed ? p.Label + " (multiple values)" : p.Label;
+                    AutomationProperties.SetItemStatus(input, mixed ? "Multiple values" : "");
+                }
+                void Update(string? value)
+                {
+                    draft.Value = value == p.Value || p.Mixed && value == "" ? null : value;
+                    ShowMixed();
+                    status.Text = "";
+                }
                 if (viewOnly || p.Input == "readonly")
                 {
                     string? value = p.Choices?.FirstOrDefault(c => c.Value == p.Value)?.Label ??
                         (p.Input == "boolean" && p.Value != null ? (p.Value == "true" ? "Yes" : "No") : p.Value);
-                    string text = string.Join("\n", new[] { value, p.Formula }.Where(v => !string.IsNullOrEmpty(v)));
+                    string text = string.Join("\n", new[] { p.Mixed ? "Multiple values" : value, p.Formula }.Where(v => !string.IsNullOrEmpty(v)));
                     var fact = new TextBox { Text = text.Length == 0 ? "—" : text, IsReadOnly = true,
                         Background = Brushes.Transparent, BorderThickness = new Thickness(0), TextWrapping = TextWrapping.Wrap };
                     UseDesignerTextColor(fact);
@@ -310,48 +323,44 @@ internal sealed partial class TemplateView
                     Grid.SetColumn(fact, 1); Grid.SetColumnSpan(fact, 2); row.Children.Add(fact); page.Children.Add(row);
                     continue;
                 }
-                if (p.Value != null && p.Choices != null)
+                if ((p.Value != null || p.Mixed) && p.Choices != null)
                 {
                     var values = p.Choices.ToList();
-                    if (!values.Any(v => v.Value == p.Value)) values.Add(new TemplateFormatChoice { Value = p.Value, Label = "Stored value " + p.Value });
-                    var choice = new ComboBox { ItemsSource = values, DisplayMemberPath = "Label", SelectedValuePath = "Value", SelectedValue = p.Value };
+                    if (p.Mixed) values.Insert(0, new TemplateFormatChoice { Value = "", Label = "Multiple values" });
+                    else if (!values.Any(v => v.Value == p.Value)) values.Add(new TemplateFormatChoice { Value = p.Value!, Label = "Stored value " + p.Value });
+                    var choice = new ComboBox { ItemsSource = values, DisplayMemberPath = "Label", SelectedValuePath = "Value", SelectedValue = p.Value ?? "" };
                     choice.SelectionChanged += (_, _) => Update(choice.SelectedValue as string); input = choice;
                     if (p.Key == "HyperlinkType") linkType = choice;
                 }
-                else if (p.Input == "boolean" && p.Value != null)
+                else if (p.Input == "boolean" && (p.Value != null || p.Mixed))
                 {
-                    var flag = new CheckBox { IsChecked = p.Value == "true", VerticalAlignment = VerticalAlignment.Center };
+                    var flag = new CheckBox { IsThreeState = p.Mixed, IsChecked = p.Mixed ? null : p.Value == "true", VerticalAlignment = VerticalAlignment.Center };
                     flag.Checked += (_, _) => Update("true");
                     flag.Unchecked += (_, _) => Update("false");
+                    flag.Indeterminate += (_, _) => Update(null);
                     input = flag;
                     if (p.Key == "CanGrow") canGrow = flag;
                 }
-                else if (p.Input == "font" && p.Value != null)
+                else if (p.Input == "font" && (p.Value != null || p.Mixed))
                 {
                     var face = new ComboBox
                     {
                         IsEditable = true,
-                        Text = p.Value,
+                        Text = p.Value ?? "",
                         ItemsSource = InstalledFonts.Keys.OrderBy(n => n, StringComparer.CurrentCultureIgnoreCase).ToArray()
                     };
                     face.AddHandler(TextBox.TextChangedEvent, new TextChangedEventHandler((_, _) => Update(face.Text)));
                     input = face;
                 }
-                else if (p.Value != null)
+                else if (p.Value != null || p.Mixed)
                 {
-                    var field = new TextBox { Text = p.Value, MaxLength = 4096, ToolTip = p.Input is "fill" or "color" ? "#RRGGBB" : null };
+                    var field = new TextBox { Text = p.Value ?? "", MaxLength = 4096, ToolTip = p.Input is "fill" or "color" ? "#RRGGBB" : null };
                     if (p.Key == "Caption" && p.Tab == "Text")
                     {
                         field.AcceptsReturn = true;
                         field.TextWrapping = TextWrapping.Wrap;
                         field.MinHeight = 64;
                         field.MaxLength = 2048;
-                        if (editText) dialog.ContentRendered += (_, _) =>
-                        {
-                            tabs.SelectedItem = tab;
-                            field.Focus();
-                            field.SelectAll();
-                        };
                     }
                     field.TextChanged += (_, _) => Update(field.Text); input = field;
                     if (p.Key is "Width" or "Height" or "ScaleWidth" or "ScaleHeight") dimensions[p.Key] = field;
@@ -359,6 +368,7 @@ internal sealed partial class TemplateView
                 }
                 if (input != null)
                 {
+                    ShowMixed();
                     input.VerticalAlignment = VerticalAlignment.Center; label.Target = input;
                     AutomationProperties.SetName(input, p.Label); AutomationProperties.SetAutomationId(input, "RptStudioFormatValue_" + p.Key);
                     Grid.SetColumn(input, 1); row.Children.Add(input);
