@@ -441,9 +441,16 @@ public class ObjectFormatEditorTests
         var amountTarget = new FormatTarget("", amount.FormatIndex!.Value) { FormatDialog = true };
         var otherSum = amountTarget with { Index = 8 };
         string? otherDecimals = Property(doc, otherSum, "DecimalPlaces").Value;
-        var edited = ReportDocument.Open(doc.SetObjectFormat(new(amountTarget, [new("DecimalPlaces", "1")])));
-        Assert.Equal("1", Property(edited, amountTarget, "DecimalPlaces").Value);
+        Assert.Equal("true", Property(doc, amountTarget, "SystemDefaults").Value);
+        var unchanged = ReportDocument.Open(doc.SetObjectFormat(new(amountTarget, [new("DecimalPlaces", "2")])));
+        Assert.Equal("true", Property(unchanged, amountTarget, "SystemDefaults").Value);
+        var edited = ReportDocument.Open(doc.SetObjectFormat(new(amountTarget, [new("DecimalPlaces", "4")])));
+        Assert.Equal("4", Property(edited, amountTarget, "DecimalPlaces").Value);
+        Assert.Equal("false", Property(edited, amountTarget, "SystemDefaults").Value);
         Assert.Equal(otherDecimals, Property(edited, otherSum, "DecimalPlaces").Value);
+        Assert.Equal(Property(doc, otherSum, "SystemDefaults").Value, Property(edited, otherSum, "SystemDefaults").Value);
+        var explicitMode = ReportDocument.Open(doc.SetObjectFormat(new(amountTarget, [new("SystemDefaults", "true"), new("DecimalPlaces", "4")])));
+        Assert.Equal("true", Property(explicitMode, amountTarget, "SystemDefaults").Value);
     }
 
     [Fact]

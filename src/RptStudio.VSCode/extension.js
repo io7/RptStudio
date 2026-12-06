@@ -34,9 +34,9 @@ function activate(context) {
   // ends, so Escape or typing back to the original cannot leave an empty step in the history.
   function clearUnchangedCaption(doc) {
     if (!doc.canClearCaption || doc.cleanRequest) return;
-    // workspace.save addresses a resource. Leave another editor's unsaved copy of it alone.
+    // workspace.save addresses every editor for this URI, including a clean editor with its own buffer.
     if (vscode.window.tabGroups.all.some(group => group.tabs.some(tab =>
-      tab.isDirty && tab.input?.uri?.toString() === doc.uri.toString() && tab.input.viewType !== viewType))) return;
+      tab.input?.uri?.toString() === doc.uri.toString() && tab.input.viewType !== viewType))) return;
     const request = {version:doc.editVersion, epoch:doc.epoch};
     doc.cleanRequest = request;
     // The API clears the dirty flag through the save provider for this specific report.

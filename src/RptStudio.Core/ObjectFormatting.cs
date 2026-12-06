@@ -191,6 +191,16 @@ public sealed partial class ReportDocument
         // resolve the selected placement by its stable ordinal after each structural change.
         var objectEdits = change.Properties.Where(p => ObjectPropertySheet.EditableKeys.Contains(p.Key)).ToArray();
         var current = objectEdits.Length == 0 ? this : ApplyPlacementProperties(change.Target, objectEdits);
+        if (change.Properties.FirstOrDefault(p => p.Key == "DecimalPlaces")?.Value is { } decimals &&
+            !change.Properties.Any(p => p.Key == "SystemDefaults" && p.Value != null))
+        {
+            var (part, _) = current.WritableScope(change.Target.Scope);
+            var sheet = new ObjectFormatting(part, change.Target.Index);
+            // Crystal changes the selected number style to Custom when its decimal count changes.
+            if (sheet.Get("DecimalPlaces").Property.Value != decimals &&
+                sheet.Entries.Any(e => e.Property is { Key: "SystemDefaults", Value: "true" }))
+                current = current.ChangeFormat(change.Target, new("SystemDefaults", "false"), formula: false);
+        }
         foreach (var edit in current.HyperlinkEdits(change).Where(p => !ObjectPropertySheet.EditableKeys.Contains(p.Key)))
         {
             if (Array.Find(CaptionSettings, s => s.Key == edit.Key) is { } setting)
