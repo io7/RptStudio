@@ -20,7 +20,20 @@ internal sealed class PrintVariables
         PrintConditionalFormats.ConditionalCell? Cell = null, PrintConditionalFormats.PrintCondition? Condition = null, PrintDrilldowns.TabField? Tab = null)
     {
         internal string[] Dependencies { get; set; } = [];
+        // Every named formula this script evaluates at its print position, callees first, and its direct calls.
+        // Check then also holds their variables, identifiers and inputs. Own is the check of the caller's text alone.
+        internal Helper[] Helpers { get; init; } = [];
+        internal string[] Callees { get; init; } = [];
+        internal FormulaEngine.Check? OwnCheck { get; init; }
+        internal FormulaEngine.Check Own => OwnCheck ?? Check;
+        // Why print preview cannot run the formulas this one calls.
+        internal string? CallError { get; init; }
     }
+    // A named formula called for its value. SP40 evaluates it once in each section and record, even
+    // when the branch that references it is skipped. It can also have a placement in another band.
+    private sealed record Helper(string Name, ReportFormula Source, FormulaEngine.Check Check, string[] Callees);
+    private sealed record HelperScript(int Script, string[] Callees, bool CanRedisplay);
+    private sealed record Calls(HelperScript[] Helpers, string[] Callees);
     private sealed record VariableKey(string? Report, string Name);
     private sealed record Placement(int[] Scripts, Input[] Inputs, bool ChildInstance, bool Ordered, bool NeedsRecord, int Section, string[] After)
     {
@@ -29,6 +42,21 @@ internal sealed class PrintVariables
         internal bool RepeatedValue { get; init; }
         internal bool Suppressed { get; init; }
         internal PrintConditionalFormats.PrintCondition? DuplicateRule { get; init; }
+        // SAP evaluates main-report page header readers after the page's first group header or Details section.
+        internal bool HeaderReader { get; set; }
+        internal int SectionRow { get; init; } = -1;
+        internal int NativeOrder { get; init; } = -1;
+        internal bool HasRowNumber { get; init; }
+        // Earlier report-header placements and pure fields contribute to the value shown in the page header. A header
+        // field that writes through a called formula moves with the readers only while it is a header reader itself.
+        internal bool PassesHeader { get; init; }
+        internal bool PassedByHeader => PassesHeader || HeaderReader;
+        // The called formulas run once for this report section and record: each script with its own callees.
+        internal int Band { get; init; } = -1;
+        internal Dictionary<int, Calls> CallsByScript { get; init; } = [];
+        internal IEnumerable<HelperScript> Helpers => CallsByScript.Values.SelectMany(call => call.Helpers);
+        // The field changes nothing itself. It can show a later evaluation of a formula it calls.
+        internal bool LateDisplay { get; init; }
     }
     private sealed record Occurrence(PageItem Item, int Placement, int Instance, int Page, int Row, int RecordCount, Dictionary<string, object?> Values);
 
@@ -42,6 +70,18 @@ internal sealed class PrintVariables
     private static bool BeforeRecords(Formula f) => f.Condition == null && f.Check.Identifiers.Contains("beforereadingrecords");
     private static IEnumerable<VariableKey> Variables(Formula formula, bool assignedOnly = false) => formula.Check.Variables
         .Where(v => !assignedOnly || v.Assigned).Select(v => new VariableKey(v.Scope == 0 ? null : formula.Scope.Stem, v.Name.ToUpperInvariant()));
+
+    // The formulas a script names for their value, in source order. Previous, Next, GroupName,
+    // EvaluateAfter and summaries use a formula in another way.
+    private static IEnumerable<string> Plain(FormulaEngine.Check check)
+    {
+        var ordered = check.References.Where(r => r.After).Select(r => r.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return check.References.Where(r => r.Name.StartsWith('@') && !r.After && r.Summary == null && !ordered.Contains(r.Name))
+            .GroupBy(r => r.Name, StringComparer.OrdinalIgnoreCase)
+            .Where(g => g.Count() > check.Adjacent.Count(a => a.Name.Equals(g.Key, StringComparison.OrdinalIgnoreCase)) +
+                check.Groups.Count(a => a.Name.Equals(g.Key, StringComparison.OrdinalIgnoreCase)))
+            .Select(g => g.Key[1..]);
+    }
 
     internal static bool UsesPage(FormulaEngine.Check check) =>
         check.Identifiers.Any(id => id is "pagenumber" or "totalpagecount" or "pagenofm");
@@ -66,6 +106,75 @@ internal sealed class PrintVariables
         source.Contains("onlastrecord", StringComparison.OrdinalIgnoreCase) || source.Contains("totalpagecount", StringComparison.OrdinalIgnoreCase) || source.Contains("pagenofm", StringComparison.OrdinalIgnoreCase) || source.Contains("var", StringComparison.OrdinalIgnoreCase) ||
         source.Contains("global", StringComparison.OrdinalIgnoreCase) || source.Contains("shared", StringComparison.OrdinalIgnoreCase) ||
         source.Contains("evaluateafter", StringComparison.OrdinalIgnoreCase) || source.Contains("beforereadingrecords", StringComparison.OrdinalIgnoreCase) || MayUseSelectionText(source);
+
+    private static HashSet<string> PlacedSources(ReportDefinition report) => report.Sections.SelectMany(s => s.Objects)
+        .Select(ValueSource).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    // A field can also use print state through the named formulas its text references, directly or through another one.
+    // SP40 runs bare {@HiddenUpdate} and {@Bridge} -> {@HiddenUpdate} at the field's print position. A read-time
+    // formula keeps its own pass, so it does not make the field a print formula.
+    internal static bool MayUsePrintState(ReportDefinition report, ReportLayout layout, string source)
+    {
+        if (MayUsePrintState(source)) return true;
+        if (!source.Contains("{@", StringComparison.Ordinal)) return false;
+        var placed = PlacedSources(report);
+        var named = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var pending = new Queue<string>();
+        pending.Enqueue(source);
+        while (pending.TryDequeue(out var text))
+            foreach (var (name, formula) in layout.Formulas)
+            {
+                if (!text.Contains("{@" + name + "}", StringComparison.OrdinalIgnoreCase) || !named.Add(name) ||
+                    placed.Contains("@" + name) && !ExplicitPrintFormula(formula) ||
+                    formula.Text.Contains("whilereadingrecords", StringComparison.OrdinalIgnoreCase) ||
+                    formula.Text.Contains("beforereadingrecords", StringComparison.OrdinalIgnoreCase)) continue;
+                if (MayUsePrintState(formula.Text)) return true;
+                pending.Enqueue(formula.Text);
+            }
+        return false;
+    }
+
+    // A placed formula explicitly assigned to the print pass can also be evaluated from another band.
+    // Other placed formulas keep their existing read-time or ordered-value bindings.
+    private static bool ExplicitPrintFormula(ReportFormula source) => source.Text.Contains("whileprintingrecords", StringComparison.OrdinalIgnoreCase);
+
+    // The field's own check with the variables and identifiers of the named formulas it calls, as print preview
+    // runs them inside the field. A call that print preview cannot run leaves the own check and the field's former route.
+    internal static FormulaEngine.Check WithCalledFormulas(ReportDefinition report, ReportLayout layout, FormulaEngine.Check own, ReadTimeFormulas? reading)
+    {
+        var placed = PlacedSources(report);
+        bool ReadColumn(string name) => reading?.Columns.ContainsKey("@" + name) == true;
+        bool Callable(string name) => !ReadColumn(name) && layout.Formulas.TryGetValue(name, out var f) && (!placed.Contains("@" + name) || ExplicitPrintFormula(f));
+        var closure = new List<FormulaEngine.Check>();
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var names = Plain(own).Where(Callable).ToArray();
+        while ((names = names.Where(visited.Add).ToArray()).Length > 0)
+        {
+            var checks = FormulaEngine.CheckFormulas(names.Select(name => layout.Formulas[name]).ToArray(), functions: layout.Functions);
+            if (checks.Any(check => UnsupportedCall(check) != null || Plain(check).Any(name => !ReadColumn(name) && !Callable(name)))) return own;
+            closure.AddRange(checks);
+            names = checks.SelectMany(Plain).Where(Callable).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        }
+        return closure.Count == 0 ? own : own with
+        {
+            Identifiers = own.Identifiers.Union(closure.SelectMany(check => check.Identifiers)).ToArray(),
+            Calls = own.Calls.Union(closure.SelectMany(check => check.Calls)).ToArray(),
+            Variables = own.Variables.Concat(closure.SelectMany(check => check.Variables)).Distinct().ToArray()
+        };
+    }
+
+    // These shapes need an evaluation phase or a value that the caller's print event does not have.
+    private static string? UnsupportedCall(FormulaEngine.Check check)
+    {
+        if (check.Error != null) return $"{check.Error}";
+        if (check.Identifiers.Any(id => id is "beforereadingrecords" or "whilereadingrecords"))
+            return "a formula that a field calls at print time cannot use BeforeReadingRecords or WhileReadingRecords.";
+        if (check.Adjacent.Count != 0 || check.Groups.Count != 0)
+            return "print preview cannot give Previous, Next or GroupName values to a formula that a field calls.";
+        if (check.References.Any(r => r.After || r.Summary != null))
+            return "print preview cannot give EvaluateAfter or summary values to a formula that a field calls.";
+        return null;
+    }
     private sealed record Input(string Name, string Expression, string Type, string? EmptyRecord = null, object? Constant = null);
     private const string Marker = "RptVariable";
     private readonly string prefix = Marker + Guid.NewGuid().ToString("N") + "|";
@@ -78,6 +187,7 @@ internal sealed class PrintVariables
     private readonly HashSet<int> tabScripts = [];
     private readonly HashSet<int> savedLayoutDefaults = [];
     private readonly Dictionary<int, ObjectLinkFormat> hyperlinkScripts = [];
+    private readonly Dictionary<(int Scope, string Name), int> helperScripts = [];
     private PrintDrilldowns? drilldowns;
     private int mainScope = -1;
     private IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading;
@@ -92,7 +202,13 @@ internal sealed class PrintVariables
     {
         if (layout == null) return null;
         var candidates = new List<Formula>();
+        var keptCallers = new List<Formula>();
         Collect(new("Report", report, layout));
+        // A format formula that stays in the report runs its called formulas without print state. When they write a
+        // variable that a print formula shares, that formula would print values without the writes. Report the call
+        // and leave the linked formulas out. The format formula itself keeps its report result.
+        candidates.AddRange(keptCallers.Where(rule => Variables(rule, assignedOnly: true).Any(variable =>
+            candidates.Any(other => Variables(other).Contains(variable)))).ToArray());
         ReadTimeFormulas? ReadPass(Scope scope) => reading?.GetValueOrDefault(scope.Layout);
         var users = candidates.SelectMany(f => Variables(f).Select(variable => (variable, formula: f)))
             .ToLookup(pair => pair.variable, pair => pair.formula);
@@ -161,6 +277,14 @@ internal sealed class PrintVariables
                     pending.Enqueue(matches[0]);
                 }
             }
+            // A field whose called formulas cannot run leaves print preview together with the formulas that
+            // share its variables, evaluation order or printed value. The rest of the report keeps its values.
+            var blocked = participants.Where(f => f.CallError != null).ToList();
+            foreach (var formula in blocked) warnings.Add("Print variables: " + formula.CallError);
+            for (int i = 0; i < blocked.Count; i++)
+                blocked.AddRange(participants.Where(other => !blocked.Contains(other) && Linked(blocked[i], other)).ToArray());
+            participants.ExceptWith(blocked);
+            if (participants.Count == 0) return null;
             var pageDependent = PageDependentLayoutRules(candidates, users);
             foreach (var group in candidates.Where(participants.Contains).GroupBy(f => f.Scope))
             {
@@ -192,22 +316,47 @@ internal sealed class PrintVariables
             bool hasOrder = scope.Layout.Formulas.Values.Any(f => f.Text.Contains("evaluateafter", StringComparison.OrdinalIgnoreCase) ||
                 f.Text.Contains("beforereadingrecords", StringComparison.OrdinalIgnoreCase)) ||
                 sites.SelectMany(s => s.Rules).Any(rule => rule.Check.References.Any(r => r.After));
-            var formulas = scope.Layout.Formulas.Where(f => fields.Contains("@" + f.Key.TrimStart('@')) &&
-                (hasOrder || MayUsePrintState(f.Value.Text))).ToArray();
+            // A reference to a named print formula evaluates it in the calling band. A read-time
+            // column or a drilldown tab caption keeps its own pass.
+            bool Callable(string name) => scope.Layout.Formulas.TryGetValue(name, out var f) && (!fields.Contains("@" + name) || ExplicitPrintFormula(f)) &&
+                ReadPass(scope)?.Columns.ContainsKey("@" + name) != true &&
+                (scope.Stem != "Report" || drilldowns?.TabFields.Any(t => t.Field.TrimStart('@').Equals(name, StringComparison.OrdinalIgnoreCase)) != true);
+            // A field is also a candidate when it names a called formula that may use print state, directly or through
+            // the formulas that one names. Bare {@HiddenUpdate} and {@Bridge} -> {@HiddenUpdate} both write in SP40.
+            var callable = scope.Layout.Formulas.Where(f => Callable(f.Key)).ToArray();
+            var stateful = callable.Where(f => MayUsePrintState(f.Value.Text)).Select(f => f.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            while (callable.FirstOrDefault(f => !stateful.Contains(f.Key) && NamesStateful(f.Value.Text)).Key is { } more) stateful.Add(more);
+            bool NamesStateful(string text) => stateful.Any(name => text.Contains("{@" + name + "}", StringComparison.OrdinalIgnoreCase));
+            bool Candidate(string text) => hasOrder || MayUsePrintState(text) || NamesStateful(text);
+            var formulas = scope.Layout.Formulas.Where(f => fields.Contains("@" + f.Key.TrimStart('@')) && Candidate(f.Value.Text)).ToArray();
             var checks = FormulaEngine.CheckFormulas(formulas.Select(f => f.Value).ToArray(), functions: scope.Layout.Functions);
-            for (int i = 0; i < formulas.Length; i++) candidates.Add(new(scope, formulas[i].Key, formulas[i].Value, checks[i]));
-            if (scope.Stem == "Report" && drilldowns != null)
+            var tabs = scope.Stem == "Report" && drilldowns != null ? drilldowns.TabFields.Where(t =>
+                scope.Layout.Formulas.TryGetValue(t.Field.TrimStart('@'), out var source) && Candidate(source.Text)).ToArray() : [];
+            var tabSources = tabs.Select(t => scope.Layout.Formulas[t.Field.TrimStart('@')]).ToArray();
+            var tabChecks = FormulaEngine.CheckFormulas(tabSources, functions: scope.Layout.Functions);
+            // The format formulas that print preview leaves to the report. Only one that names a formula can call one.
+            var kept = new List<(string Name, ReportFormula Source)>();
+            foreach (var obj in scope.Layout.Sections.SelectMany(section => section.Objects))
             {
-                var tabs = drilldowns.TabFields.Where(t => scope.Layout.Formulas.TryGetValue(t.Field.TrimStart('@'), out var source) &&
-                    (hasOrder || MayUsePrintState(source.Text))).ToArray();
-                var sources = tabs.Select(t => scope.Layout.Formulas[t.Field.TrimStart('@')]).ToArray();
-                var tabChecks = FormulaEngine.CheckFormulas(sources, functions: scope.Layout.Functions);
-                for (int i = 0; i < tabs.Length; i++)
-                    candidates.Add(new(scope, tabs[i].Field.TrimStart('@'), sources[i], tabChecks[i], Tab: tabs[i]));
+                var rules = (obj.StoredFormatRules ?? []).Select(rule => (rule.Property, Source: rule.Expression));
+                if (obj.StoredSuppression is { } suppression) rules = rules.Append(("Suppress", suppression));
+                foreach (var (property, source) in rules)
+                    if (source.Text.Contains("{@", StringComparison.Ordinal) && !kept.Exists(rule => rule.Name == obj.Name + "." + property) &&
+                        !sites.Any(site => site.Rules.Any(rule => rule.Property == property && rule.Object.Name == obj.Name && rule.Object.Bounds == obj.Bounds)))
+                        kept.Add((obj.Name + "." + property, source));
             }
+            var keptChecks = FormulaEngine.CheckFormulas(kept.Select(rule => rule.Source).ToArray(), functions: scope.Layout.Functions);
+            var called = CalledFormulas(scope, Callable, checks.Concat(tabChecks).Concat(sites.SelectMany(s => s.Rules).Select(r => r.Check)).Concat(keptChecks));
+            for (int i = 0; i < kept.Count; i++)
+                if (Calling(new(scope, kept[i].Name, kept[i].Source, keptChecks[i]), called) is { Callees: [var callee, ..] } caller)
+                    keptCallers.Add(caller with { CallError = caller.CallError ??
+                        $"@{caller.Name}: a format formula or drilldown caption cannot call @{callee} in print preview." });
+            for (int i = 0; i < formulas.Length; i++) candidates.Add(Calling(new(scope, formulas[i].Key, formulas[i].Value, checks[i]), called));
+            for (int i = 0; i < tabs.Length; i++)
+                candidates.Add(Calling(new(scope, tabs[i].Field.TrimStart('@'), tabSources[i], tabChecks[i], Tab: tabs[i]), called));
             foreach (var site in sites)
                 foreach (var rule in site.Rules)
-                    candidates.Add(new(scope, site.Name + "." + rule.Property, rule.Source, rule.Check, site, rule));
+                    candidates.Add(Calling(new(scope, site.Name + "." + rule.Property, rule.Source, rule.Check, site, rule), called));
             foreach (var sub in placed.OfType<SubreportObject>())
             {
                 var stem = RdlConverter.SubreportRdlName(scope.Stem + "_", sub.SubreportName);
@@ -216,7 +365,100 @@ internal sealed class PrintVariables
                 if (child != null) Collect(new(stem, sub.Report, child.Layout));
             }
         }
+
+        // Gather the named value dependencies of print scripts and the names those dependencies reference.
+        Dictionary<string, Helper> CalledFormulas(Scope scope, Func<string, bool> callable, IEnumerable<FormulaEngine.Check> callers)
+        {
+            var helpers = new Dictionary<string, Helper>(StringComparer.OrdinalIgnoreCase);
+            var names = callers.SelectMany(Plain).Where(callable).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            while (names.Length > 0)
+            {
+                var sources = names.Select(name => scope.Layout.Formulas[name]).ToArray();
+                var checks = FormulaEngine.CheckFormulas(sources, functions: scope.Layout.Functions);
+                for (int i = 0; i < names.Length; i++)
+                    helpers.Add(names[i], new(names[i], sources[i], checks[i], Plain(checks[i]).Where(callable).Distinct(StringComparer.OrdinalIgnoreCase).ToArray()));
+                names = helpers.Values.SelectMany(h => h.Callees).Where(name => !helpers.ContainsKey(name)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            }
+            return helpers;
+        }
+
+        // The caller takes the variables, identifiers, functions and inputs of every formula it calls, so it joins
+        // their print order and binds their database fields. The calls themselves become earlier print events.
+        Formula Calling(Formula caller, Dictionary<string, Helper> called)
+        {
+            var own = caller.Check;
+            var callees = Plain(own).Where(called.ContainsKey).ToArray();
+            if (callees.Length == 0) return caller;
+            var closure = new List<Helper>();
+            var visiting = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string? error = caller.Condition is { Property: not "Suppress" } || caller.Tab != null ? $"a format formula or drilldown caption cannot call @{callees[0]} in print preview." :
+                BeforeRecords(caller) ? $"a BeforeReadingRecords formula cannot call @{callees[0]} in print preview." : null;
+            // Visit every callee, also after a failure. A caller that print preview cannot run still takes all the
+            // variables it would change, so the formulas that share them leave print preview with it.
+            foreach (string name in callees)
+            {
+                string? visitError = Visit(called[name]);
+                error ??= visitError;
+            }
+            bool IsCall(FormulaEngine.Reference r) => r.Name.StartsWith('@') && !r.After && r.Summary == null &&
+                closure.Any(helper => helper.Name.Equals(r.Name[1..], StringComparison.OrdinalIgnoreCase));
+            return caller with
+            {
+                Check = own with
+                {
+                    // A called formula's EvaluateAfter is reported below. It does not order the caller.
+                    References = own.References.Concat(closure.SelectMany(h => h.Check.References.Where(r => !r.After))).Where(r => !IsCall(r)).ToArray(),
+                    Identifiers = own.Identifiers.Union(closure.SelectMany(h => h.Check.Identifiers)).ToArray(),
+                    Calls = own.Calls.Union(closure.SelectMany(h => h.Check.Calls)).ToArray(),
+                    Variables = own.Variables.Concat(closure.SelectMany(h => h.Check.Variables)).Distinct().ToArray()
+                },
+                Helpers = closure.ToArray(),
+                Callees = callees,
+                OwnCheck = own,
+                CallError = error == null ? null : $"@{caller.Name}: {error}"
+            };
+
+            // Callees first, then in the order the text names them.
+            string? Visit(Helper helper)
+            {
+                if (closure.Contains(helper)) return null;
+                if (!visiting.Add(helper.Name)) return $"@{helper.Name} refers to itself through another formula.";
+                string? failure = Unsupported(helper);
+                foreach (string name in helper.Callees)
+                {
+                    string? inner = Visit(called[name]);
+                    failure ??= inner;
+                }
+                visiting.Remove(helper.Name);
+                closure.Add(helper);
+                return failure;
+            }
+
+            string? Unsupported(Helper helper)
+            {
+                var check = helper.Check;
+                if (UnsupportedCall(check) is { } reason) return $"@{helper.Name}: {reason}";
+                if (Plain(check).FirstOrDefault(name => !called.ContainsKey(name) && ReadPass(caller.Scope)?.Columns.ContainsKey("@" + name) != true) is { } other)
+                    return $"@{helper.Name} refers to @{other}, which the report prints or reads separately. A placed formula must use WhilePrintingRecords to run at the caller's print position.";
+                return null;
+            }
+        }
     }
+
+    private static bool Pure(Formula formula) => !formula.Check.Variables.Any(v => v.Assigned) &&
+        !formula.Check.Calls.Any(formula.Scope.Layout.Functions.ContainsKey) && !BeforeRecords(formula);
+
+    // Two formulas that share a variable, an evaluation order or a printed value give one print result together.
+    private static bool Linked(Formula a, Formula b) => Variables(a).Intersect(Variables(b)).Any() ||
+        a.Scope == b.Scope && (Uses(a, b) || Uses(b, a));
+
+    private static bool Uses(Formula user, Formula target) => target.Condition == null && target.Tab == null &&
+        (user.Dependencies.Contains(target.Name, StringComparer.OrdinalIgnoreCase) ||
+         string.Equals(user.Condition?.Field, "@" + target.Name, StringComparison.OrdinalIgnoreCase));
+
+    // The script itself changes no variable. Its print effects come from the formulas it calls.
+    private static bool WritesThroughCalls(Formula formula) => formula.Helpers.Length > 0 && !formula.Own.Variables.Any(v => v.Assigned) &&
+        !formula.Own.Calls.Any(formula.Scope.Layout.Functions.ContainsKey) && !BeforeRecords(formula);
 
     private static bool Sizing(Formula formula) => formula.Condition?.Property is "CanGrow" or "KeepTogether" or "FontSize";
 
@@ -265,6 +507,12 @@ internal sealed class PrintVariables
         var repeatedCells = sites.Where(site => site.FormulaField != null)
             .ToDictionary(site => site.Name, site => site.FormulaField!, StringComparer.Ordinal);
         var repeatedNames = repeatedCells.Values.Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var calledNames = formulas.SelectMany(f => f.Helpers).Select(h => h.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var definition = formulas.First().Scope.Definition;
+        var calledBands = definition.Sections.Select((band, index) => (band, index))
+            .Where(s => s.band.Type is (SectionType.Details or SectionType.PageHeader or SectionType.GroupHeader or SectionType.GroupFooter) && s.band.Objects.OfType<FieldObject>()
+                .Any(field => field.FieldName.StartsWith('@') && calledNames.Contains(field.FieldName[1..])))
+            .Select(s => s.index).ToHashSet();
         var sizingReaders = formulas.Where(f => Sizing(f) && !pageDependent.Contains(f) &&
             f.Scope.Definition.Sections.ElementAtOrDefault(f.Condition!.Section)?.Type == SectionType.Details &&
             f.Check.Variables.Count > 0 && !f.Check.Variables.Any(v => v.Assigned) &&
@@ -316,6 +564,43 @@ internal sealed class PrintVariables
             }
         }
 
+        int PlacedSection(Formula formula) => formula.Condition?.Section ?? formula.Tab?.Section ??
+            formula.Scope.Definition.Sections.FindIndex(section => section.Objects.Any(obj =>
+                string.Equals(ValueSource(obj), "@" + formula.Name.TrimStart('@'), StringComparison.OrdinalIgnoreCase)));
+
+        var detailTable = doc.Descendants(ns + "Table").FirstOrDefault(t => (string?)t.Attribute("Name") == "Table1");
+        var detailRows = detailTable?.Element(ns + "Details");
+        var tableHeader = detailTable?.Element(ns + "Header");
+        var groupHeaders = detailTable?.Element(ns + "TableGroups")?.Elements(ns + "TableGroup")
+            .Select(g => g.Element(ns + "Header")) ?? [];
+        var sectionRows = groupHeaders.Append(detailRows)
+            .SelectMany(section => section?.Element(ns + "TableRows")?.Elements(ns + "TableRow") ?? []).ToArray();
+        bool InTableHeader(XElement cell) => tableHeader != null && cell.Ancestors(ns + "Header").Contains(tableHeader);
+
+        var headerReaders = new HashSet<XElement>();
+        // SAP shows the page header after its first group header or Details section, including an empty group header.
+        if (detailRows != null && tableHeader != null && formulas.FirstOrDefault()?.Scope is { Stem: "Report" } main &&
+            !main.Definition.Sections.Where(s => s.Type == SectionType.PageHeader).SelectMany(s => s.Objects).OfType<SubreportObject>().Any())
+        {
+            // The converter can place the Crystal page header in the data table's repeating header.
+            var headerCells = targets.Where(t => InTableHeader(t.Key) || t.Key.Ancestors(ns + "PageHeader").Any()).ToArray();
+            // A field or its Suppress condition that writes through a called formula runs in this pass with
+            // the pure readers. A field that changes a variable directly keeps the header in place.
+            if (headerCells.All(t => t.Value.All(Pure) || WaitsForFirstRecord(t.Value) && t.Value.All(f => Pure(f) || WritesThroughCalls(f))))
+                foreach (var (cell, sources) in headerCells)
+                    if (InTableHeader(cell) && WaitsForFirstRecord(sources)) headerReaders.Add(cell);
+        }
+
+        bool WaitsForFirstRecord(List<Formula> sources) => sources.Any(f => f.Check.Variables.Count > 0) &&
+            sources.All(f => f.Tab == null && (f.Condition == null || f.Condition.Property == "Suppress" && WritesThroughCalls(f)) &&
+                f.Check.Error == null && f.Dependencies.Length == 0 && !UsesRecord(f.Check) && !NeedsBoundSelection(f) &&
+                !f.Check.References.Any(r => r.Summary != null || r.Name.StartsWith('@') && reading?.GetValueOrDefault(f.Scope.Layout)?.Columns.ContainsKey(r.Name) != true));
+
+        if (headerReaders.Count > 0 && detailRows != null)
+            foreach (var box in detailRows.Descendants(ns + "Textbox"))
+                if (box.Element(ns + "CanGrow")?.Value == "true" && box.Attribute(PrintObjectFlow.KeepWhen) == null &&
+                    box.Attribute(PrintObjectFlow.NeighborKeep) is { } keep)
+                    box.SetAttributeValue(PrintObjectFlow.KeepWhen, keep.Value);
         foreach (var (cell, sources) in targets)
         {
             var bindings = new Dictionary<string, Input>(StringComparer.OrdinalIgnoreCase);
@@ -375,6 +660,21 @@ internal sealed class PrintVariables
                     NeedsPage: formula.Scope.Stem == "Report" && UsesPage(formula.Check), NeedsRecord: UsesRecord(formula.Check)));
             }
             var first = ordered[0];
+            // One script per called formula and report scope. Each print position gives it its own event.
+            HelperScript CallScript(Helper helper)
+            {
+                if (!helperScripts.TryGetValue((scope, helper.Name.ToUpperInvariant()), out int script))
+                {
+                    helperScripts.Add((scope, helper.Name.ToUpperInvariant()), script = scripts.Count);
+                    scripts.Add(new(helper.Name, helper.Source, scope, NeedsPage: first.Scope.Stem == "Report" && UsesPage(helper.Check),
+                        NeedsRecord: UsesRecord(helper.Check)));
+                }
+                bool canRedisplay = helper.Callees.Length > 0 && !helper.Check.Variables.Any(v => v.Assigned) &&
+                    !helper.Check.Calls.Any(first.Scope.Layout.Functions.ContainsKey);
+                return new(script, helper.Callees, canRedisplay);
+            }
+            var calls = ordered.Select((f, i) => (f, script: ids[i])).Where(x => x.f.Helpers.Length > 0)
+                .ToDictionary(x => x.script, x => new Calls(x.f.Helpers.Select(CallScript).ToArray(), x.f.Callees));
             var duplicate = ordered.Select(f => f.Condition).FirstOrDefault(rule => rule?.Property == "SuppressDuplicate");
             if (duplicate?.Field is string field)
             {
@@ -385,26 +685,50 @@ internal sealed class PrintVariables
             }
             var inputs = bindings.Values.ToArray();
             int id = placements.Count;
-            bool childInstance = first.Scope.Stem != "Report" && (duplicate != null || readingScopes.ContainsKey(scope) || orderedScope || early.Length > 0 || ordered.Any(f => f.Check.Variables.Any(v => v.Scope == 1)));
+            // A called formula runs once in each section and record of each linked instance. Without the instance,
+            // a later instance's record finds the call of the first instance's record with the same number.
+            bool calledField = first.Condition == null && first.Tab == null && calledNames.Contains(first.Name);
+            bool childInstance = first.Scope.Stem != "Report" && (duplicate != null || readingScopes.ContainsKey(scope) || orderedScope || early.Length > 0 ||
+                calls.Count > 0 || calledField || ordered.Any(f => f.Check.Variables.Any(v => v.Scope == 1)));
             bool repeatedValue = repeatedCells.TryGetValue((string?)cell.Attribute("Name") ?? "", out var repeatedField) &&
                 first.Condition == null && first.Tab == null && repeatedField.Name.Equals(first.Name, StringComparison.OrdinalIgnoreCase);
-            int section = repeatedValue ? repeatedField!.Section : orderedScope ? first.Condition?.Section ?? first.Tab?.Section ??
-                first.Scope.Definition.Sections.FindIndex(s => s.Objects.Any(obj =>
-                    string.Equals(ValueSource(obj), "@" + first.Name.TrimStart('@'), StringComparison.OrdinalIgnoreCase))) : -1;
+            int band = repeatedValue ? repeatedField!.Section : PlacedSection(first);
+            int section = repeatedValue || orderedScope ? band : -1;
+            int sectionRow = headerReaders.Count == 0 ? -1 : Array.FindIndex(sectionRows, bandRow => cell.Ancestors(ns + "TableRow").Contains(bandRow));
             var after = ordered.SelectMany(f => f.Dependencies.Where(name => f.Condition == null || first.Condition != null ||
                 !name.Equals(first.Name, StringComparison.OrdinalIgnoreCase))).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             bool needsRecord = ids.Any(i => scripts[i].NeedsRecord);
+            // A placed field can move left of or above another field without changing the order in which
+            // SAP evaluates a called formula. The native placement survives font metrics and page rendering.
+            int nativeOrder = calledBands.Contains(band)
+                ? repeatedField?.Order ?? definition.Sections[band].Objects.FindIndex(o => first.Condition is { } rule
+                    ? ReferenceEquals(rule.Object, o) : string.Equals(ValueSource(o), "@" + first.Name, StringComparison.OrdinalIgnoreCase))
+                : -1;
+            bool hasRowNumber = orderedScope || needsRecord || sectionRow >= 0 || headerReaders.Contains(cell) || calls.Count > 0 || calledField || nativeOrder >= 0;
             placements.Add(new(ids.ToArray(), inputs, childInstance, orderedScope, needsRecord, section, after)
             {
+                Band = band,
+                NativeOrder = nativeOrder,
+                CallsByScript = calls,
+                // Only a detail record shows the header's later run. A report-header field also reads row 1, before it.
+                LateDisplay = sectionRow >= 0 && definition.Sections.ElementAtOrDefault(band)?.Type == SectionType.Details &&
+                    first.Helpers.Length > 0 && !headerReaders.Contains(cell) &&
+                    ordered.All(f => f.Helpers.Length > 0 ? WritesThroughCalls(f) : Pure(f)),
                 AfterDetailValues = ordered.All(sizingReaders.Contains),
                 DuplicateRule = duplicate,
                 RepeatedValue = repeatedValue,
-                Suppressed = repeatedField?.Suppressed == true
+                Suppressed = repeatedField?.Suppressed == true,
+                HeaderReader = headerReaders.Contains(cell),
+                SectionRow = sectionRow,
+                HasRowNumber = hasRowNumber,
+                // A header field that writes through a called formula moves with the readers (see PassedByHeader).
+                PassesHeader = ordered.All(Pure) || first.Scope.Definition.Sections.ElementAtOrDefault(band)?.Type == SectionType.ReportHeader
             });
             cell.Add(new XElement(ns + "ToolTip", Tag(false)));
             // The empty pass prints once. A formula that requires a database field has no data to display.
-            if ((BeforeRecords(first) || needsRecord && inputs.All(input => input.Name.StartsWith('?') || input.EmptyRecord != null)) &&
-                (string?)cell.Attribute("Name") is string cellName)
+            bool emptySection = (needsRecord || sectionRow >= 0 || headerReaders.Contains(cell)) &&
+                inputs.All(input => input.Name.StartsWith('?') || input.EmptyRecord != null);
+            if ((BeforeRecords(first) || emptySection) && (string?)cell.Attribute("Name") is string cellName)
                 doc.Descendants(ns + "Textbox").FirstOrDefault(b => (string?)b.Attribute("Name") == cellName + "_NoRows")?
                     .Add(new XElement(ns + "ToolTip", Tag(true)));
 
@@ -416,13 +740,14 @@ internal sealed class PrintVariables
                     string sentinel = RdlConverter.RowSentinelDataSetName;
                     expression += $" & CStr(First(Fields!{sentinel}.Value, \"{sentinel}\")) & \"|\"";
                 }
-                if (orderedScope || needsRecord)
+                if (hasRowNumber)
                 {
                     // A standalone RDL page band has no current dataset row. Its pure print
                     // events run in page order and need no row number for ordering detail values.
                     bool pageOnly = !needsRecord && cell.Ancestors().Any(e => e.Name == ns + "PageHeader" || e.Name == ns + "PageFooter");
                     string row = pageOnly ? "0" : "RowNumber(Nothing)";
                     if (empty) row = "1";
+                    else if (headerReaders.Contains(cell)) row = $"IIf(CountRows(\"DataSet1\") = 0, 1, {row})";
                     expression += $" & CStr({row}) & \"|\"";
                 }
                 if (needsRecord) expression += empty ? " & \"0|\"" : " & CStr(CountRows(\"DataSet1\")) & \"|\"";
@@ -441,6 +766,30 @@ internal sealed class PrintVariables
                 return expression;
             }
         }
+        // A section with no printed formula still sets the page header's evaluation boundary. Any item of the section
+        // that prints shows it: a field hidden on this record leaves the others, and the band rectangle shows a section
+        // whose fields are all hidden. Tag only items without a tooltip. No item is added or resized.
+        if (headerReaders.Count > 0 && sectionRows.Length > 1)
+        {
+            var emptyItems = doc.Descendants().Where(item => ((string?)item.Attribute("Name"))?.EndsWith("_NoRows", StringComparison.Ordinal) == true)
+                .ToLookup(item => (string)item.Attribute("Name")!, StringComparer.Ordinal);
+            for (int i = 0; i < sectionRows.Length; i++)
+            {
+                var row = sectionRows[i];
+                string tag = $"=\"{prefix}band|{i.ToString(CultureInfo.InvariantCulture)}|\" & CStr(RowNumber(Nothing)) & \"|\"";
+                foreach (var item in row.Descendants().Where(e => e.Name == ns + "Textbox" || e.Name == ns + "Rectangle" ||
+                             e.Name == ns + "Line" || e.Name == ns + "Image").ToArray())
+                {
+                    if (item.Ancestors(ns + "TableRow").First() != row || (string?)item.Attribute("Name") is not { } name) continue;
+                    if (item.Element(ns + "ToolTip") == null) item.Add(new XElement(ns + "ToolTip", tag));
+                    // On an empty dataset the converter prints its copied group and detail rows once.
+                    foreach (var empty in emptyItems[name + "_NoRows"])
+                        if (empty.Element(ns + "ToolTip") == null)
+                            empty.Add(new XElement(ns + "ToolTip", prefix + "band|" + i.ToString(CultureInfo.InvariantCulture) + "|1|"));
+                }
+            }
+        }
+
         bool ApplyGrowingFormat(Formula formula, XElement box)
         {
             if (box.Name != ns + "Textbox" || formula.Condition is not { } rule ||
@@ -484,6 +833,10 @@ internal sealed class PrintVariables
             placement.Prerequisites = placement.After.Select(name =>
                 values[(scope, name.ToUpperInvariant())].ToArray() is { Length: > 0 } matches ? matches :
                 throw new NotSupportedException($"EvaluateAfter needs a printed placement of @{name} in this report.")).ToArray();
+            // An explicit EvaluateAfter target keeps its original print position. A target that writes through a called
+            // formula then also stops the header readers to its left from moving past it (PassedByHeader).
+            foreach (int target in placement.Prerequisites.SelectMany(alternatives => alternatives))
+                placements[target].HeaderReader = false;
         }
         foreach (var group in placements.Where(p => scripts[p.Scripts[0]].BeforeRecords).GroupBy(p => scripts[p.Scripts[0]].Scope))
         {
@@ -569,6 +922,7 @@ internal sealed class PrintVariables
     internal void Apply(Pages pages, DateOnly date, List<string> warnings, PrintObjectFlow flow, PrintLineLimits? metrics, bool measuring = false)
     {
         var occurrences = new List<Occurrence>();
+        var firstSections = new Dictionary<int, (int Row, int Band)>();
         try
         {
             for (int n = 0; n < pages.Count; n++)
@@ -578,6 +932,14 @@ internal sealed class PrintVariables
                 foreach (var cell in cells)
                 {
                     var tag = cell.Tooltip.AsSpan(prefix.Length);
+                    if (tag.StartsWith("band|", StringComparison.Ordinal))
+                    {
+                        tag = tag[5..];
+                        int band = ReadNumber(ref tag, "group or Details section", 0);
+                        int record = ReadNumber(ref tag, "record number", 0);
+                        firstSections.TryAdd(n, (record, band));
+                        continue;
+                    }
                     int separator = tag.IndexOf('|');
                     if (separator < 0 || !int.TryParse(tag[..separator], NumberStyles.None, CultureInfo.InvariantCulture, out int id) || (uint)id >= (uint)placements.Count)
                         throw new FormatException("The renderer could not identify a print formula placement.");
@@ -585,7 +947,8 @@ internal sealed class PrintVariables
                     var values = new Dictionary<string, object?>();
                     var site = placements[id];
                     int instance = site.ChildInstance ? ReadNumber(ref tag, "subreport instance", 1) : 0;
-                    int row = site.Ordered || site.NeedsRecord ? ReadNumber(ref tag, "record number", 0) : 0;
+                    int row = site.HasRowNumber ? ReadNumber(ref tag, "record number", 0) : 0;
+                    if (site.SectionRow >= 0) firstSections.TryAdd(n, (row, site.SectionRow));
                     int recordCount = site.NeedsRecord ? ReadNumber(ref tag, "record count", 0) : 0;
                     foreach (var input in site.Inputs)
                     {
@@ -604,7 +967,7 @@ internal sealed class PrintVariables
             if (occurrences.Count == 0) return;
             var pageNumbers = scripts.Any(s => s.NeedsPage) ? NumberPages(pages) : [];
             var events = new List<FormulaEngine.PrintEvent>();
-            var cellsToFormat = new List<(Occurrence Printed, int Start)>();
+            var cellsToFormat = new List<(Occurrence Printed, int[] Results)>();
             var lastValues = new Dictionary<(int Scope, int Instance, string Name), int>();
             var repeatedValues = new Dictionary<(int Scope, int Instance, string Name, int Section, int Page, int Row), int>();
             var started = new HashSet<(int Scope, int Instance)>();
@@ -613,31 +976,119 @@ internal sealed class PrintVariables
                 var parent = occurrences.FirstOrDefault(o => scripts[placements[o.Placement].Scripts[0]].Scope == mainScope);
                 Start(mainScope, 0, parent?.Values ?? []);
             }
-            foreach (var printed in EvaluationOrder(occurrences))
+            // A called formula runs once in each report section and record, before the first field there that names it.
+            var calls = new Dictionary<(int Scope, int Instance, string Name, int Band, int Page, int Row), int>();
+            var latest = new Dictionary<(int Scope, int Instance, string Name, int Page, int Row), int>();
+            var redisplay = new Dictionary<int, List<(Occurrence Printed, int Slot)>>();
+            var order = EvaluationOrder(occurrences, firstSections).ToList();
+            var headerCalls = order.Select((o, index) => (o, index)).Where(x => placements[x.o.Placement] is { HeaderReader: true, CallsByScript.Count: > 0 })
+                .ToLookup(x => (ScopeOf(x.o), x.o.Instance, x.o.Page, x.o.Row), x => x.index);
+            for (int i = 0; i < order.Count; i++)
+            {
+                var printed = order[i];
+                var site = placements[printed.Placement];
+                Start(ScopeOf(printed), printed.Instance, printed.Values);
+                int slot = Evaluate(printed, -1);
+                // SP40 shows the page header's later run of a called formula in a first-record field that only calls it.
+                int last = !site.LateDisplay ? -1 : headerCalls[(ScopeOf(printed), printed.Instance, printed.Page, printed.Row)]
+                    .LastOrDefault(j => j > i && placements[order[j].Placement].Helpers.Any(h => site.Helpers.Any(own => own.Script == h.Script)), -1);
+                if (last > i)
+                {
+                    if (!redisplay.TryGetValue(last, out var waiting)) redisplay.Add(last, waiting = []);
+                    waiting.Add((printed, slot));
+                }
+                if (redisplay.Remove(i, out var shown))
+                    foreach (var (again, at) in shown) Evaluate(again, at);
+            }
+
+            int ScopeOf(Occurrence o) => scripts[placements[o.Placement].Scripts[0]].Scope;
+
+            // Each field and each conditional format can call its own formulas. Run these immediately before
+            // their caller and retain the result index for each value/format independently.
+            int Evaluate(Occurrence printed, int slot)
             {
                 var site = placements[printed.Placement];
-                Start(scripts[site.Scripts[0]].Scope, printed.Instance, printed.Values);
-                cellsToFormat.Add((printed, events.Count));
-                bool hasValue = scripts[site.Scripts[0]].Property == null;
-                foreach (int id in site.Scripts)
+                bool redisplaying = slot >= 0;
+                var result = new int[site.Scripts.Length];
+                for (int i = 0; i < site.Scripts.Length; i++)
                 {
+                    int id = site.Scripts[i];
                     var script = scripts[id];
                     var key = (script.Scope, printed.Instance, Name: script.Name.ToUpperInvariant());
-                    bool repeated = site.RepeatedValue && script.Property == null;
                     var position = (script.Scope, printed.Instance, key.Name, site.Section, printed.Page, printed.Row);
-                    if (script.BeforeRecords) events.Add(new(id, printed.Instance, [], Reuse: lastValues[key]));
-                    else if (repeated && repeatedValues.TryGetValue(position, out int existing))
-                        events.Add(new(id, printed.Instance, [], Reuse: existing));
-                    else
+                    var callPosition = (script.Scope, printed.Instance, key.Name, site.Band, printed.Page, printed.Row);
+                    bool placedCallee = script.Property == null && helperScripts.ContainsKey((script.Scope, key.Name));
+                    if (script.BeforeRecords) { result[i] = lastValues[key]; continue; }
+                    if (site.RepeatedValue && script.Property == null && !redisplaying && repeatedValues.TryGetValue(position, out int repeated))
                     {
-                        if (repeated) repeatedValues.Add(position, events.Count);
-                        var earlier = Inputs(script, printed.Instance);
-                        if (site.Ordered && script.Property == null) lastValues[key] = events.Count;
-                        events.Add(new(id, printed.Instance, printed.Values, hasValue && script.Current != null, earlier,
-                            Page: script.NeedsPage ? pageNumbers[printed.Page] : null,
-                            Record: script.NeedsRecord ? new(Math.Max(1, printed.Row), printed.RecordCount) : null));
+                        result[i] = repeated;
+                        continue;
                     }
+                    if (placedCallee && !redisplaying && calls.TryGetValue(callPosition, out int cached))
+                    {
+                        result[i] = cached;
+                        if (site.Ordered) lastValues[key] = cached;
+                        continue;
+                    }
+
+                    var earlier = Inputs(script, printed.Instance);
+                    if (site.CallsByScript.TryGetValue(id, out var dependencies))
+                    {
+                        RunHelpers(dependencies.Helpers, site.Band, printed, redisplaying);
+                        earlier = Called(dependencies.Callees, script.Scope, printed, earlier);
+                    }
+                    bool hasPlacedValue = i > 0 && scripts[site.Scripts[0]].Property == null && script.Current != null;
+                    if (hasPlacedValue && script.Current!.StartsWith('@'))
+                    {
+                        (earlier ??= [])[script.Current[1..]] = result[0];
+                        hasPlacedValue = false;
+                    }
+                    if (hasPlacedValue) events.Add(new(site.Scripts[0], printed.Instance, [], Reuse: result[0]));
+                    result[i] = events.Count;
+                    if (site.RepeatedValue && script.Property == null) repeatedValues[position] = result[i];
+                    if (placedCallee)
+                    {
+                        calls[callPosition] = result[i];
+                        latest[(script.Scope, printed.Instance, key.Name, printed.Page, printed.Row)] = result[i];
+                    }
+                    if (site.Ordered && script.Property == null) lastValues[key] = result[i];
+                    events.Add(new(id, printed.Instance, printed.Values, hasPlacedValue, earlier,
+                        Page: script.NeedsPage ? pageNumbers[printed.Page] : null,
+                        Record: script.NeedsRecord ? new(Math.Max(1, printed.Row), printed.RecordCount) : null));
                 }
+                if (redisplaying) cellsToFormat[slot] = (printed, result);
+                else { slot = cellsToFormat.Count; cellsToFormat.Add((printed, result)); }
+                return slot;
+            }
+
+            void RunHelpers(HelperScript[] dependencies, int band, Occurrence printed, bool redisplaying)
+            {
+                foreach (var helper in dependencies)
+                {
+                    var callee = scripts[helper.Script];
+                    string name = callee.Name.ToUpperInvariant();
+                    var address = (callee.Scope, printed.Instance, name, band, printed.Page, printed.Row);
+                    var last = (callee.Scope, printed.Instance, name, printed.Page, printed.Row);
+                    if (calls.ContainsKey(address) && !redisplaying) continue;
+                    if (redisplaying && !helper.CanRedisplay) continue;
+                    var nested = Called(helper.Callees, callee.Scope, printed);
+                    // When a later page-header call updated the leaf, re-read its value through each pure
+                    // intermediate alias. The state-changing leaf itself keeps its last print result.
+                    if (redisplaying && latest.TryGetValue(last, out int seen) && nested!.Values.All(index => index <= seen)) continue;
+                    calls[address] = latest[last] = events.Count;
+                    events.Add(new(helper.Script, printed.Instance, printed.Values, EarlierValues: nested,
+                        Page: callee.NeedsPage ? pageNumbers[printed.Page] : null,
+                        Record: callee.NeedsRecord ? new(Math.Max(1, printed.Row), printed.RecordCount) : null));
+                }
+            }
+
+            // The caller reads the latest run of each formula it names at this print position.
+            Dictionary<string, int>? Called(string[] callees, int scope, Occurrence printed, Dictionary<string, int>? values = null)
+            {
+                foreach (string name in callees)
+                    (values ??= [])[name] = latest.TryGetValue((scope, printed.Instance, name.ToUpperInvariant(), printed.Page, printed.Row), out int index)
+                        ? index : throw new FormatException($"@{name} has not run at this print position.");
+                return values;
             }
 
             Dictionary<string, int>? Inputs(FormulaEngine.PrintScript script, int instance) =>
@@ -669,13 +1120,13 @@ internal sealed class PrintVariables
             // Compare the raw field value in print order, including records for which the condition was false.
             // A new page, group or linked subreport starts a fresh run of values.
             var previous = new Dictionary<(int Placement, int Instance), (int Page, object? Group, object? Value)>();
-            foreach (var (printed, start) in cellsToFormat)
+            foreach (var (printed, indices) in cellsToFormat)
             {
                 var site = placements[printed.Placement];
                 bool repeated = false;
                 if (site.DuplicateRule?.Field is string field)
                 {
-                    object? raw = scripts[site.Scripts[0]].Property == null ? DuplicateValue(results[start]) : printed.Values.GetValueOrDefault(field);
+                    object? raw = scripts[site.Scripts[0]].Property == null ? DuplicateValue(results[indices[0]]) : printed.Values.GetValueOrDefault(field);
                     var group = printed.Values.GetValueOrDefault(PrintGroupNumbers.Input);
                     var key = (printed.Placement, printed.Instance);
                     repeated = previous.TryGetValue(key, out var last) && (measuring || last.Page == printed.Page) &&
@@ -692,12 +1143,12 @@ internal sealed class PrintVariables
                         if (savedLayoutDefaults.Contains(id)) continue;
                         if (script.Property == "SuppressDuplicate")
                         {
-                            if (repeated) format.SuppressDuplicate(results[start + i], site.DuplicateRule!.DuplicateDefault);
+                            if (repeated) format.SuppressDuplicate(results[indices[i]], site.DuplicateRule!.DuplicateDefault);
                         }
-                        else if (script.Property != null) format.Set(script.Property, results[start + i], hyperlinkScripts.GetValueOrDefault(id));
+                        else if (script.Property != null) format.Set(script.Property, results[indices[i]], hyperlinkScripts.GetValueOrDefault(id));
                         else
                         {
-                            var value = Format(results[start + i], (PageText)cell);
+                            var value = Format(results[indices[i]], (PageText)cell);
                             if (!tabScripts.Contains(id)) format.Text = value;
                             if (!measuring && drilldowns?.UsesCaption(cell, script.Name) == true)
                                 changes.Add(() => drilldowns.CalculatedCaptions[cell] = value);
@@ -785,8 +1236,67 @@ internal sealed class PrintVariables
         return result;
     }
 
-    private IEnumerable<Occurrence> EvaluationOrder(List<Occurrence> printed)
+    private IEnumerable<Occurrence> HeaderAfterFirstSection(List<Occurrence> printed, Dictionary<int, (int Row, int Band)> firstSections)
     {
+        foreach (var physicalPage in printed.GroupBy(o => o.Page))
+        {
+            var page = physicalPage.ToList();
+            if (firstSections.TryGetValue(physicalPage.Key, out var first))
+            {
+                bool InFirstSection(Occurrence o) => IsMain(o) && o.Row == first.Row && placements[o.Placement].SectionRow == first.Band;
+                int lastInSection = page.FindLastIndex(InFirstSection);
+                // A page starting with a continuation can have no script until a later record.
+                int firstHeader = page.FindIndex(o => IsHeader(o) && o.Row == first.Row);
+                if (firstHeader >= 0 && firstHeader < lastInSection)
+                {
+                    var span = page.GetRange(firstHeader, lastInSection - firstHeader + 1);
+                    // A child can write a Shared variable between two placements in the parent.
+                    if (span.All(o => IsMain(o) && (placements[o.Placement].PassedByHeader || InFirstSection(o))))
+                    {
+                        int index = firstHeader;
+                        foreach (var item in span.Where(o => !IsHeader(o))) page[index++] = item;
+                        foreach (var item in span.Where(IsHeader)) page[index++] = item;
+                    }
+                }
+            }
+            foreach (var item in page) yield return item;
+        }
+
+        bool IsMain(Occurrence o) => o.Instance == 0 && scripts[placements[o.Placement].Scripts[0]].Scope == mainScope;
+        bool IsHeader(Occurrence o) => IsMain(o) && placements[o.Placement].HeaderReader;
+    }
+
+    private IEnumerable<Occurrence> EvaluationOrder(List<Occurrence> printed, Dictionary<int, (int Row, int Band)> firstSections)
+    {
+        // Reorder only within a contiguous native details band and record. A child report or a new row is
+        // a print boundary even if its text shares the same physical line.
+        if (placements.Any(p => p.NativeOrder >= 0))
+        {
+            for (int start = 0; start < printed.Count;)
+            {
+                var first = printed[start];
+                var firstSite = placements[first.Placement];
+                int end = start + 1;
+                if (firstSite.NativeOrder >= 0)
+                {
+                    while (end < printed.Count)
+                    {
+                        var next = printed[end];
+                        var site = placements[next.Placement];
+                        if (site.NativeOrder < 0 || site.Band != firstSite.Band || next.Row != first.Row || next.Page != first.Page ||
+                            next.Instance != first.Instance || scripts[site.Scripts[0]].Scope != scripts[firstSite.Scripts[0]].Scope) break;
+                        end++;
+                    }
+                    if (end > start + 1)
+                    {
+                        var row = printed.GetRange(start, end - start).OrderBy(o => placements[o.Placement].NativeOrder).ToArray();
+                        for (int i = 0; i < row.Length; i++) printed[start + i] = row[i];
+                    }
+                }
+                start = end;
+            }
+        }
+        if (placements.Any(p => p.HeaderReader)) printed = HeaderAfterFirstSection(printed, firstSections).ToList();
         if (placements.Any(p => p.AfterDetailValues)) printed = AfterRecordValues(printed);
         if (!placements.Any(p => p.Prerequisites.Length > 0)) return printed;
         var byRow = printed.Select((o, index) => (o, index)).Where(x => placements[x.o.Placement].Ordered)

@@ -18,6 +18,23 @@ internal sealed class PrintFormulaPlacements : IDisposable
         var positions = report.Sections.SelectMany((band, section) => band.Objects.Select((obj, index) => (obj, section, index)))
             .Where(p => p.obj is FieldObject { SummaryFunction: null } field && field.FieldName.StartsWith('@'))
             .Select(p => (Field: (FieldObject)p.obj, Section: p.section, Index: p.index));
+        // A page-header print formula needs to know if the next page starts in the same detail.
+        // Carry the native Keep Object Together setting to the measurable growing fields.
+        // A header field that only names an unplaced writer, as bare {@HiddenUpdate} does, is such a formula too.
+        if (positions.Any(p => report.Sections[p.Section].Type == SectionType.PageHeader &&
+                layout.Formulas.TryGetValue(p.Field.FieldName[1..], out var script) && PrintVariables.MayUsePrintState(report, layout, script.Text)) ||
+            layout.Sections.Where(s => s.FileIndex >= 0 && s.FileIndex < report.Sections.Count && report.Sections[s.FileIndex].Type == SectionType.PageHeader)
+                .SelectMany(s => s.Objects).Any(o => o.StoredSuppression is { } rule && PrintVariables.MayUsePrintState(report, layout, rule.Text)))
+        {
+            foreach (var band in layout.Sections.Where(s => s.FileIndex >= 0 && s.FileIndex < report.Sections.Count &&
+                         report.Sections[s.FileIndex].Type == SectionType.Details))
+            {
+                var controls = band.Objects.ToLookup(o => (o.Name, o.Bounds));
+                foreach (var obj in report.Sections[band.FileIndex].Objects.Where(o => o.Format.CanGrow && o is FieldObject or TextObject))
+                    if (controls[(obj.Name, obj.Bounds)].Take(2).ToArray() is [var control])
+                        (formats ??= new()).Target(obj).NeighborKeep ??= control.KeepObjectTogether;
+            }
+        }
         var taken = report.Fields.Select(f => f.Name.TrimStart('@', '?', '#')).ToHashSet(StringComparer.OrdinalIgnoreCase);
         int next = 0;
         var layoutPlan = formats;
@@ -25,14 +42,14 @@ internal sealed class PrintFormulaPlacements : IDisposable
         {
             // A growing textbox can wrap its binding in a multiline expression. Keep its native placement identity.
             if (!group.Skip(1).Any() && !group.Any(p => p.Field.SuppressOverride == true || p.Field.Format.CanGrow && layoutPlan?.UsesObjectFlow(p.Field) == true) ||
-                !layout.Formulas.TryGetValue(group.Key, out var source) || !mayBeReferenced && !PrintVariables.MayUsePrintState(source.Text)) continue;
+                !layout.Formulas.TryGetValue(group.Key, out var source) || !mayBeReferenced && !PrintVariables.MayUsePrintState(report, layout, source.Text)) continue;
             formats ??= new();
             var detailBands = new HashSet<int>();
             foreach (var (field, section, index) in group)
             {
                 var band = report.Sections[section];
                 bool hidden = field.SuppressOverride == true;
-                formats.Target(field).FormulaField = new(group.Key, section, hidden);
+                formats.Target(field).FormulaField = new(group.Key, section, hidden, index);
                 string binding = field.FieldName;
                 if (band.Type == SectionType.Details && !detailBands.Add(section))
                 {
