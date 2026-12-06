@@ -109,13 +109,13 @@ In the [linked placements sample](tests/fixtures/LinkedSubreport.rpt), remove th
 {"subreportParameters": {"ByName": {"Child key": "ParentA"}}}
 ```
 
-**Multi-value prompts.** Open [the multi-value report](tests/fixtures/MultiValuePrompts.rpt) to try saved selections in both Crystal and Basic formulas. In **Print preview**, open **Preview data** and load [the sample selections](tests/fixtures/MultiValuePrompts.json). In **Preview a row…**, use `{"row":{},"parameters":{"Tags":["GOLD","BLUE","GOLD"]}}`. `Join` keeps the selection order and duplicates. `UBound({?Tags})` returns 3. Read the second entry with `{?Tags}[2]` in Crystal or `{?Tags}(2)` in Basic.
+**Multi-value prompts.** Open [the multi-value report](tests/fixtures/PlacedPrompts.rpt) to try saved selections in both Crystal and Basic formulas. In **Print preview**, open **Preview data** and load [the sample selections](tests/fixtures/MultiValuePrompts.json). In **Preview a row…**, use `{"row":{},"parameters":{"Tags":["GOLD","BLUE","GOLD"]}}`. `Join` keeps the selection order and duplicates. `UBound({?Tags})` returns 3. Read the second entry with `{?Tags}[2]` in Crystal or `{?Tags}(2)` in Basic. A parameter placed directly on the report displays its first selected value.
 
 Supply numbers or currency amounts as JSON numbers, dates as `YYYY-MM-DD`, times as `HH:mm:ss` and date-times as `YYYY-MM-DDTHH:mm:ss`. A single choice can use a one-item array. For an optional prompt, `"Choice": null` sets **No Value**, while `"Choice": [""]` selects an empty string. Omit a prompt to use its saved selection.
 
 For a main report with a saved date or numeric parameter range, **Print preview** uses the stored bounds when it selects rows. Expand **Report parameters** to change the bounds and whether each endpoint is included. A blank bound leaves that end open. **Apply parameters** recalculates the report. **Reset parameters** restores the values from the preview data or the template. Preview choices last until you close the preview.
 
-Open [RangeCustomers.rpt](tests/fixtures/RangeCustomers.rpt) with [RangeCustomers.json](tests/fixtures/RangeCustomers.json) to try it. The saved interval includes customer 10 and excludes customer 20. Preview JSON can also supply named main-report parameters, for example `"parameters": {"Customer interval": {"lower": 18, "upper": 20, "includeUpper": true}}`. A parameter can take an array of intervals. Scalar parameters accept a number, string or Boolean.
+Open [RangeCustomers.rpt](tests/fixtures/RangeCustomers.rpt) with [RangeCustomers.json](tests/fixtures/RangeCustomers.json) to try it. The saved interval includes customer 10 and excludes customer 20. Preview JSON can also supply named main-report parameters, for example `"parameters": {"Customer interval": {"lower": 18, "upper": 20, "includeUpper": true}}`. A range prompt that accepts several values can take an array of intervals. Scalar parameters accept a number, string or Boolean.
 
 ## Formula Workshop
 

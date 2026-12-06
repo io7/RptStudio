@@ -4,6 +4,17 @@ namespace Majorsilence.Crystal.Parser;
 
 public sealed partial class RptParser
 {
+    public static string? ParameterFieldFormat(IReadOnlyList<TslvRecord> records, int start, int end, byte type, string? parsed)
+    {
+        if (type is 9 or 10 or 15) return TemporalFieldFormat(records, start, end, type);
+        if (type != 7) return parsed;
+        // A Currency parameter uses the first of the two numeric records at its placement.
+        var placement = records.Skip(start + 1).Take(end - start - 1);
+        var currency = placement.Where(r => r.Tag == TagNumericFormat).Select(ExtractNumericFormat).FirstOrDefault(f => f.HasValue);
+        bool system = placement.Any(r => r.Tag == TagCommonFormat && ExtractUsesMachineFormats(r));
+        return currency is { } number ? BuildNumericFormat(number, system) ?? parsed : parsed;
+    }
+
     // Formula declarations distinguish Date, Time and DateTime even though the RDL model
     // stores all three as DateTime. Each placement carries its own display records.
     public static string? TemporalFieldFormat(IReadOnlyList<TslvRecord> records, int start, int end, byte type)

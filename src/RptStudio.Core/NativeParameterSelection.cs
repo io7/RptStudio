@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Xml.Linq;
 using Majorsilence.Crystal.Parser.Chunks;
 using Majorsilence.Crystal.Parser.OleStorage;
 
@@ -11,11 +12,10 @@ internal sealed record NativeParameterSelection(bool Ranges, JsonElement Values)
 {
     private static readonly UTF8Encoding Utf8 = new(false, true);
 
-    internal static Dictionary<string, JsonElement> ReadForRow(byte[] template, IReadOnlyDictionary<string, NativeParameterPrompt> prompts,
-        IReadOnlySet<int>? uniqueIds)
+    internal static Dictionary<string, JsonElement> ReadForRow(byte[] template, IReadOnlyDictionary<string, NativeParameterPrompt> prompts)
     {
         var selected = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
-        var byId = prompts.Values.Where(p => uniqueIds?.Contains(p.Id) != false).GroupBy(p => p.Id)
+        var byId = prompts.Values.Where(p => p.CanReadSaved).GroupBy(p => p.Id)
             .Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => g.First());
         if (byId.Count == 0) return selected;
         using var ole = OleReader.Open(new MemoryStream(template, writable: false));
@@ -31,10 +31,13 @@ internal sealed record NativeParameterSelection(bool Ranges, JsonElement Values)
     }
 
     // SP40's tag 49 can store the selected values directly, without a Values XML document.
-    internal static NativeParameterSelection? Read(TslvRecord record, NativeParameterPrompt prompt)
+    internal static NativeParameterSelection? Read(TslvRecord record, NativeParameterPrompt prompt, XElement[]? xmlValues = null)
     {
+        if (record.Data.Length < 4 || record.ReadInt32BE(0) != prompt.Id) return null;
+        var valuesXml = xmlValues ?? NativeParameterXml.Values(record);
+        if (valuesXml.Length > 0) return NativeParameterXml.Read(valuesXml, prompt);
         var data = record.Data;
-        if (record.Schema != 0x702 || data.Length < 17 || record.ReadInt32BE(0) != prompt.Id || data[4] != prompt.NativeType) return null;
+        if (record.Schema != 0x702 || data.Length < 17 || data[4] != prompt.NativeType) return null;
         int mode = record.ReadInt16BE(5), count = record.ReadInt16BE(7);
         if (mode is not (0 or 1) || count > (mode == 0 ? 1000 : 256)) throw Invalid();
         var values = new object?[count];

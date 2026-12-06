@@ -17,12 +17,15 @@
     <None Include="../fixtures/OlapGrid.rpt" Link="OlapGrid.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/ComponentGallery.rpt" Link="ComponentGallery.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/MixedTextFields.rpt" Link="MixedTextFields.rpt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../fixtures/PlacedPrompts.rpt" Link="PlacedPrompts.rpt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../fixtures/ScalarPrompts.rpt" Link="ScalarPrompts.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/MixedValuePrompt.rpt" Link="MixedValuePrompt.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/MultiValuePrompts.rpt" Link="MultiValuePrompts.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/MultiValuePrompts.json" Link="MultiValuePrompts.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/EmbeddedPrintCounter.rpt" Link="EmbeddedPrintCounter.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/EmbeddedSingleCounter.rpt" Link="EmbeddedSingleCounter.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/MixedTextParagraphs.rpt" Link="MixedTextParagraphs.rpt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../fixtures/RangeCustomers.rpt" Link="RangeCustomers.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/StringRangeCustomers.rpt" Link="StringRangeCustomers.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/StringRangeCustomers.json" Link="StringRangeCustomers.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/LinkedSubreport.rpt" Link="LinkedSubreport.rpt" CopyToOutputDirectory="PreserveNewest" />

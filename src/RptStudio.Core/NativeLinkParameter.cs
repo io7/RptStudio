@@ -6,11 +6,11 @@ internal sealed record NativeLinkParameter(int Id, string Name, byte? ScalarType
 {
     internal NativeParameterPrompt? Prompt { get; init; }
 
-    internal static IReadOnlyDictionary<string, NativeParameterPrompt> Prompts(ReportDefinitionPart part) =>
+    internal static IReadOnlyDictionary<string, NativeParameterPrompt> Prompts(ReportDefinitionPart part, IReadOnlySet<int>? uniqueIds) =>
         part.Records.Where(r => r.Tag == 122).Select(Read).OfType<NativeLinkParameter>()
             .GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
-            .Where(g => g.Count() == 1 && g.First().Prompt != null)
-            .ToDictionary(g => g.Key, g => g.First().Prompt!, StringComparer.OrdinalIgnoreCase);
+            .Where(g => g.Count() == 1).Select(g => g.Single().Prompt).OfType<NativeParameterPrompt>()
+            .ToDictionary(p => p.Name, p => p with { CanReadSaved = uniqueIds?.Contains(p.Id) != false }, StringComparer.OrdinalIgnoreCase);
 
     internal static HashSet<int> UniqueIds(ReportDefinitionPart root)
     {

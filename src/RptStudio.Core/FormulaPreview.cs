@@ -187,6 +187,7 @@ internal static class FormulaEngine
                 {
                     if (!layout.Parameters.Any(p => p.Name.Equals(parameter.Name, StringComparison.OrdinalIgnoreCase)))
                         throw new ArgumentException($"Unknown preview parameter '{parameter.Name}'.");
+                    layout.Inputs?.Prompts.GetValueOrDefault(parameter.Name)?.CheckSingleShape(parameter.Value);
                     if (!fields.TryAdd("?" + parameter.Name, parameter.Value)) throw new ArgumentException($"Duplicate preview parameter '{parameter.Name}'.");
                 }
             }
@@ -231,7 +232,9 @@ internal static class FormulaEngine
             }
         }
         NativeParameterPrompt.RequireAnswers(layout, row.EnumerateObject().Select(p => p.Name), rules.Select(r => r.Formula));
-        var results = rules.Count == 0 ? [] : EvaluateRows([layout.Inputs?.Bind(row) ?? row], layout.Formulas, rules, clock, false,
+        var bound = layout.Inputs?.Bind(row) ?? row;
+        var selections = bound.EnumerateObject().Where(f => f.Name.StartsWith('?')).ToDictionary(f => f.Name, f => f.Value, StringComparer.OrdinalIgnoreCase);
+        var results = rules.Count == 0 ? [] : EvaluateRows([bound], layout.Formulas, rules, clock, false,
             layout.Parameters.Select(p => p.Name).ToArray(), layout.Functions, selections: layout.Selections, inputs: layout.Inputs)[0];
         bool Hidden(string id, string name, bool fallback)
         {
@@ -252,7 +255,9 @@ internal static class FormulaEngine
             s.Objects.Select((o, j) =>
             {
                 string? text = null;
-                if (results.TryGetValue($"v{i}/{j}", out var answer))
+                if (o.PlacedParameter is { } placed && selections.TryGetValue("?" + placed.Prompt.Name, out var selected))
+                    text = placed.Text(selected);
+                else if (results.TryGetValue($"v{i}/{j}", out var answer))
                 {
                     if (answer.Error == null) text = answer.Value.ToString();
                     else diagnostics.Add((o.Name.Length == 0 ? o.Text : o.Name) + ": " + answer.Error);

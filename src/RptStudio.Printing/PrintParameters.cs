@@ -11,6 +11,17 @@ namespace RptStudio.Printing;
 
 internal static class PrintParameters
 {
+    internal static void MarkPlaced(ReportDefinition report, ReportLayout layout, IReadOnlyDictionary<string, object?> parameters,
+        ref PrintConditionalFormats.Plan? formats)
+    {
+        foreach (var band in layout.Sections)
+            foreach (var obj in band.Objects)
+                if (obj.PlacedParameter is { } placed && parameters.TryGetValue(placed.Prompt.Name, out var selection) &&
+                    report.Sections[band.FileIndex].Objects.ElementAtOrDefault(placed.ModelIndex) is FieldObject site &&
+                    site.Bounds == obj.Bounds && site.FieldName.Equals("?" + placed.Prompt.Name, StringComparison.OrdinalIgnoreCase))
+                    (formats ??= new()).Target(site).LiteralText = placed.Text(selection is JsonElement value ? value : default);
+    }
+
     internal static IEnumerable<ReportFormula> Uses(ReportDefinition report, ReportLayout layout)
     {
         var objects = layout.Sections.SelectMany(s => s.Objects);
@@ -95,8 +106,7 @@ internal static class PrintParameters
                 if (!seen.Add(field.Name)) throw new ArgumentException($"Duplicate print parameter '{field.Name}'.");
                 var v = property.Value;
                 var prompt = prompts?.GetValueOrDefault(field.Name);
-                if (prompt is { Multiple: false, Range: false } && v.ValueKind is JsonValueKind.Array or JsonValueKind.Object)
-                    throw new ArgumentException($"'{field.Name}' accepts one {prompt.TypeName} value.");
+                prompt?.CheckSingleShape(v);
                 if (prompt is { Multiple: true })
                 {
                     if (v.ValueKind == JsonValueKind.Null)

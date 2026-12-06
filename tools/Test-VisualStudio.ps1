@@ -625,7 +625,7 @@ EndGlobal
     . "$PSScriptRoot/Test-StringRange.ps1"
     Test-StringRange "$root/tests/fixtures/StringRangeCustomers.rpt" "$root/tests/fixtures/StringRangeCustomers.json"
     . "$PSScriptRoot/Test-MultiValueParameters.ps1"
-    Test-MultiValueParameters "$root/tests/fixtures/MultiValuePrompts.rpt" "$root/tests/fixtures/MultiValuePrompts.json"
+    Test-MultiValueParameters "$root/tests/fixtures/PlacedPrompts.rpt" "$root/tests/fixtures/MultiValuePrompts.json"
     Test-DatabaseFieldAuthoring $catalog 'product.hs_code'
     . "$PSScriptRoot/Test-ReportFields.ps1"
     Test-ReportFields "$root/tests/fixtures/meridian/CustomerStatement.rpt" "$root/tests/fixtures/meridian/StatementFields.json"

@@ -88,11 +88,18 @@ internal sealed class FormulaInputs
         foreach (var field in record.EnumerateObject())
         {
             var value = field.Value;
-            if (field.Name.StartsWith('?') && Prompts.TryGetValue(field.Name[1..], out var prompt) && prompt.Multiple && prompt.Discrete && !prompt.Range)
+            var prompt = field.Name.StartsWith('?') ? Prompts.GetValueOrDefault(field.Name[1..]) : null;
+            if (prompt is { Multiple: true, Discrete: true, Range: false })
             {
                 if (value.ValueKind != JsonValueKind.Null) value = prompt.BindArray(value, alreadyBound: true);
                 else if (!prompt.Optional) throw new ArgumentException($"Supply a value for required parameter '{prompt.Name}'.");
             }
+            else if (prompt is { Range: true } && value.ValueKind != JsonValueKind.Null)
+                value = prompt.BindRanges(value);
+            else if (prompt is { Multiple: false, Range: false, NativeType: 9 or 10 or 15 } && value.ValueKind != JsonValueKind.Null)
+                value = prompt.BindTemporal(value);
+            else if (prompt is { Multiple: false, Range: false } && value.ValueKind == JsonValueKind.Array)
+                prompt.CheckSingleShape(value);
             else if (value.ValueKind == JsonValueKind.Number && Types.GetValueOrDefault(field.Name) == 2)
                 value = JsonSerializer.SerializeToElement(new { currency = value });
             else if (dateFormats.TryGetValue(field.Name, out var format) && value.ValueKind == JsonValueKind.String)

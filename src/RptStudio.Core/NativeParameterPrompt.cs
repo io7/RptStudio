@@ -6,6 +6,30 @@ namespace RptStudio.Core;
 // A native multi-value prompt declares the element type independently of its current selection.
 internal sealed record NativeParameterPrompt(int Id, string Name, byte NativeType, bool Multiple, bool Discrete, bool Range, bool Optional)
 {
+    internal bool CanReadSaved { get; init; } = true;
+    internal bool NeedsInterpreter => Multiple || !Range && NativeType is 7 or 9 or 10 or 15;
+
+    internal void CheckSingleShape(JsonElement input)
+    {
+        if (!Multiple && !Range && input.ValueKind is JsonValueKind.Array or JsonValueKind.Object)
+            throw new ArgumentException($"'{Name}' accepts one {TypeName} value.");
+    }
+
+    internal JsonElement BindTemporal(JsonElement input)
+    {
+        if (input.ValueKind == JsonValueKind.Object && input.EnumerateObject().Count() == 1 && input.TryGetProperty("date", out var tagged))
+            input = tagged;
+        // Existing scalar DateTime inputs also accept a civil date at midnight. A coerced time may carry an RDL date.
+        if (input.ValueKind == JsonValueKind.String &&
+            DateTime.TryParseExact(input.GetString(), ["yyyy-MM-dd", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-ddTHH:mm:ss",
+                "yyyy-MM-ddTHH:mm:ss.FFFFFFFK"], CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var civil))
+        {
+            string format = NativeType switch { 9 => "yyyy-MM-dd", 10 => "HH:mm:ss", _ => "yyyy-MM-dd HH:mm:ss" };
+            return JsonSerializer.SerializeToElement(new { date = civil.ToString(format, CultureInfo.InvariantCulture) });
+        }
+        return JsonSerializer.SerializeToElement(Bind(input, false));
+    }
+
     internal int FormulaType
     {
         get
@@ -24,6 +48,44 @@ internal sealed record NativeParameterPrompt(int Id, string Name, byte NativeTyp
                 (Optional ? " Use null for No Value." : ""));
         var values = input.ValueKind == JsonValueKind.Array ? input.EnumerateArray().ToArray() : [input];
         return JsonSerializer.SerializeToElement(values.Select(item => Bind(item, alreadyBound)));
+    }
+
+    internal JsonElement BindRanges(JsonElement input)
+    {
+        var supplied = input.ValueKind == JsonValueKind.Array ? input.EnumerateArray().ToArray() : [input];
+        if (supplied.Length is 0 or > 128 || !Multiple && supplied.Length != 1)
+            throw new ArgumentException($"Supply {(Multiple ? "one to 128 ranges" : "one range")} for '{Name}'.");
+        var ranges = supplied.Select(Interval).ToArray();
+        return JsonSerializer.SerializeToElement(Multiple ? ranges : (object)ranges[0]);
+
+        object Interval(JsonElement item)
+        {
+            if (item.ValueKind != JsonValueKind.Object)
+            {
+                if (!Discrete) throw new ArgumentException($"Supply lower and upper bounds for '{Name}'.");
+                object point = Bind(item, false);
+                return new { lower = point, upper = point };
+            }
+            var bounds = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+            foreach (var property in item.EnumerateObject())
+            {
+                string key = property.Name.ToLowerInvariant() switch
+                {
+                    "lower" => "lower", "upper" => "upper", "includelower" => "includeLower", "includeupper" => "includeUpper",
+                    _ => throw new ArgumentException($"Unknown range property '{property.Name}' for '{Name}'.")
+                };
+                object? value;
+                if (key is "lower" or "upper")
+                    value = property.Value.ValueKind == JsonValueKind.Null ? null : Bind(property.Value, true);
+                else if (property.Value.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                    value = property.Value.GetBoolean();
+                else throw new ArgumentException($"Use a Boolean for '{property.Name}'.");
+                if (!bounds.TryAdd(key, value)) throw new ArgumentException($"Duplicate '{property.Name}' for '{Name}'.");
+            }
+            if (!bounds.ContainsKey("lower") && !bounds.ContainsKey("upper"))
+                throw new ArgumentException($"Supply lower and upper bounds for '{Name}'.");
+            return bounds;
+        }
     }
 
     private object Bind(JsonElement item, bool alreadyBound)
@@ -77,5 +139,25 @@ internal sealed record NativeParameterPrompt(int Id, string Name, byte NativeTyp
         }
 
         static bool ReferencesFields(ReportFormula f) => f.Text.Contains("{?", StringComparison.Ordinal) || f.Text.Contains("{@", StringComparison.Ordinal);
+    }
+}
+
+internal sealed record PlacedParameter(NativeParameterPrompt Prompt, int ModelIndex, string? Format, string? NumberLanguage)
+{
+    // Placing the parameter itself shows its first selection in the object's native format.
+    // The formulas referencing the same parameter keep the entire ordered selection.
+    internal string Text(JsonElement selected)
+    {
+        if (selected.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined) return "";
+        var value = selected[0];
+        if (value.ValueKind == JsonValueKind.Object)
+            value = value.GetProperty(Prompt.NativeType == 7 ? "currency" : "date");
+        var culture = CultureInfo.GetCultureInfo(Prompt.NativeType is 6 or 7 ? NumberLanguage ?? "en-US" : "en-US");
+        return Prompt.NativeType switch
+        {
+            6 or 7 => value.GetDecimal().ToString(Format, culture),
+            9 or 10 or 15 => DateTime.Parse(value.GetString()!, CultureInfo.InvariantCulture, DateTimeStyles.NoCurrentDateDefault).ToString(Format, culture),
+            _ => value.GetString()!
+        };
     }
 }
