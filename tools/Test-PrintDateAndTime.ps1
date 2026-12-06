@@ -39,6 +39,12 @@ function Test-PrintDateAndTime([string]$source) {
     Wait-For { !(FindFormatControl 'RptStudioPrintDateAndTime') -and !$ide.ActiveDocument.Saved } 'accepted the fixed print clock' | Out-Null
     Invoke-DesignerHistory 'Edit.Undo' $nodeId
     Wait-For { $ide.ActiveDocument.Saved } 'undo restored original print date' | Out-Null
+    Open-ClockDialog
+    if (!(FormatControl 'RptStudioCurrentPrintDate').GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected) {
+        throw 'Undo did not restore the original print date mode.'
+    }
+    InvokeFormat 'RptStudioPrintDateCancel'
+    Wait-For { !(FindFormatControl 'RptStudioPrintDateAndTime') } 'closed the restored date setting' | Out-Null
     Invoke-DesignerHistory 'Edit.Redo' $nodeId
     SaveCanvas
     $saved = (Read-Report $file).PrintDateAndTime
@@ -52,6 +58,21 @@ function Test-PrintDateAndTime([string]$source) {
         (FormatControl 'RptStudioPrintTime').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -cne '23:59:58') {
         throw 'The saved print clock did not reopen in the dialog.'
     }
+    InvokeFormat 'RptStudioPrintDateOK'
+    Wait-For { !(FindFormatControl 'RptStudioPrintDateAndTime') -and $ide.ActiveDocument.Saved } 'accepting an unchanged calendar date kept the file clean' | Out-Null
+    Open-ClockDialog
+    $picker = FormatControl 'RptStudioPrintDate'
+    $edits = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Edit)
+    $dateEntry = $picker.FindFirst([Windows.Automation.TreeScope]::Descendants, $edits)
+    if (!$dateEntry) { throw 'The calendar date text entry is missing.' }
+    $dateEntry.SetFocus()
+    $dateEntry.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue(([datetime]::new(2000,3,4)).ToShortDateString())
+    PressKey 0x0D $dateEntry
+    if (FindFormatControl 'RptStudioPrintDateAndTime') { InvokeFormat 'RptStudioPrintDateOK' }
+    Wait-For { !(FindFormatControl 'RptStudioPrintDateAndTime') -and !$ide.ActiveDocument.Saved } 'entered an ambiguous day and month' | Out-Null
+    SaveCanvas
+    if ((Read-Report $file).PrintDateAndTime.Date -cne '2000-03-04') { throw 'The calendar changed 4 March into a different date.' }
+    Open-ClockDialog
     Select-ClockMode 'RptStudioCurrentPrintDate'
     InvokeFormat 'RptStudioPrintDateOK'
     Wait-For { !(FindFormatControl 'RptStudioPrintDateAndTime') -and !$ide.ActiveDocument.Saved } 'accepted local date and time' | Out-Null

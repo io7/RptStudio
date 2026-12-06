@@ -171,13 +171,13 @@ async function post(path, input, changes, extra = {}, mutation) {
   return response;
 }
 
-async function operation(action) {
+async function operation(action, onError = error => notify(error.message, true)) {
   if (busy) return;
   busy = true;
   updateActions();
   notify();
   try { await action(); }
-  catch (error) { notify(error.message, true); }
+  catch (error) { onError(error); }
   finally {
     busy = false;
     if (!layout) byId("filename").textContent = "Open a report";
@@ -418,20 +418,27 @@ function reportMenu(menu, selectedOpener, close) {
     const root = docs.get("");
     if (busy || preview || !root?.printDateAndTime) return;
     const scope = byId("scope").value, id = selected?.id;
+    const target = formatTargets.get(selected);
     const fromOutline = opener === outlineItems.get(selected);
     showPrintDateAndTime(root.printDateAndTime, async setting => {
       const current = () => {
         if (docs.get("")?.revision !== root.revision) throw new Error("The report changed. Reopen Set Print Date and Time.");
       };
       current();
-      if (editorHost) await editorHost.setPrintDateAndTime(setting, {scope,id});
-      else {
+      if (editorHost) await editorHost.setPrintDateAndTime(setting, {scope,id,...target});
+      else await operation(async () => {
         const response = await post("/api/save", file, design(), {}, {setPrintDateAndTime:setting});
         const edited = new File([await response.blob()], file.name, {type:file.type});
         const model = await read(edited);
         current();
-        setDocument(edited, model, id, scope);
-      }
+        let selectedId = id;
+        if (target?.index != null) {
+          let page = model;
+          for (const step of scope.split("/").filter(Boolean)) page = page?.subreports.find(child => child.id.split("/").at(-1) === step)?.layout;
+          selectedId = page?.sections.flatMap(s => s.objects).find(obj => obj.formatIndex === target.index)?.id ?? id;
+        }
+        setDocument(edited, model, selectedId, scope);
+      }, error => { throw error; });
     }, () => {
       const node = opener?.isConnected ? opener : fromOutline ? outlineItems.get(selected) : canvasItems.get(selected);
       (node?.offsetWidth ? node : byId("object-picker"))?.focus({preventScroll:true});
