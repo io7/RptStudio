@@ -10,7 +10,10 @@ using RptStudio.Core;
 
 namespace RptStudio.Printing;
 
-public sealed record SubreportTarget(int Section, int Placement, Dictionary<string, string?> Parameters);
+public sealed record SubreportTarget(int Section, int Placement, Dictionary<string, string?> Parameters)
+{
+    public long? StartedAtUnixSeconds { get; init; }
+}
 public sealed record SubreportLink(int Page, float X, float Y, float Width, float Height, string Caption, SubreportTarget Target);
 
 // A bookmark is evaluated on the actual paginated row. Removing it before PDF export
@@ -117,8 +120,9 @@ internal sealed class PrintDrilldowns
     private string Tag(int index) => prefix + index.ToString(CultureInfo.InvariantCulture);
     private static string Encoded(string expr) => $" & IIf(IsNothing({expr}), \"-1:\", CStr(Len(CStr({expr}))) & \":\" & CStr({expr}))";
 
-    internal IReadOnlyList<SubreportLink> Read(Pages pages)
+    internal IReadOnlyList<SubreportLink> Read(Pages pages, DateTime startedAt)
     {
+        long startedAtUnixSeconds = new DateTimeOffset(startedAt).ToUnixTimeSeconds();
         var result = new List<SubreportLink>();
         for (int page = 0; page < pages.Count; page++)
             foreach (PageItem cell in pages[page])
@@ -136,7 +140,7 @@ internal sealed class PrintDrilldowns
                 foreach (string key in site.Parameters.Keys) values.Add(key, Next(ref tag));
                 if (cell.W <= 0 || cell.H <= 0 || pages.PageWidth <= 0 || pages.PageHeight <= 0) continue;
                 result.Add(new(page + 1, cell.X / pages.PageWidth, cell.Y / pages.PageHeight, cell.W / pages.PageWidth,
-                    cell.H / pages.PageHeight, caption, new(site.SectionIndex, site.Placement, values)));
+                    cell.H / pages.PageHeight, caption, new(site.SectionIndex, site.Placement, values) { StartedAtUnixSeconds = startedAtUnixSeconds }));
             }
         return result;
     }

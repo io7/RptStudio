@@ -21,7 +21,7 @@ internal sealed class PrintCrossTabFormats : IDisposable
     private const string RdlType = "RptStudio.Printing.PrintCrossTabFormats";
     private static readonly AsyncLocal<PrintCrossTabFormats?> Active = new();
     private readonly PrintCrossTabFormats? previous = Active.Value;
-    private readonly DateOnly date;
+    private readonly PrintClock clock;
     private readonly IReadOnlyDictionary<string, object?> parameters;
     private readonly List<DataRow> rows = [];
     private readonly Dictionary<ReportLayout, string> rowFields = [];
@@ -52,9 +52,9 @@ internal sealed class PrintCrossTabFormats : IDisposable
 
     static PrintCrossTabFormats() => RdlEngineConfig.RegisterType(RdlType, typeof(PrintCrossTabFormats));
 
-    internal PrintCrossTabFormats(DateOnly date, RuntimeOverrides data)
+    internal PrintCrossTabFormats(PrintClock clock, RuntimeOverrides data)
     {
-        this.date = date;
+        this.clock = clock;
         parameters = data.Parameters;
         remaining = PrintData.AvailableCells(data);
         Active.Value = this;
@@ -317,7 +317,7 @@ internal sealed class PrintCrossTabFormats : IDisposable
             var data = JsonSerializer.SerializeToElement(input);
             var layout = condition.Layout;
             var results = FormulaEngine.EvaluateRows([layout.Inputs?.Bind(data) ?? data], layout.Formulas, condition.Rules,
-                active.date, false, layout.Parameters.Select(p => p.Name).ToArray(), layout.Functions, selections: layout.Selections, inputs: layout.Inputs)[0];
+                active.clock, false, layout.Parameters.Select(p => p.Name).ToArray(), layout.Functions, selections: layout.Selections, inputs: layout.Inputs)[0];
             font = condition.Literal;
             foreach (var (key, result) in results)
             {

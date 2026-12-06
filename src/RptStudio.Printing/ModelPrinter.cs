@@ -17,7 +17,7 @@ internal static class ModelPrinter
 {
     static ModelPrinter() => Majorsilence.Crystal.RptEngine.ReportEngine.Init();
 
-    internal static async Task<PrintedReport> RenderAsync(ReportDefinition report, RuntimeOverrides overrides, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats = null, DateOnly? reportDate = null, ReportLayout? layout = null, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading = null)
+    internal static async Task<PrintedReport> RenderAsync(ReportDefinition report, RuntimeOverrides overrides, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats = null, PrintClock? printClock = null, ReportLayout? layout = null, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading = null)
     {
         var warnings = new List<string>();
         var directory = Directory.CreateTempSubdirectory("rptstudio-print-");
@@ -27,10 +27,10 @@ internal static class ModelPrinter
             using var flow = new PrintObjectFlow();
             using var visibleRecords = new PrintVisibleRecords();
             var decorations = new PrintCaptionDecorations();
-            var date = reportDate ?? DateOnly.FromDateTime(DateTime.Today);
-            using var matrixFormats = new PrintCrossTabFormats(date, overrides);
+            var clock = printClock ?? PrintClock.Read();
+            using var matrixFormats = new PrintCrossTabFormats(clock, overrides);
             string? childError = null;
-            var (loaded, drawings, variables, drilldowns, reload) = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames, formats, date, layout, reading, flow, decorations, message => childError ??= message);
+            var (loaded, drawings, variables, drilldowns, reload) = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames, formats, clock, layout, reading, flow, decorations, message => childError ??= message);
             using var output = new MemoryStreamGen();
             IReadOnlyList<SubreportLink> links = [];
             for (int pass = 0; ; pass++)
@@ -47,7 +47,7 @@ internal static class ModelPrinter
                     formats?.CheckRecordErrors(pages);
                     if (fontSizes?.HasJustifiedFields == true) fontSizes.Justify(pages);
                     drawings?.ExtendOnSamePage(pages);
-                    variables?.Apply(pages, date, warnings, flow, lineLimits);
+                    variables?.Apply(pages, clock, warnings, flow, lineLimits);
                     // Suppress If Duplicated starts over on a new page. A newly visible field can
                     // move the next page break, so use the final page assignments to settle the layout.
                     if (reload != null && flow.Replan())
@@ -55,7 +55,7 @@ internal static class ModelPrinter
                         if (pass < 7) continue;
                         warnings.Add("Conditional object visibility did not settle after eight pagination passes.");
                     }
-                    links = drilldowns?.Read(pages) ?? [];
+                    links = drilldowns?.Read(pages, clock.StartedAt) ?? [];
                     if (decorations.HasCaptions) await decorations.Apply(result, pages);
                     await result.RunRenderPdf(output, pages);
                 }
@@ -100,7 +100,7 @@ internal static class ModelPrinter
     }
 
     private static async Task<(Report, GroupDrawingPrint?, PrintVariables?, PrintDrilldowns?, Func<Task<Report>>?)> LoadAsync(ReportDefinition report, RuntimeOverrides overrides, string tempDir,
-        List<string> warnings, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats, DateOnly reportDate, ReportLayout? layout, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading, PrintObjectFlow flow, PrintCaptionDecorations decorations, Action<string> recordError)
+        List<string> warnings, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats, PrintClock printClock, ReportLayout? layout, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading, PrintObjectFlow flow, PrintCaptionDecorations decorations, Action<string> recordError)
     {
         warnings.AddRange(RenderPrep.ApplyBakeTimeOverrides(report, overrides));
         // Interval predicates already have typed bounds. The upstream coercer handles scalars.
@@ -168,10 +168,10 @@ internal static class ModelPrinter
                 if (subreportData[stem].HasErrors || readPass != null || staticValues == null && (sections != null || PrintCrossTabFormats.NeedsOrder(childLayout) ||
                     !string.IsNullOrWhiteSpace(child.GroupSelectionFormula)) && child.Fields.OfType<ParameterField>().Any())
                 {
-                    linkedSelections[stem] = new(child, subreportRdls[stem], subreportData[stem], childValues, reportDate, childLayout, sections, readPass, recordError);
+                    linkedSelections[stem] = new(child, subreportRdls[stem], subreportData[stem], childValues, printClock, childLayout, sections, readPass, recordError);
                     continue;
                 }
-                subreportData[stem] = await PrintGroupSelection.PrepareRowsAsync(child, subreportRdls[stem], subreportData[stem], staticValues, childValues, reportDate, childLayout, sections);
+                subreportData[stem] = await PrintGroupSelection.PrepareRowsAsync(child, subreportRdls[stem], subreportData[stem], staticValues, childValues, printClock, childLayout, sections);
             }
         }
 
@@ -198,7 +198,7 @@ internal static class ModelPrinter
         if (rootData != null)
         {
             var sections = layout == null ? null : formats?.GroupSections.GetValueOrDefault(layout);
-            rows = await PrintGroupSelection.PrepareRowsAsync(report, mainRdl, rootData, parms, overrides.Parameters, reportDate, layout, sections);
+            rows = await PrintGroupSelection.PrepareRowsAsync(report, mainRdl, rootData, parms, overrides.Parameters, printClock, layout, sections);
         }
 
         var initial = await Load(true);
@@ -207,7 +207,7 @@ internal static class ModelPrinter
         using (var metrics = new PrintLineLimits(initial))
         using (var pages = await initial.BuildPages())
         {
-            variables?.Apply(pages, reportDate, warnings, flow, metrics, measuring: true);
+            variables?.Apply(pages, printClock, warnings, flow, metrics, measuring: true);
             flow.Measure(pages, metrics);
         }
         return (await Load(false), drawings, variables, drilldowns, () => Load(false));

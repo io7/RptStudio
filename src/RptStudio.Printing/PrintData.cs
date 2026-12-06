@@ -30,7 +30,8 @@ internal static class PrintData
             if (!properties.Add(property.Name)) throw new ArgumentException($"Duplicate preview property '{property.Name}'.");
             switch (property.Name)
             {
-                case "reportDate": // Read once for the whole printed report.
+                case "reportDate":
+                case "reportTime": // Read once for the whole printed report.
                 case "parameters": // Applied after reading the native saved values.
                     break;
                 case "subreportParameters":

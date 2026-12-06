@@ -353,18 +353,25 @@ internal static class PrintConditionalFormats
     private static bool HasObjectFormatting(LayoutObject obj) => PrintTextElements.NeedsFormatting(obj) || obj.AppliedFormatRules.Any() ||
         obj.StoredSuppression != null || obj.LinkFormat?.External == true || obj.SuppressIfDuplicated;
 
+    private static IEnumerable<string> EmbeddedFormulas(LayoutObject obj) =>
+        obj.TextElements?.Select(PrintTextElements.NamedField).OfType<string>() ?? [];
+
+    private static bool PossibleEmbeddedValue(ReportFormula source) =>
+        PrintVariables.MayUsePrintState(source.Text) || source.Text.Contains("{@", StringComparison.Ordinal);
+
     internal static bool HasRules(ReportLayout layout) =>
-        layout.Sections.Any(s => s.StoredFormatRules is { Count: > 0 } || s.Objects.Any(HasObjectFormatting)) ||
+        layout.Sections.Any(s => s.StoredFormatRules is { Count: > 0 } || s.Objects.Any(o => HasObjectFormatting(o) ||
+            EmbeddedFormulas(o).Any(name => layout.Formulas.TryGetValue(name, out var source) && PossibleEmbeddedValue(source)))) ||
         layout.Subreports.Any(sub => HasRules(sub.Layout));
 
     internal static Plan? Apply(ReportDefinition report, ReportLayout layout, RuntimeOverrides data,
-        IReadOnlyDictionary<DataRow, JsonElement>? originals, DateOnly reportDate, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading = null)
+        IReadOnlyDictionary<DataRow, JsonElement>? originals, PrintClock printClock, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading = null)
     {
         if (!HasRules(layout)) return null;
         var plan = new Plan();
         long remaining = PrintData.AvailableCells(data);
         foreach (var (definition, scope) in PrintData.Scopes(report, layout, data))
-            Bind(definition, scope.Layout, scope.Tables, data.Parameters, originals, reportDate, plan, Reserve, definition == report, reading?.GetValueOrDefault(scope.Layout));
+            Bind(definition, scope.Layout, scope.Tables, data.Parameters, originals, printClock, plan, Reserve, definition == report, reading?.GetValueOrDefault(scope.Layout));
         plan.MarkPrintConditions();
         return plan.StyleTokens.Count > 0 || plan.Images.Count > 0 || plan.HasImageLinks || plan.GroupSections.Count > 0 || plan.TextElements.HasObjects ? plan : null;
 
@@ -377,7 +384,7 @@ internal static class PrintConditionalFormats
 
     private static void Bind(ReportDefinition report, ReportLayout layout, HashSet<DataTable> tables,
         IReadOnlyDictionary<string, object?> parameters, IReadOnlyDictionary<DataRow, JsonElement>? originals,
-        DateOnly reportDate, Plan plan, Action<long> reserve, bool mainReport, ReadTimeFormulas? reading)
+        PrintClock printClock, Plan plan, Action<long> reserve, bool mainReport, ReadTimeFormulas? reading)
     {
         var childReading = mainReport ? null : reading;
         var rules = new List<FormulaEngine.Rule>();
@@ -390,13 +397,29 @@ internal static class PrintConditionalFormats
         var ruleSites = new Dictionary<string, (Section Section, string Name, FormatRule Rule)>();
         var rendererSuppression = new HashSet<string>();
 
+        // An embedded named formula is a print placement in its own right, even with no font rules.
+        // Read-time formulas retain the converter's normal typed dataset column.
+        var namedFields = layout.Sections.SelectMany(s => s.Objects).SelectMany(EmbeddedFormulas).Distinct(StringComparer.OrdinalIgnoreCase)
+            .Where(name => reading?.Columns.ContainsKey("@" + name) != true && layout.Formulas.TryGetValue(name, out var source) &&
+                PossibleEmbeddedValue(source) && PrintVariables.MayUsePrintState(report, layout, source.Text)).ToArray();
+        var namedChecks = FormulaEngine.CheckFormulas(namedFields.Select(name => layout.Formulas[name]).ToArray(), functions: layout.Functions);
+        var printedValues = new Dictionary<string, FormulaEngine.Check>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < namedFields.Length; i++)
+        {
+            var check = PrintVariables.WithCalledFormulas(report, layout, namedChecks[i], reading);
+            if (check.Error != null || check.Identifiers.Any(id => id is "whilereadingrecords" or "beforereadingrecords") ||
+                check.References.Any(r => r.Summary != null) || !mainReport && PrintVariables.UsesPage(check)) continue;
+            if (check.Variables.Count > 0 || check.Identifiers.Contains("whileprintingrecords") || PrintVariables.UsesRecord(check) || PrintVariables.UsesPage(check))
+                printedValues.Add(namedFields[i], namedChecks[i]);
+        }
+
         foreach (var layoutSection in layout.Sections)
         {
             int fileIndex = layoutSection.FileIndex;
             if (fileIndex < 0 || fileIndex >= report.Sections.Count) continue;
             var sectionRules = layoutSection.StoredFormatRules?.Where(r => r.Property is
                 "SectionBackColor" or "SectionSuppress" or "NewPageBefore" or "NewPageAfter").ToArray() ?? [];
-            var constants = FoldSectionClocks(report, fileIndex, sectionRules, layout, reportDate);
+            var constants = FoldSectionClocks(report, fileIndex, sectionRules, layout, printClock);
             var section = report.Sections[fileIndex];
             foreach (var rule in sectionRules)
             {
@@ -411,20 +434,27 @@ internal static class PrintConditionalFormats
                 // The converter already prints ordinary Crystal suppression. Evaluate it for
                 // native diagnostics without replacing a summary or page-dependent expression.
                 if (rule.Property == "SectionSuppress" && !source.Basic && !source.DefaultValuesForNulls &&
-                    !groupInputs.ContainsKey(key) && !PrintScripts.UsesSavedClock(source, layout))
+                    !groupInputs.ContainsKey(key) && !PrintScripts.UsesReportClock(source, layout))
                     rendererSuppression.Add(key);
                 sectionTargets.Add((fileIndex, section, rule, key));
             }
             bool hasFlow = layoutSection.Objects.Any(o => o.StoredFormatRules?.Any(r => r.Property is "CanGrow" or "KeepTogether") == true);
-            foreach (var layoutObj in layoutSection.Objects.Where(o => hasFlow || HasObjectFormatting(o)))
+            foreach (var layoutObj in layoutSection.Objects.Where(o => hasFlow || HasObjectFormatting(o) || EmbeddedFormulas(o).Any(printedValues.ContainsKey)))
             {
                 var matches = section.Objects.Where(o => o.Name == layoutObj.Name && o.Bounds == layoutObj.Bounds).Take(2).ToArray();
                 if (matches.Length != 1) continue;
                 var modelObj = matches[0];
-                if (modelObj is TextObject && PrintTextElements.NeedsFormatting(layoutObj))
+                if (modelObj is TextObject && (PrintTextElements.NeedsFormatting(layoutObj) || EmbeddedFormulas(layoutObj).Any(printedValues.ContainsKey)))
                 {
-                    foreach (var style in plan.TextElements.Add(layout, layoutObj).Where(s => s.Element.FontRules.Count != 0))
+                    foreach (var style in plan.TextElements.Add(layout, layoutObj))
                     {
+                        if (PrintTextElements.NamedField(style.Element) is { } name && printedValues.TryGetValue(name, out var check))
+                        {
+                            style.AtPrint = true;
+                            style.PrintedName = name;
+                            plan.AddPrintCondition(layout, modelObj, new(PrintTextElements.PrintedValue, layout.Formulas[name], check, "@" + name, fileIndex, modelObj) { TextElement = style });
+                        }
+                        if (style.Element.FontRules.Count == 0) continue;
                         elementTargets.Add(style);
                         foreach (var rule in style.Element.FontRules)
                         {
@@ -480,6 +510,8 @@ internal static class PrintConditionalFormats
             (fieldChecks[i].Variables.Count > 0 || fieldChecks[i].Identifiers.Contains("whileprintingrecords") ||
              fieldChecks[i].Identifiers.Contains("beforereadingrecords") || PrintVariables.UsesRecord(fieldChecks[i]) || mainReport && PrintVariables.UsesPage(fieldChecks[i])))
             .SelectMany(name => fieldRules[name].Select(t => t.Key)).ToHashSet();
+        printedFieldRules.UnionWith(elementRules.Where(pair => pair.Value.PrintedName != null &&
+            byKey[pair.Key].Formula.Text.Contains("currentfieldvalue", StringComparison.OrdinalIgnoreCase)).Select(pair => pair.Key));
         var possible = placedRules.Where(t => (t.Obj is FieldObject or TextObject ||
             t.Obj is ImageObject && t.Rule.Property is "Suppress" or "Hyperlink") && (t.Rule.Property == "SuppressDuplicate" ||
             printedFieldRules.Contains(t.Key) || childReading != null || (t.Rule.Property == "Suppress" ? PrintVariables.MayUsePrintState(report, layout, t.Rule.Formula) : PrintVariables.MayUsePrintState(t.Rule.Formula)))).ToArray();
@@ -511,7 +543,7 @@ internal static class PrintConditionalFormats
             // that resolve without a record, keeping native defaults for unresolved fields.
             var raw = JsonSerializer.SerializeToElement(parameters.ToDictionary(p => "?" + p.Key, p => p.Value));
             var values = layout.Inputs?.Bind(raw) ?? raw;
-            var answers = FormulaEngine.EvaluateRows([values], layout.Formulas, rules, reportDate, false,
+            var answers = FormulaEngine.EvaluateRows([values], layout.Formulas, rules, printClock, false,
                 layout.Parameters.Select(p => p.Name).ToArray(), layout.Functions, selections: layout.Selections, inputs: layout.Inputs)[0];
             foreach (var element in elementTargets) element.EmptySpan = element.OpenSpan(answers);
             foreach (var (obj, rule, key) in objectTargets)
@@ -684,7 +716,7 @@ internal static class PrintConditionalFormats
                     return layout.Inputs?.Bind(raw) ?? raw;
                 }).ToArray();
 
-                var evaluated = FormulaEngine.EvaluateRows(inputs, layout.Formulas, rules, reportDate, false, declaredParameters, layout.Functions, selections: layout.Selections, inputs: layout.Inputs);
+                var evaluated = FormulaEngine.EvaluateRows(inputs, layout.Formulas, rules, printClock, false, declaredParameters, layout.Functions, selections: layout.Selections, inputs: layout.Inputs);
                 for (int r = 0; r < batch.Length; r++)
                 {
                     var row = batch[r];
@@ -839,13 +871,13 @@ internal static class PrintConditionalFormats
 
     // A header or footer can print when every record has been filtered out. Store its record-independent
     // clock result on the section itself, since a calculated row column has no value in that case.
-    private static HashSet<string>? FoldSectionClocks(ReportDefinition report, int index, FormatRule[] rules, ReportLayout layout, DateOnly date)
+    private static HashSet<string>? FoldSectionClocks(ReportDefinition report, int index, FormatRule[] rules, ReportLayout layout, PrintClock clock)
     {
-        var clocks = rules.Where(r => PrintScripts.UsesSavedClock(r.Expression, layout, independentOnly: true))
+        var clocks = rules.Where(r => PrintScripts.UsesReportClock(r.Expression, layout, independentOnly: true))
             .Select(r => new FormulaEngine.Rule(r.Property, r.Expression)).ToList();
         if (clocks.Count == 0) return null;
         var row = JsonSerializer.SerializeToElement(new Dictionary<string, object?>());
-        var answers = FormulaEngine.EvaluateRows([row], layout.Formulas, clocks, date, false,
+        var answers = FormulaEngine.EvaluateRows([row], layout.Formulas, clocks, clock, false,
             functions: layout.Functions, selections: layout.Selections, inputs: layout.Inputs)[0];
         var section = report.Sections[index];
         bool? suppress = null, before = null, after = null;

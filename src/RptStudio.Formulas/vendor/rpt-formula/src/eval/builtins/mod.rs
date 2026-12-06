@@ -359,6 +359,7 @@ const TABLE: &[(&str, Kind)] = &[
     ),
     ("nextisnull", Kind::RecordNav),
     ("nextvalue", Kind::RecordNav),
+    ("now", Kind::Special),
     func("npv", Builtin::Financial(FinancialFn::Npv)),
     ("onfirstrecord", Kind::Special),
     ("onlastrecord", Kind::Special),

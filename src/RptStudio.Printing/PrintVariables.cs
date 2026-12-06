@@ -28,6 +28,7 @@ internal sealed class PrintVariables
         internal FormulaEngine.Check Own => OwnCheck ?? Check;
         // Why print preview cannot run the formulas this one calls.
         internal string? CallError { get; init; }
+        internal bool EmbeddedValue => Condition?.Property == PrintTextElements.PrintedValue;
     }
     // A named formula called for its value. SP40 evaluates it once in each section and record, even
     // when the branch that references it is skipped. It can also have a placement in another band.
@@ -190,6 +191,7 @@ internal sealed class PrintVariables
     private readonly HashSet<int> savedLayoutDefaults = [];
     private readonly Dictionary<int, ObjectLinkFormat> hyperlinkScripts = [];
     private readonly Dictionary<int, PrintTextElements.ElementStyle> textElements = [];
+    private readonly HashSet<(int Scope, string Name)> embeddedNames = [];
     private readonly Dictionary<(int Scope, string Name), int> helperScripts = [];
     private PrintDrilldowns? drilldowns;
     private int mainScope = -1;
@@ -234,7 +236,7 @@ internal sealed class PrintVariables
         var duplicateSources = candidates.Where(f => f.Condition is { Property: "SuppressDuplicate", Field: { } field } && field.StartsWith('@'))
             .Select(f => (f.Scope, f.Condition!.Field![1..].ToUpperInvariant())).ToHashSet();
         var ordered = candidates.Where(f => UsesPrintClock(f.Check, f.Source, f.Scope.Layout) ||
-            f.Condition?.Property == "SuppressDuplicate" || f.Condition?.UsesPrintedField == true ||
+            f.Condition?.Property == "SuppressDuplicate" || f.EmbeddedValue || f.Condition?.UsesPrintedField == true ||
             f.Condition == null && displayedSources.Contains((f.Scope, f.Name.ToUpperInvariant())) ||
             f.Condition == null && f.Check.Identifiers.Contains("whileprintingrecords") && duplicateSources.Contains((f.Scope, f.Name.ToUpperInvariant())) || f.Dependencies.Length > 0 || BeforeRecords(f) || NeedsBoundSelection(f) || UsesPrintRange(f) ||
             f.Condition != null && ReadPass(f.Scope)?.ReadsStoredValue(f.Check, f.Condition.Field) == true ||
@@ -298,7 +300,7 @@ internal sealed class PrintVariables
                 if (scope.Stem == "Report") plan.mainScope = index;
                 plan.MarkCells(doc, group, index, formats?.Cells.GetValueOrDefault(scope.Stem) ?? [], pageDependent, warnings);
                 plan.RemoveConvertedPrintClocks(doc, group);
-                foreach (var field in group.Where(f => f.Condition == null))
+                foreach (var field in group.Where(f => f.Condition == null || f.EmbeddedValue))
                     plan.evaluatedFields.Add((scope.Stem, field.Name.TrimStart('@').ToUpperInvariant()));
                 changed.Add(scope.Stem, doc.ToString(SaveOptions.DisableFormatting));
             }
@@ -363,7 +365,8 @@ internal sealed class PrintVariables
                 foreach (var rule in site.Rules)
                 {
                     string owner = rule.TextElement is { } element ? FormattableString.Invariant($"{site.Name}[{element.Element.Index}]") : site.Name;
-                    candidates.Add(Calling(new(scope, owner + "." + rule.Property, rule.Source, rule.Check, site, rule), called));
+                    string name = rule.Property == PrintTextElements.PrintedValue ? rule.TextElement!.PrintedName! : owner + "." + rule.Property;
+                    candidates.Add(Calling(new(scope, name, rule.Source, rule.Check, site, rule), called));
                 }
             foreach (var sub in placed.OfType<SubreportObject>())
             {
@@ -399,7 +402,7 @@ internal sealed class PrintVariables
             if (callees.Length == 0) return caller;
             var closure = new List<Helper>();
             var visiting = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            string? error = caller.Condition is { Property: not "Suppress" } || caller.Tab != null ? $"a format formula or drilldown caption cannot call @{callees[0]} in print preview." :
+            string? error = caller.Condition is { Property: not ("Suppress" or PrintTextElements.PrintedValue) } || caller.Tab != null ? $"a format formula or drilldown caption cannot call @{callees[0]} in print preview." :
                 BeforeRecords(caller) ? $"a BeforeReadingRecords formula cannot call @{callees[0]} in print preview." : null;
             // Visit every callee, also after a failure. A caller that print preview cannot run still takes all the
             // variables it would change, so the formulas that share them leave print preview with it.
@@ -454,14 +457,14 @@ internal sealed class PrintVariables
     }
 
     private static bool UsesPrintClock(FormulaEngine.Check check, ReportFormula source, ReportLayout layout) =>
-        check.Identifiers.Contains("whileprintingrecords") && PrintScripts.UsesSavedClock(source, layout);
+        check.Identifiers.Contains("whileprintingrecords") && PrintScripts.UsesReportClock(source, layout);
 
     // The converter compiles all calculated columns, including those whose text the print
     // interpreter supplies. Its fallback for a saved clock reads today's date or emits an
     // invalid RDL expression. A WhilePrintingRecords value cannot be read by record selection.
     private void RemoveConvertedPrintClocks(XDocument doc, IEnumerable<Formula> formulas)
     {
-        var names = formulas.Where(f => f.Condition == null && f.Tab == null)
+        var names = formulas.Where(f => (f.Condition == null || f.EmbeddedValue) && f.Tab == null)
             .SelectMany(f => f.Helpers.Select(h => (h.Name, h.Source, h.Check, f.Scope.Layout)).Append((f.Name, f.Source, f.Check, f.Scope.Layout)))
             .Where(f => UsesPrintClock(f.Check, f.Source, f.Layout))
             .Select(f => FormulaTranspiler.ToRdlExpression(new FormulaField { FormulaText = "{@" + f.Name + "}" }))
@@ -486,7 +489,7 @@ internal sealed class PrintVariables
     private static bool Linked(Formula a, Formula b) => Variables(a).Intersect(Variables(b)).Any() ||
         a.Scope == b.Scope && (Uses(a, b) || Uses(b, a));
 
-    private static bool Uses(Formula user, Formula target) => target.Condition == null && target.Tab == null &&
+    private static bool Uses(Formula user, Formula target) => (target.Condition == null || target.EmbeddedValue) && target.Tab == null &&
         (user.Dependencies.Contains(target.Name, StringComparer.OrdinalIgnoreCase) ||
          string.Equals(user.Condition?.Field, "@" + target.Name, StringComparison.OrdinalIgnoreCase));
 
@@ -541,7 +544,9 @@ internal sealed class PrintVariables
         var repeatedCells = sites.Where(site => site.FormulaField != null)
             .ToDictionary(site => site.Name, site => site.FormulaField!, StringComparer.Ordinal);
         var repeatedNames = repeatedCells.Values.Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var calledNames = formulas.SelectMany(f => f.Helpers).Select(h => h.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var embedded = formulas.Where(f => f.EmbeddedValue).Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (string name in embedded) embeddedNames.Add((scope, name.ToUpperInvariant()));
+        var calledNames = formulas.SelectMany(f => f.Helpers).Select(h => h.Name).Concat(embedded).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var definition = formulas.First().Scope.Definition;
         var calledBands = definition.Sections.Select((band, index) => (band, index))
             .Where(s => s.band.Type is (SectionType.Details or SectionType.PageHeader or SectionType.GroupHeader or SectionType.GroupFooter) && s.band.Objects.OfType<FieldObject>()
@@ -640,7 +645,7 @@ internal sealed class PrintVariables
             var bindings = new Dictionary<string, Input>(StringComparer.OrdinalIgnoreCase);
             foreach (string parameter in earlyParameters)
                 bindings.Add(parameter, BindInput(sources[0].Scope, fields, ns, doc, parameter));
-            var ordered = sources.OrderBy(f => f.Tab != null).ThenBy(f => f.Condition != null).ToArray();
+            var ordered = sources.OrderBy(f => f.Tab != null).ThenBy(f => f.Condition != null && !f.EmbeddedValue).ToArray();
             var ids = new List<int>();
             foreach (var formula in ordered)
             {
@@ -676,7 +681,7 @@ internal sealed class PrintVariables
                 var afterNames = formula.Dependencies.ToHashSet(StringComparer.OrdinalIgnoreCase);
                 var earlier = names.Where(n => n.StartsWith('@') && afterNames.Contains(n[1..])).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
                 names = names.Except(earlier, StringComparer.OrdinalIgnoreCase);
-                if (current != null && ordered[0].Condition != null) names = names.Append(current);
+                if (current != null && ordered[0].Condition != null && formula.Condition?.TextElement?.PrintedName == null) names = names.Append(current);
                 foreach (string name in names.Distinct(StringComparer.OrdinalIgnoreCase))
                     if (!bindings.ContainsKey(name)) bindings.Add(name, BindInput(formula.Scope, fields, ns, doc, name));
                 if (pageDependent.Contains(formula) && PrintObjectFlow.Measures(cell))
@@ -691,7 +696,7 @@ internal sealed class PrintVariables
                 if (formula.Condition?.TextElement is { } element) textElements.Add(scripts.Count, element);
                 if (formula.Condition is { Property: "Hyperlink", Link: { } link }) hyperlinkScripts.Add(scripts.Count, link);
                 ids.Add(scripts.Count);
-                scripts.Add(new(formula.Name, formula.Source, scope, formula.Condition?.Property, current, earlier.Length == 0 ? null : earlier, before,
+                scripts.Add(new(formula.Name, formula.Source, scope, formula.EmbeddedValue ? null : formula.Condition?.Property, current, earlier.Length == 0 ? null : earlier, before,
                     NeedsPage: formula.Scope.Stem == "Report" && UsesPage(formula.Check), NeedsRecord: UsesRecord(formula.Check)));
             }
             var first = ordered[0];
@@ -722,7 +727,7 @@ internal sealed class PrintVariables
             int id = placements.Count;
             // A called formula runs once in each section and record of each linked instance. Without the instance,
             // a later instance's record finds the call of the first instance's record with the same number.
-            bool calledField = first.Condition == null && first.Tab == null && calledNames.Contains(first.Name);
+            bool calledField = ordered.Any(f => f.EmbeddedValue) || first.Condition == null && first.Tab == null && calledNames.Contains(first.Name);
             bool childInstance = first.Scope.Stem != "Report" && (duplicate != null || readingScopes.ContainsKey(scope) || orderedScope || early.Length > 0 ||
                 calls.Count > 0 || calledField || ordered.Any(f => f.Check.Variables.Any(v => v.Scope == 1)));
             bool repeatedValue = repeatedCells.TryGetValue((string?)cell.Attribute("Name") ?? "", out var repeatedField) &&
@@ -759,13 +764,17 @@ internal sealed class PrintVariables
                 // A header field that writes through a called formula moves with the readers (see PassedByHeader).
                 PassesHeader = ordered.All(Pure) || first.Scope.Definition.Sections.ElementAtOrDefault(band)?.Type == SectionType.ReportHeader
             });
-            cell.Add(new XElement(ns + "ToolTip", Tag(false)));
             // The empty pass prints once. A formula that requires a database field has no data to display.
-            bool emptySection = (needsRecord || sectionRow >= 0 || headerReaders.Contains(cell)) &&
+            // A blank-suppressed subreport has no copy of its embedded placements. Only
+            // a rewritten text object can show (and therefore evaluate) its empty-pass values.
+            var embeddedValue = ordered.FirstOrDefault(f => f.EmbeddedValue)?.Condition?.TextElement;
+            bool emptySection = embeddedValue != null || (needsRecord || sectionRow >= 0 || headerReaders.Contains(cell)) &&
                 inputs.All(input => input.Name.StartsWith('?') || input.EmptyRecord != null);
-            if ((BeforeRecords(first) || emptySection) && (string?)cell.Attribute("Name") is string cellName)
-                doc.Descendants(ns + "Textbox").FirstOrDefault(b => (string?)b.Attribute("Name") == cellName + "_NoRows")?
-                    .Add(new XElement(ns + "ToolTip", Tag(true)));
+            cell.Add(new XElement(ns + "ToolTip", Tag(false)));
+            if ((BeforeRecords(first) || emptySection) && (string?)cell.Attribute("Name") is string cellName &&
+                doc.Descendants(ns + "Textbox").FirstOrDefault(b => (string?)b.Attribute("Name") == cellName + "_NoRows") is { } emptyCell &&
+                (embeddedValue == null || embeddedValue.MarksEmptyCopy(emptyCell)))
+                emptyCell.Add(new XElement(ns + "ToolTip", Tag(true)));
 
             string Tag(bool empty)
             {
@@ -789,9 +798,9 @@ internal sealed class PrintVariables
                 foreach (var input in inputs)
                 {
                     if (input.Constant != null) continue;
-                    if (empty && input.EmptyRecord is { } missing)
+                    if (empty && (input.EmptyRecord != null || embeddedValue != null && !input.Name.StartsWith('?')))
                     {
-                        expression += $" & \"{missing}\"";
+                        expression += $" & \"{input.EmptyRecord ?? "-1:"}\"";
                         continue;
                     }
                     string expr = input.Expression;
@@ -956,7 +965,7 @@ internal sealed class PrintVariables
         return result;
     }
 
-    internal void Apply(Pages pages, DateOnly date, List<string> warnings, PrintObjectFlow flow, PrintLineLimits? metrics, bool measuring = false)
+    internal void Apply(Pages pages, PrintClock clock, List<string> warnings, PrintObjectFlow flow, PrintLineLimits? metrics, bool measuring = false)
     {
         var occurrences = new List<Occurrence>();
         var firstSections = new Dictionary<int, (int Row, int Band)>();
@@ -1054,7 +1063,7 @@ internal sealed class PrintVariables
                     var key = (script.Scope, printed.Instance, Name: script.Name.ToUpperInvariant());
                     var position = (script.Scope, printed.Instance, key.Name, site.Section, printed.Page, printed.Row);
                     var callPosition = (script.Scope, printed.Instance, key.Name, site.Band, printed.Page, printed.Row);
-                    bool placedCallee = script.Property == null && helperScripts.ContainsKey((script.Scope, key.Name));
+                    bool placedCallee = script.Property == null && (helperScripts.ContainsKey((script.Scope, key.Name)) || embeddedNames.Contains((script.Scope, key.Name)));
                     if (script.BeforeRecords) { result[i] = lastValues[key]; continue; }
                     if (site.RepeatedValue && script.Property == null && !redisplaying && repeatedValues.TryGetValue(position, out int repeated))
                     {
@@ -1074,7 +1083,11 @@ internal sealed class PrintVariables
                         RunHelpers(dependencies.Helpers, site.Band, printed, redisplaying);
                         earlier = Called(dependencies.Callees, script.Scope, printed, earlier);
                     }
-                    bool hasPlacedValue = i > 0 && scripts[site.Scripts[0]].Property == null && script.Current != null;
+                    // Several different named fields may share this textbox. Give each run's condition the
+                    // typed result of its own field, before applying its printable number or date format.
+                    if (script.Current != null && textElements.TryGetValue(id, out var element) && element.PrintedName is { } named)
+                        (earlier ??= [])[named] = calls[(script.Scope, printed.Instance, named.ToUpperInvariant(), site.Band, printed.Page, printed.Row)];
+                    bool hasPlacedValue = i > 0 && scripts[site.Scripts[0]].Property == null && !textElements.ContainsKey(site.Scripts[0]) && script.Current != null;
                     if (hasPlacedValue && script.Current!.StartsWith('@'))
                     {
                         (earlier ??= [])[script.Current[1..]] = result[0];
@@ -1152,7 +1165,7 @@ internal sealed class PrintVariables
                     events.Add(new(id, instance, values, EarlierValues: earlier));
                 }
             }
-            var results = FormulaEngine.EvaluatePrintEvents(scripts, layouts, events, date);
+            var results = FormulaEngine.EvaluatePrintEvents(scripts, layouts, events, clock);
             var changes = new List<Action>();
             // Compare the raw field value in print order, including records for which the condition was false.
             // A new page, group or linked subreport starts a fresh run of values.
@@ -1182,11 +1195,11 @@ internal sealed class PrintVariables
                         {
                             if (repeated) format.SuppressDuplicate(results[indices[i]], site.DuplicateRule!.DuplicateDefault);
                         }
-                        else if (textElements.TryGetValue(id, out var element)) format.SetElement(element, script.Property!, results[indices[i]]);
+                        else if (textElements.TryGetValue(id, out var element)) format.SetElement(element, script.Property, results[indices[i]]);
                         else if (script.Property != null) format.Set(script.Property, results[indices[i]], hyperlinkScripts.GetValueOrDefault(id));
                         else
                         {
-                            var value = Format(results[indices[i]], (PageText)cell);
+                            var value = Format(results[indices[i]], cell.SI._Format, cell.SI.Language);
                             if (!tabScripts.Contains(id)) format.Text = value;
                             if (!measuring && drilldowns?.UsesCaption(cell, script.Name) == true)
                                 changes.Add(() => drilldowns.CalculatedCaptions[cell] = value);
@@ -1378,16 +1391,16 @@ internal sealed class PrintVariables
         _ => throw new FormatException($"Unsupported print formula input type {type}.")
     };
 
-    private static string Format(JsonElement value, PageText cell)
+    internal static string Format(JsonElement value, string? format, string? language)
     {
-        var culture = string.IsNullOrWhiteSpace(cell.SI.Language) ? CultureInfo.CurrentCulture : CultureInfo.GetCultureInfo(cell.SI.Language);
+        var culture = string.IsNullOrWhiteSpace(language) ? CultureInfo.CurrentCulture : CultureInfo.GetCultureInfo(language);
         return value.ValueKind switch
         {
-            JsonValueKind.Number => value.GetDouble().ToString(cell.SI._Format, culture),
+            JsonValueKind.Number => value.GetDouble().ToString(format, culture),
             JsonValueKind.String => value.GetString()!,
-            JsonValueKind.Object when value.TryGetProperty("iso", out var iso) => string.IsNullOrEmpty(cell.SI._Format) ?
+            JsonValueKind.Object when value.TryGetProperty("iso", out var iso) => string.IsNullOrEmpty(format) ?
                 value.GetProperty("display").GetString()! : DateTime.ParseExact(iso.GetString()!, "yyyy-MM-ddTHH:mm:ss",
-                    CultureInfo.InvariantCulture).ToString(cell.SI._Format, culture),
+                    CultureInfo.InvariantCulture).ToString(format, culture),
             JsonValueKind.True => bool.TrueString,
             JsonValueKind.False => bool.FalseString,
             JsonValueKind.Null => "",
