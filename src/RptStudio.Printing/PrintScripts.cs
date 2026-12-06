@@ -12,12 +12,13 @@ internal static partial class PrintScripts
 {
     // The RDL converter evaluates these names at print time. A saved clock belongs to the
     // current report, including when the condition reaches it through a named formula.
-    internal static bool UsesSavedClock(ReportFormula source, ReportLayout layout)
+    internal static bool UsesSavedClock(ReportFormula source, ReportLayout layout, bool independentOnly = false)
     {
         static bool MentionsClock(ReportFormula formula) =>
             formula.Text.Contains("Modification", StringComparison.OrdinalIgnoreCase);
-        return (MentionsClock(source) || layout.Formulas.Values.Any(MentionsClock) || layout.Functions.Values.Any(MentionsClock)) &&
-            PrintGroupSelection.Dependencies(source, layout.Formulas, layout.Functions).Any(UsesSavedClock);
+        if (!MentionsClock(source) && !layout.Formulas.Values.Any(MentionsClock) && !layout.Functions.Values.Any(MentionsClock)) return false;
+        var checks = PrintGroupSelection.Dependencies(source, layout.Formulas, layout.Functions).ToArray();
+        return checks.Any(UsesSavedClock) && (!independentOnly || checks.All(check => RecordIndependent(check, layout)));
     }
 
     private static bool UsesSavedClock(FormulaEngine.Check check)
@@ -25,6 +26,11 @@ internal static partial class PrintScripts
         static bool IsClock(string name) => name is "modificationdate" or "modificationtime";
         return check.Identifiers.Any(IsClock) || check.Calls.Any(IsClock);
     }
+
+    private static bool RecordIndependent(FormulaEngine.Check check, ReportLayout layout) =>
+        check.Error == null && check.Variables.Count == 0 && !PrintVariables.UsesRecord(check) && !PrintVariables.UsesPage(check) &&
+        !check.Identifiers.Any(t => t is "currentfieldvalue" or "whilereadingrecords" or "whileprintingrecords") &&
+        check.References.All(r => r.Name.StartsWith('@') && layout.Formulas.ContainsKey(r.Name[1..]) && !r.After && r.Summary == null);
 
     // Use the row-preview interpreter when Crystal types or record-level scripts affect the result.
     // The print engine supplies values that depend on a page, summary or linked subreport.
@@ -194,10 +200,7 @@ internal static partial class PrintScripts
                 if (!selection && !hasClock) return false;
                 var checks = PrintGroupSelection.Dependencies(formula, layout.Formulas, layout.Functions).ToArray();
                 return (checks.Any(UsesSavedClock) || selection && checks.Any(PrintVariables.UsesSelectionText)) &&
-                    checks.All(check => check.Error == null && check.Variables.Count == 0 &&
-                        !PrintVariables.UsesRecord(check) && !PrintVariables.UsesPage(check) &&
-                        !check.Identifiers.Any(t => t is "currentfieldvalue" or "whilereadingrecords" or "whileprintingrecords") &&
-                        check.References.All(r => r.Name.StartsWith('@') && layout.Formulas.ContainsKey(r.Name[1..]) && !r.After && r.Summary == null));
+                    checks.All(check => RecordIndependent(check, layout));
             }).ToArray();
         }
         if (fields.Length == 0) return;

@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using Majorsilence.Crystal.Parser.Chunks;
 using RptStudio.Core;
 using RptStudio.Printing;
+using UglyToad.PdfPig;
 using Xunit;
 
 namespace RptStudio.Tests;
@@ -106,6 +107,84 @@ public sealed class ModificationFormulaTests
         Assert.DoesNotContain("Alder Cycles", first);
         Assert.Contains("Pine Leaf", first);
         Assert.Contains("Alder Cycles", await Print(WithClock(bytes, "", day, 0)));
+    }
+
+    [Theory]
+    [InlineData("Crystal", false)]
+    [InlineData("Crystal", true)]
+    [InlineData("Basic", false)]
+    [InlineData("Basic", true)]
+    public async Task HeaderSuppressionUsesItsSavedClockEvenWithoutSelectedRecords(string syntax, bool named)
+    {
+        int day = new DateOnly(2002, 3, 4).DayNumber + 1_721_425;
+        var doc = ReportDocument.Open(WithClock(Fixture("BasicSyntax"), "", day, 11_045));
+        doc = ReportDocument.Open(doc.InsertControl(new("", 0, "Text", "HeaderMarker", new(0, 0, 3000, 240), "Saved clock header")));
+        string assign = syntax == "Basic" ? "Formula = " : "";
+        doc = ReportDocument.Open(doc.SetScript(new("", "StoredDate", syntax, "Date", assign + "ModificationDate")));
+        string clock = named ? "{@StoredDate}" : "ModificationDate";
+        var selection = doc.Layout.Scripts.Single(s => s.Kind == "Record selection");
+        doc = ReportDocument.Open(doc.SetScript(new("", selection.Name, "Crystal", "Boolean", """{customer.name} = "Included" """)
+            { Kind = selection.Kind, Ordinal = selection.Ordinal }));
+        foreach (bool hidden in new[] { true, false })
+        {
+            string formula = assign + $"Year({clock}) {(hidden ? "=" : "<>")} 2002";
+            var report = doc.SetObjectFormat(new(new("", Section: 0), [new("SectionSuppress", Formula: formula, Syntax: syntax)]));
+            foreach (var data in new[] { "{}", """{"rows":[]}""", """{"rows":[{"customer.name":"Excluded"}]}""", """{"rows":[{"customer.name":"Included"}]}""" })
+                Assert.Equal(!hidden, (await PrintHeading(report, data)).Contains("Saved clock header"));
+        }
+    }
+
+    [Theory]
+    [InlineData("Crystal", false)]
+    [InlineData("Basic", true)]
+    public async Task LinkedChildHeaderFollowsTheChildClockWhenTheParentLinkMatchesNoRows(string syntax, bool named)
+    {
+        int day = new DateOnly(2002, 3, 4).DayNumber + 1_721_425;
+        int childDay = new DateOnly(2013, 4, 5).DayNumber + 1_721_425;
+        var bytes = WithClock(WithClock(Fixture("SharedInvoices"), "", day, 11_045), "Subdocument 1", childDay, 22_089);
+        var doc = ReportDocument.Open(bytes);
+        doc = ReportDocument.Open(doc.InsertControl(new("/1", 0, "Text", "ChildMarker", new(0, 0, 3400, 230), "Child clock header")));
+        doc = ReportDocument.Open(doc.InsertControl(new("/1", 3, "Text", "FooterMarker", new(0, 0, 3400, 230), "Child clock footer")));
+        string assign = syntax == "Basic" ? "Formula = " : "";
+        doc = ReportDocument.Open(doc.SetScript(new("/1", "StoredDate", syntax, "Date", assign + "ModificationDate")));
+        string clock = named ? "{@StoredDate}" : "ModificationDate";
+        const string data = """
+            {"reportDate":"2050-09-08","rows":[{"customer.customer_id":1,"customer.name":"Example","customer.account_code":"EX"}],
+             "subreports":{"/1":[{"invoice.invoice_id":85,"invoice.customer_id":99,"invoice.amount_gross":100}]}}
+            """;
+        foreach (bool hidden in new[] { true, false })
+        {
+            string formula = assign + $"Year({clock}) {(hidden ? "=" : "<>")} 2013";
+            bytes = doc.SetObjectFormat(new(new("/1", Section: 0), [new("SectionSuppress", Formula: formula, Syntax: syntax)]));
+            var text = await PrintHeading(bytes, data);
+            Assert.Contains("Child clock footer", text);
+            Assert.Equal(!hidden, text.Contains("Child clock header"));
+        }
+    }
+
+    [Theory]
+    [InlineData("Crystal")]
+    [InlineData("Basic")]
+    public async Task HeaderColorAndPageBreakUseTheSavedClockOnAnEmptyReport(string syntax)
+    {
+        var doc = ReportDocument.Open(Fixture("BasicSyntax"));
+        doc = ReportDocument.Open(doc.InsertControl(new("", 0, "Text", "HeaderMarker", new(0, 0, 3000, 240), "Saved clock header")));
+        string condition = "Year(ModificationDate) = 2002";
+        string color = syntax == "Basic" ? $"Formula = IIf({condition}, crRed, crBlue)" : $"If {condition} Then crRed Else crBlue";
+        byte[] report = doc.SetObjectFormat(new(new("", Section: 0),
+            [new("SectionBackColor", Formula: color, Syntax: syntax),
+             new("NewPageAfter", Formula: (syntax == "Basic" ? "Formula = " : "") + condition, Syntax: syntax)]));
+        using var data = JsonDocument.Parse("""{"rows":[],"reportDate":"2050-09-08"}""");
+        foreach (int year in new[] { 2002, 2013 })
+        {
+            var bytes = WithClock(report, "", new DateOnly(year, 3, 4).DayNumber + 1_721_425, 11_045);
+            var result = await PrintedReport.RenderAsync(bytes, data.RootElement);
+            Assert.Empty(result.Warnings);
+            using var pdf = PdfDocument.Open(result.Pdf);
+            Assert.Equal(year == 2002 ? 2 : 1, pdf.NumberOfPages);
+            Assert.Contains(pdf.GetPage(1).Paths, path => path.IsFilled && path.FillColor?.ToRGBValues() is { } rgb &&
+                rgb.g < 0.01 && (year == 2002 ? rgb.r > 0.99 && rgb.b < 0.01 : rgb.r < 0.01 && rgb.b > 0.99));
+        }
     }
 
     [Theory]
