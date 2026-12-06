@@ -47,6 +47,20 @@ public sealed class MultiValueParameterTests
     }
 
     [Fact]
+    public async Task AReportWithNoRowsStillNeedsAnAnswerForAReferencedOptionalCustomer()
+    {
+        var bytes = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "CustomerStatement.rpt"));
+        var input = JsonNode.Parse("""{"rows":[],"parameters":{"StatementDate":"2025-10-31","ReportingCurrency":12.34}}""")!.AsObject();
+        async Task<PrintedReport> Print() => await PrintedReport.RenderAsync(bytes, JsonSerializer.SerializeToElement(input));
+        Assert.Equal("Missing parameter values. Supply 'Customer'. Use null for No Value.",
+            (await Assert.ThrowsAsync<ArgumentException>(Print)).Message);
+        input["parameters"]!["Customer"] = null;
+        Assert.NotEmpty((await Print()).Pdf);
+        input["parameters"]!["Customer"] = 417;
+        Assert.NotEmpty((await Print()).Pdf);
+    }
+
+    [Fact]
     public async Task DirectlyPlacedParametersShowTheFirstSelectionWhileFormulasUseAllEntries()
     {
         byte[] bytes = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "PlacedPrompts.rpt"));
