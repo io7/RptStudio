@@ -19,12 +19,14 @@ internal static class PrintRecordFormulas
         report.Sections.SelectMany(s => s.Objects).Any(o => o is CrossTabObject grid && Fields(grid).Any()
             || o is SubreportObject { Report: { } child } && HasFormulas(child));
 
-    internal static void Apply(ReportDefinition report, ReportLayout layout, RuntimeOverrides data,
+    internal static Dictionary<FieldObject, string> Apply(ReportDefinition report, ReportLayout layout, RuntimeOverrides data,
         IReadOnlyDictionary<DataRow, JsonElement> originals, DateOnly reportDate, Dictionary<ReportDefinition, HashSet<string>>? scripts = null)
     {
         long remaining = PrintData.AvailableCells(data);
+        var errors = new Dictionary<FieldObject, string>();
         foreach (var (definition, scope) in PrintData.Scopes(report, layout, data))
-            Bind(definition, scope.Layout, scope.Tables, originals, reportDate, Reserve, scripts?.GetValueOrDefault(definition) ?? [], data.Parameters);
+            Bind(definition, scope.Layout, scope.Tables, originals, reportDate, Reserve, scripts?.GetValueOrDefault(definition) ?? [], data.Parameters, errors);
+        return errors;
 
         void Reserve(long cells)
         {
@@ -35,7 +37,7 @@ internal static class PrintRecordFormulas
 
     private static void Bind(ReportDefinition report, ReportLayout layout, HashSet<DataTable> tables,
         IReadOnlyDictionary<DataRow, JsonElement> originals, DateOnly reportDate, Action<long> reserve, HashSet<string> scripts,
-        IReadOnlyDictionary<string, object?> parameters)
+        IReadOnlyDictionary<string, object?> parameters, Dictionary<FieldObject, string> errors)
     {
         var helpers = report.Fields.OfType<FormulaField>().Where(f => scripts.Contains(f.Name) && !layout.Formulas.ContainsKey(f.Name)).ToArray();
         var selectionField = helpers.Select(f => "@" + f.Name)
@@ -73,6 +75,8 @@ internal static class PrintRecordFormulas
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var columns = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var fallbackFlags = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var placed = report.Sections.SelectMany(s => s.Objects).OfType<FieldObject>().ToLookup(o => o.FieldName, StringComparer.OrdinalIgnoreCase);
+        var errorColumns = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         long rowCount = tables.Sum(t => (long)t.Rows.Count);
         int next = 0;
         foreach (string field in fields)
@@ -80,26 +84,42 @@ internal static class PrintRecordFormulas
             var formula = report.Fields.OfType<FormulaField>().FirstOrDefault(f => f.Name.TrimStart('@').Equals(field[1..], StringComparison.OrdinalIgnoreCase));
             columns.Add(field, AddColumn(formula?.ResultType ?? "String", DBNull.Value));
         }
-        var selectionInputs = SelectionInputs(layout, selectionField);
+        // A crosstab key shares the design grid's strict inputs and column lookup. Its
+        // internal sort formula can read the same field, so project the two input sets separately.
+        var recordFields = fields.Where(f => !gridKeys.Contains(f)).ToArray();
+        var databaseInputs = DatabaseInputs(layout, recordFields);
         foreach (var (table, names) in sourceColumns)
         {
             // Pair results with the row that supplied the inputs, including sparse overrides.
-            JsonElement Inputs(DataRow row)
+            JsonElement Inputs(DataRow row, (string Field, string? Alias)[] inputs)
             {
                 var supplied = originals.TryGetValue(row, out var sparse) ? sparse.EnumerateObject().Select(f => f.Name) : names;
                 var values = supplied.ToDictionary(name => name, name => row.IsNull(name) ? null : row[name], StringComparer.OrdinalIgnoreCase);
                 // A missing declared database field is SQL NULL. An omitted @formula override must
                 // still be evaluated, and qualified and unique short column names denote the same input.
-                foreach (var (field, alias) in selectionInputs)
+                foreach (var (field, alias) in inputs)
                     if (!values.ContainsKey(field)) values.Add(field, alias == null ? null : values.GetValueOrDefault(alias));
                 foreach (var parameter in parameters) values.TryAdd("?" + parameter.Key.TrimStart('?'), parameter.Value);
                 return JsonSerializer.SerializeToElement(values);
             }
-            void OnFieldError(int index, string field, string message)
+            void OnFieldError(int index, string field, FormulaEngine.Answer answer)
             {
                 if (field == selectionField)
-                    throw new ArgumentException($"Record selection on row {index + 1}: {message}");
-                if (gridKeys.Contains(field)) throw new ArgumentException($"{field}: {message}");
+                    throw new ArgumentException($"Record selection on row {index + 1}: {answer.Error}");
+                if (gridKeys.Contains(field)) throw new ArgumentException($"{field}: {answer.Error}");
+                if (answer.NativeError)
+                {
+                    // The same formula may appear in Details or just a header. Carry the
+                    // diagnostic with the record until its actual placement has been paginated.
+                    if (!placed.Contains(field)) return;
+                    if (!errorColumns.TryGetValue(field, out var column))
+                    {
+                        errorColumns.Add(field, column = AddColumn("String", DBNull.Value));
+                        foreach (var site in placed[field]) errors.Add(site, column);
+                    }
+                    table.Rows[index][column] = $"{field} on row {index + 1}: {answer.Error}";
+                    return;
+                }
                 if (!fallbackFlags.TryGetValue(field, out var flag))
                 {
                     flag = AddColumn("Boolean", false);
@@ -107,18 +127,24 @@ internal static class PrintRecordFormulas
                 }
                 table.Rows[index][flag] = true;
             }
-            var rows = table.Rows.Cast<DataRow>();
-            var values = RecordFormulas.Project(rows.Select(Inputs), layout, fields, reportDate, OnFieldError);
-            foreach (var (row, record) in rows.Zip(values))
-                foreach (var (field, column) in columns)
-                {
-                    var value = record.GetProperty(field);
-                    if (value.ValueKind != JsonValueKind.Null) row[column] = value.ValueKind switch {
-                        JsonValueKind.Number when value.TryGetDecimal(out var number) => number,
-                        JsonValueKind.True or JsonValueKind.False => value.GetBoolean(),
-                        JsonValueKind.String => value.GetString()!,
-                        _ => throw new ArgumentException($"Report formula '{field}' must return a scalar value.") };
-                }
+            void Project(IReadOnlyList<string> requested, (string Field, string? Alias)[] inputs)
+            {
+                if (requested.Count == 0) return;
+                var rows = table.Rows.Cast<DataRow>();
+                var values = RecordFormulas.Project(rows.Select(row => Inputs(row, inputs)), layout, requested, reportDate, OnFieldError);
+                foreach (var (row, record) in rows.Zip(values))
+                    foreach (string field in requested)
+                    {
+                        var value = record.GetProperty(field);
+                        if (value.ValueKind != JsonValueKind.Null) row[columns[field]] = value.ValueKind switch {
+                            JsonValueKind.Number when value.TryGetDecimal(out var number) => number,
+                            JsonValueKind.True or JsonValueKind.False => value.GetBoolean(),
+                            JsonValueKind.String => value.GetString()!,
+                            _ => throw new ArgumentException($"Report formula '{field}' must return a scalar value.") };
+                    }
+            }
+            Project(gridKeys.ToArray(), []);
+            Project(recordFields, databaseInputs);
         }
 
         foreach (var formula in computed)
@@ -127,8 +153,22 @@ internal static class PrintRecordFormulas
             string value = "{" + columns[field] + "}";
             // A group is read after record selection, including a child's per-placement links.
             // On an unevaluable row let the renderer read the original expression at that point.
-            formula.FormulaText = fallbackFlags.TryGetValue(field, out var flag)
-                ? $"If Not {{{flag}}} Then {value} Else\n{formula.FormulaText}" : value;
+            if (fallbackFlags.TryGetValue(field, out var flag))
+            {
+                string fallback = formula.FormulaText;
+                if (formula.Syntax == FormulaSyntax.Basic)
+                {
+                    // The renderer can still interpret Basic functions the row interpreter
+                    // does not implement. Keep the original statements in their own formula.
+                    string name = "RptStudioOriginal" + formula.Name;
+                    while (!used.Add(name)) name += "_";
+                    report.Fields.Add(new FormulaField { Name = name, FormulaText = fallback, Syntax = formula.Syntax,
+                        ResultType = formula.ResultType, DateOnly = formula.DateOnly, DefaultValuesForNulls = formula.DefaultValuesForNulls });
+                    fallback = "{@" + name + "}";
+                }
+                value = $"If Not {{{flag}}} Then {value} Else\n{fallback}";
+            }
+            formula.FormulaText = value;
             formula.Syntax = FormulaSyntax.Crystal;
             if (field == selectionField)
                 report.RecordSelectionFormula = $"{{{columns[field]}}} = True";
@@ -158,12 +198,12 @@ internal static class PrintRecordFormulas
         }
     }
 
-    private static (string Field, string? Alias)[] SelectionInputs(ReportLayout layout, string? selection)
+    private static (string Field, string? Alias)[] DatabaseInputs(ReportLayout layout, IReadOnlyList<string> roots)
     {
-        if (selection == null || layout.Inputs?.Nulls?.Fields is not { } schema) return [];
+        if (layout.Inputs?.Nulls?.Fields is not { } schema) return [];
         var checkedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var fields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var pending = new List<string> { selection[1..] };
+        var pending = roots.Select(field => field[1..]).ToList();
         while (pending.Count > 0)
         {
             var formulas = pending.Where(checkedNames.Add).Where(layout.Formulas.ContainsKey).Select(n => layout.Formulas[n]).ToArray();

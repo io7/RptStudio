@@ -121,12 +121,12 @@ impl From<SpannedEvalError> for EvalError {
 /// consumer maps its model enum onto this at the evaluation site.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NullTreatment {
-    /// "Exceptions for nulls", the engine default. When the formula evaluates a null **database
-    /// field** ([`EvalContext::is_database_field`]), the formula ends at once without a value: the
+    /// "Exceptions for nulls", the engine default. When the formula reads a null report field or
+    /// named formula ([`EvalContext::null_ends_formula`]), the formula ends at once without a value: the
     /// result is [`Value::Null`], and no later operand, branch or assignment runs. The operand of
     /// `IsNull({field})` or of record navigation (`Previous({field})`, …) reads the null instead. A
     /// field that is never evaluated (an untaken branch, the right operand of a decided `And`/`Or`)
-    /// has no effect. Other nulls (an unset parameter, a formula result, a context-free value)
+    /// has no effect. Other nulls (an unset parameter or a context-free value)
     /// propagate: comparisons are false, arithmetic is null.
     #[default]
     Exception,
@@ -153,12 +153,11 @@ pub trait EvalContext {
         None
     }
 
-    /// Whether `{...}` names a real database field of the report (a table column or an SQL
-    /// expression of the current record), as opposed to a context-free value. Under
-    /// [`NullTreatment::Exception`] a null database field ends the formula without a value; a null
-    /// context-free value propagates. Only consulted for a null value. The default `false` suits a
+    /// Whether reading a null reference ends the current formula under [`NullTreatment::Exception`].
+    /// This applies to a report's table columns, SQL expressions and named formula fields.
+    /// Context-free values can propagate a null. The default `false` suits a
     /// context that knows no report, such as [`MapContext`], whose values keep the propagating rules.
-    fn is_database_field(&self, kind: RefKind, name: &str) -> bool {
+    fn null_ends_formula(&self, kind: RefKind, name: &str) -> bool {
         let _ = (kind, name);
         false
     }
@@ -228,7 +227,7 @@ impl EvalContext for EmptyContext {
 ///
 /// Its values are context-free: it marks no reference as a database field, so a null value
 /// propagates under [`NullTreatment::Exception`] instead of ending the formula. A host that
-/// evaluates a report's records implements [`EvalContext::is_database_field`] itself.
+/// evaluates a report's records implements [`EvalContext::null_ends_formula`] itself.
 #[derive(Debug, Clone, Default)]
 pub struct MapContext {
     /// Field/reference values, keyed by `(RefKind, lowercase name)`.

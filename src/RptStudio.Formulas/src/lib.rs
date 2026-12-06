@@ -4,7 +4,7 @@ mod functions;
 mod ranges;
 mod record_layout;
 
-use rpt_formula::eval::{Date, EvalContext, NullTreatment, Time, eval_with};
+use rpt_formula::eval::{Date, EvalContext, EvalError, NullTreatment, Time, eval_with};
 use rpt_formula::refs::{is_aggregation_function, references_with_syntax};
 use rpt_formula::{
     Node, NodeKind, RefKind, ResultKind, Severity, Syntax, TokenKind, ValidationContext, Value,
@@ -167,8 +167,40 @@ struct Row<'a> {
     prefer_inputs: bool,
     range_argument: RefCell<Option<Value>>,
     visiting: RefCell<HashSet<String>>,
-    error: RefCell<Option<String>>,
+    error: RefCell<Option<RowError>>,
     current: Option<&'a str>,
+}
+
+// Retain a native formula failure across named references. An unsupported operation
+// or a missing print context still allows the print engine to evaluate the expression.
+struct RowError {
+    message: String,
+    native: bool,
+}
+
+impl From<String> for RowError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            native: false,
+        }
+    }
+}
+
+impl From<&str> for RowError {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
+impl RowError {
+    fn answer(self) -> Json {
+        if self.native {
+            json!({"error": self.message, "nativeError": true})
+        } else {
+            json!({"error": self.message})
+        }
+    }
 }
 
 impl Row<'_> {
@@ -208,7 +240,7 @@ impl Row<'_> {
         };
         if store.is_none() {
             self.error.borrow_mut().get_or_insert_with(|| {
-                format!("{scope:?} variable '{name}' needs the report's evaluation order.")
+                format!("{scope:?} variable '{name}' needs the report's evaluation order.").into()
             });
         }
         store
@@ -236,10 +268,13 @@ impl EvalContext for Row<'_> {
     }
 
     fn null_default(&self, kind: RefKind, name: &str) -> Option<Value> {
-        if !matches!(kind, RefKind::Field | RefKind::SqlExpr) {
-            return None;
-        }
-        match self.nulls?.fields.get(&name.to_lowercase())? {
+        let key = name.to_lowercase();
+        let result_kind = match kind {
+            RefKind::Formula => self.definitions.get(&key)?.result_kind,
+            RefKind::Field | RefKind::SqlExpr => *self.nulls?.fields.get(&key)?,
+            _ => return None,
+        };
+        match result_kind {
             1 => Some(Value::Number(0.0)),
             2 => Some(Value::Currency(0.0)),
             3 => Some(Value::Bool(false)),
@@ -254,11 +289,11 @@ impl EvalContext for Row<'_> {
         }
     }
 
-    // {table.field} and {%SQL expression} read the current record, typed or not. The compiler
-    // supplies Previous, Next, GroupName and range queries as fields whose names start with
-    // \u{1}. Those values are not database fields, so a null there does not end the formula.
-    fn is_database_field(&self, kind: RefKind, name: &str) -> bool {
-        matches!(kind, RefKind::Field | RefKind::SqlExpr) && !name.starts_with('\u{1}')
+    // SP40 stops the caller when a referenced report formula returns null. Synthetic
+    // fields for Previous, Next, GroupName and range queries have their own null handling.
+    fn null_ends_formula(&self, kind: RefKind, name: &str) -> bool {
+        kind == RefKind::Formula
+            || matches!(kind, RefKind::Field | RefKind::SqlExpr) && !name.starts_with('\u{1}')
     }
 
     fn resolve(&self, kind: RefKind, name: &str) -> Option<Value> {
@@ -267,7 +302,7 @@ impl EvalContext for Row<'_> {
             return match ranges::query(query, argument) {
                 Ok(value) => Some(value),
                 Err(message) => {
-                    self.error.borrow_mut().get_or_insert(message);
+                    self.error.borrow_mut().get_or_insert(message.into());
                     None
                 }
             };
@@ -303,7 +338,7 @@ impl EvalContext for Row<'_> {
             let mut visiting = self.visiting.borrow_mut();
             if visiting.len() >= 48 || !visiting.insert(key.clone()) {
                 *self.error.borrow_mut() =
-                    Some(format!("Circular or excessively nested formula: {name}"));
+                    Some(format!("Circular or excessively nested formula: {name}").into());
                 return None;
             }
             drop(visiting);
@@ -474,7 +509,7 @@ fn order_directives(ast: &mut Node, print_order: bool) -> Result<(), String> {
     Ok(())
 }
 
-fn evaluate(formula: &Formula, row: &Row) -> Result<Value, String> {
+fn evaluate(formula: &Formula, row: &Row) -> Result<Value, RowError> {
     let current = formula.parsed.borrow().as_ref().is_some_and(|saved| {
         saved
             .references
@@ -516,7 +551,10 @@ fn evaluate(formula: &Formula, row: &Row) -> Result<Value, String> {
     } else {
         NullTreatment::Exception
     };
-    let result = eval_with(ast, row, nulls).map_err(|e| e.to_string())?;
+    let result = eval_with(ast, row, nulls).map_err(|error| RowError {
+        native: matches!(error, EvalError::Formula(_)),
+        message: error.to_string(),
+    })?;
     Ok(match (formula.result_kind, result) {
         (2, Value::Number(n)) => Value::Currency(n),
         (_, value) => value,
@@ -1081,11 +1119,13 @@ fn preview(input: &[u8]) -> Result<Json, String> {
                 }
                 Err(error)
                     if script.property.is_some()
-                        && error.eq_ignore_ascii_case("unsupported: defaultattribute") =>
+                        && error
+                            .message
+                            .eq_ignore_ascii_case("unsupported: defaultattribute") =>
                 {
                     Ok(json!({"default": true}))
                 }
-                Err(error) => Err(error),
+                Err(error) => Err(error.message),
             };
             results.push(result.map_err(|e| format!("@{}: {e}", script.name))?);
         }
@@ -1150,11 +1190,15 @@ fn evaluate_rules<'a>(row: &mut Row<'a>, rules: &'a [Rule]) -> Json {
         row.current = rule.current.as_deref();
         let evaluated = evaluate(&rule.formula, row);
         let answer = match (evaluated, row.error.take()) {
-            (_, Some(error)) => json!({"error": error}),
-            (Err(error), None) if error.eq_ignore_ascii_case("unsupported: defaultattribute") => {
+            (_, Some(error)) => error.answer(),
+            (Err(error), None)
+                if error
+                    .message
+                    .eq_ignore_ascii_case("unsupported: defaultattribute") =>
+            {
                 json!({"value": null, "default": true})
             }
-            (Err(error), None) => json!({"error": error}),
+            (Err(error), None) => error.answer(),
             (Ok(v), None) => json!({"value": result(v)}),
         };
         results.insert(&rule.id, answer);
@@ -1347,8 +1391,27 @@ mod array_tests {
             ),
         ];
         for (name, text, expected) in cases {
-            assert_eq!(record(text), json!({"error": expected}), "{name}");
+            assert_eq!(record(text)["error"], expected, "{name}");
         }
+    }
+
+    #[test]
+    fn nested_record_formulas_retain_the_native_runtime_diagnostic() {
+        let request = json!({
+            "rows": [{"items.word": "East"}],
+            "definitions": {"Initial": {"text": "{items.word}[Len({items.word}) - 4]"}},
+            "rules": [{"id": "bound", "formula": {"text": "{@Initial}"}},
+                      {"id": "missing", "formula": {"text": "{items.missing}"}}],
+            "reportDate": "2026-01-01", "preferInputs": true
+        });
+        let response = preview(request.to_string().as_bytes()).unwrap();
+        let row = &response["results"][0];
+        assert_eq!(
+            row["bound"],
+            json!({"error": "A subscript must be between 1 and the length of the string.", "nativeError": true})
+        );
+        assert!(row["missing"]["error"].is_string());
+        assert!(row["missing"].get("nativeError").is_none());
     }
 
     #[test]
@@ -1474,10 +1537,14 @@ mod null_tests {
 
     // One rule on each record, as the record preview runs a selection or a plotted formula.
     fn each(formula: Json, nulls: &Json) -> Vec<Json> {
+        each_with_definitions(formula, nulls, json!({}))
+    }
+
+    fn each_with_definitions(formula: Json, nulls: &Json, definitions: Json) -> Vec<Json> {
         let request = json!({
             "rows": records(),
             "nulls": nulls,
-            "definitions": {},
+            "definitions": definitions,
             "rules": [{"id": "case", "formula": formula}],
             "reportDate": "2026-01-01",
             "preferInputs": false,
@@ -1576,6 +1643,39 @@ mod null_tests {
         for (i, answer) in answers.iter().enumerate() {
             assert_eq!(answer["value"].is_string(), i != 2, "record {i}");
         }
+    }
+
+    #[test]
+    fn a_null_named_formula_stops_its_caller_unless_the_caller_tests_for_null() {
+        let definitions = json!({
+            "first": {"text": "{customer.name}[1]", "resultKind": 7},
+            "alias": {"text": "{@first}", "resultKind": 7},
+            "tierlen": {"text": "Len({customer.tier})", "resultKind": 1}
+        });
+        let checked = |text: &str, basic: bool| {
+            each_with_definitions(
+                json!({"text": text, "basic": basic}),
+                &typed(),
+                definitions.clone(),
+            )
+        };
+        assert_eq!(checked(r#"Not ({@alias} = "E")"#, false), flags("FF-T"));
+        assert_eq!(checked(r#"Formula = {@first} = "E""#, true), flags("TT-F"));
+        assert_eq!(checked("IsNull({@first})", false), flags("FFTF"));
+        assert_eq!(
+            checked(r#""ABCDE"[{@tierlen} to 5] = "ABCDE""#, false),
+            flags("-FFF")
+        );
+        let defaults = |text: &str| {
+            each_with_definitions(
+                json!({"text": text, "defaultValuesForNulls": true}),
+                &typed(),
+                definitions.clone(),
+            )
+        };
+        assert_eq!(defaults(r#"{@first} = """#), flags("FFTF"));
+        assert_eq!(defaults("IsNull({@first})"), flags("FFTF"));
+        assert_eq!(defaults("{@tierlen} + 1")[0], json!({"value": 1.0}));
     }
 
     #[test]

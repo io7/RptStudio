@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Fields;
@@ -124,6 +125,145 @@ public sealed class SubscriptPrintRoutingTests
         }
         var slot = doc.Layout.Scripts.Single(s => s.Kind == "Record selection");
         return doc.SetScript(new("", slot.Name, "Crystal", "Boolean", source) { Ordinal = slot.Ordinal, Kind = slot.Kind });
+    }
+
+    [Theory]
+    [InlineData("Basic", "Formula = \"Token\" & {customer.name}(-1)")]
+    [InlineData("Crystal", "\"Token\" & {customer.name}[-1]")]
+    public async Task PlacedSubscriptTreatsAnOmittedDeclaredFieldAsDatabaseNull(string dialect, string source)
+    {
+        var report = ChangePlacedFormula(Fixture("BasicSyntax.rpt"), "", "BasicHello", dialect, source);
+        using var rows = JsonDocument.Parse("""
+            [{"tier":"A"},{"customer.name":null,"tier":"A"},{"name":"Example","tier":"A"}]
+            """);
+        var result = await PrintedReport.RenderAsync(report, rows.RootElement);
+        Assert.Empty(result.Warnings);
+        Assert.Equal(["Tokene"], Regex.Matches(PrintedReport.ReadPage(result.Pdf, 1).Text, @"Token\w*").Select(m => m.Value));
+    }
+
+    [Theory]
+    [InlineData("Basic", "Formula = \"Token\" & {customer.name}(Len({customer.name}) - 4)")]
+    [InlineData("Crystal", "\"Token\" & {customer.name}[Len({customer.name}) - 4]")]
+    public async Task PlacedSubscriptReportsItsFailingOriginalRecordOnlyWhenSelected(string dialect, string source)
+    {
+        var report = ChangePlacedFormula(Fixture("BasicSyntax.rpt"), "", "BasicHello", dialect, source);
+        using var rows = JsonDocument.Parse("""[{"name":"Example","tier":"A"},{"name":"East","tier":"A"}]""");
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintedReport.RenderAsync(report, rows.RootElement));
+        Assert.Equal("@BasicHello on row 2: A subscript must be between 1 and the length of the string.", error.Message);
+
+        var doc = ReportDocument.Open(report);
+        var selection = doc.Layout.Scripts.Single(s => s.Kind == "Record selection");
+        report = doc.SetScript(new("", selection.Name, "Crystal", "Boolean", """{customer.name} <> "East" """)
+            { Ordinal = selection.Ordinal, Kind = selection.Kind });
+        var result = await PrintedReport.RenderAsync(report, rows.RootElement);
+        Assert.Empty(result.Warnings);
+        Assert.Equal(["Tokena"], Regex.Matches(PrintedReport.ReadPage(result.Pdf, 1).Text, @"Token\w*").Select(m => m.Value));
+    }
+
+    [Theory]
+    [InlineData("Basic", "Formula = {customer.name}(0)")]
+    [InlineData("Crystal", "{customer.name}[0]")]
+    public async Task UnreferencedSubscriptDoesNotStopPrinting(string dialect, string source)
+    {
+        var doc = ReportDocument.Open(ChangePlacedFormula(Fixture("BasicSyntax.rpt"), "", "BasicHello", "Crystal", "\"TokenOK\""));
+        var report = doc.SetScript(new("", "Unused", dialect, "String", source));
+        using var rows = JsonDocument.Parse("""[{"name":"Example","tier":"A"}]""");
+        var result = await PrintedReport.RenderAsync(report, rows.RootElement);
+        Assert.Empty(result.Warnings);
+        Assert.Contains("TokenOK", PrintedReport.ReadPage(result.Pdf, 1).Text);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task JoinedTablesKeepTheirOwnFieldsForSelectionAndPlacedSubscripts(bool explicitNull)
+    {
+        var doc = ReportDocument.Open(Fixture("SummaryFunctions.rpt"));
+        doc = ReportDocument.Open(doc.SetScript(new("", "JoinedToken", "Basic", "String",
+            """Formula = "Token" & {shipment.currency_code}(1) & {shipment_mode.name}(1)""")));
+        var selection = doc.Layout.Scripts.Single(s => s.Kind == "Record selection");
+        doc = ReportDocument.Open(doc.SetScript(new("", selection.Name, "Crystal", "Boolean",
+            """{shipment_mode.code}[1] = "R" And {shipment.currency_code}[1] = "U" """)
+            { Ordinal = selection.Ordinal, Kind = selection.Kind }));
+        int details = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        var report = doc.InsertControl(new("", details, "Field", "TokenField", new(7000, 0, 2100, 200))
+            { BindingKind = "Formula", Binding = "@JoinedToken" });
+        var data = JsonNode.Parse("""
+            {"tables":{"shipment":[{"shipment_id":101,"mode_id":1,"currency_code":"USD"},{"shipment_id":102,"mode_id":2,"currency_code":"USD"},
+                                   {"shipment_id":103,"mode_id":1,"currency_code":"EUR"},{"shipment_id":104,"mode_id":3,"currency_code":"USD"}],
+                       "shipment_mode":[{"mode_id":1,"name":"Train","code":"Rail"},{"mode_id":2,"code":"Road"},{"mode_id":3,"name":"Air","code":"Air"}]}}
+            """)!;
+        if (explicitNull) data["tables"]!["shipment_mode"]![1]!["name"] = null;
+        var result = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(data));
+        Assert.Empty(result.Warnings);
+        var text = PrintedReport.ReadPage(result.Pdf, 1).Text;
+        Assert.Equal(["TokenUT"], Regex.Matches(text, @"Token\w*").Select(m => m.Value));
+        Assert.Matches(@"\b101\b", text);
+        Assert.Matches(@"\b102\b", text);
+        Assert.DoesNotMatch(@"\b10[34]\b", text);
+    }
+
+    [Fact]
+    public async Task LinkedChildReportsOnlyErrorsFromRowsKeptByItsParent()
+    {
+        var report = ChangePlacedFormula(Fixture("SharedInvoices.rpt"), "/1", "SharedAccumulate", "Crystal",
+            """If {invoice.invoice_id} >= 80 Then "Token"[{invoice.invoice_id}-{invoice.invoice_id}] Else "TokenOK" """);
+        var data = JsonNode.Parse(Fixture("SharedInvoices.json"))!;
+        var printed = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(data));
+        Assert.Empty(printed.Warnings);
+        Assert.Equal(3, Regex.Matches(PrintedReport.ReadPage(printed.Pdf, 1).Text, "TokenOK").Count);
+
+        data["subreports"]!["/1"]![3]!["invoice.customer_id"] = 1;
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(data)));
+        Assert.Equal("@SharedAccumulate on row 4: A subscript must be between 1 and the length of the string.", error.Message);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ObjectSuppressionRunsAfterThePlacedFormula(bool conditional)
+    {
+        var doc = ReportDocument.Open(ChangePlacedFormula(Fixture("BasicSyntax.rpt"), "", "BasicHello", "Crystal",
+            """ "Token" & {customer.name}[Len({customer.name}) - 4] """));
+        var site = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "DetBasicHello");
+        var property = conditional ? new PropertyEdit("Suppress", Formula: """{customer.name} = "East" """, Syntax: "Crystal")
+            : new PropertyEdit("Suppress", "true");
+        var report = doc.SetObjectFormat(new(new("", site.FormatIndex!.Value), [property]));
+        using var rows = JsonDocument.Parse("""[{"name":"Example","tier":"A"},{"name":"East","tier":"A"}]""");
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintedReport.RenderAsync(report, rows.RootElement));
+        Assert.Equal("@BasicHello on row 2: A subscript must be between 1 and the length of the string.", error.Message);
+
+        doc = ReportDocument.Open(report);
+        var selection = doc.Layout.Scripts.Single(s => s.Kind == "Record selection");
+        report = doc.SetScript(new("", selection.Name, "Crystal", "Boolean", """{customer.name} <> "East" """)
+            { Kind = selection.Kind, Ordinal = selection.Ordinal });
+        var printed = await PrintedReport.RenderAsync(report, rows.RootElement);
+        Assert.Empty(printed.Warnings);
+        Assert.Equal(conditional, PrintedReport.ReadPage(printed.Pdf, 1).Text.Contains("Tokena", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("Report header", true)]
+    [InlineData("Page header", true)]
+    [InlineData("Report footer", false)]
+    [InlineData("Page footer", false)]
+    public async Task AnInvalidSubscriptStopsOnlyTheRecordUsedByTheBand(string band, bool usesFirst)
+    {
+        var doc = ReportDocument.Open(Fixture("BasicSyntax.rpt"));
+        doc = ReportDocument.Open(doc.SetScript(new("", "BandToken", "Crystal", "String",
+            """ "Token" & {customer.name}[Len({customer.name}) - 4] """)));
+        int section = doc.Layout.Sections.ToList().FindIndex(s => s.Name == band);
+        var report = doc.InsertControl(new("", section, "Field", "TokenField", new(0, 0, 2000, 200))
+            { BindingKind = "Formula", Binding = "@BandToken" });
+        var rows = new[] { new { name = "Example", tier = "A" }, new { name = "East", tier = "A" } };
+        if (!usesFirst) Array.Reverse(rows);
+        var printed = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(rows));
+        Assert.Empty(printed.Warnings);
+        Assert.Contains("Tokena", PrintedReport.ReadPage(printed.Pdf, 1).Text);
+
+        Array.Reverse(rows);
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(rows)));
+        Assert.Equal($"@BandToken on row {(usesFirst ? 1 : 2)}: A subscript must be between 1 and the length of the string.", error.Message);
     }
 
     [Theory]

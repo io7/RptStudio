@@ -873,7 +873,7 @@ mod null_treatment {
             (kind == RefKind::Field && name.eq_ignore_ascii_case("orders.total"))
                 .then_some(Value::Number(0.0))
         }
-        fn is_database_field(&self, kind: RefKind, _name: &str) -> bool {
+        fn null_ends_formula(&self, kind: RefKind, _name: &str) -> bool {
             kind == RefKind::Field
         }
     }
@@ -958,7 +958,7 @@ mod strict_nulls {
         fn resolve(&self, kind: RefKind, name: &str) -> Option<Value> {
             self.values.resolve(kind, name)
         }
-        fn is_database_field(&self, kind: RefKind, _name: &str) -> bool {
+        fn null_ends_formula(&self, kind: RefKind, _name: &str) -> bool {
             kind == RefKind::Field
         }
         fn null_default(&self, kind: RefKind, name: &str) -> Option<Value> {

@@ -50,9 +50,31 @@ internal static class PrintConditionalFormats
             internal bool KeepTogether { get; init; }
             internal bool? NeighborKeep { get; set; }
             internal string? Hyperlink { get; set; }
+            internal string? RecordErrorColumn { get; set; }
+            internal bool RecordErrorSuppressed { get; set; }
             internal List<PrintCondition> Conditions { get; } = [];
         }
         private readonly Dictionary<ReportObject, List<PrintCondition>> printConditions = [];
+        private string? recordErrorPrefix;
+        internal bool HasRecordErrors => recordErrorPrefix != null;
+
+        internal void MarkRecordError(FieldObject obj, string column)
+        {
+            recordErrorPrefix ??= "RptStudioFormulaError" + Guid.NewGuid().ToString("N");
+            var target = Target(obj);
+            target.RecordErrorColumn = column;
+            target.RecordErrorSuppressed = obj.SuppressOverride == true;
+            if (target.RecordErrorSuppressed) obj.SuppressOverride = null;
+        }
+
+        internal void CheckRecordErrors(Majorsilence.Reporting.Rdl.Pages pages)
+        {
+            if (recordErrorPrefix == null) return;
+            for (int p = 0; p < pages.Count; p++)
+                foreach (Majorsilence.Reporting.Rdl.PageItem item in pages[p])
+                    if (item.Bookmark?.StartsWith(recordErrorPrefix, StringComparison.Ordinal) == true)
+                        throw new ArgumentException(item.Bookmark[recordErrorPrefix.Length..]);
+        }
         internal sealed record ObjectLink(ReportLayout Layout, ObjectLinkFormat Format)
         {
             internal string? Column { get; set; }
@@ -245,6 +267,18 @@ internal static class PrintConditionalFormats
                         hidden.SetElementValue(ns + "Value", " ");
                         hidden.Element(ns + "Action")?.Remove();
                         style.Remove();
+                    }
+                    if (target.RecordErrorColumn is string error && style.Parent is { Name.LocalName: "Textbox" } site)
+                    {
+                        string input = $"Fields!{error}.Value";
+                        var bookmark = site.Element(ns + "Bookmark");
+                        string original = bookmark == null ? "Nothing" : ValueExpression(bookmark);
+                        site.SetElementValue(ns + "Bookmark", $"=IIf(IsNothing({input}), {original}, \"{recordErrorPrefix}\" & {input})");
+                        // Crystal calculates a placed field before applying its object's Suppress.
+                        // Keep faulting rows in the pagination pass so its real bookmark is checked.
+                        if (target.RecordErrorSuppressed) SuppressTextbox(site, $"IsNothing({input})");
+                        if (site.Element(ns + "Visibility")?.Element(ns + "Hidden") is { } visibility)
+                            visibility.Value = $"=IsNothing({input}) And ({visibility.Value.TrimStart('=')})";
                     }
                     changed = true;
                     break;

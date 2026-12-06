@@ -8,7 +8,7 @@ use crate::eval::{Date, EvalContext, EvalError, NullTreatment, Time, Value};
 use crate::token::{op, RefKind};
 
 /// Resolve a `{...}` reference for either evaluator. `Ok(None)` means that the formula ends here
-/// without a value: the reference is a null database field under [`NullTreatment::Exception`].
+/// without a value because of a null report reference under [`NullTreatment::Exception`].
 /// `probe` marks the operand of `IsNull({field})` or of record navigation (`Previous({field})`, …),
 /// which reads the null instead. Under
 /// [`NullTreatment::DefaultValue`] a null takes the context's typed default, and stays null when the
@@ -27,8 +27,10 @@ pub(super) fn load_reference(
         return Ok(Some(v));
     }
     Ok(match nulls {
+        // A null test of a named formula sees the result of that formula's own null mode.
+        NullTreatment::DefaultValue if probe && kind == RefKind::Formula => Some(v),
         NullTreatment::DefaultValue => Some(ctx.null_default(kind, name).unwrap_or(v)),
-        NullTreatment::Exception if !probe && ctx.is_database_field(kind, name) => None,
+        NullTreatment::Exception if !probe && ctx.null_ends_formula(kind, name) => None,
         NullTreatment::Exception => Some(v),
     })
 }
