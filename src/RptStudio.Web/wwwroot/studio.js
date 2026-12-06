@@ -314,8 +314,9 @@ function editTextObject(obj, opener) {
     const command = event.ctrlKey || event.metaKey;
     if (event.isComposing) {
       event.stopPropagation();
-    } else if (command && !event.altKey && ["z", "y"].includes(event.key.toLowerCase())) {
-      // While typing, undo belongs to the text box.
+    } else if (command && !event.altKey && ["z", "y", "c", "x", "v"].includes(event.key.toLowerCase())) {
+      // The focused text box owns Undo and the clipboard. A deferred workbench Copy can
+      // otherwise read the next selection after the caption changes.
       event.stopPropagation();
     } else if (event.key === "Escape") {
       event.preventDefault(); event.stopPropagation();
