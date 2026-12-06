@@ -242,6 +242,18 @@ public sealed partial class ReportDocument
         throw new ArgumentException("The selected control could not be found.");
     }
 
+    public byte[] SetPrintDateAndTime(PrintDateAndTime setting)
+    {
+        ArgumentNullException.ThrowIfNull(setting);
+        var (part, _) = WritableScope("");
+        var header = NativeSubreportDirectory.Read(part.Records.FirstOrDefault())
+            ?? throw new ArgumentException("This report has no editable print date and time.");
+        var value = setting.NativeValue();
+        if (value == header.FixedPrintClock) return (byte[])original.Clone();
+        var payload = header.SetPrintClock(part.Payload, value);
+        return WriteContents(part, ContentsCodec.Encode(payload, part.Envelope));
+    }
+
     public byte[] SetScript(ScriptChange change)
     {
         ArgumentNullException.ThrowIfNull(change);

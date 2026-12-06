@@ -398,6 +398,8 @@ public static class RptCanvasMouse {
         Close-Report $file
         Write-Host 'Verified caption, insertion and drawing-style Undo and Redo across Save, with moved record IDs, line endings and focused label keystrokes.'
     }
+    . "$PSScriptRoot/Test-PrintDateAndTime.ps1"
+    Test-PrintDateAndTime $path
     Open-Report $path -Designer
     $initial = Read-Report $path
     $names = @{}

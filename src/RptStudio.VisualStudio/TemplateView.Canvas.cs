@@ -246,6 +246,13 @@ internal sealed partial class TemplateView
         AutomationProperties.SetAutomationId(showProperties, "RptStudioObjectProperties");
         showProperties.Click += (_, _) => PropertiesRequested?.Invoke();
         objectMenu.Items.Add(showProperties);
+        var reportMenu = new MenuItem { Header = "_Report" };
+        AutomationProperties.SetAutomationId(reportMenu, "RptStudioReportMenu");
+        var printClock = new MenuItem { Header = "Set Print _Date and Time…" };
+        AutomationProperties.SetAutomationId(printClock, "RptStudioSetPrintDateAndTime");
+        printClock.Click += (_, _) => OpenPrintDateAndTime();
+        reportMenu.Items.Add(printClock);
+        objectMenu.Items.Add(reportMenu);
         AutomationProperties.SetAutomationId(deleteMenuItem, "RptStudioObjectDelete");
         deleteMenuItem.Click += (_, _) => DeleteSelectedControl();
         objectMenu.Items.Add(deleteMenuItem);
@@ -263,6 +270,8 @@ internal sealed partial class TemplateView
                 Select(null, null, current.Sections[section]);
             }
             item.Header = "_" + FormatCaption;
+            reportMenu.Visibility = documents.Items.Count > 0 && RootLayout.PrintDateAndTime != null && !showingPreview
+                ? Visibility.Visible : Visibility.Collapsed;
             subreportLinks.Visibility = editSubreport.Visibility = selected?.SubreportId != null ? Visibility.Visible : Visibility.Collapsed;
             crossTabExpert.Visibility = selected?.CrossTab != null ? Visibility.Visible : Visibility.Collapsed;
             chartExpert.Visibility = selected?.HasChartExpert == true ? Visibility.Visible : Visibility.Collapsed;
