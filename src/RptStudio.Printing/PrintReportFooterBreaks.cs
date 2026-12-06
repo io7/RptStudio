@@ -59,7 +59,7 @@ internal sealed class PrintReportFooterBreaks : IDisposable
 
     internal bool Affects(ReportDefinition report) => affected.Contains(report);
 
-    internal bool Rewrite(ReportDefinition report, XElement table, string scope, ReportLayout? layout, Func<string, bool, XElement> boundary, Func<string> name)
+    internal bool Rewrite(ReportDefinition report, XElement table, string scope, ReportLayout? layout, Func<string, bool, XElement> boundary, Func<string> name, Dictionary<int, string> groupEnds)
     {
         if (!Affects(report)) return false;
         XNamespace ns = table.Name.Namespace;
@@ -67,8 +67,20 @@ internal sealed class PrintReportFooterBreaks : IDisposable
         bool changed = false;
         if (bands.TryGetValue(report, out var sections))
         {
+            // A group break belongs to the grouping and can run even if its own footer
+            // is hidden. Some last-record predicates become a break before the *next*
+            // group: that emitted boundary does not run after the final group.
+            foreach (var group in table.Element(ns + "TableGroups")?.Elements(ns + "TableGroup") ?? [])
+            {
+                var grouping = group.Element(ns + "Grouping");
+                if ((bool?)grouping?.Element(ns + "PageBreakAtEnd") != true ||
+                    (string?)grouping?.Attribute("Name") is not { } groupName || !groupName.StartsWith("Group", StringComparison.Ordinal) ||
+                    !int.TryParse(groupName.AsSpan(5), NumberStyles.None, CultureInfo.InvariantCulture, out int number)) continue;
+                groupEnds.TryAdd(number - 1, grouping.Element(ns + "PageBreakCondition")?.Value.TrimStart('=') ?? "True");
+            }
             var order = NativeShapeModel.PrintOrder(report).Where(s => s.Type is not (SectionType.PageHeader or SectionType.PageFooter)
-                && (!s.Suppress || s.SuppressFormula != null || collapsed?.Contains(s) == true)).ToList();
+                && (!s.Suppress || s.SuppressFormula != null || collapsed?.Contains(s) == true ||
+                    s.Type == SectionType.GroupFooter && groupEnds.ContainsKey(s.GroupLevel))).ToList();
             foreach (var box in table.Descendants(ns + "Textbox").Where(t => sections.ContainsKey((string?)t.Attribute("Name") ?? "")).ToArray())
             {
                 var band = sections[(string)box.Attribute("Name")!];
@@ -85,7 +97,8 @@ internal sealed class PrintReportFooterBreaks : IDisposable
                 // The converter emits detail/group after-breaks when those records exist.
                 // A report footer's default New Page After does not emit a break.
                 if (index > 0 && order[index - 1] is { Type: not SectionType.ReportFooter } previousBand
-                    && PageBreak(previousBand, true) is { } previous)
+                    && (previousBand.Type == SectionType.GroupFooter ? groupEnds.GetValueOrDefault(previousBand.GroupLevel)
+                        : PageBreak(previousBand, true)) is { } previous)
                 {
                     if (previousBand.Type is SectionType.GroupFooter or SectionType.Details &&
                         table.Element(ns + "DataSetName") is { } data)

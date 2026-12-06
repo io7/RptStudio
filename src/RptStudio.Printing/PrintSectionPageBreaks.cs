@@ -39,7 +39,8 @@ internal static class PrintSectionPageBreaks
             return name;
         }
 
-        bool changed = footers.Rewrite(report, table, reportScope, layout, BreakRow, NewName);
+        bool changed = false;
+        var groupEnds = new Dictionary<int, string>();
         // A grouping has one condition for both directions. Leave the header's condition
         // on its first record and test the footer's own condition on its final row.
         foreach (var footer in dualGroups)
@@ -56,10 +57,13 @@ internal static class PrintSectionPageBreaks
                 footerRows = new XElement(ns + "TableRows");
                 group.Add(new XElement(ns + "Footer", footerRows));
             }
-            footerRows.Add(BreakRow(predicate?.TrimStart('=') ?? "True"));
+            string atEnd = predicate?.TrimStart('=') ?? "True";
+            footerRows.Add(BreakRow(atEnd));
+            groupEnds[footer.GroupLevel] = atEnd;
             after.Remove();
             changed = true;
         }
+        changed |= footers.Rewrite(report, table, reportScope, layout, BreakRow, NewName, groupEnds);
         if (!detailBreaks || rows == null || rows.Length < bands.Length || rows.Length > bands.Length + 1)
             return changed ? doc.ToString(SaveOptions.DisableFormatting) : rdl;
 

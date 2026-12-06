@@ -27,7 +27,7 @@ public sealed class ReportFooterPageBreakTests
         var result = await PrintedReport.RenderAsync(report, input);
         Assert.Empty(result.Warnings);
         var first = PrintedReport.ReadPage(result.Pdf, 1);
-        const string anchors = "ReportStart|FooterAnchor|AlphaAnchor|ZuluAnchor|ChildStart|ChildEnd|FooterSecond|FooterAccount|Alder Workshop|Birch Workshop";
+        const string anchors = "ReportStart|FooterAnchor|AlphaAnchor|ZuluAnchor|ChildStart|ChildEnd|GroupEnd|FooterSecond|FooterAccount|Alder Workshop|Birch Workshop";
         return string.Join("|", Enumerable.Range(1, first.Count).Select(page =>
             string.Join("/", Regex.Matches((page == 1 ? first : PrintedReport.ReadPage(result.Pdf, page)).Text, anchors)
                 .Select(m => m.Value))));
@@ -101,6 +101,23 @@ public sealed class ReportFooterPageBreakTests
         Assert.Equal("ReportStart|FooterAnchor", await Pages(fixedAfter, Rows()));
         var lastAfter = Set(doc, "", 2, new PropertyEdit("NewPageAfter", Formula: "OnLastRecord", Syntax: "Crystal"));
         Assert.Equal("ReportStart/AlphaAnchor/ZuluAnchor|FooterAnchor", await Pages(lastAfter, Rows("AlphaAnchor", "ZuluAnchor")));
+    }
+
+    [Theory]
+    [InlineData(null, false, "ReportStart/AlphaAnchor/GroupEnd|ZuluAnchor/GroupEnd|FooterAnchor")]
+    [InlineData(null, true, "ReportStart/AlphaAnchor|ZuluAnchor|FooterAnchor")]
+    [InlineData("OnLastRecord", false, "ReportStart/AlphaAnchor/GroupEnd/ZuluAnchor/GroupEnd|FooterAnchor")]
+    [InlineData("Not OnLastRecord", false, "ReportStart/AlphaAnchor/GroupEnd|ZuluAnchor/GroupEnd|FooterAnchor")]
+    public async Task ReportFooterSharesOnlyAnEmittedFinalGroupBreak(string? condition, bool hidden, string expected)
+    {
+        var doc = Label(Label(Open("BasicSyntax"), "", 0, "ReportStart"), "", 3, "FooterAnchor");
+        doc = ReportDocument.Open(doc.InsertGroup(new("", "customer.tier", "Ascending")));
+        doc = Label(doc, "", 4, "GroupEnd");
+        var after = condition == null ? new PropertyEdit("NewPageAfter", "true") : new("NewPageAfter", Formula: condition, Syntax: "Crystal");
+        doc = ReportDocument.Open(Set(doc, "", 4, after, new("SectionSuppress", hidden ? "true" : "false")));
+        var report = Set(doc, "", 5, new PropertyEdit("NewPageBefore", "true"));
+        using var data = JsonDocument.Parse("""{"rows":[{"customer.name":"AlphaAnchor","customer.tier":"A"},{"customer.name":"ZuluAnchor","customer.tier":"B"}]}""");
+        Assert.Equal(expected, await Pages(report, data.RootElement));
     }
 
     [Theory]
