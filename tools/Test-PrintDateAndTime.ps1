@@ -66,6 +66,11 @@ function Test-PrintDateAndTime([string]$source) {
     $dateEntry = $picker.FindFirst([Windows.Automation.TreeScope]::Descendants, $edits)
     if (!$dateEntry) { throw 'The calendar date text entry is missing.' }
     $dateEntry.SetFocus()
+    $dateEntry.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue(([datetime]::new(1600,12,31)).ToShortDateString())
+    InvokeFormat 'RptStudioPrintDateOK'
+    Wait-For { (FormatControl 'RptStudioPrintDateStatus').Current.Name -ceq 'Choose a date in 1601 or later.' } 'minimum print date validation' | Out-Null
+    if (!$ide.ActiveDocument.Saved) { throw 'The rejected date changed the report.' }
+    $dateEntry.SetFocus()
     $dateEntry.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue(([datetime]::new(2000,3,4)).ToShortDateString())
     PressKey 0x0D $dateEntry
     if (FindFormatControl 'RptStudioPrintDateAndTime') { InvokeFormat 'RptStudioPrintDateOK' }

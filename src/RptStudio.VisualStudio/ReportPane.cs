@@ -315,8 +315,9 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
     private bool SetPrintDateAndTime(TemplatePrintDateAndTime setting)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
+        int? placement = surface.FormatTargetForSelection() is { Index: >= 0 } target ? target.Index : null;
         return ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, printDateAndTime: setting),
-            surface.Selection.Control, selectGroup: surface.Selection.Group, focusOutline: false);
+            surface.Selection.Control, selectGroup: surface.Selection.Group, formatIndex: placement, focusOutline: false);
     }
 
     private bool SetScript(TemplateScript script)
