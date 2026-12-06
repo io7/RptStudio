@@ -25,6 +25,48 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
     }
     private Dictionary<PrintTextElements.ElementStyle, ElementChange>? elementStyles;
     internal string? Text { get; set; }
+    private string? numberText, displayString;
+    private LayoutObject? decimalField;
+    private decimal? decimalAmount;
+    private int? decimalDigits;
+    private bool hasCurrencySymbol, hasCurrencySymbolType;
+    private string? currencySymbol;
+    private int? currencySymbolType;
+
+    internal void SetDecimalPlaces(LayoutObject field, JsonElement value, decimal? amount)
+    {
+        decimalField = field;
+        decimalAmount = amount;
+        if (FormatResult.IsDefault(value)) { decimalDigits = null; return; }
+        if (FormatResult.DecimalPlaces(value) is not { } digits)
+            throw new InvalidOperationException($"{field.Name}: the Decimal places formula must return a whole number from 0 to 10 (N_Decimal_Places).");
+        decimalDigits = digits;
+    }
+
+    internal void SetCurrencySymbol(JsonElement value)
+    {
+        hasCurrencySymbol = true;
+        currencySymbol = FormatResult.CurrencySymbol(value);
+    }
+
+    internal void SetCurrencySymbolType(JsonElement value)
+    {
+        hasCurrencySymbolType = true;
+        currencySymbolType = FormatResult.IsDefault(value) ? null : FormatResult.CurrencySymbolType(value);
+    }
+
+    internal void FinishNumber()
+    {
+        if (decimalField == null || decimalAmount is not decimal number) return;
+        var display = decimalField.NumberDisplay!;
+        if (decimalDigits is not int digits)
+        {
+            if (!hasCurrencySymbol && !hasCurrencySymbolType) return;
+            digits = display.DefaultDecimals;
+        }
+        string? pattern = display.ResolvePattern(decimalField.NumberPattern, currencySymbolType, currencySymbol);
+        numberText = display.Format(number, digits, pattern, decimalField.NumberLanguage);
+    }
 
     internal void SetElement(PrintTextElements.ElementStyle element, string? property, JsonElement value)
     {
@@ -43,7 +85,7 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
     {
         if (value.ValueKind == JsonValueKind.Object && value.TryGetProperty("default", out _))
         {
-            if (property == "DisplayString") Text = "";
+            if (property == "DisplayString") displayString = "";
             return;
         }
         var answer = new FormulaEngine.Answer(value, null);
@@ -64,7 +106,7 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
             case "KeepTogether": keep = result == "true"; break;
             case "Suppress": suppress |= result == "true"; break;
             case "FontSize": fontPoints = double.Parse(result, CultureInfo.InvariantCulture); break;
-            case "DisplayString": Text = result; break;
+            case "DisplayString": displayString = result; break;
             case "Hyperlink": hyperlink = link?.Address(result) ?? ""; break;
             case "FontName": format.FontFamily = result; break;
             case "Underline": underline = result == "true"; break;
@@ -93,7 +135,8 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
             flow.CheckVisibility(cell, suppress);
             if (suppress) { RemoveObject(cell.Page, cell); return; }
         }
-        if (cell is PageText field && Text != null) field.Text = Text;
+        var text = displayString ?? numberText ?? Text;
+        if (cell is PageText field && text != null) field.Text = text;
         if (cell is PageTextHtml html && elementStyles != null)
         {
             foreach (var (element, changes) in elementStyles) html.Text = element.ApplyPrinted(html.Text, changes.Font, text: changes.Text);
@@ -101,7 +144,7 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
         }
         if (hyperlink != null) cell.HyperLink = hyperlink;
         if (style != null) ApplyStyle(style);
-        if (!measuring && cell is PageText changed && Text != null && metrics != null) flow.FitText(changed, metrics);
+        if (!measuring && cell is PageText changed && text != null && metrics != null) flow.FitText(changed, metrics);
     }
 
     private void ApplyStyle(StyleInfo style)

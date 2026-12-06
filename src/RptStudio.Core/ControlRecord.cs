@@ -57,6 +57,10 @@ internal sealed class ControlRecord
     public bool SupportsGridOptions => gridStyle.HasValue && totalStyle.HasValue;
     private int signedWidth, signedHeight;
 
+    internal IEnumerable<TslvRecord> FormatRecords(List<TslvRecord> records) => records
+        .Skip(Start + 1).Take(End - Start - 1)
+        .TakeWhile(r => r.Tag is not (159 or 161 or 163 or 165 or 167 or 170 or 172 or 175 or 177 or 180 or 182 or 185));
+
     public static List<ControlRecord> Read(byte[] bytes, List<TslvRecord> chunks, string scope, List<NativeOlapGrid>? olapGrids = null)
     {
         olapGrids ??= NativeOlapGrid.Read(bytes, chunks);

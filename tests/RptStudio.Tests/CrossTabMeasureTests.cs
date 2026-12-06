@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using Majorsilence.Crystal.Model.Objects;
 using Majorsilence.Crystal.Parser.Chunks;
 using RptStudio.Core;
 using RptStudio.Printing;
@@ -173,6 +174,190 @@ public sealed class CrossTabMeasureTests
     }
 
     [Fact]
+    public async Task ConditionalDecimalPlacesOnOrdinaryCellUsesUnroundedValueRoundingAndLeavesNeighbors()
+    {
+        // Cell 14 is the ordinary detail intersection (1,1); cell 10 is the row total (1,0).
+        // 246.8549 rounds to 246.85 at native 2-place rounding, so CurrentFieldValue > 246.852
+        // proves the formula receives the exact unrounded aggregate. 1.25 rounds to 1.3 at 1
+        // decimal away from zero; 10.126 takes DefaultAttribute and keeps fixed 2-decimal output.
+        const string decimalRule =
+            "If CurrentFieldValue > 246.852 And CurrentFieldValue < 246.855 Then 4 " +
+            "Else If CurrentFieldValue > 1 And CurrentFieldValue < 2 Then 1 Else DefaultAttribute";
+        var doc = ReportDocument.Open(Invoice);
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(new("", 14) { FormatDialog = true },
+            [new("DecimalPlaces", Formula: decimalRule)])));
+        byte[] formatted = doc.SetObjectFormat(new(new("", 10) { FormatDialog = true },
+            [new("FontSize", "8", "If CurrentFieldValue > 250 Then 18 Else 6")]));
+        const string rows = """
+            [{"@AgingBucket":"Current","name":"East","amount_gross":120.004,"invoice_id":1},
+             {"@AgingBucket":"Current","name":"East","amount_gross":126.8509,"invoice_id":2},
+             {"@AgingBucket":"Current","name":"West","amount_gross":10.126,"invoice_id":3},
+             {"@AgingBucket":"Late","name":"East","amount_gross":246.8551,"invoice_id":4},
+             {"@AgingBucket":"Late","name":"West","amount_gross":1.25,"invoice_id":5}]
+            """;
+        var reopened = ReportDocument.Open(formatted);
+        var preview = reopened.PreviewCrossTab(GridId(reopened), rows, 0);
+        Assert.Equal(new[] { "Current", "246.8500", "10.13", "256.98" }, preview.Rows[0]);
+        Assert.Equal(new[] { "Late", "246.86", "1.3", "248.11" }, preview.Rows[1]);
+        Assert.Equal(new[] { "Total", "493.71", "11.38", "505.09" }, preview.Rows[2]);
+
+        using var input = JsonDocument.Parse(rows);
+        var printed = await PrintedReport.RenderAsync(formatted, input.RootElement);
+        Assert.Empty(printed.Warnings);
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        var words = pdf.GetPage(1).GetWords().ToArray();
+        Assert.Single(words, w => w.Text == "246.8500");
+        Assert.Single(words, w => w.Text == "1.3");
+        Assert.Single(words, w => w.Text == "10.13");
+        Assert.Single(words, w => w.Text == "246.86");
+        Assert.Single(words, w => w.Text == "493.71");
+        Assert.Single(words, w => w.Text == "11.38");
+        Assert.Single(words, w => w.Text == "505.09");
+        var largeRowTotal = Assert.Single(words, w => w.Text == "256.98");
+        var smallRowTotal = Assert.Single(words, w => w.Text == "248.11");
+        Assert.Equal(16.10, largeRowTotal.Letters[0].PointSize, 2);
+        Assert.Equal(5.40, smallRowTotal.Letters[0].PointSize, 2);
+    }
+
+    [Theory]
+    [InlineData("Crystal", "If CurrentFieldValue > 250 Then 3 Else DefaultAttribute")]
+    [InlineData("Basic", "If CurrentFieldValue > 250 Then\nFormula = 3\nElse\nFormula = DefaultAttribute\nEnd If")]
+    public async Task ConditionalDecimalPlacesOnRowTotalAppliesOnlyToTheSelectedTotal(string syntax, string formula)
+    {
+        var target = new FormatTarget("", 10) { FormatDialog = true };
+        byte[] formatted = ReportDocument.Open(Invoice).SetObjectFormat(new(target,
+            [new("SystemDefaults", "false"), new("DecimalPlaces", "4", formula, syntax)]));
+        const string rows = """
+            [{"@AgingBucket":"Current","name":"East","amount_gross":256.9809,"invoice_id":1},
+             {"@AgingBucket":"Late","name":"East","amount_gross":248.0801,"invoice_id":2}]
+            """;
+        var reopened = ReportDocument.Open(formatted);
+        var preview = reopened.PreviewCrossTab(GridId(reopened), rows, 0);
+        Assert.Equal(new[] { "Current", "256.98", "256.980" }, preview.Rows[0]);
+        Assert.Equal(new[] { "Late", "248.08", "248.0800" }, preview.Rows[1]);
+        Assert.Equal(new[] { "Total", "505.06", "505.06" }, preview.Rows[2]);
+
+        using var input = JsonDocument.Parse(rows);
+        var printed = await PrintedReport.RenderAsync(formatted, input.RootElement);
+        Assert.Empty(printed.Warnings);
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        var words = pdf.GetPage(1).GetWords().ToArray();
+        Assert.Single(words, w => w.Text == "256.980");
+        Assert.Single(words, w => w.Text == "248.0800");
+        Assert.Single(words, w => w.Text == "256.98");
+        Assert.Single(words, w => w.Text == "248.08");
+        Assert.Equal(2, words.Count(w => w.Text == "505.06"));
+    }
+
+    [Theory]
+    [InlineData("0", "-2")]
+    [InlineData("10", "-1.5000000000")]
+    public async Task ConditionalDecimalPlacesHonorsZeroThroughTenAndNegativeAwayFromZeroOnGrandTotal(string digits, string expected)
+    {
+        // Cell 8 is the grand total intersection (0,0); use a compact font so 10 decimals stay on one PDF line.
+        var target = new FormatTarget("", 8) { FormatDialog = true };
+        byte[] formatted = ReportDocument.Open(Invoice).SetObjectFormat(new(target,
+            [new("FontSize", "5"), new("DecimalPlaces", Formula: $"If CurrentFieldValue < 0 Then {digits} Else DefaultAttribute")]));
+        const string rows = """[{"@AgingBucket":"Current","name":"East","amount_gross":-1.504,"invoice_id":1}]""";
+        var reopened = ReportDocument.Open(formatted);
+        var preview = reopened.PreviewCrossTab(GridId(reopened), rows, 0);
+        Assert.Equal(new[] { "Current", "-1.50", "-1.50" }, preview.Rows[0]);
+        Assert.Equal(new[] { "Total", "-1.50", expected }, preview.Rows[1]);
+
+        using var input = JsonDocument.Parse(rows);
+        var printed = await PrintedReport.RenderAsync(formatted, input.RootElement);
+        Assert.Empty(printed.Warnings);
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        var words = pdf.GetPage(1).GetWords().ToArray();
+        Assert.Single(words, w => w.Text == expected);
+        Assert.Equal(3, words.Count(w => w.Text == "-1.50"));
+    }
+
+    [Fact]
+    public async Task ConditionalDecimalPlacesCanReadEnclosingBandFieldsAndSkipUnselectedIntersections()
+    {
+        // Row total (10) is 150 while detail cells (8) are 50 and 100; an out-of-range branch
+        // for CurrentFieldValue < 120 must not fire on neighboring detail cells.
+        const string formula = "If CurrentFieldValue < 120 Then 11 Else If {invoice.amount_net} = 111 Then 3 Else 0";
+        byte[] formatted = ReportDocument.Open(Invoice).SetObjectFormat(new(new("", 10) { FormatDialog = true },
+            [new("DecimalPlaces", Formula: formula)]));
+        const string rows = """
+            [{"@AgingBucket":"Current","name":"East","amount_net":111,"amount_gross":50,"invoice_id":1},
+             {"@AgingBucket":"Current","name":"West","amount_net":222,"amount_gross":100,"invoice_id":2}]
+            """;
+        var reopened = ReportDocument.Open(formatted);
+        var preview = reopened.PreviewCrossTab(GridId(reopened), rows, 0);
+        Assert.Equal(new[] { "Current", "50.00", "100.00", "150.000" }, preview.Rows[0]);
+        Assert.Equal(new[] { "Total", "50.00", "100.00", "150.00" }, preview.Rows[1]);
+
+        using var input = JsonDocument.Parse(rows);
+        var printed = await PrintedReport.RenderAsync(formatted, input.RootElement);
+        Assert.Empty(printed.Warnings);
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        var words = pdf.GetPage(1).GetWords().ToArray();
+        Assert.Single(words, w => w.Text == "150.000");
+        Assert.Single(words, w => w.Text == "150.00");
+    }
+
+    [Theory]
+    [InlineData("-1")]
+    [InlineData("11")]
+    [InlineData("2.5")]
+    [InlineData("1 / (CurrentFieldValue - CurrentFieldValue)")]
+    public async Task InvalidConditionalDecimalPlacesLeavesOnlyTheSelectedIntersectionBlank(string formula)
+    {
+        byte[] formatted = ReportDocument.Open(Invoice).SetObjectFormat(new(new("", 10) { FormatDialog = true },
+            [new("DecimalPlaces", Formula: formula)]));
+        const string rows = """[{"@AgingBucket":"Current","name":"East","amount_gross":12.34,"invoice_id":1}]""";
+        var reopened = ReportDocument.Open(formatted);
+        var preview = reopened.PreviewCrossTab(GridId(reopened), rows, 0);
+        Assert.Equal(new[] { "Current", "12.34", "" }, preview.Rows[0]);
+        Assert.Equal(new[] { "Total", "12.34", "12.34" }, preview.Rows[1]);
+
+        using var input = JsonDocument.Parse(rows);
+        var printed = await PrintedReport.RenderAsync(formatted, input.RootElement);
+        Assert.Empty(printed.Warnings);
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        Assert.Equal(3, pdf.GetPage(1).GetWords().Count(w => w.Text == "12.34"));
+    }
+
+    [Fact]
+    public async Task ConditionalDecimalPlacesPreservesSignSeparatorsAndCoexistsWithCellFontRule()
+    {
+        var target = new FormatTarget("", 10) { FormatDialog = true };
+        byte[] formatted = ReportDocument.Open(Invoice).SetObjectFormat(new(target,
+        [
+            new("SystemDefaults", "false"),
+            new("Negative", "3"),
+            new("Thousands", "true"),
+            new("ThousandsSymbol", " "),
+            new("DecimalSymbol", ","),
+            new("DecimalPlaces", "2", "If CurrentFieldValue < 0 Then 3 Else 1"),
+            new("FontSize", "10", "If CurrentFieldValue < 0 Then 8 Else 6")
+        ]));
+        const string rows = """
+            [{"@AgingBucket":"Current","name":"East","amount_gross":-1234.564,"invoice_id":1},
+             {"@AgingBucket":"Late","name":"East","amount_gross":1234.564,"invoice_id":2}]
+            """;
+        var reopened = ReportDocument.Open(formatted);
+        var preview = reopened.PreviewCrossTab(GridId(reopened), rows, 0);
+        Assert.Equal(new[] { "Current", "-1,234.56", "(1 234,560)" }, preview.Rows[0]);
+        Assert.Equal(new[] { "Late", "1,234.56", "1 234,6" }, preview.Rows[1]);
+        Assert.Equal(new[] { "Total", "0.00", "0.00" }, preview.Rows[2]);
+
+        using var input = JsonDocument.Parse(rows);
+        var printed = await PrintedReport.RenderAsync(formatted, input.RootElement);
+        Assert.Empty(printed.Warnings);
+        string text = PrintedReport.ReadPage(printed.Pdf, 1).Text;
+        Assert.Contains("(1 234,560)", text);
+        Assert.Contains("1 234,6", text);
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        var words = pdf.GetPage(1).GetWords().ToArray();
+        Assert.Equal(7.15, Assert.Single(words, w => w.Text == "234,560)").Letters[0].PointSize, 2);
+        Assert.Equal(5.40, Assert.Single(words, w => w.Text == "234,6").Letters[0].PointSize, 2);
+    }
+
+    [Fact]
     public async Task TotalsRecountInvoiceIdsSharedByRowsAndColumns()
     {
         const string data = """
@@ -296,6 +481,152 @@ public sealed class CrossTabMeasureTests
         Assert.Equal(new[] { "Sum of v", "4", "6", "10" }, preview.Rows[0]);
         Assert.Equal(new[] { "Count of v", "1", "1", "2" }, preview.Rows[1]);
         Assert.Equal(2, preview.Rows.Count);
+    }
+
+    [Theory]
+    [InlineData("Crystal",
+        "If CurrentFieldValue > 200 Then 0 Else If CurrentFieldValue < 0 Then DefaultAttribute Else 3",
+        "If CurrentFieldValue > 200 Then \"¥\" Else If {invoice.amount_net} = 111 Then \"kr \" Else DefaultAttribute",
+        "If CurrentFieldValue = 0 Then crNoCurrencySymbol Else If CurrentFieldValue < 0 Then crFixedCurrencySymbol Else crFloatingCurrencySymbol")]
+    [InlineData("Basic",
+        "If CurrentFieldValue > 200 Then\nFormula = 0\nElseIf CurrentFieldValue < 0 Then\nFormula = DefaultAttribute\nElse\nFormula = 3\nEnd If",
+        "If CurrentFieldValue > 200 Then\nFormula = \"¥\"\nElseIf {invoice.amount_net} = 111 Then\nFormula = \"kr \"\nElse\nFormula = DefaultAttribute\nEnd If",
+        "If CurrentFieldValue = 0 Then\nFormula = crNoCurrencySymbol\nElseIf CurrentFieldValue < 0 Then\nFormula = crFixedCurrencySymbol\nElse\nFormula = crFloatingCurrencySymbol\nEnd If")]
+    public async Task ConditionalDecimalsPreservesDynamicCurrencySymbolTypeAndDefaultAttributeInCrossTabPrintAndPreview(
+        string syntax, string decimalFormula, string symbolFormula, string typeFormula)
+    {
+        // Cell 14 is the ordinary detail intersection (1,1).
+        byte[] withCurrency = ConditionalDecimalsTests.WithCurrencyFormulas(Invoice, 14, symbolFormula, typeFormula, syntax);
+        var withCurrencyDoc = ReportDocument.Open(withCurrency);
+        Assert.Equal(withCurrency, withCurrencyDoc.SaveDesign(new()));
+
+        byte[] formatted = withCurrencyDoc.SetObjectFormat(new(new("", 14) { FormatDialog = true },
+            [new("SystemDefaults", "false"), new("DecimalPlaces", "2", decimalFormula, syntax)]));
+        const string rows = """
+            [{"@AgingBucket":"Current","name":"East","amount_net":111,"amount_gross":246.8549,"invoice_id":1},
+             {"@AgingBucket":"Current","name":"West","amount_net":111,"amount_gross":-12.345,"invoice_id":2},
+             {"@AgingBucket":"Late","name":"East","amount_net":111,"amount_gross":0,"invoice_id":3},
+             {"@AgingBucket":"Late","name":"West","amount_net":111,"amount_gross":15.254,"invoice_id":4}]
+            """;
+        var reopened = ReportDocument.Open(formatted);
+        var preview = reopened.PreviewCrossTab(GridId(reopened), rows, 0);
+        Assert.Equal(new[] { "Current", "¥247", "kr -12.35", "234.51" }, preview.Rows[0]);
+        Assert.Equal(new[] { "Late", "0.000", "kr 15.250", "15.25" }, preview.Rows[1]);
+        Assert.Equal(new[] { "Total", "246.85", "2.91", "249.76" }, preview.Rows[2]);
+
+        using var input = JsonDocument.Parse(rows);
+        var printed = await PrintedReport.RenderAsync(formatted, input.RootElement);
+        Assert.Empty(printed.Warnings);
+        string[] gridLines = PrintedReport.ReadPage(printed.Pdf, 1).Text.ReplaceLineEndings("\n")
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(line => line.StartsWith("Current ", StringComparison.Ordinal) || line.StartsWith("Late ", StringComparison.Ordinal) || line.StartsWith("Total ", StringComparison.Ordinal))
+            .ToArray();
+        Assert.Equal([
+            "Current ¥247 kr -12.35 234.51",
+            "Late 0.000 kr 15.250 15.25",
+            "Total 246.85 2.91 249.76"
+        ], gridLines);
+    }
+
+    [Fact]
+    public async Task ConditionalDecimalsPreservesTrailingCurrencySymbolAndParenthesesInCrossTab()
+    {
+        byte[] withCurrency = ConditionalDecimalsTests.WithCurrencyFormulas(Invoice, 10,
+            "If CurrentFieldValue < 0 Then \"¥\" Else \" kr\"",
+            "If CurrentFieldValue = 0 Then 0 Else DefaultAttribute",
+            storedSymbol: "$", symbolType: 2, position: 2, negative: 3);
+        byte[] formatted = ReportDocument.Open(withCurrency).SetObjectFormat(new(new("", 10) { FormatDialog = true },
+            [new("SystemDefaults", "false"), new("DecimalPlaces", "2", "If CurrentFieldValue < 0 Then 0 Else 3", "Crystal")]));
+        const string rows = """
+            [{"@AgingBucket":"Current","name":"East","amount_net":111,"amount_gross":-246.8549,"invoice_id":1},
+             {"@AgingBucket":"Late","name":"East","amount_net":111,"amount_gross":15.254,"invoice_id":2}]
+            """;
+        var reopened = ReportDocument.Open(formatted);
+        var preview = reopened.PreviewCrossTab(GridId(reopened), rows, 0);
+        Assert.Equal(new[] { "Current", "-246.85", "(247)¥" }, preview.Rows[0]);
+        Assert.Equal(new[] { "Late", "15.25", "15.250 kr" }, preview.Rows[1]);
+        Assert.Equal(new[] { "Total", "-231.60", "-231.60" }, preview.Rows[2]);
+
+        using var input = JsonDocument.Parse(rows);
+        var printed = await PrintedReport.RenderAsync(formatted, input.RootElement);
+        Assert.Empty(printed.Warnings);
+        string[] gridLines = PrintedReport.ReadPage(printed.Pdf, 1).Text.ReplaceLineEndings("\n")
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(line => line.StartsWith("Current ", StringComparison.Ordinal) || line.StartsWith("Late ", StringComparison.Ordinal) || line.StartsWith("Total ", StringComparison.Ordinal))
+            .ToArray();
+        Assert.Equal([
+            "Current -246.85 (247)¥",
+            "Late 15.25 15.250 kr",
+            "Total -231.60 -231.60"
+        ], gridLines);
+    }
+
+    [Fact]
+    public void CrossTabPreviewResolvesObjectFormatFormatsBySymbolTypeWhenDecimalRuleCoexists()
+    {
+        var format = new ObjectFormat
+        {
+            FormatString = "\"$\"#,##0.00;\"$\"-#,##0.00",
+            CurrencySymbolType = 2,
+            CurrencySymbolFormula = "If CurrentFieldValue > 100 Then \"¥\" Else \"kr \"",
+            CurrencySymbolTypeFormula = "If CurrentFieldValue = 0 Then 0 Else 2",
+            FormatsBySymbolType =
+            [
+                "#,##0.00;-#,##0.00",
+                $"\"{ObjectFormat.CurrencySymbolStandIn}\"#,##0.00;\"{ObjectFormat.CurrencySymbolStandIn}\"-#,##0.00",
+                $"\"{ObjectFormat.CurrencySymbolStandIn}\"#,##0.00;\"{ObjectFormat.CurrencySymbolStandIn}\"-#,##0.00"
+            ]
+        };
+        var grid = new CrossTabDefinition([new("Team", null)], [], [new("Amount", "Sum")], new(true, false, false))
+        {
+            NumberLanguage = "en-US",
+            CellLayouts = [new() { RowLevel = 1, ColumnLevel = 0, SummaryFormats = [format] }]
+        };
+        var cellPlacement = new LayoutObject("", "Field", "Sum of Amount", false, new(0, 0, 100, 100), null, null, false, false, false, null, null, "Right")
+        {
+            Id = "cell", GridId = "grid", FormatIndex = 0,
+            NumberDisplay = new NumberDisplay(2, null, 2),
+            NumberPattern = format.FormatString,
+            NumberLanguage = "en-US",
+            FormatRules = [new("cell#DecimalPlaces", "DecimalPlaces", "Decimals", "If CurrentFieldValue > 100 Then 0 Else 3", "Crystal")]
+        };
+        // Populate SummaryPlacements via a minimal Read-equivalent synthetic CrossTabDefinition with FormatIndex=0.
+        var tags = new[] { 185, 215, 161, 216, 186 };
+        var records = tags.Select(tag => new TslvRecord { Tag = tag }).ToList();
+        var nativeCell = new ControlRecord
+        {
+            FormatIndex = 0, Start = 2, End = 2, Reference = "Sum of Amount", Name = "", Id = "cell",
+            Section = 0, Kind = "Field", Bounds = new(0, 0, 0, 0)
+        };
+        var nativeGrid = new ControlRecord
+        {
+            Start = 0, End = 4, Name = "grid", Id = "grid", Section = 0, Kind = "Cross-tab", Bounds = new(0, 0, 0, 0)
+        };
+        var box214 = NativeControlWriter.Frame(214, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0]);
+        records[1] = new TslvRecord { Tag = 215, Data = box214 };
+        var nativeObj = new CrossTabObject
+        {
+            RowGroupFields = ["Team"],
+            Cells = [new("Amount", Majorsilence.Crystal.Model.Fields.AggregateFunction.Sum)],
+            SuppressRowGrandTotals = true,
+            SuppressColumnGrandTotals = true,
+            CellLayouts = [new() { RowLevel = 1, ColumnLevel = 0, SummaryFormats = [format] }]
+        };
+        var built = CrossTabDefinition.Read(records, nativeGrid, nativeObj, [nativeCell], "en-US") with
+        {
+            Rows = [new("Team", null)],
+            Measures = [new("Amount", "Sum")]
+        };
+        var gridObj = new LayoutObject("grid", "Cross-tab", "", false, new(0, 0, 100, 100), null, null, false, false, false, null, null, "Default")
+        {
+            Id = "grid", CrossTab = built
+        };
+        var layout = new ReportLayout(1000, [new LayoutSection("Report header", 100, false, [gridObj, cellPlacement])]);
+        const string rows = """[{"Team":"A","Amount":1234.567},{"Team":"B","Amount":12.345},{"Team":"C","Amount":0}]""";
+        var preview = CrossTabPreview.Build(built, rows, 0, layout);
+        Assert.Equal(new[] { "A", "¥1,235" }, preview.Rows[0]);
+        Assert.Equal(new[] { "B", "kr 12.350" }, preview.Rows[1]);
+        Assert.Equal(new[] { "C", "0.000" }, preview.Rows[2]);
     }
 
     private static string GridId(ReportDocument report) =>

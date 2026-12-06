@@ -29,11 +29,23 @@ internal sealed class TemplateFormatTarget
     [DataMember(EmitDefaultValue = false)] public bool IncludeSections { get; set; }
 }
 [DataContract]
+internal sealed class TemplateNumberStylePreset
+{
+    [DataMember] public string Id { get; set; } = "";
+    [DataMember] public string Label { get; set; } = "";
+    [DataMember] public bool SystemDefaults { get; set; }
+    [DataMember(EmitDefaultValue = false)] public string? Negative { get; set; }
+    [DataMember(EmitDefaultValue = false)] public string? Thousands { get; set; }
+    [DataMember(EmitDefaultValue = false)] public string? DecimalPlaces { get; set; }
+    [DataMember(EmitDefaultValue = false)] public string? Rounding { get; set; }
+}
+[DataContract]
 internal class TemplatePropertySheet
 {
     [DataMember] public string Name { get; set; } = "";
     [DataMember] public TemplateProperty[] Properties { get; set; } = Array.Empty<TemplateProperty>();
     [DataMember] public TemplateSectionFormatPage[]? Sections { get; set; }
+    [DataMember] public TemplateNumberStylePreset[]? NumberStyles { get; set; }
 }
 [DataContract]
 internal sealed class TemplateSectionFormatPage : TemplatePropertySheet
@@ -62,6 +74,7 @@ internal sealed class TemplateFormatChoice
 {
     [DataMember] public string Label { get; set; } = "";
     [DataMember] public string Value { get; set; } = "";
+    public override string ToString() => Label;
 }
 [DataContract]
 internal sealed class TemplatePropertyEdit
@@ -188,7 +201,10 @@ internal sealed partial class TemplateView
                 FormatAction.CrossTabExpert => "Cross-Tab Expert — " + model.Name,
                 _ => "Format Editor"
             };
-            var dialog = FormatWindow(Window.GetWindow(this), title, "RptStudioFormatEditor", sections == null ? 580 : 785, 465);
+            bool fullFormatEditor = sections == null && action == FormatAction.FormatObject && !target.TextElement.HasValue &&
+                target.Index >= 0 && target.Section == null && target.Placement == null && target.Declaration == null && target.Group == null;
+            var dialog = FormatWindow(Window.GetWindow(this), title, "RptStudioFormatEditor", sections == null ? 580 : 785,
+                fullFormatEditor && model.NumberStyles is { Length: > 0 } ? 520 : 465);
             var shell = new DockPanel { Margin = new Thickness(14) };
             var footer = new DockPanel { Margin = new Thickness(0, 12, 0, 0) };
             var buttons = new StackPanel { Orientation = Orientation.Horizontal };
@@ -203,6 +219,7 @@ internal sealed partial class TemplateView
             DockPanel.SetDock(footer, Dock.Bottom); shell.Children.Add(footer);
             var drafts = new Dictionary<int, Dictionary<string, TemplatePropertyEdit>>();
             var pages = new Dictionary<int, TabControl>();
+            var beforeApply = new List<Func<Action?>>();
             var content = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
             int initial = target.Section ?? -1;
             void SelectPage(int index, TemplatePropertySheet sheet)
@@ -212,10 +229,13 @@ internal sealed partial class TemplateView
                 {
                     var pageTarget = sections == null ? target : new TemplateFormatTarget { Scope = target.Scope, Section = index };
                     drafts[index] = new Dictionary<string, TemplatePropertyEdit>();
-                    pages[index] = tabs = CreateFormatTabs(sheet, pageTarget, drafts[index], viewOnly, dialog, status);
+                    pages[index] = tabs = CreateFormatTabs(sheet, pageTarget, drafts[index], viewOnly, dialog, status, fullFormatEditor, beforeApply);
                 }
                 content.Content = tabs;
-                tabs.SelectedItem = tabs.Items.Cast<TabItem>().FirstOrDefault(t => Equals(t.Header, active)) ?? tabs.Items.Cast<TabItem>().FirstOrDefault();
+                string? defaultTab = fullFormatEditor && sheet.NumberStyles is { Length: > 0 } &&
+                    tabs.Items.Cast<TabItem>().Any(t => Equals(t.Header, "Number")) ? "Number" : null;
+                tabs.SelectedItem = tabs.Items.Cast<TabItem>().FirstOrDefault(t => Equals(t.Header, active ?? defaultTab))
+                    ?? tabs.Items.Cast<TabItem>().FirstOrDefault();
                 status.Text = "";
             }
             if (sections != null)
@@ -237,9 +257,32 @@ internal sealed partial class TemplateView
             else SelectPage(initial, model);
             shell.Children.Add(content); dialog.Content = shell;
             bool checking = false;
-            dialog.Closing += (_, e) => { if (checking) e.Cancel = true; };
+            bool confirming = false;
+            dialog.Closing += (_, e) => { if (checking || confirming) e.Cancel = true; };
             async Task ApplyAsync()
             {
+                if (checking || confirming) return;
+                var rollbacks = new List<Action>();
+                if (!viewOnly && beforeApply.Count > 0)
+                {
+                    confirming = true;
+                    try
+                    {
+                        // Allow the invoking automation callback to return before showing an owned modal warning.
+                        await Task.Yield();
+                        foreach (var confirm in beforeApply)
+                        {
+                            var rollback = confirm();
+                            if (rollback == null)
+                            {
+                                for (int i = rollbacks.Count - 1; i >= 0; i--) rollbacks[i]();
+                                return;
+                            }
+                            rollbacks.Add(rollback);
+                        }
+                    }
+                    finally { confirming = false; }
+                }
                 TemplatePropertyEdit[] Changes(int index) => drafts[index].Values.Where(d => d.Value != null || d.Formula != null).ToArray();
                 var changes = Changes(initial);
                 var others = drafts.Keys.Where(i => i != initial).Select(i => new TemplateSectionPropertyChange { Section = i, Properties = Changes(i) })
@@ -253,8 +296,13 @@ internal sealed partial class TemplateView
                     await validateObjectFormat(request);
                     if (RootLayout.Revision != revision) throw new InvalidOperationException("The report changed. Reopen the Format Editor.");
                     if (setObjectFormat(request)) { checking = false; dialog.DialogResult = true; }
+                    else for (int i = rollbacks.Count - 1; i >= 0; i--) rollbacks[i]();
                 }
-                catch (Exception ex) { status.Text = ex.Message; }
+                catch (Exception ex)
+                {
+                    for (int i = rollbacks.Count - 1; i >= 0; i--) rollbacks[i]();
+                    status.Text = ex.Message;
+                }
                 finally { checking = false; shell.IsEnabled = true; }
             }
             ok.Click += (_, _) => _ = ApplyAsync();
@@ -267,7 +315,8 @@ internal sealed partial class TemplateView
     }
 
     private TabControl CreateFormatTabs(TemplatePropertySheet model, TemplateFormatTarget target,
-        Dictionary<string, TemplatePropertyEdit> drafts, bool viewOnly, Window dialog, TextBlock status)
+        Dictionary<string, TemplatePropertyEdit> drafts, bool viewOnly, Window dialog, TextBlock status,
+        bool fullFormatEditor = false, List<Func<Action?>>? beforeApply = null)
     {
         var tabs = new TabControl { Style = (Style)FormatStyles.Value["FormatTabs"] };
         tabs.SetResourceReference(BackgroundProperty, EnvironmentColors.ToolWindowBackgroundBrushKey);
@@ -287,127 +336,18 @@ internal sealed partial class TemplateView
             UseDesignerTextColor(tab);
             AutomationProperties.SetAutomationId(tab, "RptStudioFormatTab" + group.Key);
             tabs.Items.Add(tab);
-            foreach (var p in group)
+            var items = group.ToArray();
+            if (fullFormatEditor && group.Key == "Number" && model.NumberStyles is { Length: > 0 } presets && items.Any(p => p.Key != "SystemDefaults"))
+            {
+                AddNumberStyleTab(page, items, presets, target, drafts, viewOnly, dialog, status, beforeApply);
+                continue;
+            }
+            foreach (var p in items)
             {
                 var draft = new TemplatePropertyEdit { Key = p.Key };
                 drafts.Add(p.Key, draft);
-                var row = new Grid { MinHeight = 32, Margin = new Thickness(0, 1, 0, 1) };
-                row.ColumnDefinitions.Add(new ColumnDefinition());
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.15, GridUnitType.Star) });
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(50) });
-                var label = new Label { Content = p.Label, Padding = new Thickness(0, 2, 8, 2), VerticalAlignment = VerticalAlignment.Center };
-                UseDesignerTextColor(label); row.Children.Add(label);
-                Control? input = null;
-                void ShowMixed()
-                {
-                    if (!p.Mixed || input == null) return;
-                    bool mixed = draft.Value == null;
-                    if (p.Choices == null && p.Input != "boolean") label.Content = mixed ? p.Label + " (multiple values)" : p.Label;
-                    AutomationProperties.SetItemStatus(input, mixed ? "Multiple values" : "");
-                }
-                void Update(string? value)
-                {
-                    draft.Value = value == p.Value || p.Mixed && value == "" ? null : value;
-                    ShowMixed();
-                    status.Text = "";
-                }
-                if (viewOnly || p.Input == "readonly")
-                {
-                    string? value = p.Choices?.FirstOrDefault(c => c.Value == p.Value)?.Label ??
-                        (p.Input == "boolean" && p.Value != null ? (p.Value == "true" ? "Yes" : "No") : p.Value);
-                    string text = string.Join("\n", new[] { p.Mixed ? "Multiple values" : value, p.Formula }.Where(v => !string.IsNullOrEmpty(v)));
-                    var fact = new TextBox { Text = text.Length == 0 ? "—" : text, IsReadOnly = true,
-                        Background = Brushes.Transparent, BorderThickness = new Thickness(0), TextWrapping = TextWrapping.Wrap };
-                    UseDesignerTextColor(fact);
-                    label.Target = fact; AutomationProperties.SetName(fact, p.Label);
-                    AutomationProperties.SetAutomationId(fact, "RptStudioFormatValue_" + p.Key);
-                    Grid.SetColumn(fact, 1); Grid.SetColumnSpan(fact, 2); row.Children.Add(fact); page.Children.Add(row);
-                    continue;
-                }
-                if ((p.Value != null || p.Mixed) && p.Choices != null)
-                {
-                    var values = p.Choices.ToList();
-                    if (p.Mixed) values.Insert(0, new TemplateFormatChoice { Value = "", Label = "Multiple values" });
-                    else if (!values.Any(v => v.Value == p.Value)) values.Add(new TemplateFormatChoice { Value = p.Value!, Label = "Stored value " + p.Value });
-                    var choice = new ComboBox { ItemsSource = values, DisplayMemberPath = "Label", SelectedValuePath = "Value", SelectedValue = p.Value ?? "" };
-                    choice.SelectionChanged += (_, _) => Update(choice.SelectedValue as string); input = choice;
-                    if (p.Key == "HyperlinkType") linkType = choice;
-                }
-                else if (p.Input == "boolean" && (p.Value != null || p.Mixed))
-                {
-                    var flag = new CheckBox { IsThreeState = p.Mixed, IsChecked = p.Mixed ? null : p.Value == "true", VerticalAlignment = VerticalAlignment.Center };
-                    flag.Checked += (_, _) => Update("true");
-                    flag.Unchecked += (_, _) => Update("false");
-                    flag.Indeterminate += (_, _) => Update(null);
-                    input = flag;
-                    if (p.Key == "CanGrow") canGrow = flag;
-                }
-                else if (p.Input == "font" && (p.Value != null || p.Mixed))
-                {
-                    var face = new ComboBox
-                    {
-                        IsEditable = true,
-                        Text = p.Value ?? "",
-                        ItemsSource = InstalledFonts.Keys.OrderBy(n => n, StringComparer.CurrentCultureIgnoreCase).ToArray()
-                    };
-                    face.AddHandler(TextBox.TextChangedEvent, new TextChangedEventHandler((_, _) => Update(face.Text)));
-                    input = face;
-                }
-                else if (p.Value != null || p.Mixed)
-                {
-                    var field = new TextBox { Text = p.Value ?? "", MaxLength = 4096, ToolTip = p.Input is "fill" or "color" ? "#RRGGBB" : null };
-                    if (p.Key == "Caption" && p.Tab == "Text")
-                    {
-                        field.AcceptsReturn = true;
-                        field.TextWrapping = TextWrapping.Wrap;
-                        field.MinHeight = 64;
-                        field.MaxLength = 2048;
-                    }
-                    field.TextChanged += (_, _) => Update(field.Text); input = field;
-                    if (p.Key is "Width" or "Height" or "ScaleWidth" or "ScaleHeight") dimensions[p.Key] = field;
-                    if (p.Key == "MaxLines") maxLines = field;
-                }
-                if (input != null)
-                {
-                    ShowMixed();
-                    input.VerticalAlignment = VerticalAlignment.Center; label.Target = input;
-                    AutomationProperties.SetName(input, p.Label); AutomationProperties.SetAutomationId(input, "RptStudioFormatValue_" + p.Key);
-                    Grid.SetColumn(input, 1); row.Children.Add(input);
-                }
-                if (p.ResultType != null)
-                {
-                    var b = new Button
-                    {
-                        Content = "x+2",
-                        MinWidth = 36,
-                        FontStyle = FontStyles.Italic,
-                        Padding = new Thickness(2),
-                        VerticalAlignment = VerticalAlignment.Center,
-                        HorizontalAlignment = HorizontalAlignment.Right
-                    };
-                    AutomationProperties.SetAutomationId(b, "RptStudioFormatCondition_" + p.Key);
-                    void Mark()
-                    {
-                        bool has = !string.IsNullOrWhiteSpace(draft.Formula ?? p.Formula);
-                        b.FontWeight = has ? FontWeights.Bold : FontWeights.Normal;
-                        b.ToolTip = (has ? "Edit " : "Add ") + p.Label + " formula"; AutomationProperties.SetName(b, (string)b.ToolTip);
-                    }
-                    async Task OpenChildAsync()
-                    {
-                        // Allow the invoking menu or automation callback to return before showing the owned dialog.
-                        await Task.Yield();
-                        try
-                        {
-                            OpenFormatFormula(dialog, target, p, draft);
-                            Mark();
-                        }
-                        catch (Exception ex) { status.Text = ex.Message; }
-                    }
-                    b.Click += (_, _) => _ = OpenChildAsync();
-                    Mark(); Grid.SetColumn(b, 2); row.Children.Add(b);
-                }
-                if (p.Key == "Hyperlink") linkTarget = row;
-                page.Children.Add(row);
+                AddFormatPropertyRow(page, p, draft, target, viewOnly, dialog, status, dimensions,
+                    flag => canGrow = flag, field => maxLines = field, choice => linkType = choice, row => linkTarget = row);
             }
         }
         if (linkType != null && linkTarget != null)
@@ -424,6 +364,553 @@ internal sealed partial class TemplateView
             maxLines.SetBinding(IsEnabledProperty, new System.Windows.Data.Binding(nameof(CheckBox.IsChecked)) { Source = canGrow });
         LinkPictureDimensions(model, dimensions, drafts);
         return tabs;
+    }
+
+    private Control? AddFormatPropertyRow(Panel page, TemplateProperty p, TemplatePropertyEdit draft, TemplateFormatTarget target,
+        bool viewOnly, Window owner, TextBlock status,
+        Dictionary<string, TextBox>? dimensions = null,
+        Action<CheckBox>? onCanGrow = null, Action<TextBox>? onMaxLines = null,
+        Action<ComboBox>? onLinkType = null, Action<Grid>? onLinkTarget = null, Action? onChange = null)
+    {
+        var row = new Grid { MinHeight = 32, Margin = new Thickness(0, 1, 0, 1) };
+        row.ColumnDefinitions.Add(new ColumnDefinition());
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.15, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(50) });
+        var label = new Label { Content = p.Label, Padding = new Thickness(0, 2, 8, 2), VerticalAlignment = VerticalAlignment.Center };
+        UseDesignerTextColor(label); row.Children.Add(label);
+        string? currentValue = draft.Value ?? p.Value;
+        bool isMixed = p.Mixed && draft.Value == null;
+        Control? input = null;
+        void ShowMixed()
+        {
+            if (!p.Mixed || input == null) return;
+            bool mixed = draft.Value == null;
+            if (p.Choices == null && p.Input != "boolean") label.Content = mixed ? p.Label + " (multiple values)" : p.Label;
+            AutomationProperties.SetItemStatus(input, mixed ? "Multiple values" : "");
+        }
+        void Update(string? value)
+        {
+            draft.Value = value == p.Value || p.Mixed && value == "" ? null : value;
+            ShowMixed();
+            status.Text = "";
+            onChange?.Invoke();
+        }
+        if (viewOnly || p.Input == "readonly")
+        {
+            string? value = p.Choices?.FirstOrDefault(c => c.Value == currentValue)?.Label ??
+                (p.Input == "boolean" && currentValue != null ? (currentValue == "true" ? "Yes" : "No") : currentValue);
+            string text = string.Join("\n", new[] { isMixed ? "Multiple values" : value, draft.Formula ?? p.Formula }.Where(v => !string.IsNullOrEmpty(v)));
+            var fact = new TextBox { Text = text.Length == 0 ? "—" : text, IsReadOnly = true,
+                Background = Brushes.Transparent, BorderThickness = new Thickness(0), TextWrapping = TextWrapping.Wrap };
+            UseDesignerTextColor(fact);
+            label.Target = fact; AutomationProperties.SetName(fact, p.Label);
+            AutomationProperties.SetAutomationId(fact, "RptStudioFormatValue_" + p.Key);
+            Grid.SetColumn(fact, 1); Grid.SetColumnSpan(fact, 2); row.Children.Add(fact); page.Children.Add(row);
+            return null;
+        }
+        if ((p.Value != null || p.Mixed) && p.Choices != null)
+        {
+            var values = p.Choices.ToList();
+            if (p.Mixed) values.Insert(0, new TemplateFormatChoice { Value = "", Label = "Multiple values" });
+            else if (currentValue != null && !values.Any(v => v.Value == currentValue)) values.Add(new TemplateFormatChoice { Value = currentValue, Label = "Stored value " + currentValue });
+            var choice = new ComboBox { ItemsSource = values, DisplayMemberPath = "Label", SelectedValuePath = "Value", SelectedValue = isMixed ? "" : currentValue ?? "" };
+            choice.SelectionChanged += (_, _) => Update(choice.SelectedValue as string); input = choice;
+            if (p.Key == "HyperlinkType") onLinkType?.Invoke(choice);
+        }
+        else if (p.Input == "boolean" && (p.Value != null || p.Mixed))
+        {
+            var flag = new CheckBox { IsThreeState = p.Mixed, IsChecked = isMixed ? null : currentValue == "true", VerticalAlignment = VerticalAlignment.Center };
+            flag.Checked += (_, _) => Update("true");
+            flag.Unchecked += (_, _) => Update("false");
+            flag.Indeterminate += (_, _) => Update(null);
+            input = flag;
+            if (p.Key == "CanGrow") onCanGrow?.Invoke(flag);
+        }
+        else if (p.Input == "font" && (p.Value != null || p.Mixed))
+        {
+            var face = new ComboBox
+            {
+                IsEditable = true,
+                Text = isMixed ? "" : currentValue ?? "",
+                ItemsSource = InstalledFonts.Keys.OrderBy(n => n, StringComparer.CurrentCultureIgnoreCase).ToArray()
+            };
+            face.AddHandler(TextBox.TextChangedEvent, new TextChangedEventHandler((_, _) => Update(face.Text)));
+            input = face;
+        }
+        else if (p.Value != null || p.Mixed)
+        {
+            var field = new TextBox { Text = isMixed ? "" : currentValue ?? "", MaxLength = 4096, ToolTip = p.Input is "fill" or "color" ? "#RRGGBB" : null };
+            if (p.Key == "Caption" && p.Tab == "Text")
+            {
+                field.AcceptsReturn = true;
+                field.TextWrapping = TextWrapping.Wrap;
+                field.MinHeight = 64;
+                field.MaxLength = 2048;
+            }
+            field.TextChanged += (_, _) => Update(field.Text); input = field;
+            if (dimensions != null && p.Key is "Width" or "Height" or "ScaleWidth" or "ScaleHeight") dimensions[p.Key] = field;
+            if (p.Key == "MaxLines") onMaxLines?.Invoke(field);
+        }
+        if (input != null)
+        {
+            ShowMixed();
+            input.VerticalAlignment = VerticalAlignment.Center; label.Target = input;
+            AutomationProperties.SetName(input, p.Label); AutomationProperties.SetAutomationId(input, "RptStudioFormatValue_" + p.Key);
+            Grid.SetColumn(input, 1); row.Children.Add(input);
+        }
+        Button? formulaButton = null;
+        if (p.ResultType != null)
+        {
+            var b = new Button
+            {
+                Content = "x+2",
+                MinWidth = 36,
+                FontStyle = FontStyles.Italic,
+                Padding = new Thickness(2),
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Right
+            };
+            AutomationProperties.SetAutomationId(b, "RptStudioFormatCondition_" + p.Key);
+            void Mark()
+            {
+                bool has = !string.IsNullOrWhiteSpace(draft.Formula ?? p.Formula);
+                b.FontWeight = has ? FontWeights.Bold : FontWeights.Normal;
+                b.ToolTip = (has ? "Edit " : "Add ") + p.Label + " formula"; AutomationProperties.SetName(b, (string)b.ToolTip);
+                AutomationProperties.SetItemStatus(b, has ? "Formula set" : "");
+            }
+            bool openingFormula = false;
+            async Task OpenChildAsync()
+            {
+                if (openingFormula) return;
+                openingFormula = true;
+                // Allow the invoking menu or automation callback to return before showing the owned dialog.
+                await Task.Yield();
+                try
+                {
+                    OpenFormatFormula(owner, target, p, draft);
+                    Mark();
+                    onChange?.Invoke();
+                    b.Focus();
+                }
+                catch (Exception ex) { status.Text = ex.Message; }
+                finally { openingFormula = false; }
+            }
+            b.Click += (_, _) => _ = OpenChildAsync();
+            Mark(); Grid.SetColumn(b, 2); row.Children.Add(b);
+            formulaButton = b;
+        }
+        if (p.Key == "Hyperlink") onLinkTarget?.Invoke(row);
+        page.Children.Add(row);
+        return input ?? formulaButton;
+    }
+
+    private const string NumberSystemStyleId = "system";
+    private const string NumberCustomStyleId = "custom";
+    private const string NumberCustomStyleLabel = "Custom Style";
+    private const string NumberFormulaWarningTitle = "Warning!";
+    private const string NumberFormulaWarningMessage = "A new format without formulas was selected.  This will delete your previous formulas.";
+
+    private void AddNumberStyleTab(Panel page, TemplateProperty[] properties, TemplateNumberStylePreset[] presets,
+        TemplateFormatTarget target, Dictionary<string, TemplatePropertyEdit> drafts, bool viewOnly, Window dialog,
+        TextBlock status, List<Func<Action?>>? beforeApply)
+    {
+        foreach (var p in properties) drafts.Add(p.Key, new TemplatePropertyEdit { Key = p.Key });
+        var byKey = properties.ToDictionary(p => p.Key);
+        byKey.TryGetValue("SystemDefaults", out var systemDefaults);
+        var customProperties = properties.Where(p => p.Key != "SystemDefaults").ToArray();
+        var presetById = presets.ToDictionary(p => p.Id);
+        bool HasActiveFormula() => customProperties.Any(p => p.ResultType != null && !string.IsNullOrWhiteSpace(drafts[p.Key].Formula ?? p.Formula));
+        void StageValue(string key, string? value)
+        {
+            if (!byKey.TryGetValue(key, out var prop) || prop.Input == "readonly") return;
+            drafts[key].Value = value == null || (!prop.Mixed && value == prop.Value) ? null : value;
+        }
+        string currentStyle = ClassifyNumberStyle(presets, systemDefaults, customProperties, drafts);
+        bool initialMixed = currentStyle == "";
+        bool hasCustomOption = currentStyle == NumberCustomStyleId;
+        var customSnapshot = new Dictionary<string, string?>();
+        void CaptureCustomSnapshot()
+        {
+            customSnapshot.Clear();
+            foreach (var p in properties) customSnapshot[p.Key] = drafts[p.Key].Value;
+        }
+        if (hasCustomOption) CaptureCustomSnapshot();
+
+        var styleLabel = new Label { Content = "Style", Padding = new Thickness(0, 2, 8, 4) };
+        UseDesignerTextColor(styleLabel);
+        page.Children.Add(styleLabel);
+
+        var styleList = new ListBox
+        {
+            DisplayMemberPath = "Label",
+            SelectedValuePath = "Value",
+            Height = 206,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            IsEnabled = !viewOnly && (systemDefaults == null || systemDefaults.Input != "readonly") && customProperties.Any(p => p.Input != "readonly")
+        };
+        styleList.SetResourceReference(BackgroundProperty, EnvironmentColors.ToolWindowBackgroundBrushKey);
+        styleList.SetResourceReference(BorderBrushProperty, EnvironmentColors.ToolWindowBorderBrushKey);
+        VirtualizingPanel.SetIsVirtualizing(styleList, false);
+        UseDesignerTextColor(styleList);
+        AutomationProperties.SetName(styleList, "Style");
+        AutomationProperties.SetAutomationId(styleList, "RptStudioFormatNumberStyle");
+        styleLabel.Target = styleList;
+        page.Children.Add(styleList);
+
+        var actionRow = new DockPanel { Margin = new Thickness(0, 8, 0, 0) };
+        var customize = DialogButton("Customize…", "RptStudioFormatNumberCustomize");
+        customize.Margin = new Thickness(0);
+        customize.MinWidth = 96;
+        customize.HorizontalAlignment = HorizontalAlignment.Left;
+        DockPanel.SetDock(customize, Dock.Left);
+        actionRow.Children.Add(customize);
+        var summary = new TextBlock { TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) };
+        UseDesignerTextColor(summary);
+        AutomationProperties.SetAutomationId(summary, "RptStudioFormatNumberSummary");
+        actionRow.Children.Add(summary);
+        page.Children.Add(actionRow);
+
+        var sampleLabel = new Label { Content = "Sample:", Padding = new Thickness(0, 10, 8, 4) };
+        UseDesignerTextColor(sampleLabel);
+        page.Children.Add(sampleLabel);
+        var sampleBox = new TextBox
+        {
+            IsReadOnly = true,
+            TextAlignment = TextAlignment.Right,
+            Padding = new Thickness(8, 6, 8, 6),
+            MinHeight = 32,
+            VerticalContentAlignment = VerticalAlignment.Center
+        };
+        sampleBox.SetResourceReference(BackgroundProperty, EnvironmentColors.ToolWindowBackgroundBrushKey);
+        sampleBox.SetResourceReference(BorderBrushProperty, EnvironmentColors.ToolWindowBorderBrushKey);
+        UseDesignerTextColor(sampleBox);
+        sampleLabel.Target = sampleBox;
+        AutomationProperties.SetName(sampleBox, "Sample");
+        AutomationProperties.SetAutomationId(sampleBox, "RptStudioFormatNumberSample");
+        page.Children.Add(sampleBox);
+
+        bool syncingStyle = false;
+        void RebuildModes(string selectedId)
+        {
+            var items = new List<TemplateFormatChoice>();
+            if (initialMixed) items.Add(new TemplateFormatChoice { Value = "", Label = "Multiple values" });
+            foreach (var preset in presets) items.Add(new TemplateFormatChoice { Value = preset.Id, Label = preset.Label });
+            if (hasCustomOption) items.Add(new TemplateFormatChoice { Value = NumberCustomStyleId, Label = NumberCustomStyleLabel });
+            syncingStyle = true;
+            styleList.ItemsSource = items;
+            styleList.SelectedValue = selectedId;
+            syncingStyle = false;
+        }
+        void UpdatePreview()
+        {
+            bool useSystem = currentStyle == NumberSystemStyleId;
+            sampleBox.Text = currentStyle == ""
+                ? "Multiple values"
+                : FormatNumberSample(useSystem, customProperties, drafts);
+            summary.Text = FormatNumberSummary(currentStyle, presetById, HasActiveFormula());
+        }
+        void ApplyStyleSelection(string chosen)
+        {
+            if (chosen == currentStyle) return;
+            if (currentStyle == NumberCustomStyleId) CaptureCustomSnapshot();
+            if (chosen == "")
+            {
+                foreach (var p in properties) drafts[p.Key].Value = null;
+            }
+            else if (chosen == NumberCustomStyleId)
+            {
+                foreach (var p in properties)
+                    drafts[p.Key].Value = customSnapshot.TryGetValue(p.Key, out var saved) ? saved : null;
+            }
+            else if (presetById.TryGetValue(chosen, out var preset))
+            {
+                if (preset.SystemDefaults)
+                {
+                    StageValue("SystemDefaults", "true");
+                    foreach (var p in customProperties) drafts[p.Key].Value = null;
+                }
+                else
+                {
+                    StageValue("SystemDefaults", "false");
+                    StageValue("Negative", preset.Negative);
+                    StageValue("Thousands", preset.Thousands);
+                    StageValue("DecimalPlaces", preset.DecimalPlaces);
+                    StageValue("Rounding", preset.Rounding);
+                    StageValue("Zero", "false");
+                    StageValue("LeadingZero", "true");
+                    StageValue("ThousandsSymbol", ",");
+                    StageValue("DecimalSymbol", ".");
+                }
+            }
+            currentStyle = chosen;
+            status.Text = "";
+            UpdatePreview();
+        }
+        styleList.SelectionChanged += (_, _) =>
+        {
+            if (syncingStyle) return;
+            if (styleList.SelectedValue is string value) ApplyStyleSelection(value);
+            else
+            {
+                syncingStyle = true;
+                styleList.SelectedValue = currentStyle;
+                syncingStyle = false;
+            }
+        };
+        beforeApply?.Add(() =>
+        {
+            if (currentStyle == NumberCustomStyleId || currentStyle == "" || !HasActiveFormula())
+                return () => { };
+            if (!ConfirmFormulaDeletion(dialog)) return null;
+            var savedFormulas = new List<(TemplatePropertyEdit Draft, string? Formula, string? Syntax, bool? Nulls)>();
+            foreach (var p in customProperties)
+            {
+                if (p.ResultType == null) continue;
+                var d = drafts[p.Key];
+                if (string.IsNullOrWhiteSpace(d.Formula ?? p.Formula)) continue;
+                savedFormulas.Add((d, d.Formula, d.Syntax, d.DefaultValuesForNulls));
+                d.Formula = string.IsNullOrEmpty(p.Formula) ? null : "";
+                d.Syntax = null;
+                d.DefaultValuesForNulls = null;
+            }
+            return () =>
+            {
+                foreach (var item in savedFormulas)
+                {
+                    item.Draft.Formula = item.Formula;
+                    item.Draft.Syntax = item.Syntax;
+                    item.Draft.DefaultValuesForNulls = item.Nulls;
+                }
+            };
+        });
+        bool openingCustom = false;
+        async Task OpenCustomAsync()
+        {
+            if (openingCustom) return;
+            openingCustom = true;
+            // Allow the invoking automation callback to return before showing the owned modal dialog.
+            await Task.Yield();
+            try
+            {
+                if (OpenNumberCustomStyle(dialog, target, customProperties, drafts, viewOnly, status) && !viewOnly)
+                {
+                    StageValue("SystemDefaults", "false");
+                    string nextStyle = ClassifyNumberStyle(presets, systemDefaults, customProperties, drafts);
+                    hasCustomOption = nextStyle == NumberCustomStyleId;
+                    if (hasCustomOption) CaptureCustomSnapshot();
+                    else customSnapshot.Clear();
+                    currentStyle = nextStyle;
+                    RebuildModes(currentStyle);
+                    status.Text = "";
+                    UpdatePreview();
+                }
+                customize.Focus();
+            }
+            catch (Exception ex) { status.Text = ex.Message; }
+            finally { openingCustom = false; }
+        }
+        customize.Click += (_, _) => _ = OpenCustomAsync();
+        RebuildModes(currentStyle);
+        UpdatePreview();
+    }
+
+    private static bool ConfirmFormulaDeletion(Window owner)
+    {
+        var warning = FormatWindow(owner, NumberFormulaWarningTitle, "RptStudioFormatWarning", 420, 170);
+        warning.MinHeight = 140;
+        var shell = new DockPanel { Margin = new Thickness(14) };
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 14, 0, 0) };
+        var ok = DialogButton("OK", "RptStudioFormatWarningOK");
+        ok.IsDefault = true;
+        var cancel = DialogButton("Cancel", "RptStudioFormatWarningCancel", true);
+        actions.Children.Add(ok);
+        actions.Children.Add(cancel);
+        DockPanel.SetDock(actions, Dock.Bottom);
+        shell.Children.Add(actions);
+        var message = new TextBlock { Text = NumberFormulaWarningMessage, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+        UseDesignerTextColor(message);
+        AutomationProperties.SetAutomationId(message, "RptStudioFormatWarningMessage");
+        shell.Children.Add(message);
+        warning.Content = shell;
+        ok.Click += (_, _) => warning.DialogResult = true;
+        warning.Loaded += (_, _) => Keyboard.Focus(ok);
+        return warning.ShowDialog() == true;
+    }
+
+    private static string ClassifyNumberStyle(TemplateNumberStylePreset[] presets, TemplateProperty? systemDefaults,
+        TemplateProperty[] customProperties, Dictionary<string, TemplatePropertyEdit> drafts)
+    {
+        if (customProperties.Any(p => p.ResultType != null && !string.IsNullOrWhiteSpace(drafts[p.Key].Formula ?? p.Formula)))
+            return NumberCustomStyleId;
+        string? Effective(TemplateProperty? p) => p == null ? null : drafts[p.Key].Value ?? (p.Mixed ? null : p.Value);
+        if (systemDefaults != null)
+        {
+            string? sys = Effective(systemDefaults);
+            if (sys == null) return "";
+            if (sys == "true") return NumberSystemStyleId;
+        }
+        var byKey = customProperties.ToDictionary(p => p.Key);
+        string? Read(string key, out bool mixed)
+        {
+            mixed = false;
+            if (!byKey.TryGetValue(key, out var prop)) return null;
+            string? val = Effective(prop);
+            if (val == null && prop.Mixed) mixed = true;
+            return val;
+        }
+        string? zero = Read("Zero", out bool m0);
+        string? negative = Read("Negative", out bool m1);
+        string? thousands = Read("Thousands", out bool m2);
+        string? leadingZero = Read("LeadingZero", out bool m3);
+        string? decimals = Read("DecimalPlaces", out bool m4);
+        string? rounding = Read("Rounding", out bool m5);
+        string? thousandsSymbol = Read("ThousandsSymbol", out bool m6);
+        string? decimalSymbol = Read("DecimalSymbol", out bool m7);
+        if (m0 || m1 || m2 || m3 || m4 || m5 || m6 || m7) return "";
+        if (zero is not (null or "false") || leadingZero is not (null or "true") ||
+            thousandsSymbol is not (null or ",") || decimalSymbol is not (null or "."))
+            return NumberCustomStyleId;
+        foreach (var preset in presets)
+        {
+            if (preset.SystemDefaults) continue;
+            if (preset.Negative == negative && preset.Thousands == thousands &&
+                preset.DecimalPlaces == decimals && preset.Rounding == rounding)
+                return preset.Id;
+        }
+        return NumberCustomStyleId;
+    }
+
+    private static string FormatNumberSummary(string currentStyle, Dictionary<string, TemplateNumberStylePreset> presetById, bool hasFormula)
+    {
+        if (currentStyle == "")
+            return hasFormula ? "Multiple number styles. Decimals formula is set." : "Multiple number styles.";
+        if (currentStyle == NumberCustomStyleId)
+            return hasFormula ? "Decimals formula is set." : "Custom number style.";
+        if (hasFormula)
+            return "Decimals formula will be removed on OK.";
+        return currentStyle == NumberSystemStyleId ? "" : presetById.TryGetValue(currentStyle, out var preset) ? preset.Label : "";
+    }
+
+    private static string FormatNumberSample(bool useSystemDefaults, TemplateProperty[] customProperties,
+        Dictionary<string, TemplatePropertyEdit> drafts)
+    {
+        if (useSystemDefaults) return NumberFormatSample.SystemDefault;
+        var byKey = customProperties.ToDictionary(p => p.Key);
+        string? Effective(string key, out bool mixed)
+        {
+            mixed = false;
+            if (!byKey.TryGetValue(key, out var prop)) return null;
+            string? val = drafts[prop.Key].Value ?? (prop.Mixed ? null : prop.Value);
+            if (val == null && prop.Mixed) mixed = true;
+            return val;
+        }
+        string? zero = Effective("Zero", out bool m0);
+        string? negative = Effective("Negative", out bool m1);
+        string? thousands = Effective("Thousands", out bool m2);
+        string? leadingZero = Effective("LeadingZero", out bool m3);
+        string? decStr = Effective("DecimalPlaces", out bool m4);
+        string? rndStr = Effective("Rounding", out bool m5);
+        string? thousandsSymbol = Effective("ThousandsSymbol", out bool m6);
+        string? decimalSymbol = Effective("DecimalSymbol", out bool m7);
+        if (m0 || m1 || m2 || m3 || m4 || m5 || m6 || m7) return "Multiple values";
+        int decimals = int.TryParse(decStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out int d) ? d : 2;
+        int rounding = int.TryParse(rndStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out int r) ? r : 11 - decimals;
+        return NumberFormatSample.Format(zero == "true", negative ?? "1", thousands != "false", leadingZero != "false",
+            decimals, rounding, thousandsSymbol ?? ",", decimalSymbol ?? ".");
+    }
+
+    private bool OpenNumberCustomStyle(Window owner, TemplateFormatTarget target, TemplateProperty[] properties,
+        Dictionary<string, TemplatePropertyEdit> outerDrafts, bool viewOnly, TextBlock outerStatus)
+    {
+        bool customReadOnly = viewOnly || properties.All(p => p.Input == "readonly");
+        var workingDrafts = properties.ToDictionary(p => p.Key, p =>
+        {
+            var d = outerDrafts[p.Key];
+            return new TemplatePropertyEdit
+            {
+                Key = d.Key,
+                Value = d.Value,
+                Formula = d.Formula,
+                Syntax = d.Syntax,
+                DefaultValuesForNulls = d.DefaultValuesForNulls
+            };
+        });
+        var window = FormatWindow(owner, "Custom Style", "RptStudioNumberCustomStyle", 520, 480);
+        var shell = new DockPanel { Margin = new Thickness(14) };
+        var footer = new DockPanel { Margin = new Thickness(0, 12, 0, 0) };
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal };
+        var ok = DialogButton(customReadOnly ? "Close" : "OK", "RptStudioNumberCustomStyleOK");
+        ok.IsDefault = true;
+        buttons.Children.Add(ok);
+        if (!customReadOnly) buttons.Children.Add(DialogButton("Cancel", "RptStudioNumberCustomStyleCancel", true));
+        else ok.IsCancel = true;
+        DockPanel.SetDock(buttons, Dock.Right); footer.Children.Add(buttons);
+        var status = new TextBlock { TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+        UseDesignerTextColor(status); footer.Children.Add(status);
+        DockPanel.SetDock(footer, Dock.Bottom); shell.Children.Add(footer);
+
+        var sampleBar = new DockPanel { Margin = new Thickness(0, 10, 0, 0) };
+        var sampleLabel = new Label { Content = "Sample:", Padding = new Thickness(0, 2, 10, 2), VerticalAlignment = VerticalAlignment.Center };
+        UseDesignerTextColor(sampleLabel);
+        DockPanel.SetDock(sampleLabel, Dock.Left);
+        sampleBar.Children.Add(sampleLabel);
+        var sampleBox = new TextBox
+        {
+            IsReadOnly = true,
+            TextAlignment = TextAlignment.Right,
+            Padding = new Thickness(8, 5, 8, 5),
+            MinHeight = 30,
+            VerticalContentAlignment = VerticalAlignment.Center
+        };
+        sampleBox.SetResourceReference(BackgroundProperty, EnvironmentColors.ToolWindowBackgroundBrushKey);
+        sampleBox.SetResourceReference(BorderBrushProperty, EnvironmentColors.ToolWindowBorderBrushKey);
+        UseDesignerTextColor(sampleBox);
+        sampleLabel.Target = sampleBox;
+        AutomationProperties.SetName(sampleBox, "Sample");
+        AutomationProperties.SetAutomationId(sampleBox, "RptStudioNumberCustomStyleSample");
+        sampleBar.Children.Add(sampleBox);
+        DockPanel.SetDock(sampleBar, Dock.Bottom);
+        shell.Children.Add(sampleBar);
+
+        void UpdateSample() => sampleBox.Text = FormatNumberSample(false, properties, workingDrafts);
+        var page = new StackPanel { Margin = new Thickness(2, 0, 2, 4) };
+        Control? firstFocus = null;
+        foreach (var p in properties)
+        {
+            var focusable = AddFormatPropertyRow(page, p, workingDrafts[p.Key], target, customReadOnly, window, status, onChange: UpdateSample);
+            firstFocus ??= focusable;
+        }
+        UpdateSample();
+        shell.Children.Add(new ScrollViewer { Content = page, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        window.Content = shell;
+        ok.Click += (_, _) => { if (customReadOnly) window.Close(); else window.DialogResult = true; };
+        window.Loaded += (_, _) => Keyboard.Focus(firstFocus ?? ok);
+        bool accepted = window.ShowDialog() == true && !customReadOnly;
+        if (!accepted) return false;
+        bool changed = false;
+        foreach (var p in properties)
+        {
+            var before = outerDrafts[p.Key];
+            var edited = workingDrafts[p.Key];
+            if (before.Value != edited.Value || before.Formula != edited.Formula ||
+                before.Syntax != edited.Syntax || before.DefaultValuesForNulls != edited.DefaultValuesForNulls)
+            {
+                changed = true;
+                break;
+            }
+        }
+        if (!changed) return false;
+        foreach (var p in properties)
+        {
+            var targetDraft = outerDrafts[p.Key];
+            var edited = workingDrafts[p.Key];
+            targetDraft.Value = edited.Value;
+            targetDraft.Formula = edited.Formula;
+            targetDraft.Syntax = edited.Syntax;
+            targetDraft.DefaultValuesForNulls = edited.DefaultValuesForNulls;
+        }
+        outerStatus.Text = "";
+        return true;
     }
 
     private static void LinkPictureDimensions(TemplatePropertySheet sheet, Dictionary<string, TextBox> fields,

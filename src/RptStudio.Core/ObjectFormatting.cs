@@ -18,14 +18,8 @@ internal sealed class ObjectFormatting
         Control = part.Controls.ElementAtOrDefault(index) ?? throw new ArgumentException("Select an object in this report.");
         var control = Control;
         bool text = control.Kind is "Text" or "Field" or "Field heading";
-        byte? type = part.ReportFields.ClockField(control.SpecialFieldSlot, control.Reference)?.Type ?? part.ReportFields.GridType(control.GridField) ?? part.DatabaseFields.FindDeclared(control.Reference)?.NativeType?.Type;
-        if (control.Reference?.StartsWith('@') == true)
-            type = part.Formulas.OfType<NativeFormula>().FirstOrDefault(f => f.Purpose == 0 && f.Name.Equals(control.Reference[1..], StringComparison.OrdinalIgnoreCase))?.ResultCode;
-        if (type == null && control.Reference != null)
-            type = part.ReportFields.LinkSources.FirstOrDefault(f => f.Source.Equals(control.Reference, StringComparison.OrdinalIgnoreCase))?.Type;
-        var records = part.Records.Skip(control.Start + 1).Take(control.End - control.Start - 1)
-            .TakeWhile(r => r.Tag is not (159 or 161 or 163 or 165 or 167 or 170 or 172 or 175 or 177 or 180 or 182 or 185))
-            .ToLookup(r => r.Tag);
+        byte? type = part.FieldType(control);
+        var records = control.FormatRecords(part.Records).ToLookup(r => r.Tag);
         Block[] ReadBlocks(int tag)
         {
             var group = records[tag].ToArray();
