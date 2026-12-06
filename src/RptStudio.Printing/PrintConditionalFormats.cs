@@ -337,7 +337,7 @@ internal static class PrintConditionalFormats
         }
     }
 
-    private static bool HasObjectFormatting(LayoutObject obj) => obj.StoredFormatRules is { Count: > 0 } ||
+    private static bool HasObjectFormatting(LayoutObject obj) => obj.AppliedFormatRules.Any() ||
         obj.StoredSuppression != null || obj.LinkFormat?.External == true || obj.SuppressIfDuplicated;
 
     internal static bool HasRules(ReportLayout layout) =>
@@ -407,7 +407,7 @@ internal static class PrintConditionalFormats
                 else if (hasFlow && modelObj.Format.CanGrow && modelObj is FieldObject or TextObject)
                     plan.NeighborKeeps[modelObj] = layoutObj.KeepObjectTogether;
                 if (layoutObj.LinkFormat is { External: true } link) plan.Links[modelObj] = new(layout, link);
-                IEnumerable<FormatRule> objectRules = layoutObj.StoredFormatRules ?? [];
+                IEnumerable<FormatRule> objectRules = layoutObj.AppliedFormatRules;
                 if (layoutObj.StoredSuppression is { } suppression)
                     objectRules = objectRules.Append(new FormatRule("", "Suppress", "Suppress", suppression.Text, suppression.Basic ? "Basic" : "Crystal")
                         { DefaultValuesForNulls = suppression.DefaultValuesForNulls });

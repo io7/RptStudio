@@ -64,6 +64,7 @@ class Report {
   constructor(uri, sourcePath, bytes, layout, expected) {
     this.uri = uri; this.sourcePath = sourcePath; this.expected = expected; this.epoch = 0; this.editVersion = 0; this.queue = Promise.resolve();
     this.pendingHistory = 0;
+    this.savesInProgress = 0;
     this.reset(bytes, layout);
   }
   static async open(uri, backup, token) {
@@ -96,6 +97,7 @@ class Report {
   }
   restore(state) {
     Object.assign(this, state);
+    this.gesture = undefined;
     this.epoch++;
   }
   snapshot() {
@@ -106,11 +108,16 @@ class Report {
     this.queue = result.catch(() => {});
     return result;
   }
-  change(patches, epoch) {
+  // Applies property edits and returns a new undo step, or undefined when no new step is needed.
+  // gesture names an Edit Text Object session. Its first change returns the step; later changes
+  // of the same session join that step while it is still the newest change. A save, an undo or
+  // redo, or any other edit ends the joining, so the next change is a new step and the workbench
+  // sees the report dirty again. Undo and redo return whether the edits changed.
+  change(patches, epoch, gesture) {
     if (epoch !== this.epoch || !Array.isArray(patches) || !patches.length) return;
     if (this.pendingHistory) throw new Error('Undo or redo is in progress. Try the edit again.');
     const changes = this.edits;
-    const before = [], after = [];
+    const updates = [];
     for (const patch of patches) {
       if (!patch || !groups.includes(patch.group)) throw new Error('Unknown report edit target.');
       const targets = {groupOrders:this.editableGroups, groupIntervals:this.calendarGroups, formatFormulas:this.formatRuleIds}[patch.group] ?? this.ids;
@@ -122,18 +129,48 @@ class Report {
           (['grids','bounds','fonts','drawingStyles'].includes(patch.group) && (typeof value !== 'object' || Array.isArray(value))))) throw new Error('Invalid report edit.');
       const previous = this.edits[patch.group][patch.id] ?? null;
       if (JSON.stringify(value) === JSON.stringify(previous)) continue;
-      before.push({...patch, value: previous}); after.push({...patch, value});
+      updates.push({group:patch.group, id:patch.id, before:previous, after:value});
     }
-    if (!after.length) return;
-    const apply = updates => {
-      if (changes !== this.edits) return;
-      this.editVersion++;
-      for (const {group,id,value} of updates) {
-        if (value === null) delete this.edits[group][id]; else this.edits[group][id] = value;
+    if (!updates.length) return;
+    const open = this.gesture;
+    if (typeof gesture === 'string' && open?.id === gesture && open.edits === changes && open.version === this.editVersion) {
+      for (const update of updates) {
+        const key = JSON.stringify([update.group, update.id]);
+        if (open.steps.has(key)) open.steps.get(key).after = update.after; else open.steps.set(key, update);
       }
+      open.apply('after');
+      open.version = this.editVersion;
+      return;
+    }
+    const steps = new Map(updates.map(update => [JSON.stringify([update.group, update.id]), update]));
+    const apply = side => {
+      if (changes !== this.edits) return false;
+      let changed = false;
+      for (const step of steps.values()) {
+        const {group, id} = step, value = step[side];
+        if (JSON.stringify(value) === JSON.stringify(this.edits[group][id] ?? null)) continue;
+        if (value === null) delete this.edits[group][id]; else this.edits[group][id] = value;
+        changed = true;
+      }
+      if (changed) this.editVersion++;
+      return changed;
     };
-    apply(after);
-    return {undo: () => apply(before), redo: () => apply(after)};
+    const entry = {
+      undo: () => { this.gesture = undefined; return apply('before'); },
+      redo: () => { this.gesture = undefined; return apply('after'); }
+    };
+    apply('after');
+    if (typeof gesture === 'string') this.gesture = {id:gesture, entry, steps, apply, edits:changes, version:this.editVersion};
+    return entry;
+  }
+  // Ends an Edit Text Object session. unchanged tells that its undo step ends where it started
+  // (Escape, or text edited back to the caption it had), so the step changes nothing.
+  endGesture(gesture) {
+    const open = this.gesture;
+    if (typeof gesture !== 'string' || open?.id !== gesture) return;
+    this.gesture = undefined;
+    const unchanged = [...open.steps.values()].every(step => JSON.stringify(step.before) === JSON.stringify(step.after));
+    return {entry:open.entry, unchanged};
   }
   insert(control, epoch, token) {
     return this.structuralEdit({insert:control}, epoch, token);
@@ -235,14 +272,43 @@ class Report {
     await run('inspect', saved, undefined, token);
     return saved;
   }
+  get canClearCaption() {
+    return !!this.inlineDirty && !this.gesture && this.newest === this.savedNewest && !this.fromBackup && !this.savesInProgress;
+  }
+  async saveLatest(target, sameFile, token, finishGesture) {
+    // VS Code cancels an earlier save when another starts for the same document. Undo must
+    // let this write and any retry finish before it can request a clean working copy.
+    this.savesInProgress++;
+    try {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        finishGesture();
+        if (!await this.save(target, sameFile, token)) {
+          if (sameFile) { this.savedNewest = this.newest; this.inlineDirty = false; this.fromBackup = false; }
+          return;
+        }
+      }
+      throw new Error('The report changed while it was being saved. Save again to write the latest text.');
+    } catch (error) {
+      // A cancelled or failed retry may already have changed the file. The next explicit
+      // save or revert establishes a known saved history position again.
+      if (sameFile) this.savedNewest = Symbol('unconfirmed save');
+      throw error;
+    } finally { this.savesInProgress--; }
+  }
+  // Resolves true when an edit arrived while the report was written. The file then lacks it,
+  // so the caller writes again before the workbench marks the document saved.
   save(destination, sameFile, token) {
+    // Text typed after a save starts a new undo step, so the workbench sees it as unsaved.
+    this.gesture = undefined;
     return this.serial(async () => {
-      const bytes = await this.materialize(structuredClone(this.edits), token);
+      const edits = this.edits, version = this.editVersion;
+      const bytes = await this.materialize(structuredClone(edits), token);
       const target = await resolveTarget(destination.fsPath);
       const replacesSource = sameFile || path.relative(destination.fsPath, this.uri.fsPath) === '' ||
         path.relative(target, this.sourcePath) === '';
       await writeReport(target, bytes, replacesSource ? this.expected : null, token);
       if (replacesSource) this.expected = hash(bytes);
+      return edits !== this.edits || version !== this.editVersion;
     });
   }
   revert(token) {

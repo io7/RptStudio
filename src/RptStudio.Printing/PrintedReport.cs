@@ -69,6 +69,8 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         if (hasReadTime) (layout, reading) = await ReadTimeFormulas.PrepareAsync(parsed.Report, layout, overrides, originals!, reportDate, rangeNames, linkedRecords);
         var errors = calculate ? PrintRecordFormulas.Apply(parsed.Report, layout, overrides, originals!, reportDate, scripts) : [];
         if (pictures.Values.Any(fields => fields.Count > 0)) DatabasePictures.Apply(parsed.Report, layout, overrides);
+        foreach (var (definition, scope) in PrintData.Scopes(parsed.Report, layout, overrides))
+            PrintPlainCaptions.MeasureUniformParagraphRuns(definition, scope.Layout);
         var formatPlan = hasFormatRules ? PrintConditionalFormats.Apply(parsed.Report, layout, overrides, originals, reportDate, reading) : null;
         foreach (var (site, column) in errors) (formatPlan ??= new()).MarkRecordError(site, column);
         PrintLineLimits.Mark(parsed.Report, ref formatPlan);

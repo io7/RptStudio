@@ -25,16 +25,17 @@ internal static class ModelPrinter
         {
             using var fontSizes = formats == null ? null : new PrintFontSize(report.PrinterName != null);
             using var flow = new PrintObjectFlow();
+            var decorations = new PrintCaptionDecorations();
             var date = reportDate ?? DateOnly.FromDateTime(DateTime.Today);
             string? childError = null;
-            var (loaded, drawings, variables, drilldowns, reload) = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames, formats, date, layout, reading, flow, message => childError ??= message);
+            var (loaded, drawings, variables, drilldowns, reload) = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames, formats, date, layout, reading, flow, decorations, message => childError ??= message);
             using var output = new MemoryStreamGen();
             IReadOnlyList<SubreportLink> links = [];
             for (int pass = 0; ; pass++)
             {
                 using var result = pass == 0 ? loaded : await reload!();
                 using var lineLimits = formats?.HasLineLimits == true || flow.NeedsMeasurement && variables != null ? new PrintLineLimits(result) : null;
-                if (drawings is null && variables is null && drilldowns is null && fontSizes?.HasJustifiedFields != true && formats?.HasRecordErrors != true)
+                if (drawings is null && variables is null && drilldowns is null && fontSizes?.HasJustifiedFields != true && formats?.HasRecordErrors != true && !decorations.HasCaptions)
                     await result.RunRender(output, OutputPresentationType.PDF);
                 else
                 {
@@ -52,6 +53,7 @@ internal static class ModelPrinter
                         warnings.Add("Conditional object visibility did not settle after eight pagination passes.");
                     }
                     links = drilldowns?.Read(pages) ?? [];
+                    if (decorations.HasCaptions) await decorations.Apply(result, pages);
                     await result.RunRenderPdf(output, pages);
                 }
                 if (childError != null) throw new ArgumentException(childError);
@@ -65,13 +67,14 @@ internal static class ModelPrinter
     }
 
     private static void ApplyLayout(ReportDefinition report, ref string main, Dictionary<string, string> children,
-        Func<ReportDefinition, ReportLayout?> scopeFor, PrintConditionalFormats.Plan? formats)
+        Func<ReportDefinition, ReportLayout?> scopeFor, PrintConditionalFormats.Plan? formats, PrintCaptionDecorations decorations)
     {
         string Rewrite(ReportDefinition definition, string rdl)
         {
             var layout = scopeFor(definition);
-            var updated = PrintChartText.Apply(layout, PrintSectionPageBreaks.Rewrite(definition, PrintRunningTotals.Apply(definition, rdl)));
-            return formats?.ApplyImageLinks(layout, updated) ?? updated;
+            var updated = PrintPlainCaptions.ApplySingleLineIndents(definition, layout, rdl);
+            updated = PrintChartText.Apply(layout, PrintSectionPageBreaks.Rewrite(definition, PrintRunningTotals.Apply(definition, updated)));
+            return decorations.Mark(layout, formats?.ApplyImageLinks(layout, updated) ?? updated);
         }
 
         main = Rewrite(report, main);
@@ -90,7 +93,7 @@ internal static class ModelPrinter
     }
 
     private static async Task<(Report, GroupDrawingPrint?, PrintVariables?, PrintDrilldowns?, Func<Task<Report>>?)> LoadAsync(ReportDefinition report, RuntimeOverrides overrides, string tempDir,
-        List<string> warnings, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats, DateOnly reportDate, ReportLayout? layout, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading, PrintObjectFlow flow, Action<string> recordError)
+        List<string> warnings, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats, DateOnly reportDate, ReportLayout? layout, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading, PrintObjectFlow flow, PrintCaptionDecorations decorations, Action<string> recordError)
     {
         warnings.AddRange(RenderPrep.ApplyBakeTimeOverrides(report, overrides));
         // Interval predicates already have typed bounds. The upstream coercer handles scalars.
@@ -124,7 +127,7 @@ internal static class ModelPrinter
                     fields.Mark(definition, scope.Layout, ref formats);
             (mainRdl, subreportRdls) = RenderPrep.ConvertWithSubreports(printModel, omitConnections: true, keyedDescriptions: true, rowSentinel: true);
         }
-        ApplyLayout(printModel, ref mainRdl, subreportRdls, definition => scopes?.GetValueOrDefault(definition).Layout, formats);
+        ApplyLayout(printModel, ref mainRdl, subreportRdls, definition => scopes?.GetValueOrDefault(definition).Layout, formats, decorations);
         SubreportCompanions.ApplyBlankSuppression(printModel, subreportRdls);
         var unresolvedBalances = PrintBalances.Apply(printModel, ref mainRdl, subreportRdls);
 

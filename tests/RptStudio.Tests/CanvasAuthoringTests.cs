@@ -172,7 +172,7 @@ public sealed class CanvasAuthoringTests
         var report = ReportDocument.Open(source);
         var valid = new NewControl("", 0, "Text", "NewLabel", new(30, 30, 100, 100));
         foreach (var bad in new[] { valid with { Section = -1 }, valid with { Scope = "/77" }, valid with { Name = "tEXt1" },
-            valid with { Kind = "Other" }, valid with { Bounds = new(65500, 0, 600, 240) }, valid with { Text = "two\nlines" } })
+            valid with { Kind = "Other" }, valid with { Bounds = new(65500, 0, 600, 240) }, valid with { Text = "two\0lines" } })
             Assert.Throws<ArgumentException>(() => report.InsertControl(bad));
         Assert.Equal(source, report.SaveDesign(new()));
         var legacy = ReportDocument.Open(LegacyArchiveTests.CreateArchive());
