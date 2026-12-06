@@ -56,15 +56,17 @@ public static class RptCanvasMouse {
     }
     public static void Button(uint flag) { mouse_event(flag,0,0,0,UIntPtr.Zero); }
     // Press and release one key in the window that has keyboard focus on the UI thread of the given window.
-    public static void Key(IntPtr window, int key) {
-        int pid;
-        uint thread = GetWindowThreadProcessId(window, out pid);
+    public static void Key(IntPtr window, int processId, int key) {
+        int owner;
+        uint thread = GetWindowThreadProcessId(window, out owner);
+        if (thread == 0 || owner != processId) throw new InvalidOperationException("The focused control has no Visual Studio window.");
         var info = new GuiThreadInfo { Size = Marshal.SizeOf(typeof(GuiThreadInfo)) };
-        if (thread == 0 || !GetGUIThreadInfo(thread, ref info)) throw new Win32Exception();
-        if (info.Focus == IntPtr.Zero) throw new InvalidOperationException("No Visual Studio window has keyboard focus.");
+        if (GetGUIThreadInfo(thread, ref info) && info.Focus != IntPtr.Zero &&
+            GetWindowThreadProcessId(info.Focus, out owner) == thread && owner == processId)
+            window = info.Focus;
         int scan = (int)(MapVirtualKey((uint)key, 0) & 0xFF) << 16;
-        if (!PostMessage(info.Focus, 0x0100, new IntPtr(key), new IntPtr(1 | scan))) throw new Win32Exception();
-        if (!PostMessage(info.Focus, 0x0101, new IntPtr(key), new IntPtr(unchecked((int)0xC0000001) | scan))) throw new Win32Exception();
+        if (!PostMessage(window, 0x0100, new IntPtr(key), new IntPtr(1 | scan))) throw new Win32Exception();
+        if (!PostMessage(window, 0x0101, new IntPtr(key), new IntPtr(unchecked((int)0xC0000001) | scan))) throw new Win32Exception();
     }
 }
 '@
@@ -74,7 +76,16 @@ public static class RptCanvasMouse {
         if ($right) { [RptCanvasMouse]::Button(8); [RptCanvasMouse]::Button(16) }
         else { [RptCanvasMouse]::Button(2); [RptCanvasMouse]::Button(4) }
     }
-    function PressKey([int]$key) { [RptCanvasMouse]::Key([IntPtr][int64]$ide.MainWindow.HWnd, $key) }
+    function PressKey([int]$key, $control) {
+        if (!$control -or !$control.Current.HasKeyboardFocus -or $control.Current.ProcessId -ne $process.Id) {
+            throw 'The expected Visual Studio control must have keyboard focus before posting a key.'
+        }
+        # A floating report can own the focused native window while DTE.MainWindow.HWnd is zero.
+        $walker = [Windows.Automation.TreeWalker]::RawViewWalker
+        while ($control -and !$control.Current.NativeWindowHandle) { $control = $walker.GetParent($control) }
+        if (!$control) { throw 'No native window contains the focused Visual Studio control.' }
+        [RptCanvasMouse]::Key([IntPtr]$control.Current.NativeWindowHandle, $process.Id, $key)
+    }
     # A context menu is a popup window of its own.
     function Find-ThreadControl([string]$id) {
         $query = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::AutomationIdProperty), $id
@@ -97,7 +108,7 @@ public static class RptCanvasMouse {
             $node = Editor-Control $nodeId
             $node.SetFocus()
             Wait-For { $node.Current.HasKeyboardFocus } 'keyboard focus on the text in the outline' | Out-Null
-            PressKey 0x5D
+            PressKey 0x5D $node
         }
         $item = Wait-For { Find-ThreadControl 'RptStudioEditTextObject' } 'Edit Text Object in the context menu' 15
         $item.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
@@ -163,7 +174,7 @@ public static class RptCanvasMouse {
         if (!(Find-InlineText)) { throw 'The first change closed the caption box.' }
         if ((LabelText) -cne 'Cancel this edit') { throw 'The first change in the caption box did not reach the pending edits.' }
         # Escape as the only change puts back the caption and leaves the report clean.
-        PressKey 0x1B
+        PressKey 0x1B $inline
         Wait-For { -not (Find-InlineText) } 'Escape to close the caption box' | Out-Null
         Wait-For { (Editor-Control $nodeId).Current.HasKeyboardFocus } 'keyboard focus back on the text after Escape' | Out-Null
         if ((LabelText) -cne $start) { throw 'Escape did not put back the caption.' }
@@ -180,8 +191,9 @@ public static class RptCanvasMouse {
         # A plain caption can grow from one line to multiple native paragraphs.
         $box = (Edit-TextObject $frameId $nodeId).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
         $box.SetValue('Edited on the canvas')
-        PressKey 0x23 # End
-        PressKey 0x0D # Enter
+        $inline = Find-InlineText
+        PressKey 0x23 $inline # End
+        PressKey 0x0D $inline # Enter
         Wait-For { ($box.Current.Value -replace "`r`n", "`n") -ceq "Edited on the canvas`n" } 'Enter inserts a new paragraph in the caption' | Out-Null
         $multiline = "Edited on the canvas`r`n`r`nLast`tline " + [char]0x03A9 + [char]::ConvertFromUtf32(0x1F600)
         $box.SetValue($multiline)
