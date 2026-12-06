@@ -309,7 +309,7 @@ public sealed class GroupedVisibleRecordTests
     }
 
     [Fact]
-    public async Task ChildInvocationWithoutNumericLimitStillKeepsGroupsPhysicallyTogether()
+    public async Task GrowingChildPreservesPhysicalKeepAcrossMultipleInvocations()
     {
         var parent = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
         var child = GrowingGroupedReport();
@@ -325,9 +325,6 @@ public sealed class GroupedVisibleRecordTests
             bytes[format.StreamOffset + 8 + flags.StreamOffset + 8 + 9] ^= 1;
             return ContentsCodec.Encode(bytes, envelope);
         });
-        // Add a link filter via subreport parameter or two parent rows sharing a child table:
-        // First invocation triggers the 5-record limit (7 short TierA rows + 3 tall TierB rows),
-        // verifying physical keep in a growing child whose scope became numeric.
         var childRows = Enumerable.Range(0, 7).Select(i => new Dictionary<string, object>
             { ["customer.name"] = "Line" + (char)('A' + i), ["customer.tier"] = "TierA", ["customer.account_code"] = "SubA", ["customer.credit_limit"] = 1 })
             .Concat(Enumerable.Range(0, 3).Select(i => new Dictionary<string, object>
@@ -355,5 +352,70 @@ public sealed class GroupedVisibleRecordTests
         Assert.Equal(pagesOfH, pagesOfJ);
         for (int k = 0; k < 2; k++)
             Assert.True(pagesOfH[k] > pagesOfG[k], $"Expected TierB invocation {k + 1} (LineH..LineJ) to move off LineG's page; pages: {string.Join(" | ", pages)}");
+    }
+
+    [Fact]
+    public async Task LinkedChildSecondInvocationWithoutNumericLimitKeepsGroupPhysicallyTogether()
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "LinkedCountedChild.rpt")));
+        int detName = doc.Layout.Subreports.Single().Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "DetName").FormatIndex!.Value;
+        byte[] report = doc.SetObjectFormat(new(new("/1", detName), [new("CanGrow", "true")]));
+        // LinkA has 7 short rows (hits limit 4 -> marks child scope numeric).
+        // LinkB has only 3 rows total (never hits limit 4): TierA (LineH) prints on Page 4,
+        // and kept TierB (LineI, LineJ) moves cleanly together onto Page 5.
+        var childRows = Enumerable.Range(0, 7).Select(i => new Dictionary<string, object>
+            { ["customer.name"] = "Line" + (char)('A' + i), ["customer.tier"] = "TierA", ["customer.account_code"] = "LinkA", ["customer.credit_limit"] = 1 })
+            .Concat(new[]
+            {
+                new Dictionary<string, object> { ["customer.name"] = GrowingText("LineH", 25), ["customer.tier"] = "TierA", ["customer.account_code"] = "LinkB", ["customer.credit_limit"] = 1 },
+                new Dictionary<string, object> { ["customer.name"] = GrowingText("LineI", 22), ["customer.tier"] = "TierB", ["customer.account_code"] = "LinkB", ["customer.credit_limit"] = 1 },
+                new Dictionary<string, object> { ["customer.name"] = GrowingText("LineJ", 22), ["customer.tier"] = "TierB", ["customer.account_code"] = "LinkB", ["customer.credit_limit"] = 1 }
+            }).ToArray();
+        var data = JsonSerializer.SerializeToElement(new
+        {
+            rows = new[]
+            {
+                new Dictionary<string, object> { ["customer.name"] = "MainA", ["customer.tier"] = "TierA", ["customer.account_code"] = "LinkA", ["customer.credit_limit"] = 1 },
+                new Dictionary<string, object> { ["customer.name"] = "MainB", ["customer.tier"] = "TierA", ["customer.account_code"] = "LinkB", ["customer.credit_limit"] = 1 }
+            },
+            subreports = new Dictionary<string, Dictionary<string, object>[]> { ["/1"] = childRows }
+        });
+        var result = await PrintedReport.RenderAsync(report, data);
+        Assert.Empty(result.Warnings);
+        var first = PrintedReport.ReadPage(result.Pdf, 1);
+        var pages = Enumerable.Range(1, first.Count).Select(i => string.Join(" ",
+            Regex.Matches((i == 1 ? first : PrintedReport.ReadPage(result.Pdf, i)).Text, "Main[A-Z]|GroupHead|GroupEnd|Line[A-Z]|Tier[AB]").Select(m => m.Value))).ToArray();
+        int pageH = Array.FindIndex(pages, p => p.Contains("LineH"));
+        int pageI = Array.FindIndex(pages, p => p.Contains("LineI"));
+        int pageJ = Array.FindIndex(pages, p => p.Contains("LineJ"));
+        Assert.True(pageI > pageH, $"Expected LinkB's kept TierB (LineI, LineJ) to move off LineH's page; pages: {string.Join(" | ", pages)}");
+        Assert.Equal(pageI, pageJ);
+    }
+
+    [Fact]
+    public async Task OuterKeptGroupMovesWhenInnerNonKeptGroupFooterOverflows()
+    {
+        // Outer group (tier) is kept with a suppressed outer footer; inner group (account_code) is NOT kept,
+        // and its tall footer is the only part of TierB that overflows Page 2. Ancestor footer observation must move TierB.
+        var doc = GrowingGroupedReport(suppressGroupFooter: true);
+        doc = ReportDocument.Open(doc.InsertGroup(new("", "customer.account_code", "Ascending")));
+        doc = Label(doc, "Group header 1", "InnerHead");
+        doc = Label(doc, "Group footer 1", "InnerEnd", top: 6200);
+        var rows = Enumerable.Range(0, 7).Select(i => new Dictionary<string, object>
+            { ["customer.name"] = "Line" + (char)('A' + i), ["customer.tier"] = "TierA", ["customer.account_code"] = "SubA" })
+            .Append(new Dictionary<string, object>
+            { ["customer.name"] = GrowingText("LineH", 12), ["customer.tier"] = "TierB", ["customer.account_code"] = "SubB" })
+            .ToArray();
+        var report = SetPaging(doc.SaveDesign(new()), limit: 5, repeatHeader: 0, keepGroup: 0);
+        var result = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(new { rows }));
+        Assert.Empty(result.Warnings);
+        var first = PrintedReport.ReadPage(result.Pdf, 1);
+        var pages = Enumerable.Range(1, first.Count).Select(i => string.Join(" ",
+            Regex.Matches((i == 1 ? first : PrintedReport.ReadPage(result.Pdf, i)).Text, "GroupHead|InnerHead|InnerEnd|Line[A-Z]|Tier[AB]").Select(m => m.Value))).ToArray();
+        int pageG = Array.FindIndex(pages, p => p.Contains("LineG"));
+        int pageH = Array.FindIndex(pages, p => p.Contains("LineH"));
+        int pageInnerEnd = Array.FindLastIndex(pages, p => p.Contains("InnerEnd"));
+        Assert.True(pageH > pageG, $"Expected outer kept TierB to move off LineG's page when inner footer overflows; pages: {string.Join(" | ", pages)}");
+        Assert.Equal(pageH, pageInnerEnd);
     }
 }

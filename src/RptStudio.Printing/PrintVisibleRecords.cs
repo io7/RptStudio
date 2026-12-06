@@ -102,14 +102,9 @@ internal sealed class PrintVisibleRecords : IDisposable
 
         internal void ObservePage(int physicalPage, int headerLevel)
         {
-            if (headerLevel >= 0)
-            {
-                if (openGroups.TryGetValue(headerLevel, out var open) && physicalPage > open.EndPage)
-                    open.EndPage = physicalPage;
-                return;
-            }
             foreach (var open in openGroups.Values)
-                if (physicalPage > open.EndPage) open.EndPage = physicalPage;
+                if ((headerLevel < 0 || open.Level <= headerLevel) && physicalPage > open.EndPage)
+                    open.EndPage = physicalPage;
         }
 
         internal GroupSpan? FindSpan(int level, int startRow) =>
@@ -271,12 +266,14 @@ internal sealed class PrintVisibleRecords : IDisposable
         var groups = table.Element(ns + "TableGroups")?.Elements(ns + "TableGroup").ToArray() ?? [];
         bool repeat = groups.Any(g => (bool?)g.Element(ns + "Header")?.Element(ns + "RepeatOnNewPage") == true);
         int headerLevel = 0;
+        bool hasKeptAncestor = false;
         foreach (var group in groups)
         {
             if (group.Element(ns + "Header")?.Element(ns + "TableRows") is not { } headers ||
                 (string?)group.Element(ns + "Grouping")?.Attribute("Name") is not { } groupName) continue;
             bool kept = (bool?)group.Element(ns + "KeepTogether") == true;
             if (kept) group.SetAttributeValue(KeptGroup, "true");
+            hasKeptAncestor |= kept;
             // A kept child's size must come from its current, filtered group. The renderer
             // can retry a growing child on another page between measurement and printing.
             string groupSize = visible == "True" ? $"CountRows(\"{groupName}\")" :
@@ -286,7 +283,7 @@ internal sealed class PrintVisibleRecords : IDisposable
             var row = makeBreak(condition);
             if (repeat) row.SetAttributeValue(RepeatingBreak, newName());
             headers.AddFirst(row);
-            if (kept && group.Element(ns + "Footer")?.Element(ns + "TableRows") is { } footerRows)
+            if (hasKeptAncestor && group.Element(ns + "Footer")?.Element(ns + "TableRows") is { } footerRows)
                 foreach (var footerRow in footerRows.Elements(ns + "TableRow"))
                     AttachPageObserver(footerRow, ns, scope, level);
             boundary = $"RowNumber(\"{groupName}\") > 1";

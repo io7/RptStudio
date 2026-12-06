@@ -211,6 +211,7 @@ internal static class ModelPrinter
             using (await initial.BuildPages()) { }
             visibleRecords.EndNaturalPages();
             initial = await Load(true);
+            bool unsettled = false;
             while (visibleRecords.NeedsPhysicalKeepPass)
             {
                 visibleRecords.BeginPhysicalKeepPass();
@@ -218,8 +219,10 @@ internal static class ModelPrinter
                 using (await initial.BuildPages()) { }
                 bool changed = visibleRecords.EndPhysicalKeepPass();
                 initial = await Load(true);
-                if (!changed) break;
+                if (!changed) { unsettled = false; break; }
+                unsettled = true;
             }
+            if (unsettled) warnings.Add("Keep Group Together did not settle after 64 pagination passes under the visible-record limit.");
         }
         if (!flow.NeedsMeasurement) return (initial, drawings, variables, drilldowns, null);
         using (initial)
