@@ -328,10 +328,11 @@ test('undo after the first caption write lets Save finish with the same caption 
   // Hold it there so the undo always lands between publication and the save-version check.
   const committed = Promise.withResolvers(), resume = Promise.withResolvers();
   const remove = fs.rm.bind(fs);
+  const stagingDirectory = path.dirname(await fs.realpath(uri.fsPath));
   let firstWrite = true;
   t.mock.method(fs, 'rm', async (file, options) => {
     await remove(file, options);
-    if (firstWrite && path.dirname(file) === path.dirname(uri.fsPath) && path.basename(file).startsWith('.rptstudio-')) {
+    if (firstWrite && path.relative(stagingDirectory, path.dirname(file)) === '' && path.basename(file).startsWith('.rptstudio-')) {
       firstWrite = false;
       committed.resolve();
       await resume.promise;
@@ -339,7 +340,7 @@ test('undo after the first caption write lets Save finish with the same caption 
   });
   const token = {isCancellationRequested:false, onCancellationRequested:() => ({dispose() {}})};
   const saving = doc.saveLatest(uri, true, token, () => doc.endGesture(doc.gesture?.id));
-  await committed.promise;
+  await Promise.race([committed.promise, saving.then(() => { throw new Error('Save finished before the staged write was observed.'); })]);
   try {
     assert.equal(heading((await Report.open(uri)).layout).text, 'Caption at Ctrl+S');
     doc.newest = undefined;
