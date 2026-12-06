@@ -30,6 +30,7 @@
     <None Include="../fixtures/meridian/AgingPreview.json" Link="AgingPreview.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/AgingInvoices.json" Link="AgingInvoices.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/CustomerGroups.json" Link="CustomerGroups.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../fixtures/meridian/RecordFormulaConsumers.rpt" Link="RecordFormulaConsumers.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/BasicSyntax.rpt" Link="BasicSyntax.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/GroupDrawings.rpt" Link="GroupDrawings.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/EmbeddedGroupDrawings.rpt" Link="EmbeddedGroupDrawings.rpt" CopyToOutputDirectory="PreserveNewest" />
