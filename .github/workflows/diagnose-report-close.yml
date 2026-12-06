@@ -1,0 +1,46 @@
+name: Reproduce closing an edited RptStudio caption
+on:
+  push:
+    branches: ['feature/vscode-inspector-stability-CZ']
+    paths: ['.github/workflows/diagnose-report-close.yml','tools/diagnose-report-close.py']
+permissions:
+  contents: read
+jobs:
+  close:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [suppressed, visible]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6
+        with:
+          ref: d435231a7986aa0b329071e788d743d10b9e1e26
+          path: report
+          submodules: true
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Add tracing for the synthetic Canvas report and build its editor
+        shell: pwsh
+        run: |
+          python tools/diagnose-report-close.py report
+          & ./report/tools/Build-Vsix.ps1
+      - name: Open, edit, close, and read the native file after reopening
+        shell: powershell
+        env:
+          RPT_CLOSE_MODE: ${{ matrix.mode }}
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = (& $vswhere -latest -products Microsoft.VisualStudio.Product.Enterprise -format json | ConvertFrom-Json)[0]
+          $installer = Join-Path $vs.installationPath 'Common7/IDE/VSIXInstaller.exe'
+          $file = (Resolve-Path 'report/artifacts/RptStudio.vsix').Path
+          $install = Start-Process $installer -ArgumentList "/quiet /instanceIds:$($vs.instanceId) `"$file`"" -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Install failed $($install.ExitCode)" }
+          try { ./report/tools/Test-VisualStudio.ps1 -InstallationPath $vs.installationPath }
+          finally {
+            $trace = Join-Path ([IO.Path]::GetTempPath()) 'RptStudio-Owned-Close.log'
+            if (Test-Path $trace) { Get-Content $trace | Select-Object -Last 75 }
+          }
