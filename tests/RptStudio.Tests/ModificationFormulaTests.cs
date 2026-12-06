@@ -114,8 +114,10 @@ public sealed class ModificationFormulaTests
         var bytes = WithClock(Fixture("SharedInvoices"), "", new DateOnly(2002, 3, 4).DayNumber + 1_721_425, 11_045);
         bytes = WithClock(bytes, "Subdocument 1", new DateOnly(2013, 4, 5).DayNumber + 1_721_425, 22_089);
         var doc = ReportDocument.Open(bytes);
+        bytes = doc.SetScript(new("", "PrintedDay", "Crystal", "Number", "WhilePrintingRecords; Year(ModificationDate) + PageNumber"));
+        doc = ReportDocument.Open(bytes);
         bytes = doc.SetScript(Placed(doc, "", "SharedRead", "Crystal",
-            """WhilePrintingRecords; If Year(ModificationDate) = 2002 And Hour(ModificationTime) = 3 Then "MainClock" Else "WrongMain" """));
+            """WhilePrintingRecords; If {@PrintedDay} = 2003 And Hour(ModificationTime) = 3 Then "MainClock" Else "WrongMain" """));
         doc = ReportDocument.Open(bytes);
         bytes = doc.SetScript(Placed(doc, "/1", "SharedAccumulate", "Basic",
             "WhilePrintingRecords\nIf Year(ModificationDate) = 2013 And Second(ModificationTime) = 9 Then\nFormula = \"ChildClock\"\nElse\nFormula = \"WrongChild\"\nEnd If"));
