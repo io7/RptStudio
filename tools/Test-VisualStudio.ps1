@@ -262,7 +262,7 @@ EndGlobal
         }
         Invoke-FileReader 'inspect' $path
     }
-    function Invoke-FileReader([ValidateSet('inspect','print-page')][string]$command, [string]$path) {
+    function Invoke-FileReader([ValidateSet('inspect','print-page','new-subreport-clock')][string]$command, [string]$path) {
         # Give the worker the file as its native stdin handle. Windows PowerShell's
         # text writer can emit an encoding preamble when it opens a redirected pipe.
         $start = New-Object Diagnostics.ProcessStartInfo
@@ -283,6 +283,16 @@ EndGlobal
             if ($reader.ExitCode) { throw "The engine could not reopen $path (exit $($reader.ExitCode)). $($errorText.Result)" }
             $json.Result | ConvertFrom-Json
         } finally { $reader.Dispose() }
+    }
+    function Invoke-FramedFileReader([string]$command, [byte[]]$json, [byte[]]$content) {
+        $request = Join-Path $temp 'reader-request.bin'
+        $packet = [IO.File]::Create($request)
+        try {
+            $packet.Write([BitConverter]::GetBytes($json.Length),0,4)
+            $packet.Write($json,0,$json.Length)
+            $packet.Write($content,0,$content.Length)
+        } finally { $packet.Dispose() }
+        Invoke-FileReader $command $request
     }
     function Assert-PersistedHeading([string]$path, [string]$expected) {
         $layout = Read-Report $path

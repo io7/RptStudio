@@ -32,14 +32,48 @@ function Test-BlankReport {
 }
 
 function Test-BlankSubreport([string]$blank) {
+    function Add-ShippingSubreport {
+        (Editor-Control 'RptStudioToolSubreport').GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        Select-GroupChoice 'RptStudioSubreportSource' 'New blank subreport'
+        Set-EditorValue 'RptStudioSubreportName' 'Shipping notes'
+        Invoke-EditorButton 'RptStudioBand0'
+        Wait-For { !$ide.ActiveDocument.Saved -and (Editor-Control 'RptStudioSelection').Current.Name -like 'Subreport1 *' } 'new subreport placement' | Out-Null
+    }
+    function Add-ShippingHeading {
+        Invoke-EditorButton 'RptStudioOpenSubreport'
+        Wait-For { !(Editor-Control 'RptStudioToolSubreport').Current.IsEnabled } 'empty child design' | Out-Null
+        (Editor-Control 'RptStudioToolText').GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        Invoke-EditorButton 'RptStudioBand0'
+        Wait-For { (Editor-Control 'RptStudioSelection').Current.Name -like 'Text1 *' } 'first child heading' | Out-Null
+    }
+    function Assert-ChildClock([string]$path, [datetime]$start, [datetime]$end) {
+        $json = [Text.Encoding]::UTF8.GetBytes('{"Scope":"/1","Created":false}')
+        $raw = Invoke-FramedFileReader 'new-subreport-clock' $json ([IO.File]::ReadAllBytes($path))
+        $clock = [datetime]::MinValue.AddDays($raw.Day - 1721425).AddSeconds($raw.Seconds)
+        if ($clock -lt $start.AddSeconds(-1) -or $clock -gt $end) { throw "Child clock $clock falls outside $start to $end for $path." }
+    }
+    $firstEdit = Join-Path $temp 'First edited child.rpt'
+    Copy-Item -LiteralPath $blank -Destination $firstEdit
+    Open-Report $firstEdit -Designer
+    Add-ShippingSubreport
+    Add-ShippingHeading
+    (Editor-Control 'RptStudioToolSelect').SetFocus()
+    $ide.ExecuteCommand('Edit.Undo')
+    Wait-For { $ide.Commands.Item('Edit.Redo').IsAvailable } 'redo the first child edit' | Out-Null
+    $ide.ExecuteCommand('Edit.Redo')
+    Wait-For { (Editor-Control 'RptStudioSelection').Current.Name -like 'Text1 *' } 'restored unsaved child heading' | Out-Null
+    $beforeFirstSave = Get-Date
+    $ide.ExecuteCommand('File.SaveSelectedItems')
+    Wait-For { $ide.ActiveDocument.Saved -and (Read-Report $firstEdit).Subreports[0].Layout.Sections[0].Objects[0].Name -ceq 'Text1' } 'first save of the edited child' | Out-Null
+    Assert-ChildClock $firstEdit $beforeFirstSave (Get-Date)
+    Close-Report $firstEdit
+
     $file = Join-Path $temp 'Packing sheet.rpt'
     Copy-Item -LiteralPath $blank -Destination $file
     Open-Report $file -Designer
-    (Editor-Control 'RptStudioToolSubreport').GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
-    Select-GroupChoice 'RptStudioSubreportSource' 'New blank subreport'
-    Set-EditorValue 'RptStudioSubreportName' 'Shipping notes'
-    Invoke-EditorButton 'RptStudioBand0'
-    Wait-For { !$ide.ActiveDocument.Saved -and (Editor-Control 'RptStudioSelection').Current.Name -like 'Subreport1 *' } 'new subreport placement' | Out-Null
+    $beforeCreate = Get-Date
+    Add-ShippingSubreport
+    $afterCreate = Get-Date
     (Editor-Control 'RptStudioToolSelect').SetFocus()
     Wait-For { $ide.Commands.Item('Edit.Undo').IsAvailable } 'new subreport undo' | Out-Null
     $ide.ExecuteCommand('Edit.Undo')
@@ -50,6 +84,7 @@ function Test-BlankSubreport([string]$blank) {
     Wait-For { !$ide.ActiveDocument.Saved -and (Editor-Control 'RptStudioSelection').Current.Name -like 'Subreport1 *' } 'restored blank subreport' | Out-Null
     $ide.ExecuteCommand('File.SaveSelectedItems')
     Wait-For { $ide.ActiveDocument.Saved } 'saved blank subreport' | Out-Null
+    Assert-ChildClock $file $beforeCreate $afterCreate
     Close-Report $file
     Open-Report $file -Designer
     $layout = Read-Report $file
@@ -57,14 +92,12 @@ function Test-BlankSubreport([string]$blank) {
     if ($child.Name -cne 'Shipping notes' -or ($child.Layout.Sections.Name -join ',') -cne 'Report header,Details,Report footer' -or
         @($child.Layout.Sections | Where-Object { !$_.CanInsert -or $_.Objects.Count -gt 0 }).Count) { throw 'The new child has unexpected sections or objects.' }
     (Editor-Control ('RptStudioObject' + $layout.Sections[0].Objects[0].Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
-    Invoke-EditorButton 'RptStudioOpenSubreport'
-    Wait-For { !(Editor-Control 'RptStudioToolSubreport').Current.IsEnabled } 'empty child design' | Out-Null
-    (Editor-Control 'RptStudioToolText').GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
-    Invoke-EditorButton 'RptStudioBand0'
-    Wait-For { (Editor-Control 'RptStudioSelection').Current.Name -like 'Text1 *' } 'first child heading' | Out-Null
+    Add-ShippingHeading
     Set-EditorValue 'RptStudioLabelText' 'Keep upright'
+    $beforeEditSave = Get-Date
     $ide.ExecuteCommand('File.SaveSelectedItems')
     Wait-For { $ide.ActiveDocument.Saved -and (Read-Report $file).Subreports[0].Layout.Sections[0].Objects[0].Text -ceq 'Keep upright' } 'saved child heading' | Out-Null
+    Assert-ChildClock $file $beforeEditSave (Get-Date)
     Close-Report $file
     Open-Report $file -Designer
     Invoke-EditorButton 'RptStudioPrintPreview'

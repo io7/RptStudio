@@ -363,17 +363,18 @@ public sealed partial class ReportDocument
     private byte[] WriteContents(ReportDefinitionPart part, byte[] bytes) => WriteContents(part, _ => bytes);
 
     private byte[] WriteContents(ReportDefinitionPart part, Func<Storage, byte[]> edit) =>
-        WriteCopy(root =>
-        {
-            Storage storage = root;
-            foreach (string segment in part.Scope.Split('/', StringSplitOptions.RemoveEmptyEntries))
-                storage = storage.OpenStorage("Subdocument " + segment);
-            byte[] bytes = edit(storage);
-            using var target = storage.OpenStream("Contents");
-            target.SetLength(bytes.Length);
-            target.Position = 0;
-            target.Write(bytes);
-        });
+        WriteCopy(root => ReplaceContents(root, part, edit));
+
+    private static void ReplaceContents(Storage storage, ReportDefinitionPart part, Func<Storage, byte[]> edit)
+    {
+        foreach (string segment in part.Scope.Split('/', StringSplitOptions.RemoveEmptyEntries))
+            storage = storage.OpenStorage("Subdocument " + segment);
+        byte[] bytes = edit(storage);
+        using var target = storage.OpenStream("Contents");
+        target.SetLength(bytes.Length);
+        target.Position = 0;
+        target.Write(bytes);
+    }
 
     /// <summary>Edit a uniquely named static caption in the main report.</summary>
     public byte[] SaveCopy(IReadOnlyDictionary<string, string> edits)
