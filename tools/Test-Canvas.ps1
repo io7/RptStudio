@@ -208,6 +208,7 @@ public static class RptCanvasMouse {
     function Test-CaptionHistory([string]$file) {
         Copy-Item -LiteralPath $path -Destination $file
         Open-Report $file -Designer
+        $document = $ide.ActiveDocument
         $sectionNode = 'RptStudioSection' + (Read-Report $file).Sections[$bandIndex].Id
         function Persisted([string]$name) { (Read-Report $file).Sections.Objects | Where-Object Name -ceq $name }
         function Is-Selected([string]$name) { (Editor-Control 'RptStudioSelection').Current.Name -like ($name + ' *') }
@@ -224,13 +225,52 @@ public static class RptCanvasMouse {
             $n = 1
             while (@((Read-Report $file).Sections.Objects.Name) -contains ($kind + $n)) { $n++ }
             $name = $kind + $n
-            $tool = Editor-Control ('RptStudioTool' + $kind)
-            $tool.SetFocus()
-            $choice = $tool.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern)
-            $choice.Select()
-            Wait-For { $choice.Current.IsSelected } "selected insertion tool $kind" | Out-Null
-            (Editor-Control ('RptStudioBand' + $bandIndex)).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
-            Wait-For { Is-Selected $name } "inserted $name" | Out-Null
+            # Start from the report again if the shell moved focus into a tool window after Redo.
+            $tool = Wait-For {
+                $candidate = Editor-Control ('RptStudioTool' + $kind)
+                if ($ide.ActiveDocument.FullName -ine $file -or !$candidate.Current.HasKeyboardFocus) { $document.Activate() }
+                $section = Editor-Control $sectionNode
+                $sectionChoice = $section.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern)
+                if (!$sectionChoice.Current.IsSelected) { $sectionChoice.Select() }
+                $candidate = Editor-Control ('RptStudioTool' + $kind)
+                if (!$candidate.Current.HasKeyboardFocus) { $candidate.SetFocus() }
+                $choice = $candidate.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern)
+                if (!$choice.Current.IsSelected) { $choice.Select() }
+                $focus = $candidate.Current.HasKeyboardFocus
+                $enabled = $candidate.Current.IsEnabled
+                $active = $ide.ActiveDocument.FullName
+                if ($sectionChoice.Current.IsSelected -and $choice.Current.IsSelected -and $focus -and $enabled -and $active -ieq $file) {
+                    return $candidate
+                }
+                throw "Section selected=$($sectionChoice.Current.IsSelected), $kind selected=$($choice.Current.IsSelected), focused=$focus, enabled=$enabled, active='$active'."
+            } "ready to place $kind in $file"
+            if ($kind -eq 'Text') {
+                PressKey 0x0D $tool
+            } else {
+                # Use the original canvas-band command after Redo. Scope it to the same document as the focused tool.
+                $query = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::AutomationIdProperty), ('RptStudioBand' + $bandIndex)
+                $parent = $tool
+                $band = $null
+                while ($parent -and !$band) {
+                    $band = $parent.FindFirst([Windows.Automation.TreeScope]::Descendants, $query)
+                    if ($parent.Current.NativeWindowHandle) { break }
+                    $parent = [Windows.Automation.TreeWalker]::RawViewWalker.GetParent($parent)
+                }
+                if (!$band) { throw "No report band $bandIndex belongs to the focused $kind tool in '$file'." }
+                if ($Mouse) {
+                    $rect = $band.Current.BoundingRectangle
+                    # Place the second box directly over the first, as the band's automation command does.
+                    ClickCanvas ([int]$rect.Left + 25) ([int]$rect.Top + [int][Math]::Min(8, $rect.Height / 2))
+                } else {
+                    $band.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+                }
+            }
+            Wait-For {
+                $selection = (Editor-Control 'RptStudioSelection').Current.Name
+                if ($selection -like ($name + ' *')) { return $true }
+                $checked = $tool.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected
+                throw "Selected '$selection' in '$($ide.ActiveDocument.Name)' after placing $name, $kind tool selected=$checked."
+            } "inserted $name" | Out-Null
             $name
         }
         function Line-Width { (Editor-Control 'RptStudioLineWidth').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value }
