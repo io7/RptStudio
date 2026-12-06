@@ -6,9 +6,9 @@ using RptStudio.Printing;
 
 var jsonOptions = args is [_, "--web"] ? JsonSerializerOptions.Web : JsonSerializerOptions.Default;
 if (args.Length == 0 || args.Length > 2 || (args.Length == 2 && args[1] != "--web") ||
-    args[0] is not ("inspect" or "new-report" or "save" or "save-design" or "insert-control" or "edit-v1" or "inspect-format" or "check-object-format" or "check-suppress" or "check-format" or "check-script" or "preview-grid" or "preview-row" or "print-report" or "print-subreport" or "print-with-ranges" or "print-sqlite" or "print-saved" or "print-page" or "commit-file"))
+    args[0] is not ("inspect" or "new-report" or "save" or "save-design" or "insert-control" or "edit-v1" or "save-clocks" or "preview-clocks" or "new-subreport-clock" or "inspect-format" or "check-object-format" or "check-suppress" or "check-format" or "check-script" or "preview-grid" or "preview-row" or "print-report" or "print-subreport" or "print-with-ranges" or "print-sqlite" or "print-saved" or "print-page" or "commit-file"))
 {
-    Console.Error.WriteLine("Unknown editor command or protocol version. Expected inspect, new-report, save, save-design, insert-control, edit-v1, inspect-format, check-object-format, check-suppress, check-format, check-script, preview-grid, preview-row, print-report, print-subreport, print-with-ranges, print-sqlite, print-saved, print-page or commit-file.");
+    Console.Error.WriteLine("Unknown editor command or protocol version. Expected inspect, new-report, save, save-design, insert-control, edit-v1, save-clocks, preview-clocks, new-subreport-clock, inspect-format, check-object-format, check-suppress, check-format, check-script, preview-grid, preview-row, print-report, print-subreport, print-with-ranges, print-sqlite, print-saved, print-page or commit-file.");
     return 2;
 }
 
@@ -17,23 +17,21 @@ try
     using var input = Console.OpenStandardInput();
     using var output = Console.OpenStandardOutput();
     const int editBudget = 8 * 1024 * 1024;
+    bool clockRequest = args[0] is "save-clocks" or "preview-clocks";
     byte[]? json = null;
+    NewSubreportClock[]? newChildren = null;
     if (args[0] != "inspect")
     {
-        // A length prefix separates the UTF-8 edit dictionary from the original binary file.
-        byte[] prefix = new byte[4];
-        input.ReadExactly(prefix);
-        int count = BinaryPrimitives.ReadInt32LittleEndian(prefix);
-        int limit = args[0] switch
+        // Clock requests carry the previous saved file in this frame. Other requests carry UTF-8 JSON.
+        int limit = clockRequest ? ReportDocument.MaxFileSize : args[0] switch
         {
             "edit-v1" or "insert-control" => editBudget + ImportTextBudget(ReportDocument.MaxFileSize),
             "print-with-ranges" or "print-sqlite" or "print-saved" or "print-subreport" => editBudget + 256 * 1024,
             _ => editBudget
         };
-        if (count < 1 || count > limit)
-            throw new InvalidDataException("Invalid edit list size.");
-        json = new byte[count];
-        input.ReadExactly(json);
+        json = ReadFrame(clockRequest ? 0 : 1, limit);
+        if (clockRequest && ReadFrame(0, 64 * 1024) is { Length: > 0 } origins)
+            newChildren = JsonSerializer.Deserialize<NewSubreportClock[]>(origins, jsonOptions);
     }
 
     if (args[0] == "new-report")
@@ -100,6 +98,14 @@ try
             var printed = await PrintedReport.RenderAsync(file.ToArray(), data, ranges, sqlitePath, useSavedRows: args[0] == "print-saved");
             JsonSerializer.Serialize(output, printed, jsonOptions);
             break;
+        case "save-clocks":
+        case "preview-clocks":
+            output.Write(report.WithModificationClocks(json, args[0] == "save-clocks" ? DateTime.Now : null, newChildren));
+            break;
+        case "new-subreport-clock":
+            var child = Read<NewClockRequest>();
+            JsonSerializer.Serialize(output, report.CaptureNewSubreportClock(child.Scope, child.Created ? DateTime.Now : null), jsonOptions);
+            break;
         case "inspect": JsonSerializer.Serialize(output, report.Layout, jsonOptions); break;
         case "save": output.Write(report.SaveCopy(ReadWrite<Dictionary<string, string>>())); break;
         case "save-design": output.Write(report.SaveDesign(ReadWrite<DesignChanges>())); break;
@@ -149,6 +155,17 @@ try
         if (size > ReportDocument.MaxFileSize || json!.Length > editBudget + ImportTextBudget(size))
             throw new InvalidDataException("The edit or the embedded report exceeds the supported size.");
     }
+    byte[] ReadFrame(int minimum, int maximum)
+    {
+        Span<byte> prefix = stackalloc byte[4];
+        input.ReadExactly(prefix);
+        int count = BinaryPrimitives.ReadInt32LittleEndian(prefix);
+        if (count < minimum || count > maximum) throw new InvalidDataException("Invalid edit list size.");
+        var data = new byte[count];
+        input.ReadExactly(data);
+        return data;
+    }
+
     T Read<T>() => JsonSerializer.Deserialize<T>(json!, jsonOptions) ?? throw new InvalidDataException("Missing editor request.");
     T ReadWrite<T>() => JsonSerializer.Deserialize<T>(json!, NativeEdit.JsonOptions(args[0] == "edit-v1"))
         ?? throw new InvalidDataException("Missing editor request.");
@@ -161,6 +178,7 @@ catch (Exception ex) when (ex is not OutOfMemoryException)
 }
 
 internal sealed record GridRequest(string Id, string Data, int? Measure = 0);
+internal sealed record NewClockRequest(string Scope, bool Created);
 internal sealed record SuppressCheckRequest(string Id, string Formula);
 internal sealed record FileCommit(string Destination, Guid StagingId, string? ExpectedHash);
 

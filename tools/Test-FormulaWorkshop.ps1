@@ -148,6 +148,54 @@ function Test-FormulaWorkshop([string]$template) {
     Invoke-EditorButton 'RptStudioPrintClose'
     Close-Report $file
     Write-Host 'Installed Visual Studio checked, applied, undid, redid, reopened and printed cross-dialect scripts.'
+
+    function Set-WorkshopClock([string]$marker) {
+        Invoke-EditorButton 'RptStudioFormulaWorkshop'
+        Select-WorkshopItem 'RptStudioScriptList' '@BasicHello'
+        Set-WorkshopValue 'RptStudioScriptText' ('Formula = "' + $marker + '" & ToText(ModificationDate + ModificationTime, "yyyyMMddHHmmss")')
+        InvokeFormat 'RptStudioScriptApply'
+        Wait-WorkshopClosed
+    }
+    function Read-WorkshopClock([string]$marker) {
+        Invoke-EditorButton 'RptStudioPrintPreview'
+        Wait-For { (Editor-Control 'RptStudioPrintPosition').Current.Name -match '^Page 1 of' } 'saved clock preview' | Out-Null
+        (Editor-Control 'RptStudioPrintData').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+        Set-EditorValue 'RptStudioPrintInput' '{"rows":[{"customer.name":"Clock sample","customer.account_code":"Sample","customer.tier":"Retail","customer.credit_limit":90000}]}'
+        Invoke-EditorButton 'RptStudioPrintApply'
+        (Editor-Control 'RptStudioPrintTextSection').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+        $clock = Wait-For {
+            $text = (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+            if ($text.Contains('Sample') -and $text -cmatch ($marker + '(\d{14})')) { $Matches[1] }
+        } 'clock in the printed formula'
+        Invoke-EditorButton 'RptStudioPrintClose'
+        [DateTime]::ParseExact($clock, 'yyyyMMddHHmmss', [Globalization.CultureInfo]::InvariantCulture)
+    }
+    $clockSource = Join-Path $temp 'Saved clock.rpt'
+    $clockCopy = Join-Path $temp 'Saved clock copy.rpt'
+    Copy-Item $template $clockSource
+    Open-Report $clockSource -Designer
+    Set-WorkshopClock 'K'
+    if ((Read-WorkshopClock 'K').ToString('yyyyMMddHHmmss') -cne '20260724065921') { throw 'A dirty formula lost the native timestamp of BasicSyntax.rpt.' }
+    $beforeSave = Get-Date
+    $ide.ExecuteCommand('File.SaveSelectedItems')
+    Wait-For { $ide.ActiveDocument.Saved } 'saved clock formula' | Out-Null
+    $afterSave = Get-Date
+    $firstClock = Read-WorkshopClock 'K'
+    if ($firstClock -lt $beforeSave.AddSeconds(-1) -or $firstClock -gt $afterSave) { throw "File Save produced $firstClock." }
+    $sourceHash = (Get-FileHash $clockSource).Hash
+    Set-WorkshopClock 'C'
+    if ((Read-WorkshopClock 'C') -ne $firstClock) { throw 'The second dirty edit changed the committed clock.' }
+    $beforeCopy = Get-Date
+    $ide.ActiveDocument.Save($clockCopy)
+    Wait-For { Test-Path $clockCopy } 'saved clock copy' | Out-Null
+    $afterCopy = Get-Date
+    Close-Report $clockCopy
+    Open-Report $clockCopy -Designer
+    $copyClock = Read-WorkshopClock 'C'
+    if ($copyClock -lt $beforeCopy.AddSeconds(-1) -or $copyClock -gt $afterCopy -or (Get-FileHash $clockSource).Hash -cne $sourceHash) { throw 'Save As did not preserve the source and date the copy.' }
+    Close-Report $clockCopy
+    Write-Host 'Installed Visual Studio printed the original and dirty clocks, then reopened the dated Save As copy.'
+
     $repeated = Join-Path $temp 'Repeated print formula.rpt'
     Copy-Item $template $repeated
     Open-Report $repeated -Designer

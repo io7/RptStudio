@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const {randomBytes} = require('node:crypto');
 const {Report} = require('./document');
 const {printPreview} = require('./print-preview');
-const {run, MAX_FILE} = require('./engine');
+const {run, MAX_FILE, MAX_CLOCKS} = require('./engine');
 const viewType = 'rptstudio.design';
 function activate(context) {
   const events = new vscode.EventEmitter();
@@ -73,7 +73,7 @@ function activate(context) {
       let backup;
       if (info.backupId) {
         const key = vscode.Uri.parse(info.backupId);
-        if ((await vscode.workspace.fs.stat(key)).size > MAX_FILE + 36) throw new Error('Invalid report backup size.');
+        if ((await vscode.workspace.fs.stat(key)).size > MAX_FILE + MAX_CLOCKS + 40) throw new Error('Invalid report backup size.');
         backup = Buffer.from(await vscode.workspace.fs.readFile(key));
       }
       const doc = await Report.open(uri, backup, token);

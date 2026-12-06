@@ -4,6 +4,10 @@ const fs = require('node:fs/promises'), os = require('node:os'), path = require(
 const {Report} = require('../document');
 const {run} = require('../engine');
 const sample = path.resolve(__dirname, '../../../samples/ReportCustomer.rpt');
+async function assertOnlyClockChanged(file, original) {
+  const written = await fs.readFile(file);
+  assert.deepEqual(written, await run('preview-clocks',original,written));
+}
 const heading = layout => layout.sections.flatMap(s => s.objects).find(o => o.name === 'Text1');
 
 test('new reports require an unused native filename and open in the document editor', async t => {
@@ -113,11 +117,58 @@ test('native Save, undo after saving, redo, Save As and external changes', async
   change.undo();
   const clone = {fsPath:uri.fsPath+'.copy.rpt'};
   await doc.save(clone,false);
-  assert.deepEqual(await fs.readFile(clone.fsPath), await fs.readFile(sample));
+  await assertOnlyClockChanged(clone.fsPath, await fs.readFile(sample));
   change.redo();
   await fs.writeFile(uri.fsPath,'Concurrent change');
   await assert.rejects(doc.save(uri,true),/changed on disk/);
   assert.equal(await fs.readFile(uri.fsPath,'utf8'),'Concurrent change');
+});
+test('saved clocks follow edited Save and Save As while caption and structural history keep the last durable clock', async t => {
+  const {uri} = await fixture(t);
+  const base = await fs.readFile(path.resolve(__dirname,'../../../tests/fixtures/meridian/BasicSyntax.rpt'));
+  const model = await run('inspect',base);
+  const field = model.scripts.find(s => s.name === 'BasicHello');
+  const source = '"Clock" & ToText(Year(ModificationDate),0,"") & "x" & ToText(Month(ModificationDate),0,"") & "x" & ToText(Day(ModificationDate),0,"") & "x" & ToText(Hour(ModificationTime),0,"") & "x" & ToText(Minute(ModificationTime),0,"") & "x" & ToText(Second(ModificationTime),0,"")';
+  const original = await run('edit-v1',base,{revision:model.revision,setScript:{scope:'',kind:field.kind,name:field.name,ordinal:field.ordinal,syntax:'Crystal',resultType:'String',text:source}});
+  await fs.writeFile(uri.fsPath,original);
+  const doc = await Report.open(uri);
+  const copy = {fsPath:uri.fsPath+'.copy.rpt'};
+  await doc.save(copy,false);
+  assert.deepEqual(await fs.readFile(copy.fsPath),original);
+  const row = JSON.stringify({'customer.name':'Example'});
+  const read = async bytes => {
+    const preview = await run('preview-row',bytes,{id:'',data:row});
+    return preview.sections.flatMap(s => s.objects).find(o => /^Clock[\d,]+x\d+x\d+x\d+x\d+x\d+$/.test(o.text)).text;
+  };
+  const clock = async report => {
+    let snapshot;
+    await report.print(JSON.stringify({rows:[JSON.parse(row)]}),{},undefined,undefined,false,bytes => {snapshot=bytes;});
+    return read(snapshot);
+  };
+  const entered = await read(original);
+  const insert = await doc.insert({scope:'',section:0,kind:'Text',name:'ClockCaption',text:'One',
+    bounds:{left:30,top:30,width:1400,height:300}},doc.epoch);
+  assert.equal(await clock(doc),entered);
+  await doc.save(copy,false);
+  assert.deepEqual(await fs.readFile(uri.fsPath),original);
+  assert.notEqual(await read(await fs.readFile(copy.fsPath)),entered);
+  assert.equal(await clock(doc),entered);
+  await doc.save(uri,true);
+  const disk = await fs.readFile(uri.fsPath), savedTime = await read(disk);
+  assert.notEqual(savedTime,entered);
+  assert.equal(await clock(doc),savedTime);
+  await insert.undo();
+  assert.equal(await clock(doc),savedTime);
+  assert.ok(!doc.layout.sections.flatMap(s => s.objects).some(o => o.name==='ClockCaption'));
+  await insert.redo();
+  await doc.save(uri,true);
+  assert.deepEqual(await fs.readFile(uri.fsPath),disk);
+  const caption = doc.layout.sections.flatMap(s => s.objects).find(o => o.name==='ClockCaption');
+  const text = doc.change([{group:'labels',id:caption.id,value:'Two'}],doc.epoch);
+  assert.equal(await clock(await Report.open(uri,await doc.backup())),savedTime);
+  text.undo();
+  await doc.save(uri,true);
+  assert.deepEqual(await fs.readFile(uri.fsPath),disk);
 });
 test('hot-exit backup restores unsaved bytes and its original conflict check', async t => {
   const {doc,uri} = await fixture(t);
@@ -352,7 +403,7 @@ test('undo after the first caption write lets Save finish with the same caption 
   assert.equal(token.isCancellationRequested, false);
   assert.equal(doc.edits.labels[id], undefined);
   assert.equal(doc.inlineDirty, false);
-  assert.deepEqual(await fs.readFile(uri.fsPath), original);
+  await assertOnlyClockChanged(uri.fsPath, original);
 });
 
 test('revert and structural edits end an open Edit Text Object session', async t => {
@@ -389,6 +440,41 @@ test('a readable share without final-path lookup can open, save and recover a ba
 const insertion = (kind, name, scope = '') => ({kind, name, scope, section:0,
   bounds:{left:90, top:60, width:900, height:kind === 'Line' ? 0 : 240}});
 
+test('new and imported subreports retain their own clock through dirty preview, backup and undo before first save', async t => {
+  const blank = await fs.readFile(path.resolve(__dirname,'../../RptStudio.Core/BlankReport.rpt'));
+  const imported = await fs.readFile(sample);
+  const stored = async bytes => {
+    const {day,seconds} = await run('new-subreport-clock',bytes,{scope:'/1',created:false});
+    return day * 86400 + seconds;
+  };
+  for (const create of [true, false]) {
+    const {uri} = await fixture(t);
+    await fs.writeFile(uri.fsPath,blank);
+    const doc = await Report.open(uri);
+    const input = create ? {createSubreport:true} : {report:imported.toString('base64')};
+    await doc.insert({...insertion('Subreport','NewChild'),reportName:'Clock child',...input},doc.epoch);
+    const originalClock = await stored(await doc.previewBytes());
+    const edit = await doc.insert({...insertion('Text','NewCaption','/1'),text:'Edited child'},doc.epoch);
+    assert.equal(await stored(await doc.previewBytes()),originalClock);
+    const backup = await doc.backup();
+    assert.equal(backup.toString('ascii',0,4),'RPS2');
+    const recovered = await Report.open(uri,backup);
+    assert.equal(await stored(await recovered.previewBytes()),originalClock);
+    // A captured clock has one-second precision. Cross a second before comparing an edited save to creation.
+    if (create) await new Promise(resolve => setTimeout(resolve, 1010));
+    const copy = {fsPath:uri.fsPath+'.copy.rpt'};
+    await recovered.save(copy,false);
+    assert.notEqual(await stored(await fs.readFile(copy.fsPath)),originalClock);
+    assert.deepEqual(await fs.readFile(uri.fsPath),blank);
+    await edit.undo();
+    await doc.save(uri,true);
+    assert.equal(await stored(await fs.readFile(uri.fsPath)),originalClock);
+    await edit.redo();
+    await doc.save(uri,true);
+    assert.notEqual(await stored(await fs.readFile(uri.fsPath)),originalClock);
+  }
+});
+
 test('insertion keeps edits on the correct revision through undo, redo, queued save and recovery', async t => {
   const {doc,uri} = await fixture(t);
   const label = heading(doc.layout);
@@ -408,7 +494,7 @@ test('insertion keeps edits on the correct revision through undo, redo, queued s
   after.undo(); await add.undo(); before.undo();
   const pristine = {fsPath:uri.fsPath + '.original'};
   await doc.save(pristine, false);
-  assert.deepEqual(await fs.readFile(pristine.fsPath), await fs.readFile(sample));
+  await assertOnlyClockChanged(pristine.fsPath, await fs.readFile(sample));
   before.redo(); await add.redo(); after.redo();
   await doc.save(uri,true);
   assert.equal(objects((await Report.open(uri)).layout).find(o => o.name === 'AddedText').text, 'After insertion');

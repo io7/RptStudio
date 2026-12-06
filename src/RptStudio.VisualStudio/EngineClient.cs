@@ -18,6 +18,14 @@ internal static class EngineClient
     public static async Task<TemplateLayout> InspectAsync(byte[] report) =>
         Deserialize<TemplateLayout>(await RunAsync(report, "inspect", null).ConfigureAwait(false));
 
+    public static Task<byte[]> ApplySaveClocksAsync(byte[] report, byte[] lastSaved, bool save, TemplateNewClock[] newClocks) =>
+        RunAsync(report, save ? "save-clocks" : "preview-clocks", lastSaved,
+            clockOrigins: newClocks.Length == 0 ? Array.Empty<byte>() : Serialize(newClocks));
+
+    public static async Task<TemplateNewClock?> CaptureNewClockAsync(byte[] report, string scope, bool created) =>
+        Deserialize<TemplateNewClock?>(await RunAsync(report, "new-subreport-clock",
+            Serialize(new TemplateNewClockRequest { Scope = scope, Created = created })).ConfigureAwait(false));
+
     public static Task<byte[]> SaveAsync(byte[] report, TemplateChanges edits, TemplateInsertion? insert = null, TemplateNewGroup? insertGroup = null,
         string? deleteControl = null, TemplateDestination? destination = null, TemplateGroupSummary? summary = null,
         TemplateSubreportLinkChange? subreportLink = null, TemplatePictureBinding? pictureBinding = null, TemplateScript? script = null, TemplateObjectFormat? format = null, TemplateSubreportLinkChange[]? subreportLinks = null)
@@ -111,7 +119,8 @@ internal static class EngineClient
         return (T)new DataContractJsonSerializer(typeof(T), settings).ReadObject(json);
     }
 
-    private static async Task<byte[]> RunAsync(byte[] report, string command, byte[]? request, CancellationToken token = default)
+    private static async Task<byte[]> RunAsync(byte[] report, string command, byte[]? request, CancellationToken token = default,
+        byte[]? clockOrigins = null)
     {
         token.ThrowIfCancellationRequested();
         string folder = Path.GetDirectoryName(typeof(EngineClient).Assembly.Location);
@@ -147,6 +156,12 @@ internal static class EngineClient
                     byte[] prefix = BitConverter.GetBytes(request.Length);
                     await input.WriteAsync(prefix, 0, prefix.Length).ConfigureAwait(false);
                     await input.WriteAsync(request, 0, request.Length).ConfigureAwait(false);
+                }
+                if (clockOrigins != null)
+                {
+                    byte[] prefix = BitConverter.GetBytes(clockOrigins.Length);
+                    await input.WriteAsync(prefix, 0, prefix.Length).ConfigureAwait(false);
+                    await input.WriteAsync(clockOrigins, 0, clockOrigins.Length).ConfigureAwait(false);
                 }
                 await input.WriteAsync(report, 0, report.Length).ConfigureAwait(false);
             }
@@ -443,6 +458,22 @@ internal sealed class TemplateInsertion
     [DataMember] public string Kind { get; set; } = "";
     [DataMember] public string Name { get; set; } = "";
     [DataMember] public TemplateBounds Bounds { get; set; } = new();
+}
+
+[DataContract]
+internal sealed class TemplateNewClockRequest
+{
+    [DataMember] public string Scope { get; set; } = "";
+    [DataMember] public bool Created { get; set; }
+}
+
+[DataContract]
+internal sealed class TemplateNewClock
+{
+    [DataMember] public string Scope { get; set; } = "";
+    [DataMember] public string Design { get; set; } = "";
+    [DataMember] public int Day { get; set; }
+    [DataMember] public int Seconds { get; set; }
 }
 
 [DataContract]

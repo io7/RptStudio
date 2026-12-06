@@ -2,7 +2,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const {createHash, randomUUID} = require('node:crypto');
-const {run, MAX_FILE} = require('./engine');
+const {run, MAX_FILE, MAX_CLOCKS} = require('./engine');
 const groups = ['labels', 'bindings', 'bounds', 'grids', 'fonts', 'drawingStyles', 'groupOrders', 'groupIntervals', 'suppressFormulas', 'formatFormulas'];
 const empty = () => Object.fromEntries(groups.map(g => [g, Object.create(null)]));
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -61,22 +61,41 @@ function layoutInScope(layout, scope) {
 }
 function groupsInScope(layout, scope) { return layoutInScope(layout, scope).groups ?? []; }
 class Report {
-  constructor(uri, sourcePath, bytes, layout, expected) {
+  constructor(uri, sourcePath, bytes, layout, expected, committed, newClocks) {
     this.uri = uri; this.sourcePath = sourcePath; this.expected = expected; this.epoch = 0; this.editVersion = 0; this.queue = Promise.resolve();
+    this.savedDesign = this.committed = committed;
+    this.savedNewClocks = [];
     this.pendingHistory = 0;
     this.savesInProgress = 0;
-    this.reset(bytes, layout);
+    this.reset(bytes, layout, newClocks);
   }
   static async open(uri, backup, token) {
     const sourcePath = await resolveTarget(uri.fsPath);
-    let bytes, expected;
+    let bytes, expected, committed, newClocks = [];
     if (backup) {
-      if (backup.length < 37 || !backup.subarray(0,4).equals(Buffer.from('RPS1'))) throw new Error('Invalid report backup.');
-      bytes = backup.subarray(36); expected = backup.subarray(4,36).toString('hex');
-    } else { bytes = await readReport(sourcePath); expected = hash(bytes); }
-    return new Report(uri, sourcePath, bytes, await run('inspect', bytes, undefined, token), expected);
+      const format = backup.toString('ascii', 0, 4);
+      if (backup.length < 37 || !['RPS1','RPS2'].includes(format)) throw new Error('Invalid report backup.');
+      let start = 36;
+      if (format === 'RPS2') {
+        if (backup.length <= 40) throw new Error('Invalid report backup.');
+        const size = backup.readUInt32LE(36);
+        start = 40 + size;
+        if (size > MAX_CLOCKS || start >= backup.length) throw new Error('Invalid report backup.');
+        newClocks = JSON.parse(backup.toString('utf8', 40, start));
+        if (!Array.isArray(newClocks) || !newClocks.every(c => typeof c?.scope === 'string' && /^[0-9a-f]{64}$/i.test(c.design) &&
+            Number.isInteger(c.day) && Number.isInteger(c.seconds))) throw new Error('Invalid report backup.');
+      }
+      bytes = backup.subarray(start); expected = backup.subarray(4,36).toString('hex');
+      if (hash(bytes) === expected) committed = bytes;
+      else {
+        // An external edit still conflicts on Save. The recovered copy can be saved elsewhere.
+        const disk = await readReport(sourcePath).catch(() => undefined);
+        if (disk && hash(disk) === expected) committed = disk;
+      }
+    } else { bytes = committed = await readReport(sourcePath); expected = hash(bytes); }
+    return new Report(uri, sourcePath, bytes, await run('inspect', bytes, undefined, token), expected, committed, newClocks);
   }
-  reset(bytes, layout) {
+  reset(bytes, layout, newClocks = []) {
     const ids = new Set(), editableGroups = new Set(), calendarGroups = new Map(), formatRuleIds = new Set();
     const collect = doc => {
       for (const section of doc.sections) {
@@ -93,7 +112,7 @@ class Report {
       for (const sub of doc.subreports) collect(sub.layout);
     };
     collect(layout);
-    this.restore({bytes, layout, edits:empty(), ids, editableGroups, calendarGroups, formatRuleIds});
+    this.restore({bytes, layout, edits:empty(), ids, editableGroups, calendarGroups, formatRuleIds, newClocks});
   }
   restore(state) {
     Object.assign(this, state);
@@ -101,7 +120,7 @@ class Report {
     this.epoch++;
   }
   snapshot() {
-    return {bytes:this.bytes, layout:this.layout, edits:this.edits, ids:this.ids, editableGroups:this.editableGroups, calendarGroups:this.calendarGroups, formatRuleIds:this.formatRuleIds};
+    return {bytes:this.bytes, layout:this.layout, edits:this.edits, ids:this.ids, editableGroups:this.editableGroups, calendarGroups:this.calendarGroups, formatRuleIds:this.formatRuleIds, newClocks:this.newClocks};
   }
   serial(operation) {
     const result = this.queue.then(operation);
@@ -215,6 +234,14 @@ class Report {
       const before = this.snapshot(), version = this.editVersion;
       const bytes = await this.writeEdits(structuredClone(this.edits), token, operation);
       const layout = await run('inspect', bytes, undefined, token);
+      let newClocks = before.newClocks.filter(c => layout.subreports.some(s => s.id === c.scope));
+      if (operation.insert?.kind === 'Subreport') {
+        const child = layout.subreports.find(s => !before.layout.subreports.some(previous => previous.id === s.id));
+        if (child) {
+          const origin = await run('new-subreport-clock', bytes, {scope:child.id, created:!!operation.insert.createSubreport}, token);
+          if (origin) newClocks = [...newClocks.filter(c => c.scope !== child.id), origin];
+        }
+      }
       if (epoch !== this.epoch || version !== this.editVersion)
         throw new Error('The report changed during placement. Your current edits have been kept.');
       let selection, undoSelection;
@@ -244,7 +271,7 @@ class Report {
         const id = operation.setDrawingDestination?.id ?? operation.setSubreportLink?.id ?? operation.insertSummary.groupId;
         selection = {scope:id.slice(0, id.lastIndexOf(':')), id};
       } else selection = {scope:operation.insert.scope, name:operation.insert.name};
-      this.reset(bytes, layout);
+      this.reset(bytes, layout, newClocks);
       const after = this.snapshot();
       const switchState = (from, to) => {
         if (!this.pendingHistory && this.edits !== from.edits) return;
@@ -271,6 +298,15 @@ class Report {
     const saved = await this.writeEdits(edits, token);
     await run('inspect', saved, undefined, token);
     return saved;
+  }
+  async withSavedClocks(bytes, save, token) {
+    const pending = this.newClocks.filter(c => !this.savedNewClocks.includes(c));
+    if (!pending.length && this.savedDesign && bytes.equals(this.savedDesign)) return this.committed;
+    if (!save && this.savedDesign === this.committed && !pending.length) return bytes;
+    return run(save ? 'save-clocks' : 'preview-clocks', bytes, this.committed ?? Buffer.alloc(0), token, pending);
+  }
+  async previewBytes(token) {
+    return this.withSavedClocks(await this.materialize(structuredClone(this.edits), token), false, token);
   }
   get canClearCaption() {
     return !!this.inlineDirty && !this.gesture && this.newest === this.savedNewest && !this.fromBackup && !this.savesInProgress;
@@ -306,8 +342,11 @@ class Report {
       const target = await resolveTarget(destination.fsPath);
       const replacesSource = sameFile || path.relative(destination.fsPath, this.uri.fsPath) === '' ||
         path.relative(target, this.sourcePath) === '';
-      await writeReport(target, bytes, replacesSource ? this.expected : null, token);
-      if (replacesSource) this.expected = hash(bytes);
+      const file = await this.withSavedClocks(bytes, true, token);
+      await writeReport(target, file, replacesSource ? this.expected : null, token);
+      if (replacesSource) {
+        this.expected = hash(file); this.savedDesign = bytes; this.committed = file; this.savedNewClocks = this.newClocks;
+      }
       return edits !== this.edits || version !== this.editVersion;
     });
   }
@@ -316,16 +355,23 @@ class Report {
       const sourcePath = await resolveTarget(this.uri.fsPath);
       const bytes = await readReport(sourcePath);
       const layout = await run('inspect', bytes, undefined, token);
-      this.sourcePath = sourcePath; this.expected = hash(bytes); this.reset(bytes, layout);
+      this.sourcePath = sourcePath; this.expected = hash(bytes); this.savedDesign = this.committed = bytes; this.savedNewClocks = []; this.reset(bytes, layout);
     });
   }
   backup(token) {
-    return this.serial(async () => Buffer.concat([Buffer.from('RPS1'), Buffer.from(this.expected, 'hex'),
-      await this.materialize(structuredClone(this.edits), token)]));
+    return this.serial(async () => {
+      const checksum = Buffer.from(this.expected, 'hex');
+      const bytes = await this.previewBytes(token);
+      const pending = this.newClocks.filter(c => !this.savedNewClocks.includes(c));
+      if (!pending.length) return Buffer.concat([Buffer.from('RPS1'), checksum, bytes]);
+      const origins = Buffer.from(JSON.stringify(pending));
+      const length = Buffer.alloc(4); length.writeUInt32LE(origins.length);
+      return Buffer.concat([Buffer.from('RPS2'), checksum, length, origins, bytes]);
+    });
   }
   print(rawJson, ranges = {}, sqlitePath, token, useSavedRows = false, capture) {
     return this.serial(async () => {
-      const bytes = await this.materialize(structuredClone(this.edits), token);
+      const bytes = await this.previewBytes(token);
       capture?.(bytes);
       if (!sqlitePath && !useSavedRows && Object.keys(ranges).length === 0) return run('print-report', bytes, Buffer.from(rawJson, 'utf8'), token);
       const edits = JSON.stringify(ranges);
@@ -345,8 +391,7 @@ class Report {
     return run('check-format', this.bytes, {id, formula});
   }
   async preview(id, data, command = 'preview-grid', measure = 0) {
-    const bytes = await this.materialize(structuredClone(this.edits));
-    return run(command, bytes, {id, data, measure});
+    return this.serial(async () => run(command, await this.previewBytes(), {id, data, measure}));
   }
   dispose() { this.panel = undefined; }
 }
