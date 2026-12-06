@@ -25,6 +25,7 @@ internal static class ModelPrinter
         {
             using var fontSizes = formats == null ? null : new PrintFontSize(report.PrinterName != null);
             using var flow = new PrintObjectFlow();
+            using var visibleRecords = new PrintVisibleRecords();
             var decorations = new PrintCaptionDecorations();
             var date = reportDate ?? DateOnly.FromDateTime(DateTime.Today);
             using var matrixFormats = new PrintCrossTabFormats(date, overrides);
@@ -35,6 +36,7 @@ internal static class ModelPrinter
             for (int pass = 0; ; pass++)
             {
                 using var result = pass == 0 ? loaded : await reload!();
+                visibleRecords.Reset();
                 using var lineLimits = formats?.HasLineLimits == true || flow.NeedsMeasurement && variables != null ? new PrintLineLimits(result) : null;
                 if (drawings is null && variables is null && drilldowns is null && fontSizes?.HasJustifiedFields != true && formats?.HasRecordErrors != true && !decorations.HasCaptions)
                     await result.RunRender(output, OutputPresentationType.PDF);

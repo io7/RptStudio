@@ -18,10 +18,11 @@ internal static class PrintSectionPageBreaks
         var bands = report.Sections.Where(s => s.Type == SectionType.Details &&
             !(s.Suppress && s.SuppressFormula == null) && (s.HeightTwips > 0 || s.Objects.Count > 0)).ToArray();
         bool detailBreaks = bands.Any(s => s.NewPageBeforeFormula != null || s.NewPageAfterFormula != null);
+        int pageLimit = PrintVisibleRecords.GroupedLimit(report, bands);
         var dualGroups = report.Sections.Where(s => s.Type == SectionType.GroupFooter).GroupBy(s => s.GroupLevel)
             .Select(group => group.Last()).Where(footer => (footer.NewPageAfter || footer.NewPageAfterFormula != null) &&
                 report.Sections.Any(s => s.Type == SectionType.GroupHeader && s.GroupLevel == footer.GroupLevel && s.NewPageBeforeFormula != null)).ToArray();
-        if (!detailBreaks && dualGroups.Length == 0 && !footers.Affects(report)) return rdl;
+        if (!detailBreaks && pageLimit == 0 && dualGroups.Length == 0 && !footers.Affects(report)) return rdl;
 
         var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         XNamespace ns = doc.Root!.Name.Namespace;
@@ -64,6 +65,9 @@ internal static class PrintSectionPageBreaks
             changed = true;
         }
         changed |= footers.Rewrite(report, table, reportScope, layout, BreakRow, NewName, groupEnds);
+        var countRow = pageLimit > 0 && rows is { Length: > 0 }
+            ? PrintVisibleRecords.Insert(table, rows, bands.Length, reportScope, pageLimit, condition => BreakRow(condition)) : null;
+        changed |= countRow != null;
         if (!detailBreaks || rows == null || rows.Length < bands.Length || rows.Length > bands.Length + 1)
             return changed ? doc.ToString(SaveOptions.DisableFormatting) : rdl;
 
@@ -107,7 +111,9 @@ internal static class PrintSectionPageBreaks
         {
             if (boundaries[i] is not { } condition) continue;
             var row = BreakRow(condition);
-            if (i < bands.Length) rows[i].AddBeforeSelf(row);
+            // Count from the page opened by a detail's own New Page Before.
+            if (i == 0 && countRow != null) countRow.AddBeforeSelf(row);
+            else if (i < bands.Length) rows[i].AddBeforeSelf(row);
             else rows[^1].AddAfterSelf(row);
         }
         return doc.ToString(SaveOptions.DisableFormatting);

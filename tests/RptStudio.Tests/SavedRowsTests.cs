@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using RptStudio.Core;
 using RptStudio.Printing;
 using Xunit;
@@ -28,7 +29,7 @@ public sealed class SavedRowsTests
     }
 
     [SavedOrdersTest(child: true)]
-    public async Task ParentAndChildReadTheirOwnNativeCachesAndReplayAllFourPages()
+    public async Task ParentAndChildReadTheirOwnNativeCachesAndReplayTheSixMonthlyPages()
     {
         var original = ControlTests.CreateSavedSubreport(Report("SavedOrders.rpt"), Report("SavedChildLines.rpt"));
         var previous = JsonSerializer.Deserialize<JsonElement>("""{"rows":[{"old":1}],"subreports":{},"reportDate":"2026-02-10","parameters":{}}""");
@@ -45,13 +46,13 @@ public sealed class SavedRowsTests
         Assert.Equal("/7", childRows.Name);
         Assert.Equal(["R1", "R2", "R3"], childRows.Value.EnumerateArray().Select(row => row.GetProperty("underlay_probe1.row_label").GetString()));
         var replay = await PrintedReport.RenderAsync(original, input);
-        for (int i = 1; i <= 4; i++)
+        for (int i = 1; i <= 6; i++)
         {
             var page = PrintedReport.ReadPage(result.Pdf, i);
-            Assert.Equal(4, page.Count);
+            Assert.Equal(6, page.Count);
             Assert.Equal(page.Text, PrintedReport.ReadPage(replay.Pdf, i).Text);
-            if (i <= 3) Assert.Contains($"2024-{2*i:00}", page.Text);
-            else Assert.Matches(@"(?s)R1.*R2.*R3", page.Text);
+            Assert.Contains($"2024-{i:00}", page.Text);
+            if (i == 6) Assert.Matches(@"(?s)R1.*R2.*R3", page.Text);
         }
         Assert.Equal(original, ReportDocument.Open(original).SaveCopy(new Dictionary<string,string>()));
     }
@@ -112,7 +113,7 @@ public sealed class SavedRowsTests
     }
 
     [SavedOrdersTest]
-    public async Task ReopensThirtyNativeSavedRowsOfflineAndExportsThreePairsOfMonths()
+    public async Task ReopensThirtyNativeSavedRowsOfflineAndStartsEachMonthOnItsOwnPage()
     {
         var original = Report("SavedOrders.rpt");
         using var previous = JsonDocument.Parse("""{"reportDate":"2026-01-02","parameters":{},"rows":[]}""");
@@ -126,12 +127,11 @@ public sealed class SavedRowsTests
         Assert.Equal(new DateTime(2024, 1, 3), rows[0].GetProperty("orders.created_at").GetDateTime());
         Assert.Equal(new DateTime(2024, 6, 29), rows[^1].GetProperty("orders.created_at").GetDateTime());
         var replay = await PrintedReport.RenderAsync(original, data.RootElement);
-        for (int page = 1; page <= 3; page++)
+        for (int page = 1; page <= 6; page++)
         {
             var printed = PrintedReport.ReadPage(result.Pdf, page);
-            Assert.Equal(3, printed.Count);
-            Assert.Contains($"2024-{2 * page - 1:00}", printed.Text);
-            Assert.Contains($"2024-{2 * page:00}", printed.Text);
+            Assert.Equal(6, printed.Count);
+            Assert.Equal($"2024-{page:00}", Assert.Single(Regex.Matches(printed.Text, @"2024-\d\d")).Value);
             Assert.Equal(printed.Text, PrintedReport.ReadPage(replay.Pdf, page).Text);
         }
         Assert.Equal(original, ReportDocument.Open(original).SaveCopy(new Dictionary<string,string>()));
