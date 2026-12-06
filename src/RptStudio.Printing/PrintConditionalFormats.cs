@@ -372,6 +372,8 @@ internal static class PrintConditionalFormats
         var keepTogether = new Dictionary<ReportObject, bool>();
         var groupInputs = new Dictionary<string, PrintGroupSelection.PrintedInputs>();
         var sectionTargets = new List<(int FileIndex, Section Section, FormatRule Rule, string Key)>();
+        var ruleSites = new Dictionary<string, (Section Section, string Name, FormatRule Rule)>();
+        var rendererSuppression = new HashSet<string>();
 
         foreach (var layoutSection in layout.Sections)
         {
@@ -386,8 +388,12 @@ internal static class PrintConditionalFormats
                 if (section.Type is SectionType.Details or SectionType.GroupHeader or SectionType.GroupFooter &&
                     PrintGroupSelection.GroupInputs(source, layout.Formulas, layout.Functions) is { } neighbors)
                     groupInputs.Add(key, neighbors);
-                else if (rule.Property == "SectionSuppress" && !source.Basic && !source.DefaultValuesForNulls) continue;
                 rules.Add(new(key, source));
+                ruleSites.Add(key, (section, layoutSection.Name, rule));
+                // The converter already prints ordinary Crystal suppression. Evaluate it for
+                // native diagnostics without replacing a summary or page-dependent expression.
+                if (rule.Property == "SectionSuppress" && !source.Basic && !source.DefaultValuesForNulls && !groupInputs.ContainsKey(key))
+                    rendererSuppression.Add(key);
                 sectionTargets.Add((fileIndex, section, rule, key));
             }
             bool hasFlow = layoutSection.Objects.Any(o => o.StoredFormatRules?.Any(r => r.Property is "CanGrow" or "KeepTogether") == true);
@@ -419,6 +425,7 @@ internal static class PrintConditionalFormats
                     string key = "obj_" + rules.Count.ToString(CultureInfo.InvariantCulture);
                     rules.Add(new(key, rule.Expression, layoutObj.Binding));
                     objectTargets.Add((modelObj, rule, key));
+                    ruleSites.Add(key, (section, modelObj.Name, rule));
                 }
             }
         }
@@ -588,6 +595,25 @@ internal static class PrintConditionalFormats
         }
         rules.RemoveAll(rule => groupInputs.ContainsKey(rule.Id));
 
+        var errorColumns = new Dictionary<Section, string>();
+        void NoteError(DataRow row, int number, string key, FormulaEngine.Answer answer)
+        {
+            if (!answer.NativeError || answer.Error == null) return;
+            var (section, name, rule) = ruleSites[key];
+            if (rule.Property == "SectionSuppress") rendererSuppression.Remove(key);
+            if (!errorColumns.TryGetValue(section, out var column))
+            {
+                column = AddColumn("String", DBNull.Value);
+                errorColumns.Add(section, column);
+                // The rule runs if its band prints, including a hidden object's formatting.
+                // The marker follows the band's row, parent link, group and page selection.
+                var marker = new FieldObject { Name = column, FieldName = column, Bounds = new(0, 0, 1, 1), SuppressOverride = true };
+                section.Objects.Add(marker);
+                plan.MarkRecordError(marker, column);
+            }
+            if (row.IsNull(column))
+                row[column] = $"{name} {rule.Label} on row {number} ({rule.Formula}): {answer.Error}";
+        }
         var resolved = new HashSet<string>(StringComparer.Ordinal);
         var unboundPageRules = new HashSet<string>(StringComparer.Ordinal);
         // Evaluate all rules per row in bounded batches using the same WASM engine and typed bindings as design preview.
@@ -595,6 +621,7 @@ internal static class PrintConditionalFormats
         {
             var rows = table.Rows.Cast<DataRow>().ToArray();
             if (rows.Length == 0 || rules.Count == 0) continue;
+            int offset = 0;
             foreach (var batch in rows.Chunk(64))
             {
                 var inputs = batch.Select(row =>
@@ -622,6 +649,7 @@ internal static class PrintConditionalFormats
                 {
                     var row = batch[r];
                     var answers = evaluated[r];
+                    foreach (var (key, answer) in answers) NoteError(row, offset + r + 1, key, answer);
                     foreach (var (obj, rule, key, primary, secondary) in objectColumns)
                     {
                         if (!answers.TryGetValue(key, out var answer)) continue;
@@ -681,6 +709,7 @@ internal static class PrintConditionalFormats
                         }
                     }
                 }
+                offset += batch.Length;
             }
         }
 
@@ -744,7 +773,7 @@ internal static class PrintConditionalFormats
         static string Line(byte code) => code switch { 1 => "Solid", 2 => "Double", 3 => "Dashed", 4 => "Dotted", _ => "None" };
 
         // Bind synthetic section rules onto cloned Section instances, preserving ShapeObject.EndSection links.
-        foreach (var group in sectionColumns.GroupBy(x => x.FileIndex))
+        foreach (var group in sectionColumns.Where(item => !rendererSuppression.Contains(item.Key)).GroupBy(x => x.FileIndex))
         {
             int idx = group.Key;
             var oldSection = report.Sections[idx];

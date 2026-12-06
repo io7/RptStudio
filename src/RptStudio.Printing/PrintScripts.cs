@@ -23,6 +23,7 @@ internal static partial class PrintScripts
         void Visit(ReportDefinition definition, ReportLayout scope)
         {
             if (!visited.Add(definition)) return;
+            PrintChartFields.Apply(definition, scope);
             definition.RecordSelectionFormula = scope.Selections.Record;
             definition.GroupSelectionFormula = scope.Selections.Group;
             var savedFilter = scope.Scripts.FirstOrDefault(s => s.Kind == "Saved data selection")?.Text;

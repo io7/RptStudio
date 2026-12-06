@@ -77,7 +77,8 @@ internal static class PrintRecordFormulas
         var columns = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var fallbackFlags = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var placed = report.Sections.SelectMany(s => s.Objects).OfType<FieldObject>().ToLookup(o => o.FieldName, StringComparer.OrdinalIgnoreCase);
-        var selectedFields = groupKeys.Concat(report.SortFields.Select(sort => sort.FieldName))
+        var chartInputs = layout.Sections.SelectMany(s => s.Objects).SelectMany(o => o.Chart?.FormulaInputs ?? []);
+        var selectedFields = groupKeys.Concat(report.SortFields.Select(sort => sort.FieldName)).Concat(chartInputs)
             .Concat(placed.SelectMany(group => group).Where(site => site.SummaryFunction != null).Select(site => site.FieldName))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         HashSet<string>? formulaAggregates = null;
@@ -236,8 +237,14 @@ internal static class PrintRecordFormulas
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var pending = new Queue<string>(placed.Where(field => field.StartsWith('@')));
         var aggregateFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (!string.IsNullOrWhiteSpace(layout.Selections.Group))
-            Visit(FormulaEngine.CheckFormulas([new(layout.Selections.Group)], functions: layout.Functions)[0].References);
+        var objects = layout.Sections.SelectMany(section => section.Objects).ToArray();
+        var conditions = layout.Sections.SelectMany(section => section.StoredFormatRules ?? [])
+            .Concat(objects.SelectMany(site => site.StoredFormatRules ?? [])).Select(rule => rule.Expression)
+            .Concat(objects.Select(site => site.StoredSuppression).OfType<ReportFormula>())
+            .Append(new(layout.Selections.Group))
+            .Where(source => source.Text.Contains("{@", StringComparison.Ordinal)).Distinct().ToArray();
+        foreach (var check in FormulaEngine.CheckFormulas(conditions, functions: layout.Functions))
+            Visit(check.References);
         while (pending.TryDequeue(out var name))
             if (visited.Add(name) && byName.TryGetValue(name, out var references)) Visit(references);
         return aggregateFields;

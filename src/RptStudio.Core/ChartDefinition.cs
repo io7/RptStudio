@@ -6,6 +6,30 @@ public sealed record ChartDefinition(int StyleCode, int Subtype, string Family, 
     string Subtitle, string CategoryAxis, string ValueAxis)
 {
     public string Footnote { get; init; } = "";
+    internal string? FormulaSeries { get; private init; }
+    internal string[] CategoryFields { get; private init; } = [];
+    internal IEnumerable<string> FormulaInputs => CategoryFields.Where(name => name.StartsWith('@'))
+        .Concat(FormulaSeries == null ? [] : [FormulaSeries]);
+
+    internal ChartDefinition ReadDetailFields(List<TslvRecord> records, int start, int end)
+    {
+        // SP40 preserves axis captions after rebinding. The detail grid records, between
+        // the chart's start and end, contain the live category and summarised source.
+        var categories = new List<string>();
+        string? series = null;
+        for (int i = start; i < end; i++)
+        {
+            var record = records[i];
+            if (record.Tag == 229 && record.ReadMutf8String(0, out _) is { Length: > 0 } category)
+                categories.Add(category);
+            if (record.Tag == 127 && record.ParseChildren().FirstOrDefault(r => r.Tag == 126) is { } summary &&
+                summary.ParseChildren().FirstOrDefault(r => r.Tag == 113) is { } field &&
+                summary.ReadMutf8String(12 + field.Data.Length, out _) is { Length: > 1 } source && source.StartsWith('@'))
+                series = source;
+        }
+        return series == null && !categories.Any(name => name.StartsWith('@')) ? this
+            : this with { FormulaSeries = series, CategoryFields = categories.ToArray() };
+    }
     private int WritableText { get; init; }
     internal ReportFont SubtitleFont { get; init; } = DefaultSubtitle;
     internal ReportFont FootnoteFont { get; init; } = DefaultFootnote;

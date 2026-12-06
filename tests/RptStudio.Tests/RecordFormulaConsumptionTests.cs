@@ -61,6 +61,94 @@ public sealed class RecordFormulaConsumptionTests
     }
 
     [Theory]
+    [InlineData(false, "Sum({@Digit})")]
+    [InlineData(true, "Sum({@Digit})")]
+    [InlineData(false, "{@StoredSum}")]
+    [InlineData(true, "{@StoredSum}")]
+    public async Task AggregateUsedByConditionalSuppressionNeedsEverySelectedRow(bool section, string aggregate)
+    {
+        var doc = ReportDocument.Open(Sample("BasicSyntax.rpt"));
+        doc = ReportDocument.Open(doc.SetScript(new("", "Digit", "Crystal", "Number", Subscript)));
+        doc = ReportDocument.Open(doc.SetScript(new("", "StoredSum", "Crystal", "Number", "Sum({@Digit})")));
+        int details = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        var site = doc.Layout.Sections[details].Objects.Single(o => o.Name == "DetName");
+        var target = section ? new FormatTarget("", Section: details) : new FormatTarget("", site.FormatIndex!.Value);
+        var property = new PropertyEdit(section ? "SectionSuppress" : "Suppress", Formula: aggregate + " < 0", Syntax: "Crystal");
+        var report = doc.SetObjectFormat(new(target, [property]));
+        using var rows = JsonDocument.Parse("""[{"name":"Example","tier":"A"},{"name":"East","tier":"A"},{"name":"Example","tier":"A"}]""");
+        var issue = await Assert.ThrowsAsync<ArgumentException>(() => PrintedReport.RenderAsync(report, rows.RootElement));
+        Assert.Equal($"@Digit on row 2: {SubscriptError}", issue.Message);
+
+        report = RecordSelection(ReportDocument.Open(report), "", """{customer.name} <> "East" """);
+        Assert.Empty((await PrintedReport.RenderAsync(report, rows.RootElement)).Warnings);
+    }
+
+    [Theory]
+    [InlineData("Suppress")]
+    [InlineData("SectionSuppress")]
+    [InlineData("FontSize")]
+    public async Task AStoredConditionChecksItsActiveBranchAtThePrintedBand(string property)
+    {
+        var doc = ReportDocument.Open(Sample("BasicSyntax.rpt"));
+        doc = ReportDocument.Open(doc.SetScript(new("", "Digit", "Crystal", "Number", Subscript)));
+        int details = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        var site = doc.Layout.Sections[details].Objects.Single(o => o.Name == "DetName");
+        var target = property == "SectionSuppress" ? new FormatTarget("", Section: details) : new FormatTarget("", site.FormatIndex!.Value);
+        byte[] SetRule(string expression) => doc.SetObjectFormat(new(target, [new(property,
+            Formula: property == "FontSize" ? $"If ({expression}) Then 9 Else 10" : expression, Syntax: "Crystal")]));
+        using var rows = JsonDocument.Parse("""[{"name":"Example","tier":"A"},{"name":"East","tier":"A"},{"name":"Example","tier":"A"}]""");
+        byte[] report = SetRule("{@Digit} < 0");
+        var issue = await Assert.ThrowsAsync<ArgumentException>(() => PrintedReport.RenderAsync(report, rows.RootElement));
+        Assert.Contains("on row 2", issue.Message);
+        Assert.Contains("@Digit", issue.Message);
+        Assert.EndsWith(SubscriptError, issue.Message);
+
+        var guarded = SetRule("""If {customer.name} <> "East" Then {@Digit} < 0 Else False""");
+        Assert.Empty((await PrintedReport.RenderAsync(guarded, rows.RootElement)).Warnings);
+        if (property != "SectionSuppress")
+        {
+            var hidden = ReportDocument.Open(report).SetObjectFormat(new(new("", Section: details), [new("SectionSuppress", "true")]));
+            Assert.Empty((await PrintedReport.RenderAsync(hidden, rows.RootElement)).Warnings);
+        }
+    }
+
+    [Theory]
+    [InlineData("ScriptChartCategory")]
+    [InlineData("ScriptChartSeries")]
+    public async Task AChartConsumesItsSavedFormulaEvenWhenItsCaptionStillNamesADatabaseColumn(string name)
+    {
+        var doc = ReportDocument.Open(Sample(name + ".rpt"));
+        var chart = Assert.Single(doc.Layout.Sections.SelectMany(s => s.Objects), o => o.Chart != null).Chart!;
+        Assert.Contains("@Digit", chart.FormulaInputs);
+        using var rows = JsonDocument.Parse("""[{"Sales.Country":"Example","Sales.Amount":10},{"Sales.Country":"East","Sales.Amount":20},{"Sales.Country":"Sample","Sales.Amount":80}]""");
+        var issue = await Assert.ThrowsAsync<ArgumentException>(() => PrintedReport.RenderAsync(Sample(name + ".rpt"), rows.RootElement));
+        Assert.Equal($"@Digit on row 2: {SubscriptError}", issue.Message);
+        var filtered = RecordSelection(doc, "", """{Sales.Country} <> "East" """);
+        Assert.Empty((await PrintedReport.RenderAsync(filtered, rows.RootElement)).Warnings);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARunningSumSkipsAnInvalidOperandAndDistinguishesAnActualZero(bool receivesZero)
+    {
+        var report = Sample("ScriptRunningTotal.rpt");
+        if (receivesZero)
+        {
+            var doc = ReportDocument.Open(report);
+            var formula = doc.Layout.Scripts.Single(f => f.Name == "Balance");
+            report = doc.SetScript(new("", "Balance", "Crystal", "Number", "0") { Ordinal = formula.Ordinal });
+        }
+        using var rows = JsonDocument.Parse("""{"parameters":{"Customer":1,"StatementDate":"2025-10-31","ReportingCurrency":12.34},"rows":[{"customer.customer_id":1,"customer.account_code":"First","invoice.invoice_id":11},{"customer.customer_id":1,"customer.account_code":"Second","invoice.invoice_id":12}]}""");
+        var result = await PrintedReport.RenderAsync(report, rows.RootElement);
+        Assert.Empty(result.Warnings);
+        var first = PrintedReport.ReadPage(result.Pdf, 1);
+        string text = string.Join(" ", Enumerable.Range(1, first.Count).Select(i => i == 1 ? first.Text : PrintedReport.ReadPage(result.Pdf, i).Text));
+        Assert.Contains("Second", text);
+        Assert.Equal(receivesZero, text.Contains("0.00", StringComparison.Ordinal));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task ChildRecordSelectionChecksOnlyRowsMatchingItsSavedLink(bool linkFirst)

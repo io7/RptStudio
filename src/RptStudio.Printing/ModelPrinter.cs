@@ -70,7 +70,7 @@ internal static class ModelPrinter
         string Rewrite(ReportDefinition definition, string rdl)
         {
             var layout = scopeFor(definition);
-            var updated = PrintChartText.Apply(layout, PrintSectionPageBreaks.Rewrite(definition, rdl));
+            var updated = PrintChartText.Apply(layout, PrintSectionPageBreaks.Rewrite(definition, PrintRunningTotals.Apply(definition, rdl)));
             return formats?.ApplyImageLinks(layout, updated) ?? updated;
         }
 
