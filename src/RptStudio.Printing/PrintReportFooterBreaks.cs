@@ -70,8 +70,9 @@ internal sealed class PrintReportFooterBreaks : IDisposable
     internal bool CountsRecords(ReportDefinition report) => recordPages.Contains(report);
     internal bool Affects(ReportDefinition report) => affected.Contains(report);
 
-    internal bool Rewrite(ReportDefinition report, XElement table, string scope, ReportLayout? layout, Func<string, bool, XElement> boundary, Func<string> name, Dictionary<int, string> groupEnds)
+    internal bool Rewrite(ReportDefinition report, XElement table, string scope, ReportLayout? layout, Func<string, bool, XElement> boundary, Func<string> name, Dictionary<int, string> groupEnds, out bool placedBelow)
     {
+        placedBelow = false;
         if (!Affects(report)) return false;
         XNamespace ns = table.Name.Namespace;
         var collapsed = layout?.Sections.Where(s => s.CollapsedBlankFooter).Select(s => report.Sections[s.FileIndex]).ToHashSet();
@@ -129,7 +130,27 @@ internal sealed class PrintReportFooterBreaks : IDisposable
 
         var splitting = SplittingChildren(report, scope, layout);
         if (splitting.Count == 0) return changed;
-        return PositionChildren(table, splitting, boundary, name) || changed;
+        string? freshDetail = null;
+        var details = PrintSectionPageBreaks.DetailBands(report);
+        if (details.Length > 0 && splitting.Values.Any(s => s.Counted))
+        {
+            string? before = PageBreak(details[0], false), after = PageBreak(details[^1], true);
+            if (after != null && after is not ("True" or "False"))
+            {
+                var dataSet = table.Document?.Descendants(ns + "DataSet").FirstOrDefault(d =>
+                    (string?)d.Attribute("Name") == (string?)table.Element(ns + "DataSetName"));
+                if (dataSet?.Element(ns + "Fields") is { } fields)
+                {
+                    string field = name();
+                    fields.Add(new XElement(ns + "Field", new XAttribute("Name", field), new XElement(ns + "Value", "=" + after)));
+                    after = $"Previous(Fields!{field}.Value)";
+                }
+                else after = null;
+            }
+            if (before != null || after != null)
+                freshDetail = $"RowNumber(\"Table1\") > 1 AndAlso (({before ?? "False"}) OrElse ({after ?? "False"}))";
+        }
+        return PositionChildren(table, splitting, boundary, name, freshDetail, out placedBelow) || changed;
 
         string? PageBreak(Section band, bool after)
         {
@@ -169,8 +190,9 @@ internal sealed class PrintReportFooterBreaks : IDisposable
         return splitting;
     }
 
-    private static bool PositionChildren(XElement table, Dictionary<string, (bool? Keep, bool Counted)> splitting, Func<string, bool, XElement> boundary, Func<string> name)
+    private static bool PositionChildren(XElement table, Dictionary<string, (bool? Keep, bool Counted)> splitting, Func<string, bool, XElement> boundary, Func<string> name, string? freshDetail, out bool placedBelow)
     {
+        placedBelow = false;
         XNamespace ns = table.Name.Namespace;
         bool changed = false;
         bool keptDetail = false;
@@ -187,7 +209,11 @@ internal sealed class PrintReportFooterBreaks : IDisposable
             changed = true;
             var first = placements.First();
             if (keep && placements.Count() == 1 && splitting[(string)first.Element(ns + "ReportName")!].Counted &&
-                PlaceBelowFields(band, items, first, name)) continue;
+                PlaceBelowFields(band, items, first, name, freshDetail))
+            {
+                placedBelow = true;
+                continue;
+            }
             if (keep && band.Ancestors(ns + "TableRow").First().Parent?.Parent?.Name == ns + "Details") keptDetail = true;
             foreach (var sub in placements) PositionNeighbours(items, sub, name);
         }
@@ -210,7 +236,7 @@ internal sealed class PrintReportFooterBreaks : IDisposable
         return changed;
     }
 
-    private static bool PlaceBelowFields(XElement band, XElement items, XElement sub, Func<string> name)
+    private static bool PlaceBelowFields(XElement band, XElement items, XElement sub, Func<string> name, string? freshDetail)
     {
         XNamespace ns = items.Name.Namespace;
         var row = band.Ancestors(ns + "TableRow").First();
@@ -234,7 +260,27 @@ internal sealed class PrintReportFooterBreaks : IDisposable
         tail.SetElementValue(ns + "Height", Points(Math.Max(0, Size(row, "Height") - top)));
         row.SetElementValue(ns + "Height", Points(top));
         row.AddAfterSelf(tail);
+        if (freshDetail != null)
+        {
+            // When a parent detail explicitly starts its own fresh page, the fields
+            // and the child's first page fit together there. On an occupied page,
+            // Crystal can keep the child by moving it below those fields.
+            var fresh = new XElement(tail);
+            foreach (var id in fresh.Descendants().Attributes("Name")) id.Value = name();
+            fresh.Descendants(ns + "Rectangle").First().SetElementValue(ns + "KeepTogether", false);
+            Hide(tail, freshDetail);
+            Hide(fresh, $"Not ({freshDetail})");
+            tail.AddAfterSelf(fresh);
+        }
         return true;
+
+        void Hide(XElement section, string condition)
+        {
+            var visibility = section.Element(ns + "Visibility");
+            if (visibility == null) section.Add(visibility = new XElement(ns + "Visibility"));
+            var prior = (string?)visibility.Element(ns + "Hidden");
+            visibility.SetElementValue(ns + "Hidden", prior == null ? "=" + condition : $"=({prior.TrimStart('=')}) OrElse ({condition})");
+        }
     }
 
     private static double Size(XElement item, string key) => (string?)item.Element(item.Name.Namespace + key) is { Length: > 2 } value

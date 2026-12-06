@@ -14,6 +14,7 @@ internal sealed class PrintVisibleRecords : IDisposable
         private int firstPage, page, lastRow, visibleRows, beforeRow;
         private int breakPage, breakRow, breakLevel;
         private bool requested;
+        private readonly List<(int Row, int FollowingPage)> openings = [];
 
         internal bool BreakBefore(int row, int physicalPage, int limit, bool visible, bool boundary, int headerLevel, int keptRows)
         {
@@ -47,8 +48,25 @@ internal sealed class PrintVisibleRecords : IDisposable
             return emit;
         }
 
-        internal bool OpenedBelow(int row, int page, int level) =>
-            row == breakRow && page == breakPage + 1 && level < breakLevel;
+        internal void Enter(int row, int page, int level)
+        {
+            // The original non-repeating group is entered before its real header.
+            // Once a nested group or its detail was reached, a natural break at this
+            // first record must not draw the ancestor again on the following page.
+            for (int i = 0; i < openings.Count && (level < 0 || i < level); i++)
+                if (openings[i] == (row, 0)) openings[i] = (row, page);
+            if (level < 0) return;
+            while (openings.Count <= level) openings.Add(default);
+            openings[level] = (row, 0);
+        }
+
+        internal bool OpenedBelow(int row, int page, int level)
+        {
+            if (row == breakRow && page == breakPage + 1 && level < breakLevel) return true;
+            if (level >= openings.Count) return false;
+            var (openedRow, followingPage) = openings[level];
+            return row == openedRow && followingPage > 0 && followingPage < page;
+        }
     }
 
     private static readonly AsyncLocal<PrintVisibleRecords?> Active = new();
@@ -56,6 +74,7 @@ internal sealed class PrintVisibleRecords : IDisposable
     private readonly Dictionary<(string, int), Counter> counters = [];
     private const string RepeatingBreak = "RptStudioRepeatingBreak", KeptGroup = "RptStudioKeptVisibleGroup";
     private readonly HashSet<string> keptScopes = [];
+    private readonly HashSet<string> orderedScopes = [];
     private readonly HashSet<string> numericScopes = [];
     private readonly record struct NaturalRow(int Page, bool Visible, bool OpensGroup);
     private readonly Dictionary<(string Scope, int Instance), (int Limit, List<NaturalRow> Rows)> measuredRows = [];
@@ -164,6 +183,7 @@ internal sealed class PrintVisibleRecords : IDisposable
             row.Remove();
             if (!repeats && repeatsBelow)
             {
+                orderedScopes.Add(scope);
                 string groupName = (string)group.Element(ns + "Grouping")!.Attribute("Name")!;
                 // On a row break the renderer draws all repeating headers first. Include
                 // this ancestor on its opening record, ahead of the repeating child, unless
@@ -195,6 +215,8 @@ internal sealed class PrintVisibleRecords : IDisposable
     {
         if (row < 1 || Active.Value is not { } state) return false;
         var key = (scope, instance);
+        if (!state.counters.TryGetValue(key, out var counter)) state.counters[key] = counter = new();
+        if (state.orderedScopes.Contains(scope)) counter.Enter(row, page, headerLevel);
         if (state.MeasuringNaturalPages)
         {
             if (state.keptScopes.Contains(scope))
@@ -210,7 +232,6 @@ internal sealed class PrintVisibleRecords : IDisposable
         int keptRows = 0;
         if (groupRows > 0 && state.numericScopes.Contains(scope) && state.visiblePrefixes.TryGetValue(key, out var prefix) && row <= prefix.Length)
             keptRows = prefix[row - 1 + Math.Min(groupRows, prefix.Length - row)] - prefix[row - 1];
-        if (!state.counters.TryGetValue(key, out var counter)) state.counters[key] = counter = new();
         return counter.BreakBefore(row, page, limit, visible, boundary, headerLevel, keptRows);
     }
 }
