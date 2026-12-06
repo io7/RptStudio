@@ -89,12 +89,14 @@ internal static partial class PrintScripts
                 var interpret = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var printOnly = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var whileReading = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                var numericText = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var interpretAfterRead = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var childParameters = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 for (int i = 0; i < fields.Length; i++)
                 {
                     if (NeedsChildParameter(checks[i])) childParameters.Add(fields[i].Name);
-                    if (checks[i].NumericText) numericText.Add(fields[i].Name);
+                    if (checks[i].NumericText || UsesSavedClock(checks[i]) ||
+                        checks[i].Calls.Any(name => scope.Functions.TryGetValue(name, out var function) && UsesSavedClock(function, scope)))
+                        interpretAfterRead.Add(fields[i].Name);
                     if (checks[i].Identifiers.Contains("whilereadingrecords")) whileReading.Add(fields[i].Name);
                     else if (NeedsPrintContext(checks[i])) printOnly.Add(fields[i].Name);
                     else if (NeedsRecordInterpreter(checks[i], ConvertsNulls(fields[i]), fields[i].ResultType == "Currency"))
@@ -110,13 +112,13 @@ internal static partial class PrintScripts
                 IncludeCallers(printOnly);
                 interpret.ExceptWith(printOnly);
                 // Retrieval writes these values to the current row before ordinary formula projection.
-                // A typed caller can use the stored value without running its read-time formula again.
+                // Numeric text and saved-clock expressions can read those columns with the interpreter.
                 interpret.ExceptWith(whileReading);
                 if (whileReading.Count > 0)
                 {
                     IncludeCallers(whileReading);
-                    IncludeCallers(numericText);
-                    interpret.RemoveWhere(name => whileReading.Contains(name) && !numericText.Contains(name));
+                    IncludeCallers(interpretAfterRead);
+                    interpret.RemoveWhere(name => whileReading.Contains(name) && !interpretAfterRead.Contains(name));
                     // A parameterized child fills its read-time columns for each placement.
                     if (ReadTimeFormulas.ReadsPerChildInvocation(report, definition))
                         childParameters.UnionWith(whileReading);
