@@ -27,7 +27,7 @@ internal static class PrintGroupSelection
     // A child may have a different set of groups for every parent. The renderer installs
     // the actual parent link and inherited parameters just before its data-retrieval event.
     internal sealed record Linked(ReportDefinition Definition, string Rdl, DataTable Source,
-        IReadOnlyDictionary<string, object?> Supplied, DateOnly Date, ReportLayout? Layout, PrintGroupSectionFormats? Sections, ReadTimeFormulas? Reading = null, Action<string>? RecordError = null)
+        IReadOnlyDictionary<string, object?> Supplied, PrintClock Clock, ReportLayout? Layout, PrintGroupSectionFormats? Sections, ReadTimeFormulas? Reading = null, Action<string>? RecordError = null)
     {
         internal async Task<DataTable> RowsAsync(Report instance, int invocation)
         {
@@ -41,13 +41,13 @@ internal static class PrintGroupSelection
                 bound[parameter.Name] = value;
                 native[field.Name] = value;
             }
-            var rows = Reading == null ? Source : await Reading.ChildRowsAsync(Source, native, Date, invocation).ConfigureAwait(false);
-            return await PrepareRowsAsync(Definition, Rdl, rows, bound, native, Date, Layout, Sections, RecordError).ConfigureAwait(false);
+            var rows = Reading == null ? Source : await Reading.ChildRowsAsync(Source, native, Clock, invocation).ConfigureAwait(false);
+            return await PrepareRowsAsync(Definition, Rdl, rows, bound, native, Clock, Layout, Sections, RecordError).ConfigureAwait(false);
         }
     }
 
     internal static async Task<DataTable> PrepareRowsAsync(ReportDefinition report, string rdl, DataTable data, IDictionary? bound,
-        IReadOnlyDictionary<string, object?> supplied, DateOnly date, ReportLayout? layout, PrintGroupSectionFormats? sections, Action<string>? recordError = null)
+        IReadOnlyDictionary<string, object?> supplied, PrintClock clock, ReportLayout? layout, PrintGroupSectionFormats? sections, Action<string>? recordError = null)
     {
         if (data.HasErrors)
         {
@@ -60,14 +60,14 @@ internal static class PrintGroupSelection
                 break;
             }
         }
-        var filtered = await FilterAsync(report, rdl, data, bound, supplied, date, layout);
+        var filtered = await FilterAsync(report, rdl, data, bound, supplied, clock, layout);
         var ranked = await SelectionProbe.RankAsync(report, rdl, filtered, bound);
-        var formatted = sections == null ? ranked : await sections.ApplyAsync(report, rdl, ranked, bound, supplied, date);
+        var formatted = sections == null ? ranked : await sections.ApplyAsync(report, rdl, ranked, bound, supplied, clock);
         return await PrintCrossTabFormats.PrepareRowsAsync(report, layout, rdl, formatted, bound);
     }
 
     internal static async Task<DataTable> FilterAsync(ReportDefinition report, string rdl, DataTable data, IDictionary? parms,
-        IReadOnlyDictionary<string, object?>? rawParameters, DateOnly reportDate, ReportLayout? layout = null)
+        IReadOnlyDictionary<string, object?>? rawParameters, PrintClock printClock, ReportLayout? layout = null)
     {
         if (string.IsNullOrWhiteSpace(report.GroupSelectionFormula) || report.Groups.Count == 0 || data.Rows.Count == 0)
             return data;
@@ -231,7 +231,7 @@ internal static class PrintGroupSelection
         var rules = new List<FormulaEngine.Rule> { new("keep", predicate) };
         var results = new List<IReadOnlyDictionary<string, FormulaEngine.Answer>>(evalRows.Count);
         foreach (var batch in evalRows.Chunk(64))
-            results.AddRange(FormulaEngine.EvaluateRows(batch, definitions, rules, reportDate, preferInputs: false, parameters: declaredParameters, functions: functions,
+            results.AddRange(FormulaEngine.EvaluateRows(batch, definitions, rules, printClock, preferInputs: false, parameters: declaredParameters, functions: functions,
                 groupSelection: groupNumbers != null, selections: layout?.Selections ?? new(report.RecordSelectionFormula ?? "", formula), inputs: layout?.Inputs));
 
         var keptPartitions = new HashSet<string>(StringComparer.Ordinal);

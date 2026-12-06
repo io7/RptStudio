@@ -101,22 +101,46 @@ internal sealed class FormulaInputs
     }
 }
 
-internal static class RecordFormulas
+// One civil date and time for a complete preview, including all pages and subreports.
+internal readonly record struct PrintClock(DateOnly? Date, TimeOnly? Time, DateTime StartedAt, SavedReportClock? Stored = null)
 {
-    internal static DateOnly ReportDate(JsonElement input)
+    // In SP40 the legacy Now function reads the workstation even when the report has a fixed time.
+    internal string LocalTimeText => StartedAt.ToString("T", CultureInfo.CurrentCulture);
+
+    internal static PrintClock Read(JsonElement input = default, SavedReportClock? stored = null)
     {
-        if (input.ValueKind != JsonValueKind.Object || !input.TryGetProperty("reportDate", out var value))
-            return DateOnly.FromDateTime(DateTime.Today);
-        if (value.ValueKind != JsonValueKind.String || !DateOnly.TryParseExact(value.GetString(), "yyyy-MM-dd",
-            CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
-            throw new ArgumentException("Use YYYY-MM-DD for reportDate.");
-        return date;
+        var local = DateTime.Now;
+        DateOnly? date = stored == null ? DateOnly.FromDateTime(local) : null;
+        TimeOnly? time = stored == null ? new TimeOnly(local.Hour, local.Minute, local.Second) : null;
+        if (input.ValueKind == JsonValueKind.Object)
+        {
+            if (input.TryGetProperty("reportDate", out var day))
+            {
+                if (day.ValueKind != JsonValueKind.String ||
+                    !DateOnly.TryParseExact(day.GetString(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed))
+                    throw new ArgumentException("Use YYYY-MM-DD for reportDate.");
+                date = parsed;
+            }
+            if (input.TryGetProperty("reportTime", out var clock))
+            {
+                if (clock.ValueKind != JsonValueKind.String ||
+                    !TimeOnly.TryParseExact(clock.GetString(), "HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed))
+                    throw new ArgumentException("Use HH:mm:ss for reportTime.");
+                time = parsed;
+            }
+        }
+        return new(date, time, local, stored);
     }
 
+    public static implicit operator PrintClock(DateOnly day) => new(day, TimeOnly.MinValue, day.ToDateTime(TimeOnly.MinValue));
+}
+
+internal static class RecordFormulas
+{
     // Keep supplied values (including null and exact decimals). For missing
     // fields, evaluate the template's named formulas with this record's inputs.
     internal static IEnumerable<JsonElement> Project(IEnumerable<JsonElement> records, ReportLayout? layout,
-        IReadOnlyList<string> fields, DateOnly reportDate, Action<int, string, FormulaEngine.Answer>? onFieldError = null)
+        IReadOnlyList<string> fields, PrintClock printClock, Action<int, string, FormulaEngine.Answer>? onFieldError = null)
     {
         if (layout == null || fields.Count == 0) return records;
         return ProjectRows();
@@ -137,7 +161,7 @@ internal static class RecordFormulas
                 {
                     var bound = missing.Select(i => layout.Inputs?.Bind(batch[i]) ?? batch[i]).ToArray();
                     var parameters = layout.Parameters.Select(p => p.Name).ToArray();
-                    var results = FormulaEngine.EvaluateRows(bound, layout.Formulas, rules, reportDate, true, parameters, layout.Functions, selections: layout.Selections, inputs: layout.Inputs);
+                    var results = FormulaEngine.EvaluateRows(bound, layout.Formulas, rules, printClock, true, parameters, layout.Functions, selections: layout.Selections, inputs: layout.Inputs);
                     for (int i = 0; i < missing.Count; i++)
                     {
                         int index = missing[i];

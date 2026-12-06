@@ -1,4 +1,5 @@
 use rpt_formula::eval::{Date, Time};
+use rpt_formula::{Value, parse_date_literal};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -38,5 +39,50 @@ impl SavedReportClock {
             (seconds / 60 % 60) as u8,
             (seconds % 60) as u8,
         ))
+    }
+}
+
+pub(super) struct PrintClock {
+    date: Date,
+    time: Time,
+    text: String,
+}
+
+impl PrintClock {
+    pub(super) fn new(
+        date: Option<&str>,
+        time: Option<&str>,
+        fixed: Option<&SavedReportClock>,
+        text: Option<String>,
+    ) -> Result<Self, String> {
+        let date = match (date, fixed) {
+            (None, Some(saved)) => saved.date(),
+            (Some(day), _) => match parse_date_literal(day).map_err(|e| e.to_string())? {
+                Value::Date(value) => value,
+                _ => return Err("Invalid report date.".into()),
+            },
+            (None, None) => return Err("Invalid report date.".into()),
+        };
+        let time = match (time, fixed) {
+            (None, Some(saved)) => saved.time().ok_or("Invalid report time.")?,
+            (None, None) => Time::new(0, 0, 0),
+            (Some(clock), _) => match parse_date_literal(clock).map_err(|e| e.to_string())? {
+                Value::Time(value) => value,
+                _ => return Err("Invalid report time.".into()),
+            },
+        };
+        let text = text
+            .unwrap_or_else(|| format!("{:02}:{:02}:{:02}", time.hour, time.minute, time.second));
+        Ok(Self { date, time, text })
+    }
+
+    pub(super) fn function(name: &str) -> Option<fn(&Self) -> Value> {
+        Some(match name {
+            "currentdate" | "printdate" | "today" => |clock| Value::Date(clock.date),
+            "currenttime" | "printtime" => |clock| Value::Time(clock.time),
+            "currentdatetime" => |clock| Value::DateTime(clock.date, clock.time),
+            "now" => |clock| Value::Str(clock.text.clone()),
+            _ => return None,
+        })
     }
 }
