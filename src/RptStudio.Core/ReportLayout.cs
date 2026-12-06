@@ -94,6 +94,7 @@ public sealed record LayoutSection(string Name, int HeightTwips, bool Suppressed
 {
     public string Id { get; init; } = "";
     internal int FileIndex { get; init; }
+    internal bool CollapsedBlankFooter { get; init; }
     public bool CanInsert { get; init; }
     public string? SuppressFormula { get; init; }
     public string? BackColor { get; init; }
@@ -260,7 +261,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 SuppressIfDuplicated = obj is FieldObject { SummaryFunction: null } && obj.Format.SuppressIfDuplicated,
                 FormatRules = ObjectRules(control),
                 TextElements = control?.TextElements?.Select(e => e.Describe(part, control.Id)).ToArray() };
-            if (control != null && (obj.Format.CanGrow || display.StoredFormatRules?.Any(rule => rule.Property is "CanGrow" or "KeepTogether") == true))
+            if (control != null && (obj is SubreportObject || obj.Format.CanGrow || display.StoredFormatRules?.Any(rule => rule.Property is "CanGrow" or "KeepTogether") == true))
                 display = display with { KeepObjectTogether = new ObjectFormatting(part, control.FormatIndex).Entries.FirstOrDefault(e => e.Spec.Key == "KeepTogether")?.Property.Value != "false" };
             if (obj is FieldObject { SummaryFunction: null } && control?.FormulaOrdinal is int ordinal &&
                 part.Formulas.ElementAtOrDefault(ordinal) is { Purpose: 0 } formula && ReportScripts.ResultKind(formula.ResultCode) != 0 &&
@@ -391,7 +392,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             int idx = fileOrder[section];
             var rules = part.SectionFormatRules.TryGetValue(idx, out var list) && list.Count > 0
                 ? list.Select(r => r.Describe(part.IsShared(r.Formula))).ToArray() : null;
-            return new LayoutSection(SectionName(section), section.HeightTwips, section.Suppress, SectionObjects(section))
+            var band = new LayoutSection(SectionName(section), section.HeightTwips, section.Suppress, SectionObjects(section))
             {
                 Id = "s" + part.Scope + ":" + idx.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 SuppressFormula = section.SuppressFormula,
@@ -401,6 +402,13 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 FileIndex = idx,
                 CanInsert = part.WritableSections.ContainsKey(idx)
             };
+            // The parser also marks a blank band suppressed when all its objects are
+            // hidden. Crystal still honors its page break unless the section itself is suppressed.
+            if (section.Type == SectionType.ReportFooter && section.SuppressBlank && section.Suppress &&
+                section.SuppressFormula == null && rules?.Any(rule => rule.Property == "SectionSuppress") != true)
+                band = band with { CollapsedBlankFooter = SectionFormatting.Entries(part, band, false)
+                    .FirstOrDefault(entry => entry.Spec.Key == "SectionSuppress")?.Property.Value == "false" };
+            return band;
         }).ToArray();
         part.GroupInsertion = NativeGroupInsertion.Read(part, report, sections);
         part.SummaryPool = report.Groups.Count > 0 ? NativeGroupSummary.Read(part) : null;
