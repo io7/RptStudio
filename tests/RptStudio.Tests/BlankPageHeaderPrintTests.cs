@@ -1,0 +1,98 @@
+using System.Text.Json;
+using RptStudio.Core;
+using RptStudio.Printing;
+using UglyToad.PdfPig;
+using Xunit;
+
+namespace RptStudio.Tests;
+
+public sealed class BlankPageHeaderPrintTests
+{
+    [Theory]
+    [InlineData(0, null)]
+    [InlineData(1200, null)]
+    [InlineData(0, "SuppressBlankSection")]
+    [InlineData(0, "Underlay")]
+    [InlineData(0, "PaintedUnderlay")]
+    public async Task EmptyHeaderUsesItsStoredHeightOnEachPage(int spacerTop, string? setting)
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
+        int header = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Page header");
+        int detail = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        if (spacerTop > 0)
+            doc = ReportDocument.Open(doc.InsertControl(new("", header, "Text", "Spacer", new(0, spacerTop, 100, 200), "Spacer")));
+        while (doc.Layout.Sections[header].Objects.LastOrDefault() is { } item)
+            doc = ReportDocument.Open(doc.DeleteControl(item.Id));
+        if (setting == "PaintedUnderlay")
+            doc = ReportDocument.Open(doc.SetObjectFormat(new(new("", Section: header),
+                [new("Underlay", "true"), new("SectionBackColor", "#EFFAF0")])));
+        else if (setting != null)
+            doc = ReportDocument.Open(doc.SetObjectFormat(new(new("", Section: header), [new(setting, "true")])));
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(new("", Section: detail),
+            [new("NewPageAfter", Formula: "Not OnLastRecord", Syntax: "Crystal")])));
+        var input = JsonSerializer.SerializeToElement(new { rows = new[] { "A", "B", "C" }
+            .Select(id => new Dictionary<string, object> { ["customer.name"] = "Line" + id }) });
+        using var normal = await Print(doc.SaveDesign(new()));
+        using var hidden = await Print(doc.SetObjectFormat(new(new("", Section: header), [new("SectionSuppress", "true")])));
+        Assert.Equal(3, normal.NumberOfPages);
+        Assert.Equal(normal.NumberOfPages, hidden.NumberOfPages);
+        double height = setting is "Underlay" or "PaintedUnderlay" ? 0 : doc.Layout.Sections[header].HeightTwips / 20d;
+        foreach (var page in normal.GetPages())
+        {
+            string text = "Line" + (char)('A' + page.Number - 1);
+            double baseline = page.GetWords().Single(w => w.Text == text).Letters[0].StartBaseLine.Y;
+            double reference = hidden.GetPage(page.Number).GetWords().Single(w => w.Text == text).Letters[0].StartBaseLine.Y;
+            Assert.Equal(height, reference - baseline, 2);
+        }
+
+        async Task<PdfDocument> Print(byte[] bytes)
+        {
+            var result = await PrintedReport.RenderAsync(bytes, input);
+            Assert.Empty(result.Warnings);
+            return PdfDocument.Open(result.Pdf);
+        }
+    }
+
+    [Fact]
+    public async Task AnEmptyPageHeaderPreservesTheExistingBlankPagesWithNoRecords()
+    {
+        var source = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "ScriptRunningTotal.rpt"));
+        var data = JsonSerializer.SerializeToElement(new { rows = Array.Empty<object>(),
+            parameters = new { Customer = 1, StatementDate = "2025-10-31", ReportingCurrency = 12.34 } });
+        var result = await PrintedReport.RenderAsync(source, data);
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        Assert.Equal(2, pdf.NumberOfPages);
+        Assert.All(pdf.GetPages(), page => Assert.Empty(page.GetWords()));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1450)]
+    public async Task TablelessReportKeepsItsTitleAboveTheHeaderAndReservesTheHeaderOnTheFooterPage(int top)
+    {
+        var doc = ReportDocument.Open(ReportDocument.CreateBlank());
+        int Section(string name) => doc.Layout.Sections.ToList().FindIndex(s => s.Name == name);
+        foreach (var (band, text) in new[] { ("Report header", "ReportStart"), ("Details", "LineA"), ("Report footer", "FooterAnchor") })
+            doc = ReportDocument.Open(doc.InsertControl(new("", Section(band), "Text", text, new(100, 0, 1800, 200), text)));
+        int header = Section("Page header");
+        if (top > 0)
+        {
+            doc = ReportDocument.Open(doc.InsertControl(new("", header, "Text", "Spacer", new(0, top, 100, 200), "Spacer")));
+            doc = ReportDocument.Open(doc.DeleteControl(doc.Layout.Sections[header].Objects.Single().Id));
+        }
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(new("", Section: Section("Report footer")), [new("NewPageBefore", "true")])));
+        var input = JsonSerializer.SerializeToElement(new { });
+        using var visible = PdfDocument.Open((await PrintedReport.RenderAsync(doc.SaveDesign(new()), input)).Pdf);
+        var suppressed = doc.SetObjectFormat(new(new("", Section: header), [new("SectionSuppress", "true")]));
+        using var hidden = PdfDocument.Open((await PrintedReport.RenderAsync(suppressed, input)).Pdf);
+        Assert.Equal(2, visible.NumberOfPages);
+        Assert.Equal(2, hidden.NumberOfPages);
+        double Baseline(PdfDocument pdf, int page, string text) =>
+            pdf.GetPage(page).GetWords().Single(w => w.Text == text).Letters[0].StartBaseLine.Y;
+        double height = doc.Layout.Sections[header].HeightTwips / 20d;
+        Assert.Equal(Baseline(hidden, 1, "ReportStart"), Baseline(visible, 1, "ReportStart"), 2);
+        Assert.Equal(height, Baseline(hidden, 1, "LineA") - Baseline(visible, 1, "LineA"), 2);
+        Assert.Equal(height, Baseline(hidden, 2, "FooterAnchor") - Baseline(visible, 2, "FooterAnchor"), 2);
+    }
+}

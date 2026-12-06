@@ -30,7 +30,7 @@ internal sealed class PrintCrossTabFormats : IDisposable
     private readonly Dictionary<(ReportLayout Layout, string Id), string> names = [];
     private long remaining;
 
-    private sealed record DecimalFormat(NumberDisplay Number, string? Pattern, string? Language, int? RoundPlaces);
+    private sealed record DecimalFormat(NumberDisplay Number, string? Pattern, string? Language, int? RoundPlaces, CurrencyDisplay? Currency);
     private sealed record Conditional(ReportLayout Layout, CellFont Literal, List<FormulaEngine.Rule> Rules, DecimalFormat? Decimal)
     {
         internal Dictionary<(object? Value, int Row), (CellFont Font, object? Display)> Evaluated { get; } = [];
@@ -104,10 +104,33 @@ internal sealed class PrintCrossTabFormats : IDisposable
         if (active == null || !layout.Sections.Any(s => s.Objects.Any(o => o.CrossTab is { CellLayouts.Count: > 0 }))) return;
         active.NameGrids(report, layout);
         if (tables.Count == 0) return;
+        static IEnumerable<ReportFormula> SectionRules(LayoutSection s, PrintCrossTabFormats active, ReportLayout layout)
+        {
+            foreach (var o in s.Objects)
+            {
+                if (o.Kind == "Field" && o.GridId is { } id && active.names.ContainsKey((layout, id)))
+                {
+                    foreach (var rule in o.AppliedFormatRules.Where(CellRule))
+                        yield return rule.Expression;
+                    if (o.NumberDisplay?.Currency is { HasFormulas: true } currency &&
+                        o.AppliedFormatRules.Any(r => r.Property is "DecimalPlaces" or "Rounding"))
+                    {
+                        if (currency.SymbolFormula != null) yield return currency.SymbolFormula;
+                        if (currency.SymbolTypeFormula != null) yield return currency.SymbolTypeFormula;
+                    }
+                }
+                else if (o.CrossTab is { CellLayouts.Count: > 0 } grid && active.names.ContainsKey((layout, o.Id)))
+                {
+                    foreach (var fmt in grid.CellLayouts.SelectMany(c => c.SummaryFormats))
+                    {
+                        if (fmt.CurrencySymbolFormula != null) yield return new ReportFormula(fmt.CurrencySymbolFormula);
+                        if (fmt.CurrencySymbolTypeFormula != null) yield return new ReportFormula(fmt.CurrencySymbolTypeFormula);
+                    }
+                }
+            }
+        }
         var bands = layout.Sections.Where(s => s.FileIndex >= 0 && s.FileIndex < report.Sections.Count)
-            .Select(s => (Band: report.Sections[s.FileIndex], Rules: s.Objects
-                .Where(o => o.Kind == "Field" && o.GridId is { } id && active.names.ContainsKey((layout, id)))
-                .SelectMany(o => o.AppliedFormatRules).Where(CellRule).Select(r => r.Expression).Distinct().ToArray()))
+            .Select(s => (Band: report.Sections[s.FileIndex], Rules: SectionRules(s, active, layout).Distinct().ToArray()))
             .Where(s => s.Rules.Length > 0).ToArray();
         if (bands.Length == 0) return;
         // Rules that only inspect CurrentFieldValue or parameters need no sorted record probe.
@@ -290,10 +313,15 @@ internal sealed class PrintCrossTabFormats : IDisposable
         DecimalFormat? decimalFormat = null;
         if (hasDecimalRule)
         {
+            var currency = number!.ResolveCurrency(format);
             if (decimalRule != null) rules.Add(new("DecimalPlaces", decimalRule.Expression, "RptStudioMatrixValue"));
             if (roundingRule != null) rules.Add(new("Rounding", roundingRule.Expression, "RptStudioMatrixValue"));
+            if (currency?.SymbolFormula is { } symbolFormula)
+                rules.Add(new("CurrencySymbol", symbolFormula, "RptStudioMatrixValue"));
+            if (currency?.SymbolTypeFormula is { } typeFormula)
+                rules.Add(new("CurrencySymbolType", typeFormula, "RptStudioMatrixValue"));
             decimalFormat = new(number!, placement!.NumberPattern ?? format.FormatString,
-                placement.NumberLanguage ?? language, roundPlaces);
+                placement.NumberLanguage ?? language, roundPlaces, currency);
         }
         if (rules.Count == 0) return values;
         int index = conditions.Count;
@@ -368,8 +396,17 @@ internal sealed class PrintCrossTabFormats : IDisposable
             ? CrossTabDefinition.RoundSummary(rounded, places) : summary;
         int? digits = null, rounding = null;
         bool invalidNumber = false;
+        string? currencySymbol = null;
+        if (results.TryGetValue("CurrencySymbol", out var symAnswer) && symAnswer.Error == null && !symAnswer.Default)
+        {
+            try { currencySymbol = FormatResult.CurrencySymbol(symAnswer.Value); }
+            catch (ArgumentException) { /* Keep stored symbol on non-string result. */ }
+        }
+        int? currencySymbolType = results.TryGetValue("CurrencySymbolType", out var typeAnswer) && typeAnswer.Error == null && !typeAnswer.Default
+            ? FormatResult.CurrencySymbolType(typeAnswer.Value) : null;
         foreach (var (key, result) in results)
         {
+            if (key is "CurrencySymbol" or "CurrencySymbolType") continue;
             if (key == "DecimalPlaces")
             {
                 if (result.Error != null) invalidNumber = true;
@@ -413,8 +450,13 @@ internal sealed class PrintCrossTabFormats : IDisposable
         if (condition.Decimal is { } numberFormat)
         {
             if (invalidNumber) display = "";
-            else if ((digits.HasValue || rounding.HasValue) && TryGetDecimal(summary, out decimal raw))
-                display = numberFormat.Number.Format(raw, digits, rounding, numberFormat.Pattern, numberFormat.Language);
+            else if ((digits.HasValue || rounding.HasValue || numberFormat.Currency is { HasFormulas: true }) && TryGetDecimal(summary, out decimal raw))
+            {
+                string? pattern = numberFormat.Currency is { HasFormulas: true }
+                    ? numberFormat.Currency.ResolvePattern(currencySymbolType, currencySymbol)
+                    : numberFormat.Pattern;
+                display = numberFormat.Number.Format(raw, digits, rounding, pattern, numberFormat.Language);
+            }
         }
         var evaluated = (font, display);
         condition.Evaluated.Add((summary, row), evaluated);

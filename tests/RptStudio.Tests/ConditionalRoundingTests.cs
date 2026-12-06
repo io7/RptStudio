@@ -356,4 +356,75 @@ public sealed class ConditionalRoundingTests
             Assert.Contains("300.00", printed);
         }
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ConditionalRoundingPreservesDynamicCurrencySymbolInScalarPrintAndPreview(bool alsoDecimals)
+    {
+        var original = ReportDocument.Open(Sample);
+        var target = Target(original, "DetCreditLimit");
+        byte[] withCurrency = ConditionalDecimalsTests.WithCurrencyFormulas(Sample, target.Index,
+            "If {customer.tier} = \"A\" Then \"¥\" Else If {customer.tier} = \"C\" Then DefaultAttribute Else \"kr \"",
+            "If {customer.tier} = \"D\" Then crNoCurrencySymbol Else crFloatingCurrencySymbol");
+        var edits = new List<PropertyEdit>
+        {
+            new("SystemDefaults", "false"),
+            new("DecimalPlaces", Value: "2", Formula: alsoDecimals ? "If {customer.tier} = \"A\" Then 0 Else 3" : null, Syntax: alsoDecimals ? "Crystal" : null),
+            new("Rounding", Value: "9", Formula: "If {customer.tier} = \"A\" Then 0 Else If {customer.tier} = \"B\" Then -1 Else If {customer.tier} = \"C\" Then DefaultAttribute Else -6", Syntax: "Crystal")
+        };
+        byte[] combined = ReportDocument.Open(withCurrency).SetObjectFormat(new(target, edits));
+        var doc = ReportDocument.Open(combined);
+        const string rows = """
+            [{"customer.name":"Aster","customer.tier":"A","customer.credit_limit":1234.567,"customer.account_code":"D1"},
+             {"customer.name":"Birch","customer.tier":"B","customer.credit_limit":-1234.567,"customer.account_code":"D2"},
+             {"customer.name":"Cedar","customer.tier":"C","customer.credit_limit":99.9999,"customer.account_code":"D3"},
+             {"customer.name":"Dove","customer.tier":"D","customer.credit_limit":-246.8551,"customer.account_code":"D4"}]
+            """;
+        string[] expected = alsoDecimals
+            ? ["¥1,235", "kr -1,230.000", "$100.000", "0.000"]
+            : ["¥1,235.00", "kr -1,230.00", "$100.00", "0.00"];
+
+        using var input = JsonDocument.Parse(rows);
+        var (band, index) = doc.Layout.Sections.SelectMany((s, b) => s.Objects.Select((o, i) => (o, b, i)))
+            .Where(x => x.o.Name == "DetCreditLimit").Select(x => (x.b, x.i)).Single();
+        var previewed = input.RootElement.EnumerateArray().Select(r =>
+        {
+            var preview = doc.PreviewRow("", r.GetRawText());
+            Assert.Empty(preview.Diagnostics);
+            return Assert.IsType<string>(preview.Sections[band].Objects[index].Text);
+        }).ToArray();
+        Assert.Equal(expected, previewed);
+
+        var printed = await PrintedReport.RenderAsync(combined, input.RootElement);
+        Assert.Empty(printed.Warnings);
+        Assert.Equal(expected, ConditionalDecimalsTests.PrintedCreditLimitLines(printed.Pdf));
+    }
+
+    [Fact]
+    public async Task UnsupportedCurrencySymbolWithConditionalRoundingWarnsAndPreservesOtherVariables()
+    {
+        var bytes = ChangeScript(Sample, "BasicHello", "Crystal", "String",
+            "WhilePrintingRecords; Shared NumberVar n; n := n + 1; \"Var\" & ToText(n, 0)");
+        var doc = ReportDocument.Open(bytes);
+        var target = Target(doc, "DetCreditLimit");
+        byte[] withUnsupported = ConditionalDecimalsTests.WithCurrencyFormulas(bytes, target.Index,
+            "If Sum({customer.credit_limit}) > 0 Then \"¥\" Else \"kr \"", null);
+        byte[] combined = ReportDocument.Open(withUnsupported).SetObjectFormat(new(target, [
+            new("SystemDefaults", "false"),
+            new("Rounding", Value: "9", Formula: "-1", Syntax: "Crystal")
+        ]));
+
+        using var input = JsonDocument.Parse("""
+            [{"customer.name":"Aster","customer.tier":"A","customer.credit_limit":124.3489,"customer.account_code":"D1"},
+             {"customer.name":"Birch","customer.tier":"B","customer.credit_limit":-243.3218,"customer.account_code":"D2"}]
+            """);
+        var printed = await PrintedReport.RenderAsync(combined, input.RootElement);
+        Assert.Contains(printed.Warnings, w => w.Contains("CurrencySymbol", StringComparison.Ordinal));
+        string text = PrintedReport.ReadPage(printed.Pdf, 1).Text;
+        Assert.Equal(["Var1", "Var2"], Regex.Matches(text, @"Var\d+").Select(m => m.Value));
+        string[] currencyCells = Regex.Matches(text, @"\b[AB]\s+(.+?)Var[12]\b")
+            .Select(match => match.Groups[1].Value.Trim()).ToArray();
+        Assert.Equal(["kr 124.35", "kr -243.32"], currencyCells);
+    }
 }

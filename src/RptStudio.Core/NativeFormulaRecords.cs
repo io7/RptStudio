@@ -130,7 +130,7 @@ internal sealed class NativeFormula
     internal static string NormalizeLineBreaks(string text) => text.ReplaceLineEndings("\r\n");
 
     // The parser treats a condition holding only blanks and comments as no condition.
-    private static bool IsCommentsOnly(string text, bool basic) =>
+    internal static bool IsCommentsOnly(string text, bool basic) =>
         text.Split('\n').Select(line => line.Trim()).All(t => t.Length == 0 || t.StartsWith("//", StringComparison.Ordinal) ||
             (basic && (t.StartsWith('\'') || t.Equals("rem", StringComparison.OrdinalIgnoreCase) || t.StartsWith("rem ", StringComparison.OrdinalIgnoreCase))));
 

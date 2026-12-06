@@ -610,6 +610,17 @@ impl Expansion<'_, '_> {
                         node.kind = NodeKind::Array(std::mem::take(args));
                         return Ok(());
                     }
+                    if let [Node { kind: NodeKind::Reference { kind: RefKind::Parameter, name }, .. }] = args.as_slice()
+                        && (self.lookup)(RefKind::Parameter, name).is_some_and(ResultKind::is_scalar)
+                    {
+                        match key.as_str() {
+                            "ubound" => return Err("An array is required here.".into()),
+                            "sum" | "count" | "minimum" | "maximum" => {
+                                return Err("This field cannot be summarized.".into());
+                            }
+                            _ => {}
+                        }
+                    }
                     if super::ranges::predicate(&key) {
                         if args.len() != 1 {
                             return Err(format!("{name} requires one range or array."));

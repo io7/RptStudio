@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Majorsilence.Crystal.Parser.Chunks;
+using OpenMcdf;
 using RptStudio.Core;
 using RptStudio.Printing;
 using Xunit;
@@ -288,5 +289,194 @@ public sealed class ConditionalDecimalsTests
             Assert.Contains("29.000", printed);
             Assert.Contains("41.000", printed);
         }
+    }
+
+    internal static byte[] WithCurrencyFormulas(byte[] report, int formatIndex, string? symbolFormula, string? typeFormula,
+        string syntax = "Crystal", string storedSymbol = "$", byte symbolType = 2, byte position = 0, byte negative = 1)
+    {
+        return NativeReportFixture.ReplaceContents(report, "", envelope =>
+        {
+            static ReportDefinitionPart ReadPart(byte[] fileBytes)
+            {
+                using var input = new MemoryStream(fileBytes, writable: false);
+                using var sourceRoot = RootStorage.Open(input, StorageModeFlags.LeaveOpen);
+                using var scratch = new MemoryStream();
+                using var projection = RootStorage.Create(scratch, OpenMcdf.Version.V3, StorageModeFlags.LeaveOpen);
+                int expanded = 0, parts = 0, schemaBudget = ReportDocument.MaxFileSize, pictureBudget = 32 * 1024 * 1024;
+                var part = ReportDefinitionPart.Read(sourceRoot, projection, "", 0, ReportDocument.MaxFileSize,
+                    ref expanded, ref parts, ref schemaBudget, ref pictureBudget);
+                using var parseStream = new MemoryStream(fileBytes, writable: false);
+                part.ReadFieldsAndFormatRules(Majorsilence.Crystal.Parser.RptParser.Parse(parseStream).Report!);
+                return part;
+            }
+
+            static TslvRecord ActiveNumeric(ReportDefinitionPart part, int index)
+            {
+                var control = part.Controls[index];
+                var numericRecords = control.FormatRecords(part.Records).Where(r => r.Tag == 249).ToArray();
+                return NumberDisplay.Select(numericRecords, part.FieldType(control)!.Value)!;
+            }
+
+            var initialPart = ReadPart(report);
+            byte[] payload = initialPart.Payload;
+            var targetRecord = ActiveNumeric(initialPart, formatIndex);
+            var existingBlock = FormatProperties.Block.Read(targetRecord, targetRecord.StreamOffset, 8 + targetRecord.Data.Length)!;
+            var inner = targetRecord.ParseChildren().Single(r => r.Tag == 248);
+            var data = (byte[])inner.Data.Clone();
+            data[2] = negative;
+            data[4] = 1;
+            data[6] = 1;
+            data[10] = symbolType;
+            data[13] = position;
+            string thousands = inner.ReadMutf8String(14, out int tLen) ?? ",";
+            string decSep = inner.ReadMutf8String(14 + tLen, out int dLen) ?? ".";
+            _ = inner.ReadMutf8String(14 + tLen + dLen, out int cLen);
+            byte[] rebuiltInner = [.. data.AsSpan(0, 14), .. FormulaString.Native(thousands), .. FormulaString.Native(decSep),
+                .. FormulaString.Native(storedSymbol), .. data.AsSpan(14 + tLen + dLen + cLen)];
+            byte[] rebuiltBlock = NativeControlWriter.Frame(249, [.. NativeControlWriter.Frame(248, rebuiltInner),
+                .. targetRecord.Data.AsSpan(existingBlock.Prefix)]);
+            payload = [.. payload.AsSpan(0, targetRecord.StreamOffset), .. rebuiltBlock,
+                .. payload.AsSpan(targetRecord.StreamOffset + 8 + targetRecord.Data.Length)];
+            byte[] encoded = ContentsCodec.Encode(payload, envelope);
+
+            byte[] Attach(byte[] currentEnvelope, int slot, string hookName, string resultType, string source)
+            {
+                byte[] candidate = NativeReportFixture.ReplaceContents(report, "", _ => currentEnvelope);
+                var part = ReadPart(candidate);
+                int ordinal = ReportScripts.Pool(part)!.Count;
+                var script = new ScriptChange("", hookName, syntax, resultType, source) { Kind = "Formatting" };
+                byte[] withFormula = ReportScripts.Write(part, script, formatProperty: true);
+                byte[] nextCandidate = NativeReportFixture.ReplaceContents(report, "", _ => withFormula);
+                var nextPart = ReadPart(nextCandidate);
+                var nextTarget = ActiveNumeric(nextPart, formatIndex);
+                var block = FormatProperties.Block.Read(nextTarget, nextTarget.StreamOffset, 8 + nextTarget.Data.Length)!;
+                byte[] hooked = block.SetHook(slot, hookName, ordinal);
+                byte[] finalPayload = [.. nextPart.Payload.AsSpan(0, block.Offset), .. hooked,
+                    .. nextPart.Payload.AsSpan(block.Offset + block.StoredLength)];
+                return ContentsCodec.Encode(finalPayload, withFormula);
+            }
+
+            if (symbolFormula != null) encoded = Attach(encoded, 11, "Currency_Symbol", "String", symbolFormula);
+            if (typeFormula != null) encoded = Attach(encoded, 6, "Currency_Symbol_Type", "Number", typeFormula);
+            return encoded;
+        });
+    }
+
+    internal static string[] PrintedCreditLimitLines(byte[] pdfBytes)
+    {
+        // Extract the exact rendered DetCreditLimit cell from each detail row (between Tier and BasicHello).
+        string text = PrintedReport.ReadPage(pdfBytes, 1).Text.ReplaceLineEndings("\n");
+        return Regex.Matches(text, @"\b[A-E]\s+(.+?)Hello from Basic syntax")
+            .Select(m => m.Groups[1].Value.Trim())
+            .ToArray();
+    }
+
+    [Theory]
+    [InlineData("Crystal",
+        "If {customer.tier} = \"A\" Then 0 Else If {customer.tier} = \"B\" Then DefaultAttribute Else 3",
+        "If {customer.tier} = \"A\" Then \"¥\" Else If {customer.tier} = \"C\" Then DefaultAttribute Else \"kr \"",
+        "If {customer.tier} = \"D\" Then crNoCurrencySymbol Else If {customer.tier} = \"C\" Then DefaultAttribute Else If CurrentFieldValue < 0 Then crFixedCurrencySymbol Else crFloatingCurrencySymbol")]
+    [InlineData("Basic",
+        "If {customer.tier} = \"A\" Then\nFormula = 0\nElseIf {customer.tier} = \"B\" Then\nFormula = DefaultAttribute\nElse\nFormula = 3\nEnd If",
+        "If {customer.tier} = \"A\" Then\nFormula = \"¥\"\nElseIf {customer.tier} = \"C\" Then\nFormula = DefaultAttribute\nElse\nFormula = \"kr \"\nEnd If",
+        "If {customer.tier} = \"D\" Then\nFormula = crNoCurrencySymbol\nElseIf {customer.tier} = \"C\" Then\nFormula = DefaultAttribute\nElseIf CurrentFieldValue < 0 Then\nFormula = crFixedCurrencySymbol\nElse\nFormula = crFloatingCurrencySymbol\nEnd If")]
+    public async Task ConditionalDecimalsPreservesDynamicCurrencySymbolTypeAndDefaultAttributeInScalarPrintAndPreview(
+        string syntax, string decimalFormula, string symbolFormula, string typeFormula)
+    {
+        var original = ReportDocument.Open(Sample);
+        var target = Target(original, "DetCreditLimit");
+        byte[] withCurrency = WithCurrencyFormulas(Sample, target.Index, symbolFormula, typeFormula, syntax);
+        var withCurrencyDoc = ReportDocument.Open(withCurrency);
+        // Native data is preserved byte-for-byte on an unmodified save, and Format Editor does not add currency formula slots.
+        Assert.Equal(withCurrency, withCurrencyDoc.SaveDesign(new()));
+        Assert.Null(withCurrencyDoc.InspectFormat(target).Properties.Single(p => p.Key == "CurrencySymbol").ResultType);
+
+        byte[] combined = withCurrencyDoc.SetObjectFormat(new(target, [
+            new("SystemDefaults", "false"),
+            new("DecimalPlaces", "2", decimalFormula, syntax)
+        ]));
+        var doc = ReportDocument.Open(combined);
+        Assert.Equal(combined, doc.SaveDesign(new()));
+
+        const string rows = """
+            [{"customer.name":"Aster","customer.tier":"A","customer.credit_limit":1234.567,"customer.account_code":"D1"},
+             {"customer.name":"Birch","customer.tier":"B","customer.credit_limit":-1234.567,"customer.account_code":"D2"},
+             {"customer.name":"Cedar","customer.tier":"C","customer.credit_limit":99.9999,"customer.account_code":"D3"},
+             {"customer.name":"Dove","customer.tier":"D","customer.credit_limit":0,"customer.account_code":"D4"},
+             {"customer.name":"Elder","customer.tier":"E","customer.credit_limit":10.124,"customer.account_code":"D5"}]
+            """;
+        string[] expected = ["¥1,235", "kr -1,234.57", "$100.000", "0.000", "kr 10.120"];
+
+        using var input = JsonDocument.Parse(rows);
+        var (band, index) = doc.Layout.Sections.SelectMany((s, b) => s.Objects.Select((o, i) => (o, b, i)))
+            .Where(x => x.o.Name == "DetCreditLimit").Select(x => (x.b, x.i)).Single();
+        var previewed = input.RootElement.EnumerateArray().Select(r =>
+        {
+            var preview = doc.PreviewRow("", r.GetRawText());
+            Assert.Empty(preview.Diagnostics);
+            return Assert.IsType<string>(preview.Sections[band].Objects[index].Text);
+        }).ToArray();
+        Assert.Equal(expected, previewed);
+
+        var printed = await PrintedReport.RenderAsync(combined, input.RootElement);
+        Assert.Empty(printed.Warnings);
+        Assert.Equal(expected, PrintedCreditLimitLines(printed.Pdf));
+    }
+
+    [Fact]
+    public async Task ConditionalDecimalsPreservesTrailingCurrencySymbolPlacementAndParentheses()
+    {
+        var original = ReportDocument.Open(Sample);
+        var target = Target(original, "DetCreditLimit");
+        byte[] withCurrency = WithCurrencyFormulas(Sample, target.Index,
+            "If {customer.tier} = \"A\" Then \"¥\" Else \" kr\"",
+            "If {customer.tier} = \"C\" Then 0 Else 99",
+            storedSymbol: "$", symbolType: 2, position: 2, negative: 3);
+        byte[] combined = ReportDocument.Open(withCurrency).SetObjectFormat(new(target, [
+            new("SystemDefaults", "false"),
+            new("DecimalPlaces", "2", "If {customer.tier} = \"A\" Then 0 Else 3", "Crystal")
+        ]));
+        var doc = ReportDocument.Open(combined);
+        const string rows = """
+            [{"customer.name":"Aster","customer.tier":"A","customer.credit_limit":-1234.567,"customer.account_code":"D1"},
+             {"customer.name":"Birch","customer.tier":"B","customer.credit_limit":-1234.567,"customer.account_code":"D2"},
+             {"customer.name":"Cedar","customer.tier":"C","customer.credit_limit":-1234.567,"customer.account_code":"D3"}]
+            """;
+        string[] expected = ["(1,235)¥", "(1,234.570) kr", "(1,234.570)"];
+
+        using var input = JsonDocument.Parse(rows);
+        var (band, index) = doc.Layout.Sections.SelectMany((s, b) => s.Objects.Select((o, i) => (o, b, i)))
+            .Where(x => x.o.Name == "DetCreditLimit").Select(x => (x.b, x.i)).Single();
+        var previewed = input.RootElement.EnumerateArray()
+            .Select(r => doc.PreviewRow("", r.GetRawText()).Sections[band].Objects[index].Text).ToArray();
+        Assert.Equal(expected, previewed);
+
+        var printed = await PrintedReport.RenderAsync(combined, input.RootElement);
+        Assert.Empty(printed.Warnings);
+        Assert.Equal(expected, PrintedCreditLimitLines(printed.Pdf));
+    }
+
+    [Fact]
+    public async Task UnsupportedCurrencySymbolFormulaWarnsWithoutDroppingUnrelatedPrintVariables()
+    {
+        var bytes = ChangeScript(Sample, "BasicHello", "Crystal", "String",
+            "WhilePrintingRecords; Shared NumberVar n; n := n + 1; \"Var\" & ToText(n, 0)");
+        var doc = ReportDocument.Open(bytes);
+        var target = Target(doc, "DetCreditLimit");
+        byte[] withUnsupported = WithCurrencyFormulas(bytes, target.Index,
+            "If Sum({customer.credit_limit}) > 0 Then \"¥\" Else \"kr \"", null);
+        byte[] combined = ReportDocument.Open(withUnsupported).SetObjectFormat(new(target, [
+            new("SystemDefaults", "false"),
+            new("DecimalPlaces", "2", "If {customer.tier} = \"A\" Then 0 Else 3", "Crystal")
+        ]));
+
+        using var input = JsonDocument.Parse(Rows);
+        var printed = await PrintedReport.RenderAsync(combined, input.RootElement);
+        Assert.Contains(printed.Warnings, w => w.Contains("CurrencySymbol", StringComparison.Ordinal));
+        string text = PrintedReport.ReadPage(printed.Pdf, 1).Text;
+        Assert.Equal(["Var1", "Var2"], Regex.Matches(text, @"Var\d+").Select(m => m.Value));
+        string[] currencyCells = Regex.Matches(text, @"\b[AB]\s+(.+?)Var[12]\b")
+            .Select(match => match.Groups[1].Value.Trim()).ToArray();
+        Assert.Equal(["kr 124.35", "kr -243.32"], currencyCells);
     }
 }

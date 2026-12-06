@@ -90,7 +90,7 @@ public sealed record CrossTabDefinition(IReadOnlyList<CrossTabAxis> Rows, IReadO
     private static string AxisName(CrossTabAxis axis) => axis.Period == null ? axis.Field : axis.Field + " (" + axis.Period + ")";
 
     internal static CrossTabDefinition Read(List<TslvRecord> records, ControlRecord control, CrossTabObject grid, ControlRecord[] cells, string? language,
-        NativeReportFields? reportFields = null)
+        NativeReportFields? reportFields = null, IReadOnlyList<NativeFormula?>? formulas = null)
     {
         var rows = new List<CrossTabAxis>();
         var columns = new List<CrossTabAxis>();
@@ -112,7 +112,7 @@ public sealed record CrossTabDefinition(IReadOnlyList<CrossTabAxis> Rows, IReadO
             if (rec.Tag == 161 && currentSummaries != null)
             {
                 var placement = fieldsByStart.GetValueOrDefault(i);
-                currentSummaries.Add(new(placement?.Reference, placement?.FormatIndex, placement == null ? null : NumberDisplay.Read(records, placement, reportFields?.GridType(placement.GridField))));
+                currentSummaries.Add(new(placement?.Reference, placement?.FormatIndex, placement == null ? null : NumberDisplay.Read(records, placement, reportFields?.GridType(placement.GridField), formulas, reserveRoom: false)));
             }
             if (rec.Tag == 216 && currentSummaries != null)
             {

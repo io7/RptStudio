@@ -5,12 +5,37 @@ using System.Text.RegularExpressions;
 
 namespace RptStudio.Core;
 
+internal sealed record CurrencyDisplay(
+    IReadOnlyList<string> FormatsBySymbolType,
+    int SymbolType,
+    string StoredSymbol,
+    ReportFormula? SymbolFormula,
+    ReportFormula? SymbolTypeFormula)
+{
+    internal bool HasFormulas => SymbolFormula != null || SymbolTypeFormula != null;
+
+    internal string ResolvePattern(int? symbolType, string? symbol)
+    {
+        int index = symbolType is >= 0 and <= 2 ? symbolType.Value : SymbolType;
+        if (index is < 0 or > 2) index = 0;
+        string pattern = FormatsBySymbolType[index];
+        if (!pattern.Contains(ObjectFormat.CurrencySymbolStandIn, StringComparison.Ordinal))
+            return pattern;
+        string actual = (symbol ?? StoredSymbol).Replace("\"", "", StringComparison.Ordinal);
+        return pattern.Replace(ObjectFormat.CurrencySymbolStandIn, actual, StringComparison.Ordinal);
+    }
+}
+
 internal sealed record NumberDisplay(int Decimals, int? SystemDecimals, int RoundPlaces)
 {
     private string? GroupSeparator { get; init; }
     private string? DecimalSeparator { get; init; }
+    private string? StoredCurrencySymbol { get; init; }
+    internal CurrencyDisplay? Currency { get; init; }
+    internal int DefaultDecimals => SystemDecimals ?? Decimals;
 
-    internal static NumberDisplay? Read(List<TslvRecord> records, ControlRecord control, byte? fieldType)
+    internal static NumberDisplay? Read(List<TslvRecord> records, ControlRecord control, byte? fieldType,
+        IReadOnlyList<NativeFormula?>? formulas = null, ObjectFormat? format = null, bool reserveRoom = true)
     {
         if (fieldType is not { } type || type > 7) return null;
         var blocks = control.FormatRecords(records).ToLookup(r => r.Tag);
@@ -22,13 +47,62 @@ internal sealed record NumberDisplay(int Decimals, int? SystemDecimals, int Roun
         bool count = control.Reference?.StartsWith("Count of ", StringComparison.OrdinalIgnoreCase) == true ||
             control.Reference?.StartsWith("DistinctCount of ", StringComparison.OrdinalIgnoreCase) == true;
         string? thousands = numeric.ReadMutf8String(14, out int size);
-        string? decimalSymbol = size > 0 ? numeric.ReadMutf8String(14 + size, out _) : null;
+        int decSize = 0;
+        string? decimalSymbol = size > 0 ? numeric.ReadMutf8String(14 + size, out decSize) : null;
+        string? storedSymbol = size > 0 && decSize > 0 ? numeric.ReadMutf8String(14 + size + decSize, out _) : null;
+        var currency = ReadCurrency(field, system, reserveRoom, formulas, format, storedSymbol);
         return new(numeric.Data[8], system ? type <= 5 || count ? 0 : 2 : null, 11 - numeric.Data[9])
         {
             GroupSeparator = !system && numeric.Data[4] != 0 ? thousands : null,
-            DecimalSeparator = !system ? decimalSymbol : null
+            DecimalSeparator = !system ? decimalSymbol : null,
+            StoredCurrencySymbol = storedSymbol,
+            Currency = currency
         };
     }
+
+    private static CurrencyDisplay? ReadCurrency(TslvRecord field, bool system, bool reserveRoom,
+        IReadOnlyList<NativeFormula?>? formulas, ObjectFormat? format, string? storedSymbol)
+    {
+        ReportFormula? ResolveHook(int slot, string name)
+        {
+            if (formulas == null) return null;
+            var hook = NativeConditions.Hooks(field, 248, formulaPoolOnly: true).FirstOrDefault(h => h.Entry == slot);
+            if (hook.Name == null || !hook.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) return null;
+            if ((uint)hook.Ordinal >= (uint)formulas.Count || formulas[hook.Ordinal] is not { } formula ||
+                !formula.Name.Equals(hook.Name, StringComparison.OrdinalIgnoreCase) ||
+                NativeFormula.IsCommentsOnly(formula.Text, formula.Basic))
+                return null;
+            return formula.Expression;
+        }
+        var symbolFormula = ResolveHook(11, "Currency_Symbol")
+            ?? (format?.CurrencySymbolFormula is { } sf ? new ReportFormula(sf) : null);
+        var typeFormula = ResolveHook(6, "Currency_Symbol_Type")
+            ?? (format?.CurrencySymbolTypeFormula is { } tf ? new ReportFormula(tf) : null);
+        if (symbolFormula == null && typeFormula == null) return null;
+
+        if (format?.FormatsBySymbolType is { Count: 3 } existing &&
+            (symbolFormula == null || existing[1].Contains(ObjectFormat.CurrencySymbolStandIn, StringComparison.Ordinal) ||
+             existing[2].Contains(ObjectFormat.CurrencySymbolStandIn, StringComparison.Ordinal)))
+            return new(existing, format.CurrencySymbolType, storedSymbol ?? "", symbolFormula, typeFormula);
+
+        if (Majorsilence.Crystal.Parser.RptParser.CurrencyFormats(field, system, symbolFormula != null, reserveRoom) is not { } built)
+            return null;
+        return new(built.Formats, built.SymbolType, built.StoredSymbol, symbolFormula, typeFormula);
+    }
+
+    internal CurrencyDisplay? ResolveCurrency(ObjectFormat? format)
+    {
+        if (Currency is { HasFormulas: true }) return Currency;
+        if (format?.FormatsBySymbolType is not { Count: 3 } formats ||
+            format.CurrencySymbolFormula == null && format.CurrencySymbolTypeFormula == null)
+            return null;
+        return new(formats, format.CurrencySymbolType, StoredCurrencySymbol ?? "",
+            format.CurrencySymbolFormula == null ? null : new ReportFormula(format.CurrencySymbolFormula),
+            format.CurrencySymbolTypeFormula == null ? null : new ReportFormula(format.CurrencySymbolTypeFormula));
+    }
+
+    internal string? ResolvePattern(string? fallbackPattern, int? symbolType, string? symbol) =>
+        Currency is { HasFormulas: true } ? Currency.ResolvePattern(symbolType, symbol) : fallbackPattern;
 
     internal static TslvRecord? Select(IEnumerable<TslvRecord> records, byte type)
     {
@@ -58,13 +132,12 @@ internal sealed record NumberDisplay(int Decimals, int? SystemDecimals, int Roun
             });
     }
 
-    internal int EffectiveDecimals => SystemDecimals ?? Decimals;
-    internal int EffectiveRoundPlaces => SystemDecimals ?? RoundPlaces;
+    internal int DefaultRoundPlaces => SystemDecimals ?? RoundPlaces;
 
     internal string Format(decimal value, int? decimals, int? roundPlaces, string? pattern, string? language)
     {
-        int displayDecimals = decimals ?? EffectiveDecimals;
-        int effectiveRounding = roundPlaces ?? EffectiveRoundPlaces;
+        int displayDecimals = decimals ?? DefaultDecimals;
+        int effectiveRounding = roundPlaces ?? DefaultRoundPlaces;
         var culture = string.IsNullOrEmpty(language) ? CultureInfo.CurrentCulture : CultureInfo.GetCultureInfo(language);
         // Crystal rounds the original value once, even when reducing the displayed precision.
         value = CrossTabDefinition.RoundSummary(value, Math.Min(displayDecimals, effectiveRounding));

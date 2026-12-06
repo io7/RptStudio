@@ -41,6 +41,9 @@ public sealed record ParameterInterval(string? Lower, string? Upper, bool Includ
         return new ParameterInterval(point, point);
     }
 
+    internal static ParameterInterval JsonPoint(ParameterField field, JsonElement value, bool caseInsensitive) =>
+        FromJson(field, JsonSerializer.SerializeToElement(new { lower = value, upper = value }), caseInsensitive);
+
     internal static ParameterInterval FromJson(ParameterField field, JsonElement input, bool caseInsensitive)
     {
         string? lower = null, upper = null;

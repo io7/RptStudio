@@ -1030,7 +1030,7 @@ fn check(
             let after = r.enclosing_fn.as_deref().is_some_and(|name| name.eq_ignore_ascii_case("evaluateafter"));
             let summary = r
                 .enclosing_fn
-                .filter(|f| is_aggregation_function(f))
+                .filter(|f| r.kind != RefKind::Parameter && is_aggregation_function(f))
                 .map(|f| f.to_lowercase());
             json!({"name": format!("{}{}", sigil(r.kind), r.name), "summary": summary, "after": after})
         })

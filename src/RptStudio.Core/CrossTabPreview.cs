@@ -186,7 +186,7 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
 
     private sealed class Measure
     {
-        private sealed record NumberRule(FormulaEngine.Rule? Decimals, FormulaEngine.Rule? Rounding, NumberDisplay Number, string? Pattern, string? Language);
+        private sealed record NumberRule(FormulaEngine.Rule? Decimals, FormulaEngine.Rule? Rounding, NumberDisplay Number, string? Pattern, string? Language, CurrencyDisplay? Currency);
         public CrossTabMeasure Definition { get; }
         private readonly CrossTabDefinition grid;
         private readonly Dictionary<(int? Row, int? Column), Accumulator> values = [];
@@ -215,7 +215,8 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
                         numberRules.TryAdd((cell.RowLevel, cell.ColumnLevel), new(
                             decRule == null ? null : new FormulaEngine.Rule("DecimalPlaces", decRule.Expression, "RptStudioMatrixValue"),
                             rndRule == null ? null : new FormulaEngine.Rule("Rounding", rndRule.Expression, "RptStudioMatrixValue"),
-                            number, placement.NumberPattern ?? style?.FormatString, placement.NumberLanguage ?? grid.NumberLanguage));
+                            number, placement.NumberPattern ?? style?.FormatString, placement.NumberLanguage ?? grid.NumberLanguage,
+                            number.ResolveCurrency(style)));
                 }
             }
         }
@@ -288,15 +289,29 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
                     var serialized = JsonSerializer.SerializeToElement(input);
                     inputs[i] = layout.Inputs?.Bind(serialized) ?? serialized;
                 }
+                if (rule.Currency?.SymbolFormula is { } symbolFormula)
+                    activeRules.Add(new("CurrencySymbol", symbolFormula, "RptStudioMatrixValue"));
+                if (rule.Currency?.SymbolTypeFormula is { } typeFormula)
+                    activeRules.Add(new("CurrencySymbolType", typeFormula, "RptStudioMatrixValue"));
                 var results = FormulaEngine.EvaluateRows(inputs, layout.Formulas, activeRules, printClock, false,
                     declaredParameters, layout.Functions, selections: layout.Selections, inputs: layout.Inputs);
                 for (int i = 0; i < rawValues.Count; i++)
                 {
+                    var rowResult = results[i];
+                    string? symbol = null;
+                    if (rowResult.TryGetValue("CurrencySymbol", out var symAnswer) && symAnswer.Error == null && !symAnswer.Default)
+                    {
+                        try { symbol = FormatResult.CurrencySymbol(symAnswer.Value); }
+                        catch (ArgumentException) { /* Keep stored symbol on non-string result. */ }
+                    }
+                    int? symbolType = rowResult.TryGetValue("CurrencySymbolType", out var typeAnswer) && typeAnswer.Error == null && !typeAnswer.Default
+                        ? FormatResult.CurrencySymbolType(typeAnswer.Value) : null;
+                    string? pattern = rule.Currency is { HasFormulas: true } ? rule.Currency.ResolvePattern(symbolType, symbol) : rule.Pattern;
                     int? digits = null, rounding = null;
                     bool invalid = false;
                     if (rule.Decimals != null)
                     {
-                        var answer = results[i]["DecimalPlaces"];
+                        var answer = rowResult["DecimalPlaces"];
                         if (answer.Error != null) invalid = true;
                         else if (!answer.Default)
                         {
@@ -306,7 +321,7 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
                     }
                     if (!invalid && rule.Rounding != null)
                     {
-                        var answer = results[i]["Rounding"];
+                        var answer = rowResult["Rounding"];
                         if (answer.Error != null) invalid = true;
                         else if (!answer.Default)
                         {
@@ -316,7 +331,8 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
                     }
                     // Crystal leaves this intersection empty when its conditional precision or rounding is invalid.
                     evaluatedNumbers[(level, rawValues[i])] = invalid ? "" :
-                        digits.HasValue || rounding.HasValue ? rule.Number.Format(rawValues[i], digits, rounding, rule.Pattern, rule.Language) : null;
+                        digits.HasValue || rounding.HasValue || rule.Currency is { HasFormulas: true }
+                            ? rule.Number.Format(rawValues[i], digits, rounding, pattern, rule.Language) : null;
                 }
             }
         }

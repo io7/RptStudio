@@ -25,32 +25,53 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
     }
     private Dictionary<PrintTextElements.ElementStyle, ElementChange>? elementStyles;
     internal string? Text { get; set; }
-    private string? displayString;
+    private string? numberText, displayString;
     private LayoutObject? numberField;
     private decimal? numberAmount;
-    private int? decimalPlaces, roundingPlaces;
-    private bool hasNumberOverride;
+    private int? decimalDigits, roundingPlaces;
+    private bool hasCurrencySymbol, hasCurrencySymbolType;
+    private string? currencySymbol;
+    private int? currencySymbolType;
 
     internal void SetDecimalPlaces(LayoutObject field, JsonElement value, decimal? amount)
     {
-        if (value.ValueKind == JsonValueKind.Object && value.TryGetProperty("default", out _)) return;
-        if (FormatResult.DecimalPlaces(value) is not { } digits)
-            throw new InvalidOperationException($"{field.Name}: the Decimal places formula must return a whole number from 0 to 10 (N_Decimal_Places).");
         numberField = field;
         numberAmount = amount;
-        decimalPlaces = digits;
-        hasNumberOverride = true;
+        if (FormatResult.IsDefault(value)) { decimalDigits = null; return; }
+        if (FormatResult.DecimalPlaces(value) is not { } digits)
+            throw new InvalidOperationException($"{field.Name}: the Decimal places formula must return a whole number from 0 to 10 (N_Decimal_Places).");
+        decimalDigits = digits;
     }
 
     internal void SetRounding(LayoutObject field, JsonElement value, decimal? amount)
     {
-        if (value.ValueKind == JsonValueKind.Object && value.TryGetProperty("default", out _)) return;
-        if (FormatResult.RoundingPlaces(value) is not { } places)
-            throw new InvalidOperationException($"{field.Name}: the Rounding formula must return a whole number from -6 to 10 (Rounding_Type).");
         numberField = field;
         numberAmount = amount;
+        if (FormatResult.IsDefault(value)) { roundingPlaces = null; return; }
+        if (FormatResult.RoundingPlaces(value) is not { } places)
+            throw new InvalidOperationException($"{field.Name}: the Rounding formula must return a whole number from -6 to 10 (Rounding_Type).");
         roundingPlaces = places;
-        hasNumberOverride = true;
+    }
+
+    internal void SetCurrencySymbol(JsonElement value)
+    {
+        hasCurrencySymbol = true;
+        currencySymbol = FormatResult.CurrencySymbol(value);
+    }
+
+    internal void SetCurrencySymbolType(JsonElement value)
+    {
+        hasCurrencySymbolType = true;
+        currencySymbolType = FormatResult.IsDefault(value) ? null : FormatResult.CurrencySymbolType(value);
+    }
+
+    internal void FinishNumber()
+    {
+        if (numberField == null || numberAmount is not decimal number) return;
+        if (!decimalDigits.HasValue && !roundingPlaces.HasValue && !hasCurrencySymbol && !hasCurrencySymbolType) return;
+        var display = numberField.NumberDisplay!;
+        string? pattern = display.ResolvePattern(numberField.NumberPattern, currencySymbolType, currencySymbol);
+        numberText = display.Format(number, decimalDigits, roundingPlaces, pattern, numberField.NumberLanguage);
     }
 
     internal void SetElement(PrintTextElements.ElementStyle element, string? property, JsonElement value)
@@ -120,9 +141,6 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
             flow.CheckVisibility(cell, suppress);
             if (suppress) { RemoveObject(cell.Page, cell); return; }
         }
-        string? numberText = hasNumberOverride && numberAmount is decimal amount
-            ? numberField!.NumberDisplay!.Format(amount, decimalPlaces, roundingPlaces, numberField.NumberPattern, numberField.NumberLanguage)
-            : null;
         var text = displayString ?? numberText ?? Text;
         if (cell is PageText field && text != null) field.Text = text;
         if (cell is PageTextHtml html && elementStyles != null)

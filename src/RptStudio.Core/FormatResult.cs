@@ -47,6 +47,19 @@ internal static class FormatResult
         value.ValueKind == JsonValueKind.Number && value.TryGetDecimal(out decimal n) &&
         n is >= -6 and <= 10 && decimal.Truncate(n) == n ? (int)n : null;
 
+    internal static int? CurrencySymbolType(JsonElement value) =>
+        value.ValueKind == JsonValueKind.Number && value.TryGetDecimal(out decimal n) &&
+        n is >= 0 and <= 2 && decimal.Truncate(n) == n ? (int)n : null;
+
+    internal static bool IsDefault(JsonElement value) =>
+        value.ValueKind == JsonValueKind.Object && value.TryGetProperty("default", out _);
+
+    internal static string? CurrencySymbol(JsonElement value) =>
+        IsDefault(value) ? null :
+        value.ValueKind == JsonValueKind.String ? value.GetString() :
+        value.ValueKind == JsonValueKind.Null ? "" :
+        throw new ArgumentException("Expected a string for Currency symbol.");
+
     private static bool TryGetDoubleSafe(this JsonElement value, out double number)
     {
         number = 0;
