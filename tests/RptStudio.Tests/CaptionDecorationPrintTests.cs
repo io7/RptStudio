@@ -74,6 +74,51 @@ public sealed class CaptionDecorationPrintTests
             mark => mark.Top > word.Letters[0].StartBaseLine.Y && mark.Top < word.Letters[0].StartBaseLine.Y + 5));
     }
 
+    [Theory]
+    [InlineData(false, "True")]
+    [InlineData(true, "False")]
+    public async Task StoredFontConditionCannotOverrideAStaticStrike(bool literal, string historical)
+    {
+        var inserted = ReportDocument.Open(ReportDocument.CreateBlank()).InsertControl(new("", 0, "Text", "Caption",
+            new(30, 30, 2400, 320), "MarkFirst"));
+        var target = new FormatTarget("", 0);
+        var styled = ReportDocument.Open(inserted).SetObjectFormat(new(target with { FormatDialog = true },
+            [new("Strikeout", literal ? "true" : "false")]));
+        var stored = ReportDocument.Open(styled).SetObjectFormat(new(target, [new("Strikeout", Formula: historical)]));
+        Assert.Equal(historical, ReportDocument.Open(stored).InspectFormat(target).Properties.Single(p => p.Key == "Strikeout").Formula);
+        using var pdf = await Print(stored);
+        var page = Assert.Single(pdf.GetPages());
+        Assert.Equal("MarkFirst", Assert.Single(page.GetWords()).Text);
+        Assert.Equal(literal ? 1 : 0, page.Paths.Count(path => path.IsStroked));
+    }
+
+    [Fact]
+    public async Task OverlappingCaptionsKeepTheirOwnInkAndStrokeExtent()
+    {
+        var data = ReportDocument.CreateBlank();
+        foreach (var (text, x, y, color) in new[] { ("Acorn", 60, 60, "#AD2749"), ("Zebra", 1000, 120, "#176B77") })
+        {
+            data = ReportDocument.Open(data).InsertControl(new("", 0, "Text", text, new(x, y, 2150, 420), text));
+            var doc = ReportDocument.Open(data);
+            var obj = doc.Layout.Sections.SelectMany(section => section.Objects).Single(o => o.Name == text);
+            data = doc.SetObjectFormat(new(new("", obj.FormatIndex!.Value) { FormatDialog = true },
+                [new("FontName", "Arial"), new("FontColor", color), new("Underline", "true"), new("Strikeout", "true")]));
+        }
+        using var pdf = await Print(data);
+        var page = Assert.Single(pdf.GetPages());
+        Assert.Equal(4, page.Paths.Count(path => path.IsStroked));
+        foreach (var word in page.GetWords())
+        {
+            var letter = word.Letters[0];
+            var expected = letter.Color.ToRGBValues();
+            var matches = page.Paths.Where(path => path.IsStroked && path.StrokeColor!.ToRGBValues() == expected)
+                .Select(path => path.GetBoundingRectangle()!.Value).OrderBy(rect => rect.Top).ToArray();
+            Assert.Equal(2, matches.Length);
+            Assert.True(matches[0].Top < letter.StartBaseLine.Y && matches[1].Top > letter.StartBaseLine.Y);
+            Assert.All(matches, rect => Assert.InRange(Math.Abs(rect.Left - letter.StartBaseLine.X), 0, 1));
+        }
+    }
+
     [Fact]
     public async Task AFirstRunWithStrikeoutDoesNotDecorateTheOtherParagraph()
     {

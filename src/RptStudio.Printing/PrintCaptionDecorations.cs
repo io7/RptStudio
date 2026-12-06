@@ -1,3 +1,4 @@
+using System.Drawing;
 using System.Runtime.CompilerServices;
 using System.Xml.Linq;
 using Majorsilence.Crystal.Converter;
@@ -35,46 +36,62 @@ internal sealed class PrintCaptionDecorations
     {
         // The RDL text style has a single decoration. A caption with both marks keeps its
         // underline and takes only the strike vectors from the same PDF renderer and layout.
-        using var strokes = new StrokePages(report);
-        var owners = new List<PageText>();
-        foreach (Page page in pages)
-        foreach (var box in page.OfType<PageText>())
+        const int batchSize = 16;
+        for (int first = 0; first < pages.Count; first += batchSize)
         {
-            if (box.Bookmark?.StartsWith(prefix, StringComparison.Ordinal) != true) continue;
-            box.Bookmark = box.Bookmark.Length == prefix.Length ? null! : box.Bookmark[prefix.Length..];
-            IEnumerable<PageText> runs = [box];
-            if (box is PageTextHtml html)
+            using var strokes = new StrokePages(report);
+            var owners = new List<List<Ink>>();
+            for (int i = first; i < Math.Min(pages.Count, first + batchSize); i++)
             {
-                await html.Build(pages.G);
-                runs = html.OfType<PageText>();
-            }
-            Page? strike = null;
-            foreach (var text in runs.Where(text => !string.IsNullOrEmpty(text.Text)))
-            {
-                var style = (StyleInfo)text.SI.Clone();
-                bool both = style.TextDecoration == TextDecorationEnum.Underline;
-                style.TextDecoration = TextDecorationEnum.LineThrough;
-                if (!both)
+                var page = new Page(strokes.Count + 1);
+                var ink = new List<Ink>();
+                foreach (var box in pages[i].OfType<PageText>())
                 {
-                    text.SI = style;
-                    continue;
+                    if (box.Bookmark?.StartsWith(prefix, StringComparison.Ordinal) != true) continue;
+                    box.Bookmark = box.Bookmark.Length == prefix.Length ? null! : box.Bookmark[prefix.Length..];
+                    if (box is PageTextHtml html)
+                    {
+                        await html.Build(pages.G);
+                        foreach (var run in html.OfType<PageText>()) Decorate(box, run, page, ink);
+                    }
+                    else Decorate(box, box, page, ink);
                 }
-
-                if (strike == null)
-                {
-                    strike = new Page(strokes.Count + 1);
-                    strokes.AddPage(strike);
-                    owners.Add(box);
-                }
-                var copy = (PageText)text.Clone();
-                style.BStyleLeft = style.BStyleRight = style.BStyleTop = style.BStyleBottom = BorderStyleEnum.None;
-                style.BackgroundImage = null!;
-                copy.SI = style;
-                copy.HyperLink = copy.Tooltip = null!;
-                strike.AddObject(copy);
+                if (ink.Count == 0) continue;
+                strokes.AddPage(page);
+                owners.Add(ink);
             }
+            if (owners.Count > 0) await AddStrokes(report, strokes, owners);
         }
-        if (owners.Count == 0) return;
+    }
+
+    private sealed record Ink(PageText Box, Color Color);
+
+    private static void Decorate(PageText box, PageText text, Page page, List<Ink> ink)
+    {
+        if (string.IsNullOrEmpty(text.Text)) return;
+        var style = (StyleInfo)text.SI.Clone();
+        bool both = style.TextDecoration == TextDecorationEnum.Underline;
+        style.TextDecoration = TextDecorationEnum.LineThrough;
+        if (!both)
+        {
+            text.SI = style;
+            return;
+        }
+
+        // A private RGB index identifies the owner even when captions overlap on the same
+        // page. The final line uses the original ink. The scratch PDF never leaves this call.
+        style.Color = Color.FromArgb(unchecked((int)0xff000000) | ink.Count);
+        ink.Add(new(box, text.SI.Color));
+        style.BStyleLeft = style.BStyleRight = style.BStyleTop = style.BStyleBottom = BorderStyleEnum.None;
+        style.BackgroundImage = null!;
+        var copy = (PageText)text.Clone();
+        copy.SI = style;
+        copy.HyperLink = copy.Tooltip = null!;
+        page.AddObject(copy);
+    }
+
+    private static async Task AddStrokes(Report report, Pages strokes, List<List<Ink>> owners)
+    {
         using var buffer = new MemoryStreamGen();
         await report.RunRenderPdf(buffer, strokes);
         var stream = buffer.GetStream();
@@ -82,22 +99,27 @@ internal sealed class PrintCaptionDecorations
         using var pdf = PdfDocument.Open(stream, new ParsingOptions { ClipPaths = true });
         foreach (var page in pdf.GetPages())
         {
-            var box = owners[page.Number - 1];
-            var lines = new List<PageItem>();
+            var ink = owners[page.Number - 1];
+            var lines = new Dictionary<PageText, List<PageItem>>();
             foreach (var path in page.Paths)
             {
                 if (!path.IsStroked || path.StrokeColor == null || path.GetBoundingRectangle() is not { } rect) continue;
                 var (red, green, blue) = path.StrokeColor.ToRGBValues();
-                var ink = System.Drawing.Color.FromArgb((int)Math.Round(red * 255), (int)Math.Round(green * 255), (int)Math.Round(blue * 255));
-                lines.Add(new PageLine
+                int index = ((int)Math.Round(red * 255) << 16) | ((int)Math.Round(green * 255) << 8) | (int)Math.Round(blue * 255);
+                var owner = ink[index];
+                if (!lines.TryGetValue(owner.Box, out var after)) lines.Add(owner.Box, after = []);
+                after.Add(new PageLine
                 {
-                    Page = box.Page, ZIndex = box.ZIndex, X = (float)rect.Left, X2 = (float)rect.Right,
+                    Page = owner.Box.Page, ZIndex = owner.Box.ZIndex, X = (float)rect.Left, X2 = (float)rect.Right,
                     Y = (float)(page.Height - rect.Top), Y2 = (float)(page.Height - rect.Bottom),
-                    SI = new StyleInfo { BColorTop = ink, BStyleTop = BorderStyleEnum.Solid, BWidthTop = (float)path.LineWidth }
+                    SI = new StyleInfo { BColorTop = owner.Color, BStyleTop = BorderStyleEnum.Solid, BWidthTop = (float)path.LineWidth }
                 });
             }
-            var items = Items(box.Page);
-            items.InsertRange(items.IndexOf(box) + 1, lines);
+            foreach (var (box, after) in lines)
+            {
+                var items = Items(box.Page);
+                items.InsertRange(items.IndexOf(box) + 1, after);
+            }
         }
     }
 
