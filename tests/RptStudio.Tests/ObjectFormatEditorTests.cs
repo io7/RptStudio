@@ -422,6 +422,31 @@ public class ObjectFormatEditorTests
     }
 
     [Fact]
+    public void CrossTabTotalCaptionAndNumericSummaryOfferTheirOwnFontControls()
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "InvoiceAging.rpt")));
+        var cells = doc.Layout.Sections.SelectMany(s => s.Objects).Where(o => o.GridId != null).ToArray();
+        var total = cells.Single(o => o.FormatIndex == 2);
+        var amount = cells.Single(o => o.FormatIndex == 10);
+        Assert.Equal(total.GridId, amount.GridId);
+        Assert.Equal("Total", total.Text);
+        foreach (var cell in new[] { total, amount })
+        {
+            var properties = doc.InspectFormat(new("", cell.FormatIndex!.Value) { FormatDialog = true }).Properties;
+            Assert.Equal("Format Object", cell.FormatCommand);
+            Assert.Equal(["Common", "Border", "Font", cell == total ? "Paragraph" : "Number", "Hyperlink"],
+                properties.Select(p => p.Tab).Distinct());
+            Assert.Equal(cell == total ? 0 : 6, properties.Count(p => p.Tab == "Font" && p.ResultType != null));
+        }
+        var amountTarget = new FormatTarget("", amount.FormatIndex!.Value) { FormatDialog = true };
+        var otherSum = amountTarget with { Index = 8 };
+        string? otherDecimals = Property(doc, otherSum, "DecimalPlaces").Value;
+        var edited = ReportDocument.Open(doc.SetObjectFormat(new(amountTarget, [new("DecimalPlaces", "1")])));
+        Assert.Equal("1", Property(edited, amountTarget, "DecimalPlaces").Value);
+        Assert.Equal(otherDecimals, Property(edited, otherSum, "DecimalPlaces").Value);
+    }
+
+    [Fact]
     public void LinkedFieldHeadingHasTheTextFormatDialogAndKeepsItsFieldInProperties()
     {
         var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "ProductCatalog.rpt")));
@@ -435,6 +460,10 @@ public class ObjectFormatEditorTests
         Assert.Equal(6, fonts.Length);
         Assert.All(fonts, p => { Assert.NotNull(p.Value); Assert.Null(p.ResultType); });
         Assert.Contains(doc.InspectFormat(target).Properties, p => p.Value == "name2");
+        var historical = ReportDocument.Open(doc.SetObjectFormat(new(target, [new("FontSize", Formula: "18")])));
+        Assert.Equal("18", Property(historical, target, "FontSize").Formula);
+        var savedHeading = historical.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Text7");
+        Assert.DoesNotContain(savedHeading.AppliedFormatRules, rule => rule.Property == "FontSize");
     }
 
     [Fact]

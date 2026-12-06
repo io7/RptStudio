@@ -20,6 +20,7 @@ internal sealed class ControlRecord
     public required int Section { get; init; }
     public int BindingTailAt { get; private set; } = -1;
     public int? FormulaOrdinal { get; private set; }
+    internal (byte Pool, int Slot)? GridField { get; private set; }
     public required string Id { get; init; }
     public required string Name { get; init; }
     internal NativeObjectName? ObjectName { get; init; }
@@ -163,18 +164,22 @@ internal sealed class ControlRecord
                 Display = cell && kind == "Text" ? string.Concat(chunks.GetRange(i + 2, end - i - 2)
                     .Where(c => c.Tag == 194).Select(c => c.ReadMutf8String(0, out _))) : ""
             };
-            if (wrapper.Tag == 159 && binding is { Length: > 0 })
+            if (wrapper.Tag is 159 or 161 && binding is { Length: > 0 })
             {
                 inner.ReadMutf8String(afterHeader, out int n);
                 int tail = afterHeader + n;
                 // Database binding carries its ordinal twice. Retain the complete reference,
                 // including both ordinals, when switching between compatible placed fields.
-                if (n > 0 && inner.Data.Length - tail == 12 && inner.Data[tail] == 0 && inner.Data[^1] == 0)
+                if (wrapper.Tag == 159 && n > 0 && inner.Data.Length - tail == 12 && inner.Data[tail] == 0 && inner.Data[^1] == 0)
                     record.BindingTailAt = afterHeader;
-                // Both the field reference and its trailing definition identify the formula pool and slot.
-                if (n > 0 && inner.Data.AsSpan(tail) is [1, var hi, var lo, 0, 0, 0, 0, 0, 0, var endHi, var endLo, 1] &&
-                    hi == endHi && lo == endLo)
-                    record.FormulaOrdinal = (hi << 8) | lo;
+                // The placement stores its field manager pool and ordinal twice.
+                if (n > 0 && inner.Data.AsSpan(tail) is [var pool, var hi, var lo, 0, 0, 0, 0, 0, 0, var endHi, var endLo, var endPool] &&
+                    pool == endPool && hi == endHi && lo == endLo)
+                {
+                    int ordinal = (hi << 8) | lo;
+                    if (wrapper.Tag == 159 && pool == 1) record.FormulaOrdinal = ordinal;
+                    if (wrapper.Tag == 161 && pool is 2 or 4) record.GridField = (pool, ordinal);
+                }
             }
             // A text object's line count follows its nested object header. A cross-tab
             // text cell adds an enclosing record with its own XOR mask.

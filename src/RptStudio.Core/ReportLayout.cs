@@ -65,7 +65,7 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     internal ReportFormula? StoredSuppression { get; init; }
     internal IReadOnlyList<FormatRule>? StoredFormatRules { get; init; }
     // SP40 renders a text object's saved run font even when an older file contains font formulas.
-    internal IEnumerable<FormatRule> AppliedFormatRules => Kind == "Text"
+    internal IEnumerable<FormatRule> AppliedFormatRules => Kind is "Text" or "Field heading"
         ? (StoredFormatRules ?? []).Where(r => r.Property is not ("FontName" or "FontSize" or "FontStyle" or "FontColor" or "Underline" or "Strikeout"))
         : StoredFormatRules ?? [];
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
