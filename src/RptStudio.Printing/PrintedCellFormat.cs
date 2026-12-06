@@ -18,14 +18,20 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
     private bool? underline, strikeout;
 
     private bool? grow, keep;
-    private Dictionary<PrintTextElements.ElementStyle, Dictionary<string, FormulaEngine.Answer>>? elementStyles;
+    private sealed class ElementChange
+    {
+        internal string? Text { get; set; }
+        internal Dictionary<string, FormulaEngine.Answer> Font { get; } = [];
+    }
+    private Dictionary<PrintTextElements.ElementStyle, ElementChange>? elementStyles;
     internal string? Text { get; set; }
 
-    internal void SetElement(PrintTextElements.ElementStyle element, string property, JsonElement value)
+    internal void SetElement(PrintTextElements.ElementStyle element, string? property, JsonElement value)
     {
         elementStyles ??= [];
-        if (!elementStyles.TryGetValue(element, out var answers)) elementStyles.Add(element, answers = []);
-        answers[property] = new(value, null, value.ValueKind == JsonValueKind.Object && value.TryGetProperty("default", out _));
+        if (!elementStyles.TryGetValue(element, out var changes)) elementStyles.Add(element, changes = new());
+        if (property == null) changes.Text = PrintVariables.Format(value, element.ValueFormat, cell.SI.Language);
+        else changes.Font[property] = new(value, null, value.ValueKind == JsonValueKind.Object && value.TryGetProperty("default", out _));
     }
 
     internal void SuppressDuplicate(JsonElement value, bool fallback)
@@ -90,7 +96,7 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
         if (cell is PageText field && Text != null) field.Text = Text;
         if (cell is PageTextHtml html && elementStyles != null)
         {
-            foreach (var (element, answers) in elementStyles) html.Text = element.ApplyPrinted(html.Text, answers);
+            foreach (var (element, changes) in elementStyles) html.Text = element.ApplyPrinted(html.Text, changes.Font, text: changes.Text);
             html.Reset();
         }
         if (hyperlink != null) cell.HyperLink = hyperlink;
