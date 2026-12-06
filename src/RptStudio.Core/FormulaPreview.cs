@@ -29,7 +29,7 @@ internal static class FormulaEngine
     });
 
     internal sealed record Rule(string Id, ReportFormula Formula, string? Current = null);
-    internal sealed record Answer(JsonElement Value, string? Error, bool Default = false);
+    internal sealed record Answer(JsonElement Value, string? Error, bool Default = false, bool NativeError = false);
 
     internal static bool TryDecodeColor(Answer answer, out string? color, out string? error)
     {
@@ -194,7 +194,7 @@ internal static class FormulaEngine
                 if (!string.IsNullOrWhiteSpace(obj.SuppressFormula))
                     rules.Add(new($"h{i}/{j}", obj.StoredSuppression ?? byText[obj.SuppressFormula].FirstOrDefault() ??
                         new(obj.SuppressFormula, obj.SuppressSyntax == "Basic" || obj.SuppressSyntax == null && layout.BasicConditions.Contains(obj.SuppressFormula)), obj.Binding));
-                foreach (var rule in obj.StoredFormatRules ?? [])
+                foreach (var rule in obj.AppliedFormatRules)
                     rules.Add(new($"f{i}/{j}/{rule.Property}", rule.Expression, obj.Binding));
                 if (obj.Kind == "Field" && obj.GridId == null && obj.Binding is { Length: > 0 } field)
                     rules.Add(new($"v{i}/{j}", new("{" + field + "}"), field));
@@ -240,7 +240,7 @@ internal static class FormulaEngine
                 var styles = new Dictionary<string,string>();
                 if (o.LinkFormat?.ToolTip is { Length: > 0 } tip) styles["ToolTip"] = tip;
                 if (o.LinkFormat?.Address(o.LinkFormat.Target) is string address) styles["Hyperlink"] = address;
-                foreach (var rule in o.StoredFormatRules ?? [])
+                foreach (var rule in o.AppliedFormatRules)
                 {
                     if (rule.Property is "FontStyle" or "FontColor" or "BackColor" || !results.TryGetValue($"f{i}/{j}/{rule.Property}", out var result)) continue;
                     try

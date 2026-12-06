@@ -11,6 +11,8 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
 {
     public string Id { get; init; } = "";
     public int? FormatIndex { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CanEditParagraphs { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? FormulaOrdinal { get; init; }
     internal bool CanRename { get; init; }
@@ -62,6 +64,10 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     public string? SuppressSyntax { get; init; }
     internal ReportFormula? StoredSuppression { get; init; }
     internal IReadOnlyList<FormatRule>? StoredFormatRules { get; init; }
+    // SP40 renders a text object's saved run font even when an older file contains font formulas.
+    internal IEnumerable<FormatRule> AppliedFormatRules => Kind is "Text" or "Field heading"
+        ? (StoredFormatRules ?? []).Where(r => r.Property is not ("FontName" or "FontSize" or "FontStyle" or "FontColor" or "Underline" or "Strikeout"))
+        : StoredFormatRules ?? [];
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<FormatRule>? FormatRules
     {
@@ -435,11 +441,12 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
         };
 
     private static LayoutObject Make(ReportDefinitionPart part, ControlRecord? c, string name, string kind, string text, ObjectBounds bounds, ObjectFormat f) =>
-        new(c?.Name ?? name, c?.Kind ?? kind, text, c?.Label is { } run && run.Text == text,
+        new(c?.Name ?? name, c?.Kind ?? kind, c?.Caption?.Text ?? text, c?.Caption != null || c?.Label is { } run && run.Text == text,
             bounds, f.FontName, f.FontSize, f.Bold, f.Italic, f.Underline, f.ForeColor, f.BackColor, f.HAlign.ToString())
         {
             Id = c?.Id ?? "", CanRename = c?.ObjectName != null, FormatIndex = c?.FormatIndex, GridId = c?.GridId, Binding = c?.Reference, Font = c?.UniformFont, Endpoint = c?.Endpoint, DrawingStyle = c?.Drawing?.Original,
             LinkFormat = c?.LinkFormat,
+            CanEditParagraphs = c?.Caption != null,
             WholePointFont = c?.Fonts.Any(font => !font.HasTwips) == true,
             CanSetBounds = c is { HasWritableGeometry: true, GridId: null } && c.Kind != "Cross-tab",
             CanDelete = c is { GridId: null } && part.WritableSections.ContainsKey(c.Section) &&

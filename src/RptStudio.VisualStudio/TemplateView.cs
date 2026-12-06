@@ -239,6 +239,9 @@ internal sealed partial class TemplateView : UserControl
 
     private void Render(TemplateLayout layout, TemplateObject? keep = null, TemplateRow? row = null, string? keepGroup = null, string? keepSection = null)
     {
+        // The frames are rebuilt and an object can get a new identity. Close an open caption edit
+        // without applying it again; its text is already in the pending edits that ShowLayout kept or replaced.
+        EndTextEdit(TextEditEnd.Drop, false);
         EndCanvasMove();
         showingPreview = row != null;
         selectTool.IsChecked = true;
@@ -535,6 +538,7 @@ internal sealed partial class TemplateView : UserControl
         updating = true;
         label.IsUndoEnabled = false;
         label.IsReadOnly = obj == null || !obj.Editable || readOnly;
+        label.AcceptsReturn = obj?.CanEditParagraphs == true;
         label.Text = obj == null ? "" : TextOf(obj);
         string labelName = obj?.Kind is "Chart" or "Map" ? obj.Kind + " title" : "Label text";
         caption.Content = "_" + labelName;
@@ -569,14 +573,29 @@ internal sealed partial class TemplateView : UserControl
         if (updating || selected == null || label.IsReadOnly) return;
         var obj = selected;
         if (label.Text == TextOf(obj)) return;
+        if (!SetCaption(obj, label.Text)) Select(obj);
+    }
+
+    // The sidebar label and Edit Text Object both change a caption here. They share the
+    // pending edits that the native save writes, the undo boundary and the dirty state.
+    private bool SetCaption(TemplateObject obj, string text) => SetLabel(obj, text == obj.Text ? null : text);
+
+    // pending is the pending label; null shows the stored caption again. The first change of a clean
+    // report asks for the checkout, and every change from or to clean notifies the dirty state.
+    private bool SetLabel(TemplateObject obj, string? pending)
+    {
         bool wasDirty = IsDirty;
-        if (!wasDirty && label.Text != obj.Text && !canEdit()) { Select(obj); return; }
+        if (!wasDirty && pending != null && !canEdit()) return false;
+        // The checkout can reload the report. Then this object is gone, and the change is not made.
+        if (!visuals.TryGetValue(obj, out var visual)) return false;
         ClearGroupHistory();
-        if (label.Text == obj.Text) edits.Labels.Remove(obj.Id);
-        else edits.Labels[obj.Id] = label.Text;
-        visuals[obj].Text.Text = label.Text;
-        visuals[obj].Node.Header = ObjectTitle(obj, label.Text);
+        if (pending == null) edits.Labels.Remove(obj.Id);
+        else edits.Labels[obj.Id] = pending;
+        string text = TextOf(obj);
+        visual.Text.Text = text;
+        visual.Node.Header = ObjectTitle(obj, text);
         if (wasDirty != IsDirty) dirtyChanged(IsDirty);
+        return true;
     }
 
     public void MarkWritable()

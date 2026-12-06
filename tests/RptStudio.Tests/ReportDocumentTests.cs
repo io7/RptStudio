@@ -97,9 +97,9 @@ public class ReportDocumentTests
     [Theory]
     [InlineData("CustomerID1", "Change a field")]
     [InlineData("MissingObject", "Missing")]
-    [InlineData("Text1", "Two\nlines")]
+    [InlineData("Text1", "Two\u000blines")]
     [InlineData("Text1", "A\0B")]
-    [InlineData("Text1", "🌍")]
+    [InlineData("Text1", "A\u2029B")]
     public void RejectsUnsupportedEditsWithoutChangingDocument(string name, string text)
     {
         var original = Sample();

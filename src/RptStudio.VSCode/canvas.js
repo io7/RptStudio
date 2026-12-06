@@ -88,7 +88,7 @@ function createGroupForm(toolbar, scroll, openForm, submit) {
   };
 }
 
-function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, deleteControl, properties, editFormula, editSubreport, subreportLinks, formatCaption, navigateMenu}) {
+function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, deleteControl, properties, editText, editFormula, editSubreport, subreportLinks, formatCaption, navigateMenu}) {
   const tools = document.createElement('div');
   tools.className = 'report-tools';
   tools.setAttribute('role', 'group');
@@ -219,7 +219,14 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
   }
   propertyButton.onclick = () => openProperties();
   expertButton.onclick = () => openProperties(context?.obj?.crossTab ? 'Cross-Tab Expert' : 'Chart Expert');
-  textButton.onclick = () => openProperties('Edit Text Object');
+  // Edit Text Object edits the caption in place on the canvas. It opens no dialog.
+  textButton.onclick = () => {
+    const opener = context;
+    hideMenu();
+    choose('Select');
+    if (!previewMode && opener?.obj?.editable && ['Text','Field heading'].includes(opener.obj.kind))
+      editText?.(opener.obj, opener.node);
+  };
   linksButton.onclick = () => {
     const opener = context;
     hideMenu();

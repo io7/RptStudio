@@ -102,7 +102,7 @@ internal static class RecordFormulas
     // Keep supplied values (including null and exact decimals). For missing
     // fields, evaluate the template's named formulas with this record's inputs.
     internal static IEnumerable<JsonElement> Project(IEnumerable<JsonElement> records, ReportLayout? layout,
-        IReadOnlyList<string> fields, DateOnly reportDate, Action<int, string, string>? onFieldError = null)
+        IReadOnlyList<string> fields, DateOnly reportDate, Action<int, string, FormulaEngine.Answer>? onFieldError = null)
     {
         if (layout == null || fields.Count == 0) return records;
         return ProjectRows();
@@ -134,7 +134,7 @@ internal static class RecordFormulas
                             if (answer.Error is { } error)
                             {
                                 if (onFieldError == null) throw new ArgumentException($"{field}: {error}");
-                                onFieldError(offset + index, field, error);
+                                onFieldError(offset + index, field, answer);
                                 row.Add(field, JsonSerializer.SerializeToElement<object?>(null));
                             }
                             else row.Add(field, answer.Value);

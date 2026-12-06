@@ -20,7 +20,10 @@
   globalThis.rptStudioHost = {
     createCanvas: createAuthoringCanvas,
     start(callback) { restore = callback; vscode.postMessage({type:'ready'}); },
-    changed(state) {
+    // Every change goes to the host at once, so a save, Save All from another tab, a backup
+    // or Close never has to ask this view (which may be hidden) for pending text. gesture
+    // names the Edit Text Object session; the host keeps its changes in one undo step.
+    changed(state, gesture) {
       if (!generation) return;
       const patches = [];
       for (const group of Object.keys(state)) {
@@ -30,8 +33,9 @@
         }
       }
       last = state;
-      if (patches.length) vscode.postMessage({type:'edit',generation,patches});
+      if (patches.length) vscode.postMessage(typeof gesture === 'string' ? {type:'edit',generation,patches,gesture} : {type:'edit',generation,patches});
     },
+    endGesture(gesture) { if (generation && typeof gesture === 'string') vscode.postMessage({type:'gestureEnd',gesture,generation}); },
     insert(control) { return insert({type:'insert', control}); },
     insertGroup(group) { return insert({type:'insertGroup', group}); },
     insertSummary(summary) { return insert({type:'insertSummary', summary}); },
@@ -85,8 +89,6 @@
         pending.delete(msg.requestId);
         if (msg.error) item.reject(new Error(msg.error)); else item.resolve(msg.result);
       }
-    } else if (msg.type === 'flush') {
-      vscode.postMessage({type:'flushed', requestId:msg.requestId});
     }
   });
 })();

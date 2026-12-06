@@ -19,6 +19,7 @@ internal sealed class ReadTimeFormulas
         internal bool Before => Check.Identifiers.Contains("beforereadingrecords");
         internal bool Reading => Check.Identifiers.Contains("whilereadingrecords");
     }
+    private enum Phase { Before, Reading, Printing }
     private readonly List<Field> fields;
     private readonly HashSet<Field> early;
     private readonly ReportDefinition definition;
@@ -48,12 +49,27 @@ internal sealed class ReadTimeFormulas
         if (orderModel != null) orderRdl = new RdlConverter { OmitConnections = true }.Convert(orderModel);
     }
 
-    internal static bool Present(ReportLayout layout) => layout.Formulas.Values.Any(f =>
-        f.Text.Contains("whilereadingrecords", StringComparison.OrdinalIgnoreCase)) || layout.Subreports.Any(c => Present(c.Layout));
+    private static bool MayRead(ReportFormula formula) =>
+        formula.Text.Contains("whilereadingrecords", StringComparison.OrdinalIgnoreCase) ||
+        (formula.Basic ? formula.Text.Contains('(') && formula.Text.Contains("global", StringComparison.OrdinalIgnoreCase)
+            : formula.Text.Contains("array", StringComparison.OrdinalIgnoreCase) && formula.Text.Contains("var", StringComparison.OrdinalIgnoreCase));
+
+    internal static bool Present(ReportLayout layout) => layout.Formulas.Values.Any(MayRead) || layout.Subreports.Any(c => Present(c.Layout));
+
+    // Crystal's NumberArray through StringArray result kinds are 0x0f through 0x15.
+    private static bool HasGlobalArray(FormulaEngine.Check check) => check.Variables.Any(v => v.Scope == 1 && v.Kind is >= 0x0f and <= 0x15);
+
+    private static bool NeedsPrint(FormulaEngine.Check check) =>
+        check.Variables.Any(v => v.Scope == 0) || PrintVariables.UsesPage(check) || PrintVariables.UsesRecord(check) ||
+        check.Identifiers.Any(id => id is "whileprintingrecords" or "currentfieldvalue") ||
+        check.References.Any(r => r.Summary != null || r.After || r.Name.StartsWith('#'));
+
+    internal static bool ConstantGlobalArray(FormulaEngine.Check check) => HasGlobalArray(check) && !NeedsPrint(check) &&
+        !check.Identifiers.Contains("whilereadingrecords") && check.References.All(r => r.Name.StartsWith('?'));
 
     internal static async Task<(ReportLayout Layout, Dictionary<ReportLayout, ReadTimeFormulas> Plans)> PrepareAsync(
         ReportDefinition report, ReportLayout layout, RuntimeOverrides data, Dictionary<DataRow, JsonElement> originals,
-        DateOnly date, IReadOnlySet<string> ranges)
+        DateOnly date, IReadOnlySet<string> ranges, IReadOnlyDictionary<ReportDefinition, HashSet<string>> linkedRecords)
     {
         var scopes = PrintData.Scopes(report, layout, data);
         var prepared = new Dictionary<ReportDefinition, ReportLayout>();
@@ -65,7 +81,7 @@ internal sealed class ReadTimeFormulas
         async Task<ReportLayout> Prepare(ReportDefinition definition, ReportLayout scope)
         {
             if (prepared.TryGetValue(definition, out var prior)) return prior;
-            if (!Present(scope)) return scope;
+            if (linkedRecords.Count == 0 && !Present(scope)) return scope;
             var children = new List<LayoutSubreport>();
             foreach (var child in scope.Subreports)
             {
@@ -76,7 +92,7 @@ internal sealed class ReadTimeFormulas
             }
             if (!children.SequenceEqual(scope.Subreports, ReferenceEqualityComparer.Instance)) scope = scope with { Subreports = children };
             var tables = scopes[definition].Tables;
-            var schedule = Order(definition, scope, tables.Any(t => t.Rows.Count != 0));
+            var schedule = Order(definition, scope, tables.Any(t => t.Rows.Count != 0), linkedRecords.GetValueOrDefault(definition));
             if (schedule is { } active)
             {
                 if (definition == report && data.Data == null) tables.Add(data.Data = new DataTable());
@@ -140,10 +156,10 @@ internal sealed class ReadTimeFormulas
         return events;
     }
 
-    private static (List<Field> Fields, HashSet<Field> Early)? Order(ReportDefinition report, ReportLayout layout, bool hasRows)
+    private static (List<Field> Fields, HashSet<Field> Early)? Order(ReportDefinition report, ReportLayout layout, bool hasRows, IReadOnlySet<string>? linkedRecords)
     {
         var formulas = layout.Formulas.ToArray();
-        if (!formulas.Any(f => f.Value.Text.Contains("whilereadingrecords", StringComparison.OrdinalIgnoreCase))) return null;
+        if (linkedRecords == null && !formulas.Any(f => MayRead(f.Value))) return null;
         var checks = FormulaEngine.CheckFormulas(formulas.Select(f => f.Value).ToArray(), functions: layout.Functions);
         var byName = formulas.Select((f, i) => new Field(f.Key, f.Value, checks[i])).ToDictionary(f => f.Name, StringComparer.OrdinalIgnoreCase);
         var objects = report.Sections.SelectMany(s => s.Objects).ToArray();
@@ -158,7 +174,7 @@ internal sealed class ReadTimeFormulas
             .Concat(report.Fields.OfType<RunningTotalField>().SelectMany(f => new[] { f.EvaluateCondition, f.ResetCondition }));
         var usages = layout.Scripts.Where(s => s.Kind is not ("Formula field" or "Custom function") && !string.IsNullOrWhiteSpace(s.Text))
             .Select(s => new ReportFormula(s.Text, s.Syntax == "Basic"))
-            .Concat(layout.Sections.SelectMany(s => s.Objects).SelectMany(o => o.StoredFormatRules ?? []).Select(r => r.Expression))
+            .Concat(layout.Sections.SelectMany(s => s.Objects).SelectMany(o => o.AppliedFormatRules).Select(r => r.Expression))
             .Concat(conditions.OfType<string>().Where(t => t.Contains("{@", StringComparison.Ordinal)).Select(t => new ReportFormula(t)))
             .ToArray();
         var otherRefs = FormulaEngine.CheckFormulas(usages, functions: layout.Functions).SelectMany(c => c.References.Select(r => r.Name));
@@ -167,14 +183,47 @@ internal sealed class ReadTimeFormulas
         while (queue.TryDequeue(out var name))
             if (name.StartsWith('@') && byName.TryGetValue(name[1..], out var field) && used.Add(field))
                 foreach (var reference in field.Check.References) queue.Enqueue(reference.Name);
-        if (!used.Any(f => f.Reading)) return null;
+        // A Global array stays in this report or child invocation. Without a directive a formula
+        // reads it once before retrieval, or once per record when it depends on a database field.
+        var phases = new Dictionary<Field, Phase>();
+        Phase Timing(Field field, int depth = 0)
+        {
+            if (phases.TryGetValue(field, out var known)) return known;
+            if (depth >= 128) throw new ArgumentException($"Excessively nested record formula @{field.Name}.");
+            phases[field] = Phase.Printing;
+            var check = field.Check;
+            if (NeedsPrint(check)) return phases[field];
+            var stage = field.Reading ? Phase.Reading : Phase.Before;
+            foreach (var reference in check.References)
+            {
+                if (reference.Name.StartsWith('?')) continue;
+                var dependency = reference.Name.StartsWith('@') && byName.TryGetValue(reference.Name[1..], out var callee)
+                    ? Timing(callee, depth + 1) : Phase.Reading;
+                if (dependency > stage) stage = dependency;
+            }
+            return phases[field] = stage;
+        }
+        var globals = used.Where(f => HasGlobalArray(f.Check) && !NeedsPrint(f.Check)).ToHashSet();
+        if (globals.Count > 0)
+        {
+            var callers = used.SelectMany(f => f.Check.References.Where(r => r.Name.StartsWith('@')).Select(r => (Name: r.Name[1..], Caller: f)))
+                .ToLookup(r => r.Name, r => r.Caller, StringComparer.OrdinalIgnoreCase);
+            var pendingGlobals = new Queue<Field>(globals);
+            while (pendingGlobals.TryDequeue(out var field))
+                foreach (var caller in callers[field.Name])
+                    if (globals.Add(caller)) pendingGlobals.Enqueue(caller);
+            globals.RemoveWhere(f => f.Before || f.Reading || Timing(f) == Phase.Printing);
+        }
+        bool Before(Field f) => f.Before || globals.Contains(f) && phases[f] == Phase.Before;
+        bool AtRetrieval(Field f) => f.Reading || linkedRecords?.Contains(f.Name) == true || globals.Contains(f) && (hasRows || !Before(f));
+        if (!used.Any(AtRetrieval)) return null;
 
         var order = new List<Field>();
         var pending = new HashSet<Field>();
         var complete = new HashSet<Field>();
         var early = new HashSet<Field>();
-        foreach (var field in byName.Values.Where(f => used.Contains(f) && f.Before && hasRows)) Visit(field, true);
-        foreach (var field in byName.Values.Where(f => used.Contains(f) && f.Reading)) Visit(field, false);
+        foreach (var field in byName.Values.Where(f => used.Contains(f) && Before(f) && hasRows)) Visit(field, true);
+        foreach (var field in byName.Values.Where(f => used.Contains(f) && AtRetrieval(f))) Visit(field, false);
         void Visit(Field field, bool before)
         {
             if (complete.Contains(field)) return;
@@ -186,8 +235,8 @@ internal sealed class ReadTimeFormulas
             if (before && (field.Reading || field.Check.References.Any(r => !r.Name.StartsWith('@') && !r.Name.StartsWith('?'))))
                 throw new ArgumentException($"@{field.Name} needs a record before one has been read.");
             foreach (var reference in field.Check.References.Where(r => r.Name.StartsWith('@')))
-                if (byName.TryGetValue(reference.Name[1..], out var target) && (hasRows || !target.Before))
-                    Visit(target, before || target.Before);
+                if (byName.TryGetValue(reference.Name[1..], out var target) && (hasRows || !Before(target)))
+                    Visit(target, before || Before(target));
             pending.Remove(field);
             if (before) early.Add(field);
             complete.Add(field);

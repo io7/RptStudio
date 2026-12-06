@@ -14,9 +14,10 @@ internal sealed class NativeSubreportDirectory(TslvRecord root, int bodyAt, int 
 
     internal static NativeSubreportDirectory? Read(TslvRecord? root)
     {
-        if (root is not { Tag: 100, Schema: 0x700 } || root.ReadMutf8String(7, out int nameSize) == null) return null;
-        int options = 7 + nameSize;
-        if (options >= root.Data.Length) return null;
+        if (root is not { Tag: 100, Schema: 0x700 }) return null;
+        int nameLength = root.ReadInt32BE(7); // Modified UTF-8 length includes its terminator.
+        if (nameLength < 1 || nameLength > root.Data.Length - 12) return null;
+        int options = 11 + nameLength;
         // The variable-width enum, two timestamps and four words precede the document body.
         int frame = options + (root.Data[options] < 0x80 ? 1 : 2) + 16;
         if (frame > root.Data.Length - 26 || !root.Data.AsSpan(frame, 4).SequenceEqual(new byte[] { 0xf8, 0, 7, 0 })) return null;
