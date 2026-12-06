@@ -7,15 +7,17 @@
 use std::collections::HashMap;
 
 use crate::ast::{Node, NodeKind, Resize, VarKind};
-use crate::eval::{EvalContext, EvalError, Value};
+use crate::eval::{EvalContext, EvalError, NullTreatment, Value};
+use crate::token::RefKind;
 
 use super::builtins;
 use super::lazy::{
     group_name_needs_context, summary_needs_context, GroupNameCall, LazyForm, SummaryCall,
 };
 use super::ops::{
-    apply_binary, apply_index, apply_unary, branch_default, exit_outside_loop, loop_limit,
-    parse_date_literal, redim, store_index, type_mismatch, var_default, LOOP_LIMIT,
+    apply_binary, apply_index, apply_unary, branch_default, declaration_default, exit_outside_loop,
+    load_reference, loop_limit, parse_date_literal, redim, short_circuits, store_index,
+    type_mismatch, LOOP_LIMIT,
 };
 
 /// The tree-walking evaluator — the **differential-test reference** for the bytecode
@@ -33,6 +35,13 @@ pub struct Evaluator<'c> {
     breaking: bool,
     /// Enclosing-loop nesting count — an `Exit` at depth 0 is an error rather than a break.
     loop_depth: usize,
+    /// How a null `{...}` field is treated, as in [`vm::run_with`](crate::eval::vm::run_with).
+    nulls: NullTreatment,
+    /// Set when a null database field ended the formula; the error that unwinds the walk is then
+    /// turned into the formula's missing value by the outermost [`eval`](Evaluator::eval).
+    halted: bool,
+    /// Nesting depth of [`eval`](Evaluator::eval) calls, to find the outermost one.
+    depth: usize,
 }
 
 impl std::fmt::Debug for Evaluator<'_> {
@@ -51,15 +60,54 @@ impl<'c> Evaluator<'c> {
             vars: HashMap::new(),
             breaking: false,
             loop_depth: 0,
+            nulls: NullTreatment::Exception,
+            halted: false,
+            depth: 0,
         }
     }
 
-    /// Evaluate an AST node to a [`Value`], threading variable state through the walk.
+    /// Use `nulls` instead of the default [`NullTreatment::Exception`], as
+    /// [`eval_with`](crate::eval::eval_with) does.
+    pub fn with_nulls(mut self, nulls: NullTreatment) -> Self {
+        self.nulls = nulls;
+        self
+    }
+
+    /// Evaluate an AST node to a [`Value`], threading variable state through the walk. A null
+    /// database field under [`NullTreatment::Exception`] ends the whole evaluation with
+    /// [`Value::Null`].
     ///
     /// # Errors
     ///
     /// [`EvalError`] on any evaluation failure — see [`eval`](crate::eval::eval).
     pub fn eval(&mut self, node: &Node) -> Result<Value, EvalError> {
+        self.depth += 1;
+        let result = self.eval_node(node);
+        self.depth -= 1;
+        if self.halted && self.depth == 0 {
+            self.halted = false;
+            self.breaking = false;
+            self.loop_depth = 0;
+            return Ok(Value::Null);
+        }
+        result
+    }
+
+    /// A `{...}` reference. `probe` marks the operand of `IsNull` or of record navigation, which
+    /// reads a null database field.
+    fn reference(&mut self, kind: RefKind, name: &str, probe: bool) -> Result<Value, EvalError> {
+        match load_reference(self.ctx, kind, name, self.nulls, probe)? {
+            Some(v) => Ok(v),
+            None => {
+                self.halted = true;
+                Err(EvalError::Internal(
+                    "a null database field ended the formula",
+                ))
+            }
+        }
+    }
+
+    fn eval_node(&mut self, node: &Node) -> Result<Value, EvalError> {
         match &node.kind {
             NodeKind::Number(s) => s
                 .trim()
@@ -69,10 +117,7 @@ impl<'c> Evaluator<'c> {
             NodeKind::Str(s) => Ok(Value::Str(s.clone())),
             NodeKind::Bool(b) => Ok(Value::Bool(*b)),
             NodeKind::DateLit(s) => parse_date_literal(s),
-            NodeKind::Reference { kind, name } => self
-                .ctx
-                .resolve(*kind, name)
-                .ok_or_else(|| EvalError::UnknownName(format!("{{{name}}}"))),
+            NodeKind::Reference { kind, name } => self.reference(*kind, name, false),
             NodeKind::Ident(name) => self.eval_ident(name),
             NodeKind::Call { name, args } => self.eval_call(name, args),
             NodeKind::Index { base, index } => self.eval_index(base, index),
@@ -96,8 +141,12 @@ impl<'c> Evaluator<'c> {
                 Ok(v)
             }
             NodeKind::Declare {
-                kind, names, init, ..
-            } => self.eval_declare(*kind, names, init.as_deref()),
+                kind,
+                array,
+                names,
+                init,
+                ..
+            } => self.eval_declare(*kind, *array, names, init.as_deref()),
             NodeKind::ReDim {
                 name,
                 size,
@@ -219,9 +268,15 @@ impl<'c> Evaluator<'c> {
             }
             None => {}
         }
+        // `IsNull({field})` reads a null database field instead of ending the formula.
+        // Record navigation names a field of another record, not the current value.
+        let probe = name.eq_ignore_ascii_case("isnull") || builtins::is_record_nav(name);
         let vals: Vec<Value> = args
             .iter()
-            .map(|n| self.eval(n))
+            .map(|n| match &n.kind {
+                NodeKind::Reference { kind, name } if probe => self.reference(*kind, name, true),
+                _ => self.eval(n),
+            })
             .collect::<Result<_, _>>()?;
         builtins::resolve(name, &vals, self.ctx)
     }
@@ -239,6 +294,9 @@ impl<'c> Evaluator<'c> {
 
     fn eval_binary(&mut self, code: u8, left: &Node, right: &Node) -> Result<Value, EvalError> {
         let l = self.eval(left)?;
+        if short_circuits(code, &l) {
+            return Ok(l);
+        }
         let r = self.eval(right)?;
         apply_binary(code, l, r)
     }
@@ -400,6 +458,7 @@ impl<'c> Evaluator<'c> {
     fn eval_declare(
         &mut self,
         kind: VarKind,
+        array: bool,
         names: &[String],
         init: Option<&Node>,
     ) -> Result<Value, EvalError> {
@@ -418,7 +477,7 @@ impl<'c> Evaluator<'c> {
             let v = self
                 .vars
                 .entry(lname)
-                .or_insert_with(|| var_default(kind))
+                .or_insert_with(|| declaration_default(kind, array))
                 .clone();
             last = v;
         }

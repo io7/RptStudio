@@ -28,19 +28,21 @@ internal static class ModelPrinter
             var decorations = new PrintCaptionDecorations();
             var date = reportDate ?? DateOnly.FromDateTime(DateTime.Today);
             using var matrixFormats = new PrintCrossTabFormats(date, overrides);
-            var (loaded, drawings, variables, drilldowns, reload) = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames, formats, date, layout, reading, flow, decorations);
+            string? childError = null;
+            var (loaded, drawings, variables, drilldowns, reload) = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames, formats, date, layout, reading, flow, decorations, message => childError ??= message);
             using var output = new MemoryStreamGen();
             IReadOnlyList<SubreportLink> links = [];
             for (int pass = 0; ; pass++)
             {
                 using var result = pass == 0 ? loaded : await reload!();
                 using var lineLimits = formats?.HasLineLimits == true || flow.NeedsMeasurement && variables != null ? new PrintLineLimits(result) : null;
-                if (drawings is null && variables is null && drilldowns is null && fontSizes?.HasJustifiedFields != true && !decorations.HasCaptions)
+                if (drawings is null && variables is null && drilldowns is null && fontSizes?.HasJustifiedFields != true && formats?.HasRecordErrors != true && !decorations.HasCaptions)
                     await result.RunRender(output, OutputPresentationType.PDF);
                 else
                 {
                     using var pages = await result.BuildPages();
                     flow.BindPieces(pages);
+                    formats?.CheckRecordErrors(pages);
                     if (fontSizes?.HasJustifiedFields == true) fontSizes.Justify(pages);
                     drawings?.ExtendOnSamePage(pages);
                     variables?.Apply(pages, date, warnings, flow, lineLimits);
@@ -55,6 +57,7 @@ internal static class ModelPrinter
                     if (decorations.HasCaptions) await decorations.Apply(result, pages);
                     await result.RunRenderPdf(output, pages);
                 }
+                if (childError != null) throw new ArgumentException(childError);
                 break;
             }
             var pdf = (MemoryStream)output.GetStream();
@@ -72,7 +75,7 @@ internal static class ModelPrinter
             var layout = scopeFor(definition);
             var updated = PrintPlainCaptions.ApplySingleLineIndents(definition, layout, rdl);
             updated = PrintCrossTabFormats.Rewrite(definition, layout, updated);
-            updated = PrintChartText.Apply(layout, PrintSectionPageBreaks.Rewrite(definition, updated));
+            updated = PrintChartText.Apply(layout, PrintSectionPageBreaks.Rewrite(definition, PrintRunningTotals.Apply(definition, updated)));
             return decorations.Mark(layout, formats?.ApplyImageLinks(layout, updated) ?? updated);
         }
 
@@ -92,7 +95,7 @@ internal static class ModelPrinter
     }
 
     private static async Task<(Report, GroupDrawingPrint?, PrintVariables?, PrintDrilldowns?, Func<Task<Report>>?)> LoadAsync(ReportDefinition report, RuntimeOverrides overrides, string tempDir,
-        List<string> warnings, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats, DateOnly reportDate, ReportLayout? layout, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading, PrintObjectFlow flow, PrintCaptionDecorations decorations)
+        List<string> warnings, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats, DateOnly reportDate, ReportLayout? layout, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading, PrintObjectFlow flow, PrintCaptionDecorations decorations, Action<string> recordError)
     {
         warnings.AddRange(RenderPrep.ApplyBakeTimeOverrides(report, overrides));
         // Interval predicates already have typed bounds. The upstream coercer handles scalars.
@@ -154,10 +157,10 @@ internal static class ModelPrinter
                 var childLayout = scopes?.GetValueOrDefault(child).Layout;
                 var sections = childLayout == null ? null : formats?.GroupSections.GetValueOrDefault(childLayout);
                 var readPass = childLayout == null ? null : reading?.GetValueOrDefault(childLayout);
-                if (readPass != null || staticValues == null && (sections != null || PrintCrossTabFormats.NeedsOrder(childLayout) ||
+                if (subreportData[stem].HasErrors || readPass != null || staticValues == null && (sections != null || PrintCrossTabFormats.NeedsOrder(childLayout) ||
                     !string.IsNullOrWhiteSpace(child.GroupSelectionFormula)) && child.Fields.OfType<ParameterField>().Any())
                 {
-                    linkedSelections[stem] = new(child, subreportRdls[stem], subreportData[stem], childValues, reportDate, childLayout, sections, readPass);
+                    linkedSelections[stem] = new(child, subreportRdls[stem], subreportData[stem], childValues, reportDate, childLayout, sections, readPass, recordError);
                     continue;
                 }
                 subreportData[stem] = await PrintGroupSelection.PrepareRowsAsync(child, subreportRdls[stem], subreportData[stem], staticValues, childValues, reportDate, childLayout, sections);

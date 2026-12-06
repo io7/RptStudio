@@ -4,7 +4,7 @@ mod functions;
 mod ranges;
 mod record_layout;
 
-use rpt_formula::eval::{Date, EvalContext, NullTreatment, Time, eval_with};
+use rpt_formula::eval::{Date, EvalContext, EvalError, NullTreatment, Time, eval_with};
 use rpt_formula::refs::{is_aggregation_function, references_with_syntax};
 use rpt_formula::{
     Node, NodeKind, RefKind, ResultKind, Severity, Syntax, TokenKind, ValidationContext, Value,
@@ -167,8 +167,40 @@ struct Row<'a> {
     prefer_inputs: bool,
     range_argument: RefCell<Option<Value>>,
     visiting: RefCell<HashSet<String>>,
-    error: RefCell<Option<String>>,
+    error: RefCell<Option<RowError>>,
     current: Option<&'a str>,
+}
+
+// Retain a native formula failure across named references. An unsupported operation
+// or a missing print context still allows the print engine to evaluate the expression.
+struct RowError {
+    message: String,
+    native: bool,
+}
+
+impl From<String> for RowError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            native: false,
+        }
+    }
+}
+
+impl From<&str> for RowError {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
+impl RowError {
+    fn answer(self) -> Json {
+        if self.native {
+            json!({"error": self.message, "nativeError": true})
+        } else {
+            json!({"error": self.message})
+        }
+    }
 }
 
 impl Row<'_> {
@@ -208,7 +240,7 @@ impl Row<'_> {
         };
         if store.is_none() {
             self.error.borrow_mut().get_or_insert_with(|| {
-                format!("{scope:?} variable '{name}' needs the report's evaluation order.")
+                format!("{scope:?} variable '{name}' needs the report's evaluation order.").into()
             });
         }
         store
@@ -236,10 +268,13 @@ impl EvalContext for Row<'_> {
     }
 
     fn null_default(&self, kind: RefKind, name: &str) -> Option<Value> {
-        if !matches!(kind, RefKind::Field | RefKind::SqlExpr) {
-            return None;
-        }
-        match self.nulls?.fields.get(&name.to_lowercase())? {
+        let key = name.to_lowercase();
+        let result_kind = match kind {
+            RefKind::Formula => self.definitions.get(&key)?.result_kind,
+            RefKind::Field | RefKind::SqlExpr => *self.nulls?.fields.get(&key)?,
+            _ => return None,
+        };
+        match result_kind {
             1 => Some(Value::Number(0.0)),
             2 => Some(Value::Currency(0.0)),
             3 => Some(Value::Bool(false)),
@@ -254,13 +289,20 @@ impl EvalContext for Row<'_> {
         }
     }
 
+    // SP40 stops the caller when a referenced report formula returns null. Synthetic
+    // fields for Previous, Next, GroupName and range queries have their own null handling.
+    fn null_ends_formula(&self, kind: RefKind, name: &str) -> bool {
+        kind == RefKind::Formula
+            || matches!(kind, RefKind::Field | RefKind::SqlExpr) && !name.starts_with('\u{1}')
+    }
+
     fn resolve(&self, kind: RefKind, name: &str) -> Option<Value> {
         if let Some(query) = name.strip_prefix(ranges::QUERY) {
             let argument = self.range_argument.take()?;
             return match ranges::query(query, argument) {
                 Ok(value) => Some(value),
                 Err(message) => {
-                    self.error.borrow_mut().get_or_insert(message);
+                    self.error.borrow_mut().get_or_insert(message.into());
                     None
                 }
             };
@@ -296,7 +338,7 @@ impl EvalContext for Row<'_> {
             let mut visiting = self.visiting.borrow_mut();
             if visiting.len() >= 48 || !visiting.insert(key.clone()) {
                 *self.error.borrow_mut() =
-                    Some(format!("Circular or excessively nested formula: {name}"));
+                    Some(format!("Circular or excessively nested formula: {name}").into());
                 return None;
             }
             drop(visiting);
@@ -467,7 +509,7 @@ fn order_directives(ast: &mut Node, print_order: bool) -> Result<(), String> {
     Ok(())
 }
 
-fn evaluate(formula: &Formula, row: &Row) -> Result<Value, String> {
+fn evaluate(formula: &Formula, row: &Row) -> Result<Value, RowError> {
     let current = formula.parsed.borrow().as_ref().is_some_and(|saved| {
         saved
             .references
@@ -509,7 +551,10 @@ fn evaluate(formula: &Formula, row: &Row) -> Result<Value, String> {
     } else {
         NullTreatment::Exception
     };
-    let result = eval_with(ast, row, nulls).map_err(|e| e.to_string())?;
+    let result = eval_with(ast, row, nulls).map_err(|error| RowError {
+        native: matches!(error, EvalError::Formula(_)),
+        message: error.to_string(),
+    })?;
     Ok(match (formula.result_kind, result) {
         (2, Value::Number(n)) => Value::Currency(n),
         (_, value) => value,
@@ -711,13 +756,9 @@ fn script_result_type(
             ),
             lookup,
         ),
-        NodeKind::Index { base, .. } => {
+        NodeKind::Index { base, index } => {
             let kind = script_result_type(base, lookup, variables);
-            if kind.is_range_array() {
-                kind.to_scalar().to_range()
-            } else {
-                kind.to_scalar()
-            }
+            kind.subscript_result(script_result_type(index, lookup, variables))
         }
         NodeKind::Array(items) => {
             let mut kind = ResultKind::Unknown;
@@ -729,12 +770,7 @@ fn script_result_type(
                     kind = next;
                 }
             }
-            if kind.is_range() {
-                let offset = ResultKind::NumberRangeArray.raw() - ResultKind::NumberRange.raw();
-                ResultKind::from_raw(kind.raw() + offset).unwrap_or(ResultKind::Unknown)
-            } else {
-                kind.to_array()
-            }
+            kind.to_array()
         }
         NodeKind::If {
             then, elifs, els, ..
@@ -1083,11 +1119,13 @@ fn preview(input: &[u8]) -> Result<Json, String> {
                 }
                 Err(error)
                     if script.property.is_some()
-                        && error.eq_ignore_ascii_case("unsupported: defaultattribute") =>
+                        && error
+                            .message
+                            .eq_ignore_ascii_case("unsupported: defaultattribute") =>
                 {
                     Ok(json!({"default": true}))
                 }
-                Err(error) => Err(error),
+                Err(error) => Err(error.message),
             };
             results.push(result.map_err(|e| format!("@{}: {e}", script.name))?);
         }
@@ -1152,11 +1190,15 @@ fn evaluate_rules<'a>(row: &mut Row<'a>, rules: &'a [Rule]) -> Json {
         row.current = rule.current.as_deref();
         let evaluated = evaluate(&rule.formula, row);
         let answer = match (evaluated, row.error.take()) {
-            (_, Some(error)) => json!({"error": error}),
-            (Err(error), None) if error.eq_ignore_ascii_case("unsupported: defaultattribute") => {
+            (_, Some(error)) => error.answer(),
+            (Err(error), None)
+                if error
+                    .message
+                    .eq_ignore_ascii_case("unsupported: defaultattribute") =>
+            {
                 json!({"value": null, "default": true})
             }
-            (Err(error), None) => json!({"error": error}),
+            (Err(error), None) => error.answer(),
             (Ok(v), None) => json!({"value": result(v)}),
         };
         results.insert(&rule.id, answer);
@@ -1190,7 +1232,7 @@ pub extern "C" fn calculate() -> u64 {
 
 // The expected values were printed and reopened in SAP Crystal Reports for Visual Studio SP40.
 #[cfg(test)]
-mod basic_array_tests {
+mod array_tests {
     use super::preview;
     use serde_json::{Value as Json, json};
 
@@ -1349,8 +1391,27 @@ mod basic_array_tests {
             ),
         ];
         for (name, text, expected) in cases {
-            assert_eq!(record(text), json!({"error": expected}), "{name}");
+            assert_eq!(record(text)["error"], expected, "{name}");
         }
+    }
+
+    #[test]
+    fn nested_record_formulas_retain_the_native_runtime_diagnostic() {
+        let request = json!({
+            "rows": [{"items.word": "East"}],
+            "definitions": {"Initial": {"text": "{items.word}[Len({items.word}) - 4]"}},
+            "rules": [{"id": "bound", "formula": {"text": "{@Initial}"}},
+                      {"id": "missing", "formula": {"text": "{items.missing}"}}],
+            "reportDate": "2026-01-01", "preferInputs": true
+        });
+        let response = preview(request.to_string().as_bytes()).unwrap();
+        let row = &response["results"][0];
+        assert_eq!(
+            row["bound"],
+            json!({"error": "A subscript must be between 1 and the length of the string.", "nativeError": true})
+        );
+        assert!(row["missing"]["error"].is_string());
+        assert!(row["missing"].get("nativeError").is_none());
     }
 
     #[test]
@@ -1371,5 +1432,377 @@ mod basic_array_tests {
     fn element_equality_inside_parentheses_stays_a_comparison() {
         let text = "Dim a(1) As Number\na(1) = 4\nDim b As Boolean\nb = (a(1) = 4)\nFormula = b";
         assert_eq!(record(text), json!({"value": true}));
+    }
+
+    #[test]
+    fn checker_distinguishes_string_reads_from_array_writes() {
+        let target = "A string or an array of values is required here.";
+        let array = "An array variable is required here.";
+        let index = "A number is required here.";
+        let bounds = "A subscript must be between 1 and the length of the string.";
+        let cases = [
+            (
+                false,
+                r#"Local StringVar s := "abc"; s[2] := "B"; s"#,
+                Some(array),
+            ),
+            (
+                true,
+                "Dim s As String\ns(2 To 3)=\"BC\"\nFormula=s",
+                Some(array),
+            ),
+            (false, "Local NumberVar n:=42; n[1]", Some(target)),
+            (
+                true,
+                "Dim d As Date\nd=CDate(2025,1,1)\nFormula=d(1)",
+                Some(target),
+            ),
+            (true, "Formula=True(1)", Some(target)),
+            (false, r#""abc"[1 to "2"]"#, Some(index)),
+            (
+                false,
+                r#""abc"["1" to 2]"#,
+                Some("A string is required here."),
+            ),
+            (true, "Formula=\"abc\"(1 To CCur(2))", Some(index)),
+            (
+                false,
+                r#"Local NumberVar Array a:=[1,2]; a[1 to 2]:=3"#,
+                Some(index),
+            ),
+            (
+                true,
+                "Dim a(1) As String\na(CCur(1))=\"Z\"\nFormula=a(1)",
+                Some(index),
+            ),
+            (false, r#""abc"[65535]"#, Some(bounds)),
+            (false, r#"Local StringVar s:="abc"; s[65535]"#, None),
+        ];
+        let checks: Vec<_> = cases
+            .iter()
+            .map(|(basic, text, _)| json!({"basic": basic, "text": text}))
+            .collect();
+        let request = json!({
+            "rows": [], "definitions": {}, "rules": [], "reportDate": "2026-01-01",
+            "preferInputs": false, "checks": checks,
+        });
+        let answer = preview(request.to_string().as_bytes()).unwrap();
+        let checks = answer["checks"].as_array().unwrap();
+        assert_eq!(checks.len(), cases.len());
+        for ((_, text, expected), check) in cases.iter().zip(checks) {
+            assert_eq!(check["error"].as_str(), *expected, "{text}");
+        }
+    }
+}
+
+// SAP "Exceptions for Nulls", verified on 13 native files after an SP40 save and reopen. A null
+// database field ends the formula without a value: a selection excludes the record and a plotted
+// field prints blank. The records follow sp40-cases.json: Bound has no tier, Missing has no name.
+#[cfg(test)]
+mod null_tests {
+    use super::preview;
+    use serde_json::{Value as Json, json};
+
+    // Bound, Eagle, Missing and Beta, in that order. The amount range is open below.
+    fn records() -> Json {
+        json!([
+            {"customer.name": "Echo", "customer.tier": null, "customer.balance": 5,
+             "customer.credit": {"currency": 5}, "customer.since": {"date": "2019-05-01"},
+             "?amount": {"upper": 100}},
+            {"customer.name": "Eagle", "customer.tier": "AB", "customer.balance": 150,
+             "customer.credit": {"currency": 150}, "customer.since": {"date": "2021-03-02"},
+             "?amount": {"upper": 100}},
+            {"customer.name": null, "customer.tier": "AB", "customer.balance": null,
+             "customer.credit": null, "customer.since": null,
+             "?amount": {"upper": 100}},
+            {"customer.name": "Beta", "customer.tier": "ABC", "customer.balance": 50,
+             "customer.credit": {"currency": 50}, "customer.since": {"date": "2018-01-01"},
+             "?amount": {"upper": 100}}
+        ])
+    }
+
+    // The report's field types: 1 number, 2 currency, 4 date, 7 string.
+    fn typed() -> Json {
+        json!({
+            "fields": {
+                "customer.name": 7,
+                "customer.tier": 7,
+                "customer.balance": 1,
+                "customer.credit": 2,
+                "customer.since": 4
+            },
+            "convertDatabase": false
+        })
+    }
+
+    // One rule on each record, as the record preview runs a selection or a plotted formula.
+    fn each(formula: Json, nulls: &Json) -> Vec<Json> {
+        each_with_definitions(formula, nulls, json!({}))
+    }
+
+    fn each_with_definitions(formula: Json, nulls: &Json, definitions: Json) -> Vec<Json> {
+        let request = json!({
+            "rows": records(),
+            "nulls": nulls,
+            "definitions": definitions,
+            "rules": [{"id": "case", "formula": formula}],
+            "reportDate": "2026-01-01",
+            "preferInputs": false,
+            "parameters": ["?optional"]
+        });
+        let answer = preview(request.to_string().as_bytes()).expect("the preview runs");
+        answer["results"]
+            .as_array()
+            .expect("one result per record")
+            .iter()
+            .map(|record| record["case"].clone())
+            .collect()
+    }
+
+    fn values(items: impl IntoIterator<Item = Json>) -> Vec<Json> {
+        items.into_iter().map(|v| json!({ "value": v })).collect()
+    }
+
+    // One letter per record: T true, F false, - no value (a selection excludes the record).
+    fn flags(letters: &str) -> Vec<Json> {
+        values(letters.chars().map(|c| match c {
+            'T' => json!(true),
+            'F' => json!(false),
+            _ => Json::Null,
+        }))
+    }
+
+    #[test]
+    fn sp40_cases_with_full_sparse_or_no_field_types() {
+        let cases = [
+            ("Positive", r#"{customer.name}[1] = "E""#, "TT-F"),
+            ("Negative", r#"Not ({customer.name}[1] = "E")"#, "FF-T"),
+            ("NotEqual", r#"{customer.name}[1] <> "E""#, "FF-T"),
+            (
+                "NegNested",
+                r#"Not (Not (Not ({customer.name}[1] = "E")))"#,
+                "FF-T",
+            ),
+            (
+                "OrGuard",
+                r#"IsNull({customer.name}) Or Not ({customer.name}[1] = "E")"#,
+                "FFTT",
+            ),
+            (
+                "PreGuard",
+                r#"If IsNull({customer.name}) Then True Else Not ({customer.name}[1] = "E")"#,
+                "FFTT",
+            ),
+            (
+                "NegGuard",
+                r#"Not IsNull({customer.name}) And Not ({customer.name}[1] = "E")"#,
+                "FFFT",
+            ),
+            (
+                "BoundLower",
+                r#""ABCDE"[1 to Len({customer.tier})] = "ABCDE""#,
+                "-FFF",
+            ),
+            (
+                "BoundUpper",
+                r#""ABCDE"[Len({customer.tier}) to 5] = "ABCDE""#,
+                "-FFF",
+            ),
+            (
+                "BoundNegated",
+                r#"Not ("ABCDE"[1 to Len({customer.tier})] = "ABCDE")"#,
+                "-TTT",
+            ),
+            ("Number", "{customer.balance} > 100", "FT-F"),
+            ("Currency", "{customer.credit} >= CCur(100)", "FT-F"),
+            ("Date", "Year({customer.since}) >= 2020", "FT-F"),
+            ("Member", "{customer.balance} In [5, 50]", "TF-T"),
+            ("RangeMember", "{customer.balance} = {?amount}", "TF-T"),
+        ];
+        let bound = r#""ABCDE"[1 to Len({customer.tier})]"#;
+        let bound_values = values([Json::Null, json!("AB"), json!("AB"), json!("ABC")]);
+        // Typed fields come from the report. A sparse report types only some of them, and the
+        // generic preview has no report. A {table.field} reference is a database field in all three.
+        let typed = typed();
+        let sparse = json!({"fields": {"customer.name": 7}, "convertDatabase": false});
+        for nulls in [&typed, &sparse, &Json::Null] {
+            for (name, text, expected) in &cases {
+                let answers = each(json!({ "text": text }), nulls);
+                assert_eq!(answers, flags(expected), "{name} with {nulls}");
+            }
+            let answers = each(json!({ "text": bound }), nulls);
+            assert_eq!(answers, bound_values, "BoundValue with {nulls}");
+        }
+    }
+
+    #[test]
+    fn a_plotted_string_of_a_null_comparison_is_blank() {
+        let text = r#"CStr(Not ({customer.name}[1] = "E"))"#;
+        let answers = each(json!({ "text": text }), &typed());
+        assert_eq!(answers[2], json!({"value": null}));
+        for (i, answer) in answers.iter().enumerate() {
+            assert_eq!(answer["value"].is_string(), i != 2, "record {i}");
+        }
+    }
+
+    #[test]
+    fn a_null_named_formula_stops_its_caller_unless_the_caller_tests_for_null() {
+        let definitions = json!({
+            "first": {"text": "{customer.name}[1]", "resultKind": 7},
+            "alias": {"text": "{@first}", "resultKind": 7},
+            "tierlen": {"text": "Len({customer.tier})", "resultKind": 1}
+        });
+        let checked = |text: &str, basic: bool| {
+            each_with_definitions(
+                json!({"text": text, "basic": basic}),
+                &typed(),
+                definitions.clone(),
+            )
+        };
+        assert_eq!(checked(r#"Not ({@alias} = "E")"#, false), flags("FF-T"));
+        assert_eq!(checked(r#"Formula = {@first} = "E""#, true), flags("TT-F"));
+        assert_eq!(checked("IsNull({@first})", false), flags("FFTF"));
+        assert_eq!(
+            checked(r#""ABCDE"[{@tierlen} to 5] = "ABCDE""#, false),
+            flags("-FFF")
+        );
+        let defaults = |text: &str| {
+            each_with_definitions(
+                json!({"text": text, "defaultValuesForNulls": true}),
+                &typed(),
+                definitions.clone(),
+            )
+        };
+        assert_eq!(defaults(r#"{@first} = """#), flags("FFTF"));
+        assert_eq!(defaults("IsNull({@first})"), flags("FFTF"));
+        assert_eq!(defaults("{@tierlen} + 1")[0], json!({"value": 1.0}));
+    }
+
+    #[test]
+    fn basic_branches_and_iif_guard_the_null_field() {
+        let typed = typed();
+        let basic = |text: &str| each(json!({"text": text, "basic": true}), &typed);
+        let branches = [
+            "If IsNull({customer.name}) Then",
+            "    Formula = \"none\"",
+            "Else",
+            "    Formula = {customer.name}",
+            "End If",
+        ]
+        .join("\n");
+        assert_eq!(
+            basic(branches.as_str()),
+            values([json!("Echo"), json!("Eagle"), json!("none"), json!("Beta")])
+        );
+        assert_eq!(
+            basic("Formula = Not ({customer.name}(1) = \"E\")"),
+            flags("FF-T")
+        );
+        assert_eq!(
+            basic("Formula = IsNull({customer.name}) Or Not ({customer.name}(1) = \"E\")"),
+            flags("FFTT")
+        );
+        assert_eq!(
+            basic("Formula = \"ABCDE\"(1 To Len({customer.tier}))"),
+            values([Json::Null, json!("AB"), json!("AB"), json!("ABC")])
+        );
+        let iif = json!({"text": "IIf(IsNull({customer.balance}), -1, {customer.balance})"});
+        assert_eq!(
+            each(iif, &typed),
+            values([json!(5.0), json!(150.0), json!(-1.0), json!(50.0)])
+        );
+    }
+
+    #[test]
+    fn default_values_for_nulls_substitute_instead_of_ending_the_formula() {
+        let text = r#"Not ({customer.name}[1] = "E")"#;
+        let formula = json!({"text": text, "defaultValuesForNulls": true});
+        assert_eq!(each(formula, &typed()), flags("FFTT"));
+        let mut converted = typed();
+        converted["convertDatabase"] = json!(true);
+        assert_eq!(each(json!({ "text": text }), &converted), flags("FFTT"));
+        let sum = json!({"text": "{customer.balance} + 1", "defaultValuesForNulls": true});
+        assert_eq!(
+            each(sum, &typed()),
+            values([json!(6.0), json!(151.0), json!(1.0), json!(51.0)])
+        );
+    }
+
+    // Print events of one placed Crystal formula, one per record name, as the PDF renderer runs it.
+    fn printed(text: &str, names: &[Json]) -> Vec<Json> {
+        let events: Vec<Json> = names
+            .iter()
+            .map(|name| json!({"script": 0, "instance": 0, "values": {"customer.name": name}}))
+            .collect();
+        let request = json!({
+            "rows": [],
+            "definitions": {},
+            "rules": [],
+            "reportDate": "2026-01-01",
+            "preferInputs": true,
+            "printScripts": [{"name": "Plotted", "formula": {"text": text}, "scope": 0}],
+            "printFunctions": [{}],
+            "printNulls": [{"fields": {"customer.name": 7}, "convertDatabase": false}],
+            "events": events
+        });
+        let answer = preview(request.to_string().as_bytes()).expect("the print preview runs");
+        answer["results"]
+            .as_array()
+            .expect("one result per event")
+            .clone()
+    }
+
+    #[test]
+    fn printing_stops_at_the_null_field_and_keeps_earlier_assignments() {
+        let names = [json!("Eagle"), Json::Null, json!("Beta")];
+        let plotted = printed(r#"CStr(Not ({customer.name}[1] = "E"))"#, &names);
+        assert_eq!(plotted[1], Json::Null);
+        // The null record counts as started but not as finished.
+        let text = "Shared NumberVar started; Shared NumberVar finished; \
+                    started := started + 1; If {customer.name}[1] = \"E\" Then 0; \
+                    finished := finished + 1; started * 10 + finished";
+        assert_eq!(
+            printed(text, &names),
+            vec![json!(11.0), Json::Null, json!(32.0)]
+        );
+    }
+
+    // The compiler supplies PreviousIsNull and range queries as fields named with \u{1}. The row
+    // has no Previous value: the decided Or never reads it.
+    #[test]
+    fn synthetic_and_parameter_inputs_are_not_database_fields() {
+        let request = json!({
+            "rows": [{
+                "customer.name": "Eagle",
+                "\u{1}previousisnull:customer.name": true,
+                "?amount": {"upper": 100}
+            }],
+            "recordPositions": [{"number": 1, "count": 1}],
+            "nulls": {"fields": {"customer.name": 7}, "convertDatabase": false},
+            "definitions": {},
+            "rules": [
+                {"id": "guard", "formula": {"text":
+                    "PreviousIsNull({customer.name}) Or Previous({customer.name}) = \"Eagle\""}},
+                {"id": "optional", "formula": {"text":
+                    "Not HasValue({?optional}) Or {customer.name} = {?optional}"}},
+                {"id": "lower", "formula": {"text": "HasLowerBound({?amount})"}},
+                {"id": "unset", "formula": {"text": "IsNull(HasLowerBound({?optional}))"}},
+                {"id": "open", "formula": {"text": "50 In {?amount}"}}
+            ],
+            "reportDate": "2026-01-01",
+            "preferInputs": false,
+            "parameters": ["?optional"]
+        });
+        let answer = preview(request.to_string().as_bytes()).expect("the preview runs");
+        assert_eq!(
+            answer["results"][0],
+            json!({
+                "guard": {"value": true},
+                "optional": {"value": true},
+                "lower": {"value": false},
+                "unset": {"value": true},
+                "open": {"value": true}
+            })
+        );
     }
 }

@@ -27,7 +27,7 @@ internal static class PrintGroupSelection
     // A child may have a different set of groups for every parent. The renderer installs
     // the actual parent link and inherited parameters just before its data-retrieval event.
     internal sealed record Linked(ReportDefinition Definition, string Rdl, DataTable Source,
-        IReadOnlyDictionary<string, object?> Supplied, DateOnly Date, ReportLayout? Layout, PrintGroupSectionFormats? Sections, ReadTimeFormulas? Reading = null)
+        IReadOnlyDictionary<string, object?> Supplied, DateOnly Date, ReportLayout? Layout, PrintGroupSectionFormats? Sections, ReadTimeFormulas? Reading = null, Action<string>? RecordError = null)
     {
         internal async Task<DataTable> RowsAsync(Report instance, int invocation)
         {
@@ -42,13 +42,24 @@ internal static class PrintGroupSelection
                 native[field.Name] = value;
             }
             var rows = Reading == null ? Source : await Reading.ChildRowsAsync(Source, native, Date, invocation).ConfigureAwait(false);
-            return await PrepareRowsAsync(Definition, Rdl, rows, bound, native, Date, Layout, Sections).ConfigureAwait(false);
+            return await PrepareRowsAsync(Definition, Rdl, rows, bound, native, Date, Layout, Sections, RecordError).ConfigureAwait(false);
         }
     }
 
     internal static async Task<DataTable> PrepareRowsAsync(ReportDefinition report, string rdl, DataTable data, IDictionary? bound,
-        IReadOnlyDictionary<string, object?> supplied, DateOnly date, ReportLayout? layout, PrintGroupSectionFormats? sections)
+        IReadOnlyDictionary<string, object?> supplied, DateOnly date, ReportLayout? layout, PrintGroupSectionFormats? sections, Action<string>? recordError = null)
     {
+        if (data.HasErrors)
+        {
+            var selected = await SelectionProbe.SelectedIndicesAsync(rdl, data, bound);
+            foreach (var row in data.GetErrors())
+            {
+                if (selected != null && !selected.Contains(data.Rows.IndexOf(row))) continue;
+                if (recordError == null) throw new ArgumentException(row.RowError);
+                recordError(row.RowError);
+                break;
+            }
+        }
         var filtered = await FilterAsync(report, rdl, data, bound, supplied, date, layout);
         var ranked = await SelectionProbe.RankAsync(report, rdl, filtered, bound);
         var formatted = sections == null ? ranked : await sections.ApplyAsync(report, rdl, ranked, bound, supplied, date);
