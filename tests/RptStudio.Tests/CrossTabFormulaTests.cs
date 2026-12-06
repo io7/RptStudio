@@ -74,6 +74,29 @@ public sealed class CrossTabFormulaTests
     }
 
     [Fact]
+    public async Task CrossTabOnlyReadsItsGroupingFormulaForSelectedRecords()
+    {
+        var report = ReportDocument.Open(Template);
+        const string formula = """If {invoice.invoice_id} = 2 Then "Token"[{invoice.invoice_id} - 2] Else "Current" """;
+        var bucket = report.Layout.Scripts.Single(s => s.Name == "AgingBucket");
+        var changed = report.SetScript(new("", bucket.Name, "Crystal", "String", formula) { Ordinal = bucket.Ordinal });
+        using var rows = JsonDocument.Parse(Invoices);
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintedReport.RenderAsync(changed, rows.RootElement));
+        Assert.Equal("@AgingBucket on row 2: A subscript must be between 1 and the length of the string.", error.Message);
+
+        report = ReportDocument.Open(changed);
+        var selection = report.Layout.Scripts.Single(s => s.Kind == "Record selection");
+        var filtered = report.SetScript(new("", selection.Name, "Crystal", "Boolean", "{invoice.invoice_id} <> 2")
+            { Kind = selection.Kind, Ordinal = selection.Ordinal });
+        var pdf = await PrintedReport.RenderAsync(filtered, rows.RootElement);
+        Assert.Empty(pdf.Warnings);
+        var text = PrintedReport.ReadPage(pdf.Pdf, 1).Text;
+        Assert.Contains("Current", text);
+        Assert.Contains("-2.25", text);
+        Assert.DoesNotContain("1,234.50", text);
+    }
+
+    [Fact]
     public async Task SuppliedAndCalculatedGroupsCanShareOneDataset()
     {
         const string data = """
