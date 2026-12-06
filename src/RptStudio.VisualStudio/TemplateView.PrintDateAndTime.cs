@@ -72,8 +72,9 @@ internal sealed partial class TemplateView
         UseDesignerTextColor(status); content.Children.Add(status);
         void ShowStatus(string message)
         {
+            if (status.Text == message) return;
             status.Text = message;
-            if (AutomationPeer.ListenerExists(AutomationEvents.LiveRegionChanged))
+            if (message.Length > 0 && AutomationPeer.ListenerExists(AutomationEvents.LiveRegionChanged))
                 UIElementAutomationPeer.CreatePeerForElement(status)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
         }
         bool invalidDate = false;
