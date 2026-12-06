@@ -7,9 +7,9 @@ namespace RptStudio.Tests;
 
 public sealed partial class ModificationFormulaTests
 {
-    private static ReportDocument PlaceClock(ReportDocument document, string scope, string name, string kind, int left) =>
+    private static ReportDocument PlaceClock(ReportDocument document, string scope, string name, string kind, int left, string source = "Modification") =>
         ReportDocument.Open(document.InsertControl(new(scope, 0, "Field", name, new(left, 0, 3100, 265))
-            { BindingKind = "Special", Binding = "Modification " + kind }));
+            { BindingKind = "Special", Binding = source + " " + kind }));
 
     [Theory]
     [InlineData("Crystal", "Year(CurrentFieldValue) <> 2002")]
@@ -18,9 +18,9 @@ public sealed partial class ModificationFormulaTests
     {
         var doc = ReportDocument.Open(WithClock(Fixture("BasicSyntax"), "", 2_452_337, 11_045));
         // An existing formula with the evaluation helper's preferred name must keep its own value.
-        doc = ReportDocument.Open(doc.SetScript(new("", "RptStudioSavedDate", "Crystal", "Number", "7182")));
+        doc = ReportDocument.Open(doc.SetScript(new("", "RptStudioModificationDate", "Crystal", "Number", "7182")));
         doc = ReportDocument.Open(doc.InsertControl(new("", 0, "Field", "RealFormula", new(6400, 0, 2200, 265))
-            { BindingKind = "Formula", Binding = "@RptStudioSavedDate" }));
+            { BindingKind = "Formula", Binding = "@RptStudioModificationDate" }));
         doc = PlaceClock(doc, "", "SavedDay", "Date", 0);
         doc = PlaceClock(doc, "", "SavedHour", "Time", 3300);
 
@@ -51,12 +51,52 @@ public sealed partial class ModificationFormulaTests
         Assert.Equal("3/4/2002", observed["SavedDay"].Text);
         Assert.Equal("3.04.05", observed["SavedHour"].Text);
         Assert.Equal("7182.0", observed["RealFormula"].Text);
-        Assert.Single(doc.Layout.Scripts, s => s.Name.StartsWith("RptStudioSaved", StringComparison.Ordinal));
+        Assert.Single(doc.Layout.Scripts, s => s.Name.StartsWith("RptStudioModification", StringComparison.Ordinal));
         foreach (var data in new[] { """{"rows":[{"customer.name":"Marker","customer.tier":"A","customer.account_code":"Fixture","customer.credit_limit":2}]}""", """{"rows":[]}""" })
         {
             var text = await PrintHeading(native, data);
             Assert.Contains("3/4/2002", text);
             Assert.Contains("3.04.05", text);
+        }
+    }
+
+    [Theory]
+    [InlineData("Crystal", "Year(CurrentFieldValue) <> 2010")]
+    [InlineData("Basic", "Formula = Year(CurrentFieldValue) <> 2010")]
+    public async Task PlacedPrintFieldsKeepTheirTypesAndValuesBesideTheSavedFields(string syntax, string condition)
+    {
+        var doc = ReportDocument.Open(WithClock(Fixture("BasicSyntax"), "", 2_452_337, 11_045));
+        doc = PlaceClock(doc, "", "SavedDay", "Date", 0);
+        doc = PlaceClock(doc, "", "PrintDay", "Date", 2400, "Print");
+        doc = PlaceClock(doc, "", "SavedHour", "Time", 4700);
+        doc = PlaceClock(doc, "", "PrintHour", "Time", 7000, "Print");
+        var choices = doc.Layout.FormulaReferences.Single(g => g.Pane == "Report Fields" && g.Name == "Special fields");
+        Assert.Contains(new FormulaComponent("Print Date", "PrintDate"), choices.Items);
+        Assert.Contains(new FormulaComponent("Print Time", "PrintTime"), choices.Items);
+        var day = new FormatTarget("", doc.Layout.Sections[0].Objects.Single(o => o.Name == "PrintDay").FormatIndex!.Value);
+        Assert.Contains(doc.InspectFormat(day).Properties, e => e.Tab == "Date" && e.Key == "DateOrder");
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(day, [new("Suppress", Formula: condition, Syntax: syntax)])));
+        var time = new FormatTarget("", doc.Layout.Sections[0].Objects.Single(o => o.Name == "PrintHour").FormatIndex!.Value);
+        Assert.Contains(doc.InspectFormat(time).Properties, e => e.Tab == "Time" && e.Key == "TimeBase");
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(time, [new("SystemDefaults", "false"), new("TimeBase", "1"),
+            new("HourSeparator", "."), new("MinuteSeparator", ".")])));
+        var native = doc.SaveDesign(new());
+        var reopened = ReportDocument.Open(native);
+        const string row = """{"customer.name":"Marker","customer.tier":"A","customer.account_code":"Fixture","customer.credit_limit":2}""";
+        foreach (var (date, hidden) in new[] { ("2010-08-15", false), ("2011-08-15", true) })
+        {
+            var preview = reopened.PreviewRow("", $$"""{"row":{{row}},"reportDate":"{{date}}","reportTime":"14:35:47"}""");
+            Assert.Empty(preview.Diagnostics);
+            var values = reopened.Layout.Sections[0].Objects.Zip(preview.Sections[0].Objects).ToDictionary(p => p.First.Name, p => p.Second);
+            Assert.Equal(hidden, values["PrintDay"].Hidden);
+            Assert.Equal("3/4/2002", values["SavedDay"].Text);
+            Assert.Equal("3:04:05AM", values["SavedHour"].Text);
+            Assert.Equal("14.35.47", values["PrintHour"].Text);
+            var page = await PrintHeading(native, $$"""{"rows":[{{row}}],"reportDate":"{{date}}","reportTime":"14:35:47"}""");
+            Assert.Equal(!hidden, page.Contains("8/15/2010"));
+            Assert.Contains("3/4/2002", page);
+            Assert.Contains("3:04:05AM", page);
+            Assert.Contains("14.35.47", page);
         }
     }
 
