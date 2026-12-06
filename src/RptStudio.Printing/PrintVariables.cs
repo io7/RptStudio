@@ -593,7 +593,7 @@ internal sealed class PrintVariables
             if (positions is [var growing] && ApplyGrowingFormat(formula, growing)) continue;
             if (positions.Length == 0 || !independent && !repeated && positions.Length != 1 ||
                 positions.Any(cell => cell.Element(ns + "ToolTip") != null || !independent && formula.Condition?.TextElement == null && formula.Condition?.Property != "SuppressDuplicate" && formula.Condition?.NumberField == null &&
-                    !(formula.Condition?.Property == "Suppress" && formula.Cell?.Rules.Any(r => r.Property is "DecimalPlaces" or "Rounding") == true) &&
+                    !(formula.Condition?.Property == "Suppress" && formula.Cell?.Rules.Any(r => r.Property is "DecimalPlaces" or "Rounding" or "CurrencySymbol" or "CurrencySymbolType") == true) &&
                     cell.Element(ns + "CanGrow")?.Value == "true" && !PrintObjectFlow.Measures(cell)))
                 throw new NotSupportedException($"@{name}: print preview needs one fixed-size field or text object at this placement.");
             foreach (var cell in positions)
@@ -683,7 +683,8 @@ internal sealed class PrintVariables
                 string? current = formula.Check.Identifiers.Contains("currentfieldvalue", StringComparer.OrdinalIgnoreCase) ? formula.Condition?.Field : null;
                 if (formula.Condition?.NumberField is { } numberField)
                 {
-                    if (formula.Condition.Property is "DecimalPlaces" or "Rounding") numberFormats.Add(scripts.Count, numberField);
+                    if (formula.Condition.Property is "DecimalPlaces" or "Rounding" or "CurrencySymbol" or "CurrencySymbolType")
+                        numberFormats.Add(scripts.Count, numberField);
                     if (ordered[0].Condition != null && formula.Cell?.OriginalValue is { Length: > 1 } expression && expression[0] == '=')
                     {
                         // This is the value at this physical placement. A grouped summary can differ from its detail field.
@@ -873,7 +874,7 @@ internal sealed class PrintVariables
         {
             if (box.Name != ns + "Textbox" || formula.Condition is not { } rule ||
                 formula.Check is not { Error: null, RecordLayout: { } layout }) return false;
-            if (rule.Property == "Suppress" && formula.Cell?.Rules.Any(r => r.Property is "DecimalPlaces" or "Rounding") == true) return false;
+            if (rule.Property == "Suppress" && formula.Cell?.Rules.Any(r => r.Property is "DecimalPlaces" or "Rounding" or "CurrencySymbol" or "CurrencySymbolType") == true) return false;
             if (box.Element(ns + "CanGrow")?.Value != "true") return rule.Property == "KeepTogether";
             if (!(rule.Property is "Suppress" or "CanGrow" or "KeepTogether" && layout.Numbers == null ||
                 rule.Property == "FontSize" && layout.Numbers is [>= 1 and <= 255, >= 1 and <= 255])) return false;
@@ -1238,10 +1239,10 @@ internal sealed class PrintVariables
                                 ? results[indices[0]] is { ValueKind: JsonValueKind.Number } raw && raw.TryGetDecimal(out decimal value) ? value : null
                                 : printed.Values.GetValueOrDefault(PlacedNumber) as decimal?;
                             if (script.Property == "DecimalPlaces") format.SetDecimalPlaces(numberField, results[indices[i]], amount);
-                            else format.SetRounding(numberField, results[indices[i]], amount);
+                            else if (script.Property == "Rounding") format.SetRounding(numberField, results[indices[i]], amount);
+                            else if (script.Property == "CurrencySymbol") format.SetCurrencySymbol(numberField, results[indices[i]], amount);
+                            else format.SetCurrencySymbolType(numberField, results[indices[i]], amount);
                         }
-                        else if (script.Property == "CurrencySymbol") format.SetCurrencySymbol(results[indices[i]]);
-                        else if (script.Property == "CurrencySymbolType") format.SetCurrencySymbolType(results[indices[i]]);
                         else if (textElements.TryGetValue(id, out var element)) format.SetElement(element, script.Property, results[indices[i]]);
                         else if (script.Property != null) format.Set(script.Property, results[indices[i]], hyperlinkScripts.GetValueOrDefault(id));
                         else

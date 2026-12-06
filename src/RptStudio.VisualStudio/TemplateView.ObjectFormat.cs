@@ -786,9 +786,13 @@ internal sealed partial class TemplateView
     private static string FormatNumberSummary(string currentStyle, Dictionary<string, TemplateNumberStylePreset> presetById, string[] activeFormulaLabels)
     {
         bool hasFormula = activeFormulaLabels.Length > 0;
-        string formulaDesc = activeFormulaLabels.Length == 1
-            ? activeFormulaLabels[0] + " formula"
-            : string.Join(" and ", activeFormulaLabels) + " formulas";
+        string formulaDesc = activeFormulaLabels.Length switch
+        {
+            0 => "",
+            1 => activeFormulaLabels[0] + " formula",
+            2 => activeFormulaLabels[0] + " and " + activeFormulaLabels[1] + " formulas",
+            _ => string.Join(", ", activeFormulaLabels.Take(activeFormulaLabels.Length - 1)) + ", and " + activeFormulaLabels[activeFormulaLabels.Length - 1] + " formulas"
+        };
         string verb = activeFormulaLabels.Length == 1 ? "is" : "are";
         if (currentStyle == "")
             return hasFormula ? $"Multiple number styles. {formulaDesc} {verb} set." : "Multiple number styles.";
@@ -802,7 +806,6 @@ internal sealed partial class TemplateView
     private static string FormatNumberSample(bool useSystemDefaults, TemplateProperty[] customProperties,
         Dictionary<string, TemplatePropertyEdit> drafts)
     {
-        if (useSystemDefaults) return NumberFormatSample.SystemDefault;
         var byKey = customProperties.ToDictionary(p => p.Key);
         string? Effective(string key, out bool mixed)
         {
@@ -812,6 +815,14 @@ internal sealed partial class TemplateView
             if (val == null && prop.Mixed) mixed = true;
             return val;
         }
+        string? currencySymbolType = Effective("CurrencySymbolType", out bool m8);
+        bool m9 = false;
+        string? currencySymbol = currencySymbolType is "1" or "2" ? Effective("CurrencySymbol", out m9) : "";
+        if (useSystemDefaults)
+        {
+            if (m8 || m9) return "Multiple values";
+            return NumberFormatSample.Format(false, "1", true, true, 2, 9, ",", ".", currencySymbolType ?? "0", currencySymbol ?? "", signOutsideSymbol: true);
+        }
         string? zero = Effective("Zero", out bool m0);
         string? negative = Effective("Negative", out bool m1);
         string? thousands = Effective("Thousands", out bool m2);
@@ -820,11 +831,11 @@ internal sealed partial class TemplateView
         string? rndStr = Effective("Rounding", out bool m5);
         string? thousandsSymbol = Effective("ThousandsSymbol", out bool m6);
         string? decimalSymbol = Effective("DecimalSymbol", out bool m7);
-        if (m0 || m1 || m2 || m3 || m4 || m5 || m6 || m7) return "Multiple values";
+        if (m0 || m1 || m2 || m3 || m4 || m5 || m6 || m7 || m8 || m9) return "Multiple values";
         int decimals = int.TryParse(decStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out int d) ? d : 2;
         int rounding = int.TryParse(rndStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out int r) ? r : 11 - decimals;
         return NumberFormatSample.Format(zero == "true", negative ?? "1", thousands != "false", leadingZero != "false",
-            decimals, rounding, thousandsSymbol ?? ",", decimalSymbol ?? ".");
+            decimals, rounding, thousandsSymbol ?? ",", decimalSymbol ?? ".", currencySymbolType ?? "0", currencySymbol ?? "");
     }
 
     private bool OpenNumberCustomStyle(Window owner, TemplateFormatTarget target, TemplateProperty[] properties,
@@ -843,7 +854,7 @@ internal sealed partial class TemplateView
                 DefaultValuesForNulls = d.DefaultValuesForNulls
             };
         });
-        var window = FormatWindow(owner, "Custom Style", "RptStudioNumberCustomStyle", 520, 480);
+        var window = FormatWindow(owner, "Custom Style", "RptStudioNumberCustomStyle", 520, 500);
         var shell = new DockPanel { Margin = new Thickness(14) };
         var footer = new DockPanel { Margin = new Thickness(0, 12, 0, 0) };
         var buttons = new StackPanel { Orientation = Orientation.Horizontal };
@@ -970,6 +981,8 @@ internal sealed partial class TemplateView
             Text = property.Key == "Suppress" ? "Return True to hide this object." :
             property.Key == "DecimalPlaces" ? "Return a whole number from 0 to 10." :
             property.Key == "Rounding" ? "Return a whole number from -6 to 10." :
+            property.Key == "CurrencySymbolType" ? "Return 0 (No currency symbol), 1 (Fixed), or 2 (Floating), or use crNoCurrencySymbol, crFixedCurrencySymbol, crFloatingCurrencySymbol." :
+            property.Key == "CurrencySymbol" ? "Return the currency symbol text, or DefaultAttribute." :
             "Return " + property.ResultType + (property.Key == "FontSize" ? " in points." : "."),
             Margin = new Thickness(0, 3, 0, 8)
         });

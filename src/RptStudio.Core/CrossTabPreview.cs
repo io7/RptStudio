@@ -206,17 +206,18 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
                 if (style?.FormatString is { Length: > 0 } format && format.IndexOfAny(['0', '#']) >= 0 &&
                     !format.Contains(ObjectFormat.CurrencySymbolStandIn))
                     formats.TryAdd((cell.RowLevel, cell.ColumnLevel), (format, roundPlaces));
-                if (fields != null && formatIndex is int id && fields.TryGetValue(id, out var placement) &&
-                    (placement.NumberDisplay ?? grid.SummaryNumber(cell, index)) is { } number)
+                LayoutObject? placement = fields != null && formatIndex is int id ? fields.GetValueOrDefault(id) : null;
+                if ((placement?.NumberDisplay ?? grid.SummaryNumber(cell, index)) is { } number)
                 {
-                    var decRule = placement.AppliedFormatRules.FirstOrDefault(r => r.Property == "DecimalPlaces");
-                    var rndRule = placement.AppliedFormatRules.FirstOrDefault(r => r.Property == "Rounding");
-                    if (decRule != null || rndRule != null)
+                    var decRule = placement?.AppliedFormatRules.FirstOrDefault(r => r.Property == "DecimalPlaces");
+                    var rndRule = placement?.AppliedFormatRules.FirstOrDefault(r => r.Property == "Rounding");
+                    var currency = number.ResolveCurrency(style);
+                    if (decRule != null || rndRule != null || currency is { HasFormulas: true })
                         numberRules.TryAdd((cell.RowLevel, cell.ColumnLevel), new(
                             decRule == null ? null : new FormulaEngine.Rule("DecimalPlaces", decRule.Expression, "RptStudioMatrixValue"),
                             rndRule == null ? null : new FormulaEngine.Rule("Rounding", rndRule.Expression, "RptStudioMatrixValue"),
-                            number, placement.NumberPattern ?? style?.FormatString, placement.NumberLanguage ?? grid.NumberLanguage,
-                            number.ResolveCurrency(style)));
+                            number, placement?.NumberPattern ?? style?.FormatString, placement?.NumberLanguage ?? grid.NumberLanguage,
+                            currency));
                 }
             }
         }
@@ -299,17 +300,29 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
                 {
                     var rowResult = results[i];
                     string? symbol = null;
-                    if (rowResult.TryGetValue("CurrencySymbol", out var symAnswer) && symAnswer.Error == null && !symAnswer.Default)
-                    {
-                        try { symbol = FormatResult.CurrencySymbol(symAnswer.Value); }
-                        catch (ArgumentException) { /* Keep stored symbol on non-string result. */ }
-                    }
-                    int? symbolType = rowResult.TryGetValue("CurrencySymbolType", out var typeAnswer) && typeAnswer.Error == null && !typeAnswer.Default
-                        ? FormatResult.CurrencySymbolType(typeAnswer.Value) : null;
-                    string? pattern = rule.Currency is { HasFormulas: true } ? rule.Currency.ResolvePattern(symbolType, symbol) : rule.Pattern;
+                    int? symbolType = null;
                     int? digits = null, rounding = null;
                     bool invalid = false;
-                    if (rule.Decimals != null)
+                    if (rowResult.TryGetValue("CurrencySymbol", out var symAnswer))
+                    {
+                        if (symAnswer.Error != null) invalid = true;
+                        else if (!symAnswer.Default)
+                        {
+                            try { symbol = FormatResult.CurrencySymbol(symAnswer.Value); }
+                            catch (ArgumentException) { invalid = true; }
+                        }
+                    }
+                    if (!invalid && rowResult.TryGetValue("CurrencySymbolType", out var typeAnswer))
+                    {
+                        if (typeAnswer.Error != null) invalid = true;
+                        else if (!typeAnswer.Default && typeAnswer.Value.ValueKind != JsonValueKind.Null)
+                        {
+                            if (FormatResult.CurrencySymbolType(typeAnswer.Value) is { } t) symbolType = t;
+                            else invalid = true;
+                        }
+                    }
+                    string? pattern = rule.Currency is { HasFormulas: true } ? rule.Currency.ResolvePattern(symbolType, symbol) : rule.Pattern;
+                    if (!invalid && rule.Decimals != null)
                     {
                         var answer = rowResult["DecimalPlaces"];
                         if (answer.Error != null) invalid = true;

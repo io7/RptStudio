@@ -31,6 +31,7 @@ internal sealed record NumberDisplay(int Decimals, int? SystemDecimals, int Roun
     private string? GroupSeparator { get; init; }
     private string? DecimalSeparator { get; init; }
     private string? StoredCurrencySymbol { get; init; }
+    private string? DefaultPattern { get; init; }
     internal CurrencyDisplay? Currency { get; init; }
     internal int DefaultDecimals => SystemDecimals ?? Decimals;
 
@@ -51,11 +52,15 @@ internal sealed record NumberDisplay(int Decimals, int? SystemDecimals, int Roun
         string? decimalSymbol = size > 0 ? numeric.ReadMutf8String(14 + size, out decSize) : null;
         string? storedSymbol = size > 0 && decSize > 0 ? numeric.ReadMutf8String(14 + size + decSize, out _) : null;
         var currency = ReadCurrency(field, system, reserveRoom, formulas, format, storedSymbol);
+        string? defaultPattern = format?.FormatString == null &&
+            Majorsilence.Crystal.Parser.RptParser.CurrencyFormats(field, system, hasSymbolFormula: false, reserveRoom) is { } fallback
+            ? fallback.Formats[fallback.SymbolType is >= 0 and <= 2 ? fallback.SymbolType : 0] : null;
         return new(numeric.Data[8], system ? type <= 5 || count ? 0 : 2 : null, 11 - numeric.Data[9])
         {
             GroupSeparator = !system && numeric.Data[4] != 0 ? thousands : null,
             DecimalSeparator = !system ? decimalSymbol : null,
             StoredCurrencySymbol = storedSymbol,
+            DefaultPattern = defaultPattern,
             Currency = currency
         };
     }
@@ -102,7 +107,7 @@ internal sealed record NumberDisplay(int Decimals, int? SystemDecimals, int Roun
     }
 
     internal string? ResolvePattern(string? fallbackPattern, int? symbolType, string? symbol) =>
-        Currency is { HasFormulas: true } ? Currency.ResolvePattern(symbolType, symbol) : fallbackPattern;
+        Currency is { HasFormulas: true } ? Currency.ResolvePattern(symbolType, symbol) : fallbackPattern ?? DefaultPattern;
 
     internal static TslvRecord? Select(IEnumerable<TslvRecord> records, byte type)
     {
