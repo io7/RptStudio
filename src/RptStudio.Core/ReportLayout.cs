@@ -421,7 +421,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             Functions = ReportScripts.Functions(part),
             Scripts = scripts, CanCreateScript = ReportScripts.Pool(part) != null,
             ReportFields = part.ReportFields.Choices.Concat(part.DatabaseFields.Pictures).ToArray(),
-            Inputs = new(report, new(part.DatabaseTypes, report.ConvertDatabaseNulls)),
+            Inputs = new(report, new(part.DatabaseTypes, report.ConvertDatabaseNulls),
+                NativeSubreportDirectory.Read(part.Records.FirstOrDefault())?.Modification),
             Bindings = bands.SelectMany(s => s.Objects).Where(o => o.BindingType != null)
                 .Select(o => new LayoutBinding(o.Binding!, o.BindingType!)).Distinct().ToArray() };
     }

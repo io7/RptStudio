@@ -352,7 +352,8 @@ internal static class PrintConditionalFormats
                 if (section.Type is SectionType.Details or SectionType.GroupHeader or SectionType.GroupFooter &&
                     PrintGroupSelection.GroupInputs(source, layout.Formulas, layout.Functions) is { } neighbors)
                     groupInputs.Add(key, neighbors);
-                else if (rule.Property == "SectionSuppress" && !source.Basic && !source.DefaultValuesForNulls) continue;
+                else if (rule.Property == "SectionSuppress" && !source.Basic && !source.DefaultValuesForNulls &&
+                    !PrintScripts.UsesSavedClock(source, layout)) continue;
                 rules.Add(new(key, source));
                 sectionTargets.Add((fileIndex, section, rule, key));
             }

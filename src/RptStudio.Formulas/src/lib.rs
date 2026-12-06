@@ -3,7 +3,9 @@ mod currency;
 mod functions;
 mod ranges;
 mod record_layout;
+mod report_clock;
 
+use report_clock::SavedReportClock;
 use rpt_formula::eval::{Date, EvalContext, NullTreatment, Time, eval_with};
 use rpt_formula::refs::{is_aggregation_function, references_with_syntax};
 use rpt_formula::{
@@ -118,6 +120,9 @@ struct FormulaNulls {
 
 #[derive(Deserialize)]
 struct Request {
+    modification: Option<SavedReportClock>,
+    #[serde(default, rename = "printModifications")]
+    print_modifications: Vec<Option<SavedReportClock>>,
     nulls: Option<FormulaNulls>,
     #[serde(default, rename = "printNulls")]
     print_nulls: Vec<Option<FormulaNulls>>,
@@ -164,6 +169,7 @@ struct Row<'a> {
     functions: &'a HashMap<String, Formula>,
     parameters: &'a HashSet<String>,
     report_date: &'a Value,
+    modification: Option<&'a SavedReportClock>,
     prefer_inputs: bool,
     range_argument: RefCell<Option<Value>>,
     visiting: RefCell<HashSet<String>>,
@@ -358,6 +364,21 @@ impl EvalContext for Row<'_> {
                 }
                 _ => {}
             }
+        }
+        if matches!(name, "modificationdate" | "modificationtime") {
+            let Some(clock) = self.modification else {
+                *self.error.borrow_mut() =
+                    Some("The report has no saved modification timestamp.".into());
+                return None;
+            };
+            if name == "modificationdate" {
+                return Some(Value::Date(clock.date()));
+            }
+            return clock.time().map(Value::Time).or_else(|| {
+                *self.error.borrow_mut() =
+                    Some("The report's saved modification time is out of range.".into());
+                None
+            });
         }
         if name.eq_ignore_ascii_case("currentdate") || name.eq_ignore_ascii_case("today") {
             return Some(self.report_date.clone());
@@ -1049,6 +1070,10 @@ fn preview(input: &[u8]) -> Result<Json, String> {
                 record: event.record.as_ref(),
                 has_group_order: event.record.is_some(),
                 selections: request.print_selections.get(script.scope),
+                modification: request
+                    .print_modifications
+                    .get(script.scope)
+                    .and_then(Option::as_ref),
                 nulls: request
                     .print_nulls
                     .get(script.scope)
@@ -1108,6 +1133,7 @@ fn preview(input: &[u8]) -> Result<Json, String> {
                 .map(|positions| &positions[index]),
             has_group_order: request.group_selection,
             selections: request.selections.as_ref(),
+            modification: request.modification.as_ref(),
             nulls: request.nulls.as_ref(),
             values: row_values(record)?,
             shared: None,

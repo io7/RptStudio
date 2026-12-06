@@ -1,0 +1,131 @@
+using System.Buffers.Binary;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Majorsilence.Crystal.Parser.Chunks;
+using RptStudio.Core;
+using RptStudio.Printing;
+using Xunit;
+
+namespace RptStudio.Tests;
+
+public sealed class ModificationFormulaTests
+{
+    // Native clocks are local to the Contents stream of each report.
+    private static byte[] WithClock(byte[] report, string storage, int day, int seconds) =>
+        NativeReportFixture.ReplaceContents(report, storage, envelope =>
+        {
+            var payload = ContentsCodec.Decode(envelope);
+            var root = TslvReader.ReadAll(payload)[0];
+            Assert.Equal(100, root.Tag);
+            var header = root.Data.AsSpan();
+            int frame = header.IndexOf(new byte[] { 0xf8, 0, 7, 0 });
+            Assert.InRange(frame, 0, header.Length - 16);
+            BinaryPrimitives.WriteInt32BigEndian(header[(frame + 8)..], day);
+            BinaryPrimitives.WriteInt32BigEndian(header[(frame + 12)..], seconds);
+            NativeControlWriter.Frame(root.Tag, root.Data).CopyTo(payload, root.StreamOffset);
+            return ContentsCodec.Encode(payload, envelope);
+        });
+
+    private static byte[] Fixture(string name) => File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, name + ".rpt"));
+
+    private static ScriptChange Placed(ReportDocument doc, string scope, string field, string syntax, string source)
+    {
+        var layout = scope.Length == 0 ? doc.Layout : doc.Layout.Subreports.Single(s => s.Id == scope).Layout;
+        return new(scope, field, syntax, "String", source) { Ordinal = layout.Scripts.Single(s => s.Name == field).Ordinal };
+    }
+
+    [Theory]
+    [InlineData("Crystal")]
+    [InlineData("Basic")]
+    public async Task SavedDateAndTimeKeepTheirTypesThroughANamedReferenceAndReopen(string syntax)
+    {
+        string assign = syntax == "Basic" ? "Formula = " : "";
+        int day = new DateOnly(2002, 3, 4).DayNumber + 1_721_425;
+        var bytes = WithClock(Fixture("BasicSyntax"), "", day, 11_045);
+        bytes = ReportDocument.Open(bytes).SetScript(new("", "StoredDate", syntax, "Auto", assign + "ModificationDate"));
+        bytes = ReportDocument.Open(bytes).SetScript(new("", "StoredTime", syntax, "Auto", assign + "ModificationTime()"));
+        var doc = ReportDocument.Open(bytes);
+        Assert.Equal("Date", doc.Layout.Scripts.Single(s => s.Name == "StoredDate").ResultType);
+        Assert.Equal("Time", doc.Layout.Scripts.Single(s => s.Name == "StoredTime").ResultType);
+
+        foreach (string invalid in new[] { "ModificationDate(1)", "ModificationTime(1)", "Day({@StoredTime})", "Hour({@StoredDate})" })
+        {
+            var change = Placed(doc, "", "BasicHello", syntax, assign + "ToText(" + invalid + ")");
+            Assert.Throws<ArgumentException>(() => doc.CheckScript(change));
+        }
+
+        var placed = Placed(doc, "", "BasicHello", syntax, assign + """ToText({@StoredDate} + {@StoredTime}, "yyyy-MM-dd HH:mm:ss")""");
+        bytes = doc.SetScript(placed);
+        doc = ReportDocument.Open(bytes);
+        Assert.Equal(placed.Text, doc.Layout.Scripts.Single(s => s.Name == placed.Name).Text);
+        const string row = """{"customer.name":"Marker","customer.tier":"A","customer.credit_limit":12,"reportDate":"2050-09-08"}""";
+        const string expected = "2002-03-04 03:04:05";
+        Assert.Contains(doc.PreviewRow("", row).Sections.SelectMany(s => s.Objects), o => o.Text == expected);
+        using var data = JsonDocument.Parse("""{"reportDate":"2050-09-08","rows":[""" + row + "]}");
+        var printed = await PrintedReport.RenderAsync(bytes, data.RootElement);
+        Assert.Empty(printed.Warnings);
+        Assert.Contains(expected, PrintedReport.ReadPage(printed.Pdf, 1).Text);
+    }
+
+    [Theory]
+    [InlineData(0, 90_000, -4713, 1, 1, 25, 0, 0)]
+    [InlineData(1_721_423, 0, 1, 1, 1, 0, 0, 0)]
+    [InlineData(2_299_159, 1, 1582, 10, 4, 0, 0, 1)]
+    [InlineData(2_299_160, 86_399, 1582, 10, 15, 23, 59, 59)]
+    public void RawClockUsesCrystalsCalendarAndRetainsStoredHours(int day, int seconds, int year, int month, int date, int hour, int minute, int second)
+    {
+        var doc = ReportDocument.Open(WithClock(Fixture("BasicSyntax"), "", day, seconds));
+        string expression = FormattableString.Invariant($"If Year(ModificationDate) = {year} And Month(ModificationDate) = {month} And Day(ModificationDate) = {date} And Hour(ModificationTime) = {hour} And Minute(ModificationTime) = {minute} And Second(ModificationTime) = {second} Then \"ClockMatches\" Else \"OtherClock\"");
+        doc = ReportDocument.Open(doc.SetScript(Placed(doc, "", "BasicHello", "Crystal", expression)));
+        Assert.Contains(doc.PreviewRow("", """{"customer.name":"Marker"}""").Sections.SelectMany(s => s.Objects), o => o.Text == "ClockMatches");
+    }
+
+    [Theory]
+    [InlineData("Crystal")]
+    [InlineData("Basic")]
+    public async Task SectionConditionUsesTheSavedClockWhenItFiltersIndividualRows(string syntax)
+    {
+        int day = new DateOnly(2002, 3, 4).DayNumber + 1_721_425;
+        var bytes = WithClock(Fixture("ReportCustomer"), "", day, 11_045);
+        var doc = ReportDocument.Open(bytes);
+        bytes = doc.SetScript(new("", "StoredDay", "Crystal", "Date", "ModificationDate()"));
+        doc = ReportDocument.Open(bytes);
+        var target = new FormatTarget("", Section: 2);
+        string source = (syntax == "Basic" ? "Formula = " : "") +
+            """Year({@StoredDay}) = 2002 And Hour(ModificationTime) = 3 And {CReport_Models_Customer.CustomerName} = "Alder Cycles" """;
+        bytes = doc.SetObjectFormat(new(target, [new("SectionSuppress", Formula: source, Syntax: syntax)]));
+        var data = JsonSerializer.SerializeToElement(new { reportDate = "2050-09-08", rows = new[] {
+            new { CustomerID = 1, CustomerName = "Alder Cycles" }, new { CustomerID = 2, CustomerName = "Pine Leaf" } } });
+        async Task<string> Print(byte[] report)
+        {
+            var pdf = await PrintedReport.RenderAsync(report, data);
+            Assert.Empty(pdf.Warnings);
+            return PrintedReport.ReadPage(pdf.Pdf, 1).Text;
+        }
+        string first = await Print(bytes);
+        Assert.DoesNotContain("Alder Cycles", first);
+        Assert.Contains("Pine Leaf", first);
+        Assert.Contains("Alder Cycles", await Print(WithClock(bytes, "", day, 0)));
+    }
+
+    [Fact]
+    public async Task LinkedChildAndMainPrintUsingTheirOwnSavedClocks()
+    {
+        var bytes = WithClock(Fixture("SharedInvoices"), "", new DateOnly(2002, 3, 4).DayNumber + 1_721_425, 11_045);
+        bytes = WithClock(bytes, "Subdocument 1", new DateOnly(2013, 4, 5).DayNumber + 1_721_425, 22_089);
+        var doc = ReportDocument.Open(bytes);
+        bytes = doc.SetScript(Placed(doc, "", "SharedRead", "Crystal",
+            """WhilePrintingRecords; If Year(ModificationDate) = 2002 And Hour(ModificationTime) = 3 Then "MainClock" Else "WrongMain" """));
+        doc = ReportDocument.Open(bytes);
+        bytes = doc.SetScript(Placed(doc, "/1", "SharedAccumulate", "Basic",
+            "WhilePrintingRecords\nIf Year(ModificationDate) = 2013 And Second(ModificationTime) = 9 Then\nFormula = \"ChildClock\"\nElse\nFormula = \"WrongChild\"\nEnd If"));
+        var data = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "SharedInvoices.json")))!.AsObject();
+        data["reportDate"] = "2050-09-08";
+        var printed = await PrintedReport.RenderAsync(bytes, JsonSerializer.SerializeToElement(data));
+        Assert.Empty(printed.Warnings);
+        string text = PrintedReport.ReadPage(printed.Pdf, 1).Text;
+        Assert.Contains("MainClock", text);
+        Assert.Contains("ChildClock", text);
+        Assert.DoesNotContain("Wrong", text);
+    }
+}

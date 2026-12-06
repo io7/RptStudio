@@ -10,8 +10,9 @@ namespace RptStudio.Core;
 internal sealed class NativeSubreportDirectory(TslvRecord root, int bodyAt, int bodyLength, int[] slots)
 {
     internal IReadOnlyList<int> Slots => slots;
+    internal SavedReportClock Modification => new(root.ReadInt32BE(bodyAt), root.ReadInt32BE(bodyAt + 4));
 
-    internal static NativeSubreportDirectory? Read(TslvRecord root)
+    internal static NativeSubreportDirectory? Read(TslvRecord? root)
     {
         if (root is not { Tag: 100, Schema: 0x700 } || root.ReadMutf8String(7, out int nameSize) == null) return null;
         int options = 7 + nameSize;
