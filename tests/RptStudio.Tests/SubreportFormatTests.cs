@@ -73,6 +73,17 @@ public sealed class SubreportFormatTests
     }
 
     [Fact]
+    public async Task AConstantOnDemandCaptionPrintsInTheReportHeaderWithAnEmptyDataset()
+    {
+        var doc = ReportDocument.Open(Imported());
+        var file = doc.SetObjectFormat(new(Target(doc, "OrderView"), [new("OnDemand", "true"),
+            new("OnDemandCaption", Formula: "Formula = \"Dispatch \" & ToText(3, 0)", Syntax: "Basic")]));
+        var printed = await PrintedReport.RenderAsync(file, JsonSerializer.SerializeToElement(new { rows = Array.Empty<object>() }));
+        Assert.Empty(printed.Warnings);
+        Assert.Contains("Dispatch 3", PrintedReport.ReadPage(printed.Pdf, 1).Text);
+    }
+
+    [Fact]
     public async Task TheFormatEditorSetsTheFontOfAnOnDemandSubreportCaption()
     {
         var parent = ReportDocument.Open(ReportDocument.CreateBlank());

@@ -115,13 +115,10 @@ internal static class ReportScripts
             return new(original, name, stored.Text, basic, Storage(storedType), stored.Dependencies, [], -1, null, [])
                 { ChangesOnlyNullTreatment = true };
         }
-        var types = new Dictionary<string, int>(part.DatabaseTypes, StringComparer.OrdinalIgnoreCase);
-        foreach (var field in part.Formulas.OfType<NativeFormula>().Where(f => f.Purpose == 0))
-            types["@" + field.Name.ToLowerInvariant()] = ResultKind(field.ResultCode);
         var functions = Functions(part);
         var formula = new ReportFormula(source, basic) { FunctionName = function ? name : null };
         if (function) functions[name] = formula;
-        var check = FormulaEngine.CheckFormulas([formula], types, functions)[0];
+        var check = FormulaEngine.CheckFormulas([formula], part.ScriptTypes, functions)[0];
         if (check.Error is { } error && !(selection && string.IsNullOrWhiteSpace(source))) throw new ArgumentException(error);
         int result = change.ResultType == "Auto" ? check.ResultKind : Array.IndexOf(Types, change.ResultType);
         if (selection) result = 3;

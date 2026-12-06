@@ -49,9 +49,10 @@ internal static class PrintRecordFormulas
             foreach (var helper in helpers) formulas.Add(helper.Name, new(helper.FormulaText));
             layout = layout with { Formulas = formulas };
         }
-        if (tables.Count == 0)
+        // A report header can still print its formulas when the supplied tables have no records.
+        if (!tables.Any(table => table.Rows.Count > 0))
         {
-            PrintScripts.FoldConstants(report, layout, scripts, reportDate, parameters);
+            PrintScripts.FoldConstants(report, layout, scripts, reportDate, parameters, errors: errors);
             return;
         }
         // A heading can show the report's selection even when filtering removes every record.
@@ -146,7 +147,7 @@ internal static class PrintRecordFormulas
                     if (!errorColumns.TryGetValue(field, out var column))
                     {
                         errorColumns.Add(field, column = AddColumn("String", DBNull.Value));
-                        foreach (var site in placed[field]) errors.Add(site, column);
+                        foreach (var site in placed[field]) errors.Add(site, $"Fields!{column}.Value");
                     }
                     table.Rows[index][column] = message;
                     return;

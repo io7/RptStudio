@@ -5,7 +5,7 @@
 
 use crate::ast::{Node, Resize, VarKind};
 use crate::eval::{Date, EvalContext, EvalError, NullTreatment, Time, Value};
-use crate::token::{op, RefKind};
+use crate::token::{RefKind, op};
 
 /// Resolve a `{...}` reference for either evaluator. `Ok(None)` means that the formula ends here
 /// without a value because of a null report reference under [`NullTreatment::Exception`].
@@ -27,9 +27,13 @@ pub(super) fn load_reference(
         return Ok(Some(v));
     }
     Ok(match nulls {
-        // A null test of a named formula sees the result of that formula's own null mode.
-        NullTreatment::DefaultValue if probe && kind == RefKind::Formula => Some(v),
-        NullTreatment::DefaultValue => Some(ctx.null_default(kind, name).unwrap_or(v)),
+        // Per-formula defaults preserve the original field for an explicit null test.
+        // Report-wide conversion happens before the formula reads database fields.
+        NullTreatment::DefaultValue if probe => Some(v),
+        NullTreatment::ConvertDatabase if probe && kind == RefKind::Formula => Some(v),
+        NullTreatment::DefaultValue | NullTreatment::ConvertDatabase => {
+            Some(ctx.null_default(kind, name).unwrap_or(v))
+        }
         NullTreatment::Exception if !probe && ctx.null_ends_formula(kind, name) => None,
         NullTreatment::Exception => Some(v),
     })
@@ -135,7 +139,14 @@ pub(super) fn apply_binary(code: u8, l: Value, r: Value) -> Result<Value, EvalEr
                 Ok(a % b)
             }
         }),
-        op::CARET => numeric(l, r, "`^`", |a, b| Ok(a.powf(b))),
+        op::CARET => numeric(l, r, "`^`", |a, b| {
+            let value = a.powf(b);
+            if value.abs() > f64::MAX / 100.0 {
+                Err(EvalError::Formula("Numeric overflow.".into()))
+            } else {
+                Ok(value)
+            }
+        }),
         // Binary `%`: x percent of y — `x % y` = 100 * x / y.
         op::PERCENT => numeric(l, r, "`%`", |a, b| {
             if b == 0.0 {
@@ -461,7 +472,7 @@ fn numeric(
             return Err(type_mismatch(
                 what,
                 if l.as_number().is_none() { &l } else { &r },
-            ))
+            ));
         }
     };
     let n = f(a, b)?;

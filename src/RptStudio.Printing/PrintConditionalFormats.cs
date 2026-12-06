@@ -50,7 +50,7 @@ internal static class PrintConditionalFormats
             internal bool KeepTogether { get; init; }
             internal bool? NeighborKeep { get; set; }
             internal string? Hyperlink { get; set; }
-            internal string? RecordErrorColumn { get; set; }
+            internal string? RecordErrorExpression { get; set; }
             internal bool RecordErrorSuppressed { get; set; }
             internal List<PrintCondition> Conditions { get; } = [];
         }
@@ -58,11 +58,14 @@ internal static class PrintConditionalFormats
         private string? recordErrorPrefix;
         internal bool HasRecordErrors => recordErrorPrefix != null;
 
-        internal void MarkRecordError(FieldObject obj, string column)
+        internal void MarkRecordError(FieldObject obj, string column) =>
+            MarkRecordErrorExpression(obj, $"Fields!{column}.Value");
+
+        internal void MarkRecordErrorExpression(FieldObject obj, string expression)
         {
             recordErrorPrefix ??= "RptStudioFormulaError" + Guid.NewGuid().ToString("N");
             var target = Target(obj);
-            target.RecordErrorColumn = column;
+            target.RecordErrorExpression = expression;
             target.RecordErrorSuppressed = obj.SuppressOverride == true;
             if (target.RecordErrorSuppressed) obj.SuppressOverride = null;
         }
@@ -268,9 +271,8 @@ internal static class PrintConditionalFormats
                         hidden.Element(ns + "Action")?.Remove();
                         style.Remove();
                     }
-                    if (target.RecordErrorColumn is string error && style.Parent is { Name.LocalName: "Textbox" } site)
+                    if (target.RecordErrorExpression is string input && style.Parent is { Name.LocalName: "Textbox" } site)
                     {
-                        string input = $"Fields!{error}.Value";
                         var bookmark = site.Element(ns + "Bookmark");
                         string original = bookmark == null ? "Nothing" : ValueExpression(bookmark);
                         site.SetElementValue(ns + "Bookmark", $"=IIf(IsNothing({input}), {original}, \"{recordErrorPrefix}\" & {input})");

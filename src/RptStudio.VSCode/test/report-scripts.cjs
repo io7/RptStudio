@@ -329,10 +329,11 @@ async function testConditionalNulls({openFile, closeFile, saveFile, history}, wo
   }
   await openCondition('Add');
   assert.equal(await nulls().inputValue(),'exception');
-  await formula().getByRole('textbox').fill('IsNull({customer.credit_limit})');
+  const condition = '{customer.credit_limit} = 0';
+  await formula().getByRole('textbox').fill(condition);
   await finish('OK','OK');
   await saveFile(file);
-  await expectPrint(false);
+  await expectPrint(true);
   await openCondition('Edit');
   await nulls().selectOption('default');
   await finish('OK','Cancel');
@@ -350,9 +351,9 @@ async function testConditionalNulls({openFile, closeFile, saveFile, history}, wo
   view = await openFile(file);
   await openCondition('Edit');
   assert.equal(await nulls().inputValue(),'default');
-  assert.equal(await formula().getByRole('textbox').inputValue(),'IsNull({customer.credit_limit})');
+  assert.equal(await formula().getByRole('textbox').inputValue(),condition);
   await finish('Cancel','Cancel');
-  await expectPrint(true);
+  await expectPrint(false);
   await closeFile(file);
   console.log('Installed Format Editor saved a mode-only change, honored Cancel and Undo/Redo, and changed which row printed after reopening.');
 }
