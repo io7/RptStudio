@@ -197,7 +197,12 @@ internal static class FormulaEngine
                 foreach (var rule in obj.AppliedFormatRules)
                     rules.Add(new($"f{i}/{j}/{rule.Property}", rule.Expression, obj.Binding));
                 if (obj.Kind == "Field" && obj.GridId == null && obj.Binding is { Length: > 0 } field)
-                    rules.Add(new($"v{i}/{j}", new("{" + field + "}"), field));
+                {
+                    string expression = "{" + field + "}";
+                    if (obj.SavedClock.HasValue && obj.TemporalFormat is { } pattern)
+                        expression = "ToText(" + expression + ", \"" + pattern.Replace("\"", "\"\"") + "\")";
+                    rules.Add(new($"v{i}/{j}", new(expression), field));
+                }
                 else if (obj.OnDemandCaption is { } caption)
                     rules.Add(new($"v{i}/{j}", caption));
             }
