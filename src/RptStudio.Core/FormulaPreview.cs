@@ -29,7 +29,7 @@ internal static class FormulaEngine
     });
 
     internal sealed record Rule(string Id, ReportFormula Formula, string? Current = null);
-    internal sealed record Answer(JsonElement Value, string? Error, bool Default = false, bool NativeError = false);
+    internal sealed record Answer(JsonElement Value, string? Error, bool Default = false, bool NativeError = false, string? Iso = null);
 
     internal static bool TryDecodeColor(Answer answer, out string? color, out string? error)
     {
@@ -79,7 +79,7 @@ internal static class FormulaEngine
         var nulls = inputs?.Nulls;
         if (nulls?.ConvertDatabase != true && !rules.Any(r => r.Formula.DefaultValuesForNulls) && !definitions.Values.Any(f => f.DefaultValuesForNulls))
             nulls = null;
-        byte[] request = JsonSerializer.SerializeToUtf8Bytes(new { rows, definitions, rules, reportDate, preferInputs, groupSelection, recordPositions, selections, nulls,
+        byte[] request = JsonSerializer.SerializeToUtf8Bytes(new { rows, definitions, rules, reportDate, preferInputs, groupSelection, recordPositions, selections, nulls, modification = inputs?.Modification,
             parameters = parameters ?? [], functions = functions ?? new Dictionary<string, ReportFormula>() }, JsonSerializerOptions.Web);
         if (request.Length > 4 * 1024 * 1024) throw new ArgumentException("The preview formulas and row exceed 4 MiB.");
         return Call(request, response => response.GetProperty("results").Deserialize<Dictionary<string, Answer>[]>(JsonSerializerOptions.Web)!);
@@ -103,7 +103,7 @@ internal static class FormulaEngine
         var defaultScopes = printScripts.Where(s => s.Formula.DefaultValuesForNulls).Select(s => s.Scope).ToHashSet();
         var printNulls = scopes.Select((s, i) => s.Inputs?.Nulls is { } n && (n.ConvertDatabase || defaultScopes.Contains(i)) ? n : null);
         byte[] request = JsonSerializer.SerializeToUtf8Bytes(new { rows = Array.Empty<object>(), definitions = new Dictionary<string, ReportFormula>(),
-            rules = Array.Empty<Rule>(), reportDate, preferInputs = true, printScripts, printNulls, printFunctions = scopes.Select(s => s.Functions), printSelections = scopes.Select(s => s.Selections), events }, JsonSerializerOptions.Web);
+            rules = Array.Empty<Rule>(), reportDate, preferInputs = true, printScripts, printNulls, printModifications = scopes.Select(s => s.Inputs?.Modification), printFunctions = scopes.Select(s => s.Functions), printSelections = scopes.Select(s => s.Selections), events }, JsonSerializerOptions.Web);
         if (request.Length > 4 * 1024 * 1024) throw new ArgumentException("The print formulas and their inputs exceed 4 MiB. Choose fewer preview rows.");
         var values = Call(request, response => response.GetProperty("results").Deserialize<JsonElement[]>()!);
         if (values.Length != events.Count) throw new InvalidDataException("The formula engine returned an incomplete set of print values.");

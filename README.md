@@ -144,6 +144,8 @@ When you place the same print-time formula twice in Details, both fields show it
 
 A main-report `WhileReadingRecords` formula runs on each input row before local record selection, grouping and sorting. It can supply the selection formula or a Format Editor condition. For example, if the second of four input rows is filtered out, the other rows keep their original counts of 1, 3 and 4 when the report sorts them. A print-time formula can read the final counter of 4.
 
+Use `ModificationDate` and `ModificationTime` in a Crystal or Basic formula to read the saved date and time of the report that owns the formula. An embedded subreport reads its own saved clock. The preview date and the filesystem timestamp are independent of these values.
+
 In a print-time formula, `RecordNumber`, `OnFirstRecord` and `OnLastRecord` follow the selected and sorted rows. Record numbers start at 1 for each linked subreport. A data-free formula that displays `RecordNumber` shows 1 even when selection leaves the report empty. You can use these functions in a Format Editor condition or in a subreport preview-tab caption.
 
 Use `Previous({customer.name})` and `Next({customer.name})` in Crystal or `PreviousValue({customer.name})` and `NextValue({customer.name})` in Basic. Both dialects accept `PreviousIsNull` and `NextIsNull`. The null tests cover a missing neighbor at the edge of the report as well as an empty field on an existing row. For example, `NextIsNull({product.image})` on **Suppress** checks the next product’s picture.

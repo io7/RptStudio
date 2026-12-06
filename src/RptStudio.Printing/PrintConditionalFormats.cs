@@ -50,6 +50,7 @@ internal static class PrintConditionalFormats
             internal bool KeepTogether { get; init; }
             internal bool? NeighborKeep { get; set; }
             internal string? Hyperlink { get; set; }
+            internal string? LiteralText { get; set; }
             internal string? RecordErrorExpression { get; set; }
             internal bool RecordErrorSuppressed { get; set; }
             internal List<PrintCondition> Conditions { get; } = [];
@@ -206,6 +207,8 @@ internal static class PrintConditionalFormats
                 foreach (var (token, target) in StyleTokens)
                 {
                     if (!color.Value.Contains(token, StringComparison.Ordinal)) continue;
+                    if (target.LiteralText is string text && style.Ancestors(ns + "Textbox").FirstOrDefault()?.Element(ns + "Value") is { } literal)
+                        literal.Value = "=\"" + text.Replace("\"", "\"\"") + "\"";
                     if ((target.Conditions.Count > 0 || target.FormulaField != null) && style.Ancestors(ns + "Textbox").FirstOrDefault() is { } box &&
                         (string?)box.Attribute("Name") is { } name && !name.EndsWith("_NoRows", StringComparison.Ordinal))
                     {
@@ -381,10 +384,13 @@ internal static class PrintConditionalFormats
         {
             int fileIndex = layoutSection.FileIndex;
             if (fileIndex < 0 || fileIndex >= report.Sections.Count) continue;
+            var sectionRules = layoutSection.StoredFormatRules?.Where(r => r.Property is
+                "SectionBackColor" or "SectionSuppress" or "NewPageBefore" or "NewPageAfter").ToArray() ?? [];
+            var constants = FoldSectionClocks(report, fileIndex, sectionRules, layout, reportDate);
             var section = report.Sections[fileIndex];
-            foreach (var rule in layoutSection.StoredFormatRules ?? [])
+            foreach (var rule in sectionRules)
             {
-                if (rule.Property is not ("SectionBackColor" or "SectionSuppress" or "NewPageBefore" or "NewPageAfter")) continue;
+                if (constants?.Contains(rule.Property) == true) continue;
                 string key = "sec_" + rules.Count.ToString(CultureInfo.InvariantCulture);
                 var source = rule.Expression;
                 if (section.Type is SectionType.Details or SectionType.GroupHeader or SectionType.GroupFooter &&
@@ -394,7 +400,8 @@ internal static class PrintConditionalFormats
                 ruleSites.Add(key, (section, layoutSection.Name, rule));
                 // The converter already prints ordinary Crystal suppression. Evaluate it for
                 // native diagnostics without replacing a summary or page-dependent expression.
-                if (rule.Property == "SectionSuppress" && !source.Basic && !source.DefaultValuesForNulls && !groupInputs.ContainsKey(key))
+                if (rule.Property == "SectionSuppress" && !source.Basic && !source.DefaultValuesForNulls &&
+                    !groupInputs.ContainsKey(key) && !PrintScripts.UsesSavedClock(source, layout))
                     rendererSuppression.Add(key);
                 sectionTargets.Add((fileIndex, section, rule, key));
             }
@@ -798,8 +805,47 @@ internal static class PrintConditionalFormats
         }
     }
 
+    // A header or footer can print when every record has been filtered out. Store its record-independent
+    // clock result on the section itself, since a calculated row column has no value in that case.
+    private static HashSet<string>? FoldSectionClocks(ReportDefinition report, int index, FormatRule[] rules, ReportLayout layout, DateOnly date)
+    {
+        var clocks = rules.Where(r => PrintScripts.UsesSavedClock(r.Expression, layout, independentOnly: true))
+            .Select(r => new FormulaEngine.Rule(r.Property, r.Expression)).ToList();
+        if (clocks.Count == 0) return null;
+        var row = JsonSerializer.SerializeToElement(new Dictionary<string, object?>());
+        var answers = FormulaEngine.EvaluateRows([row], layout.Formulas, clocks, date, false,
+            functions: layout.Functions, selections: layout.Selections, inputs: layout.Inputs)[0];
+        var section = report.Sections[index];
+        bool? suppress = null, before = null, after = null;
+        string? color = null;
+        var resolved = new HashSet<string>();
+        foreach (var (property, answer) in answers)
+        {
+            if (answer.Error != null || answer.Default) continue;
+            if (property == "SectionBackColor")
+            {
+                if (!FormulaEngine.TryDecodeColor(answer, out var rgb, out _) || rgb == null) continue;
+                color = rgb == "transparent" ? "Transparent" : rgb;
+            }
+            else
+            {
+                if (answer.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) continue;
+                bool value = answer.Value.GetBoolean();
+                if (property == "SectionSuppress") suppress = value;
+                else if (property == "NewPageBefore") before = value;
+                else after = value;
+            }
+            resolved.Add(property);
+        }
+        if (resolved.Count > 0)
+            ReplaceSection(report, index, suppress ?? section.Suppress, suppress.HasValue ? null : section.SuppressFormula,
+                color == null ? section.BackColorFormula : null, backColor: color, newPageBefore: before, newPageAfter: after);
+        return resolved;
+    }
+
     internal static void ReplaceSection(ReportDefinition report, int idx, bool suppress, string? suppressFormula, string? backFormula,
-        string? newPageBeforeFormula = null, string? newPageAfterFormula = null)
+        string? newPageBeforeFormula = null, string? newPageAfterFormula = null, string? backColor = null,
+        bool? newPageBefore = null, bool? newPageAfter = null)
     {
         var oldSection = report.Sections[idx];
         var replacement = new Section
@@ -810,10 +856,10 @@ internal static class PrintConditionalFormats
             Suppress = suppress,
             SuppressFormula = suppressFormula,
             SuppressBlank = oldSection.SuppressBlank,
-            NewPageBefore = oldSection.NewPageBefore,
-            NewPageBeforeFormula = newPageBeforeFormula ?? oldSection.NewPageBeforeFormula,
-            NewPageAfter = oldSection.NewPageAfter,
-            NewPageAfterFormula = newPageAfterFormula ?? oldSection.NewPageAfterFormula,
+            NewPageBefore = newPageBefore ?? oldSection.NewPageBefore,
+            NewPageBeforeFormula = newPageBefore.HasValue ? null : newPageBeforeFormula ?? oldSection.NewPageBeforeFormula,
+            NewPageAfter = newPageAfter ?? oldSection.NewPageAfter,
+            NewPageAfterFormula = newPageAfter.HasValue ? null : newPageAfterFormula ?? oldSection.NewPageAfterFormula,
             NewPageAfterRecords = oldSection.NewPageAfterRecords,
             NewPageAfterRecordsFormula = oldSection.NewPageAfterRecordsFormula,
             ResetPageNumber = oldSection.ResetPageNumber,
@@ -821,7 +867,7 @@ internal static class PrintConditionalFormats
             Underlay = oldSection.Underlay,
             KeepTogether = oldSection.KeepTogether,
             RepeatGroupHeader = oldSection.RepeatGroupHeader,
-            BackColor = oldSection.BackColor,
+            BackColor = backColor ?? oldSection.BackColor,
             BackColorFormula = backFormula
         };
         foreach (var obj in oldSection.Objects) replacement.Objects.Add(obj);
