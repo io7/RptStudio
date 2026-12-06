@@ -413,7 +413,7 @@ internal sealed class PrintCrossTabFormats : IDisposable
         if (results.TryGetValue("CurrencySymbolType", out var typeAnswer))
         {
             if (typeAnswer.Error != null) invalidNumber = true;
-            else if (!typeAnswer.Default)
+            else if (!typeAnswer.Default && typeAnswer.Value.ValueKind != JsonValueKind.Null)
             {
                 if (FormatResult.CurrencySymbolType(typeAnswer.Value) is { } t) currencySymbolType = t;
                 else invalidNumber = true;

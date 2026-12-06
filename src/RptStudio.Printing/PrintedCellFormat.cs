@@ -58,7 +58,8 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
         numberField = field;
         numberAmount = amount;
         hasCurrencySymbol = true;
-        if (FormatResult.IsDefault(value)) { currencySymbol = null; return; }
+        // Under Exceptions for Nulls a null column falls back to the stored symbol in SAP SP40.
+        if (FormatResult.IsDefault(value) || value.ValueKind == JsonValueKind.Null) { currencySymbol = null; return; }
         if (value.ValueKind != JsonValueKind.String)
             throw new InvalidOperationException($"{field.Name}: the Currency symbol formula must return a string (Currency_Symbol).");
         currencySymbol = value.GetString();
@@ -69,7 +70,8 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
         numberField = field;
         numberAmount = amount;
         hasCurrencySymbolType = true;
-        if (FormatResult.IsDefault(value)) { currencySymbolType = null; return; }
+        if (FormatResult.IsDefault(value) || value.ValueKind == JsonValueKind.Null) { currencySymbolType = null; return; }
+        // SAP SP40 PDF export rejects values outside 0..2 (including fractions and 99) with RDFDBadEnumFormulaResult.
         if (FormatResult.CurrencySymbolType(value) is not { } type)
             throw new InvalidOperationException($"{field.Name}: the Currency symbol type formula must return 0, 1, or 2 (Currency_Symbol_Type).");
         currencySymbolType = type;

@@ -643,7 +643,6 @@ internal sealed partial class TemplateView
                     StageValue("LeadingZero", "true");
                     StageValue("ThousandsSymbol", ",");
                     StageValue("DecimalSymbol", ".");
-                    StageValue("CurrencySymbolType", "0");
                 }
             }
             currentStyle = chosen;
@@ -770,11 +769,9 @@ internal sealed partial class TemplateView
         string? rounding = Read("Rounding", out bool m5);
         string? thousandsSymbol = Read("ThousandsSymbol", out bool m6);
         string? decimalSymbol = Read("DecimalSymbol", out bool m7);
-        string? currencySymbolType = Read("CurrencySymbolType", out bool m8);
-        if (m0 || m1 || m2 || m3 || m4 || m5 || m6 || m7 || m8) return "";
+        if (m0 || m1 || m2 || m3 || m4 || m5 || m6 || m7) return "";
         if (zero is not (null or "false") || leadingZero is not (null or "true") ||
-            thousandsSymbol is not (null or ",") || decimalSymbol is not (null or ".") ||
-            currencySymbolType is not (null or "0"))
+            thousandsSymbol is not (null or ",") || decimalSymbol is not (null or "."))
             return NumberCustomStyleId;
         foreach (var preset in presets)
         {
@@ -809,7 +806,6 @@ internal sealed partial class TemplateView
     private static string FormatNumberSample(bool useSystemDefaults, TemplateProperty[] customProperties,
         Dictionary<string, TemplatePropertyEdit> drafts)
     {
-        if (useSystemDefaults) return NumberFormatSample.SystemDefault;
         var byKey = customProperties.ToDictionary(p => p.Key);
         string? Effective(string key, out bool mixed)
         {
@@ -819,6 +815,14 @@ internal sealed partial class TemplateView
             if (val == null && prop.Mixed) mixed = true;
             return val;
         }
+        string? currencySymbolType = Effective("CurrencySymbolType", out bool m8);
+        bool m9 = false;
+        string? currencySymbol = currencySymbolType is "1" or "2" ? Effective("CurrencySymbol", out m9) : "";
+        if (useSystemDefaults)
+        {
+            if (m8 || m9) return "Multiple values";
+            return NumberFormatSample.Format(false, "1", true, true, 2, 9, ",", ".", currencySymbolType ?? "0", currencySymbol ?? "", signOutsideSymbol: true);
+        }
         string? zero = Effective("Zero", out bool m0);
         string? negative = Effective("Negative", out bool m1);
         string? thousands = Effective("Thousands", out bool m2);
@@ -827,9 +831,6 @@ internal sealed partial class TemplateView
         string? rndStr = Effective("Rounding", out bool m5);
         string? thousandsSymbol = Effective("ThousandsSymbol", out bool m6);
         string? decimalSymbol = Effective("DecimalSymbol", out bool m7);
-        string? currencySymbolType = Effective("CurrencySymbolType", out bool m8);
-        bool m9 = false;
-        string? currencySymbol = currencySymbolType is "1" or "2" ? Effective("CurrencySymbol", out m9) : "";
         if (m0 || m1 || m2 || m3 || m4 || m5 || m6 || m7 || m8 || m9) return "Multiple values";
         int decimals = int.TryParse(decStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out int d) ? d : 2;
         int rounding = int.TryParse(rndStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out int r) ? r : 11 - decimals;

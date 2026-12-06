@@ -593,7 +593,7 @@ internal sealed class PrintVariables
             if (positions is [var growing] && ApplyGrowingFormat(formula, growing)) continue;
             if (positions.Length == 0 || !independent && !repeated && positions.Length != 1 ||
                 positions.Any(cell => cell.Element(ns + "ToolTip") != null || !independent && formula.Condition?.TextElement == null && formula.Condition?.Property != "SuppressDuplicate" && formula.Condition?.NumberField == null &&
-                    !(formula.Condition?.Property == "Suppress" && formula.Cell?.Rules.Any(r => r.Property is "DecimalPlaces" or "Rounding") == true) &&
+                    !(formula.Condition?.Property == "Suppress" && formula.Cell?.Rules.Any(r => r.Property is "DecimalPlaces" or "Rounding" or "CurrencySymbol" or "CurrencySymbolType") == true) &&
                     cell.Element(ns + "CanGrow")?.Value == "true" && !PrintObjectFlow.Measures(cell)))
                 throw new NotSupportedException($"@{name}: print preview needs one fixed-size field or text object at this placement.");
             foreach (var cell in positions)
@@ -874,7 +874,7 @@ internal sealed class PrintVariables
         {
             if (box.Name != ns + "Textbox" || formula.Condition is not { } rule ||
                 formula.Check is not { Error: null, RecordLayout: { } layout }) return false;
-            if (rule.Property == "Suppress" && formula.Cell?.Rules.Any(r => r.Property is "DecimalPlaces" or "Rounding") == true) return false;
+            if (rule.Property == "Suppress" && formula.Cell?.Rules.Any(r => r.Property is "DecimalPlaces" or "Rounding" or "CurrencySymbol" or "CurrencySymbolType") == true) return false;
             if (box.Element(ns + "CanGrow")?.Value != "true") return rule.Property == "KeepTogether";
             if (!(rule.Property is "Suppress" or "CanGrow" or "KeepTogether" && layout.Numbers == null ||
                 rule.Property == "FontSize" && layout.Numbers is [>= 1 and <= 255, >= 1 and <= 255])) return false;

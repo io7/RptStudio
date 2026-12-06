@@ -132,7 +132,7 @@ internal static class PrintConditionalFormats
 
         internal bool TryGetNumericFormatTarget(ReportObject obj, out FormatTarget target) =>
             StyleTokens.TryGetValue(obj.Format.ForeColor ?? "", out target!) &&
-            target.Conditions.Any(c => c.Property is "DecimalPlaces" or "Rounding");
+            target.Conditions.Any(c => c.Property is "DecimalPlaces" or "Rounding" or "CurrencySymbol" or "CurrencySymbolType");
 
         internal void MarkPrintConditions()
         {

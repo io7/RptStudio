@@ -35,7 +35,7 @@ export function showFormatEditor(model, check, apply, restoreFocus, readOnly = f
   const NUMBER_FORMULA_WARNING_TITLE = "Warning!";
   const NUMBER_FORMULA_WARNING_MESSAGE = "A new format without formulas was selected.  This will delete your previous formulas.";
 
-  function formatNumberSampleValue(zero, negative, thousands, leadingZero, decimals, rounding, thousandsSymbol, decimalSymbol, currencySymbolType = "0", currencySymbol = "") {
+  function formatNumberSampleValue(zero, negative, thousands, leadingZero, decimals, rounding, thousandsSymbol, decimalSymbol, currencySymbolType = "0", currencySymbol = "", signOutsideSymbol = false) {
     const clampedDecimals = Math.max(0, Math.min(10, decimals));
     const roundPlaces = 11 - rounding;
     const effectiveRound = Math.min(clampedDecimals, roundPlaces);
@@ -64,18 +64,17 @@ export function showFormatEditor(model, check, apply, restoreFocus, readOnly = f
       integer = grouped;
     }
     const body = clampedDecimals > 0 ? integer + decimalSymbol + fraction : integer;
-    const signed = isZero ? body
-      : negative === "0" ? body
-      : negative === "2" ? body + "-"
-      : negative === "3" ? "(" + body + ")"
-      : "-" + body;
-    return (currencySymbolType === "1" || currencySymbolType === "2") && currencySymbol
-      ? currencySymbol + signed
-      : signed;
+    const hasSymbol = (currencySymbolType === "1" || currencySymbolType === "2") && Boolean(currencySymbol);
+    const inner = hasSymbol && signOutsideSymbol ? currencySymbol + body : body;
+    const signed = isZero ? inner
+      : negative === "0" ? inner
+      : negative === "2" ? inner + "-"
+      : negative === "3" ? "(" + inner + ")"
+      : "-" + inner;
+    return hasSymbol && !signOutsideSymbol ? currencySymbol + signed : signed;
   }
 
   function formatNumberSample(useSystemDefaults, customProps, targetEdits) {
-    if (useSystemDefaults) return formatNumberSampleValue(false, "1", true, true, 2, 9, ",", ".");
     const byKey = new Map(customProps.map(p => [p.key, p]));
     let anyMixed = false;
     const effective = key => {
@@ -85,6 +84,12 @@ export function showFormatEditor(model, check, apply, restoreFocus, readOnly = f
       if (val == null && prop.mixed) anyMixed = true;
       return val;
     };
+    const currencySymbolType = effective("CurrencySymbolType");
+    const currencySymbol = currencySymbolType === "1" || currencySymbolType === "2" ? effective("CurrencySymbol") : "";
+    if (useSystemDefaults) {
+      if (anyMixed) return "Multiple values";
+      return formatNumberSampleValue(false, "1", true, true, 2, 9, ",", ".", currencySymbolType ?? "0", currencySymbol ?? "", true);
+    }
     const zero = effective("Zero");
     const negative = effective("Negative");
     const thousands = effective("Thousands");
@@ -93,8 +98,6 @@ export function showFormatEditor(model, check, apply, restoreFocus, readOnly = f
     const rndStr = effective("Rounding");
     const thousandsSymbol = effective("ThousandsSymbol");
     const decimalSymbol = effective("DecimalSymbol");
-    const currencySymbolType = effective("CurrencySymbolType");
-    const currencySymbol = currencySymbolType === "1" || currencySymbolType === "2" ? effective("CurrencySymbol") : "";
     if (anyMixed) return "Multiple values";
     const parsedDec = Number.parseInt(decStr ?? "", 10);
     const decimals = Number.isInteger(parsedDec) ? parsedDec : 2;
@@ -130,11 +133,9 @@ export function showFormatEditor(model, check, apply, restoreFocus, readOnly = f
     const rounding = read("Rounding");
     const thousandsSymbol = read("ThousandsSymbol");
     const decimalSymbol = read("DecimalSymbol");
-    const currencySymbolType = read("CurrencySymbolType");
     if (anyMixed) return "";
     if ((zero != null && zero !== "false") || (leadingZero != null && leadingZero !== "true") ||
-        (thousandsSymbol != null && thousandsSymbol !== ",") || (decimalSymbol != null && decimalSymbol !== ".") ||
-        (currencySymbolType != null && currencySymbolType !== "0"))
+        (thousandsSymbol != null && thousandsSymbol !== ",") || (decimalSymbol != null && decimalSymbol !== "."))
       return NUMBER_CUSTOM_ID;
     for (const preset of presets) {
       if (preset.systemDefaults) continue;
@@ -409,7 +410,6 @@ export function showFormatEditor(model, check, apply, restoreFocus, readOnly = f
               stageValue("LeadingZero", "true");
               stageValue("ThousandsSymbol", ",");
               stageValue("DecimalSymbol", ".");
-              stageValue("CurrencySymbolType", "0");
             }
           }
         }

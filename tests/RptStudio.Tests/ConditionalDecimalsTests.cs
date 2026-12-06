@@ -429,6 +429,8 @@ public sealed class ConditionalDecimalsTests
     {
         var original = ReportDocument.Open(Sample);
         var target = Target(original, "DetCreditLimit");
+        // SAP SP40 PDF export rejects out-of-range Currency_Symbol_Type values (such as 99) with RDFDBadEnumFormulaResult;
+        // DefaultAttribute selects the stored symbol type.
         byte[] withCurrency = WithCurrencyFormulas(Sample, target.Index,
             "If {customer.tier} = \"A\" Then \"¥\" Else \" kr\"",
             "If {customer.tier} = \"C\" Then 0 Else DefaultAttribute",

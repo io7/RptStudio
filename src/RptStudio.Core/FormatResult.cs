@@ -18,14 +18,19 @@ internal static class FormatResult
         }
         if (key is "Underline" or "Strikeout" or "Suppress" or "SuppressDuplicate" or "CanGrow" or "KeepTogether")
             return v.ValueKind is JsonValueKind.True or JsonValueKind.False ? (v.GetBoolean() ? "true" : "false") : throw new ArgumentException("Expected True or False.");
-        if (key is "DisplayString" or "FontName" or "ToolTip" or "Hyperlink" or "CurrencySymbol")
+        if (key == "CurrencySymbol")
+            return v.ValueKind == JsonValueKind.Null ? null
+                : v.ValueKind == JsonValueKind.String ? v.GetString()
+                : throw new ArgumentException("Expected a string.");
+        if (key is "DisplayString" or "FontName" or "ToolTip" or "Hyperlink")
             return v.ValueKind == JsonValueKind.String ? v.GetString() : throw new ArgumentException("Expected a string.");
         if (key == "DecimalPlaces")
             return DecimalPlaces(v)?.ToString(CultureInfo.InvariantCulture) ?? throw new ArgumentException("Expected a whole number from 0 to 10.");
         if (key == "Rounding")
             return RoundingPlaces(v)?.ToString(CultureInfo.InvariantCulture) ?? throw new ArgumentException("Expected a whole number from -6 to 10.");
         if (key == "CurrencySymbolType")
-            return CurrencySymbolType(v)?.ToString(CultureInfo.InvariantCulture) ?? throw new ArgumentException("Expected 0 (No currency symbol), 1 (Fixed), or 2 (Floating).");
+            return v.ValueKind == JsonValueKind.Null ? null
+                : CurrencySymbolType(v)?.ToString(CultureInfo.InvariantCulture) ?? throw new ArgumentException("Expected 0 (No currency symbol), 1 (Fixed), or 2 (Floating).");
         if (!v.TryGetDoubleSafe(out double n)) throw new ArgumentException("Expected a number.");
         if (key == "FontSize" && n is >= 1 and <= 255) return n.ToString("0.##", CultureInfo.InvariantCulture);
         int index = (int)n;
@@ -57,7 +62,7 @@ internal static class FormatResult
         value.ValueKind == JsonValueKind.Object && value.TryGetProperty("default", out _);
 
     internal static string? CurrencySymbol(JsonElement value) =>
-        IsDefault(value) ? null :
+        IsDefault(value) || value.ValueKind == JsonValueKind.Null ? null :
         value.ValueKind == JsonValueKind.String ? value.GetString() :
         throw new ArgumentException("Expected a string for Currency symbol.");
 

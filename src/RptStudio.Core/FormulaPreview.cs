@@ -287,28 +287,28 @@ internal static class FormulaEngine
                 if (o.LinkFormat?.Address(o.LinkFormat.Target) is string address) styles["Hyperlink"] = address;
                 string? currencySymbol = null;
                 int? currencySymbolType = null;
+                bool invalidNumber = false;
                 if (results.TryGetValue($"cs{i}/{j}", out var symResult))
                 {
-                    if (symResult.Error != null) diagnostics.Add(label + " Currency symbol: " + symResult.Error);
+                    if (symResult.Error != null) { invalidNumber = true; diagnostics.Add(label + " Currency symbol: " + symResult.Error); }
                     else if (!symResult.Default)
                     {
                         try { currencySymbol = FormatResult.CurrencySymbol(symResult.Value); }
-                        catch (ArgumentException ex) { diagnostics.Add(label + " Currency symbol: " + ex.Message); }
+                        catch (ArgumentException ex) { invalidNumber = true; diagnostics.Add(label + " Currency symbol: " + ex.Message); }
                     }
                 }
                 if (results.TryGetValue($"ct{i}/{j}", out var typeResult))
                 {
-                    if (typeResult.Error != null) diagnostics.Add(label + " Currency symbol type: " + typeResult.Error);
-                    else if (!typeResult.Default)
+                    if (typeResult.Error != null) { invalidNumber = true; diagnostics.Add(label + " Currency symbol type: " + typeResult.Error); }
+                    else if (!typeResult.Default && typeResult.Value.ValueKind != JsonValueKind.Null)
                     {
                         if (FormatResult.CurrencySymbolType(typeResult.Value) is { } t) currencySymbolType = t;
-                        else diagnostics.Add(label + " Currency symbol type: Expected 0 (No currency symbol), 1 (Fixed), or 2 (Floating).");
+                        else { invalidNumber = true; diagnostics.Add(label + " Currency symbol type: Expected 0 (No currency symbol), 1 (Fixed), or 2 (Floating)."); }
                     }
                 }
                 string? displayString = null, numberText = null;
                 int? decimalPlaces = null, roundingPlaces = null;
                 bool hasNumberRule = false;
-                bool invalidNumber = false;
                 foreach (var rule in o.AppliedFormatRules)
                 {
                     if (rule.Property is "FontStyle" or "FontColor" or "BackColor" || !results.TryGetValue($"f{i}/{j}/{rule.Property}", out var result)) continue;

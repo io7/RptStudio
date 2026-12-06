@@ -347,4 +347,116 @@ public sealed class ConditionalCurrencyTests
         string page = await Print(changed, input.RootElement);
         Assert.Contains("NOK ", page);
     }
+
+    [Theory]
+    [InlineData(false, "$124.35")]
+    [InlineData(true, "124.35")]
+    public async Task NullCurrencySymbolFollowsNullTreatmentAndMatchesSap(bool defaultValuesForNulls, string firstRowExpected)
+    {
+        var doc = ReportDocument.Open(Sample);
+        var target = Target(doc, "DetCreditLimit");
+        var changed = doc.SetObjectFormat(new(target, [
+            new("SystemDefaults", "false"),
+            new("DecimalPlaces", "2"),
+            new("Rounding", "9"),
+            new("CurrencySymbolType", "2"),
+            new("CurrencySymbol", Value: "$", Formula: "{customer.account_code}", Syntax: "Crystal")
+                { DefaultValuesForNulls = defaultValuesForNulls }
+        ]));
+        const string nullRows = """
+            [{"customer.name":"Aster","customer.tier":"A","customer.credit_limit":124.35,"customer.account_code":null},
+             {"customer.name":"Birch","customer.tier":"B","customer.credit_limit":-246.86,"customer.account_code":"NOK "}]
+            """;
+        var reopened = ReportDocument.Open(changed);
+        var (band, index) = reopened.Layout.Sections.SelectMany((s, b) => s.Objects.Select((o, i) => (o, b, i)))
+            .Where(x => x.o.Name == "DetCreditLimit").Select(x => (x.b, x.i)).Single();
+        using var input = JsonDocument.Parse(nullRows);
+        var preview0 = reopened.PreviewRow("", input.RootElement[0].GetRawText());
+        Assert.Empty(preview0.Diagnostics);
+        Assert.Equal(firstRowExpected, preview0.Sections[band].Objects[index].Text);
+
+        string printed = await Print(changed, input.RootElement);
+        Assert.Contains(firstRowExpected, printed);
+        if (defaultValuesForNulls) Assert.DoesNotContain("$124.35", printed);
+        Assert.Contains("NOK -246.86", printed);
+    }
+
+    [Fact]
+    public async Task NullCurrencySymbolTypeUnderExceptionsForNullsFallsBackToStoredType()
+    {
+        var doc = ReportDocument.Open(Sample);
+        var target = Target(doc, "DetCreditLimit");
+        var changed = doc.SetObjectFormat(new(target, [
+            new("SystemDefaults", "false"),
+            new("DecimalPlaces", "2"),
+            new("Rounding", "9"),
+            new("CurrencySymbolType", Value: "2", Formula: "If IsNull({customer.account_code}) Then ToNumber({customer.account_code}) Else 0", Syntax: "Crystal")
+                { DefaultValuesForNulls = false },
+            new("CurrencySymbol", Value: "$")
+        ]));
+        const string nullRows = """
+            [{"customer.name":"Aster","customer.tier":"A","customer.credit_limit":124.35,"customer.account_code":null},
+             {"customer.name":"Birch","customer.tier":"B","customer.credit_limit":-246.86,"customer.account_code":"1"}]
+            """;
+        using var input = JsonDocument.Parse(nullRows);
+        string printed = await Print(changed, input.RootElement);
+        Assert.Contains("$124.35", printed);
+        Assert.Contains("-246.86", printed);
+    }
+
+    [Theory]
+    [InlineData("true", null, "Crystal", "99")]
+    [InlineData("false", "{customer.tier} = \"A\"", "Crystal", "If {customer.tier} = \"A\" Then 99 Else 2")]
+    [InlineData("false", "Formula = {customer.tier} = \"A\"", "Basic", "If {customer.tier} = \"A\" Then 99 Else 2")]
+    [InlineData("false", "OnFirstRecord", "Crystal", "If {customer.tier} = \"A\" Then 99 Else 2")]
+    public async Task SuppressedFieldWithCurrencyOnlyFormulaStillRejectsInvalidType(string staticSuppress, string? suppressFormula, string suppressSyntax, string typeFormula)
+    {
+        var doc = ReportDocument.Open(Sample);
+        var target = Target(doc, "DetCreditLimit");
+        var edits = new List<PropertyEdit>
+        {
+            new("SystemDefaults", "false"),
+            new("Suppress", Value: staticSuppress, Formula: suppressFormula, Syntax: suppressFormula == null ? null : suppressSyntax),
+            new("CurrencySymbolType", Value: "2", Formula: typeFormula, Syntax: "Crystal"),
+            new("CurrencySymbol", Value: "$")
+        };
+        if (suppressFormula == "OnFirstRecord") edits.Add(new("CanGrow", Value: "true"));
+        var changed = doc.SetObjectFormat(new(target, edits));
+        using var input = JsonDocument.Parse(Rows);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => PrintedReport.RenderAsync(changed, input.RootElement));
+        Assert.Contains("Currency_Symbol_Type", error.Message);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DuplicateSuppressedFieldEvaluatesCurrencyFormulaAndPreservesSuppression(bool invalidDuplicate)
+    {
+        var doc = ReportDocument.Open(Sample);
+        var target = Target(doc, "DetCreditLimit");
+        string typeFormula = invalidDuplicate
+            ? "If {customer.tier} = \"B\" Then 99 Else 2"
+            : "If {customer.tier} = \"B\" Then 0 Else 2";
+        var changed = doc.SetObjectFormat(new(target, [
+            new("SystemDefaults", "false"),
+            new("SuppressDuplicate", Value: "true"),
+            new("CurrencySymbolType", Value: "2", Formula: typeFormula, Syntax: "Crystal"),
+            new("CurrencySymbol", Value: "kr ")
+        ]));
+        const string dupRows = """
+            [{"customer.name":"Aster","customer.tier":"A","customer.credit_limit":124.35,"customer.account_code":"D1"},
+             {"customer.name":"Birch","customer.tier":"B","customer.credit_limit":124.35,"customer.account_code":"D2"},
+             {"customer.name":"Cedar","customer.tier":"C","customer.credit_limit":-246.86,"customer.account_code":"D3"}]
+            """;
+        using var input = JsonDocument.Parse(dupRows);
+        if (invalidDuplicate)
+        {
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => PrintedReport.RenderAsync(changed, input.RootElement));
+            Assert.Contains("Currency_Symbol_Type", error.Message);
+            return;
+        }
+        string printed = await Print(changed, input.RootElement);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(printed, @"kr 124\.35"));
+        Assert.Contains("kr -246.86", printed);
+    }
 }
