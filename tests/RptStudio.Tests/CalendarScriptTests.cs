@@ -79,7 +79,7 @@ public sealed class CalendarScriptTests
             JsonSerializer.SerializeToElement(new { left = 1, right = 2 })
         };
         var sum = new ReportFormula("{left} + {right}");
-        var checks = FormulaEngine.EvaluateRows(rows, new Dictionary<string, ReportFormula>(), [new("sum", sum)], new(2024,2,29), false);
+        var checks = FormulaEngine.EvaluateRows(rows, new Dictionary<string, ReportFormula>(), [new("sum", sum)], new DateOnly(2024,2,29), false);
         Assert.All(checks, c => Assert.Null(c["sum"].Error));
         Assert.Equal("2024-02-2913:45:07", checks[0]["sum"].Value.GetString());
         var explicitStamp = FormulaEngine.Evaluate(rows[1], new Dictionary<string, ReportFormula>(), [new("v", new("CDateTime({left},{right})"))])["v"];

@@ -457,7 +457,7 @@ internal sealed class PrintVariables
     }
 
     private static bool UsesPrintClock(FormulaEngine.Check check, ReportFormula source, ReportLayout layout) =>
-        check.Identifiers.Contains("whileprintingrecords") && PrintScripts.UsesSavedClock(source, layout);
+        check.Identifiers.Contains("whileprintingrecords") && PrintScripts.UsesReportClock(source, layout);
 
     // The converter compiles all calculated columns, including those whose text the print
     // interpreter supplies. Its fallback for a saved clock reads today's date or emits an
@@ -965,7 +965,7 @@ internal sealed class PrintVariables
         return result;
     }
 
-    internal void Apply(Pages pages, DateOnly date, List<string> warnings, PrintObjectFlow flow, PrintLineLimits? metrics, bool measuring = false)
+    internal void Apply(Pages pages, PrintClock clock, List<string> warnings, PrintObjectFlow flow, PrintLineLimits? metrics, bool measuring = false)
     {
         var occurrences = new List<Occurrence>();
         var firstSections = new Dictionary<int, (int Row, int Band)>();
@@ -1165,7 +1165,7 @@ internal sealed class PrintVariables
                     events.Add(new(id, instance, values, EarlierValues: earlier));
                 }
             }
-            var results = FormulaEngine.EvaluatePrintEvents(scripts, layouts, events, date);
+            var results = FormulaEngine.EvaluatePrintEvents(scripts, layouts, events, clock);
             var changes = new List<Action>();
             // Compare the raw field value in print order, including records for which the condition was false.
             // A new page, group or linked subreport starts a fresh run of values.

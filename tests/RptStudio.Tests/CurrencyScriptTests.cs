@@ -84,7 +84,7 @@ public sealed class CurrencyScriptTests
     {
         var definitions = new Dictionary<string, ReportFormula> { ["charge"] = new("99") { ResultKind = 2 } };
         var row = JsonSerializer.SerializeToElement(new Dictionary<string, decimal> { ["@charge"] = -12.5m });
-        var result = FormulaEngine.EvaluateRows([row], definitions, [new("result", new("ToText({@charge})"))], new(2024,2,29), true)[0]["result"];
+        var result = FormulaEngine.EvaluateRows([row], definitions, [new("result", new("ToText({@charge})"))], new DateOnly(2024,2,29), true)[0]["result"];
         Assert.Null(result.Error);
         Assert.Equal("($12.50)", result.Value.GetString());
     }

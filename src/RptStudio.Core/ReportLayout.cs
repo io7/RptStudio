@@ -151,13 +151,14 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
     internal IReadOnlyDictionary<string, ReportFormula> Functions { get; init; } = new Dictionary<string, ReportFormula>();
     internal IReadOnlySet<string> BasicConditions { get; init; } = new HashSet<string>();
     internal FormulaInputs? Inputs { get; init; }
+    internal SavedReportClock? FixedPrintClock { get; init; }
     internal bool HasOlapGrid => Sections.Any(s => s.Objects.Any(o => o.Kind == "OLAP grid")) ||
         Subreports.Any(s => s.Layout.HasOlapGrid);
 
     internal static ReportLayout From(ReportDefinition report, ReportDefinitionPart part) =>
-        From(report, part, NativeLinkParameter.UniqueIds(part));
+        From(report, part, NativeLinkParameter.UniqueIds(part), null);
 
-    private static ReportLayout From(ReportDefinition report, ReportDefinitionPart part, HashSet<int> uniqueParameterIds)
+    private static ReportLayout From(ReportDefinition report, ReportDefinitionPart part, HashSet<int> uniqueParameterIds, SavedReportClock? fixedPrintClock)
     {
         var sections = NativeShapeModel.PrintOrder(report);
         var shapes = NativeShapeModel.Apply(report, sections, part.Records);
@@ -177,8 +178,10 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
         part.ReportFields = NativeReportFields.Read(part, report);
         var namedTypes = part.Formulas.OfType<NativeFormula>().Where(f => f.Purpose == 0)
             .Select(f => KeyValuePair.Create("@" + f.Name, ReportScripts.ResultKind(f.ResultCode)));
-        var inputs = new FormulaInputs(report, new(part.DatabaseTypes, report.ConvertDatabaseNulls), namedTypes,
-            NativeSubreportDirectory.Read(part.Records.FirstOrDefault())?.Modification);
+        var header = NativeSubreportDirectory.Read(part.Records.FirstOrDefault());
+        // An embedded report uses its parent's print clock even when its own file has a fixed one.
+        if (part.Scope.Length == 0) fixedPrintClock = header?.FixedPrintClock;
+        var inputs = new FormulaInputs(report, new(part.DatabaseTypes, report.ConvertDatabaseNulls), namedTypes, header?.Modification);
         part.ScriptTypes = inputs.Types;
         var linkSources = NativeSubreportLink.Sources(part);
         var linkTypes = new HashSet<byte>();
@@ -313,7 +316,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 if (sub.Report is not null && part.Children.TryGetValue(sub.SubdocumentIndex, out var child))
                 {
                     if (!children.ContainsKey(sub.SubdocumentIndex))
-                        children.Add(sub.SubdocumentIndex, new(child.Scope, reportName, From(sub.Report, child, uniqueParameterIds)));
+                        children.Add(sub.SubdocumentIndex, new(child.Scope, reportName, From(sub.Report, child, uniqueParameterIds, fixedPrintClock)));
                     var links = control == null ? null : NativeSubreportLink.Read(part, control, child, sub.Links, uniqueParameterIds, linkSources);
                     if (links != null)
                     {
@@ -458,7 +461,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             Functions = ReportScripts.Functions(part),
             Scripts = scripts, CanCreateScript = ReportScripts.Pool(part) != null,
             ReportFields = part.ReportFields.Choices.Concat(part.DatabaseFields.Pictures).ToArray(),
-            Inputs = inputs,
+            Inputs = inputs, FixedPrintClock = fixedPrintClock,
             Bindings = bands.SelectMany(s => s.Objects).Where(o => o.BindingType != null)
                 .Select(o => new LayoutBinding(o.Binding!, o.BindingType!)).Distinct().ToArray() };
     }

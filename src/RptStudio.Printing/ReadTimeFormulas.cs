@@ -72,7 +72,7 @@ internal sealed class ReadTimeFormulas
 
     internal static async Task<(ReportLayout Layout, Dictionary<ReportLayout, ReadTimeFormulas> Plans)> PrepareAsync(
         ReportDefinition report, ReportLayout layout, RuntimeOverrides data, Dictionary<DataRow, JsonElement> originals,
-        DateOnly date, IReadOnlySet<string> ranges, IReadOnlyDictionary<ReportDefinition, HashSet<string>> linkedRecords)
+        PrintClock clock, IReadOnlySet<string> ranges, IReadOnlyDictionary<ReportDefinition, HashSet<string>> linkedRecords)
     {
         var scopes = PrintData.Scopes(report, layout, data);
         var prepared = new Dictionary<ReportDefinition, ReportLayout>();
@@ -110,7 +110,7 @@ internal sealed class ReadTimeFormulas
                     // Parent-linked parameter values are supplied when the renderer opens the child.
                     if (!ReadsPerChildInvocation(report, definition))
                     {
-                        var events = await plan.EvaluateAsync(table, data.Parameters, scopeRanges, originals, date);
+                        var events = await plan.EvaluateAsync(table, data.Parameters, scopeRanges, originals, clock);
                         if (definition == report) plan.Invocations[0] = events;
                         else plan.fixedTables.Add(table, events);
                     }
@@ -125,7 +125,7 @@ internal sealed class ReadTimeFormulas
     private static readonly HashSet<string> EmptyRanges = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<DataTable, List<FormulaEngine.PrintEvent>> fixedTables = [];
 
-    internal async Task<DataTable> ChildRowsAsync(DataTable input, IReadOnlyDictionary<string, object?> parameters, DateOnly date, int instance)
+    internal async Task<DataTable> ChildRowsAsync(DataTable input, IReadOnlyDictionary<string, object?> parameters, PrintClock clock, int instance)
     {
         if (fixedTables.TryGetValue(input, out var fixedEvents))
         {
@@ -133,13 +133,13 @@ internal sealed class ReadTimeFormulas
             return input;
         }
         var table = input.Copy();
-        var events = await EvaluateAsync(table, parameters, EmptyRanges, null, date);
+        var events = await EvaluateAsync(table, parameters, EmptyRanges, null, clock);
         if (ReplayAtPrint && instance > 0) Invocations[instance] = events;
         return table;
     }
 
     private async Task<List<FormulaEngine.PrintEvent>> EvaluateAsync(DataTable table, IReadOnlyDictionary<string, object?> supplied,
-        IReadOnlySet<string> ranges, Dictionary<DataRow, JsonElement>? originals, DateOnly date)
+        IReadOnlySet<string> ranges, Dictionary<DataRow, JsonElement>? originals, PrintClock clock)
     {
         var parameters = Parameters(definition, fields, supplied, ranges);
         var names = table.Columns.Cast<DataColumn>().Where(c => c.DataType != typeof(byte[]) && !types.ContainsKey(c.ColumnName))
@@ -154,7 +154,7 @@ internal sealed class ReadTimeFormulas
         var initialResults = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var events = new List<FormulaEngine.PrintEvent>();
         ScheduleEvents(rows, names, source.Inputs, fields, early, parameters, initialResults, events);
-        var results = FormulaEngine.EvaluatePrintEvents(Scripts, [source], events, date);
+        var results = FormulaEngine.EvaluatePrintEvents(Scripts, [source], events, clock);
         BindResults(rows, names, originals, initialResults, results);
         return events;
     }

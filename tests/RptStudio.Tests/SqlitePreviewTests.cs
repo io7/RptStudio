@@ -28,12 +28,13 @@ public sealed class SqlitePreviewTests : IDisposable
     public async Task RefreshReadsCurrentRowsAndTotalsAndKeepsTheOriginalFilesAndPrintInputs()
     {
         var group = Fixture("GroupDrawings.rpt");
-        using var previous = JsonDocument.Parse("""{"rows":[],"reportDate":"2026-01-02","parameters":{}}""");
+        using var previous = JsonDocument.Parse("""{"rows":[],"reportDate":"2026-01-02","reportTime":"15:23:11","parameters":{}}""");
         var first = await PrintedReport.RenderAsync(group, previous.RootElement, sqlitePath: Database);
         Assert.Equal(Fixture("PreviewCustomers.sqlite"), File.ReadAllBytes(Database));
         Assert.EndsWith("75.00", PrintedReport.ReadPage(first.Pdf, 1).Text);
         using var input = JsonDocument.Parse(first.RefreshedData!);
         Assert.Equal("2026-01-02", input.RootElement.GetProperty("reportDate").GetString());
+        Assert.Equal("15:23:11", input.RootElement.GetProperty("reportTime").GetString());
         Assert.Equal(3, input.RootElement.GetProperty("tables").GetProperty("customer").GetArrayLength());
         Change("UPDATE customer SET name='Cedar East', credit_limit=20 WHERE customer_id=3");
         byte[] changed = File.ReadAllBytes(Database);

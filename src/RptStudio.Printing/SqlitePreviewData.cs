@@ -34,7 +34,7 @@ internal static class SqlitePreviewData
         json.WriteStartObject();
         if (previous.ValueKind == JsonValueKind.Object)
             foreach (var property in previous.EnumerateObject())
-                if (property.Name is "parameters" or "subreportParameters" or "reportDate") property.WriteTo(json);
+                if (property.Name is "parameters" or "subreportParameters" or "reportDate" or "reportTime") property.WriteTo(json);
         long cells = 0;
         int tables = WriteTables(report);
         var children = PrintData.ScopedSubreports(report).GroupBy(child =>

@@ -4,7 +4,7 @@ mod ranges;
 mod record_layout;
 mod report_clock;
 
-use report_clock::SavedReportClock;
+use report_clock::{PrintClock, SavedReportClock};
 use rpt_formula::eval::{Date, EvalContext, EvalError, NullTreatment, Time, eval_with};
 use rpt_formula::refs::{is_aggregation_function, references_with_syntax};
 use rpt_formula::{
@@ -144,7 +144,13 @@ struct Request {
     functions: HashMap<String, Formula>,
     rules: Vec<Rule>,
     #[serde(rename = "reportDate")]
-    report_date: String,
+    report_date: Option<String>,
+    #[serde(rename = "fixedPrint")]
+    fixed_print: Option<SavedReportClock>,
+    #[serde(rename = "reportTime")]
+    report_time: Option<String>,
+    #[serde(rename = "nowText")]
+    now_text: Option<String>,
     #[serde(rename = "preferInputs")]
     prefer_inputs: bool,
     #[serde(default)]
@@ -167,7 +173,7 @@ struct Row<'a> {
     definitions: &'a HashMap<String, &'a Formula>,
     functions: &'a HashMap<String, Formula>,
     parameters: &'a HashSet<String>,
-    report_date: &'a Value,
+    print_clock: &'a PrintClock,
     modification: Option<&'a SavedReportClock>,
     prefer_inputs: bool,
     range_argument: RefCell<Option<Value>>,
@@ -421,8 +427,12 @@ impl EvalContext for Row<'_> {
                 None
             });
         }
-        if name.eq_ignore_ascii_case("currentdate") || name.eq_ignore_ascii_case("today") {
-            return Some(self.report_date.clone());
+        if let Some(read) = PrintClock::function(name) {
+            return read(self.print_clock)
+                .map_err(|message| {
+                    *self.error.borrow_mut() = Some(message.into());
+                })
+                .ok();
         }
         if !name.eq_ignore_ascii_case("currentfieldvalue") {
             return None;
@@ -1068,7 +1078,12 @@ fn preview(input: &[u8]) -> Result<Json, String> {
         .iter()
         .map(|(name, expr)| (name.to_lowercase(), expr))
         .collect();
-    let report_date = parse_date_literal(&request.report_date).map_err(|e| e.to_string())?;
+    let print_clock = PrintClock::new(
+        request.report_date.as_deref(),
+        request.report_time.as_deref(),
+        request.fixed_print.as_ref(),
+        request.now_text,
+    )?;
     let parameters: HashSet<String> = request
         .parameters
         .iter()
@@ -1153,7 +1168,7 @@ fn preview(input: &[u8]) -> Result<Json, String> {
                 definitions: &definitions,
                 functions: library,
                 parameters: &parameters,
-                report_date: &report_date,
+                print_clock: &print_clock,
                 prefer_inputs: true,
                 range_argument: RefCell::default(),
                 visiting: RefCell::default(),
@@ -1208,7 +1223,7 @@ fn preview(input: &[u8]) -> Result<Json, String> {
             definitions: &definitions,
             functions: &functions,
             parameters: &parameters,
-            report_date: &report_date,
+            print_clock: &print_clock,
             prefer_inputs: request.prefer_inputs,
             range_argument: RefCell::default(),
             visiting: RefCell::default(),

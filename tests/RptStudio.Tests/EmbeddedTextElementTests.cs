@@ -22,6 +22,11 @@ public sealed class EmbeddedTextElementTests
         subreports = new Dictionary<string, object[]> { ["/1"] = [] }
     });
 
+    private static JsonElement SequenceRowsAt(string date, string time) => JsonSerializer.SerializeToElement(new
+    {
+        reportDate = date, reportTime = time, rows = SequenceRows.GetProperty("rows"), subreports = SequenceRows.GetProperty("subreports")
+    });
+
     private static byte[] PrintSequence(string expression, string type = "Number")
     {
         var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "EmbeddedPrintCounter.rpt")));
@@ -73,6 +78,43 @@ public sealed class EmbeddedTextElementTests
             }
         }
         Assert.Equal(2, row);
+    }
+
+    [Fact]
+    public async Task EmbeddedPrintTimeFormulaUsesTheReportClockForItsOwnFontCondition()
+    {
+        var doc = ReportDocument.Open(PrintSequence("WhilePrintingRecords; Hour(PrintTime) + RecordNumber"));
+        var bytes = doc.SetObjectFormat(new(Target(doc, 3), [new("FontColor", Formula: "If CurrentFieldValue=24 Then crBlue Else crRed")]));
+        var print = await PrintedReport.RenderAsync(bytes, SequenceRowsAt("2033-01-02", "23:04:05"));
+        Assert.Empty(print.Warnings);
+        using var pdf = PdfDocument.Open(print.Pdf);
+        var words = pdf.GetPage(1).GetWords().ToArray();
+        var selected = words.Where((w, i) => i > 0 && words[i - 1].Text == "SEQMIDDLE").ToArray();
+        Assert.Equal(new[] { "24.00", "25.00" }, selected.Select(w => w.Text));
+        Assert.Equal((0d, 0d, 1d), selected[0].Letters[0].Color.ToRGBValues());
+        Assert.Equal((1d, 0d, 0d), selected[1].Letters[0].Color.ToRGBValues());
+    }
+
+    [Fact]
+    public async Task SelectedFontReadsTheDateAndTimePartsOfAnEmbeddedPrintTimestamp()
+    {
+        var doc = ReportDocument.Open(PrintSequence("WhilePrintingRecords; CurrentDateTime", "DateTime"));
+        const string color = "If Year(CurrentFieldValue)=2004 And Hour(CurrentFieldValue)=13 And Second(CurrentFieldValue)=36 Then crBlue Else crRed";
+        var bytes = doc.SetObjectFormat(new(Target(doc, 3), [new("FontColor", Formula: color)]));
+        var print = await PrintedReport.RenderAsync(bytes, SequenceRowsAt("2004-07-14", "13:24:36"));
+        Assert.Empty(print.Warnings);
+        using var pdf = PdfDocument.Open(print.Pdf);
+        var words = pdf.GetPage(1).GetWords().ToArray();
+        int occurrences = 0;
+        for (int i = 0; i < words.Length; i++)
+        {
+            if (words[i].Text != "SEQMIDDLE") continue;
+            var selected = words.Skip(i + 1).TakeWhile(w => w.Text != "SEQEND").ToArray();
+            Assert.Contains("2004", string.Concat(selected.Select(w => w.Text)));
+            Assert.All(selected.SelectMany(w => w.Letters), letter => Assert.Equal((0d, 0d, 1d), letter.Color.ToRGBValues()));
+            occurrences++;
+        }
+        Assert.Equal(2, occurrences);
     }
 
     [Theory]

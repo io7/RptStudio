@@ -10,21 +10,24 @@ namespace RptStudio.Printing;
 
 internal static partial class PrintScripts
 {
-    // The RDL converter evaluates these names at print time. A saved clock belongs to the
-    // current report, including when the condition reaches it through a named formula.
-    internal static bool UsesSavedClock(ReportFormula source, ReportLayout layout, bool independentOnly = false)
+    private const string ClockFunction = @"(?:Modification(?:Date|Time)|Current(?:DateTime|Date|Time)|Print(?:Date|Time)|Today|Now)";
+
+    [GeneratedRegex(@"\b" + ClockFunction + @"\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ClockToken();
+
+    // The evaluator supplies both the print's clock and the owning document's saved clock.
+    // A condition can reach either one through named formulas and custom functions.
+    internal static bool UsesReportClock(ReportFormula source, ReportLayout layout, bool independentOnly = false)
     {
-        static bool MentionsClock(ReportFormula formula) =>
-            formula.Text.Contains("Modification", StringComparison.OrdinalIgnoreCase);
-        if (!MentionsClock(source) && !layout.Formulas.Values.Any(MentionsClock) && !layout.Functions.Values.Any(MentionsClock)) return false;
+        if (!ClockToken().IsMatch(source.Text) && !layout.Formulas.Values.Any(f => ClockToken().IsMatch(f.Text)) &&
+            !layout.Functions.Values.Any(f => ClockToken().IsMatch(f.Text))) return false;
         var checks = PrintGroupSelection.Dependencies(source, layout.Formulas, layout.Functions).ToArray();
-        return checks.Any(UsesSavedClock) && (!independentOnly || checks.All(check => RecordIndependent(check, layout)));
+        return checks.Any(UsesReportClock) && (!independentOnly || checks.All(check => RecordIndependent(check, layout)));
     }
 
-    private static bool UsesSavedClock(FormulaEngine.Check check)
+    private static bool UsesReportClock(FormulaEngine.Check check)
     {
-        static bool IsClock(string name) => name is "modificationdate" or "modificationtime";
-        return check.Identifiers.Any(IsClock) || check.Calls.Any(IsClock);
+        return check.Identifiers.Any(ClockToken().IsMatch) || check.Calls.Any(ClockToken().IsMatch);
     }
 
     private static bool RecordIndependent(FormulaEngine.Check check, ReportLayout layout) =>
@@ -80,7 +83,7 @@ internal static partial class PrintScripts
             {
                 // Check the individual expression when only a subscript or typed concatenation enabled parsing.
                 if (!checkScripts) return check.ArrayOperation || check.NumericText;
-                if (PrintVariables.UsesSelectionText(check) || UsesSavedClock(check) ||
+                if (PrintVariables.UsesSelectionText(check) || UsesReportClock(check) ||
                     check.Identifiers.Any(t => t is "for" or "while" or "do" or "select") || check.Calls.Any(scope.Functions.ContainsKey)) return true;
                 return currencyResult || check.Calls.Contains("ccur") || check.Identifiers.Any(t => t is "currency" or "currencyvar") ||
                     check.References.Any(r => r.Name.StartsWith('@') ? scope.Formulas.GetValueOrDefault(r.Name[1..])?.ResultKind == 2
@@ -100,8 +103,8 @@ internal static partial class PrintScripts
                 for (int i = 0; i < fields.Length; i++)
                 {
                     if (NeedsChildParameter(checks[i])) childParameters.Add(fields[i].Name);
-                    if (checks[i].NumericText || UsesSavedClock(checks[i]) ||
-                        checks[i].Calls.Any(name => scope.Functions.TryGetValue(name, out var function) && UsesSavedClock(function, scope)))
+                    if (checks[i].NumericText || UsesReportClock(checks[i]) ||
+                        checks[i].Calls.Any(name => scope.Functions.TryGetValue(name, out var function) && UsesReportClock(function, scope)))
                         interpretAfterRead.Add(fields[i].Name);
                     if (checks[i].Identifiers.Contains("whilereadingrecords")) whileReading.Add(fields[i].Name);
                     else if (NeedsPrintContext(checks[i])) printOnly.Add(fields[i].Name);
@@ -174,7 +177,7 @@ internal static partial class PrintScripts
     }
 
     // Skip quoted literals, comments and field references before starting a WASM parser for print.
-    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|(\[|\b(?:dim|redim|array|for|while|do|select|recordselection|groupselection|modificationdate|modificationtime|currencyvar|currency|(?:(?:has|includes)(?:lower|upper)bound|ccur|totext|cstr|c?date(?:time)?|c?time|date(?:time)?value|timevalue)(?=\s*\())\b)""",
+    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|(\[|\b(?:dim|redim|array|for|while|do|select|recordselection|groupselection|""" + ClockFunction + """|currencyvar|currency|(?:(?:has|includes)(?:lower|upper)bound|ccur|totext|cstr|c?date(?:time)?|c?time|date(?:time)?value|timevalue)(?=\s*\())\b)""",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex InterpreterToken();
 
@@ -184,7 +187,7 @@ internal static partial class PrintScripts
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex BasicSubscript();
 
-    internal static void FoldConstants(ReportDefinition report, ReportLayout layout, HashSet<string> names, DateOnly date,
+    internal static void FoldConstants(ReportDefinition report, ReportLayout layout, HashSet<string> names, PrintClock clock,
         IReadOnlyDictionary<string, object?> parameters, Dictionary<FieldObject, string> civilText, bool independentOnly = false, Dictionary<FieldObject, string>? errors = null)
     {
         if (names.Count == 0) return;
@@ -192,14 +195,14 @@ internal static partial class PrintScripts
         if (independentOnly)
         {
             bool hasClock = layout.Formulas.Values.Concat(layout.Functions.Values)
-                .Any(f => f.Text.Contains("Modification", StringComparison.OrdinalIgnoreCase));
+                .Any(f => ClockToken().IsMatch(f.Text));
             fields = fields.Where(field =>
             {
                 var formula = layout.Formulas[field.Name];
                 bool selection = PrintVariables.MayUseSelectionText(formula.Text);
                 if (!selection && !hasClock) return false;
                 var checks = PrintGroupSelection.Dependencies(formula, layout.Formulas, layout.Functions).ToArray();
-                return (checks.Any(UsesSavedClock) || selection && checks.Any(PrintVariables.UsesSelectionText)) &&
+                return (checks.Any(UsesReportClock) || selection && checks.Any(PrintVariables.UsesSelectionText)) &&
                     checks.All(check => RecordIndependent(check, layout));
             }).ToArray();
         }
@@ -207,7 +210,7 @@ internal static partial class PrintScripts
         var raw = JsonSerializer.SerializeToElement(parameters.ToDictionary(p => "?" + p.Key.TrimStart('?'), p => p.Value));
         var row = layout.Inputs?.Bind(raw) ?? raw;
         var rules = fields.Select(f => new FormulaEngine.Rule(f.Name, layout.Formulas[f.Name])).ToList();
-        var answers = FormulaEngine.EvaluateRows([row], layout.Formulas, rules, date, false, functions: layout.Functions, selections: layout.Selections, inputs: layout.Inputs)[0];
+        var answers = FormulaEngine.EvaluateRows([row], layout.Formulas, rules, clock, false, functions: layout.Functions, selections: layout.Selections, inputs: layout.Inputs)[0];
         foreach (var field in fields)
         {
             var answer = answers[field.Name];
@@ -254,7 +257,7 @@ internal static partial class PrintScripts
                         // RDL cannot represent BC dates or a Julian leap day. Ask Crystal's evaluator
                         // to format the original value at this placement, preserving its callers' result.
                         var formatted = new FormulaEngine.Rule(field.Name, new("ToText({" + binding + "}, " + Quote(pattern) + ")"));
-                        var value = FormulaEngine.EvaluateRows([row], layout.Formulas, [formatted], date, false,
+                        var value = FormulaEngine.EvaluateRows([row], layout.Formulas, [formatted], clock, false,
                             functions: layout.Functions, selections: layout.Selections, inputs: layout.Inputs)[0][field.Name];
                         civilText[site] = value.Error == null && value.Value.ValueKind == JsonValueKind.String ? value.Value.GetString()! : display;
                     }

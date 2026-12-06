@@ -13,6 +13,17 @@ internal sealed class NativeSubreportDirectory(TslvRecord root, int bodyAt, int 
     internal IReadOnlyList<int> Slots => slots;
     internal SavedReportClock Modification => new(root.ReadInt32BE(bodyAt), root.ReadInt32BE(bodyAt + 4));
 
+    internal SavedReportClock? FixedPrintClock
+    {
+        get
+        {
+            // The eight-byte date/time precedes the Current/Other flag. Current can retain
+            // the previous date and time, so only the flag selects the stored clock.
+            int at = bodyAt - 24;
+            return root.ReadInt16BE(at + 8) == 1 ? new(root.ReadInt32BE(at), root.ReadInt32BE(at + 4)) : null;
+        }
+    }
+
     // ValidateFrames requires an eight-byte f8 64 07 00 header for this first record.
     private int ClockOffset => 8 + bodyAt;
 

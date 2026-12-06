@@ -136,7 +136,7 @@ public sealed class FormulaNullTreatmentTests
             ["Minute({t})"] = "0", ["Month({dt})"] = "12", ["Len({s})"] = "0", ["IsNull({blob})"] = "true", ["IsNull({?p})"] = "true"
         };
         var rules = cases.Keys.Select(source => new FormulaEngine.Rule(source, new(source) { DefaultValuesForNulls = true })).ToList();
-        var answers = FormulaEngine.EvaluateRows([row], new Dictionary<string, ReportFormula>(), rules, new(2026, 12, 5), false, inputs: inputs)[0];
+        var answers = FormulaEngine.EvaluateRows([row], new Dictionary<string, ReportFormula>(), rules, new DateOnly(2026, 12, 5), false, inputs: inputs)[0];
         foreach (var (source, expected) in cases)
         {
             Assert.Null(answers[source].Error);

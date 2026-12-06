@@ -20,13 +20,13 @@ internal static class PrintRecordFormulas
             || o is SubreportObject { Report: { } child } && HasFormulas(child));
 
     internal static Dictionary<FieldObject, string> Apply(ReportDefinition report, ReportLayout layout, RuntimeOverrides data,
-        IReadOnlyDictionary<DataRow, JsonElement> originals, DateOnly reportDate, Dictionary<ReportDefinition, HashSet<string>>? scripts = null, Dictionary<FieldObject, string>? civilText = null)
+        IReadOnlyDictionary<DataRow, JsonElement> originals, PrintClock printClock, Dictionary<ReportDefinition, HashSet<string>>? scripts = null, Dictionary<FieldObject, string>? civilText = null)
     {
         long remaining = PrintData.AvailableCells(data);
         var errors = new Dictionary<FieldObject, string>();
         civilText ??= [];
         foreach (var (definition, scope) in PrintData.Scopes(report, layout, data))
-            Bind(definition, scope.Layout, scope.Tables, originals, reportDate, Reserve, scripts?.GetValueOrDefault(definition) ?? [], data.Parameters, errors, civilText);
+            Bind(definition, scope.Layout, scope.Tables, originals, printClock, Reserve, scripts?.GetValueOrDefault(definition) ?? [], data.Parameters, errors, civilText);
         return errors;
 
         void Reserve(long cells)
@@ -37,7 +37,7 @@ internal static class PrintRecordFormulas
     }
 
     private static void Bind(ReportDefinition report, ReportLayout layout, HashSet<DataTable> tables,
-        IReadOnlyDictionary<DataRow, JsonElement> originals, DateOnly reportDate, Action<long> reserve, HashSet<string> scripts,
+        IReadOnlyDictionary<DataRow, JsonElement> originals, PrintClock printClock, Action<long> reserve, HashSet<string> scripts,
         IReadOnlyDictionary<string, object?> parameters, Dictionary<FieldObject, string> errors, Dictionary<FieldObject, string> civilText)
     {
         var helpers = report.Fields.OfType<FormulaField>().Where(f => scripts.Contains(f.Name) && !layout.Formulas.ContainsKey(f.Name)).ToArray();
@@ -53,14 +53,14 @@ internal static class PrintRecordFormulas
         // A report header can still print its formulas when the supplied tables have no records.
         if (!tables.Any(table => table.Rows.Count > 0))
         {
-            PrintScripts.FoldConstants(report, layout, scripts, reportDate, parameters, civilText, errors: errors);
+            PrintScripts.FoldConstants(report, layout, scripts, printClock, parameters, civilText, errors: errors);
             return;
         }
         // The saved clock and selection text still print in a heading when selection removes every row.
         if (scripts.Count > 0)
         {
             scripts = new(scripts, StringComparer.OrdinalIgnoreCase);
-            PrintScripts.FoldConstants(report, layout, scripts, reportDate, parameters, civilText, independentOnly: true);
+            PrintScripts.FoldConstants(report, layout, scripts, printClock, parameters, civilText, independentOnly: true);
         }
         var grids = report.Sections.SelectMany(s => s.Objects).OfType<CrossTabObject>().ToArray();
         var gridKeys = grids.SelectMany(Fields).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -163,7 +163,7 @@ internal static class PrintRecordFormulas
             {
                 if (requested.Count == 0) return;
                 var rows = table.Rows.Cast<DataRow>();
-                var values = RecordFormulas.Project(rows.Select(row => Inputs(row, inputs)), layout, requested, reportDate, OnFieldError);
+                var values = RecordFormulas.Project(rows.Select(row => Inputs(row, inputs)), layout, requested, printClock, OnFieldError);
                 foreach (var (row, record) in rows.Zip(values))
                     foreach (string field in requested)
                     {

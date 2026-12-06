@@ -39,7 +39,7 @@ internal static class FormulaComponents
         Functions("Colors", "Color RGB"),
         Functions("Groups", "GroupName", reportOnly: true),
         Functions("Evaluation order", "EvaluateAfter", reportOnly: true),
-        Words("Functions", "Current date", "CurrentDate Today", true),
+        Words("Functions", "Current date and time", "CurrentDate CurrentDateTime CurrentTime Now PrintDate PrintTime Today", true),
         Functions("Adjacent records", "Previous Next PreviousIsNull NextIsNull", "Crystal", true),
         Functions("Adjacent records", "PreviousValue NextValue PreviousIsNull NextIsNull", "Basic", true),
         Words("Functions", "Report and page", "GroupNumber GroupSelection ModificationDate ModificationTime OnFirstRecord OnLastRecord PageNofM PageNumber RecordNumber RecordSelection TotalPageCount", true),
