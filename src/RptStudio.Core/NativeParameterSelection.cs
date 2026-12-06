@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using Majorsilence.Crystal.Parser.Chunks;
 using Majorsilence.Crystal.Parser.OleStorage;
@@ -8,6 +9,8 @@ namespace RptStudio.Core;
 
 internal sealed record NativeParameterSelection(bool Ranges, JsonElement Values)
 {
+    private static readonly UTF8Encoding Utf8 = new(false, true);
+
     internal static Dictionary<string, JsonElement> ReadForRow(byte[] template, IReadOnlyDictionary<string, NativeParameterPrompt> prompts,
         IReadOnlySet<int>? uniqueIds)
     {
@@ -46,10 +49,17 @@ internal sealed record NativeParameterSelection(bool Ranges, JsonElement Values)
             if (width == 0) continue;
             if (prompt.NativeType == 11)
             {
-                if (width > data.Length - at - 4 || record.ReadInt32BE(at) != width || data[at + 3 + width] != 0 ||
-                    record.ReadMutf8String(at, out int used) is not { } text || used != width + 4) throw Invalid();
+                // SP40 writes the UTF-16 length and then the UTF-8 byte length, each including its terminator.
+                if (data.Length - at < 4) throw Invalid();
+                int bytes = record.ReadInt32BE(at);
+                at += 4;
+                if (bytes <= 0 || bytes > data.Length - at || data[at + bytes - 1] != 0) throw Invalid();
+                string text;
+                try { text = Utf8.GetString(data, at, bytes - 1); }
+                catch (DecoderFallbackException) { throw Invalid(); }
+                if (text.Length != width - 1) throw Invalid();
                 values[i] = text;
-                at += used;
+                at += bytes;
                 continue;
             }
             values[i] = prompt.NativeType switch

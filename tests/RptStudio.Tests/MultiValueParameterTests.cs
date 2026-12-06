@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Majorsilence.Crystal.Parser.Chunks;
 using OpenMcdf;
 using RptStudio.Core;
 using RptStudio.Printing;
@@ -43,6 +44,22 @@ public sealed class MultiValueParameterTests
         data["parameters"]!["Choice"] = new JsonArray("");
         await Check(bytes, data, "O");
         Assert.Equal(bytes, ReportDocument.Open(bytes).SaveDesign(new()));
+    }
+
+    [Fact]
+    public void SavedStringsUseSeparateUtf16AndUtf8Lengths()
+    {
+        // Genuine SP40 tag 49 for AΩ😀Z and LIMA, checked again after SaveAs.
+        byte[] data = Convert.FromHexString(
+            "000000000B00000002000000060000000941CEA9F09F98805A0000000005000000054C494D4100000000000001000000000000");
+        var record = new TslvRecord { Tag = 49, Schema = 0x702, Data = data };
+        var prompt = new NativeParameterPrompt(0, "Tags", 11, true, true, false, false);
+        Assert.Equal(new[] { "AΩ😀Z", "LIMA" }, NativeParameterSelection.Read(record, prompt)!.Values.Deserialize<string[]>());
+        data[12]--;
+        Assert.Throws<InvalidDataException>(() => NativeParameterSelection.Read(record, prompt));
+        data[12]++;
+        data[20] = 0xff;
+        Assert.Throws<InvalidDataException>(() => NativeParameterSelection.Read(record, prompt));
     }
 
     [Theory]
