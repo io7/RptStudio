@@ -18,6 +18,7 @@ internal sealed class TemplateFormatTarget
 {
     [DataMember] public string Scope { get; set; } = "";
     [DataMember] public int Index { get; set; } = -1;
+    [DataMember(EmitDefaultValue = false)] public int? TextElement { get; set; }
     [DataMember(EmitDefaultValue = false)] public int? Section { get; set; }
     [DataMember(EmitDefaultValue = false)] public int? Placement { get; set; }
     [DataMember(EmitDefaultValue = false)] public string? Declaration { get; set; }
@@ -138,7 +139,7 @@ internal sealed partial class TemplateView
     {
         if (documents.Items.Count == 0 || Content is PrintPreviewView) return null;
         string scope = Selection.Scope;
-        if (selected?.FormatIndex is int index) return new TemplateFormatTarget { Scope = scope, Index = index };
+        if (selected?.FormatIndex is int index) return new TemplateFormatTarget { Scope = scope, Index = index, TextElement = SelectedTextElement?.Index };
         if (current.LegacyArchive != null && tree.SelectedItem is TreeViewItem { Tag: string declaration })
             return new TemplateFormatTarget { Scope = scope, Declaration = declaration };
         if (selectedGroup != null) return new TemplateFormatTarget { Scope = scope, Group = selectedGroup.Id };
@@ -177,12 +178,12 @@ internal sealed partial class TemplateView
             target.FormatDialog = !target.ChartExpert && !target.CrossTabExpert;
             var model = await inspectFormat(target);
             target.FormatDialog = false;
-            if (RootLayout.Revision != revision || selectedObject != selected || sectionAtOpen != selectedSection ||
+            if (RootLayout.Revision != revision || selectedObject != selected || sectionAtOpen != selectedSection || target.TextElement != SelectedTextElement?.Index ||
                 target.Scope != Selection.Scope || target.Group != selectedGroup?.Id || (target.Declaration != null && originalNode != tree.SelectedItem)) return;
             var sections = model.Sections;
             bool viewOnly = readOnly || showingPreview || (sections == null ? model.Properties.AsEnumerable() :
                 sections.SelectMany(s => s.Properties)).All(p => p.Input == "readonly");
-            string title = sections != null ? "Section Expert" : action switch {
+            string title = sections != null ? "Section Expert" : target.TextElement.HasValue ? "Text Format — " + model.Name : action switch {
                 FormatAction.ChartExpert => "Chart Expert — " + model.Name,
                 FormatAction.CrossTabExpert => "Cross-Tab Expert — " + model.Name,
                 _ => "Format Editor"

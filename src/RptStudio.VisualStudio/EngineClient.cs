@@ -354,6 +354,7 @@ internal sealed class TemplateSection
 [DataContract]
 internal sealed class TemplateObject
 {
+    [DataMember] public TemplateTextElement[]? TextElements { get; set; }
     [DataMember] public bool HasChartExpert { get; set; }
     [DataMember] public int? FormatIndex { get; set; }
     [DataMember] public int? FormulaOrdinal { get; set; }
@@ -396,6 +397,18 @@ internal sealed class TemplateObject
     [DataMember] public string? Color { get; set; }
     [DataMember] public string? Background { get; set; }
     [DataMember] public string? Alignment { get; set; }
+}
+
+[DataContract]
+internal sealed class TemplateTextElement
+{
+    [DataMember] public int Index { get; set; }
+    [DataMember] public int Paragraph { get; set; }
+    [DataMember] public string Text { get; set; } = "";
+    [DataMember] public bool IsField { get; set; }
+    [DataMember] public TemplateFont Font { get; set; } = new();
+    [DataMember] public string? Color { get; set; }
+    internal TemplateObject? Owner { get; set; }
 }
 
 [DataContract]

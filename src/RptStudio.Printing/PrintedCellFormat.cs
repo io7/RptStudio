@@ -18,7 +18,15 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
     private bool? underline, strikeout;
 
     private bool? grow, keep;
+    private Dictionary<PrintTextElements.ElementStyle, Dictionary<string, FormulaEngine.Answer>>? elementStyles;
     internal string? Text { get; set; }
+
+    internal void SetElement(PrintTextElements.ElementStyle element, string property, JsonElement value)
+    {
+        elementStyles ??= [];
+        if (!elementStyles.TryGetValue(element, out var answers)) elementStyles.Add(element, answers = []);
+        answers[property] = new(value, null, value.ValueKind == JsonValueKind.Object && value.TryGetProperty("default", out _));
+    }
 
     internal void SuppressDuplicate(JsonElement value, bool fallback)
     {
@@ -80,6 +88,11 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
             if (suppress) { RemoveObject(cell.Page, cell); return; }
         }
         if (cell is PageText field && Text != null) field.Text = Text;
+        if (cell is PageTextHtml html && elementStyles != null)
+        {
+            foreach (var (element, answers) in elementStyles) html.Text = element.ApplyPrinted(html.Text, answers);
+            html.Reset();
+        }
         if (hyperlink != null) cell.HyperLink = hyperlink;
         if (style != null) ApplyStyle(style);
         if (!measuring && cell is PageText changed && Text != null && metrics != null) flow.FitText(changed, metrics);

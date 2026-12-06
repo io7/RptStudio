@@ -22,6 +22,7 @@ internal sealed class PrintFontSize : IDisposable
     private static readonly PropertyInfo InsetLeft = LineBreakInset.ReturnType.GetProperty("Left")!;
     private static readonly PropertyInfo InsetRight = LineBreakInset.ReturnType.GetProperty("Right")!;
     private readonly List<Placement> fonts = [];
+    private readonly List<PrintTextElements.ElementStyle> elements = [];
     private readonly string bookmarkPrefix = "RptStudioJustify" + Guid.NewGuid().ToString("N");
     private readonly Dictionary<string, float> justified = new(StringComparer.Ordinal);
     internal bool HasJustifiedFields => justified.Count > 0;
@@ -36,6 +37,18 @@ internal sealed class PrintFontSize : IDisposable
 
     public void Dispose() => Active.Value = previous;
 
+    internal static void ApplyElementSize(XElement box, PrintTextElements.ElementStyle element, string points)
+    {
+        var job = Active.Value ?? throw new InvalidOperationException("Missing report font layout.");
+        if (box.Element(box.Name.Namespace + "Value") is not { } value || !value.Value.StartsWith('=')) return;
+        int index = job.elements.Count;
+        job.elements.Add(element);
+        value.Value = FormattableString.Invariant($"={RdlType}.ElementSize({index}, {points}, ({value.Value[1..]}))");
+    }
+
+    public static string? ElementSize(int index, double points, string? html) =>
+        html == null ? null : Active.Value!.elements[index].ApplyPrinted(html, measuredPoints: points);
+
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_printerBound")]
     private static extern ref bool PrinterBound(RdlConverter converter);
 
@@ -44,6 +57,21 @@ internal sealed class PrintFontSize : IDisposable
 
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "BaselineDropTwips")]
     private static extern int Baseline(RdlConverter converter, ObjectFormat font);
+
+    // A rich text object's paragraphs can each have their own alignment, indents and spacing.
+    internal static string ParagraphTag(TextParagraph paragraph, ObjectFormat font)
+    {
+        var job = Active.Value ?? throw new InvalidOperationException("Missing report font layout.");
+        return "<div style=\"text-align:" + HtmlTextAlign(null, paragraph.Alignment) + HtmlIndents(null, paragraph) +
+            ParagraphLineHeight(job.converter, paragraph, font) + "\">";
+    }
+
+    [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "HtmlTextAlign")]
+    private static extern string HtmlTextAlign(RdlConverter? _, HorizontalAlignment alignment);
+    [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "HtmlIndents")]
+    private static extern string HtmlIndents(RdlConverter? _, TextParagraph paragraph);
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "ParagraphLineHeight")]
+    private static extern string ParagraphLineHeight(RdlConverter converter, TextParagraph paragraph, ObjectFormat font);
 
     // The pinned converter returns its private CellInset type, in twentieths of a point.
     private (int Left, int Right) BreakInset(ObjectFormat font, int width, int room)

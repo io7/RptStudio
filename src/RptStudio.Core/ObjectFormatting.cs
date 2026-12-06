@@ -9,6 +9,7 @@ internal sealed class ObjectFormatting
     internal sealed record Entry(PropertySpec Spec, Block? Block, FormatProperty Property, NativeFormula? Stored)
     {
         internal Block[]? ParagraphBlocks { get; init; }
+        internal FontRecord? ElementFont { get; init; }
     }
     internal ControlRecord Control { get; }
     internal List<Entry> Entries { get; } = [];
@@ -131,7 +132,7 @@ internal sealed class ObjectFormatting
     internal Entry Get(string key) => Entries.FirstOrDefault(e => e.Spec.Key == key) ??
         throw new ArgumentException("This property is unavailable on the selected object.");
 
-    private static string? FontValue(ReportFont font, string key) => key switch
+    internal static string? FontValue(ReportFont font, string key) => key switch
     {
         "FontName" => font.Family,
         "FontSize" => font.Size.ToString(CultureInfo.InvariantCulture),
@@ -156,6 +157,23 @@ public sealed partial class ReportDocument
 {
     public byte[] SetObjectFormat(ObjectFormatChange change)
     {
+        if (change.Target.TextElement.HasValue)
+        {
+            var (part, _) = WritableScope(change.Target.Scope);
+            var selected = SelectedTextElement(part, change.Target);
+            if (change.OtherSections != null || change.Properties.Count > 6 || change.Properties.Select(p => p.Key).Distinct().Count() != change.Properties.Count)
+                throw new ArgumentException("Specify each font property once.");
+            var available = selected.Entries(part).ToDictionary(e => e.Spec.Key);
+            var result = this;
+            foreach (var edit in change.Properties)
+            {
+                if (!available.TryGetValue(edit.Key, out var entry) || edit.ChangesFormula && entry.Property.ResultType == null)
+                    throw new ArgumentException("This property is unavailable on the selected text element.");
+                if (edit.Value != null) result = result.ChangeFormat(change.Target, edit, formula: false);
+                if (edit.ChangesFormula) result = result.ChangeFormat(change.Target, edit, formula: true);
+            }
+            return result.original;
+        }
         if (change.Target.CrossTabExpert)
             return SetObjectFormat(CrossTabExpert.Translate(change, InspectFormat(change.Target)));
         if (change.Target.ChartExpert)
@@ -242,7 +260,9 @@ public sealed partial class ReportDocument
     private ReportDocument ChangeFormat(FormatTarget target, PropertyEdit edit, bool formula)
     {
         var (part, layout) = WritableScope(target.Scope);
-        ObjectFormatting.Entry Resolve() => target.Section is int index
+        ObjectFormatting.Entry Resolve() => target.TextElement.HasValue
+            ? SelectedTextElement(part, target).Entries(part).Single(e => e.Spec.Key == edit.Key)
+            : target.Section is int index
             ? SectionFormatting.Entries(part, layout.Sections[index]).FirstOrDefault(e => e.Spec.Key == edit.Key)
                 ?? throw new ArgumentException("This property is unavailable on the selected section.")
             : new ObjectFormatting(part, target.Index).Get(edit.Key);
@@ -276,6 +296,17 @@ public sealed partial class ReportDocument
                 return Open(WriteCaptionFormat(part, part.Controls[target.Index], spec, paragraphs, value));
             if (spec.Tag == 257 && spec.Field < 0)
             {
+                if (entry.ElementFont is { } face)
+                {
+                    var changed = ObjectFormatting.ChangeFont(face.Format, spec.Key, value);
+                    changed.Validate();
+                    using var output = new MemoryStream();
+                    var bytes = (byte[])part.Payload.Clone();
+                    output.Write(bytes, 0, face.Face.Offset);
+                    face.Write(output, bytes, changed);
+                    output.Write(bytes, face.Face.End, bytes.Length - face.Face.End);
+                    return Open(WriteContents(part, ContentsCodec.Encode(output.ToArray(), part.Envelope)));
+                }
                 var control = part.Controls[target.Index];
                 var font = ObjectFormatting.ChangeFont(control.UniformFont!, spec.Key, value);
                 return Open(SaveDesign(new DesignChanges { Fonts = { [control.Id] = font } }));

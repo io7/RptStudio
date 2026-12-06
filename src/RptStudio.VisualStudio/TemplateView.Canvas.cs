@@ -22,7 +22,10 @@ internal sealed partial class TemplateView
         HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     internal event Action? PropertySelectionChanged;
     internal event Action? PropertiesRequested;
-    private string FormatCommand => selected?.FormatCommand ?? (selectedGroup != null ? "Format Group" : selectedSection != null ? "Section Expert" : "Format Object");
+    private TemplateTextElement? SelectedTextElement => tree.SelectedItem is TreeViewItem { Tag: TemplateTextElement element } &&
+        element.Owner == selected ? element : null;
+    private string FormatCommand => SelectedTextElement is { } element ? (element.IsField ? "Format Embedded Field" : "Text Formatting") :
+        selected?.FormatCommand ?? (selectedGroup != null ? "Format Group" : selectedSection != null ? "Section Expert" : "Format Object");
     private string FormatCaption => FormatCommand == "Format Object" ? FormatCommand : FormatCommand + "…";
     private readonly ContextMenu objectMenu = new();
     private readonly PlacementToolbar toolbar = new() { Margin = new Thickness(6, 4, 6, 0) };

@@ -122,7 +122,7 @@ internal sealed partial class TemplateView : UserControl
             var grp = tag as TemplateGroup;
             TemplateSection? sec = tag is int idx && idx >= 0 && idx < current.Sections.Length ? current.Sections[idx]
                 : grp != null && grp.HeaderSection >= 0 && grp.HeaderSection < current.Sections.Length ? current.Sections[grp.HeaderSection] : null;
-            Select(tag as TemplateObject, grp, sec);
+            Select(tag is TemplateTextElement run ? run.Owner : tag as TemplateObject, grp, sec);
         };
         outline.Children.Add(tree);
         grid.Children.Add(outline);
@@ -216,6 +216,7 @@ internal sealed partial class TemplateView : UserControl
     {
         var previous = selection ?? (preserveSelection ? Selection : default);
         int? savedPlacement = preserveSelection && selection == null && insertedName == null ? selected?.FormatIndex : null;
+        var previousElement = preserveSelection && insertedName == null && previous.Scope == Selection.Scope ? SelectedTextElement : null;
         string? previousGroup = insertedName == null ? previous.Group : null;
         // Load and reload start a new history. Save, operations and Undo keep it; an open caption
         // change goes into it before its frames and pending edits are replaced.
@@ -240,6 +241,12 @@ internal sealed partial class TemplateView : UserControl
             : savedPlacement is int index ? objects.FirstOrDefault(o => o.FormatIndex == index)
             : objects.FirstOrDefault(o => o.Id == previous.Control);
         Render(active.Layout, keep, keepGroup: previousGroup, keepSection: insertedName == null ? previous.Control : null);
+        if (previousElement != null && keep != null && previousElement.Owner?.FormatIndex == keep.FormatIndex &&
+            visuals[keep].Node.Items.OfType<TreeViewItem>().FirstOrDefault(n => n.Tag is TemplateTextElement e && e.Index == previousElement.Index) is { } child)
+        {
+            visuals[keep].Node.IsExpanded = true;
+            child.IsSelected = true;
+        }
         dirtyChanged(IsDirty);
     }
 
@@ -430,6 +437,43 @@ internal sealed partial class TemplateView : UserControl
             text.TextDecorations=lines;
         }
         var box = Bounds(obj);
+        if (row == null && obj.TextElements is { Length: > 0 } elements)
+        {
+            text.Inlines.Clear();
+            text.TextDecorations = null;
+            int paragraph = 0;
+            foreach (var element in elements)
+            {
+                while (paragraph < element.Paragraph) { text.Inlines.Add(new LineBreak()); paragraph++; }
+                element.Owner = obj;
+                var elementNode = new TreeViewItem { Tag = element, Header = (element.Index + 1) + ". " +
+                    (string.IsNullOrWhiteSpace(element.Text) ? "(blank text)" : element.Text.Trim()) };
+                AutomationProperties.SetAutomationId(elementNode, "RptStudioTextElement" + obj.Id + "." + element.Index);
+                node.Items.Add(elementNode);
+                var menu = new ContextMenu();
+                void AddCommand(string header, string id)
+                {
+                    var command = new MenuItem { Header = header };
+                    AutomationProperties.SetAutomationId(command, id);
+                    command.Click += (_, _) => { elementNode.IsSelected = true; _ = OpenObjectFormatAsync(); };
+                    menu.Items.Add(command);
+                }
+                AddCommand("Text Formatting…", "RptStudioTextFormatting");
+                if (element.IsField) AddCommand("Format Embedded Field…", "RptStudioFormatEmbeddedField");
+                menu.Opened += (_, _) => elementNode.IsSelected = true;
+                elementNode.ContextMenu = menu;
+                var face = element.Font;
+                var run = new Run(element.Text) { ContextMenu = menu, FontSize = Math.Max(1, Math.Min(400, face.Size)) * 96d / 72,
+                    FontWeight = face.Bold ? FontWeights.Bold : FontWeights.Normal, FontStyle = face.Italic ? FontStyles.Italic : FontStyles.Normal,
+                    Foreground = ColorBrush(element.Color) ?? Brushes.Black };
+                if (InstalledFonts.TryGetValue(face.Family, out var elementFamily)) run.FontFamily = elementFamily;
+                var lines = new TextDecorationCollection();
+                if (face.Underline) lines.Add(TextDecorations.Underline);
+                if (face.Strikeout) lines.Add(TextDecorations.Strikethrough);
+                run.TextDecorations = lines;
+                text.Inlines.Add(run);
+            }
+        }
         var frame = new ControlFrame(this, obj)
         {
             Child = text, Background = Brushes.Transparent, BorderBrush = Brushes.SlateGray, ClipToBounds = true,
