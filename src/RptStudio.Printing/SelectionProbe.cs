@@ -49,10 +49,11 @@ internal static class SelectionProbe
     // Project the converted report's own filters, group keys and print order onto the input
     // row IDs. A row filtered out by the renderer has no position in the printed report.
     internal static async Task<GroupRow?[]> GroupRowsAsync(ReportDefinition report, string rdl, DataTable ranked, IDictionary? parms,
-        IReadOnlyList<FormulaEngine.GroupField> names)
+        IReadOnlyList<FormulaEngine.GroupField> names, bool includeSortsWithoutDetails = false)
     {
         int count = report.Groups.Count;
-        var (_, values) = await ProbeAsync(rdl, ranked, parms, [], groups: report.Groups, names: names);
+        var (_, values) = await ProbeAsync(rdl, ranked, parms, [], groups: report.Groups, names: names,
+            detailSorts: includeSortsWithoutDetails ? report.SortFields : null);
         if (values == null || values.Count != count + 1 + names.Count)
             throw new NotSupportedException("GroupNumber needs the report's printed group order.");
         var result = new GroupRow?[ranked.Rows.Count];
@@ -98,7 +99,8 @@ internal static class SelectionProbe
 
     private static async Task<(ISet<int>? Selected, IReadOnlyDictionary<int, IReadOnlyList<object?>>? FormulaValues)> ProbeAsync(
         string rdl, DataTable data, IDictionary? parms, List<(GroupDefinition Group, int Index)> formulaGroups,
-        IReadOnlyList<GroupDefinition>? groups = null, IReadOnlyList<FormulaEngine.GroupField>? names = null)
+        IReadOnlyList<GroupDefinition>? groups = null, IReadOnlyList<FormulaEngine.GroupField>? names = null,
+        IReadOnlyList<SortField>? detailSorts = null)
     {
         var source = XDocument.Parse(rdl);
         XNamespace ns = source.Root!.Name.Namespace;
@@ -126,7 +128,7 @@ internal static class SelectionProbe
             int count = groups.Count;
             var table = source.Descendants(ns + "Table").FirstOrDefault(t => (string?)t.Attribute("Name") == "Table1");
             var tableGroups = table?.Element(ns + "TableGroups")?.Elements(ns + "TableGroup").ToArray() ?? [];
-            if (tableGroups.Length != count || table == null) return (null, null);
+            if (tableGroups.Length != count || table == null && detailSorts is not { Count: > 0 }) return (null, null);
             probeGroups = new XElement(ns + "TableGroups");
             for (int level = 0; level < tableGroups.Length; level++)
             {
@@ -140,10 +142,24 @@ internal static class SelectionProbe
             expressions.Add((count, "=RowNumber(Nothing)"));
             if (names != null)
                 for (int i = 0; i < names.Count; ++i)
-                    expressions.Add((count + 1 + i, "=" + PrintGroupNames.Expression(names[i], groups, table)));
+                    expressions.Add((count + 1 + i, "=" + PrintGroupNames.Expression(names[i], groups, table!)));
             if (count == 0) probeGroups = null;
-            detailSorting = table.Element(ns + "Details")?.Element(ns + "Sorting");
-            tableFilters = table.Element(ns + "Filters");
+            detailSorting = table?.Element(ns + "Details")?.Element(ns + "Sorting");
+            tableFilters = table?.Element(ns + "Filters");
+            // A cross-tab can be the only report object. Its explicit record sorts still
+            // determine the band's first and last records when no detail table is emitted.
+            if (detailSorting == null && detailSorts is { Count: > 0 })
+            {
+                var fields = dataSet.Element(ns + "Fields")!.Elements(ns + "Field").ToArray();
+                detailSorting = new XElement(ns + "Sorting", detailSorts.Select(sort =>
+                {
+                    string sourceName = sort.TableName.Length == 0 ? sort.FieldName : sort.TableName + "." + sort.FieldName;
+                    var field = fields.FirstOrDefault(f => string.Equals((string?)f.Element(ns + "DataField"), sourceName, StringComparison.OrdinalIgnoreCase));
+                    string name = (string?)field?.Attribute("Name") ?? RdlConverter.SubreportRdlName("", sort.FieldName.TrimStart('@'));
+                    return new XElement(ns + "SortBy", new XElement(ns + "SortExpression", $"=Fields!{name}.Value"),
+                        sort.Direction == SortDirection.Descending ? new XElement(ns + "Direction", "Descending") : null);
+                }));
+            }
         }
         // With no filter on the dataset and no formula to evaluate, every row is kept, and
         // nothing needs rendering.

@@ -79,7 +79,7 @@ internal static class PrintRecordFormulas
         var fallbackFlags = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var placed = report.Sections.SelectMany(s => s.Objects).OfType<FieldObject>().ToLookup(o => o.FieldName, StringComparer.OrdinalIgnoreCase);
         var chartInputs = layout.Sections.SelectMany(s => s.Objects).SelectMany(o => o.Chart?.FormulaInputs ?? []);
-        var selectedFields = groupKeys.Concat(report.SortFields.Select(sort => sort.FieldName)).Concat(chartInputs)
+        var selectedFields = gridKeys.Concat(groupKeys).Concat(report.SortFields.Select(sort => sort.FieldName)).Concat(chartInputs)
             .Concat(placed.SelectMany(group => group).Where(site => site.SummaryFunction != null).Select(site => site.FieldName))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         HashSet<string>? formulaAggregates = null;
@@ -131,7 +131,7 @@ internal static class PrintRecordFormulas
                     }
                     // Let the renderer evaluate unsupported expressions after binding the parent.
                 }
-                if (gridKeys.Contains(field)) throw new ArgumentException($"{field}: {answer.Error}");
+                if (gridKeys.Contains(field) && !answer.NativeError) throw new ArgumentException($"{field}: {answer.Error}");
                 if (answer.NativeError)
                 {
                     // The same formula may appear in Details or just a header. Carry the
