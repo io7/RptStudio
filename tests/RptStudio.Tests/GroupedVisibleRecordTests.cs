@@ -10,7 +10,7 @@ namespace RptStudio.Tests;
 
 public sealed class GroupedVisibleRecordTests
 {
-    private static byte[] SetPaging(byte[] source, short limit, int? repeatHeader, int? keepGroup = null) => NativeReportFixture.ReplaceContents(source, "", envelope =>
+    private static byte[] SetPaging(byte[] source, short limit, int? repeatHeader, int? keepGroup = null, string scope = "") => NativeReportFixture.ReplaceContents(source, scope, envelope =>
     {
         var payload = ContentsCodec.Decode(envelope);
         var records = TslvReader.ReadAll(payload);
@@ -227,5 +227,133 @@ public sealed class GroupedVisibleRecordTests
         var pages = Enumerable.Range(1, first.Count).Select(i => string.Join(" ",
             Regex.Matches((i == 1 ? first : PrintedReport.ReadPage(result.Pdf, i)).Text, pattern).Select(m => m.Value)));
         return string.Join("|", pages);
+    }
+
+    private static ReportDocument GrowingGroupedReport(bool suppressGroupFooter = false, bool suppressReportHeader = false)
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
+        doc = ReportDocument.Open(doc.InsertGroup(new("", "customer.tier", "Ascending")));
+        doc = Label(Label(doc, "Group header 0", "GroupHead"), "Group footer 0", "GroupEnd");
+        int detName = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "DetName").FormatIndex!.Value;
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(new("", detName), [new("CanGrow", "true")])));
+        if (suppressGroupFooter)
+        {
+            int gf = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Group footer 0");
+            doc = ReportDocument.Open(doc.SetObjectFormat(new(new("", Section: gf), [new("SectionSuppress", "true")])));
+        }
+        if (suppressReportHeader)
+        {
+            int rh = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Report header");
+            doc = ReportDocument.Open(doc.SetObjectFormat(new(new("", Section: rh), [new("SectionSuppress", "true")])));
+        }
+        return doc;
+    }
+
+    private static string GrowingText(string label, int extraLines) =>
+        extraLines <= 0 ? label : label + string.Concat(Enumerable.Range(1, extraLines).Select(i => $"\nBody{i:D2}"));
+
+    [Theory]
+    [InlineData(20, "GroupHead LineA LineB LineC LineD LineE|GroupHead LineF LineG GroupEnd|GroupHead LineH LineI LineJ GroupEnd")]
+    [InlineData(26, "GroupHead LineA LineB LineC LineD LineE|GroupHead LineF LineG GroupEnd|GroupHead LineH LineI|GroupHead LineJ GroupEnd")]
+    public async Task MixedHeightKeptGroupMovesOffLaterPageEvenWhenSlotsRemain(int tierBLines, string expected)
+    {
+        var doc = GrowingGroupedReport();
+        var rows = Enumerable.Range(0, 7).Select(i => new Dictionary<string, object>
+            { ["customer.name"] = "Line" + (char)('A' + i), ["customer.tier"] = "TierA", ["customer.account_code"] = "SubA" })
+            .Concat(Enumerable.Range(0, 3).Select(i => new Dictionary<string, object>
+            { ["customer.name"] = GrowingText("Line" + (char)('H' + i), tierBLines), ["customer.tier"] = "TierB", ["customer.account_code"] = "SubB" }))
+            .ToArray();
+        var report = SetPaging(doc.SaveDesign(new()), limit: 5, repeatHeader: 0, keepGroup: 0);
+        var result = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(new { rows }));
+        Assert.Empty(result.Warnings);
+        var first = PrintedReport.ReadPage(result.Pdf, 1);
+        var actual = string.Join("|", Enumerable.Range(1, first.Count).Select(i => string.Join(" ",
+            Regex.Matches((i == 1 ? first : PrintedReport.ReadPage(result.Pdf, i)).Text, "GroupHead|GroupEnd|Line[A-Z]").Select(m => m.Value))));
+        Assert.Equal(expected, actual);
+    }
+
+    [Fact]
+    public async Task MixedHeightKeptGroupWithoutGroupFooterMovesWhenSingleTallDetailOverflows()
+    {
+        var doc = GrowingGroupedReport(suppressGroupFooter: true);
+        var rows = Enumerable.Range(0, 8).Select(i => new Dictionary<string, object>
+            { ["customer.name"] = GrowingText("Line" + (char)('A' + i), i < 5 ? 0 : 12), ["customer.tier"] = "TierA", ["customer.account_code"] = "SubA" })
+            .Append(new Dictionary<string, object>
+            { ["customer.name"] = GrowingText("LineI", 28), ["customer.tier"] = "TierB", ["customer.account_code"] = "SubB" })
+            .ToArray();
+        var report = SetPaging(doc.SaveDesign(new()), limit: 5, repeatHeader: 0, keepGroup: 0);
+        var result = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(new { rows }));
+        Assert.Empty(result.Warnings);
+        var first = PrintedReport.ReadPage(result.Pdf, 1);
+        var pages = Enumerable.Range(1, first.Count).Select(i => string.Join(" ",
+            Regex.Matches((i == 1 ? first : PrintedReport.ReadPage(result.Pdf, i)).Text, "GroupHead|Line[A-Z]|Tier[AB]").Select(m => m.Value))).ToArray();
+        Assert.Equal(3, pages.Length);
+        Assert.DoesNotContain("TierB", pages[1]);
+        Assert.Contains("TierB GroupHead LineI", pages[2]);
+    }
+
+    [Fact]
+    public async Task TallFirstGroupAtTopOfPageDoesNotLeaveBlankFirstPage()
+    {
+        var doc = GrowingGroupedReport(suppressReportHeader: true);
+        var rows = Enumerable.Range(0, 3).Select(i => new Dictionary<string, object>
+            { ["customer.name"] = GrowingText("Line" + (char)('A' + i), 26), ["customer.tier"] = "TierA", ["customer.account_code"] = "SubA" })
+            .Concat(Enumerable.Range(0, 6).Select(i => new Dictionary<string, object>
+            { ["customer.name"] = "Line" + (char)('D' + i), ["customer.tier"] = "TierB", ["customer.account_code"] = "SubB" }))
+            .ToArray();
+        var report = SetPaging(doc.SaveDesign(new()), limit: 5, repeatHeader: 0, keepGroup: 0);
+        var result = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(new { rows }));
+        Assert.Empty(result.Warnings);
+        var first = PrintedReport.ReadPage(result.Pdf, 1);
+        Assert.Contains("LineA", first.Text);
+    }
+
+    [Fact]
+    public async Task ChildInvocationWithoutNumericLimitStillKeepsGroupsPhysicallyTogether()
+    {
+        var parent = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
+        var child = GrowingGroupedReport();
+        int detail = parent.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        var report = parent.InsertControl(new("", detail, "Subreport", "GroupedChild", new(0, 380, 9800, 3200))
+            { Report = SetPaging(child.SaveDesign(new()), limit: 5, repeatHeader: 0, keepGroup: 0), ReportName = "GroupedChild.rpt" });
+        report = NativeReportFixture.ReplaceContents(report, "", envelope =>
+        {
+            var bytes = ContentsCodec.Decode(envelope);
+            var records = TslvReader.ReadAll(bytes);
+            var format = records.Skip(records.FindIndex(r => r.Tag == 163) + 1).TakeWhile(r => r.Tag != 164).Single(r => r.Tag == 253);
+            var flags = format.ParseChildren().Single(r => r.Tag == 252);
+            bytes[format.StreamOffset + 8 + flags.StreamOffset + 8 + 9] ^= 1;
+            return ContentsCodec.Encode(bytes, envelope);
+        });
+        // Add a link filter via subreport parameter or two parent rows sharing a child table:
+        // First invocation triggers the 5-record limit (7 short TierA rows + 3 tall TierB rows),
+        // verifying physical keep in a growing child whose scope became numeric.
+        var childRows = Enumerable.Range(0, 7).Select(i => new Dictionary<string, object>
+            { ["customer.name"] = "Line" + (char)('A' + i), ["customer.tier"] = "TierA", ["customer.account_code"] = "SubA", ["customer.credit_limit"] = 1 })
+            .Concat(Enumerable.Range(0, 3).Select(i => new Dictionary<string, object>
+            { ["customer.name"] = GrowingText("Line" + (char)('H' + i), 20), ["customer.tier"] = "TierB", ["customer.account_code"] = "SubB", ["customer.credit_limit"] = 1 }))
+            .ToArray();
+        var parentRows = new[]
+        {
+            new Dictionary<string, object> { ["customer.name"] = "MainA", ["customer.tier"] = "TierA", ["customer.account_code"] = "SubA", ["customer.credit_limit"] = 1 },
+            new Dictionary<string, object> { ["customer.name"] = "MainB", ["customer.tier"] = "TierA", ["customer.account_code"] = "SubB", ["customer.credit_limit"] = 1 }
+        };
+        var data = JsonSerializer.SerializeToElement(new
+        {
+            rows = parentRows,
+            subreports = new Dictionary<string, Dictionary<string, object>[]> { ["/1"] = childRows }
+        });
+        var result = await PrintedReport.RenderAsync(report, data);
+        Assert.Empty(result.Warnings);
+        var first = PrintedReport.ReadPage(result.Pdf, 1);
+        var pages = Enumerable.Range(1, first.Count).Select(i => string.Join(" ",
+            Regex.Matches((i == 1 ? first : PrintedReport.ReadPage(result.Pdf, i)).Text, "Main[A-Z]|GroupHead|GroupEnd|Line[A-Z]").Select(m => m.Value))).ToArray();
+        int[] pagesOfH = Enumerable.Range(0, pages.Length).Where(i => pages[i].Contains("LineH")).ToArray();
+        int[] pagesOfJ = Enumerable.Range(0, pages.Length).Where(i => pages[i].Contains("LineJ")).ToArray();
+        int[] pagesOfG = Enumerable.Range(0, pages.Length).Where(i => pages[i].Contains("LineG")).ToArray();
+        Assert.Equal(2, pagesOfH.Length);
+        Assert.Equal(pagesOfH, pagesOfJ);
+        for (int k = 0; k < 2; k++)
+            Assert.True(pagesOfH[k] > pagesOfG[k], $"Expected TierB invocation {k + 1} (LineH..LineJ) to move off LineG's page; pages: {string.Join(" | ", pages)}");
     }
 }

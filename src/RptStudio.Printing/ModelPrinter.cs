@@ -211,6 +211,15 @@ internal static class ModelPrinter
             using (await initial.BuildPages()) { }
             visibleRecords.EndNaturalPages();
             initial = await Load(true);
+            while (visibleRecords.NeedsPhysicalKeepPass)
+            {
+                visibleRecords.BeginPhysicalKeepPass();
+                using (initial)
+                using (await initial.BuildPages()) { }
+                bool changed = visibleRecords.EndPhysicalKeepPass();
+                initial = await Load(true);
+                if (!changed) break;
+            }
         }
         if (!flow.NeedsMeasurement) return (initial, drawings, variables, drilldowns, null);
         using (initial)
