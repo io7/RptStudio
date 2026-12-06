@@ -161,6 +161,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
     {
         var sections = NativeShapeModel.PrintOrder(report);
         var shapes = NativeShapeModel.Apply(report, sections, part.Records);
+        var drawingRecords = part.Controls.Where(c => c.Kind is "Box" or "Line").ToDictionary(c => c.Start);
         var available = part.Controls.Where(c => c.GridId is null).ToLookup(c => (c.Section, c.Kind, c.Bounds));
         var fileOrder = report.Sections.Select((s, i) => (s, i)).ToDictionary(p => p.s, p => p.i);
         var fields = report.Fields.OfType<DatabaseField>().Where(f => !string.IsNullOrEmpty(f.TableName) && !string.IsNullOrEmpty(f.DataType))
@@ -250,6 +251,12 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 matches = candidates.Where(c => !used.Contains(c) && (obj.Name.Length == 0 || c.Name.Length == 0)).Take(2).ToArray();
             // An ambiguous record can be displayed, but must never receive an edit.
             var control = matches.Length == 1 ? matches[0] : null;
+            if (obj is ShapeObject drawing && shapes.TryGetValue(drawing, out var placement) &&
+                drawingRecords.TryGetValue(placement.Record, out var native) && !used.Contains(native) &&
+                native.Section == sectionIndex && native.Kind == kind && native.Bounds == obj.Bounds &&
+                (obj.Name.Length == 0 || obj.Name == native.Name) && native.ObjectName?.Value.Length > 0 &&
+                candidates.Count(c => string.Equals(c.Name, native.Name, StringComparison.OrdinalIgnoreCase)) == 1)
+                control = native;
             if (control is not null) used.Add(control);
             string name = obj.Name;
             if (name.Length == 0 && matches.Length > 1 && candidates.Select(c => c.Name).Distinct().Take(2).Count() == 1)
@@ -281,15 +288,16 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 display = display with { BindingType = type };
             if (obj is ShapeObject shape)
             {
+                bool canMove = shapes.TryGetValue(shape, out var matched) && matched.CanMove;
                 int tail = Array.IndexOf(sections, shape.EndSection);
                 var f = obj.Format;
                 int style = new[] {f.BorderLeft, f.BorderRight, f.BorderTop, f.BorderBottom}.Max();
                 bool hasBorder = control is not null && part.Records.FindIndex(control.Start, control.End - control.Start, r => r.Tag == 237) >= 0;
                 display = display with { Stroke = new(f.BorderColor, f.BorderWidthTwips,
                     control?.Rising ?? false, tail < 0 ? null : tail, shape.EndBottomTwips, hasBorder ? style : 1),
-                    CanSetBounds = display.CanSetBounds && shapes.Contains(shape) &&
+                    CanSetBounds = display.CanSetBounds && canMove &&
                         display.Bounds.Width <= ushort.MaxValue && display.Bounds.Height <= ushort.MaxValue,
-                    CanSetDestination = control?.Shape is { SignedHeight: >= 0 } && shapes.Contains(shape),
+                    CanSetDestination = control?.Shape is { SignedHeight: >= 0 } && canMove,
                     VerticalBoundsReadOnly = tail >= 0,
                     Detail = tail >= 0 ? $"Ends in {SectionName(sections[tail])} (section {tail + 1}), {shape.EndBottomTwips} twips from the top. Top and height are fixed." : null };
             }

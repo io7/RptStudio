@@ -117,23 +117,57 @@ public sealed class NativeShapeEndpointTests
     }
 
     [Fact]
-    public void IdenticalWideBoxesDoNotAcquireAPlausibleButUnverifiedDestination()
+    public void CoincidentWideAndCompactBoxesKeepTheirOwnSectionDestinations()
     {
-        // A fixed-tail decoder would read the compact right edge (3) as a section index.
+        // A fixed-tail decoder would mistake the compact right edge (3) for the section index.
         var doc = ReportDocument.Open(SetEndpoint(Sample(), 2, 3, 50000));
-        var box = Box(doc.Layout);
-        var bytes = doc.InsertControl(new("", 1, "Box", "SecondBox", box.Bounds));
-        var duplicate = ReportDocument.Open(bytes);
-        var boxes = duplicate.Layout.Sections[1].Objects.Where(o => o.Kind == "Box").ToArray();
-        Assert.Equal(2, boxes.Length);
-        Assert.All(boxes, o =>
-        {
-            Assert.False(o.CanSetBounds);
-            Assert.Null(o.Stroke!.EndSection);
-        });
+        var bytes = doc.InsertControl(new("", 1, "Box", "SecondBox", Box(doc.Layout).Bounds));
+        var reopened = ReportDocument.Open(bytes);
+        var first = Box(reopened.Layout);
+        var second = reopened.Layout.Sections[1].Objects.Single(o => o.Name == "SecondBox");
+        Assert.True(first.CanSetBounds && second.CanSetBounds);
+        Assert.Equal((2, 50000), (first.Stroke!.EndSection, first.Stroke.EndBottom));
+        Assert.Null(second.Stroke!.EndSection);
         var parsed = RptParser.Parse(new MemoryStream(bytes));
         NativeShapeModel.ApplyForPrint(parsed, bytes);
-        Assert.All(parsed.Report!.Sections.SelectMany(s => s.Objects).OfType<BoxObject>(), o => Assert.Null(o.EndSection));
+        var model = parsed.Report!;
+        var owner = NativeShapeModel.PrintOrder(model)[1];
+        var shapes = owner.Objects.OfType<BoxObject>().ToArray();
+        Assert.Equal(2, shapes.Length);
+        Assert.Same(NativeShapeModel.PrintOrder(model)[2], shapes[0].EndSection);
+        Assert.Equal(50000, shapes[0].EndBottomTwips);
+        Assert.Null(shapes[1].EndSection);
+
+        // A partial parse no longer proves which of the two native wrappers owns the model shape.
+        owner.Objects.Remove(shapes[1]);
+        var partial = NativeShapeModel.Apply(model, NativeShapeModel.PrintOrder(model), parsed.RawChunks);
+        Assert.False(partial.ContainsKey(shapes[0]));
+        Assert.Null(shapes[0].EndSection);
+    }
+
+    [Theory]
+    [InlineData("Box", 360)]
+    [InlineData("Line", 0)]
+    public void CoincidentDrawingsRetainSeparateNamesFormattingAndEditableBounds(string kind, int height)
+    {
+        var bytes = Sample("BasicSyntax.rpt");
+        foreach (var name in new[] { "Under", "Over" })
+            bytes = ReportDocument.Open(bytes).InsertControl(new("", 0, kind, name, new(0, 0, 720, height)));
+        var doc = ReportDocument.Open(bytes);
+        LayoutObject Drawing(ReportDocument report, string name) => report.Layout.Sections[0].Objects.Single(o => o.Name == name);
+        var under = Drawing(doc, "Under");
+        var over = Drawing(doc, "Over");
+        Assert.NotEqual(under.Id, over.Id);
+        Assert.NotEqual(under.FormatIndex, over.FormatIndex);
+        Assert.True(under.CanSetBounds && over.CanSetBounds);
+        var style = over.DrawingStyle! with { WidthTwips = 40, Color = "#123456" };
+        doc = ReportDocument.Open(doc.SaveDesign(new() { DrawingStyles = { [over.Id] = style } }));
+        Assert.Equal(under.DrawingStyle, Drawing(doc, "Under").DrawingStyle);
+        Assert.Equal(style, Drawing(doc, "Over").DrawingStyle);
+        var moved = over.Bounds with { Left = 90 };
+        doc = ReportDocument.Open(doc.SaveDesign(new() { Bounds = { [Drawing(doc, "Over").Id] = moved } }));
+        Assert.Equal(under.Bounds, Drawing(doc, "Under").Bounds);
+        Assert.Equal(moved, Drawing(doc, "Over").Bounds);
     }
 
     [Fact]
