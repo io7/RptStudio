@@ -184,6 +184,30 @@ test('hot-exit backup restores unsaved bytes and its original conflict check', a
   await assert.rejects(stale.save(uri,true),/changed on disk/);
 });
 
+test('a recovered edited child dates its Save As when the external report was replaced', async t => {
+  const {uri} = await fixture(t);
+  const baseline = await fs.readFile(path.resolve(__dirname,'../../../tests/fixtures/meridian/SharedInvoices.rpt'));
+  await fs.writeFile(uri.fsPath,baseline);
+  const doc = await Report.open(uri);
+  const field = doc.layout.subreports[0].layout.scripts.find(s => s.name === 'SharedAccumulate');
+  await doc.setScript({scope:'/1',kind:field.kind,ordinal:field.ordinal,name:field.name,syntax:'Crystal',resultType:'String',text:'"Child after recovery"'},doc.epoch);
+  const backup = await doc.backup();
+  const replacement = await fs.readFile(sample);
+  await fs.writeFile(uri.fsPath,replacement);
+  const recovered = await Report.open(uri,backup);
+  const readClock = async bytes => {
+    const clock = await run('new-subreport-clock',bytes,{scope:'/1',created:false});
+    return [clock.day,clock.seconds];
+  };
+  const initial = await readClock(baseline);
+  assert.deepEqual(await readClock(await recovered.previewBytes()),initial);
+  await assert.rejects(recovered.save(uri,true),/changed on disk/);
+  const copy = {fsPath:uri.fsPath+'.recovered.rpt'};
+  await recovered.save(copy,false);
+  assert.notDeepEqual(await readClock(await fs.readFile(copy.fsPath)),initial);
+  assert.deepEqual(await fs.readFile(uri.fsPath),replacement);
+});
+
 test('group order edits survive backup and native save, and support undo back to the original file', async t => {
   const {uri} = await fixture(t);
   const original = await fs.readFile(path.resolve(__dirname, '../../../tests/fixtures/meridian/TransitTime.rpt'));

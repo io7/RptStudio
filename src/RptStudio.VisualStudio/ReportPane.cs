@@ -49,7 +49,7 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
     private void SettleHistoryStep()
     {
         ThreadHelper.ThrowIfNotOnUIThread();
-        if (staged is not { } bytes || !surface.IsDirty) return;
+        if (staged is not { } bytes || !surface.IsDirty || PendingClocks(bytes).Any()) return;
         var pending = surface.Changes();
         var saved = original;
         bool focused = surface.IsKeyboardFocusWithin;
@@ -91,13 +91,15 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
         var design = original;
         var file = committed;
         var revision = Working;
-        var clocks = ClocksFor(revision).Except(savedNewClocks).ToArray();
+        var clocks = PendingClocks(revision).ToArray();
         var bytes = edits.Count == 0 ? revision : await EngineClient.SaveAsync(revision, edits).ConfigureAwait(false);
         return await SaveClocksAsync(bytes, design, file, false, clocks).ConfigureAwait(false);
     }
 
     private TemplateNewClock[] ClocksFor(byte[] revision) =>
         newChildClocks.TryGetValue(revision, out var clocks) ? clocks : Array.Empty<TemplateNewClock>();
+
+    private IEnumerable<TemplateNewClock> PendingClocks(byte[] revision) => ClocksFor(revision).Except(savedNewClocks);
 
     private void CarryClocks(byte[] previous, byte[] revision, TemplateLayout layout, TemplateNewClock? added = null)
     {
@@ -359,7 +361,8 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
         {
             // A save between Undo and Redo can make the restored revision plus its pending edits the
             // disk revision. SettleHistoryStep checks that after the step, as for every other step.
-            staged = ReferenceEquals(bytes, original) || bytes.SequenceEqual(original) ? null : bytes;
+            bool savedDesign = !PendingClocks(bytes).Any() && (ReferenceEquals(bytes, original) || bytes.SequenceEqual(original));
+            staged = savedDesign ? null : bytes;
             surface.ShowLayout(layout, false, preserveSelection: true, selection: selection, pending: pending);
         }, surface.ShowError);
         if (ErrorHandler.Succeeded(result)) surface.FocusOutline();

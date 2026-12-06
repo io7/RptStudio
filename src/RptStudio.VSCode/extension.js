@@ -73,7 +73,7 @@ function activate(context) {
       let backup;
       if (info.backupId) {
         const key = vscode.Uri.parse(info.backupId);
-        if ((await vscode.workspace.fs.stat(key)).size > MAX_FILE + MAX_CLOCKS + 40) throw new Error('Invalid report backup size.');
+        if ((await vscode.workspace.fs.stat(key)).size > 2 * MAX_FILE + MAX_CLOCKS + 44) throw new Error('Invalid report backup size.');
         backup = Buffer.from(await vscode.workspace.fs.readFile(key));
       }
       const doc = await Report.open(uri, backup, token);

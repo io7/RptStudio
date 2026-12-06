@@ -77,17 +77,19 @@ class Report {
       if (backup.length < 37 || !['RPS1','RPS2'].includes(format)) throw new Error('Invalid report backup.');
       let start = 36;
       if (format === 'RPS2') {
-        if (backup.length <= 40) throw new Error('Invalid report backup.');
-        const size = backup.readUInt32LE(36);
-        start = 40 + size;
-        if (size > MAX_CLOCKS || start >= backup.length) throw new Error('Invalid report backup.');
-        newClocks = JSON.parse(backup.toString('utf8', 40, start));
+        if (backup.length <= 44) throw new Error('Invalid report backup.');
+        const size = backup.readUInt32LE(36), previousSize = backup.readUInt32LE(40);
+        start = 44 + size + previousSize;
+        if (size > MAX_CLOCKS || previousSize > MAX_FILE || start >= backup.length) throw new Error('Invalid report backup.');
+        if (size) newClocks = JSON.parse(backup.toString('utf8', 44, 44 + size));
         if (!Array.isArray(newClocks) || !newClocks.every(c => typeof c?.scope === 'string' && /^[0-9a-f]{64}$/i.test(c.design) &&
             Number.isInteger(c.day) && Number.isInteger(c.seconds))) throw new Error('Invalid report backup.');
+        if (previousSize) committed = backup.subarray(44 + size, start);
       }
       bytes = backup.subarray(start); expected = backup.subarray(4,36).toString('hex');
+      if (committed && hash(committed) !== expected) throw new Error('Invalid report backup.');
       if (hash(bytes) === expected) committed = bytes;
-      else {
+      else if (!committed) {
         // An external edit still conflicts on Save. The recovered copy can be saved elsewhere.
         const disk = await readReport(sourcePath).catch(() => undefined);
         if (disk && hash(disk) === expected) committed = disk;
@@ -363,10 +365,12 @@ class Report {
       const checksum = Buffer.from(this.expected, 'hex');
       const bytes = await this.previewBytes(token);
       const pending = this.newClocks.filter(c => !this.savedNewClocks.includes(c));
-      if (!pending.length) return Buffer.concat([Buffer.from('RPS1'), checksum, bytes]);
-      const origins = Buffer.from(JSON.stringify(pending));
-      const length = Buffer.alloc(4); length.writeUInt32LE(origins.length);
-      return Buffer.concat([Buffer.from('RPS2'), checksum, length, origins, bytes]);
+      // A restored document must still distinguish changed and untouched children if the source was moved or replaced.
+      const previous = this.layout.subreports.length && this.committed && !bytes.equals(this.committed) ? this.committed : Buffer.alloc(0);
+      if (!pending.length && !previous.length) return Buffer.concat([Buffer.from('RPS1'), checksum, bytes]);
+      const origins = pending.length ? Buffer.from(JSON.stringify(pending)) : Buffer.alloc(0);
+      const lengths = Buffer.alloc(8); lengths.writeUInt32LE(origins.length); lengths.writeUInt32LE(previous.length,4);
+      return Buffer.concat([Buffer.from('RPS2'), checksum, lengths, origins, previous, bytes]);
     });
   }
   print(rawJson, ranges = {}, sqlitePath, token, useSavedRows = false, capture) {
