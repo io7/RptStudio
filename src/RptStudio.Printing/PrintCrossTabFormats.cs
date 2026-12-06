@@ -30,9 +30,10 @@ internal sealed class PrintCrossTabFormats : IDisposable
     private readonly Dictionary<(ReportLayout Layout, string Id), string> names = [];
     private long remaining;
 
-    private sealed record Conditional(ReportLayout Layout, CellFont Literal, List<FormulaEngine.Rule> Rules)
+    private sealed record DecimalFormat(NumberDisplay Number, string? Pattern, string? Language, int? RoundPlaces, CurrencyDisplay? Currency);
+    private sealed record Conditional(ReportLayout Layout, CellFont Literal, List<FormulaEngine.Rule> Rules, DecimalFormat? Decimal)
     {
-        internal Dictionary<(object? Value, int Row), CellFont> Evaluated { get; } = [];
+        internal Dictionary<(object? Value, int Row), (CellFont Font, object? Display)> Evaluated { get; } = [];
     }
 
     private sealed record CellFont(string Family, double Points, bool Bold, bool Italic, bool Underline, bool Strikeout, string Color)
@@ -49,6 +50,7 @@ internal sealed class PrintCrossTabFormats : IDisposable
     }
 
     private static bool FontRule(FormatRule rule) => rule.Property is "FontName" or "FontSize" or "FontStyle" or "Underline" or "Strikeout" or "FontColor";
+    private static bool CellRule(FormatRule rule) => FontRule(rule) || rule.Property == "DecimalPlaces";
 
     static PrintCrossTabFormats() => RdlEngineConfig.RegisterType(RdlType, typeof(PrintCrossTabFormats));
 
@@ -102,10 +104,33 @@ internal sealed class PrintCrossTabFormats : IDisposable
         if (active == null || !layout.Sections.Any(s => s.Objects.Any(o => o.CrossTab is { CellLayouts.Count: > 0 }))) return;
         active.NameGrids(report, layout);
         if (tables.Count == 0) return;
+        static IEnumerable<ReportFormula> SectionRules(LayoutSection s, PrintCrossTabFormats active, ReportLayout layout)
+        {
+            foreach (var o in s.Objects)
+            {
+                if (o.Kind == "Field" && o.GridId is { } id && active.names.ContainsKey((layout, id)))
+                {
+                    foreach (var rule in o.AppliedFormatRules.Where(CellRule))
+                        yield return rule.Expression;
+                    if (o.NumberDisplay?.Currency is { HasFormulas: true } currency &&
+                        o.AppliedFormatRules.Any(r => r.Property == "DecimalPlaces"))
+                    {
+                        if (currency.SymbolFormula != null) yield return currency.SymbolFormula;
+                        if (currency.SymbolTypeFormula != null) yield return currency.SymbolTypeFormula;
+                    }
+                }
+                else if (o.CrossTab is { CellLayouts.Count: > 0 } grid && active.names.ContainsKey((layout, o.Id)))
+                {
+                    foreach (var fmt in grid.CellLayouts.SelectMany(c => c.SummaryFormats))
+                    {
+                        if (fmt.CurrencySymbolFormula != null) yield return new ReportFormula(fmt.CurrencySymbolFormula);
+                        if (fmt.CurrencySymbolTypeFormula != null) yield return new ReportFormula(fmt.CurrencySymbolTypeFormula);
+                    }
+                }
+            }
+        }
         var bands = layout.Sections.Where(s => s.FileIndex >= 0 && s.FileIndex < report.Sections.Count)
-            .Select(s => (Band: report.Sections[s.FileIndex], Rules: s.Objects
-                .Where(o => o.Kind == "Field" && o.GridId is { } id && active.names.ContainsKey((layout, id)))
-                .SelectMany(o => o.AppliedFormatRules).Where(FontRule).Select(r => r.Expression).Distinct().ToArray()))
+            .Select(s => (Band: report.Sections[s.FileIndex], Rules: SectionRules(s, active, layout).Distinct().ToArray()))
             .Where(s => s.Rules.Length > 0).ToArray();
         if (bands.Length == 0) return;
         // Rules that only inspect CurrentFieldValue or parameters need no sorted record probe.
@@ -202,14 +227,26 @@ internal sealed class PrintCrossTabFormats : IDisposable
             var box = boxes[i];
             if (box?.Element(ns + "Style") is not { } style || box.Element(ns + "Value")?.Value is not { } aggregate) continue;
             var roles = new Dictionary<(int Row, int Column), Dictionary<string, string>>();
+            bool hasDecimalRule = false;
             foreach (var intersection in grid.CellLayouts)
             {
                 var (format, formatIndex, roundPlaces) = grid.SummaryCell(intersection, i);
                 if (format == null) continue;
                 fields.TryGetValue(formatIndex ?? -1, out var placement);
-                roles[(intersection.RowLevel, intersection.ColumnLevel)] = Expressions(format, placement, aggregate, input, layout, roundPlaces);
+                var number = placement?.NumberDisplay ?? grid.SummaryNumber(intersection, i);
+                var expressions = Expressions(format, placement, aggregate, input, layout, roundPlaces, number, grid.NumberLanguage, out bool hasDecimals);
+                hasDecimalRule |= hasDecimals;
+                roles[(intersection.RowLevel, intersection.ColumnLevel)] = expressions;
             }
             if (!roles.TryGetValue((rowGroups.Length, columnGroups.Length), out var detail)) continue;
+            if (hasDecimalRule)
+            {
+                // Keep every branch of a mixed Value IIf typed as Object so RDL does not coerce
+                // a formatted decimal string back to the detail branch's numeric type.
+                foreach (var role in roles.Values)
+                    if (!role["Value"].StartsWith(RdlType, StringComparison.Ordinal))
+                        role["Value"] = $"{RdlType}.PlainValue({role["Value"]})";
+            }
             foreach (var (key, normal) in detail)
             {
                 string Cell(int row, int col) => roles.GetValueOrDefault((row, col))?.GetValueOrDefault(key) ?? normal;
@@ -257,7 +294,8 @@ internal sealed class PrintCrossTabFormats : IDisposable
         return $"{function}(Fields!{row}.Value{(scope == null ? "" : ", " + Literal(scope))})";
     }
 
-    private Dictionary<string, string> Expressions(ObjectFormat format, LayoutObject? placement, string aggregate, string input, ReportLayout layout, int? roundPlaces)
+    private Dictionary<string, string> Expressions(ObjectFormat format, LayoutObject? placement, string aggregate, string input,
+        ReportLayout layout, int? roundPlaces, NumberDisplay? number, string? language, out bool hasDecimalRule)
     {
         var literal = new CellFont(format.FontName ?? "Arial", format.FontSize ?? 10, format.Bold, format.Italic,
             format.Underline, placement?.Font?.Strikeout == true, format.ForeColor ?? "#000000");
@@ -267,16 +305,34 @@ internal sealed class PrintCrossTabFormats : IDisposable
             ? expression[1..] : Literal(format.FormatString ?? "");
         string summary = aggregate.TrimStart('=');
         values["Value"] = roundPlaces.HasValue ? $"{RdlType}.Rounded({summary}, {roundPlaces.Value})" : summary;
-        var rules = placement?.AppliedFormatRules.Where(FontRule).Select(r => new FormulaEngine.Rule(r.Property, r.Expression, "RptStudioMatrixValue")).ToList();
-        if (rules is not { Count: > 0 }) return values;
+        var rules = placement?.AppliedFormatRules.Where(FontRule)
+            .Select(r => new FormulaEngine.Rule(r.Property, r.Expression, "RptStudioMatrixValue")).ToList() ?? [];
+        var decimalRule = number == null ? null : placement?.AppliedFormatRules.FirstOrDefault(r => r.Property == "DecimalPlaces");
+        hasDecimalRule = decimalRule != null;
+        DecimalFormat? decimalFormat = null;
+        if (decimalRule != null)
+        {
+            var currency = number!.ResolveCurrency(format);
+            rules.Add(new("DecimalPlaces", decimalRule.Expression, "RptStudioMatrixValue"));
+            if (currency?.SymbolFormula is { } symbolFormula)
+                rules.Add(new("CurrencySymbol", symbolFormula, "RptStudioMatrixValue"));
+            if (currency?.SymbolTypeFormula is { } typeFormula)
+                rules.Add(new("CurrencySymbolType", typeFormula, "RptStudioMatrixValue"));
+            decimalFormat = new(number!, placement!.NumberPattern ?? format.FormatString,
+                placement.NumberLanguage ?? language, roundPlaces, currency);
+        }
+        if (rules.Count == 0) return values;
         int index = conditions.Count;
-        conditions.Add(new(layout, literal, rules));
+        conditions.Add(new(layout, literal, rules, decimalFormat));
+        if (decimalRule != null) values["Value"] = $"{RdlType}.DecimalValue({index}, {summary}, {input})";
         foreach (string key in keys)
         {
             bool variable = rules.Any(r => r.Id switch
             {
                 "FontName" => key is "FontFamily" or "FontSize", "FontStyle" => key is "FontWeight" or "FontStyle" or "FontSize",
-                "FontSize" => key == "FontSize", "FontColor" => key == "Color", _ => key == "TextDecoration"
+                "FontSize" => key == "FontSize", "FontColor" => key == "Color",
+                "Underline" or "Strikeout" => key == "TextDecoration",
+                _ => false
             });
             if (variable) values[key] = $"{RdlType}.Value({index}, {summary}, {input}, {Literal(key)})";
         }
@@ -290,59 +346,102 @@ internal sealed class PrintCrossTabFormats : IDisposable
 
     private static string Literal(string value) => "\"" + value.Replace("\"", "\"\"") + "\"";
 
-    // Crystal rounds after aggregation, independently of how many decimal positions it prints.
-    public static object? Rounded(object? value, int places)
+    private static bool TryGetDecimal(object? value, out decimal amount)
     {
-        if (value is null or DBNull || !decimal.TryParse(Convert.ToString(value, CultureInfo.InvariantCulture),
-            NumberStyles.Float, CultureInfo.InvariantCulture, out decimal amount)) return value;
-        return CrossTabDefinition.RoundSummary(amount, places);
+        if (value is decimal d) { amount = d; return true; }
+        if (value is null or DBNull) { amount = 0; return false; }
+        return decimal.TryParse(Convert.ToString(value, CultureInfo.InvariantCulture),
+            NumberStyles.Float, CultureInfo.InvariantCulture, out amount);
+    }
+
+    public static object? PlainValue(object? value) => value;
+
+    // Crystal rounds after aggregation, independently of how many decimal positions it prints.
+    public static object? Rounded(object? value, int places) =>
+        TryGetDecimal(value, out decimal amount) ? CrossTabDefinition.RoundSummary(amount, places) : value;
+
+    public static object? DecimalValue(int index, object? summary, int row)
+    {
+        var active = Active.Value ?? throw new InvalidOperationException("Missing cross-tab formatting context.");
+        return Evaluate(active, active.conditions[index], summary, row).Display;
     }
 
     // RDL supplies the intersection's aggregate and the original record for the enclosing band.
     public static string Value(int index, object? summary, int row, string property)
     {
         var active = Active.Value ?? throw new InvalidOperationException("Missing cross-tab formatting context.");
-        var condition = active.conditions[index];
-        if (!condition.Evaluated.TryGetValue((summary, row), out var font))
+        return Evaluate(active, active.conditions[index], summary, row).Font.Get(property);
+    }
+
+    private static (CellFont Font, object? Display) Evaluate(PrintCrossTabFormats active, Conditional condition, object? summary, int row)
+    {
+        if (condition.Evaluated.TryGetValue((summary, row), out var cached)) return cached;
+        var input = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+        if (row > 0 && row <= active.rows.Count)
         {
-            var input = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
-            if (row > 0 && row <= active.rows.Count)
-            {
-                var record = active.rows[row - 1];
-                foreach (DataColumn col in record.Table.Columns)
-                    if (col.DataType != typeof(byte[])) input[col.ColumnName] = record.IsNull(col) ? null : record[col];
-            }
-            foreach (var (name, value) in active.parameters) input["?" + name] = value;
-            input["RptStudioMatrixValue"] = summary is DBNull ? null : summary;
-            var data = JsonSerializer.SerializeToElement(input);
-            var layout = condition.Layout;
-            var results = FormulaEngine.EvaluateRows([layout.Inputs?.Bind(data) ?? data], layout.Formulas, condition.Rules,
-                active.clock, false, layout.Parameters.Select(p => p.Name).ToArray(), layout.Functions, selections: layout.Selections, inputs: layout.Inputs)[0];
-            font = condition.Literal;
-            foreach (var (key, result) in results)
-            {
-                if (result.Default || result.Error != null) continue;
-                if (key == "FontStyle")
-                {
-                    if (FormulaEngine.TryDecodeFontStyle(result, out var bold, out var italic, out _))
-                        font = font with { Bold = bold ?? font.Bold, Italic = italic ?? font.Italic };
-                }
-                else
-                {
-                    string? text;
-                    try { text = FormatResult.Value(key, result); }
-                    catch (ArgumentException) { continue; }
-                    if (text == null) continue;
-                    font = key switch
-                    {
-                        "FontName" => font with { Family = text }, "FontSize" => font with { Points = double.Parse(text, CultureInfo.InvariantCulture) },
-                        "Underline" => font with { Underline = text == "true" }, "Strikeout" => font with { Strikeout = text == "true" },
-                        "FontColor" => font with { Color = text }, _ => font,
-                    };
-                }
-            }
-            condition.Evaluated.Add((summary, row), font);
+            var record = active.rows[row - 1];
+            foreach (DataColumn col in record.Table.Columns)
+                if (col.DataType != typeof(byte[])) input[col.ColumnName] = record.IsNull(col) ? null : record[col];
         }
-        return font.Get(property);
+        foreach (var (name, value) in active.parameters) input["?" + name] = value;
+        input["RptStudioMatrixValue"] = summary is DBNull ? null : summary;
+        var data = JsonSerializer.SerializeToElement(input);
+        var layout = condition.Layout;
+        var results = FormulaEngine.EvaluateRows([layout.Inputs?.Bind(data) ?? data], layout.Formulas, condition.Rules,
+            active.clock, false, layout.Parameters.Select(p => p.Name).ToArray(), layout.Functions, selections: layout.Selections, inputs: layout.Inputs)[0];
+        var font = condition.Literal;
+        object? display = condition.Decimal is { RoundPlaces: int places } && TryGetDecimal(summary, out decimal rounded)
+            ? CrossTabDefinition.RoundSummary(rounded, places) : summary;
+        string? currencySymbol = null;
+        if (results.TryGetValue("CurrencySymbol", out var symAnswer) && symAnswer.Error == null && !symAnswer.Default)
+        {
+            try { currencySymbol = FormatResult.CurrencySymbol(symAnswer.Value); }
+            catch (ArgumentException) { /* Keep stored symbol on non-string result. */ }
+        }
+        int? currencySymbolType = results.TryGetValue("CurrencySymbolType", out var typeAnswer) && typeAnswer.Error == null && !typeAnswer.Default
+            ? FormatResult.CurrencySymbolType(typeAnswer.Value) : null;
+        foreach (var (key, result) in results)
+        {
+            if (key is "CurrencySymbol" or "CurrencySymbolType") continue;
+            if (key == "DecimalPlaces")
+            {
+                var decimalFormat = condition.Decimal!;
+                string? pattern = decimalFormat.Currency is { HasFormulas: true }
+                    ? decimalFormat.Currency.ResolvePattern(currencySymbolType, currencySymbol)
+                    : decimalFormat.Pattern;
+                if (result.Default && result.Error == null)
+                {
+                    if (decimalFormat.Currency is { HasFormulas: true } && TryGetDecimal(summary, out decimal defaultRaw))
+                        display = decimalFormat.Number.Format(defaultRaw, decimalFormat.Number.DefaultDecimals, pattern, decimalFormat.Language);
+                    continue;
+                }
+                if (result.Error != null || FormatResult.DecimalPlaces(result.Value) is not { } digits) display = "";
+                else if (TryGetDecimal(summary, out decimal raw))
+                    display = decimalFormat.Number.Format(raw, digits, pattern, decimalFormat.Language);
+                continue;
+            }
+            if (result.Default || result.Error != null) continue;
+            if (key == "FontStyle")
+            {
+                if (FormulaEngine.TryDecodeFontStyle(result, out var bold, out var italic, out _))
+                    font = font with { Bold = bold ?? font.Bold, Italic = italic ?? font.Italic };
+            }
+            else
+            {
+                string? text;
+                try { text = FormatResult.Value(key, result); }
+                catch (ArgumentException) { continue; }
+                if (text == null) continue;
+                font = key switch
+                {
+                    "FontName" => font with { Family = text }, "FontSize" => font with { Points = double.Parse(text, CultureInfo.InvariantCulture) },
+                    "Underline" => font with { Underline = text == "true" }, "Strikeout" => font with { Strikeout = text == "true" },
+                    "FontColor" => font with { Color = text }, _ => font,
+                };
+            }
+        }
+        var evaluated = (font, display);
+        condition.Evaluated.Add((summary, row), evaluated);
+        return evaluated;
     }
 }

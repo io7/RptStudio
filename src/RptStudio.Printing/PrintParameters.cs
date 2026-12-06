@@ -11,9 +11,40 @@ namespace RptStudio.Printing;
 
 internal static class PrintParameters
 {
+    internal static void MarkPlaced(ReportDefinition report, ReportLayout layout, IReadOnlyDictionary<string, object?> parameters,
+        ref PrintConditionalFormats.Plan? formats)
+    {
+        foreach (var band in layout.Sections)
+            foreach (var obj in band.Objects)
+                if (obj.PlacedParameter is { } placed && parameters.TryGetValue(placed.Prompt.Name, out var selection) &&
+                    report.Sections[band.FileIndex].Objects.ElementAtOrDefault(placed.ModelIndex) is FieldObject site &&
+                    site.Bounds == obj.Bounds && site.FieldName.Equals("?" + placed.Prompt.Name, StringComparison.OrdinalIgnoreCase))
+                    (formats ??= new()).Target(site).LiteralText = placed.Text(selection is JsonElement value ? value : default);
+    }
+
+    internal static IEnumerable<ReportFormula> Uses(ReportDefinition report, ReportLayout layout)
+    {
+        var objects = layout.Sections.SelectMany(s => s.Objects);
+        var names = objects.Select(o => o.Binding).Concat(report.Groups.Select(g => g.FieldName)).Concat(report.SortFields.Select(s => s.FieldName))
+            .Concat(report.Sections.SelectMany(s => s.Objects).OfType<CrossTabObject>().SelectMany(g =>
+                g.RowGroupFields.Concat(g.ColumnGroupFields).Concat(g.Cells.Select(c => c.FieldName))));
+        foreach (string name in names.OfType<string>().Where(n => n.StartsWith('@') || n.StartsWith('?')).Distinct(StringComparer.OrdinalIgnoreCase))
+            yield return new("{" + name + "}");
+        foreach (var element in objects.SelectMany(o => o.TextElements ?? []))
+        {
+            if (element.IsField) yield return new(element.Text);
+            foreach (var rule in element.FontRules) yield return rule.Expression;
+        }
+        foreach (var rule in objects.SelectMany(o => o.AppliedFormatRules).Concat(layout.Sections.SelectMany(s => s.StoredFormatRules ?? [])))
+            yield return rule.Expression;
+        yield return new(layout.Selections.Record);
+        yield return new(layout.Selections.Group);
+    }
+
     internal static IReadOnlyList<RangePrompt> Apply(ReportDefinition report, RuntimeOverrides overrides,
         Dictionary<string, List<ParameterInterval>> ranges, JsonElement data, JsonElement edits = default,
-        IReadOnlySet<string>? interpreted = null, IReadOnlyDictionary<string, ReportFormula>? functions = null)
+        IReadOnlySet<string>? interpreted = null, IReadOnlyDictionary<string, ReportFormula>? functions = null,
+        IReadOnlyDictionary<string, NativeParameterPrompt>? prompts = null)
     {
         var fields = report.Fields.OfType<ParameterField>().ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase);
         if (data.ValueKind == JsonValueKind.Object && data.TryGetProperty("parameters", out var parameters)) Read(parameters);
@@ -24,7 +55,7 @@ internal static class PrintParameters
         {
             var field = fields[name];
             var values = intervals.Select(interval => interval.FormulaValue(field)).ToArray();
-            overrides.Parameters[name] = values.Length == 1 && !field.AllowMultipleValues ? values[0] : values;
+            overrides.Parameters[name] = values.Length == 1 && !field.AllowMultipleValues && prompts?.GetValueOrDefault(name)?.Multiple != true ? values[0] : values;
         }
         string BindRanges(string source) => Rewrite(source, fields, ranges, functions: functions);
         if (!string.IsNullOrWhiteSpace(report.GroupSelectionFormula))
@@ -74,6 +105,33 @@ internal static class PrintParameters
                 if (!fields.TryGetValue(property.Name, out var field)) throw new ArgumentException($"Unknown print parameter '{property.Name}'.");
                 if (!seen.Add(field.Name)) throw new ArgumentException($"Duplicate print parameter '{field.Name}'.");
                 var v = property.Value;
+                var prompt = prompts?.GetValueOrDefault(field.Name);
+                prompt?.CheckSingleShape(v);
+                if (prompt is { Multiple: true })
+                {
+                    if (v.ValueKind == JsonValueKind.Null)
+                    {
+                        if (!prompt.Optional) throw new ArgumentException($"Supply a value for required parameter '{field.Name}'.");
+                        ranges.Remove(field.Name);
+                        overrides.Parameters[field.Name] = null;
+                        continue;
+                    }
+                    var items = v.ValueKind == JsonValueKind.Array ? v.EnumerateArray().ToArray() : [v];
+                    bool hasRange = items.Any(i => i.ValueKind == JsonValueKind.Object);
+                    if (!prompt.Range && hasRange) throw new ArgumentException($"'{field.Name}' accepts discrete values.");
+                    if (prompt.Discrete && !prompt.Range)
+                    {
+                        overrides.Parameters[field.Name] = prompt.BindArray(v);
+                        continue;
+                    }
+                    if (items.Length is 0 or > 128) throw new ArgumentException($"Supply one to 128 ranges for '{field.Name}'.");
+                    ranges[field.Name] = items.Select(i => i.ValueKind == JsonValueKind.Object
+                        ? ParameterInterval.FromJson(field, i, report.CaseInsensitiveStrings)
+                        : prompt.Discrete ? ParameterInterval.JsonPoint(field, i, report.CaseInsensitiveStrings)
+                        : throw new ArgumentException($"Supply lower and upper bounds for '{field.Name}'.")).ToList();
+                    overrides.Parameters.Remove(field.Name);
+                    continue;
+                }
                 if (v.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
                 {
                     var items = v.ValueKind == JsonValueKind.Array ? v.EnumerateArray().ToArray() : [v];

@@ -72,7 +72,9 @@ public sealed partial class ReportDocument
     public FormulaPreview PreviewRow(string scope, string data)
     {
         if (Layout.LegacyArchive != null) throw new ArgumentException("Row preview needs a decoded section layout.");
-        return FormulaEngine.Preview(PlacedReportClocks.Project(FindLayout(scope)), data);
+        var layout = PlacedReportClocks.Project(FindLayout(scope));
+        var saved = layout.Inputs?.Prompts is { Count: > 0 } prompts ? NativeParameterSelection.ReadForRow(original, prompts) : null;
+        return FormulaEngine.Preview(layout, data, saved);
     }
 
     private ReportLayout FindLayout(string scope)
@@ -238,6 +240,18 @@ public sealed partial class ReportDocument
             return WriteContents(part, design);
         }
         throw new ArgumentException("The selected control could not be found.");
+    }
+
+    public byte[] SetPrintDateAndTime(PrintDateAndTime setting)
+    {
+        ArgumentNullException.ThrowIfNull(setting);
+        var (part, _) = WritableScope("");
+        var header = NativeSubreportDirectory.Read(part.Records.FirstOrDefault())
+            ?? throw new ArgumentException("This report has no editable print date and time.");
+        var value = setting.NativeValue();
+        if (value == header.FixedPrintClock) return (byte[])original.Clone();
+        var payload = header.SetPrintClock(part.Payload, value);
+        return WriteContents(part, ContentsCodec.Encode(payload, part.Envelope));
     }
 
     public byte[] SetScript(ScriptChange change)

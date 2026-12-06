@@ -23,7 +23,11 @@ internal static class PrintConditionalFormats
     private static readonly Func<string?, double, bool, bool, double> EmPoints =
         typeof(Majorsilence.Crystal.Converter.RdlConverter).GetMethod("EmPointsFor", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
             .CreateDelegate<Func<string?, double, bool, bool, double>>();
+    private static readonly Func<ReportObject, ReportDefinition?, string?> ObjectSuppress =
+        typeof(Majorsilence.Crystal.Converter.RdlConverter).GetMethod("ObjectSuppressExpression", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
+            .CreateDelegate<Func<ReportObject, ReportDefinition?, string?>>();
     internal static double FontEmPoints(string? family, double points, bool bold, bool italic) => EmPoints(family, points, bold, italic);
+    internal static string? ObjectSuppressExpression(ReportObject obj, ReportDefinition? report) => ObjectSuppress(obj, report);
     private static string FontPoints(ObjectFormat font, double points) =>
         FontEmPoints(font.FontName, points, font.Bold, font.Italic).ToString("0.###", CultureInfo.InvariantCulture) + "pt";
 
@@ -31,6 +35,7 @@ internal static class PrintConditionalFormats
     {
         internal PrintTextElements.ElementStyle? TextElement { get; init; }
         internal bool DuplicateDefault { get; init; }
+        internal LayoutObject? NumberField { get; init; }
         internal bool GrowDefault { get; init; }
         internal bool KeepTogether { get; init; }
         internal bool UsesPrintedField { get; init; }
@@ -39,6 +44,8 @@ internal static class PrintConditionalFormats
     internal sealed record ConditionalCell(string Name, string? OriginalValue, IReadOnlyList<PrintCondition> Rules, string Element = "Textbox")
     {
         internal FormulaPlacement? FormulaField { get; init; }
+        internal bool Suppressed { get; init; }
+        internal string? SuppressedExpression { get; init; }
     }
 
     internal sealed class Plan
@@ -54,9 +61,12 @@ internal static class PrintConditionalFormats
             internal string? LiteralText { get; set; }
             internal string? RecordErrorExpression { get; set; }
             internal bool RecordErrorSuppressed { get; set; }
+            internal bool Suppressed { get; set; }
+            internal string? SuppressedExpression { get; set; }
             internal List<PrintCondition> Conditions { get; } = [];
         }
         private readonly Dictionary<ReportObject, List<PrintCondition>> printConditions = [];
+        private readonly Dictionary<ReportObject, string> suppressedColumns = [];
         private string? recordErrorPrefix;
         internal bool HasRecordErrors => recordErrorPrefix != null;
 
@@ -118,9 +128,16 @@ internal static class PrintConditionalFormats
             if (condition.Property == "Suppress") { obj.SuppressFormula = null; obj.SuppressOverride = null; }
         }
 
+        internal void AddSuppressedColumn(ReportObject obj, string column) => suppressedColumns[obj] = column;
+
+        internal bool TryGetDecimalTarget(ReportObject obj, out FormatTarget target) =>
+            StyleTokens.TryGetValue(obj.Format.ForeColor ?? "", out target!) &&
+            target.Conditions.Any(c => c.Property == "DecimalPlaces");
+
         internal void MarkPrintConditions()
         {
             foreach (var (obj, keep) in NeighborKeeps) Target(obj).NeighborKeep = keep;
+            foreach (var (obj, column) in suppressedColumns) Target(obj).SuppressedExpression = $"Fields!{column}.Value";
             foreach (var (obj, link) in Links)
             {
                 var address = link.Column == null ? link.Format.Address(link.Format.Target) : $"=Fields!{link.Column}.Value";
@@ -215,7 +232,12 @@ internal static class PrintConditionalFormats
                         (string?)box.Attribute("Name") is { } name && !name.EndsWith("_NoRows", StringComparison.Ordinal))
                     {
                         if (!Cells.TryGetValue(scope, out var sites)) Cells.Add(scope, sites = []);
-                        sites.Add(new(name, box.Element(ns + "Value")?.Value, target.Conditions) { FormulaField = target.FormulaField });
+                        sites.Add(new(name, box.Element(ns + "Value")?.Value, target.Conditions)
+                        {
+                            FormulaField = target.FormulaField,
+                            Suppressed = target.Suppressed,
+                            SuppressedExpression = target.SuppressedExpression
+                        });
                         foreach (var rule in target.Conditions.Where(c => c.Property is "CanGrow" or "KeepTogether"))
                             ApplyRecordFormat(box, rule, (rule.Property == "CanGrow" ? rule.GrowDefault : rule.KeepTogether) ? "True" : "False");
                     }
@@ -268,7 +290,7 @@ internal static class PrintConditionalFormats
                         if (!lineLimits.TryGetValue(scope, out var limits)) lineLimits.Add(scope, limits = new(StringComparer.Ordinal));
                         limits[limitedName] = target.MaxLines;
                     }
-                    if (target.FormulaField is { Suppressed: true } && style.Parent is { Name.LocalName: "Textbox" } hidden)
+                    if ((target.Suppressed || target.FormulaField is { Suppressed: true }) && style.Parent is { Name.LocalName: "Textbox" } hidden)
                     {
                         // Keep an evaluation position even when the report has no rows or a script fails.
                         // The placeholder must contribute no text, decoration or link to the output.
@@ -276,6 +298,8 @@ internal static class PrintConditionalFormats
                         hidden.Element(ns + "Action")?.Remove();
                         style.Remove();
                     }
+                    else if (target.SuppressedExpression is string hideWhen && style.Ancestors(ns + "Textbox").FirstOrDefault()?.Element(ns + "Value") is { } hiddenValue)
+                        hiddenValue.Value = $"=IIF({hideWhen}, Nothing, {ValueExpression(hiddenValue)})";
                     if (target.RecordErrorExpression is string input && style.Parent is { Name.LocalName: "Textbox" } site)
                     {
                         var bookmark = site.Element(ns + "Bookmark");
@@ -283,7 +307,8 @@ internal static class PrintConditionalFormats
                         site.SetElementValue(ns + "Bookmark", $"=IIf(IsNothing({input}), {original}, \"{recordErrorPrefix}\" & {input})");
                         // Crystal calculates a placed field before applying its object's Suppress.
                         // Keep faulting rows in the pagination pass so its real bookmark is checked.
-                        if (target.RecordErrorSuppressed) SuppressTextbox(site, $"IsNothing({input})");
+                        if (target.RecordErrorSuppressed && !target.Suppressed && target.FormulaField is not { Suppressed: true })
+                            SuppressTextbox(site, $"IsNothing({input})");
                         if (site.Element(ns + "Visibility")?.Element(ns + "Hidden") is { } visibility)
                             visibility.Value = $"=IsNothing({input}) And ({visibility.Value.TrimStart('=')})";
                     }
@@ -391,6 +416,7 @@ internal static class PrintConditionalFormats
         var placedRules = new List<(ReportObject Obj, FormatRule Rule, string Key)>();
         var elementTargets = new List<PrintTextElements.ElementStyle>();
         var elementRules = new Dictionary<string, PrintTextElements.ElementStyle>();
+        var numberFields = new Dictionary<ReportObject, LayoutObject>();
         var keepTogether = new Dictionary<ReportObject, bool>();
         var groupInputs = new Dictionary<string, PrintGroupSelection.PrintedInputs>();
         var sectionTargets = new List<(int FileIndex, Section Section, FormatRule Rule, string Key)>();
@@ -444,6 +470,7 @@ internal static class PrintConditionalFormats
                 var matches = section.Objects.Where(o => o.Name == layoutObj.Name && o.Bounds == layoutObj.Bounds).Take(2).ToArray();
                 if (matches.Length != 1) continue;
                 var modelObj = matches[0];
+                if (layoutObj.NumberDisplay != null) numberFields.Add(modelObj, layoutObj);
                 if (modelObj is TextObject && (PrintTextElements.NeedsFormatting(layoutObj) || EmbeddedFormulas(layoutObj).Any(printedValues.ContainsKey)))
                 {
                     foreach (var style in plan.TextElements.Add(layout, layoutObj))
@@ -486,11 +513,26 @@ internal static class PrintConditionalFormats
                 foreach (var rule in objectRules)
                 {
                     if (rule.Property == "ToolTip" || rule.Property == "Hyperlink" && !plan.Links.ContainsKey(modelObj)) continue;
-                    if (rule.Property == "SuppressDuplicate" && !duplicateField) continue;
+                    if (rule.Property == "SuppressDuplicate" && !duplicateField || rule.Property == "DecimalPlaces" && layoutObj.NumberDisplay == null) continue;
                     string key = "obj_" + rules.Count.ToString(CultureInfo.InvariantCulture);
                     rules.Add(new(key, rule.Expression, layoutObj.Binding));
                     placedRules.Add((modelObj, rule, key));
                     ruleSites.Add(key, (section, modelObj.Name, rule));
+                    if (rule.Property == "DecimalPlaces" && layoutObj.NumberDisplay?.Currency is { HasFormulas: true } currency)
+                    {
+                        void AddCurrencyRule(string property, string label, ReportFormula? formula)
+                        {
+                            if (formula == null) return;
+                            var currencyRule = new FormatRule("", property, label, formula.Text, formula.Basic ? "Basic" : "Crystal")
+                                { DefaultValuesForNulls = formula.DefaultValuesForNulls };
+                            string currencyKey = "obj_" + rules.Count.ToString(CultureInfo.InvariantCulture);
+                            rules.Add(new(currencyKey, formula, layoutObj.Binding));
+                            placedRules.Add((modelObj, currencyRule, currencyKey));
+                            ruleSites.Add(currencyKey, (section, modelObj.Name, currencyRule));
+                        }
+                        AddCurrencyRule("CurrencySymbol", "Currency symbol", currency.SymbolFormula);
+                        AddCurrencyRule("CurrencySymbolType", "Currency symbol type", currency.SymbolTypeFormula);
+                    }
                 }
             }
         }
@@ -498,7 +540,7 @@ internal static class PrintConditionalFormats
         // A database-row pass cannot see the child instances or the preceding printed fields.
         var byKey = rules.ToDictionary(r => r.Id);
         var fieldRules = placedRules.Where(t => t.Obj is FieldObject && byKey[t.Key].Current is { Length: > 1 } field && field[0] == '@' &&
-            (t.Rule.Property is "DisplayString" or "Suppress" || t.Rule.Formula.Contains("currentfieldvalue", StringComparison.OrdinalIgnoreCase)) &&
+            (t.Rule.Property is "DisplayString" or "DecimalPlaces" or "Suppress" || t.Rule.Formula.Contains("currentfieldvalue", StringComparison.OrdinalIgnoreCase)) &&
             layout.Formulas.TryGetValue(field[1..], out var source) && PrintVariables.MayUsePrintState(report, layout, source.Text))
             .ToLookup(t => byKey[t.Key].Current![1..], StringComparer.OrdinalIgnoreCase);
         var calculated = fieldRules.Select(group => group.Key).ToArray();
@@ -512,8 +554,12 @@ internal static class PrintConditionalFormats
             .SelectMany(name => fieldRules[name].Select(t => t.Key)).ToHashSet();
         printedFieldRules.UnionWith(elementRules.Where(pair => pair.Value.PrintedName != null &&
             byKey[pair.Key].Formula.Text.Contains("currentfieldvalue", StringComparison.OrdinalIgnoreCase)).Select(pair => pair.Key));
+        bool FormatPrintedNumber(ReportObject obj, FormatRule rule) =>
+            rule.Property is "DecimalPlaces" or "DisplayString" or "CurrencySymbol" or "CurrencySymbolType" && numberFields.ContainsKey(obj);
+        var decimalFields = placedRules.Where(t => t.Rule.Property == "DecimalPlaces" && numberFields.ContainsKey(t.Obj))
+            .Select(t => t.Obj).ToHashSet();
         var possible = placedRules.Where(t => (t.Obj is FieldObject or TextObject ||
-            t.Obj is ImageObject && t.Rule.Property is "Suppress" or "Hyperlink") && (t.Rule.Property == "SuppressDuplicate" ||
+            t.Obj is ImageObject && t.Rule.Property is "Suppress" or "Hyperlink") && (t.Rule.Property == "SuppressDuplicate" || FormatPrintedNumber(t.Obj, t.Rule) ||
             printedFieldRules.Contains(t.Key) || childReading != null || (t.Rule.Property == "Suppress" ? PrintVariables.MayUsePrintState(report, layout, t.Rule.Formula) : PrintVariables.MayUsePrintState(t.Rule.Formula)))).ToArray();
         var checks = FormulaEngine.CheckFormulas(possible.Select(t => byKey[t.Key].Formula).ToArray(), functions: layout.Functions);
         var deferred = new HashSet<string>();
@@ -521,7 +567,7 @@ internal static class PrintConditionalFormats
         {
             var check = possible[i].Rule.Property == "Suppress" && checks[i].References.Any(r => r.Name.StartsWith('@'))
                 ? PrintVariables.WithCalledFormulas(report, layout, checks[i], reading) : checks[i];
-            if (possible[i].Rule.Property != "SuppressDuplicate" && !printedFieldRules.Contains(possible[i].Key) && check.Variables.Count == 0 &&
+            if (possible[i].Rule.Property != "SuppressDuplicate" && !FormatPrintedNumber(possible[i].Obj, possible[i].Rule) && !printedFieldRules.Contains(possible[i].Key) && check.Variables.Count == 0 &&
                 !check.References.Any(r => r.After) && !PrintVariables.UsesRecord(check) && !(mainReport && PrintVariables.UsesPage(check)) &&
                 childReading?.ReadsStoredValue(check, byKey[possible[i].Key].Current) != true) continue;
             var (obj, rule, key) = possible[i];
@@ -529,7 +575,7 @@ internal static class PrintConditionalFormats
             var element = elementRules.GetValueOrDefault(key);
             if (element != null) element.AtPrint = true;
             plan.AddPrintCondition(layout, obj, new(rule.Property, script.Formula, checks[i], script.Current, report.Sections.FindIndex(section => section.Objects.Contains(obj)), obj, plan.Links.GetValueOrDefault(obj)?.Format)
-                { TextElement = element, GrowDefault = obj.Format.CanGrow, DuplicateDefault = obj.Format.SuppressIfDuplicated, UsesPrintedField = printedFieldRules.Contains(key), KeepTogether = keepTogether.GetValueOrDefault(obj) });
+                { TextElement = element, NumberField = FormatPrintedNumber(obj, rule) ? numberFields[obj] : null, GrowDefault = obj.Format.CanGrow, DuplicateDefault = obj.Format.SuppressIfDuplicated, UsesPrintedField = printedFieldRules.Contains(key), KeepTogether = keepTogether.GetValueOrDefault(obj) });
             if (rule.Property == "SuppressDuplicate") obj.Format = obj.Format with { SuppressIfDuplicated = false };
             deferred.Add(key);
         }
@@ -807,6 +853,13 @@ internal static class PrintConditionalFormats
                     case "CanGrow": obj.Format = obj.Format with { CanGrow = true }; columns["CanGrow"] = primary; break;
                     case "KeepTogether": columns["KeepTogether"] = primary; break;
                     case "Suppress":
+                        if (decimalFields.Contains(obj))
+                        {
+                            // Crystal evaluates N_Decimal_Places before applying the object's Suppress.
+                            obj.SuppressOverride = null; obj.SuppressFormula = null;
+                            plan.AddSuppressedColumn(obj, primary);
+                            break;
+                        }
                         obj.SuppressOverride = null; obj.SuppressFormula = "{" + primary + "}";
                         if (obj is FieldObject or TextObject) columns["Suppress"] = primary;
                         break;

@@ -130,7 +130,7 @@ internal sealed class NativeFormula
     internal static string NormalizeLineBreaks(string text) => text.ReplaceLineEndings("\r\n");
 
     // The parser treats a condition holding only blanks and comments as no condition.
-    private static bool IsCommentsOnly(string text, bool basic) =>
+    internal static bool IsCommentsOnly(string text, bool basic) =>
         text.Split('\n').Select(line => line.Trim()).All(t => t.Length == 0 || t.StartsWith("//", StringComparison.Ordinal) ||
             (basic && (t.StartsWith('\'') || t.Equals("rem", StringComparison.OrdinalIgnoreCase) || t.StartsWith("rem ", StringComparison.OrdinalIgnoreCase))));
 
@@ -310,22 +310,27 @@ internal static class NativeConditions
     }
 
     /// <summary>Editable font and color conditional formatting rules on placed controls.</summary>
-    internal static Dictionary<ControlRecord, List<NativeFormatRule>> ReadObjectFormatRules(List<TslvRecord> records,
-        IEnumerable<ControlRecord> controls, IReadOnlyList<NativeFormula?> formulas)
+    internal static Dictionary<ControlRecord, List<NativeFormatRule>> ReadObjectFormatRules(ReportDefinitionPart part)
     {
+        var records = part.Records;
         var result = new Dictionary<ControlRecord, List<NativeFormatRule>>();
-        foreach (var control in controls)
+        foreach (var control in part.Controls)
         {
             var rules = new List<NativeFormatRule>();
-            int end = Math.Min(control.End, records.Count);
-            if (control.TextElements != null)
-                end = records.FindIndex(control.Start, end - control.Start, r => r.Tag == 192);
+            var objectRecords = control.FormatRecords(records);
+            if (control.TextElements != null) objectRecords = objectRecords.TakeWhile(r => r.Tag != 192);
+            var formats = objectRecords.ToLookup(r => r.Tag);
             void Add(int tag, int inner, int slot, string property, string label)
             {
-                int at = records.FindIndex(control.Start, Math.Max(0, end - control.Start), r => r.Tag == tag);
-                if (at < 0) return;
-                var hook = Hooks(records[at], inner, formulaPoolOnly: true).FirstOrDefault(h => h.Entry == slot);
-                if (hook.Name != null && Resolve(hook.Ordinal, hook.Name, formulas) is { } formula)
+                var record = formats[tag].FirstOrDefault();
+                if (tag == 249)
+                {
+                    if (part.FieldType(control) is not { } type || type > 7) return;
+                    record = NumberDisplay.Select(formats[tag], type);
+                }
+                if (record == null) return;
+                var hook = Hooks(record, inner, formulaPoolOnly: true).FirstOrDefault(h => h.Entry == slot);
+                if (hook.Name != null && Resolve(hook.Ordinal, hook.Name, part.Formulas) is { } formula)
                     rules.Add(new(control.Id + "#" + property, property, label, formula));
             }
             foreach (var property in FormatProperties.Specs.Where(p => p.Slot >= 0 && p.Key != "Suppress"))

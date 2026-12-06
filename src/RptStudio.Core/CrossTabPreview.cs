@@ -61,12 +61,41 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
             throw new ArgumentException("Choose an available cross-tab measure.");
         int measureCount = measureIndex.HasValue ? 1 : grid.Measures.Count;
         if (measureCount > 4096) throw new ArgumentException("The preview exceeds 4,096 cells.");
-        var measures = Enumerable.Range(measureIndex ?? 0, measureCount).Select(i => new Measure(grid, i)).ToArray();
+        LayoutSection? gridSection = null;
+        LayoutObject? gridObject = null;
+        if (layout != null)
+        {
+            foreach (var section in layout.Sections)
+            {
+                var match = section.Objects.FirstOrDefault(o => ReferenceEquals(o.CrossTab, grid));
+                if (match != null) { gridSection = section; gridObject = match; break; }
+            }
+            if (gridObject == null)
+            {
+                foreach (var section in layout.Sections)
+                {
+                    var match = section.Objects.FirstOrDefault(o => o.CrossTab == grid);
+                    if (match != null) { gridSection = section; gridObject = match; break; }
+                }
+            }
+        }
+        var fields = gridObject == null ? null : gridSection!.Objects
+            .Where(o => o.GridId == gridObject.Id && o.FormatIndex != null)
+            .ToDictionary(o => o.FormatIndex!.Value);
+        var measures = Enumerable.Range(measureIndex ?? 0, measureCount).Select(i => new Measure(grid, i, fields)).ToArray();
 
         using var doc = JsonDocument.Parse(json);
         var data = doc.RootElement;
         if (data.ValueKind == JsonValueKind.Object && data.TryGetProperty("input", out var input)) data = input;
         var printClock = PrintClock.Read(data, layout?.FixedPrintClock);
+        Dictionary<string, JsonElement>? parameters = null;
+        if (data.ValueKind == JsonValueKind.Object && data.TryGetProperty("parameters", out var suppliedParameters) &&
+            suppliedParameters.ValueKind == JsonValueKind.Object)
+        {
+            parameters = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+            foreach (var parameter in suppliedParameters.EnumerateObject())
+                parameters["?" + parameter.Name.TrimStart('?')] = parameter.Value.Clone();
+        }
         if (data.ValueKind == JsonValueKind.Object && data.TryGetProperty("rows", out var supplied)) data = supplied;
         if (data.ValueKind != JsonValueKind.Array || data.GetArrayLength() > 5000)
             throw new ArgumentException("Choose a JSON array of up to 5,000 rows.");
@@ -75,9 +104,12 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
         var columns = new SortedDictionary<Group, int>();
         var formulaFields = grid.Rows.Concat(grid.Columns).Select(a => a.Field).Concat(measures.Select(m => m.Definition.Field))
             .Where(f => f.StartsWith('@')).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        bool lastBoundary = gridSection?.Name.EndsWith("footer", StringComparison.OrdinalIgnoreCase) == true;
+        JsonElement boundaryRow = default;
         foreach (var row in RecordFormulas.Project(data.EnumerateArray(), layout, formulaFields, printClock))
         {
             if (row.ValueKind != JsonValueKind.Object) throw new ArgumentException("Every preview row must be a JSON object.");
+            if (lastBoundary || boundaryRow.ValueKind == JsonValueKind.Undefined) boundaryRow = row.Clone();
             int y = Index(rows, Axis(row, grid.Rows));
             int x = Index(columns, Axis(row, grid.Columns));
             if ((long)rows.Count * columns.Count * measureCount > 4096)
@@ -109,6 +141,10 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
                 headers.AddRange(measures.Select(m => column.Label.Length == 0 ? m.Definition.Label : column.Label + " · " + m.Definition.Label));
             else headers.Add(column.Label);
         }
+
+        if (layout != null)
+            foreach (var measure in measures)
+                measure.EvaluateDecimals(ys, xs, layout, printClock, boundaryRow, parameters);
 
         var result = new List<string[]>();
         foreach (var row in ys)
@@ -150,12 +186,15 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
 
     private sealed class Measure
     {
+        private sealed record DecimalRule(FormulaEngine.Rule Formula, NumberDisplay Number, string? Pattern, string? Language, CurrencyDisplay? Currency);
         public CrossTabMeasure Definition { get; }
         private readonly CrossTabDefinition grid;
         private readonly Dictionary<(int? Row, int? Column), Accumulator> values = [];
         private readonly Dictionary<(int RowLevel, int ColumnLevel), (string? Format, int? RoundPlaces)> formats = [];
+        private readonly Dictionary<(int RowLevel, int ColumnLevel), DecimalRule> decimalRules = [];
+        private readonly Dictionary<((int RowLevel, int ColumnLevel) Level, decimal Raw), string?> evaluatedDecimals = [];
 
-        public Measure(CrossTabDefinition grid, int index)
+        public Measure(CrossTabDefinition grid, int index, Dictionary<int, LayoutObject>? fields)
         {
             this.grid = grid;
             Definition = grid.Measures[index];
@@ -163,10 +202,19 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
                 throw new ArgumentException($"The preview does not support {Definition.Label}.");
             foreach (var cell in grid.CellLayouts)
             {
-                var (style, _, roundPlaces) = grid.SummaryCell(cell, index);
+                var (style, formatIndex, roundPlaces) = grid.SummaryCell(cell, index);
                 if (style?.FormatString is { Length: > 0 } format && format.IndexOfAny(['0', '#']) >= 0 &&
                     !format.Contains(ObjectFormat.CurrencySymbolStandIn))
                     formats.TryAdd((cell.RowLevel, cell.ColumnLevel), (format, roundPlaces));
+                if (fields != null && formatIndex is int id && fields.TryGetValue(id, out var placement) &&
+                    placement.AppliedFormatRules.FirstOrDefault(r => r.Property == "DecimalPlaces") is { } rule &&
+                    (placement.NumberDisplay ?? grid.SummaryNumber(cell, index)) is { } number)
+                {
+                    decimalRules.TryAdd((cell.RowLevel, cell.ColumnLevel), new(
+                        new FormulaEngine.Rule("DecimalPlaces", rule.Expression, "RptStudioMatrixValue"),
+                        number, placement.NumberPattern ?? style?.FormatString, placement.NumberLanguage ?? grid.NumberLanguage,
+                        number.ResolveCurrency(style)));
+                }
             }
         }
 
@@ -185,16 +233,97 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
             }
         }
 
-        public string Format(int? row, int? column, CultureInfo culture)
+        private decimal? RawValue(int? row, int? column, out (int RowLevel, int ColumnLevel) level,
+            out (string? Format, int? RoundPlaces) format, out DecimalRule? rule)
         {
-            formats.TryGetValue((row.HasValue ? grid.Rows.Count : 0, column.HasValue ? grid.Columns.Count : 0), out var format);
+            level = (row.HasValue ? grid.Rows.Count : 0, column.HasValue ? grid.Columns.Count : 0);
+            formats.TryGetValue(level, out format);
+            decimalRules.TryGetValue(level, out rule);
             values.TryGetValue((row, column), out var acc);
             decimal? value = acc?.Result(Definition.Function);
             if (value == null && (acc != null || (row.HasValue && column.HasValue))
-                && (Definition.Function == "DistinctCount" || (format.Format != null && Definition.Function is "Sum" or "Count")))
+                && (Definition.Function == "DistinctCount" || ((format.Format != null || rule != null) && Definition.Function is "Sum" or "Count")))
                 value = 0;
-            if (value.HasValue && format.RoundPlaces is { } places) value = CrossTabDefinition.RoundSummary(value.Value, places);
-            return value?.ToString(format.Format ?? "G29", culture) ?? "";
+            return value;
+        }
+
+        public void EvaluateDecimals(List<(int? Index, string Label)> ys, List<(int? Index, string Label)> xs,
+            ReportLayout layout, PrintClock printClock, JsonElement boundaryRow, Dictionary<string, JsonElement>? parameters)
+        {
+            if (decimalRules.Count == 0) return;
+            var pending = new Dictionary<(int RowLevel, int ColumnLevel), List<decimal>>();
+            var seen = new HashSet<((int RowLevel, int ColumnLevel), decimal)>();
+            foreach (var row in ys)
+            foreach (var column in xs)
+            {
+                if (RawValue(row.Index, column.Index, out var level, out _, out var rule) is not decimal raw || rule == null) continue;
+                if (!seen.Add((level, raw))) continue;
+                if (!pending.TryGetValue(level, out var list)) pending[level] = list = [];
+                list.Add(raw);
+            }
+            if (pending.Count == 0) return;
+            var declaredParameters = layout.Parameters.Select(p => p.Name).ToArray();
+            var baseInput = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+            if (boundaryRow.ValueKind == JsonValueKind.Object)
+                foreach (var property in boundaryRow.EnumerateObject())
+                    baseInput[property.Name] = property.Value;
+            if (parameters != null)
+                foreach (var (name, value) in parameters)
+                    baseInput[name] = value;
+            foreach (var (level, rawValues) in pending)
+            {
+                var rule = decimalRules[level];
+                var inputs = new JsonElement[rawValues.Count];
+                for (int i = 0; i < rawValues.Count; i++)
+                {
+                    var input = new Dictionary<string, JsonElement>(baseInput, StringComparer.OrdinalIgnoreCase)
+                    {
+                        ["RptStudioMatrixValue"] = JsonSerializer.SerializeToElement(rawValues[i])
+                    };
+                    var serialized = JsonSerializer.SerializeToElement(input);
+                    inputs[i] = layout.Inputs?.Bind(serialized) ?? serialized;
+                }
+                var evalRules = new List<FormulaEngine.Rule> { rule.Formula };
+                if (rule.Currency?.SymbolFormula is { } symbolFormula)
+                    evalRules.Add(new("CurrencySymbol", symbolFormula, "RptStudioMatrixValue"));
+                if (rule.Currency?.SymbolTypeFormula is { } typeFormula)
+                    evalRules.Add(new("CurrencySymbolType", typeFormula, "RptStudioMatrixValue"));
+                var results = FormulaEngine.EvaluateRows(inputs, layout.Formulas, evalRules, printClock, false,
+                    declaredParameters, layout.Functions, selections: layout.Selections, inputs: layout.Inputs);
+                for (int i = 0; i < rawValues.Count; i++)
+                {
+                    var rowResult = results[i];
+                    string? symbol = null;
+                    if (rowResult.TryGetValue("CurrencySymbol", out var symAnswer) && symAnswer.Error == null && !symAnswer.Default)
+                    {
+                        try { symbol = FormatResult.CurrencySymbol(symAnswer.Value); }
+                        catch (ArgumentException) { /* Keep stored symbol on non-string result. */ }
+                    }
+                    int? symbolType = rowResult.TryGetValue("CurrencySymbolType", out var typeAnswer) && typeAnswer.Error == null && !typeAnswer.Default
+                        ? FormatResult.CurrencySymbolType(typeAnswer.Value) : null;
+                    string? pattern = rule.Currency is { HasFormulas: true } ? rule.Currency.ResolvePattern(symbolType, symbol) : rule.Pattern;
+                    var answer = rowResult["DecimalPlaces"];
+                    if (answer.Default && answer.Error == null)
+                    {
+                        evaluatedDecimals[(level, rawValues[i])] = rule.Currency is { HasFormulas: true }
+                            ? rule.Number.Format(rawValues[i], rule.Number.DefaultDecimals, pattern, rule.Language) : null;
+                        continue;
+                    }
+                    // Crystal leaves this intersection empty when its conditional precision is invalid.
+                    evaluatedDecimals[(level, rawValues[i])] = answer.Error == null && FormatResult.DecimalPlaces(answer.Value) is { } digits
+                        ? rule.Number.Format(rawValues[i], digits, pattern, rule.Language) : "";
+                }
+            }
+        }
+
+        public string Format(int? row, int? column, CultureInfo culture)
+        {
+            decimal? value = RawValue(row, column, out var level, out var format, out var rule);
+            if (!value.HasValue) return "";
+            if (rule != null && evaluatedDecimals.TryGetValue((level, value.Value), out var text) && text != null)
+                return text;
+            if (format.RoundPlaces is { } places) value = CrossTabDefinition.RoundSummary(value.Value, places);
+            return value.Value.ToString(format.Format ?? "G29", culture);
         }
     }
 

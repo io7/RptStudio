@@ -50,7 +50,9 @@ impl SummaryCall {
     /// argument is a `{...}` reference (the array-literal form is a plain aggregate, not a summary).
     pub(super) fn from_call(name: &str, args: &[Node]) -> Option<SummaryCall> {
         let op = name.to_lowercase();
-        if !is_summary_func(&op) {
+        if !is_summary_func(&op)
+            || matches!(args, [Node { kind: NodeKind::Reference { kind: RefKind::Parameter, .. }, .. }])
+        {
             return None;
         }
         let field = reference_operand(args.first()?)?;

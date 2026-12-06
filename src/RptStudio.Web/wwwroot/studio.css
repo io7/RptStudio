@@ -255,6 +255,22 @@ dialog th, dialog td { border: 1px solid #bbc6d6; padding: .3rem .65rem; }
 .format-row { display: grid; grid-template-columns: minmax(8rem, 1fr) minmax(0,1.2fr) 3rem; column-gap: 12px; align-items: center; min-height: 38px; }
 .format-fact { grid-column: 2 / -1; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .format-row label { font-size: inherit; margin: 0; color: inherit; }
+.number-style-panel { display: grid; gap: 6px; padding-top: 4px; }
+.number-style-panel > label { margin: 0; color: inherit; }
+.number-action-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 2px; }
+.format-dialog .number-style-picker { padding: 3px; max-height: 15.5rem; }
+.format-dialog .number-style-picker option { padding: 2px 6px; }
+.format-dialog .number-customize { min-width: 96px; }
+.number-style-summary { margin: 0; color: var(--vscode-descriptionForeground, #526174); white-space: pre-line; }
+.number-sample-box { display: block; width: 100%; min-height: 2.2rem; padding: 6px 10px; border: 1px solid var(--vscode-input-border, var(--dialog-edge)); border-radius: 3px; background: var(--vscode-input-background, #fff); color: var(--vscode-input-foreground, #202938); text-align: right; font-variant-numeric: tabular-nums; }
+.format-dialog.custom-style-dialog { width: min(36rem, calc(100vw - 24px)); }
+.custom-style-body { padding: 6px 20px 18px; overflow: auto; }
+.custom-sample-bar { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 10px; margin-top: 12px; }
+.custom-style-dialog > footer { justify-content: flex-end; }
+.format-dialog.warning-dialog { width: min(27rem, calc(100vw - 24px)); }
+.warning-body { padding: 4px 20px 16px; }
+.warning-message { margin: 0; white-space: pre-line; }
+.warning-dialog > footer { justify-content: flex-end; }
 .format-dialog input:not([type=checkbox]), .format-dialog select, .format-dialog textarea {
   min-width: 0; width: 100%; border: 1px solid var(--vscode-input-border, var(--dialog-edge)); border-radius: 3px;
   background: var(--vscode-input-background, #fff); color: var(--vscode-input-foreground, #202938); padding: 4px 7px; font: inherit;
@@ -323,4 +339,20 @@ dialog th, dialog td { border: 1px solid #bbc6d6; padding: .3rem .65rem; }
   .format-tabs { flex-wrap: wrap; padding-inline: 9px; }
   .format-panels { padding-inline: 12px; }
   .format-row { grid-template-columns: minmax(6rem,1fr) minmax(0,1fr) 40px; column-gap: 6px; }
+  .custom-sample-bar { grid-template-columns: 1fr; }
+  .custom-style-body { padding-inline: 12px; }
 }
+
+.report-menu-button::after { content: "›"; float: right; margin-inline-start: 1em; }
+.report-submenu { position: fixed; z-index: 101; padding: 3px; background: var(--vscode-menu-background, Canvas); color: var(--vscode-menu-foreground, CanvasText); border: 1px solid var(--vscode-menu-border, var(--border)); }
+.report-submenu[hidden], .web-properties-menu [hidden] { display: none; }
+.format-dialog.print-date-and-time { width: min(25rem, calc(100vw - 24px)); }
+.print-date-and-time form { overflow: auto; }
+.print-date-and-time fieldset { display: grid; gap: 9px; margin: 0; padding: 6px 20px 18px; border: 0; }
+.print-date-and-time fieldset > label { display: flex; align-items: center; gap: 6px; }
+.format-dialog.print-date-and-time input[type=radio] { width: 16px; height: 16px; margin: 0; accent-color: var(--dialog-accent); }
+.print-date-fields { display: grid; gap: 8px; margin-inline-start: 22px; }
+.print-date-fields label { display: grid; grid-template-columns: 3em minmax(0, 1fr); align-items: center; gap: 6px; }
+.print-date-fields input:disabled { opacity: .65; }
+.print-date-and-time footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 12px 20px; border-top: 1px solid var(--dialog-edge); }
+.print-date-and-time [role=alert] { margin-inline-end: auto; }

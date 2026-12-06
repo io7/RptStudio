@@ -17,7 +17,11 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     public IReadOnlyList<LayoutTextElement>? TextElements { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? FormulaOrdinal { get; init; }
+    internal PlacedParameter? PlacedParameter { get; init; }
     internal string? TemporalFormat { get; init; }
+    internal NumberDisplay? NumberDisplay { get; init; }
+    internal string? NumberPattern { get; init; }
+    internal string? NumberLanguage { get; init; }
     internal (string Function, byte Type, int ModelIndex)? PlacedClock { get; init; }
     internal bool CanRename { get; init; }
     public string FormatCommand => Kind switch
@@ -151,6 +155,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
     internal IReadOnlyDictionary<string, ReportFormula> Functions { get; init; } = new Dictionary<string, ReportFormula>();
     internal IReadOnlySet<string> BasicConditions { get; init; } = new HashSet<string>();
     internal FormulaInputs? Inputs { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PrintDateAndTime? PrintDateAndTime { get; init; }
     internal SavedReportClock? FixedPrintClock { get; init; }
     internal bool HasOlapGrid => Sections.Any(s => s.Objects.Any(o => o.Kind == "OLAP grid")) ||
         Subreports.Any(s => s.Layout.HasOlapGrid);
@@ -175,13 +181,14 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             bindingTypes[c.Reference!] = f.DateOnly ? "Date" : f.TimeOnly ? "Time" : f.Currency ? "Currency" : f.DataType;
         }
         var used = new HashSet<ControlRecord>();
-        part.ReportFields = NativeReportFields.Read(part, report);
+        part.ReadFieldsAndFormatRules(report);
         var namedTypes = part.Formulas.OfType<NativeFormula>().Where(f => f.Purpose == 0)
             .Select(f => KeyValuePair.Create("@" + f.Name, ReportScripts.ResultKind(f.ResultCode)));
         var header = NativeSubreportDirectory.Read(part.Records.FirstOrDefault());
         // An embedded report uses its parent's print clock even when its own file has a fixed one.
         if (part.Scope.Length == 0) fixedPrintClock = header?.FixedPrintClock;
-        var inputs = new FormulaInputs(report, new(part.DatabaseTypes, report.ConvertDatabaseNulls), namedTypes, header?.Modification);
+        var inputs = new FormulaInputs(report, new(part.DatabaseTypes, report.ConvertDatabaseNulls), namedTypes, header?.Modification,
+            NativeLinkParameter.Prompts(part, part.Scope.Length > 0 || part.Children.Count > 0 ? uniqueParameterIds : null));
         part.ScriptTypes = inputs.Types;
         var linkSources = NativeSubreportLink.Sources(part);
         var linkTypes = new HashSet<byte>();
@@ -223,6 +230,11 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
         IReadOnlyList<FormatRule>? ObjectRules(ControlRecord? control) =>
             control != null && part.ObjectFormatRules.TryGetValue(control, out var list) && list.Count > 0
                 ? list.Select(r => r.Describe(part.IsShared(r.Formula))).ToArray() : null;
+
+        LayoutObject NumberFormat(LayoutObject item, ControlRecord control, ObjectFormat format) =>
+            item.StoredFormatRules?.Any(rule => rule.Property == "DecimalPlaces") == true
+                ? item with { NumberDisplay = NumberDisplay.Read(part.Records, control, part.FieldType(control), part.Formulas, format, reserveRoom: control.GridId == null),
+                    NumberPattern = format.FormatString, NumberLanguage = report.Language } : item;
 
         IEnumerable<LayoutObject> Describe(ReportObject obj, int sectionIndex, int modelIndex)
         {
@@ -271,8 +283,13 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 SuppressIfDuplicated = obj is FieldObject { SummaryFunction: null } && obj.Format.SuppressIfDuplicated,
                 FormatRules = ObjectRules(control),
                 TextElements = control?.TextElements?.Select(e => e.Describe(part, control.Id)).ToArray() };
+            if (control != null && obj is FieldObject) display = NumberFormat(display, control, obj.Format);
             if (control != null && (obj is SubreportObject || obj.Format.CanGrow || display.StoredFormatRules?.Any(rule => rule.Property is "CanGrow" or "KeepTogether") == true))
                 display = display with { KeepObjectTogether = new ObjectFormatting(part, control.FormatIndex).Entries.FirstOrDefault(e => e.Spec.Key == "KeepTogether")?.Property.Value != "false" };
+            if (obj is FieldObject { SummaryFunction: null } && control?.Reference is { Length: > 1 } sourceParameter &&
+                sourceParameter.StartsWith('?') && inputs.Prompts.GetValueOrDefault(sourceParameter[1..]) is { Multiple: true, Discrete: true, Range: false } prompt)
+                display = display with { PlacedParameter = new(prompt, modelIndex,
+                    Majorsilence.Crystal.Parser.RptParser.ParameterFieldFormat(part.Records, control.Start, control.End, prompt.NativeType, obj.Format.FormatString), report.Language) };
             if (obj is FieldObject { SummaryFunction: null } && control?.FormulaOrdinal is int ordinal &&
                 part.Formulas.ElementAtOrDefault(ordinal) is { Purpose: 0 } formula && ReportScripts.ResultKind(formula.ResultCode) != 0 &&
                 string.Equals(control.Reference, "@" + formula.Name, StringComparison.OrdinalIgnoreCase))
@@ -334,12 +351,14 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             if (obj is CrossTabObject grid && control is not null)
             {
                 var cells = gridCells[control.Id].ToArray();
-                var definition = CrossTabDefinition.Read(part.Records, control, grid, cells, report.Language, part.ReportFields);
+                var definition = CrossTabDefinition.Read(part.Records, control, grid, cells, report.Language, part.ReportFields, part.Formulas);
                 yield return display with { CrossTab = definition, Text = "", Detail = definition.Description };
                 foreach (var cell in cells)
                 {
                     string value = cell.Kind == "Text" ? cell.Display : cell.Reference ?? "";
-                    yield return Make(part, cell, "", cell.Kind, value, cell.Bounds, cell.CellFormat(part.Records)) with { FormatRules = cell.Kind == "Field" ? ObjectRules(cell) : null };
+                    var format = cell.CellFormat(part.Records);
+                    var member = Make(part, cell, "", cell.Kind, value, cell.Bounds, format) with { FormatRules = cell.Kind == "Field" ? ObjectRules(cell) : null };
+                    yield return NumberFormat(member, cell, format);
                 }
             }
             else yield return display;
@@ -462,6 +481,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             Scripts = scripts, CanCreateScript = ReportScripts.Pool(part) != null,
             ReportFields = part.ReportFields.Choices.Concat(part.DatabaseFields.Pictures).ToArray(),
             Inputs = inputs, FixedPrintClock = fixedPrintClock,
+            PrintDateAndTime = part.Scope.Length == 0 && header != null ? Core.PrintDateAndTime.From(fixedPrintClock) : null,
             Bindings = bands.SelectMany(s => s.Objects).Where(o => o.BindingType != null)
                 .Select(o => new LayoutBinding(o.Binding!, o.BindingType!)).Distinct().ToArray() };
     }

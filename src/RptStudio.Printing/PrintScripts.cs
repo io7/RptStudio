@@ -71,7 +71,7 @@ internal static partial class PrintScripts
             string selection = definition.RecordSelectionFormula ?? "";
             bool ConvertsNulls(FormulaField field) => !definition.ConvertDatabaseNulls && scope.Formulas[field.Name].DefaultValuesForNulls;
             var sources = fields.Select(f => f.FormulaText).Append(selection);
-            bool checkScripts = scope.Functions.Count != 0 || fields.Any(f => ConvertsNulls(f) || f.ResultType == "Currency") ||
+            bool checkScripts = scope.Functions.Count != 0 || scope.Inputs?.Prompts.Values.Any(p => p.NeedsInterpreter) == true || fields.Any(f => ConvertsNulls(f) || f.ResultType == "Currency") ||
                 sources.Any(text => InterpreterToken().Matches(text).Any(m => m.Groups[1].Success));
             bool checkCurrencyText = scope.Inputs?.Types.Values.Contains(2) == true && sources.Any(text => text.Contains('&'));
             bool NeedsPrintContext(FormulaEngine.Check check) => check.Variables.Count != 0 || PrintVariables.UsesRecord(check) ||
@@ -83,6 +83,7 @@ internal static partial class PrintScripts
             {
                 // Check the individual expression when only a subscript or typed concatenation enabled parsing.
                 if (!checkScripts) return check.ArrayOperation || check.NumericText;
+                if (check.References.Any(r => r.Name.StartsWith('?') && scope.Inputs?.Prompts.GetValueOrDefault(r.Name[1..])?.NeedsInterpreter == true)) return true;
                 if (PrintVariables.UsesSelectionText(check) || UsesReportClock(check) ||
                     check.Identifiers.Any(t => t is "for" or "while" or "do" or "select") || check.Calls.Any(scope.Functions.ContainsKey)) return true;
                 return currencyResult || check.Calls.Contains("ccur") || check.Identifiers.Any(t => t is "currency" or "currencyvar") ||
@@ -210,7 +211,8 @@ internal static partial class PrintScripts
         var raw = JsonSerializer.SerializeToElement(parameters.ToDictionary(p => "?" + p.Key.TrimStart('?'), p => p.Value));
         var row = layout.Inputs?.Bind(raw) ?? raw;
         var rules = fields.Select(f => new FormulaEngine.Rule(f.Name, layout.Formulas[f.Name])).ToList();
-        var answers = FormulaEngine.EvaluateRows([row], layout.Formulas, rules, clock, false, functions: layout.Functions, selections: layout.Selections, inputs: layout.Inputs)[0];
+        var answers = FormulaEngine.EvaluateRows([row], layout.Formulas, rules, clock, false, parameters: layout.Parameters.Select(p => p.Name).ToArray(),
+            functions: layout.Functions, selections: layout.Selections, inputs: layout.Inputs)[0];
         foreach (var field in fields)
         {
             var answer = answers[field.Name];

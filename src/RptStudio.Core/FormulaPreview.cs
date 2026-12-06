@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using Wasmtime;
@@ -158,21 +159,43 @@ internal static class FormulaEngine
         catch (WasmtimeException ex) { throw new InvalidDataException("The formula preview exceeded its execution limits.", ex); }
     }
 
-    internal static FormulaPreview Preview(ReportLayout layout, string json)
+    internal static FormulaPreview Preview(ReportLayout layout, string json, IReadOnlyDictionary<string, JsonElement>? saved = null)
     {
         if (Encoding.UTF8.GetByteCount(json) > 256 * 1024) throw new ArgumentException("Use a preview row of 256 KiB or less.");
         using var data = JsonDocument.Parse(json);
         if (data.RootElement.ValueKind != JsonValueKind.Object) throw new ArgumentException("Use one JSON object for the preview row.");
         var row = data.RootElement;
+        JsonElement supplied = default;
         PrintClock clock;
         if (row.TryGetProperty("row", out var wrapped) && wrapped.ValueKind == JsonValueKind.Object &&
-            (row.TryGetProperty("reportDate", out _) || row.TryGetProperty("reportTime", out _)) &&
-            row.EnumerateObject().All(p => p.Name is "row" or "reportDate" or "reportTime"))
+            (row.TryGetProperty("parameters", out _) || row.TryGetProperty("reportDate", out _) || row.TryGetProperty("reportTime", out _)) &&
+            row.EnumerateObject().All(p => p.Name is "row" or "reportDate" or "reportTime" or "parameters"))
         {
             clock = PrintClock.Read(row, layout.FixedPrintClock);
+            row.TryGetProperty("parameters", out supplied);
             row = wrapped;
         }
         else clock = PrintClock.Read(stored: layout.FixedPrintClock);
+        if (saved?.Count > 0 || supplied.ValueKind != JsonValueKind.Undefined)
+        {
+            var fields = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+            foreach (var field in row.EnumerateObject())
+                if (!fields.TryAdd(field.Name, field.Value)) throw new ArgumentException($"Duplicate input field '{field.Name}'.");
+            if (supplied.ValueKind != JsonValueKind.Undefined)
+            {
+                if (supplied.ValueKind != JsonValueKind.Object) throw new ArgumentException("Supply preview parameters as a JSON object.");
+                foreach (var parameter in supplied.EnumerateObject())
+                {
+                    if (!layout.Parameters.Any(p => p.Name.Equals(parameter.Name, StringComparison.OrdinalIgnoreCase)))
+                        throw new ArgumentException($"Unknown preview parameter '{parameter.Name}'.");
+                    layout.Inputs?.Prompts.GetValueOrDefault(parameter.Name)?.CheckSingleShape(parameter.Value);
+                    if (!fields.TryAdd("?" + parameter.Name, parameter.Value)) throw new ArgumentException($"Duplicate preview parameter '{parameter.Name}'.");
+                }
+            }
+            if (saved != null)
+                foreach (var item in saved) fields.TryAdd(item.Key, item.Value);
+            row = JsonSerializer.SerializeToElement(fields);
+        }
         var rules = new List<Rule>();
         var diagnostics = new List<string>();
         var byText = layout.Formulas.Values.ToLookup(f => f.Text);
@@ -197,7 +220,14 @@ internal static class FormulaEngine
                     rules.Add(new($"h{i}/{j}", obj.StoredSuppression ?? byText[obj.SuppressFormula].FirstOrDefault() ??
                         new(obj.SuppressFormula, obj.SuppressSyntax == "Basic" || obj.SuppressSyntax == null && layout.BasicConditions.Contains(obj.SuppressFormula)), obj.Binding));
                 foreach (var rule in obj.AppliedFormatRules)
-                    rules.Add(new($"f{i}/{j}/{rule.Property}", rule.Expression, obj.Binding));
+                    if (obj.GridId == null || rule.Property != "DecimalPlaces")
+                        rules.Add(new($"f{i}/{j}/{rule.Property}", rule.Expression, obj.Binding));
+                if (obj.GridId == null && obj.NumberDisplay?.Currency is { HasFormulas: true } currency &&
+                    obj.AppliedFormatRules.Any(r => r.Property == "DecimalPlaces"))
+                {
+                    if (currency.SymbolFormula is { } symbolFormula) rules.Add(new($"cs{i}/{j}", symbolFormula, obj.Binding));
+                    if (currency.SymbolTypeFormula is { } typeFormula) rules.Add(new($"ct{i}/{j}", typeFormula, obj.Binding));
+                }
                 if (obj.Kind == "Field" && obj.GridId == null && obj.Binding is { Length: > 0 } field)
                 {
                     string expression = "{" + field + "}";
@@ -209,7 +239,10 @@ internal static class FormulaEngine
                     rules.Add(new($"v{i}/{j}", caption));
             }
         }
-        var results = rules.Count == 0 ? [] : EvaluateRows([layout.Inputs?.Bind(row) ?? row], layout.Formulas, rules, clock, false,
+        NativeParameterPrompt.RequireAnswers(layout, row.EnumerateObject().Select(p => p.Name), rules.Select(r => r.Formula));
+        var bound = layout.Inputs?.Bind(row) ?? row;
+        var selections = bound.EnumerateObject().Where(f => f.Name.StartsWith('?')).ToDictionary(f => f.Name, f => f.Value, StringComparer.OrdinalIgnoreCase);
+        var results = rules.Count == 0 ? [] : EvaluateRows([bound], layout.Formulas, rules, clock, false,
             layout.Parameters.Select(p => p.Name).ToArray(), layout.Functions, selections: layout.Selections, inputs: layout.Inputs)[0];
         bool Hidden(string id, string name, bool fallback)
         {
@@ -230,10 +263,13 @@ internal static class FormulaEngine
             s.Objects.Select((o, j) =>
             {
                 string? text = null;
-                if (results.TryGetValue($"v{i}/{j}", out var answer))
+                results.TryGetValue($"v{i}/{j}", out var fieldAnswer);
+                if (o.PlacedParameter is { } placed && selections.TryGetValue("?" + placed.Prompt.Name, out var selected))
+                    text = placed.Text(selected);
+                else if (fieldAnswer != null)
                 {
-                    if (answer.Error == null) text = answer.Value.ToString();
-                    else diagnostics.Add((o.Name.Length == 0 ? o.Text : o.Name) + ": " + answer.Error);
+                    if (fieldAnswer.Error == null) text = fieldAnswer.Value.ToString();
+                    else diagnostics.Add((o.Name.Length == 0 ? o.Text : o.Name) + ": " + fieldAnswer.Error);
                 }
                 string label = o.Name.Length == 0 ? o.Kind : o.Name;
                 string? color = ColorOf($"f{i}/{j}/FontColor", label + " font color");
@@ -247,14 +283,39 @@ internal static class FormulaEngine
                 var styles = new Dictionary<string,string>();
                 if (o.LinkFormat?.ToolTip is { Length: > 0 } tip) styles["ToolTip"] = tip;
                 if (o.LinkFormat?.Address(o.LinkFormat.Target) is string address) styles["Hyperlink"] = address;
+                string? currencySymbol = null;
+                int? currencySymbolType = null;
+                if (results.TryGetValue($"cs{i}/{j}", out var symResult))
+                {
+                    if (symResult.Error != null) diagnostics.Add(label + " Currency symbol: " + symResult.Error);
+                    else if (!symResult.Default)
+                    {
+                        try { currencySymbol = FormatResult.CurrencySymbol(symResult.Value); }
+                        catch (ArgumentException ex) { diagnostics.Add(label + " Currency symbol: " + ex.Message); }
+                    }
+                }
+                if (results.TryGetValue($"ct{i}/{j}", out var typeResult))
+                {
+                    if (typeResult.Error != null) diagnostics.Add(label + " Currency symbol type: " + typeResult.Error);
+                    else if (!typeResult.Default) currencySymbolType = FormatResult.CurrencySymbolType(typeResult.Value);
+                }
+                string? displayString = null, numberText = null;
                 foreach (var rule in o.AppliedFormatRules)
                 {
                     if (rule.Property is "FontStyle" or "FontColor" or "BackColor" || !results.TryGetValue($"f{i}/{j}/{rule.Property}", out var result)) continue;
                     try
                     {
                         var decoded = FormatResult.Value(rule.Property,result);
-                        if (decoded == null) continue;
-                        if (rule.Property == "DisplayString") text = decoded;
+                        if (decoded == null)
+                        {
+                            if (rule.Property == "DecimalPlaces" && o.NumberDisplay is { Currency.HasFormulas: true } display &&
+                                fieldAnswer?.Value is { ValueKind: JsonValueKind.Number } defaultRaw && defaultRaw.TryGetDecimal(out var defaultAmount))
+                                numberText = display.Format(defaultAmount, display.DefaultDecimals, display.ResolvePattern(o.NumberPattern, currencySymbolType, currencySymbol), o.NumberLanguage);
+                            continue;
+                        }
+                        if (rule.Property == "DisplayString") displayString = decoded;
+                        else if (rule.Property == "DecimalPlaces" && o.NumberDisplay != null && fieldAnswer?.Value is { ValueKind: JsonValueKind.Number } raw && raw.TryGetDecimal(out var amount))
+                            numberText = o.NumberDisplay.Format(amount, int.Parse(decoded, CultureInfo.InvariantCulture), o.NumberDisplay.ResolvePattern(o.NumberPattern, currencySymbolType, currencySymbol), o.NumberLanguage);
                         else if (rule.Property == "Hyperlink")
                         {
                             if (o.LinkFormat?.Address(decoded) is string link) styles["Hyperlink"] = link;
@@ -264,7 +325,7 @@ internal static class FormulaEngine
                     }
                     catch (ArgumentException ex) { diagnostics.Add(label + " " + rule.Label + ": " + ex.Message); }
                 }
-                return new PreviewObject(Hidden($"h{i}/{j}", o.Name, o.Suppressed), text, color, bg, bold, italic, styles.Count > 0 ? styles : null);
+                return new PreviewObject(Hidden($"h{i}/{j}", o.Name, o.Suppressed), displayString ?? numberText ?? text, color, bg, bold, italic, styles.Count > 0 ? styles : null);
             }).ToArray(), ColorOf($"sb{i}", s.Name + " background color"))).ToArray();
         return new(sections, diagnostics.Distinct().ToArray());
     }
