@@ -337,7 +337,7 @@ internal sealed class ReadTimeFormulas
             if (field.Source.ResultKind != 0) referenceTypes[column] = field.Source.ResultKind;
             Columns.Add("@" + field.Name, column);
         }
-        return source with { Formulas = rewritten, Inputs = new(definition, source.Inputs?.Nulls, referenceTypes) };
+        return source with { Formulas = rewritten, Inputs = new(definition, source.Inputs?.Nulls, referenceTypes, source.Inputs?.Modification) };
     }
 
     private void BindResults(DataRow[] rows, string[] sourceNames, Dictionary<DataRow, JsonElement>? originals,

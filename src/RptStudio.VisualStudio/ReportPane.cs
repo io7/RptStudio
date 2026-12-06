@@ -3,6 +3,7 @@ using System.ComponentModel.Design;
 using System;
 using System.IO;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Microsoft.VisualStudio;
@@ -18,7 +19,13 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
     private readonly TemplateView surface;
     private string moniker = "";
     private string sourcePath = "";
+    // Undo closures keep the deterministic design revision. The committed bytes also
+    // contain the clocks from the last successful disk write.
     private byte[] original = Array.Empty<byte>();
+    private byte[] committed = Array.Empty<byte>();
+    // A new child belongs to the structural Undo revision that created it.
+    private readonly ConditionalWeakTable<byte[], TemplateNewClock[]> newChildClocks = new();
+    private TemplateNewClock[] savedNewClocks = Array.Empty<TemplateNewClock>();
     // Structural edits change record ordinals. Subsequent edits address the inspected working revision.
     private byte[]? staged;
     private byte[] Working => staged ?? original;
@@ -42,7 +49,7 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
     private void SettleHistoryStep()
     {
         ThreadHelper.ThrowIfNotOnUIThread();
-        if (staged is not { } bytes || !surface.IsDirty) return;
+        if (staged is not { } bytes || !surface.IsDirty || PendingClocks(bytes).Any()) return;
         var pending = surface.Changes();
         var saved = original;
         bool focused = surface.IsKeyboardFocusWithin;
@@ -78,10 +85,36 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
         }
     }
 
-    private Task<byte[]> PreviewBytesAsync()
+    private async Task<byte[]> PreviewBytesAsync()
     {
         var edits = surface.Changes();
-        return edits.Count == 0 ? Task.FromResult(Working) : EngineClient.SaveAsync(Working, edits);
+        var design = original;
+        var file = committed;
+        var revision = Working;
+        var clocks = PendingClocks(revision).ToArray();
+        var bytes = edits.Count == 0 ? revision : await EngineClient.SaveAsync(revision, edits).ConfigureAwait(false);
+        return await SaveClocksAsync(bytes, design, file, false, clocks).ConfigureAwait(false);
+    }
+
+    private TemplateNewClock[] ClocksFor(byte[] revision) =>
+        newChildClocks.TryGetValue(revision, out var clocks) ? clocks : Array.Empty<TemplateNewClock>();
+
+    private IEnumerable<TemplateNewClock> PendingClocks(byte[] revision) => ClocksFor(revision).Except(savedNewClocks);
+
+    private void CarryClocks(byte[] previous, byte[] revision, TemplateLayout layout, TemplateNewClock? added = null)
+    {
+        var existing = ClocksFor(previous);
+        if (existing.Length == 0 && added == null) return;
+        var clocks = existing.Where(c => c.Scope != added?.Scope && layout.Subreports.Any(s => s.Id == c.Scope)).ToList();
+        if (added != null) clocks.Add(added);
+        if (clocks.Count > 0) newChildClocks.GetValue(revision, _ => clocks.ToArray());
+    }
+
+    private static Task<byte[]> SaveClocksAsync(byte[] bytes, byte[] design, byte[] file, bool save, TemplateNewClock[] clocks)
+    {
+        if (clocks.Length == 0 && (ReferenceEquals(bytes, design) || bytes.SequenceEqual(design))) return Task.FromResult(file);
+        if (!save && ReferenceEquals(file, design) && clocks.Length == 0) return Task.FromResult(bytes);
+        return EngineClient.ApplySaveClocksAsync(bytes, file, save, clocks);
     }
 
     private async Task<PreviewTable> PreviewGridAsync(string id, string json, int? measure) =>
@@ -183,8 +216,12 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
             var inserted = ThreadHelper.JoinableTaskFactory.Run(async () =>
             {
                 var bytes = await EngineClient.SaveAsync(revision, edits, insertion).ConfigureAwait(false);
-                return (bytes, layout: await EngineClient.InspectAsync(bytes).ConfigureAwait(false));
+                var layout = await EngineClient.InspectAsync(bytes).ConfigureAwait(false);
+                var added = insertion.Kind == "Subreport" ? layout.Subreports.FirstOrDefault(s => !beforeLayout.Subreports.Any(old => old.Id == s.Id)) : null;
+                var clock = added == null ? null : await EngineClient.CaptureNewClockAsync(bytes, added.Id, insertion.CreateSubreport).ConfigureAwait(false);
+                return (bytes, layout, clock);
             });
+            CarryClocks(revision, inserted.bytes, inserted.layout, inserted.clock);
             staged = inserted.bytes;
             surface.ShowLayout(inserted.layout, false, preserveSelection: true, insertedName: insertion.Name);
             var afterSelection = surface.Selection;
@@ -216,6 +253,7 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
             var added = scope?.Layout.Groups.SingleOrDefault(g => !oldIds.Contains(g.Id) && g.Field == group.Field && g.Order == group.Order);
             if (added == null) throw new InvalidDataException("The engine could not reopen the new group in this report.");
             var afterSelection = (group.Scope, (string?)null, (string?)added.Id);
+            CarryClocks(before, inserted.bytes, inserted.layout);
             staged = inserted.bytes;
             surface.ShowLayout(inserted.layout, false, preserveSelection: true, selection: afterSelection);
             surface.RecordGroupEdit(() => RestoreGroupState(before, beforeLayout, beforeSelection, pending),
@@ -304,6 +342,7 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
                 selectId = TemplateSubreport.All(edited.layout).Single(d => d.Id == beforeSelection.Scope).Layout.Sections
                     .SelectMany(s => s.Objects).Single(o => o.FormatIndex == formatIndex).Id;
             var afterSelection = (beforeSelection.Scope, selectId, selectGroup);
+            CarryClocks(before, edited.bytes, edited.layout);
             staged = edited.bytes;
             surface.ShowLayout(edited.layout, false, preserveSelection: true, selection: afterSelection);
             surface.RecordGroupEdit(() => RestoreGroupState(before, beforeLayout, beforeSelection, pending),
@@ -322,7 +361,8 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
         {
             // A save between Undo and Redo can make the restored revision plus its pending edits the
             // disk revision. SettleHistoryStep checks that after the step, as for every other step.
-            staged = ReferenceEquals(bytes, original) || bytes.SequenceEqual(original) ? null : bytes;
+            bool savedDesign = !PendingClocks(bytes).Any() && (ReferenceEquals(bytes, original) || bytes.SequenceEqual(original));
+            staged = savedDesign ? null : bytes;
             surface.ShowLayout(layout, false, preserveSelection: true, selection: selection, pending: pending);
         }, surface.ShowError);
         if (ErrorHandler.Succeeded(result)) surface.FocusOutline();
@@ -347,7 +387,8 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
             surface.ShowLayout(result.layout, readOnly != 0);
             moniker = path;
             sourcePath = result.resolved;
-            original = result.bytes;
+            original = committed = result.bytes;
+            savedNewClocks = Array.Empty<TemplateNewClock>();
             openedReadOnly = readOnly != 0;
             NotifyDirty(false);
         });
@@ -363,8 +404,11 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
             if (format != 0 || original.Length == 0) throw new InvalidOperationException("No report is open.");
             string target = Path.GetFullPath(string.IsNullOrEmpty(name) ? moniker : name);
             var edits = surface.Changes();
-            var before = original;
+            var design = original;
+            var before = committed;
             var revision = Working;
+            var origins = ClocksFor(revision);
+            var clocks = origins.Except(savedNewClocks).ToArray();
             var saved = ThreadHelper.JoinableTaskFactory.Run(async () =>
             {
                 string resolved = await Task.Run(() => EditorFile.ResolvePath(target)).ConfigureAwait(false);
@@ -373,14 +417,18 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
                 if (sameFile && openedReadOnly) throw new UnauthorizedAccessException("Use Save As to write a read-only report to a new file.");
                 var bytes = edits.Count == 0 ? revision : await EngineClient.SaveAsync(revision, edits).ConfigureAwait(false);
                 var layout = edits.Count == 0 ? null : await EngineClient.InspectAsync(bytes).ConfigureAwait(false);
-                await Task.Run(() => EditorFile.Write(resolved, bytes, sameFile ? before : null)).ConfigureAwait(false);
-                return (bytes, layout, sameFile, resolved);
+                var file = await SaveClocksAsync(bytes, design, before, true, clocks).ConfigureAwait(false);
+                await Task.Run(() => EditorFile.Write(resolved, file, sameFile ? before : null)).ConfigureAwait(false);
+                return (bytes, file, layout, sameFile, resolved);
             });
             if (saved.sameFile || remember != 0)
             {
                 moniker = target;
                 sourcePath = saved.resolved;
                 original = saved.bytes;
+                committed = saved.file;
+                savedNewClocks = origins;
+                if (origins.Length > 0) newChildClocks.GetValue(saved.bytes, _ => origins);
                 staged = null;
                 openedReadOnly = false;
                 if (saved.layout != null) surface.ShowLayout(saved.layout, false, preserveSelection: true);

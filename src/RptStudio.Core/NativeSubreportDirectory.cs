@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Security.Cryptography;
 using Majorsilence.Crystal.Parser.Chunks;
 using OpenMcdf;
 using static RptStudio.Core.NativeControlWriter;
@@ -10,12 +11,40 @@ namespace RptStudio.Core;
 internal sealed class NativeSubreportDirectory(TslvRecord root, int bodyAt, int bodyLength, int[] slots)
 {
     internal IReadOnlyList<int> Slots => slots;
+    internal SavedReportClock Modification => new(root.ReadInt32BE(bodyAt), root.ReadInt32BE(bodyAt + 4));
 
-    internal static NativeSubreportDirectory? Read(TslvRecord root)
+    // ValidateFrames requires an eight-byte f8 64 07 00 header for this first record.
+    private int ClockOffset => 8 + bodyAt;
+
+    internal bool SameDesign(byte[] current, NativeSubreportDirectory previous, byte[] saved) =>
+        ClockOffset == previous.ClockOffset && current.AsSpan(0, ClockOffset).SequenceEqual(saved.AsSpan(0, previous.ClockOffset)) &&
+        current.AsSpan(ClockOffset + 8).SequenceEqual(saved.AsSpan(previous.ClockOffset + 8));
+
+    // An unsaved new child has no corresponding stream in the previous file.
+    internal string NewChildDesign(byte[] payload)
     {
-        if (root is not { Tag: 100, Schema: 0x700 } || root.ReadMutf8String(7, out int nameSize) == null) return null;
-        int options = 7 + nameSize;
-        if (options >= root.Data.Length) return null;
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        hash.AppendData(payload.AsSpan(0, ClockOffset));
+        hash.AppendData(payload.AsSpan(ClockOffset + 8));
+        return Convert.ToHexString(hash.GetHashAndReset());
+    }
+
+    internal byte[] SetModification(byte[] payload, SavedReportClock value)
+    {
+        byte[] updated = (byte[])payload.Clone();
+        var bytes = updated.AsSpan(ClockOffset, 8);
+        BinaryPrimitives.WriteInt32BigEndian(bytes, value.Day);
+        BinaryPrimitives.WriteInt32BigEndian(bytes[4..], value.Seconds);
+        for (int i = 0; i < bytes.Length; i++) bytes[i] ^= 100;
+        return updated;
+    }
+
+    internal static NativeSubreportDirectory? Read(TslvRecord? root)
+    {
+        if (root is not { Tag: 100, Schema: 0x700 }) return null;
+        int nameLength = root.ReadInt32BE(7); // Modified UTF-8 length includes its terminator.
+        if (nameLength < 1 || nameLength > root.Data.Length - 12) return null;
+        int options = 11 + nameLength;
         // The variable-width enum, two timestamps and four words precede the document body.
         int frame = options + (root.Data[options] < 0x80 ? 1 : 2) + 16;
         if (frame > root.Data.Length - 26 || !root.Data.AsSpan(frame, 4).SequenceEqual(new byte[] { 0xf8, 0, 7, 0 })) return null;

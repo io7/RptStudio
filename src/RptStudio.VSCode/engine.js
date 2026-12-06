@@ -2,17 +2,21 @@
 const {spawn} = require('node:child_process');
 const path = require('node:path');
 const MAX_FILE = 16 * 1024 * 1024;
-function run(command, file, request, token) {
+const MAX_CLOCKS = 64 * 1024;
+function run(command, file, request, token, newClocks) {
   const maxInput = command === 'print-page' ? 32 * 1024 * 1024 : MAX_FILE;
   if (file.length > maxInput) throw new Error(command === 'print-page' ? 'The printed PDF exceeds 32 MiB.' : 'Choose a report of 16 MiB or less.');
   if (token?.isCancellationRequested) throw new Error('Report operation cancelled.');
-  const binary = command === 'save-design' || command === 'insert-control' || command === 'edit-v1';
+  const clocks = command === 'save-clocks' || command === 'preview-clocks';
+  const origins = newClocks?.length ? Buffer.from(JSON.stringify(newClocks)) : Buffer.alloc(0);
+  if (origins.length > MAX_CLOCKS) throw new Error('Invalid new subreport clock data.');
+  const binary = clocks || command === 'save-design' || command === 'insert-control' || command === 'edit-v1';
   const json = request === undefined ? undefined : Buffer.isBuffer(request) ? request : Buffer.from(JSON.stringify(request));
   const insert = command === 'edit-v1' ? request?.insert : command === 'insert-control' ? request : undefined;
   const attachment = insert?.kind === 'Subreport' && typeof insert.report === 'string' ? insert.report.length : 0;
   if (attachment > 4 * Math.ceil(MAX_FILE / 3)) throw new Error('Choose a report of 16 MiB or less.');
-  const requestLimit = 8 * 1024 * 1024 + attachment + (['print-with-ranges','print-sqlite','print-saved','print-subreport'].includes(command) ? 256 * 1024 : 0);
-  if (json && json.length > requestLimit) throw new Error('Report edits exceed the 8 MiB request limit.');
+  const requestLimit = clocks ? MAX_FILE : 8 * 1024 * 1024 + attachment + (['print-with-ranges','print-sqlite','print-saved','print-subreport'].includes(command) ? 256 * 1024 : 0);
+  if (json && json.length > requestLimit) throw new Error(clocks ? 'Choose a report of 16 MiB or less.' : 'Report edits exceed the 8 MiB request limit.');
   return new Promise((resolve, reject) => {
     const child = spawn('dotnet', [path.join(__dirname, 'engine', 'RptStudio.EditorHost.dll'), command, '--web'],
       {cwd: __dirname, windowsHide: true, shell: false, stdio: ['pipe', 'pipe', 'pipe']});
@@ -41,7 +45,11 @@ function run(command, file, request, token) {
       const length = Buffer.alloc(4); length.writeUInt32LE(json.length);
       child.stdin.write(length); child.stdin.write(json);
     }
+    if (clocks) {
+      const length = Buffer.alloc(4); length.writeUInt32LE(origins.length);
+      child.stdin.write(length); if (origins.length) child.stdin.write(origins);
+    }
     child.stdin.end(file);
   });
 }
-module.exports = {run, MAX_FILE};
+module.exports = {run, MAX_FILE, MAX_CLOCKS};

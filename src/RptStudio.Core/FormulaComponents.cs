@@ -42,7 +42,7 @@ internal static class FormulaComponents
         Words("Functions", "Current date", "CurrentDate Today", true),
         Functions("Adjacent records", "Previous Next PreviousIsNull NextIsNull", "Crystal", true),
         Functions("Adjacent records", "PreviousValue NextValue PreviousIsNull NextIsNull", "Basic", true),
-        Words("Functions", "Report and page", "GroupNumber GroupSelection OnFirstRecord OnLastRecord PageNofM PageNumber RecordNumber RecordSelection TotalPageCount", true),
+        Words("Functions", "Report and page", "GroupNumber GroupSelection ModificationDate ModificationTime OnFirstRecord OnLastRecord PageNofM PageNumber RecordNumber RecordSelection TotalPageCount", true),
         Words("Functions", "Evaluation time", "BeforeReadingRecords WhileReadingRecords WhilePrintingRecords", true),
         Operators("Arithmetic", "+ - * / ^ Mod"),
         Operators("Ranges", "To _To To_ _To_"),
@@ -79,8 +79,9 @@ internal static class FormulaComponents
             .Concat(layout.Scripts.Where(s => s.Kind == "Formula field").Select(s => Field("@" + s.Name))));
         Add("Report Fields", "Parameter fields", layout.ReportFields.Where(f => f.Kind == "Parameter").Select(f => Field(f.Source)));
         Add("Report Fields", "Running totals", layout.ReportFields.Where(f => f.Kind == "Running total").Select(f => Field(f.Source)));
-        Add("Report Fields", "Special fields", layout.ReportFields.Where(f => f.Kind == "Special" && f.Source is "Page Number" or "Page N of M")
-            .Select(f => new FormulaComponent(f.Source, f.Source == "Page Number" ? "PageNumber" : "PageNofM")));
+        Add("Report Fields", "Special fields", layout.ReportFields.Where(f => f.Kind == "Special" &&
+                f.Source is "Page Number" or "Page N of M" or "Modification Date" or "Modification Time")
+            .Select(f => new FormulaComponent(f.Source, f.Source == "Page N of M" ? "PageNofM" : f.Source.Replace(" ", ""))));
         Add("Report Fields", "Group names", layout.Groups.Where(g => !string.IsNullOrEmpty(g.Field)).Select(g =>
         {
             string interval = g.Interval == null ? "" : ", \"" + g.Interval.ToLowerInvariant() + "\"";

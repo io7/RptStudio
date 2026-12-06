@@ -15,6 +15,8 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     public bool CanEditParagraphs { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? FormulaOrdinal { get; init; }
+    internal string? TemporalFormat { get; init; }
+    internal (byte Type, int ModelIndex)? SavedClock { get; init; }
     internal bool CanRename { get; init; }
     public string FormatCommand => Kind switch
     {
@@ -171,7 +173,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
         part.ReportFields = NativeReportFields.Read(part, report);
         var namedTypes = part.Formulas.OfType<NativeFormula>().Where(f => f.Purpose == 0)
             .Select(f => KeyValuePair.Create("@" + f.Name, ReportScripts.ResultKind(f.ResultCode)));
-        var inputs = new FormulaInputs(report, new(part.DatabaseTypes, report.ConvertDatabaseNulls), namedTypes);
+        var inputs = new FormulaInputs(report, new(part.DatabaseTypes, report.ConvertDatabaseNulls), namedTypes,
+            NativeSubreportDirectory.Read(part.Records.FirstOrDefault())?.Modification);
         part.ScriptTypes = inputs.Types;
         var linkSources = NativeSubreportLink.Sources(part);
         var linkTypes = new HashSet<byte>();
@@ -214,7 +217,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             control != null && part.ObjectFormatRules.TryGetValue(control, out var list) && list.Count > 0
                 ? list.Select(r => r.Describe(part.IsShared(r.Formula))).ToArray() : null;
 
-        IEnumerable<LayoutObject> Describe(ReportObject obj, int sectionIndex)
+        IEnumerable<LayoutObject> Describe(ReportObject obj, int sectionIndex, int modelIndex)
         {
             var (kind, text) = obj switch
             {
@@ -259,7 +262,12 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             if (obj is FieldObject { SummaryFunction: null } && control?.FormulaOrdinal is int ordinal &&
                 part.Formulas.ElementAtOrDefault(ordinal) is { Purpose: 0 } formula && ReportScripts.ResultKind(formula.ResultCode) != 0 &&
                 string.Equals(control.Reference, "@" + formula.Name, StringComparison.OrdinalIgnoreCase))
-                display = display with { FormulaOrdinal = ordinal };
+                display = display with { FormulaOrdinal = ordinal,
+                    TemporalFormat = Majorsilence.Crystal.Parser.RptParser.TemporalFieldFormat(part.Records, control.Start, control.End, formula.ResultCode) };
+            if (obj is FieldObject { SummaryFunction: null } && control?.SpecialFieldSlot is int slot &&
+                part.ReportFields.SavedClockType(slot, control.Reference) is byte clockType)
+                display = display with { SavedClock = (clockType, modelIndex),
+                    TemporalFormat = Majorsilence.Crystal.Parser.RptParser.TemporalFieldFormat(part.Records, control.Start, control.End, clockType) };
             if (obj is FieldObject { SummaryFunction: not null } && control?.Reference is { } summary)
                 display = display with { Detail = summary };
             if (obj is FieldObject fieldObj && fieldObj.FieldName.StartsWith('#') &&
@@ -357,7 +365,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
         LayoutObject[] SectionObjects(Section section)
         {
             int number = fileOrder[section];
-            var items = section.Objects.SelectMany(obj => Describe(obj, number)).ToList();
+            var items = section.Objects.SelectMany((obj, i) => Describe(obj, number, i)).ToList();
             // Some chart families and maps have no object in the general-purpose reader.
             // Insert each native placement at its original drawing order.
             foreach (var control in graphics[number].Where(c => !used.Contains(c)))

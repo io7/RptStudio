@@ -640,6 +640,24 @@ impl Expansion<'_, '_> {
                         self.check_numeric_text(args)?;
                         return Ok(());
                     }
+                    let calendar_part = match key.as_str() {
+                        "year" | "month" | "day" => {
+                            Some((ResultKind::Date, "A date is required here."))
+                        }
+                        "hour" | "minute" | "second" => {
+                            Some((ResultKind::Time, "A time is required here."))
+                        }
+                        _ => None,
+                    };
+                    if let (Some((expected, message)), [value]) = (calendar_part, args.as_slice()) {
+                        let actual =
+                            super::script_result_type(value, self.lookup, &mut self.variable_types);
+                        if actual != expected
+                            && !matches!(actual, ResultKind::DateTime | ResultKind::Unknown)
+                        {
+                            return Err(message.into());
+                        }
+                    }
                     return calendar_call(node, self.dialect, self.nodes);
                 };
                 if self.stack.contains(&key) || self.stack.len() >= 24 {

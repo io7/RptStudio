@@ -25,6 +25,9 @@ internal sealed record FormulaNulls(IReadOnlyDictionary<string, int> Fields, boo
     }
 }
 
+// The native document stores its local calendar day and seconds since midnight.
+internal sealed record SavedReportClock(int Day, int Seconds);
+
 // A report's database schema determines which JSON strings are dates and which
 // unqualified names can be resolved to a single table.
 internal sealed class FormulaInputs
@@ -39,10 +42,13 @@ internal sealed class FormulaInputs
             .Concat(report.Fields.OfType<DatabaseField>().Select(f => (f.TableName, f.ColumnName, f.DataType)));
 
     internal FormulaNulls? Nulls { get; }
+    internal SavedReportClock? Modification { get; }
     internal IReadOnlyDictionary<string, int> Types { get; }
-    internal FormulaInputs(ReportDefinition report, FormulaNulls? nulls = null, IEnumerable<KeyValuePair<string, int>>? referenceTypes = null)
+    internal FormulaInputs(ReportDefinition report, FormulaNulls? nulls = null, IEnumerable<KeyValuePair<string, int>>? referenceTypes = null,
+        SavedReportClock? modification = null)
     {
         Nulls = nulls;
+        Modification = modification;
         var types = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         if (nulls != null)
             foreach (var field in nulls.Fields) types[field.Key] = field.Value;

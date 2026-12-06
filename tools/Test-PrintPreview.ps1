@@ -145,14 +145,7 @@ function Assert-ExportedPages([string]$pdf, [hashtable]$pages, [scriptblock]$che
     if ([Text.Encoding]::ASCII.GetString($pdfBytes,0,5) -cne '%PDF-') { throw 'Export did not create a PDF.' }
     foreach ($number in @($pages.Keys)) {
         $json = [Text.Encoding]::UTF8.GetBytes($number.ToString([Globalization.CultureInfo]::InvariantCulture))
-        $request = Join-Path $temp 'exported-page.bin'
-        $packet = [IO.File]::Create($request)
-        try {
-            $packet.Write([BitConverter]::GetBytes($json.Length),0,4)
-            $packet.Write($json,0,$json.Length)
-            $packet.Write($pdfBytes,0,$pdfBytes.Length)
-        } finally { $packet.Dispose() }
-        $exported = Invoke-FileReader 'print-page' $request
+        $exported = Invoke-FramedFileReader 'print-page' $json $pdfBytes
         if ($checkPage) { & $checkPage $exported }
         if (($exported.Text -replace '\r\n', "`n") -cne ($pages[$number] -replace '\r\n', "`n")) {
             throw "The exported PDF differs from preview on page $number."

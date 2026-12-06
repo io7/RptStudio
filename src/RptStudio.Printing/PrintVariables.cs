@@ -232,7 +232,8 @@ internal sealed class PrintVariables
             .Select(f => (f.Scope, f.Condition!.Field![1..].ToUpperInvariant())).ToHashSet();
         var duplicateSources = candidates.Where(f => f.Condition is { Property: "SuppressDuplicate", Field: { } field } && field.StartsWith('@'))
             .Select(f => (f.Scope, f.Condition!.Field![1..].ToUpperInvariant())).ToHashSet();
-        var ordered = candidates.Where(f => f.Condition?.Property == "SuppressDuplicate" || f.Condition?.UsesPrintedField == true ||
+        var ordered = candidates.Where(f => UsesPrintClock(f.Check, f.Source, f.Scope.Layout) ||
+            f.Condition?.Property == "SuppressDuplicate" || f.Condition?.UsesPrintedField == true ||
             f.Condition == null && displayedSources.Contains((f.Scope, f.Name.ToUpperInvariant())) ||
             f.Condition == null && f.Check.Identifiers.Contains("whileprintingrecords") && duplicateSources.Contains((f.Scope, f.Name.ToUpperInvariant())) || f.Dependencies.Length > 0 || BeforeRecords(f) || NeedsBoundSelection(f) || UsesPrintRange(f) ||
             f.Condition != null && ReadPass(f.Scope)?.ReadsStoredValue(f.Check, f.Condition.Field) == true ||
@@ -295,6 +296,7 @@ internal sealed class PrintVariables
                 int index = scope.Stem == "Report" && plan.mainScope >= 0 ? plan.mainScope : Register(scope);
                 if (scope.Stem == "Report") plan.mainScope = index;
                 plan.MarkCells(doc, group, index, formats?.Cells.GetValueOrDefault(scope.Stem) ?? [], pageDependent, warnings);
+                plan.RemoveConvertedPrintClocks(doc, group);
                 foreach (var field in group.Where(f => f.Condition == null))
                     plan.evaluatedFields.Add((scope.Stem, field.Name.TrimStart('@').ToUpperInvariant()));
                 changed.Add(scope.Stem, doc.ToString(SaveOptions.DisableFormatting));
@@ -445,6 +447,32 @@ internal sealed class PrintVariables
                 return null;
             }
         }
+    }
+
+    private static bool UsesPrintClock(FormulaEngine.Check check, ReportFormula source, ReportLayout layout) =>
+        check.Identifiers.Contains("whileprintingrecords") && PrintScripts.UsesSavedClock(source, layout);
+
+    // The converter compiles all calculated columns, including those whose text the print
+    // interpreter supplies. Its fallback for a saved clock reads today's date or emits an
+    // invalid RDL expression. A WhilePrintingRecords value cannot be read by record selection.
+    private void RemoveConvertedPrintClocks(XDocument doc, IEnumerable<Formula> formulas)
+    {
+        var names = formulas.Where(f => f.Condition == null && f.Tab == null)
+            .SelectMany(f => f.Helpers.Select(h => (h.Name, h.Source, h.Check, f.Scope.Layout)).Append((f.Name, f.Source, f.Check, f.Scope.Layout)))
+            .Where(f => UsesPrintClock(f.Check, f.Source, f.Layout))
+            .Select(f => FormulaTranspiler.ToRdlExpression(new FormulaField { FormulaText = "{@" + f.Name + "}" }))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (names.Count == 0) return;
+        XNamespace ns = doc.Root!.Name.Namespace;
+        var fields = doc.Descendants(ns + "Field").Where(f => names.Contains("=Fields!" + (string?)f.Attribute("Name") + ".Value"));
+        var inline = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var column in fields.Select(f => f.Element(ns + "Value")).OfType<XElement>())
+        {
+            if (column.Value.StartsWith('=')) inline.Add("=(" + column.Value[1..] + ")");
+            column.Value = "=Nothing";
+        }
+        foreach (var cell in doc.Descendants(ns + "Textbox").Where(c => c.Element(ns + "ToolTip")?.Value.Contains(prefix, StringComparison.Ordinal) == true))
+            if (cell.Element(ns + "Value") is { } value && inline.Contains(value.Value)) value.Value = "=Nothing";
     }
 
     private static bool Pure(Formula formula) => !formula.Check.Variables.Any(v => v.Assigned) &&
