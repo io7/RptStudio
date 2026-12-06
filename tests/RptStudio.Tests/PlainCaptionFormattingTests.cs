@@ -9,6 +9,18 @@ namespace RptStudio.Tests;
 
 public sealed class PlainCaptionFormattingTests
 {
+    [Fact]
+    public void PrintParserPreservesSupplementaryCharactersInNativeTextRuns()
+    {
+        const string caption = "AéΩ😀Z\nSecond 🌍 line";
+        byte[] report = ReportDocument.Open(ReportDocument.CreateBlank()).InsertControl(
+            new("", 0, "Text", "Caption", new(0, 0, 4400, 700), caption));
+        using var stream = new MemoryStream(report);
+        var parsed = Majorsilence.Crystal.Parser.RptParser.Parse(stream).Report!;
+        var text = Assert.Single(parsed.Sections.SelectMany(s => s.Objects).OfType<Majorsilence.Crystal.Model.Objects.TextObject>());
+        Assert.Equal(caption, text.Text.ReplaceLineEndings("\n"));
+    }
+
     [Theory]
     [InlineData("1", "240", "120", "-120", 6)]
     [InlineData("2", "240", "120", "120", 6)]
