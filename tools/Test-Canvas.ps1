@@ -16,6 +16,69 @@ function InvokeFormat([string]$id) {
     (FormatControl $id).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
 
+function Find-ReportCloseButton([string]$fileName, [string]$buttonName) {
+    $type = [Windows.Automation.AutomationElement]::ControlTypeProperty
+    $files = New-Object Windows.Automation.PropertyCondition $type, ([Windows.Automation.ControlType]::ListItem)
+    $buttons = New-Object Windows.Automation.PropertyCondition $type, ([Windows.Automation.ControlType]::Button)
+    $scope = [Windows.Automation.TreeScope]::Descendants
+    foreach ($handle in [RptStudioTestAutomation]::DocumentWindows($process)) {
+        try {
+            if (![RptStudioTestAutomation]::HasDisabledOwner($handle.ToInt32())) { continue }
+            $window = [Windows.Automation.AutomationElement]::FromHandle($handle)
+            $listed = $window.FindAll($scope, $files)
+            if ($listed.Count -ne 1 -or $listed[0].Current.Name.TrimEnd('*') -ine $fileName) { continue }
+            foreach ($button in $window.FindAll($scope, $buttons)) {
+                if ($button.Current.Name -ceq $buttonName -and $button.Current.IsEnabled) { return $button }
+            }
+        } catch { continue } # A popup can disappear during UI Automation enumeration.
+    }
+}
+
+function Close-EditedReport([string]$path, [ValidateSet('Save',"Don't Save",'Cancel')][string]$choice) {
+    if ($ide.ActiveDocument.FullName -ine $path -or $ide.ActiveDocument.Saved) { throw 'Expected the active dirty report.' }
+    $fileName = [IO.Path]::GetFileName($path)
+    $suppress = $ide.SuppressUI
+    $ide.SuppressUI = $false
+    # Document.Close(1) can discard a dirty file. Exercise the user's tab-close command and dialog.
+    $command = [PowerShell]::Create()
+    $null = $command.AddScript({
+        param($id, $file)
+        $shell = [RptStudioTestAutomation]::Find($id)
+        if ($shell.ActiveDocument.FullName -ine $file) { throw 'The report tab lost activation.' }
+        $shell.ExecuteCommand('Window.CloseDocumentWindow')
+    }).AddArgument($process.Id).AddArgument($path)
+    $finished = $false
+    $task = $null
+    try {
+        $task = $command.BeginInvoke()
+        # Some shell versions return from ExecuteCommand before displaying the queued dialog.
+        $button = Wait-For { Find-ReportCloseButton $fileName $choice } "the $choice button for $fileName" 40
+        $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Wait-For { $task.IsCompleted } 'the tab-close command to finish' 20 | Out-Null
+        $null = $command.EndInvoke($task)
+        if ($command.HadErrors) { throw ($command.Streams.Error -join ' ') }
+        Wait-For {
+            $open = @($ide.Documents | Where-Object { $_.FullName -ieq $path }).Count
+            if ($choice -eq 'Cancel') { return $open -eq 1 -and !$ide.ActiveDocument.Saved }
+            return $open -eq 0
+        } "the report tab after $choice" | Out-Null
+        $finished = $true
+    } finally {
+        try {
+            if (!$finished) {
+                $cancel = Find-ReportCloseButton $fileName 'Cancel'
+                if ($cancel) { $cancel.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() }
+            }
+            Wait-For { $ide.SuppressUI = $suppress; return $true } 'the shell after the close dialog' 20 | Out-Null
+        } catch {
+            if ($finished) { throw }
+            Write-Warning $_.Exception.Message
+        } finally {
+            if (!$task -or $task.IsCompleted) { $command.Dispose() }
+        }
+    }
+}
+
 # The hosted Windows runner has a service desktop. Use UI Automation there and real mouse input
 # with -Mouse on a dedicated interactive desktop. Both paths operate on the installed VSIX.
 function Test-CanvasAuthoring([string]$path, [switch]$Mouse) {
@@ -213,15 +276,17 @@ public static class RptCanvasMouse {
         Wait-For { -not (Find-InlineText) } 'save to close the open caption box' | Out-Null
         $written = (Read-Report $path).Sections[$bandIndex].Objects | Where-Object Name -ceq $names.Text
         if ($written.Text -cne 'Saved while editing') { throw 'Saving while editing did not write the typed caption.' }
-        # On a clean report, the box's first change makes Close ask to save. Close with Save writes it.
+        # Close a dirty caption through the same dialog that the user sees when closing the tab.
+        $savedHash = (Get-FileHash -LiteralPath $path).Hash
         $box = (Edit-TextObject $frameId $nodeId).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
         $box.SetValue('Closed while editing')
         Wait-For { !$ide.ActiveDocument.Saved } 'dirty report that Close asks to save' | Out-Null
         if (!(Find-InlineText)) { throw 'The caption box closed before the report.' }
-        $document = $ide.ActiveDocument
-        if ($document.FullName -ne $path) { throw 'The report is not the active document.' }
-        $null = $document.Close(1)
-        Wait-For { -not @($ide.Documents | Where-Object { $_.FullName -eq $path }) } 'close the report with Save' | Out-Null
+        Close-EditedReport $path 'Cancel'
+        if ((LabelText) -cne 'Closed while editing' -or (Get-FileHash -LiteralPath $path).Hash -cne $savedHash) {
+            throw 'Cancel did not preserve the pending caption and the saved file.'
+        }
+        Close-EditedReport $path 'Save'
         Open-Report $path -Designer
         $layout = Read-Report $path
         $reopened = @($layout.Sections[$bandIndex].Objects | Where-Object Name -ceq $names.Text)
@@ -231,6 +296,15 @@ public static class RptCanvasMouse {
         $nodeId = 'RptStudioObject' + $reopened[0].Id
         (Editor-Control $nodeId).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
         Wait-For { (LabelText) -ceq 'Closed while editing' } 'reopened caption in the designer' | Out-Null
+        $savedHash = (Get-FileHash -LiteralPath $path).Hash
+        $box = (Edit-TextObject $frameId $nodeId).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+        $box.SetValue('Discard this caption')
+        Wait-For { !$ide.ActiveDocument.Saved } 'dirty report before discarding the caption' | Out-Null
+        Close-EditedReport $path "Don't Save"
+        if ((Get-FileHash -LiteralPath $path).Hash -cne $savedHash) { throw "Don't Save changed the saved file." }
+        Open-Report $path -Designer
+        (Editor-Control $nodeId).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        Wait-For { $ide.ActiveDocument.Saved -and (LabelText) -ceq 'Closed while editing' } 'last saved caption after discarding' | Out-Null
         $frame = Editor-Control $frameId
         $rect = $frame.Current.BoundingRectangle
         $before = Coordinate 'Left'
