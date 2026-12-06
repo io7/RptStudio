@@ -96,8 +96,14 @@ function Test-FormulaGroup([string]$template, [string]$dataFile) {
     (Editor-Control ('RptStudioObject' + $label.Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     Set-EditorValue 'RptStudioLabelText' 'Revised catalog'
     Select-OutlineGroup $catalogGroups[1]
-    if ($ide.Commands.Item('Edit.Undo').IsAvailable) { $ide.ExecuteCommand('Edit.Undo') }
-    if (!(Order-Option 'Descending').Current.IsSelected) { throw 'Group undo crossed a later label edit.' }
+    Invoke-DesignerHistory 'Edit.Undo' ('RptStudioGroup' + $catalogGroups[1].Id)
+    Wait-For { (Find-Label $label.Text) -and !$ide.ActiveDocument.Saved } 'undo the caption while both group order edits remain' | Out-Null
+    foreach ($group in $catalogGroups[0..1]) {
+        Select-OutlineGroup $group
+        if (!(Order-Option 'Descending').Current.IsSelected) { throw 'Undo of the caption changed a group order.' }
+    }
+    Invoke-DesignerHistory 'Edit.Redo' ('RptStudioGroup' + $catalogGroups[1].Id)
+    Wait-For { Find-Label 'Revised catalog' } 'redo the caption after both group order edits' | Out-Null
     $ide.ExecuteCommand('File.SaveSelectedItems')
     Wait-For { $ide.ActiveDocument.Saved } 'saved catalog group orders' | Out-Null
     Close-Report $catalog

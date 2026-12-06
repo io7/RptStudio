@@ -292,6 +292,17 @@ EndGlobal
         $heading = $layout.Sections.Objects | Where-Object Name -eq 'Text1'
         if ($heading.Text -cne $expected) { throw "Saved Text1 was '$($heading.Text)'. Expected '$expected'." }
     }
+    function Invoke-DesignerHistory([ValidateSet('Edit.Undo','Edit.Redo')][string]$command, [string]$focusId) {
+        # The designer owns Undo only while keyboard focus is outside a text box, so put it on an
+        # outline node first. A rerendered outline has a new node with the same automation id.
+        Wait-For {
+            $node = Editor-Control $focusId
+            $node.SetFocus()
+            $node.Current.HasKeyboardFocus
+        } "keyboard focus on $focusId" | Out-Null
+        # DTE throws "command is not available" when the designer has no step to take.
+        $ide.ExecuteCommand($command)
+    }
 
     . "$PSScriptRoot/Test-PrintPreview.ps1"
     . "$PSScriptRoot/Test-InsertPicture.ps1"
@@ -309,11 +320,23 @@ EndGlobal
     $label = Wait-For { Find-Label 'Customers List' } 'RptStudio heading'
     . "$PSScriptRoot/Test-DesignerLayout.ps1"
     Test-DesignerLayout
+    $headingNode = 'RptStudioObject' + ((Read-Report $report).Sections.Objects | Where-Object Name -eq 'Text1').Id
     $label.SetValue('Edited in Visual Studio')
     Wait-For { $ide.ActiveDocument.Saved -eq $false } 'dirty report tab' | Out-Null
+    # A sidebar caption change is one designer Undo step. Undo of the only change makes the report clean.
+    Invoke-DesignerHistory 'Edit.Undo' $headingNode
+    Wait-For { $label.Current.Value -ceq 'Customers List' -and $ide.ActiveDocument.Saved } 'caption Undo to the clean report' | Out-Null
+    Invoke-DesignerHistory 'Edit.Redo' $headingNode
+    Wait-For { $label.Current.Value -ceq 'Edited in Visual Studio' -and !$ide.ActiveDocument.Saved } 'caption Redo' | Out-Null
     $ide.ExecuteCommand('File.SaveSelectedItems')
     Wait-For { $ide.ActiveDocument.Saved } 'saved report tab' | Out-Null
     Assert-PersistedHeading $report 'Edited in Visual Studio'
+    # Save keeps the step. Undo shows the previous caption as an unsaved change, and Redo returns to the saved file.
+    Invoke-DesignerHistory 'Edit.Undo' $headingNode
+    Wait-For { $label.Current.Value -ceq 'Customers List' -and !$ide.ActiveDocument.Saved } 'caption Undo after Save' | Out-Null
+    Assert-PersistedHeading $report 'Edited in Visual Studio'
+    Invoke-DesignerHistory 'Edit.Redo' $headingNode
+    Wait-For { $label.Current.Value -ceq 'Edited in Visual Studio' -and $ide.ActiveDocument.Saved } 'caption Redo to the saved file' | Out-Null
     # Save As through the same live WPF control. Closing this tab first lets the
     # shell put Solution Explorer in front of the editor on a noninteractive runner.
     if ($label.Current.Value -cne 'Edited in Visual Studio') { throw 'The active editor did not retain the saved heading.' }
@@ -341,6 +364,61 @@ EndGlobal
     Open-Report $report -Designer
     Assert-PersistedHeading $ide.ActiveDocument.FullName 'Edited in Visual Studio'
     Close-Report $report
+    $shiftedReport = Join-Path $temp 'Caption history.rpt'
+    Copy-Item "$root/samples/ReportCustomer.rpt" $shiftedReport
+    Open-Report $shiftedReport -Designer
+    $before = (Read-Report $shiftedReport).Sections.Objects
+    $first = $before | Where-Object Name -ceq 'Text3'
+    $second = $before | Where-Object Name -ceq 'Text4'
+    (Editor-Control ('RptStudioObject' + $first.Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    (Wait-For { Find-Label $first.Text } 'first caption').SetValue("Customer ID`r`nSecond line")
+    (Editor-Control ('RptStudioObject' + $second.Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    (Wait-For { Find-Label $second.Text } 'second caption').SetValue('Customer display name')
+    $ide.ExecuteCommand('File.SaveSelectedItems')
+    Wait-For { $ide.ActiveDocument.Saved } 'saved both captions' | Out-Null
+    $saved = (Read-Report $shiftedReport).Sections.Objects | Where-Object Name -ceq 'Text4'
+    if ($saved.Id -ceq $second.Id -or $saved.Text -cne 'Customer display name') { throw 'Saving the extra paragraph did not move the second caption as expected.' }
+    $laterNode = 'RptStudioObject' + $saved.Id
+    Wait-For { Find-Label 'Customer display name' } 'selection retained after the earlier paragraph changed' | Out-Null
+    function Is-Selected([string]$name) { (Editor-Control 'RptStudioSelection').Current.Name -like ($name + ' *') }
+    function Label-Lines { (Find-Label).Current.Value -replace "`r`n", "`n" }
+    Invoke-DesignerHistory 'Edit.Undo' $laterNode
+    Wait-For { (Is-Selected 'Text4') -and (Find-Label $second.Text) -and !$ide.ActiveDocument.Saved } 'undo on the same second object after its ID changed' | Out-Null
+    Invoke-DesignerHistory 'Edit.Redo' $laterNode
+    Wait-For { (Is-Selected 'Text4') -and (Find-Label 'Customer display name') -and $ide.ActiveDocument.Saved } 'redo to the saved second caption' | Out-Null
+    # The multiline caption was entered with CRLF and is inspected with LF. Undo and Redo of both
+    # steps after Save return to the saved file, on the same objects.
+    $firstNode = 'RptStudioObject' + ((Read-Report $shiftedReport).Sections.Objects | Where-Object Name -ceq 'Text3').Id
+    Invoke-DesignerHistory 'Edit.Undo' $laterNode
+    Wait-For { (Is-Selected 'Text4') -and (Label-Lines) -ceq $second.Text -and !$ide.ActiveDocument.Saved } 'second caption Undo' | Out-Null
+    Invoke-DesignerHistory 'Edit.Undo' $firstNode
+    Wait-For { (Is-Selected 'Text3') -and (Label-Lines) -ceq $first.Text -and !$ide.ActiveDocument.Saved } 'multiline caption Undo after Save' | Out-Null
+    Invoke-DesignerHistory 'Edit.Redo' $firstNode
+    Wait-For { (Is-Selected 'Text3') -and (Label-Lines) -ceq "Customer ID`nSecond line" -and !$ide.ActiveDocument.Saved } 'multiline caption Redo with the second still undone' | Out-Null
+    Invoke-DesignerHistory 'Edit.Redo' $laterNode
+    Wait-For { (Is-Selected 'Text4') -and (Label-Lines) -ceq 'Customer display name' -and $ide.ActiveDocument.Saved } 'Redo of both captions to the saved file' | Out-Null
+    # Saving the undone captions removes the paragraph, so Text4 gets its earlier record ID back.
+    Invoke-DesignerHistory 'Edit.Undo' $laterNode
+    Invoke-DesignerHistory 'Edit.Undo' $firstNode
+    Wait-For { (Is-Selected 'Text3') -and (Label-Lines) -ceq $first.Text } 'both captions undone' | Out-Null
+    $ide.ExecuteCommand('File.SaveSelectedItems')
+    Wait-For { $ide.ActiveDocument.Saved } 'saved undone captions' | Out-Null
+    $undone = (Read-Report $shiftedReport).Sections.Objects
+    $undoneFirst = $undone | Where-Object Name -ceq 'Text3'
+    $undoneSecond = $undone | Where-Object Name -ceq 'Text4'
+    if ($undoneFirst.Text -cne $first.Text -or $undoneSecond.Text -cne $second.Text -or $undoneSecond.Id -cne $second.Id) {
+        throw 'Saving the undone captions did not restore the original captions and record ID.'
+    }
+    Invoke-DesignerHistory 'Edit.Redo' ('RptStudioObject' + $undoneFirst.Id)
+    Invoke-DesignerHistory 'Edit.Redo' ('RptStudioObject' + $undoneSecond.Id)
+    Wait-For { (Is-Selected 'Text4') -and (Label-Lines) -ceq 'Customer display name' -and !$ide.ActiveDocument.Saved } 'Redo of both captions after saving their Undo' | Out-Null
+    $ide.ExecuteCommand('File.SaveSelectedItems')
+    Wait-For { $ide.ActiveDocument.Saved } 'saved redone captions' | Out-Null
+    $redone = (Read-Report $shiftedReport).Sections.Objects
+    if (($redone | Where-Object Name -ceq 'Text3').Text -cne "Customer ID`nSecond line" -or ($redone | Where-Object Name -ceq 'Text4').Text -cne 'Customer display name') {
+        throw 'The redone captions were not saved.'
+    }
+    Close-Report $shiftedReport
     $gallery = Join-Path $temp 'Gallery.rpt'
     Copy-Item "$root/tests/fixtures/ComponentGallery.rpt" $gallery
     Open-Report $gallery -Designer

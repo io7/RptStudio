@@ -166,7 +166,18 @@ public static class RptCanvasMouse {
     function Edit-TextObject([string]$frameId, [string]$nodeId) {
         if ($Mouse) {
             $rect = (Editor-Control $frameId).Current.BoundingRectangle
-            ClickCanvas ([int]$rect.Left + 8) ([int]$rect.Top + 6) -right
+            # A later drawing can cover part of the caption. Right-click a visible part of the text frame.
+            $point = $null
+            foreach ($x in @(($rect.Left + 8), ($rect.Right - 5), ($rect.Left + $rect.Width / 2))) {
+                $candidate = New-Object Windows.Point ([int]$x), ([int]$rect.Top + 6)
+                $hit = [Windows.Automation.AutomationElement]::FromPoint($candidate)
+                while ($hit -and $hit.Current.AutomationId -ne $frameId) {
+                    $hit = [Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($hit)
+                }
+                if ($hit) { $point = $candidate; break }
+            }
+            if (!$point) { throw "No exposed point on caption $frameId." }
+            ClickCanvas $point.X $point.Y -right
         } else {
             $node = Editor-Control $nodeId
             $node.SetFocus()
@@ -190,6 +201,162 @@ public static class RptCanvasMouse {
         Wait-For { !$ide.ActiveDocument.Saved } 'unsaved canvas edit' | Out-Null
         $ide.ExecuteCommand('File.SaveSelectedItems')
         Wait-For { $ide.ActiveDocument.Saved } 'saved canvas edit' | Out-Null
+    }
+    # Designer Undo and Redo across Save: a caption on a staged insertion, a new paragraph that moves
+    # the record ID of a later drawing with a pending style, typed keystrokes in the focused sidebar
+    # label, Escape with redo steps and (with -Mouse) a canvas click that ends the label change.
+    function Test-CaptionHistory([string]$file) {
+        Copy-Item -LiteralPath $path -Destination $file
+        Open-Report $file -Designer
+        $sectionNode = 'RptStudioSection' + (Read-Report $file).Sections[$bandIndex].Id
+        function Persisted([string]$name) { (Read-Report $file).Sections.Objects | Where-Object Name -ceq $name }
+        function Is-Selected([string]$name) { (Editor-Control 'RptStudioSelection').Current.Name -like ($name + ' *') }
+        function Has-Control([string]$id) {
+            $query = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::AutomationIdProperty), $id
+            [bool](Find-EditorControls $query | Select-Object -First 1)
+        }
+        function Select-Named([string]$name) {
+            $id = (Persisted $name).Id
+            (Editor-Control ('RptStudioObject' + $id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+            Wait-For { Is-Selected $name } "selected $name" | Out-Null
+        }
+        function Insert-Control([string]$kind) {
+            $n = 1
+            while (@((Read-Report $file).Sections.Objects.Name) -contains ($kind + $n)) { $n++ }
+            $name = $kind + $n
+            $tool = Editor-Control ('RptStudioTool' + $kind)
+            $tool.SetFocus()
+            $choice = $tool.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern)
+            $choice.Select()
+            Wait-For { $choice.Current.IsSelected } "selected insertion tool $kind" | Out-Null
+            (Editor-Control ('RptStudioBand' + $bandIndex)).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+            Wait-For { Is-Selected $name } "inserted $name" | Out-Null
+            $name
+        }
+        function Line-Width { (Editor-Control 'RptStudioLineWidth').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value }
+
+        # 1. A caption typed on an unsaved insertion, then saved. Undo both and Redo both: the staged
+        # insertion plus the redone caption is the saved file, so the report must be clean again.
+        $text = Insert-Control 'Text'
+        $default = LabelText
+        Set-EditorValue 'RptStudioLabelText' 'Staged title'
+        SaveCanvas
+        if ((Persisted $text).Text -cne 'Staged title') { throw 'The caption of the staged insertion was not saved.' }
+        $textId = (Persisted $text).Id
+        Invoke-DesignerHistory 'Edit.Undo' $sectionNode
+        Wait-For { (Is-Selected $text) -and (LabelText) -ceq $default -and !$ide.ActiveDocument.Saved } 'caption Undo on the saved insertion' | Out-Null
+        Invoke-DesignerHistory 'Edit.Undo' $sectionNode
+        Wait-For { !(Has-Control ('RptStudioObject' + $textId)) -and !$ide.ActiveDocument.Saved } 'insertion Undo after Save' | Out-Null
+        Invoke-DesignerHistory 'Edit.Redo' $sectionNode
+        Wait-For { (Is-Selected $text) -and (LabelText) -ceq $default -and !$ide.ActiveDocument.Saved } 'insertion Redo with its default caption' | Out-Null
+        Invoke-DesignerHistory 'Edit.Redo' $sectionNode
+        Wait-For { (Is-Selected $text) -and (LabelText) -ceq 'Staged title' -and $ide.ActiveDocument.Saved } 'caption Redo on the staged insertion to the saved file' | Out-Null
+        if ((Persisted $text).Text -cne 'Staged title') { throw 'Undo and Redo changed the saved caption.' }
+
+        # 2. A box after the text in the record stream. Its style and a second paragraph of the earlier
+        # caption are saved together, which moves the box record. Enter in the sidebar stores CRLF.
+        $box = Insert-Control 'Box'
+        SaveCanvas
+        $boxBefore = Persisted $box
+        if (!$boxBefore.DrawingStyle) { throw 'The inserted box has no editable drawing style.' }
+        $width = [string]$boxBefore.DrawingStyle.WidthTwips
+        $styled = if ($width -eq '40') { '60' } else { '40' }
+        Select-Named $text
+        Set-EditorValue 'RptStudioLabelText' "Staged title`r`nSecond line"
+        Wait-For { !$ide.ActiveDocument.Saved } 'pending second paragraph' | Out-Null
+        Select-Named $box
+        Set-EditorValue 'RptStudioLineWidth' $styled
+        $frameId = 'RptStudioCanvas' + $boxBefore.Id
+        $beforeApply = Editor-Control $frameId
+        Invoke-EditorButton 'RptStudioApplyDrawingStyle'
+        # WPF queues Invoke. The rebuilt frame confirms that Apply ran before the shell saves.
+        Wait-For { ![Windows.Automation.Automation]::Compare($beforeApply, (Editor-Control $frameId)) } 'applied box style' | Out-Null
+        SaveCanvas
+        $boxAfter = Persisted $box
+        if ($boxAfter.Id -ceq $boxBefore.Id) { throw 'The added paragraph did not move the later box record; the check cannot reproduce a shifted drawing.' }
+        if ([string]$boxAfter.DrawingStyle.WidthTwips -cne $styled -or (Persisted $text).Text -cne "Staged title`nSecond line") {
+            throw 'The saved style or paragraphs differ.'
+        }
+        $boxNode = 'RptStudioObject' + $boxAfter.Id
+        $textNode = 'RptStudioObject' + (Persisted $text).Id
+        # The style step was recorded with the earlier record ID of the box.
+        Invoke-DesignerHistory 'Edit.Undo' $boxNode
+        Wait-For { (Is-Selected $box) -and (Line-Width) -ceq $width -and !$ide.ActiveDocument.Saved } 'style Undo on the moved box' | Out-Null
+        Invoke-DesignerHistory 'Edit.Undo' $textNode
+        Wait-For { (Is-Selected $text) -and (LabelText) -ceq 'Staged title' -and !$ide.ActiveDocument.Saved } 'paragraph Undo after Save' | Out-Null
+        Invoke-DesignerHistory 'Edit.Redo' $textNode
+        Wait-For { (Is-Selected $text) -and (LabelText) -ceq "Staged title`nSecond line" -and !$ide.ActiveDocument.Saved } 'paragraph Redo with the style still undone' | Out-Null
+        Invoke-DesignerHistory 'Edit.Redo' $boxNode
+        Wait-For { (Is-Selected $box) -and (Line-Width) -ceq $styled -and $ide.ActiveDocument.Saved } 'style Redo to the saved file' | Out-Null
+        # Save the undone state: the box gets its earlier record ID back. Redo then applies both to it again.
+        Invoke-DesignerHistory 'Edit.Undo' $boxNode
+        Invoke-DesignerHistory 'Edit.Undo' $textNode
+        Wait-For { (Is-Selected $text) -and (LabelText) -ceq 'Staged title' } 'both steps undone' | Out-Null
+        SaveCanvas
+        $boxUndone = Persisted $box
+        if ($boxUndone.Id -cne $boxBefore.Id -or [string]$boxUndone.DrawingStyle.WidthTwips -cne $width -or (Persisted $text).Text -cne 'Staged title') {
+            throw 'Saving the undone steps did not write the earlier caption and style.'
+        }
+        Invoke-DesignerHistory 'Edit.Redo' ('RptStudioObject' + (Persisted $text).Id)
+        Invoke-DesignerHistory 'Edit.Redo' ('RptStudioObject' + $boxUndone.Id)
+        Wait-For { (Is-Selected $box) -and (Line-Width) -ceq $styled -and !$ide.ActiveDocument.Saved } 'both steps redone after saving their Undo' | Out-Null
+        SaveCanvas
+        if ([string](Persisted $box).DrawingStyle.WidthTwips -cne $styled -or (Persisted $text).Text -cne "Staged title`nSecond line") {
+            throw 'Redo after saving the undone steps did not write them again.'
+        }
+
+        # 3. Keystrokes in the focused sidebar label are its own Undo while typing and one designer
+        # step after the focus leaves it.
+        Select-Named $text
+        $start = LabelText
+        $field = Editor-Control 'RptStudioLabelText'
+        $field.SetFocus()
+        Wait-For { $field.Current.HasKeyboardFocus } 'keyboard focus in the sidebar label' | Out-Null
+        PressKey 0x58 $field # X
+        PressKey 0x59 $field # Y
+        Wait-For { ((LabelText) -replace 'XY', '') -ceq $start -and !$ide.ActiveDocument.Saved } 'two typed characters in the sidebar label' | Out-Null
+        $typed = LabelText
+        $textNode = 'RptStudioObject' + (Persisted $text).Id
+        Invoke-DesignerHistory 'Edit.Undo' $textNode
+        Wait-For { (Is-Selected $text) -and (LabelText) -ceq $start -and $ide.ActiveDocument.Saved } 'one Undo step for both keystrokes' | Out-Null
+        # Escape of Edit Text Object restores its starting caption, adds no step and keeps Redo.
+        $inline = Edit-TextObject ('RptStudioCanvas' + (Persisted $text).Id) $textNode
+        $inline.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('Discarded')
+        Wait-For { !$ide.ActiveDocument.Saved } 'dirty inline edit before Escape' | Out-Null
+        PressKey 0x1B $inline
+        Wait-For { -not (Find-InlineText) -and (LabelText) -ceq $start -and $ide.ActiveDocument.Saved } 'Escape with a pending Redo step' | Out-Null
+        Invoke-DesignerHistory 'Edit.Redo' $textNode
+        Wait-For { (LabelText) -ceq $typed -and !$ide.ActiveDocument.Saved } 'Redo kept after Escape' | Out-Null
+        Invoke-DesignerHistory 'Edit.Undo' $textNode
+        Wait-For { (LabelText) -ceq $start -and $ide.ActiveDocument.Saved } 'Undo back to the saved caption' | Out-Null
+
+        if ($Mouse) {
+            # A click on the canvas outside every frame takes the focus from the sidebar label. Then
+            # designer Undo is available where the click left the focus and undoes the typed text.
+            Select-Named $text
+            $field = Editor-Control 'RptStudioLabelText'
+            $field.SetFocus()
+            Wait-For { $field.Current.HasKeyboardFocus } 'keyboard focus in the sidebar label before the canvas click' | Out-Null
+            PressKey 0x5A $field # Z
+            Wait-For { (LabelText) -cne $start -and !$ide.ActiveDocument.Saved } 'typed character before the canvas click' | Out-Null
+            $band = (Editor-Control ('RptStudioBand' + $bandIndex)).Current.BoundingRectangle
+            $frames = @((Read-Report $file).Sections[$bandIndex].Objects | Where-Object Id | ForEach-Object {
+                $q = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::AutomationIdProperty), ('RptStudioCanvas' + $_.Id)
+                Find-EditorControls $q | Select-Object -First 1 | ForEach-Object { $_.Current.BoundingRectangle }
+            })
+            $spot = $null
+            foreach ($x in @(($band.Right - 4), ($band.Left + $band.Width / 2), ($band.Left + 4))) {
+                $candidate = New-Object Windows.Point ([int]$x), ([int]($band.Bottom - 3))
+                if (!($frames | Where-Object { $_.Contains($candidate) })) { $spot = $candidate; break }
+            }
+            if (!$spot) { throw 'No empty canvas point in the band for the focus check.' }
+            ClickCanvas $spot.X $spot.Y
+            Wait-For { !$field.Current.HasKeyboardFocus } 'canvas click to take the focus from the sidebar label' | Out-Null
+            $ide.ExecuteCommand('Edit.Undo')
+            Wait-For { (LabelText) -ceq $start -and $ide.ActiveDocument.Saved } 'designer Undo after the canvas click' | Out-Null
+        }
+        Close-Report $file
+        Write-Host 'Verified caption, insertion and drawing-style Undo and Redo across Save, with moved record IDs, line endings and focused label keystrokes.'
     }
     Open-Report $path -Designer
     $initial = Read-Report $path
@@ -276,6 +443,10 @@ public static class RptCanvasMouse {
         Wait-For { -not (Find-InlineText) } 'save to close the open caption box' | Out-Null
         $written = (Read-Report $path).Sections[$bandIndex].Objects | Where-Object Name -ceq $names.Text
         if ($written.Text -cne 'Saved while editing') { throw 'Saving while editing did not write the typed caption.' }
+        Invoke-DesignerHistory 'Edit.Undo' $nodeId
+        Wait-For { ((LabelText) -replace "`r`n", "`n") -ceq ($multiline -replace "`r`n", "`n") -and !$ide.ActiveDocument.Saved } 'undo of the complete saved inline session' | Out-Null
+        Invoke-DesignerHistory 'Edit.Redo' $nodeId
+        Wait-For { (LabelText) -ceq 'Saved while editing' -and $ide.ActiveDocument.Saved } 'redo of the saved inline caption' | Out-Null
         # Close a dirty caption through the same dialog that the user sees when closing the tab.
         $savedHash = (Get-FileHash -LiteralPath $path).Hash
         $box = (Edit-TextObject $frameId $nodeId).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
@@ -393,6 +564,7 @@ public static class RptCanvasMouse {
     if (@($section.Objects).Count -ne $initial.Sections[$bandIndex].Objects.Count + 3) { throw 'Unexpected object count after reopening.' }
     Close-Report $path
     Write-Host "Inserted text, line and box, edited the caption in place and reopened the moved text at $movedLeft twips."
+    Test-CaptionHistory (Join-Path (Split-Path $path) 'Caption staging.rpt')
 }
 
 function Select-FieldSource([string]$source) {
