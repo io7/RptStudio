@@ -93,11 +93,43 @@ public sealed partial class ModificationFormulaTests
             Assert.Equal("3:04:05AM", values["SavedHour"].Text);
             Assert.Equal("14.35.47", values["PrintHour"].Text);
             var page = await PrintHeading(native, $$"""{"rows":[{{row}}],"reportDate":"{{date}}","reportTime":"14:35:47"}""");
-            Assert.Equal(!hidden, page.Contains("8/15/2010"));
+            string printedDate = hidden ? "8/15/2011" : "8/15/2010";
+            Assert.Equal(!hidden, page.Contains(printedDate));
             Assert.Contains("3/4/2002", page);
             Assert.Contains("3:04:05AM", page);
             Assert.Contains("14.35.47", page);
         }
+    }
+
+    [Fact]
+    public async Task PlacedPrintTimeInBothScopesUsesTheParentWhileModificationTimeStaysLocal()
+    {
+        var source = WithClock(Fixture("SharedInvoices"), "", 2_452_337, 11_045);
+        source = WithClock(source, "Subdocument 1", 2_452_337, 50_829);
+        source = PrintClockTests.SetNativePrintClock(source, "", new(2004, 7, 14), new(13, 24, 36), true);
+        source = PrintClockTests.SetNativePrintClock(source, "Subdocument 1", new(2011, 2, 3), new(19, 42, 55), true);
+        var doc = ReportDocument.Open(source);
+        foreach (var (scope, printLeft, modifiedLeft) in new[] { ("", 3000, 6100), ("/1", 0, 2500) })
+        {
+            doc = PlaceClock(doc, scope, "WhenPrinted", "Time", printLeft, "Print");
+            doc = PlaceClock(doc, scope, "WhenModified", "Time", modifiedLeft);
+        }
+        var sample = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "SharedInvoices.json"));
+        using var data = JsonDocument.Parse(sample);
+        foreach (string scope in new[] { "", "/1" })
+        {
+            var rows = scope.Length == 0 ? data.RootElement.GetProperty("rows") : data.RootElement.GetProperty("subreports").GetProperty(scope);
+            var layout = scope.Length == 0 ? doc.Layout : doc.Layout.Subreports.Single(s => s.Id == scope).Layout;
+            var preview = doc.PreviewRow(scope, rows[0].GetRawText());
+            var sites = layout.Sections[0].Objects.Zip(preview.Sections[0].Objects).ToDictionary(p => p.First.Name, p => p.Second.Text);
+            Assert.Equal("1:24:36PM", sites["WhenPrinted"]);
+            Assert.Equal(scope.Length == 0 ? "3:04:05AM" : "2:07:09PM", sites["WhenModified"]);
+        }
+        var page = await PrintHeading(doc.SaveDesign(new()), sample);
+        Assert.True(page.Split("1:24:36PM").Length >= 3, page);
+        Assert.DoesNotContain("7:42:55PM", page);
+        Assert.Contains("3:04:05AM", page);
+        Assert.Contains("2:07:09PM", page);
     }
 
     [Fact]
