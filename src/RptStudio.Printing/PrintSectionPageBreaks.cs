@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using System.Xml.Linq;
 using Majorsilence.Crystal.Converter;
 using Majorsilence.Crystal.Model;
+using RptStudio.Core;
 
 namespace RptStudio.Printing;
 
@@ -10,9 +11,9 @@ internal static class PrintSectionPageBreaks
     // Use the same translation of Crystal/Basic, group names and null record neighbours as
     // the pinned converter already uses for the equivalent property on a group.
     [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "TranspileSectionFormula")]
-    private static extern string? Condition(RdlConverter? converter, string? formula, string property, ReportDefinition report);
+    internal static extern string? Condition(RdlConverter? converter, string? formula, string property, ReportDefinition report);
 
-    internal static string Rewrite(ReportDefinition report, string rdl)
+    internal static string Rewrite(ReportDefinition report, string rdl, PrintReportFooterBreaks footers, string reportScope, ReportLayout? layout)
     {
         var bands = report.Sections.Where(s => s.Type == SectionType.Details &&
             !(s.Suppress && s.SuppressFormula == null) && (s.HeightTwips > 0 || s.Objects.Count > 0)).ToArray();
@@ -20,7 +21,7 @@ internal static class PrintSectionPageBreaks
         var dualGroups = report.Sections.Where(s => s.Type == SectionType.GroupFooter).GroupBy(s => s.GroupLevel)
             .Select(group => group.Last()).Where(footer => (footer.NewPageAfter || footer.NewPageAfterFormula != null) &&
                 report.Sections.Any(s => s.Type == SectionType.GroupHeader && s.GroupLevel == footer.GroupLevel && s.NewPageBeforeFormula != null)).ToArray();
-        if (!detailBreaks && dualGroups.Length == 0) return rdl;
+        if (!detailBreaks && dualGroups.Length == 0 && !footers.Affects(report)) return rdl;
 
         var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         XNamespace ns = doc.Root!.Name.Namespace;
@@ -38,7 +39,7 @@ internal static class PrintSectionPageBreaks
             return name;
         }
 
-        bool changed = false;
+        bool changed = footers.Rewrite(report, table, reportScope, layout, BreakRow, NewName);
         // A grouping has one condition for both directions. Leave the header's condition
         // on its first record and test the footer's own condition on its final row.
         foreach (var footer in dualGroups)
@@ -107,12 +108,12 @@ internal static class PrintSectionPageBreaks
         }
         return doc.ToString(SaveOptions.DisableFormatting);
 
-        XElement BreakRow(string condition)
+        XElement BreakRow(string condition, bool newPage = true)
         {
             var cell = new XElement(ns + "TableCell",
                 columns > 1 ? new XElement(ns + "ColSpan", columns) : null,
                 new XElement(ns + "ReportItems", new XElement(ns + "Rectangle", new XAttribute("Name", NewName()),
-                    new XElement(ns + "PageBreakAtEnd", true),
+                    newPage ? new XElement(ns + "PageBreakAtEnd", true) : null,
                     new XElement(ns + "ReportItems", new XElement(ns + "Textbox", new XAttribute("Name", NewName()), new XElement(ns + "Value", ""))))));
             return new XElement(ns + "TableRow", new XElement(ns + "Height", "0pt"),
                 new XElement(ns + "Visibility", new XElement(ns + "Hidden", $"=Not ({condition})")),

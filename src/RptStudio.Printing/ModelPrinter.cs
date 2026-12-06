@@ -68,19 +68,21 @@ internal static class ModelPrinter
     }
 
     private static void ApplyLayout(ReportDefinition report, ref string main, Dictionary<string, string> children,
-        Func<ReportDefinition, ReportLayout?> scopeFor, PrintConditionalFormats.Plan? formats, PrintCaptionDecorations decorations)
+        Func<ReportDefinition, ReportLayout?> scopeFor, PrintConditionalFormats.Plan? formats, PrintCaptionDecorations decorations,
+        PrintReportFooterBreaks footers)
     {
-        string Rewrite(ReportDefinition definition, string rdl)
+        string Rewrite(ReportDefinition definition, string rdl, string scope)
         {
             var layout = scopeFor(definition);
             var updated = PrintPlainCaptions.ApplySingleLineIndents(definition, layout, rdl);
             if (formats != null) updated = formats.TextElements.Rewrite(definition, layout, updated);
             updated = PrintCrossTabFormats.Rewrite(definition, layout, updated);
-            updated = PrintChartText.Apply(layout, PrintSectionPageBreaks.Rewrite(definition, PrintRunningTotals.Apply(definition, updated)));
+            updated = PrintSectionPageBreaks.Rewrite(definition, PrintRunningTotals.Apply(definition, updated), footers, scope, layout);
+            updated = PrintChartText.Apply(layout, updated);
             return decorations.Mark(layout, formats?.ApplyImageLinks(layout, updated) ?? updated);
         }
 
-        main = Rewrite(report, main);
+        main = Rewrite(report, main, "Report");
         Visit(report, "Report");
         void Visit(ReportDefinition parent, string scope)
         {
@@ -89,7 +91,7 @@ internal static class ModelPrinter
             {
                 var name = RdlConverter.SubreportRdlName(scope + "_", placement.SubreportName);
                 if (!children.TryGetValue(name, out var rdl)) continue;
-                children[name] = Rewrite(placement.Report!, rdl);
+                children[name] = Rewrite(placement.Report!, rdl, name);
                 Visit(placement.Report!, name);
             }
         }
@@ -125,14 +127,17 @@ internal static class ModelPrinter
         // Data comes from SetData; a dataset given none renders empty.
         string mainRdl;
         Dictionary<string, string> subreportRdls;
-        using (var fields = new PrintFormulaPlacements())
+        using (var footers = new PrintReportFooterBreaks(printModel))
         {
-            if (scopes != null)
-                foreach (var (definition, scope) in scopes)
-                    fields.Mark(definition, scope.Layout, ref formats);
-            (mainRdl, subreportRdls) = RenderPrep.ConvertWithSubreports(printModel, omitConnections: true, keyedDescriptions: true, rowSentinel: true);
+            using (var fields = new PrintFormulaPlacements())
+            {
+                if (scopes != null)
+                    foreach (var (definition, scope) in scopes)
+                        fields.Mark(definition, scope.Layout, ref formats);
+                (mainRdl, subreportRdls) = RenderPrep.ConvertWithSubreports(printModel, omitConnections: true, keyedDescriptions: true, rowSentinel: true);
+            }
+            ApplyLayout(printModel, ref mainRdl, subreportRdls, definition => scopes?.GetValueOrDefault(definition).Layout, formats, decorations, footers);
         }
-        ApplyLayout(printModel, ref mainRdl, subreportRdls, definition => scopes?.GetValueOrDefault(definition).Layout, formats, decorations);
         SubreportCompanions.ApplyBlankSuppression(printModel, subreportRdls);
         var unresolvedBalances = PrintBalances.Apply(printModel, ref mainRdl, subreportRdls);
 
