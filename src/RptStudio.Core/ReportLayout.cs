@@ -18,7 +18,7 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? FormulaOrdinal { get; init; }
     internal string? TemporalFormat { get; init; }
-    internal (byte Type, int ModelIndex)? SavedClock { get; init; }
+    internal (string Function, byte Type, int ModelIndex)? PlacedClock { get; init; }
     internal bool CanRename { get; init; }
     public string FormatCommand => Kind switch
     {
@@ -281,9 +281,9 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 display = display with { FormulaOrdinal = ordinal,
                     TemporalFormat = Majorsilence.Crystal.Parser.RptParser.TemporalFieldFormat(part.Records, control.Start, control.End, formula.ResultCode) };
             if (obj is FieldObject { SummaryFunction: null } && control?.SpecialFieldSlot is int slot &&
-                part.ReportFields.SavedClockType(slot, control.Reference) is byte clockType)
-                display = display with { SavedClock = (clockType, modelIndex),
-                    TemporalFormat = Majorsilence.Crystal.Parser.RptParser.TemporalFieldFormat(part.Records, control.Start, control.End, clockType) };
+                part.ReportFields.ClockField(slot, control.Reference) is { } clock)
+                display = display with { PlacedClock = (clock.Function, clock.Type, modelIndex),
+                    TemporalFormat = Majorsilence.Crystal.Parser.RptParser.TemporalFieldFormat(part.Records, control.Start, control.End, clock.Type) };
             if (obj is FieldObject { SummaryFunction: not null } && control?.Reference is { } summary)
                 display = display with { Detail = summary };
             if (obj is FieldObject fieldObj && fieldObj.FieldName.StartsWith('#') &&

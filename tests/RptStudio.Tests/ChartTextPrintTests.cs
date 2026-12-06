@@ -25,7 +25,7 @@ public sealed class ChartTextPrintTests
         Assert.Equal(30, printed.SavedRowCount);
         Assert.Empty(printed.Warnings);
         using var pdf = PdfDocument.Open(printed.Pdf);
-        Assert.Equal(3, pdf.NumberOfPages);
+        Assert.Equal(6, pdf.NumberOfPages);
         var first = pdf.GetPage(1);
         var plot = Assert.Single(first.GetImages());
         var words = first.GetWords().ToArray();

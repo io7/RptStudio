@@ -4,7 +4,7 @@ using Majorsilence.Crystal.Model.Objects;
 
 namespace RptStudio.Core;
 
-// Route placed saved-clock fields through the same typed evaluator as a Crystal formula.
+// Route placed print and modification fields through the same typed evaluator as a Crystal formula.
 // The generated names belong only to this preview. The designer and saved report keep their
 // native special-field declarations, including separate format and condition records at each site.
 internal static class PlacedReportClocks
@@ -12,7 +12,7 @@ internal static class PlacedReportClocks
     internal static ReportLayout Project(ReportLayout layout, ReportDefinition? report = null)
     {
         var sites = layout.Sections.SelectMany(band => band.Objects
-            .Where(o => o.SavedClock.HasValue && o.Binding?.StartsWith('@') == false).Select(o => (band.FileIndex, Object: o))).ToArray();
+            .Where(o => o.PlacedClock.HasValue && o.Binding?.StartsWith('@') == false).Select(o => (band.FileIndex, Object: o))).ToArray();
         if (sites.Length == 0) return layout;
 
         var formulas = new Dictionary<string, ReportFormula>(layout.Formulas, StringComparer.OrdinalIgnoreCase);
@@ -21,18 +21,18 @@ internal static class PlacedReportClocks
             .Concat(layout.DatabaseFields.Select(f => f.Split('.')[^1])).Concat(formulas.Keys)
             .Concat(layout.Scripts.Select(s => s.Name)).ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (report != null) taken.UnionWith(report.Fields.Select(f => f.Name.TrimStart('@', '?', '#')));
-        var names = new Dictionary<byte, string>();
-        foreach (var type in sites.Select(s => s.Object.SavedClock!.Value.Type).Distinct())
+        var names = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var clock in sites.Select(s => s.Object.PlacedClock!.Value).DistinctBy(c => c.Function))
         {
-            string kind = type == 9 ? "Date" : "Time";
-            string root = "RptStudioSaved" + kind;
+            string kind = clock.Type == 9 ? "Date" : "Time";
+            string root = "RptStudio" + clock.Function;
             string name = root;
             for (int n = 1; !taken.Add(name); n++) name = root + n.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            names.Add(type, "@" + name);
-            string expression = "Modification" + kind;
-            formulas.Add(name, new(expression) { ResultKind = ReportScripts.ResultKind(type) });
+            names.Add(clock.Function, "@" + name);
+            string expression = clock.Function;
+            formulas.Add(name, new(expression) { ResultKind = ReportScripts.ResultKind(clock.Type) });
             scripts.Add(new(-1, name, "Formula field", "Crystal", kind, expression));
-            report?.Fields.Add(new FormulaField { Name = name, FormulaText = expression, ResultType = "DateTime", DateOnly = type == 9 });
+            report?.Fields.Add(new FormulaField { Name = name, FormulaText = expression, ResultType = "DateTime", DateOnly = clock.Type == 9 });
         }
 
         if (report != null)
@@ -40,15 +40,15 @@ internal static class PlacedReportClocks
             foreach (var (section, site) in sites)
             {
                 var objects = report.Sections[section].Objects;
-                int index = site.SavedClock!.Value.ModelIndex;
+                int index = site.PlacedClock!.Value.ModelIndex;
                 var field = (FieldObject)objects[index];
-                objects[index] = new FieldObject { Name = field.Name, FieldName = names[site.SavedClock!.Value.Type],
+                objects[index] = new FieldObject { Name = field.Name, FieldName = names[site.PlacedClock!.Value.Function],
                     Bounds = field.Bounds, Format = field.Format, SuppressFormula = field.SuppressFormula,
                     SuppressOverride = field.SuppressOverride, PercentageOfGroupLevel = field.PercentageOfGroupLevel };
             }
         }
         return layout with { Formulas = formulas, Scripts = scripts, Sections = layout.Sections.Select(b => b with {
-            Objects = b.Objects.Select(o => o.SavedClock is { } clock ? o with { Binding = names[clock.Type] } : o).ToArray()
+            Objects = b.Objects.Select(o => o.PlacedClock is { } clock ? o with { Binding = names[clock.Function] } : o).ToArray()
         }).ToArray() };
     }
 

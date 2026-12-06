@@ -201,7 +201,7 @@ internal static class FormulaEngine
                 if (obj.Kind == "Field" && obj.GridId == null && obj.Binding is { Length: > 0 } field)
                 {
                     string expression = "{" + field + "}";
-                    if (obj.SavedClock.HasValue && obj.TemporalFormat is { } pattern)
+                    if (obj.PlacedClock.HasValue && obj.TemporalFormat is { } pattern)
                         expression = "ToText(" + expression + ", \"" + pattern.Replace("\"", "\"\"") + "\")";
                     rules.Add(new($"v{i}/{j}", new(expression), field));
                 }

@@ -18,7 +18,7 @@ internal sealed class ObjectFormatting
         Control = part.Controls.ElementAtOrDefault(index) ?? throw new ArgumentException("Select an object in this report.");
         var control = Control;
         bool text = control.Kind is "Text" or "Field" or "Field heading";
-        byte? type = part.ReportFields.SavedClockType(control.SpecialFieldSlot, control.Reference) ?? part.ReportFields.GridType(control.GridField) ?? part.DatabaseFields.FindDeclared(control.Reference)?.NativeType?.Type;
+        byte? type = part.ReportFields.ClockField(control.SpecialFieldSlot, control.Reference)?.Type ?? part.ReportFields.GridType(control.GridField) ?? part.DatabaseFields.FindDeclared(control.Reference)?.NativeType?.Type;
         if (control.Reference?.StartsWith('@') == true)
             type = part.Formulas.OfType<NativeFormula>().FirstOrDefault(f => f.Purpose == 0 && f.Name.Equals(control.Reference[1..], StringComparison.OrdinalIgnoreCase))?.ResultCode;
         if (type == null && control.Reference != null)

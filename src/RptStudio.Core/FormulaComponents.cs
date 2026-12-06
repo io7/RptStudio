@@ -80,7 +80,7 @@ internal static class FormulaComponents
         Add("Report Fields", "Parameter fields", layout.ReportFields.Where(f => f.Kind == "Parameter").Select(f => Field(f.Source)));
         Add("Report Fields", "Running totals", layout.ReportFields.Where(f => f.Kind == "Running total").Select(f => Field(f.Source)));
         Add("Report Fields", "Special fields", layout.ReportFields.Where(f => f.Kind == "Special" &&
-                f.Source is "Page Number" or "Page N of M" or "Modification Date" or "Modification Time")
+                f.Source is "Page Number" or "Page N of M" or "Print Date" or "Print Time" or "Modification Date" or "Modification Time")
             .Select(f => new FormulaComponent(f.Source, f.Source == "Page N of M" ? "PageNofM" : f.Source.Replace(" ", ""))));
         Add("Report Fields", "Group names", layout.Groups.Where(g => !string.IsNullOrEmpty(g.Field)).Select(g =>
         {

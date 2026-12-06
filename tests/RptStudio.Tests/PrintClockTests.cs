@@ -128,7 +128,7 @@ public sealed class PrintClockTests
         Assert.Contains("Child23At1", text);
     }
 
-    private static byte[] SetNativePrintClock(byte[] bytes, string storage, DateOnly day, TimeOnly time, bool useFixed) =>
+    internal static byte[] SetNativePrintClock(byte[] bytes, string storage, DateOnly day, TimeOnly time, bool useFixed) =>
         NativeReportFixture.ReplaceContents(bytes, storage, envelope =>
         {
             var payload = ContentsCodec.Decode(envelope);
