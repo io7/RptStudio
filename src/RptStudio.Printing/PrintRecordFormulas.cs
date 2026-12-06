@@ -49,7 +49,8 @@ internal static class PrintRecordFormulas
             foreach (var helper in helpers) formulas.Add(helper.Name, new(helper.FormulaText));
             layout = layout with { Formulas = formulas };
         }
-        if (tables.Count == 0)
+        // A report header can still print its formulas when the supplied tables have no records.
+        if (!tables.Any(table => table.Rows.Count > 0))
         {
             PrintScripts.FoldConstants(report, layout, scripts, reportDate, parameters, errors: errors);
             return;

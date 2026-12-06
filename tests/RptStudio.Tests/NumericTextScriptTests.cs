@@ -81,6 +81,20 @@ public sealed class NumericTextScriptTests
         using var data = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "StatementFields.json")));
         var result = await PrintedReport.RenderAsync(bytes, data.RootElement);
         Assert.Contains("Rate $12.34", PrintedReport.ReadPage(result.Pdf, 1).Text);
+
+        var heading = doc.InsertControl(new("", 0, "Field", "Rate heading", new(0, 0, 3000, 300))
+            { BindingKind = "Formula", Binding = "@InvoiceNumber" });
+        foreach (var (amount, expected) in new[] { (12.34m, "Rate $12.34"), (-12.34m, "Rate ($12.34)") })
+        {
+            var parameters = new { Customer = 417, StatementDate = "2025-10-31", ReportingCurrency = amount };
+            foreach (var input in new[] { JsonSerializer.SerializeToElement(new { parameters }),
+                                          JsonSerializer.SerializeToElement(new { parameters, rows = Array.Empty<object>() }) })
+            {
+                var printed = await PrintedReport.RenderAsync(heading, input);
+                Assert.Empty(printed.Warnings);
+                Assert.Contains(expected, PrintedReport.ReadPage(printed.Pdf, 1).Text);
+            }
+        }
     }
 
     [Theory]

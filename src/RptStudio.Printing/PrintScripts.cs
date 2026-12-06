@@ -174,7 +174,8 @@ internal static partial class PrintScripts
                 !checks[i].Calls.Any(layout.Functions.ContainsKey)).ToArray();
         }
         if (fields.Length == 0) return;
-        var row = JsonSerializer.SerializeToElement(parameters.ToDictionary(p => "?" + p.Key.TrimStart('?'), p => p.Value));
+        var raw = JsonSerializer.SerializeToElement(parameters.ToDictionary(p => "?" + p.Key.TrimStart('?'), p => p.Value));
+        var row = layout.Inputs?.Bind(raw) ?? raw;
         var rules = fields.Select(f => new FormulaEngine.Rule(f.Name, layout.Formulas[f.Name])).ToList();
         var answers = FormulaEngine.EvaluateRows([row], layout.Formulas, rules, date, false, functions: layout.Functions, selections: layout.Selections, inputs: layout.Inputs)[0];
         foreach (var field in fields)
