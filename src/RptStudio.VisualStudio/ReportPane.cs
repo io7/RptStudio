@@ -32,6 +32,32 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
         this.site = site;
         Content = surface = new TemplateView(QueryEdit, NotifyDirty, PreviewGridAsync, PreviewRowAsync, CheckSuppressAsync, CheckFormatAsync,
             InsertControl, InsertGroup, InsertGroupSummary, DeleteControl, SetDrawingDestination, SetSubreportLinks, SetPictureBinding, s => EngineClient.CheckScriptAsync(Working, s), SetScript, InspectFormatAsync, CheckObjectFormatAsync, SetObjectFormat, PrintAsync, () => moniker);
+        surface.HistoryStepped += SettleHistoryStep;
+    }
+
+    // Undo and Redo can combine a staged structural revision with pending edits (captions, styles,
+    // group settings) that together write the saved file, also when a Save ran between the steps.
+    // Then the saved file is the working state again and the document is clean. Each history step
+    // that leaves both a staged revision and pending edits is checked once against the disk bytes.
+    private void SettleHistoryStep()
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        if (staged is not { } bytes || !surface.IsDirty) return;
+        var pending = surface.Changes();
+        var saved = original;
+        bool focused = surface.IsKeyboardFocusWithin;
+        bool adopted = false;
+        // A failed comparison leaves the document dirty, which is safe; the step itself has succeeded.
+        RunOperation(() =>
+        {
+            if (!ThreadHelper.JoinableTaskFactory.Run(() => EngineClient.SaveAsync(bytes, pending)).SequenceEqual(saved)) return;
+            var layout = ThreadHelper.JoinableTaskFactory.Run(() => EngineClient.InspectAsync(saved));
+            staged = null;
+            // Selection follows the placement, since the saved revision can number records differently.
+            surface.ShowLayout(layout, false, preserveSelection: true);
+            adopted = true;
+        });
+        if (adopted && focused) surface.FocusOutline();
     }
 
     protected override void Initialize()
@@ -112,6 +138,8 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
     private void InsertControl(TemplateInsertion insertion)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
+        // The insertion is applied on top of the pending edits, so an open caption edit goes in first.
+        surface.CommitTextEdit();
         bool subreport = insertion.Kind == "Subreport" && !insertion.CreateSubreport;
         if (insertion.Kind == "Picture" || subreport)
         {
@@ -169,6 +197,7 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
     private void InsertGroup(TemplateNewGroup group)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
+        surface.CommitTextEdit();
         if (!QueryEdit()) return;
         int result = RunOperation(() =>
         {
@@ -291,14 +320,8 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
         if (!QueryEdit()) return false;
         int result = RunOperation(() =>
         {
-            // A save between Undo and Redo can make an earlier pending state the disk revision.
-            if (pending is { Count: > 0 } && !ReferenceEquals(bytes, original) &&
-                ThreadHelper.JoinableTaskFactory.Run(() => EngineClient.SaveAsync(bytes, pending)).SequenceEqual(original))
-            {
-                bytes = original;
-                layout = ThreadHelper.JoinableTaskFactory.Run(() => EngineClient.InspectAsync(bytes));
-                pending = null;
-            }
+            // A save between Undo and Redo can make the restored revision plus its pending edits the
+            // disk revision. SettleHistoryStep checks that after the step, as for every other step.
             staged = ReferenceEquals(bytes, original) || bytes.SequenceEqual(original) ? null : bytes;
             surface.ShowLayout(layout, false, preserveSelection: true, selection: selection, pending: pending);
         }, surface.ShowError);

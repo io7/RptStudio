@@ -380,10 +380,44 @@ EndGlobal
     if ($saved.Id -ceq $second.Id -or $saved.Text -cne 'Customer display name') { throw 'Saving the extra paragraph did not move the second caption as expected.' }
     $laterNode = 'RptStudioObject' + $saved.Id
     Wait-For { Find-Label 'Customer display name' } 'selection retained after the earlier paragraph changed' | Out-Null
+    function Is-Selected([string]$name) { (Editor-Control 'RptStudioSelection').Current.Name -like ($name + ' *') }
+    function Label-Lines { (Find-Label).Current.Value -replace "`r`n", "`n" }
     Invoke-DesignerHistory 'Edit.Undo' $laterNode
-    Wait-For { (Find-Label $second.Text) -and !$ide.ActiveDocument.Saved } 'undo on the same second object after its ID changed' | Out-Null
+    Wait-For { (Is-Selected 'Text4') -and (Find-Label $second.Text) -and !$ide.ActiveDocument.Saved } 'undo on the same second object after its ID changed' | Out-Null
     Invoke-DesignerHistory 'Edit.Redo' $laterNode
-    Wait-For { (Find-Label 'Customer display name') -and $ide.ActiveDocument.Saved } 'redo to the saved second caption' | Out-Null
+    Wait-For { (Is-Selected 'Text4') -and (Find-Label 'Customer display name') -and $ide.ActiveDocument.Saved } 'redo to the saved second caption' | Out-Null
+    # The multiline caption was entered with CRLF and is inspected with LF. Undo and Redo of both
+    # steps after Save return to the saved file, on the same objects.
+    $firstNode = 'RptStudioObject' + ((Read-Report $shiftedReport).Sections.Objects | Where-Object Name -ceq 'Text3').Id
+    Invoke-DesignerHistory 'Edit.Undo' $laterNode
+    Wait-For { (Is-Selected 'Text4') -and (Label-Lines) -ceq $second.Text -and !$ide.ActiveDocument.Saved } 'second caption Undo' | Out-Null
+    Invoke-DesignerHistory 'Edit.Undo' $firstNode
+    Wait-For { (Is-Selected 'Text3') -and (Label-Lines) -ceq $first.Text -and !$ide.ActiveDocument.Saved } 'multiline caption Undo after Save' | Out-Null
+    Invoke-DesignerHistory 'Edit.Redo' $firstNode
+    Wait-For { (Is-Selected 'Text3') -and (Label-Lines) -ceq "Customer ID`nSecond line" -and !$ide.ActiveDocument.Saved } 'multiline caption Redo with the second still undone' | Out-Null
+    Invoke-DesignerHistory 'Edit.Redo' $laterNode
+    Wait-For { (Is-Selected 'Text4') -and (Label-Lines) -ceq 'Customer display name' -and $ide.ActiveDocument.Saved } 'Redo of both captions to the saved file' | Out-Null
+    # Saving the undone captions removes the paragraph, so Text4 gets its earlier record ID back.
+    Invoke-DesignerHistory 'Edit.Undo' $laterNode
+    Invoke-DesignerHistory 'Edit.Undo' $firstNode
+    Wait-For { (Is-Selected 'Text3') -and (Label-Lines) -ceq $first.Text } 'both captions undone' | Out-Null
+    $ide.ExecuteCommand('File.SaveSelectedItems')
+    Wait-For { $ide.ActiveDocument.Saved } 'saved undone captions' | Out-Null
+    $undone = (Read-Report $shiftedReport).Sections.Objects
+    $undoneFirst = $undone | Where-Object Name -ceq 'Text3'
+    $undoneSecond = $undone | Where-Object Name -ceq 'Text4'
+    if ($undoneFirst.Text -cne $first.Text -or $undoneSecond.Text -cne $second.Text -or $undoneSecond.Id -cne $second.Id) {
+        throw 'Saving the undone captions did not restore the original captions and record ID.'
+    }
+    Invoke-DesignerHistory 'Edit.Redo' ('RptStudioObject' + $undoneFirst.Id)
+    Invoke-DesignerHistory 'Edit.Redo' ('RptStudioObject' + $undoneSecond.Id)
+    Wait-For { (Is-Selected 'Text4') -and (Label-Lines) -ceq 'Customer display name' -and !$ide.ActiveDocument.Saved } 'Redo of both captions after saving their Undo' | Out-Null
+    $ide.ExecuteCommand('File.SaveSelectedItems')
+    Wait-For { $ide.ActiveDocument.Saved } 'saved redone captions' | Out-Null
+    $redone = (Read-Report $shiftedReport).Sections.Objects
+    if (($redone | Where-Object Name -ceq 'Text3').Text -cne "Customer ID`nSecond line" -or ($redone | Where-Object Name -ceq 'Text4').Text -cne 'Customer display name') {
+        throw 'The redone captions were not saved.'
+    }
     Close-Report $shiftedReport
     $gallery = Join-Path $temp 'Gallery.rpt'
     Copy-Item "$root/tests/fixtures/ComponentGallery.rpt" $gallery

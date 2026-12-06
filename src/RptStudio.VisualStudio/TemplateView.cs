@@ -233,6 +233,8 @@ internal sealed partial class TemplateView : UserControl
         documents.SelectedItem = active;
         documents.Visibility = documents.Items.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
         updating = false;
+        // A placement ordinal belongs to the scope it was read in.
+        if (active.Id != previous.Scope) savedPlacement = null;
         var objects = active.Layout.Sections.SelectMany(s => s.Objects);
         var keep = insertedName != null ? objects.FirstOrDefault(o => o.Name == insertedName)
             : savedPlacement is int index ? objects.FirstOrDefault(o => o.FormatIndex == index)
@@ -250,6 +252,8 @@ internal sealed partial class TemplateView : UserControl
         // The frames are rebuilt and an object can get a new identity. Close an open caption edit
         // without applying it again; its text is already in the pending edits that ShowLayout kept or replaced.
         EndTextEdit(TextEditEnd.Drop, false);
+        // An open sidebar caption change, such as before switching subreports, is one step too.
+        SealCaptionSession();
         EndCanvasMove();
         showingPreview = row != null;
         selectTool.IsChecked = true;
@@ -535,6 +539,9 @@ internal sealed partial class TemplateView : UserControl
 
     private void Select(TemplateObject? obj, TemplateGroup? group = null, TemplateSection? section = null)
     {
+        bool sameObject = obj != null && ReferenceEquals(obj, selected);
+        // Another selection ends the sidebar caption change, even while the label keeps the focus.
+        if (!sameObject) SealCaptionSession();
         if (selected != null && visuals.TryGetValue(selected, out var previous))
         {
             previous.Frame.BorderThickness = Outline(selected);
@@ -544,14 +551,19 @@ internal sealed partial class TemplateView : UserControl
         selectedGroup = group;
         selectedSection = section;
         updating = true;
-        label.IsUndoEnabled = false;
         label.IsReadOnly = obj == null || !obj.Editable || readOnly;
         label.AcceptsReturn = obj?.CanEditParagraphs == true;
-        label.Text = obj == null ? "" : TextOf(obj);
+        // Reselecting the same object with the same text keeps the label's own keystroke Undo.
+        string labelText = obj == null ? "" : TextOf(obj);
+        if (!sameObject || label.Text != labelText)
+        {
+            label.IsUndoEnabled = false;
+            label.Text = labelText;
+            label.IsUndoEnabled = true;
+        }
         string labelName = obj?.Kind is "Chart" or "Map" ? obj.Kind + " title" : "Label text";
         caption.Content = "_" + labelName;
         AutomationProperties.SetName(label, labelName);
-        label.IsUndoEnabled = true;
         description.Text = obj != null
             ? (obj.Name.Length == 0 ? obj.Kind : obj.Name + " · " + obj.Kind)
                 + (string.IsNullOrEmpty(obj.Binding) ? "" : "\n" + obj.Binding)
@@ -586,7 +598,11 @@ internal sealed partial class TemplateView : UserControl
 
     // The sidebar label and Edit Text Object both change a caption here. They share the
     // pending edits that the native save writes, the undo history and the dirty state.
-    private bool SetCaption(TemplateObject obj, string text) => SetLabel(obj, text == obj.Text ? null : text);
+    private bool SetCaption(TemplateObject obj, string text) => SetLabel(obj, SameCaption(text, obj.Text) ? null : text);
+
+    // The engine stores each line as a paragraph and inspects captions with LF breaks. Typed
+    // CRLF and pasted LF captions with the same lines are the same stored caption.
+    private static bool SameCaption(string a, string b) => string.Equals(Lines(a, false), Lines(b, false), StringComparison.Ordinal);
 
     // pending is the pending label; null shows the stored caption again. The first change of a clean
     // report asks for the checkout, and every change from or to clean notifies the dirty state.
@@ -622,7 +638,7 @@ internal sealed partial class TemplateView : UserControl
 
     private CaptionSession? captionSession;
 
-    private bool CaptionChanged => captionSession is { } session && session.After != session.Before;
+    private bool CaptionChanged => captionSession is { } session && !SameCaption(session.After, session.Before);
 
     private string CaptionOf(TemplateObject obj) => edits.Labels.TryGetValue(obj.Id, out var pending) ? pending : obj.Text;
 
@@ -641,20 +657,23 @@ internal sealed partial class TemplateView : UserControl
     {
         if (captionSession is not { } session) return;
         captionSession = null;
-        if (session.After == session.Before) return;
+        if (SameCaption(session.After, session.Before)) return;
         PushHistory(() => RestoreCaption(session, session.Before), () => RestoreCaption(session, session.After));
     }
 
     // Adding paragraphs changes the record offsets used in later object IDs. The placement
     // ordinal survives a text save and identifies the same object in its report or subreport.
+    // The caption is compared with the stored one of the loaded revision; the pane then compares
+    // a staged revision and its pending edits with the saved file.
     private bool RestoreCaption(CaptionSession session, string caption)
     {
         var scope = documents.Items.Cast<TemplateSubreport>().FirstOrDefault(d => d.Id == session.Scope);
-        if (scope == null) return false;
+        if (scope == null) return MissingHistoryTarget();
         documents.SelectedItem = scope;
         var obj = session.Placement is int index ? visuals.Keys.FirstOrDefault(o => o.FormatIndex == index)
             : visuals.Keys.FirstOrDefault(o => o.Id == session.Id);
-        if (obj == null || !SetLabel(obj, caption == obj.Text ? null : caption, record: false)) return false;
+        if (obj == null || !obj.Editable) return MissingHistoryTarget();
+        if (!SetLabel(obj, SameCaption(caption, obj.Text) ? null : caption, record: false)) return false;
         var node = visuals[obj].Node;
         if (node.IsSelected) Select(obj);
         else node.IsSelected = true;

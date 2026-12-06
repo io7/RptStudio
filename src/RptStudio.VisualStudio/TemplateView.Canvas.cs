@@ -272,6 +272,13 @@ internal sealed partial class TemplateView
         // The bands and frames take no keyboard focus, so a click on them would not end the edit.
         paper.PreviewMouseDown += (_, e) =>
         {
+            // Neither does a click on an empty band or a fixed object take the focus from the sidebar
+            // label. Move it here, so its caption change becomes one step and designer Undo is enabled.
+            if (label.IsKeyboardFocusWithin)
+            {
+                SealCaptionSession();
+                paper.Focus();
+            }
             if (textEdit is not { } edit || IsWithin(e.OriginalSource as DependencyObject, edit.Editor)) return;
             bool focused = edit.Editor.IsKeyboardFocusWithin;
             EndTextEdit(TextEditEnd.Commit, false);

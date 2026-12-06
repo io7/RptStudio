@@ -147,7 +147,7 @@ internal sealed partial class TemplateView
         // Unchanged text keeps its own line breaks (CRLF or LF). New breaks follow the caption, else Windows.
         bool unixLines = edit.Original.IndexOf('\n') >= 0 && edit.Original.IndexOf("\r\n", StringComparison.Ordinal) < 0;
         string text = Lines(typed, false) == Lines(edit.Original, false) ? edit.Original : Lines(typed, !unixLines);
-        string? stored = text == edit.Original ? edit.Label : text == obj.Text ? null : text;
+        string? stored = text == edit.Original ? edit.Label : SameCaption(text, obj.Text) ? null : text;
         if (PendingLabel(obj) == stored) return;
         bool applied;
         edit.Applying = true;

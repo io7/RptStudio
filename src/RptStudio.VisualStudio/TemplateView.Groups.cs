@@ -162,14 +162,41 @@ internal sealed partial class TemplateView
         var from = redo ? redoGroups : undoGroups;
         var to = redo ? undoGroups : redoGroups;
         var edit = from.Peek();
-        if (redo ? edit.Redo() : edit.Undo()) to.Push(from.Pop());
+        historyTargetMissing = false;
+        bool done = redo ? edit.Redo() : edit.Undo();
+        if (historyTargetMissing)
+        {
+            // The step's object is not in the design any more. Keeping the step would block every
+            // earlier one, so the history starts again from the current design.
+            ClearGroupHistory();
+            description.Text = "Undo history was reset because an object of the next step is no longer in the design.";
+            return;
+        }
+        if (!done) return;
+        to.Push(from.Pop());
+        HistoryStepped?.Invoke();
+    }
+
+    // Raised after an Undo or Redo step. The pane then checks whether the pending edits on the
+    // working revision are the saved file again.
+    internal event Action? HistoryStepped;
+
+    // Set by a restore that cannot find its object, as opposed to a declined checkout.
+    private bool historyTargetMissing;
+
+    private bool MissingHistoryTarget()
+    {
+        historyTargetMissing = true;
+        return false;
     }
 
     private bool RestoreGroupValue(string scopeId, string groupId, GroupSetting setting, string value)
     {
-        var scope = documents.Items.Cast<TemplateSubreport>().First(d => d.Id == scopeId);
+        var scope = documents.Items.Cast<TemplateSubreport>().FirstOrDefault(d => d.Id == scopeId);
+        if (scope == null) return MissingHistoryTarget();
         documents.SelectedItem = scope;
-        var node = tree.Items.OfType<TreeViewItem>().First(n => n.Tag is TemplateGroup group && group.Id == groupId);
+        var node = tree.Items.OfType<TreeViewItem>().FirstOrDefault(n => n.Tag is TemplateGroup group && group.Id == groupId);
+        if (node == null) return MissingHistoryTarget();
         node.IsSelected = true;
         node.BringIntoView();
         return SetGroupValue((TemplateGroup)node.Tag, setting, value);
