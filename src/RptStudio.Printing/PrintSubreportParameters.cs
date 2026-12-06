@@ -1,6 +1,8 @@
 using System.Data;
+using System.Text;
 using System.Text.Json;
 using System.Xml.Linq;
+using Irony.Parsing;
 using Majorsilence.Crystal.Converter;
 using Majorsilence.Crystal.Converter.Formula;
 using Majorsilence.Crystal.Model;
@@ -13,6 +15,52 @@ namespace RptStudio.Printing;
 
 internal static class PrintSubreportParameters
 {
+    // Crystal can test a child field against its bound parent parameter before evaluating
+    // the rest of a record selection, on either side of a top-level conjunction.
+    internal static (string Link, string Other)? SeparateLink(string selection, IEnumerable<string> parameters)
+    {
+        var bound = parameters.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (bound.Count == 0) return null;
+        var tree = CrystalExpressions.Parse(selection);
+        if (tree.Root == null || tree.HasErrors()) return null;
+        var links = new List<(Token Left, Token Right)>();
+        Visit(tree.Root);
+        if (links.Count == 0) return null;
+        var other = new StringBuilder(selection);
+        foreach (var token in links.SelectMany(l => new[] { l.Left, l.Right }).OrderByDescending(t => t.Location.Position))
+            other.Remove(token.Location.Position, token.Length).Insert(token.Location.Position, "0");
+        return (string.Join(" And ", links.Select(l => $"({l.Left.Text} = {l.Right.Text})")), other.ToString());
+
+        void Visit(ParseTreeNode node)
+        {
+            node = Operand(node);
+            if (node.Term.Name != CrystalFormulaGrammar.ExprRule || node.ChildNodes.Count != 3) return;
+            var children = node.ChildNodes;
+            string? op = children[1].Token?.Text;
+            if (string.Equals(op, "And", StringComparison.OrdinalIgnoreCase))
+            {
+                Visit(children[0]);
+                Visit(children[2]);
+                return;
+            }
+            if (op != "=") return;
+            var left = Operand(children[0]).Token;
+            var right = Operand(children[2]).Token;
+            if (left?.Terminal.Name != CrystalFormulaGrammar.FieldRefTerm || right?.Terminal.Name != CrystalFormulaGrammar.FieldRefTerm) return;
+            var parameter = left.Text.StartsWith("{?") ? left : right;
+            var field = parameter == left ? right : left;
+            if (!parameter.Text.StartsWith("{?") || !bound.Contains(parameter.Text[2..^1]) || field.Text[1] is '?' or '#' or '@') return;
+            links.Add((left, right));
+        }
+
+        static ParseTreeNode Operand(ParseTreeNode node)
+        {
+            while (node.ChildNodes.Count == 1 && node.Term.Name is CrystalFormulaGrammar.StmtListRule or CrystalFormulaGrammar.ExprRule)
+                node = node.ChildNodes[0];
+            return node;
+        }
+    }
+
     // The converter splits a dotted source as Table.Column and trims field
     // markers. Keep those characters literal when the source is a named formula.
     // A parameter such as {?Pm-customer.customer_id} names the parent. The parser's

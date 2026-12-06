@@ -4,8 +4,45 @@
 //! already-evaluated [`Value`]s.
 
 use crate::ast::{Node, Resize, VarKind};
-use crate::eval::{Date, EvalError, Time, Value};
-use crate::token::op;
+use crate::eval::{Date, EvalContext, EvalError, NullTreatment, Time, Value};
+use crate::token::{op, RefKind};
+
+/// Resolve a `{...}` reference for either evaluator. `Ok(None)` means that the formula ends here
+/// without a value because of a null report reference under [`NullTreatment::Exception`].
+/// `probe` marks the operand of `IsNull({field})` or of record navigation (`Previous({field})`, …),
+/// which reads the null instead. Under
+/// [`NullTreatment::DefaultValue`] a null takes the context's typed default, and stays null when the
+/// context has none.
+pub(super) fn load_reference(
+    ctx: &dyn EvalContext,
+    kind: RefKind,
+    name: &str,
+    nulls: NullTreatment,
+    probe: bool,
+) -> Result<Option<Value>, EvalError> {
+    let v = ctx
+        .resolve(kind, name)
+        .ok_or_else(|| EvalError::UnknownName(format!("{{{name}}}")))?;
+    if !v.is_null() {
+        return Ok(Some(v));
+    }
+    Ok(match nulls {
+        // A null test of a named formula sees the result of that formula's own null mode.
+        NullTreatment::DefaultValue if probe && kind == RefKind::Formula => Some(v),
+        NullTreatment::DefaultValue => Some(ctx.null_default(kind, name).unwrap_or(v)),
+        NullTreatment::Exception if !probe && ctx.null_ends_formula(kind, name) => None,
+        NullTreatment::Exception => Some(v),
+    })
+}
+
+/// Whether the left operand alone decides `And`/`Or` (`False And …`, `True Or …`). SAP evaluates
+/// both operators left to right and stops there, so neither evaluator runs the right operand.
+pub(super) fn short_circuits(code: u8, left: &Value) -> bool {
+    matches!(
+        (code, left),
+        (op::AND, Value::Bool(false)) | (op::OR, Value::Bool(true))
+    )
+}
 
 /// Apply a unary operator to an already-evaluated value. Shared by the tree-walker
 /// (`Evaluator::eval_unary`) and the bytecode VM so both have identical semantics.
@@ -51,8 +88,8 @@ pub(super) fn apply_unary(code: u8, v: Value) -> Result<Value, EvalError> {
     }
 }
 
-/// Apply a binary operator to two already-evaluated values (both operands are eager — even `And`/
-/// `Or`, matching the engine). Shared by the tree-walker and the bytecode VM.
+/// Apply a binary operator to two already-evaluated values. `And`/`Or` reach it only when the left
+/// operand did not decide them ([`short_circuits`]). Shared by the tree-walker and the bytecode VM.
 pub(super) fn apply_binary(code: u8, l: Value, r: Value) -> Result<Value, EvalError> {
     // Ranges are built even from null bounds; everything else propagates Null.
     if !op::is_range(code) && (l.is_null() || r.is_null()) {
@@ -155,36 +192,99 @@ pub(super) fn apply_binary(code: u8, l: Value, r: Value) -> Result<Value, EvalEr
     }
 }
 
-/// Apply a subscript `base[index]` to already-evaluated values (Crystal arrays are 1-based). Shared
-/// by the tree-walker and the bytecode VM.
+/// Apply a one-based character, element or range subscript in either evaluator.
 pub(super) fn apply_index(b: Value, i: Value) -> Result<Value, EvalError> {
     if b.is_null() || i.is_null() {
         return Ok(Value::Null);
     }
     match b {
+        Value::Str(text) => {
+            let length = text.chars().count();
+            let span = subscript_span(&i, length, 65_534, string_subscript_error)?;
+            Ok(Value::Str(
+                text.chars().skip(span.start).take(span.len()).collect(),
+            ))
+        }
+        Value::Array(items) if matches!(i, Value::Range { .. }) => {
+            let span = subscript_span(&i, items.len(), items.len(), subscript_out_of_range)?;
+            if span.is_empty() {
+                return Err(subscript_out_of_range());
+            }
+            Ok(Value::Array(items[span].to_vec()))
+        }
         Value::Array(items) => Ok(items[array_index(&i, items.len())?].clone()),
-        v => Err(type_mismatch("subscript base", &v)),
+        _ => Err(EvalError::Formula(
+            "A string or an array of values is required here.".into(),
+        )),
     }
 }
 
-// Both dialects round a subscript. Positive indexes count from the beginning, negative
-// indexes from the end. Zero has no corresponding element.
-fn array_index(index: &Value, len: usize) -> Result<usize, EvalError> {
-    if index.is_null() {
-        return Err(subscript_out_of_range());
-    }
-    let n = index
-        .as_number()
-        .ok_or_else(|| type_mismatch("subscript", index))?
-        .round();
-    if !(1.0..=len as f64).contains(&n.abs()) {
-        return Err(subscript_out_of_range());
+fn string_subscript_error() -> EvalError {
+    EvalError::Formula("A subscript must be between 1 and the length of the string.".into())
+}
+
+// SAP counts a negative index from the end. A positive string subscript may exceed
+// the text length up to the engine's string limit. The resulting substring is empty.
+fn subscript_position(
+    value: &Value,
+    len: usize,
+    limit: usize,
+    invalid: fn() -> EvalError,
+) -> Result<usize, EvalError> {
+    let Value::Number(number) = value else {
+        return Err(EvalError::Formula("A number is required here.".into()));
+    };
+    let n = number.round();
+    if !(1.0..=limit as f64).contains(&n.abs()) || n < -(len as f64) {
+        return Err(invalid());
     }
     Ok(if n < 0.0 {
         len - (-n) as usize
     } else {
         n as usize - 1
     })
+}
+
+fn array_index(index: &Value, len: usize) -> Result<usize, EvalError> {
+    if index.is_null() {
+        return Err(subscript_out_of_range());
+    }
+    subscript_position(index, len, len, subscript_out_of_range)
+}
+
+fn subscript_span(
+    index: &Value,
+    len: usize,
+    limit: usize,
+    invalid: fn() -> EvalError,
+) -> Result<std::ops::Range<usize>, EvalError> {
+    let position = |v: &Value| subscript_position(v, len, limit, invalid);
+    let Value::Range {
+        lo,
+        hi,
+        lo_incl,
+        hi_incl,
+    } = index
+    else {
+        let start = position(index)?;
+        return Ok(start.min(len)..(start + 1).min(len));
+    };
+    let mut first = if lo.is_null() {
+        (0, true)
+    } else {
+        (position(lo)?, *lo_incl)
+    };
+    let mut last = if hi.is_null() {
+        (len.saturating_sub(1), true)
+    } else {
+        (position(hi)?, *hi_incl)
+    };
+    if !lo.is_null() && !hi.is_null() && first.0 > last.0 {
+        std::mem::swap(&mut first, &mut last);
+    }
+    let start = (first.0 + usize::from(!first.1)).min(len);
+    let end = (last.0 + usize::from(last.1)).min(len);
+    Ok(start..end.max(start))
 }
 
 /// The largest number of elements a Basic `Dim`/`ReDim` may give an array.
@@ -204,9 +304,8 @@ pub(super) fn bad_dimension() -> EvalError {
 fn array_size(size: &Value) -> Result<usize, EvalError> {
     let n = match size {
         Value::Null => return Err(bad_dimension()),
-        v => v
-            .as_number()
-            .ok_or_else(|| type_mismatch("array dimension", v))?,
+        Value::Number(n) => *n,
+        _ => return Err(EvalError::Formula("A number is required here.".into())),
     };
     if n.fract() == 0.0 && (1.0..=MAX_ARRAY_SIZE as f64).contains(&n) {
         Ok(n as usize)
@@ -280,7 +379,9 @@ pub(super) fn store_index(
     value: Value,
 ) -> Result<(), EvalError> {
     let Value::Array(items) = target else {
-        return Err(type_mismatch("subscript base", target));
+        return Err(EvalError::Formula(
+            "An array variable is required here.".into(),
+        ));
     };
     let index = array_index(index, items.len())?;
     items[index] = value;
@@ -301,7 +402,16 @@ pub(super) fn exit_outside_loop() -> EvalError {
     EvalError::BadArg("`Exit` outside a loop".into())
 }
 
-/// The default value of a freshly declared variable.
+/// A Crystal array has no elements until assigned or sized.
+pub(super) fn declaration_default(kind: VarKind, array: bool) -> Value {
+    if array {
+        Value::Array(Vec::new())
+    } else {
+        var_default(kind)
+    }
+}
+
+/// The default value of a scalar or a newly allocated array element.
 pub(super) fn var_default(kind: VarKind) -> Value {
     match kind {
         VarKind::Number => Value::Number(0.0),

@@ -121,7 +121,13 @@ impl From<SpannedEvalError> for EvalError {
 /// consumer maps its model enum onto this at the evaluation site.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NullTreatment {
-    /// A null field propagates (comparisons are false, arithmetic yields null) — the engine default.
+    /// "Exceptions for nulls", the engine default. When the formula reads a null report field or
+    /// named formula ([`EvalContext::null_ends_formula`]), the formula ends at once without a value: the
+    /// result is [`Value::Null`], and no later operand, branch or assignment runs. The operand of
+    /// `IsNull({field})` or of record navigation (`Previous({field})`, …) reads the null instead. A
+    /// field that is never evaluated (an untaken branch, the right operand of a decided `And`/`Or`)
+    /// has no effect. Other nulls (an unset parameter or a context-free value)
+    /// propagate: comparisons are false, arithmetic is null.
     #[default]
     Exception,
     /// A null field is replaced by its type's default value (`0` / `""` / `False` / the zero date)
@@ -145,6 +151,15 @@ pub trait EvalContext {
     fn null_default(&self, kind: RefKind, name: &str) -> Option<Value> {
         let _ = (kind, name);
         None
+    }
+
+    /// Whether reading a null reference ends the current formula under [`NullTreatment::Exception`].
+    /// This applies to a report's table columns, SQL expressions and named formula fields.
+    /// Context-free values can propagate a null. The default `false` suits a
+    /// context that knows no report, such as [`MapContext`], whose values keep the propagating rules.
+    fn null_ends_formula(&self, kind: RefKind, name: &str) -> bool {
+        let _ = (kind, name);
+        false
     }
     /// A print-state special by lowercase name (`"pagenumber"`, `"currentdate"`, …).
     fn special(&self, name: &str) -> Option<Value> {
@@ -209,6 +224,10 @@ impl EvalContext for EmptyContext {
 
 /// A map-backed context: field values keyed by `(RefKind, lowercase name)`, specials by
 /// lowercase name. The workhorse for tests and row-driven evaluation.
+///
+/// Its values are context-free: it marks no reference as a database field, so a null value
+/// propagates under [`NullTreatment::Exception`] instead of ending the formula. A host that
+/// evaluates a report's records implements [`EvalContext::null_ends_formula`] itself.
 #[derive(Debug, Clone, Default)]
 pub struct MapContext {
     /// Field/reference values, keyed by `(RefKind, lowercase name)`.

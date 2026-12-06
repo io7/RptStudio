@@ -120,11 +120,11 @@ pub enum NodeKind {
         /// The positional argument expressions.
         args: Vec<Node>,
     },
-    /// Postfix subscript `base[index]`.
+    /// Postfix subscript `base[index]` (Crystal) or `base(index)` (Basic).
     Index {
-        /// The array/collection expression being subscripted.
+        /// The string or array expression being subscripted.
         base: Box<Node>,
-        /// The 1-based index expression.
+        /// A one-based position or a range of positions.
         index: Box<Node>,
     },
     /// Unary prefix operator; `op` is the operator token code.
@@ -194,9 +194,9 @@ pub enum NodeKind {
         /// array already holds.
         kind: Option<VarKind>,
     },
-    /// Basic array element assignment `name(index) = value`. The index is 1-based and rounded to
-    /// the nearest whole number; writing outside the array's bounds is an evaluation error. The
-    /// node's value is the assigned value.
+    /// Array element assignment `name[index] := value` (Crystal) or `name(index) = value` (Basic).
+    /// The index is 1-based and rounded to the nearest whole number. Writing outside the array's
+    /// bounds is an evaluation error. The node's value is the assigned value.
     AssignIndex {
         /// The array variable.
         name: String,
