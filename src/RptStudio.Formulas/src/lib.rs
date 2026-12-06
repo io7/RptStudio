@@ -634,24 +634,53 @@ fn result(value: Value) -> Json {
     }
 }
 
+// Accessors see the raw stored hour. Crystal wraps it at midnight only for display.
+fn civil_result(value: &Value) -> Option<(String, String)> {
+    let wall_time = |t: &Time| Time {
+        hour: t.hour % 24,
+        ..*t
+    };
+    let (iso, display) = match value {
+        Value::Date(d) => (
+            format!("{:04}-{:02}-{:02}T00:00:00", d.year, d.month, d.day),
+            value.to_string(),
+        ),
+        Value::Time(t) => {
+            let t = wall_time(t);
+            (
+                format!("0001-01-01T{:02}:{:02}:{:02}", t.hour, t.minute, t.second),
+                Value::Time(t).to_string(),
+            )
+        }
+        Value::DateTime(d, t) => {
+            let t = wall_time(t);
+            (
+                format!(
+                    "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
+                    d.year, d.month, d.day, t.hour, t.minute, t.second
+                ),
+                Value::DateTime(*d, t).to_string(),
+            )
+        }
+        _ => return None,
+    };
+    Some((iso, display))
+}
+
 // Keep civil dates typed until the fixed-size cell has applied its native print format.
 fn print_result(value: Value) -> Result<Json, String> {
-    let iso = match &value {
-        Value::Date(d) => format!("{:04}-{:02}-{:02}T00:00:00", d.year, d.month, d.day),
-        Value::Time(t) => format!("0001-01-01T{:02}:{:02}:{:02}", t.hour, t.minute, t.second),
-        Value::DateTime(d, t) => format!(
-            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
-            d.year, d.month, d.day, t.hour, t.minute, t.second
-        ),
+    if let Some((iso, display)) = civil_result(&value) {
+        return Ok(json!({"iso": iso, "display": display}));
+    }
+    match value {
         Value::Array(_) | Value::Bytes(_) | Value::Range { .. } => {
-            return Err("A placed print formula must return a scalar value.".into());
+            Err("A placed print formula must return a scalar value.".into())
         }
         Value::Number(n) | Value::Currency(n) if !n.is_finite() => {
-            return Err("The print formula produced a non-finite number.".into());
+            Err("The print formula produced a non-finite number.".into())
         }
-        _ => return Ok(result(value)),
-    };
-    Ok(json!({"iso":iso, "display":value.to_string()}))
+        _ => Ok(result(value)),
+    }
 }
 
 fn syntax(formula: &Formula) -> Syntax {
@@ -1225,7 +1254,10 @@ fn evaluate_rules<'a>(row: &mut Row<'a>, rules: &'a [Rule]) -> Json {
                 json!({"value": null, "default": true})
             }
             (Err(error), None) => error.answer(),
-            (Ok(v), None) => json!({"value": result(v)}),
+            (Ok(v), None) => match civil_result(&v) {
+                Some((iso, display)) => json!({"value": display, "iso": iso}),
+                None => json!({"value": result(v)}),
+            },
         };
         results.insert(&rule.id, answer);
     }

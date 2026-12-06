@@ -108,6 +108,66 @@ public sealed class ModificationFormulaTests
         Assert.Contains("Alder Cycles", await Print(WithClock(bytes, "", day, 0)));
     }
 
+    [Theory]
+    [InlineData("Crystal")]
+    [InlineData("Basic")]
+    public async Task TypedHeadingsKeepTheSavedClockWithZeroRowsOrAfterFiltering(string syntax)
+    {
+        string assign = syntax == "Basic" ? "Formula = " : "";
+        var bytes = WithClock(Fixture("BasicSyntax"), "", new DateOnly(2002, 3, 4).DayNumber + 1_721_425, 11_045);
+        var doc = ReportDocument.Open(bytes);
+        foreach (var (name, formula, left) in new[] {
+            ("StoredDate", "ModificationDate", 0), ("StoredTime", "ModificationTime", 2600), ("StoredPair", "{@StoredDate} + {@StoredTime}", 5200) })
+        {
+            doc = ReportDocument.Open(doc.SetScript(new("", name, syntax, "Auto", assign + formula)));
+            doc = ReportDocument.Open(doc.InsertControl(new("", 0, "Field", "Heading" + name, new(left, 0, 3000, 270))
+                { BindingKind = "Formula", Binding = "@" + name }));
+        }
+        foreach (var rows in new[] { "{}", """{"rows":[]}""", """{"rows":[{"customer.name":"Example"}]}""" })
+        {
+            var report = doc.SaveDesign(new());
+            Assert.Contains("3/4/2002 3:04:05AM", await PrintHeading(report, rows));
+        }
+        var selection = doc.Layout.Scripts.Single(s => s.Kind == "Record selection");
+        var filtered = doc.SetScript(new("", selection.Name, "Crystal", "Boolean", """{customer.name} = "FilteredOnly" """)
+            { Ordinal = selection.Ordinal, Kind = selection.Kind });
+        var text = await PrintHeading(filtered, """{"rows":[{"customer.name":"Example"}]}""");
+        Assert.Contains("3/4/2002 3:04:05AM", text);
+        Assert.DoesNotContain("Example", text);
+    }
+
+    [Theory]
+    [InlineData(0, 90_000, "-4713-Jan-01", "1.00.00", "1:00:00AM")]
+    [InlineData(2_452_337, 11_045, "2002-Mar-04", "3.04.05", "3:04:05AM")]
+    public async Task EachTypedHeadingUsesItsOwnNativeDisplayFormat(int day, int seconds, string date, string time, string defaultTime)
+    {
+        var doc = ReportDocument.Open(WithClock(Fixture("BasicSyntax"), "", day, seconds));
+        foreach (var (name, expression, left) in new[] { ("StoredDate", "ModificationDate", 0), ("StoredTime", "ModificationTime", 3600) })
+        {
+            doc = ReportDocument.Open(doc.SetScript(new("", name, "Crystal", "Auto", expression)));
+            doc = ReportDocument.Open(doc.InsertControl(new("", 0, "Field", name + "Heading", new(left, 0, 3000, 240))
+                { BindingKind = "Formula", Binding = "@" + name }));
+            var target = new FormatTarget("", doc.Layout.Sections[0].Objects.Single(o => o.Name == name + "Heading").FormatIndex!.Value);
+            doc = ReportDocument.Open(doc.SetObjectFormat(new(target, name == "StoredDate" ?
+                [new("SystemDefaults", "false"), new("DateOrder", "0"), new("Month", "2"), new("FirstDateSeparator", "-"), new("SecondDateSeparator", "-")] :
+                [new("SystemDefaults", "false"), new("TimeBase", "1"), new("HourSeparator", "."), new("MinuteSeparator", ".")])));
+        }
+        doc = ReportDocument.Open(doc.InsertControl(new("", 0, "Field", "SecondTimeHeading", new(7100, 0, 3000, 240))
+            { BindingKind = "Formula", Binding = "@StoredTime" }));
+        var text = await PrintHeading(doc.SaveDesign(new()), """{"rows":[]}""");
+        Assert.Contains(date, text);
+        Assert.Contains(time, text);
+        Assert.Contains(defaultTime, text);
+    }
+
+    private static async Task<string> PrintHeading(byte[] report, string json)
+    {
+        using var data = JsonDocument.Parse(json);
+        var printed = await PrintedReport.RenderAsync(report, data.RootElement);
+        Assert.Empty(printed.Warnings);
+        return PrintedReport.ReadPage(printed.Pdf, 1).Text;
+    }
+
     [Fact]
     public async Task RecordTimeCurrencyAndSavedClockSurviveInTheSamePrintFormula()
     {

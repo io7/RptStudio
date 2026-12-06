@@ -179,18 +179,26 @@ internal static partial class PrintScripts
     private static partial Regex BasicSubscript();
 
     internal static void FoldConstants(ReportDefinition report, ReportLayout layout, HashSet<string> names, DateOnly date,
-        IReadOnlyDictionary<string, object?> parameters, bool selectionOnly = false, Dictionary<FieldObject, string>? errors = null)
+        IReadOnlyDictionary<string, object?> parameters, Dictionary<FieldObject, string> civilText, bool independentOnly = false, Dictionary<FieldObject, string>? errors = null)
     {
         if (names.Count == 0) return;
         var fields = report.Fields.OfType<FormulaField>().Where(f => names.Contains(f.Name)).ToArray();
-        if (selectionOnly)
+        if (independentOnly)
         {
-            fields = fields.Where(f => PrintVariables.MayUseSelectionText(f.FormulaText)).ToArray();
-            if (fields.Length == 0) return;
-            var checks = FormulaEngine.CheckFormulas(fields.Select(f => layout.Formulas[f.Name]).ToArray(), functions: layout.Functions);
-            fields = fields.Where((field, i) => PrintVariables.UsesSelectionText(checks[i]) && checks[i].References.Count == 0 &&
-                checks[i].Variables.Count == 0 && !PrintVariables.UsesRecord(checks[i]) && !PrintVariables.UsesPage(checks[i]) &&
-                !checks[i].Calls.Any(layout.Functions.ContainsKey)).ToArray();
+            bool hasClock = layout.Formulas.Values.Concat(layout.Functions.Values)
+                .Any(f => f.Text.Contains("Modification", StringComparison.OrdinalIgnoreCase));
+            fields = fields.Where(field =>
+            {
+                var formula = layout.Formulas[field.Name];
+                bool selection = PrintVariables.MayUseSelectionText(formula.Text);
+                if (!selection && !hasClock) return false;
+                var checks = PrintGroupSelection.Dependencies(formula, layout.Formulas, layout.Functions).ToArray();
+                return (checks.Any(UsesSavedClock) || selection && checks.Any(PrintVariables.UsesSelectionText)) &&
+                    checks.All(check => check.Error == null && check.Variables.Count == 0 &&
+                        !PrintVariables.UsesRecord(check) && !PrintVariables.UsesPage(check) &&
+                        !check.Identifiers.Any(t => t is "currentfieldvalue" or "whilereadingrecords" or "whileprintingrecords") &&
+                        check.References.All(r => r.Name.StartsWith('@') && layout.Formulas.ContainsKey(r.Name[1..]) && !r.After && r.Summary == null));
+            }).ToArray();
         }
         if (fields.Length == 0) return;
         var raw = JsonSerializer.SerializeToElement(parameters.ToDictionary(p => "?" + p.Key.TrimStart('?'), p => p.Value));
@@ -211,14 +219,45 @@ internal static partial class PrintScripts
                 }
                 continue;
             }
-            string? literal = answer.Value.ValueKind switch {
+            string? literal = answer.Iso is { } iso && field.ResultType == "DateTime"
+                ? TemporalLiteral(field, iso, answer.Value.GetString()!)
+                : answer.Value.ValueKind switch {
                 JsonValueKind.True => "True", JsonValueKind.False => "False", JsonValueKind.Number => answer.Value.GetRawText(),
                 JsonValueKind.String when field.ResultType == "String" => Quote(answer.Value.GetString()!),
                 _ => null };
             if (literal == null) continue;
             field.FormulaText = literal;
             field.Syntax = FormulaSyntax.Crystal;
-            if (selectionOnly) names.Remove(field.Name);
+            if (independentOnly) names.Remove(field.Name);
+        }
+
+        string TemporalLiteral(FormulaField field, string iso, string display)
+        {
+            bool representable = DateTime.TryParseExact(iso, "yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture,
+                DateTimeStyles.None, out _);
+            string binding = "@" + field.Name;
+            foreach (var band in layout.Sections)
+            {
+                var sites = band.Objects.Where(o => o.TemporalFormat != null && binding.Equals(o.Binding, StringComparison.OrdinalIgnoreCase))
+                    .ToLookup(o => (o.Name, o.Bounds));
+                foreach (var site in report.Sections[band.FileIndex].Objects.OfType<FieldObject>()
+                    .Where(o => binding.Equals(o.FieldName, StringComparison.OrdinalIgnoreCase)))
+                {
+                    string? pattern = sites[(site.Name, site.Bounds)].Select(o => o.TemporalFormat).FirstOrDefault();
+                    if (pattern == null) continue;
+                    if (representable) site.Format = site.Format with { FormatString = pattern };
+                    else
+                    {
+                        // RDL cannot represent BC dates or a Julian leap day. Ask Crystal's evaluator
+                        // to format the original value at this placement, preserving its callers' result.
+                        var formatted = new FormulaEngine.Rule(field.Name, new("ToText({" + binding + "}, " + Quote(pattern) + ")"));
+                        var value = FormulaEngine.EvaluateRows([row], layout.Formulas, [formatted], date, false,
+                            functions: layout.Functions, selections: layout.Selections, inputs: layout.Inputs)[0][field.Name];
+                        civilText[site] = value.Error == null && value.Value.ValueKind == JsonValueKind.String ? value.Value.GetString()! : display;
+                    }
+                }
+            }
+            return representable ? "CDate(" + Quote(iso) + ")" : Quote(display);
         }
 
         static string Quote(string text) => "\"" + text.Replace("\"", "\"\"") + "\"";

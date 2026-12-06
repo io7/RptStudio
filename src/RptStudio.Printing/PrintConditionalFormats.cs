@@ -50,6 +50,7 @@ internal static class PrintConditionalFormats
             internal bool KeepTogether { get; init; }
             internal bool? NeighborKeep { get; set; }
             internal string? Hyperlink { get; set; }
+            internal string? LiteralText { get; set; }
             internal string? RecordErrorExpression { get; set; }
             internal bool RecordErrorSuppressed { get; set; }
             internal List<PrintCondition> Conditions { get; } = [];
@@ -206,6 +207,8 @@ internal static class PrintConditionalFormats
                 foreach (var (token, target) in StyleTokens)
                 {
                     if (!color.Value.Contains(token, StringComparison.Ordinal)) continue;
+                    if (target.LiteralText is string text && style.Ancestors(ns + "Textbox").FirstOrDefault()?.Element(ns + "Value") is { } literal)
+                        literal.Value = "=\"" + text.Replace("\"", "\"\"") + "\"";
                     if ((target.Conditions.Count > 0 || target.FormulaField != null) && style.Ancestors(ns + "Textbox").FirstOrDefault() is { } box &&
                         (string?)box.Attribute("Name") is { } name && !name.EndsWith("_NoRows", StringComparison.Ordinal))
                     {

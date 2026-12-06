@@ -29,7 +29,7 @@ internal static class FormulaEngine
     });
 
     internal sealed record Rule(string Id, ReportFormula Formula, string? Current = null);
-    internal sealed record Answer(JsonElement Value, string? Error, bool Default = false, bool NativeError = false);
+    internal sealed record Answer(JsonElement Value, string? Error, bool Default = false, bool NativeError = false, string? Iso = null);
 
     internal static bool TryDecodeColor(Answer answer, out string? color, out string? error)
     {
