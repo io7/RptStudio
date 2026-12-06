@@ -15,6 +15,14 @@ internal static class PrintBlankSections
 
     internal static List<Band> Prepare(ReportDefinition report, DataTable? root, IReadOnlyDictionary<string, DataTable> children, long cells)
     {
+        foreach (var header in report.Sections.Where(s => s.Type == SectionType.PageHeader && s.Underlay &&
+            s.Objects.Count == 0 && s.HeightTwips > 0 && (!s.Suppress || s.SuppressFormula != null)))
+        {
+            // Clear underlays occupy no vertical space. A painted empty underlay uses
+            // the converter's positioned rectangle to draw behind the following band.
+            if (header.BackColor == null && header.BackColorFormula == null) header.HeightTwips = 0;
+            else header.Objects.Add(new TextObject { Bounds = new(0, 0, 1, 1) });
+        }
         var bands = new List<Band>();
         Visit(report, "Report", root, null, true);
         return bands;
@@ -62,6 +70,29 @@ internal static class PrintBlankSections
                     ? ParameterCoercion.Coerce(child, supplied).Values : null, complete);
             }
         }
+    }
+
+    internal static string RepeatEmptyPageHeader(ReportDefinition report, string rdl)
+    {
+        var headers = report.Sections.Where(s => s.Type == SectionType.PageHeader && (!s.Suppress || s.SuppressFormula != null)).ToArray();
+        if (headers.Any(s => s.Objects.Count != 0 || s.SuppressFormula != null || s.BackColorFormula != null || s.BackColor != null)) return rdl;
+        double points = headers.Where(s => !s.Underlay).Sum(s => (double)s.HeightTwips) / 20d;
+        if (points <= 0) return rdl;
+        var xml = XElement.Parse(rdl);
+        XNamespace ns = xml.Name.Namespace;
+        if (xml.Element(ns + "PageHeader") != null || xml.Element(ns + "Body")?.Element(ns + "ReportItems") is not { } items) return rdl;
+        // The converter leaves the empty page header's height in the first-page body
+        // positions, below the report header. Reserve it on every page and compensate
+        // those first-page positions without changing the report's data regions.
+        foreach (var item in items.Elements())
+        {
+            var top = item.Element(ns + "Top")?.Value ?? "0pt";
+            if (!top.EndsWith("pt", StringComparison.Ordinal) || !double.TryParse(top.AsSpan(0, top.Length - 2),
+                System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var y)) return rdl;
+            item.SetElementValue(ns + "Top", FormattableString.Invariant($"{y - points:0.###}pt"));
+        }
+        xml.Add(new XElement(ns + "PageHeader", new XElement(ns + "Height", FormattableString.Invariant($"{points:0.###}pt"))));
+        return xml.ToString(SaveOptions.DisableFormatting);
     }
 
     internal static async Task BindAsync(List<Band> bands, DataTable? root, IReadOnlyDictionary<string, DataTable> children,

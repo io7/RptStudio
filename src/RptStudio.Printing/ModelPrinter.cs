@@ -82,7 +82,7 @@ internal static class ModelPrinter
             return decorations.Mark(layout, formats?.ApplyImageLinks(layout, updated) ?? updated);
         }
 
-        main = Rewrite(report, main, "Report");
+        main = PrintBlankSections.RepeatEmptyPageHeader(report, Rewrite(report, main, "Report"));
         Visit(report, "Report");
         void Visit(ReportDefinition parent, string scope)
         {
