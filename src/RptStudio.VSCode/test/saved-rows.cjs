@@ -23,15 +23,15 @@ async function checkSavedPages({page, openFile, closeFile}, workspace, withSubre
     assert.deepEqual(Object.keys(data.subreports), ['/7']);
     assert.deepEqual(data.subreports['/7'].map(row => row['underlay_probe1.row_label']), ['R1','R2','R3']);
   }
-  const total = withSubreport ? 4 : 3;
+  const total = 6;
   const text = dialog.locator('pre');
   const pages = [];
   for (let number=1; number<=total; number++) {
     if (number>1) await dialog.getByRole('button',{name:'Next page'}).click();
     await until(async () => (await dialog.locator('.print-position').textContent()) === 'Page '+number+' of '+total, 'Missing saved-data page '+number);
     const value = await text.textContent();
-    if (number <= 3) assert.ok(value.includes('2024-0'+(number*2-1)) && value.includes('2024-0'+number*2));
-    else assert.match(value,/R1[\s\S]*R2[\s\S]*R3/);
+    assert.deepEqual(value.match(/2024-\d\d/g), ['2024-0'+number]);
+    if (withSubreport && number === total) assert.match(value,/R1[\s\S]*R2[\s\S]*R3/);
     pages.push(value);
   }
   await dialog.getByRole('button',{name:'Save PDF…'}).click();
@@ -65,7 +65,7 @@ async function testSavedRows(session, workspace) {
   assert.equal(await last.locator('.print-sheet img').getAttribute('src'),oldImage);
   await last.getByRole('button',{name:'Return to design'}).press('Enter');
   await closeFile(incomplete);
-  console.log('Installed VS Code opened 30 saved orders and 3 embedded lines offline and exported all four displayed pages.');
+  console.log('Installed VS Code opened all 30 saved orders and exported six monthly pages, including the three embedded lines on the last page.');
 }
 
 module.exports = {testSavedRows};

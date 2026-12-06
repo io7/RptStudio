@@ -14,7 +14,7 @@ function Test-SavedRows([string]$fixture, [switch]$WithSubreport) {
     if ($data.rows.Count -ne 30 -or $data.rows[0].'orders.id' -ne 1 -or $data.rows[-1].'orders.id' -ne 30) {
         throw 'The offline reader returned the wrong saved order IDs.'
     }
-    $total = if ($WithSubreport) { 4 } else { 3 }
+    $total = 6
     if ($WithSubreport) {
         $lines = @($data.subreports.'/7' | ForEach-Object { $_.'underlay_probe1.row_label' })
         if (($lines -join ',') -cne 'R1,R2,R3') { throw 'The embedded report returned the wrong saved lines.' }
@@ -24,9 +24,10 @@ function Test-SavedRows([string]$fixture, [switch]$WithSubreport) {
         if ($number -gt 1) { Invoke-EditorButton 'RptStudioPrintNext' }
         Wait-For { (Editor-Control 'RptStudioPrintPosition').Current.Name -ceq "Page $number of $total" } "saved page $number" | Out-Null
         $text = (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
-        if ($number -eq 4 -and $text -cnotmatch '(?s)R1.*R2.*R3') { throw 'Missing saved lines on the last page.' }
-        if ($number -le 3 -and (!$text.Contains(('2024-{0:D2}' -f ($number * 2 - 1))) -or !$text.Contains(('2024-{0:D2}' -f ($number * 2))))) {
-            throw "Missing month on saved-data page $number."
+        if ($WithSubreport -and $number -eq $total -and $text -cnotmatch '(?s)R1.*R2.*R3') { throw 'Missing saved lines on the last page.' }
+        $months = [regex]::Matches($text, '2024-\d\d')
+        if ($months.Count -ne 1 -or $months[0].Value -cne ('2024-{0:D2}' -f $number)) {
+            throw "Wrong monthly group on saved-data page $number."
         }
         $pages[$number] = $text
     }
@@ -34,6 +35,6 @@ function Test-SavedRows([string]$fixture, [switch]$WithSubreport) {
     Invoke-EditorButton 'RptStudioPrintClose'
     Close-Report $file
     if ((Get-FileHash $file).Hash -ne (Get-FileHash $fixture).Hash) { throw 'The offline preview changed the original report.' }
-    if ($WithSubreport) { Write-Host 'Installed Visual Studio reopened 30 saved orders and 3 embedded lines offline, and exported all four displayed pages.' }
-    else { Write-Host 'Installed Visual Studio opened 30 saved rows offline, inspected three pages and exported all three.' }
+    if ($WithSubreport) { Write-Host 'Installed Visual Studio reopened 30 saved orders and three embedded lines offline and exported all six monthly pages.' }
+    else { Write-Host 'Installed Visual Studio opened 30 saved rows offline and exported all six monthly pages.' }
 }

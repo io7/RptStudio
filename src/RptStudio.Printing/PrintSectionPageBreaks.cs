@@ -13,15 +13,18 @@ internal static class PrintSectionPageBreaks
     [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "TranspileSectionFormula")]
     internal static extern string? Condition(RdlConverter? converter, string? formula, string property, ReportDefinition report);
 
+    internal static Section[] DetailBands(ReportDefinition report) => report.Sections.Where(s => s.Type == SectionType.Details &&
+        !(s.Suppress && s.SuppressFormula == null) && (s.HeightTwips > 0 || s.Objects.Count > 0)).ToArray();
+
     internal static string Rewrite(ReportDefinition report, string rdl, PrintReportFooterBreaks footers, string reportScope, ReportLayout? layout)
     {
-        var bands = report.Sections.Where(s => s.Type == SectionType.Details &&
-            !(s.Suppress && s.SuppressFormula == null) && (s.HeightTwips > 0 || s.Objects.Count > 0)).ToArray();
+        var bands = DetailBands(report);
         bool detailBreaks = bands.Any(s => s.NewPageBeforeFormula != null || s.NewPageAfterFormula != null);
+        int pageLimit = footers.CountsRecords(report) ? PrintVisibleRecords.GroupedLimit(report, bands) : 0;
         var dualGroups = report.Sections.Where(s => s.Type == SectionType.GroupFooter).GroupBy(s => s.GroupLevel)
             .Select(group => group.Last()).Where(footer => (footer.NewPageAfter || footer.NewPageAfterFormula != null) &&
                 report.Sections.Any(s => s.Type == SectionType.GroupHeader && s.GroupLevel == footer.GroupLevel && s.NewPageBeforeFormula != null)).ToArray();
-        if (!detailBreaks && dualGroups.Length == 0 && !footers.Affects(report)) return rdl;
+        if (!detailBreaks && pageLimit == 0 && dualGroups.Length == 0 && !footers.Affects(report)) return rdl;
 
         var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         XNamespace ns = doc.Root!.Name.Namespace;
@@ -63,7 +66,10 @@ internal static class PrintSectionPageBreaks
             after.Remove();
             changed = true;
         }
-        changed |= footers.Rewrite(report, table, reportScope, layout, BreakRow, NewName, groupEnds);
+        changed |= footers.Rewrite(report, table, reportScope, layout, BreakRow, NewName, groupEnds, out bool placedBelow);
+        var countRow = pageLimit > 0 && rows is { Length: > 0 }
+            ? PrintVisibleRecords.Insert(table, rows, bands.Length, reportScope, pageLimit, condition => BreakRow(condition), NewName) : null;
+        changed |= countRow != null;
         if (!detailBreaks || rows == null || rows.Length < bands.Length || rows.Length > bands.Length + 1)
             return changed ? doc.ToString(SaveOptions.DisableFormatting) : rdl;
 
@@ -107,8 +113,18 @@ internal static class PrintSectionPageBreaks
         {
             if (boundaries[i] is not { } condition) continue;
             var row = BreakRow(condition);
-            if (i < bands.Length) rows[i].AddBeforeSelf(row);
-            else rows[^1].AddAfterSelf(row);
+            // Count from the page opened by a detail's own New Page Before.
+            if (i == 0 && countRow != null) countRow.AddBeforeSelf(row);
+            else if (i < bands.Length) rows[i].AddBeforeSelf(row);
+            // A kept, growing child below its parent fields may occupy a separate
+            // final physical row of the same detail section.
+            else
+            {
+                var end = rows[^1].Parent!;
+                end.Add(row);
+                if (placedBelow)
+                    end.Add(BreakRow($"({condition}) AndAlso RowNumber(\"Table1\") = CountRows(\"Table1\")", false));
+            }
         }
         return doc.ToString(SaveOptions.DisableFormatting);
 
