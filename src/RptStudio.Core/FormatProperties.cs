@@ -94,6 +94,14 @@ internal static class FormatProperties
         "CurrencySymbolType" or "CurrencyPosition" or "CurrencySymbol" or
         "ThousandsSymbol" or "DecimalSymbol" or "DisplayReverseSign";
 
+    internal static bool IsTemporalFormatProperty(string property) => property is
+        "DateOrder" or "Year" or "Month" or "Day" or "DayOfWeek" or "DateWindowsDefault" or
+        "DatePrefix" or "FirstDateSeparator" or "SecondDateSeparator" or "DateSuffix" or
+        "DayOfWeekSeparator" or "DayOfWeekPosition" or
+        "TimeBase" or "AmPmPosition" or "Hour" or "Minute" or "Second" or
+        "AM" or "PM" or "HourSeparator" or "MinuteSeparator" or
+        "DateTimeOrder" or "DateTimeSeparator";
+
     private const string Lines = "None|Single|Double|Dashed|Dotted";
     private const string Horizontal = "Default|Left|Center|Right|Justified";
     internal static readonly PropertySpec[] Specs = [
@@ -143,19 +151,29 @@ internal static class FormatProperties
         new("DisplayReverseSign", "Number", "Reverse sign for display", 249, 14, 13, "Use_Reverse_Sign_For_Display", "boolean", Result:"Boolean"),
         new("ZeroValueString", "Number", "Show zero values as", 249, 15, Input:"text"),
         new("BooleanOutput", "Boolean", "Display", 239, 0, 0, "Boolean_Output_Type", Options:"True / False|T / F|Yes / No|Y / N|1 / 0", Result:"Number"),
-        new("DateOrder", "Date", "Date order", 243, 0, Options:"Year, month, day|Day, month, year|Month, day, year"),
-        new("Year", "Date", "Year", 243, 1, Options:"Two digits|Four digits|None"),
-        new("Month", "Date", "Month", 243, 2, Options:"Numeric|Leading zero|Short name|Full name|None"),
-        new("Day", "Date", "Day", 243, 3, Options:"Numeric|Leading zero|None"),
-        new("FirstDateSeparator", "Date", "First separator", 243, 9, Input:"text"),
-        new("SecondDateSeparator", "Date", "Second separator", 243, 10, Input:"text"),
-        new("TimeBase", "Time", "Clock", 247, 0, Options:"12 hour|24 hour"),
-        new("AmPmPosition", "Time", "AM/PM position", 247, 1, Options:"Before|After"),
-        new("AM", "Time", "AM text", 247, 5, Input:"text"),
-        new("PM", "Time", "PM text", 247, 6, Input:"text"),
-        new("HourSeparator", "Time", "Hour separator", 247, 7, Input:"text"),
-        new("MinuteSeparator", "Time", "Minute separator", 247, 8, Input:"text"),
-        new("DateTimeSeparator", "Date and time", "Separator", 245, 1, Input:"text"),
+        new("DateOrder", "Date", "Date order", 243, 0, 0, "Date_Order", Options:"Year, month, day|Day, month, year|Month, day, year", Result:"Number"),
+        new("Year", "Date", "Year", 243, 1, 1, "Year_Type", Options:"Two digits|Four digits|None", Result:"Number"),
+        new("Month", "Date", "Month", 243, 2, 2, "Month_Type", Options:"Numeric|Leading zero|Short name|Full name|None", Result:"Number"),
+        new("Day", "Date", "Day", 243, 3, 3, "Day_Type", Options:"Numeric|Leading zero|None", Result:"Number"),
+        new("DayOfWeek", "Date", "Day of week", 243, 4, 4, "Day_Of_Week_Type", Options:"Short name|Full name|None", Result:"Number"),
+        new("DateWindowsDefault", "Date", "Windows default", 243, 5, 5, "Date_Windows_Default_Type", Options:"Windows default long|Windows default short|Custom", Result:"Number"),
+        new("DatePrefix", "Date", "Prefix", 243, 8, 8, "Date_Zero_Separator", Input:"text", Result:"String"),
+        new("FirstDateSeparator", "Date", "First separator", 243, 9, 9, "Date_First_Separator", Input:"text", Result:"String"),
+        new("SecondDateSeparator", "Date", "Second separator", 243, 10, 10, "Date_Second_Separator", Input:"text", Result:"String"),
+        new("DateSuffix", "Date", "Suffix", 243, 11, 11, "Date_Third_Separator", Input:"text", Result:"String"),
+        new("DayOfWeekSeparator", "Date", "Day of week separator", 243, 12, 12, "Day_Of_Week_Separator", Input:"text", Result:"String"),
+        new("DayOfWeekPosition", "Date", "Day of week position", 243, 13, 13, "Day_Of_Week_Position", Options:"Leading|Trailing", Result:"Number"),
+        new("TimeBase", "Time", "Clock", 247, 0, 0, "Time_Base", Options:"12 hour|24 hour", Result:"Number"),
+        new("AmPmPosition", "Time", "AM/PM position", 247, 1, 1, "AM_PM_Type", Options:"Before|After", Result:"Number"),
+        new("Hour", "Time", "Hour", 247, 2, 2, "Hour_Type", Options:"Leading zero|Numeric|None", Result:"Number"),
+        new("Minute", "Time", "Minute", 247, 3, 3, "Minute_Type", Options:"Leading zero|Numeric|None", Result:"Number"),
+        new("Second", "Time", "Second", 247, 4, 4, "Second_Type", Options:"Leading zero|Numeric|None", Result:"Number"),
+        new("AM", "Time", "AM text", 247, 5, 7, "AM_String", Input:"text", Result:"String"),
+        new("PM", "Time", "PM text", 247, 6, 8, "PM_String", Input:"text", Result:"String"),
+        new("HourSeparator", "Time", "Hour separator", 247, 7, 5, "Hour_Minute_Separator", Input:"text", Result:"String"),
+        new("MinuteSeparator", "Time", "Minute separator", 247, 8, 6, "Minute_Second_Separator", Input:"text", Result:"String"),
+        new("DateTimeOrder", "Date and time", "Order", 245, 0, 0, "Date_Time_Order", Options:"Date then time|Time then date|Date only|Time only", Result:"Number"),
+        new("DateTimeSeparator", "Date and time", "Separator", 245, 1, 1, "Date_Time_Separator_String", Input:"text", Result:"String"),
         new("HyperlinkType", "Hyperlink", "Link type", 253, 13, Options:"6=No Hyperlink|0=A Website on the Internet|4=Current Website Field Value|1=An E-mail Address|2=A File|5=Current E-mail Field Value|7=Report Part Drilldown|8=Another Report Object"),
         new("Hyperlink", "Hyperlink", "Link target", 253, 7, 7, "Hyperlink_Text", "text", Result:"String")
     ];

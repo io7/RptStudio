@@ -1001,6 +1001,19 @@ internal sealed partial class TemplateView
             property.Key == "CurrencySymbol" ? "Return the currency symbol text, or DefaultAttribute." :
             property.Key == "DisplayReverseSign" ? "Return True to reverse the displayed sign, False to keep it, or DefaultAttribute." :
             property.Key == "BooleanOutput" ? "Return 0 (True / False), 1 (T / F), 2 (Yes / No), 3 (Y / N), or 4 (1 / 0), or use crTrueOrFalse, crTOrF, crYesOrNo, crYOrN, crOneOrZero." :
+            property.Key == "DateOrder" ? "Return 0 (YMD), 1 (DMY), or 2 (MDY), or use crYearMonthDay, crDayMonthYear, crMonthDayYear." :
+            property.Key == "Year" ? "Return 0 (Two digits), 1 (Four digits), or 2 (None), or use crShortYear, crLongYear, crNoYear." :
+            property.Key == "Month" ? "Return 0 (Numeric), 1 (Leading zero), 2 (Short name), 3 (Full name), or 4 (None), or use crNumericMonth, crLeadingZeroMonth, crShortMonth, crLongMonth, crNoMonth." :
+            property.Key == "Day" ? "Return 0 (Numeric), 1 (Leading zero), or 2 (None), or use crNumericDay, crLeadingZeroDay, crNoDay." :
+            property.Key == "DayOfWeek" ? "Return 0 (Short name), 1 (Full name), or 2 (None), or use crShortDayOfWeek, crLongDayOfWeek, crNoDayOfWeek." :
+            property.Key == "DateWindowsDefault" ? "Return 0 (Windows long), 1 (Windows short), or 2 (Custom), or use crWindowsLong, crWindowsShort, crCustom." :
+            property.Key == "DayOfWeekPosition" ? "Return 0 (Leading) or 1 (Trailing), or use crLeadingDayOfWeek, crTrailingDayOfWeek." :
+            property.Key == "TimeBase" ? "Return 0 (12 hour) or 1 (24 hour), or use crTwelveHour, crTwentyFourHour." :
+            property.Key == "AmPmPosition" ? "Return 0 (Before) or 1 (After), or use crAMPMBefore, crAMPMAfter." :
+            property.Key == "Hour" ? "Return 0 (Leading zero), 1 (Numeric), or 2 (None), or use crLeadingZeroHour, crNumericHour, crNoHour." :
+            property.Key == "Minute" ? "Return 0 (Leading zero), 1 (Numeric), or 2 (None), or use crLeadingZeroMinute, crNumericMinute, crNoMinute." :
+            property.Key == "Second" ? "Return 0 (Leading zero), 1 (Numeric), or 2 (None), or use crLeadingZeroSecond, crNumericSecond, crNoSecond." :
+            property.Key == "DateTimeOrder" ? "Return 0 (Date then time), 1 (Time then date), 2 (Date only), or 3 (Time only), or use crDateThenTime, crTimeThenDate, crDateOnly, crTimeOnly." :
             "Return " + property.ResultType + (property.Key == "FontSize" ? " in points." : "."),
             Margin = new Thickness(0, 3, 0, 8)
         });

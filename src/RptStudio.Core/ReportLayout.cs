@@ -23,6 +23,7 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     internal string? NumberPattern { get; init; }
     internal string? NumberLanguage { get; init; }
     internal BooleanDisplay? BooleanDisplay { get; init; }
+    internal TemporalDisplay? TemporalDisplay { get; init; }
     internal (string Function, byte Type, int ModelIndex)? PlacedClock { get; init; }
     internal bool CanRename { get; init; }
     public string FormatCommand => Kind switch
@@ -244,6 +245,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             }
             if (fieldType == 8 && BooleanDisplay.Read(part.Records, control, fieldType, part.Formulas) is { NeedsFormatting: true } bd)
                 return item with { BooleanDisplay = bd };
+            if (fieldType is 9 or 10 or 15 && TemporalDisplay.Read(part.Records, control, fieldType, part.Formulas) is { NeedsFormatting: true } td)
+                return item with { TemporalDisplay = td, NumberLanguage = report.Language };
             return item;
         }
 
