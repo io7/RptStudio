@@ -25,12 +25,14 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
     }
     private Dictionary<PrintTextElements.ElementStyle, ElementChange>? elementStyles;
     internal string? Text { get; set; }
-    private string? numberText, booleanText, displayString;
-    private LayoutObject? numberField, booleanField;
+    private string? numberText, booleanText, temporalText, displayString;
+    private LayoutObject? numberField, booleanField, temporalField;
     private decimal? numberAmount;
     private bool? booleanValue;
+    private DateTime? temporalValue;
     private int? booleanOutputOverride;
     private readonly NumberFormatOverrides numberOverrides = new();
+    private readonly TemporalFormatOverrides temporalOverrides = new();
     private bool hasDynamicNumberRule;
 
     internal void SetNumericFormat(LayoutObject field, string property, JsonElement value, decimal? amount)
@@ -145,6 +147,23 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
         booleanOutputOverride = mode;
     }
 
+    internal void SetTemporalFormat(LayoutObject field, string property, JsonElement value, DateTime? rawValue)
+    {
+        temporalField = field;
+        temporalValue = rawValue;
+        if (FormatResult.IsDefault(value) || value.ValueKind == JsonValueKind.Null) return;
+        if (FormatResult.TemporalEnumRange(property) is { } range)
+        {
+            if (FormatResult.EnumInRange(value, range.Max) is not { } ordinal)
+                throw new InvalidOperationException($"{field.Name}: the {property} formula must return a whole number from 0 to {range.Max} ({range.Hook}).");
+            temporalOverrides.ApplyDecoded(property, ordinal.ToString(CultureInfo.InvariantCulture));
+            return;
+        }
+        if (value.ValueKind != JsonValueKind.String)
+            throw new InvalidOperationException($"{field.Name}: the {property} formula must return a string.");
+        temporalOverrides.ApplyDecoded(property, value.GetString()!);
+    }
+
     internal void FinishNumber()
     {
         if (numberField != null && numberAmount is decimal number)
@@ -156,6 +175,8 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
         }
         if (booleanField?.BooleanDisplay is { } boolDisplay && booleanValue is bool flag)
             booleanText = boolDisplay.Format(flag, booleanOutputOverride);
+        if (temporalField?.TemporalDisplay is { } tempDisplay && temporalValue is DateTime dt)
+            temporalText = tempDisplay.Format(dt, temporalOverrides, temporalField.NumberLanguage);
     }
 
     internal void SetElement(PrintTextElements.ElementStyle element, string? property, JsonElement value)
@@ -225,7 +246,7 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
             flow.CheckVisibility(cell, suppress);
             if (suppress) { RemoveObject(cell.Page, cell); return; }
         }
-        var text = displayString ?? numberText ?? booleanText ?? Text;
+        var text = displayString ?? numberText ?? booleanText ?? temporalText ?? Text;
         if (cell is PageText field && text != null) field.Text = text;
         if (cell is PageTextHtml html && elementStyles != null)
         {

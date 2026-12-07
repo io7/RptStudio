@@ -220,7 +220,8 @@ internal static class FormulaEngine
                     rules.Add(new($"h{i}/{j}", obj.StoredSuppression ?? byText[obj.SuppressFormula].FirstOrDefault() ??
                         new(obj.SuppressFormula, obj.SuppressSyntax == "Basic" || obj.SuppressSyntax == null && layout.BasicConditions.Contains(obj.SuppressFormula)), obj.Binding));
                 foreach (var rule in obj.AppliedFormatRules)
-                    if (obj.GridId == null || !FormatProperties.IsNumericFormatProperty(rule.Property))
+                    if (obj.GridId == null || !FormatProperties.IsNumericFormatProperty(rule.Property) &&
+                        !FormatProperties.IsTemporalFormatProperty(rule.Property) && rule.Property != "BooleanOutput")
                         rules.Add(new($"f{i}/{j}/{rule.Property}", rule.Expression, obj.Binding));
                 if (obj.GridId == null && obj.NumberDisplay is { HasDynamicFormulas: true } dynamicNumber)
                 {
@@ -240,10 +241,16 @@ internal static class FormulaEngine
                 if (obj.GridId == null && obj.BooleanDisplay is { OutputFormatFormula: { } boolFormula } &&
                     !obj.AppliedFormatRules.Any(r => r.Property == "BooleanOutput"))
                     rules.Add(new($"bo{i}/{j}", boolFormula, obj.Binding));
+                if (obj.GridId == null && obj.TemporalDisplay is { HasFormulas: true } tempDisplay)
+                {
+                    foreach (var tf in tempDisplay.Formulas)
+                        if (!obj.AppliedFormatRules.Any(r => r.Property == tf.Property))
+                            rules.Add(new($"tmp{i}/{j}/{tf.Property}", tf.Formula, obj.Binding));
+                }
                 if (obj.Kind == "Field" && obj.GridId == null && obj.Binding is { Length: > 0 } field)
                 {
                     string expression = "{" + field + "}";
-                    if (obj.PlacedClock.HasValue && obj.TemporalFormat is { } pattern)
+                    if (obj.PlacedClock.HasValue && obj.TemporalFormat is { } pattern && obj.TemporalDisplay == null)
                         expression = "ToText(" + expression + ", \"" + pattern.Replace("\"", "\"\"") + "\")";
                     rules.Add(new($"v{i}/{j}", new(expression), field));
                 }
@@ -324,9 +331,10 @@ internal static class FormulaEngine
                         else { invalidNumber = true; diagnostics.Add(label + " Currency symbol position: Expected 0 ($-123), 1 (-$123), 2 (-123$ / (123)$), or 3 (-123$ / (123$))."); }
                     }
                 }
-                string? displayString = null, numberText = null, booleanText = null;
-                bool hasNumberRule = false, invalidBoolean = false;
+                string? displayString = null, numberText = null, booleanText = null, temporalText = null;
+                bool hasNumberRule = false, invalidBoolean = false, invalidTemporal = false;
                 int? booleanOutputOverride = null;
+                var temporalOverrides = new TemporalFormatOverrides();
                 void ApplyNumericProperty(string prop, string decoded)
                 {
                     if (prop == "DecimalPlaces") numberOverrides.Decimals = int.Parse(decoded, CultureInfo.InvariantCulture);
@@ -373,6 +381,23 @@ internal static class FormulaEngine
                         diagnostics.Add(label + " Display: " + ex.Message);
                     }
                 }
+                if (o.TemporalDisplay is { HasFormulas: true } tempWithRules)
+                {
+                    foreach (var tf in tempWithRules.Formulas)
+                    {
+                        if (!results.TryGetValue($"tmp{i}/{j}/{tf.Property}", out var tfResult)) continue;
+                        try
+                        {
+                            var decoded = FormatResult.Value(tf.Property, tfResult);
+                            if (decoded != null) temporalOverrides.ApplyDecoded(tf.Property, decoded);
+                        }
+                        catch (ArgumentException ex)
+                        {
+                            invalidTemporal = true;
+                            diagnostics.Add(label + " " + tf.Label + ": " + ex.Message);
+                        }
+                    }
+                }
                 foreach (var rule in o.AppliedFormatRules)
                 {
                     if (rule.Property is "FontStyle" or "FontColor" or "BackColor" || !results.TryGetValue($"f{i}/{j}/{rule.Property}", out var result)) continue;
@@ -385,6 +410,7 @@ internal static class FormulaEngine
                         if (rule.Property == "DisplayString") displayString = decoded;
                         else if (isNumberRule) ApplyNumericProperty(rule.Property, decoded);
                         else if (rule.Property == "BooleanOutput") booleanOutputOverride = int.Parse(decoded, CultureInfo.InvariantCulture);
+                        else if (FormatProperties.IsTemporalFormatProperty(rule.Property)) temporalOverrides.ApplyDecoded(rule.Property, decoded);
                         else if (rule.Property == "Hyperlink")
                         {
                             if (o.LinkFormat?.Address(decoded) is string link) styles["Hyperlink"] = link;
@@ -396,6 +422,7 @@ internal static class FormulaEngine
                     {
                         if (FormatProperties.IsNumericFormatProperty(rule.Property)) invalidNumber = true;
                         if (rule.Property == "BooleanOutput") invalidBoolean = true;
+                        if (FormatProperties.IsTemporalFormatProperty(rule.Property)) invalidTemporal = true;
                         diagnostics.Add(label + " " + rule.Label + ": " + ex.Message);
                     }
                 }
@@ -407,7 +434,10 @@ internal static class FormulaEngine
                 if (!invalidBoolean && o.BooleanDisplay is { NeedsFormatting: true } bd &&
                     fieldAnswer?.Value is { ValueKind: JsonValueKind.True or JsonValueKind.False } rawBool)
                     booleanText = bd.Format(rawBool.GetBoolean(), booleanOutputOverride);
-                return new PreviewObject(Hidden($"h{i}/{j}", o.Name, o.Suppressed), displayString ?? numberText ?? booleanText ?? text, color, bg, bold, italic, styles.Count > 0 ? styles : null);
+                if (!invalidTemporal && o.TemporalDisplay is { } td &&
+                    fieldAnswer != null && TemporalDisplay.TryExtract(fieldAnswer, out var dt))
+                    temporalText = td.Format(dt, temporalOverrides, o.NumberLanguage);
+                return new PreviewObject(Hidden($"h{i}/{j}", o.Name, o.Suppressed), displayString ?? numberText ?? booleanText ?? temporalText ?? text, color, bg, bold, italic, styles.Count > 0 ? styles : null);
             }).ToArray(), ColorOf($"sb{i}", s.Name + " background color"))).ToArray();
         return new(sections, diagnostics.Distinct().ToArray());
     }

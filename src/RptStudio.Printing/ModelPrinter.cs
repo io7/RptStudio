@@ -60,6 +60,7 @@ internal static class ModelPrinter
                     await result.RunRenderPdf(output, pages);
                 }
                 if (childError != null) throw new ArgumentException(childError);
+                matrixFormats.ThrowIfError();
                 break;
             }
             var pdf = (MemoryStream)output.GetStream();

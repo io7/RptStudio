@@ -22,7 +22,9 @@ internal static class FormatResult
             return v.ValueKind == JsonValueKind.Null ? null
                 : v.ValueKind is JsonValueKind.True or JsonValueKind.False ? (v.GetBoolean() ? "true" : "false")
                 : throw new ArgumentException("Expected True or False.");
-        if (key is "CurrencySymbol" or "ThousandsSymbol" or "DecimalSymbol")
+        if (key is "CurrencySymbol" or "ThousandsSymbol" or "DecimalSymbol" or
+            "DatePrefix" or "FirstDateSeparator" or "SecondDateSeparator" or "DateSuffix" or "DayOfWeekSeparator" or
+            "AM" or "PM" or "HourSeparator" or "MinuteSeparator" or "DateTimeSeparator")
             return v.ValueKind == JsonValueKind.Null ? null
                 : v.ValueKind == JsonValueKind.String ? v.GetString()
                 : throw new ArgumentException("Expected a string.");
@@ -44,6 +46,9 @@ internal static class FormatResult
         if (key == "BooleanOutput")
             return v.ValueKind == JsonValueKind.Null ? null
                 : BooleanOutput(v)?.ToString(CultureInfo.InvariantCulture) ?? throw new ArgumentException("Expected 0 (True / False), 1 (T / F), 2 (Yes / No), 3 (Y / N), or 4 (1 / 0).");
+        if (TemporalEnumRange(key) is { } range)
+            return v.ValueKind == JsonValueKind.Null ? null
+                : EnumInRange(v, range.Max)?.ToString(CultureInfo.InvariantCulture) ?? throw new ArgumentException($"Expected a whole number from 0 to {range.Max}.");
         if (!v.TryGetDoubleSafe(out double n)) throw new ArgumentException("Expected a number.");
         if (key == "FontSize" && n is >= 1 and <= 255) return n.ToString("0.##", CultureInfo.InvariantCulture);
         int index = (int)n;
@@ -80,8 +85,29 @@ internal static class FormatResult
         n is >= 0 and <= 3 && decimal.Truncate(n) == n ? (int)n : null;
 
     internal static int? BooleanOutput(JsonElement value) =>
+        EnumInRange(value, 4);
+
+    internal static int? EnumInRange(JsonElement value, int max) =>
         value.ValueKind == JsonValueKind.Number && value.TryGetDecimal(out decimal n) &&
-        n is >= 0 and <= 4 && decimal.Truncate(n) == n ? (int)n : null;
+        n >= 0 && n <= max && decimal.Truncate(n) == n ? (int)n : null;
+
+    internal static (int Max, string Hook)? TemporalEnumRange(string key) => key switch
+    {
+        "DateOrder" => (2, "Date_Order"),
+        "Year" => (2, "Year_Type"),
+        "Month" => (4, "Month_Type"),
+        "Day" => (2, "Day_Type"),
+        "DayOfWeek" => (2, "Day_Of_Week_Type"),
+        "DateWindowsDefault" => (2, "Date_Windows_Default_Type"),
+        "DayOfWeekPosition" => (1, "Day_Of_Week_Position"),
+        "TimeBase" => (1, "Time_Base"),
+        "AmPmPosition" => (1, "AM_PM_Type"),
+        "Hour" => (2, "Hour_Type"),
+        "Minute" => (2, "Minute_Type"),
+        "Second" => (2, "Second_Type"),
+        "DateTimeOrder" => (3, "Date_Time_Order"),
+        _ => null
+    };
 
     internal static bool? BooleanOrNull(JsonElement value, string propertyLabel) =>
         IsDefault(value) || value.ValueKind == JsonValueKind.Null ? null :
