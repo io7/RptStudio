@@ -1,6 +1,7 @@
 let reportMenuId = 0;
 
-export function attachReportMenu(menu, available, open) {
+// commands: [{label, available(), open()}]. The Report item shows when one of its commands is available.
+export function attachReportMenu(menu, commands) {
   const item = document.createElement("button");
   item.type = "button";
   item.textContent = "Report";
@@ -15,13 +16,17 @@ export function attachReportMenu(menu, available, open) {
   item.setAttribute("aria-owns", panel.id);
   panel.setAttribute("role", "menu");
   panel.setAttribute("aria-label", "Report");
-  const command = document.createElement("button");
-  command.type = "button";
-  command.textContent = "Set Print Date and Time…";
-  command.setAttribute("role", "menuitem");
-  command.onclick = open;
-  panel.append(command);
+  const buttons = commands.map(({label, open}) => {
+    const command = document.createElement("button");
+    command.type = "button";
+    command.textContent = label;
+    command.setAttribute("role", "menuitem");
+    command.onclick = open;
+    return command;
+  });
+  panel.append(...buttons);
   menu.append(item, panel);
+  const shown = () => buttons.filter(button => !button.hidden);
 
   function collapse() {
     panel.hidden = true;
@@ -35,7 +40,7 @@ export function attachReportMenu(menu, available, open) {
     const left = rect.right + panel.offsetWidth > innerWidth ? rect.left - panel.offsetWidth : rect.right;
     panel.style.left = Math.max(0, Math.min(innerWidth - panel.offsetWidth, left)) + "px";
     panel.style.top = Math.max(0, Math.min(innerHeight - panel.offsetHeight, rect.top)) + "px";
-    if (focus) command.focus();
+    if (focus) shown()[0]?.focus();
   }
   item.onclick = () => expand(true);
   item.onpointerenter = e => { if (e.pointerType === "mouse") expand(false); };
@@ -43,15 +48,21 @@ export function attachReportMenu(menu, available, open) {
     if (e.key === "ArrowRight") { e.preventDefault(); e.stopPropagation(); expand(true); }
   };
   panel.onkeydown = e => {
+    const items = shown(), i = items.indexOf(document.activeElement);
+    const next = {ArrowDown: (i + 1) % items.length, ArrowUp: (i + items.length - 1) % items.length, Home: 0, End: items.length - 1}[e.key];
     if (e.key === "Escape" || e.key === "ArrowLeft") {
       e.preventDefault(); e.stopPropagation(); collapse(); item.focus();
-    } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) {
-      e.preventDefault(); e.stopPropagation(); command.focus();
+    } else if (next != null && items.length) {
+      e.preventDefault(); e.stopPropagation(); items[next].focus();
     }
   };
   for (const type of ["pointerover", "focusin"])
     menu.addEventListener(type, e => { if (e.target !== item && !panel.contains(e.target)) collapse(); });
-  return () => { collapse(); item.hidden = !available(); };
+  return () => {
+    collapse();
+    commands.forEach(({available}, index) => { buttons[index].hidden = !available(); });
+    item.hidden = !shown().length;
+  };
 }
 
 export function showPrintDateAndTime(setting, save, restoreFocus) {

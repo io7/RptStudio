@@ -1,6 +1,7 @@
 import {showFormatEditor} from "./format-editor.js";
 import {attachReportMenu, showPrintDateAndTime} from "./print-date-and-time.js";
 import {showSubreportLinks} from "./subreport-links.js";
+import {showParameterFields} from "./parameter-fields.js";
 import {createFormulaComponents} from "./formula-components.js";
 import {drawingRefusal} from "./drawing-rules.js";
 const editorHost = globalThis.rptStudioHost;
@@ -25,6 +26,8 @@ const design = () => Object.fromEntries(Object.entries(editMaps).map(([key, map]
 const boundsOf = obj => boxes.get(obj.id) ?? obj.bounds;
 const canvasItems = new Map();
 const outlineItems = new Map();
+// Outline entries of the parameter fields by name; "" is the Parameter Fields heading.
+const parameterItems = new Map();
 const sectionsByObject = new Map();
 const formatTargets = new Map();
 const objectList = [];
@@ -413,38 +416,85 @@ function textElementMenu(event, obj, run, opener) {
 }
 
 function reportMenu(menu, selectedOpener, close) {
-  return attachReportMenu(menu, () => !preview && !!docs.get("")?.printDateAndTime, () => {
-    const opener = selectedOpener();
-    close();
-    const root = docs.get("");
-    if (busy || preview || !root?.printDateAndTime) return;
-    const scope = byId("scope").value, id = selected?.id;
-    const target = formatTargets.get(selected);
-    const fromOutline = opener === outlineItems.get(selected);
-    showPrintDateAndTime(root.printDateAndTime, async setting => {
-      const current = () => {
-        if (docs.get("")?.revision !== root.revision) throw new Error("The report changed. Reopen Set Print Date and Time.");
-      };
-      current();
-      if (editorHost) await editorHost.setPrintDateAndTime(setting, {scope,id,...target});
-      else await operation(async () => {
-        const response = await post("/api/save", file, design(), {}, {setPrintDateAndTime:setting});
-        const edited = new File([await response.blob()], file.name, {type:file.type});
-        const model = await read(edited);
-        current();
-        let selectedId = id;
-        if (target?.index != null) {
-          let page = model;
-          for (const step of scope.split("/").filter(Boolean)) page = page?.subreports.find(child => child.id.split("/").at(-1) === step)?.layout;
-          selectedId = page?.sections.flatMap(s => s.objects).find(obj => obj.formatIndex === target.index)?.id ?? id;
-        }
-        setDocument(edited, model, selectedId, scope);
-      }, error => { throw error; });
-    }, () => {
-      const node = opener?.isConnected ? opener : fromOutline ? outlineItems.get(selected) : canvasItems.get(selected);
-      (node?.offsetWidth ? node : byId("object-picker"))?.focus({preventScroll:true});
-    });
+  const commands = [
+    {label:"Set Print Date and Time…", available:() => !preview && !!docs.get("")?.printDateAndTime,
+      open:() => openPrintDateAndTime(selectedOpener(), close)},
+    {label:"Parameter Fields…", available:() => !preview && !!layout?.parameterDefinitions,
+      open:() => { const opener = selectedOpener(); close(); openParameterFields(opener); }}
+  ];
+  return attachReportMenu(menu, commands);
+}
+
+function openPrintDateAndTime(opener, close) {
+  close();
+  const root = docs.get("");
+  if (busy || preview || !root?.printDateAndTime) return;
+  const scope = byId("scope").value, id = selected?.id;
+  const target = formatTargets.get(selected);
+  const fromOutline = opener === outlineItems.get(selected);
+  showPrintDateAndTime(root.printDateAndTime, async setting => {
+    const current = () => {
+      if (docs.get("")?.revision !== root.revision) throw new Error("The report changed. Reopen Set Print Date and Time.");
+    };
+    current();
+    if (editorHost) await editorHost.setPrintDateAndTime(setting, {scope,id,...target});
+    else await saveStructuralEdit({setPrintDateAndTime:setting}, scope, id, target, current);
+  }, () => {
+    const node = opener?.isConnected ? opener : fromOutline ? outlineItems.get(selected) : canvasItems.get(selected);
+    (node?.offsetWidth ? node : byId("object-picker"))?.focus({preventScroll:true});
   });
+}
+
+// The web editor applies one structural edit with the pending edits, opens the result and keeps
+// the selection: by its format index, which the edit keeps, or else by its ID.
+async function saveStructuralEdit(mutation, scope, id, target, current) {
+  if (busy) throw new Error("Wait for the current change to finish.");
+  await operation(async () => {
+    const response = await post("/api/save", file, design(), {}, mutation);
+    const edited = new File([await response.blob()], file.name, {type:file.type});
+    const model = await read(edited);
+    current();
+    let selectedId = id;
+    if (target?.index != null) {
+      let page = model;
+      for (const step of scope.split("/").filter(Boolean)) page = page?.subreports.find(child => child.id.split("/").at(-1) === step)?.layout;
+      selectedId = page?.sections.flatMap(s => s.objects).find(obj => obj.formatIndex === target.index)?.id ?? id;
+    }
+    setDocument(edited, model, selectedId, scope);
+  }, error => { throw error; });
+}
+
+// Field Explorer > Parameter Fields of the report or subreport on show.
+function openParameterFields(opener, selectName, createNew = false) {
+  if (busy || preview || !layout?.parameterDefinitions) return;
+  const scope = byId("scope").value;
+  const name = scope ? byId("scope").selectedOptions[0]?.textContent : "";
+  const page = () => docs.get(scope);
+  showParameterFields({
+    title: name ? "Parameter Fields · " + name : "Parameter Fields",
+    read: () => ({definitions:page()?.parameterDefinitions ?? [], canCreate:!!page()?.canCreateParameter,
+      reason:page()?.parameterReadOnlyReason}),
+    save: change => setParameter({scope, ...change}),
+    restoreFocus: chosen => {
+      const node = opener?.isConnected ? opener : parameterItems.get(chosen) ?? parameterItems.get("");
+      (node?.offsetWidth ? node : byId("object-picker"))?.focus({preventScroll:true});
+    }
+  }, selectName, createNew);
+}
+
+async function setParameter(change) {
+  const revision = docs.get("")?.revision;
+  const current = () => {
+    if (docs.get("")?.revision !== revision || !docs.has(change.scope)) throw new Error("The report changed. Reopen Parameter Fields.");
+  };
+  current();
+  // Deleting a parameter deletes its placed fields. The controls after them get other format
+  // indexes, so the selection goes instead of moving to another control.
+  const placed = docs.get(change.scope)?.parameterDefinitions?.find(p => p.definition.name === change.name)?.placedCount;
+  const keep = change.action !== "Delete" || !placed;
+  const id = keep ? selected?.id : undefined, target = keep ? formatTargets.get(selected) : undefined;
+  if (editorHost) await editorHost.setParameter(change, {scope:change.scope, id, ...target});
+  else await saveStructuralEdit({setParameter:change}, change.scope, id, target, current);
 }
 
 function navigateMenu(event) {
@@ -768,7 +818,7 @@ function renderReport() {
   endTextEdit("drop", false);
   const tree = byId("tree"), sheet = byId("sheet"), picker = byId("object-picker");
   tree.replaceChildren(); sheet.replaceChildren(); picker.replaceChildren();
-  canvasItems.clear(); outlineItems.clear(); sectionsByObject.clear(); formatTargets.clear();
+  canvasItems.clear(); outlineItems.clear(); sectionsByObject.clear(); formatTargets.clear(); parameterItems.clear();
   objectList.length = 0;
   authoring?.reset(layout, byId("scope").value, preview);
   if (layout.legacyArchive) {
@@ -965,6 +1015,7 @@ function renderReport() {
     tree.append(entry);
     linkGroup(reportGroup, entry, picker);
   }
+  if (layout.parameterDefinitions) tree.append(parameterOutline(layout.parameterDefinitions));
   // Draw a clipped portion in each section so the rule never paints over a section title.
   for (const {item, obj, box, first, rowFill} of spanning) {
     const last = obj.stroke.endSection, top = starts[first] + box.top / 15;
@@ -995,6 +1046,37 @@ function renderReport() {
     item.classList.add("drawn-shape");
   }
   sizeSheet();
+}
+
+// The Field Explorer's Parameter Fields node: each entry opens Parameter Fields with it selected.
+// Like the other authoring commands, it works in Design.
+function parameterOutline(definitions) {
+  const group = element("details", undefined, "parameter-outline");
+  const heading = element("summary", "Parameter Fields");
+  heading.append(element("span", String(definitions.length)));
+  group.append(heading);
+  // Open also when empty, so New parameter… shows.
+  group.open = true;
+  parameterItems.set("", heading);
+  for (const entry of definitions) {
+    const name = entry.definition.name;
+    const item = element("button", name);
+    item.type = "button";
+    item.title = "Parameter field · " + name;
+    item.setAttribute("aria-haspopup", "dialog");
+    item.disabled = preview;
+    item.onclick = () => openParameterFields(item, name);
+    parameterItems.set(name, item);
+    group.append(item);
+  }
+  const create = element("button", "New parameter…", "parameter-new");
+  create.type = "button";
+  create.setAttribute("aria-haspopup", "dialog");
+  create.disabled = preview || !layout.canCreateParameter;
+  create.title = layout.canCreateParameter ? "Create a parameter field" : layout.parameterReadOnlyReason ?? "";
+  create.onclick = () => openParameterFields(create, undefined, true);
+  group.append(create);
+  return group;
 }
 
 function paintShape(item, obj, b, rowFill) {

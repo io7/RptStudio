@@ -15,12 +15,14 @@ const componentImport = 'import {createFormulaComponents} from "./formula-compon
 const components = fs.readFileSync(path.join(root, 'src/RptStudio.Web/wwwroot/formula-components.js'), 'utf8');
 const printDateAndTime = fs.readFileSync(path.join(root, 'src/RptStudio.Web/wwwroot/print-date-and-time.js'), 'utf8');
 const subreportLinks = fs.readFileSync(path.join(root, 'src/RptStudio.Web/wwwroot/subreport-links.js'), 'utf8');
+const parameterFields = fs.readFileSync(path.join(root, 'src/RptStudio.Web/wwwroot/parameter-fields.js'), 'utf8');
 const formatEditor = fs.readFileSync(path.join(root, 'src/RptStudio.Web/wwwroot/format-editor.js'), 'utf8');
 const drawingRules = fs.readFileSync(path.join(root, 'src/RptStudio.Web/wwwroot/drawing-rules.js'), 'utf8');
 fs.writeFileSync(bundle, fs.readFileSync(bundle, 'utf8').replace(componentImport, () => components)
   .replace('import {attachReportMenu, showPrintDateAndTime} from "./print-date-and-time.js";', () => printDateAndTime)
   .replace('import {showSubreportLinks} from "./subreport-links.js";', () => subreportLinks)
   .replace('import {drawingRefusal} from "./drawing-rules.js";', () => drawingRules)
+  .replace('import {showParameterFields} from "./parameter-fields.js";', () => parameterFields)
   .replace('import {showFormatEditor} from "./format-editor.js";', () => formatEditor.replace(componentImport, '')));
 fs.writeFileSync(path.join(media, 'host.js'), ['canvas.js', 'print-ranges.js', 'print-view.js', 'webview.js'].map(name => fs.readFileSync(path.join(dir, name), 'utf8')).join('\n'));
 fs.appendFileSync(path.join(media, 'studio.css'), '\n' + fs.readFileSync(path.join(dir, 'canvas.css'), 'utf8'));

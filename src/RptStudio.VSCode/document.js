@@ -220,6 +220,11 @@ class Report {
   setPrintDateAndTime(setting, selection, epoch, token) {
     return this.structuralEdit({setPrintDateAndTime:setting}, epoch, token, selection.scope, selection);
   }
+  // A Parameter Fields command (Create, Edit, Rename or Delete) in change.scope. The selection is
+  // the object selected in that scope, which stays selected when the command keeps it.
+  setParameter(change, selection, epoch, token) {
+    return this.structuralEdit({setParameter:change}, epoch, token, change.scope, {...selection, scope:change.scope});
+  }
   setObjectFormat(format, epoch, token) {
     return this.structuralEdit({setObjectFormat:format}, epoch, token);
   }

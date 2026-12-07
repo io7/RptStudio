@@ -127,6 +127,42 @@ test('report print date has one undo step and survives native save and reopen', 
   await doc.save(uri, true);
   assert.deepEqual((await Report.open(uri)).layout.printDateAndTime, fixed);
 });
+test('parameter fields are created, edited, renamed and deleted with undo, and survive save and reopen', async t => {
+  const {doc, uri} = await fixture(t);
+  const definitions = layout => layout.parameterDefinitions.map(p => p.definition);
+  const label = heading(doc.layout);
+  doc.change([{group:'labels',id:label.id,value:'Pending caption'}],doc.epoch);
+  const region = {name:'Region', type:'String', promptText:'Choose a region', descriptionOnly:false, optional:false,
+    allowCustomValues:false, allowMultipleValues:true, valueKind:'Discrete', values:[{value:'N',description:'North'},{value:'S',description:null}],
+    defaultValue:'N', minLength:null, maxLength:null, editMask:'', minValue:null, maxValue:null, showOnPanel:'Editable'};
+  const selection = {id:label.id};
+  const created = await doc.setParameter({scope:'', action:'Create', definition:region}, selection, doc.epoch);
+  assert.deepEqual(definitions(doc.layout), [region]);
+  assert.equal(heading(doc.layout).text, 'Pending caption');
+  await created.undo();
+  assert.deepEqual(definitions(doc.layout), []);
+  await created.redo();
+  const edited = {...region, promptText:'Pick regions', valueKind:'DiscreteAndRange'};
+  const edit = await doc.setParameter({scope:'', action:'Edit', name:'Region', definition:edited}, selection, doc.epoch);
+  assert.deepEqual(definitions(doc.layout), [edited]);
+  await edit.undo();
+  assert.deepEqual(definitions(doc.layout), [region]);
+  await edit.redo();
+  await doc.setParameter({scope:'', action:'Rename', name:'Region', newName:'Sales region'}, selection, doc.epoch);
+  assert.deepEqual(definitions(doc.layout), [{...edited, name:'Sales region'}]);
+  await assert.rejects(doc.setParameter({scope:'', action:'Create', definition:{...region, name:'sales REGION'}}, selection, doc.epoch), /already exists/);
+  await assert.rejects(doc.setParameter({scope:'', action:'Create', definition:{...region, name:'Limit', type:'Number',
+    values:[{value:'abc', description:null}], defaultValue:null}}, selection, doc.epoch), /as a number/);
+  assert.deepEqual(definitions(doc.layout), [{...edited, name:'Sales region'}]);
+  await doc.save(uri, true);
+  const reopened = await Report.open(uri);
+  assert.deepEqual(definitions(reopened.layout), [{...edited, name:'Sales region'}]);
+  assert.equal(heading(reopened.layout).text, 'Pending caption');
+  const removed = await doc.setParameter({scope:'', action:'Delete', name:'Sales region'}, selection, doc.epoch);
+  assert.deepEqual(definitions(doc.layout), []);
+  await removed.undo();
+  assert.deepEqual(definitions(doc.layout).map(d => d.name), ['Sales region']);
+});
 test('native Save, undo after saving, redo, Save As and external changes', async t => {
   const {doc,uri} = await fixture(t);
   const item = heading(doc.layout);
