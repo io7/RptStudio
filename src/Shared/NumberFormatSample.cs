@@ -16,19 +16,20 @@ internal static class NumberFormatSample
         int places = Math.Min(decimals, 11 - rounding);
         decimal unit = places < 0 ? (decimal)Math.Pow(10, -places) : 1m;
         decimal value = decimal.Round(sample / unit, Math.Max(0, places), MidpointRounding.AwayFromZero) * unit;
+        bool hasSymbol = currencySymbolType is "1" or "2" && !string.IsNullOrEmpty(currencySymbol);
+        bool leading = currencyPosition is not ("2" or "3");
+        bool signOutside = currencyPosition is "1" or "3";
+        string WithSymbol(string body) => leading ? currencySymbol + body : body + currencySymbol;
         if (value == 0)
         {
             if (suppressZero) return "";
-            if (zeroValueString != null && zeroValueString != "<Default Format>") return zeroValueString;
+            if (zeroValueString != null && zeroValueString != "<Default Format>")
+                return hasSymbol ? WithSymbol(zeroValueString) : zeroValueString;
         }
 
         string[] parts = value.ToString((thousands ? "N" : "F") + decimals, CultureInfo.InvariantCulture).Split('.');
         string integer = value == 0 && !leadingZero && decimals > 0 ? "" : parts[0].Replace(",", thousandsSymbol);
         string text = decimals == 0 ? integer : integer + decimalSymbol + parts[1];
-        bool hasSymbol = currencySymbolType is "1" or "2" && !string.IsNullOrEmpty(currencySymbol);
-        bool leading = currencyPosition is not ("2" or "3");
-        bool signOutside = currencyPosition is "1" or "3";
-        string WithSymbol(string body) => leading ? currencySymbol + body : body + currencySymbol;
         if (value == 0 || reverseSign) return hasSymbol ? WithSymbol(text) : text;
         string inner = hasSymbol && signOutside ? WithSymbol(text) : text;
         string signed = negative switch

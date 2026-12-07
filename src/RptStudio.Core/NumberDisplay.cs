@@ -74,6 +74,9 @@ internal sealed record NumberDisplay(int Decimals, int? SystemDecimals, int Roun
     internal IReadOnlyList<(string Property, string Label, ReportFormula Formula)> ExtendedFormulas { get; init; } = [];
     internal CurrencyDisplay? Currency { get; init; }
     internal bool HasStaticReverseSign => !SystemDefaults && Template is { ReverseSign: true };
+    internal bool HasStaticZeroAdjustment => Template is { ZeroText: not null } &&
+        (SystemDefaults || !Template.SuppressZero && Template.Symbol != 0 && Template.Currency.Length > 0);
+    internal bool NeedsStaticOverride => HasStaticReverseSign || HasStaticZeroAdjustment;
     internal bool HasDynamicFormulas => Currency is { HasFormulas: true } || HasExtendedFormulas;
     internal int DefaultDecimals => SystemDecimals ?? Decimals;
 
@@ -229,7 +232,7 @@ internal sealed record NumberDisplay(int Decimals, int? SystemDecimals, int Roun
     internal string Format(decimal value, NumberFormatOverrides overrides, string? fallbackPattern, string? language, CurrencyDisplay? currencyOverride = null)
     {
         var activeCurrency = currencyOverride ?? Currency;
-        if (!HasExtendedFormulas && !HasStaticReverseSign && !overrides.HasDynamicStyleOverride)
+        if (!HasExtendedFormulas && !NeedsStaticOverride && !overrides.HasDynamicStyleOverride)
         {
             string? resolved = activeCurrency is { HasFormulas: true }
                 ? activeCurrency.ResolvePattern(overrides.CurrencySymbolType, overrides.CurrencySymbol, overrides.CurrencyPosition)

@@ -54,9 +54,14 @@ export function showFormatEditor(model, check, apply, restoreFocus, readOnly = f
       isZero = integer === "0";
       fraction = "0".repeat(clampedDecimals);
     }
+    const hasSymbol = (currencySymbolType === "1" || currencySymbolType === "2") && Boolean(currencySymbol);
+    const leading = currencyPosition !== "2" && currencyPosition !== "3";
+    const signOutside = currencyPosition === "1" || currencyPosition === "3";
+    const withSymbol = s => leading ? currencySymbol + s : s + currencySymbol;
     if (isZero) {
       if (zero) return "";
-      if (zeroValueString != null && zeroValueString !== "<Default Format>") return zeroValueString;
+      if (zeroValueString != null && zeroValueString !== "<Default Format>")
+        return hasSymbol ? withSymbol(zeroValueString) : zeroValueString;
     }
     if (isZero && !leadingZero && clampedDecimals > 0) integer = "";
     else if (thousands && thousandsSymbol && integer.length > 3) {
@@ -67,10 +72,6 @@ export function showFormatEditor(model, check, apply, restoreFocus, readOnly = f
       integer = grouped;
     }
     const body = clampedDecimals > 0 ? integer + decimalSymbol + fraction : integer;
-    const hasSymbol = (currencySymbolType === "1" || currencySymbolType === "2") && Boolean(currencySymbol);
-    const leading = currencyPosition !== "2" && currencyPosition !== "3";
-    const signOutside = currencyPosition === "1" || currencyPosition === "3";
-    const withSymbol = s => leading ? currencySymbol + s : s + currencySymbol;
     if (isZero || reverseSign) return hasSymbol ? withSymbol(body) : body;
     const inner = hasSymbol && signOutside ? withSymbol(body) : body;
     const signed = negative === "0" ? inner

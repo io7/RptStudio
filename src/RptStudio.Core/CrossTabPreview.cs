@@ -212,7 +212,7 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
                     var decRule = placement?.AppliedFormatRules.FirstOrDefault(r => r.Property == "DecimalPlaces");
                     var rndRule = placement?.AppliedFormatRules.FirstOrDefault(r => r.Property == "Rounding");
                     var currency = number.ResolveCurrency(style);
-                    if (decRule != null || rndRule != null || currency is { HasFormulas: true } || number.HasExtendedFormulas || number.HasStaticReverseSign)
+                    if (decRule != null || rndRule != null || currency is { HasFormulas: true } || number.HasExtendedFormulas || number.NeedsStaticOverride)
                         numberRules.TryAdd((cell.RowLevel, cell.ColumnLevel), new(
                             decRule == null ? null : new FormulaEngine.Rule("DecimalPlaces", decRule.Expression, "RptStudioMatrixValue"),
                             rndRule == null ? null : new FormulaEngine.Rule("Rounding", rndRule.Expression, "RptStudioMatrixValue"),
@@ -379,7 +379,7 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
                     }
                     // Crystal leaves this intersection empty when its conditional precision, rounding, or enum is invalid.
                     evaluatedNumbers[(level, rawValues[i])] = invalid ? "" :
-                        overrides.HasAnyValue || rule.Currency is { HasFormulas: true } || rule.Number.HasExtendedFormulas || rule.Number.HasStaticReverseSign
+                        overrides.HasAnyValue || rule.Currency is { HasFormulas: true } || rule.Number.HasExtendedFormulas || rule.Number.NeedsStaticOverride
                             ? rule.Number.Format(rawValues[i], overrides, rule.Pattern, rule.Language, rule.Currency) : null;
                 }
             }

@@ -69,6 +69,13 @@ public sealed partial class RptParser
         bool effectiveSuppressZero = suppressZero ?? (!machineFormats || hasSuppressZeroFormula ? template.SuppressZero : false);
         int effectiveSymbol = symbolType ?? template.Symbol;
         string effectiveCurrency = currencySymbol ?? template.Currency;
+        bool showSymbol = effectiveSymbol != 0 && effectiveCurrency.Length > 0;
+        bool leadingSymbol = effectivePosition is 0 or 1;
+        string? effectiveZeroText = effectiveSuppressZero || machineFormats || template.ZeroText is null
+            ? null
+            : showSymbol
+                ? (leadingSymbol ? effectiveCurrency + template.ZeroText : template.ZeroText + effectiveCurrency)
+                : template.ZeroText;
         // Pass "," when grouping is active so BuildNumericFormat emits "#,##0" / "#,###";
         // NumberFormatInfo.NumberGroupSeparator supplies the actual separator text at Format time.
         var record = new NumericFormatRecord(
@@ -82,7 +89,7 @@ public sealed partial class RptParser
             Thousands: effectiveGrouping ? "," : "",
             DecimalSep: ".",
             Currency: effectiveCurrency,
-            ZeroText: effectiveSuppressZero || machineFormats ? null : template.ZeroText);
+            ZeroText: effectiveZeroText);
         return BuildNumericFormat(record, machineFormats: false, reserveRoom: reserveRoom);
     }
 
@@ -105,7 +112,13 @@ public sealed partial class RptParser
             formats[type] = new string[4];
             for (int pos = 0; pos < 4; pos++)
             {
-                string? built = BuildNumericFormat(positionedRecord with { Symbol = type, SymbolPosition = pos }, effectiveMachine, reserveRoom);
+                bool showSym = type != 0 && symbolRecord.Currency.Length > 0;
+                string? zeroText = machineFormats || positionedRecord.SuppressZero || positionedRecord.ZeroText is null
+                    ? null
+                    : showSym
+                        ? (pos is 0 or 1 ? symbolRecord.Currency + positionedRecord.ZeroText : positionedRecord.ZeroText + symbolRecord.Currency)
+                        : positionedRecord.ZeroText;
+                string? built = BuildNumericFormat(positionedRecord with { Symbol = type, SymbolPosition = pos, ZeroText = zeroText }, effectiveMachine, reserveRoom);
                 if (built is null) return null;
                 formats[type][pos] = built;
             }

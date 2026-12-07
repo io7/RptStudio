@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Majorsilence.Crystal.Parser.Chunks;
 using RptStudio.Core;
 using RptStudio.Printing;
@@ -172,14 +173,56 @@ public sealed class ConditionalNumericBooleanTests
         string suppressedPrinted = await Print(suppressedBytes, input.RootElement);
         Assert.DoesNotContain("NIL", suppressedPrinted);
 
-        // Under SystemDefaults = true, custom ZeroValueString is ignored and 0.00 prints (even when DisplayReverseSign hook runs).
-        var sysDefBytes = nilDoc.SetObjectFormat(new(target, [
-            new("SystemDefaults", "true"),
-            new("DisplayReverseSign", Formula: "True", Syntax: "Crystal")
+        // Under SystemDefaults = true with NO formulas, stored custom ZeroValueString must be ignored and 0.00 prints (matching SAP SP40).
+        var staticSysDefBytes = nilDoc.SetObjectFormat(new(target, [
+            new("SystemDefaults", "true")
         ]));
-        string sysDefPrinted = await Print(sysDefBytes, input.RootElement);
-        Assert.DoesNotContain("NIL", sysDefPrinted);
-        Assert.Contains("0.00", sysDefPrinted);
+        var staticSysDefDoc = ReportDocument.Open(staticSysDefBytes);
+        var (band, index) = staticSysDefDoc.Layout.Sections.SelectMany((s, b) => s.Objects.Select((o, i) => (o, b, i)))
+            .Where(x => x.o.Name == "DetCreditLimit").Select(x => (x.b, x.i)).Single();
+        Assert.Equal("0.00", staticSysDefDoc.PreviewRow("", input.RootElement[2].GetRawText()).Sections[band].Objects[index].Text);
+        string staticSysDefPrinted = await Print(staticSysDefBytes, input.RootElement);
+        Assert.DoesNotContain("NIL", staticSysDefPrinted);
+        Assert.Contains("Cedar D3 C 0.00", staticSysDefPrinted);
+
+        // Under SystemDefaults = true with floating currency symbol and NO formulas, $0.00 prints (not $NIL).
+        var staticSysDefCurrencyBytes = nilDoc.SetObjectFormat(new(target, [
+            new("SystemDefaults", "true"),
+            new("CurrencySymbolType", "2"),
+            new("CurrencySymbol", "$")
+        ]));
+        string staticSysDefCurrencyPrinted = await Print(staticSysDefCurrencyBytes, input.RootElement);
+        Assert.DoesNotContain("NIL", staticSysDefCurrencyPrinted);
+        Assert.Contains("$0.00", staticSysDefCurrencyPrinted);
+
+        // With SystemDefaults = false and currency symbol enabled, ZeroValueString keeps the currency symbol in leading or trailing position ($NIL, NIL$, $-, $).
+        var leadSymBytes = nilDoc.SetObjectFormat(new(target, [
+            new("CurrencySymbolType", "2"),
+            new("CurrencyPosition", "0"),
+            new("CurrencySymbol", "$")
+        ]));
+        var leadSymDoc = ReportDocument.Open(leadSymBytes);
+        Assert.Equal("$NIL", leadSymDoc.PreviewRow("", input.RootElement[2].GetRawText()).Sections[band].Objects[index].Text?.TrimEnd('\u00A0'));
+        Assert.Contains("$NIL", await Print(leadSymBytes, input.RootElement));
+
+        var trailSymBytes = leadSymDoc.SetObjectFormat(new(target, [new("CurrencyPosition", "2")]));
+        var trailSymDoc = ReportDocument.Open(trailSymBytes);
+        Assert.Equal("NIL$", trailSymDoc.PreviewRow("", input.RootElement[2].GetRawText()).Sections[band].Objects[index].Text?.TrimEnd('\u00A0'));
+        Assert.Contains("NIL$", await Print(trailSymBytes, input.RootElement));
+
+        var emptyZeroSymBytes = leadSymDoc.SetObjectFormat(new(target, [new("ZeroValueString", "")]));
+        var emptyZeroSymDoc = ReportDocument.Open(emptyZeroSymBytes);
+        Assert.Equal("$", emptyZeroSymDoc.PreviewRow("", input.RootElement[2].GetRawText()).Sections[band].Objects[index].Text?.TrimEnd('\u00A0'));
+        Assert.Contains("Cedar D3 C $", await Print(emptyZeroSymBytes, input.RootElement));
+
+        // Same with conditional DisplayReverseSign + floating $ + NIL (AuthRevZeroCrystal parity -> $NIL).
+        var condRevSymBytes = leadSymDoc.SetObjectFormat(new(target, [
+            new("Negative", "3"),
+            new("DisplayReverseSign", Formula: "If {customer.account_code} = \"D1\" Then True Else False", Syntax: "Crystal")
+        ]));
+        var condRevSymDoc = ReportDocument.Open(condRevSymBytes);
+        Assert.Equal("$NIL", condRevSymDoc.PreviewRow("", input.RootElement[2].GetRawText()).Sections[band].Objects[index].Text?.TrimEnd('\u00A0'));
+        Assert.Contains("$NIL", await Print(condRevSymBytes, input.RootElement));
     }
 
     [Fact]
@@ -252,8 +295,13 @@ public sealed class ConditionalNumericBooleanTests
 
             string printed = await Print(bytes, input.RootElement);
             var lines = printed.Split('\n', StringSplitOptions.RemoveEmptyEntries);
-            Assert.Contains(lines, l => l.Contains("Aster") && l.Contains(t));
-            Assert.Contains(lines, l => l.Contains("Birch") && l.Contains(f));
+            Assert.Contains(lines, l => l.Contains("Aster") && Regex.IsMatch(l, $@"(?<![A-Za-z0-9]){Regex.Escape(t)}(?![A-Za-z0-9])"));
+            Assert.Contains(lines, l => l.Contains("Birch") && Regex.IsMatch(l, $@"(?<![A-Za-z0-9]){Regex.Escape(f)}(?![A-Za-z0-9])"));
+            if (val != "0")
+            {
+                Assert.DoesNotContain("True", printed);
+                Assert.DoesNotContain("False", printed);
+            }
         }
     }
 
@@ -291,10 +339,10 @@ public sealed class ConditionalNumericBooleanTests
 
         string printed = await Print(bytes, input.RootElement);
         var lines = printed.Split('\n', StringSplitOptions.RemoveEmptyEntries);
-        Assert.Contains(lines, l => l.Contains("Aster") && l.Contains("True"));
-        Assert.Contains(lines, l => l.Contains("Birch") && l.Contains("F"));
-        Assert.Contains(lines, l => l.Contains("Cedar") && l.Contains("Y"));
-        Assert.Contains(lines, l => l.Contains("Delta") && l.Contains("1"));
+        Assert.Contains(lines, l => l.Contains("Aster") && Regex.IsMatch(l, @"(?<![A-Za-z0-9])True(?![A-Za-z0-9])"));
+        Assert.Contains(lines, l => l.Contains("Birch") && Regex.IsMatch(l, @"(?<![A-Za-z0-9])F(?![A-Za-z0-9])") && !l.Contains("False"));
+        Assert.Contains(lines, l => l.Contains("Cedar") && Regex.IsMatch(l, @"(?<![A-Za-z0-9])Y(?![A-Za-z0-9])") && !l.Contains("Yes"));
+        Assert.Contains(lines, l => l.Contains("Delta") && Regex.IsMatch(l, @"(?<![A-Za-z0-9])1(?![A-Za-z0-9])"));
 
         // Basic syntax + SystemDefaults = true + DefaultAttribute falls back to stored tag 239 Yes / No (2).
         const string basic = """
@@ -354,9 +402,12 @@ public sealed class ConditionalNumericBooleanTests
         Assert.Equal("$55,555.56", NumberFormatSample.Format(false, "3", true, true, 2, 9, ",", ".", "2", "$", "0", reverseSign: true));
         Assert.Equal("55,555.56$", NumberFormatSample.Format(false, "3", true, true, 2, 9, ",", ".", "2", "$", "2", reverseSign: true));
 
-        // Rounding = 17 (1,000,000) rounds -55,555.56 to 0 -> honors ZeroValueString unless SuppressZero is true.
+        // Rounding = 17 (1,000,000) rounds -55,555.56 to 0 -> honors ZeroValueString + currency symbol unless SuppressZero is true.
         Assert.Equal("NIL", NumberFormatSample.Format(false, "1", true, true, 2, 17, ",", ".", "0", "", "0", false, "NIL"));
-        Assert.Equal("", NumberFormatSample.Format(true, "1", true, true, 2, 17, ",", ".", "0", "", "0", false, "NIL"));
+        Assert.Equal("$NIL", NumberFormatSample.Format(false, "1", true, true, 2, 17, ",", ".", "2", "$", "0", false, "NIL"));
+        Assert.Equal("NIL$", NumberFormatSample.Format(false, "1", true, true, 2, 17, ",", ".", "2", "$", "2", false, "NIL"));
+        Assert.Equal("$", NumberFormatSample.Format(false, "1", true, true, 2, 17, ",", ".", "2", "$", "0", false, ""));
+        Assert.Equal("", NumberFormatSample.Format(true, "1", true, true, 2, 17, ",", ".", "2", "$", "0", false, "NIL"));
         Assert.Equal("0.00", NumberFormatSample.Format(false, "1", true, true, 2, 17, ",", ".", "0", "", "0", false, "<Default Format>"));
     }
 
@@ -374,7 +425,10 @@ public sealed class ConditionalNumericBooleanTests
             new("DisplayReverseSign", Formula: "True", Syntax: "Crystal")
         ]));
         using var data = JsonDocument.Parse(SharedInvoicesData);
+        string baseline = await Print(SharedInvoices, data.RootElement);
+        Assert.DoesNotContain("-11", baseline);
         string printed = await Print(bytes, data.RootElement);
-        Assert.Contains("-", printed);
+        Assert.Contains("-11", printed);
+        Assert.Contains("-12", printed);
     }
 }

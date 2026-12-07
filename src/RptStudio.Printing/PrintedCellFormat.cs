@@ -150,7 +150,7 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
         if (numberField != null && numberAmount is decimal number)
         {
             var display = numberField.NumberDisplay!;
-            if (numberOverrides.HasAnyValue || hasDynamicNumberRule || display.HasStaticReverseSign ||
+            if (numberOverrides.HasAnyValue || hasDynamicNumberRule || display.NeedsStaticOverride ||
                 display.DefaultRoundPlaces < display.DefaultDecimals)
                 numberText = display.Format(number, numberOverrides, numberField.NumberPattern, numberField.NumberLanguage);
         }

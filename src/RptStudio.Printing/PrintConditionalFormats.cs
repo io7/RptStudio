@@ -378,7 +378,7 @@ internal static class PrintConditionalFormats
 
     private static bool HasObjectFormatting(LayoutObject obj) => PrintTextElements.NeedsFormatting(obj) || obj.AppliedFormatRules.Any() ||
         obj.StoredSuppression != null || obj.LinkFormat?.External == true || obj.SuppressIfDuplicated ||
-        obj.NumberDisplay is { HasDynamicFormulas: true } or { HasStaticReverseSign: true } ||
+        obj.NumberDisplay is { HasDynamicFormulas: true } or { NeedsStaticOverride: true } ||
         obj.BooleanDisplay is { NeedsFormatting: true };
 
     private static IEnumerable<string> EmbeddedFormulas(LayoutObject obj) =>
@@ -528,7 +528,7 @@ internal static class PrintConditionalFormats
                     placedRules.Add((modelObj, rule, key));
                     ruleSites.Add(key, (section, modelObj.Name, rule));
                 }
-                if (layoutObj.NumberDisplay is { } numDisplay && (numDisplay.HasDynamicFormulas || numDisplay.HasStaticReverseSign))
+                if (layoutObj.NumberDisplay is { } numDisplay && (numDisplay.HasDynamicFormulas || numDisplay.NeedsStaticOverride))
                 {
                     void AddNumberRule(string property, string label, ReportFormula? formula)
                     {
@@ -548,7 +548,7 @@ internal static class PrintConditionalFormats
                     }
                     foreach (var ext in numDisplay.ExtendedFormulas)
                         AddNumberRule(ext.Property, ext.Label, ext.Formula);
-                    if (numDisplay.HasStaticReverseSign)
+                    if (numDisplay.NeedsStaticOverride)
                         AddNumberRule("DisplayReverseSign", "Reverse sign for display", new ReportFormula("DefaultAttribute"));
                 }
                 if (layoutObj.BooleanDisplay is { NeedsFormatting: true } boolDisplay && presentProps.Add("BooleanOutput"))

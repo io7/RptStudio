@@ -400,7 +400,7 @@ internal static class FormulaEngine
                     }
                 }
                 if (!invalidNumber && o.NumberDisplay is { } nd &&
-                    (numberOverrides.HasAnyValue || nd.HasStaticReverseSign ||
+                    (numberOverrides.HasAnyValue || nd.NeedsStaticOverride ||
                      hasNumberRule && (nd.HasDynamicFormulas || nd.DefaultRoundPlaces < nd.DefaultDecimals)) &&
                     fieldAnswer?.Value is { ValueKind: JsonValueKind.Number } raw && raw.TryGetDecimal(out var amount))
                     numberText = nd.Format(amount, numberOverrides, o.NumberPattern, o.NumberLanguage);

@@ -318,7 +318,7 @@ internal sealed class PrintCrossTabFormats : IDisposable
             .Select(r => new FormulaEngine.Rule(r.Property, r.Expression, "RptStudioMatrixValue")).ToList() ?? [];
         var numericRules = number == null ? [] : placement?.AppliedFormatRules.Where(r => FormatProperties.IsNumericFormatProperty(r.Property)).ToList() ?? [];
         var currency = number?.ResolveCurrency(format);
-        hasDecimalRule = numericRules.Count > 0 || currency is { HasFormulas: true } || number is { HasExtendedFormulas: true } || number is { HasStaticReverseSign: true };
+        hasDecimalRule = numericRules.Count > 0 || currency is { HasFormulas: true } || number is { HasExtendedFormulas: true } || number is { NeedsStaticOverride: true };
         DecimalFormat? decimalFormat = null;
         if (hasDecimalRule)
         {
@@ -498,7 +498,7 @@ internal sealed class PrintCrossTabFormats : IDisposable
         if (condition.Decimal is { } numberFormat)
         {
             if (invalidNumber) display = "";
-            else if ((overrides.HasAnyValue || numberFormat.Currency is { HasFormulas: true } || numberFormat.Number.HasExtendedFormulas || numberFormat.Number.HasStaticReverseSign) && TryGetDecimal(summary, out decimal raw))
+            else if ((overrides.HasAnyValue || numberFormat.Currency is { HasFormulas: true } || numberFormat.Number.HasExtendedFormulas || numberFormat.Number.NeedsStaticOverride) && TryGetDecimal(summary, out decimal raw))
                 display = numberFormat.Number.Format(raw, overrides, numberFormat.Pattern, numberFormat.Language, numberFormat.Currency);
         }
         var evaluated = (font, display);
