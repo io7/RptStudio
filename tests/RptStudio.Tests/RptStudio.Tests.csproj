@@ -11,6 +11,7 @@
     <ProjectReference Include="../../src/RptStudio.Core/RptStudio.Core.csproj" />
     <Compile Include="../../src/Shared/EditorFile.cs" Link="EditorFile.cs" />
     <Compile Include="../../src/RptStudio.VisualStudio/CanvasMove.cs" Link="CanvasMove.cs" />
+    <Compile Include="../../src/RptStudio.VisualStudio/TemplateParameterContracts.cs" Link="TemplateParameterContracts.cs" />
     <None Include="../fixtures/parameters/*.rpt" LinkBase="parameters" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/HeaderDetailSections.rpt" Link="HeaderDetailSections.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/LegacyFields.rpt" Link="LegacyFields.rpt" CopyToOutputDirectory="PreserveNewest" />

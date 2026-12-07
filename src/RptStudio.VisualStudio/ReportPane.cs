@@ -38,7 +38,7 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
     {
         this.site = site;
         Content = surface = new TemplateView(QueryEdit, NotifyDirty, PreviewGridAsync, PreviewRowAsync, CheckSuppressAsync, CheckFormatAsync,
-            InsertControl, InsertGroup, InsertGroupSummary, DeleteControl, SetDrawingDestination, SetSubreportLinks, SetPictureBinding, s => EngineClient.CheckScriptAsync(Working, s), SetScript, InspectFormatAsync, CheckObjectFormatAsync, SetObjectFormat, SetPrintDateAndTime, PrintAsync, () => moniker);
+            InsertControl, InsertGroup, InsertGroupSummary, DeleteControl, SetDrawingDestination, SetSubreportLinks, SetPictureBinding, s => EngineClient.CheckScriptAsync(Working, s), SetScript, InspectFormatAsync, CheckObjectFormatAsync, SetObjectFormat, SetPrintDateAndTime, SetParameter, PrintAsync, () => moniker);
         surface.HistoryStepped += SettleHistoryStep;
     }
 
@@ -326,7 +326,26 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
         return ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, script: script), null, focusOutline: false);
     }
 
-    private bool ChangeControl(Func<byte[], TemplateChanges, Task<byte[]>> change, string? selectId, string? selectGroup = null, int? pictureIndex = null, int? formatIndex = null, bool focusOutline = true)
+    // One Field Explorer parameter command as one undo step. Returns null, or the engine's message
+    // for the dialog that sent the change.
+    private string? SetParameter(TemplateParameterChange change)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        // Deleting a parameter deletes its placed fields. The controls after them get other format
+        // indexes, so the selection goes instead of moving to another control.
+        int placed = TemplateSubreport.All(surface.RootLayout).FirstOrDefault(d => d.Id == change.Scope)?.Layout.ParameterDefinitions?
+            .FirstOrDefault(p => p.Definition.Name == change.Name)?.PlacedCount ?? 0;
+        bool keep = change.Action != "Delete" || placed == 0;
+        int? placement = keep && surface.FormatTargetForSelection() is { Index: >= 0 } target ? target.Index : null;
+        string? error = null;
+        bool changed = ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, parameter: change),
+            keep ? surface.Selection.Control : null, selectGroup: surface.Selection.Group, formatIndex: placement, focusOutline: false,
+            reportError: message => error = message);
+        return changed ? null : error ?? "The report could not be changed. Check write access and try again.";
+    }
+
+    private bool ChangeControl(Func<byte[], TemplateChanges, Task<byte[]>> change, string? selectId, string? selectGroup = null, int? pictureIndex = null, int? formatIndex = null, bool focusOutline = true,
+        Action<string>? reportError = null)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
         // The change is applied on top of the pending edits, so an open caption edit goes in first.
@@ -355,7 +374,7 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
             surface.ShowLayout(edited.layout, false, preserveSelection: true, selection: afterSelection);
             surface.RecordGroupEdit(() => RestoreGroupState(before, beforeLayout, beforeSelection, pending),
                 () => RestoreGroupState(edited.bytes, edited.layout, afterSelection, null));
-        }, surface.ShowError);
+        }, reportError ?? surface.ShowError);
         if (focusOutline && ErrorHandler.Succeeded(result)) surface.FocusOutline();
         return ErrorHandler.Succeeded(result);
     }

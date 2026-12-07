@@ -56,7 +56,8 @@ internal sealed partial class TemplateView : UserControl
         Func<TemplateSubreportLinkChange[], int?, bool> setSubreportLinks, Action<TemplatePictureBinding> setPictureBinding,
         Func<TemplateScript, Task<string>> checkScript, Func<TemplateScript, bool> applyScript,
         Func<TemplateFormatTarget, Task<TemplatePropertySheet>> inspectFormat, Func<TemplateObjectFormat, Task<string>> validateObjectFormat,
-        Func<TemplateObjectFormat, bool> setObjectFormat, Func<TemplatePrintDateAndTime, bool> setPrintDateAndTime, RenderPreview print, Func<string> reportPath)
+        Func<TemplateObjectFormat, bool> setObjectFormat, Func<TemplatePrintDateAndTime, bool> setPrintDateAndTime,
+        Func<TemplateParameterChange, string?> setParameter, RenderPreview print, Func<string> reportPath)
     {
         this.previewGrid = previewGrid;
         this.previewRow = previewRow;
@@ -75,6 +76,7 @@ internal sealed partial class TemplateView : UserControl
         this.validateObjectFormat = validateObjectFormat;
         this.setObjectFormat = setObjectFormat;
         this.setPrintDateAndTime = setPrintDateAndTime;
+        this.setParameter = setParameter;
         ThemedDialogStyleLoader.SetUseDefaultThemedDialogStyles(this, true);
         SetResourceReference(BackgroundProperty, EnvironmentColors.ToolWindowBackgroundBrushKey);
         SetResourceReference(ForegroundProperty, EnvironmentColors.ToolWindowTextBrushKey);
@@ -363,6 +365,7 @@ internal sealed partial class TemplateView : UserControl
                 if (obj.CrossTab != null) { groups[obj.Id] = visuals[obj].Node; visuals[obj].Node.IsExpanded = true; }
             }
         }
+        AddParameterOutline(layout);
         if (previousGroupNode != null)
         {
             previousGroupNode.IsSelected = true;
