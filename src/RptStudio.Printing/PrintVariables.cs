@@ -1240,6 +1240,7 @@ internal sealed class PrintVariables
             // Compare the raw field value in print order, including records for which the condition was false.
             // A new page, group or linked subreport starts a fresh run of values.
             var previous = new Dictionary<(int Placement, int Instance), (int Page, object? Group, object? Value)>();
+            var currencyPrintedOnPage = new HashSet<(int Placement, int Instance, int Page)>();
             foreach (var (printed, indices) in cellsToFormat)
             {
                 var site = placements[printed.Placement];
@@ -1309,7 +1310,9 @@ internal sealed class PrintVariables
                                 changes.Add(() => drilldowns.CalculatedCaptions[cell] = value);
                         }
                     }
-                    format.FinishNumber();
+                    var pageKey = (printed.Placement, printed.Instance, printed.Page);
+                    bool symbolPrinted = format.FinishNumber(!measuring && currencyPrintedOnPage.Contains(pageKey));
+                    if (!measuring && symbolPrinted) currencyPrintedOnPage.Add(pageKey);
                     changes.Add(() => format.Apply(flow, metrics, measuring));
                 }
             }

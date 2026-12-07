@@ -373,6 +373,7 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
                                 case "ThousandsSymbol": overrides.ThousandsSymbol = FormatResult.StringOrNull(extAnswer.Value, ext.Label); break;
                                 case "DecimalSymbol": overrides.DecimalSymbol = FormatResult.StringOrNull(extAnswer.Value, ext.Label); break;
                                 case "DisplayReverseSign": overrides.ReverseSign = FormatResult.BooleanOrNull(extAnswer.Value, ext.Label); break;
+                                case "OneCurrencySymbolPerPage": _ = FormatResult.BooleanOrNull(extAnswer.Value, ext.Label); break;
                             }
                         }
                         catch (ArgumentException) { invalid = true; }

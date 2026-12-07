@@ -367,6 +367,7 @@ internal static class FormulaEngine
                     else if (prop == "CurrencySymbolType") numberOverrides.CurrencySymbolType = int.Parse(decoded, CultureInfo.InvariantCulture);
                     else if (prop == "CurrencyPosition") numberOverrides.CurrencyPosition = int.Parse(decoded, CultureInfo.InvariantCulture);
                     else if (prop == "DisplayReverseSign") numberOverrides.ReverseSign = decoded == "true";
+                    else if (prop == "OneCurrencySymbolPerPage") { }
                 }
                 if (o.NumberDisplay is { HasExtendedFormulas: true } numWithExt)
                 {

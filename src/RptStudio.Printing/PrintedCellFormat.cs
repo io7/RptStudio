@@ -32,6 +32,7 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
     private bool? booleanValue;
     private DateTime? temporalValue;
     private int? booleanOutputOverride;
+    private bool? oneSymbolPerPageOverride;
     private readonly NumberFormatOverrides numberOverrides = new();
     private readonly TemporalFormatOverrides temporalOverrides = new();
     private bool hasDynamicNumberRule;
@@ -128,6 +129,13 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
                     throw new InvalidOperationException($"{field.Name}: the Reverse sign for display formula must return True or False (Use_Reverse_Sign_For_Display).");
                 numberOverrides.ReverseSign = value.GetBoolean();
                 return;
+            case "OneCurrencySymbolPerPage":
+                hasDynamicNumberRule = true;
+                if (isDefault || value.ValueKind == JsonValueKind.Null) { oneSymbolPerPageOverride = null; return; }
+                if (value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                    throw new InvalidOperationException($"{field.Name}: the One symbol per page formula must return True or False (Use_One_Currency_Symbol_Per_Page).");
+                oneSymbolPerPageOverride = value.GetBoolean();
+                return;
             default:
                 throw new ArgumentException($"Unsupported numeric formatting property {property}.");
         }
@@ -165,19 +173,27 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
         temporalOverrides.ApplyDecoded(property, value.GetString()!);
     }
 
-    internal void FinishNumber()
+    internal bool FinishNumber(bool symbolAlreadyPrintedOnPage = false)
     {
+        bool printedCurrencySymbol = false;
         if (numberField != null && numberAmount is decimal number)
         {
             var display = numberField.NumberDisplay!;
+            bool onePerPage = oneSymbolPerPageOverride ?? display.OneSymbolPerPage;
+            bool hadSymbol = (numberOverrides.CurrencySymbolType ?? display.StoredSymbolType) != 0;
+            if (onePerPage && symbolAlreadyPrintedOnPage)
+                numberOverrides.CurrencySymbolType = 0;
             if (numberOverrides.HasAnyValue || hasDynamicNumberRule || display.NeedsStaticOverride ||
                 display.DefaultRoundPlaces < display.DefaultDecimals)
                 numberText = display.Format(number, numberOverrides, numberField.NumberPattern, numberField.NumberLanguage);
+            printedCurrencySymbol = !suppress && hadSymbol && !(onePerPage && symbolAlreadyPrintedOnPage) &&
+                !string.IsNullOrEmpty(numberText ?? (cell as PageText)?.Text);
         }
         if (booleanField?.BooleanDisplay is { } boolDisplay && booleanValue is bool flag)
             booleanText = boolDisplay.Format(flag, booleanOutputOverride);
         if (temporalField?.TemporalDisplay is { } tempDisplay && temporalValue is DateTime dt)
             temporalText = tempDisplay.Format(dt, temporalOverrides, temporalField.NumberLanguage);
+        return printedCurrencySymbol;
     }
 
     internal void SetElement(PrintTextElements.ElementStyle element, string? property, JsonElement value)

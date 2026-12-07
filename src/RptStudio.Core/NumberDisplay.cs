@@ -73,11 +73,15 @@ internal sealed record NumberDisplay(int Decimals, int? SystemDecimals, int Roun
     internal bool HasExtendedFormulas { get; init; }
     internal IReadOnlyList<(string Property, string Label, ReportFormula Formula)> ExtendedFormulas { get; init; } = [];
     internal CurrencyDisplay? Currency { get; init; }
+    internal bool OneSymbolPerPage { get; init; }
+    internal int StoredSymbolType => Template?.Symbol ?? 0;
     internal bool HasStaticReverseSign => !SystemDefaults && Template is { ReverseSign: true };
     internal bool HasStaticZeroAdjustment => Template is { ZeroText: not null } &&
         (SystemDefaults || !Template.SuppressZero &&
             (Template.Symbol != 0 && Template.Currency.Length > 0 || Currency is { SymbolTypeFormula: not null }));
-    internal bool NeedsStaticOverride => HasStaticReverseSign || HasStaticZeroAdjustment;
+    internal bool HasStaticOneSymbolPerPage => OneSymbolPerPage &&
+        (Template is { Symbol: not 0 } || Currency is { SymbolTypeFormula: not null });
+    internal bool NeedsStaticOverride => HasStaticReverseSign || HasStaticZeroAdjustment || HasStaticOneSymbolPerPage;
     internal bool HasDynamicFormulas => Currency is { HasFormulas: true } || HasExtendedFormulas;
     internal int DefaultDecimals => SystemDecimals ?? Decimals;
 
@@ -117,7 +121,8 @@ internal sealed record NumberDisplay(int Decimals, int? SystemDecimals, int Roun
             HasThousandsSymbolFormula = extended.Any(e => e.Property == "ThousandsSymbol"),
             HasExtendedFormulas = extended.Count > 0,
             ExtendedFormulas = extended,
-            Currency = currency
+            Currency = currency,
+            OneSymbolPerPage = numeric.Data.Length >= 13 && (numeric.Data[11] != 0 || numeric.Data[12] != 0)
         };
     }
 
@@ -146,6 +151,7 @@ internal sealed record NumberDisplay(int Decimals, int? SystemDecimals, int Roun
         Add(1, "Negative_Type", "Negative", "Negative numbers");
         Add(2, "Use_Thousands_Separators", "Thousands", "Thousands separator");
         Add(3, "Use_Leading_Zero", "LeadingZero", "Leading zero");
+        Add(7, "Use_One_Currency_Symbol_Per_Page", "OneCurrencySymbolPerPage", "One symbol per page");
         Add(9, "Thousand_Symbol", "ThousandsSymbol", "Thousands symbol");
         Add(10, "Decimal_Symbol", "DecimalSymbol", "Decimal symbol");
         Add(13, "Use_Reverse_Sign_For_Display", "DisplayReverseSign", "Reverse sign for display");

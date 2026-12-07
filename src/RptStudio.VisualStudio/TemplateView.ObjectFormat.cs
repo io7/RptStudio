@@ -999,6 +999,7 @@ internal sealed partial class TemplateView
             property.Key == "CurrencySymbolType" ? "Return 0 (No currency symbol), 1 (Fixed), or 2 (Floating), or use crNoCurrencySymbol, crFixedCurrencySymbol, crFloatingCurrencySymbol." :
             property.Key == "CurrencyPosition" ? "Return 0 ($-123), 1 (-$123), 2 (-123$ / (123)$), or 3 (-123$ / (123$)), or use crLeadingCurrencyOutsideNegative, crLeadingCurrencyInsideNegative, crTrailingCurrencyOutsideNegative, crTrailingCurrencyInsideNegative." :
             property.Key == "CurrencySymbol" ? "Return the currency symbol text, or DefaultAttribute." :
+            property.Key == "OneCurrencySymbolPerPage" ? "Return True to show the currency symbol once per page, False to show it on every row, or DefaultAttribute." :
             property.Key == "DisplayReverseSign" ? "Return True to reverse the displayed sign, False to keep it, or DefaultAttribute." :
             property.Key == "BooleanOutput" ? "Return 0 (True / False), 1 (T / F), 2 (Yes / No), 3 (Y / N), or 4 (1 / 0), or use crTrueOrFalse, crTOrF, crYesOrNo, crYOrN, crOneOrZero." :
             property.Key == "DateOrder" ? "Return 0 (YMD), 1 (DMY), or 2 (MDY), or use crYearMonthDay, crDayMonthYear, crMonthDayYear." :
