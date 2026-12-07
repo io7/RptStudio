@@ -220,10 +220,10 @@ internal static class FormulaEngine
                     rules.Add(new($"h{i}/{j}", obj.StoredSuppression ?? byText[obj.SuppressFormula].FirstOrDefault() ??
                         new(obj.SuppressFormula, obj.SuppressSyntax == "Basic" || obj.SuppressSyntax == null && layout.BasicConditions.Contains(obj.SuppressFormula)), obj.Binding));
                 foreach (var rule in obj.AppliedFormatRules)
-                    if (obj.GridId == null || rule.Property is not ("DecimalPlaces" or "Rounding" or "CurrencySymbol" or "CurrencySymbolType" or "CurrencyPosition"))
+                    if (obj.GridId == null || !FormatProperties.IsNumericFormatProperty(rule.Property))
                         rules.Add(new($"f{i}/{j}/{rule.Property}", rule.Expression, obj.Binding));
                 if (obj.GridId == null && obj.NumberDisplay?.Currency is { HasFormulas: true } currency &&
-                    obj.AppliedFormatRules.Any(r => r.Property is "DecimalPlaces" or "Rounding" or "CurrencySymbol" or "CurrencySymbolType" or "CurrencyPosition"))
+                    obj.AppliedFormatRules.Any(r => FormatProperties.IsNumericFormatProperty(r.Property)))
                 {
                     if (currency.SymbolFormula is { } symbolFormula && !obj.AppliedFormatRules.Any(r => r.Property == "CurrencySymbol"))
                         rules.Add(new($"cs{i}/{j}", symbolFormula, obj.Binding));
@@ -287,16 +287,14 @@ internal static class FormulaEngine
                 var styles = new Dictionary<string,string>();
                 if (o.LinkFormat?.ToolTip is { Length: > 0 } tip) styles["ToolTip"] = tip;
                 if (o.LinkFormat?.Address(o.LinkFormat.Target) is string address) styles["Hyperlink"] = address;
-                string? currencySymbol = null;
-                int? currencySymbolType = null;
-                int? currencyPosition = null;
+                var numberOverrides = new NumberFormatOverrides();
                 bool invalidNumber = false;
                 if (results.TryGetValue($"cs{i}/{j}", out var symResult))
                 {
                     if (symResult.Error != null) { invalidNumber = true; diagnostics.Add(label + " Currency symbol: " + symResult.Error); }
                     else if (!symResult.Default)
                     {
-                        try { currencySymbol = FormatResult.CurrencySymbol(symResult.Value); }
+                        try { numberOverrides.CurrencySymbol = FormatResult.CurrencySymbol(symResult.Value); }
                         catch (ArgumentException ex) { invalidNumber = true; diagnostics.Add(label + " Currency symbol: " + ex.Message); }
                     }
                 }
@@ -305,7 +303,7 @@ internal static class FormulaEngine
                     if (typeResult.Error != null) { invalidNumber = true; diagnostics.Add(label + " Currency symbol type: " + typeResult.Error); }
                     else if (!typeResult.Default && typeResult.Value.ValueKind != JsonValueKind.Null)
                     {
-                        if (FormatResult.CurrencySymbolType(typeResult.Value) is { } t) currencySymbolType = t;
+                        if (FormatResult.CurrencySymbolType(typeResult.Value) is { } t) numberOverrides.CurrencySymbolType = t;
                         else { invalidNumber = true; diagnostics.Add(label + " Currency symbol type: Expected 0 (No currency symbol), 1 (Fixed), or 2 (Floating)."); }
                     }
                 }
@@ -314,28 +312,33 @@ internal static class FormulaEngine
                     if (posResult.Error != null) { invalidNumber = true; diagnostics.Add(label + " Currency symbol position: " + posResult.Error); }
                     else if (!posResult.Default && posResult.Value.ValueKind != JsonValueKind.Null)
                     {
-                        if (FormatResult.CurrencyPosition(posResult.Value) is { } p) currencyPosition = p;
+                        if (FormatResult.CurrencyPosition(posResult.Value) is { } p) numberOverrides.CurrencyPosition = p;
                         else { invalidNumber = true; diagnostics.Add(label + " Currency symbol position: Expected 0 ($-123), 1 (-$123), 2 (-123$ / (123)$), or 3 (-123$ / (123$))."); }
                     }
                 }
                 string? displayString = null, numberText = null;
-                int? decimalPlaces = null, roundingPlaces = null;
                 bool hasNumberRule = false;
                 foreach (var rule in o.AppliedFormatRules)
                 {
                     if (rule.Property is "FontStyle" or "FontColor" or "BackColor" || !results.TryGetValue($"f{i}/{j}/{rule.Property}", out var result)) continue;
                     try
                     {
-                        bool isNumberRule = rule.Property is "DecimalPlaces" or "Rounding" or "CurrencySymbol" or "CurrencySymbolType" or "CurrencyPosition";
+                        bool isNumberRule = FormatProperties.IsNumericFormatProperty(rule.Property);
                         if (isNumberRule) hasNumberRule = true;
                         var decoded = FormatResult.Value(rule.Property,result);
                         if (decoded == null) continue;
                         if (rule.Property == "DisplayString") displayString = decoded;
-                        else if (rule.Property == "DecimalPlaces") decimalPlaces = int.Parse(decoded, CultureInfo.InvariantCulture);
-                        else if (rule.Property == "Rounding") roundingPlaces = int.Parse(decoded, CultureInfo.InvariantCulture);
-                        else if (rule.Property == "CurrencySymbol") currencySymbol = decoded;
-                        else if (rule.Property == "CurrencySymbolType") currencySymbolType = int.Parse(decoded, CultureInfo.InvariantCulture);
-                        else if (rule.Property == "CurrencyPosition") currencyPosition = int.Parse(decoded, CultureInfo.InvariantCulture);
+                        else if (rule.Property == "DecimalPlaces") numberOverrides.Decimals = int.Parse(decoded, CultureInfo.InvariantCulture);
+                        else if (rule.Property == "Rounding") numberOverrides.RoundPlaces = int.Parse(decoded, CultureInfo.InvariantCulture);
+                        else if (rule.Property == "Zero") numberOverrides.SuppressZero = decoded == "true";
+                        else if (rule.Property == "Negative") numberOverrides.Negative = int.Parse(decoded, CultureInfo.InvariantCulture);
+                        else if (rule.Property == "Thousands") numberOverrides.Thousands = decoded == "true";
+                        else if (rule.Property == "LeadingZero") numberOverrides.LeadingZero = decoded == "true";
+                        else if (rule.Property == "ThousandsSymbol") numberOverrides.ThousandsSymbol = decoded;
+                        else if (rule.Property == "DecimalSymbol") numberOverrides.DecimalSymbol = decoded;
+                        else if (rule.Property == "CurrencySymbol") numberOverrides.CurrencySymbol = decoded;
+                        else if (rule.Property == "CurrencySymbolType") numberOverrides.CurrencySymbolType = int.Parse(decoded, CultureInfo.InvariantCulture);
+                        else if (rule.Property == "CurrencyPosition") numberOverrides.CurrencyPosition = int.Parse(decoded, CultureInfo.InvariantCulture);
                         else if (rule.Property == "Hyperlink")
                         {
                             if (o.LinkFormat?.Address(decoded) is string link) styles["Hyperlink"] = link;
@@ -345,14 +348,14 @@ internal static class FormulaEngine
                     }
                     catch (ArgumentException ex)
                     {
-                        if (rule.Property is "DecimalPlaces" or "Rounding" or "CurrencySymbol" or "CurrencySymbolType" or "CurrencyPosition") invalidNumber = true;
+                        if (FormatProperties.IsNumericFormatProperty(rule.Property)) invalidNumber = true;
                         diagnostics.Add(label + " " + rule.Label + ": " + ex.Message);
                     }
                 }
-                if (!invalidNumber && (decimalPlaces.HasValue || roundingPlaces.HasValue || currencySymbol != null || currencySymbolType.HasValue || currencyPosition.HasValue ||
-                    hasNumberRule && o.NumberDisplay is { } nd && (nd.Currency is { HasFormulas: true } || nd.DefaultRoundPlaces < nd.DefaultDecimals)) &&
+                if (!invalidNumber && (numberOverrides.HasAnyValue ||
+                    hasNumberRule && o.NumberDisplay is { } nd && (nd.HasDynamicFormulas || nd.DefaultRoundPlaces < nd.DefaultDecimals)) &&
                     o.NumberDisplay != null && fieldAnswer?.Value is { ValueKind: JsonValueKind.Number } raw && raw.TryGetDecimal(out var amount))
-                    numberText = o.NumberDisplay.Format(amount, decimalPlaces, roundingPlaces, o.NumberDisplay.ResolvePattern(o.NumberPattern, currencySymbolType, currencySymbol, currencyPosition), o.NumberLanguage);
+                    numberText = o.NumberDisplay.Format(amount, numberOverrides, o.NumberPattern, o.NumberLanguage);
                 return new PreviewObject(Hidden($"h{i}/{j}", o.Name, o.Suppressed), displayString ?? numberText ?? text, color, bg, bold, italic, styles.Count > 0 ? styles : null);
             }).ToArray(), ColorOf($"sb{i}", s.Name + " background color"))).ToArray();
         return new(sections, diagnostics.Distinct().ToArray());

@@ -28,75 +28,106 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
     private string? numberText, displayString;
     private LayoutObject? numberField;
     private decimal? numberAmount;
-    private int? decimalDigits, roundingPlaces;
-    private bool hasCurrencySymbol, hasCurrencySymbolType, hasCurrencyPosition;
-    private string? currencySymbol;
-    private int? currencySymbolType, currencyPosition;
+    private readonly NumberFormatOverrides numberOverrides = new();
+    private bool hasDynamicNumberRule;
 
-    internal void SetDecimalPlaces(LayoutObject field, JsonElement value, decimal? amount)
+    internal void SetNumericFormat(LayoutObject field, string property, JsonElement value, decimal? amount)
     {
         numberField = field;
         numberAmount = amount;
-        if (FormatResult.IsDefault(value)) { decimalDigits = null; return; }
-        if (FormatResult.DecimalPlaces(value) is not { } digits)
-            throw new InvalidOperationException($"{field.Name}: the Decimal places formula must return a whole number from 0 to 10 (N_Decimal_Places).");
-        decimalDigits = digits;
-    }
-
-    internal void SetRounding(LayoutObject field, JsonElement value, decimal? amount)
-    {
-        numberField = field;
-        numberAmount = amount;
-        if (FormatResult.IsDefault(value)) { roundingPlaces = null; return; }
-        if (FormatResult.RoundingPlaces(value) is not { } places)
-            throw new InvalidOperationException($"{field.Name}: the Rounding formula must return a whole number from -6 to 10 (Rounding_Type).");
-        roundingPlaces = places;
-    }
-
-    internal void SetCurrencySymbol(LayoutObject field, JsonElement value, decimal? amount)
-    {
-        numberField = field;
-        numberAmount = amount;
-        hasCurrencySymbol = true;
-        // Under Exceptions for Nulls a null column falls back to the stored symbol in SAP SP40.
-        if (FormatResult.IsDefault(value) || value.ValueKind == JsonValueKind.Null) { currencySymbol = null; return; }
-        if (value.ValueKind != JsonValueKind.String)
-            throw new InvalidOperationException($"{field.Name}: the Currency symbol formula must return a string (Currency_Symbol).");
-        currencySymbol = value.GetString();
-    }
-
-    internal void SetCurrencySymbolType(LayoutObject field, JsonElement value, decimal? amount)
-    {
-        numberField = field;
-        numberAmount = amount;
-        hasCurrencySymbolType = true;
-        if (FormatResult.IsDefault(value) || value.ValueKind == JsonValueKind.Null) { currencySymbolType = null; return; }
-        // SAP SP40 PDF export rejects values outside 0..2 (including fractions and 99) with RDFDBadEnumFormulaResult.
-        if (FormatResult.CurrencySymbolType(value) is not { } type)
-            throw new InvalidOperationException($"{field.Name}: the Currency symbol type formula must return 0, 1, or 2 (Currency_Symbol_Type).");
-        currencySymbolType = type;
-    }
-
-    internal void SetCurrencyPosition(LayoutObject field, JsonElement value, decimal? amount)
-    {
-        numberField = field;
-        numberAmount = amount;
-        hasCurrencyPosition = true;
-        if (FormatResult.IsDefault(value) || value.ValueKind == JsonValueKind.Null) { currencyPosition = null; return; }
-        // SAP SP40 PDF export rejects values outside 0..3 (including fractions and -1/4) with RDFDBadEnumFormulaResult.
-        if (FormatResult.CurrencyPosition(value) is not { } pos)
-            throw new InvalidOperationException($"{field.Name}: the Currency symbol position formula must return 0, 1, 2, or 3 (Currency_Position_Type).");
-        currencyPosition = pos;
+        bool isDefault = FormatResult.IsDefault(value);
+        switch (property)
+        {
+            case "DecimalPlaces":
+                if (isDefault) { numberOverrides.Decimals = null; return; }
+                if (FormatResult.DecimalPlaces(value) is not { } digits)
+                    throw new InvalidOperationException($"{field.Name}: the Decimal places formula must return a whole number from 0 to 10 (N_Decimal_Places).");
+                numberOverrides.Decimals = digits;
+                return;
+            case "Rounding":
+                if (isDefault) { numberOverrides.RoundPlaces = null; return; }
+                if (FormatResult.RoundingPlaces(value) is not { } places)
+                    throw new InvalidOperationException($"{field.Name}: the Rounding formula must return a whole number from -6 to 10 (Rounding_Type).");
+                numberOverrides.RoundPlaces = places;
+                return;
+            case "Zero":
+                hasDynamicNumberRule = true;
+                if (isDefault || value.ValueKind == JsonValueKind.Null) { numberOverrides.SuppressZero = null; return; }
+                if (value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                    throw new InvalidOperationException($"{field.Name}: the Suppress if zero formula must return True or False (Suppress_If_Zero).");
+                numberOverrides.SuppressZero = value.GetBoolean();
+                return;
+            case "Negative":
+                hasDynamicNumberRule = true;
+                if (isDefault || value.ValueKind == JsonValueKind.Null) { numberOverrides.Negative = null; return; }
+                if (FormatResult.NegativeFormat(value) is not { } neg)
+                    throw new InvalidOperationException($"{field.Name}: the Negative numbers formula must return 0, 1, 2, or 3 (Negative_Type).");
+                numberOverrides.Negative = neg;
+                return;
+            case "Thousands":
+                hasDynamicNumberRule = true;
+                if (isDefault || value.ValueKind == JsonValueKind.Null) { numberOverrides.Thousands = null; return; }
+                if (value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                    throw new InvalidOperationException($"{field.Name}: the Thousands separator formula must return True or False (Use_Thousands_Separators).");
+                numberOverrides.Thousands = value.GetBoolean();
+                return;
+            case "LeadingZero":
+                hasDynamicNumberRule = true;
+                if (isDefault || value.ValueKind == JsonValueKind.Null) { numberOverrides.LeadingZero = null; return; }
+                if (value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                    throw new InvalidOperationException($"{field.Name}: the Leading zero formula must return True or False (Use_Leading_Zero).");
+                numberOverrides.LeadingZero = value.GetBoolean();
+                return;
+            case "ThousandsSymbol":
+                hasDynamicNumberRule = true;
+                if (isDefault || value.ValueKind == JsonValueKind.Null) { numberOverrides.ThousandsSymbol = null; return; }
+                if (value.ValueKind != JsonValueKind.String)
+                    throw new InvalidOperationException($"{field.Name}: the Thousands symbol formula must return a string (Thousand_Symbol).");
+                numberOverrides.ThousandsSymbol = value.GetString();
+                return;
+            case "DecimalSymbol":
+                hasDynamicNumberRule = true;
+                if (isDefault || value.ValueKind == JsonValueKind.Null) { numberOverrides.DecimalSymbol = null; return; }
+                if (value.ValueKind != JsonValueKind.String)
+                    throw new InvalidOperationException($"{field.Name}: the Decimal symbol formula must return a string (Decimal_Symbol).");
+                numberOverrides.DecimalSymbol = value.GetString();
+                return;
+            case "CurrencySymbol":
+                hasDynamicNumberRule = true;
+                // Under Exceptions for Nulls a null column falls back to the stored symbol in SAP SP40.
+                if (isDefault || value.ValueKind == JsonValueKind.Null) { numberOverrides.CurrencySymbol = null; return; }
+                if (value.ValueKind != JsonValueKind.String)
+                    throw new InvalidOperationException($"{field.Name}: the Currency symbol formula must return a string (Currency_Symbol).");
+                numberOverrides.CurrencySymbol = value.GetString();
+                return;
+            case "CurrencySymbolType":
+                hasDynamicNumberRule = true;
+                if (isDefault || value.ValueKind == JsonValueKind.Null) { numberOverrides.CurrencySymbolType = null; return; }
+                // SAP SP40 PDF export rejects values outside 0..2 (including fractions and 99) with RDFDBadEnumFormulaResult.
+                if (FormatResult.CurrencySymbolType(value) is not { } type)
+                    throw new InvalidOperationException($"{field.Name}: the Currency symbol type formula must return 0, 1, or 2 (Currency_Symbol_Type).");
+                numberOverrides.CurrencySymbolType = type;
+                return;
+            case "CurrencyPosition":
+                hasDynamicNumberRule = true;
+                if (isDefault || value.ValueKind == JsonValueKind.Null) { numberOverrides.CurrencyPosition = null; return; }
+                // SAP SP40 PDF export rejects values outside 0..3 (including fractions and -1/4) with RDFDBadEnumFormulaResult.
+                if (FormatResult.CurrencyPosition(value) is not { } pos)
+                    throw new InvalidOperationException($"{field.Name}: the Currency symbol position formula must return 0, 1, 2, or 3 (Currency_Position_Type).");
+                numberOverrides.CurrencyPosition = pos;
+                return;
+            default:
+                throw new ArgumentException($"Unsupported numeric formatting property {property}.");
+        }
     }
 
     internal void FinishNumber()
     {
         if (numberField == null || numberAmount is not decimal number) return;
         var display = numberField.NumberDisplay!;
-        if (!decimalDigits.HasValue && !roundingPlaces.HasValue && !hasCurrencySymbol && !hasCurrencySymbolType && !hasCurrencyPosition &&
+        if (!numberOverrides.HasAnyValue && !hasDynamicNumberRule &&
             display.DefaultRoundPlaces >= display.DefaultDecimals) return;
-        string? pattern = display.ResolvePattern(numberField.NumberPattern, currencySymbolType, currencySymbol, currencyPosition);
-        numberText = display.Format(number, decimalDigits, roundingPlaces, pattern, numberField.NumberLanguage);
+        numberText = display.Format(number, numberOverrides, numberField.NumberPattern, numberField.NumberLanguage);
     }
 
     internal void SetElement(PrintTextElements.ElementStyle element, string? property, JsonElement value)

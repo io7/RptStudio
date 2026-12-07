@@ -980,6 +980,12 @@ internal sealed partial class TemplateView
         top.Children.Add(new TextBlock
         {
             Text = property.Key == "Suppress" ? "Return True to hide this object." :
+            property.Key == "Zero" ? "Return True to hide zero values, or False to display them." :
+            property.Key == "Negative" ? "Return 0 (Unsigned), 1 (Leading minus), 2 (Trailing minus), or 3 (Parentheses), or use crNoNegativeSign, crLeadingMinus, crTrailingMinus, crBracketedNegatives." :
+            property.Key == "Thousands" ? "Return True to show the thousands separator, or False to hide it." :
+            property.Key == "LeadingZero" ? "Return True to show a leading zero before decimal values, or False to omit it." :
+            property.Key == "ThousandsSymbol" ? "Return the thousands separator text, or DefaultAttribute." :
+            property.Key == "DecimalSymbol" ? "Return the decimal separator text, or DefaultAttribute." :
             property.Key == "DecimalPlaces" ? "Return a whole number from 0 to 10." :
             property.Key == "Rounding" ? "Return a whole number from -6 to 10." :
             property.Key == "CurrencySymbolType" ? "Return 0 (No currency symbol), 1 (Fixed), or 2 (Floating), or use crNoCurrencySymbol, crFixedCurrencySymbol, crFloatingCurrencySymbol." :

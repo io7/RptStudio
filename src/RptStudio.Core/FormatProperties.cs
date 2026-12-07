@@ -88,6 +88,12 @@ internal sealed record PropertySpec(string Key, string Tab, string Label, int Ta
 
 internal static class FormatProperties
 {
+    internal static bool IsNumericFormatProperty(string property) => property is
+        "Zero" or "Negative" or "Thousands" or "LeadingZero" or
+        "DecimalPlaces" or "Rounding" or
+        "CurrencySymbolType" or "CurrencyPosition" or "CurrencySymbol" or
+        "ThousandsSymbol" or "DecimalSymbol";
+
     private const string Lines = "None|Single|Double|Dashed|Dotted";
     private const string Horizontal = "Default|Left|Center|Right|Justified";
     internal static readonly PropertySpec[] Specs = [
@@ -123,14 +129,14 @@ internal static class FormatProperties
         new("Interpretation", "Paragraph", "Text interpretation", 251, 5, Options:"None|RTF text|HTML text"),
         new("SuppressDuplicate", "Common", "Suppress if duplicated", 241, 0, 0, "Suppress_If_Duplicate", "boolean", Result:"Boolean"),
         new("SystemDefaults", "Field", "Use system defaults", 241, 1, Input:"boolean"),
-        new("Zero", "Number", "Suppress if zero", 249, 0, Input:"boolean"),
-        new("Negative", "Number", "Negative numbers", 249, 1, Options:"Unsigned|Leading minus|Trailing minus|Parentheses"),
-        new("Thousands", "Number", "Thousands separator", 249, 2, Input:"boolean"),
-        new("LeadingZero", "Number", "Leading zero", 249, 3, Input:"boolean"),
+        new("Zero", "Number", "Suppress if zero", 249, 0, 0, "Suppress_If_Zero", "boolean", Result:"Boolean"),
+        new("Negative", "Number", "Negative numbers", 249, 1, 1, "Negative_Type", Options:"Unsigned|Leading minus|Trailing minus|Parentheses", Result:"Number"),
+        new("Thousands", "Number", "Thousands separator", 249, 2, 2, "Use_Thousands_Separators", "boolean", Result:"Boolean"),
+        new("LeadingZero", "Number", "Leading zero", 249, 3, 3, "Use_Leading_Zero", "boolean", Result:"Boolean"),
         new("DecimalPlaces", "Number", "Decimals", 249, 4, 4, "N_Decimal_Places", Options:"0|1|2|3|4|5|6|7|8|9|10", Result:"Number"),
         new("Rounding", "Number", "Rounding", 249, 5, 5, "Rounding_Type", Options:"1=0.0000000001|2=0.000000001|3=0.00000001|4=0.0000001|5=0.000001|6=0.00001|7=0.0001|8=0.001|9=0.01|10=0.1|11=1|12=10|13=100|14=1000|15=10000|16=100000|17=1000000", Result:"Number"),
-        new("ThousandsSymbol", "Number", "Thousands symbol", 249, 9, Input:"text"),
-        new("DecimalSymbol", "Number", "Decimal symbol", 249, 10, Input:"text"),
+        new("ThousandsSymbol", "Number", "Thousands symbol", 249, 9, 9, "Thousand_Symbol", "text", Result:"String"),
+        new("DecimalSymbol", "Number", "Decimal symbol", 249, 10, 10, "Decimal_Symbol", "text", Result:"String"),
         new("CurrencySymbolType", "Number", "Currency symbol type", 249, 6, 6, "Currency_Symbol_Type", Options:"0=No currency symbol|1=Fixed currency symbol|2=Floating currency symbol", Result:"Number"),
         new("CurrencyPosition", "Number", "Currency symbol position", 249, 8, 8, "Currency_Position_Type", Options:"0=$-123 / $(123)|1=-$123 / ($123)|2=-123$ / (123)$|3=-123$ / (123$)", Result:"Number"),
         new("CurrencySymbol", "Number", "Currency symbol", 249, 11, 11, "Currency_Symbol", Input:"text", Result:"String"),

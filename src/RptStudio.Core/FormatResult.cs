@@ -18,12 +18,19 @@ internal static class FormatResult
         }
         if (key is "Underline" or "Strikeout" or "Suppress" or "SuppressDuplicate" or "CanGrow" or "KeepTogether")
             return v.ValueKind is JsonValueKind.True or JsonValueKind.False ? (v.GetBoolean() ? "true" : "false") : throw new ArgumentException("Expected True or False.");
-        if (key == "CurrencySymbol")
+        if (key is "Zero" or "Thousands" or "LeadingZero")
+            return v.ValueKind == JsonValueKind.Null ? null
+                : v.ValueKind is JsonValueKind.True or JsonValueKind.False ? (v.GetBoolean() ? "true" : "false")
+                : throw new ArgumentException("Expected True or False.");
+        if (key is "CurrencySymbol" or "ThousandsSymbol" or "DecimalSymbol")
             return v.ValueKind == JsonValueKind.Null ? null
                 : v.ValueKind == JsonValueKind.String ? v.GetString()
                 : throw new ArgumentException("Expected a string.");
         if (key is "DisplayString" or "FontName" or "ToolTip" or "Hyperlink")
             return v.ValueKind == JsonValueKind.String ? v.GetString() : throw new ArgumentException("Expected a string.");
+        if (key == "Negative")
+            return v.ValueKind == JsonValueKind.Null ? null
+                : NegativeFormat(v)?.ToString(CultureInfo.InvariantCulture) ?? throw new ArgumentException("Expected 0 (Unsigned), 1 (Leading minus), 2 (Trailing minus), or 3 (Parentheses).");
         if (key == "DecimalPlaces")
             return DecimalPlaces(v)?.ToString(CultureInfo.InvariantCulture) ?? throw new ArgumentException("Expected a whole number from 0 to 10.");
         if (key == "Rounding")
@@ -64,6 +71,20 @@ internal static class FormatResult
     internal static int? CurrencyPosition(JsonElement value) =>
         value.ValueKind == JsonValueKind.Number && value.TryGetDecimal(out decimal n) &&
         n is >= 0 and <= 3 && decimal.Truncate(n) == n ? (int)n : null;
+
+    internal static int? NegativeFormat(JsonElement value) =>
+        value.ValueKind == JsonValueKind.Number && value.TryGetDecimal(out decimal n) &&
+        n is >= 0 and <= 3 && decimal.Truncate(n) == n ? (int)n : null;
+
+    internal static bool? BooleanOrNull(JsonElement value, string propertyLabel) =>
+        IsDefault(value) || value.ValueKind == JsonValueKind.Null ? null :
+        value.ValueKind is JsonValueKind.True or JsonValueKind.False ? value.GetBoolean() :
+        throw new ArgumentException($"Expected True or False for {propertyLabel}.");
+
+    internal static string? StringOrNull(JsonElement value, string propertyLabel) =>
+        IsDefault(value) || value.ValueKind == JsonValueKind.Null ? null :
+        value.ValueKind == JsonValueKind.String ? value.GetString() :
+        throw new ArgumentException($"Expected a string for {propertyLabel}.");
 
     internal static bool IsDefault(JsonElement value) =>
         value.ValueKind == JsonValueKind.Object && value.TryGetProperty("default", out _);

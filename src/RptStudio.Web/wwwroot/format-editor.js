@@ -236,6 +236,12 @@ export function showFormatEditor(model, check, apply, restoreFocus, readOnly = f
       source.setAttribute("aria-label",prop.label + " formula");
       const hint = prop.key === "SectionSuppress" ? "Return True to hide this section."
         : prop.key === "Suppress" ? "Return True to hide this object."
+        : prop.key === "Zero" ? "Return True to hide zero values, or False to display them."
+        : prop.key === "Negative" ? "Return 0 (Unsigned), 1 (Leading minus), 2 (Trailing minus), or 3 (Parentheses), or use crNoNegativeSign, crLeadingMinus, crTrailingMinus, crBracketedNegatives."
+        : prop.key === "Thousands" ? "Return True to show the thousands separator, or False to hide it."
+        : prop.key === "LeadingZero" ? "Return True to show a leading zero before decimal values, or False to omit it."
+        : prop.key === "ThousandsSymbol" ? "Return the thousands separator text, or DefaultAttribute."
+        : prop.key === "DecimalSymbol" ? "Return the decimal separator text, or DefaultAttribute."
         : prop.key === "DecimalPlaces" ? "Return a whole number from 0 to 10."
         : prop.key === "Rounding" ? "Return a whole number from -6 to 10."
         : prop.key === "CurrencySymbolType" ? "Return 0 (No currency symbol), 1 (Fixed), or 2 (Floating), or use crNoCurrencySymbol, crFixedCurrencySymbol, crFloatingCurrencySymbol."

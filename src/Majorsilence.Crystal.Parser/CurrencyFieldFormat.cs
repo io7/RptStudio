@@ -3,8 +3,70 @@ using Majorsilence.Crystal.Parser.Chunks;
 
 namespace Majorsilence.Crystal.Parser;
 
+public sealed record NumericFormatTemplate(
+    int Decimals,
+    int Negative,
+    bool Grouping,
+    bool LeadingZero,
+    bool SuppressZero,
+    int Symbol,
+    int SymbolPosition,
+    string Thousands,
+    string DecimalSep,
+    string Currency,
+    string? ZeroText);
+
 public sealed partial class RptParser
 {
+    public static NumericFormatTemplate? ExtractNumericTemplate(TslvRecord numericFormat) =>
+        ExtractNumericFormat(numericFormat) is { } nf
+            ? new(nf.Decimals, nf.Negative, nf.Grouping, nf.LeadingZero, nf.SuppressZero,
+                  nf.Symbol, nf.SymbolPosition, nf.Thousands, nf.DecimalSep, nf.Currency, nf.ZeroText)
+            : null;
+
+    // Build a single numeric format string for any runtime combination of tag-249 overrides,
+    // reusing the parser's own format builder.
+    public static string? BuildDynamicNumericFormat(
+        NumericFormatTemplate template,
+        bool machineFormats,
+        bool reserveRoom,
+        int displayDecimals,
+        bool? suppressZero = null,
+        int? negative = null,
+        bool? grouping = null,
+        bool? leadingZero = null,
+        int? symbolType = null,
+        int? symbolPosition = null,
+        string? currencySymbol = null,
+        bool hasPositionFormula = false,
+        bool hasNegativeFormula = false,
+        bool hasSuppressZeroFormula = false)
+    {
+        int effectiveNegative = negative ?? (machineFormats && !hasNegativeFormula ? 1 : template.Negative);
+        int effectivePosition = symbolPosition ?? (machineFormats && !hasPositionFormula ? 1 : template.SymbolPosition);
+        bool effectiveGrouping = grouping ?? (machineFormats || template.Grouping);
+        // SAP SP40 prints "0" (not blank) when Decimals = 0 even with EnableUseLeadZero = false.
+        bool effectiveLeadingZero = displayDecimals == 0 || (leadingZero ?? (machineFormats || template.LeadingZero));
+        bool effectiveSuppressZero = suppressZero ?? (!machineFormats || hasSuppressZeroFormula ? template.SuppressZero : false);
+        int effectiveSymbol = symbolType ?? template.Symbol;
+        string effectiveCurrency = currencySymbol ?? template.Currency;
+        // Pass "," when grouping is active so BuildNumericFormat emits "#,##0" / "#,###";
+        // NumberFormatInfo.NumberGroupSeparator supplies the actual separator text at Format time.
+        var record = new NumericFormatRecord(
+            Decimals: Math.Clamp(displayDecimals, 0, 9),
+            Negative: effectiveNegative,
+            Grouping: effectiveGrouping,
+            LeadingZero: effectiveLeadingZero,
+            SuppressZero: effectiveSuppressZero,
+            Symbol: effectiveSymbol,
+            SymbolPosition: effectivePosition,
+            Thousands: effectiveGrouping ? "," : "",
+            DecimalSep: ".",
+            Currency: effectiveCurrency,
+            ZeroText: effectiveSuppressZero ? null : template.ZeroText);
+        return BuildNumericFormat(record, machineFormats: false, reserveRoom: reserveRoom);
+    }
+
     // Build the 3x4 matrix of (symbolType 0..2) x (symbolPosition 0..3) numeric patterns directly
     // from the active native tag-249 block, reusing the parser's own format builder.
     public static (string[][] Formats, int SymbolType, int SymbolPosition, string StoredSymbol)? CurrencyFormats(
