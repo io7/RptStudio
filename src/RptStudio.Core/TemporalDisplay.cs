@@ -239,7 +239,9 @@ internal sealed record TemporalDisplay(
 
     internal string Format(DateTime value, TemporalFormatOverrides overrides, string? language)
     {
-        var culture = string.IsNullOrWhiteSpace(language) ? CultureInfo.InvariantCulture : CultureInfo.GetCultureInfo(language);
+        // Report.Language is a number-separator carrier (e.g. de-DE for '.' thousands / ',' decimal),
+        // not a date/time locale; match TemporalFieldFormat's English/invariant display.
+        var culture = CultureInfo.InvariantCulture;
         string dateText = FieldType is 9 or 15 ? FormatDate(value, overrides, culture) : "";
         string timeText = FieldType is 10 or 15 ? FormatTime(value, overrides, culture) : "";
         if (FieldType == 9) return dateText;

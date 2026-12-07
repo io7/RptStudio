@@ -304,7 +304,7 @@ public sealed class ConditionalTemporalFormatTests
         Assert.Equal("01:05 p.m.", tReopened.PreviewRow("", input.RootElement[0].GetRawText()).Sections[tBand].Objects[tIndex].Text);
         Assert.Contains("01:05 p.m.", await Print(tBytes, input.RootElement));
 
-        // SAP Cases 8a & 8b: DateTime under SystemDefaults=true with separator " " keeps 7/4/2026 1:05:09PM with no drift.
+        // DateTime under SystemDefaults=true matches TemporalFieldFormat single-space join (7/4/2026 1:05:09PM).
         var (dtDoc, dtTarget, dtBand, dtIndex) = CreateTemporalField("SampleSysDT", "DateTime", "DateTime(2026, 7, 4, 13, 5, 9)", "DetSysDT");
         var dtSysBytes = dtDoc.SetObjectFormat(new(dtTarget, [
             new("SystemDefaults", "true"),
@@ -313,6 +313,12 @@ public sealed class ConditionalTemporalFormatTests
         var dtSysDoc = ReportDocument.Open(dtSysBytes);
         Assert.Equal("7/4/2026 1:05:09PM", dtSysDoc.PreviewRow("", input.RootElement[0].GetRawText()).Sections[dtBand].Objects[dtIndex].Text);
         Assert.Contains("7/4/2026 1:05:09PM", await Print(dtSysBytes, input.RootElement));
+
+        // Report.Language (e.g. de-DE for European number separators) must not localize temporal output.
+        var tdShort = new TemporalDisplay(9, true, new(2, 1, 0, 0, 2, 1, "", "/", "/", "", "", 0), null, null, []);
+        var tdLong = new TemporalDisplay(9, true, new(2, 1, 0, 0, 2, 0, "", "/", "/", "", "", 0), null, null, []);
+        Assert.Equal("7/4/2026", tdShort.Format(new DateTime(2026, 7, 4), new TemporalFormatOverrides(), "de-DE"));
+        Assert.Equal("Saturday, July 4, 2026", tdLong.Format(new DateTime(2026, 7, 4), new TemporalFormatOverrides(), "de-DE"));
     }
 
     [Fact]
