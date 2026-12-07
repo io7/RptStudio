@@ -29,6 +29,7 @@ module.exports = async function testConditionalDecimals({page, openFile, closeFi
   const formula = () => view.getByRole('dialog', {name: 'Decimals formula', exact: true});
   const roundingFormula = () => view.getByRole('dialog', {name: 'Rounding formula', exact: true});
   const currencyTypeFormula = () => view.getByRole('dialog', {name: 'Currency symbol type formula', exact: true});
+  const currencyPositionFormula = () => view.getByRole('dialog', {name: 'Currency symbol position formula', exact: true});
   const currencySymbolFormula = () => view.getByRole('dialog', {name: 'Currency symbol formula', exact: true});
   const warning = () => view.getByRole('dialog', {name: 'Warning!', exact: true});
   const stylePicker = () => format().getByRole('tabpanel', {name: 'Number', exact: true}).getByRole('listbox', {name: 'Style', exact: true});
@@ -37,7 +38,8 @@ module.exports = async function testConditionalDecimals({page, openFile, closeFi
   const source = 'If CurrentFieldValue < 0 Then\n Formula = 3\nElse\n Formula = 1\nEnd If';
   const roundingSource = 'If CurrentFieldValue < 0 Then 1 Else 0';
   const currencyTypeSource = 'If CurrentFieldValue < 0 Then crFloatingCurrencySymbol Else crNoCurrencySymbol';
-  const currencySymbolSource = 'If CurrentFieldValue < 0 Then "kr " Else DefaultAttribute';
+  const currencyPositionSource = 'If CurrentFieldValue < 0 Then crTrailingCurrencyOutsideNegative Else crLeadingCurrencyOutsideNegative';
+  const currencySymbolSource = 'If CurrentFieldValue < 0 Then " kr" Else DefaultAttribute';
   const tab = page.getByRole('tab', {name: path.basename(file), exact: true});
   const dirty = () => tab.evaluate(item => item.classList.contains('dirty'));
 
@@ -72,6 +74,12 @@ module.exports = async function testConditionalDecimals({page, openFile, closeFi
     await currencyTypeFormula().getByText('Formula checked.', {exact: true}).waitFor();
     await action(currencyTypeFormula(), 'OK');
     await custom().getByRole('button', {name: 'Edit Currency symbol type formula'}).waitFor();
+    await action(custom(), 'Add Currency symbol position formula');
+    await currencyPositionFormula().getByRole('textbox', {name: 'Currency symbol position formula'}).fill(currencyPositionSource);
+    await action(currencyPositionFormula(), 'Check');
+    await currencyPositionFormula().getByText('Formula checked.', {exact: true}).waitFor();
+    await action(currencyPositionFormula(), 'OK');
+    await custom().getByRole('button', {name: 'Edit Currency symbol position formula'}).waitFor();
     await action(custom(), 'Add Currency symbol formula');
     await currencySymbolFormula().getByRole('textbox', {name: 'Currency symbol formula'}).fill(currencySymbolSource);
     await action(currencySymbolFormula(), 'Check');
@@ -149,6 +157,10 @@ module.exports = async function testConditionalDecimals({page, openFile, closeFi
   assert.equal(await currencyTypeFormula().getByLabel('Syntax').inputValue(), 'Crystal');
   assert.equal(await currencyTypeFormula().getByRole('textbox', {name: 'Currency symbol type formula'}).inputValue(), currencyTypeSource);
   await action(currencyTypeFormula(), 'Cancel');
+  await action(custom(), 'Edit Currency symbol position formula');
+  assert.equal(await currencyPositionFormula().getByLabel('Syntax').inputValue(), 'Crystal');
+  assert.equal(await currencyPositionFormula().getByRole('textbox', {name: 'Currency symbol position formula'}).inputValue(), currencyPositionSource);
+  await action(currencyPositionFormula(), 'Cancel');
   await action(custom(), 'Edit Currency symbol formula');
   assert.equal(await currencySymbolFormula().getByLabel('Syntax').inputValue(), 'Crystal');
   assert.equal(await currencySymbolFormula().getByRole('textbox', {name: 'Currency symbol formula'}).inputValue(), currencySymbolSource);
@@ -161,7 +173,7 @@ module.exports = async function testConditionalDecimals({page, openFile, closeFi
   await print.getByText('Preview data', {exact: true}).click();
   await print.getByLabel('JSON preview data').fill(JSON.stringify({rows}));
   await action(print, 'Apply data');
-  await until(async () => (await print.locator('pre').textContent()).includes('kr -243.300'), 'negative amount rounded to tenths with three decimal places and currency symbol');
+  await until(async () => (await print.locator('pre').textContent()).includes('-243.300 kr'), 'negative amount rounded to tenths with three decimal places and trailing currency symbol');
   const visible = await print.locator('pre').textContent();
   assert.match(visible, /124\.0(?!\d)/);
   const saved = await fs.readFile(file);
@@ -198,6 +210,7 @@ module.exports = async function testConditionalDecimals({page, openFile, closeFi
   await custom().getByRole('button', {name: 'Add Decimals formula'}).waitFor();
   await custom().getByRole('button', {name: 'Add Rounding formula'}).waitFor();
   await custom().getByRole('button', {name: 'Add Currency symbol type formula'}).waitFor();
+  await custom().getByRole('button', {name: 'Add Currency symbol position formula'}).waitFor();
   await custom().getByRole('button', {name: 'Add Currency symbol formula'}).waitFor();
   assert.equal(await custom().getByLabel('Decimals', {exact: true}).inputValue(), '4');
   assert.equal(await custom().getByLabel('Rounding', {exact: true}).inputValue(), '7');

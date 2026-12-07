@@ -4,7 +4,8 @@ function Test-ConditionalDecimals([string]$source) {
     $expression = 'If CurrentFieldValue < 0 Then 3 Else 1'
     $roundingExpression = 'If CurrentFieldValue < 0 Then 1 Else 0'
     $currencyTypeExpression = 'If CurrentFieldValue < 0 Then crFloatingCurrencySymbol Else crNoCurrencySymbol'
-    $currencySymbolExpression = 'If CurrentFieldValue < 0 Then "kr " Else DefaultAttribute'
+    $currencyPositionExpression = 'If CurrentFieldValue < 0 Then crTrailingCurrencyOutsideNegative Else crLeadingCurrencyOutsideNegative'
+    $currencySymbolExpression = 'If CurrentFieldValue < 0 Then " kr" Else DefaultAttribute'
     $expectedStyles = @(
         'System Default Number Format',
         '-1,123.00',
@@ -88,6 +89,16 @@ function Test-ConditionalDecimals([string]$source) {
         Wait-For { !(FindFormatControl 'RptStudioPropertyFormula') } 'return from currency symbol type formula' | Out-Null
         $tafter = FormatControl 'RptStudioFormatCondition_CurrencySymbolType'
         if ($tafter.Current.Name -cne 'Edit Currency symbol type formula') { throw "Unexpected active Currency symbol type formula label: $($tafter.Current.Name)" }
+        $pbtn = FormatControl 'RptStudioFormatCondition_CurrencyPosition'
+        if ($pbtn.Current.Name -cne 'Add Currency symbol position formula') { throw "Unexpected Currency symbol position formula button label: $($pbtn.Current.Name)" }
+        InvokeFormat 'RptStudioFormatCondition_CurrencyPosition'
+        (FormatControl 'RptStudioPropertyFormulaText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($currencyPositionExpression)
+        InvokeFormat 'RptStudioPropertyFormulaCheck'
+        Wait-For { (FormatControl 'RptStudioPropertyFormulaStatus').Current.Name -eq 'Formula checked.' } 'valid currency symbol position formula' | Out-Null
+        InvokeFormat 'RptStudioPropertyFormulaOK'
+        Wait-For { !(FindFormatControl 'RptStudioPropertyFormula') } 'return from currency symbol position formula' | Out-Null
+        $pafter = FormatControl 'RptStudioFormatCondition_CurrencyPosition'
+        if ($pafter.Current.Name -cne 'Edit Currency symbol position formula') { throw "Unexpected active Currency symbol position formula label: $($pafter.Current.Name)" }
         $sbtn = FormatControl 'RptStudioFormatCondition_CurrencySymbol'
         if ($sbtn.Current.Name -cne 'Add Currency symbol formula') { throw "Unexpected Currency symbol formula button label: $($sbtn.Current.Name)" }
         InvokeFormat 'RptStudioFormatCondition_CurrencySymbol'
@@ -173,6 +184,11 @@ function Test-ConditionalDecimals([string]$source) {
     if ($reopenedType -cne $currencyTypeExpression) { throw 'The saved conditional currency symbol type did not reopen in the numeric Format Editor.' }
     InvokeFormat 'RptStudioPropertyFormulaCancel'
     Wait-For { !(FindFormatControl 'RptStudioPropertyFormula') } 'closed saved currency symbol type formula' | Out-Null
+    InvokeFormat 'RptStudioFormatCondition_CurrencyPosition'
+    $reopenedPos = (FormatControl 'RptStudioPropertyFormulaText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+    if ($reopenedPos -cne $currencyPositionExpression) { throw 'The saved conditional currency symbol position did not reopen in the numeric Format Editor.' }
+    InvokeFormat 'RptStudioPropertyFormulaCancel'
+    Wait-For { !(FindFormatControl 'RptStudioPropertyFormula') } 'closed saved currency symbol position formula' | Out-Null
     InvokeFormat 'RptStudioFormatCondition_CurrencySymbol'
     $reopenedSymbol = (FormatControl 'RptStudioPropertyFormulaText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
     if ($reopenedSymbol -cne $currencySymbolExpression) { throw 'The saved conditional currency symbol did not reopen in the numeric Format Editor.' }
@@ -216,6 +232,8 @@ function Test-ConditionalDecimals([string]$source) {
     if ($clearedRoundBtn.Current.Name -cne 'Add Rounding formula') { throw 'Preset replacement did not remove the previous rounding formula.' }
     $clearedTypeBtn = FormatControl 'RptStudioFormatCondition_CurrencySymbolType'
     if ($clearedTypeBtn.Current.Name -cne 'Add Currency symbol type formula') { throw 'Preset replacement did not remove the previous currency symbol type formula.' }
+    $clearedPosBtn = FormatControl 'RptStudioFormatCondition_CurrencyPosition'
+    if ($clearedPosBtn.Current.Name -cne 'Add Currency symbol position formula') { throw 'Preset replacement did not remove the previous currency symbol position formula.' }
     $clearedSymbolBtn = FormatControl 'RptStudioFormatCondition_CurrencySymbol'
     if ($clearedSymbolBtn.Current.Name -cne 'Add Currency symbol formula') { throw 'Preset replacement did not remove the previous currency symbol formula.' }
     InvokeFormat 'RptStudioNumberCustomStyleCancel'

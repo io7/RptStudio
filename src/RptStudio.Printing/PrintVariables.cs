@@ -370,7 +370,7 @@ internal sealed class PrintVariables
                     string owner = rule.TextElement is { } element ? FormattableString.Invariant($"{site.Name}[{element.Element.Index}]") : site.Name;
                     string name = rule.Property == PrintTextElements.PrintedValue ? rule.TextElement!.PrintedName! : owner + "." + rule.Property;
                     var candidate = Calling(new(scope, name, rule.Source, rule.Check, site, rule), called);
-                    if (candidate.CallError == null && (rule.Property is "CurrencySymbol" or "CurrencySymbolType" or "DecimalPlaces" or "Rounding" ||
+                    if (candidate.CallError == null && (rule.Property is "CurrencySymbol" or "CurrencySymbolType" or "CurrencyPosition" or "DecimalPlaces" or "Rounding" ||
                         rule.Property == "DisplayString" && rule.NumberField != null))
                     {
                         string? unsupported = candidate.Check.Error
@@ -506,8 +506,8 @@ internal sealed class PrintVariables
 
     private static bool SameNumberFormat(Formula a, Formula b) =>
         a.Cell != null && ReferenceEquals(a.Cell, b.Cell) &&
-        a.Condition?.Property is "DecimalPlaces" or "Rounding" or "CurrencySymbol" or "CurrencySymbolType" &&
-        b.Condition?.Property is "DecimalPlaces" or "Rounding" or "CurrencySymbol" or "CurrencySymbolType";
+        a.Condition?.Property is "DecimalPlaces" or "Rounding" or "CurrencySymbol" or "CurrencySymbolType" or "CurrencyPosition" &&
+        b.Condition?.Property is "DecimalPlaces" or "Rounding" or "CurrencySymbol" or "CurrencySymbolType" or "CurrencyPosition";
 
     private static bool Uses(Formula user, Formula target) => (target.Condition == null || target.EmbeddedValue) && target.Tab == null &&
         (user.Dependencies.Contains(target.Name, StringComparer.OrdinalIgnoreCase) ||
@@ -593,7 +593,7 @@ internal sealed class PrintVariables
             if (positions is [var growing] && ApplyGrowingFormat(formula, growing)) continue;
             if (positions.Length == 0 || !independent && !repeated && positions.Length != 1 ||
                 positions.Any(cell => cell.Element(ns + "ToolTip") != null || !independent && formula.Condition?.TextElement == null && formula.Condition?.Property != "SuppressDuplicate" && formula.Condition?.NumberField == null &&
-                    !(formula.Condition?.Property == "Suppress" && formula.Cell?.Rules.Any(r => r.Property is "DecimalPlaces" or "Rounding" or "CurrencySymbol" or "CurrencySymbolType") == true) &&
+                    !(formula.Condition?.Property == "Suppress" && formula.Cell?.Rules.Any(r => r.Property is "DecimalPlaces" or "Rounding" or "CurrencySymbol" or "CurrencySymbolType" or "CurrencyPosition") == true) &&
                     cell.Element(ns + "CanGrow")?.Value == "true" && !PrintObjectFlow.Measures(cell)))
                 throw new NotSupportedException($"@{name}: print preview needs one fixed-size field or text object at this placement.");
             foreach (var cell in positions)
@@ -683,7 +683,7 @@ internal sealed class PrintVariables
                 string? current = formula.Check.Identifiers.Contains("currentfieldvalue", StringComparer.OrdinalIgnoreCase) ? formula.Condition?.Field : null;
                 if (formula.Condition?.NumberField is { } numberField)
                 {
-                    if (formula.Condition.Property is "DecimalPlaces" or "Rounding" or "CurrencySymbol" or "CurrencySymbolType")
+                    if (formula.Condition.Property is "DecimalPlaces" or "Rounding" or "CurrencySymbol" or "CurrencySymbolType" or "CurrencyPosition")
                         numberFormats.Add(scripts.Count, numberField);
                     if (ordered[0].Condition != null && formula.Cell?.OriginalValue is { Length: > 1 } expression && expression[0] == '=')
                     {
@@ -874,7 +874,7 @@ internal sealed class PrintVariables
         {
             if (box.Name != ns + "Textbox" || formula.Condition is not { } rule ||
                 formula.Check is not { Error: null, RecordLayout: { } layout }) return false;
-            if (rule.Property == "Suppress" && formula.Cell?.Rules.Any(r => r.Property is "DecimalPlaces" or "Rounding" or "CurrencySymbol" or "CurrencySymbolType") == true) return false;
+            if (rule.Property == "Suppress" && formula.Cell?.Rules.Any(r => r.Property is "DecimalPlaces" or "Rounding" or "CurrencySymbol" or "CurrencySymbolType" or "CurrencyPosition") == true) return false;
             if (box.Element(ns + "CanGrow")?.Value != "true") return rule.Property == "KeepTogether";
             if (!(rule.Property is "Suppress" or "CanGrow" or "KeepTogether" && layout.Numbers == null ||
                 rule.Property == "FontSize" && layout.Numbers is [>= 1 and <= 255, >= 1 and <= 255])) return false;
@@ -1241,6 +1241,7 @@ internal sealed class PrintVariables
                             if (script.Property == "DecimalPlaces") format.SetDecimalPlaces(numberField, results[indices[i]], amount);
                             else if (script.Property == "Rounding") format.SetRounding(numberField, results[indices[i]], amount);
                             else if (script.Property == "CurrencySymbol") format.SetCurrencySymbol(numberField, results[indices[i]], amount);
+                            else if (script.Property == "CurrencyPosition") format.SetCurrencyPosition(numberField, results[indices[i]], amount);
                             else format.SetCurrencySymbolType(numberField, results[indices[i]], amount);
                         }
                         else if (textElements.TryGetValue(id, out var element)) format.SetElement(element, script.Property, results[indices[i]]);

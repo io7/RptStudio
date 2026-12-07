@@ -50,7 +50,7 @@ internal sealed class PrintCrossTabFormats : IDisposable
     }
 
     private static bool FontRule(FormatRule rule) => rule.Property is "FontName" or "FontSize" or "FontStyle" or "Underline" or "Strikeout" or "FontColor";
-    private static bool CellRule(FormatRule rule) => FontRule(rule) || rule.Property is "DecimalPlaces" or "Rounding" or "CurrencySymbol" or "CurrencySymbolType";
+    private static bool CellRule(FormatRule rule) => FontRule(rule) || rule.Property is "DecimalPlaces" or "Rounding" or "CurrencySymbol" or "CurrencySymbolType" or "CurrencyPosition";
 
     static PrintCrossTabFormats() => RdlEngineConfig.RegisterType(RdlType, typeof(PrintCrossTabFormats));
 
@@ -118,6 +118,8 @@ internal sealed class PrintCrossTabFormats : IDisposable
                             yield return currency.SymbolFormula;
                         if (currency.SymbolTypeFormula != null && !o.AppliedFormatRules.Any(r => r.Property == "CurrencySymbolType"))
                             yield return currency.SymbolTypeFormula;
+                        if (currency.SymbolPositionFormula != null && !o.AppliedFormatRules.Any(r => r.Property == "CurrencyPosition"))
+                            yield return currency.SymbolPositionFormula;
                     }
                 }
                 else if (o.CrossTab is { CellLayouts.Count: > 0 } grid && active.names.ContainsKey((layout, o.Id)))
@@ -312,8 +314,9 @@ internal sealed class PrintCrossTabFormats : IDisposable
         var roundingRule = number == null ? null : placement?.AppliedFormatRules.FirstOrDefault(r => r.Property == "Rounding");
         var symbolRule = number == null ? null : placement?.AppliedFormatRules.FirstOrDefault(r => r.Property == "CurrencySymbol");
         var symbolTypeRule = number == null ? null : placement?.AppliedFormatRules.FirstOrDefault(r => r.Property == "CurrencySymbolType");
+        var positionRule = number == null ? null : placement?.AppliedFormatRules.FirstOrDefault(r => r.Property == "CurrencyPosition");
         var currency = number?.ResolveCurrency(format);
-        hasDecimalRule = decimalRule != null || roundingRule != null || symbolRule != null || symbolTypeRule != null || currency is { HasFormulas: true };
+        hasDecimalRule = decimalRule != null || roundingRule != null || symbolRule != null || symbolTypeRule != null || positionRule != null || currency is { HasFormulas: true };
         DecimalFormat? decimalFormat = null;
         if (hasDecimalRule)
         {
@@ -323,6 +326,8 @@ internal sealed class PrintCrossTabFormats : IDisposable
                 rules.Add(new("CurrencySymbol", symbolFormula, "RptStudioMatrixValue"));
             if ((symbolTypeRule?.Expression ?? currency?.SymbolTypeFormula) is { } typeFormula)
                 rules.Add(new("CurrencySymbolType", typeFormula, "RptStudioMatrixValue"));
+            if ((positionRule?.Expression ?? currency?.SymbolPositionFormula) is { } posFormula)
+                rules.Add(new("CurrencyPosition", posFormula, "RptStudioMatrixValue"));
             decimalFormat = new(number!, placement?.NumberPattern ?? format.FormatString,
                 placement?.NumberLanguage ?? language, roundPlaces, currency);
         }
@@ -419,9 +424,19 @@ internal sealed class PrintCrossTabFormats : IDisposable
                 else invalidNumber = true;
             }
         }
+        int? currencyPosition = null;
+        if (results.TryGetValue("CurrencyPosition", out var posAnswer))
+        {
+            if (posAnswer.Error != null) invalidNumber = true;
+            else if (!posAnswer.Default && posAnswer.Value.ValueKind != JsonValueKind.Null)
+            {
+                if (FormatResult.CurrencyPosition(posAnswer.Value) is { } p) currencyPosition = p;
+                else invalidNumber = true;
+            }
+        }
         foreach (var (key, result) in results)
         {
-            if (key is "CurrencySymbol" or "CurrencySymbolType") continue;
+            if (key is "CurrencySymbol" or "CurrencySymbolType" or "CurrencyPosition") continue;
             if (key == "DecimalPlaces")
             {
                 if (result.Error != null) invalidNumber = true;
@@ -468,7 +483,7 @@ internal sealed class PrintCrossTabFormats : IDisposable
             else if ((digits.HasValue || rounding.HasValue || numberFormat.Currency is { HasFormulas: true }) && TryGetDecimal(summary, out decimal raw))
             {
                 string? pattern = numberFormat.Currency is { HasFormulas: true }
-                    ? numberFormat.Currency.ResolvePattern(currencySymbolType, currencySymbol)
+                    ? numberFormat.Currency.ResolvePattern(currencySymbolType, currencySymbol, currencyPosition)
                     : numberFormat.Pattern;
                 display = numberFormat.Number.Format(raw, digits, rounding, pattern, numberFormat.Language);
             }

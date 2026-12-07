@@ -35,7 +35,7 @@ export function showFormatEditor(model, check, apply, restoreFocus, readOnly = f
   const NUMBER_FORMULA_WARNING_TITLE = "Warning!";
   const NUMBER_FORMULA_WARNING_MESSAGE = "A new format without formulas was selected.  This will delete your previous formulas.";
 
-  function formatNumberSampleValue(zero, negative, thousands, leadingZero, decimals, rounding, thousandsSymbol, decimalSymbol, currencySymbolType = "0", currencySymbol = "", signOutsideSymbol = false) {
+  function formatNumberSampleValue(zero, negative, thousands, leadingZero, decimals, rounding, thousandsSymbol, decimalSymbol, currencySymbolType = "0", currencySymbol = "", currencyPosition = "0") {
     const clampedDecimals = Math.max(0, Math.min(10, decimals));
     const roundPlaces = 11 - rounding;
     const effectiveRound = Math.min(clampedDecimals, roundPlaces);
@@ -65,13 +65,16 @@ export function showFormatEditor(model, check, apply, restoreFocus, readOnly = f
     }
     const body = clampedDecimals > 0 ? integer + decimalSymbol + fraction : integer;
     const hasSymbol = (currencySymbolType === "1" || currencySymbolType === "2") && Boolean(currencySymbol);
-    const inner = hasSymbol && signOutsideSymbol ? currencySymbol + body : body;
+    const leading = currencyPosition !== "2" && currencyPosition !== "3";
+    const signOutside = currencyPosition === "1" || currencyPosition === "3";
+    const withSymbol = s => leading ? currencySymbol + s : s + currencySymbol;
+    const inner = hasSymbol && signOutside ? withSymbol(body) : body;
     const signed = isZero ? inner
       : negative === "0" ? inner
       : negative === "2" ? inner + "-"
       : negative === "3" ? "(" + inner + ")"
       : "-" + inner;
-    return hasSymbol && !signOutsideSymbol ? currencySymbol + signed : signed;
+    return hasSymbol && !signOutside ? withSymbol(signed) : signed;
   }
 
   function formatNumberSample(useSystemDefaults, customProps, targetEdits) {
@@ -88,8 +91,9 @@ export function showFormatEditor(model, check, apply, restoreFocus, readOnly = f
     const currencySymbol = currencySymbolType === "1" || currencySymbolType === "2" ? effective("CurrencySymbol") : "";
     if (useSystemDefaults) {
       if (anyMixed) return "Multiple values";
-      return formatNumberSampleValue(false, "1", true, true, 2, 9, ",", ".", currencySymbolType ?? "0", currencySymbol ?? "", true);
+      return formatNumberSampleValue(false, "1", true, true, 2, 9, ",", ".", currencySymbolType ?? "0", currencySymbol ?? "", "1");
     }
+    const currencyPosition = currencySymbolType === "1" || currencySymbolType === "2" ? effective("CurrencyPosition") : "0";
     const zero = effective("Zero");
     const negative = effective("Negative");
     const thousands = effective("Thousands");
@@ -104,7 +108,7 @@ export function showFormatEditor(model, check, apply, restoreFocus, readOnly = f
     const parsedRnd = Number.parseInt(rndStr ?? "", 10);
     const rounding = Number.isInteger(parsedRnd) ? parsedRnd : 11 - decimals;
     return formatNumberSampleValue(zero === "true", negative ?? "1", thousands !== "false", leadingZero !== "false",
-      decimals, rounding, thousandsSymbol ?? ",", decimalSymbol ?? ".", currencySymbolType ?? "0", currencySymbol ?? "");
+      decimals, rounding, thousandsSymbol ?? ",", decimalSymbol ?? ".", currencySymbolType ?? "0", currencySymbol ?? "", currencyPosition ?? "0");
   }
 
   function classifyNumberStyle(presets, systemDefaults, customProps, targetEdits) {
@@ -235,6 +239,7 @@ export function showFormatEditor(model, check, apply, restoreFocus, readOnly = f
         : prop.key === "DecimalPlaces" ? "Return a whole number from 0 to 10."
         : prop.key === "Rounding" ? "Return a whole number from -6 to 10."
         : prop.key === "CurrencySymbolType" ? "Return 0 (No currency symbol), 1 (Fixed), or 2 (Floating), or use crNoCurrencySymbol, crFixedCurrencySymbol, crFloatingCurrencySymbol."
+        : prop.key === "CurrencyPosition" ? "Return 0 ($-123), 1 (-$123), 2 (-123$ / (123)$), or 3 (-123$ / (123$)), or use crLeadingCurrencyOutsideNegative, crLeadingCurrencyInsideNegative, crTrailingCurrencyOutsideNegative, crTrailingCurrencyInsideNegative."
         : prop.key === "CurrencySymbol" ? "Return the currency symbol text, or DefaultAttribute."
         : "Return " + prop.resultType + (prop.key === "FontSize" ? " in points." : ".");
       const components = createFormulaComponents(source, vocabulary, references);

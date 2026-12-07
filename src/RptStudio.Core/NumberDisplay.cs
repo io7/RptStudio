@@ -6,19 +6,24 @@ using System.Text.RegularExpressions;
 namespace RptStudio.Core;
 
 internal sealed record CurrencyDisplay(
-    IReadOnlyList<string> FormatsBySymbolType,
+    IReadOnlyList<IReadOnlyList<string>> FormatsBySymbolTypeAndPosition,
     int SymbolType,
+    int SymbolPosition,
     string StoredSymbol,
     ReportFormula? SymbolFormula,
-    ReportFormula? SymbolTypeFormula)
+    ReportFormula? SymbolTypeFormula,
+    ReportFormula? SymbolPositionFormula)
 {
-    internal bool HasFormulas => SymbolFormula != null || SymbolTypeFormula != null;
+    internal bool HasFormulas => SymbolFormula != null || SymbolTypeFormula != null || SymbolPositionFormula != null;
 
-    internal string ResolvePattern(int? symbolType, string? symbol)
+    internal string ResolvePattern(int? symbolType, string? symbol, int? symbolPosition = null)
     {
-        int index = symbolType is >= 0 and <= 2 ? symbolType.Value : SymbolType;
-        if (index is < 0 or > 2) index = 0;
-        string pattern = FormatsBySymbolType[index];
+        int typeIndex = symbolType is >= 0 and <= 2 ? symbolType.Value : SymbolType;
+        if (typeIndex is < 0 or > 2) typeIndex = 0;
+        var byPosition = FormatsBySymbolTypeAndPosition[typeIndex];
+        int posIndex = symbolPosition is >= 0 and <= 3 ? symbolPosition.Value : SymbolPosition;
+        if ((uint)posIndex >= (uint)byPosition.Count) posIndex = 0;
+        string pattern = byPosition[posIndex];
         if (!pattern.Contains(ObjectFormat.CurrencySymbolStandIn, StringComparison.Ordinal))
             return pattern;
         string actual = (symbol ?? StoredSymbol).Replace("\"", "", StringComparison.Ordinal);
@@ -53,8 +58,8 @@ internal sealed record NumberDisplay(int Decimals, int? SystemDecimals, int Roun
         string? storedSymbol = size > 0 && decSize > 0 ? numeric.ReadMutf8String(14 + size + decSize, out _) : null;
         var currency = ReadCurrency(field, system, reserveRoom, formulas, format, storedSymbol);
         string? defaultPattern = format?.FormatString == null &&
-            Majorsilence.Crystal.Parser.RptParser.CurrencyFormats(field, system, hasSymbolFormula: false, reserveRoom) is { } fallback
-            ? fallback.Formats[fallback.SymbolType is >= 0 and <= 2 ? fallback.SymbolType : 0] : null;
+            Majorsilence.Crystal.Parser.RptParser.CurrencyFormats(field, system, hasSymbolFormula: false, hasPositionFormula: false, reserveRoom) is { } fallback
+            ? fallback.Formats[fallback.SymbolType is >= 0 and <= 2 ? fallback.SymbolType : 0][fallback.SymbolPosition is >= 0 and <= 3 ? fallback.SymbolPosition : 0] : null;
         return new(numeric.Data[8], system ? type <= 5 || count ? 0 : 2 : null, 11 - numeric.Data[9])
         {
             GroupSeparator = !system && numeric.Data[4] != 0 ? thousands : null,
@@ -83,16 +88,17 @@ internal sealed record NumberDisplay(int Decimals, int? SystemDecimals, int Roun
             ?? (format?.CurrencySymbolFormula is { } sf ? new ReportFormula(sf) : null);
         var typeFormula = ResolveHook(6, "Currency_Symbol_Type")
             ?? (format?.CurrencySymbolTypeFormula is { } tf ? new ReportFormula(tf) : null);
-        if (symbolFormula == null && typeFormula == null) return null;
+        var positionFormula = ResolveHook(8, "Currency_Position_Type");
+        if (symbolFormula == null && typeFormula == null && positionFormula == null) return null;
 
-        if (format?.FormatsBySymbolType is { Count: 3 } existing &&
+        if (positionFormula == null && format?.FormatsBySymbolType is { Count: 3 } existing &&
             (symbolFormula == null || existing[1].Contains(ObjectFormat.CurrencySymbolStandIn, StringComparison.Ordinal) ||
              existing[2].Contains(ObjectFormat.CurrencySymbolStandIn, StringComparison.Ordinal)))
-            return new(existing, format.CurrencySymbolType, storedSymbol ?? "", symbolFormula, typeFormula);
+            return new(existing.Select(f => (IReadOnlyList<string>)[f]).ToArray(), format.CurrencySymbolType, 0, storedSymbol ?? "", symbolFormula, typeFormula, null);
 
-        if (Majorsilence.Crystal.Parser.RptParser.CurrencyFormats(field, system, symbolFormula != null, reserveRoom) is not { } built)
+        if (Majorsilence.Crystal.Parser.RptParser.CurrencyFormats(field, system, symbolFormula != null, positionFormula != null, reserveRoom) is not { } built)
             return null;
-        return new(built.Formats, built.SymbolType, built.StoredSymbol, symbolFormula, typeFormula);
+        return new(built.Formats, built.SymbolType, built.SymbolPosition, built.StoredSymbol, symbolFormula, typeFormula, positionFormula);
     }
 
     internal CurrencyDisplay? ResolveCurrency(ObjectFormat? format)
@@ -101,13 +107,14 @@ internal sealed record NumberDisplay(int Decimals, int? SystemDecimals, int Roun
         if (format?.FormatsBySymbolType is not { Count: 3 } formats ||
             format.CurrencySymbolFormula == null && format.CurrencySymbolTypeFormula == null)
             return null;
-        return new(formats, format.CurrencySymbolType, StoredCurrencySymbol ?? "",
+        return new(formats.Select(f => (IReadOnlyList<string>)[f]).ToArray(), format.CurrencySymbolType, 0, StoredCurrencySymbol ?? "",
             format.CurrencySymbolFormula == null ? null : new ReportFormula(format.CurrencySymbolFormula),
-            format.CurrencySymbolTypeFormula == null ? null : new ReportFormula(format.CurrencySymbolTypeFormula));
+            format.CurrencySymbolTypeFormula == null ? null : new ReportFormula(format.CurrencySymbolTypeFormula),
+            null);
     }
 
-    internal string? ResolvePattern(string? fallbackPattern, int? symbolType, string? symbol) =>
-        Currency is { HasFormulas: true } ? Currency.ResolvePattern(symbolType, symbol) : fallbackPattern ?? DefaultPattern;
+    internal string? ResolvePattern(string? fallbackPattern, int? symbolType, string? symbol, int? symbolPosition = null) =>
+        Currency is { HasFormulas: true } ? Currency.ResolvePattern(symbolType, symbol, symbolPosition) : fallbackPattern ?? DefaultPattern;
 
     internal static TslvRecord? Select(IEnumerable<TslvRecord> records, byte type)
     {
