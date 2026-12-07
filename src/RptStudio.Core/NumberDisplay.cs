@@ -74,7 +74,6 @@ internal sealed record NumberDisplay(int Decimals, int? SystemDecimals, int Roun
     internal IReadOnlyList<(string Property, string Label, ReportFormula Formula)> ExtendedFormulas { get; init; } = [];
     internal CurrencyDisplay? Currency { get; init; }
     internal bool OneSymbolPerPage { get; init; }
-    internal int StoredSymbolType => Template?.Symbol ?? 0;
     internal bool HasStaticReverseSign => !SystemDefaults && Template is { ReverseSign: true };
     internal bool HasStaticZeroAdjustment => Template is { ZeroText: not null } &&
         (SystemDefaults || !Template.SuppressZero &&

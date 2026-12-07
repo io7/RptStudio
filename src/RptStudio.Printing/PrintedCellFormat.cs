@@ -173,27 +173,23 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
         temporalOverrides.ApplyDecoded(property, value.GetString()!);
     }
 
-    internal bool FinishNumber(bool symbolAlreadyPrintedOnPage = false)
+    // laterOnPage: an earlier value of this field on the page (in this subreport instance) has used up the page's currency
+    // symbol, whether it showed it or not. One symbol per page then prints this value without a symbol.
+    internal void FinishNumber(bool laterOnPage)
     {
-        bool printedCurrencySymbol = false;
         if (numberField != null && numberAmount is decimal number)
         {
             var display = numberField.NumberDisplay!;
-            bool onePerPage = oneSymbolPerPageOverride ?? display.OneSymbolPerPage;
-            bool hadSymbol = (numberOverrides.CurrencySymbolType ?? display.StoredSymbolType) != 0;
-            if (onePerPage && symbolAlreadyPrintedOnPage)
+            if (laterOnPage && (oneSymbolPerPageOverride ?? display.OneSymbolPerPage))
                 numberOverrides.CurrencySymbolType = 0;
             if (numberOverrides.HasAnyValue || hasDynamicNumberRule || display.NeedsStaticOverride ||
                 display.DefaultRoundPlaces < display.DefaultDecimals)
                 numberText = display.Format(number, numberOverrides, numberField.NumberPattern, numberField.NumberLanguage);
-            printedCurrencySymbol = !suppress && hadSymbol && !(onePerPage && symbolAlreadyPrintedOnPage) &&
-                !string.IsNullOrEmpty(numberText ?? (cell as PageText)?.Text);
         }
         if (booleanField?.BooleanDisplay is { } boolDisplay && booleanValue is bool flag)
             booleanText = boolDisplay.Format(flag, booleanOutputOverride);
         if (temporalField?.TemporalDisplay is { } tempDisplay && temporalValue is DateTime dt)
             temporalText = tempDisplay.Format(dt, temporalOverrides, temporalField.NumberLanguage);
-        return printedCurrencySymbol;
     }
 
     internal void SetElement(PrintTextElements.ElementStyle element, string? property, JsonElement value)

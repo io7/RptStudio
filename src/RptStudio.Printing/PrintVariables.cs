@@ -797,7 +797,10 @@ internal sealed class PrintVariables
             // A called formula runs once in each section and record of each linked instance. Without the instance,
             // a later instance's record finds the call of the first instance's record with the same number.
             bool calledField = ordered.Any(f => f.EmbeddedValue) || first.Condition == null && first.Tab == null && calledNames.Contains(first.Name);
-            bool childInstance = first.Scope.Stem != "Report" && (duplicate != null || readingScopes.ContainsKey(scope) || orderedScope || early.Length > 0 ||
+            // One symbol per page starts again in each subreport instance (SAP SP40), so the field reads its instance.
+            bool oneSymbolPerPage = ordered.Any(f => f.Condition is { NumberField: { } number } rule &&
+                (rule.Property == "OneCurrencySymbolPerPage" || number.NumberDisplay?.OneSymbolPerPage == true));
+            bool childInstance = first.Scope.Stem != "Report" && (oneSymbolPerPage || duplicate != null || readingScopes.ContainsKey(scope) || orderedScope || early.Length > 0 ||
                 calls.Count > 0 || calledField || ordered.Any(f => f.Check.Variables.Any(v => v.Scope == 1)));
             bool repeatedValue = repeatedCells.TryGetValue((string?)cell.Attribute("Name") ?? "", out var repeatedField) &&
                 first.Condition == null && first.Tab == null && repeatedField.Name.Equals(first.Name, StringComparison.OrdinalIgnoreCase);
@@ -1240,7 +1243,9 @@ internal sealed class PrintVariables
             // Compare the raw field value in print order, including records for which the condition was false.
             // A new page, group or linked subreport starts a fresh run of values.
             var previous = new Dictionary<(int Placement, int Instance), (int Page, object? Group, object? Value)>();
-            var currencyPrintedOnPage = new HashSet<(int Placement, int Instance, int Page)>();
+            // One symbol per page (SAP SP40): the first value of a field on a page, in each subreport instance, uses up the
+            // page's currency symbol, also when it shows none (suppressed, null, a suppressed zero or symbol type None).
+            var occurrenceOnPage = new HashSet<(int Placement, int Instance, int Page)>();
             foreach (var (printed, indices) in cellsToFormat)
             {
                 var site = placements[printed.Placement];
@@ -1255,6 +1260,7 @@ internal sealed class PrintVariables
                     previous[key] = (printed.Page, group, raw);
                 }
                 bool hidden = site.Suppressed || printed.Values.GetValueOrDefault(SuppressedCell) is true;
+                bool laterOnPage = !measuring && !occurrenceOnPage.Add((printed.Placement, printed.Instance, printed.Page));
                 foreach (var cell in flow.Pieces(printed.Item))
                 {
                     var format = new PrintedCellFormat(cell, hidden);
@@ -1310,9 +1316,7 @@ internal sealed class PrintVariables
                                 changes.Add(() => drilldowns.CalculatedCaptions[cell] = value);
                         }
                     }
-                    var pageKey = (printed.Placement, printed.Instance, printed.Page);
-                    bool symbolPrinted = format.FinishNumber(!measuring && currencyPrintedOnPage.Contains(pageKey));
-                    if (!measuring && symbolPrinted) currencyPrintedOnPage.Add(pageKey);
+                    format.FinishNumber(laterOnPage);
                     changes.Add(() => format.Apply(flow, metrics, measuring));
                 }
             }
