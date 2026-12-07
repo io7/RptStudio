@@ -1,0 +1,35 @@
+1 1 Alder Bronze 1
+1 2 Birch Bronze 2
+1 3 Cedar Bronze 3
+1 4 Dogwood Bronze 4
+1 5 Elm Gold 5
+1 6 Fir Gold 6
+1 7 Ginkgo Gold 7
+1 8 Hazel Gold 8
+1 9 Ivy Gold 9
+1 10 Juniper Silver 10
+1 11 Kapok Silver 11
+1 12 Larch Silver 12
+1 13 Maple Silver 13
+1 14 Nutmeg Silver 14
+1 15 Oak Silver 15
+1 16 Pine Silver 16
+1 Int Sum 136.00
+1 Int Avg 8.50
+1 Int SVar 22.67
+1 Int SStd 4.76
+1 Int Max 16.00
+1 Int Min 1.00
+1 Int Cnt 16
+1 Int PVar 21.25
+1 Int PStd 4.61
+1 Int DCnt 16
+1 Int Corr 1.00
+1 Int Cov 21.25
+1 Int WAvg 11.00
+1 Int Med 8.50
+1 Int Pct25 1.00
+1 Int Lg2 16.00
+1 Int Sm3 1.00
+1 Int Mode 1.00
+1 Int Freq2

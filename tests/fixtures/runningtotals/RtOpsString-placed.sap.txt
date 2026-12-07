@@ -1,0 +1,35 @@
+1 1 Alder Bronze Alder
+1 2 Birch Bronze Birch
+1 3 Cedar Bronze Cedar
+1 4 Dogwood Bronze Dogwood
+1 5 Elm Gold Elm
+1 6 Fir Gold Fir
+1 7 Ginkgo Gold Ginkgo
+1 8 Hazel Gold Hazel
+1 9 Ivy Gold Ivy
+1 10 Juniper Silver Juniper
+1 11 Kapok Silver Kapok
+1 12 Larch Silver Larch
+1 13 Maple Silver Maple
+1 14 Nutmeg Silver Nutmeg
+1 15 Oak Silver Oak
+1 16 Pine Silver Pine
+1 String Sum 16
+1 String Avg 16
+1 String SVar 16
+1 String SStd 16
+1 String Max Pine
+1 String Min Alder
+1 String Cnt 16
+1 String PVar 16
+1 String PStd 16
+1 String DCnt 16
+1 String Corr 16
+1 String Cov 16
+1 String WAvg 16
+1 String Med 16
+1 String Pct25 16
+1 String Lg2 Pine
+1 String Sm3 Alder
+1 String Mode Alder
+1 String Freq2

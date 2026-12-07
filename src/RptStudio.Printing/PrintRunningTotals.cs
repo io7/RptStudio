@@ -1,12 +1,626 @@
+using System.Collections;
+using System.Data;
+using System.Globalization;
+using System.Text.Json;
 using System.Xml.Linq;
 using Majorsilence.Crystal.Converter;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Fields;
+using Majorsilence.Crystal.Model.Objects;
+using Majorsilence.Reporting.Rdl;
+using RptStudio.Core;
 
 namespace RptStudio.Printing;
 
-internal static class PrintRunningTotals
+/// <summary>
+/// Running totals as Crystal prints them. Crystal computes a running total while it prints,
+/// over the records in print order that record and group selection keep. Before a record it
+/// starts over when the reset field or group changes or the reset formula is true; then it
+/// adds the record when the record is evaluated: always, when the evaluate field or group
+/// changes (the first record counts as a change), or when the evaluate formula is true. Each
+/// total's value after each record goes into a column of its own, so a placement prints the
+/// value at the record its section shows: a group header its group's first record, a group
+/// footer its last, a page header the page's first and a page footer the page's last. A
+/// subreport's totals keep the converter's expressions.
+/// </summary>
+internal sealed class PrintRunningTotals
 {
+    private enum ValueKind { Int, Number, Currency, Boolean, Date, Time, DateTime, String }
+
+    // Crystal counts the records of a database field that is not a number for an operation that
+    // needs numbers (Operation becomes Count), and adds a formula's other values as 0 (Zero).
+    private sealed record Total(NativeRunningTotal Native, string Field, ValueKind Input, ValueKind Result, int Operation, bool Zero)
+    {
+        internal string Column { get; set; } = "";
+        // The value after each printed record, in print order.
+        internal object?[] Values { get; set; } = [];
+    }
+
+    private readonly ReportLayout layout;
+    private readonly List<Total> totals;
+    private readonly List<Total> computed = [];
+    // Each printed row's position in print order, from 1, for the page footer pass.
+    private string? recordColumn;
+    private readonly List<Total> pageFooterTotals = [];
+    private readonly string prefix = "RptStudioRunningTotal" + Guid.NewGuid().ToString("N") + "|";
+
+    private PrintRunningTotals(ReportLayout layout, List<Total> totals) => (this.layout, this.totals) = (layout, totals);
+
+    /// <summary>Whether a page footer prints a running total that the page pass sets.</summary>
+    internal bool HasPageFooters => pageFooterTotals.Count > 0;
+
+    /// <summary>The running totals of the report's stored definitions, with each placement's format
+    /// set for the type its operation prints. Null when the report has none this pass can compute.</summary>
+    internal static PrintRunningTotals? Plan(ReportDefinition report, ReportLayout? layout)
+    {
+        if (layout is not { RunningTotalDefinitions.Count: > 0 }) return null;
+        var declared = report.Fields.OfType<RunningTotalField>().Select(f => f.Name.TrimStart('#')).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var totals = new List<Total>();
+        foreach (var native in layout.RunningTotalDefinitions.Where(n => declared.Contains(n.Name)).DistinctBy(n => n.Name, StringComparer.OrdinalIgnoreCase))
+        {
+            if (InputKind(report, layout, native.Summarized) is not { } input) continue;
+            if (native.Reset.Kind == 2 && native.Reset.Group > report.Groups.Count || native.Evaluate.Kind == 2 && native.Evaluate.Group > report.Groups.Count)
+                continue;
+            bool formula = native.Summarized.StartsWith('@');
+            bool numeric = input is ValueKind.Int or ValueKind.Number or ValueKind.Currency;
+            bool numericOperation = native.Operation is 0 or 1 or 2 or 3 or 7 or 8 or 10 or 11 or 12 or 13 or 14;
+            int operation = numericOperation && !numeric && !formula ? 6 : native.Operation;
+            // A count is a whole number. The largest, smallest, Nth and most frequent values keep
+            // the field's type. Over a currency field the operations in the field's own unit print
+            // as currency; the variances, correlation and covariance, like every other, as numbers.
+            var result = operation switch
+            {
+                6 or 9 => ValueKind.Int,
+                4 or 5 or 15 or 16 or 17 or 18 => input,
+                0 or 1 or 3 or 8 or 12 or 13 or 14 when input == ValueKind.Currency => ValueKind.Currency,
+                _ => ValueKind.Number
+            };
+            totals.Add(new(native, RdlConverter.SubreportRdlName("", native.Name), input, result, operation, numericOperation && !numeric && formula));
+        }
+        if (totals.Count == 0) return null;
+        var plan = new PrintRunningTotals(layout, totals);
+        plan.SetFormats(report);
+        return plan;
+    }
+
+    // Each placement prints in the type the operation gives, with the object's own format for it.
+    private void SetFormats(ReportDefinition report)
+    {
+        var byName = totals.ToDictionary(t => t.Native.Name, StringComparer.OrdinalIgnoreCase);
+        foreach (var band in layout.Sections)
+        {
+            if ((uint)band.FileIndex >= (uint)report.Sections.Count) continue;
+            var placed = band.Objects.Where(o => o.RunningTotalFormats != null).ToLookup(o => (o.Name, o.Bounds));
+            foreach (var site in report.Sections[band.FileIndex].Objects.OfType<FieldObject>())
+            {
+                if (!site.FieldName.StartsWith('#') || !byName.TryGetValue(site.FieldName[1..], out var total)) continue;
+                if (placed[(site.Name, site.Bounds)].Select(o => o.RunningTotalFormats).FirstOrDefault() is not { } formats) continue;
+                // A Boolean or String total takes no number format; another keeps the converter's
+                // format where the object stores none for its type.
+                if (total.Result is ValueKind.Boolean or ValueKind.String) site.Format = site.Format with { FormatString = null };
+                else if (formats.GetValueOrDefault(NativeType(total.Result)) is { } format) site.Format = site.Format with { FormatString = format };
+            }
+        }
+    }
+
+    private static byte NativeType(ValueKind kind) => kind switch
+    {
+        ValueKind.Int => 4, ValueKind.Number => 6, ValueKind.Currency => 7, ValueKind.Boolean => 8,
+        ValueKind.Date => 9, ValueKind.Time => 10, ValueKind.DateTime => 15, _ => 11
+    };
+
+    private static ValueKind? InputKind(ReportDefinition report, ReportLayout layout, string name)
+    {
+        if (name.StartsWith('@'))
+        {
+            if (!layout.Formulas.TryGetValue(name[1..], out var formula)) return null;
+            var check = FormulaEngine.CheckFormulas([formula], layout.Inputs?.Types, layout.Functions)[0];
+            return check.Error != null ? null : check.ResultKind switch
+            {
+                1 => ValueKind.Number, 2 => ValueKind.Currency, 3 => ValueKind.Boolean, 4 => ValueKind.Date,
+                5 => ValueKind.Time, 6 => ValueKind.DateTime, 7 => ValueKind.String, _ => null
+            };
+        }
+        var fields = report.Fields.OfType<DatabaseField>().Where(f => name.Equals(
+            f.TableName.Length == 0 ? f.ColumnName : f.TableName + "." + f.ColumnName, StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (fields.Length == 0 || fields.DistinctBy(f => (f.DataType, f.DateOnly, f.TimeOnly, f.Currency)).Count() != 1) return null;
+        var field = fields[0];
+        if (field.Currency) return ValueKind.Currency;
+        // The field dictionary's type 6, which the parser names Currency, is Number; a currency
+        // field has the Currency flag. Crystal summarizes a whole-number field as a Number.
+        return field.DataType switch
+        {
+            "Byte" or "Int16" or "Int32" or "Int64" or "Float32" or "Float64" or "Single" or "Double" or "Decimal" or "Currency"
+                => ValueKind.Number,
+            "Boolean" => ValueKind.Boolean,
+            "DateTime" or "Date" or "Time" => field.DateOnly ? ValueKind.Date : field.TimeOnly ? ValueKind.Time : ValueKind.DateTime,
+            "String" => ValueKind.String,
+            _ => null
+        };
+    }
+
+    /// <summary>
+    /// The rows with a column for each running total, holding its value after each printed
+    /// record. Totals whose inputs cannot be evaluated here keep the converter's expression.
+    /// </summary>
+    internal async Task<DataTable> ApplyAsync(ReportDefinition report, string rdl, DataTable data, IDictionary? bound,
+        IReadOnlyDictionary<string, object?> parameters, PrintClock clock, List<string> warnings)
+    {
+        computed.Clear();
+        if (data.Rows.Count == 0) return data;
+
+        // Every formula a total reads, with the neighboring records and group names it needs.
+        var rules = new Dictionary<string, FormulaEngine.Rule>(StringComparer.Ordinal);
+        var neighbors = new HashSet<FormulaEngine.AdjacentField>();
+        var names = new HashSet<FormulaEngine.GroupField>();
+        var usable = new List<Total>();
+        foreach (var total in totals)
+        {
+            var reads = Reads(total).ToArray();
+            string? problem = null;
+            foreach (var formula in reads)
+            {
+                foreach (var check in PrintGroupSelection.Dependencies(formula, layout.Formulas, layout.Functions))
+                {
+                    if (check.Error != null) problem = check.Error;
+                    else if (check.Variables.Count > 0 || check.Identifiers.Any(id => id is "whileprintingrecords" or "pagenumber" or "totalpagecount" or "pagenofm"))
+                        problem = "a value that is set while the report prints";
+                    else if (check.References.Any(r => r.Name.StartsWith('#') || r.Summary != null))
+                        problem = "another running total or a summary";
+                    foreach (var neighbor in check.Adjacent) neighbors.Add(neighbor);
+                    foreach (var name in check.Groups) names.Add(name);
+                }
+            }
+            if (problem != null)
+            {
+                warnings.Add($"#{total.Native.Name}: print preview cannot compute this running total from {problem}.");
+                continue;
+            }
+            foreach (var formula in reads) rules.TryAdd(Key(formula), new(Key(formula), formula));
+            usable.Add(total);
+        }
+        if (usable.Count == 0) return data;
+
+        SelectionProbe.GroupRow?[] groups;
+        try { groups = await SelectionProbe.GroupRowsAsync(report, rdl, data, bound, names.ToArray()); }
+        catch (NotSupportedException)
+        {
+            warnings.Add("Running totals: print preview could not follow the report's printed record order.");
+            return data;
+        }
+        var order = Enumerable.Range(0, groups.Length).Where(i => groups[i] != null).OrderBy(i => groups[i]!.RecordNumber).ToArray();
+        if (order.Length == 0) return data;
+
+        var inputs = order.Select(index => ReadRow(data.Rows[index], data, parameters)).ToArray();
+        for (int i = 0; i < order.Length; ++i)
+        {
+            var row = groups[order[i]]!;
+            foreach (var (name, value) in row.Names) inputs[i][name] = value;
+            inputs[i][PrintGroupNumbers.Input] = row.Levels.Length == 0 ? 0 : row.Levels[^1];
+        }
+        BindNeighbors(neighbors, inputs, clock);
+
+        var answers = Evaluate(rules.Values.ToList(), inputs, clock);
+        var result = data.Copy();
+        var source = XDocument.Parse(rdl);
+        var used = result.Columns.Cast<DataColumn>().Select(c => c.ColumnName)
+            .Concat(source.Descendants(source.Root!.Name.Namespace + "Field").Select(f => (string?)f.Attribute("Name") ?? ""))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        int next = 0;
+        string NewColumn(Type type)
+        {
+            string column;
+            do column = "RptStudioRunningTotal" + (++next).ToString(CultureInfo.InvariantCulture); while (!used.Add(column));
+            result.Columns.Add(column, type);
+            return column;
+        }
+        foreach (var total in usable)
+        {
+            total.Column = NewColumn(ColumnType(total.Result));
+            total.Values = Run(total, answers, order.Length, groups, order);
+            for (int i = 0; i < order.Length; ++i)
+                result.Rows[order[i]][total.Column] = total.Values[i] ?? DBNull.Value;
+            computed.Add(total);
+        }
+        recordColumn = NewColumn(typeof(int));
+        for (int i = 0; i < order.Length; ++i) result.Rows[order[i]][recordColumn] = i + 1;
+        return result;
+    }
+
+    private IEnumerable<ReportFormula> Reads(Total total)
+    {
+        yield return Reference(total.Native.Summarized);
+        if (total.Operation is 10 or 11 or 12) yield return Reference(total.Native.Secondary);
+        foreach (var trigger in new[] { total.Native.Reset, total.Native.Evaluate })
+        {
+            if (trigger.Kind == 1) yield return Reference(trigger.Field!);
+            else if (trigger.Kind == 3) yield return trigger.Formula!;
+        }
+    }
+
+    private static ReportFormula Reference(string name) => new("{" + name + "}");
+
+    private static string Key(ReportFormula formula) => (formula.Basic ? "B:" : "C:") + formula.Text;
+
+    private Dictionary<string, object?> ReadRow(DataRow row, DataTable data, IReadOnlyDictionary<string, object?> parameters)
+    {
+        var fields = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+        foreach (DataColumn column in data.Columns)
+        {
+            if (column.ColumnName.StartsWith('\u0001')) continue;
+            var value = row[column];
+            fields[column.ColumnName] = value is DBNull ? null : value is byte[] ? true : value;
+        }
+        foreach (var (name, value) in parameters) fields["?" + name] = value;
+        var raw = JsonSerializer.SerializeToElement(fields);
+        return (layout.Inputs?.Bind(raw) ?? raw).EnumerateObject()
+            .ToDictionary(p => p.Name, p => (object?)p.Value, StringComparer.OrdinalIgnoreCase);
+    }
+
+    // Previous and Next read the neighboring printed records, formulas included.
+    private void BindNeighbors(HashSet<FormulaEngine.AdjacentField> neighbors, Dictionary<string, object?>[] inputs, PrintClock clock)
+    {
+        var computedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var neighbor in neighbors)
+        {
+            string name = neighbor.Name;
+            if (name.StartsWith('@') && computedNames.Add(name) && layout.Formulas.TryGetValue(name[1..], out var formula))
+            {
+                var answers = Evaluate([new(name, formula)], inputs, clock);
+                for (int i = 0; i < inputs.Length; ++i)
+                    inputs[i][name] = answers[i][name].Error == null ? answers[i][name].Value : null;
+            }
+            int step = neighbor.Operation.StartsWith("Previous", StringComparison.Ordinal) ? -1 : 1;
+            bool nullCheck = neighbor.Operation.EndsWith("IsNull", StringComparison.Ordinal);
+            var values = inputs.Select(input => input.GetValueOrDefault(name)).ToArray();
+            for (int i = 0; i < inputs.Length; ++i)
+            {
+                int other = i + step;
+                var value = other >= 0 && other < inputs.Length ? values[other] : null;
+                inputs[i]["\u0001" + neighbor.Operation + ":" + name] = nullCheck ? value is null or JsonElement { ValueKind: JsonValueKind.Null } : value;
+            }
+        }
+    }
+
+    private Dictionary<string, FormulaEngine.Answer>[] Evaluate(List<FormulaEngine.Rule> rules, Dictionary<string, object?>[] inputs, PrintClock clock)
+    {
+        var declared = layout.Parameters.Select(p => p.Name).ToArray();
+        var result = new Dictionary<string, FormulaEngine.Answer>[inputs.Length];
+        foreach (var batch in Enumerable.Range(0, inputs.Length).Chunk(64))
+        {
+            var rows = batch.Select(pos => JsonSerializer.SerializeToElement(inputs[pos])).ToArray();
+            var positions = batch.Select(pos => new FormulaEngine.PrintPosition(pos + 1, inputs.Length)).ToArray();
+            var answers = FormulaEngine.EvaluateRows(rows, layout.Formulas, rules, clock, false, declared, layout.Functions,
+                groupSelection: true, recordPositions: positions, selections: layout.Selections, inputs: layout.Inputs);
+            for (int i = 0; i < batch.Length; ++i) result[batch[i]] = answers[i];
+        }
+        return result;
+    }
+
+    // The total's value after each printed record.
+    private static object?[] Run(Total total, Dictionary<string, FormulaEngine.Answer>[] answers, int count,
+        SelectionProbe.GroupRow?[] groups, int[] order)
+    {
+        var native = total.Native;
+        string summarized = Key(Reference(native.Summarized)), secondary = Key(Reference(native.Secondary));
+        var state = new State(total);
+        var values = new object?[count];
+        for (int i = 0; i < count; ++i)
+        {
+            if (i > 0 && Triggered(native.Reset, i)) state.Clear();
+            if (native.Evaluate.Kind == 0 || i == 0 && native.Evaluate.Kind is 1 or 2 || Triggered(native.Evaluate, i))
+            {
+                object? x = Value(answers[i][summarized], total.Input, total.Zero);
+                object? y = total.Operation is 10 or 11 or 12 ? Value(answers[i][secondary], ValueKind.Number, zero: true) : null;
+                state.Add(x, y);
+            }
+            values[i] = state.Result();
+        }
+        return values;
+
+        bool Triggered(RunningTotalTrigger trigger, int i) => trigger.Kind switch
+        {
+            1 => i > 0 && !Same(Raw(answers[i][Key(Reference(trigger.Field!))]), Raw(answers[i - 1][Key(Reference(trigger.Field!))])),
+            2 => i > 0 && groups[order[i]]!.Levels[trigger.Group - 1] != groups[order[i - 1]]!.Levels[trigger.Group - 1],
+            3 => answers[i][Key(trigger.Formula!)] is { Error: null, Value.ValueKind: JsonValueKind.True },
+            _ => false
+        };
+    }
+
+    // A field's value as Crystal compares and summarizes it. A failed or null value is skipped.
+    private static object? Value(FormulaEngine.Answer answer, ValueKind kind, bool zero)
+    {
+        var raw = Raw(answer);
+        if (raw == null) return null;
+        if (zero) return raw is double number ? number : 0d;
+        return kind switch
+        {
+            ValueKind.Int or ValueKind.Number or ValueKind.Currency => raw as double?,
+            ValueKind.Boolean => raw as bool?,
+            ValueKind.Date or ValueKind.Time or ValueKind.DateTime => raw as DateTime?,
+            _ => raw as string ?? Convert.ToString(raw, CultureInfo.InvariantCulture)
+        };
+    }
+
+    private static object? Raw(FormulaEngine.Answer answer)
+    {
+        if (answer.Error != null || answer.Default) return null;
+        if (answer.Iso is { } iso && DateTime.TryParseExact(iso, "yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out var stamp))
+            return stamp;
+        var value = answer.Value;
+        return value.ValueKind switch
+        {
+            JsonValueKind.Number => value.GetDouble(),
+            JsonValueKind.True => true,
+            JsonValueKind.False => false,
+            JsonValueKind.String => value.GetString(),
+            _ => null
+        };
+    }
+
+    private static bool Same(object? a, object? b) => a == null || b == null ? a == null && b == null : Compare(a, b) == 0;
+
+    private static readonly CompareInfo Collation = CultureInfo.GetCultureInfo("en-US").CompareInfo;
+
+    private static int Compare(object a, object b) => (a, b) switch
+    {
+        (double x, double y) => x.CompareTo(y),
+        (bool x, bool y) => x.CompareTo(y),
+        (DateTime x, DateTime y) => x.CompareTo(y),
+        (string x, string y) => Collation.Compare(x, y, CompareOptions.None),
+        _ => string.CompareOrdinal(Convert.ToString(a, CultureInfo.InvariantCulture), Convert.ToString(b, CultureInfo.InvariantCulture))
+    };
+
+    private sealed class ValueComparer : IComparer<object>, IEqualityComparer<object>
+    {
+        internal static readonly ValueComparer Instance = new();
+        public int Compare(object? x, object? y) => PrintRunningTotals.Compare(x!, y!);
+        public new bool Equals(object? x, object? y) => PrintRunningTotals.Compare(x!, y!) == 0;
+        public int GetHashCode(object value) => value switch
+        {
+            string text => Collation.GetHashCode(text, CompareOptions.None),
+            double number => number.GetHashCode(),
+            _ => value.GetHashCode()
+        };
+    }
+
+    /// <summary>One running total between resets: what it has added and the value it prints.</summary>
+    private sealed class State(Total total)
+    {
+        private readonly List<object> sorted = [];
+        private readonly Dictionary<object, int> frequency = new(ValueComparer.Instance);
+        private int count;
+        private double sum, mean, m2, meanY, sumY, comoment, m2Y, weighted;
+        private object? extreme;
+        private bool changed = true;
+        private object? last;
+
+        internal void Clear()
+        {
+            sorted.Clear();
+            frequency.Clear();
+            count = 0;
+            sum = mean = m2 = meanY = sumY = comoment = m2Y = weighted = 0;
+            extreme = null;
+            changed = true;
+        }
+
+        internal void Add(object? x, object? y)
+        {
+            if (x == null || total.Operation is 10 or 11 or 12 && y == null) return;
+            changed = true;
+            count++;
+            switch (total.Operation)
+            {
+                case 4: if (extreme == null || Compare(x, extreme) > 0) extreme = x; return;
+                case 5: if (extreme == null || Compare(x, extreme) < 0) extreme = x; return;
+                case 6: return;
+                case 9 or 17 or 18: frequency[x] = frequency.GetValueOrDefault(x) + 1; return;
+                case 13 or 14 or 15 or 16:
+                    int at = sorted.BinarySearch(x, ValueComparer.Instance);
+                    sorted.Insert(at < 0 ? ~at : at, x);
+                    return;
+            }
+            double value = (double)x;
+            sum += value;
+            // Welford's update keeps the variances exact enough for two printed decimals.
+            double delta = value - mean;
+            mean += delta / count;
+            m2 += delta * (value - mean);
+            if (y is double second)
+            {
+                double deltaY = second - meanY;
+                meanY += deltaY / count;
+                comoment += delta * (second - meanY);
+                m2Y += deltaY * (second - meanY);
+                sumY += second;
+                weighted += value * second;
+            }
+        }
+
+        internal object? Result()
+        {
+            if (!changed) return last;
+            changed = false;
+            return last = Convert(Compute());
+        }
+
+        private object? Compute()
+        {
+            int operation = total.Operation;
+            if (operation == 6) return count;
+            if (operation == 9) return frequency.Count;
+            if (count == 0) return null;
+            int n = total.Native.Parameter;
+            return operation switch
+            {
+                0 => sum,
+                1 => sum / count,
+                2 => count > 1 ? m2 / (count - 1) : 0d,
+                3 => count > 1 ? Math.Sqrt(m2 / (count - 1)) : 0d,
+                4 or 5 => extreme,
+                7 => m2 / count,
+                8 => Math.Sqrt(m2 / count),
+                10 => m2 * m2Y is > 0 and var product ? comoment / Math.Sqrt(product) : 1d,
+                11 => comoment / count,
+                12 => sumY == 0 ? null : weighted / sumY,
+                13 => Percentile(50),
+                14 => Percentile(n),
+                // N 0 is the first.
+                15 => Math.Max(n, 1) <= sorted.Count ? sorted[^Math.Max(n, 1)] : null,
+                16 => Math.Max(n, 1) <= sorted.Count ? sorted[Math.Max(n, 1) - 1] : null,
+                // The most frequent value; of equally frequent values, the smallest.
+                17 => Frequent(1),
+                18 => n == 0 ? null : Frequent(n),
+                _ => null
+            };
+        }
+
+        private object? Frequent(int n) => frequency.OrderByDescending(p => p.Value).ThenBy(p => p.Key, ValueComparer.Instance)
+            .Skip(n - 1).Select(p => p.Key).FirstOrDefault();
+
+        // Between ranks, the value in proportion: the 50th percentile of an even count is the
+        // mean of the middle two.
+        private double Percentile(int p)
+        {
+            double h = (sorted.Count - 1) * Math.Clamp(p, 0, 100) / 100d;
+            int low = (int)Math.Floor(h);
+            double lower = (double)sorted[low];
+            return low + 1 < sorted.Count ? lower + (h - low) * ((double)sorted[low + 1] - lower) : lower;
+        }
+
+        private object? Convert(object? value) => value switch
+        {
+            null => null,
+            int whole => whole,
+            double number when total.Result is ValueKind.Int => double.IsFinite(number) ? (object)(int)Math.Round(number) : null,
+            double number when total.Result is ValueKind.Number or ValueKind.Currency =>
+                double.IsFinite(number) && Math.Abs(number) < 7.9e27 ? (decimal)number : null,
+            _ => value
+        };
+    }
+
+    private static Type ColumnType(ValueKind kind) => kind switch
+    {
+        ValueKind.Int => typeof(int),
+        ValueKind.Number or ValueKind.Currency => typeof(decimal),
+        ValueKind.Boolean => typeof(bool),
+        ValueKind.Date or ValueKind.Time or ValueKind.DateTime => typeof(DateTime),
+        _ => typeof(string)
+    };
+
+    private static string TypeName(ValueKind kind) => kind switch
+    {
+        ValueKind.Int => "Int32",
+        ValueKind.Number or ValueKind.Currency => "Decimal",
+        ValueKind.Boolean => "Boolean",
+        ValueKind.Date or ValueKind.Time or ValueKind.DateTime => "DateTime",
+        _ => "String"
+    };
+
+    /// <summary>Points each computed total's dataset field at its column, and marks a page
+    /// footer's totals for <see cref="ApplyPages"/>.</summary>
+    internal string Rewrite(string rdl)
+    {
+        pageFooterTotals.Clear();
+        if (computed.Count == 0) return rdl;
+        var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
+        XNamespace ns = doc.Root!.Name.Namespace;
+        var fields = doc.Root.Element(ns + "DataSets")?.Elements(ns + "DataSet")
+            .FirstOrDefault(d => (string?)d.Attribute("Name") == "DataSet1")?.Element(ns + "Fields");
+        if (fields == null) return rdl;
+        foreach (var total in computed)
+        {
+            var field = fields.Elements(ns + "Field").FirstOrDefault(f => (string?)f.Attribute("Name") == total.Field);
+            if (field == null) continue;
+            field.RemoveNodes();
+            field.Add(new XElement(ns + "Value", "=Fields!" + total.Column + ".Value"));
+            fields.Add(new XElement(ns + "Field", new XAttribute("Name", total.Column),
+                new XElement(ns + "DataField", total.Column), new XElement(ns + "TypeName", TypeName(total.Result))));
+        }
+        MarkPageFooters(doc, ns, fields);
+        return doc.ToString(SaveOptions.DisableFormatting);
+    }
+
+    // Crystal prints a page footer after the page's last record, and a running total there
+    // shows its value at that record. The engine evaluates the page footer rows at the end of
+    // the table (its footer rows at the foot of the page) with the record that opens the next
+    // page. Each page footer total is marked with its total, and each item of the details,
+    // group and report footer rows with the record it shows (a group header its group's first
+    // record, a group footer its last), so the page pass can read each page's last record.
+    private void MarkPageFooters(XDocument doc, XNamespace ns, XElement fields)
+    {
+        var table = doc.Descendants(ns + "Table").FirstOrDefault(t => (string?)t.Attribute("Name") == "Table1");
+        if (recordColumn == null || table == null ||
+            !int.TryParse((string?)table.Element(ns + "Custom")?.Element(ns + "FooterRowsAtBottomOfPage"), NumberStyles.None, CultureInfo.InvariantCulture, out int count))
+            return;
+        var footerRows = table.Element(ns + "Footer")?.Element(ns + "TableRows")?.Elements(ns + "TableRow").ToArray() ?? [];
+        if (count <= 0 || count > footerRows.Length) return;
+        var byValue = computed.ToDictionary(t => "=Fields!" + t.Field + ".Value", StringComparer.Ordinal);
+        foreach (var box in footerRows[^count..].SelectMany(row => row.Descendants(ns + "Textbox")))
+        {
+            if (box.Element(ns + "ToolTip") != null || !byValue.TryGetValue(((string?)box.Element(ns + "Value"))?.Trim() ?? "", out var total)) continue;
+            box.Add(new XElement(ns + "ToolTip", prefix + "p|" + pageFooterTotals.Count.ToString(CultureInfo.InvariantCulture)));
+            pageFooterTotals.Add(total);
+        }
+        if (pageFooterTotals.Count == 0) return;
+        fields.Add(new XElement(ns + "Field", new XAttribute("Name", recordColumn),
+            new XElement(ns + "DataField", recordColumn), new XElement(ns + "TypeName", "Int32")));
+        string tag = $"=\"{prefix}r|\" & CStr(Fields!{recordColumn}.Value)";
+        var groupRows = table.Element(ns + "TableGroups")?.Elements(ns + "TableGroup")
+            .SelectMany(group => new[] { group.Element(ns + "Header"), group.Element(ns + "Footer") }) ?? [];
+        var bands = groupRows.Append(table.Element(ns + "Details"))
+            .SelectMany(band => band?.Element(ns + "TableRows")?.Elements(ns + "TableRow") ?? [])
+            .Concat(footerRows[..^count]);
+        foreach (var box in bands.SelectMany(row => row.Descendants(ns + "Textbox")).ToArray())
+            if (box.Element(ns + "ToolTip") == null && ((string?)box.Attribute("Name"))?.EndsWith("_NoRows", StringComparison.Ordinal) != true)
+                box.Add(new XElement(ns + "ToolTip", tag));
+    }
+
+    /// <summary>Sets each page footer total to its value at the last record printed on or
+    /// before its page, before any record its initial value.</summary>
+    internal void ApplyPages(Pages pages)
+    {
+        if (pageFooterTotals.Count == 0) return;
+        try
+        {
+            int last = 0;
+            for (int n = 0; n < pages.Count; n++)
+            {
+                var marked = pages[n].Cast<PageItem>().Where(p => p.Tooltip?.StartsWith(prefix, StringComparison.Ordinal) == true).ToArray();
+                foreach (var item in marked)
+                    if (Tag(item, "r|") is int record) last = Math.Max(last, record);
+                foreach (var item in marked)
+                {
+                    if (item is not PageText text || Tag(item, "p|") is not int index || index >= pageFooterTotals.Count) continue;
+                    var total = pageFooterTotals[index];
+                    var value = last == 0 ? new State(total).Result() : total.Values.ElementAtOrDefault(last - 1);
+                    text.Text = Display(value, text);
+                }
+            }
+        }
+        finally
+        {
+            // Tooltips can hold report data. Always discard these internal markers.
+            for (int n = 0; n < pages.Count; n++)
+                foreach (PageItem item in pages[n])
+                    if (item.Tooltip?.StartsWith(prefix, StringComparison.Ordinal) == true) item.Tooltip = "";
+        }
+
+        int? Tag(PageItem item, string kind) =>
+            item.Tooltip.AsSpan(prefix.Length) is var tag && tag.StartsWith(kind, StringComparison.Ordinal) &&
+            int.TryParse(tag[kind.Length..], NumberStyles.None, CultureInfo.InvariantCulture, out int number) ? number : null;
+    }
+
+    // The value as the engine prints the textbox: its format in the report's language.
+    private static string Display(object? value, PageText text)
+    {
+        if (value == null) return "";
+        var culture = string.IsNullOrWhiteSpace(text.SI.Language) ? CultureInfo.CurrentCulture : CultureInfo.GetCultureInfo(text.SI.Language);
+        string? format = string.IsNullOrEmpty(text.SI._Format) ? null : text.SI._Format;
+        return value is IFormattable formattable ? formattable.ToString(format, culture) : System.Convert.ToString(value, culture) ?? "";
+    }
+
     internal static string Apply(ReportDefinition report, string rdl)
     {
         var sums = report.Fields.OfType<RunningTotalField>().Where(f => f.Function == AggregateFunction.Sum

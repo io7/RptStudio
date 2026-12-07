@@ -1,0 +1,35 @@
+1 1 Alder Bronze 8:07:00AM
+1 2 Birch Bronze 9:14:00AM
+1 3 Cedar Bronze 10:21:00AM
+1 4 Dogwood Bronze 11:28:00AM
+1 5 Elm Gold 12:35:00PM
+1 6 Fir Gold 1:42:00PM
+1 7 Ginkgo Gold 2:49:00PM
+1 8 Hazel Gold 3:56:00PM
+1 9 Ivy Gold 4:03:00PM
+1 10 Juniper Silver 7:10:00AM
+1 11 Kapok Silver 8:17:00AM
+1 12 Larch Silver 9:24:00AM
+1 13 Maple Silver 10:31:00AM
+1 14 Nutmeg Silver 11:38:00AM
+1 15 Oak Silver 12:45:00PM
+1 16 Pine Silver 1:52:00PM
+1 Time Sum 0.00
+1 Time Avg 0.00
+1 Time SVar 0.00
+1 Time SStd 0.00
+1 Time Max 4:03:00PM
+1 Time Min 7:10:00AM
+1 Time Cnt 16
+1 Time PVar 0.00
+1 Time PStd 0.00
+1 Time DCnt 16
+1 Time Corr 1.00
+1 Time Cov 0.00
+1 Time WAvg
+1 Time Med 0.00
+1 Time Pct25 0.00
+1 Time Lg2 4:03:00PM
+1 Time Sm3 7:10:00AM
+1 Time Mode 7:10:00AM
+1 Time Freq2
