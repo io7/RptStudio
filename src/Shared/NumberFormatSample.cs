@@ -5,11 +5,9 @@ namespace RptStudio;
 
 internal static class NumberFormatSample
 {
-    internal static string SystemDefault => Format(false, "1", true, true, 2, 9, ",", ".");
-
     internal static string Format(bool suppressZero, string negative, bool thousands, bool leadingZero,
         int decimals, int rounding, string thousandsSymbol, string decimalSymbol,
-        string currencySymbolType = "0", string currencySymbol = "", bool signOutsideSymbol = false)
+        string currencySymbolType = "0", string currencySymbol = "", string currencyPosition = "0")
     {
         // SAP previews the same negative value at every precision in the Number tab.
         const decimal sample = 55555.555555555555m;
@@ -23,7 +21,10 @@ internal static class NumberFormatSample
         string integer = value == 0 && !leadingZero && decimals > 0 ? "" : parts[0].Replace(",", thousandsSymbol);
         string text = decimals == 0 ? integer : integer + decimalSymbol + parts[1];
         bool hasSymbol = currencySymbolType is "1" or "2" && !string.IsNullOrEmpty(currencySymbol);
-        string inner = hasSymbol && signOutsideSymbol ? currencySymbol + text : text;
+        bool leading = currencyPosition is not ("2" or "3");
+        bool signOutside = currencyPosition is "1" or "3";
+        string WithSymbol(string body) => leading ? currencySymbol + body : body + currencySymbol;
+        string inner = hasSymbol && signOutside ? WithSymbol(text) : text;
         string signed = value == 0 ? inner : negative switch
         {
             "0" => inner,
@@ -31,6 +32,6 @@ internal static class NumberFormatSample
             "3" => "(" + inner + ")",
             _ => "-" + inner
         };
-        return hasSymbol && !signOutsideSymbol ? currencySymbol + signed : signed;
+        return hasSymbol && !signOutside ? WithSymbol(signed) : signed;
     }
 }

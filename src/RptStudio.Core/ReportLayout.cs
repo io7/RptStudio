@@ -232,7 +232,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 ? list.Select(r => r.Describe(part.IsShared(r.Formula))).ToArray() : null;
 
         LayoutObject NumberFormat(LayoutObject item, ControlRecord control, ObjectFormat format) =>
-            item.StoredFormatRules?.Any(rule => rule.Property is "DecimalPlaces" or "Rounding" or "CurrencySymbol" or "CurrencySymbolType") == true
+            item.StoredFormatRules?.Any(rule => rule.Property is "DecimalPlaces" or "Rounding" or "CurrencySymbol" or "CurrencySymbolType" or "CurrencyPosition") == true
                 ? item with { NumberDisplay = NumberDisplay.Read(part.Records, control, part.FieldType(control), part.Formulas, format, reserveRoom: control.GridId == null),
                     NumberPattern = format.FormatString, NumberLanguage = report.Language } : item;
 

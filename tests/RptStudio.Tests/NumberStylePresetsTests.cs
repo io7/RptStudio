@@ -75,6 +75,11 @@ public sealed class NumberStylePresetsTests
         Assert.Equal("Number", currencyType.ResultType);
         Assert.Equal(["0", "1", "2"], currencyType.Choices!.Select(c => c.Value));
 
+        var currencyPosition = dialog.Properties.Single(p => p.Key == "CurrencyPosition");
+        Assert.Equal("Currency symbol position", currencyPosition.Label);
+        Assert.Equal("Number", currencyPosition.ResultType);
+        Assert.Equal(["0", "1", "2", "3"], currencyPosition.Choices!.Select(c => c.Value));
+
         var currencySymbol = dialog.Properties.Single(p => p.Key == "CurrencySymbol");
         Assert.Equal("Currency symbol", currencySymbol.Label);
         Assert.Equal("String", currencySymbol.ResultType);
@@ -207,6 +212,14 @@ public sealed class NumberStylePresetsTests
         var withCurrencyTypeFormula = ReportDocument.Open(basic.SetObjectFormat(new(target, [new("CurrencySymbolType", Formula: "crFloatingCurrencySymbol")])));
         Assert.Equal("true", withCurrencyTypeFormula.InspectFormat(target).Properties.Single(p => p.Key == "SystemDefaults").Value);
         Assert.Equal(NumberFormatPresets.CustomId, NumberFormatPresets.Classify(withCurrencyTypeFormula.InspectFormat(target).Properties));
+
+        var withCurrencyPositionLiteral = ReportDocument.Open(basic.SetObjectFormat(new(target, [new("CurrencyPosition", "2")])));
+        Assert.Equal("true", withCurrencyPositionLiteral.InspectFormat(target).Properties.Single(p => p.Key == "SystemDefaults").Value);
+        Assert.Equal(NumberFormatPresets.SystemId, NumberFormatPresets.Classify(withCurrencyPositionLiteral.InspectFormat(target).Properties));
+
+        var withCurrencyPositionFormula = ReportDocument.Open(basic.SetObjectFormat(new(target, [new("CurrencyPosition", Formula: "crTrailingCurrencyInsideNegative")])));
+        Assert.Equal("true", withCurrencyPositionFormula.InspectFormat(target).Properties.Single(p => p.Key == "SystemDefaults").Value);
+        Assert.Equal(NumberFormatPresets.CustomId, NumberFormatPresets.Classify(withCurrencyPositionFormula.InspectFormat(target).Properties));
     }
 
     [Fact]
@@ -291,26 +304,35 @@ public sealed class NumberStylePresetsTests
     public void SamplePreviewMatchesSapFormatAcrossPresetsAndCustomRounding(bool systemDefaults, bool zero, string negative,
         bool thousands, bool leadingZero, int decimals, int rounding, string thousandsSymbol, string decimalSymbol, string expected)
     {
-        string actual = systemDefaults ? NumberFormatSample.SystemDefault : NumberFormatSample.Format(
-            zero, negative, thousands, leadingZero, decimals, rounding, thousandsSymbol, decimalSymbol);
+        string actual = systemDefaults
+            ? NumberFormatSample.Format(false, "1", true, true, 2, 9, ",", ".", currencyPosition: "1")
+            : NumberFormatSample.Format(zero, negative, thousands, leadingZero, decimals, rounding, thousandsSymbol, decimalSymbol);
         Assert.Equal(expected, actual);
     }
 
     [Theory]
-    [InlineData(false, "1", true, true, 2, 9, ",", ".", "0", "$", false, "-55,555.56")]
-    [InlineData(true, "1", true, true, 2, 17, ",", ".", "2", "$", false, "")]
-    [InlineData(false, "1", true, true, 2, 9, ",", ".", "2", "$", false, "$-55,555.56")]
-    [InlineData(false, "3", true, true, 2, 9, ",", ".", "1", "kr ", false, "kr (55,555.56)")]
-    [InlineData(false, "2", true, true, 2, 9, " ", ",", "2", "€", false, "€55 555,56-")]
-    [InlineData(false, "0", false, true, 2, 9, ",", ".", "2", "$", false, "$55555.56")]
-    [InlineData(false, "1", true, true, 2, 9, ",", ".", "2", "$", true, "-$55,555.56")]
+    [InlineData(false, "1", true, true, 2, 9, ",", ".", "0", "$", "0", "-55,555.56")]
+    [InlineData(true, "1", true, true, 2, 17, ",", ".", "2", "$", "0", "")]
+    [InlineData(false, "1", true, true, 2, 9, ",", ".", "2", "$", "0", "$-55,555.56")]
+    [InlineData(false, "1", true, true, 2, 9, ",", ".", "2", "$", "1", "-$55,555.56")]
+    [InlineData(false, "1", true, true, 2, 9, ",", ".", "2", "$", "2", "-55,555.56$")]
+    [InlineData(false, "1", true, true, 2, 9, ",", ".", "2", "$", "3", "-55,555.56$")]
+    [InlineData(false, "3", true, true, 2, 9, ",", ".", "1", "kr ", "0", "kr (55,555.56)")]
+    [InlineData(false, "3", true, true, 2, 9, ",", ".", "1", "$", "1", "($55,555.56)")]
+    [InlineData(false, "3", true, true, 2, 9, ",", ".", "1", "$", "2", "(55,555.56)$")]
+    [InlineData(false, "3", true, true, 2, 9, ",", ".", "1", "$", "3", "(55,555.56$)")]
+    [InlineData(false, "2", true, true, 2, 9, " ", ",", "2", "€", "0", "€55 555,56-")]
+    [InlineData(false, "2", true, true, 2, 9, " ", ",", "2", "€", "2", "55 555,56-€")]
+    [InlineData(false, "2", true, true, 2, 9, " ", ",", "2", "€", "3", "55 555,56€-")]
+    [InlineData(false, "0", false, true, 2, 9, ",", ".", "2", "$", "0", "$55555.56")]
+    [InlineData(false, "0", false, true, 2, 9, ",", ".", "2", "$", "2", "55555.56$")]
     public void SamplePreviewAppliesCurrencySymbolWhenEnabled(bool zero, string negative,
         bool thousands, bool leadingZero, int decimals, int rounding, string thousandsSymbol, string decimalSymbol,
-        string currencySymbolType, string currencySymbol, bool signOutsideSymbol, string expected)
+        string currencySymbolType, string currencySymbol, string currencyPosition, string expected)
     {
         Assert.Equal(expected, NumberFormatSample.Format(
             zero, negative, thousands, leadingZero, decimals, rounding, thousandsSymbol, decimalSymbol,
-            currencySymbolType, currencySymbol, signOutsideSymbol));
+            currencySymbolType, currencySymbol, currencyPosition));
     }
 
     [Fact]

@@ -29,9 +29,9 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
     private LayoutObject? numberField;
     private decimal? numberAmount;
     private int? decimalDigits, roundingPlaces;
-    private bool hasCurrencySymbol, hasCurrencySymbolType;
+    private bool hasCurrencySymbol, hasCurrencySymbolType, hasCurrencyPosition;
     private string? currencySymbol;
-    private int? currencySymbolType;
+    private int? currencySymbolType, currencyPosition;
 
     internal void SetDecimalPlaces(LayoutObject field, JsonElement value, decimal? amount)
     {
@@ -77,13 +77,25 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
         currencySymbolType = type;
     }
 
+    internal void SetCurrencyPosition(LayoutObject field, JsonElement value, decimal? amount)
+    {
+        numberField = field;
+        numberAmount = amount;
+        hasCurrencyPosition = true;
+        if (FormatResult.IsDefault(value) || value.ValueKind == JsonValueKind.Null) { currencyPosition = null; return; }
+        // SAP SP40 PDF export rejects values outside 0..3 (including fractions and -1/4) with RDFDBadEnumFormulaResult.
+        if (FormatResult.CurrencyPosition(value) is not { } pos)
+            throw new InvalidOperationException($"{field.Name}: the Currency symbol position formula must return 0, 1, 2, or 3 (Currency_Position_Type).");
+        currencyPosition = pos;
+    }
+
     internal void FinishNumber()
     {
         if (numberField == null || numberAmount is not decimal number) return;
         var display = numberField.NumberDisplay!;
-        if (!decimalDigits.HasValue && !roundingPlaces.HasValue && !hasCurrencySymbol && !hasCurrencySymbolType &&
+        if (!decimalDigits.HasValue && !roundingPlaces.HasValue && !hasCurrencySymbol && !hasCurrencySymbolType && !hasCurrencyPosition &&
             display.DefaultRoundPlaces >= display.DefaultDecimals) return;
-        string? pattern = display.ResolvePattern(numberField.NumberPattern, currencySymbolType, currencySymbol);
+        string? pattern = display.ResolvePattern(numberField.NumberPattern, currencySymbolType, currencySymbol, currencyPosition);
         numberText = display.Format(number, decimalDigits, roundingPlaces, pattern, numberField.NumberLanguage);
     }
 

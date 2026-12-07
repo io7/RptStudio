@@ -816,13 +816,14 @@ internal sealed partial class TemplateView
             return val;
         }
         string? currencySymbolType = Effective("CurrencySymbolType", out bool m8);
-        bool m9 = false;
+        bool m9 = false, m10 = false;
         string? currencySymbol = currencySymbolType is "1" or "2" ? Effective("CurrencySymbol", out m9) : "";
         if (useSystemDefaults)
         {
             if (m8 || m9) return "Multiple values";
-            return NumberFormatSample.Format(false, "1", true, true, 2, 9, ",", ".", currencySymbolType ?? "0", currencySymbol ?? "", signOutsideSymbol: true);
+            return NumberFormatSample.Format(false, "1", true, true, 2, 9, ",", ".", currencySymbolType ?? "0", currencySymbol ?? "", "1");
         }
+        string? currencyPosition = currencySymbolType is "1" or "2" ? Effective("CurrencyPosition", out m10) : "0";
         string? zero = Effective("Zero", out bool m0);
         string? negative = Effective("Negative", out bool m1);
         string? thousands = Effective("Thousands", out bool m2);
@@ -831,11 +832,11 @@ internal sealed partial class TemplateView
         string? rndStr = Effective("Rounding", out bool m5);
         string? thousandsSymbol = Effective("ThousandsSymbol", out bool m6);
         string? decimalSymbol = Effective("DecimalSymbol", out bool m7);
-        if (m0 || m1 || m2 || m3 || m4 || m5 || m6 || m7 || m8 || m9) return "Multiple values";
+        if (m0 || m1 || m2 || m3 || m4 || m5 || m6 || m7 || m8 || m9 || m10) return "Multiple values";
         int decimals = int.TryParse(decStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out int d) ? d : 2;
         int rounding = int.TryParse(rndStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out int r) ? r : 11 - decimals;
         return NumberFormatSample.Format(zero == "true", negative ?? "1", thousands != "false", leadingZero != "false",
-            decimals, rounding, thousandsSymbol ?? ",", decimalSymbol ?? ".", currencySymbolType ?? "0", currencySymbol ?? "");
+            decimals, rounding, thousandsSymbol ?? ",", decimalSymbol ?? ".", currencySymbolType ?? "0", currencySymbol ?? "", currencyPosition ?? "0");
     }
 
     private bool OpenNumberCustomStyle(Window owner, TemplateFormatTarget target, TemplateProperty[] properties,
@@ -982,6 +983,7 @@ internal sealed partial class TemplateView
             property.Key == "DecimalPlaces" ? "Return a whole number from 0 to 10." :
             property.Key == "Rounding" ? "Return a whole number from -6 to 10." :
             property.Key == "CurrencySymbolType" ? "Return 0 (No currency symbol), 1 (Fixed), or 2 (Floating), or use crNoCurrencySymbol, crFixedCurrencySymbol, crFloatingCurrencySymbol." :
+            property.Key == "CurrencyPosition" ? "Return 0 ($-123), 1 (-$123), 2 (-123$ / (123)$), or 3 (-123$ / (123$)), or use crLeadingCurrencyOutsideNegative, crLeadingCurrencyInsideNegative, crTrailingCurrencyOutsideNegative, crTrailingCurrencyInsideNegative." :
             property.Key == "CurrencySymbol" ? "Return the currency symbol text, or DefaultAttribute." :
             "Return " + property.ResultType + (property.Key == "FontSize" ? " in points." : "."),
             Margin = new Thickness(0, 3, 0, 8)

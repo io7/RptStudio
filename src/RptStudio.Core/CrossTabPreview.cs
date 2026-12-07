@@ -294,6 +294,8 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
                     activeRules.Add(new("CurrencySymbol", symbolFormula, "RptStudioMatrixValue"));
                 if (rule.Currency?.SymbolTypeFormula is { } typeFormula)
                     activeRules.Add(new("CurrencySymbolType", typeFormula, "RptStudioMatrixValue"));
+                if (rule.Currency?.SymbolPositionFormula is { } posFormula)
+                    activeRules.Add(new("CurrencyPosition", posFormula, "RptStudioMatrixValue"));
                 var results = FormulaEngine.EvaluateRows(inputs, layout.Formulas, activeRules, printClock, false,
                     declaredParameters, layout.Functions, selections: layout.Selections, inputs: layout.Inputs);
                 for (int i = 0; i < rawValues.Count; i++)
@@ -301,6 +303,7 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
                     var rowResult = results[i];
                     string? symbol = null;
                     int? symbolType = null;
+                    int? symbolPosition = null;
                     int? digits = null, rounding = null;
                     bool invalid = false;
                     if (rowResult.TryGetValue("CurrencySymbol", out var symAnswer))
@@ -321,7 +324,16 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
                             else invalid = true;
                         }
                     }
-                    string? pattern = rule.Currency is { HasFormulas: true } ? rule.Currency.ResolvePattern(symbolType, symbol) : rule.Pattern;
+                    if (!invalid && rowResult.TryGetValue("CurrencyPosition", out var posAnswer))
+                    {
+                        if (posAnswer.Error != null) invalid = true;
+                        else if (!posAnswer.Default && posAnswer.Value.ValueKind != JsonValueKind.Null)
+                        {
+                            if (FormatResult.CurrencyPosition(posAnswer.Value) is { } p) symbolPosition = p;
+                            else invalid = true;
+                        }
+                    }
+                    string? pattern = rule.Currency is { HasFormulas: true } ? rule.Currency.ResolvePattern(symbolType, symbol, symbolPosition) : rule.Pattern;
                     if (!invalid && rule.Decimals != null)
                     {
                         var answer = rowResult["DecimalPlaces"];
