@@ -20,6 +20,7 @@ internal static class ModelPrinter
     internal static async Task<PrintedReport> RenderAsync(ReportDefinition report, RuntimeOverrides overrides, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats = null, PrintClock? printClock = null, ReportLayout? layout = null, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading = null)
     {
         var warnings = new List<string>();
+        if (formats != null) warnings.AddRange(formats.Warnings);
         var directory = Directory.CreateTempSubdirectory("rptstudio-print-");
         try
         {

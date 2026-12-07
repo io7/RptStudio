@@ -72,14 +72,99 @@ public sealed class ConditionalBorderObjectSectionTests
         Assert.Equal("false", p1.Styles!["DropShadow"]);
         Assert.Equal("true", p2.Styles!["DropShadow"]);
 
-        // Rendered PDF shifts Birch right by +72 pt (1440 twips) relative to Aster.
+        // Rendered PDF shifts Birch right by +72 pt (1440 twips) relative to Aster
+        // and draws Birch's two conditional drop-shadow strips flush against Birch's box (not Aster's).
         var printed = await PrintedReport.RenderAsync(bytes, input.RootElement);
         Assert.Empty(printed.Warnings);
         using var pdf = UglyToad.PdfPig.PdfDocument.Open(printed.Pdf);
-        var words = pdf.GetPage(1).GetWords().ToArray();
+        var page1 = pdf.GetPage(1);
+        var words = page1.GetWords().ToArray();
         var aster = words.Single(w => w.Text == "Aster");
         var birch = words.Single(w => w.Text == "Birch");
         Assert.InRange(birch.BoundingBox.Left - aster.BoundingBox.Left, 70.0, 74.0);
+
+        var filledBlack = page1.Paths
+            .Where(p => p.IsFilled && p.FillColor != null && p.FillColor.ToRGBValues() is (0, 0, 0) && p.GetBoundingRectangle() is not null)
+            .Select(p => p.GetBoundingRectangle()!.Value)
+            .ToArray();
+        // Bottom strip sits immediately below Birch's box (y within ~4 pt below Birch's baseline, width > 30 pt, height ~3.1 pt).
+        var bottomShadow = Assert.Single(filledBlack, r => r.Height is > 2.0 and < 4.5 && r.Width > 30.0);
+        Assert.InRange(bottomShadow.Top, birch.BoundingBox.Bottom - 6.0, birch.BoundingBox.Bottom + 2.0);
+        Assert.InRange(bottomShadow.Left, birch.BoundingBox.Left, birch.BoundingBox.Left + 8.0);
+        // Right strip sits immediately to the right of Birch's box (width ~3.1 pt, vertically aligned with Birch).
+        var rightShadow = Assert.Single(filledBlack, r => r.Width is > 2.0 and < 4.5 && r.Height > 8.0);
+        Assert.InRange(rightShadow.Top, birch.BoundingBox.Bottom - 2.0, birch.BoundingBox.Top + 4.0);
+        Assert.True(rightShadow.Left > birch.BoundingBox.Right, $"Expected right shadow left ({rightShadow.Left}) > Birch right ({birch.BoundingBox.Right}).");
+    }
+
+    [Fact]
+    public async Task StaticDropShadowPrintTimeDeltaXAndJustifiedFontDeltaXAllRenderCleanly()
+    {
+        using var input = JsonDocument.Parse(Rows);
+
+        // 1. Static DropShadow=true (no formula) on a tabular Details field renders shadow strips beside both rows.
+        var docStatic = ReportDocument.Open(Sample);
+        var detNameStatic = Target(docStatic, "DetName");
+        var staticBytes = docStatic.SetObjectFormat(new(detNameStatic, [new("DropShadow", Value: "true")]));
+        var staticPrinted = await PrintedReport.RenderAsync(staticBytes, input.RootElement);
+        Assert.Empty(staticPrinted.Warnings);
+        using (var pdf = UglyToad.PdfPig.PdfDocument.Open(staticPrinted.Pdf))
+        {
+            var page1 = pdf.GetPage(1);
+            var aster = page1.GetWords().Single(w => w.Text == "Aster");
+            var birch = page1.GetWords().Single(w => w.Text == "Birch");
+            var bottomStrips = page1.Paths
+                .Where(p => p.IsFilled && p.FillColor != null && p.FillColor.ToRGBValues() is (0, 0, 0) && p.GetBoundingRectangle() is { } r && r.Height is > 2.0 and < 4.5 && r.Width > 30.0)
+                .Select(p => p.GetBoundingRectangle()!.Value)
+                .ToArray();
+            Assert.Equal(2, bottomStrips.Length);
+            Assert.Contains(bottomStrips, r => Math.Abs(r.Top - aster.BoundingBox.Bottom) < 8.0);
+            Assert.Contains(bottomStrips, r => Math.Abs(r.Top - birch.BoundingBox.Bottom) < 8.0);
+        }
+
+        // 2. Print-time DeltaX (RecordNumber = 2) coexists with print-time Suppress (RecordNumber = 1) with zero warnings.
+        var docPrintTime = ReportDocument.Open(Sample);
+        var ptBytes = docPrintTime.SetObjectFormat(new(Target(docPrintTime, "DetCreditLimit"), [
+            new("Suppress", Formula: "RecordNumber = 1", Syntax: "Crystal")
+        ]));
+        docPrintTime = ReportDocument.Open(ptBytes);
+        ptBytes = docPrintTime.SetObjectFormat(new(Target(docPrintTime, "DetName"), [
+            new("DeltaX", Formula: "If RecordNumber = 2 Then 1440 Else 0", Syntax: "Crystal"),
+            new("TightHorizontal", Formula: "RecordNumber = 2", Syntax: "Crystal"),
+            new("CloseAtPageBreak", Formula: "RecordNumber = 1", Syntax: "Crystal")
+        ]));
+        var ptPrinted = await PrintedReport.RenderAsync(ptBytes, input.RootElement);
+        Assert.Empty(ptPrinted.Warnings);
+        using (var pdf = UglyToad.PdfPig.PdfDocument.Open(ptPrinted.Pdf))
+        {
+            var page1 = pdf.GetPage(1);
+            var words = page1.GetWords().ToArray();
+            // BasicSyntax.rpt prints credit_limit in both DetCreditLimit and a Basic Function column.
+            // Suppressing DetCreditLimit on row 1 leaves 1 occurrence of 100.00 (vs 2 for row 2's 200.00).
+            Assert.Equal(1, words.Count(w => w.Text.Contains("100.00", StringComparison.Ordinal)));
+            Assert.Equal(2, words.Count(w => w.Text.Contains("200.00", StringComparison.Ordinal)));
+            var aster = words.Single(w => w.Text == "Aster");
+            var birch = words.Single(w => w.Text == "Birch");
+            Assert.InRange(birch.BoundingBox.Left - aster.BoundingBox.Left, 70.0, 74.0);
+        }
+
+        // 3. Justified + CanGrow + conditional FontSize + DeltaX preserves the +72 pt horizontal shift.
+        var docJustified = ReportDocument.Open(Sample);
+        var justBytes = docJustified.SetObjectFormat(new(Target(docJustified, "DetName"), [
+            new("Alignment", Value: "4"),
+            new("CanGrow", Value: "true"),
+            new("FontSize", Formula: "If {customer.account_code} = \"A2\" Then 11 Else 9", Syntax: "Crystal"),
+            new("DeltaX", Formula: "If {customer.account_code} = \"A2\" Then 1440 Else 0", Syntax: "Crystal")
+        ]));
+        var justPrinted = await PrintedReport.RenderAsync(justBytes, input.RootElement);
+        Assert.Empty(justPrinted.Warnings);
+        using (var pdf = UglyToad.PdfPig.PdfDocument.Open(justPrinted.Pdf))
+        {
+            var words = pdf.GetPage(1).GetWords().ToArray();
+            var aster = words.Single(w => w.Text == "Aster");
+            var birch = words.Single(w => w.Text == "Birch");
+            Assert.InRange(birch.BoundingBox.Left - aster.BoundingBox.Left, 70.0, 74.0);
+        }
     }
 
     [Fact]
@@ -116,19 +201,35 @@ public sealed class ConditionalBorderObjectSectionTests
 
         using var input = JsonDocument.Parse(Rows);
 
-        // Verify conditional SuppressBlankSection hides a blank Report Footer section in print.
-        int rf = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Report footer");
-        if (rf >= 0)
-        {
-            var rfTarget = new FormatTarget("", Section: rf);
-            var rfBytes = doc.SetObjectFormat(new(rfTarget, [
-                new("SuppressBlankSection", Value: "false", Formula: "True", Syntax: "Crystal"),
-                new("PrintAtBottom", Value: "false", Formula: "True", Syntax: "Crystal")
-            ]));
-            var printed = await PrintedReport.RenderAsync(rfBytes, input.RootElement);
-            Assert.Empty(printed.Warnings);
-            Assert.Contains("Aster", PrintedReport.ReadPage(printed.Pdf, 1).Text);
-        }
+        // Verify a real conditional Section Expert print effect: PrintAtBottom=True on Report Footer
+        // moves the footer text down to the bottom of the page compared to PrintAtBottom=False.
+        int rf = doc.Layout.Sections.ToList().FindIndex(s => s.Name.Equals("Report Footer", StringComparison.OrdinalIgnoreCase));
+        Assert.True(rf >= 0, "Sample report must have a Report Footer section.");
+        var withFooterText = doc.InsertControl(new("", rf, "Text", "FooterAnchor", new(720, 60, 2880, 240), "FooterAnchor"));
+        var docWithFooter = ReportDocument.Open(withFooterText);
+        var rfTarget = new FormatTarget("", Section: rf);
+
+        var bottomFalse = await PrintedReport.RenderAsync(
+            docWithFooter.SetObjectFormat(new(rfTarget, [new("PrintAtBottom", Value: "false", Formula: "False", Syntax: "Crystal")])),
+            input.RootElement);
+        var bottomTrue = await PrintedReport.RenderAsync(
+            docWithFooter.SetObjectFormat(new(rfTarget, [new("PrintAtBottom", Value: "false", Formula: "True", Syntax: "Crystal")])),
+            input.RootElement);
+        Assert.Empty(bottomFalse.Warnings);
+        Assert.Empty(bottomTrue.Warnings);
+        double yFalse, yTrue;
+        using (var pdf = UglyToad.PdfPig.PdfDocument.Open(bottomFalse.Pdf))
+            yFalse = pdf.GetPage(1).GetWords().Single(w => w.Text == "FooterAnchor").BoundingBox.Bottom;
+        using (var pdf = UglyToad.PdfPig.PdfDocument.Open(bottomTrue.Pdf))
+            yTrue = pdf.GetPage(1).GetWords().Single(w => w.Text == "FooterAnchor").BoundingBox.Bottom;
+        Assert.True(yFalse - yTrue > 400.0, $"Expected PrintAtBottom=True to push FooterAnchor down > 400 pt (false={yFalse:F1}, true={yTrue:F1}).");
+
+        // Record-varying Section Expert formula warns instead of silently collapsing to one row.
+        var varyingBytes = doc.SetObjectFormat(new(secTarget, [
+            new("ResetPageNumberAfter", Value: "false", Formula: "{customer.tier} = \"B\"", Syntax: "Crystal")
+        ]));
+        var varyingPrinted = await PrintedReport.RenderAsync(varyingBytes, input.RootElement);
+        Assert.Contains(varyingPrinted.Warnings, w => w.Contains("varies by record", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]
