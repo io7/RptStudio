@@ -50,7 +50,7 @@ internal sealed class PrintCrossTabFormats : IDisposable
     }
 
     private static bool FontRule(FormatRule rule) => rule.Property is "FontName" or "FontSize" or "FontStyle" or "Underline" or "Strikeout" or "FontColor";
-    private static bool CellRule(FormatRule rule) => FontRule(rule) || rule.Property is "DecimalPlaces" or "Rounding" or "CurrencySymbol" or "CurrencySymbolType" or "CurrencyPosition";
+    private static bool CellRule(FormatRule rule) => FontRule(rule) || FormatProperties.IsNumericFormatProperty(rule.Property);
 
     static PrintCrossTabFormats() => RdlEngineConfig.RegisterType(RdlType, typeof(PrintCrossTabFormats));
 
@@ -120,6 +120,12 @@ internal sealed class PrintCrossTabFormats : IDisposable
                             yield return currency.SymbolTypeFormula;
                         if (currency.SymbolPositionFormula != null && !o.AppliedFormatRules.Any(r => r.Property == "CurrencyPosition"))
                             yield return currency.SymbolPositionFormula;
+                    }
+                    if (o.NumberDisplay is { HasExtendedFormulas: true } num)
+                    {
+                        foreach (var ext in num.ExtendedFormulas)
+                            if (!o.AppliedFormatRules.Any(r => r.Property == ext.Property))
+                                yield return ext.Formula;
                     }
                 }
                 else if (o.CrossTab is { CellLayouts.Count: > 0 } grid && active.names.ContainsKey((layout, o.Id)))
@@ -310,24 +316,28 @@ internal sealed class PrintCrossTabFormats : IDisposable
         values["Value"] = roundPlaces.HasValue ? $"{RdlType}.Rounded({summary}, {roundPlaces.Value})" : summary;
         var rules = placement?.AppliedFormatRules.Where(FontRule)
             .Select(r => new FormulaEngine.Rule(r.Property, r.Expression, "RptStudioMatrixValue")).ToList() ?? [];
-        var decimalRule = number == null ? null : placement?.AppliedFormatRules.FirstOrDefault(r => r.Property == "DecimalPlaces");
-        var roundingRule = number == null ? null : placement?.AppliedFormatRules.FirstOrDefault(r => r.Property == "Rounding");
-        var symbolRule = number == null ? null : placement?.AppliedFormatRules.FirstOrDefault(r => r.Property == "CurrencySymbol");
-        var symbolTypeRule = number == null ? null : placement?.AppliedFormatRules.FirstOrDefault(r => r.Property == "CurrencySymbolType");
-        var positionRule = number == null ? null : placement?.AppliedFormatRules.FirstOrDefault(r => r.Property == "CurrencyPosition");
+        var numericRules = number == null ? [] : placement?.AppliedFormatRules.Where(r => FormatProperties.IsNumericFormatProperty(r.Property)).ToList() ?? [];
         var currency = number?.ResolveCurrency(format);
-        hasDecimalRule = decimalRule != null || roundingRule != null || symbolRule != null || symbolTypeRule != null || positionRule != null || currency is { HasFormulas: true };
+        hasDecimalRule = numericRules.Count > 0 || currency is { HasFormulas: true } || number is { HasExtendedFormulas: true };
         DecimalFormat? decimalFormat = null;
         if (hasDecimalRule)
         {
-            if (decimalRule != null) rules.Add(new("DecimalPlaces", decimalRule.Expression, "RptStudioMatrixValue"));
-            if (roundingRule != null) rules.Add(new("Rounding", roundingRule.Expression, "RptStudioMatrixValue"));
-            if ((symbolRule?.Expression ?? currency?.SymbolFormula) is { } symbolFormula)
+            var addedNumeric = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var nr in numericRules)
+                if (addedNumeric.Add(nr.Property))
+                    rules.Add(new(nr.Property, nr.Expression, "RptStudioMatrixValue"));
+            if (currency?.SymbolFormula is { } symbolFormula && addedNumeric.Add("CurrencySymbol"))
                 rules.Add(new("CurrencySymbol", symbolFormula, "RptStudioMatrixValue"));
-            if ((symbolTypeRule?.Expression ?? currency?.SymbolTypeFormula) is { } typeFormula)
+            if (currency?.SymbolTypeFormula is { } typeFormula && addedNumeric.Add("CurrencySymbolType"))
                 rules.Add(new("CurrencySymbolType", typeFormula, "RptStudioMatrixValue"));
-            if ((positionRule?.Expression ?? currency?.SymbolPositionFormula) is { } posFormula)
+            if (currency?.SymbolPositionFormula is { } posFormula && addedNumeric.Add("CurrencyPosition"))
                 rules.Add(new("CurrencyPosition", posFormula, "RptStudioMatrixValue"));
+            if (number != null)
+            {
+                foreach (var ext in number.ExtendedFormulas)
+                    if (addedNumeric.Add(ext.Property))
+                        rules.Add(new(ext.Property, ext.Formula, "RptStudioMatrixValue"));
+            }
             decimalFormat = new(number!, placement?.NumberPattern ?? format.FormatString,
                 placement?.NumberLanguage ?? language, roundPlaces, currency);
         }
@@ -402,59 +412,62 @@ internal sealed class PrintCrossTabFormats : IDisposable
         var font = condition.Literal;
         object? display = condition.Decimal is { RoundPlaces: int places } && TryGetDecimal(summary, out decimal rounded)
             ? CrossTabDefinition.RoundSummary(rounded, places) : summary;
-        int? digits = null, rounding = null;
+        var overrides = new NumberFormatOverrides();
         bool invalidNumber = false;
-        string? currencySymbol = null;
-        if (results.TryGetValue("CurrencySymbol", out var symAnswer))
-        {
-            if (symAnswer.Error != null) invalidNumber = true;
-            else if (!symAnswer.Default)
-            {
-                try { currencySymbol = FormatResult.CurrencySymbol(symAnswer.Value); }
-                catch (ArgumentException) { invalidNumber = true; }
-            }
-        }
-        int? currencySymbolType = null;
-        if (results.TryGetValue("CurrencySymbolType", out var typeAnswer))
-        {
-            if (typeAnswer.Error != null) invalidNumber = true;
-            else if (!typeAnswer.Default && typeAnswer.Value.ValueKind != JsonValueKind.Null)
-            {
-                if (FormatResult.CurrencySymbolType(typeAnswer.Value) is { } t) currencySymbolType = t;
-                else invalidNumber = true;
-            }
-        }
-        int? currencyPosition = null;
-        if (results.TryGetValue("CurrencyPosition", out var posAnswer))
-        {
-            if (posAnswer.Error != null) invalidNumber = true;
-            else if (!posAnswer.Default && posAnswer.Value.ValueKind != JsonValueKind.Null)
-            {
-                if (FormatResult.CurrencyPosition(posAnswer.Value) is { } p) currencyPosition = p;
-                else invalidNumber = true;
-            }
-        }
         foreach (var (key, result) in results)
         {
-            if (key is "CurrencySymbol" or "CurrencySymbolType" or "CurrencyPosition") continue;
-            if (key == "DecimalPlaces")
+            if (FormatProperties.IsNumericFormatProperty(key))
             {
-                if (result.Error != null) invalidNumber = true;
-                else if (!result.Default)
+                if (result.Error != null) { invalidNumber = true; continue; }
+                if (result.Default) continue;
+                try
                 {
-                    if (FormatResult.DecimalPlaces(result.Value) is { } d) digits = d;
-                    else invalidNumber = true;
+                    switch (key)
+                    {
+                        case "DecimalPlaces":
+                            if (FormatResult.DecimalPlaces(result.Value) is { } d) overrides.Decimals = d;
+                            else invalidNumber = true;
+                            break;
+                        case "Rounding":
+                            if (FormatResult.RoundingPlaces(result.Value) is { } r) overrides.RoundPlaces = r;
+                            else invalidNumber = true;
+                            break;
+                        case "Zero":
+                            overrides.SuppressZero = FormatResult.BooleanOrNull(result.Value, "Suppress if zero");
+                            break;
+                        case "Negative":
+                            if (result.Value.ValueKind == JsonValueKind.Null) break;
+                            if (FormatResult.NegativeFormat(result.Value) is { } n) overrides.Negative = n;
+                            else invalidNumber = true;
+                            break;
+                        case "Thousands":
+                            overrides.Thousands = FormatResult.BooleanOrNull(result.Value, "Thousands separator");
+                            break;
+                        case "LeadingZero":
+                            overrides.LeadingZero = FormatResult.BooleanOrNull(result.Value, "Leading zero");
+                            break;
+                        case "ThousandsSymbol":
+                            overrides.ThousandsSymbol = FormatResult.StringOrNull(result.Value, "Thousands symbol");
+                            break;
+                        case "DecimalSymbol":
+                            overrides.DecimalSymbol = FormatResult.StringOrNull(result.Value, "Decimal symbol");
+                            break;
+                        case "CurrencySymbol":
+                            overrides.CurrencySymbol = FormatResult.CurrencySymbol(result.Value);
+                            break;
+                        case "CurrencySymbolType":
+                            if (result.Value.ValueKind == JsonValueKind.Null) break;
+                            if (FormatResult.CurrencySymbolType(result.Value) is { } t) overrides.CurrencySymbolType = t;
+                            else invalidNumber = true;
+                            break;
+                        case "CurrencyPosition":
+                            if (result.Value.ValueKind == JsonValueKind.Null) break;
+                            if (FormatResult.CurrencyPosition(result.Value) is { } p) overrides.CurrencyPosition = p;
+                            else invalidNumber = true;
+                            break;
+                    }
                 }
-                continue;
-            }
-            if (key == "Rounding")
-            {
-                if (result.Error != null) invalidNumber = true;
-                else if (!result.Default)
-                {
-                    if (FormatResult.RoundingPlaces(result.Value) is { } r) rounding = r;
-                    else invalidNumber = true;
-                }
+                catch (ArgumentException) { invalidNumber = true; }
                 continue;
             }
             if (result.Default || result.Error != null) continue;
@@ -480,13 +493,8 @@ internal sealed class PrintCrossTabFormats : IDisposable
         if (condition.Decimal is { } numberFormat)
         {
             if (invalidNumber) display = "";
-            else if ((digits.HasValue || rounding.HasValue || numberFormat.Currency is { HasFormulas: true }) && TryGetDecimal(summary, out decimal raw))
-            {
-                string? pattern = numberFormat.Currency is { HasFormulas: true }
-                    ? numberFormat.Currency.ResolvePattern(currencySymbolType, currencySymbol, currencyPosition)
-                    : numberFormat.Pattern;
-                display = numberFormat.Number.Format(raw, digits, rounding, pattern, numberFormat.Language);
-            }
+            else if ((overrides.HasAnyValue || numberFormat.Currency is { HasFormulas: true } || numberFormat.Number.HasExtendedFormulas) && TryGetDecimal(summary, out decimal raw))
+                display = numberFormat.Number.Format(raw, overrides, numberFormat.Pattern, numberFormat.Language, numberFormat.Currency);
         }
         var evaluated = (font, display);
         condition.Evaluated.Add((summary, row), evaluated);

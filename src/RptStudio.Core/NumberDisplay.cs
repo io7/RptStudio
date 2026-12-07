@@ -1,9 +1,33 @@
 using Majorsilence.Crystal.Model.Objects;
+using Majorsilence.Crystal.Parser;
 using Majorsilence.Crystal.Parser.Chunks;
 using System.Globalization;
 using System.Text.RegularExpressions;
 
 namespace RptStudio.Core;
+
+internal sealed class NumberFormatOverrides
+{
+    internal int? Decimals { get; set; }
+    internal int? RoundPlaces { get; set; }
+    internal bool? SuppressZero { get; set; }
+    internal int? Negative { get; set; }
+    internal bool? Thousands { get; set; }
+    internal bool? LeadingZero { get; set; }
+    internal string? ThousandsSymbol { get; set; }
+    internal string? DecimalSymbol { get; set; }
+    internal int? CurrencySymbolType { get; set; }
+    internal int? CurrencyPosition { get; set; }
+    internal string? CurrencySymbol { get; set; }
+
+    internal bool HasDynamicStyleOverride =>
+        SuppressZero.HasValue || Negative.HasValue || Thousands.HasValue ||
+        LeadingZero.HasValue || ThousandsSymbol != null || DecimalSymbol != null;
+
+    internal bool HasAnyValue =>
+        Decimals.HasValue || RoundPlaces.HasValue || CurrencySymbol != null ||
+        CurrencySymbolType.HasValue || CurrencyPosition.HasValue || HasDynamicStyleOverride;
+}
 
 internal sealed record CurrencyDisplay(
     IReadOnlyList<IReadOnlyList<string>> FormatsBySymbolTypeAndPosition,
@@ -33,11 +57,21 @@ internal sealed record CurrencyDisplay(
 
 internal sealed record NumberDisplay(int Decimals, int? SystemDecimals, int RoundPlaces)
 {
+    private const string EmptyDecimalSentinel = "\uE000";
     private string? GroupSeparator { get; init; }
     private string? DecimalSeparator { get; init; }
     private string? StoredCurrencySymbol { get; init; }
     private string? DefaultPattern { get; init; }
+    private NumericFormatTemplate? Template { get; init; }
+    private bool SystemDefaults { get; init; }
+    private bool ReserveRoom { get; init; }
+    private bool HasNegativeFormula { get; init; }
+    private bool HasSuppressZeroFormula { get; init; }
+    private bool HasThousandsSymbolFormula { get; init; }
+    internal bool HasExtendedFormulas { get; init; }
+    internal IReadOnlyList<(string Property, string Label, ReportFormula Formula)> ExtendedFormulas { get; init; } = [];
     internal CurrencyDisplay? Currency { get; init; }
+    internal bool HasDynamicFormulas => Currency is { HasFormulas: true } || HasExtendedFormulas;
     internal int DefaultDecimals => SystemDecimals ?? Decimals;
 
     internal static NumberDisplay? Read(List<TslvRecord> records, ControlRecord control, byte? fieldType,
@@ -57,8 +91,10 @@ internal sealed record NumberDisplay(int Decimals, int? SystemDecimals, int Roun
         string? decimalSymbol = size > 0 ? numeric.ReadMutf8String(14 + size, out decSize) : null;
         string? storedSymbol = size > 0 && decSize > 0 ? numeric.ReadMutf8String(14 + size + decSize, out _) : null;
         var currency = ReadCurrency(field, system, reserveRoom, formulas, format, storedSymbol);
+        var extended = ReadExtendedFormulas(field, formulas);
+        var template = RptParser.ExtractNumericTemplate(field);
         string? defaultPattern = format?.FormatString == null &&
-            Majorsilence.Crystal.Parser.RptParser.CurrencyFormats(field, system, hasSymbolFormula: false, hasPositionFormula: false, reserveRoom) is { } fallback
+            RptParser.CurrencyFormats(field, system, hasSymbolFormula: false, hasPositionFormula: false, reserveRoom) is { } fallback
             ? fallback.Formats[fallback.SymbolType is >= 0 and <= 2 ? fallback.SymbolType : 0][fallback.SymbolPosition is >= 0 and <= 3 ? fallback.SymbolPosition : 0] : null;
         return new(numeric.Data[8], system ? type <= 5 || count ? 0 : 2 : null, 11 - numeric.Data[9])
         {
@@ -66,29 +102,56 @@ internal sealed record NumberDisplay(int Decimals, int? SystemDecimals, int Roun
             DecimalSeparator = !system ? decimalSymbol : null,
             StoredCurrencySymbol = storedSymbol,
             DefaultPattern = defaultPattern,
+            Template = template,
+            SystemDefaults = system,
+            ReserveRoom = reserveRoom,
+            HasNegativeFormula = extended.Any(e => e.Property == "Negative"),
+            HasSuppressZeroFormula = extended.Any(e => e.Property == "Zero"),
+            HasThousandsSymbolFormula = extended.Any(e => e.Property == "ThousandsSymbol"),
+            HasExtendedFormulas = extended.Count > 0,
+            ExtendedFormulas = extended,
             Currency = currency
         };
+    }
+
+    private static ReportFormula? ResolveHook(TslvRecord field, IReadOnlyList<NativeFormula?>? formulas, int slot, string name)
+    {
+        if (formulas == null) return null;
+        var hook = NativeConditions.Hooks(field, 248, formulaPoolOnly: true).FirstOrDefault(h => h.Entry == slot);
+        if (hook.Name == null || !hook.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) return null;
+        if ((uint)hook.Ordinal >= (uint)formulas.Count || formulas[hook.Ordinal] is not { } formula ||
+            !formula.Name.Equals(hook.Name, StringComparison.OrdinalIgnoreCase) ||
+            NativeFormula.IsCommentsOnly(formula.Text, formula.Basic))
+            return null;
+        return formula.Expression;
+    }
+
+    private static List<(string Property, string Label, ReportFormula Formula)> ReadExtendedFormulas(
+        TslvRecord field, IReadOnlyList<NativeFormula?>? formulas)
+    {
+        var list = new List<(string, string, ReportFormula)>();
+        void Add(int slot, string hookName, string property, string label)
+        {
+            if (ResolveHook(field, formulas, slot, hookName) is { } expr)
+                list.Add((property, label, expr));
+        }
+        Add(0, "Suppress_If_Zero", "Zero", "Suppress if zero");
+        Add(1, "Negative_Type", "Negative", "Negative numbers");
+        Add(2, "Use_Thousands_Separators", "Thousands", "Thousands separator");
+        Add(3, "Use_Leading_Zero", "LeadingZero", "Leading zero");
+        Add(9, "Thousand_Symbol", "ThousandsSymbol", "Thousands symbol");
+        Add(10, "Decimal_Symbol", "DecimalSymbol", "Decimal symbol");
+        return list;
     }
 
     private static CurrencyDisplay? ReadCurrency(TslvRecord field, bool system, bool reserveRoom,
         IReadOnlyList<NativeFormula?>? formulas, ObjectFormat? format, string? storedSymbol)
     {
-        ReportFormula? ResolveHook(int slot, string name)
-        {
-            if (formulas == null) return null;
-            var hook = NativeConditions.Hooks(field, 248, formulaPoolOnly: true).FirstOrDefault(h => h.Entry == slot);
-            if (hook.Name == null || !hook.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) return null;
-            if ((uint)hook.Ordinal >= (uint)formulas.Count || formulas[hook.Ordinal] is not { } formula ||
-                !formula.Name.Equals(hook.Name, StringComparison.OrdinalIgnoreCase) ||
-                NativeFormula.IsCommentsOnly(formula.Text, formula.Basic))
-                return null;
-            return formula.Expression;
-        }
-        var symbolFormula = ResolveHook(11, "Currency_Symbol")
+        var symbolFormula = ResolveHook(field, formulas, 11, "Currency_Symbol")
             ?? (format?.CurrencySymbolFormula is { } sf ? new ReportFormula(sf) : null);
-        var typeFormula = ResolveHook(6, "Currency_Symbol_Type")
+        var typeFormula = ResolveHook(field, formulas, 6, "Currency_Symbol_Type")
             ?? (format?.CurrencySymbolTypeFormula is { } tf ? new ReportFormula(tf) : null);
-        var positionFormula = ResolveHook(8, "Currency_Position_Type");
+        var positionFormula = ResolveHook(field, formulas, 8, "Currency_Position_Type");
         if (symbolFormula == null && typeFormula == null && positionFormula == null) return null;
 
         if (positionFormula == null && format?.FormatsBySymbolType is { Count: 3 } existing &&
@@ -96,7 +159,7 @@ internal sealed record NumberDisplay(int Decimals, int? SystemDecimals, int Roun
              existing[2].Contains(ObjectFormat.CurrencySymbolStandIn, StringComparison.Ordinal)))
             return new(existing.Select(f => (IReadOnlyList<string>)[f]).ToArray(), format.CurrencySymbolType, 0, storedSymbol ?? "", symbolFormula, typeFormula, null);
 
-        if (Majorsilence.Crystal.Parser.RptParser.CurrencyFormats(field, system, symbolFormula != null, positionFormula != null, reserveRoom) is not { } built)
+        if (RptParser.CurrencyFormats(field, system, symbolFormula != null, positionFormula != null, reserveRoom) is not { } built)
             return null;
         return new(built.Formats, built.SymbolType, built.SymbolPosition, built.StoredSymbol, symbolFormula, typeFormula, positionFormula);
     }
@@ -157,5 +220,59 @@ internal sealed record NumberDisplay(int Decimals, int? SystemDecimals, int Roun
         if (GroupSeparator != null) format.NumberGroupSeparator = GroupSeparator;
         if (!string.IsNullOrEmpty(DecimalSeparator)) format.NumberDecimalSeparator = DecimalSeparator;
         return value.ToString(WithDecimals(pattern, displayDecimals, GroupSeparator != null), format);
+    }
+
+    internal string Format(decimal value, NumberFormatOverrides overrides, string? fallbackPattern, string? language, CurrencyDisplay? currencyOverride = null)
+    {
+        var activeCurrency = currencyOverride ?? Currency;
+        if (!HasExtendedFormulas && !overrides.HasDynamicStyleOverride)
+        {
+            string? resolved = activeCurrency is { HasFormulas: true }
+                ? activeCurrency.ResolvePattern(overrides.CurrencySymbolType, overrides.CurrencySymbol, overrides.CurrencyPosition)
+                : fallbackPattern ?? DefaultPattern;
+            return Format(value, overrides.Decimals, overrides.RoundPlaces, resolved, language);
+        }
+        int displayDecimals = overrides.Decimals ?? DefaultDecimals;
+        int effectiveRounding = overrides.RoundPlaces ?? DefaultRoundPlaces;
+        var culture = string.IsNullOrEmpty(language) ? CultureInfo.CurrentCulture : CultureInfo.GetCultureInfo(language);
+        value = CrossTabDefinition.RoundSummary(value, Math.Min(displayDecimals, effectiveRounding));
+        if (Template is not { } tmpl)
+        {
+            string? resolved = activeCurrency is { HasFormulas: true }
+                ? activeCurrency.ResolvePattern(overrides.CurrencySymbolType, overrides.CurrencySymbol, overrides.CurrencyPosition)
+                : fallbackPattern ?? DefaultPattern;
+            return Format(value, overrides.Decimals, overrides.RoundPlaces, resolved, language);
+        }
+        bool effectiveSuppressZero = overrides.SuppressZero ?? (!SystemDefaults || HasSuppressZeroFormula ? tmpl.SuppressZero : false);
+        if (effectiveSuppressZero && value == 0) return "";
+
+        string effectiveThousandsSym = overrides.ThousandsSymbol
+            ?? (!SystemDefaults || HasThousandsSymbolFormula ? tmpl.Thousands : culture.NumberFormat.NumberGroupSeparator);
+        bool effectiveGrouping = (overrides.Thousands ?? (SystemDefaults || tmpl.Grouping)) && effectiveThousandsSym.Length > 0;
+        string effectiveDecimalSym = overrides.DecimalSymbol
+            ?? (!SystemDefaults ? tmpl.DecimalSep : culture.NumberFormat.NumberDecimalSeparator);
+
+        string? dynamicPattern = RptParser.BuildDynamicNumericFormat(
+            tmpl,
+            machineFormats: SystemDefaults,
+            reserveRoom: ReserveRoom,
+            displayDecimals: displayDecimals,
+            suppressZero: effectiveSuppressZero,
+            negative: overrides.Negative,
+            grouping: effectiveGrouping,
+            leadingZero: overrides.LeadingZero,
+            symbolType: overrides.CurrencySymbolType,
+            symbolPosition: overrides.CurrencyPosition,
+            currencySymbol: overrides.CurrencySymbol,
+            hasPositionFormula: Currency?.SymbolPositionFormula != null,
+            hasNegativeFormula: HasNegativeFormula,
+            hasSuppressZeroFormula: HasSuppressZeroFormula);
+
+        var format = (NumberFormatInfo)culture.NumberFormat.Clone();
+        if (effectiveGrouping) format.NumberGroupSeparator = effectiveThousandsSym;
+        bool emptyDecimal = effectiveDecimalSym.Length == 0;
+        format.NumberDecimalSeparator = emptyDecimal ? EmptyDecimalSentinel : effectiveDecimalSym;
+        string rendered = value.ToString(WithDecimals(dynamicPattern ?? fallbackPattern ?? DefaultPattern, displayDecimals, groupDigits: false), format);
+        return emptyDecimal ? rendered.Replace(EmptyDecimalSentinel, "", StringComparison.Ordinal) : rendered;
     }
 }

@@ -212,7 +212,7 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
                     var decRule = placement?.AppliedFormatRules.FirstOrDefault(r => r.Property == "DecimalPlaces");
                     var rndRule = placement?.AppliedFormatRules.FirstOrDefault(r => r.Property == "Rounding");
                     var currency = number.ResolveCurrency(style);
-                    if (decRule != null || rndRule != null || currency is { HasFormulas: true })
+                    if (decRule != null || rndRule != null || currency is { HasFormulas: true } || number.HasExtendedFormulas)
                         numberRules.TryAdd((cell.RowLevel, cell.ColumnLevel), new(
                             decRule == null ? null : new FormulaEngine.Rule("DecimalPlaces", decRule.Expression, "RptStudioMatrixValue"),
                             rndRule == null ? null : new FormulaEngine.Rule("Rounding", rndRule.Expression, "RptStudioMatrixValue"),
@@ -296,22 +296,21 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
                     activeRules.Add(new("CurrencySymbolType", typeFormula, "RptStudioMatrixValue"));
                 if (rule.Currency?.SymbolPositionFormula is { } posFormula)
                     activeRules.Add(new("CurrencyPosition", posFormula, "RptStudioMatrixValue"));
+                foreach (var ext in rule.Number.ExtendedFormulas)
+                    activeRules.Add(new(ext.Property, ext.Formula, "RptStudioMatrixValue"));
                 var results = FormulaEngine.EvaluateRows(inputs, layout.Formulas, activeRules, printClock, false,
                     declaredParameters, layout.Functions, selections: layout.Selections, inputs: layout.Inputs);
                 for (int i = 0; i < rawValues.Count; i++)
                 {
                     var rowResult = results[i];
-                    string? symbol = null;
-                    int? symbolType = null;
-                    int? symbolPosition = null;
-                    int? digits = null, rounding = null;
+                    var overrides = new NumberFormatOverrides();
                     bool invalid = false;
                     if (rowResult.TryGetValue("CurrencySymbol", out var symAnswer))
                     {
                         if (symAnswer.Error != null) invalid = true;
                         else if (!symAnswer.Default)
                         {
-                            try { symbol = FormatResult.CurrencySymbol(symAnswer.Value); }
+                            try { overrides.CurrencySymbol = FormatResult.CurrencySymbol(symAnswer.Value); }
                             catch (ArgumentException) { invalid = true; }
                         }
                     }
@@ -320,7 +319,7 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
                         if (typeAnswer.Error != null) invalid = true;
                         else if (!typeAnswer.Default && typeAnswer.Value.ValueKind != JsonValueKind.Null)
                         {
-                            if (FormatResult.CurrencySymbolType(typeAnswer.Value) is { } t) symbolType = t;
+                            if (FormatResult.CurrencySymbolType(typeAnswer.Value) is { } t) overrides.CurrencySymbolType = t;
                             else invalid = true;
                         }
                     }
@@ -329,18 +328,17 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
                         if (posAnswer.Error != null) invalid = true;
                         else if (!posAnswer.Default && posAnswer.Value.ValueKind != JsonValueKind.Null)
                         {
-                            if (FormatResult.CurrencyPosition(posAnswer.Value) is { } p) symbolPosition = p;
+                            if (FormatResult.CurrencyPosition(posAnswer.Value) is { } p) overrides.CurrencyPosition = p;
                             else invalid = true;
                         }
                     }
-                    string? pattern = rule.Currency is { HasFormulas: true } ? rule.Currency.ResolvePattern(symbolType, symbol, symbolPosition) : rule.Pattern;
                     if (!invalid && rule.Decimals != null)
                     {
                         var answer = rowResult["DecimalPlaces"];
                         if (answer.Error != null) invalid = true;
                         else if (!answer.Default)
                         {
-                            if (FormatResult.DecimalPlaces(answer.Value) is { } d) digits = d;
+                            if (FormatResult.DecimalPlaces(answer.Value) is { } d) overrides.Decimals = d;
                             else invalid = true;
                         }
                     }
@@ -350,14 +348,36 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
                         if (answer.Error != null) invalid = true;
                         else if (!answer.Default)
                         {
-                            if (FormatResult.RoundingPlaces(answer.Value) is { } r) rounding = r;
+                            if (FormatResult.RoundingPlaces(answer.Value) is { } r) overrides.RoundPlaces = r;
                             else invalid = true;
                         }
                     }
-                    // Crystal leaves this intersection empty when its conditional precision or rounding is invalid.
+                    foreach (var ext in rule.Number.ExtendedFormulas)
+                    {
+                        if (invalid || !rowResult.TryGetValue(ext.Property, out var extAnswer)) continue;
+                        if (extAnswer.Error != null) { invalid = true; continue; }
+                        if (extAnswer.Default || extAnswer.Value.ValueKind == JsonValueKind.Null) continue;
+                        try
+                        {
+                            switch (ext.Property)
+                            {
+                                case "Zero": overrides.SuppressZero = FormatResult.BooleanOrNull(extAnswer.Value, ext.Label); break;
+                                case "Negative":
+                                    if (FormatResult.NegativeFormat(extAnswer.Value) is { } n) overrides.Negative = n;
+                                    else invalid = true;
+                                    break;
+                                case "Thousands": overrides.Thousands = FormatResult.BooleanOrNull(extAnswer.Value, ext.Label); break;
+                                case "LeadingZero": overrides.LeadingZero = FormatResult.BooleanOrNull(extAnswer.Value, ext.Label); break;
+                                case "ThousandsSymbol": overrides.ThousandsSymbol = FormatResult.StringOrNull(extAnswer.Value, ext.Label); break;
+                                case "DecimalSymbol": overrides.DecimalSymbol = FormatResult.StringOrNull(extAnswer.Value, ext.Label); break;
+                            }
+                        }
+                        catch (ArgumentException) { invalid = true; }
+                    }
+                    // Crystal leaves this intersection empty when its conditional precision, rounding, or enum is invalid.
                     evaluatedNumbers[(level, rawValues[i])] = invalid ? "" :
-                        digits.HasValue || rounding.HasValue || rule.Currency is { HasFormulas: true }
-                            ? rule.Number.Format(rawValues[i], digits, rounding, pattern, rule.Language) : null;
+                        overrides.HasAnyValue || rule.Currency is { HasFormulas: true } || rule.Number.HasExtendedFormulas
+                            ? rule.Number.Format(rawValues[i], overrides, rule.Pattern, rule.Language, rule.Currency) : null;
                 }
             }
         }
