@@ -49,21 +49,26 @@ public sealed class GroupDrawingPrintTests
     }
 
     [Fact]
-    public async Task OnlyCompleteSamePageGroupsExtendTheirDrawings()
+    public async Task AGroupOverPageBreaksDrawsAClosedPieceOnEveryPage()
     {
         using var source = JsonDocument.Parse(Fixture("CustomerGroups.json"));
         var rows = source.RootElement.GetProperty("rows").EnumerateArray().ToArray();
         var many = JsonSerializer.SerializeToElement(Enumerable.Range(0, 122).Select(i => rows[i % rows.Length]));
         using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(Fixture("GroupDrawings.rpt"), many)).Pdf);
         Assert.Equal(3, pdf.NumberOfPages);
+        // Key fits onto the first page. Strategic starts there and ends on page three: its
+        // drawings reach the page footer (775) on page 1, cover the body of page 2 below the
+        // page header (52.1) and end 9pt into its footer on page 3. SAP SP40 prints the frame
+        // at the same places for these rows (evidence R-006, Base122).
         var first = pdf.GetPage(1);
-        // Key fits onto the first page. Strategic extends to page three and retains its local shape.
         AssertGroup(first, 84.1, 598.1);
-        AssertGroup(first, 606.1, 609.1);
-        foreach (var page in pdf.GetPages().Skip(1))
+        AssertGroup(first, 606.1, 775);
+        AssertGroup(pdf.GetPage(2), 52.1, 775);
+        AssertGroup(pdf.GetPage(3), 52.1, 169.1);
+        foreach (var (page, pieces) in pdf.GetPages().Zip(new[] { 2, 1, 1 }))
         {
-            Assert.Empty(Paths(page, Guide));
-            Assert.Empty(Paths(page, Frame));
+            Assert.Equal(pieces, Paths(page, Guide).Length);
+            Assert.Equal(pieces * 4, Paths(page, Frame).Length);
         }
     }
 

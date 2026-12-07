@@ -216,24 +216,42 @@ public sealed class EmbeddedGroupDrawingTests
     }
 
     [Fact]
-    public async Task SplitPlacementFrameRetainsFallbackWhileSamePagePlacementsStillExtend()
+    public async Task SplitPlacementDrawsAPieceOnEveryPageItsGroupsReach()
     {
         var (parent, overrides) = BuildSynthetic(parentCount: 3, repeatForB: 50, sharedName: false);
         var plain = StripChildShapes(parent);
         using var actual = PdfDocument.Open((await ModelPrinter.RenderAsync(parent, overrides, new HashSet<string>())).Pdf);
         using var expected = PdfDocument.Open((await ModelPrinter.RenderAsync(plain, overrides, new HashSet<string>())).Pdf);
 
-        Assert.True(actual.NumberOfPages >= 5);
+        Assert.Equal(7, actual.NumberOfPages);
         AssertNoAnnotations(actual);
         AssertIdenticalGlyphs(expected, actual);
 
-        var guides = actual.GetPages().SelectMany(p => VerticalPaths(p, Guide)).ToArray();
-        // Rows 1-2 fit on page 1 (4 placements x 2 groups = 8 extended guides).
-        // Row 3 splits across pages (2 placements x 2 groups = 4 local 3pt fallback guides).
-        Assert.Equal(12, guides.Length);
-        Assert.Equal(4, guides.Count(g => Near(g.Height, 34)));
-        Assert.Equal(4, guides.Count(g => Near(g.Height, 46)));
-        Assert.Equal(4, guides.Count(g => Near(g.Height, 3)));
+        // Rows 1-2 fit on page 1: each of the 8 guides ends at its own group footer. Row 3's
+        // Left placement prints on pages 2-4 and its Right placement on pages 4-7. As in SAP
+        // SP40 (evidence R-006, Subreport), a group continued over a page break draws to the
+        // bottom of the placement's piece on that page and starts at the top of the next piece.
+        string[] pieces =
+        [
+            "72:84.1-118.1 72:126.1-172.1 72:227.1-261.1 72:269.1-315.1 342:84.1-118.1 342:126.1-172.1 342:227.1-261.1 342:269.1-315.1",
+            "72:84.1-706.1 72:714.1-799.1",
+            "72:35.1-796.1",
+            "72:35.1-445.1 342:500.1-801.1",
+            "342:35.1-373.1 342:381.1-802.1",
+            "342:35.1-796.1",
+            "342:35.1-109.1",
+        ];
+        foreach (var page in actual.GetPages())
+        {
+            var guides = VerticalPaths(page, Guide);
+            Assert.Equal(pieces[page.Number - 1], string.Join(" ", guides
+                .Select(g => (g.Left, Top: page.Height - g.Top, Bottom: page.Height - g.Bottom))
+                .OrderBy(g => g.Left).ThenBy(g => g.Top)
+                .Select(g => FormattableString.Invariant($"{g.Left:0.#}:{g.Top:0.0}-{g.Bottom:0.0}"))));
+            // Every frame piece is closed and runs beside its guide piece.
+            AssertFramesMatchGuides(page, guides, offsetFromGuide: 18, frameWidth: 24);
+            Assert.Equal(guides.Length * 2, VerticalPaths(page, FrameColor).Length);
+        }
     }
 
     [Fact]

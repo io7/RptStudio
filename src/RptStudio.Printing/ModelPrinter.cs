@@ -50,7 +50,7 @@ internal static class ModelPrinter
                     formats?.CheckRecordErrors(pages);
                     var shadows = formats?.ApplyGeometry(pages);
                     if (fontSizes?.HasJustifiedFields == true) fontSizes.Justify(pages);
-                    drawings?.ExtendOnSamePage(pages);
+                    drawings?.Extend(pages);
                     variables?.Apply(pages, clock, warnings, flow, lineLimits);
                     runningTotals?.ApplyPages(pages);
                     // Suppress If Duplicated starts over on a new page. A newly visible field can
