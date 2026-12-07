@@ -222,16 +222,24 @@ internal static class FormulaEngine
                 foreach (var rule in obj.AppliedFormatRules)
                     if (obj.GridId == null || !FormatProperties.IsNumericFormatProperty(rule.Property))
                         rules.Add(new($"f{i}/{j}/{rule.Property}", rule.Expression, obj.Binding));
-                if (obj.GridId == null && obj.NumberDisplay?.Currency is { HasFormulas: true } currency &&
-                    obj.AppliedFormatRules.Any(r => FormatProperties.IsNumericFormatProperty(r.Property)))
+                if (obj.GridId == null && obj.NumberDisplay is { HasDynamicFormulas: true } dynamicNumber)
                 {
-                    if (currency.SymbolFormula is { } symbolFormula && !obj.AppliedFormatRules.Any(r => r.Property == "CurrencySymbol"))
-                        rules.Add(new($"cs{i}/{j}", symbolFormula, obj.Binding));
-                    if (currency.SymbolTypeFormula is { } typeFormula && !obj.AppliedFormatRules.Any(r => r.Property == "CurrencySymbolType"))
-                        rules.Add(new($"ct{i}/{j}", typeFormula, obj.Binding));
-                    if (currency.SymbolPositionFormula is { } posFormula && !obj.AppliedFormatRules.Any(r => r.Property == "CurrencyPosition"))
-                        rules.Add(new($"cp{i}/{j}", posFormula, obj.Binding));
+                    if (dynamicNumber.Currency is { HasFormulas: true } currency)
+                    {
+                        if (currency.SymbolFormula is { } symbolFormula && !obj.AppliedFormatRules.Any(r => r.Property == "CurrencySymbol"))
+                            rules.Add(new($"cs{i}/{j}", symbolFormula, obj.Binding));
+                        if (currency.SymbolTypeFormula is { } typeFormula && !obj.AppliedFormatRules.Any(r => r.Property == "CurrencySymbolType"))
+                            rules.Add(new($"ct{i}/{j}", typeFormula, obj.Binding));
+                        if (currency.SymbolPositionFormula is { } posFormula && !obj.AppliedFormatRules.Any(r => r.Property == "CurrencyPosition"))
+                            rules.Add(new($"cp{i}/{j}", posFormula, obj.Binding));
+                    }
+                    foreach (var ext in dynamicNumber.ExtendedFormulas)
+                        if (!obj.AppliedFormatRules.Any(r => r.Property == ext.Property))
+                            rules.Add(new($"ext{i}/{j}/{ext.Property}", ext.Formula, obj.Binding));
                 }
+                if (obj.GridId == null && obj.BooleanDisplay is { OutputFormatFormula: { } boolFormula } &&
+                    !obj.AppliedFormatRules.Any(r => r.Property == "BooleanOutput"))
+                    rules.Add(new($"bo{i}/{j}", boolFormula, obj.Binding));
                 if (obj.Kind == "Field" && obj.GridId == null && obj.Binding is { Length: > 0 } field)
                 {
                     string expression = "{" + field + "}";
@@ -316,8 +324,55 @@ internal static class FormulaEngine
                         else { invalidNumber = true; diagnostics.Add(label + " Currency symbol position: Expected 0 ($-123), 1 (-$123), 2 (-123$ / (123)$), or 3 (-123$ / (123$))."); }
                     }
                 }
-                string? displayString = null, numberText = null;
-                bool hasNumberRule = false;
+                string? displayString = null, numberText = null, booleanText = null;
+                bool hasNumberRule = false, invalidBoolean = false;
+                int? booleanOutputOverride = null;
+                void ApplyNumericProperty(string prop, string decoded)
+                {
+                    if (prop == "DecimalPlaces") numberOverrides.Decimals = int.Parse(decoded, CultureInfo.InvariantCulture);
+                    else if (prop == "Rounding") numberOverrides.RoundPlaces = int.Parse(decoded, CultureInfo.InvariantCulture);
+                    else if (prop == "Zero") numberOverrides.SuppressZero = decoded == "true";
+                    else if (prop == "Negative") numberOverrides.Negative = int.Parse(decoded, CultureInfo.InvariantCulture);
+                    else if (prop == "Thousands") numberOverrides.Thousands = decoded == "true";
+                    else if (prop == "LeadingZero") numberOverrides.LeadingZero = decoded == "true";
+                    else if (prop == "ThousandsSymbol") numberOverrides.ThousandsSymbol = decoded;
+                    else if (prop == "DecimalSymbol") numberOverrides.DecimalSymbol = decoded;
+                    else if (prop == "CurrencySymbol") numberOverrides.CurrencySymbol = decoded;
+                    else if (prop == "CurrencySymbolType") numberOverrides.CurrencySymbolType = int.Parse(decoded, CultureInfo.InvariantCulture);
+                    else if (prop == "CurrencyPosition") numberOverrides.CurrencyPosition = int.Parse(decoded, CultureInfo.InvariantCulture);
+                    else if (prop == "DisplayReverseSign") numberOverrides.ReverseSign = decoded == "true";
+                }
+                if (o.NumberDisplay is { HasExtendedFormulas: true } numWithExt)
+                {
+                    foreach (var ext in numWithExt.ExtendedFormulas)
+                    {
+                        if (!results.TryGetValue($"ext{i}/{j}/{ext.Property}", out var extResult)) continue;
+                        hasNumberRule = true;
+                        try
+                        {
+                            var decoded = FormatResult.Value(ext.Property, extResult);
+                            if (decoded != null) ApplyNumericProperty(ext.Property, decoded);
+                        }
+                        catch (ArgumentException ex)
+                        {
+                            invalidNumber = true;
+                            diagnostics.Add(label + " " + ext.Label + ": " + ex.Message);
+                        }
+                    }
+                }
+                if (results.TryGetValue($"bo{i}/{j}", out var boResult))
+                {
+                    try
+                    {
+                        var decoded = FormatResult.Value("BooleanOutput", boResult);
+                        if (decoded != null) booleanOutputOverride = int.Parse(decoded, CultureInfo.InvariantCulture);
+                    }
+                    catch (ArgumentException ex)
+                    {
+                        invalidBoolean = true;
+                        diagnostics.Add(label + " Display: " + ex.Message);
+                    }
+                }
                 foreach (var rule in o.AppliedFormatRules)
                 {
                     if (rule.Property is "FontStyle" or "FontColor" or "BackColor" || !results.TryGetValue($"f{i}/{j}/{rule.Property}", out var result)) continue;
@@ -328,17 +383,8 @@ internal static class FormulaEngine
                         var decoded = FormatResult.Value(rule.Property,result);
                         if (decoded == null) continue;
                         if (rule.Property == "DisplayString") displayString = decoded;
-                        else if (rule.Property == "DecimalPlaces") numberOverrides.Decimals = int.Parse(decoded, CultureInfo.InvariantCulture);
-                        else if (rule.Property == "Rounding") numberOverrides.RoundPlaces = int.Parse(decoded, CultureInfo.InvariantCulture);
-                        else if (rule.Property == "Zero") numberOverrides.SuppressZero = decoded == "true";
-                        else if (rule.Property == "Negative") numberOverrides.Negative = int.Parse(decoded, CultureInfo.InvariantCulture);
-                        else if (rule.Property == "Thousands") numberOverrides.Thousands = decoded == "true";
-                        else if (rule.Property == "LeadingZero") numberOverrides.LeadingZero = decoded == "true";
-                        else if (rule.Property == "ThousandsSymbol") numberOverrides.ThousandsSymbol = decoded;
-                        else if (rule.Property == "DecimalSymbol") numberOverrides.DecimalSymbol = decoded;
-                        else if (rule.Property == "CurrencySymbol") numberOverrides.CurrencySymbol = decoded;
-                        else if (rule.Property == "CurrencySymbolType") numberOverrides.CurrencySymbolType = int.Parse(decoded, CultureInfo.InvariantCulture);
-                        else if (rule.Property == "CurrencyPosition") numberOverrides.CurrencyPosition = int.Parse(decoded, CultureInfo.InvariantCulture);
+                        else if (isNumberRule) ApplyNumericProperty(rule.Property, decoded);
+                        else if (rule.Property == "BooleanOutput") booleanOutputOverride = int.Parse(decoded, CultureInfo.InvariantCulture);
                         else if (rule.Property == "Hyperlink")
                         {
                             if (o.LinkFormat?.Address(decoded) is string link) styles["Hyperlink"] = link;
@@ -349,14 +395,19 @@ internal static class FormulaEngine
                     catch (ArgumentException ex)
                     {
                         if (FormatProperties.IsNumericFormatProperty(rule.Property)) invalidNumber = true;
+                        if (rule.Property == "BooleanOutput") invalidBoolean = true;
                         diagnostics.Add(label + " " + rule.Label + ": " + ex.Message);
                     }
                 }
-                if (!invalidNumber && (numberOverrides.HasAnyValue ||
-                    hasNumberRule && o.NumberDisplay is { } nd && (nd.HasDynamicFormulas || nd.DefaultRoundPlaces < nd.DefaultDecimals)) &&
-                    o.NumberDisplay != null && fieldAnswer?.Value is { ValueKind: JsonValueKind.Number } raw && raw.TryGetDecimal(out var amount))
-                    numberText = o.NumberDisplay.Format(amount, numberOverrides, o.NumberPattern, o.NumberLanguage);
-                return new PreviewObject(Hidden($"h{i}/{j}", o.Name, o.Suppressed), displayString ?? numberText ?? text, color, bg, bold, italic, styles.Count > 0 ? styles : null);
+                if (!invalidNumber && o.NumberDisplay is { } nd &&
+                    (numberOverrides.HasAnyValue || nd.HasStaticReverseSign ||
+                     hasNumberRule && (nd.HasDynamicFormulas || nd.DefaultRoundPlaces < nd.DefaultDecimals)) &&
+                    fieldAnswer?.Value is { ValueKind: JsonValueKind.Number } raw && raw.TryGetDecimal(out var amount))
+                    numberText = nd.Format(amount, numberOverrides, o.NumberPattern, o.NumberLanguage);
+                if (!invalidBoolean && o.BooleanDisplay is { NeedsFormatting: true } bd &&
+                    fieldAnswer?.Value is { ValueKind: JsonValueKind.True or JsonValueKind.False } rawBool)
+                    booleanText = bd.Format(rawBool.GetBoolean(), booleanOutputOverride);
+                return new PreviewObject(Hidden($"h{i}/{j}", o.Name, o.Suppressed), displayString ?? numberText ?? booleanText ?? text, color, bg, bold, italic, styles.Count > 0 ? styles : null);
             }).ToArray(), ColorOf($"sb{i}", s.Name + " background color"))).ToArray();
         return new(sections, diagnostics.Distinct().ToArray());
     }

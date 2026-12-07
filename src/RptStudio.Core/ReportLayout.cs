@@ -22,6 +22,7 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     internal NumberDisplay? NumberDisplay { get; init; }
     internal string? NumberPattern { get; init; }
     internal string? NumberLanguage { get; init; }
+    internal BooleanDisplay? BooleanDisplay { get; init; }
     internal (string Function, byte Type, int ModelIndex)? PlacedClock { get; init; }
     internal bool CanRename { get; init; }
     public string FormatCommand => Kind switch
@@ -231,10 +232,20 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             control != null && part.ObjectFormatRules.TryGetValue(control, out var list) && list.Count > 0
                 ? list.Select(r => r.Describe(part.IsShared(r.Formula))).ToArray() : null;
 
-        LayoutObject NumberFormat(LayoutObject item, ControlRecord control, ObjectFormat format) =>
-            item.StoredFormatRules?.Any(rule => FormatProperties.IsNumericFormatProperty(rule.Property)) == true
-                ? item with { NumberDisplay = NumberDisplay.Read(part.Records, control, part.FieldType(control), part.Formulas, format, reserveRoom: control.GridId == null),
-                    NumberPattern = format.FormatString, NumberLanguage = report.Language } : item;
+        LayoutObject NumberFormat(LayoutObject item, ControlRecord control, ObjectFormat format)
+        {
+            byte? fieldType = part.FieldType(control);
+            if (fieldType is <= 7)
+            {
+                bool hasRule = item.StoredFormatRules?.Any(rule => FormatProperties.IsNumericFormatProperty(rule.Property)) == true;
+                var nd = NumberDisplay.Read(part.Records, control, fieldType, part.Formulas, format, reserveRoom: control.GridId == null);
+                if (nd != null && (hasRule || nd.HasDynamicFormulas || nd.HasStaticReverseSign))
+                    return item with { NumberDisplay = nd, NumberPattern = format.FormatString, NumberLanguage = report.Language };
+            }
+            if (fieldType == 8 && BooleanDisplay.Read(part.Records, control, fieldType, part.Formulas) is { NeedsFormatting: true } bd)
+                return item with { BooleanDisplay = bd };
+            return item;
+        }
 
         IEnumerable<LayoutObject> Describe(ReportObject obj, int sectionIndex, int modelIndex)
         {

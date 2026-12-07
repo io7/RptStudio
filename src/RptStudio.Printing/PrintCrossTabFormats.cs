@@ -318,7 +318,7 @@ internal sealed class PrintCrossTabFormats : IDisposable
             .Select(r => new FormulaEngine.Rule(r.Property, r.Expression, "RptStudioMatrixValue")).ToList() ?? [];
         var numericRules = number == null ? [] : placement?.AppliedFormatRules.Where(r => FormatProperties.IsNumericFormatProperty(r.Property)).ToList() ?? [];
         var currency = number?.ResolveCurrency(format);
-        hasDecimalRule = numericRules.Count > 0 || currency is { HasFormulas: true } || number is { HasExtendedFormulas: true };
+        hasDecimalRule = numericRules.Count > 0 || currency is { HasFormulas: true } || number is { HasExtendedFormulas: true } || number is { HasStaticReverseSign: true };
         DecimalFormat? decimalFormat = null;
         if (hasDecimalRule)
         {
@@ -341,7 +341,7 @@ internal sealed class PrintCrossTabFormats : IDisposable
             decimalFormat = new(number!, placement?.NumberPattern ?? format.FormatString,
                 placement?.NumberLanguage ?? language, roundPlaces, currency);
         }
-        if (rules.Count == 0) return values;
+        if (rules.Count == 0 && !hasDecimalRule) return values;
         int index = conditions.Count;
         conditions.Add(new(layout, literal, rules, decimalFormat));
         if (hasDecimalRule) values["Value"] = $"{RdlType}.DecimalValue({index}, {summary}, {input})";
@@ -407,8 +407,10 @@ internal sealed class PrintCrossTabFormats : IDisposable
         input["RptStudioMatrixValue"] = summary is DBNull ? null : summary;
         var data = JsonSerializer.SerializeToElement(input);
         var layout = condition.Layout;
-        var results = FormulaEngine.EvaluateRows([layout.Inputs?.Bind(data) ?? data], layout.Formulas, condition.Rules,
-            active.clock, false, layout.Parameters.Select(p => p.Name).ToArray(), layout.Functions, selections: layout.Selections, inputs: layout.Inputs)[0];
+        var results = condition.Rules.Count == 0
+            ? new Dictionary<string, FormulaEngine.Answer>()
+            : FormulaEngine.EvaluateRows([layout.Inputs?.Bind(data) ?? data], layout.Formulas, condition.Rules,
+                active.clock, false, layout.Parameters.Select(p => p.Name).ToArray(), layout.Functions, selections: layout.Selections, inputs: layout.Inputs)[0];
         var font = condition.Literal;
         object? display = condition.Decimal is { RoundPlaces: int places } && TryGetDecimal(summary, out decimal rounded)
             ? CrossTabDefinition.RoundSummary(rounded, places) : summary;
@@ -465,6 +467,9 @@ internal sealed class PrintCrossTabFormats : IDisposable
                             if (FormatResult.CurrencyPosition(result.Value) is { } p) overrides.CurrencyPosition = p;
                             else invalidNumber = true;
                             break;
+                        case "DisplayReverseSign":
+                            overrides.ReverseSign = FormatResult.BooleanOrNull(result.Value, "Reverse sign for display");
+                            break;
                     }
                 }
                 catch (ArgumentException) { invalidNumber = true; }
@@ -493,7 +498,7 @@ internal sealed class PrintCrossTabFormats : IDisposable
         if (condition.Decimal is { } numberFormat)
         {
             if (invalidNumber) display = "";
-            else if ((overrides.HasAnyValue || numberFormat.Currency is { HasFormulas: true } || numberFormat.Number.HasExtendedFormulas) && TryGetDecimal(summary, out decimal raw))
+            else if ((overrides.HasAnyValue || numberFormat.Currency is { HasFormulas: true } || numberFormat.Number.HasExtendedFormulas || numberFormat.Number.HasStaticReverseSign) && TryGetDecimal(summary, out decimal raw))
                 display = numberFormat.Number.Format(raw, overrides, numberFormat.Pattern, numberFormat.Language, numberFormat.Currency);
         }
         var evaluated = (font, display);

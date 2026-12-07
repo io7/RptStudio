@@ -14,15 +14,34 @@ public sealed record NumericFormatTemplate(
     string Thousands,
     string DecimalSep,
     string Currency,
-    string? ZeroText);
+    string? ZeroText,
+    bool ReverseSign = false);
 
 public sealed partial class RptParser
 {
     public static NumericFormatTemplate? ExtractNumericTemplate(TslvRecord numericFormat) =>
         ExtractNumericFormat(numericFormat) is { } nf
             ? new(nf.Decimals, nf.Negative, nf.Grouping, nf.LeadingZero, nf.SuppressZero,
-                  nf.Symbol, nf.SymbolPosition, nf.Thousands, nf.DecimalSep, nf.Currency, nf.ZeroText)
+                  nf.Symbol, nf.SymbolPosition, nf.Thousands, nf.DecimalSep, nf.Currency, nf.ZeroText,
+                  ExtractReverseSign(numericFormat))
             : null;
+
+    private static bool ExtractReverseSign(TslvRecord numericFormat)
+    {
+        var ch = numericFormat.ParseChildren()
+            .FirstOrDefault(c => c.Tag == TagNumericFormatInner && c.Data.Length >= 20);
+        if (ch is null) return false;
+        var d = ch.Data;
+        int pos = 14;
+        for (int i = 0; i < 3; i++)
+        {
+            if (pos + 4 > d.Length) return false;
+            int len = (d[pos] << 24) | (d[pos + 1] << 16) | (d[pos + 2] << 8) | d[pos + 3];
+            if (len < 0 || pos + 4 + len > d.Length) return false;
+            pos += 4 + len;
+        }
+        return pos + 6 <= d.Length && (d[pos + 4] != 0 || d[pos + 5] != 0);
+    }
 
     // Build a single numeric format string for any runtime combination of tag-249 overrides,
     // reusing the parser's own format builder.
@@ -63,7 +82,7 @@ public sealed partial class RptParser
             Thousands: effectiveGrouping ? "," : "",
             DecimalSep: ".",
             Currency: effectiveCurrency,
-            ZeroText: effectiveSuppressZero ? null : template.ZeroText);
+            ZeroText: effectiveSuppressZero || machineFormats ? null : template.ZeroText);
         return BuildNumericFormat(record, machineFormats: false, reserveRoom: reserveRoom);
     }
 

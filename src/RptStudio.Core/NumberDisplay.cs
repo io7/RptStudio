@@ -19,10 +19,12 @@ internal sealed class NumberFormatOverrides
     internal int? CurrencySymbolType { get; set; }
     internal int? CurrencyPosition { get; set; }
     internal string? CurrencySymbol { get; set; }
+    internal bool? ReverseSign { get; set; }
 
     internal bool HasDynamicStyleOverride =>
         SuppressZero.HasValue || Negative.HasValue || Thousands.HasValue ||
-        LeadingZero.HasValue || ThousandsSymbol != null || DecimalSymbol != null;
+        LeadingZero.HasValue || ThousandsSymbol != null || DecimalSymbol != null ||
+        ReverseSign.HasValue;
 
     internal bool HasAnyValue =>
         Decimals.HasValue || RoundPlaces.HasValue || CurrencySymbol != null ||
@@ -71,6 +73,7 @@ internal sealed record NumberDisplay(int Decimals, int? SystemDecimals, int Roun
     internal bool HasExtendedFormulas { get; init; }
     internal IReadOnlyList<(string Property, string Label, ReportFormula Formula)> ExtendedFormulas { get; init; } = [];
     internal CurrencyDisplay? Currency { get; init; }
+    internal bool HasStaticReverseSign => !SystemDefaults && Template is { ReverseSign: true };
     internal bool HasDynamicFormulas => Currency is { HasFormulas: true } || HasExtendedFormulas;
     internal int DefaultDecimals => SystemDecimals ?? Decimals;
 
@@ -141,6 +144,7 @@ internal sealed record NumberDisplay(int Decimals, int? SystemDecimals, int Roun
         Add(3, "Use_Leading_Zero", "LeadingZero", "Leading zero");
         Add(9, "Thousand_Symbol", "ThousandsSymbol", "Thousands symbol");
         Add(10, "Decimal_Symbol", "DecimalSymbol", "Decimal symbol");
+        Add(13, "Use_Reverse_Sign_For_Display", "DisplayReverseSign", "Reverse sign for display");
         return list;
     }
 
@@ -225,7 +229,7 @@ internal sealed record NumberDisplay(int Decimals, int? SystemDecimals, int Roun
     internal string Format(decimal value, NumberFormatOverrides overrides, string? fallbackPattern, string? language, CurrencyDisplay? currencyOverride = null)
     {
         var activeCurrency = currencyOverride ?? Currency;
-        if (!HasExtendedFormulas && !overrides.HasDynamicStyleOverride)
+        if (!HasExtendedFormulas && !HasStaticReverseSign && !overrides.HasDynamicStyleOverride)
         {
             string? resolved = activeCurrency is { HasFormulas: true }
                 ? activeCurrency.ResolvePattern(overrides.CurrencySymbolType, overrides.CurrencySymbol, overrides.CurrencyPosition)
@@ -245,6 +249,9 @@ internal sealed record NumberDisplay(int Decimals, int? SystemDecimals, int Roun
         }
         bool effectiveSuppressZero = overrides.SuppressZero ?? (!SystemDefaults || HasSuppressZeroFormula ? tmpl.SuppressZero : false);
         if (effectiveSuppressZero && value == 0) return "";
+        // SAP SP40 honors explicit DisplayReverseSign formulas under System Defaults, while DefaultAttribute falls back to false.
+        bool effectiveReverseSign = overrides.ReverseSign ?? (!SystemDefaults && tmpl.ReverseSign);
+        if (effectiveReverseSign && value != 0) value = -value;
 
         string effectiveThousandsSym = overrides.ThousandsSymbol
             ?? (!SystemDefaults || HasThousandsSymbolFormula ? tmpl.Thousands : culture.NumberFormat.NumberGroupSeparator);

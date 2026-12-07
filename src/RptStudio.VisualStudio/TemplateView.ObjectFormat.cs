@@ -643,6 +643,8 @@ internal sealed partial class TemplateView
                     StageValue("LeadingZero", "true");
                     StageValue("ThousandsSymbol", ",");
                     StageValue("DecimalSymbol", ".");
+                    StageValue("DisplayReverseSign", "false");
+                    StageValue("ZeroValueString", "<Default Format>");
                 }
             }
             currentStyle = chosen;
@@ -769,9 +771,12 @@ internal sealed partial class TemplateView
         string? rounding = Read("Rounding", out bool m5);
         string? thousandsSymbol = Read("ThousandsSymbol", out bool m6);
         string? decimalSymbol = Read("DecimalSymbol", out bool m7);
-        if (m0 || m1 || m2 || m3 || m4 || m5 || m6 || m7) return "";
+        string? reverseSign = Read("DisplayReverseSign", out bool m8);
+        string? zeroValueString = Read("ZeroValueString", out bool m9);
+        if (m0 || m1 || m2 || m3 || m4 || m5 || m6 || m7 || m8 || m9) return "";
         if (zero is not (null or "false") || leadingZero is not (null or "true") ||
-            thousandsSymbol is not (null or ",") || decimalSymbol is not (null or "."))
+            thousandsSymbol is not (null or ",") || decimalSymbol is not (null or ".") ||
+            reverseSign is not (null or "false") || zeroValueString is not (null or "<Default Format>"))
             return NumberCustomStyleId;
         foreach (var preset in presets)
         {
@@ -832,11 +837,14 @@ internal sealed partial class TemplateView
         string? rndStr = Effective("Rounding", out bool m5);
         string? thousandsSymbol = Effective("ThousandsSymbol", out bool m6);
         string? decimalSymbol = Effective("DecimalSymbol", out bool m7);
-        if (m0 || m1 || m2 || m3 || m4 || m5 || m6 || m7 || m8 || m9 || m10) return "Multiple values";
+        string? reverseSign = Effective("DisplayReverseSign", out bool m11);
+        string? zeroValueString = Effective("ZeroValueString", out bool m12);
+        if (m0 || m1 || m2 || m3 || m4 || m5 || m6 || m7 || m8 || m9 || m10 || m11 || m12) return "Multiple values";
         int decimals = int.TryParse(decStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out int d) ? d : 2;
         int rounding = int.TryParse(rndStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out int r) ? r : 11 - decimals;
         return NumberFormatSample.Format(zero == "true", negative ?? "1", thousands != "false", leadingZero != "false",
-            decimals, rounding, thousandsSymbol ?? ",", decimalSymbol ?? ".", currencySymbolType ?? "0", currencySymbol ?? "", currencyPosition ?? "0");
+            decimals, rounding, thousandsSymbol ?? ",", decimalSymbol ?? ".", currencySymbolType ?? "0", currencySymbol ?? "", currencyPosition ?? "0",
+            reverseSign == "true", zeroValueString);
     }
 
     private bool OpenNumberCustomStyle(Window owner, TemplateFormatTarget target, TemplateProperty[] properties,
@@ -991,6 +999,8 @@ internal sealed partial class TemplateView
             property.Key == "CurrencySymbolType" ? "Return 0 (No currency symbol), 1 (Fixed), or 2 (Floating), or use crNoCurrencySymbol, crFixedCurrencySymbol, crFloatingCurrencySymbol." :
             property.Key == "CurrencyPosition" ? "Return 0 ($-123), 1 (-$123), 2 (-123$ / (123)$), or 3 (-123$ / (123$)), or use crLeadingCurrencyOutsideNegative, crLeadingCurrencyInsideNegative, crTrailingCurrencyOutsideNegative, crTrailingCurrencyInsideNegative." :
             property.Key == "CurrencySymbol" ? "Return the currency symbol text, or DefaultAttribute." :
+            property.Key == "DisplayReverseSign" ? "Return True to reverse the displayed sign, False to keep it, or DefaultAttribute." :
+            property.Key == "BooleanOutput" ? "Return 0 (True / False), 1 (T / F), 2 (Yes / No), 3 (Y / N), or 4 (1 / 0), or use crTrueOrFalse, crTOrF, crYesOrNo, crYOrN, crOneOrZero." :
             "Return " + property.ResultType + (property.Key == "FontSize" ? " in points." : "."),
             Margin = new Thickness(0, 3, 0, 8)
         });

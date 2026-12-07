@@ -181,6 +181,7 @@ internal sealed class PrintVariables
     private sealed record Input(string Name, string Expression, string Type, string? EmptyRecord = null, object? Constant = null);
     private const string Marker = "RptVariable";
     private const string PlacedNumber = "\u0002PlacedNumber";
+    private const string PlacedBoolean = "\u0002PlacedBoolean";
     private const string SuppressedCell = "\u0002SuppressedCell";
     private readonly string prefix = Marker + Guid.NewGuid().ToString("N") + "|";
     internal static bool IsMarked(string? tooltip) => tooltip?.StartsWith("=\"" + Marker, StringComparison.Ordinal) == true;
@@ -193,6 +194,7 @@ internal sealed class PrintVariables
     private readonly HashSet<int> savedLayoutDefaults = [];
     private readonly Dictionary<int, ObjectLinkFormat> hyperlinkScripts = [];
     private readonly Dictionary<int, LayoutObject> numberFormats = [];
+    private readonly Dictionary<int, LayoutObject> booleanFormats = [];
     private readonly Dictionary<int, PrintTextElements.ElementStyle> textElements = [];
     private readonly HashSet<(int Scope, string Name)> embeddedNames = [];
     private readonly Dictionary<(int Scope, string Name), int> helperScripts = [];
@@ -239,7 +241,7 @@ internal sealed class PrintVariables
         var duplicateSources = candidates.Where(f => f.Condition is { Property: "SuppressDuplicate", Field: { } field } && field.StartsWith('@'))
             .Select(f => (f.Scope, f.Condition!.Field![1..].ToUpperInvariant())).ToHashSet();
         var ordered = candidates.Where(f => UsesPrintClock(f.Check, f.Source, f.Scope.Layout) ||
-            f.Condition?.Property == "SuppressDuplicate" || f.Condition?.NumberField != null || f.EmbeddedValue || f.Condition?.UsesPrintedField == true ||
+            f.Condition?.Property == "SuppressDuplicate" || f.Condition?.NumberField != null || f.Condition?.BooleanField != null || f.EmbeddedValue || f.Condition?.UsesPrintedField == true ||
             f.Condition == null && displayedSources.Contains((f.Scope, f.Name.ToUpperInvariant())) ||
             f.Condition == null && f.Check.Identifiers.Contains("whileprintingrecords") && duplicateSources.Contains((f.Scope, f.Name.ToUpperInvariant())) || f.Dependencies.Length > 0 || BeforeRecords(f) || NeedsBoundSelection(f) || UsesPrintRange(f) ||
             f.Condition != null && ReadPass(f.Scope)?.ReadsStoredValue(f.Check, f.Condition.Field) == true ||
@@ -371,7 +373,8 @@ internal sealed class PrintVariables
                     string name = rule.Property == PrintTextElements.PrintedValue ? rule.TextElement!.PrintedName! : owner + "." + rule.Property;
                     var candidate = Calling(new(scope, name, rule.Source, rule.Check, site, rule), called);
                     if (candidate.CallError == null && (FormatProperties.IsNumericFormatProperty(rule.Property) ||
-                        rule.Property == "DisplayString" && rule.NumberField != null))
+                        rule.Property == "BooleanOutput" ||
+                        rule.Property == "DisplayString" && (rule.NumberField != null || rule.BooleanField != null)))
                     {
                         string? unsupported = candidate.Check.Error
                             ?? (candidate.Check.References.Any(r => r.Summary != null) || candidate.Check.Identifiers.Contains("whilereadingrecords")
@@ -592,7 +595,7 @@ internal sealed class PrintVariables
             var positions = matches.ToArray();
             if (positions is [var growing] && ApplyGrowingFormat(formula, growing)) continue;
             if (positions.Length == 0 || !independent && !repeated && positions.Length != 1 ||
-                positions.Any(cell => cell.Element(ns + "ToolTip") != null || !independent && formula.Condition?.TextElement == null && formula.Condition?.Property != "SuppressDuplicate" && formula.Condition?.NumberField == null &&
+                positions.Any(cell => cell.Element(ns + "ToolTip") != null || !independent && formula.Condition?.TextElement == null && formula.Condition?.Property != "SuppressDuplicate" && formula.Condition?.NumberField == null && formula.Condition?.BooleanField == null &&
                     !(formula.Condition?.Property == "Suppress" && formula.Cell?.Rules.Any(r => FormatProperties.IsNumericFormatProperty(r.Property)) == true) &&
                     cell.Element(ns + "CanGrow")?.Value == "true" && !PrintObjectFlow.Measures(cell)))
                 throw new NotSupportedException($"@{name}: print preview needs one fixed-size field or text object at this placement.");
@@ -690,6 +693,16 @@ internal sealed class PrintVariables
                         // This is the value at this physical placement. A grouped summary can differ from its detail field.
                         bindings.TryAdd(PlacedNumber, new(PlacedNumber, expression[1..], "Decimal"));
                         if (current != null) current = PlacedNumber;
+                    }
+                }
+                if (formula.Condition?.BooleanField is { } booleanField)
+                {
+                    if (formula.Condition.Property == "BooleanOutput")
+                        booleanFormats.Add(scripts.Count, booleanField);
+                    if (ordered[0].Condition != null && formula.Cell?.OriginalValue is { Length: > 1 } expression && expression[0] == '=')
+                    {
+                        bindings.TryAdd(PlacedBoolean, new(PlacedBoolean, expression[1..], "Boolean"));
+                        if (current != null) current = PlacedBoolean;
                     }
                 }
                 if (formula.Check.Identifiers.Contains("groupnumber") && !bindings.ContainsKey(PrintGroupNumbers.Input))
@@ -874,7 +887,7 @@ internal sealed class PrintVariables
         {
             if (box.Name != ns + "Textbox" || formula.Condition is not { } rule ||
                 formula.Check is not { Error: null, RecordLayout: { } layout }) return false;
-            if (rule.Property == "Suppress" && formula.Cell?.Rules.Any(r => FormatProperties.IsNumericFormatProperty(r.Property)) == true) return false;
+            if (rule.Property == "Suppress" && formula.Cell?.Rules.Any(r => FormatProperties.IsNumericFormatProperty(r.Property) || r.Property == "BooleanOutput") == true) return false;
             if (box.Element(ns + "CanGrow")?.Value != "true") return rule.Property == "KeepTogether";
             if (!(rule.Property is "Suppress" or "CanGrow" or "KeepTogether" && layout.Numbers == null ||
                 rule.Property == "FontSize" && layout.Numbers is [>= 1 and <= 255, >= 1 and <= 255])) return false;
@@ -1240,6 +1253,13 @@ internal sealed class PrintVariables
                                 : printed.Values.GetValueOrDefault(PlacedNumber) as decimal?;
                             format.SetNumericFormat(numberField, script.Property!, results[indices[i]], amount);
                         }
+                        else if (booleanFormats.TryGetValue(id, out var booleanField))
+                        {
+                            bool? flag = scripts[site.Scripts[0]].Property == null
+                                ? results[indices[0]].ValueKind is JsonValueKind.True or JsonValueKind.False ? results[indices[0]].GetBoolean() : null
+                                : printed.Values.GetValueOrDefault(PlacedBoolean) as bool?;
+                            format.SetBooleanFormat(booleanField, results[indices[i]], flag);
+                        }
                         else if (textElements.TryGetValue(id, out var element)) format.SetElement(element, script.Property, results[indices[i]]);
                         else if (script.Property != null) format.Set(script.Property, results[indices[i]], hyperlinkScripts.GetValueOrDefault(id));
                         else
@@ -1432,7 +1452,7 @@ internal sealed class PrintVariables
         "Byte" or "Int16" or "Int32" or "Int64" or "Integer" or "Single" or "Double" or "Float" =>
             double.Parse(value, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.CurrentCulture),
         "Decimal" => decimal.Parse(value, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.CurrentCulture),
-        "Boolean" => bool.Parse(value),
+        "Boolean" => value == "1" ? true : value == "0" ? false : bool.Parse(value),
         "DateTime" => new { date = value.Replace('T', ' ') },
         "String" => value,
         _ => throw new FormatException($"Unsupported print formula input type {type}.")
