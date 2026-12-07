@@ -46,7 +46,7 @@ internal static class ModelPrinter
                     using var pages = await result.BuildPages();
                     flow.BindPieces(pages);
                     formats?.CheckRecordErrors(pages);
-                    formats?.ApplyGeometry(pages);
+                    var shadows = formats?.ApplyGeometry(pages);
                     if (fontSizes?.HasJustifiedFields == true) fontSizes.Justify(pages);
                     drawings?.ExtendOnSamePage(pages);
                     variables?.Apply(pages, clock, warnings, flow, lineLimits);
@@ -57,6 +57,8 @@ internal static class ModelPrinter
                         if (pass < 7) continue;
                         warnings.Add("Conditional object visibility did not settle after eight pagination passes.");
                     }
+                    if (shadows != null)
+                        foreach (var (page, item) in shadows) PrintConditionalFormats.Plan.InsertDropShadow(page, item);
                     links = drilldowns?.Read(pages, clock.StartedAt) ?? [];
                     if (decorations.HasCaptions) await decorations.Apply(result, pages);
                     await result.RunRenderPdf(output, pages);

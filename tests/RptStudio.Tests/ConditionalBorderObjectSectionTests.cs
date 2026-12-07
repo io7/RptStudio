@@ -165,6 +165,64 @@ public sealed class ConditionalBorderObjectSectionTests
             var birch = words.Single(w => w.Text == "Birch");
             Assert.InRange(birch.BoundingBox.Left - aster.BoundingBox.Left, 70.0, 74.0);
         }
+
+        // 4. Static DropShadow + Suppress If Duplicated leaves no ghost shadow on the suppressed duplicate row.
+        const string duplicateRows = """
+            [{"customer.name":"Aster","customer.tier":"A","customer.credit_limit":100,"customer.account_code":"A1"},
+             {"customer.name":"Aster","customer.tier":"B","customer.credit_limit":200,"customer.account_code":"A2"}]
+            """;
+        using var dupInput = JsonDocument.Parse(duplicateRows);
+        var docDup = ReportDocument.Open(Sample);
+        var dupBytes = docDup.SetObjectFormat(new(Target(docDup, "DetName"), [
+            new("DropShadow", Value: "true"),
+            new("SuppressDuplicate", Value: "true")
+        ]));
+        var dupPrinted = await PrintedReport.RenderAsync(dupBytes, dupInput.RootElement);
+        Assert.Empty(dupPrinted.Warnings);
+        using (var pdf = UglyToad.PdfPig.PdfDocument.Open(dupPrinted.Pdf))
+        {
+            var page1 = pdf.GetPage(1);
+            Assert.Single(page1.GetWords(), w => w.Text == "Aster");
+            var bottomStrips = page1.Paths
+                .Where(p => p.IsFilled && p.FillColor != null && p.FillColor.ToRGBValues() is (0, 0, 0) && p.GetBoundingRectangle() is { } r && r.Height is > 2.0 and < 4.5 && r.Width > 30.0)
+                .ToArray();
+            Assert.Single(bottomStrips);
+        }
+
+        // 5. Record-level DropShadow + print-time DeltaX draws the shadow at the shifted position (not the old X).
+        var docShiftedShadow = ReportDocument.Open(Sample);
+        var shiftedShadowBytes = docShiftedShadow.SetObjectFormat(new(Target(docShiftedShadow, "DetName"), [
+            new("DropShadow", Value: "false", Formula: "{customer.account_code} = \"A2\"", Syntax: "Crystal"),
+            new("DeltaX", Formula: "If RecordNumber = 2 Then 1440 Else 0", Syntax: "Crystal")
+        ]));
+        var shiftedShadowPrinted = await PrintedReport.RenderAsync(shiftedShadowBytes, input.RootElement);
+        Assert.Empty(shiftedShadowPrinted.Warnings);
+        using (var pdf = UglyToad.PdfPig.PdfDocument.Open(shiftedShadowPrinted.Pdf))
+        {
+            var page1 = pdf.GetPage(1);
+            var birch = page1.GetWords().Single(w => w.Text == "Birch");
+            var bottomStrip = Assert.Single(page1.Paths
+                .Where(p => p.IsFilled && p.FillColor != null && p.FillColor.ToRGBValues() is (0, 0, 0) && p.GetBoundingRectangle() is { } r && r.Height is > 2.0 and < 4.5 && r.Width > 30.0)
+                .Select(p => p.GetBoundingRectangle()!.Value));
+            Assert.InRange(bottomStrip.Left, birch.BoundingBox.Left, birch.BoundingBox.Left + 8.0);
+        }
+
+        // 6. Static DropShadow=true + print-time DeltaX + print-time DropShadow returning DefaultAttribute shadows both rows.
+        var docDefaultShadow = ReportDocument.Open(Sample);
+        var defaultShadowBytes = docDefaultShadow.SetObjectFormat(new(Target(docDefaultShadow, "DetName"), [
+            new("DropShadow", Value: "true", Formula: "If RecordNumber = 99 Then False Else DefaultAttribute", Syntax: "Crystal"),
+            new("DeltaX", Formula: "If RecordNumber = 2 Then 1440 Else 0", Syntax: "Crystal")
+        ]));
+        var defaultShadowPrinted = await PrintedReport.RenderAsync(defaultShadowBytes, input.RootElement);
+        Assert.Empty(defaultShadowPrinted.Warnings);
+        using (var pdf = UglyToad.PdfPig.PdfDocument.Open(defaultShadowPrinted.Pdf))
+        {
+            var page1 = pdf.GetPage(1);
+            var bottomStrips = page1.Paths
+                .Where(p => p.IsFilled && p.FillColor != null && p.FillColor.ToRGBValues() is (0, 0, 0) && p.GetBoundingRectangle() is { } r && r.Height is > 2.0 and < 4.5 && r.Width > 30.0)
+                .ToArray();
+            Assert.Equal(2, bottomStrips.Length);
+        }
     }
 
     [Fact]
@@ -224,12 +282,14 @@ public sealed class ConditionalBorderObjectSectionTests
             yTrue = pdf.GetPage(1).GetWords().Single(w => w.Text == "FooterAnchor").BoundingBox.Bottom;
         Assert.True(yFalse - yTrue > 400.0, $"Expected PrintAtBottom=True to push FooterAnchor down > 400 pt (false={yFalse:F1}, true={yTrue:F1}).");
 
-        // Record-varying Section Expert formula warns instead of silently collapsing to one row.
+        // Record-varying and print-state Section Expert formulas warn instead of silently collapsing or dropping.
         var varyingBytes = doc.SetObjectFormat(new(secTarget, [
-            new("ResetPageNumberAfter", Value: "false", Formula: "{customer.tier} = \"B\"", Syntax: "Crystal")
+            new("ResetPageNumberAfter", Value: "false", Formula: "{customer.tier} = \"B\"", Syntax: "Crystal"),
+            new("KeepSectionTogether", Value: "false", Formula: "PageNumber = 1", Syntax: "Crystal")
         ]));
         var varyingPrinted = await PrintedReport.RenderAsync(varyingBytes, input.RootElement);
         Assert.Contains(varyingPrinted.Warnings, w => w.Contains("varies by record", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(varyingPrinted.Warnings, w => w.Contains("depends on print or group state", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]

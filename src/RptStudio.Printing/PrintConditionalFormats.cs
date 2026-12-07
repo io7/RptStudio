@@ -113,13 +113,13 @@ internal static class PrintConditionalFormats
             items.Insert(idx, bottom);
         }
 
-        internal void ApplyGeometry(Majorsilence.Reporting.Rdl.Pages pages)
+        internal List<(Majorsilence.Reporting.Rdl.Page Page, Majorsilence.Reporting.Rdl.PageItem Item)>? ApplyGeometry(Majorsilence.Reporting.Rdl.Pages pages)
         {
-            if (geometryPrefix == null) return;
+            if (geometryPrefix == null) return null;
+            List<(Majorsilence.Reporting.Rdl.Page Page, Majorsilence.Reporting.Rdl.PageItem Item)>? shadows = null;
             for (int p = 0; p < pages.Count; p++)
             {
                 var page = pages[p];
-                var shadows = new List<Majorsilence.Reporting.Rdl.PageItem>();
                 foreach (Majorsilence.Reporting.Rdl.PageItem item in page)
                 {
                     if (item.Bookmark?.StartsWith(geometryPrefix, StringComparison.Ordinal) != true) continue;
@@ -146,10 +146,10 @@ internal static class PrintConditionalFormats
                         if (item is Majorsilence.Reporting.Rdl.PageLine ln) ln.X2 = Math.Max(ln.X + 0.5f, ln.X2 + delta);
                         else item.W = Math.Max(0.5f, item.W + delta);
                     }
-                    if (shadow == 1) shadows.Add(item);
+                    if (shadow == 1) (shadows ??= []).Add((page, item));
                 }
-                foreach (var item in shadows) InsertDropShadow(page, item);
             }
+            return shadows;
         }
 
         internal void MarkRecordError(FieldObject obj, string column) =>
@@ -727,6 +727,7 @@ internal static class PrintConditionalFormats
             t.Obj is ImageObject && t.Rule.Property is "Suppress" or "Hyperlink") && (t.Rule.Property == "SuppressDuplicate" || FormatPrintedNumber(t.Obj, t.Rule) || FormatPrintedBoolean(t.Obj, t.Rule) || FormatPrintedTemporal(t.Obj, t.Rule) ||
             printedFieldRules.Contains(t.Key) || childReading != null || (t.Rule.Property == "Suppress" ? PrintVariables.MayUsePrintState(report, layout, t.Rule.Formula) : PrintVariables.MayUsePrintState(t.Rule.Formula)))).ToArray();
         var checks = FormulaEngine.CheckFormulas(possible.Select(t => byKey[t.Key].Formula).ToArray(), functions: layout.Functions);
+        var initialDropShadow = possible.Select(t => t.Obj).Distinct().ToDictionary(o => o, o => o.Format.DropShadow);
         var deferred = new HashSet<string>();
         for (int i = 0; i < possible.Length; i++)
         {
@@ -740,7 +741,7 @@ internal static class PrintConditionalFormats
             var element = elementRules.GetValueOrDefault(key);
             if (element != null) element.AtPrint = true;
             plan.AddPrintCondition(layout, obj, new(rule.Property, script.Formula, checks[i], script.Current, report.Sections.FindIndex(section => section.Objects.Contains(obj)), obj, plan.Links.GetValueOrDefault(obj)?.Format)
-                { TextElement = element, NumberField = FormatPrintedNumber(obj, rule) ? numberFields[obj] : null, BooleanField = FormatPrintedBoolean(obj, rule) ? booleanFields[obj] : null, TemporalField = FormatPrintedTemporal(obj, rule) ? temporalFields[obj] : null, GrowDefault = obj.Format.CanGrow, DuplicateDefault = obj.Format.SuppressIfDuplicated, DropShadowDefault = obj.Format.DropShadow, UsesPrintedField = printedFieldRules.Contains(key), KeepTogether = keepTogether.GetValueOrDefault(obj) });
+                { TextElement = element, NumberField = FormatPrintedNumber(obj, rule) ? numberFields[obj] : null, BooleanField = FormatPrintedBoolean(obj, rule) ? booleanFields[obj] : null, TemporalField = FormatPrintedTemporal(obj, rule) ? temporalFields[obj] : null, GrowDefault = obj.Format.CanGrow, DuplicateDefault = obj.Format.SuppressIfDuplicated, DropShadowDefault = initialDropShadow[obj], UsesPrintedField = printedFieldRules.Contains(key), KeepTogether = keepTogether.GetValueOrDefault(obj) });
             if (rule.Property == "SuppressDuplicate") obj.Format = obj.Format with { SuppressIfDuplicated = false };
             deferred.Add(key);
         }
@@ -918,6 +919,7 @@ internal static class PrintConditionalFormats
         }
         var resolved = new HashSet<string>(StringComparer.Ordinal);
         var unboundPageRules = new HashSet<string>(StringComparer.Ordinal);
+        var unresolvedSectionHooks = new HashSet<string>(StringComparer.Ordinal);
         // Evaluate all rules per row in bounded batches using the same WASM engine and typed bindings as design preview.
         foreach (var (table, names) in sourceColumns)
         {
@@ -997,6 +999,9 @@ internal static class PrintConditionalFormats
                         if (!answers.TryGetValue(key, out var answer) || answer.Error != null)
                         {
                             if (rule.Property is "NewPageBefore" or "NewPageAfter") unboundPageRules.Add(key);
+                            else if (rule.Property is "KeepSectionTogether" or "SuppressBlankSection" or "ResetPageNumberAfter" or "PrintAtBottom" or "Underlay" &&
+                                answer?.NativeError != true)
+                                unresolvedSectionHooks.Add(key);
                             continue;
                         }
                         if (rule.Property != "SectionBackColor")
@@ -1122,7 +1127,12 @@ internal static class PrintConditionalFormats
                 else if (item.Rule.Property == "SectionSuppress") suppressFormula = field;
                 else if (item.Rule.Property is "KeepSectionTogether" or "SuppressBlankSection" or "ResetPageNumberAfter" or "PrintAtBottom" or "Underlay")
                 {
-                    if (!resolved.Contains(item.Key)) continue;
+                    if (!resolved.Contains(item.Key))
+                    {
+                        if (unresolvedSectionHooks.Contains(item.Key))
+                            plan.Warnings.Add($"{ruleSites[item.Key].Name} {item.Rule.Label} depends on print or group state; print preview applies only constant or report-wide conditional values for this section option.");
+                        continue;
+                    }
                     string sectionName = ruleSites[item.Key].Name;
                     bool? flag = ReadUniformSectionBool(item.Column, sectionName, item.Rule);
                     if (item.Rule.Property == "KeepSectionTogether") keepSec = flag;
