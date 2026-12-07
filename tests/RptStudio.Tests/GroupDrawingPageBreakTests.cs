@@ -9,12 +9,12 @@ using Xunit;
 
 namespace RptStudio.Tests;
 
-// SAP Crystal Reports SP40 printed these reports and rows with the same coordinates (evidence
-// R-006). The fixtures were saved by SAP: a line and five boxes run from 40 twips into the
-// group header to 180 twips into the group footer. The boxes close at a page break or not,
-// statically or by formula; SAP closes every piece anyway. SAP strokes a line 0.5pt right of
-// the bounds RptStudio strokes on and a box 0.5pt inside them, as on a single page, so the
-// values below are the bounds.
+// SAP Crystal Reports SP40 prints these reports and rows with the same coordinates. The
+// fixtures were saved by SAP: a line and five boxes run from 40 twips into the group header
+// to 180 twips into the group footer. The boxes close at a page break or not, statically or
+// by formula; SAP closes every piece anyway. SAP strokes a line 0.5pt right of the bounds
+// RptStudio strokes on and a box 0.5pt inside them, as on a single page, so the values below
+// are the bounds.
 public sealed class GroupDrawingPageBreakTests
 {
     private const int Guide = 0xC000A0, InnerGuide = 0xE00000, InnerFrame = 0x606060;

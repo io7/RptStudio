@@ -59,7 +59,7 @@ public sealed class GroupDrawingPrintTests
         // Key fits onto the first page. Strategic starts there and ends on page three: its
         // drawings reach the page footer (775) on page 1, cover the body of page 2 below the
         // page header (52.1) and end 9pt into its footer on page 3. SAP SP40 prints the frame
-        // at the same places for these rows (evidence R-006, Base122).
+        // at the same places for these rows.
         var first = pdf.GetPage(1);
         AssertGroup(first, 84.1, 598.1);
         AssertGroup(first, 606.1, 775);

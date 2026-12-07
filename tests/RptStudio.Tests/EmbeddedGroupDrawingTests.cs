@@ -228,9 +228,9 @@ public sealed class EmbeddedGroupDrawingTests
         AssertIdenticalGlyphs(expected, actual);
 
         // Rows 1-2 fit on page 1: each of the 8 guides ends at its own group footer. Row 3's
-        // Left placement prints on pages 2-4 and its Right placement on pages 4-7. As in SAP
-        // SP40 (evidence R-006, Subreport), a group continued over a page break draws to the
-        // bottom of the placement's piece on that page and starts at the top of the next piece.
+        // Left placement prints on pages 2-4 and its Right placement on pages 4-7. As SAP SP40
+        // prints it, a group continued over a page break draws to the bottom of the placement's
+        // piece on that page and starts at the top of the next piece.
         string[] pieces =
         [
             "72:84.1-118.1 72:126.1-172.1 72:227.1-261.1 72:269.1-315.1 342:84.1-118.1 342:126.1-172.1 342:227.1-261.1 342:269.1-315.1",
