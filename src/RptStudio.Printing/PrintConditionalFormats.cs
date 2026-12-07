@@ -235,7 +235,13 @@ internal static class PrintConditionalFormats
                 else Target(obj).Hyperlink = address;
             }
             foreach (var (obj, rules) in printConditions)
-                Target(obj).Conditions.AddRange(rules);
+            {
+                var target = Target(obj);
+                // A record-level DropShadow column draws the shadow through the geometry bookmark. A print-time
+                // DeltaX or DeltaWidth then only moves or widens the item and must not draw the static shadow too.
+                target.Conditions.AddRange(target.Columns.ContainsKey("DropShadow")
+                    ? rules.Select(rule => rule with { DropShadowDefault = false }) : rules);
+            }
         }
 
         internal FormatTarget Target(ReportObject obj)
@@ -845,8 +851,9 @@ internal static class PrintConditionalFormats
                     AddColumn("String", obj.Format.Italic ? "Italic" : "Normal")));
             else if (rule.Property is "CanGrow" or "KeepTogether")
                 objectColumns.Add((obj, rule, key, AddColumn("Boolean", rule.Property == "CanGrow" ? obj.Format.CanGrow : keepTogether[obj]), null));
+            // A print-time DeltaX or DeltaWidth may have cleared the static shadow. DefaultAttribute rows still use it.
             else if (rule.Property is "DropShadow" or "TightHorizontal" or "CloseAtPageBreak")
-                objectColumns.Add((obj, rule, key, AddColumn("Boolean", rule.Property == "DropShadow" && obj.Format.DropShadow), null));
+                objectColumns.Add((obj, rule, key, AddColumn("Boolean", rule.Property == "DropShadow" && initialDropShadow.GetValueOrDefault(obj, obj.Format.DropShadow)), null));
             else if (rule.Property is "DeltaX" or "DeltaWidth")
                 objectColumns.Add((obj, rule, key, AddColumn("Int32", 0), null));
             else if (rule.Property == "Suppress")

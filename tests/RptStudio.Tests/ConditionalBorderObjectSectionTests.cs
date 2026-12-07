@@ -225,6 +225,55 @@ public sealed class ConditionalBorderObjectSectionTests
         }
     }
 
+    // Static DropShadow=true plus a record-level DropShadow formula: the formula decides which rows have a shadow.
+    // A print-time DeltaX or DeltaWidth (RecordNumber = 2) only moves or widens the field and must not change that.
+    // A row whose formula returns DefaultAttribute keeps the static shadow, also when the formula never resolves.
+    [Theory]
+    [InlineData("{customer.account_code} = \"A2\"", "DeltaX", "Birch")]
+    [InlineData("{customer.account_code} = \"A1\"", "DeltaWidth", "Aster")]
+    [InlineData("{customer.account_code} = \"A2\"", null, "Birch")]
+    [InlineData("If {customer.account_code} = \"A2\" Then True Else DefaultAttribute", "DeltaX", "Aster,Birch")]
+    [InlineData("If {customer.account_code} = \"ZZ\" Then False Else DefaultAttribute", "DeltaX", "Aster,Birch")]
+    public async Task RecordLevelDropShadowFormulaDecidesTheShadowWithPrintTimeDeltaXOrDeltaWidth(string shadowFormula, string? printTimeDelta, string shadowedNames)
+    {
+        var doc = ReportDocument.Open(Sample);
+        List<PropertyEdit> edits = [new("DropShadow", Value: "true", Formula: shadowFormula, Syntax: "Crystal")];
+        if (printTimeDelta != null)
+            edits.Add(new(printTimeDelta, Formula: printTimeDelta == "DeltaX" ? "If RecordNumber = 2 Then 1440 Else 0" : "If RecordNumber = 2 Then 720 Else 0", Syntax: "Crystal"));
+        var bytes = doc.SetObjectFormat(new(Target(doc, "DetName"), edits));
+        using var input = JsonDocument.Parse(Rows);
+        var printed = await PrintedReport.RenderAsync(bytes, input.RootElement);
+        Assert.Empty(printed.Warnings);
+        using var pdf = UglyToad.PdfPig.PdfDocument.Open(printed.Pdf);
+        var page1 = pdf.GetPage(1);
+        var words = page1.GetWords().ToArray();
+        var aster = words.Single(w => w.Text == "Aster");
+        var birch = words.Single(w => w.Text == "Birch");
+        Assert.InRange(birch.BoundingBox.Left - aster.BoundingBox.Left, printTimeDelta == "DeltaX" ? 70.0 : -1.0, printTimeDelta == "DeltaX" ? 74.0 : 1.0);
+        var black = page1.Paths
+            .Where(p => p.IsFilled && p.FillColor != null && p.FillColor.ToRGBValues() is (0, 0, 0) && p.GetBoundingRectangle() is not null)
+            .Select(p => p.GetBoundingRectangle()!.Value)
+            .ToArray();
+        var bottomStrips = black.Where(r => r.Height is > 2.0 and < 4.5 && r.Width > 30.0).ToArray();
+        var rightStrips = black.Where(r => r.Width is > 2.0 and < 4.5 && r.Height > 8.0).ToArray();
+        var shadowed = shadowedNames.Split(',');
+        string Strips() => string.Join("; ", bottomStrips.Concat(rightStrips).Select(r => $"x {r.Left:0.0}-{r.Right:0.0} y {r.Bottom:0.0}-{r.Top:0.0}"));
+        // Exactly one strip pair under each shadowed row and none under the others.
+        Assert.True(bottomStrips.Length == shadowed.Length && rightStrips.Length == shadowed.Length,
+            $"Expected {shadowed.Length} strip pair(s) for {shadowedNames}; found {Strips()}");
+        foreach (var word in new[] { aster, birch })
+        {
+            var below = bottomStrips.Where(r => r.Top >= word.BoundingBox.Bottom - 6.0 && r.Top <= word.BoundingBox.Bottom + 2.0).ToArray();
+            Assert.True(below.Length == (shadowed.Contains(word.Text) ? 1 : 0), $"{word.Text}: found {below.Length} bottom strip(s); strips {Strips()}");
+            foreach (var strip in below)
+            {
+                // The pair starts at the final (shifted) box, and its right strip closes the same corner.
+                Assert.InRange(strip.Left, word.BoundingBox.Left, word.BoundingBox.Left + 8.0);
+                Assert.Single(rightStrips, r => Math.Abs(r.Bottom - strip.Bottom) < 0.5 && Math.Abs(r.Right - strip.Right) < 0.5);
+            }
+        }
+    }
+
     [Fact]
     public async Task SectionExpertConditionalHooksWriteExactSapTag255SlotsAndEvaluateInPreviewAndPrint()
     {
