@@ -58,7 +58,7 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
             : sqlitePath == null ? null : SqlitePreviewData.Read(sqlitePath, parsed.Report, data, pictures);
         if (refreshed != null) data = refreshed.RootElement;
         NativeShapeModel.ApplyForPrint(parsed, template);
-        bool hasFormatRules = PrintConditionalFormats.HasRules(layout);
+        bool hasFormatRules = PrintConditionalFormats.HasRules(layout, parsed.Report);
         bool calculate = scripts.Count != 0 || PrintRecordFormulas.HasFormulas(parsed.Report);
         bool hasReadTime = linkedRecords.Count > 0 || ReadTimeFormulas.Present(layout);
         var originals = calculate || hasFormatRules || hasReadTime ? new Dictionary<DataRow, JsonElement>() : null;

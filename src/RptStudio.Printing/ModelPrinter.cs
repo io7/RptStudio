@@ -20,6 +20,7 @@ internal static class ModelPrinter
     internal static async Task<PrintedReport> RenderAsync(ReportDefinition report, RuntimeOverrides overrides, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats = null, PrintClock? printClock = null, ReportLayout? layout = null, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading = null)
     {
         var warnings = new List<string>();
+        if (formats != null) warnings.AddRange(formats.Warnings);
         var directory = Directory.CreateTempSubdirectory("rptstudio-print-");
         try
         {
@@ -38,13 +39,14 @@ internal static class ModelPrinter
                 using var result = pass == 0 ? loaded : await reload!();
                 visibleRecords.Reset();
                 using var lineLimits = formats?.HasLineLimits == true || flow.NeedsMeasurement && variables != null ? new PrintLineLimits(result) : null;
-                if (drawings is null && variables is null && drilldowns is null && fontSizes?.HasJustifiedFields != true && formats?.HasRecordErrors != true && !decorations.HasCaptions)
+                if (drawings is null && variables is null && drilldowns is null && fontSizes?.HasJustifiedFields != true && formats?.HasRecordErrors != true && formats?.HasDynamicGeometry != true && !decorations.HasCaptions)
                     await result.RunRender(output, OutputPresentationType.PDF);
                 else
                 {
                     using var pages = await result.BuildPages();
                     flow.BindPieces(pages);
                     formats?.CheckRecordErrors(pages);
+                    var shadows = formats?.ApplyGeometry(pages);
                     if (fontSizes?.HasJustifiedFields == true) fontSizes.Justify(pages);
                     drawings?.ExtendOnSamePage(pages);
                     variables?.Apply(pages, clock, warnings, flow, lineLimits);
@@ -55,6 +57,8 @@ internal static class ModelPrinter
                         if (pass < 7) continue;
                         warnings.Add("Conditional object visibility did not settle after eight pagination passes.");
                     }
+                    if (shadows != null)
+                        foreach (var (page, item) in shadows) PrintConditionalFormats.Plan.InsertDropShadow(page, item);
                     links = drilldowns?.Read(pages, clock.StartedAt) ?? [];
                     if (decorations.HasCaptions) await decorations.Apply(result, pages);
                     await result.RunRenderPdf(output, pages);

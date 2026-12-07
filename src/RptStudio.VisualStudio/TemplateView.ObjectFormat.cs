@@ -1014,6 +1014,16 @@ internal sealed partial class TemplateView
             property.Key == "Minute" ? "Return 0 (Leading zero), 1 (Numeric), or 2 (None), or use crLeadingZeroMinute, crNumericMinute, crNoMinute." :
             property.Key == "Second" ? "Return 0 (Leading zero), 1 (Numeric), or 2 (None), or use crLeadingZeroSecond, crNumericSecond, crNoSecond." :
             property.Key == "DateTimeOrder" ? "Return 0 (Date then time), 1 (Time then date), 2 (Date only), or 3 (Time only), or use crDateThenTime, crTimeThenDate, crDateOnly, crTimeOnly." :
+            property.Key == "DropShadow" ? "Return True to draw a drop shadow, False to omit it, or DefaultAttribute." :
+            property.Key == "TightHorizontal" ? "Return True to tighten the border horizontally, False otherwise, or DefaultAttribute." :
+            property.Key == "CloseAtPageBreak" ? "Return True to close the border on a page break, False otherwise, or DefaultAttribute." :
+            property.Key == "DeltaX" ? "Return horizontal position adjustment in twips (1440 twips = 1 inch), or DefaultAttribute." :
+            property.Key == "DeltaWidth" ? "Return width adjustment in twips (1440 twips = 1 inch), or DefaultAttribute." :
+            property.Key == "KeepSectionTogether" ? "Return True to keep this section together on one page, or False." :
+            property.Key == "SuppressBlankSection" ? "Return True to suppress this section when blank, or False." :
+            property.Key == "ResetPageNumberAfter" ? "Return True to reset the page number after this section, or False." :
+            property.Key == "PrintAtBottom" ? "Return True to print this section at the bottom of the page, or False." :
+            property.Key == "Underlay" ? "Return True to underlay following sections, or False." :
             "Return " + property.ResultType + (property.Key == "FontSize" ? " in points." : "."),
             Margin = new Thickness(0, 3, 0, 8)
         });

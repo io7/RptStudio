@@ -75,7 +75,8 @@ internal sealed record NumberDisplay(int Decimals, int? SystemDecimals, int Roun
     internal CurrencyDisplay? Currency { get; init; }
     internal bool HasStaticReverseSign => !SystemDefaults && Template is { ReverseSign: true };
     internal bool HasStaticZeroAdjustment => Template is { ZeroText: not null } &&
-        (SystemDefaults || !Template.SuppressZero && Template.Symbol != 0 && Template.Currency.Length > 0);
+        (SystemDefaults || !Template.SuppressZero &&
+            (Template.Symbol != 0 && Template.Currency.Length > 0 || Currency is { SymbolTypeFormula: not null }));
     internal bool NeedsStaticOverride => HasStaticReverseSign || HasStaticZeroAdjustment;
     internal bool HasDynamicFormulas => Currency is { HasFormulas: true } || HasExtendedFormulas;
     internal int DefaultDecimals => SystemDecimals ?? Decimals;

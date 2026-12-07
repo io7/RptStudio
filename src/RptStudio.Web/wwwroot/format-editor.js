@@ -272,6 +272,16 @@ export function showFormatEditor(model, check, apply, restoreFocus, readOnly = f
         : prop.key === "Minute" ? "Return 0 (Leading zero), 1 (Numeric), or 2 (None), or use crLeadingZeroMinute, crNumericMinute, crNoMinute."
         : prop.key === "Second" ? "Return 0 (Leading zero), 1 (Numeric), or 2 (None), or use crLeadingZeroSecond, crNumericSecond, crNoSecond."
         : prop.key === "DateTimeOrder" ? "Return 0 (Date then time), 1 (Time then date), 2 (Date only), or 3 (Time only), or use crDateThenTime, crTimeThenDate, crDateOnly, crTimeOnly."
+        : prop.key === "DropShadow" ? "Return True to draw a drop shadow, False to omit it, or DefaultAttribute."
+        : prop.key === "TightHorizontal" ? "Return True to tighten the border horizontally, False otherwise, or DefaultAttribute."
+        : prop.key === "CloseAtPageBreak" ? "Return True to close the border on a page break, False otherwise, or DefaultAttribute."
+        : prop.key === "DeltaX" ? "Return horizontal position adjustment in twips (1440 twips = 1 inch), or DefaultAttribute."
+        : prop.key === "DeltaWidth" ? "Return width adjustment in twips (1440 twips = 1 inch), or DefaultAttribute."
+        : prop.key === "KeepSectionTogether" ? "Return True to keep this section together on one page, or False."
+        : prop.key === "SuppressBlankSection" ? "Return True to suppress this section when blank, or False."
+        : prop.key === "ResetPageNumberAfter" ? "Return True to reset the page number after this section, or False."
+        : prop.key === "PrintAtBottom" ? "Return True to print this section at the bottom of the page, or False."
+        : prop.key === "Underlay" ? "Return True to underlay following sections, or False."
         : "Return " + prop.resultType + (prop.key === "FontSize" ? " in points." : ".");
       const components = createFormulaComponents(source, vocabulary, references);
       const refresh = () => components.update(lang.value, "Formatting");

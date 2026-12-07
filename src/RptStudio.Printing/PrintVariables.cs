@@ -195,6 +195,7 @@ internal sealed class PrintVariables
     private readonly HashSet<int> tabScripts = [];
     private readonly HashSet<int> savedLayoutDefaults = [];
     private readonly Dictionary<int, ObjectLinkFormat> hyperlinkScripts = [];
+    private readonly Dictionary<int, bool> dropShadowDefaults = [];
     private readonly Dictionary<int, LayoutObject> numberFormats = [];
     private readonly Dictionary<int, LayoutObject> booleanFormats = [];
     private readonly Dictionary<int, LayoutObject> temporalFormats = [];
@@ -759,6 +760,7 @@ internal sealed class PrintVariables
                 if (formula.Tab != null) tabScripts.Add(scripts.Count);
                 if (formula.Condition?.TextElement is { } element) textElements.Add(scripts.Count, element);
                 if (formula.Condition is { Property: "Hyperlink", Link: { } link }) hyperlinkScripts.Add(scripts.Count, link);
+                if (formula.Condition is { Property: "DropShadow" or "DeltaX" or "DeltaWidth", DropShadowDefault: true }) dropShadowDefaults.Add(scripts.Count, true);
                 ids.Add(scripts.Count);
                 scripts.Add(new(formula.Name, formula.Source, scope, formula.EmbeddedValue ? null : formula.Condition?.Property, current, earlier.Length == 0 ? null : earlier, before,
                     NeedsPage: formula.Scope.Stem == "Report" && UsesPage(formula.Check), NeedsRecord: UsesRecord(formula.Check)));
@@ -1298,7 +1300,7 @@ internal sealed class PrintVariables
                             format.SetTemporalFormat(temporalField, script.Property!, results[indices[i]], dt);
                         }
                         else if (textElements.TryGetValue(id, out var element)) format.SetElement(element, script.Property, results[indices[i]]);
-                        else if (script.Property != null) format.Set(script.Property, results[indices[i]], hyperlinkScripts.GetValueOrDefault(id));
+                        else if (script.Property != null) format.Set(script.Property, results[indices[i]], hyperlinkScripts.GetValueOrDefault(id), dropShadowDefaults.GetValueOrDefault(id));
                         else
                         {
                             var value = Format(results[indices[i]], cell.SI._Format, cell.SI.Language);

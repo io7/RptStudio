@@ -1,5 +1,6 @@
 using System.Data;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Xml.Linq;
 using Majorsilence.Crystal.Model;
@@ -41,6 +42,7 @@ internal static class PrintConditionalFormats
         internal bool GrowDefault { get; init; }
         internal bool KeepTogether { get; init; }
         internal bool UsesPrintedField { get; init; }
+        internal bool DropShadowDefault { get; init; }
     }
     internal sealed record FormulaPlacement(string Name, int Section, bool Suppressed, int Order);
     internal sealed record ConditionalCell(string Name, string? OriginalValue, IReadOnlyList<PrintCondition> Rules, string Element = "Textbox")
@@ -65,12 +67,90 @@ internal static class PrintConditionalFormats
             internal bool RecordErrorSuppressed { get; set; }
             internal bool Suppressed { get; set; }
             internal string? SuppressedExpression { get; set; }
+            internal bool StaticDropShadow { get; set; }
             internal List<PrintCondition> Conditions { get; } = [];
         }
+        internal List<string> Warnings { get; } = [];
         private readonly Dictionary<ReportObject, List<PrintCondition>> printConditions = [];
         private readonly Dictionary<ReportObject, string> suppressedColumns = [];
         private string? recordErrorPrefix;
         internal bool HasRecordErrors => recordErrorPrefix != null;
+        private string? geometryPrefix;
+        internal bool HasDynamicGeometry => geometryPrefix != null;
+
+        [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_items")]
+        private static extern ref List<Majorsilence.Reporting.Rdl.PageItem> PageItems(Majorsilence.Reporting.Rdl.Page page);
+
+        internal static void InsertDropShadow(Majorsilence.Reporting.Rdl.Page page, Majorsilence.Reporting.Rdl.PageItem item)
+        {
+            const float shadowOffset = 62f / 20f;
+            if (item.W <= 0 || item.H <= 0) return;
+            var items = PageItems(page);
+            int idx = items.IndexOf(item);
+            if (idx < 0) return;
+            var black = new Majorsilence.Reporting.Rdl.StyleInfo { BackgroundColor = System.Drawing.Color.Black };
+            var bottom = new Majorsilence.Reporting.Rdl.PageRectangle
+            {
+                Page = page,
+                X = item.X + shadowOffset,
+                Y = item.Y + item.H,
+                W = item.W,
+                H = shadowOffset,
+                SI = black,
+                ZIndex = item.ZIndex
+            };
+            var right = new Majorsilence.Reporting.Rdl.PageRectangle
+            {
+                Page = page,
+                X = item.X + item.W,
+                Y = item.Y + shadowOffset,
+                W = shadowOffset,
+                H = item.H,
+                SI = (Majorsilence.Reporting.Rdl.StyleInfo)black.Clone(),
+                ZIndex = item.ZIndex
+            };
+            items.Insert(idx, right);
+            items.Insert(idx, bottom);
+        }
+
+        internal List<(Majorsilence.Reporting.Rdl.Page Page, Majorsilence.Reporting.Rdl.PageItem Item)>? ApplyGeometry(Majorsilence.Reporting.Rdl.Pages pages)
+        {
+            if (geometryPrefix == null) return null;
+            List<(Majorsilence.Reporting.Rdl.Page Page, Majorsilence.Reporting.Rdl.PageItem Item)>? shadows = null;
+            for (int p = 0; p < pages.Count; p++)
+            {
+                var page = pages[p];
+                foreach (Majorsilence.Reporting.Rdl.PageItem item in page)
+                {
+                    if (item.Bookmark?.StartsWith(geometryPrefix, StringComparison.Ordinal) != true) continue;
+                    int end = item.Bookmark.IndexOf('|', geometryPrefix.Length);
+                    if (end < 0) continue;
+                    string payload = item.Bookmark[geometryPrefix.Length..end];
+                    string rest = item.Bookmark[(end + 1)..];
+                    item.Bookmark = rest.Length == 0 ? null! : rest;
+                    var parts = payload.Split(',');
+                    if (parts.Length != 3 ||
+                        !int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int dx) ||
+                        !int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int dw) ||
+                        !int.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out int shadow))
+                        continue;
+                    if (dx != 0)
+                    {
+                        float shift = dx / 20f;
+                        item.X = Math.Max(0f, item.X + shift);
+                        if (item is Majorsilence.Reporting.Rdl.PageLine ln) ln.X2 = Math.Max(0f, ln.X2 + shift);
+                    }
+                    if (dw != 0)
+                    {
+                        float delta = dw / 20f;
+                        if (item is Majorsilence.Reporting.Rdl.PageLine ln) ln.X2 = Math.Max(ln.X + 0.5f, ln.X2 + delta);
+                        else item.W = Math.Max(0.5f, item.W + delta);
+                    }
+                    if (shadow == 1) (shadows ??= []).Add((page, item));
+                }
+            }
+            return shadows;
+        }
 
         internal void MarkRecordError(FieldObject obj, string column) =>
             MarkRecordErrorExpression(obj, $"Fields!{column}.Value");
@@ -128,6 +208,8 @@ internal static class PrintConditionalFormats
             }
             if (condition.Property == "CanGrow") obj.Format = obj.Format with { CanGrow = true };
             if (condition.Property == "Suppress") { obj.SuppressFormula = null; obj.SuppressOverride = null; }
+            if (condition.Property == "DropShadow" || condition.Property is "DeltaX" or "DeltaWidth" && obj.Format.DropShadow)
+                obj.Format = obj.Format with { DropShadow = false };
         }
 
         internal void AddSuppressedColumn(ReportObject obj, string column) => suppressedColumns[obj] = column;
@@ -278,6 +360,7 @@ internal static class PrintConditionalFormats
                             }
                         }
                         else if (key == "FontSize" && target.GrowingFont != null) continue;
+                        else if (key is "DeltaX" or "DeltaWidth" or "DropShadow") continue;
                         else if (key == "BorderColor") SetChild("BorderColor", "Default", expr);
                         else if (key.EndsWith("Line", StringComparison.Ordinal)) SetChild("BorderStyle", key[..^4], expr);
                         else SetStyleElement(style, ns, key, expr);
@@ -287,6 +370,19 @@ internal static class PrintConditionalFormats
                         string points = target.Columns.TryGetValue("FontSize", out var size)
                             ? $"Fields!{size}.Value" : (growing.Format.FontSize ?? 10).ToString("R", CultureInfo.InvariantCulture);
                         PrintFontSize.Apply(style, growing, points);
+                    }
+                    if ((target.Columns.ContainsKey("DeltaX") || target.Columns.ContainsKey("DeltaWidth") || target.Columns.ContainsKey("DropShadow") || target.StaticDropShadow) &&
+                        style.Parent is { Name.LocalName: "Textbox" or "Rectangle" or "Image" or "Line" } geomItem)
+                    {
+                        geometryPrefix ??= "RptStudioGeom" + Guid.NewGuid().ToString("N") + ":";
+                        string dxExpr = target.Columns.TryGetValue("DeltaX", out var dxCol) ? $"CStr(Fields!{dxCol}.Value)" : "\"0\"";
+                        string dwExpr = target.Columns.TryGetValue("DeltaWidth", out var dwCol) ? $"CStr(Fields!{dwCol}.Value)" : "\"0\"";
+                        string shExpr = target.Columns.TryGetValue("DropShadow", out var shCol)
+                            ? $"IIf(Fields!{shCol}.Value, \"1\", \"0\")"
+                            : target.StaticDropShadow ? "\"1\"" : "\"0\"";
+                        var bm = geomItem.Element(ns + "Bookmark");
+                        string origBm = bm == null ? "\"\"" : ValueExpression(bm);
+                        geomItem.SetElementValue(ns + "Bookmark", $"=\"{geometryPrefix}\" & {dxExpr} & \",\" & {dwExpr} & \",\" & {shExpr} & \"|\" & {origBm}");
                     }
                     if (target.MaxLines > 0 && style.Parent is { Name.LocalName: "Textbox" } textbox && (string?)textbox.Attribute("Name") is { } limitedName)
                     {
@@ -390,21 +486,26 @@ internal static class PrintConditionalFormats
     private static bool PossibleEmbeddedValue(ReportFormula source) =>
         PrintVariables.MayUsePrintState(source.Text) || source.Text.Contains("{@", StringComparison.Ordinal);
 
-    internal static bool HasRules(ReportLayout layout) =>
+    internal static bool HasRules(ReportLayout layout, ReportDefinition? report = null) =>
         layout.Sections.Any(s => s.StoredFormatRules is { Count: > 0 } || s.Objects.Any(o => HasObjectFormatting(o) ||
             EmbeddedFormulas(o).Any(name => layout.Formulas.TryGetValue(name, out var source) && PossibleEmbeddedValue(source)))) ||
-        layout.Subreports.Any(sub => HasRules(sub.Layout));
+        layout.Subreports.Any(sub => HasRules(sub.Layout)) ||
+        report != null && HasStaticDetailsDropShadow(report);
+
+    private static bool HasStaticDetailsDropShadow(ReportDefinition report) =>
+        report.Sections.Any(s => s.Type == SectionType.Details && s.Objects.Any(o => o is FieldObject && o.Format.DropShadow)) ||
+        report.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>().Any(sub => sub.Report != null && HasStaticDetailsDropShadow(sub.Report));
 
     internal static Plan? Apply(ReportDefinition report, ReportLayout layout, RuntimeOverrides data,
         IReadOnlyDictionary<DataRow, JsonElement>? originals, PrintClock printClock, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading = null)
     {
-        if (!HasRules(layout)) return null;
+        if (!HasRules(layout) && !HasStaticDetailsDropShadow(report)) return null;
         var plan = new Plan();
         long remaining = PrintData.AvailableCells(data);
         foreach (var (definition, scope) in PrintData.Scopes(report, layout, data))
             Bind(definition, scope.Layout, scope.Tables, data.Parameters, originals, printClock, plan, Reserve, definition == report, reading?.GetValueOrDefault(scope.Layout));
         plan.MarkPrintConditions();
-        return plan.StyleTokens.Count > 0 || plan.Images.Count > 0 || plan.HasImageLinks || plan.GroupSections.Count > 0 || plan.TextElements.HasObjects ? plan : null;
+        return plan.StyleTokens.Count > 0 || plan.Images.Count > 0 || plan.HasImageLinks || plan.GroupSections.Count > 0 || plan.TextElements.HasObjects || plan.Warnings.Count > 0 ? plan : null;
 
         void Reserve(long cells)
         {
@@ -430,6 +531,7 @@ internal static class PrintConditionalFormats
         var sectionTargets = new List<(int FileIndex, Section Section, FormatRule Rule, string Key)>();
         var ruleSites = new Dictionary<string, (Section Section, string Name, FormatRule Rule)>();
         var rendererSuppression = new HashSet<string>();
+        var staticDetailsShadows = new List<ReportObject>();
 
         // An embedded named formula is a print placement in its own right, even with no font rules.
         // Read-time formulas retain the converter's normal typed dataset column.
@@ -452,7 +554,8 @@ internal static class PrintConditionalFormats
             int fileIndex = layoutSection.FileIndex;
             if (fileIndex < 0 || fileIndex >= report.Sections.Count) continue;
             var sectionRules = layoutSection.StoredFormatRules?.Where(r => r.Property is
-                "SectionBackColor" or "SectionSuppress" or "NewPageBefore" or "NewPageAfter").ToArray() ?? [];
+                "SectionBackColor" or "SectionSuppress" or "NewPageBefore" or "NewPageAfter" or
+                "KeepSectionTogether" or "SuppressBlankSection" or "ResetPageNumberAfter" or "PrintAtBottom" or "Underlay").ToArray() ?? [];
             var constants = FoldSectionClocks(report, fileIndex, sectionRules, layout, printClock);
             var section = report.Sections[fileIndex];
             foreach (var rule in sectionRules)
@@ -460,7 +563,8 @@ internal static class PrintConditionalFormats
                 if (constants?.Contains(rule.Property) == true) continue;
                 string key = "sec_" + rules.Count.ToString(CultureInfo.InvariantCulture);
                 var source = rule.Expression;
-                if (section.Type is SectionType.Details or SectionType.GroupHeader or SectionType.GroupFooter &&
+                if (rule.Property is "SectionBackColor" or "SectionSuppress" or "NewPageBefore" or "NewPageAfter" &&
+                    section.Type is SectionType.Details or SectionType.GroupHeader or SectionType.GroupFooter &&
                     PrintGroupSelection.GroupInputs(source, layout.Formulas, layout.Functions) is { } neighbors)
                     groupInputs.Add(key, neighbors);
                 rules.Add(new(key, source));
@@ -473,11 +577,14 @@ internal static class PrintConditionalFormats
                 sectionTargets.Add((fileIndex, section, rule, key));
             }
             bool hasFlow = layoutSection.Objects.Any(o => o.StoredFormatRules?.Any(r => r.Property is "CanGrow" or "KeepTogether") == true);
-            foreach (var layoutObj in layoutSection.Objects.Where(o => hasFlow || HasObjectFormatting(o) || EmbeddedFormulas(o).Any(printedValues.ContainsKey)))
+            bool hasStaticShadow = section.Type == SectionType.Details && section.Objects.Any(o => o is FieldObject && o.Format.DropShadow);
+            foreach (var layoutObj in layoutSection.Objects.Where(o => hasFlow || hasStaticShadow || HasObjectFormatting(o) || EmbeddedFormulas(o).Any(printedValues.ContainsKey)))
             {
                 var matches = section.Objects.Where(o => o.Name == layoutObj.Name && o.Bounds == layoutObj.Bounds).Take(2).ToArray();
                 if (matches.Length != 1) continue;
                 var modelObj = matches[0];
+                if (section.Type == SectionType.Details && modelObj is FieldObject && modelObj.Format.DropShadow)
+                    staticDetailsShadows.Add(modelObj);
                 if (layoutObj.NumberDisplay != null) numberFields.Add(modelObj, layoutObj);
                 if (layoutObj.BooleanDisplay != null) booleanFields.Add(modelObj, layoutObj);
                 if (layoutObj.TemporalDisplay is { NeedsFormatting: true }) temporalFields.Add(modelObj, layoutObj);
@@ -620,6 +727,7 @@ internal static class PrintConditionalFormats
             t.Obj is ImageObject && t.Rule.Property is "Suppress" or "Hyperlink") && (t.Rule.Property == "SuppressDuplicate" || FormatPrintedNumber(t.Obj, t.Rule) || FormatPrintedBoolean(t.Obj, t.Rule) || FormatPrintedTemporal(t.Obj, t.Rule) ||
             printedFieldRules.Contains(t.Key) || childReading != null || (t.Rule.Property == "Suppress" ? PrintVariables.MayUsePrintState(report, layout, t.Rule.Formula) : PrintVariables.MayUsePrintState(t.Rule.Formula)))).ToArray();
         var checks = FormulaEngine.CheckFormulas(possible.Select(t => byKey[t.Key].Formula).ToArray(), functions: layout.Functions);
+        var initialDropShadow = possible.Select(t => t.Obj).Distinct().ToDictionary(o => o, o => o.Format.DropShadow);
         var deferred = new HashSet<string>();
         for (int i = 0; i < possible.Length; i++)
         {
@@ -633,14 +741,23 @@ internal static class PrintConditionalFormats
             var element = elementRules.GetValueOrDefault(key);
             if (element != null) element.AtPrint = true;
             plan.AddPrintCondition(layout, obj, new(rule.Property, script.Formula, checks[i], script.Current, report.Sections.FindIndex(section => section.Objects.Contains(obj)), obj, plan.Links.GetValueOrDefault(obj)?.Format)
-                { TextElement = element, NumberField = FormatPrintedNumber(obj, rule) ? numberFields[obj] : null, BooleanField = FormatPrintedBoolean(obj, rule) ? booleanFields[obj] : null, TemporalField = FormatPrintedTemporal(obj, rule) ? temporalFields[obj] : null, GrowDefault = obj.Format.CanGrow, DuplicateDefault = obj.Format.SuppressIfDuplicated, UsesPrintedField = printedFieldRules.Contains(key), KeepTogether = keepTogether.GetValueOrDefault(obj) });
+                { TextElement = element, NumberField = FormatPrintedNumber(obj, rule) ? numberFields[obj] : null, BooleanField = FormatPrintedBoolean(obj, rule) ? booleanFields[obj] : null, TemporalField = FormatPrintedTemporal(obj, rule) ? temporalFields[obj] : null, GrowDefault = obj.Format.CanGrow, DuplicateDefault = obj.Format.SuppressIfDuplicated, DropShadowDefault = initialDropShadow[obj], UsesPrintedField = printedFieldRules.Contains(key), KeepTogether = keepTogether.GetValueOrDefault(obj) });
             if (rule.Property == "SuppressDuplicate") obj.Format = obj.Format with { SuppressIfDuplicated = false };
             deferred.Add(key);
+        }
+        void MarkStaticDetailsShadows()
+        {
+            foreach (var obj in staticDetailsShadows)
+            {
+                if (!obj.Format.DropShadow) continue;
+                obj.Format = obj.Format with { DropShadow = false };
+                plan.Target(obj).StaticDropShadow = true;
+            }
         }
         rules.RemoveAll(r => deferred.Contains(r.Id));
         var objectTargets = placedRules.Where(t => !deferred.Contains(t.Key) && !elementRules.ContainsKey(t.Key)).ToList();
         elementTargets.RemoveAll(e => e.Keys.Keys.All(deferred.Contains));
-        if (rules.Count == 0) return;
+        if (rules.Count == 0) { MarkStaticDetailsShadows(); return; }
         if (!tables.Any(t => t.Rows.Count > 0))
         {
             // Report and page headers may still print on an empty dataset. Apply expressions
@@ -679,6 +796,7 @@ internal static class PrintConditionalFormats
                     case "BorderColor": obj.Format = obj.Format with { BorderColor = value }; break;
                 }
             }
+            MarkStaticDetailsShadows();
             return;
         }
 
@@ -727,6 +845,10 @@ internal static class PrintConditionalFormats
                     AddColumn("String", obj.Format.Italic ? "Italic" : "Normal")));
             else if (rule.Property is "CanGrow" or "KeepTogether")
                 objectColumns.Add((obj, rule, key, AddColumn("Boolean", rule.Property == "CanGrow" ? obj.Format.CanGrow : keepTogether[obj]), null));
+            else if (rule.Property is "DropShadow" or "TightHorizontal" or "CloseAtPageBreak")
+                objectColumns.Add((obj, rule, key, AddColumn("Boolean", rule.Property == "DropShadow" && obj.Format.DropShadow), null));
+            else if (rule.Property is "DeltaX" or "DeltaWidth")
+                objectColumns.Add((obj, rule, key, AddColumn("Int32", 0), null));
             else if (rule.Property == "Suppress")
                 objectColumns.Add((obj, rule, key, AddColumn("Boolean", obj.SuppressOverride == true), null));
             else
@@ -759,6 +881,11 @@ internal static class PrintConditionalFormats
                 "SectionBackColor" => AddColumn("String", section.BackColor ?? "Transparent"),
                 "NewPageBefore" => AddColumn("Boolean", section.NewPageBefore),
                 "NewPageAfter" => AddColumn("Boolean", section.NewPageAfter),
+                "KeepSectionTogether" => AddColumn("Boolean", section.KeepTogether),
+                "SuppressBlankSection" => AddColumn("Boolean", section.SuppressBlank),
+                "ResetPageNumberAfter" => AddColumn("Boolean", section.ResetPageNumber),
+                "PrintAtBottom" => AddColumn("Boolean", section.PrintAtBottomOfPage),
+                "Underlay" => AddColumn("Boolean", section.Underlay),
                 _ => AddColumn("Boolean", section.Suppress)
             };
             sectionColumns.Add((fileIndex, section, rule, key, col));
@@ -792,6 +919,7 @@ internal static class PrintConditionalFormats
         }
         var resolved = new HashSet<string>(StringComparer.Ordinal);
         var unboundPageRules = new HashSet<string>(StringComparer.Ordinal);
+        var unresolvedSectionHooks = new HashSet<string>(StringComparer.Ordinal);
         // Evaluate all rules per row in bounded batches using the same WASM engine and typed bindings as design preview.
         foreach (var (table, names) in sourceColumns)
         {
@@ -859,7 +987,8 @@ internal static class PrintConditionalFormats
                                 "FontSize" => FontPoints(obj.Format, double.Parse(value, CultureInfo.InvariantCulture)),
                                 "Underline" => value == "true" ? "Underline" : "None",
                                 "Strikeout" => value == "true" ? "LineThrough" : "None",
-                                "Suppress" or "CanGrow" or "KeepTogether" => value == "true",
+                                "Suppress" or "CanGrow" or "KeepTogether" or "DropShadow" or "TightHorizontal" or "CloseAtPageBreak" => value == "true",
+                                "DeltaX" or "DeltaWidth" => int.Parse(value, CultureInfo.InvariantCulture),
                                 "Hyperlink" => (object?)plan.Links[obj].Format.Address(value) ?? DBNull.Value,
                                 _ => value
                             };
@@ -870,6 +999,9 @@ internal static class PrintConditionalFormats
                         if (!answers.TryGetValue(key, out var answer) || answer.Error != null)
                         {
                             if (rule.Property is "NewPageBefore" or "NewPageAfter") unboundPageRules.Add(key);
+                            else if (rule.Property is "KeepSectionTogether" or "SuppressBlankSection" or "ResetPageNumberAfter" or "PrintAtBottom" or "Underlay" &&
+                                answer?.NativeError != true)
+                                unresolvedSectionHooks.Add(key);
                             continue;
                         }
                         if (rule.Property != "SectionBackColor")
@@ -927,7 +1059,10 @@ internal static class PrintConditionalFormats
                     case "FontName": columns["FontFamily"] = primary; break;
                     case "Alignment": columns["TextAlign"] = primary; break;
                     case "VerticalAlignment": columns["VerticalAlign"] = primary; break;
-                    case "Underline": case "Strikeout": break;
+                    case "Underline": case "Strikeout": case "TightHorizontal": case "CloseAtPageBreak": break;
+                    case "DropShadow": obj.Format = obj.Format with { DropShadow = false }; columns["DropShadow"] = primary; break;
+                    case "DeltaX": columns["DeltaX"] = primary; break;
+                    case "DeltaWidth": columns["DeltaWidth"] = primary; break;
                     default: columns[rule.Property] = primary; break;
                 }
             }
@@ -948,15 +1083,35 @@ internal static class PrintConditionalFormats
                 columns["TextDecoration"] = combined;
             }
             if (columns.Count == 0) continue;
+            bool staticDropShadow = (columns.ContainsKey("DeltaX") || columns.ContainsKey("DeltaWidth")) &&
+                !columns.ContainsKey("DropShadow") && obj.Format.DropShadow;
+            if (staticDropShadow) obj.Format = obj.Format with { DropShadow = false };
             string token = plan.NextToken();
             plan.StyleTokens[token] = new(obj.Format.ForeColor, columns)
-                { GrowingFont = MeasuresFont(obj) && columns.Keys.Any(key => key is "FontSize" or "FontFamily" or "FontStyle") ? obj : null, KeepTogether = keepTogether.GetValueOrDefault(obj) };
+                { GrowingFont = MeasuresFont(obj) && columns.Keys.Any(key => key is "FontSize" or "FontFamily" or "FontStyle") ? obj : null, KeepTogether = keepTogether.GetValueOrDefault(obj), StaticDropShadow = staticDropShadow };
             obj.Format = obj.Format with { ForeColor = token };
         }
+        MarkStaticDetailsShadows();
 
         static string Line(byte code) => code switch { 1 => "Solid", 2 => "Double", 3 => "Dashed", 4 => "Dotted", _ => "None" };
 
         // Bind synthetic section rules onto cloned Section instances, preserving ShapeObject.EndSection links.
+        bool? ReadUniformSectionBool(string column, string sectionName, FormatRule rule)
+        {
+            var rows = tables.SelectMany(t => t.Rows.Cast<DataRow>())
+                .Where(r => r.Table.Columns.Contains(column) && !r.IsNull(column)).ToArray();
+            if (rows.Length == 0) return null;
+            bool first = Convert.ToBoolean(rows[0][column], CultureInfo.InvariantCulture);
+            for (int i = 1; i < rows.Length; i++)
+            {
+                if (Convert.ToBoolean(rows[i][column], CultureInfo.InvariantCulture) != first)
+                {
+                    plan.Warnings.Add($"{sectionName} {rule.Label} varies by record; print preview applies only constant or report-wide conditional values for this section option.");
+                    return null;
+                }
+            }
+            return first;
+        }
         foreach (var group in sectionColumns.Where(item => !rendererSuppression.Contains(item.Key)).GroupBy(x => x.FileIndex))
         {
             int idx = group.Key;
@@ -964,11 +1119,28 @@ internal static class PrintConditionalFormats
             string? backFormula = oldSection.BackColorFormula;
             string? suppressFormula = oldSection.SuppressFormula;
             string? before = null, after = null;
+            bool? keepSec = null, suppressBlank = null, resetPage = null, printAtBottom = null, underlay = null;
             foreach (var item in group)
             {
                 string field = "{" + item.Column + "}";
                 if (item.Rule.Property == "SectionBackColor") backFormula = field;
                 else if (item.Rule.Property == "SectionSuppress") suppressFormula = field;
+                else if (item.Rule.Property is "KeepSectionTogether" or "SuppressBlankSection" or "ResetPageNumberAfter" or "PrintAtBottom" or "Underlay")
+                {
+                    if (!resolved.Contains(item.Key))
+                    {
+                        if (unresolvedSectionHooks.Contains(item.Key))
+                            plan.Warnings.Add($"{ruleSites[item.Key].Name} {item.Rule.Label} depends on print or group state; print preview applies only constant or report-wide conditional values for this section option.");
+                        continue;
+                    }
+                    string sectionName = ruleSites[item.Key].Name;
+                    bool? flag = ReadUniformSectionBool(item.Column, sectionName, item.Rule);
+                    if (item.Rule.Property == "KeepSectionTogether") keepSec = flag;
+                    else if (item.Rule.Property == "SuppressBlankSection") suppressBlank = flag;
+                    else if (item.Rule.Property == "ResetPageNumberAfter") resetPage = flag;
+                    else if (item.Rule.Property == "PrintAtBottom") printAtBottom = flag;
+                    else underlay = flag;
+                }
                 // Record-position formulas need the sorted, selected records in the renderer.
                 else if (groupInputs.ContainsKey(item.Key) || resolved.Contains(item.Key) && !unboundPageRules.Contains(item.Key))
                 {
@@ -976,7 +1148,8 @@ internal static class PrintConditionalFormats
                     if (item.Rule.Property == "NewPageAfter") after = field;
                 }
             }
-            ReplaceSection(report, idx, oldSection.Suppress, suppressFormula, backFormula, before, after);
+            ReplaceSection(report, idx, oldSection.Suppress, suppressFormula, backFormula, before, after,
+                keepTogether: keepSec, suppressBlank: suppressBlank, resetPageNumber: resetPage, printAtBottom: printAtBottom, underlay: underlay);
         }
     }
 
@@ -992,6 +1165,7 @@ internal static class PrintConditionalFormats
             functions: layout.Functions, selections: layout.Selections, inputs: layout.Inputs)[0];
         var section = report.Sections[index];
         bool? suppress = null, before = null, after = null;
+        bool? keepSec = null, suppressBlank = null, resetPage = null, printAtBottom = null, underlay = null;
         string? color = null;
         var resolved = new HashSet<string>();
         foreach (var (property, answer) in answers)
@@ -1008,19 +1182,26 @@ internal static class PrintConditionalFormats
                 bool value = answer.Value.GetBoolean();
                 if (property == "SectionSuppress") suppress = value;
                 else if (property == "NewPageBefore") before = value;
-                else after = value;
+                else if (property == "NewPageAfter") after = value;
+                else if (property == "KeepSectionTogether") keepSec = value;
+                else if (property == "SuppressBlankSection") suppressBlank = value;
+                else if (property == "ResetPageNumberAfter") resetPage = value;
+                else if (property == "PrintAtBottom") printAtBottom = value;
+                else if (property == "Underlay") underlay = value;
             }
             resolved.Add(property);
         }
         if (resolved.Count > 0)
             ReplaceSection(report, index, suppress ?? section.Suppress, suppress.HasValue ? null : section.SuppressFormula,
-                color == null ? section.BackColorFormula : null, backColor: color, newPageBefore: before, newPageAfter: after);
+                color == null ? section.BackColorFormula : null, backColor: color, newPageBefore: before, newPageAfter: after,
+                keepTogether: keepSec, suppressBlank: suppressBlank, resetPageNumber: resetPage, printAtBottom: printAtBottom, underlay: underlay);
         return resolved;
     }
 
     internal static void ReplaceSection(ReportDefinition report, int idx, bool suppress, string? suppressFormula, string? backFormula,
         string? newPageBeforeFormula = null, string? newPageAfterFormula = null, string? backColor = null,
-        bool? newPageBefore = null, bool? newPageAfter = null)
+        bool? newPageBefore = null, bool? newPageAfter = null,
+        bool? keepTogether = null, bool? suppressBlank = null, bool? resetPageNumber = null, bool? printAtBottom = null, bool? underlay = null)
     {
         var oldSection = report.Sections[idx];
         var replacement = new Section
@@ -1030,17 +1211,17 @@ internal static class PrintConditionalFormats
             HeightTwips = oldSection.HeightTwips,
             Suppress = suppress,
             SuppressFormula = suppressFormula,
-            SuppressBlank = oldSection.SuppressBlank,
+            SuppressBlank = suppressBlank ?? oldSection.SuppressBlank,
             NewPageBefore = newPageBefore ?? oldSection.NewPageBefore,
             NewPageBeforeFormula = newPageBefore.HasValue ? null : newPageBeforeFormula ?? oldSection.NewPageBeforeFormula,
             NewPageAfter = newPageAfter ?? oldSection.NewPageAfter,
             NewPageAfterFormula = newPageAfter.HasValue ? null : newPageAfterFormula ?? oldSection.NewPageAfterFormula,
             NewPageAfterRecords = oldSection.NewPageAfterRecords,
             NewPageAfterRecordsFormula = oldSection.NewPageAfterRecordsFormula,
-            ResetPageNumber = oldSection.ResetPageNumber,
-            PrintAtBottomOfPage = oldSection.PrintAtBottomOfPage,
-            Underlay = oldSection.Underlay,
-            KeepTogether = oldSection.KeepTogether,
+            ResetPageNumber = resetPageNumber ?? oldSection.ResetPageNumber,
+            PrintAtBottomOfPage = printAtBottom ?? oldSection.PrintAtBottomOfPage,
+            Underlay = underlay ?? oldSection.Underlay,
+            KeepTogether = keepTogether ?? oldSection.KeepTogether,
             RepeatGroupHeader = oldSection.RepeatGroupHeader,
             BackColor = backColor ?? oldSection.BackColor,
             BackColorFormula = backFormula

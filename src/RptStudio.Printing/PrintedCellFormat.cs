@@ -15,7 +15,8 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
     private bool suppress = suppressed;
     private string? hyperlink;
     private double? fontPoints;
-    private bool? underline, strikeout;
+    private bool? underline, strikeout, dropShadow;
+    private int? deltaX, deltaWidth;
 
     private bool? grow, keep;
     private sealed class ElementChange
@@ -192,11 +193,14 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
         suppress |= value.ValueKind == JsonValueKind.Object && value.TryGetProperty("default", out _) ? fallback : value.GetBoolean();
     }
 
-    internal void Set(string property, JsonElement value, ObjectLinkFormat? link = null)
+    internal void Set(string property, JsonElement value, ObjectLinkFormat? link = null, bool dropShadowDefault = false)
     {
         if (value.ValueKind == JsonValueKind.Object && value.TryGetProperty("default", out _))
         {
             if (property == "DisplayString") displayString = "";
+            else if (property == "DropShadow") dropShadow = dropShadowDefault;
+            else if (property == "DeltaX") { deltaX = 0; if (dropShadowDefault && dropShadow == null) dropShadow = true; }
+            else if (property == "DeltaWidth") { deltaWidth = 0; if (dropShadowDefault && dropShadow == null) dropShadow = true; }
             return;
         }
         var answer = new FormulaEngine.Answer(value, null);
@@ -231,6 +235,10 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
             case "RightLine": format.BStyleRight = Enum.Parse<BorderStyleEnum>(result); break;
             case "TopLine": format.BStyleTop = Enum.Parse<BorderStyleEnum>(result); break;
             case "BottomLine": format.BStyleBottom = Enum.Parse<BorderStyleEnum>(result); break;
+            case "DeltaX": deltaX = int.Parse(result, CultureInfo.InvariantCulture); if (dropShadowDefault && dropShadow == null) dropShadow = true; break;
+            case "DeltaWidth": deltaWidth = int.Parse(result, CultureInfo.InvariantCulture); if (dropShadowDefault && dropShadow == null) dropShadow = true; break;
+            case "DropShadow": dropShadow = result == "true"; break;
+            case "TightHorizontal": case "CloseAtPageBreak": break;
             default: throw new ArgumentException($"Unsupported shared formatting property {property}.");
         }
     }
@@ -255,6 +263,22 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
         }
         if (hyperlink != null) cell.HyperLink = hyperlink;
         if (style != null) ApplyStyle(style);
+        if (!measuring)
+        {
+            if (deltaX is int dx and not 0)
+            {
+                float shift = dx / 20f;
+                cell.X = Math.Max(0f, cell.X + shift);
+                if (cell is PageLine ln) ln.X2 = Math.Max(0f, ln.X2 + shift);
+            }
+            if (deltaWidth is int dw and not 0)
+            {
+                float delta = dw / 20f;
+                if (cell is PageLine ln) ln.X2 = Math.Max(ln.X + 0.5f, ln.X2 + delta);
+                else cell.W = Math.Max(0.5f, cell.W + delta);
+            }
+            if (dropShadow == true) PrintConditionalFormats.Plan.InsertDropShadow(cell.Page, cell);
+        }
         if (!measuring && cell is PageText changed && text != null && metrics != null) flow.FitText(changed, metrics);
     }
 
