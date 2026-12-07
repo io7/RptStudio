@@ -480,7 +480,7 @@ internal static class PrintConditionalFormats
                 var modelObj = matches[0];
                 if (layoutObj.NumberDisplay != null) numberFields.Add(modelObj, layoutObj);
                 if (layoutObj.BooleanDisplay != null) booleanFields.Add(modelObj, layoutObj);
-                if (layoutObj.TemporalDisplay != null) temporalFields.Add(modelObj, layoutObj);
+                if (layoutObj.TemporalDisplay is { NeedsFormatting: true }) temporalFields.Add(modelObj, layoutObj);
                 if (modelObj is TextObject && (PrintTextElements.NeedsFormatting(layoutObj) || EmbeddedFormulas(layoutObj).Any(printedValues.ContainsKey)))
                 {
                     foreach (var style in plan.TextElements.Add(layout, layoutObj))
@@ -581,8 +581,9 @@ internal static class PrintConditionalFormats
                     }
                     foreach (var tf in tempDisplay.Formulas)
                         AddTemporalRule(tf.Property, tf.Label, tf.Formula);
-                    if (tempDisplay.HasCustomAmPm && !tempDisplay.HasFormulas)
-                        AddTemporalRule("TimeBase", "Clock", new ReportFormula("DefaultAttribute"));
+                    if ((tempDisplay.HasCustomAmPm || tempDisplay.HasStaticWindowsLong) && !tempDisplay.HasFormulas)
+                        AddTemporalRule(tempDisplay.HasStaticWindowsLong ? "DateWindowsDefault" : "TimeBase",
+                            tempDisplay.HasStaticWindowsLong ? "Windows default" : "Clock", new ReportFormula("DefaultAttribute"));
                 }
             }
         }

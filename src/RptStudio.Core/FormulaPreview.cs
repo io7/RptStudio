@@ -220,7 +220,8 @@ internal static class FormulaEngine
                     rules.Add(new($"h{i}/{j}", obj.StoredSuppression ?? byText[obj.SuppressFormula].FirstOrDefault() ??
                         new(obj.SuppressFormula, obj.SuppressSyntax == "Basic" || obj.SuppressSyntax == null && layout.BasicConditions.Contains(obj.SuppressFormula)), obj.Binding));
                 foreach (var rule in obj.AppliedFormatRules)
-                    if (obj.GridId == null || !FormatProperties.IsNumericFormatProperty(rule.Property))
+                    if (obj.GridId == null || !FormatProperties.IsNumericFormatProperty(rule.Property) &&
+                        !FormatProperties.IsTemporalFormatProperty(rule.Property) && rule.Property != "BooleanOutput")
                         rules.Add(new($"f{i}/{j}/{rule.Property}", rule.Expression, obj.Binding));
                 if (obj.GridId == null && obj.NumberDisplay is { HasDynamicFormulas: true } dynamicNumber)
                 {
@@ -249,7 +250,7 @@ internal static class FormulaEngine
                 if (obj.Kind == "Field" && obj.GridId == null && obj.Binding is { Length: > 0 } field)
                 {
                     string expression = "{" + field + "}";
-                    if (obj.PlacedClock.HasValue && obj.TemporalFormat is { } pattern && obj.TemporalDisplay is not { NeedsFormatting: true })
+                    if (obj.PlacedClock.HasValue && obj.TemporalFormat is { } pattern && obj.TemporalDisplay == null)
                         expression = "ToText(" + expression + ", \"" + pattern.Replace("\"", "\"\"") + "\")";
                     rules.Add(new($"v{i}/{j}", new(expression), field));
                 }
@@ -433,7 +434,7 @@ internal static class FormulaEngine
                 if (!invalidBoolean && o.BooleanDisplay is { NeedsFormatting: true } bd &&
                     fieldAnswer?.Value is { ValueKind: JsonValueKind.True or JsonValueKind.False } rawBool)
                     booleanText = bd.Format(rawBool.GetBoolean(), booleanOutputOverride);
-                if (!invalidTemporal && o.TemporalDisplay is { NeedsFormatting: true } td &&
+                if (!invalidTemporal && o.TemporalDisplay is { } td &&
                     fieldAnswer != null && TemporalDisplay.TryExtract(fieldAnswer, out var dt))
                     temporalText = td.Format(dt, temporalOverrides, o.NumberLanguage);
                 return new PreviewObject(Hidden($"h{i}/{j}", o.Name, o.Suppressed), displayString ?? numberText ?? booleanText ?? temporalText ?? text, color, bg, bold, italic, styles.Count > 0 ? styles : null);

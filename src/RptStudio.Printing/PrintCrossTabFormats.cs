@@ -29,9 +29,13 @@ internal sealed class PrintCrossTabFormats : IDisposable
     private readonly List<Conditional> conditions = [];
     private readonly Dictionary<(ReportLayout Layout, string Id), string> names = [];
     private long remaining;
+    private string? fatalError;
+
+    internal void ThrowIfError() { if (fatalError != null) throw new ArgumentException(fatalError); }
 
     private sealed record DecimalFormat(NumberDisplay Number, string? Pattern, string? Language, int? RoundPlaces, CurrencyDisplay? Currency);
-    private sealed record Conditional(ReportLayout Layout, CellFont Literal, List<FormulaEngine.Rule> Rules, DecimalFormat? Decimal)
+    private sealed record TemporalFormat(TemporalDisplay Temporal, string? Language);
+    private sealed record Conditional(ReportLayout Layout, CellFont Literal, List<FormulaEngine.Rule> Rules, DecimalFormat? Decimal, TemporalFormat? Temporal = null)
     {
         internal Dictionary<(object? Value, int Row), (CellFont Font, object? Display)> Evaluated { get; } = [];
     }
@@ -50,7 +54,7 @@ internal sealed class PrintCrossTabFormats : IDisposable
     }
 
     private static bool FontRule(FormatRule rule) => rule.Property is "FontName" or "FontSize" or "FontStyle" or "Underline" or "Strikeout" or "FontColor";
-    private static bool CellRule(FormatRule rule) => FontRule(rule) || FormatProperties.IsNumericFormatProperty(rule.Property);
+    private static bool CellRule(FormatRule rule) => FontRule(rule) || FormatProperties.IsNumericFormatProperty(rule.Property) || FormatProperties.IsTemporalFormatProperty(rule.Property);
 
     static PrintCrossTabFormats() => RdlEngineConfig.RegisterType(RdlType, typeof(PrintCrossTabFormats));
 
@@ -124,6 +128,12 @@ internal sealed class PrintCrossTabFormats : IDisposable
                     if (o.NumberDisplay is { HasExtendedFormulas: true } num)
                     {
                         foreach (var ext in num.ExtendedFormulas)
+                            if (!o.AppliedFormatRules.Any(r => r.Property == ext.Property))
+                                yield return ext.Formula;
+                    }
+                    if (o.TemporalDisplay is { HasFormulas: true } temporal)
+                    {
+                        foreach (var ext in temporal.Formulas)
                             if (!o.AppliedFormatRules.Any(r => r.Property == ext.Property))
                                 yield return ext.Formula;
                     }
@@ -303,7 +313,7 @@ internal sealed class PrintCrossTabFormats : IDisposable
         return $"{function}(Fields!{row}.Value{(scope == null ? "" : ", " + Literal(scope))})";
     }
 
-    private Dictionary<string, string> Expressions(ObjectFormat format, LayoutObject? placement, string aggregate, string input,
+    internal Dictionary<string, string> Expressions(ObjectFormat format, LayoutObject? placement, string aggregate, string input,
         ReportLayout layout, int? roundPlaces, NumberDisplay? number, string? language, out bool hasDecimalRule)
     {
         var literal = new CellFont(format.FontName ?? "Arial", format.FontSize ?? 10, format.Bold, format.Italic,
@@ -341,9 +351,25 @@ internal sealed class PrintCrossTabFormats : IDisposable
             decimalFormat = new(number!, placement?.NumberPattern ?? format.FormatString,
                 placement?.NumberLanguage ?? language, roundPlaces, currency);
         }
+        var temporal = placement?.TemporalDisplay;
+        var temporalRules = temporal == null ? [] : placement?.AppliedFormatRules.Where(r => FormatProperties.IsTemporalFormatProperty(r.Property)).ToList() ?? [];
+        bool hasTemporalRule = temporal != null && (temporalRules.Count > 0 || temporal.NeedsFormatting);
+        TemporalFormat? temporalFormat = null;
+        if (hasTemporalRule)
+        {
+            var addedTemporal = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var tr in temporalRules)
+                if (addedTemporal.Add(tr.Property))
+                    rules.Add(new(tr.Property, tr.Expression, "RptStudioMatrixValue"));
+            foreach (var ext in temporal!.Formulas)
+                if (addedTemporal.Add(ext.Property))
+                    rules.Add(new(ext.Property, ext.Formula, "RptStudioMatrixValue"));
+            temporalFormat = new(temporal, placement?.NumberLanguage ?? language);
+        }
+        hasDecimalRule = hasDecimalRule || hasTemporalRule;
         if (rules.Count == 0 && !hasDecimalRule) return values;
         int index = conditions.Count;
-        conditions.Add(new(layout, literal, rules, decimalFormat));
+        conditions.Add(new(layout, literal, rules, decimalFormat, temporalFormat));
         if (hasDecimalRule) values["Value"] = $"{RdlType}.DecimalValue({index}, {summary}, {input})";
         foreach (string key in keys)
         {
@@ -415,9 +441,22 @@ internal sealed class PrintCrossTabFormats : IDisposable
         object? display = condition.Decimal is { RoundPlaces: int places } && TryGetDecimal(summary, out decimal rounded)
             ? CrossTabDefinition.RoundSummary(rounded, places) : summary;
         var overrides = new NumberFormatOverrides();
+        var temporalOverrides = new TemporalFormatOverrides();
         bool invalidNumber = false;
         foreach (var (key, result) in results)
         {
+            if (FormatProperties.IsTemporalFormatProperty(key))
+            {
+                if (result.Error != null) { active.fatalError ??= result.Error; continue; }
+                if (result.Default) continue;
+                try
+                {
+                    if (FormatResult.Value(key, result) is { } decoded)
+                        temporalOverrides.ApplyDecoded(key, decoded);
+                }
+                catch (ArgumentException ex) { active.fatalError ??= ex.Message; }
+                continue;
+            }
             if (FormatProperties.IsNumericFormatProperty(key))
             {
                 if (result.Error != null) { invalidNumber = true; continue; }
@@ -500,6 +539,17 @@ internal sealed class PrintCrossTabFormats : IDisposable
             if (invalidNumber) display = "";
             else if ((overrides.HasAnyValue || numberFormat.Currency is { HasFormulas: true } || numberFormat.Number.HasExtendedFormulas || numberFormat.Number.NeedsStaticOverride) && TryGetDecimal(summary, out decimal raw))
                 display = numberFormat.Number.Format(raw, overrides, numberFormat.Pattern, numberFormat.Language, numberFormat.Currency);
+        }
+        else if (condition.Temporal is { } tempFormat && active.fatalError == null)
+        {
+            DateTime? temporalValue = summary switch
+            {
+                DateTime dt => dt,
+                string s when TemporalDisplay.TryParseTemporal(s, out var parsed) => parsed,
+                _ => null
+            };
+            if (temporalValue is { } dtVal)
+                display = tempFormat.Temporal.Format(dtVal, temporalOverrides, tempFormat.Language);
         }
         var evaluated = (font, display);
         condition.Evaluated.Add((summary, row), evaluated);

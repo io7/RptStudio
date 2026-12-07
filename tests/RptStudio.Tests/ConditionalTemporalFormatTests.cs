@@ -201,29 +201,67 @@ public sealed class ConditionalTemporalFormatTests
     [Fact]
     public async Task DateWindowsDefaultAndSystemDefaultsAndStaticCustomAmPmMatchSap()
     {
-        // 1. DateWindowsDefault: crWindowsLong (0), crWindowsShort (1), crCustom (2)
         var (doc, target, band, index) = CreateTemporalField("SampleWinDate", "Date", "Date(2026, 7, 4)", "DetWinDate");
-        var winBytes = doc.SetObjectFormat(new(target, [
+        using var input = JsonDocument.Parse(Rows);
+
+        // SAP Cases 1 & G: SystemDefaults=false, stored WindowsLong (0), no formula -> uses custom components.
+        var staticNoSysBytes = doc.SetObjectFormat(new(target, [
             new("SystemDefaults", "false"),
+            new("DateWindowsDefault", "0"),
             new("DateOrder", "0"),
             new("Year", "1"),
             new("Month", "1"),
             new("Day", "1"),
             new("FirstDateSeparator", "-"),
-            new("SecondDateSeparator", "-"),
-            new("DateWindowsDefault", Formula: "If {customer.account_code} = \"A1\" Then crWindowsLong Else crCustom", Syntax: "Crystal")
+            new("SecondDateSeparator", "-")
         ]));
-        var winDoc = ReportDocument.Open(winBytes);
-        using var input = JsonDocument.Parse(Rows);
-        var winPreview = input.RootElement.EnumerateArray()
-            .Select(r => Assert.IsType<string>(winDoc.PreviewRow("", r.GetRawText()).Sections[band].Objects[index].Text))
-            .ToArray();
-        Assert.Equal(["Saturday, July 4, 2026", "2026-07-04"], winPreview);
-        string winPrinted = await Print(winBytes, input.RootElement);
-        Assert.Contains("Saturday, July 4, 2026", winPrinted);
-        Assert.Contains("2026-07-04", winPrinted);
+        var staticNoSysDoc = ReportDocument.Open(staticNoSysBytes);
+        Assert.Equal("2026-07-04", staticNoSysDoc.PreviewRow("", input.RootElement[0].GetRawText()).Sections[band].Objects[index].Text);
+        Assert.Contains("2026-07-04", await Print(staticNoSysBytes, input.RootElement));
 
-        // 2. Date under SystemDefaults = true with explicit override vs DefaultAttribute
+        // SAP Case A: SystemDefaults=false, stored WindowsLong (0), formula If A1 Then crCustom Else DefaultAttribute.
+        var caseABytes = staticNoSysDoc.SetObjectFormat(new(target, [
+            new("DateWindowsDefault", Formula: "If {customer.account_code} = \"A1\" Then crCustom Else DefaultAttribute", Syntax: "Crystal")
+        ]));
+        var caseADoc = ReportDocument.Open(caseABytes);
+        var caseAPreview = input.RootElement.EnumerateArray()
+            .Select(r => Assert.IsType<string>(caseADoc.PreviewRow("", r.GetRawText()).Sections[band].Objects[index].Text))
+            .ToArray();
+        Assert.Equal(["2026-07-04", "Saturday, July 4, 2026"], caseAPreview);
+        string caseAPrinted = await Print(caseABytes, input.RootElement);
+        Assert.Contains("2026-07-04", caseAPrinted);
+        Assert.Contains("Saturday, July 4, 2026", caseAPrinted);
+
+        // SAP Case 4: SystemDefaults=true, stored WindowsLong (0), no formula -> Windows Long.
+        var case4Bytes = staticNoSysDoc.SetObjectFormat(new(target, [new("SystemDefaults", "true")]));
+        var case4Doc = ReportDocument.Open(case4Bytes);
+        Assert.Equal("Saturday, July 4, 2026", case4Doc.PreviewRow("", input.RootElement[0].GetRawText()).Sections[band].Objects[index].Text);
+        Assert.Contains("Saturday, July 4, 2026", await Print(case4Bytes, input.RootElement));
+
+        // SAP Case B: SystemDefaults=true, stored WindowsLong (0), formula If A1 Then crCustom Else DefaultAttribute -> both Windows Long.
+        var caseBBytes = case4Doc.SetObjectFormat(new(target, [
+            new("DateWindowsDefault", Formula: "If {customer.account_code} = \"A1\" Then crCustom Else DefaultAttribute", Syntax: "Crystal")
+        ]));
+        var caseBDoc = ReportDocument.Open(caseBBytes);
+        var caseBPreview = input.RootElement.EnumerateArray()
+            .Select(r => Assert.IsType<string>(caseBDoc.PreviewRow("", r.GetRawText()).Sections[band].Objects[index].Text))
+            .ToArray();
+        Assert.Equal(["Saturday, July 4, 2026", "Saturday, July 4, 2026"], caseBPreview);
+
+        // SAP Cases D & E: DateWindowsDefault = crWindowsLong wins over component formulas like Year = crShortYear.
+        var winOverCompBytes = doc.SetObjectFormat(new(target, [
+            new("SystemDefaults", "false"),
+            new("DateOrder", "0"),
+            new("FirstDateSeparator", "-"),
+            new("SecondDateSeparator", "-"),
+            new("DateWindowsDefault", Formula: "crWindowsLong", Syntax: "Crystal"),
+            new("Year", Formula: "crShortYear", Syntax: "Crystal")
+        ]));
+        var winOverCompDoc = ReportDocument.Open(winOverCompBytes);
+        Assert.Equal("Saturday, July 4, 2026", winOverCompDoc.PreviewRow("", input.RootElement[0].GetRawText()).Sections[band].Objects[index].Text);
+        Assert.Contains("Saturday, July 4, 2026", await Print(winOverCompBytes, input.RootElement));
+
+        // SAP Case 5: Date under SystemDefaults = true with explicit DateOrder & FirstDateSeparator override vs DefaultAttribute.
         var sysBytes = doc.SetObjectFormat(new(target, [
             new("SystemDefaults", "true"),
             new("DateOrder", Formula: "If {customer.account_code} = \"A1\" Then crYearMonthDay Else DefaultAttribute", Syntax: "Crystal"),
@@ -238,8 +276,19 @@ public sealed class ConditionalTemporalFormatTests
         Assert.Contains("2026-7/4", sysPrinted);
         Assert.Contains("7/4/2026", sysPrinted);
 
-        // 3. Static custom AM/PM (" a.m." / " p.m.") with NO formulas prints and previews accurately.
+        // SAP Cases 6a, 7a, 7b: Time SystemDefaults=true uses 1:05:09PM (no space before PM) with or without no-op formula,
+        // and ignores static custom AM/PM; SystemDefaults=false applies static custom AM/PM.
         var (tDoc, tTarget, tBand, tIndex) = CreateTemporalField("SampleStaticTime", "Time", "Time(13, 5, 9)", "DetStaticTime");
+        var tSysNoOpBytes = tDoc.SetObjectFormat(new(tTarget, [
+            new("SystemDefaults", "true"),
+            new("AM", " a.m."),
+            new("PM", " p.m."),
+            new("Hour", Formula: "DefaultAttribute", Syntax: "Crystal")
+        ]));
+        var tSysNoOpDoc = ReportDocument.Open(tSysNoOpBytes);
+        Assert.Equal("1:05:09PM", tSysNoOpDoc.PreviewRow("", input.RootElement[0].GetRawText()).Sections[tBand].Objects[tIndex].Text);
+        Assert.Contains("1:05:09PM", await Print(tSysNoOpBytes, input.RootElement));
+
         var tBytes = tDoc.SetObjectFormat(new(tTarget, [
             new("SystemDefaults", "false"),
             new("TimeBase", "0"),
@@ -254,6 +303,90 @@ public sealed class ConditionalTemporalFormatTests
         var tReopened = ReportDocument.Open(tBytes);
         Assert.Equal("01:05 p.m.", tReopened.PreviewRow("", input.RootElement[0].GetRawText()).Sections[tBand].Objects[tIndex].Text);
         Assert.Contains("01:05 p.m.", await Print(tBytes, input.RootElement));
+
+        // SAP Cases 8a & 8b: DateTime under SystemDefaults=true with separator " " keeps 7/4/2026 1:05:09PM with no drift.
+        var (dtDoc, dtTarget, dtBand, dtIndex) = CreateTemporalField("SampleSysDT", "DateTime", "DateTime(2026, 7, 4, 13, 5, 9)", "DetSysDT");
+        var dtSysBytes = dtDoc.SetObjectFormat(new(dtTarget, [
+            new("SystemDefaults", "true"),
+            new("DateTimeSeparator", Formula: "\" \"", Syntax: "Crystal")
+        ]));
+        var dtSysDoc = ReportDocument.Open(dtSysBytes);
+        Assert.Equal("7/4/2026 1:05:09PM", dtSysDoc.PreviewRow("", input.RootElement[0].GetRawText()).Sections[dtBand].Objects[dtIndex].Text);
+        Assert.Contains("7/4/2026 1:05:09PM", await Print(dtSysBytes, input.RootElement));
+    }
+
+    [Fact]
+    public async Task SubreportTemporalFieldSupportsConditionalFormatting()
+    {
+        byte[] shared = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "SharedInvoices.rpt"));
+        string sharedRows = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "SharedInvoices.json"));
+        var doc = ReportDocument.Open(shared);
+        string scope = doc.Layout.Subreports.Single().Id;
+        doc = ReportDocument.Open(doc.SetScript(new(scope, "SubDate", "Crystal", "Date", "Date(2026, 7, 4)")));
+        var subLayout = doc.Layout.Subreports.Single().Layout;
+        int details = subLayout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        doc = ReportDocument.Open(doc.InsertControl(new(scope, details, "Field", "SubSampleDate", new(3600, 0, 2400, 200))
+        {
+            BindingKind = "Formula",
+            Binding = "@SubDate"
+        }));
+        var obj = doc.Layout.Subreports.Single().Layout.Sections[details].Objects.Single(o => o.Name == "SubSampleDate");
+        var target = new FormatTarget(scope, obj.FormatIndex!.Value);
+        var bytes = doc.SetObjectFormat(new(target, [
+            new("SystemDefaults", "false"),
+            new("DateOrder", Formula: "If {invoice.invoice_id} = 11 Then crYearMonthDay Else crDayMonthYear", Syntax: "Crystal"),
+            new("Year", "1"),
+            new("Month", "1"),
+            new("Day", "1"),
+            new("FirstDateSeparator", Formula: "If {invoice.invoice_id} = 11 Then \"-\" Else \"/\"", Syntax: "Crystal"),
+            new("SecondDateSeparator", Formula: "If {invoice.invoice_id} = 11 Then \"-\" Else \"/\"", Syntax: "Crystal")
+        ]));
+        using var input = JsonDocument.Parse(sharedRows);
+        string printed = await Print(bytes, input.RootElement);
+        Assert.Contains("2026-07-04", printed);
+        Assert.Contains("04/07/2026", printed);
+    }
+
+    [Fact]
+    public void CrossTabTemporalCellEvaluatesAndRejectsOutOfRangeInPrint()
+    {
+        var (doc, target, band, index) = CreateTemporalField("GridDate", "Date", "Date(2026, 7, 4)", "DetGridDate");
+        var goodBytes = doc.SetObjectFormat(new(target, [
+            new("SystemDefaults", "false"),
+            new("DateOrder", Formula: "crYearMonthDay", Syntax: "Crystal"),
+            new("Year", "1"),
+            new("Month", "1"),
+            new("Day", "1"),
+            new("FirstDateSeparator", Formula: "\"-\"", Syntax: "Crystal"),
+            new("SecondDateSeparator", Formula: "\"-\"", Syntax: "Crystal")
+        ]));
+        var goodDoc = ReportDocument.Open(goodBytes);
+        var goodPlacement = goodDoc.Layout.Sections[band].Objects[index];
+        using (var crossTab = new PrintCrossTabFormats(PrintClock.Read(), new Majorsilence.Crystal.Runtime.RuntimeOverrides()))
+        {
+            var fmt = new Majorsilence.Crystal.Model.Objects.ObjectFormat();
+            var exprs = crossTab.Expressions(fmt, goodPlacement, "=First(Fields!d.Value)", "0", goodDoc.Layout, null, null, null, out bool hasFormatted);
+            Assert.True(hasFormatted);
+            Assert.Contains("DecimalValue(0,", exprs["Value"]);
+            Assert.Equal("2026-07-04", PrintCrossTabFormats.DecimalValue(0, new DateTime(2026, 7, 4), 0));
+            crossTab.ThrowIfError();
+        }
+
+        var badBytes = doc.SetObjectFormat(new(target, [
+            new("SystemDefaults", "false"),
+            new("DateOrder", Formula: "9", Syntax: "Crystal")
+        ]));
+        var badDoc = ReportDocument.Open(badBytes);
+        var badPlacement = badDoc.Layout.Sections[band].Objects[index];
+        using (var crossTab = new PrintCrossTabFormats(PrintClock.Read(), new Majorsilence.Crystal.Runtime.RuntimeOverrides()))
+        {
+            var fmt = new Majorsilence.Crystal.Model.Objects.ObjectFormat();
+            crossTab.Expressions(fmt, badPlacement, "=First(Fields!d.Value)", "0", badDoc.Layout, null, null, null, out bool hasFormatted);
+            Assert.True(hasFormatted);
+            _ = PrintCrossTabFormats.DecimalValue(0, new DateTime(2026, 7, 4), 0);
+            var ex = Assert.Throws<ArgumentException>(() => crossTab.ThrowIfError());
+            Assert.Contains("Expected a whole number from 0 to 2", ex.Message, StringComparison.Ordinal);
+        }
     }
 
     [Fact]

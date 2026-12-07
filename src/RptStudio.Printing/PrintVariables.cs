@@ -508,12 +508,17 @@ internal sealed class PrintVariables
 
     // Two formulas that share a variable, an evaluation order or a printed value give one print result together.
     private static bool Linked(Formula a, Formula b) => Variables(a).Intersect(Variables(b)).Any() ||
-        a.Scope == b.Scope && (Uses(a, b) || Uses(b, a) || SameNumberFormat(a, b));
+        a.Scope == b.Scope && (Uses(a, b) || Uses(b, a) || SameNumberFormat(a, b) || SameTemporalFormat(a, b));
 
     private static bool SameNumberFormat(Formula a, Formula b) =>
         a.Cell != null && ReferenceEquals(a.Cell, b.Cell) &&
         a.Condition != null && FormatProperties.IsNumericFormatProperty(a.Condition.Property) &&
         b.Condition != null && FormatProperties.IsNumericFormatProperty(b.Condition.Property);
+
+    private static bool SameTemporalFormat(Formula a, Formula b) =>
+        a.Cell != null && ReferenceEquals(a.Cell, b.Cell) &&
+        a.Condition != null && FormatProperties.IsTemporalFormatProperty(a.Condition.Property) &&
+        b.Condition != null && FormatProperties.IsTemporalFormatProperty(b.Condition.Property);
 
     private static bool Uses(Formula user, Formula target) => (target.Condition == null || target.EmbeddedValue) && target.Tab == null &&
         (user.Dependencies.Contains(target.Name, StringComparer.OrdinalIgnoreCase) ||

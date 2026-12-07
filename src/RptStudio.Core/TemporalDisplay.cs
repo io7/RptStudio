@@ -94,7 +94,8 @@ internal sealed record TemporalDisplay(
     internal bool HasFormulas => Formulas.Count > 0;
     internal bool HasCustomAmPm => !SystemDefaults && Time is { TimeBase: 0 } t &&
         (t.AM.Trim() != "AM" || t.PM.Trim() != "PM");
-    internal bool NeedsFormatting => HasFormulas || HasCustomAmPm;
+    internal bool HasStaticWindowsLong => SystemDefaults && Date is { WindowsDefault: 0 };
+    internal bool NeedsFormatting => HasFormulas || HasCustomAmPm || HasStaticWindowsLong;
 
     internal static TemporalDisplay? Read(List<TslvRecord> records, ControlRecord control, byte? fieldType,
         IReadOnlyList<NativeFormula?>? formulas = null)
@@ -258,15 +259,21 @@ internal sealed record TemporalDisplay(
     {
         var d = Date;
         bool useSys = SystemDefaults || d == null;
+        bool hasWinDefFormula = Formulas.Any(f => f.Property == "DateWindowsDefault");
         bool hasComponentOverride = o.DateOrder.HasValue || o.Year.HasValue || o.Month.HasValue || o.Day.HasValue ||
             o.DayOfWeek.HasValue || o.DatePrefix != null || o.FirstDateSeparator != null ||
             o.SecondDateSeparator != null || o.DateSuffix != null || o.DayOfWeekSeparator != null || o.DayOfWeekPosition.HasValue;
-        if (!hasComponentOverride)
+        if (hasWinDefFormula)
         {
-            if (o.DateWindowsDefault == 0) return value.ToString("dddd, MMMM d, yyyy", culture);
-            if (o.DateWindowsDefault == 1) return value.ToString("M/d/yyyy", culture);
-            if (useSys && o.DateWindowsDefault == null)
+            int effectiveWinDef = o.DateWindowsDefault ?? (d?.WindowsDefault ?? 1);
+            if (effectiveWinDef == 0) return value.ToString("dddd, MMMM d, yyyy", culture);
+            if (effectiveWinDef == 1) return value.ToString("M/d/yyyy", culture);
+            if (useSys && !hasComponentOverride)
                 return d?.WindowsDefault == 0 ? value.ToString("dddd, MMMM d, yyyy", culture) : value.ToString("M/d/yyyy", culture);
+        }
+        else if (useSys && !hasComponentOverride)
+        {
+            return d?.WindowsDefault == 0 ? value.ToString("dddd, MMMM d, yyyy", culture) : value.ToString("M/d/yyyy", culture);
         }
 
         int order = o.DateOrder ?? (useSys ? 2 : d!.Order);
@@ -337,8 +344,8 @@ internal sealed record TemporalDisplay(
         int hourMode = o.Hour ?? (useSys ? 1 : t!.Hour);
         int minuteMode = o.Minute ?? (useSys ? 0 : t!.Minute);
         int secondMode = o.Second ?? (useSys ? 0 : t!.Second);
-        string am = o.AM ?? (useSys ? " AM" : t!.AM);
-        string pm = o.PM ?? (useSys ? " PM" : t!.PM);
+        string am = o.AM ?? (useSys ? "AM" : t!.AM);
+        string pm = o.PM ?? (useSys ? "PM" : t!.PM);
         string hourSep = o.HourSeparator ?? (useSys ? ":" : t!.HourSep);
         string minSep = o.MinuteSeparator ?? (useSys ? ":" : t!.MinuteSep);
 

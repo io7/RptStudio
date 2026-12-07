@@ -245,7 +245,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             }
             if (fieldType == 8 && BooleanDisplay.Read(part.Records, control, fieldType, part.Formulas) is { NeedsFormatting: true } bd)
                 return item with { BooleanDisplay = bd };
-            if (fieldType is 9 or 10 or 15 && TemporalDisplay.Read(part.Records, control, fieldType, part.Formulas) is { NeedsFormatting: true } td)
+            if (fieldType is 9 or 10 or 15 && TemporalDisplay.Read(part.Records, control, fieldType, part.Formulas) is { } td)
                 return item with { TemporalDisplay = td, NumberLanguage = report.Language };
             return item;
         }
