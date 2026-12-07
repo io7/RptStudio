@@ -10,6 +10,8 @@ internal sealed class ReportDefinitionPart
     public required string Scope { get; init; }
     public required byte[] Envelope { get; init; }
     public required byte[] Payload { get; init; }
+    /// <summary>The stored PromptManager stream of this design, or null when it has none.</summary>
+    public byte[]? PromptManager { get; init; }
     public required List<TslvRecord> Records { get; init; }
     public required List<ControlRecord> Controls { get; init; }
     public required List<NativeOlapGrid> OlapGrids { get; init; }
@@ -72,6 +74,16 @@ internal sealed class ReportDefinitionPart
             contents.ReadExactly(encoded);
         }
         var payload = ContentsCodec.Decode(encoded);
+        byte[]? prompts = null;
+        if (source.TryOpenStream("PromptManager", out var promptStream))
+        {
+            using (promptStream)
+            {
+                if (promptStream.Length > maxInput) throw new InvalidDataException("Invalid PromptManager stream size.");
+                prompts = new byte[(int)promptStream.Length];
+                promptStream.ReadExactly(prompts);
+            }
+        }
         const int expandedLimit = 64 * 1024 * 1024;
         if (payload.Length > expandedLimit - expanded) throw new InvalidDataException("The combined report designs exceed 64 MiB.");
         TextRecord.ValidateFrames(payload);
@@ -102,7 +114,7 @@ internal sealed class ReportDefinitionPart
         var databaseFields = NativeDatabaseFields.Read(payload, chunks, controls, schema);
         var formulas = NativeFormula.Read(payload, chunks);
         var sectionFormats = NativeConditions.SectionFormats(chunks);
-        var part = new ReportDefinitionPart { Scope = scope, Envelope = encoded, Payload = payload, HasSubreportRepair = subreports != null,
+        var part = new ReportDefinitionPart { Scope = scope, Envelope = encoded, Payload = payload, PromptManager = prompts, HasSubreportRepair = subreports != null,
             Records = chunks, Controls = controls, OlapGrids = olap, DatabaseFields = databaseFields,
             DatabaseTypes = FormulaNulls.DatabaseTypes(schema, databaseFields), WritableSections = NativeSection.Read(payload, chunks),
             CustomFunctions = NativeFormula.Read(payload, chunks, 335), Formulas = formulas, conditionUses = NativeConditions.CountUses(chunks),

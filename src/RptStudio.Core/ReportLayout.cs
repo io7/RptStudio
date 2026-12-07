@@ -148,6 +148,12 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
     public IReadOnlyList<LayoutGroup> Groups { get; init; } = [];
     public IReadOnlyList<LayoutBinding> Bindings { get; init; } = [];
     public IReadOnlyList<LayoutParameter> Parameters { get; init; } = [];
+    /// <summary>Parameter fields as the Create/Edit Parameter dialog shows them, with what the Field Explorer may do.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<LayoutParameterDefinition>? ParameterDefinitions { get; init; }
+    public bool CanCreateParameter { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ParameterReadOnlyReason { get; init; }
     public IReadOnlyList<LayoutRunningTotal> RunningTotals { get; init; } = [];
     internal IReadOnlyList<NativeRunningTotal> RunningTotalDefinitions { get; init; } = [];
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -167,9 +173,10 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
         Subreports.Any(s => s.Layout.HasOlapGrid);
 
     internal static ReportLayout From(ReportDefinition report, ReportDefinitionPart part) =>
-        From(report, part, NativeLinkParameter.UniqueIds(part), null);
+        From(report, part, NativeLinkParameter.UniqueIds(part), null, NativeParameterAuthoring.LinkedIds(part));
 
-    private static ReportLayout From(ReportDefinition report, ReportDefinitionPart part, HashSet<int> uniqueParameterIds, SavedReportClock? fixedPrintClock)
+    private static ReportLayout From(ReportDefinition report, ReportDefinitionPart part, HashSet<int> uniqueParameterIds, SavedReportClock? fixedPrintClock,
+        HashSet<int> linkedParameterIds)
     {
         var sections = NativeShapeModel.PrintOrder(report);
         var shapes = NativeShapeModel.Apply(report, sections, part.Records);
@@ -359,7 +366,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 if (sub.Report is not null && part.Children.TryGetValue(sub.SubdocumentIndex, out var child))
                 {
                     if (!children.ContainsKey(sub.SubdocumentIndex))
-                        children.Add(sub.SubdocumentIndex, new(child.Scope, reportName, From(sub.Report, child, uniqueParameterIds, fixedPrintClock)));
+                        children.Add(sub.SubdocumentIndex, new(child.Scope, reportName, From(sub.Report, child, uniqueParameterIds, fixedPrintClock, linkedParameterIds)));
                     var links = control == null ? null : NativeSubreportLink.Read(part, control, child, sub.Links, uniqueParameterIds, linkSources);
                     if (links != null)
                     {
@@ -478,7 +485,10 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             recordSelection = string.IsNullOrWhiteSpace(recordSelection) ? storedRecord : $"({recordSelection}) And ({storedRecord})";
         string? groupSelection = !string.IsNullOrWhiteSpace(report.GroupSelectionFormula) ? report.GroupSelectionFormula :
             scripts.FirstOrDefault(s => s.Kind == "Group selection" && !string.IsNullOrWhiteSpace(s.Text))?.Text;
+        var parameterAuthoring = ParameterAuthoring(part, linkedParameterIds);
         return new(page.WidthTwips - page.LeftMarginTwips - page.RightMarginTwips, bands) { Subreports = children.Values.ToArray(),
+            ParameterDefinitions = parameterAuthoring.Definitions, CanCreateParameter = parameterAuthoring.Reason == null,
+            ParameterReadOnlyReason = parameterAuthoring.Reason,
             Pictures = part.Pictures.ToDictionary(p => p.Key.ToString(System.Globalization.CultureInfo.InvariantCulture), p => p.Value),
             BasicConditions = nativeFormulas.GroupBy(f => f.Formula.Text).Where(g => g.All(f => f.Formula.Basic))
                 .Select(g => g.Key).ToHashSet(StringComparer.Ordinal),
@@ -518,6 +528,20 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
     // A print formats the machine's formats as English (United States), the language the
     // converted report prints in.
     private static readonly string MachineCurrency = System.Globalization.CultureInfo.GetCultureInfo("en-US").NumberFormat.CurrencySymbol;
+
+    private static (IReadOnlyList<LayoutParameterDefinition> Definitions, string? Reason) ParameterAuthoring(ReportDefinitionPart part, HashSet<int> linked)
+    {
+        try
+        {
+            var authoring = NativeParameterAuthoring.Read(part, linked, part.Scope.Length > 0);
+            return (authoring.Parameters.Select(authoring.Show).ToArray(), authoring.Problem);
+        }
+        catch (Exception e) when (e is InvalidDataException or ArgumentException or IndexOutOfRangeException or InvalidOperationException)
+        {
+            // Reading parameters for authoring never blocks opening the report.
+            return ([], "RptStudio cannot read the parameter fields of this report.");
+        }
+    }
 
     private static string SectionName(Section section) => section.Type switch
         {
