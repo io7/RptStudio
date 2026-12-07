@@ -7,13 +7,13 @@ internal static class SectionFormatting
 {
     private static readonly PropertySpec[] Specs = [
         new("SectionSuppress", "Common", "Suppress (No Drill-Down)", 255, 3, 0, "Section_Visibility", "inverse", Result: "Boolean"),
-        new("KeepSectionTogether", "Common", "Keep Together", 255, 7, Input: "boolean"),
-        new("SuppressBlankSection", "Common", "Suppress Blank Section", 255, 8, Input: "boolean"),
-        new("PrintAtBottom", "Common", "Print at Bottom of Page", 255, 10, Input: "boolean"),
-        new("Underlay", "Common", "Underlay Following Sections", 255, 11, Input: "boolean"),
+        new("KeepSectionTogether", "Common", "Keep Together", 255, 7, 4, "Keep_Area_Or_Section_Together", "boolean", Result: "Boolean"),
+        new("SuppressBlankSection", "Common", "Suppress Blank Section", 255, 8, 5, "Suppress_Blank_Section", "boolean", Result: "Boolean"),
+        new("PrintAtBottom", "Common", "Print at Bottom of Page", 255, 10, 7, "Print_At_Bottom_Of_Page", "boolean", Result: "Boolean"),
+        new("Underlay", "Common", "Underlay Following Sections", 255, 11, 8, "Underlay_Section", "boolean", Result: "Boolean"),
         new("NewPageBefore", "Paging", "New Page Before", 255, 5, 2, "New_Page_Before", "boolean", Result: "Boolean"),
         new("NewPageAfter", "Paging", "New Page After", 255, 6, 3, "New_Page_After", "boolean", Result: "Boolean"),
-        new("ResetPageNumberAfter", "Paging", "Reset Page Number After", 255, 9, Input: "boolean"),
+        new("ResetPageNumberAfter", "Paging", "Reset Page Number After", 255, 9, 6, "Reset_Page_N_After", "boolean", Result: "Boolean"),
         new("SectionBackColor", "Color", "Background Color", 255, 12, 9, "Section_Back_Color", "fill", Result: "Number")
     ];
 

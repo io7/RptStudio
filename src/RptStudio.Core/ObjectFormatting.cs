@@ -62,7 +62,7 @@ internal sealed class ObjectFormatting
                 spec.Tag == 239 && type != 8 || spec.Tag == 243 && type is not (9 or 15) ||
                 spec.Tag == 247 && type is not (10 or 15) || spec.Tag == 245 && type != 15 ||
                 spec.Key == "DisplayString" && control.Kind != "Field" ||
-                !text && spec.Key is ("Alignment" or "VerticalAlignment" or "Rotation" or "CanGrow")) continue;
+                !text && spec.Key is ("Alignment" or "VerticalAlignment" or "Rotation" or "CanGrow" or "TightHorizontal")) continue;
             string? fallback = spec.Tag == 257 && spec.Field < 0 && control.UniformFont is { } font ? FontValue(font, spec.Key) : null;
             if (Describe(part, spec, block, canCreate, spec.Tab == "Field" ? FieldTab(type) : spec.Tab, fallback) is not { } entry) continue;
             if (spec.Key == "HyperlinkType" && entry.Property.Choices is { } choices)

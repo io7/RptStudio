@@ -368,6 +368,11 @@ internal static class NativeConditions
                 if (entry == 0) rules.Add(new(sectionId + "#SectionSuppress", "SectionSuppress", "Section suppress", formula));
                 else if (entry == 2) rules.Add(new(sectionId + "#NewPageBefore", "NewPageBefore", "New page before", formula));
                 else if (entry == 3) rules.Add(new(sectionId + "#NewPageAfter", "NewPageAfter", "New page after", formula));
+                else if (entry == 4) rules.Add(new(sectionId + "#KeepSectionTogether", "KeepSectionTogether", "Keep together", formula));
+                else if (entry == 5) rules.Add(new(sectionId + "#SuppressBlankSection", "SuppressBlankSection", "Suppress blank section", formula));
+                else if (entry == 6) rules.Add(new(sectionId + "#ResetPageNumberAfter", "ResetPageNumberAfter", "Reset page number after", formula));
+                else if (entry == 7) rules.Add(new(sectionId + "#PrintAtBottom", "PrintAtBottom", "Print at bottom of page", formula));
+                else if (entry == 8) rules.Add(new(sectionId + "#Underlay", "Underlay", "Underlay following sections", formula));
                 else if (entry == 9) rules.Add(new(sectionId + "#SectionBackColor", "SectionBackColor", "Section background color", formula));
             }
             if (rules.Count > 0) result[sectionIndex] = rules;

@@ -213,6 +213,12 @@ internal static class FormulaEngine
             var sectionBack = section.StoredFormatRules?.FirstOrDefault(r => r.Property == "SectionBackColor");
             if (sectionBack != null) rules.Add(new($"sb{i}", sectionBack.Expression));
             else Condition($"sb{i}", section.BackColorFormula);
+            if (section.StoredFormatRules != null)
+            {
+                foreach (var secRule in section.StoredFormatRules.Where(r => r.Property is
+                    "KeepSectionTogether" or "SuppressBlankSection" or "ResetPageNumberAfter" or "PrintAtBottom" or "Underlay"))
+                    rules.Add(new($"sf{i}/{secRule.Property}", secRule.Expression));
+            }
             for (int j = 0; j < section.Objects.Count; j++)
             {
                 var obj = section.Objects[j];
@@ -278,7 +284,19 @@ internal static class FormulaEngine
             diagnostics.Add(label + ": " + error);
             return null;
         }
-        var sections = layout.Sections.Select((s, i) => new PreviewSection(Hidden($"s{i}", s.Name, s.Suppressed),
+        var sections = layout.Sections.Select((s, i) =>
+        {
+            if (s.StoredFormatRules != null)
+            {
+                foreach (var secRule in s.StoredFormatRules.Where(r => r.Property is
+                    "KeepSectionTogether" or "SuppressBlankSection" or "ResetPageNumberAfter" or "PrintAtBottom" or "Underlay"))
+                {
+                    if (!results.TryGetValue($"sf{i}/{secRule.Property}", out var secAns)) continue;
+                    try { _ = FormatResult.Value(secRule.Property, secAns); }
+                    catch (ArgumentException ex) { diagnostics.Add(s.Name + " " + secRule.Label + ": " + ex.Message); }
+                }
+            }
+            return new PreviewSection(Hidden($"s{i}", s.Name, s.Suppressed),
             s.Objects.Select((o, j) =>
             {
                 string? text = null;
@@ -438,7 +456,8 @@ internal static class FormulaEngine
                     fieldAnswer != null && TemporalDisplay.TryExtract(fieldAnswer, out var dt))
                     temporalText = td.Format(dt, temporalOverrides, o.NumberLanguage);
                 return new PreviewObject(Hidden($"h{i}/{j}", o.Name, o.Suppressed), displayString ?? numberText ?? booleanText ?? temporalText ?? text, color, bg, bold, italic, styles.Count > 0 ? styles : null);
-            }).ToArray(), ColorOf($"sb{i}", s.Name + " background color"))).ToArray();
+            }).ToArray(), ColorOf($"sb{i}", s.Name + " background color"));
+        }).ToArray();
         return new(sections, diagnostics.Distinct().ToArray());
     }
 }
