@@ -92,7 +92,7 @@ internal static class FormatProperties
         "Zero" or "Negative" or "Thousands" or "LeadingZero" or
         "DecimalPlaces" or "Rounding" or
         "CurrencySymbolType" or "CurrencyPosition" or "CurrencySymbol" or
-        "ThousandsSymbol" or "DecimalSymbol";
+        "ThousandsSymbol" or "DecimalSymbol" or "DisplayReverseSign";
 
     private const string Lines = "None|Single|Double|Dashed|Dotted";
     private const string Horizontal = "Default|Left|Center|Right|Justified";
@@ -140,7 +140,9 @@ internal static class FormatProperties
         new("CurrencySymbolType", "Number", "Currency symbol type", 249, 6, 6, "Currency_Symbol_Type", Options:"0=No currency symbol|1=Fixed currency symbol|2=Floating currency symbol", Result:"Number"),
         new("CurrencyPosition", "Number", "Currency symbol position", 249, 8, 8, "Currency_Position_Type", Options:"0=$-123 / $(123)|1=-$123 / ($123)|2=-123$ / (123)$|3=-123$ / (123$)", Result:"Number"),
         new("CurrencySymbol", "Number", "Currency symbol", 249, 11, 11, "Currency_Symbol", Input:"text", Result:"String"),
-        new("BooleanOutput", "Boolean", "Display", 239, 0, Options:"True / False|T / F|Yes / No|Y / N|1 / 0"),
+        new("DisplayReverseSign", "Number", "Reverse sign for display", 249, 14, 13, "Use_Reverse_Sign_For_Display", "boolean", Result:"Boolean"),
+        new("ZeroValueString", "Number", "Show zero values as", 249, 15, Input:"text"),
+        new("BooleanOutput", "Boolean", "Display", 239, 0, 0, "Boolean_Output_Type", Options:"True / False|T / F|Yes / No|Y / N|1 / 0", Result:"Number"),
         new("DateOrder", "Date", "Date order", 243, 0, Options:"Year, month, day|Day, month, year|Month, day, year"),
         new("Year", "Date", "Year", 243, 1, Options:"Two digits|Four digits|None"),
         new("Month", "Date", "Month", 243, 2, Options:"Numeric|Leading zero|Short name|Full name|None"),
@@ -168,7 +170,7 @@ internal static class FormatProperties
         257 => "c",
         192 => "iiiewweie",
         241 => "ww",
-        249 => "wewwweewesss",
+        249 => "wewwweewessswwws",
         239 => "e",
         251 => "eiiiweeiie",
         243 => "eeeeeeeesssssee",

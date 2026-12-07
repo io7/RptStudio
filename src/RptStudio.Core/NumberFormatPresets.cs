@@ -50,13 +50,15 @@ public static class NumberFormatPresets
         var system = Find("SystemDefaults");
         if (system is { Mixed: true }) return "";
         if (system?.Value == "true") return SystemId;
-        if (numberProps.Any(p => p.Mixed && p.Key is "Zero" or "Negative" or "Thousands" or "LeadingZero" or "DecimalPlaces" or "Rounding" or "ThousandsSymbol" or "DecimalSymbol"))
+        if (numberProps.Any(p => p.Mixed && p.Key is "Zero" or "Negative" or "Thousands" or "LeadingZero" or "DecimalPlaces" or "Rounding" or "ThousandsSymbol" or "DecimalSymbol" or "DisplayReverseSign" or "ZeroValueString"))
             return "";
         string? Value(string key) => Find(key)?.Value;
         if (Value("Zero") is not (null or "false") ||
             Value("LeadingZero") is not (null or "true") ||
             Value("ThousandsSymbol") is not (null or ",") ||
-            Value("DecimalSymbol") is not (null or "."))
+            Value("DecimalSymbol") is not (null or ".") ||
+            Value("DisplayReverseSign") is not (null or "false") ||
+            Value("ZeroValueString") is not (null or "<Default Format>"))
             return CustomId;
         string? negative = Value("Negative");
         string? thousands = Value("Thousands");

@@ -14,15 +14,34 @@ public sealed record NumericFormatTemplate(
     string Thousands,
     string DecimalSep,
     string Currency,
-    string? ZeroText);
+    string? ZeroText,
+    bool ReverseSign = false);
 
 public sealed partial class RptParser
 {
     public static NumericFormatTemplate? ExtractNumericTemplate(TslvRecord numericFormat) =>
         ExtractNumericFormat(numericFormat) is { } nf
             ? new(nf.Decimals, nf.Negative, nf.Grouping, nf.LeadingZero, nf.SuppressZero,
-                  nf.Symbol, nf.SymbolPosition, nf.Thousands, nf.DecimalSep, nf.Currency, nf.ZeroText)
+                  nf.Symbol, nf.SymbolPosition, nf.Thousands, nf.DecimalSep, nf.Currency, nf.ZeroText,
+                  ExtractReverseSign(numericFormat))
             : null;
+
+    private static bool ExtractReverseSign(TslvRecord numericFormat)
+    {
+        var ch = numericFormat.ParseChildren()
+            .FirstOrDefault(c => c.Tag == TagNumericFormatInner && c.Data.Length >= 20);
+        if (ch is null) return false;
+        var d = ch.Data;
+        int pos = 14;
+        for (int i = 0; i < 3; i++)
+        {
+            if (pos + 4 > d.Length) return false;
+            int len = (d[pos] << 24) | (d[pos + 1] << 16) | (d[pos + 2] << 8) | d[pos + 3];
+            if (len < 0 || pos + 4 + len > d.Length) return false;
+            pos += 4 + len;
+        }
+        return pos + 6 <= d.Length && (d[pos + 4] != 0 || d[pos + 5] != 0);
+    }
 
     // Build a single numeric format string for any runtime combination of tag-249 overrides,
     // reusing the parser's own format builder.
@@ -50,6 +69,13 @@ public sealed partial class RptParser
         bool effectiveSuppressZero = suppressZero ?? (!machineFormats || hasSuppressZeroFormula ? template.SuppressZero : false);
         int effectiveSymbol = symbolType ?? template.Symbol;
         string effectiveCurrency = currencySymbol ?? template.Currency;
+        bool showSymbol = effectiveSymbol != 0 && effectiveCurrency.Length > 0;
+        bool leadingSymbol = effectivePosition is 0 or 1;
+        string? effectiveZeroText = effectiveSuppressZero || machineFormats || template.ZeroText is null
+            ? null
+            : showSymbol
+                ? (leadingSymbol ? effectiveCurrency + template.ZeroText : template.ZeroText + effectiveCurrency)
+                : template.ZeroText;
         // Pass "," when grouping is active so BuildNumericFormat emits "#,##0" / "#,###";
         // NumberFormatInfo.NumberGroupSeparator supplies the actual separator text at Format time.
         var record = new NumericFormatRecord(
@@ -63,7 +89,7 @@ public sealed partial class RptParser
             Thousands: effectiveGrouping ? "," : "",
             DecimalSep: ".",
             Currency: effectiveCurrency,
-            ZeroText: effectiveSuppressZero ? null : template.ZeroText);
+            ZeroText: effectiveZeroText);
         return BuildNumericFormat(record, machineFormats: false, reserveRoom: reserveRoom);
     }
 
@@ -86,7 +112,13 @@ public sealed partial class RptParser
             formats[type] = new string[4];
             for (int pos = 0; pos < 4; pos++)
             {
-                string? built = BuildNumericFormat(positionedRecord with { Symbol = type, SymbolPosition = pos }, effectiveMachine, reserveRoom);
+                bool showSym = type != 0 && symbolRecord.Currency.Length > 0;
+                string? zeroText = machineFormats || positionedRecord.SuppressZero || positionedRecord.ZeroText is null
+                    ? null
+                    : showSym
+                        ? (pos is 0 or 1 ? symbolRecord.Currency + positionedRecord.ZeroText : positionedRecord.ZeroText + symbolRecord.Currency)
+                        : positionedRecord.ZeroText;
+                string? built = BuildNumericFormat(positionedRecord with { Symbol = type, SymbolPosition = pos, ZeroText = zeroText }, effectiveMachine, reserveRoom);
                 if (built is null) return null;
                 formats[type][pos] = built;
             }

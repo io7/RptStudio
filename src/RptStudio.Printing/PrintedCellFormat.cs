@@ -25,9 +25,11 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
     }
     private Dictionary<PrintTextElements.ElementStyle, ElementChange>? elementStyles;
     internal string? Text { get; set; }
-    private string? numberText, displayString;
-    private LayoutObject? numberField;
+    private string? numberText, booleanText, displayString;
+    private LayoutObject? numberField, booleanField;
     private decimal? numberAmount;
+    private bool? booleanValue;
+    private int? booleanOutputOverride;
     private readonly NumberFormatOverrides numberOverrides = new();
     private bool hasDynamicNumberRule;
 
@@ -116,18 +118,44 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
                     throw new InvalidOperationException($"{field.Name}: the Currency symbol position formula must return 0, 1, 2, or 3 (Currency_Position_Type).");
                 numberOverrides.CurrencyPosition = pos;
                 return;
+            case "DisplayReverseSign":
+                hasDynamicNumberRule = true;
+                if (isDefault || value.ValueKind == JsonValueKind.Null) { numberOverrides.ReverseSign = null; return; }
+                if (value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                    throw new InvalidOperationException($"{field.Name}: the Reverse sign for display formula must return True or False (Use_Reverse_Sign_For_Display).");
+                numberOverrides.ReverseSign = value.GetBoolean();
+                return;
             default:
                 throw new ArgumentException($"Unsupported numeric formatting property {property}.");
         }
     }
 
+    internal void SetBooleanFormat(LayoutObject field, JsonElement value, bool? rawValue)
+    {
+        booleanField = field;
+        booleanValue = rawValue;
+        if (FormatResult.IsDefault(value) || value.ValueKind == JsonValueKind.Null)
+        {
+            booleanOutputOverride = null;
+            return;
+        }
+        // SAP SP40 PDF export rejects values outside 0..4 (including fractions and -1/5) with RDFDBadEnumFormulaResult.
+        if (FormatResult.BooleanOutput(value) is not { } mode)
+            throw new InvalidOperationException($"{field.Name}: the Display formula must return 0, 1, 2, 3, or 4 (Boolean_Output_Type).");
+        booleanOutputOverride = mode;
+    }
+
     internal void FinishNumber()
     {
-        if (numberField == null || numberAmount is not decimal number) return;
-        var display = numberField.NumberDisplay!;
-        if (!numberOverrides.HasAnyValue && !hasDynamicNumberRule &&
-            display.DefaultRoundPlaces >= display.DefaultDecimals) return;
-        numberText = display.Format(number, numberOverrides, numberField.NumberPattern, numberField.NumberLanguage);
+        if (numberField != null && numberAmount is decimal number)
+        {
+            var display = numberField.NumberDisplay!;
+            if (numberOverrides.HasAnyValue || hasDynamicNumberRule || display.NeedsStaticOverride ||
+                display.DefaultRoundPlaces < display.DefaultDecimals)
+                numberText = display.Format(number, numberOverrides, numberField.NumberPattern, numberField.NumberLanguage);
+        }
+        if (booleanField?.BooleanDisplay is { } boolDisplay && booleanValue is bool flag)
+            booleanText = boolDisplay.Format(flag, booleanOutputOverride);
     }
 
     internal void SetElement(PrintTextElements.ElementStyle element, string? property, JsonElement value)
@@ -197,7 +225,7 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
             flow.CheckVisibility(cell, suppress);
             if (suppress) { RemoveObject(cell.Page, cell); return; }
         }
-        var text = displayString ?? numberText ?? Text;
+        var text = displayString ?? numberText ?? booleanText ?? Text;
         if (cell is PageText field && text != null) field.Text = text;
         if (cell is PageTextHtml html && elementStyles != null)
         {

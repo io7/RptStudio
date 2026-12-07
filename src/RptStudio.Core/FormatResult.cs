@@ -18,7 +18,7 @@ internal static class FormatResult
         }
         if (key is "Underline" or "Strikeout" or "Suppress" or "SuppressDuplicate" or "CanGrow" or "KeepTogether")
             return v.ValueKind is JsonValueKind.True or JsonValueKind.False ? (v.GetBoolean() ? "true" : "false") : throw new ArgumentException("Expected True or False.");
-        if (key is "Zero" or "Thousands" or "LeadingZero")
+        if (key is "Zero" or "Thousands" or "LeadingZero" or "DisplayReverseSign")
             return v.ValueKind == JsonValueKind.Null ? null
                 : v.ValueKind is JsonValueKind.True or JsonValueKind.False ? (v.GetBoolean() ? "true" : "false")
                 : throw new ArgumentException("Expected True or False.");
@@ -41,6 +41,9 @@ internal static class FormatResult
         if (key == "CurrencyPosition")
             return v.ValueKind == JsonValueKind.Null ? null
                 : CurrencyPosition(v)?.ToString(CultureInfo.InvariantCulture) ?? throw new ArgumentException("Expected 0 ($-123), 1 (-$123), 2 (-123$ / (123)$), or 3 (-123$ / (123$)).");
+        if (key == "BooleanOutput")
+            return v.ValueKind == JsonValueKind.Null ? null
+                : BooleanOutput(v)?.ToString(CultureInfo.InvariantCulture) ?? throw new ArgumentException("Expected 0 (True / False), 1 (T / F), 2 (Yes / No), 3 (Y / N), or 4 (1 / 0).");
         if (!v.TryGetDoubleSafe(out double n)) throw new ArgumentException("Expected a number.");
         if (key == "FontSize" && n is >= 1 and <= 255) return n.ToString("0.##", CultureInfo.InvariantCulture);
         int index = (int)n;
@@ -75,6 +78,10 @@ internal static class FormatResult
     internal static int? NegativeFormat(JsonElement value) =>
         value.ValueKind == JsonValueKind.Number && value.TryGetDecimal(out decimal n) &&
         n is >= 0 and <= 3 && decimal.Truncate(n) == n ? (int)n : null;
+
+    internal static int? BooleanOutput(JsonElement value) =>
+        value.ValueKind == JsonValueKind.Number && value.TryGetDecimal(out decimal n) &&
+        n is >= 0 and <= 4 && decimal.Truncate(n) == n ? (int)n : null;
 
     internal static bool? BooleanOrNull(JsonElement value, string propertyLabel) =>
         IsDefault(value) || value.ValueKind == JsonValueKind.Null ? null :
