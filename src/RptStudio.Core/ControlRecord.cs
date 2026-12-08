@@ -52,6 +52,12 @@ internal sealed class ControlRecord
     private Location? gridStyle, totalStyle;
     internal bool? GridLines { get; private set; }
     public bool HasWritableGeometry => Kind is not ("Line" or "Box") || Shape != null;
+    // Set by the layout once the drawing is matched to its section: true when it ends in its own
+    // section, false when it ends in a later one, null when that is unknown.
+    internal bool? EndsInOwnSection { get; set; }
+    // The bounds the layout shows and edits: a drawing that ends in its own section is read from its tail.
+    internal ObjectBounds LayoutBounds =>
+        EndsInOwnSection == true && Shape?.OwnSectionBounds(Bounds.Left, Bounds.Top, Kind == "Box") is { } own ? own : Bounds;
     public bool Rising => (signedWidth < 0) != (signedHeight < 0);
     public ShapeEndpoint? Endpoint => Shape is { } shape ? new(shape.Right, shape.Bottom, signedWidth < 0, signedHeight < 0) : null;
     public bool SupportsGridOptions => gridStyle.HasValue && totalStyle.HasValue;
@@ -221,7 +227,7 @@ internal sealed class ControlRecord
                 record.Shape = NativeShapeGeometry.Read(wrapper);
                 int border = chunks.FindIndex(i + 2, end - i - 2, r => r.Tag == 237);
                 if (border >= 0 && chunks.FindIndex(border + 1, end - border - 1, r => r.Tag == 237) < 0)
-                    record.Drawing = NativeDrawingStyle.Read(bytes, chunks[border], kind == "Box");
+                    record.Drawing = NativeDrawingStyle.Read(bytes, chunks[border], kind == "Box", kind == "Line" && width == 0);
             }
             if (kind == "Cross-tab" && inner.Data.Length >= afterHeader + 16 &&
                 wrapper.Data.Length >= 8 + inner.Data.Length + 4)
@@ -298,13 +304,37 @@ internal sealed class ControlRecord
             throw new ArgumentException("Give the drawing a nonzero width or height.");
         int dx = signedWidth < 0 ? -value.Width : value.Width;
         int dy = signedHeight < 0 ? -value.Height : value.Height;
+        long right = 0, bottom = 0;
+        if (Shape is { } shape)
+        {
+            right = (long)shape.Right + value.Left - Bounds.Left + dx - signedWidth;
+            bottom = (long)shape.Bottom + value.Top - Bounds.Top + dy - signedHeight;
+            // Store a drawing that ends in its own section as SP40 saves it: positive sizes from the new
+            // placement to the new right and bottom. One that ends in a later section keeps its stored
+            // height; SP40 reads that drawing from its end section and bottom, not from the height.
+            if (EndsInOwnSection == true && shape.OwnSectionBounds(Bounds.Left, Bounds.Top, Kind == "Box") != null)
+            {
+                (dx, dy) = (value.Width, value.Height);
+                right = (long)value.Left + value.Width;
+                bottom = (long)value.Top + value.Height;
+            }
+            MarkDrawing(payload, wrapper, value.Width, EndsInOwnSection == false);
+        }
         Span<byte> sizes = stackalloc byte[8];
         BinaryPrimitives.WriteInt32BigEndian(sizes, dx);
         BinaryPrimitives.WriteInt32BigEndian(sizes[4..], dy);
         header.Set(payload, 0, sizes);
         PutPair(payload, placement, value.Left, value.Top);
-        return Shape?.Move(payload, wrapper, (long)Shape.Right + value.Left - Bounds.Left + dx - signedWidth,
-            (long)Shape.Bottom + value.Top - Bounds.Top + dy - signedHeight);
+        return Shape?.Move(payload, wrapper, right, bottom);
+    }
+
+    // SP40 writes a vertical line with its orientation word 0 and its pattern in the left border
+    // edge, a horizontal line with word 1 and the top edge, and a box with word FFFF. A line that
+    // ends in another section takes word 0 as well. Each geometry edit stores that form again.
+    private void MarkDrawing(byte[] payload, TslvRecord wrapper, int width, bool spanning)
+    {
+        Shape!.WriteKind(payload, wrapper, Kind == "Box", width == 0 || spanning);
+        if (Kind == "Line") Drawing?.MoveLineEdge(payload, width == 0);
     }
 
     internal byte[] SetDestination(ReportDefinitionPart part, int ownSection, DrawingDestination end)
@@ -312,13 +342,15 @@ internal sealed class ControlRecord
         var shape = Shape!;
         var wrapper = part.Records[Start];
         byte[] payload = (byte[])part.Payload.Clone();
-        if (end.Section == ownSection)
-        {
-            int height = end.BottomTwips - Bounds.Top;
-            if ((uint)height > ushort.MaxValue || (height == 0 && Bounds.Width == 0))
-                throw new ArgumentException("Choose an endpoint below the top of the drawing, with a height of up to 65,535 twips. A horizontal line must have a width.");
-            header.Set(payload, 4, NativeControlWriter.Int32(height));
-        }
+        bool own = end.Section == ownSection;
+        int height = end.BottomTwips - Bounds.Top;
+        if (own && ((uint)height > ushort.MaxValue || (height == 0 && Bounds.Width == 0)))
+            throw new ArgumentException("Choose an endpoint below the top of the drawing, with a height of up to 65,535 twips. A horizontal line must have a width.");
+        // SP40 stores the distance from the top to the end bottom as the height, also when the end lies
+        // in a later section, where it may lie higher than the top. It reads such a drawing from its end
+        // section and bottom, and it writes that distance as a positive number when it saves a report.
+        header.Set(payload, 4, NativeControlWriter.Int32(Math.Abs(height)));
+        MarkDrawing(payload, wrapper, Bounds.Width, !own);
         if (shape.Move(payload, wrapper, shape.Right, end.BottomTwips, end.Section) is { } frame)
         {
             int next = wrapper.StreamOffset + 8 + wrapper.Data.Length;

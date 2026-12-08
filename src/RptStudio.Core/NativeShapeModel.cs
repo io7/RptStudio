@@ -18,9 +18,9 @@ internal static class NativeShapeModel
 
     // The parser adds each drawing to its physical section in wrapper order. Coincident
     // drawings can share kind and bounds, so verify that whole sequence before using the index.
-    internal static Dictionary<ShapeObject, (int Record, bool CanMove)> Apply(ReportDefinition report, Section[] display, List<TslvRecord> records)
+    internal static Dictionary<ShapeObject, (int Record, bool CanMove, bool Own)> Apply(ReportDefinition report, Section[] display, List<TslvRecord> records)
     {
-        var result = new Dictionary<ShapeObject, (int, bool)>();
+        var result = new Dictionary<ShapeObject, (int, bool, bool)>();
         if (!report.Sections.Any(s => s.Objects.Any(o => o is ShapeObject))) return result;
         var ordinals = display.Select((section, i) => (section, i)).ToDictionary(p => p.section, p => p.i);
         foreach (var group in ReadPlacements(records).GroupBy(p => p.Section))
@@ -61,7 +61,9 @@ internal static class NativeShapeModel
             int target = geometry.Section;
             shape.EndSection = target > own && target < display.Length ? display[target] : null;
             shape.EndBottomTwips = shape.EndSection != null ? geometry.Bottom : 0;
-            result.Add(shape, (placement.Record, target >= own && target < display.Length));
+            if (target == own && geometry.OwnSectionBounds(placement.Bounds!.Left, placement.Bounds.Top, placement.Box) is { } read)
+                shape.Bounds = read;
+            result.Add(shape, (placement.Record, target >= own && target < display.Length, target == own));
         }
     }
 

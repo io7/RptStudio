@@ -204,16 +204,22 @@ internal static class NativeControlWriter
         else
         {
             int tag = control.Kind == "Box" ? 172 : 170;
+            bool vertical = tag == 170 && b.Width == 0;
             var drawing = Frame(169, [..common, ..UInt16(control.Section), ..NativeShapeGeometry.Coordinate(b.Left + b.Width), ..NativeShapeGeometry.Coordinate(b.Top + b.Height), 0, 0]);
-            result.Write(Frame(tag, [..drawing, 0, 1]));
+            // The word after the drawing is its kind, as SP40 writes it: 0 for a vertical line,
+            // 1 for a horizontal line, FFFF for a box. SP40 reads a line marked 1 as horizontal.
+            result.Write(Frame(tag, [..drawing, ..UInt16(NativeShapeGeometry.Kind(tag == 172, vertical))]));
             result.Write(placement);
             result.Write(Frame(253, Blank.Single(r => r.Tag == 253).Data));
             var border = Blank.Single(r => r.Tag == 237);
             var edges = border.ParseChildren()[0];
-            edges.Data[2] = 1;
+            // A line keeps its pattern in the left edge when vertical and in the top edge otherwise.
+            edges.Data[vertical ? 0 : 2] = 1;
             // The native border also identifies the drawing. A box wrapper alone prints as a line in some readers.
             edges.Data[25] = (byte)(tag == 172 ? 1 : 2);
-            if (tag == 172) edges.Data[0] = edges.Data[1] = edges.Data[3] = 1;
+            // The text template sets byte 24; SP40 writes 0 for lines and boxes.
+            edges.Data[24] = 0;
+            if (tag == 172) edges.Data[0] = edges.Data[1] = edges.Data[2] = edges.Data[3] = 1;
             result.Write(Frame(237, [..Frame(236, edges.Data), ..border.Data.AsSpan(8 + edges.Data.Length)]));
             result.Write(Frame(tag + 1, []));
         }

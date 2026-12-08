@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Parser.Chunks;
 
 namespace RptStudio.Core;
@@ -26,6 +27,34 @@ internal sealed record NativeShapeGeometry(int Section, int Right, int Bottom, i
         if (w == int.MinValue || h == int.MinValue) return null;
         // Offset from the start of the outer record's full 8-byte frame, for writes only.
         return new(section, right, bottom, w, h, 16 + start, split - start - 2, pos - split, drawing.Length);
+    }
+
+    // SP40 reads a box or a straight line that ends in its own section from its placement to the
+    // stored right and bottom, whatever the stored width and height, and swaps the ends when the
+    // bottom lies above the top or the right lies left of the left; it stores that reading again
+    // when it saves. SP40 draws no diagonal line, so a stored diagonal keeps its stored reading.
+    internal ObjectBounds? OwnSectionBounds(int left, int top, bool box)
+    {
+        if (!box && SignedWidth != 0 && SignedHeight != 0) return null;
+        return new(Math.Min(left, Right), Math.Min(top, Bottom), Math.Abs(Right - left), Math.Abs(Bottom - top));
+    }
+
+    // After the nested drawing record the wrapper holds one word: 0 for a vertical line and for a
+    // line that ends in another section, 1 for a horizontal line, FFFF for a box. SP40 reads a line
+    // stored with 1 as horizontal and ends it in its own section at its top, whatever its tail says.
+    internal void WriteKind(byte[] payload, TslvRecord wrapper, bool box, bool vertical)
+    {
+        if (wrapper.Data.Length != 8 + DrawingLength + 2) return;
+        int word = Kind(box, vertical);
+        int at = wrapper.StreamOffset + 16 + DrawingLength;
+        payload[at] = (byte)((word >> 8) ^ wrapper.Tag);
+        payload[at + 1] = (byte)(word ^ wrapper.Tag);
+    }
+
+    internal static int Kind(bool box, bool vertical)
+    {
+        if (box) return 0xffff;
+        return vertical ? 0 : 1;
     }
 
     internal static bool TryCoordinate(byte[] data, ref int pos, out int value)
