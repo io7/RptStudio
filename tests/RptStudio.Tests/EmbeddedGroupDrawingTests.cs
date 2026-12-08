@@ -228,18 +228,20 @@ public sealed class EmbeddedGroupDrawingTests
         AssertIdenticalGlyphs(expected, actual);
 
         // Rows 1-2 fit on page 1: each of the 8 guides ends at its own group footer. Row 3's
-        // Left placement prints on pages 2-4 and its Right placement on pages 4-7. As SAP SP40
-        // prints it, a group continued over a page break draws to the bottom of the placement's
-        // piece on that page and starts at the top of the next piece.
+        // Left placement prints on pages 2-4 and its Right placement on pages 4-7. A group
+        // continued over a page break draws to the bottom of the placement's piece on that page
+        // and starts below the child's repeated page header on the next. The rule is SAP's,
+        // measured on SAP case Subreport page 1; SAP never printed this report, so these
+        // positions are RptStudio's own layout.
         string[] pieces =
         [
             "72:84.1-118.1 72:126.1-172.1 72:227.1-261.1 72:269.1-315.1 342:84.1-118.1 342:126.1-172.1 342:227.1-261.1 342:269.1-315.1",
             "72:84.1-706.1 72:714.1-799.1",
-            "72:35.1-796.1",
-            "72:35.1-445.1 342:500.1-801.1",
-            "342:35.1-373.1 342:381.1-802.1",
-            "342:35.1-796.1",
-            "342:35.1-109.1",
+            "72:52.1-796.1",
+            "72:52.1-445.1 342:500.1-801.1",
+            "342:52.1-373.1 342:381.1-802.1",
+            "342:52.1-796.1",
+            "342:52.1-109.1",
         ];
         foreach (var page in actual.GetPages())
         {
@@ -433,6 +435,48 @@ public sealed class EmbeddedGroupDrawingTests
         Assert.Equal(6, childGuides.Length);
         Assert.Equal(3, childGuides.Count(g => Near(g.Height, 34)));
         Assert.Equal(3, childGuides.Count(g => Near(g.Height, 46)));
+    }
+
+    [Fact]
+    public async Task AChildWithTwoGroupLevelsContinuesBothLevelsInItsPlacement()
+    {
+        // GroupDrawingsNested.rpt as the subreport of one parent row: Key's inner groups of 50,
+        // 50 and 30 rows and Strategic's one of 3 run over the placement's pages. The pieces
+        // follow the rule SAP case Nested shows for a main report; SAP never printed this
+        // report, so the positions are RptStudio's own layout.
+        var child = ReadModel(Fixture("GroupDrawingsNested.rpt"));
+        var parent = ReadModel(Fixture("BasicSyntax.rpt"));
+        parent.Sections.Clear();
+        var band = new Section { Type = SectionType.Details, HeightTwips = 1200 };
+        band.Objects.Add(new SubreportObject { Name = "Nested", SubreportName = "Nested", Report = child, Bounds = new(0, 0, 10400, 1200) });
+        parent.Sections.Add(band);
+        var rows = JsonSerializer.SerializeToElement(Enumerable.Range(0, 133).Select(i => new Dictionary<string, object>
+        {
+            ["customer.name"] = i < 130 ? $"K{i + 1:000}" : $"S{i - 129:000}",
+            ["customer.account_code"] = i < 50 ? "K1" : i < 100 ? "K2" : i < 130 ? "K3" : "K1",
+            ["customer.tier"] = i < 130 ? "Key" : "Strategic",
+            ["customer.credit_limit"] = 10 + i,
+        }));
+        var table = PrintData.Read(rows, child).Data!;
+        var one = table.Clone();
+        one.ImportRow(table.Rows[0]);
+        var overrides = new RuntimeOverrides { Data = one };
+        overrides.SubreportData["Nested"] = table;
+
+        using var pdf = PdfDocument.Open((await ModelPrinter.RenderAsync(parent, overrides, new HashSet<string>())).Pdf);
+        AssertNoAnnotations(pdf);
+        string Pieces(Page page, int rgb) => string.Join(" ", VerticalPaths(page, rgb)
+            .Select(g => (g.Left, Top: page.Height - g.Top, Bottom: page.Height - g.Bottom))
+            .OrderBy(g => g.Left).ThenBy(g => g.Top)
+            .Select(g => FormattableString.Invariant($"{g.Left:0.#}:{g.Top:0.0}-{g.Bottom:0.0}")));
+        // Outer guide | inner guide | outer frame | inner frame. Each page continues below the
+        // child's header rows (35.1 + 17pt); the inner groups end and start on their own.
+        Assert.Equal(new[]
+        {
+            "72:84.1-794.6 | 288:99.1-718.6 288:724.1-794.6 | 90:84.1-794.6 114:84.1-794.6 | 306:99.1-718.6 306:724.1-794.6 330:99.1-718.6 330:724.1-794.6",
+            "72:52.1-797.1 | 288:52.1-601.1 288:606.6-797.1 | 90:52.1-797.1 114:52.1-797.1 | 306:52.1-601.1 306:606.6-797.1 330:52.1-601.1 330:606.6-797.1",
+            "72:52.1-253.6 72:261.6-344.6 | 288:52.1-241.1 288:276.6-332.1 | 90:52.1-253.6 90:261.6-344.6 114:52.1-253.6 114:261.6-344.6 | 306:52.1-241.1 306:276.6-332.1 330:52.1-241.1 330:276.6-332.1",
+        }, pdf.GetPages().Select(p => string.Join(" | ", new[] { Guide, 0xE00000, FrameColor, 0x606060 }.Select(rgb => Pieces(p, rgb)))).ToArray());
     }
 
     [Fact]
