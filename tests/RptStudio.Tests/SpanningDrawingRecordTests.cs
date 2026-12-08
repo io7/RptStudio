@@ -92,31 +92,127 @@ public sealed class SpanningDrawingRecordTests
         Assert.Equal(140, Drawing(reopened.SetDrawingDestination(new(line.Id, 4, 180)), "GroupGuide").Height);
     }
 
+    private const string OwnSectionRefusal = "Only vertical or horizontal lines are supported. Give the line a width of 0 or a height of 0.";
+    private const string SpanningRefusal = "Only vertical or horizontal lines are supported. A line that ends in another section must have a width of 0.";
+
     [Fact]
-    public void AHorizontalLineThatEndsInALaterSectionKeepsItsEndAtItsLeft()
+    public void InsertingALineWithBothAWidthAndAHeightIsRefused()
     {
-        // SP40 stores such a line with the right of its end at its left and draws it across its stored
-        // width to the end bottom. Bringing the end back to the group header restores the right.
+        // RAS refuses such a line: "The line object's coordinates are not valid. Only vertical or
+        // horizontal lines are supported." A box takes both.
         var doc = ReportDocument.Open(Fixture("GroupDrawings.rpt"));
-        doc = ReportDocument.Open(doc.InsertControl(new("", 2, "Line", "HSpan", new(4900, 100, 1000, 0))));
-        var bytes = doc.SetDrawingDestination(new(Named(doc, "HSpan").Id, 4, 100));
-        var stored = Drawing(bytes, "HSpan");
-        Assert.Equal((0x0000, "00000100", 1000, 0, 4, 4900, 100),
-            (stored.Word, stored.Edges, stored.Width, stored.Height, stored.Section, stored.Right, stored.Bottom));
+        Assert.Equal(OwnSectionRefusal,
+            Assert.Throws<ArgumentException>(() => doc.InsertControl(new("", 2, "Line", "Diagonal", new(4900, 40, 1000, 160)))).Message);
+        Assert.Equal(new ObjectBounds(4900, 40, 1000, 160),
+            Named(ReportDocument.Open(doc.InsertControl(new("", 2, "Box", "Frame", new(4900, 40, 1000, 160)))), "Frame").Bounds);
+    }
 
-        doc = ReportDocument.Open(bytes);
+    [Theory]
+    [InlineData(1000, 0, 1000, 160)]
+    [InlineData(0, 160, 200, 160)]
+    [InlineData(1000, 0, 0, 160)]
+    [InlineData(0, 160, 1000, 0)]
+    public void ABoundsEditCannotGiveALineBothAWidthAndAHeight(int width, int height, int newWidth, int newHeight)
+    {
+        // RAS refuses a horizontal line given a height and a vertical line given a width. Turning one
+        // into the other stays possible.
+        var doc = ReportDocument.Open(ReportDocument.Open(Fixture("GroupDrawings.rpt"))
+            .InsertControl(new("", 2, "Line", "Drawing", new(4900, 40, width, height))));
+        var line = Named(doc, "Drawing");
+        var resized = line.Bounds with { Width = newWidth, Height = newHeight };
+        if (newWidth != 0 && newHeight != 0)
+        {
+            Assert.Equal(OwnSectionRefusal, Assert.Throws<ArgumentException>(() => doc.SaveDesign(new() { Bounds = { [line.Id] = resized } })).Message);
+            // The format editor's size fields take the same path.
+            var target = new FormatTarget("", line.FormatIndex!.Value) { FormatDialog = true };
+            var key = width == 0 ? "Width" : "Height";
+            Assert.Equal(OwnSectionRefusal, Assert.Throws<ArgumentException>(() =>
+                doc.SetObjectFormat(new(target, [new(key, (width == 0 ? newWidth : newHeight).ToString())]))).Message);
+        }
+        else Assert.Equal(resized, Named(ReportDocument.Open(doc.SaveDesign(new() { Bounds = { [line.Id] = resized } })), "Drawing").Bounds);
+    }
+
+    [Fact]
+    public void ALineThatEndsInAnotherSectionCannotGetAWidth()
+    {
+        // GroupGuide is a vertical line from the group header to the group footer. RAS refuses to give
+        // such a line a width; SP40 would print it as a diagonal.
+        var doc = ReportDocument.Open(Fixture("GroupDrawings.rpt"));
+        var guide = Named(doc, "GroupGuide");
+        Assert.True(guide.VerticalBoundsReadOnly);
+        Assert.Equal(SpanningRefusal, Assert.Throws<ArgumentException>(() =>
+            doc.SaveDesign(new() { Bounds = { [guide.Id] = guide.Bounds with { Width = 300 } } })).Message);
+        var moved = doc.SaveDesign(new() { Bounds = { [guide.Id] = guide.Bounds with { Left = 900 } } });
+        Assert.Equal(guide.Bounds with { Left = 900 }, Named(ReportDocument.Open(moved), "GroupGuide").Bounds);
+    }
+
+    [Fact]
+    public void AHorizontalLineCannotEndBelowItsStartOrInAnotherSection()
+    {
+        // SP40 prints a horizontal line whose end lies in another section as a diagonal, and RAS keeps
+        // the end of a horizontal line in its own section when asked to move it. Vertical lines and
+        // boxes can still end in another section.
+        var doc = ReportDocument.Open(ReportDocument.Open(Fixture("GroupDrawings.rpt"))
+            .InsertControl(new("", 2, "Line", "HSpan", new(4900, 100, 1000, 0))));
         var line = Named(doc, "HSpan");
-        bytes = doc.SaveDesign(new() { Bounds = { [line.Id] = line.Bounds with { Left = 5000, Width = 800 } } });
-        stored = Drawing(bytes, "HSpan");
-        Assert.Equal((0x0000, "00000100", 800, 4, 5000, 100),
-            (stored.Word, stored.Edges, stored.Width, stored.Section, stored.Right, stored.Bottom));
+        Assert.False(line.CanSetDestination);
+        foreach (var (section, bottom) in new[] { (4, 100), (3, 60), (2, 160) })
+            Assert.Equal("Only vertical or horizontal lines are supported. A horizontal line ends in its own section, level with its start.",
+                Assert.Throws<ArgumentException>(() => doc.SetDrawingDestination(new(line.Id, section, bottom))).Message);
+        Assert.True(Named(doc, "GroupGuide").CanSetDestination && Named(doc, "GroupFrame").CanSetDestination);
+    }
 
-        doc = ReportDocument.Open(bytes);
-        bytes = doc.SetDrawingDestination(new(Named(doc, "HSpan").Id, 2, 100));
-        stored = Drawing(bytes, "HSpan");
-        Assert.Equal((0x0001, "00000100", 800, 0, 2, 5800, 100),
-            (stored.Word, stored.Edges, stored.Width, stored.Height, stored.Section, stored.Right, stored.Bottom));
-        Assert.Equal(new ObjectBounds(5000, 100, 800, 0), Named(ReportDocument.Open(bytes), "HSpan").Bounds);
+    [Theory]
+    [InlineData(0, 160, 0x0000, "01000000")]
+    [InlineData(1000, 0, 0x0001, "00000100")]
+    public void ALineStoredWithBothAWidthAndAHeightKeepsItsRecordAndCanMove(int width, int height, int word, string edges)
+    {
+        // An earlier RptStudio wrote such lines. Opening, saving without edits and restyling leave the
+        // drawing record alone; a move shifts its end with it and keeps the kind word and border edges
+        // that decide how SP40 reads and prints it. Any new size must make the line straight.
+        var inserted = ReportDocument.Open(Fixture("GroupDrawings.rpt")).InsertControl(new("", 2, "Line", "Diagonal", new(1500, 40, width, height)));
+        var bytes = SetTail(inserted, "Diagonal", 2, 2300, 240, 200, 800);
+        Assert.Equal((word, edges, 800, 200, 2300, 240), Saved(bytes, "Diagonal"));
+        var doc = ReportDocument.Open(bytes);
+        var line = Named(doc, "Diagonal");
+        Assert.Equal((new ObjectBounds(1500, 40, 800, 200), false), (line.Bounds, line.CanSetDestination));
+        Assert.Equal(bytes, doc.SaveDesign(new()));
+
+        var restyled = doc.SaveDesign(new() { DrawingStyles = { [line.Id] = line.DrawingStyle! with { Color = "#102030" } } });
+        Assert.Equal((word, edges, 800, 200, 2300, 240), Saved(restyled, "Diagonal"));
+        Assert.Equal("#102030", Named(ReportDocument.Open(restyled), "Diagonal").DrawingStyle!.Color);
+
+        var moved = doc.SaveDesign(new() { Bounds = { [line.Id] = line.Bounds with { Left = 1700, Top = 60 } } });
+        Assert.Equal((word, edges, 800, 200, 2500, 260), Saved(moved, "Diagonal"));
+        Assert.Equal(new ObjectBounds(1700, 60, 800, 200), Named(ReportDocument.Open(moved), "Diagonal").Bounds);
+
+        Assert.Equal(OwnSectionRefusal, Assert.Throws<ArgumentException>(() =>
+            doc.SaveDesign(new() { Bounds = { [line.Id] = line.Bounds with { Width = 600 } } })).Message);
+        var straight = doc.SaveDesign(new() { Bounds = { [line.Id] = line.Bounds with { Height = 0 } } });
+        Assert.Equal((0x0001, "00000100", 800, 0, 2300, 40), Saved(straight, "Diagonal"));
+    }
+
+    [Fact]
+    public void AStoredHorizontalLineThatEndsInALaterSectionCanMoveSideways()
+    {
+        // RAS adds such a line and SP40 stores it with word 0, its pattern in the top edge and the right
+        // of its end at its left. A sideways move keeps that form. Its width and its end cannot change.
+        var inserted = ReportDocument.Open(Fixture("GroupDrawings.rpt")).InsertControl(new("", 2, "Line", "HSpan", new(4900, 100, 1000, 0)));
+        var bytes = SetTail(inserted, "HSpan", 4, 4900, 100, 0, word: 0);
+        Assert.Equal((0x0000, "00000100", 1000, 0, 4900, 100), Saved(bytes, "HSpan"));
+        var doc = ReportDocument.Open(bytes);
+        var line = Named(doc, "HSpan");
+        Assert.Equal((4, true, false), (line.Stroke!.EndSection, line.VerticalBoundsReadOnly, line.CanSetDestination));
+        Assert.Equal(bytes, doc.SaveDesign(new()));
+
+        var moved = doc.SaveDesign(new() { Bounds = { [line.Id] = line.Bounds with { Left = 5000 } } });
+        Assert.Equal((0x0000, "00000100", 1000, 0, 5000, 100), Saved(moved, "HSpan"));
+        Assert.Equal(4, Drawing(moved, "HSpan").Section);
+
+        Assert.Equal(SpanningRefusal, Assert.Throws<ArgumentException>(() =>
+            doc.SaveDesign(new() { Bounds = { [line.Id] = line.Bounds with { Width = 800 } } })).Message);
+        Assert.StartsWith("Only vertical or horizontal lines are supported.",
+            Assert.Throws<ArgumentException>(() => doc.SetDrawingDestination(new(line.Id, 2, 100))).Message);
     }
 
     [Fact]
@@ -220,8 +316,16 @@ public sealed class SpanningDrawingRecordTests
         throw new InvalidOperationException("No drawing " + name);
     }
 
-    // Rewrite a drawing's end section, right and bottom, and its stored height, keeping its stored width.
-    private static byte[] SetTail(byte[] source, string name, int section, int right, int bottom, int height = 60) =>
+    private static (int Word, string Edges, int Width, int Height, int Right, int Bottom) Saved(byte[] file, string name)
+    {
+        var stored = Drawing(file, name);
+        return (stored.Word, stored.Edges, stored.Width, stored.Height, stored.Right, stored.Bottom);
+    }
+
+    // Rewrite a drawing's end section, right and bottom, and its stored height; the stored width and
+    // the kind word stay unless given.
+    private static byte[] SetTail(byte[] source, string name, int section, int right, int bottom, int height = 60,
+        int? width = null, int? word = null) =>
         ReplaceContents(source, "", contents =>
         {
             var payload = ContentsCodec.Decode(contents);
@@ -230,10 +334,11 @@ public sealed class SpanningDrawingRecordTests
             var drawing = wrapper.ParseChildren()[0];
             byte[] header = drawing.ParseChildren()[0].Data.ToArray();
             BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(4), height);
-            int at = 8 + header.Length;
+            if (width is int w) BinaryPrimitives.WriteInt32BigEndian(header, w);
             var body = NativeControlWriter.Frame(169, [..NativeControlWriter.Frame(158, header), ..NativeControlWriter.UInt16(section),
                 ..NativeShapeGeometry.Coordinate(right), ..NativeShapeGeometry.Coordinate(bottom), ..drawing.Data[^2..]]);
-            var frame = NativeControlWriter.Frame(wrapper.Tag, [..body, ..wrapper.Data[(8 + drawing.Data.Length)..]]);
+            byte[] kind = word is int k ? NativeControlWriter.UInt16(k) : wrapper.Data[(8 + drawing.Data.Length)..];
+            var frame = NativeControlWriter.Frame(wrapper.Tag, [..body, ..kind]);
             return ContentsCodec.Encode([..payload[..wrapper.StreamOffset], ..frame, ..payload[(wrapper.StreamOffset + 8 + wrapper.Data.Length)..]], contents);
         });
 

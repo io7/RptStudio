@@ -180,6 +180,8 @@ internal static class NativeControlWriter
         if (control.Kind == "Field" ? field == null : control.Binding != null)
             throw new ArgumentException("Only a database field takes a field source.");
         if (control.Text != null && !text) throw new ArgumentException("Only a text control accepts a caption.");
+        if (control.Kind == "Line" && NativeShapeGeometry.Diagonal(b.Width, b.Height, false))
+            throw new ArgumentException(NativeShapeGeometry.StraightLinesOnly + " Give the line a width of 0 or a height of 0.");
         using var result = new MemoryStream();
         if (text)
         {

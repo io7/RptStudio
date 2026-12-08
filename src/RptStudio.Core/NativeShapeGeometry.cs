@@ -32,7 +32,8 @@ internal sealed record NativeShapeGeometry(int Section, int Right, int Bottom, i
     // SP40 reads a box or a straight line that ends in its own section from its placement to the
     // stored right and bottom, whatever the stored width and height, and swaps the ends when the
     // bottom lies above the top or the right lies left of the left; it stores that reading again
-    // when it saves. SP40 does not create diagonal lines, so a stored diagonal keeps its stored reading.
+    // when it saves. SP40 creates no diagonal lines; a line stored with both a width and a height keeps
+    // its stored reading here.
     internal ObjectBounds? OwnSectionBounds(int left, int top, bool box)
     {
         if (!box && SignedWidth != 0 && SignedHeight != 0) return null;
@@ -56,6 +57,14 @@ internal sealed record NativeShapeGeometry(int Section, int Right, int Bottom, i
         if (box) return 0xffff;
         return vertical ? 0 : 1;
     }
+
+    // SP40's designer draws only vertical and horizontal lines, and RAS refuses a line with both a width
+    // and a height: "The line object's coordinates are not valid. Only vertical or horizontal lines are
+    // supported." SP40 prints a horizontal line whose end lies in another section as a diagonal.
+    internal const string StraightLinesOnly = "Only vertical or horizontal lines are supported.";
+
+    internal static bool Diagonal(int width, int height, bool endsInAnotherSection) =>
+        width != 0 && (height != 0 || endsInAnotherSection);
 
     internal static bool TryCoordinate(byte[] data, ref int pos, out int value)
     {

@@ -20,7 +20,7 @@ public sealed class NativeShapeEndpointTests
     public void BoundsEditsKeepDrawingsVisibleAfterReopening(string kind, int width, int height)
     {
         var source = ReportDocument.Open(Sample("BasicSyntax.rpt"));
-        var original = source.InsertControl(new("", 0, kind, "Drawing", new(30, 30, 100, 100)));
+        var original = source.InsertControl(new("", 0, kind, "Drawing", new(30, 30, 100, kind == "Line" ? 0 : 100)));
         var doc = ReportDocument.Open(original);
         var drawing = doc.Layout.Sections[0].Objects.Single(o => o.Name == "Drawing");
         var point = drawing.Bounds with { Width = 0, Height = 0 };

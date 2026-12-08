@@ -347,7 +347,11 @@ public sealed partial class ReportDocument
     public byte[] SetDrawingDestination(DrawingDestination destination)
     {
         ArgumentNullException.ThrowIfNull(destination);
-        if (string.IsNullOrEmpty(destination.Id) || !controls.TryGetValue(destination.Id, out var obj) || !obj.CanSetDestination)
+        var obj = string.IsNullOrEmpty(destination.Id) ? null : controls.GetValueOrDefault(destination.Id);
+        // Any other end would make a line with a width diagonal.
+        if (obj is { Kind: "Line", Bounds.Width: not 0 })
+            throw new ArgumentException(NativeShapeGeometry.StraightLinesOnly + " A horizontal line ends in its own section, level with its start.");
+        if (obj is not { CanSetDestination: true })
             throw new ArgumentException("Choose a drawing with an editable section endpoint.");
         var (part, layout) = WritableScope(destination.Id[..destination.Id.LastIndexOf(':')]);
         var control = part.Controls.Single(c => c.Id == destination.Id);
@@ -437,6 +441,12 @@ public sealed partial class ReportDocument
             if (bounds is null || !controls.TryGetValue(id, out var obj) || !obj.CanSetBounds) throw new ArgumentException("This control manages its own layout.");
             if (obj.VerticalBoundsReadOnly && (bounds.Top != obj.Bounds.Top || bounds.Height != obj.Bounds.Height))
                 throw new ArgumentException("A shape spanning sections has a separate endpoint. Only its horizontal bounds can be changed.");
+            // A line that a file already stores with both a width and a height can still move.
+            if (obj.Kind == "Line" && NativeShapeGeometry.Diagonal(bounds.Width, bounds.Height, obj.VerticalBoundsReadOnly) &&
+                (bounds.Width != obj.Bounds.Width || bounds.Height != obj.Bounds.Height))
+                throw new ArgumentException(NativeShapeGeometry.StraightLinesOnly + (obj.VerticalBoundsReadOnly
+                    ? " A line that ends in another section must have a width of 0."
+                    : " Give the line a width of 0 or a height of 0."));
             if (bounds != obj.Bounds) edits.Bounds.Add(id, bounds);
         }
         foreach (var (id, grid) in changes.Grids)

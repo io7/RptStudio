@@ -320,7 +320,10 @@ internal sealed class ControlRecord
             }
             // SP40 stores a line that ends in a later section with the right of its end at its left.
             else if (EndsInOwnSection == false && Kind == "Line") right = value.Left;
-            MarkDrawing(payload, wrapper, value.Width, EndsInOwnSection == false);
+            // A line stored with both a width and a height can only move. It keeps its kind word and
+            // border edges, which decide how SP40 reads and prints it.
+            if (Kind != "Line" || EndsInOwnSection == false || value.Width == 0 || value.Height == 0)
+                MarkDrawing(payload, wrapper, value.Width, EndsInOwnSection == false);
         }
         Span<byte> sizes = stackalloc byte[8];
         BinaryPrimitives.WriteInt32BigEndian(sizes, dx);
@@ -347,18 +350,15 @@ internal sealed class ControlRecord
         bool own = end.Section == ownSection;
         int height = end.BottomTwips - Bounds.Top;
         if (own && ((uint)height > ushort.MaxValue || (height == 0 && Bounds.Width == 0)))
-            throw new ArgumentException("Choose an endpoint below the top of the drawing, with a height of up to 65,535 twips. A horizontal line must have a width.");
+            throw new ArgumentException("Choose an endpoint below the top of the drawing, with a height of up to 65,535 twips.");
         // SP40 stores the distance from the top to the end bottom as the height, also when the end lies
         // in a later section, where it may lie higher than the top. It reads such a drawing from its end
         // section and bottom, and it writes that distance as a positive number when it saves a report.
         header.Set(payload, 4, NativeControlWriter.Int32(Math.Abs(height)));
         MarkDrawing(payload, wrapper, Bounds.Width, !own);
-        // SP40 stores a line that ends in a later section with the right of its end at its left, and
-        // draws it across its stored width to the end bottom. A line whose end comes back to its own
-        // section takes its right from that width again.
-        long right = shape.Right;
-        if (Kind == "Line" && !own) right = Bounds.Left;
-        else if (Kind == "Line" && shape.Section != ownSection) right = (long)Bounds.Left + Bounds.Width;
+        // Only a vertical line gets here (ReportDocument refuses the others). SP40 stores its end with
+        // the right at its left, also when the end lies in a later section.
+        long right = Kind == "Line" ? Bounds.Left : shape.Right;
         if (shape.Move(payload, wrapper, right, end.BottomTwips, end.Section) is { } frame)
         {
             int next = wrapper.StreamOffset + 8 + wrapper.Data.Length;

@@ -114,7 +114,7 @@ public sealed class CanvasAuthoringTests
         var document = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "ProductCatalog.rpt")));
         int index = document.Layout.Sections.ToList().FindIndex(s => s.Name == bandName);
         Assert.NotEqual(index, document.Layout.Sections[index].FileIndex);
-        var revised = ReportDocument.Open(document.InsertControl(new("", index, kind, "FooterDrawing", new(100, 50, 600, 180))));
+        var revised = ReportDocument.Open(document.InsertControl(new("", index, kind, "FooterDrawing", new(100, 50, 600, kind == "Line" ? 0 : 180))));
         var drawing = Assert.Single(revised.Layout.Sections[index].Objects, o => o.Name == "FooterDrawing");
         Assert.Null(drawing.Stroke!.EndSection);
         Assert.False(drawing.VerticalBoundsReadOnly);
@@ -128,7 +128,7 @@ public sealed class CanvasAuthoringTests
     {
         foreach (string kind in new[] { "Line", "Box" })
         {
-            var records = TslvReader.ReadAll(NativeControlWriter.Write(new("", 0, kind, kind + "1", new(30, 60, 360, 180))));
+            var records = TslvReader.ReadAll(NativeControlWriter.Write(new("", 0, kind, kind + "1", new(30, 60, 360, kind == "Line" ? 0 : 180))));
             var format = records.Single(r => r.Tag == 237).ParseChildren().Single(r => r.Tag == 236).Data;
             Assert.Equal(kind == "Box" ? 1 : 2, format[25]);
             Assert.Equal(kind == "Box" ? new byte[] { 1, 1, 1, 1 } : new byte[] { 0, 0, 1, 0 }, format[..4]);
