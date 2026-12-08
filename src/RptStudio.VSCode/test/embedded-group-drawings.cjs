@@ -133,7 +133,9 @@ async function testEmbeddedGroupDrawings({page, openFile, saveFile, closeFile}, 
   assert.ok(visibleImage === 'data:image/png;base64,' + printed.image, 'The saved page differs from the visible preview');
 
   const runs = await view.evaluate(embeddedInkRuns, {encoded: printed.image, childShift, narrowShift});
-  const expected = [[146.1, 180.1], [188.1, 234.1], [304.1, 338.1], [346.1, 392.1], [462.1, 465.1]];
+  // Each placement ends below its child's blank 30 pt report footer, as Crystal prints it (SAP case
+  // ChildReportFooter), so the second and third parent rows start 30 pt and 60 pt lower.
+  const expected = [[146.1, 180.1], [188.1, 234.1], [334.1, 368.1], [376.1, 422.1], [522.1, 525.1]];
   function near(value, target, label) {
     assert.ok(Math.abs(value - target) < 1.5, label + ' measured ' + value.toFixed(2) + ' pt, expected ' + target.toFixed(2) + ' pt');
   }
