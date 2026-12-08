@@ -217,6 +217,20 @@ public sealed class SubreportImportTests
     }
 
     [Fact]
+    public void InsertsAPlacementThatCanGrowAsCrystalDoes()
+    {
+        var inserted = ReportDocument.Open(ReportDocument.CreateBlank()).InsertControl(Placement(Customers));
+        var records = TslvReader.ReadAll(NativeReportFixture.Payload(inserted));
+        var format = records.SkipWhile(r => r.Tag != 163).TakeWhile(r => r.Tag != 164).Single(r => r.Tag == 253);
+        // The common format block of a subreport that Crystal inserts. Bytes 8..9 hold Can Grow, on.
+        byte[] crystal = [0, 1, 1, 6, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0,
+            0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0, 0, 0];
+        Assert.Equal(crystal, format.ParseChildren().Single(r => r.Tag == 252).Data);
+        var placement = Assert.Single(ReportDocument.Open(inserted).Layout.Sections[0].Objects);
+        Assert.True(placement.SubreportFormat!.CanGrow);
+    }
+
+    [Fact]
     public void LeavesUnresolvedReferencesAndUnknownSiblingStorageAlone()
     {
         var parent = ReportDocument.Open(ReportDocument.CreateBlank()).InsertControl(Placement(Customers));
