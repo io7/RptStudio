@@ -1,7 +1,9 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Objects;
 using Majorsilence.Crystal.Parser;
+using RptStudio.Core;
 using RptStudio.Printing;
 using SkiaSharp;
 using UglyToad.PdfPig;
@@ -252,6 +254,125 @@ public sealed class GroupDrawingPageBreakTests
     }
 
     [Fact]
+    public async Task AnInnerGroupStartsBelowARepeatedOuterHeaderPrintedAsARowOfCells()
+    {
+        // SAP probe OuterGridRepeat (review 136 at 2a92ebf, range-diff-correctness/sap-probes):
+        // GroupDrawingsNestedRepeatOuter.rpt without the six shapes of its outer header. That
+        // header prints its group name as a row of cells, which SAP repeats above the inner
+        // pieces on pages 2 and 3, as in NestedRepeatOuter. The outer group draws nothing.
+        var report = ReadModel("GroupDrawingsNestedRepeatOuter.rpt");
+        OuterHeader(report).Objects.RemoveAll(o => o is ShapeObject);
+        using var pdf = await Render(report, NestedRows());
+        Assert.Equal(3, pdf.NumberOfPages);
+        (double, double)[][] inner =
+            [[(99.1, 718.6), (724.1, 775)], [(67.1, 640.1), (645.6, 775)], [(67.1, 328.1), (363.6, 419.1)]];
+        foreach (var page in pdf.GetPages())
+        {
+            Assert.Empty(Sides(page, Guide));
+            AssertLine(page, InnerGuide, 288, inner[page.Number - 1]);
+            AssertBox(page, InnerFrame, 306, inner[page.Number - 1]);
+        }
+    }
+
+    [Fact]
+    public async Task AnInnerGroupStartsBelowEverySectionOfARepeatedOuterHeader()
+    {
+        // SAP probe OuterTwoSectionRepeat (review 136 at 2a92ebf, range-diff-correctness/sap-probes):
+        // GroupDrawingsNestedRepeatOuter.rpt with an empty second section of 200 twips in its
+        // repeated outer header. The inner pieces start below both sections, as SAP draws them.
+        // Not SAP's output for the outer group: SAP draws its guide at 84.1-775, 54.1-775, and
+        // 54.1-362.6 and 370.6-463.6. RptStudio keeps the drawings of a header of two sections
+        // at their local size, a 7pt guide where each copy of the header prints.
+        var report = ReadModel("GroupDrawingsNestedRepeatOuter.rpt");
+        int header = report.Sections.IndexOf(OuterHeader(report));
+        report.Sections.Insert(header + 1, new Section
+        {
+            Type = SectionType.GroupHeader, GroupLevel = 0, HeightTwips = 200,
+            RepeatGroupHeader = report.Sections[header].RepeatGroupHeader
+        });
+        using var pdf = await Render(report, NestedRows());
+        Assert.Equal(3, pdf.NumberOfPages);
+        (double, double)[][] inner =
+            [[(109.1, 728.6), (734.1, 775)], [(77.1, 662.1), (667.6, 775)], [(77.1, 350.1), (395.6, 451.1)]];
+        (double, double)[][] outerStubs = [[(84.1, 91.1)], [(54.1, 61.1)], [(54.1, 61.1), (370.6, 377.6)]];
+        foreach (var page in pdf.GetPages())
+        {
+            AssertLine(page, Guide, 72, outerStubs[page.Number - 1]);
+            AssertLine(page, InnerGuide, 288, inner[page.Number - 1]);
+            AssertBox(page, InnerFrame, 306, inner[page.Number - 1]);
+        }
+    }
+
+    [Fact]
+    public async Task WhereARepeatedOuterHeaderRowCanGrowOnlyAnInnerGroupOnOnePageExtends()
+    {
+        // SAP probe OuterGridRepeatCanGrow (R-006 round 3, evidence/R-006/round3/sap): OuterGridRepeat
+        // with Can Grow on the outer group name. SAP prints it as OuterGridRepeat. A row that can
+        // grow has no height RptStudio can rely on, so it does not know where a continued inner
+        // piece starts. K1 (page 1) and S1 (page 3) start and end on one page and extend as SAP
+        // draws them. Not SAP's output for K2 and K3, which cross a page break: they keep their
+        // local size, where SAP draws 724.1-775 and 67.1-640.1, and 645.6-775 and 67.1-328.1.
+        var report = ReadModel("GroupDrawingsNestedRepeatOuter.rpt");
+        var outer = OuterHeader(report);
+        outer.Objects.RemoveAll(o => o is ShapeObject);
+        var name = outer.Objects.Single(o => o.Name == "GroupName1");
+        name.Format = name.Format with { CanGrow = true };
+        using var pdf = await Render(report, NestedRows());
+        Assert.Equal(3, pdf.NumberOfPages);
+        (double, double)[][] inner = [[(99.1, 718.6), (724.1, 731.1)], [(645.6, 652.6)], [(363.6, 419.1)]];
+        foreach (var page in pdf.GetPages())
+        {
+            Assert.Empty(Sides(page, Guide));
+            AssertLine(page, InnerGuide, 288, inner[page.Number - 1]);
+            AssertBox(page, InnerFrame, 306, inner[page.Number - 1]);
+        }
+    }
+
+    [Theory]
+    // SP40 probes PVCount and PVCountTotal (review 136 at 2a92ebf, print-regression/pvprobe):
+    // GroupDrawingsSpan.rpt with GroupSum1 replaced by a print-time counter and, in
+    // PVCountTotal, the counter times 100 in the report footer. SAP prints 1.00 and 2.00 in
+    // the group footers, 200.00 in the report footer, and draws both groups to their footers.
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task APrintTimeFormulaInTheFooterThatEndsTheDrawingsPrintsItsValues(bool total)
+    {
+        var doc = ReportDocument.Open(Fixture("GroupDrawingsSpan.rpt"));
+        var sections = doc.Layout.Sections.ToList();
+        int footer = sections.FindIndex(s => s.Name == "Group footer 0");
+        byte[] bytes = doc.DeleteControl(sections[footer].Objects.Single(o => o.Name == "GroupSum1").Id);
+        bytes = ReportDocument.Open(bytes).SetScript(new("", "GroupCount", "Crystal", "Number",
+            "WhilePrintingRecords;\r\nNumberVar pvCounter;\r\npvCounter := pvCounter + 1;\r\npvCounter"));
+        bytes = ReportDocument.Open(bytes).InsertControl(new("", footer, "Field", "GroupCountField", new(0, 0, 1800, 240))
+            { BindingKind = "Formula", Binding = "@GroupCount" });
+        if (total)
+        {
+            bytes = ReportDocument.Open(bytes).SetScript(new("", "GroupTotal", "Crystal", "Number",
+                "WhilePrintingRecords;\r\nNumberVar pvCounter;\r\npvCounter * 100"));
+            bytes = ReportDocument.Open(bytes).InsertControl(new("", sections.FindIndex(s => s.Name == "Report footer"),
+                "Field", "GroupTotalField", new(0, 0, 1800, 240)) { BindingKind = "Formula", Binding = "@GroupTotal" });
+        }
+        // The probes' rows: Alpha (Strategic, 100), Birch (Key, 50) and Cedar (Strategic, -25) in turn.
+        var rows = JsonSerializer.SerializeToElement(Enumerable.Range(0, 20).Select(i => new Dictionary<string, object>
+        {
+            ["customer.name"] = new[] { "Alpha", "Birch", "Cedar" }[i % 3],
+            ["customer.account_code"] = new[] { "A01", "B02", "C03" }[i % 3],
+            ["customer.tier"] = new[] { "Strategic", "Key", "Strategic" }[i % 3],
+            ["customer.credit_limit"] = new[] { 100, 50, -25 }[i % 3],
+        }));
+
+        var printed = await PrintedReport.RenderAsync(bytes, rows);
+        Assert.DoesNotContain(printed.Warnings, w => w.StartsWith("Print variables", StringComparison.Ordinal));
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        var page = Assert.Single(pdf.GetPages());
+        // Only the counter and the total print a number in the left margin column.
+        var values = page.GetWords().Where(w => w.BoundingBox.Left < 100 && Regex.IsMatch(w.Text, @"^\d+\.\d\d$"))
+            .OrderByDescending(w => w.BoundingBox.Bottom).Select(w => w.Text);
+        Assert.Equal(total ? ["1.00", "2.00", "200.00"] : ["1.00", "2.00"], values);
+        AssertPieces(page, (84.1, 190.1), (198.1, 376.1));
+    }
+
+    [Fact]
     public async Task APageWithoutAFooterEndsThePiecesAtItsLastSection()
     {
         // SAP probe PageFooterSuppressed: GroupDrawingsSpan.rpt with its page footer suppressed.
@@ -277,6 +398,42 @@ public sealed class GroupDrawingPageBreakTests
         AssertPieces(pdf.GetPage(1), (start, 775));
         AssertPieces(pdf.GetPage(2), (bodyTop, 775));
         AssertPieces(pdf.GetPage(3), (bodyTop, groupEnd), (nextStart, nextEnd));
+    }
+
+    [Fact]
+    public async Task APageHeaderWithoutObjectsStillMovesThePiecesBelowIt()
+    {
+        // SAP probe PHEmpty (review 136 at 2a92ebf, fixes-vs-sap/sap): GroupDrawingsSpan.rpt with
+        // every object of its page header removed. The empty header keeps its 340 twips, so
+        // the pieces lie where they lie in Span3.
+        var report = ReadModel("GroupDrawingsSpan.rpt");
+        report.Sections.Single(s => s.Type == SectionType.PageHeader).Objects.Clear();
+        using var pdf = await Render(report, Rows(("Key", 130), ("Strategic", 3)));
+        Assert.Equal(3, pdf.NumberOfPages);
+        AssertPieces(pdf.GetPage(1), (84.1, 775));
+        AssertPieces(pdf.GetPage(2), (52.1, 775));
+        AssertPieces(pdf.GetPage(3), (52.1, 229.1), (237.1, 295.1));
+    }
+
+    [Fact]
+    public async Task ASecondPageHeaderSectionSuppressedOnEvenPagesMovesThePiecesOnOddPagesOnly()
+    {
+        // SAP probe PH2SuppEven (review 136 at 2a92ebf, fixes-vs-sap/sap): GroupDrawingsTwoPageHeaders.rpt
+        // with its empty second page header section suppressed by the formula
+        // PageNumber mod 2 = 0. Pages 1 and 3 print both sections, page 2 only the first.
+        var report = ReadModel("GroupDrawingsTwoPageHeaders.rpt");
+        int second = report.Sections.FindLastIndex(s => s.Type == SectionType.PageHeader);
+        var section = report.Sections[second];
+        report.Sections[second] = new Section
+        {
+            Type = section.Type, GroupLevel = section.GroupLevel, HeightTwips = section.HeightTwips,
+            Objects = section.Objects, SuppressFormula = "PageNumber mod 2 = 0"
+        };
+        using var pdf = await Render(report, Rows(("Key", 130), ("Strategic", 3)));
+        Assert.Equal(3, pdf.NumberOfPages);
+        AssertPieces(pdf.GetPage(1), (99.1, 775));
+        AssertPieces(pdf.GetPage(2), (52.1, 775));
+        AssertPieces(pdf.GetPage(3), (67.1, 256.1), (264.1, 322.1));
     }
 
     [Fact]
@@ -365,6 +522,14 @@ public sealed class GroupDrawingPageBreakTests
             ["customer.tier"] = g.Tier,
             ["customer.credit_limit"] = 10 + i,
         })));
+
+    // The invented rows of the nested SAP runs: Key's inner groups K1, K2 and K3 of 50, 50 and
+    // 30 rows, and Strategic's S1 of 3 rows.
+    private static JsonElement NestedRows() => Rows([("Key", 130), ("Strategic", 3)],
+        (tier, i) => tier == "Key" ? (i < 50 ? "K1" : i < 100 ? "K2" : "K3") : "S1");
+
+    private static Section OuterHeader(ReportDefinition report) =>
+        report.Sections.Single(s => s.Type == SectionType.GroupHeader && s.GroupLevel == 0);
 
     private static byte[] Fixture(string name) => File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, name));
 

@@ -175,6 +175,9 @@ public sealed class EmbeddedGroupDrawingTests
     {
         var parent = ReadModel(Fixture("BasicSyntax.rpt"));
         var child = MakeLinkedChild();
+        // Without its sum the group footer prints nothing; a narrow placement prints it as one
+        // empty cell, which marks where the footer prints.
+        child.Sections.Single(s => s.Type == SectionType.GroupFooter).Objects.Clear();
         parent.Sections.Clear();
         var band = new Section { Type = SectionType.Details, HeightTwips = 1200 };
         parent.Sections.Add(band);
@@ -216,6 +219,41 @@ public sealed class EmbeddedGroupDrawingTests
     }
 
     [Fact]
+    public async Task NarrowPlacementsWhoseOneCellFooterPrintsAValueKeepTheirDrawingsLocal()
+    {
+        // The child's group footer holds its sum. The wide placement prints the footer as a band
+        // of positioned objects, which marks where it prints. A narrow placement prints it as one
+        // cell that holds the sum: a mark there would collide with later passes, such as the one
+        // for print-time formulas, so its drawings keep their local size. Not SAP's output: SAP
+        // never printed this report, and it extends drawings in a subreport of any width.
+        var parent = ReadModel(Fixture("BasicSyntax.rpt"));
+        var child = MakeLinkedChild();
+        parent.Sections.Clear();
+        var band = new Section { Type = SectionType.Details, HeightTwips = 1200 };
+        parent.Sections.Add(band);
+        foreach (var (name, left, width) in new[] { ("Wide", 0, 5200), ("Narrow", 5400, 1400) })
+        {
+            var sub = new SubreportObject { Name = name, SubreportName = name, Report = child, Bounds = new(left, 0, width, 1200) };
+            sub.Links.Add(BatchParameter, "customer.account_code");
+            band.Objects.Add(sub);
+        }
+        var (parentData, childData) = BuildDatasets(child, parentCount: 2, repeatForB: 1);
+        var overrides = new RuntimeOverrides { Data = parentData };
+        foreach (var name in new[] { "Wide", "Narrow" }) overrides.SubreportData[name] = childData;
+
+        using var pdf = PdfDocument.Open((await ModelPrinter.RenderAsync(parent, overrides, new HashSet<string>())).Pdf);
+        var page = Assert.Single(pdf.GetPages());
+        var guides = VerticalPaths(page, Guide);
+        var wide = guides.Where(g => g.Left < 100).ToArray();
+        var narrow = guides.Where(g => g.Left > 200).ToArray();
+        Assert.Equal(4, wide.Length);
+        Assert.Equal(2, wide.Count(g => Near(g.Height, 34)));
+        Assert.Equal(2, wide.Count(g => Near(g.Height, 46)));
+        Assert.Equal(4, narrow.Length);
+        Assert.All(narrow, g => Assert.True(Near(g.Height, 3), $"Narrow guide {g.Height}pt instead of its local 3pt."));
+    }
+
+    [Fact]
     public async Task SplitPlacementDrawsAPieceOnEveryPageItsGroupsReach()
     {
         var (parent, overrides) = BuildSynthetic(parentCount: 3, repeatForB: 50, sharedName: false);
@@ -230,8 +268,9 @@ public sealed class EmbeddedGroupDrawingTests
         // Rows 1-2 fit on page 1: each of the 8 guides ends at its own group footer. Row 3's
         // Left placement prints on pages 2-4 and its Right placement on pages 4-7. A group
         // continued over a page break draws to the bottom of the placement's piece on that page
-        // and starts below the child's repeated page header on the next. The rule is SAP's,
-        // measured on SAP case Subreport page 1; SAP never printed this report, so these
+        // and starts below the child's repeated page header on the next. Page 1 of SAP case
+        // Subreport shows the first rule only. The continuation below the child's repeated
+        // header rows is RptStudio's own rule. SAP never printed this report, so these
         // positions are RptStudio's own layout.
         string[] pieces =
         [

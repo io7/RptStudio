@@ -10,18 +10,27 @@ namespace RptStudio.Printing;
 // The converter draws a cross-group shape at its local height. Once the table is paginated
 // its actual footer and source have absolute positions. Tag existing items only: adding a
 // box to the Crystal model can change a section's layout and whether a blank band prints.
+// A row is tagged on the band that holds its section's objects or on an empty cell, never
+// on a cell that prints something: later passes, such as the one for print-time formulas,
+// refuse a placement that carries a tag. A group whose footer has neither, such as the one
+// cell holding a value that a narrow subreport prints, keeps its drawings at their local size.
 //
 // A group that runs over a page break prints one piece of each drawing per page, as SAP
 // Crystal Reports SP40 does: from the shape to the bottom of the body on the page where the
 // group starts, over the whole body of every page between, and from the top of the body to
 // the footer offset on the page where the group ends. The body ends at the top of the page
-// footer or, where no page footer prints, at the bottom of the last section printed on the
-// page. It starts below the page header sections that print on the page, at the top margin
-// where none does. A piece of an inner group also starts below the headers its enclosing
-// groups repeat on the page, and a group header repeated on a page starts that page's piece
-// at the repeated shape. Inside an embedded subreport, the placement's extent on each page
-// takes the place of the body. Every piece of a box is closed, whatever its Close Border on
-// Page Break setting, and a box with a drop shadow casts it from every piece.
+// footer or, where the report prints no page footer, at the bottom of the last section
+// printed on the page. That is decided once for the report: a page footer that a formula
+// hides on some pages counts as printed on all of them, where SAP ends the pieces of those
+// pages at their last section. The body starts below the page header sections that print
+// on the page, at the top margin where none does. A piece of an inner group also starts
+// below the rows of the headers its enclosing groups repeat on the page, and a group header
+// repeated on a page starts that page's piece at the repeated shape. Where a repeated
+// enclosing header has a row with nothing to tag, the inner drawings extend only on a page
+// that holds their whole group. Inside an embedded subreport, the placement's extent on each
+// page takes the place of the body. Every piece of a box is closed, whatever its Close
+// Border on Page Break setting, and a box with a drop shadow casts it from every piece.
+// Drawings in a group header or footer of several sections keep their local size.
 internal sealed class GroupDrawingPrint
 {
     private readonly string prefix = Guid.NewGuid().ToString("N");
@@ -30,17 +39,21 @@ internal sealed class GroupDrawingPrint
     // and any page header outside the table. Null when the body top is not known, which
     // keeps a main report drawing on its own page.
     private float? fixedBodyTop;
-    // Whether the main report prints a page footer. Without one, the body of a page ends
-    // with the last section printed on it.
+    // Whether the main report prints a page footer, read once from the RDL. Without one, the
+    // body of a page ends with the last section printed on it.
     private bool pageFooterPrints = true;
 
-    private sealed class ScopePlan(int footerHeightTwips, bool embedded, int frame, int level)
+    private sealed class ScopePlan(int footerHeightTwips, bool embedded, int frame, int level, bool samePage)
     {
         internal int FooterHeightTwips { get; } = footerHeightTwips;
         internal bool Embedded { get; } = embedded;
         // The scope whose wrapper tag frames this scope: the first scope of the placement.
         internal int Frame { get; } = frame;
         internal int Level { get; } = level;
+        // An enclosing group repeats a header row with nothing to tag, so the top of a
+        // continued piece is not known: the drawings extend only where the whole group is on
+        // one page.
+        internal bool SamePage { get; } = samePage;
         internal List<int> FooterOffsets { get; } = [];
     }
 
@@ -179,21 +192,22 @@ internal sealed class GroupDrawingPrint
         }
 
         // A group header that repeats prints at the top of every page its group continues on,
-        // above the pieces of the groups inside it. One whose band is not known keeps the
-        // drawings of the inner groups on their own page.
-        var repeatBands = new XElement?[tableGroups.Count];
+        // above the pieces of the groups inside it. Each of its rows is tagged. Where a row has
+        // nothing to tag, the top of an inner group's continued piece is not known, so the
+        // drawings of the inner groups extend only on a page that holds their whole group.
+        var repeatBands = new List<XElement>?[tableGroups.Count];
         var unknownRepeat = new bool[tableGroups.Count];
         for (int g = 0; g < tableGroups.Count; g++)
         {
             var header = tableGroups[g].Element(ns + "Header");
             if (!Repeats(header, ns)) continue;
-            if (PositionedBand(header, ns) is { } band && band.Element(ns + "ToolTip") == null) repeatBands[g] = band;
+            if (RowMarks(header!, ns) is { } bands) repeatBands[g] = bands;
             else unknownRepeat[g] = true;
         }
 
         foreach (var level in levels)
         {
-            if (level.Index >= keys.Count || unknownRepeat.Take(level.Index).Any(u => u)) continue;
+            if (level.Index >= keys.Count) continue;
             string key = string.Join(" & \"|\" & ", keys.Take(level.Index + 1));
             var tableGroup = tableGroups[level.Index];
             var startBand = PositionedBand(tableGroup.Element(ns + "Header"), ns);
@@ -210,7 +224,8 @@ internal sealed class GroupDrawingPrint
                 .ToLookup(e => (e.Name.LocalName, Twips(e, "Left"), Twips(e, "Top"), Twips(e, "Width"), Twips(e, "Height")));
 
             int scopeId = scopes.Count;
-            var scope = new ScopePlan(level.Footer.HeightTwips, embedded, marked.Count > 0 ? marked[0] : scopeId, level.Index);
+            var scope = new ScopePlan(level.Footer.HeightTwips, embedded, marked.Count > 0 ? marked[0] : scopeId, level.Index,
+                samePage: unknownRepeat.Take(level.Index).Any(u => u));
             var matched = new List<(XElement Source, int Offset, XElement[] Shadow)>();
             foreach (var shape in level.Candidates)
             {
@@ -243,8 +258,8 @@ internal sealed class GroupDrawingPrint
             }
 
             Tag(endBand, "F", scopeId, rowParam, key);
-            // This styleless container paints nothing. Its temporary layer enables the page
-            // engine to reorder a successfully extended shape behind overlapping header text.
+            // A styleless band or an empty cell: it prints no value. Its temporary layer enables
+            // the page engine to reorder a successfully extended shape behind overlapping text.
             endBand.Add(new XElement(ns + "ZIndex", 1));
             scopes.Add(scope);
             marked.Add(scopeId);
@@ -254,7 +269,7 @@ internal sealed class GroupDrawingPrint
         {
             int innermost = marked.Max(id => scopes[id].Level);
             for (int g = 0; g < innermost && g < keys.Count; g++)
-                if (repeatBands[g] is { } band)
+                foreach (var band in repeatBands[g] ?? [])
                     Tag(band, "R" + g.ToString(CultureInfo.InvariantCulture), marked[0], rowParam, string.Join(" & \"|\" & ", keys.Take(g + 1)));
             // A subreport's table repeats its header rows at the top of each page its placement
             // continues on; the pieces start below them rather than across them.
@@ -347,22 +362,49 @@ internal sealed class GroupDrawingPrint
             (item.Element(ns + "Top") == null || Twips(item, "Top") == 0) ? item : null;
     }
 
-    // A narrow single-column subreport emits a one-cell group footer directly as a Textbox
-    // spanning the full TableRow height rather than wrapping it in a band Rectangle. A
-    // footer laid out as a grid, such as an empty one, puts a Textbox in every cell; the
-    // first of them spans the row as well.
+    // The item that marks a group footer of one row: its positioned band or an empty cell.
+    // The converter lays a footer out as cells when its objects fill grid columns or it has
+    // none, and a narrow single-column subreport prints a one-cell footer as a text box that
+    // spans the row; such a text box marks the footer only when it is empty.
     private static XElement? FooterBand(XElement? band, XNamespace ns, int footerHeightTwips)
     {
         if (PositionedBand(band, ns) is { } rectangle) return rectangle;
         var row = Only(band?.Element(ns + "TableRows")?.Elements(ns + "TableRow"));
-        if (row is null || Twips(row, "Height") != footerHeightTwips) return null;
+        return row is null || Twips(row, "Height") != footerHeightTwips ? null : RowMark(row, ns);
+    }
+
+    // The item to tag in each row of a table band. Null when a row has nothing to tag.
+    private static List<XElement>? RowMarks(XElement band, XNamespace ns)
+    {
+        var marks = new List<XElement>();
+        foreach (var row in band.Element(ns + "TableRows")?.Elements(ns + "TableRow") ?? [])
+        {
+            if (RowMark(row, ns) is not { } mark) return null;
+            marks.Add(mark);
+        }
+        return marks.Count > 0 ? marks : null;
+    }
+
+    // An item that spans a table row and prints nothing of its own: the rectangle that holds
+    // the objects of a section printed as one band or, in a row of cells, the first empty
+    // cell, a text box with no value, link, bookmark or tooltip. Every cell spans its row, so
+    // an empty one has the row's top and height while no cell of the row can grow. Null when
+    // the row has neither: a tag on a cell that prints something collides with later passes,
+    // such as the one for print-time formulas.
+    private static XElement? RowMark(XElement row, XNamespace ns)
+    {
         var items = row.Element(ns + "TableCells")?.Elements(ns + "TableCell")
-            .Select(cell => Only(cell.Element(ns + "ReportItems")?.Elements())).ToArray();
-        if (items is not [var item, ..] || items.Any(i => i?.Name != ns + "Textbox"
-                || i.Element(ns + "Top") != null || i.Element(ns + "Height") != null))
+            .Select(cell => Only(cell.Element(ns + "ReportItems")?.Elements())).ToArray() ?? [];
+        if (items is [{ } band] && band.Name == ns + "Rectangle" && band.Element(ns + "ReportItems") != null
+            && (band.Element(ns + "Top") == null || Twips(band, "Top") == 0))
+            return band.Element(ns + "ToolTip") == null ? band : null;
+        if (row.Descendants().Any(n => n.Name.LocalName is "Subreport" or "Table" or "List" or "Matrix"
+                || n.Name.LocalName == "CanGrow" && n.Value.Equals("true", StringComparison.OrdinalIgnoreCase)))
             return null;
-        return items.Length == 1 || row.Descendants(ns + "CanGrow")
-            .All(n => !n.Value.Equals("true", StringComparison.OrdinalIgnoreCase)) ? item : null;
+        return items.FirstOrDefault(item => item is not null && item.Name == ns + "Textbox"
+            && string.IsNullOrEmpty(item.Element(ns + "Value")?.Value)
+            && !item.Elements().Any(e => e.Name.LocalName is "Top" or "Height" or "ToolTip" or "Bookmark" or "Action"
+                or "Visibility" or "ZIndex"));
     }
 
     private static decimal? Twips(XElement item, string name)
@@ -547,8 +589,9 @@ internal sealed class GroupDrawingPrint
                 if (offset > footer.Item.H || !float.IsFinite(bottom)) continue;
 
                 // A drop shadow's strips printed on a page with the box, or copies of the
-                // first ones for a page that has none. They come before the box, so it paints
-                // over them.
+                // first ones for a page that has none. They lie outside the box and meet only
+                // its border, which has their colour, so whether they paint before or after
+                // the box does not show.
                 var shadow = shadows.GetValueOrDefault((groupKey, start.Shape));
                 List<PageItem>? StripsOn(int pageIndex)
                 {
@@ -581,7 +624,7 @@ internal sealed class GroupDrawingPrint
                     continue;
                 }
 
-                if (start.PageIndex >= footer.PageIndex || starts[^1].PageIndex > footer.PageIndex
+                if (scope.SamePage || start.PageIndex >= footer.PageIndex || starts[^1].PageIndex > footer.PageIndex
                     || starts.Select(a => a.PageIndex).Distinct().Count() != starts.Length
                     || start.Item is not (PageRectangle or PageLine) || start.Item is PageLine { } upright && upright.X != upright.X2)
                     continue;
