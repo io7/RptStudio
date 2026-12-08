@@ -355,7 +355,7 @@ internal sealed partial class TemplateView
         Place(lengthBlocks.Item1, lengthBlocks.Item2);
         var maskBlock = Field("_Edit Mask", mask);
         Place(maskBlock);
-        var limitBlocks = (Field("Min Val_ue", minValue), Field("Max Valu_e", maxValue));
+        var limitBlocks = (Field("Min Val_ue", minValue), Field("Ma_x Value", maxValue));
         Place(limitBlocks.Item1, limitBlocks.Item2);
 
         string TypeValue() => (type.SelectedItem as ComboBoxItem)?.Tag as string ?? "String";
