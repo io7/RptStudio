@@ -8,8 +8,9 @@ public sealed record DrawingDestination(string Id, int Section, int BottomTwips)
 
 // The nested DrawingObject starts with ObjectName (including signed width and height).
 // Its tail is a signed section index, two independently narrowing unsigned twips, and a flag.
+// The kind word follows the nested record in the wrapper; it is null when the wrapper holds no word.
 internal sealed record NativeShapeGeometry(int Section, int Right, int Bottom, int SignedWidth, int SignedHeight,
-    int SectionOffset, int RightSize, int BottomSize, int DrawingLength)
+    int SectionOffset, int RightSize, int BottomSize, int DrawingLength, int? Word = null)
 {
     internal static NativeShapeGeometry? Read(TslvRecord wrapper)
     {
@@ -25,24 +26,37 @@ internal sealed record NativeShapeGeometry(int Section, int Right, int Bottom, i
         if (!TryCoordinate(drawing, ref pos, out int bottom) || pos + 2 != drawing.Length) return null;
         int w = BinaryPrimitives.ReadInt32BigEndian(name), h = BinaryPrimitives.ReadInt32BigEndian(name.AsSpan(4));
         if (w == int.MinValue || h == int.MinValue) return null;
+        int? word = wrapper.Data.Length == 8 + drawing.Length + 2
+            ? BinaryPrimitives.ReadUInt16BigEndian(wrapper.Data.AsSpan(8 + drawing.Length)) : null;
         // Offset from the start of the outer record's full 8-byte frame, for writes only.
-        return new(section, right, bottom, w, h, 16 + start, split - start - 2, pos - split, drawing.Length);
+        return new(section, right, bottom, w, h, 16 + start, split - start - 2, pos - split, drawing.Length, word);
     }
 
-    // SP40 reads a box or a straight line that ends in its own section from its placement to the
-    // stored right and bottom, whatever the stored width and height, and swaps the ends when the
-    // bottom lies above the top or the right lies left of the left; it stores that reading again
-    // when it saves. SP40 creates no diagonal lines; a line stored with both a width and a height keeps
-    // its stored reading here.
+    // SP40 reads a drawing that ends in its own section as follows (R-019 round 3 and the review of
+    // f71025b, M1):
+    // - a box from its placement to the stored right and bottom, whatever the stored width and height,
+    //   with the ends swapped when the bottom lies above the top or the right lies left of the left;
+    // - a line by its kind word. Word 1 runs from its placement to the stored right, at its top,
+    //   whatever its stored height and bottom (GuideTail200-x3 prints a word-1 guide with no length).
+    //   Word 0 runs from its placement by the stored width to the stored bottom, whatever its stored
+    //   right (M1-Word0WidthVsRight prints header width 600 with right = left + 1000 as 600 twips;
+    //   L2-GuideTail200-Word0 prints a guide to its stored bottom 200, below a stored height of 60).
+    // A line with another word keeps its stored reading when it has both a width and a height.
+    // SP40 stores the drawings it saves with positive sizes from the placement.
     internal ObjectBounds? OwnSectionBounds(int left, int top, bool box)
     {
-        if (!box && SignedWidth != 0 && SignedHeight != 0) return null;
+        if (box) return new(Math.Min(left, Right), Math.Min(top, Bottom), Math.Abs(Right - left), Math.Abs(Bottom - top));
+        if (Word == 1) return new(Math.Min(left, Right), top, Math.Abs(Right - left), 0);
+        if (Word == 0)
+            return new(Math.Min(left, left + SignedWidth), Math.Min(top, Bottom), Math.Abs(SignedWidth), Math.Abs(Bottom - top));
+        if (SignedWidth != 0 && SignedHeight != 0) return null;
         return new(Math.Min(left, Right), Math.Min(top, Bottom), Math.Abs(Right - left), Math.Abs(Bottom - top));
     }
 
     // After the nested drawing record the wrapper holds one word: 0 for a vertical line and for a
     // line that ends in another section, 1 for a horizontal line, FFFF for a box. SP40 reads a line
-    // stored with 1 as horizontal and ends it in its own section at its top, whatever its tail says.
+    // stored with 1 as horizontal and ends it in its own section at its top, whatever its tail says;
+    // RptStudio still reads a word-1 line whose tail names a later section as ending there.
     internal void WriteKind(byte[] payload, TslvRecord wrapper, bool box, bool vertical)
     {
         if (wrapper.Data.Length != 8 + DrawingLength + 2) return;

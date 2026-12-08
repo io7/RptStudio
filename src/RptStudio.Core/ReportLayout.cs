@@ -341,8 +341,9 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                     control?.Rising ?? false, tail < 0 ? null : tail, shape.EndBottomTwips, hasBorder ? style : 1),
                     CanSetBounds = display.CanSetBounds && canMove &&
                         display.Bounds.Width <= ushort.MaxValue && display.Bounds.Height <= ushort.MaxValue,
-                    // Only a vertical line or a box can end below its start or in another section.
-                    CanSetDestination = control?.Shape is { SignedHeight: >= 0 } && canMove && (kind != "Line" || display.Bounds.Width == 0),
+                    // Only a vertical line or a box can end below its start or in another section. A line
+                    // with a width that ends in another section can move its end back level with its start.
+                    CanSetDestination = control?.Shape != null && canMove && (kind != "Line" || display.Bounds.Width == 0 || tail >= 0),
                     VerticalBoundsReadOnly = tail >= 0,
                     Detail = tail >= 0 ? $"Ends in {SectionName(sections[tail])} (section {tail + 1}), {shape.EndBottomTwips} twips from the top. Top and height are fixed." : null };
             }

@@ -300,38 +300,65 @@ internal sealed class ControlRecord
         if ((uint)value.Left > short.MaxValue || (uint)value.Top > short.MaxValue ||
             (uint)value.Width > ushort.MaxValue || (uint)value.Height > ushort.MaxValue)
             throw new ArgumentException("Use positions up to 32,767 twips and sizes up to 65,535 twips.");
-        if (Kind is ("Line" or "Box") && value.Width == 0 && value.Height == 0)
-            throw new ArgumentException("Give the drawing a nonzero width or height.");
+        var shown = LayoutBounds;
+        bool resized = value.Width != shown.Width || value.Height != shown.Height;
+        if (Kind is ("Line" or "Box") && value.Width == 0 && value.Height == 0 && resized)
+            throw new ArgumentException(DrawingWithoutSize);
         int dx = signedWidth < 0 ? -value.Width : value.Width;
         int dy = signedHeight < 0 ? -value.Height : value.Height;
         long right = 0, bottom = 0;
+        int placeLeft = value.Left, placeTop = value.Top;
         if (Shape is { } shape)
         {
             right = (long)shape.Right + value.Left - Bounds.Left + dx - signedWidth;
             bottom = (long)shape.Bottom + value.Top - Bounds.Top + dy - signedHeight;
+            // A line that a file stores with both a width and a height, a line that ends in a later
+            // section with a width, and a drawing of no size can only move. A move keeps its stored
+            // sizes, kind word and border edges, which decide how SP40 reads and prints it, and shifts
+            // its stored end with it. RAS moves a horizontal line that ends in a later section that way:
+            // it keeps word 1 and adds the move to the right (review of f71025b, M2).
+            bool line = Kind == "Line";
+            bool storedDiagonal = line && (signedWidth != 0 && signedHeight != 0 || shown.Width != 0 && shown.Height != 0);
+            if (!resized && (storedDiagonal || line && EndsInOwnSection == false && value.Width != 0 ||
+                value.Width == 0 && value.Height == 0))
+            {
+                (dx, dy) = (signedWidth, signedHeight);
+                (placeLeft, placeTop) = (Bounds.Left + value.Left - shown.Left, Bounds.Top + value.Top - shown.Top);
+                right = (long)shape.Right + placeLeft - Bounds.Left;
+                bottom = (long)shape.Bottom + placeTop - Bounds.Top;
+            }
             // Store a drawing that ends in its own section as SP40 saves it: positive sizes from the new
-            // placement to the new right and bottom. One that ends in a later section keeps its stored
-            // height; SP40 reads that drawing from its end section and bottom, not from the height.
-            if (EndsInOwnSection == true && shape.OwnSectionBounds(Bounds.Left, Bounds.Top, Kind == "Box") != null)
+            // placement to the new right and bottom.
+            else if (EndsInOwnSection == true)
             {
                 (dx, dy) = (value.Width, value.Height);
                 right = (long)value.Left + value.Width;
                 bottom = (long)value.Top + value.Height;
+                MarkDrawing(payload, wrapper, value.Width, false);
             }
-            // SP40 stores a line that ends in a later section with the right of its end at its left.
-            else if (EndsInOwnSection == false && Kind == "Line") right = value.Left;
-            // A line stored with both a width and a height can only move. It keeps its kind word and
-            // border edges, which decide how SP40 reads and prints it.
-            if (Kind != "Line" || EndsInOwnSection == false || value.Width == 0 || value.Height == 0)
-                MarkDrawing(payload, wrapper, value.Width, EndsInOwnSection == false);
+            // One that ends in a later section keeps its end; SP40 reads that drawing from its end
+            // section and bottom, not from the height, and saves the height as a positive number. SP40
+            // stores a line that ends in a later section with the right of its end at its left.
+            else if (EndsInOwnSection == false)
+            {
+                dy = value.Height;
+                bottom = shape.Bottom;
+                if (Kind == "Line") right = value.Left;
+                MarkDrawing(payload, wrapper, value.Width, true);
+            }
+            else if (!line || value.Width == 0 || value.Height == 0)
+                MarkDrawing(payload, wrapper, value.Width, false);
         }
+        if (EndsInOwnSection == false) dy = Math.Abs(dy);
         Span<byte> sizes = stackalloc byte[8];
         BinaryPrimitives.WriteInt32BigEndian(sizes, dx);
         BinaryPrimitives.WriteInt32BigEndian(sizes[4..], dy);
         header.Set(payload, 0, sizes);
-        PutPair(payload, placement, value.Left, value.Top);
+        PutPair(payload, placement, placeLeft, placeTop);
         return Shape?.Move(payload, wrapper, right, bottom);
     }
+
+    private const string DrawingWithoutSize = "Give the drawing a nonzero width or height.";
 
     // SP40 writes a vertical line with its orientation word 0 and its pattern in the left border
     // edge, a horizontal line with word 1 and the top edge, and a box with word FFFF. A line that
@@ -342,24 +369,54 @@ internal sealed class ControlRecord
         if (Kind == "Line") Drawing?.MoveLineEdge(payload, width == 0);
     }
 
-    internal byte[] SetDestination(ReportDefinitionPart part, int ownSection, DrawingDestination end)
+    // Only a box or a line of no width gets here (ReportDocument refuses the others; see SetHorizontalEnd).
+    // ownSectionHeight is the height of the section the drawing starts in.
+    internal byte[] SetDestination(ReportDefinitionPart part, int ownSection, DrawingDestination end, int ownSectionHeight)
     {
         var shape = Shape!;
         var wrapper = part.Records[Start];
         byte[] payload = (byte[])part.Payload.Clone();
         bool own = end.Section == ownSection;
+        bool line = Kind == "Line";
         int height = end.BottomTwips - Bounds.Top;
-        if (own && ((uint)height > ushort.MaxValue || (height == 0 && Bounds.Width == 0)))
+        if (own && ((uint)height > ushort.MaxValue || (height == 0 && (line || Bounds.Width == 0))))
             throw new ArgumentException("Choose an endpoint below the top of the drawing, with a height of up to 65,535 twips.");
         // SP40 stores the distance from the top to the end bottom as the height, also when the end lies
         // in a later section, where it may lie higher than the top. It reads such a drawing from its end
         // section and bottom, and it writes that distance as a positive number when it saves a report.
-        header.Set(payload, 4, NativeControlWriter.Int32(Math.Abs(height)));
-        MarkDrawing(payload, wrapper, Bounds.Width, !own);
-        // Only a vertical line gets here (ReportDocument refuses the others). SP40 stores its end with
-        // the right at its left, also when the end lies in a later section.
-        long right = Kind == "Line" ? Bounds.Left : shape.Right;
-        if (shape.Move(payload, wrapper, right, end.BottomTwips, end.Section) is { } frame)
+        // RAS stores height 0 when the end lies level with the top (R-019 round 3, M3-RasStore). The
+        // parser RptStudio reads with drops a line of no width and no height, so RptStudio stores such
+        // a line with the rest of its own section as its height instead; SP40 prints both the same.
+        height = Math.Abs(height);
+        if (!own && line && height == 0) height = Math.Clamp(ownSectionHeight - Bounds.Top, 1, ushort.MaxValue);
+        header.Set(payload, 4, NativeControlWriter.Int32(height));
+        // A line here is vertical: its width is 0 in the header, and SP40 stores its end with the right
+        // at its left, also when the end lies in a later section.
+        if (line) header.Set(payload, 0, NativeControlWriter.Int32(0));
+        MarkDrawing(payload, wrapper, line ? 0 : Bounds.Width, !own);
+        long right = line ? Bounds.Left : shape.Right;
+        return Encode(part, payload, wrapper, shape.Move(payload, wrapper, right, end.BottomTwips, end.Section));
+    }
+
+    // RAS accepts moving the end of a horizontal line back to the line's own section, level with its
+    // top, and SP40 then reads and prints it as a horizontal line there. Store it as SP40 saves such a
+    // line: its width and a height of 0 in the header, word 1, the top edge and the right at left + width.
+    internal byte[] SetHorizontalEnd(ReportDefinitionPart part, int ownSection, ObjectBounds shown)
+    {
+        var shape = Shape!;
+        var wrapper = part.Records[Start];
+        byte[] payload = (byte[])part.Payload.Clone();
+        Span<byte> sizes = stackalloc byte[8];
+        BinaryPrimitives.WriteInt32BigEndian(sizes, shown.Width);
+        header.Set(payload, 0, sizes);
+        PutPair(payload, placement, shown.Left, shown.Top);
+        MarkDrawing(payload, wrapper, shown.Width, false);
+        return Encode(part, payload, wrapper, shape.Move(payload, wrapper, (long)shown.Left + shown.Width, shown.Top, ownSection));
+    }
+
+    private static byte[] Encode(ReportDefinitionPart part, byte[] payload, TslvRecord wrapper, byte[]? frame)
+    {
+        if (frame != null)
         {
             int next = wrapper.StreamOffset + 8 + wrapper.Data.Length;
             if ((long)payload.Length - (next - wrapper.StreamOffset) + frame.Length > ContentsCodec.MaxPayloadSize)
