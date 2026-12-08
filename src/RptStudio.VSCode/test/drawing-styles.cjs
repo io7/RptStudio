@@ -8,11 +8,24 @@ async function testDrawingStyles({page, openFile, closeFile, saveFile, history},
   const file = path.join(path.dirname(template), 'Drawing styles.rpt');
   await fs.copyFile(template, file);
   let view = await openFile(file);
-  async function selectFrame() {
-    const entry = view.locator('#tree').getByTitle('Box · GroupFrame', {exact:true});
+  async function selectDrawing(title) {
+    const entry = view.locator('#tree').getByTitle(title, {exact:true});
     if (await entry.isVisible()) await entry.click();
     else await view.locator('#object-picker').selectOption({label:await entry.getAttribute('aria-label')});
   }
+  const selectFrame = () => selectDrawing('Box · GroupFrame');
+  // GroupGuide is a vertical line that ends in the group footer. Like SP40, the editor refuses to give
+  // it a width, which would make it a diagonal, and keeps the report unchanged.
+  await selectDrawing('Line · GroupGuide');
+  const guideWidth = view.getByLabel('Width in twips');
+  if (!await guideWidth.isVisible()) await view.getByText('Position and size', {exact:true}).click();
+  await guideWidth.fill('300');
+  await view.getByRole('button', {name:'Apply bounds (twips)'}).click();
+  await until(async () => (await view.locator('#notice').textContent()) ===
+    'Only vertical or horizontal lines are supported. A line that ends in another section must have a width of 0.',
+    'The editor did not refuse a width for the spanning line');
+  const unchanged = page.getByRole('tab', {name:path.basename(file), exact:true, selected:true});
+  assert.equal(await unchanged.evaluate(el => el.classList.contains('dirty')), false);
   await selectFrame();
   const endSection = view.getByRole('combobox', {name:'End section', exact:true});
   const offset = view.getByLabel('End offset (twips)');

@@ -272,6 +272,11 @@ internal sealed partial class TemplateView
             ShowError($"The shape endpoint must stay between 0 and {end.MaxX:N0} twips horizontally and 0 and {end.MaxY:N0} twips vertically.");
             return;
         }
+        if (LineRefusal(obj, bounds) is { } refusal)
+        {
+            ShowError(refusal);
+            return;
+        }
         bool wasDirty = IsDirty;
         bool original = bounds.SameAs(obj.Bounds);
         if (!wasDirty && !original && !canEdit()) { Select(obj); return; }
@@ -280,6 +285,17 @@ internal sealed partial class TemplateView
         else edits.Bounds[obj.Id] = bounds;
         Render(current, obj);
         if (IsDirty != wasDirty) dirtyChanged(IsDirty);
+    }
+
+    // The engine refuses, as SP40 does, a size that gives a line both a width and a height, or a width
+    // when it ends in another section. A line a file already stores that way can still move.
+    private static string? LineRefusal(TemplateObject obj, TemplateBounds bounds)
+    {
+        if (obj.Kind != "Line" || bounds.Width == 0 || (bounds.Height == 0 && !obj.VerticalBoundsReadOnly)) return null;
+        if (bounds.Width == obj.Bounds.Width && bounds.Height == obj.Bounds.Height) return null;
+        return "Only vertical or horizontal lines are supported. " + (obj.VerticalBoundsReadOnly
+            ? "A line that ends in another section must have a width of 0."
+            : "Give the line a width of 0 or a height of 0.");
     }
 
     private void ApplyGrid()
