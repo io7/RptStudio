@@ -15,7 +15,17 @@ function Test-DrawingStyles([string]$template, [string]$dataFile) {
     $refusal = 'Only vertical or horizontal lines are supported. A line that ends in another section must have a width of 0.'
     Wait-For { (Editor-Control 'RptStudioSelection').Current.Name -ceq $refusal } 'refused width for the spanning line' | Out-Null
     if (!$ide.ActiveDocument.Saved) { throw 'The refused line width changed the report.' }
-    Select-Frame
+    # The refusal leaves no pending edit behind, also a moment later.
+    Start-Sleep -Milliseconds 500
+    if (!$ide.ActiveDocument.Saved) { throw 'The refused line width changed the report after a moment.' }
+    # A move keeps the line straight, so the editor takes it. Moving it back leaves the report unchanged.
+    Set-EditorValue 'RptStudioPositionWidth' '0'
+    Set-EditorValue 'RptStudioPositionLeft' '780'
+    Invoke-EditorButton 'RptStudioApplyBounds'
+    Wait-For { !$ide.ActiveDocument.Saved } 'moved the spanning line' | Out-Null
+    Set-EditorValue 'RptStudioPositionLeft' '720'
+    Invoke-EditorButton 'RptStudioApplyBounds'
+    Wait-For { $ide.ActiveDocument.Saved } 'moved the spanning line back' | Out-Null
     function Set-Destination([int]$target, [string]$bottom) {
         $combo = Editor-Control 'RptStudioEndSection'
         $drop = $combo.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
@@ -29,6 +39,16 @@ function Test-DrawingStyles([string]$template, [string]$dataFile) {
     }
     function End-Offset { (Editor-Control 'RptStudioEndOffset').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value }
     function Fixed-Height { (Editor-Control 'RptStudioPositionHeight').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.IsReadOnly }
+    # Ended in its own section, the guide is refused a width with the message for such a line.
+    Set-Destination 2 '160'
+    Wait-For { (End-Offset) -eq '160' -and !(Fixed-Height) } 'guide ended in the group header' | Out-Null
+    Set-EditorValue 'RptStudioPositionWidth' '300'
+    Invoke-EditorButton 'RptStudioApplyBounds'
+    $refusal = 'Only vertical or horizontal lines are supported. Give the line a width of 0 or a height of 0.'
+    Wait-For { (Editor-Control 'RptStudioSelection').Current.Name -ceq $refusal } 'refused width for the vertical line' | Out-Null
+    $ide.ExecuteCommand('Edit.Undo')
+    Wait-For { (End-Offset) -eq '180' -and (Fixed-Height) } 'guide returned to the group footer' | Out-Null
+    Select-Frame
     Set-Destination 2 '160'
     Wait-For { (End-Offset) -eq '160' -and !(Fixed-Height) } 'frame returned to group header' | Out-Null
     $ide.ExecuteCommand('Edit.Undo')

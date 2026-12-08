@@ -272,7 +272,7 @@ internal sealed partial class TemplateView
             ShowError($"The shape endpoint must stay between 0 and {end.MaxX:N0} twips horizontally and 0 and {end.MaxY:N0} twips vertically.");
             return;
         }
-        if (LineRefusal(obj, bounds) is { } refusal)
+        if (DrawingRefusal(obj, bounds) is { } refusal)
         {
             ShowError(refusal);
             return;
@@ -287,15 +287,21 @@ internal sealed partial class TemplateView
         if (IsDirty != wasDirty) dirtyChanged(IsDirty);
     }
 
-    // The engine refuses, as SP40 does, a size that gives a line both a width and a height, or a width
-    // when it ends in another section. A line a file already stores that way can still move.
-    private static string? LineRefusal(TemplateObject obj, TemplateBounds bounds)
+    // The engine refuses, as SP40 does, a size that leaves a drawing with no width and no height, a size
+    // that gives a line both a width and a height, and a width for a line that ends in another section.
+    // A drawing that a file already stores that way can still move. The web inspector (drawing-rules.js)
+    // and ReportDocument.SaveDesign apply the same rules with the same messages.
+    private static string? DrawingRefusal(TemplateObject obj, TemplateBounds bounds)
     {
-        if (obj.Kind != "Line" || bounds.Width == 0 || (bounds.Height == 0 && !obj.VerticalBoundsReadOnly)) return null;
+        if (obj.Kind is not ("Line" or "Box")) return null;
         if (bounds.Width == obj.Bounds.Width && bounds.Height == obj.Bounds.Height) return null;
-        return "Only vertical or horizontal lines are supported. " + (obj.VerticalBoundsReadOnly
-            ? "A line that ends in another section must have a width of 0."
-            : "Give the line a width of 0 or a height of 0.");
+        if (bounds.Width == 0 && bounds.Height == 0) return "Give the drawing a nonzero width or height.";
+        if (obj.Kind != "Line" || bounds.Width == 0 || (bounds.Height == 0 && !obj.VerticalBoundsReadOnly)) return null;
+        const string straight = "Only vertical or horizontal lines are supported. ";
+        if (!obj.VerticalBoundsReadOnly) return straight + "Give the line a width of 0 or a height of 0.";
+        // A width of 0 would leave a line of no height with no size, so its end moves back instead.
+        if (obj.Bounds.Height == 0) return straight + "A horizontal line ends in its own section, level with its start.";
+        return straight + "A line that ends in another section must have a width of 0.";
     }
 
     private void ApplyGrid()

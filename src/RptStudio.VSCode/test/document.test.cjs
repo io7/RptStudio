@@ -809,3 +809,51 @@ test('deleting a control preserves pending edits on other controls, supports und
   assert.equal(byName(reopened.layout, 'HoursHeading'), undefined);
   assert.equal(byName(reopened.layout, 'Text1').text, 'Kept title');
 });
+
+test('the editors refuse the drawing sizes the engine refuses, with the engine messages', async () => {
+  const rules = path.resolve(__dirname, '../../RptStudio.Web/wwwroot/drawing-rules.js');
+  const {drawingRefusal} = await import(require('node:url').pathToFileURL(rules).href);
+  const groups = ['labels', 'bindings', 'bounds', 'grids', 'fonts', 'drawingStyles', 'groupOrders', 'groupIntervals', 'suppressFormulas', 'formatFormulas'];
+  const edit = (bytes, revision, id, bounds) => run('edit-v1', bytes, {revision,
+    changes:{...Object.fromEntries(groups.map(g => [g, {}])), bounds:{[id]:bounds}}});
+  const fixture = await fs.readFile(path.resolve(__dirname, '../../../tests/fixtures/meridian/GroupDrawings.rpt'));
+  const inserted = await run('edit-v1', fixture, {revision:(await run('inspect', fixture)).revision,
+    insert:{scope:'', section:2, kind:'Line', name:'Rule', bounds:{left:3000, top:100, width:1000, height:0}}});
+  const layout = await run('inspect', inserted);
+  const drawing = name => layout.sections.flatMap(s => s.objects).find(o => o.name === name);
+  const straight = 'Only vertical or horizontal lines are supported. ';
+  // GroupGuide ends in the group footer; Rule is a horizontal line and ColHeadBar a box in their own sections.
+  const cases = [
+    [drawing('GroupGuide'), {width:300}, straight + 'A line that ends in another section must have a width of 0.'],
+    [drawing('Rule'), {height:160}, straight + 'Give the line a width of 0 or a height of 0.'],
+    [drawing('Rule'), {width:0}, 'Give the drawing a nonzero width or height.'],
+    [drawing('ColHeadBar'), {width:0, height:0}, 'Give the drawing a nonzero width or height.'],
+    [drawing('Rule'), {left:3200, top:60}, ''],
+    [drawing('GroupGuide'), {left:900}, '']];
+  for (const [obj, change, message] of cases) {
+    const bounds = {...twips(obj.bounds), ...change};
+    assert.equal(drawingRefusal(obj, bounds), message);
+    if (message) await assert.rejects(edit(inserted, layout.revision, obj.id, bounds), error => error.message.includes(message));
+    else if (obj.kind === 'Line') assert.deepEqual(byBounds(await run('inspect', await edit(inserted, layout.revision, obj.id, bounds)), obj.name), bounds);
+  }
+  // Forms only SAP writes: a line that ends in another section with a width (RAS's horizontal span), with
+  // and without a height, and a line stored with both a width and a height.
+  const spanning = (height) => ({kind:'Line', verticalBoundsReadOnly:true, bounds:{left:4900, top:100, width:1000, height}});
+  assert.equal(drawingRefusal(spanning(0), {left:4900, top:100, width:800, height:0}),
+    straight + 'A horizontal line ends in its own section, level with its start.');
+  assert.equal(drawingRefusal(spanning(0), {left:4900, top:100, width:0, height:0}), 'Give the drawing a nonzero width or height.');
+  assert.equal(drawingRefusal(spanning(160), {left:4900, top:100, width:800, height:160}),
+    straight + 'A line that ends in another section must have a width of 0.');
+  assert.equal(drawingRefusal(spanning(160), {left:5000, top:100, width:1000, height:160}), '');
+  const diagonal = {kind:'Line', verticalBoundsReadOnly:false, bounds:{left:1500, top:40, width:800, height:200}};
+  assert.equal(drawingRefusal(diagonal, {left:1700, top:60, width:800, height:200}), '');
+  assert.equal(drawingRefusal(diagonal, {left:1500, top:40, width:800, height:100}), straight + 'Give the line a width of 0 or a height of 0.');
+});
+
+function twips({left, top, width, height}) {
+  return {left, top, width, height};
+}
+
+function byBounds(layout, name) {
+  return twips(layout.sections.flatMap(s => s.objects).find(o => o.name === name).bounds);
+}
