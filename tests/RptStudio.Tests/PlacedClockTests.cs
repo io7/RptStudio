@@ -49,7 +49,7 @@ public sealed partial class ModificationFormulaTests
         var observed = doc.Layout.Sections[0].Objects.Zip(preview.Sections[0].Objects).ToDictionary(pair => pair.First.Name, pair => pair.Second);
         Assert.False(observed["SavedDay"].Hidden);
         Assert.Equal("3/4/2002", observed["SavedDay"].Text);
-        Assert.Equal("3.04.05", observed["SavedHour"].Text);
+        Assert.Equal(" 3.04.05", observed["SavedHour"].Text);
         Assert.Equal("7182.0", observed["RealFormula"].Text);
         Assert.Single(doc.Layout.Scripts, s => s.Name.StartsWith("RptStudioModification", StringComparison.Ordinal));
         foreach (var data in new[] { """{"rows":[{"customer.name":"Marker","customer.tier":"A","customer.account_code":"Fixture","customer.credit_limit":2}]}""", """{"rows":[]}""" })
@@ -90,7 +90,7 @@ public sealed partial class ModificationFormulaTests
             var values = reopened.Layout.Sections[0].Objects.Zip(preview.Sections[0].Objects).ToDictionary(p => p.First.Name, p => p.Second);
             Assert.Equal(hidden, values["PrintDay"].Hidden);
             Assert.Equal("3/4/2002", values["SavedDay"].Text);
-            Assert.Equal("3:04:05AM", values["SavedHour"].Text);
+            Assert.Equal(" 3:04:05AM", values["SavedHour"].Text);
             Assert.Equal("14.35.47", values["PrintHour"].Text);
             var page = await PrintHeading(native, $$"""{"rows":[{{row}}],"reportDate":"{{date}}","reportTime":"14:35:47"}""");
             string printedDate = hidden ? "8/15/2011" : "8/15/2010";
@@ -122,8 +122,8 @@ public sealed partial class ModificationFormulaTests
             var layout = scope.Length == 0 ? doc.Layout : doc.Layout.Subreports.Single(s => s.Id == scope).Layout;
             var preview = doc.PreviewRow(scope, rows[0].GetRawText());
             var sites = layout.Sections[0].Objects.Zip(preview.Sections[0].Objects).ToDictionary(p => p.First.Name, p => p.Second.Text);
-            Assert.Equal("1:24:36PM", sites["WhenPrinted"]);
-            Assert.Equal(scope.Length == 0 ? "3:04:05AM" : "2:07:09PM", sites["WhenModified"]);
+            Assert.Equal(" 1:24:36PM", sites["WhenPrinted"]);
+            Assert.Equal(scope.Length == 0 ? " 3:04:05AM" : " 2:07:09PM", sites["WhenModified"]);
         }
         var page = await PrintHeading(doc.SaveDesign(new()), sample);
         Assert.True(page.Split("1:24:36PM").Length >= 3, page);
@@ -145,7 +145,7 @@ public sealed partial class ModificationFormulaTests
         var child = doc.Layout.Subreports.Single(s => s.Id == "/1").Layout;
         var preview = doc.PreviewRow("/1", rows.RootElement.GetProperty("subreports").GetProperty("/1")[0].GetRawText());
         var placed = child.Sections[0].Objects.Zip(preview.Sections[0].Objects).Single(pair => pair.First.Name == "ChildSavedTime");
-        Assert.Equal("2:07:09PM", placed.Second.Text);
+        Assert.Equal(" 2:07:09PM", placed.Second.Text);
         var text = await PrintHeading(doc.SaveDesign(new()), sample);
         Assert.Contains("3/4/2002", text);
         Assert.Contains("2:07:09PM", text);

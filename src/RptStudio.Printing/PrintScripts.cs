@@ -90,7 +90,8 @@ internal static partial class PrintScripts
                     check.References.Any(r => r.Name.StartsWith('@') ? scope.Formulas.GetValueOrDefault(r.Name[1..])?.ResultKind == 2
                         : scope.Inputs?.Nulls?.Fields.GetValueOrDefault(r.Name.ToLowerInvariant()) == 2) ||
                     check.NumericText || check.ArrayOperation || convertNulls || check.Calls.Any(PrintParameters.IsBoundFunction) ||
-                    check.Calls.Any(t => t is "date" or "time" or "datetime" or "cdate" or "ctime" or "cdatetime" or "datevalue" or "timevalue" or "datetimevalue");
+                    // The report engine has no TimeSerial: "Function TimeSerial is not known" printed in its place.
+                    check.Calls.Any(t => t is "date" or "time" or "datetime" or "cdate" or "ctime" or "cdatetime" or "datevalue" or "timevalue" or "datetimevalue" or "timeserial");
             }
             if (checkScripts || checkCurrencyText || fields.Any(f => f.Syntax == FormulaSyntax.Basic && BasicSubscript().Matches(f.FormulaText).Any(m => m.Groups[1].Success)))
             {
@@ -178,7 +179,7 @@ internal static partial class PrintScripts
     }
 
     // Skip quoted literals, comments and field references before starting a WASM parser for print.
-    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|(\[|\b(?:dim|redim|array|for|while|do|select|recordselection|groupselection|""" + ClockFunction + """|currencyvar|currency|(?:(?:has|includes)(?:lower|upper)bound|ccur|totext|cstr|c?date(?:time)?|c?time|date(?:time)?value|timevalue)(?=\s*\())\b)""",
+    [GeneratedRegex("""//[^\r\n]*|"(?:""|[^"])*"|'(?:''|[^'\r\n])*'|\{[^}]*\}|(\[|\b(?:dim|redim|array|for|while|do|select|recordselection|groupselection|""" + ClockFunction + """|currencyvar|currency|(?:(?:has|includes)(?:lower|upper)bound|ccur|totext|cstr|c?date(?:time)?|c?time|date(?:time)?value|timevalue|timeserial)(?=\s*\())\b)""",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex InterpreterToken();
 

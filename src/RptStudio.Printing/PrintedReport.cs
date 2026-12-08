@@ -52,6 +52,7 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         if (useSavedRows && sqlitePath != null) throw new ArgumentException("Choose one preview data source.");
         var linkedRecords = new Dictionary<ReportDefinition, HashSet<string>>();
         var scripts = PrintScripts.Configure(parsed.Report, layout, useSavedRows || applySavedSelection, linkedRecords);
+        PrintTemporalShapes.Apply(parsed.Report, layout);
         var pictures = DatabasePictures.Sources(parsed.Report, layout);
         SavedSubreportCounts? childCounts = null;
         using var refreshed = useSavedRows ? SavedPreviewData.Read(template, parsed.Report, layout, data, out childCounts)

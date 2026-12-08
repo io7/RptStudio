@@ -89,13 +89,20 @@ internal sealed record TemporalDisplay(
     DateFormatTemplate? Date,
     TimeFormatTemplate? Time,
     DateTimeJoinTemplate? Join,
-    IReadOnlyList<(string Property, string Label, ReportFormula Formula)> Formulas)
+    IReadOnlyList<(string Property, string Label, ReportFormula Formula)> Formulas,
+    bool IsFormula = false)
 {
     internal bool HasFormulas => Formulas.Count > 0;
     internal bool HasCustomAmPm => !SystemDefaults && Time is { TimeBase: 0 } t &&
         (t.AM.Trim() != "AM" || t.PM.Trim() != "PM");
     internal bool HasStaticWindowsLong => SystemDefaults && Date is { WindowsDefault: 0 };
-    internal bool NeedsFormatting => HasFormulas || HasCustomAmPm || HasStaticWindowsLong;
+    // Crystal pads an hour, minute or second set to print without a leading zero to two places
+    // with a space (" 9:41:30", " 0: 5: 7"), which no .NET pattern can say. A Time or DateTime
+    // formula prints its time record, and its date-time record joins the date and the time, as
+    // a database field's do; the parser gives a formula's object its date record alone.
+    internal bool NeedsComposition => !SystemDefaults && FieldType is 10 or 15 &&
+        (IsFormula || Time is { } t && (t.Hour == 1 || t.Minute == 1 || t.Second == 1));
+    internal bool NeedsFormatting => HasFormulas || HasCustomAmPm || HasStaticWindowsLong || NeedsComposition;
 
     internal static TemporalDisplay? Read(List<TslvRecord> records, ControlRecord control, byte? fieldType,
         IReadOnlyList<NativeFormula?>? formulas = null)
@@ -159,7 +166,8 @@ internal sealed record TemporalDisplay(
             AddHook(joinRec, 244, 1, "Date_Time_Separator_String", "DateTimeSeparator", "Separator");
         }
 
-        return new(fieldType.Value, system, dateTemplate, timeTemplate, joinTemplate, list);
+        return new(fieldType.Value, system, dateTemplate, timeTemplate, joinTemplate, list,
+            control.Reference?.StartsWith('@') == true);
     }
 
     private static DateFormatTemplate? ReadDateTemplate(TslvRecord record)
@@ -246,8 +254,10 @@ internal sealed record TemporalDisplay(
         string timeText = FieldType is 10 or 15 ? FormatTime(value, overrides, culture) : "";
         if (FieldType == 9) return dateText;
         if (FieldType == 10) return timeText;
-        int order = overrides.DateTimeOrder ?? (SystemDefaults || Join == null ? 0 : Join.Order);
-        string sep = overrides.DateTimeSeparator ?? (SystemDefaults || Join == null ? " " : Join.Separator);
+        // The date-time record's order and separator apply on the machine's formats too: SP40
+        // prints "3/4/2019  12:05:07AM" with the record's default two spaces.
+        int order = overrides.DateTimeOrder ?? Join?.Order ?? 0;
+        string sep = overrides.DateTimeSeparator ?? Join?.Separator ?? " ";
         return order switch
         {
             0 => dateText + sep + timeText,
@@ -353,22 +363,23 @@ internal sealed record TemporalDisplay(
 
         bool twelve = timeBase == 0;
         int h = twelve ? (value.Hour % 12 == 0 ? 12 : value.Hour % 12) : value.Hour;
+        // Without a leading zero a part still takes two places: Crystal pads it with a space.
         string? hour = hourMode switch
         {
             0 => h.ToString("00", culture),
-            1 => h.ToString(culture),
+            1 => h.ToString(culture).PadLeft(2),
             _ => null
         };
         string? minute = minuteMode switch
         {
             0 => value.Minute.ToString("00", culture),
-            1 => value.Minute.ToString(culture),
+            1 => value.Minute.ToString(culture).PadLeft(2),
             _ => null
         };
         string? second = secondMode switch
         {
             0 => value.Second.ToString("00", culture),
-            1 => value.Second.ToString(culture),
+            1 => value.Second.ToString(culture).PadLeft(2),
             _ => null
         };
 
