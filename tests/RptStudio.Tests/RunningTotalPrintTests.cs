@@ -1,6 +1,9 @@
+using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using RptStudio.Printing;
 using UglyToad.PdfPig;
+using UglyToad.PdfPig.Content;
 using Xunit;
 
 namespace RptStudio.Tests;
@@ -84,20 +87,31 @@ public sealed class RunningTotalPrintTests
         return Lines(result.Pdf);
     }
 
-    /// <summary>The text of a PDF as lines, each its page number and its words left to right:
-    /// words whose baselines lie within two points of each other share a line.</summary>
+    /// <summary>The text of a PDF as lines, each its page number and its words left to right.
+    /// Letters whose baselines lie within two points of each other share a line, and a gap of more
+    /// than a tenth of the font size between two letters separates words. Both PDFs set a word's
+    /// letters edge to edge, and a space or the room between two objects is wider, so the words do
+    /// not depend on the platform's fonts as PdfPig's own word heuristics do.</summary>
     internal static string[] Lines(byte[] pdf)
     {
         using var document = PdfDocument.Open(pdf);
         var lines = new List<string>();
         foreach (var page in document.GetPages())
         {
-            var words = page.GetWords().OrderByDescending(w => w.Letters[0].StartBaseLine.Y).ToList();
-            for (int start = 0; start < words.Count;)
+            var letters = page.Letters.Where(l => !string.IsNullOrWhiteSpace(l.Value)).OrderByDescending(l => l.StartBaseLine.Y).ToList();
+            for (int start = 0; start < letters.Count;)
             {
                 int end = start + 1;
-                while (end < words.Count && words[end - 1].Letters[0].StartBaseLine.Y - words[end].Letters[0].StartBaseLine.Y < 2) end++;
-                lines.Add(page.Number + " " + string.Join(" ", words[start..end].OrderBy(w => w.BoundingBox.Left).Select(w => w.Text)));
+                while (end < letters.Count && letters[end - 1].StartBaseLine.Y - letters[end].StartBaseLine.Y < 2) end++;
+                var line = new StringBuilder(page.Number.ToString(CultureInfo.InvariantCulture));
+                Letter? previous = null;
+                foreach (var letter in letters[start..end].OrderBy(l => l.StartBaseLine.X))
+                {
+                    if (previous == null || letter.StartBaseLine.X - previous.EndBaseLine.X > letter.PointSize / 10) line.Append(' ');
+                    line.Append(letter.Value);
+                    previous = letter;
+                }
+                lines.Add(line.ToString());
                 start = end;
             }
         }
