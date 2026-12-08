@@ -33,7 +33,7 @@ internal sealed record NativeDrawingStyle(int Offset, bool Box, DrawingStyle Ori
         if (payload[border.StreamOffset] != 0xf8 || border.Schema != 0x700 ||
             !NativeDatabaseFields.Nested(border.Data, 236, out var data) || data.Length < 22) return null;
         int edge = 2;
-        if (!box && (data[0] != 0 || data[2] == 0 && vertical)) edge = 0;
+        if (!box && (data[0] != 0 || (data[2] == 0 && vertical))) edge = 0;
         int pattern = data[edge];
         if (pattern > 4 || (box ? data[0] != pattern || data[1] != pattern || data[3] != pattern :
             data[2 - edge] != 0 || data[1] != 0 || data[3] != 0)) return null;
