@@ -1944,8 +1944,10 @@ public sealed class SharedVariablePrintTests
         var result = await PrintedReport.RenderAsync(Report(), JsonSerializer.SerializeToElement(data));
         Assert.Empty(result.Warnings);
         using var pdf = PdfDocument.Open(result.Pdf);
-        Assert.True(pdf.NumberOfPages > 1);
-        var text = ContentOrderTextExtractor.GetText(pdf.GetPage(pdf.NumberOfPages));
-        Assert.Equal(2, Regex.Matches(text, @"1,104\.00").Count);
+        // SAP case SharedStore: Crystal prints the rows on five pages, each child ending below its
+        // blank report and page footers, and the grand total on a sixth.
+        Assert.Equal(6, pdf.NumberOfPages);
+        Assert.Contains("1,104.00", ContentOrderTextExtractor.GetText(pdf.GetPage(5)));
+        Assert.Single(Regex.Matches(ContentOrderTextExtractor.GetText(pdf.GetPage(6)), @"1,104\.00"));
     }
 }

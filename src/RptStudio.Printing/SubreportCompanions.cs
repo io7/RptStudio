@@ -82,6 +82,56 @@ internal sealed class SubreportCompanions
         }
     }
 
+    // Crystal prints a subreport's report footer and its page footer once each, after its last
+    // record, and a blank one still takes its height there, above the parent's next section.
+    // The converter writes nothing for a blank report footer, and reads a subreport's page
+    // footer as one more, so the subreport ended that much higher. Each blank footer that
+    // prints becomes an empty row of its height at the end of the subreport's last table, where
+    // the subreport ends, ahead of the room the converter leaves for a bottom border. Crystal
+    // places them one by one, so the last record stays on its page whether or not they fit.
+    internal static void ApplyFooterRoom(ReportDefinition report, Dictionary<string, string> rdls)
+    {
+        foreach (var (stem, placement) in Placements(report))
+        {
+            var footers = placement.Report!.Sections.Where(s => s.Type == SectionType.ReportFooter).ToList();
+            // Footers that start a new page print as rows of their own (PrintReportFooterBreaks).
+            if (placement.OnDemand || footers.Any(s => s.NewPageBefore || s.NewPageBeforeFormula != null)) continue;
+            var blank = footers.Where(s => s.Objects.Count == 0 && s.HeightTwips > 0 && !s.Suppress && s.SuppressFormula == null &&
+                !s.SuppressBlank && !s.Underlay && !s.PrintAtBottomOfPage).ToList();
+            if (blank.Count == 0 || !rdls.TryGetValue(stem, out string? rdl)) continue;
+            var document = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
+            XNamespace ns = document.Root!.Name.Namespace;
+            if (document.Root.Element(ns + "Body")?.Element(ns + "ReportItems")?.Elements(ns + "Table").LastOrDefault() is not { } table ||
+                table.Element(ns + "Custom")?.Element(ns + "FooterRowsAtBottomOfPage") != null)
+                continue;
+            var footer = table.Element(ns + "Footer");
+            if (footer == null)
+                (table.Element(ns + "Details") ?? table.Element(ns + "TableGroups") ?? table.Elements().Last()).AddAfterSelf(footer = new XElement(ns + "Footer"));
+            var rows = footer.Element(ns + "TableRows");
+            if (rows == null) footer.AddFirst(rows = new XElement(ns + "TableRows"));
+            var border = rows.Elements(ns + "TableRow").LastOrDefault(r => r.Descendants(ns + "Textbox")
+                .Any(t => ((string?)t.Attribute("Name"))?.EndsWith("_Room", StringComparison.Ordinal) == true));
+            var names = document.Descendants().Attributes("Name").Select(a => a.Value).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            int columns = table.Element(ns + "TableColumns")?.Elements(ns + "TableColumn").Count() ?? 1, next = 0;
+            foreach (var section in blank)
+            {
+                string name;
+                do name = "RptStudioFooterRoom" + (++next).ToString(CultureInfo.InvariantCulture); while (!names.Add(name));
+                var cell = new XElement(ns + "TableCell");
+                if (columns > 1) cell.Add(new XElement(ns + "ColSpan", columns));
+                cell.Add(new XElement(ns + "ReportItems", new XElement(ns + "Textbox", new XAttribute("Name", name), new XElement(ns + "Value", ""))));
+                var row = new XElement(ns + "TableRow", new XElement(ns + "Height", FormattableString.Invariant($"{section.HeightTwips / 20d:0.###}pt")),
+                    new XElement(ns + "TableCells", cell));
+                if (border != null) border.AddBeforeSelf(row);
+                else rows.Add(row);
+            }
+            var custom = table.Element(ns + "Custom");
+            if (custom == null) footer.AddAfterSelf(custom = new XElement(ns + "Custom"));
+            custom.SetElementValue(ns + "KeepGroupFootersWithLastRow", "false");
+            rdls[stem] = document.ToString(SaveOptions.DisableFormatting);
+        }
+    }
+
     private static IEnumerable<string> Names(ReportDefinition report)
     {
         foreach (var obj in report.Sections.SelectMany(s => s.Objects))

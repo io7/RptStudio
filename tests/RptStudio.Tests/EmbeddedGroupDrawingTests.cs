@@ -185,7 +185,9 @@ public sealed class EmbeddedGroupDrawingTests
         using var actual = PdfDocument.Open((await ModelPrinter.RenderAsync(parent, overrides, new HashSet<string>())).Pdf);
         using var expected = PdfDocument.Open((await ModelPrinter.RenderAsync(plain, overrides, new HashSet<string>())).Pdf);
 
-        Assert.Equal(2, actual.NumberOfPages);
+        // Each placement ends below its child's blank report footer, as Crystal prints it
+        // (SAP cases ChildReportFooter and InvTwoSplit).
+        Assert.Equal(3, actual.NumberOfPages);
         AssertNoAnnotations(actual);
         AssertIdenticalGlyphs(expected, actual);
 
