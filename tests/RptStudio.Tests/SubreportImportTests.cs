@@ -201,8 +201,9 @@ public sealed class SubreportImportTests
             int index = records.FindIndex(r => r.Tag == 322);
             var record = records[index];
             record.ReadMutf8String(0, out int size);
+            // Re-import When Opening on (0), with the source file and its timestamp.
             byte[] data = [..NativeControlWriter.String("Previous source.rpt"), ..record.Data.AsSpan(size, 8),
-                1, ..NativeControlWriter.Int32(2456220), ..NativeControlWriter.Int32(34093)];
+                0, ..NativeControlWriter.Int32(2456220), ..NativeControlWriter.Int32(34093)];
             return ContentsCodec.Encode([..payload.AsSpan(0, record.StreamOffset), ..NativeControlWriter.Frame(322, data),
                 ..payload.AsSpan(records[index + 1].StreamOffset)], envelope);
         });
@@ -213,7 +214,28 @@ public sealed class SubreportImportTests
         Assert.Equal("Previous source.rpt", source.ReadMutf8String(0, out int size));
         Assert.Equal("", copy.ReadMutf8String(0, out int emptySize));
         Assert.Equal(source.Data.AsSpan(size, 8).ToArray(), copy.Data.AsSpan(emptySize, 8).ToArray());
-        Assert.Equal(new byte[9], copy.Data[(emptySize + 8)..]);
+        // Crystal reads 1 as Re-import When Opening off. No source timestamp follows.
+        Assert.Equal(new byte[] { 1, 0, 0, 0, 0, 0, 0, 0, 0 }, copy.Data[(emptySize + 8)..]);
+    }
+
+    [Fact]
+    public void InsertsAPlacementThatCanGrowAsCrystalDoes()
+    {
+        var inserted = ReportDocument.Open(ReportDocument.CreateBlank()).InsertControl(Placement(Customers));
+        var records = TslvReader.ReadAll(NativeReportFixture.Payload(inserted));
+        var format = records.SkipWhile(r => r.Tag != 163).TakeWhile(r => r.Tag != 164).Single(r => r.Tag == 253);
+        // Bytes 0..44 of the 66-byte 252 block that SAP writes for the subreport it inserts
+        // (evidence/R-003/sap/subreport.rpt). Bytes 8..9 hold Can Grow, on. SAP adds a 21-byte
+        // fit-setting trailer (1, "Fit to box") that RptStudio does not write.
+        byte[] crystal = [0, 1, 1, 6, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0,
+            0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0, 0, 0];
+        Assert.Equal(crystal, format.ParseChildren().Single(r => r.Tag == 252).Data);
+        // After its 252 block, SAP's 253 record holds 14 empty condition-hook slots of 8 bytes each
+        // (evidence/R-003/sap/subreport.rpt, decoded in review-139-5264b2a/verify-L2/sap-r003-253-dump.txt).
+        byte[] hooks = [..Enumerable.Range(0, 14).SelectMany(_ => new byte[] { 0, 0, 0, 1, 0, 0, 255, 255 })];
+        Assert.Equal(hooks, format.Data[(8 + crystal.Length)..]);
+        var placement = Assert.Single(ReportDocument.Open(inserted).Layout.Sections[0].Objects);
+        Assert.True(placement.SubreportFormat!.CanGrow);
     }
 
     [Fact]

@@ -112,7 +112,8 @@ internal static class NativeSubreport
                 throw new ArgumentException("The report's original re-import setting cannot be detached.");
             // This embedded copy is independent. Keep the stored timestamp and any trailing
             // metadata, with an empty source, automatic re-import off and no source timestamp.
-            replacements[i] = Like(record, [..String(""), ..record.Data.AsSpan(pathSize, 8), 0,
+            // Crystal's setting turns Re-import When Opening off with 1 and on with 0.
+            replacements[i] = Like(record, [..String(""), ..record.Data.AsSpan(pathSize, 8), 1,
                 ..new byte[8], ..record.Data.AsSpan(setting + settingSize + 8)]);
         }
         var pages = source.Records.FindIndex(r => r.Tag == 132);

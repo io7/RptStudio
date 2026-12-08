@@ -194,14 +194,15 @@ public sealed class GroupedVisibleRecordTests
         if (property != null)
             report = ReportDocument.Open(report).SetObjectFormat(new(new("", Section: detail),
                 [new(property, Formula: formula, Syntax: "Crystal")]));
-        if (grow)
+        // An inserted placement can grow. Turn Can Grow off for a fixed placement.
+        if (!grow)
             report = NativeReportFixture.ReplaceContents(report, "", envelope =>
             {
                 var bytes = ContentsCodec.Decode(envelope);
                 var records = TslvReader.ReadAll(bytes);
                 var format = records.Skip(records.FindIndex(r => r.Tag == 163) + 1).TakeWhile(r => r.Tag != 164).Single(r => r.Tag == 253);
                 var flags = format.ParseChildren().Single(r => r.Tag == 252);
-                Assert.Equal(0, flags.Data[9]);
+                Assert.Equal(1, flags.Data[9]);
                 bytes[format.StreamOffset + 8 + flags.StreamOffset + 8 + 9] ^= 1;
                 return ContentsCodec.Encode(bytes, envelope);
             });
@@ -316,15 +317,7 @@ public sealed class GroupedVisibleRecordTests
         int detail = parent.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
         var report = parent.InsertControl(new("", detail, "Subreport", "GroupedChild", new(0, 380, 9800, 3200))
             { Report = SetPaging(child.SaveDesign(new()), limit: 5, repeatHeader: 0, keepGroup: 0), ReportName = "GroupedChild.rpt" });
-        report = NativeReportFixture.ReplaceContents(report, "", envelope =>
-        {
-            var bytes = ContentsCodec.Decode(envelope);
-            var records = TslvReader.ReadAll(bytes);
-            var format = records.Skip(records.FindIndex(r => r.Tag == 163) + 1).TakeWhile(r => r.Tag != 164).Single(r => r.Tag == 253);
-            var flags = format.ParseChildren().Single(r => r.Tag == 252);
-            bytes[format.StreamOffset + 8 + flags.StreamOffset + 8 + 9] ^= 1;
-            return ContentsCodec.Encode(bytes, envelope);
-        });
+        Assert.True(ReportDocument.Open(report).Layout.Sections[detail].Objects.Single(o => o.Kind == "Subreport").SubreportFormat!.CanGrow);
         var childRows = Enumerable.Range(0, 7).Select(i => new Dictionary<string, object>
             { ["customer.name"] = "Line" + (char)('A' + i), ["customer.tier"] = "TierA", ["customer.account_code"] = "SubA", ["customer.credit_limit"] = 1 })
             .Concat(Enumerable.Range(0, 3).Select(i => new Dictionary<string, object>

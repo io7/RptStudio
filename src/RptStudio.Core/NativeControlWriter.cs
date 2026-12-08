@@ -148,6 +148,18 @@ internal static class NativeControlWriter
     private static readonly byte[] FieldFormat = Resource("FieldFormat");
     internal static readonly byte[] SubreportFont = TslvReader.ReadAll(FieldFormat)
         .Where(r => r.Tag is 257 or 8 or 258).SelectMany(r => Frame(r.Tag, r.Data)).ToArray();
+    private static readonly byte[] SubreportFormat = GrowingFormat(Blank.Single(r => r.Tag == 253));
+
+    // Crystal inserts a subreport with Can Grow on, so the placement takes the child's printed height.
+    // A placement that cannot grow shows only the top of the child, as tall as the placement:
+    // a child that opens with a blank report header then prints nothing.
+    private static byte[] GrowingFormat(TslvRecord template)
+    {
+        var block = FormatProperties.Block.Read(template, 0, 8 + template.Data.Length)
+            ?? throw new InvalidOperationException("The object format template has no native format block.");
+        int canGrow = FormatProperties.Specs.Single(s => s.Key == "CanGrow").Field;
+        return block.SetValue(block.Cells[canGrow], "1");
+    }
 
     internal static TslvRecord PictureFormatTemplate(int tag) => Blank.Single(r => r.Tag == tag);
 
@@ -230,7 +242,7 @@ internal static class NativeControlWriter
         // An inline placement has two empty caption expressions and an empty link table.
         return [..Frame(163, [..header, ..Int32(ordinal), ..UInt16(1), ..UInt16(0),
                 ..noFormula, ..noFormula, ..UInt16(0)]), ..position,
-            ..Frame(253, Blank.Single(r => r.Tag == 253).Data), ..Frame(237, Blank.Single(r => r.Tag == 237).Data),
+            ..SubreportFormat, ..Frame(237, Blank.Single(r => r.Tag == 237).Data),
             ..SubreportFont, ..Frame(260, Frame(259, UInt16(0))), ..Frame(261, []), ..Frame(164, [])];
     }
 

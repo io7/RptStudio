@@ -99,6 +99,25 @@ public class BlankReportTests
         Assert.Equal(template, parent.SaveDesign(new()));
     }
 
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void ANewBlankSubreportCanGrowAndTurnsReimportWhenOpeningOff(int section)
+    {
+        // SAP SP40 reads RptStudio's new blank subreport, in Details and in the report footer, with
+        // EnableCanGrow=True and EnableReimport=False, as it reads its own insert (R-003)
+        // (evidence/review-139-5264b2a/sap-parity/sap/read.log, head-newdet, head-newrf and r003).
+        // SAP writes the child's 322 setting 1 for Re-import When Opening off and 0 for on
+        // (evidence/review-139-5264b2a/sap-parity/sap/t-newrf-resave.rpt and t-newrf-on.rpt).
+        var request = new NewControl("", section, "Subreport", "Subreport1", new(0, 0, 7200, 600)) { CreateSubreport = true };
+        byte[] created = ReportDocument.Open(ReportDocument.CreateBlank()).InsertControl(request);
+        var reimport = TslvReader.ReadAll(ContentsCodec.Decode(NativeReportFixture.StreamBytes(created, "Subdocument 1")))
+            .Single(r => r.Tag == 322);
+        Assert.Equal("", reimport.ReadMutf8String(0, out int pathSize));
+        Assert.Equal(1, reimport.Data[pathSize + 8]);
+        Assert.True(Assert.Single(ReportDocument.Open(created).Layout.Sections[section].Objects).SubreportFormat!.CanGrow);
+    }
+
     [Fact]
     public void BlankSubreportUsesThePlacementNameByDefaultAndRejectsMixedSourcesAndNestedCreation()
     {
