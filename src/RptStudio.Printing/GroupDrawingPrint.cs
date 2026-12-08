@@ -8,12 +8,13 @@ using Majorsilence.Reporting.Rdl;
 namespace RptStudio.Printing;
 
 // The converter draws a cross-group shape at its local height. Once the table is paginated
-// its actual footer and source have absolute positions. Tag existing items only: adding a
-// box to the Crystal model can change a section's layout and whether a blank band prints.
-// A row is tagged on the band that holds its section's objects or on an empty cell, never
-// on a cell that prints something: later passes, such as the one for print-time formulas,
-// refuse a placement that carries a tag. A group whose footer has neither, such as the one
-// cell holding a value that a narrow subreport prints, keeps its drawings at their local size.
+// its actual footer and source have absolute positions. Tag items of the converted report,
+// never add a box to the Crystal model: that can change a section's layout and whether a
+// blank band prints. A row is tagged on the band that holds its section's objects or on an
+// empty cell, never on a cell that prints something: later passes, such as the one for
+// print-time formulas, refuse a placement that carries a tag. The one cell in which a
+// narrow subreport prints a footer's value gets a styleless band around its text box, at
+// the cell's size, and the band carries the tag.
 //
 // A group that runs over a page break prints one piece of each drawing per page, as SAP
 // Crystal Reports SP40 does: from the shape to the bottom of the body on the page where the
@@ -211,7 +212,7 @@ internal sealed class GroupDrawingPrint
             string key = string.Join(" & \"|\" & ", keys.Take(level.Index + 1));
             var tableGroup = tableGroups[level.Index];
             var startBand = PositionedBand(tableGroup.Element(ns + "Header"), ns);
-            var endBand = FooterBand(tableGroup.Element(ns + "Footer"), ns, level.Footer.HeightTwips);
+            var endBand = FooterBand(tableGroup.Element(ns + "Footer"), ns, level.Footer.HeightTwips, out bool wrap);
             if (startBand == null || endBand == null || endBand.Element(ns + "ToolTip") != null ||
                 endBand.Element(ns + "ZIndex") != null ||
                 (endBand.Name == ns + "Rectangle" && endBand.Element(ns + "Style") != null) ||
@@ -245,6 +246,14 @@ internal sealed class GroupDrawingPrint
                 matched.Add((source, shape.ExtendToBottomOfSection ? level.Footer.HeightTwips : shape.EndBottomTwips, shadow));
             }
             if (matched.Count == 0) continue;
+            if (wrap)
+            {
+                // The cell's text box prints a value, so it takes no tag of its own: a
+                // styleless band wraps it, as the converter writes a wider footer, and
+                // carries the tag.
+                if (WrapInBand(endBand, ns) is not { } band) continue;
+                endBand = band;
+            }
 
             foreach (var (source, offset, shadow) in matched)
             {
@@ -365,12 +374,41 @@ internal sealed class GroupDrawingPrint
     // The item that marks a group footer of one row: its positioned band or an empty cell.
     // The converter lays a footer out as cells when its objects fill grid columns or it has
     // none, and a narrow single-column subreport prints a one-cell footer as a text box that
-    // spans the row; such a text box marks the footer only when it is empty.
-    private static XElement? FooterBand(XElement? band, XNamespace ns, int footerHeightTwips)
+    // spans the row. Where that text box prints a value, wrap is set: the band that wraps it
+    // marks the footer (WrapInBand).
+    private static XElement? FooterBand(XElement? band, XNamespace ns, int footerHeightTwips, out bool wrap)
     {
+        wrap = false;
         if (PositionedBand(band, ns) is { } rectangle) return rectangle;
         var row = Only(band?.Element(ns + "TableRows")?.Elements(ns + "TableRow"));
-        return row is null || Twips(row, "Height") != footerHeightTwips ? null : RowMark(row, ns);
+        if (row is null || Twips(row, "Height") != footerHeightTwips) return null;
+        if (RowMark(row, ns) is { } mark) return mark;
+        var item = Only(Only(row.Element(ns + "TableCells")?.Elements(ns + "TableCell"))?.Element(ns + "ReportItems")?.Elements());
+        wrap = item?.Name == ns + "Textbox" && item.Element(ns + "Top") == null && item.Element(ns + "Height") == null;
+        return wrap ? item : null;
+    }
+
+    // Put a styleless band in the place of a text box that fills its table cell, and the text
+    // box inside it at the cell's size, so the text prints where it printed in the cell. This
+    // is the layout the converter writes for a section printed as one band. Null, with nothing
+    // changed, when the cell's size is not known.
+    private static XElement? WrapInBand(XElement box, XNamespace ns)
+    {
+        double width = PrintLineLimits.FrameWidth(box);
+        if (width <= 0 || box.Ancestors(ns + "TableRow").FirstOrDefault()?.Element(ns + "Height")?.Value is not { } height)
+            return null;
+        var names = box.Document!.Descendants().Attributes("Name").Select(a => a.Value).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        int next = 0;
+        string name;
+        do name = "RptStudioGroupFooter" + (++next).ToString(CultureInfo.InvariantCulture); while (names.Contains(name));
+        var band = new XElement(ns + "Rectangle", new XAttribute("Name", name));
+        box.ReplaceWith(band);
+        box.SetElementValue(ns + "Left", "0pt");
+        box.SetElementValue(ns + "Top", "0pt");
+        box.SetElementValue(ns + "Width", width.ToString("R", CultureInfo.InvariantCulture) + "pt");
+        box.SetElementValue(ns + "Height", height);
+        band.Add(new XElement(ns + "ReportItems", box));
+        return band;
     }
 
     // The item to tag in each row of a table band. Null when a row has nothing to tag.

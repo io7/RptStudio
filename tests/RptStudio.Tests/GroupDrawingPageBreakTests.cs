@@ -133,6 +133,46 @@ public sealed class GroupDrawingPageBreakTests
         AssertPieces(pdf.GetPage(1), (144.1, 769.1));
     }
 
+    [Theory]
+    // SP40 probes NarrowSum and NarrowSumSplit (R-006 round 4): GroupDrawingsSubreport.rpt with
+    // the placement 1700 twips wide and the footer sum 1600 twips wide. The converter prints the
+    // child in one column and its group footer as one cell that holds the sum. SAP draws the line
+    // and GroupFrame to the footers, on the first page of the placement too. SAP also prints the
+    // other four boxes, which lie beyond the placement's width; the converter clips them away.
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ANarrowSubreportWhoseOneCellFooterPrintsAValueDrawsToItsFooters(bool split)
+    {
+        var printed = await PrintedReport.RenderAsync(NarrowSubreport(),
+            SubreportRows(split ? [("Key", 100), ("Strategic", 3)] : [("Key", 1), ("Strategic", 2)]));
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        var page = pdf.GetPage(1);
+        (double, double)[] pieces = split ? [(144.1, 769.1)] : [(144.1, 178.1), (186.1, 232.1)];
+        AssertLine(page, Guide, 72, pieces);
+        AssertBox(page, Frames[0].Rgb, Frames[0].Left, pieces);
+        foreach (var (rgb, _) in Frames.Skip(1)) Assert.Empty(Sides(page, rgb));
+        if (!split) Assert.Equal(["10.00", "21.00"], FooterValues(page));
+    }
+
+    [Theory]
+    // SP40 probe NarrowCounter (R-006 round 4): as NarrowSum, with the footer sum replaced by a
+    // print-time counter 1600 twips wide. SAP prints 1.00 and 2.00 and draws the line and
+    // GroupFrame to the footers, as in NarrowSum. The print clock case is RptStudio's own: its
+    // clock is pinned at 09:41, and its pieces are the counter's.
+    [InlineData("WhilePrintingRecords;\r\nNumberVar pvCounter;\r\npvCounter := pvCounter + 1;\r\npvCounter", "1.00", "2.00")]
+    [InlineData("WhilePrintingRecords;\r\nHour(PrintTime) * 100 + Minute(PrintTime)", "941.00", "941.00")]
+    public async Task APrintTimeFormulaInANarrowSubreportsOneCellFooterPrintsItsValues(string formula, string first, string second)
+    {
+        var printed = await PrintedReport.RenderAsync(NarrowSubreport(formula), SubreportRows([("Key", 1), ("Strategic", 2)]));
+        Assert.DoesNotContain(printed.Warnings, w => w.StartsWith("Print variables", StringComparison.Ordinal));
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        var page = Assert.Single(pdf.GetPages());
+        Assert.Equal([first, second], FooterValues(page));
+        (double, double)[] pieces = [(144.1, 178.1), (186.1, 232.1)];
+        AssertLine(page, Guide, 72, pieces);
+        AssertBox(page, Frames[0].Rgb, Frames[0].Left, pieces);
+    }
+
     [Fact]
     public async Task ASuppressedGroupFooterKeepsTheLocalDrawings()
     {
@@ -527,6 +567,48 @@ public sealed class GroupDrawingPageBreakTests
     // 30 rows, and Strategic's S1 of 3 rows.
     private static JsonElement NestedRows() => Rows([("Key", 130), ("Strategic", 3)],
         (tier, i) => tier == "Key" ? (i < 50 ? "K1" : i < 100 ? "K2" : "K3") : "S1");
+
+    // The rows of the narrow SP40 probes: one parent row and the child's invented rows.
+    private static JsonElement SubreportRows((string Tier, int Count)[] groups) =>
+        JsonSerializer.SerializeToElement(new Dictionary<string, object>
+        {
+            ["rows"] = new[] { new Dictionary<string, object>
+            {
+                ["customer.name"] = "Parent1", ["customer.account_code"] = "P01", ["customer.tier"] = "Key", ["customer.credit_limit"] = 1,
+            } },
+            ["subreports"] = new Dictionary<string, JsonElement> { ["GroupChild"] = Rows(groups) },
+            ["reportDate"] = "2026-12-08",
+            ["reportTime"] = "09:41:00",
+        });
+
+    // GroupDrawingsSubreport.rpt as in the narrow SP40 probes: the placement 1700 twips wide and
+    // the footer sum 1600 twips wide, or a field of a print-time formula in place of the sum.
+    private static byte[] NarrowSubreport(string? footerFormula = null)
+    {
+        var doc = ReportDocument.Open(Fixture("GroupDrawingsSubreport.rpt"));
+        var placement = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "GroupChild");
+        var child = Assert.Single(doc.Layout.Subreports);
+        int footer = child.Layout.Sections.ToList().FindIndex(s => s.Name == "Group footer 0");
+        var sum = child.Layout.Sections[footer].Objects.Single(o => o.Name == "GroupSum1");
+        byte[] bytes = doc.SaveDesign(new DesignChanges
+        {
+            Bounds = { [placement.Id] = placement.Bounds with { Width = 1700 }, [sum.Id] = sum.Bounds with { Width = 1600 } },
+        });
+        if (footerFormula is null) return bytes;
+        doc = ReportDocument.Open(bytes);
+        child = Assert.Single(doc.Layout.Subreports);
+        bytes = doc.DeleteControl(child.Layout.Sections[footer].Objects.Single(o => o.Name == "GroupSum1").Id);
+        bytes = ReportDocument.Open(bytes).SetScript(new(child.Id, "GroupCount", "Crystal", "Number", footerFormula));
+        return ReportDocument.Open(bytes).InsertControl(new(child.Id, footer, "Field", "GroupCountField", new(0, 0, 1600, 240))
+            { BindingKind = "Formula", Binding = "@GroupCount" });
+    }
+
+    // The numbers that start in the narrow placement's column (x 36 to 121): the group footers'
+    // values. SAP ends the sum at the right of its 1600-twip field (x 116); the converter at the
+    // right of the column (x 126), as before group drawings extended.
+    private static string[] FooterValues(Page page) => page.GetWords()
+        .Where(w => w.BoundingBox.Left > 35 && w.BoundingBox.Left < 121 && Regex.IsMatch(w.Text, @"^\d+\.\d\d$"))
+        .OrderByDescending(w => w.BoundingBox.Bottom).Select(w => w.Text).ToArray();
 
     private static Section OuterHeader(ReportDefinition report) =>
         report.Sections.Single(s => s.Type == SectionType.GroupHeader && s.GroupLevel == 0);

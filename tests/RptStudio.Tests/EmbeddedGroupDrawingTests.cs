@@ -170,14 +170,20 @@ public sealed class EmbeddedGroupDrawingTests
             AssertFramesMatchGuides(page, VerticalPaths(page, Guide), offsetFromGuide: 18, frameWidth: 24);
     }
 
-    [Fact]
-    public async Task CollidingPlacementNamesAndNarrowClippedWidthsExtendOnlySurvivingShapes()
+    [Theory]
+    // The child's group footer holds its sum, or nothing. The wide placement prints the footer
+    // as a band of positioned objects. The narrow ones print it as one cell: a cell that holds
+    // the sum gets a styleless band around its text box, which marks where the footer prints;
+    // an empty cell marks it itself. SP40 probe NarrowSum (R-006 round 4, a 1700-twip placement
+    // of GroupDrawingsSpan.rpt's layout whose one-cell footer prints the sum) draws the guide
+    // and GroupFrame to their footers: 34pt for a group of one row and 46pt for two, as here.
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CollidingPlacementNamesAndNarrowClippedWidthsExtendOnlySurvivingShapes(bool footerPrintsASum)
     {
         var parent = ReadModel(Fixture("BasicSyntax.rpt"));
         var child = MakeLinkedChild();
-        // Without its sum the group footer prints nothing; a narrow placement prints it as one
-        // empty cell, which marks where the footer prints.
-        child.Sections.Single(s => s.Type == SectionType.GroupFooter).Objects.Clear();
+        if (!footerPrintsASum) child.Sections.Single(s => s.Type == SectionType.GroupFooter).Objects.Clear();
         parent.Sections.Clear();
         var band = new Section { Type = SectionType.Details, HeightTwips = 1200 };
         parent.Sections.Add(band);
@@ -197,8 +203,11 @@ public sealed class EmbeddedGroupDrawingTests
         foreach (var name in new[] { "By-Map", "By_Map", "By.Map" }) overrides.SubreportData[name] = childData;
 
         using var pdf = PdfDocument.Open((await ModelPrinter.RenderAsync(parent, overrides, new HashSet<string>())).Pdf);
+        using var expected = PdfDocument.Open((await ModelPrinter.RenderAsync(StripChildShapes(parent), overrides, new HashSet<string>())).Pdf);
         var page = Assert.Single(pdf.GetPages());
         AssertNoAnnotations(pdf);
+        // The band around a footer's text box moves no letter.
+        AssertIdenticalGlyphs(expected, pdf);
 
         // 2 parent rows x 3 placements x 2 groups = 12 guides (6 x 34pt, 6 x 46pt).
         var guides = VerticalPaths(page, Guide);
@@ -216,41 +225,6 @@ public sealed class EmbeddedGroupDrawingTests
         AssertFramesMatchGuides(page, wideGuides, offsetFromGuide: 18, frameWidth: 24);
         AssertFramesMatchGuides(page, clippedGuides, offsetFromGuide: 18, frameWidth: 16);
         Assert.DoesNotContain(Paths(page, FrameColor), p => p.Left > 380);
-    }
-
-    [Fact]
-    public async Task NarrowPlacementsWhoseOneCellFooterPrintsAValueKeepTheirDrawingsLocal()
-    {
-        // The child's group footer holds its sum. The wide placement prints the footer as a band
-        // of positioned objects, which marks where it prints. A narrow placement prints it as one
-        // cell that holds the sum: a mark there would collide with later passes, such as the one
-        // for print-time formulas, so its drawings keep their local size. Not SAP's output: SAP
-        // never printed this report, and it extends drawings in a subreport of any width.
-        var parent = ReadModel(Fixture("BasicSyntax.rpt"));
-        var child = MakeLinkedChild();
-        parent.Sections.Clear();
-        var band = new Section { Type = SectionType.Details, HeightTwips = 1200 };
-        parent.Sections.Add(band);
-        foreach (var (name, left, width) in new[] { ("Wide", 0, 5200), ("Narrow", 5400, 1400) })
-        {
-            var sub = new SubreportObject { Name = name, SubreportName = name, Report = child, Bounds = new(left, 0, width, 1200) };
-            sub.Links.Add(BatchParameter, "customer.account_code");
-            band.Objects.Add(sub);
-        }
-        var (parentData, childData) = BuildDatasets(child, parentCount: 2, repeatForB: 1);
-        var overrides = new RuntimeOverrides { Data = parentData };
-        foreach (var name in new[] { "Wide", "Narrow" }) overrides.SubreportData[name] = childData;
-
-        using var pdf = PdfDocument.Open((await ModelPrinter.RenderAsync(parent, overrides, new HashSet<string>())).Pdf);
-        var page = Assert.Single(pdf.GetPages());
-        var guides = VerticalPaths(page, Guide);
-        var wide = guides.Where(g => g.Left < 100).ToArray();
-        var narrow = guides.Where(g => g.Left > 200).ToArray();
-        Assert.Equal(4, wide.Length);
-        Assert.Equal(2, wide.Count(g => Near(g.Height, 34)));
-        Assert.Equal(2, wide.Count(g => Near(g.Height, 46)));
-        Assert.Equal(4, narrow.Length);
-        Assert.All(narrow, g => Assert.True(Near(g.Height, 3), $"Narrow guide {g.Height}pt instead of its local 3pt."));
     }
 
     [Fact]
