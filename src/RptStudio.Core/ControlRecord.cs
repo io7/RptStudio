@@ -318,6 +318,8 @@ internal sealed class ControlRecord
                 right = (long)value.Left + value.Width;
                 bottom = (long)value.Top + value.Height;
             }
+            // SP40 stores a line that ends in a later section with the right of its end at its left.
+            else if (EndsInOwnSection == false && Kind == "Line") right = value.Left;
             MarkDrawing(payload, wrapper, value.Width, EndsInOwnSection == false);
         }
         Span<byte> sizes = stackalloc byte[8];
@@ -351,7 +353,13 @@ internal sealed class ControlRecord
         // section and bottom, and it writes that distance as a positive number when it saves a report.
         header.Set(payload, 4, NativeControlWriter.Int32(Math.Abs(height)));
         MarkDrawing(payload, wrapper, Bounds.Width, !own);
-        if (shape.Move(payload, wrapper, shape.Right, end.BottomTwips, end.Section) is { } frame)
+        // SP40 stores a line that ends in a later section with the right of its end at its left, and
+        // draws it across its stored width to the end bottom. A line whose end comes back to its own
+        // section takes its right from that width again.
+        long right = shape.Right;
+        if (Kind == "Line" && !own) right = Bounds.Left;
+        else if (Kind == "Line" && shape.Section != ownSection) right = (long)Bounds.Left + Bounds.Width;
+        if (shape.Move(payload, wrapper, right, end.BottomTwips, end.Section) is { } frame)
         {
             int next = wrapper.StreamOffset + 8 + wrapper.Data.Length;
             if ((long)payload.Length - (next - wrapper.StreamOffset) + frame.Length > ContentsCodec.MaxPayloadSize)

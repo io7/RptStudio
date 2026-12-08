@@ -63,6 +63,33 @@ public sealed class SpanningDrawingRecordTests
     }
 
     [Fact]
+    public void AHorizontalLineThatEndsInALaterSectionKeepsItsEndAtItsLeft()
+    {
+        // SP40 stores such a line with the right of its end at its left and draws it across its stored
+        // width to the end bottom. Bringing the end back to the group header restores the right.
+        var doc = ReportDocument.Open(Fixture("GroupDrawings.rpt"));
+        doc = ReportDocument.Open(doc.InsertControl(new("", 2, "Line", "HSpan", new(4900, 100, 1000, 0))));
+        var bytes = doc.SetDrawingDestination(new(Named(doc, "HSpan").Id, 4, 100));
+        var stored = Drawing(bytes, "HSpan");
+        Assert.Equal((0x0000, "00000100", 1000, 0, 4, 4900, 100),
+            (stored.Word, stored.Edges, stored.Width, stored.Height, stored.Section, stored.Right, stored.Bottom));
+
+        doc = ReportDocument.Open(bytes);
+        var line = Named(doc, "HSpan");
+        bytes = doc.SaveDesign(new() { Bounds = { [line.Id] = line.Bounds with { Left = 5000, Width = 800 } } });
+        stored = Drawing(bytes, "HSpan");
+        Assert.Equal((0x0000, "00000100", 800, 4, 5000, 100),
+            (stored.Word, stored.Edges, stored.Width, stored.Section, stored.Right, stored.Bottom));
+
+        doc = ReportDocument.Open(bytes);
+        bytes = doc.SetDrawingDestination(new(Named(doc, "HSpan").Id, 2, 100));
+        stored = Drawing(bytes, "HSpan");
+        Assert.Equal((0x0001, "00000100", 800, 0, 2, 5800, 100),
+            (stored.Word, stored.Edges, stored.Width, stored.Height, stored.Section, stored.Right, stored.Bottom));
+        Assert.Equal(new ObjectBounds(5000, 100, 800, 0), Named(ReportDocument.Open(bytes), "HSpan").Bounds);
+    }
+
+    [Fact]
     public void MovingAnEarlierVerticalLineStoresItAsVertical()
     {
         // GroupDrawings.rpt holds a vertical guide from an earlier RptStudio: word 1 and the top edge,
