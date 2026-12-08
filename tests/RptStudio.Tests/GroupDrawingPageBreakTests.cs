@@ -28,6 +28,7 @@ public sealed class GroupDrawingPageBreakTests
     [Fact]
     public async Task AGroupOverThreePagesDrawsAClosedPieceOfEveryShapeOnEachPage()
     {
+        // SAP case Span3.
         using var pdf = await Render("GroupDrawingsSpan.rpt", Rows(("Key", 130), ("Strategic", 3)));
         Assert.Equal(3, pdf.NumberOfPages);
         // The piece reaches the page footer (775) and continues below the page header (52.1).
@@ -39,6 +40,7 @@ public sealed class GroupDrawingPageBreakTests
     [Fact]
     public async Task AGroupEndingOnAPageLeavesRoomForTheNextGroupToContinue()
     {
+        // SAP case TwoGroups.
         using var pdf = await Render("GroupDrawingsSpan.rpt", Rows(("Key", 40), ("Strategic", 75)));
         Assert.Equal(3, pdf.NumberOfPages);
         AssertPieces(pdf.GetPage(1), (84.1, 586.1), (594.1, 775));
@@ -49,6 +51,7 @@ public sealed class GroupDrawingPageBreakTests
     [Fact]
     public async Task AFooterPrintedAloneOnTheNextPageGetsAPieceFromTheBodyTop()
     {
+        // SAP case FooterAlone.
         using var pdf = await Render("GroupDrawingsSpan.rpt", Rows(("Key", 56), ("Strategic", 3)));
         Assert.Equal(2, pdf.NumberOfPages);
         AssertPieces(pdf.GetPage(1), (84.1, 775));
@@ -58,6 +61,7 @@ public sealed class GroupDrawingPageBreakTests
     [Fact]
     public async Task PageHeaderAndFooterHeightsBoundEveryPiece()
     {
+        // SAP case Heights: the page header 1000 twips and the page footer 300 twips high.
         var report = ReadModel("GroupDrawingsSpan.rpt");
         report.Sections.Single(s => s.Type == SectionType.PageHeader).HeightTwips = 1000;
         report.Sections.Single(s => s.Type == SectionType.PageFooter).HeightTwips = 300;
@@ -130,9 +134,9 @@ public sealed class GroupDrawingPageBreakTests
     [Fact]
     public async Task ASuppressedGroupFooterKeepsTheLocalDrawings()
     {
-        // Not SAP's output: SAP case SuppressedFooter draws pieces as for a printed footer. A
-        // footer that does not print leaves no end to measure from, so RptStudio keeps each
-        // drawing at its local size in the group header.
+        // Not SAP's output: in SAP case SuppressedFooter the pieces end at the bottom of the
+        // group's last printed section. A footer that does not print leaves no end to measure
+        // from, so RptStudio keeps each drawing at its local size in the group header.
         using var pdf = await Render("GroupDrawingsSuppressedFooter.rpt", Rows(("Key", 130), ("Strategic", 3)));
         Assert.Equal(3, pdf.NumberOfPages);
         AssertLine(pdf.GetPage(1), Guide, 72, (84.1, 91.1));
@@ -199,6 +203,7 @@ public sealed class GroupDrawingPageBreakTests
     [Fact]
     public async Task ARepeatedGroupHeaderStartsThePieceOnItsPage()
     {
+        // SAP case RepeatHeader.
         using var pdf = await Render("GroupDrawingsRepeat.rpt", Rows(("Key", 130), ("Strategic", 3)));
         Assert.Equal(3, pdf.NumberOfPages);
         AssertPieces(pdf.GetPage(1), (84.1, 775));
