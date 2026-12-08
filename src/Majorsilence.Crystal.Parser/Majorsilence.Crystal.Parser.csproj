@@ -10,6 +10,7 @@
     <PackageReference Include="Majorsilence.Crystal.Model" Version="0.5.0" />
     <PackageReference Include="OpenMcdf" Version="3.1.4" />
     <PackageReference Include="System.Drawing.Common" Version="9.0.0" />
+    <InternalsVisibleTo Include="RptStudio.Tests" />
   </ItemGroup>
   <Target Name="CheckParserSource" BeforeTargets="PrepareForBuild" Condition="!Exists('$(ParserSource)/RptParser.cs')">
     <Error Text="Initialize the pinned parser source with: git submodule update --init vendor/majorsilence.crystal" />

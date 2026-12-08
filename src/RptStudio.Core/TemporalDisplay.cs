@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using Majorsilence.Crystal.Parser;
 using Majorsilence.Crystal.Parser.Chunks;
 
 namespace RptStudio.Core;
@@ -102,7 +103,10 @@ internal sealed record TemporalDisplay(
     // a database field's do; the parser gives a formula's object its date record alone.
     internal bool NeedsComposition => !SystemDefaults && FieldType is 10 or 15 &&
         (IsFormula || Time is { } t && (t.Hour == 1 || t.Minute == 1 || t.Second == 1));
-    internal bool NeedsFormatting => HasFormulas || HasCustomAmPm || HasStaticWindowsLong || NeedsComposition;
+    // On the machine's formats Crystal composes the time from the locale's settings, with no space
+    // before AM/PM and a one-digit hour padded with a space (" 9:41:30AM"); see MachineFormats.
+    internal bool HasMachineTime => SystemDefaults && FieldType is 10 or 15;
+    internal bool NeedsFormatting => HasFormulas || HasCustomAmPm || HasStaticWindowsLong || NeedsComposition || HasMachineTime;
 
     internal static TemporalDisplay? Read(List<TslvRecord> records, ControlRecord control, byte? fieldType,
         IReadOnlyList<NativeFormula?>? formulas = null)
@@ -247,28 +251,24 @@ internal sealed record TemporalDisplay(
 
     internal string Format(DateTime value, TemporalFormatOverrides overrides, string? language)
     {
-        // Report.Language is a number-separator carrier (e.g. de-DE for '.' thousands / ',' decimal),
-        // not a date/time locale; match TemporalFieldFormat's English/invariant display.
-        var culture = CultureInfo.InvariantCulture;
-        string dateText = FieldType is 9 or 15 ? FormatDate(value, overrides, culture) : "";
-        string timeText = FieldType is 10 or 15 ? FormatTime(value, overrides, culture) : "";
+        // The machine's formats and the month and day names are the printing machine's, as they
+        // are Crystal's (MachineFormats). Report.Language only carries number separators (de-DE
+        // for '.' thousands and ',' decimals), so it does not choose them.
+        var machine = MachineFormats.Current;
+        string dateText = FieldType is 9 or 15 ? FormatDate(value, overrides, machine) : "";
+        string timeText = FieldType is 10 or 15 ? FormatTime(value, overrides, machine) : "";
         if (FieldType == 9) return dateText;
         if (FieldType == 10) return timeText;
         // The date-time record's order and separator apply on the machine's formats too: SP40
         // prints "3/4/2019  12:05:07AM" with the record's default two spaces.
-        int order = overrides.DateTimeOrder ?? Join?.Order ?? 0;
-        string sep = overrides.DateTimeSeparator ?? Join?.Separator ?? " ";
-        return order switch
-        {
-            0 => dateText + sep + timeText,
-            1 => timeText + sep + dateText,
-            3 => timeText,
-            _ => dateText
-        };
+        return MachineFormats.Join(overrides.DateTimeOrder ?? Join?.Order ?? 0, overrides.DateTimeSeparator ?? Join?.Separator ?? " ",
+            dateText, timeText);
     }
 
-    private string FormatDate(DateTime value, TemporalFormatOverrides o, CultureInfo culture)
+    private string FormatDate(DateTime value, TemporalFormatOverrides o, MachineFormats machine)
     {
+        var culture = CultureInfo.InvariantCulture;
+        var names = machine.Names;
         var d = Date;
         bool useSys = SystemDefaults || d == null;
         bool hasWinDefFormula = Formulas.Any(f => f.Property == "DateWindowsDefault");
@@ -278,15 +278,11 @@ internal sealed record TemporalDisplay(
         if (hasWinDefFormula)
         {
             int effectiveWinDef = o.DateWindowsDefault ?? (d?.WindowsDefault ?? 1);
-            if (effectiveWinDef == 0) return value.ToString("dddd, MMMM d, yyyy", culture);
-            if (effectiveWinDef == 1) return value.ToString("M/d/yyyy", culture);
-            if (useSys && !hasComponentOverride)
-                return d?.WindowsDefault == 0 ? value.ToString("dddd, MMMM d, yyyy", culture) : value.ToString("M/d/yyyy", culture);
+            if (effectiveWinDef == 0) return machine.LongDate(value);
+            if (effectiveWinDef == 1) return machine.ShortDate(value);
+            if (useSys && !hasComponentOverride) return MachineDate(value, machine, d);
         }
-        else if (useSys && !hasComponentOverride)
-        {
-            return d?.WindowsDefault == 0 ? value.ToString("dddd, MMMM d, yyyy", culture) : value.ToString("M/d/yyyy", culture);
-        }
+        else if (useSys && !hasComponentOverride) return MachineDate(value, machine, d);
 
         int order = o.DateOrder ?? (useSys ? 2 : d!.Order);
         int yearMode = o.Year ?? (useSys ? 1 : d!.Year);
@@ -306,20 +302,8 @@ internal sealed record TemporalDisplay(
             1 => value.ToString("yyyy", culture),
             _ => null
         };
-        string? month = monthMode switch
-        {
-            0 => value.Month.ToString(culture),
-            1 => value.Month.ToString("00", culture),
-            2 => culture.DateTimeFormat.GetAbbreviatedMonthName(value.Month),
-            3 => culture.DateTimeFormat.GetMonthName(value.Month),
-            _ => null
-        };
-        string? day = dayMode switch
-        {
-            0 => value.Day.ToString(culture),
-            1 => value.Day.ToString("00", culture),
-            _ => null
-        };
+        string? day = DayText(value, dayMode);
+        string? month = MonthText(value, monthMode, names, genitive: day != null);
 
         string?[] ordered = order switch
         {
@@ -336,68 +320,56 @@ internal sealed record TemporalDisplay(
             _ => ""
         };
         string result = prefix + body + suffix;
-        string? dow = dowMode switch
-        {
-            0 => culture.DateTimeFormat.GetAbbreviatedDayName(value.DayOfWeek),
-            1 => culture.DateTimeFormat.GetDayName(value.DayOfWeek),
-            _ => null
-        };
+        string? dow = DayOfWeekText(value, dowMode, names);
         if (dow != null)
             result = dowPos == 1 ? result + dowSep + dow : dow + dowSep + result;
         return result;
     }
 
-    private string FormatTime(DateTime value, TemporalFormatOverrides o, CultureInfo culture)
+    // On the machine's formats each part starts from the machine's clock; a formula can still change it.
+    private string FormatTime(DateTime value, TemporalFormatOverrides o, MachineFormats machine)
     {
         var t = Time;
-        bool useSys = SystemDefaults || t == null;
-        int timeBase = o.TimeBase ?? (useSys ? 0 : t!.TimeBase);
-        int amPmPos = o.AmPmPosition ?? (useSys ? 1 : t!.AmPmPosition);
-        int hourMode = o.Hour ?? (useSys ? 1 : t!.Hour);
-        int minuteMode = o.Minute ?? (useSys ? 0 : t!.Minute);
-        int secondMode = o.Second ?? (useSys ? 0 : t!.Second);
-        string am = o.AM ?? (useSys ? "AM" : t!.AM);
-        string pm = o.PM ?? (useSys ? "PM" : t!.PM);
-        string hourSep = o.HourSeparator ?? (useSys ? ":" : t!.HourSep);
-        string minSep = o.MinuteSeparator ?? (useSys ? ":" : t!.MinuteSep);
+        if (SystemDefaults || t == null) t = MachineClock(machine);
+        return MachineFormats.ComposeTime(value, (o.TimeBase ?? t.TimeBase) == 0, (o.AmPmPosition ?? t.AmPmPosition) != 1,
+            o.Hour ?? t.Hour, o.Minute ?? t.Minute, o.Second ?? t.Second, o.AM ?? t.AM, o.PM ?? t.PM,
+            o.HourSeparator ?? t.HourSep, o.MinuteSeparator ?? t.MinuteSep);
+    }
 
-        bool twelve = timeBase == 0;
-        int h = twelve ? (value.Hour % 12 == 0 ? 12 : value.Hour % 12) : value.Hour;
-        // Without a leading zero a part still takes two places: Crystal pads it with a space.
-        string? hour = hourMode switch
-        {
-            0 => h.ToString("00", culture),
-            1 => h.ToString(culture).PadLeft(2),
-            _ => null
-        };
-        string? minute = minuteMode switch
-        {
-            0 => value.Minute.ToString("00", culture),
-            1 => value.Minute.ToString(culture).PadLeft(2),
-            _ => null
-        };
-        string? second = secondMode switch
-        {
-            0 => value.Second.ToString("00", culture),
-            1 => value.Second.ToString(culture).PadLeft(2),
-            _ => null
-        };
+    // The machine's clock as a time record, the parts Crystal composes the machine's time from.
+    private static TimeFormatTemplate MachineClock(MachineFormats machine) => new(machine.TwelveHour ? 0 : 1,
+        machine.DesignatorFirst ? 0 : 1, machine.HourLeadingZero ? 0 : 1, 0, 0, machine.AM, machine.PM, machine.TimeSeparator, machine.TimeSeparator);
 
-        var parts = new List<string>(5);
-        if (hour != null) parts.Add(hour);
-        if (minute != null)
-        {
-            if (parts.Count > 0) parts.Add(hourSep);
-            parts.Add(minute);
-        }
-        if (second != null)
-        {
-            if (parts.Count > 0) parts.Add(minute != null ? minSep : hourSep);
-            parts.Add(second);
-        }
-        string body = string.Concat(parts);
-        if (!twelve) return body;
-        string designator = value.Hour < 12 ? am : pm;
-        return amPmPos == 1 ? body + designator : designator + body;
+    // On the machine's formats a date prints the machine's long date where its record chooses the
+    // Windows long date, and its short date otherwise.
+    private static string MachineDate(DateTime value, MachineFormats machine, DateFormatTemplate? record)
+    {
+        if (record?.WindowsDefault == 0) return machine.LongDate(value);
+        return machine.ShortDate(value);
+    }
+
+    private static string? DayText(DateTime value, int mode)
+    {
+        if (mode == 0) return value.Day.ToString(CultureInfo.InvariantCulture);
+        if (mode == 1) return value.Day.ToString("00", CultureInfo.InvariantCulture);
+        return null;
+    }
+
+    // A month name next to the day's number takes its genitive form, as .NET gives it to the report
+    // engine for the same format; the two forms differ in a few languages only.
+    private static string? MonthText(DateTime value, int mode, DateTimeFormatInfo names, bool genitive)
+    {
+        if (mode == 0) return value.Month.ToString(CultureInfo.InvariantCulture);
+        if (mode == 1) return value.Month.ToString("00", CultureInfo.InvariantCulture);
+        if (mode == 2) return genitive ? names.AbbreviatedMonthGenitiveNames[value.Month - 1] : names.AbbreviatedMonthNames[value.Month - 1];
+        if (mode == 3) return genitive ? names.MonthGenitiveNames[value.Month - 1] : names.MonthNames[value.Month - 1];
+        return null;
+    }
+
+    private static string? DayOfWeekText(DateTime value, int mode, DateTimeFormatInfo names)
+    {
+        if (mode == 0) return names.GetAbbreviatedDayName(value.DayOfWeek);
+        if (mode == 1) return names.GetDayName(value.DayOfWeek);
+        return null;
     }
 }

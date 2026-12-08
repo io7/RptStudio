@@ -6,9 +6,7 @@ public sealed partial class RptParser
 {
     public static string? ParameterFieldFormat(IReadOnlyList<TslvRecord> records, int start, int end, byte type, string? parsed)
     {
-        // How SP40 joins a DateTime parameter's date and time on the machine's formats is not
-        // observed yet; a parameter keeps one space there.
-        if (type is 9 or 10 or 15) return TemporalFieldFormat(records, start, end, type, machineJoin: false);
+        if (type is 9 or 10 or 15) return TemporalFieldFormat(records, start, end, type);
         if (type != 7) return parsed;
         // A Currency parameter uses the first of the two numeric records at its placement.
         var placement = records.Skip(start + 1).Take(end - start - 1);
@@ -17,29 +15,49 @@ public sealed partial class RptParser
         return currency is { } number ? BuildNumericFormat(number, system) ?? parsed : parsed;
     }
 
+    /// <summary>Whether the placement between start and end is on the machine's formats ("use
+    /// system default").</summary>
+    public static bool PlacementUsesMachineFormats(IReadOnlyList<TslvRecord> records, int start, int end) =>
+        records.Skip(start + 1).Take(end - start - 1).Any(r => r.Tag == TagCommonFormat && ExtractUsesMachineFormats(r));
+
+    /// <summary>The order (0 date then time, 1 time then date, 2 date only, 3 time only) and the
+    /// separator of the placement's date-time record; date, one space and time without one.</summary>
+    public static (int Order, string Separator) PlacementDateTimeJoin(IReadOnlyList<TslvRecord> records, int start, int end)
+    {
+        for (int i = start + 1; i < end; i++)
+            if (records[i].Tag == TagDateTimeFormat && ExtractDateTimeJoin(records[i]) is { } join) return join;
+        return (0, " ");
+    }
+
     // Formula declarations distinguish Date, Time and DateTime even though the RDL model
     // stores all three as DateTime. Each placement carries its own display records.
-    public static string? TemporalFieldFormat(IReadOnlyList<TslvRecord> records, int start, int end, byte type, bool machineJoin = true)
+    public static string? TemporalFieldFormat(IReadOnlyList<TslvRecord> records, int start, int end, byte type)
     {
         if (type is not (9 or 10 or 15)) return null;
         string? date = null, time = null;
         (int Order, string Separator)? join = null;
-        bool system = false;
+        bool system = false, longDate = false, dated = false;
         for (int i = start + 1; i < end; i++)
         {
             var record = records[i];
             if (record.Tag == TagCommonFormat) system |= ExtractUsesMachineFormats(record);
-            else if (record.Tag == TagDateFormat) date ??= ExtractDateFormat(record);
+            else if (record.Tag == TagDateFormat)
+            {
+                date ??= ExtractDateFormat(record);
+                if (!dated) (dated, longDate) = (true, ChoosesWindowsLongDate(record));
+            }
             else if (record.Tag == TagTimeFormat) time ??= ExtractTimeFormat(record);
             else if (record.Tag == TagDateTimeFormat) join ??= ExtractDateTimeJoin(record);
         }
-        // The print worker uses Crystal's English system display for scalar formula results.
-        if (system || date == null) date = "M/d/yyyy";
-        if (system || time == null) time = "h:mm:sstt";
+        // On the machine's formats a placement prints the printing machine's date (its long date
+        // where the record chooses the Windows long date) and time; see MachineFormats.
+        var machine = MachineFormats.Current;
+        if (system || date == null) date = system && longDate ? machine.LongDatePattern : machine.ShortDatePattern;
+        if (system || time == null) time = machine.TimePattern;
         if (type == 9) return date;
         if (type == 10) return time;
         // The date-time record's order and separator apply on the machine's formats too.
-        if (join == null || system && !machineJoin) return date + " " + time;
+        if (join == null) return date + " " + time;
         return Joined(join.Value.Order, join.Value.Separator, date, time);
     }
 
@@ -51,17 +69,7 @@ public sealed partial class RptParser
         _ => date
     };
 
-    // On the machine's formats Crystal prints a Time field's time alone, and a DateTime field's
-    // date and time in its date-time record's order with that record's separator (two spaces
-    // unless the report changed it): "3/4/2019  12:05:07AM", "12:05:07AM on 3/4/2019". The
-    // date and the time themselves stay the printing machine's short date and long time. The
-    // parser leaves such an object unformatted, which printed the engine's general date and
-    // time, and a Time formula its date as well.
-    public static string? MachineTemporalFormat(byte type, int order, string separator, string shortDate, string longTime) =>
-        type switch
-        {
-            10 => "T",
-            15 => order switch { 2 => "d", 3 => "T", _ => Joined(order, separator, shortDate, longTime) },
-            _ => null
-        };
+    // Byte 5 of the date record's tag-242 payload: 0 the Windows long date, 1 the short date.
+    private static bool ChoosesWindowsLongDate(TslvRecord dateFormat) =>
+        dateFormat.ParseChildren().FirstOrDefault(c => c.Tag == TagDateFormatInner && c.Data.Length >= 8) is { } ch && ch.Data[5] == 0;
 }

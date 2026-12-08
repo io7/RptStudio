@@ -314,8 +314,12 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 display = display with { KeepObjectTogether = new ObjectFormatting(part, control.FormatIndex).Entries.FirstOrDefault(e => e.Spec.Key == "KeepTogether")?.Property.Value != "false" };
             if (obj is FieldObject { SummaryFunction: null } && control?.Reference is { Length: > 1 } sourceParameter &&
                 sourceParameter.StartsWith('?') && inputs.Prompts.GetValueOrDefault(sourceParameter[1..]) is { Multiple: true, Discrete: true, Range: false } prompt)
+            {
+                var join = Majorsilence.Crystal.Parser.RptParser.PlacementDateTimeJoin(part.Records, control.Start, control.End);
                 display = display with { PlacedParameter = new(prompt, modelIndex,
-                    Majorsilence.Crystal.Parser.RptParser.ParameterFieldFormat(part.Records, control.Start, control.End, prompt.NativeType, obj.Format.FormatString), report.Language) };
+                    Majorsilence.Crystal.Parser.RptParser.ParameterFieldFormat(part.Records, control.Start, control.End, prompt.NativeType, obj.Format.FormatString), report.Language,
+                    Majorsilence.Crystal.Parser.RptParser.PlacementUsesMachineFormats(part.Records, control.Start, control.End), join.Order, join.Separator) };
+            }
             if (obj is FieldObject { SummaryFunction: null } && control?.FormulaOrdinal is int ordinal &&
                 part.Formulas.ElementAtOrDefault(ordinal) is { Purpose: 0 } formula && ReportScripts.ResultKind(formula.ResultCode) != 0 &&
                 string.Equals(control.Reference, "@" + formula.Name, StringComparison.OrdinalIgnoreCase))

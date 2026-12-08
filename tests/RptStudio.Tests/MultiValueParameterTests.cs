@@ -28,7 +28,7 @@ public sealed class MultiValueParameterTests
         foreach (string marker in markers)
         {
             Assert.Contains(marker, values);
-            Assert.Contains(marker, text.Split('\n', StringSplitOptions.TrimEntries));
+            Assert.Contains(marker.Trim(), text.Split('\n', StringSplitOptions.TrimEntries));
         }
     }
 
@@ -63,11 +63,22 @@ public sealed class MultiValueParameterTests
     [Fact]
     public async Task DirectlyPlacedParametersShowTheFirstSelectionWhileFormulasUseAllEntries()
     {
+        // The dates and times are on the machine's formats; an invariant culture prints en-US's,
+        // as SP40 printed them (" 4:05:06AM", and the record's two spaces in "2/3/2011   4:05:06AM").
         byte[] bytes = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "PlacedPrompts.rpt"));
-        await Check(bytes, new JsonObject { ["rows"] = new JsonArray(new JsonObject()) },
-            "ECHO", "7.00", "1/2/2019", "$5.10", "4:05:06AM", "2/3/2011 4:05:06AM", "PECHO|LIMA:2", "N4/2033", "BLIMA:38");
-        await Check(bytes, Sample,
-            "GOLD", "10.00", "5/2/2044", "$5.13", "3:04:05AM", "2/3/2024 4:05:06AM", "PASS", "PGOLD|BLUE|GOLD:3", "BBLUE:30");
+        var previous = System.Globalization.CultureInfo.CurrentCulture;
+        System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.InvariantCulture;
+        try
+        {
+            await Check(bytes, new JsonObject { ["rows"] = new JsonArray(new JsonObject()) },
+                "ECHO", "7.00", "1/2/2019", "$5.10", " 4:05:06AM", "2/3/2011   4:05:06AM", "PECHO|LIMA:2", "N4/2033", "BLIMA:38");
+            await Check(bytes, Sample,
+                "GOLD", "10.00", "5/2/2044", "$5.13", " 3:04:05AM", "2/3/2024   4:05:06AM", "PASS", "PGOLD|BLUE|GOLD:3", "BBLUE:30");
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = previous;
+        }
     }
 
     [Fact]
