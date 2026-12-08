@@ -1,0 +1,81 @@
+1 Ledger
+1 [Head0]
+1 East
+1 4 East apple 1,846.96 3 70.95
+1 6 East Date 1,068.30 7 90.05
+1 10 East banana 262.80 4 70.96
+1 11 East cherry 2,384.54 1 86.64
+1 13 East Date 2,269.74 8 34.75
+1 15 East Date 2,213.47 6 75.56
+1 17 East fig 661.80 8 44.94
+1 18 East Banana 1,842.85 11 1.47
+1 20 East date 130.68 2 55.78
+1 23 East Pear 1,965.34 9 88.44
+1 24 East Apple 1,592.60 1 4.26
+1 25 East fig 880.20 8 93.64
+1 26 East apple 2,195.30 5 26.23
+1 27 East pear 898.49 6 50.16
+1 30 East APPLE 2,325.38 10 2.78
+1 35 East fig 1,598.37 10 84.65
+1 36 East date 608.47 9 54.21
+1 38 East pear 200.27 5 17.52
+1 43 East date 1,325.33 8 7.81
+1 45 East date 213.59 9 24.80
+1 46 East APPLE 2,128.07 10 63.20
+1 48 East apple 1,723.79 3 54.30
+1 51 East apple 1,628.80 12 78.84
+1 53 East Banana 218.52 0 96.31
+1 54 East Pear 2,269.81 8 8.08
+1 34,453.47 34,453.47 25
+2 [Head0]
+2 59 East Apple 1,292.11 4 85.91
+2 61 East banana 387.94 9 90.66
+2 63 East Banana 1,722.20 2 78.68
+2 71 East banana 2,080.95 5 2.28
+2 75 East apple 1,181.88 1 15.57
+2 41,118.55
+2 West
+2 76 West apple 1,124.91 0 12.26
+2 77 West Date 1,379.81 10 68.88
+2 78 West pear 2,260.29 10 87.93
+2 79 West Banana 653.94 8 77.29
+2 80 West Banana 272.43 9 59.48
+2 81 West Kiwi 294.54 0 99.71
+2 82 West date 438.95 3 58.99
+2 83 West APPLE 796.28 6 41.04
+2 84 West Kiwi 1,580.76 11 74.23
+2 85 West Date 1,766.79 7 51.65
+2 86 West apple 2,009.44 2 74.79
+2 87 West elder 1,112.66 9 29.19
+2 88 West pear 32.05 0 28.71
+2 89 West elder 446.87 1 30.66
+2 90 West Kiwi 2,001.84 10 17.78
+2 91 West kiwi 2,314.05 7 44.99
+2 92 West Apple 1,803.78 3 95.06
+2 93 West Apple 170.01 9 6.97
+2 94 West apple 1,914.64 7 64.77
+2 95 West banana 2,065.52 12 59.33
+2 24,439.56 65,558.11 50
+3 [Head0]
+3 96 West apple 1,772.67 1 63.47
+3 97 West apple 1,431.12 3 35.13
+3 98 West cherry 2,431.89 1 13.80
+3 99 West cherry 1,539.51 11 13.21
+3 100 West Pear 2,277.64 9 39.65
+3 33,892.39
+3 Units Sum 333.00
+3 Units Avg 6.05
+3 Units Max 12.00
+3 Units Cnt 55
+3 Units DCnt 13
+3 Units Pct40 5.00
+3 Amount Pct90 2,273.73
+3 Amount Pct10 216.06
+3 Price Pct75 77.29
+3 Price Sum 2,808.40
+3 Item DCnt 8
+3 Item Min apple
+3 Item Max Pear
+3 Item Mode apple
+3 Item Sm3 apple
+3 33,892.39 75,010.94 55

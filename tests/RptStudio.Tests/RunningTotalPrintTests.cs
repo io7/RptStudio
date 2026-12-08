@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using RptStudio.Printing;
 using UglyToad.PdfPig;
 using UglyToad.PdfPig.Content;
@@ -19,8 +20,7 @@ public sealed class RunningTotalPrintTests
 
     // A fixture's lines are compared whole, or only those that start with a label where its
     // other lines print a field the runtime typed differently: the Time and DateTime fixtures'
-    // details print the formula the totals read, and the Date fixture's runtime read its date
-    // column as a DateTime.
+    // details print the formula the totals read.
     [Theory]
     // All 19 operations over each field type, printed in the report footer.
     [InlineData("RtOpsNumber-placed", "Rows16.json", null)]
@@ -30,6 +30,10 @@ public sealed class RunningTotalPrintTests
     [InlineData("RtOpsBoolean-placed", "Rows16.json", null)]
     [InlineData("RtOpsTime-placed", "Rows16.json", "Time ")]
     [InlineData("RtOpsDateTime-placed2", "Rows16.json", "DateTime ")]
+    // A numeric operation over a Date field adds 0 for each record, and the operations that keep the
+    // type print dates. The runtime printed it with the column bound as a Date (review of PR #137,
+    // SP40 probe verify-testsF13-refute-sap, RtOpsDate-placed-xsd.pdf).
+    [InlineData("RtOpsDate-placed", "Rows16.json", null)]
     // N and P, and the second field of a correlation, covariance and weighted average.
     [InlineData("E1C-Number", "Rows16.json", null)]
     [InlineData("E2-Number", "Rows16.json", null)]
@@ -56,35 +60,97 @@ public sealed class RunningTotalPrintTests
         Assert.Equal(expected, printed);
     }
 
-    // The runtime read the Date fixture's column as a DateTime, so its operations that keep the
-    // field's type printed a time of 12:00:00AM. The rest it printed as for a Date: an operation
-    // on numbers counts the records.
-    [Fact]
-    public async Task OperationsOnADateFieldCountItsRecordsAndKeepItsType()
+    // SP40's percentile and median of N values 100, 200, ..., N·100: the fixture's first N rows with
+    // those credit limits (review of PR #137, SP40 probe correctness/sp40/percentile).
+    [Theory]
+    [InlineData(2, "150.00", "100.00")]
+    [InlineData(3, "200.00", "100.00")]
+    [InlineData(4, "250.00", "150.00")]
+    [InlineData(5, "300.00", "150.00")]
+    [InlineData(6, "350.00", "150.00")]
+    [InlineData(7, "400.00", "200.00")]
+    [InlineData(8, "450.00", "250.00")]
+    [InlineData(9, "500.00", "250.00")]
+    [InlineData(10, "550.00", "250.00")]
+    [InlineData(11, "600.00", "300.00")]
+    [InlineData(12, "650.00", "350.00")]
+    public async Task MedianAndPercentileFollowTheRuntimesRank(int count, string median, string percentile)
     {
-        string[] keepType = ["Date Max ", "Date Min ", "Date Lg2 ", "Date Sm3 ", "Date Mode "];
-        bool KeepsType(string line) => keepType.Any(op => Text(line).StartsWith(op, StringComparison.Ordinal));
-        var runtime = File.ReadAllLines(Path.Combine(Folder, "RtOpsDate-placed.sap.txt"))
-            .Where(line => Text(line).StartsWith("Date ", StringComparison.Ordinal)).ToArray();
-        var printed = (await Print("RtOpsDate-placed", "Rows16.json"))
-            .Where(line => Text(line).StartsWith("Date ", StringComparison.Ordinal)).ToArray();
-        Assert.Equal(19, printed.Length);
-        Assert.Equal(runtime.Where(line => !KeepsType(line)), printed.Where(line => !KeepsType(line)));
-        string[] dates = ["1 Date Max 4/26/2025", "1 Date Min 5/3/2017", "1 Date Lg2 4/26/2025", "1 Date Sm3 5/3/2017", "1 Date Mode 5/3/2017"];
-        Assert.Equal(dates, printed.Where(KeepsType));
-        // The runtime printed the same values with the DateTime column's time.
-        Assert.Equal(dates.Select(line => line + " 12:00:00AM"), runtime.Where(KeepsType));
+        var rows = (JsonArray)JsonNode.Parse(File.ReadAllText(Path.Combine(Folder, "Rows16.json")))!["rows"]!.DeepClone();
+        var first = new JsonArray(rows.Take(count).Select((row, i) =>
+        {
+            var copy = row!.DeepClone();
+            copy["customer.credit_limit"] = 100 * (i + 1);
+            return copy;
+        }).ToArray());
+        var printed = await Print(File.ReadAllBytes(Path.Combine(Folder, "E1C-Number.rpt")), new JsonObject { ["rows"] = first });
+        Assert.Contains("1 Number Med " + median, printed);
+        Assert.Contains("1 Number Pct25 " + percentile, printed);
+    }
+
+    // SP40's Pth percentile of the 16 credit limits of Rows16.json, and of 15 of them (review of
+    // PR #137, SP40 probes sap-parity/sp40-pct and sap-parity/sp40/N15-P*).
+    [Theory]
+    [InlineData(16, 0, 300)]
+    [InlineData(16, 1, 300)]
+    [InlineData(16, 10, 400)]
+    [InlineData(16, 20, 500)]
+    [InlineData(16, 40, 700)]
+    [InlineData(16, 50, 875)]
+    [InlineData(16, 60, 1200)]
+    [InlineData(16, 70, 1200)]
+    [InlineData(16, 75, 1500)]
+    [InlineData(16, 80, 2000)]
+    [InlineData(16, 95, 4000)]
+    [InlineData(16, 99, 4000)]
+    [InlineData(16, 100, 4000)]
+    [InlineData(15, 25, 500)]
+    [InlineData(15, 40, 700)]
+    [InlineData(15, 50, 800)]
+    [InlineData(15, 75, 1200)]
+    [InlineData(15, 90, 3250)]
+    public void PercentileUsesTheRuntimesRank(int count, int p, double expected)
+    {
+        double[] limits = [300, 500, 500, 500, 500, 650, 750, 800, 950, 1200, 1200, 1200, 1800, 2200, 2500, 4000];
+        var values = (count == 16 ? limits : limits.Where((_, i) => i != 13)).Select(v => (object)v).ToList();
+        Assert.Equal(expected, PrintRunningTotals.Percentile(values, p));
+    }
+
+    // Numbers that arrive as JSON strings give the runtime's totals of the same numbers (review of
+    // PR #137, regression-sweep type-mismatch). The details print the text as it is, so only the
+    // totals are compared.
+    [Fact]
+    public async Task NumbersInJsonStringsGiveTheRuntimesTotals()
+    {
+        var data = JsonNode.Parse(File.ReadAllText(Path.Combine(Folder, "Rows16.json")))!;
+        foreach (var row in data["rows"]!.AsArray())
+            row!["customer.credit_limit"] = ((double)row["customer.credit_limit"]!).ToString(CultureInfo.InvariantCulture);
+        bool IsTotal(string line) => Text(line).StartsWith("Number ", StringComparison.Ordinal);
+        var expected = File.ReadAllLines(Path.Combine(Folder, "RtOpsNumber-placed.sap.txt")).Where(IsTotal).ToArray();
+        Assert.Equal(19, expected.Length);
+        Assert.Equal(expected, (await Print(File.ReadAllBytes(Path.Combine(Folder, "RtOpsNumber-placed.rpt")), data)).Where(IsTotal));
     }
 
     private static string Text(string line) => line[(line.IndexOf(' ') + 1)..];
 
-    private static async Task<string[]> Print(string stem, string rows)
+    private static Task<string[]> Print(string stem, string rows) =>
+        Print(File.ReadAllBytes(Path.Combine(Folder, stem + ".rpt")), JsonNode.Parse(File.ReadAllText(Path.Combine(Folder, rows)))!);
+
+    // The runtime printed in en-US; the values the tests assert are that culture's text.
+    private static async Task<string[]> Print(byte[] report, JsonNode data)
     {
-        var report = File.ReadAllBytes(Path.Combine(Folder, stem + ".rpt"));
-        using var data = JsonDocument.Parse(File.ReadAllText(Path.Combine(Folder, rows)));
-        var result = await PrintedReport.RenderAsync(report, data.RootElement);
-        Assert.Empty(result.Warnings);
-        return Lines(result.Pdf);
+        var previous = CultureInfo.CurrentCulture;
+        CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("en-US");
+        try
+        {
+            var result = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(data));
+            Assert.Empty(result.Warnings);
+            return Lines(result.Pdf);
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previous;
+        }
     }
 
     /// <summary>The text of a PDF as lines, each its page number and its words left to right.

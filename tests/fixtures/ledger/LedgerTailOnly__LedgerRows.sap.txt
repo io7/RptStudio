@@ -1,0 +1,110 @@
+1 Ledger
+1 [Head0]
+1 East
+1 4 East apple 1,846.96 3 70.95
+1 6 East Date 1,068.30 7 90.05
+1 10 East banana 262.80 4 70.96
+1 11 East cherry 2,384.54 1 86.64
+1 13 East Date 2,269.74 8 34.75
+1 15 East Date 2,213.47 6 75.56
+1 17 East fig 661.80 8 44.94
+1 18 East Banana 1,842.85 11 1.47
+1 20 East date 130.68 2 55.78
+1 23 East Pear 1,965.34 9 88.44
+1 24 East Apple 1,592.60 1 4.26
+1 25 East fig 880.20 8 93.64
+1 26 East apple 2,195.30 5 26.23
+1 27 East pear 898.49 6 50.16
+1 30 East APPLE 2,325.38 10 2.78
+1 35 East fig 1,598.37 10 84.65
+1 36 East date 608.47 9 54.21
+1 38 East pear 200.27 5 17.52
+1 43 East date 1,325.33 8 7.81
+1 45 East date 213.59 9 24.80
+1 46 East APPLE 2,128.07 10 63.20
+1 48 East apple 1,723.79 3 54.30
+1 51 East apple 1,628.80 12 78.84
+1 53 East Banana 218.52 0 96.31
+1 54 East Pear 2,269.81 8 8.08
+1 34,453.47 34,453.47 25
+2 [Head0]
+2 59 East Apple 1,292.11 4 85.91
+2 61 East banana 387.94 9 90.66
+2 63 East Banana 1,722.20 2 78.68
+2 71 East banana 2,080.95 5 2.28
+2 75 East apple 1,181.88 1 15.57
+2 North
+2 1 North apple 2,483.85 1 71.33
+2 5 North date 303.77 10 47.39
+2 12 North elder 1,772.01 11 27.13
+2 16 North fig 1,098.85 8 87.58
+2 19 North cherry 827.43 2 53.37
+2 22 North banana 1,850.38 11 50.74
+2 28 North pear 488.49 11 46.05
+2 32 North fig 28.69 9 8.10
+2 33 North date 2,268.51 10 10.92
+2 34 North kiwi 1,298.54 9 51.52
+2 39 North APPLE 126.64 0 69.15
+2 40 North Apple 1,655.73 12 29.22
+2 41 North Banana 688.27 0 40.00
+2 42 North apple 2,304.20 4 26.84
+2 44 North Apple 437.50 2 18.32
+2 47 North Kiwi 379.81 5 6.22
+2 62 North pear 1,805.77 11 8.49
+2 65 North date 738.43 10 45.83
+2 66 North elder 770.33 5 74.30
+2 67 North pear 987.59 11 75.22
+2 68 North Pear 2,106.99 1 47.12
+2 24,421.78 65,540.33 51
+3 [Head0]
+3 69 North pear 2,271.99 12 83.97
+3 73 North fig 1,228.86 8 92.52
+3 74 North Pear 1,177.38 0 87.47
+3 South
+3 2 South pear 900.32 11 21.22
+3 3 South apple 524.34 2 72.69
+3 7 South banana 1,807.07 6 21.72
+3 8 South Kiwi 2,259.67 12 94.89
+3 9 South Kiwi 2,348.95 0 5.02
+3 14 South Apple 2,081.16 8 38.20
+3 21 South banana 1,784.57 10 39.21
+3 29 South apple 562.73 8 48.44
+3 31 South Pear 239.29 4 44.05
+3 37 South Apple 832.23 7 82.17
+3 49 South elder 39.03 8 72.04
+3 50 South pear 2,340.81 12 15.72
+3 52 South Pear 856.72 4 30.79
+3 55 South date 656.84 12 29.01
+3 56 South Kiwi 734.76 8 1.94
+3 57 South apple 1,063.31 2 51.74
+3 58 South kiwi 1,552.49 0 91.44
+3 60 South date 935.62 0 97.81
+3 64 South Kiwi 144.77 10 94.36
+3 70 South Pear 1,965.08 6 60.68
+3 72 South kiwi 521.92 4 64.66
+3 West
+3 76 West apple 1,124.91 0 12.26
+3 1,124.91 95,495.15 76
+4 [Head0]
+4 77 West Date 1,379.81 10 68.88
+4 78 West pear 2,260.29 10 87.93
+4 79 West Banana 653.94 8 77.29
+4 80 West Banana 272.43 9 59.48
+4 81 West Kiwi 294.54 0 99.71
+4 82 West date 438.95 3 58.99
+4 83 West APPLE 796.28 6 41.04
+4 84 West Kiwi 1,580.76 11 74.23
+4 85 West Date 1,766.79 7 51.65
+4 86 West apple 2,009.44 2 74.79
+4 87 West elder 1,112.66 9 29.19
+4 88 West pear 32.05 0 28.71
+4 89 West elder 446.87 1 30.66
+4 90 West Kiwi 2,001.84 10 17.78
+4 91 West kiwi 2,314.05 7 44.99
+4 92 West Apple 1,803.78 3 95.06
+4 93 West Apple 170.01 9 6.97
+4 94 West apple 1,914.64 7 64.77
+4 95 West banana 2,065.52 12 59.33
+4 96 West apple 1,772.67 1 63.47
+4 97 West apple 1,431.12 3 35.13
+4 27,643.35 122,013.59 97

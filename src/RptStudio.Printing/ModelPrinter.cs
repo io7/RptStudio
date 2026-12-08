@@ -44,6 +44,8 @@ internal static class ModelPrinter
                 else
                 {
                     using var pages = await result.BuildPages();
+                    // First: the running totals' marks ride on tooltips that the passes below read.
+                    runningTotals?.ReadMarks(pages);
                     flow.BindPieces(pages);
                     formats?.CheckRecordErrors(pages);
                     var shadows = formats?.ApplyGeometry(pages);
@@ -241,6 +243,7 @@ internal static class ModelPrinter
         using (var metrics = new PrintLineLimits(initial))
         using (var pages = await initial.BuildPages())
         {
+            runningTotals?.ReadMarks(pages);
             variables?.Apply(pages, printClock, warnings, flow, metrics, measuring: true);
             flow.Measure(pages, metrics);
         }

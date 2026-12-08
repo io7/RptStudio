@@ -15,7 +15,12 @@ internal sealed record RunningTotalTrigger(int Kind, string? Field = null, int G
 /// secondary field the second field of a correlation, covariance or weighted average.
 /// </summary>
 internal sealed record NativeRunningTotal(string Name, int Operation, int Parameter, string Summarized, string Secondary,
-    RunningTotalTrigger Reset, RunningTotalTrigger Evaluate);
+    RunningTotalTrigger Reset, RunningTotalTrigger Evaluate)
+{
+    /// <summary>The value type a summarized database field's declaration stores (its tag-115
+    /// type), null for a formula or an unreadable declaration.</summary>
+    internal int? SummarizedType { get; init; }
+}
 
 internal static class NativeRunningTotals
 {
@@ -23,7 +28,8 @@ internal static class NativeRunningTotals
 
     // The field manager is a flat run: 111, then the pools, then 112. Running totals are the
     // tag-128 records in creation order; a condition formula is named by its slot among the
-    // tag-119 formula records of the same run.
+    // tag-119 formula records of the same run, and a database field by its slot among the
+    // tag-115 declarations (pool 0).
     internal static IReadOnlyList<NativeRunningTotal> Read(ReportDefinitionPart part)
     {
         var records = part.Records;
@@ -33,13 +39,14 @@ internal static class NativeRunningTotals
         if (end < 0) return [];
         var run = records.GetRange(start + 1, end - start - 1);
         var formulas = run.Where(r => r.Tag == 119).ToArray();
+        var fields = run.Where(r => r.Tag == 115).ToArray();
         var result = new List<NativeRunningTotal>();
         foreach (var record in run.Where(r => r.Tag == 128 && r.Schema == 0x700))
-            if (Decode(record.Data, formulas, part) is { } total) result.Add(total);
+            if (Decode(record.Data, formulas, fields, part) is { } total) result.Add(total);
         return result;
     }
 
-    private static NativeRunningTotal? Decode(byte[] data, TslvRecord[] formulas, ReportDefinitionPart part)
+    private static NativeRunningTotal? Decode(byte[] data, TslvRecord[] formulas, TslvRecord[] fields, ReportDefinitionPart part)
     {
         // 128: 126 frame, reset condition, evaluate condition, UInt16 0.
         if (!NativeDatabaseFields.Nested(data, 126, out var total) || !NativeDatabaseFields.Nested(total, 113, out var definition))
@@ -57,8 +64,18 @@ internal static class NativeRunningTotals
         int next = Header + total.Length;
         if (ReadCondition(data, ref next, formulas, part) is not { } reset || ReadCondition(data, ref next, formulas, part) is not { } evaluate)
             return null;
-        return new(name, operation, parameter, summarized.Name, secondary.Name, reset, evaluate);
+        return new(name, operation, parameter, summarized.Name, secondary.Name, reset, evaluate)
+        {
+            SummarizedType = summarized.Pool == 0 ? DeclaredType(summarized, fields) : null
+        };
     }
+
+    // The type a database field's declaration stores, when the slot names a declaration of the
+    // referenced column.
+    private static int? DeclaredType(Reference field, TslvRecord[] fields) =>
+        field.Slot < fields.Length && NativeDatabaseFields.StoredType(fields[field.Slot].Data) is { } declaration &&
+        (field.Name.Equals(declaration.Name, StringComparison.OrdinalIgnoreCase) ||
+         field.Name.EndsWith("." + declaration.Name, StringComparison.OrdinalIgnoreCase)) ? declaration.Type : null;
 
     private static RunningTotalTrigger? ReadCondition(byte[] data, ref int at, TslvRecord[] formulas, ReportDefinitionPart part)
     {
