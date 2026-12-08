@@ -14,9 +14,10 @@ namespace RptStudio.Tests;
 
 // SP40 marks each drawing with a word after its nested drawing record (0 for a vertical line or one
 // that ends in another section, 1 for a horizontal line, FFFF for a box), keeps a vertical line's
-// pattern in the left border edge, stores the end bottom less the top as the height of a drawing that
-// ends in a later section, and reads a drawing that ends in its own section from its stored right and
-// bottom. These tests pin the records RptStudio writes to that form.
+// pattern in the left border edge, stores the distance from the top to the end bottom as the height
+// of a drawing that ends in a later section (and a line's end at its left), and reads a drawing that
+// ends in its own section from its stored right and bottom. These tests pin the records RptStudio
+// writes to that form.
 public sealed class SpanningDrawingRecordTests
 {
     private const int Guide = 0xC000A0;
@@ -35,6 +36,35 @@ public sealed class SpanningDrawingRecordTests
         Assert.Equal((word, edges, (byte)0), (stored.Word, stored.Edges, stored.Byte24));
         Assert.Equal((width, height, 30 + width, 30 + height), (stored.Width, stored.Height, stored.Right, stored.Bottom));
         Assert.Equal(1, Named(ReportDocument.Open(saved), "Drawing").DrawingStyle!.Pattern);
+    }
+
+    // Ten drawings made in the group header (section 2) or Details (3) of GroupDrawings.rpt, some
+    // ending in Details or the group footer (4), written as an editor writes them: insert, then move
+    // the end. The expected values are those SP40 saves for the same drawings.
+    [Theory]
+    [InlineData("Line", 2, 4800, 40, 0, 160, 2, 200, 0x0000, "01000000", 160, 4800)]
+    [InlineData("Line", 2, 4900, 100, 1000, 0, 2, 100, 0x0001, "00000100", 0, 5900)]
+    [InlineData("Box", 2, 6000, 40, 480, 160, 2, 200, 0xFFFF, "01010101", 160, 6480)]
+    [InlineData("Line", 2, 6600, 40, 0, 60, 4, 180, 0x0000, "01000000", 140, 6600)]
+    [InlineData("Box", 2, 6700, 40, 480, 60, 4, 180, 0xFFFF, "01010101", 140, 7180)]
+    [InlineData("Line", 2, 7300, 40, 0, 60, 3, 200, 0x0000, "01000000", 160, 7300)]
+    [InlineData("Box", 2, 7400, 40, 480, 60, 3, 200, 0xFFFF, "01010101", 160, 7880)]
+    [InlineData("Line", 2, 8000, 200, 0, 60, 4, 100, 0x0000, "01000000", 100, 8000)]
+    [InlineData("Box", 2, 8100, 200, 480, 60, 4, 100, 0xFFFF, "01010101", 100, 8580)]
+    [InlineData("Line", 3, 8700, 20, 0, 60, 4, 180, 0x0000, "01000000", 160, 8700)]
+    public void EachComparedDrawingIsStoredAsSp40SavesIt(string kind, int section, int left, int top, int width, int height,
+        int end, int bottom, int word, string edges, int storedHeight, int right)
+    {
+        var doc = ReportDocument.Open(Fixture("GroupDrawings.rpt"));
+        var bytes = doc.InsertControl(new("", section, kind, "Drawing", new(left, top, width, height)));
+        if (end != section)
+        {
+            doc = ReportDocument.Open(bytes);
+            bytes = doc.SetDrawingDestination(new(Named(doc, "Drawing").Id, end, bottom));
+        }
+        var stored = Drawing(bytes, "Drawing");
+        Assert.Equal((word, edges, (byte)0, width, storedHeight, end, right, bottom),
+            (stored.Word, stored.Edges, stored.Byte24, stored.Width, stored.Height, stored.Section, stored.Right, stored.Bottom));
     }
 
     [Theory]
