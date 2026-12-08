@@ -116,7 +116,9 @@ public sealed class OneCurrencySymbolPerPageTests
     // symbol type None. Two fields with the option each print their own symbol. A fixed symbol is used up as a floating
     // one is. With the option on and a formula, False prints the symbol and DefaultAttribute keeps the option.
     // A record that the Details section's Suppress formula hides prints nothing but uses up the symbol of the page it
-    // would print on: the page of the record before it, or after New Page After the next page.
+    // would print on: the page of the record before it, or after New Page After the next page. storednpa_sec_suppress
+    // (SAP probe of the fc6abb3 review's suites sweep) has a stored New Page After on Details: R2 is hidden after R1's
+    // break, on page 2, so R3 prints no symbol there (SAP also prints an empty fourth page, a pagination difference).
     [Theory]
     [InlineData("base_static", "R1: $100.50 100.50 | R2: 200.25 200.25 | R3: 300.75 300.75")]
     [InlineData("newpage_static", "R1: $100.50 100.50 | R2: 200.25 200.25 || R3: $300.75 300.75 | R4: 400.00 400.00")]
@@ -133,6 +135,7 @@ public sealed class OneCurrencySymbolPerPageTests
     [InlineData("sec_suppress_first", "R2: 200.25 200.25 | R3: 300.75 300.75")]
     [InlineData("sec_suppress_mid", "R1: $100.50 100.50 | R3: 300.75 300.75")]
     [InlineData("sec_suppress_p2", "R1: $100.50 100.50 | R2: 200.25 200.25 || R4: 400.00 400.00")]
+    [InlineData("storednpa_sec_suppress", "R1: $100.50 100.50 || R3: 300.75 300.75 || R4: $400.00 400.00")]
     public async Task DetailsRowsPrintWhatSapSp40Prints(string sapCase, string sapRows)
     {
         string symbolType = sapCase == "fixed_static" ? "1" : "2";
@@ -160,16 +163,17 @@ public sealed class OneCurrencySymbolPerPageTests
         List<PropertyEdit> section = [];
         if (sapCase is "newpage_static" or "sec_suppress_p2")
             section.Add(new("NewPageAfter", Formula: "{customer.account_code} = \"A2\"", Syntax: "Crystal"));
-        if (sapCase.StartsWith("sec_suppress_", StringComparison.Ordinal))
+        if (sapCase == "storednpa_sec_suppress") section.Add(new("NewPageAfter", "true"));
+        if (sapCase.Contains("sec_suppress", StringComparison.Ordinal))
             section.Add(new("SectionSuppress", Value: "false", Formula: sapCase switch
             {
                 "sec_suppress_first" => "{customer.account_code} = \"A1\"",
-                "sec_suppress_mid" => "{customer.account_code} = \"A2\"",
+                "sec_suppress_mid" or "storednpa_sec_suppress" => "{customer.account_code} = \"A2\"",
                 _ => "{customer.account_code} = \"A3\""
             }, Syntax: "Crystal"));
         if (section.Count > 0) bytes = DetailsFormat(bytes, section);
         string first = sapCase switch { "zero_suppress_first" or "zero_string_first" => "0", "null_first" => "null", _ => "100.50" };
-        using var input = JsonDocument.Parse(Rows("R", first, sapCase is "newpage_static" or "sec_suppress_p2" ? 4 : 3));
+        using var input = JsonDocument.Parse(Rows("R", first, sapCase is "newpage_static" or "sec_suppress_p2" or "storednpa_sec_suppress" ? 4 : 3));
         var printed = await PrintedReport.RenderAsync(bytes, input.RootElement);
         Assert.Empty(printed.Warnings);
         Assert.Equal(sapRows, PrintedRows(printed.Pdf));
@@ -194,6 +198,78 @@ public sealed class OneCurrencySymbolPerPageTests
         static string Row(int i) => $"N{i:00}: {(i is 1 or 59 ? "$" : "")}{i * 10}.50 {i * 10}.50";
         Assert.Equal(string.Join(" | ", Enumerable.Range(1, 57).Select(Row)) + " || " + string.Join(" | ", Enumerable.Range(59, 12).Select(Row)),
             PrintedRows(printed.Pdf));
+    }
+
+    // What licensed SAP SP40 prints for the grouped SAP probes of the fc6abb3 review (range-diff, verify-range-diff-1 and
+    // verify-sap-parity-1) and of R-002 round 5 (ghsup: a suppressed group header); case names below. BasicSyntax.rpt is
+    // grouped on tier with an empty group header and footer of 300 twips (a 6900-twip header in grp_gh6900_hide_all_a),
+    // DetCreditLimit gets a floating "$" with One symbol per page, and each case adds a page break and a Suppress formula
+    // on Details. A hidden record uses up the symbol of the page of the last section printed before it: a group header or
+    // footer, or an earlier record. grp_npa_hide_first_b hides R3 after group B's header on page 2, so R4 prints no
+    // symbol. grp_npa_hide_all_a hides group A on page 1, after its group header, so R3 keeps the symbol on page 2. With
+    // the group header suppressed (ghsup_), the section before R3 is group A's footer, and the group's page break after it
+    // puts R3 on page 2. Only pages with rows are compared: SAP also prints a blank first page before a group header's New
+    // Page Before and a last page after a group footer's New Page After.
+    [Theory]
+    [InlineData("grp_npa_nohide", "gfnpa", "R1: $100.50 100.50 | R2: 200.25 200.25 || R3: $300.75 300.75 | R4: 400.00 400.00 || R5: $500.00 500.00")]
+    [InlineData("grp_hide_all_a_nobreak", "hidetier", "R3: 300.75 300.75 | R4: 400.00 400.00 | R5: 500.00 500.00")]
+    [InlineData("grp_npa_hide_first_b", "gfnpa,hide", "R1: $100.50 100.50 | R2: 200.25 200.25 || R4: 400.00 400.00 || R5: $500.00 500.00")]
+    [InlineData("grp_npb_hide_first_b", "ghnpb,hide", "R1: $100.50 100.50 | R2: 200.25 200.25 || R4: 400.00 400.00 || R5: $500.00 500.00")]
+    [InlineData("grp_npa_hide_all_a", "gfnpa,hidetier", "R3: $300.75 300.75 | R4: 400.00 400.00 || R5: $500.00 500.00")]
+    [InlineData("grp_gh6900_hide_all_a", "gh6900,hidetier", "R3: $300.75 300.75 | R4: 400.00 400.00 || R5: $500.00 500.00")]
+    [InlineData("v_gffml_secsup", "gfnpaf,hide", "R1: $100.50 100.50 | R2: 200.25 200.25 || R4: 400.00 400.00 || R5: $500.00 500.00 | R6: 600.00 600.00")]
+    [InlineData("v_ghfml_secsup", "ghnpbf,hide", "R1: $100.50 100.50 | R2: 200.25 200.25 || R4: 400.00 400.00 || R5: $500.00 500.00 | R6: 600.00 600.00")]
+    [InlineData("ghsup_npa_hide_first_b", "ghsup,gfnpa,hide", "R1: $100.50 100.50 | R2: 200.25 200.25 || R4: 400.00 400.00 || R5: $500.00 500.00")]
+    [InlineData("ghsup_npb_hide_first_b", "ghsup,ghnpb,hide", "R1: $100.50 100.50 | R2: 200.25 200.25 || R4: 400.00 400.00 || R5: $500.00 500.00")]
+    public async Task AHiddenRecordUsesUpTheSymbolOfThePageOfTheSectionBeforeIt(string sapCase, string design, string sapRows)
+    {
+        var doc = ReportDocument.Open(Sample);
+        byte[] bytes = doc.SetObjectFormat(new(Target(doc, "DetCreditLimit"), Floating(new("OneCurrencySymbolPerPage", "true"))));
+        // The SAP probes' group has no group name field and a footer as tall as its header.
+        bytes = ReportDocument.Open(bytes).InsertGroup(new NewGroup("", "customer.tier", "Ascending"));
+        doc = ReportDocument.Open(bytes);
+        bytes = Grow(doc.DeleteControl(doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "GroupName1").Id), "Group footer", 300);
+        foreach (string edit in design.Split(','))
+        {
+            if (edit == "gh6900")
+            {
+                bytes = Grow(bytes, "Group header", 6900);
+                continue;
+            }
+            var (section, change) = edit switch
+            {
+                "ghsup" => ("Group header", new PropertyEdit("SectionSuppress", "true")),
+                "gfnpa" => ("Group footer", new PropertyEdit("NewPageAfter", "true")),
+                "ghnpb" => ("Group header", new PropertyEdit("NewPageBefore", "true")),
+                "gfnpaf" => ("Group footer", new PropertyEdit("NewPageAfter", Formula: "Not OnLastRecord", Syntax: "Crystal")),
+                "ghnpbf" => ("Group header", new PropertyEdit("NewPageBefore", Formula: "{customer.tier} <> \"A\"", Syntax: "Crystal")),
+                "hide" => ("Details", new PropertyEdit("SectionSuppress", Value: "false", Formula: "{customer.account_code} = \"A3\"", Syntax: "Crystal")),
+                "hidetier" => ("Details", new PropertyEdit("SectionSuppress", Value: "false", Formula: "{customer.tier} = \"A\"", Syntax: "Crystal")),
+                _ => throw new ArgumentException(edit)
+            };
+            doc = ReportDocument.Open(bytes);
+            bytes = doc.SetObjectFormat(new(new("", Section: SectionIndex(doc, section)), [change]));
+        }
+        string[] amounts = ["100.50", "200.25", "300.75", "400.00", "500.00", "600.00"];
+        string rows = "[" + string.Join(",", amounts.Take(sapCase.StartsWith("v_", StringComparison.Ordinal) ? 6 : 5).Select((amount, i) =>
+            $$"""{"customer.name":"R{{i + 1}}","customer.tier":"{{(char)('A' + i / 2)}}","customer.credit_limit":{{amount}},"customer.account_code":"A{{i + 1}}"}""")) + "]";
+        using var input = JsonDocument.Parse(rows);
+        var printed = await PrintedReport.RenderAsync(bytes, input.RootElement);
+        Assert.Empty(printed.Warnings);
+        Assert.Equal(sapRows, string.Join(" || ", PrintedRows(printed.Pdf).Split(" || ").Where(page => page.Length > 0)));
+        using var pdf = UglyToad.PdfPig.PdfDocument.Open(printed.Pdf);
+        Assert.Equal(sapRows.Count(c => c == '$'), pdf.GetPages().Sum(page => page.Letters.Count(l => l.Value == "$")));
+    }
+
+    private static int SectionIndex(ReportDocument doc, string name) =>
+        doc.Layout.Sections.ToList().FindIndex(s => s.Name.StartsWith(name, StringComparison.OrdinalIgnoreCase));
+
+    // A section grows to the bottom of an inserted object and keeps that height when the object is deleted.
+    private static byte[] Grow(byte[] bytes, string section, int height)
+    {
+        var doc = ReportDocument.Open(bytes);
+        doc = ReportDocument.Open(doc.InsertControl(new("", SectionIndex(doc, section), "Box", "Spacer", new(0, 0, 100, height))));
+        return doc.DeleteControl(doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Spacer").Id);
     }
 
     // The stored option is applied without the formula engine. With three flagged columns on a long report, every other
@@ -227,6 +303,43 @@ public sealed class OneCurrencySymbolPerPageTests
         Assert.All(pdf.GetPages(), page => Assert.Equal(3, page.Letters.Count(l => l.Value == "$")));
     }
 
+    // The fc6abb3 review's engine-scale probes v-f7-1-rn and v-f7-1-pc: One symbol per page as the formula True (stored
+    // off) on DetCreditLimit, a WhilePrintingRecords print-clock field in the page footer and, at 4,000 rows, the Suppress
+    // formula "RecordNumber Mod 2 = 0" on DetName. One engine event for each printed value passes the formula engine's
+    // limits at these row counts, where the same report without the option prints. Print preview then evaluates the report
+    // without the option's formula and says so: every second name stays hidden (as SAP SP40 hides them), the clock prints
+    // on every page, and DetCreditLimit warns that it uses the saved setting. At 7,500 rows the Suppress formula alone
+    // passes the limits, with or without the option.
+    [Theory]
+    [InlineData(4000, true)]
+    [InlineData(7500, false)]
+    public async Task AOneSymbolFormulaPastTheEngineLimitsKeepsTheOtherPrintFormats(int count, bool hideEvenNames)
+    {
+        var doc = ReportDocument.Open(Sample);
+        if (hideEvenNames)
+            doc = ReportDocument.Open(doc.SetObjectFormat(new(Target(doc, "DetName"),
+                [new("Suppress", Value: "false", Formula: "RecordNumber Mod 2 = 0", Syntax: "Crystal")])));
+        doc = ReportDocument.Open(doc.SetScript(new("", "PrintClk", "Crystal", "String", "WhilePrintingRecords; \"Q\" & ToText(PrintDate, \"yyyyMMdd\")")));
+        doc = ReportDocument.Open(doc.InsertControl(new("", SectionIndex(doc, "Page footer"), "Field", "PfClock", new(0, 0, 1800, 240))
+            { BindingKind = "Formula", Binding = "@PrintClk" }));
+        byte[] bytes = doc.SetObjectFormat(new(Target(doc, "DetCreditLimit"),
+            Floating(new("OneCurrencySymbolPerPage", Value: "false", Formula: "True", Syntax: "Crystal"))));
+        string rows = "[" + string.Join(",", Enumerable.Range(1, count).Select(i =>
+            $$"""{"customer.name":"R{{i}}","customer.tier":"A","customer.credit_limit":{{i}}.25,"customer.account_code":"A{{i}}"}""")) + "]";
+        using var input = JsonDocument.Parse(rows);
+        var printed = await PrintedReport.RenderAsync(bytes, input.RootElement);
+        Assert.Equal(["DetCreditLimit: print preview uses the saved One symbol per page setting, because its formula for every printed value exceeds the formula engine's limits."],
+            printed.Warnings);
+        using var pdf = UglyToad.PdfPig.PdfDocument.Open(printed.Pdf);
+        var names = pdf.GetPages().SelectMany(page => page.GetWords()).Select(w => w.Text).Where(w => NameWord.IsMatch(w)).ToArray();
+        Assert.Equal(hideEvenNames ? Enumerable.Range(0, count / 2).Select(i => "R" + (2 * i + 1)) : Enumerable.Range(1, count).Select(i => "R" + i), names);
+        var clocks = pdf.GetPages().Select(page => page.GetWords().Select(w => w.Text).Where(w => Clock.IsMatch(w)).ToArray()).ToArray();
+        Assert.All(clocks, page => Assert.Single(page));
+        Assert.Single(clocks.SelectMany(page => page).Distinct());
+    }
+
+    private static readonly Regex Clock = new(@"^Q\d{8}$");
+
     // What licensed SAP SP40 prints for the SAP probes "subreport" and "subreport_formula": subreport Sub1 is BasicSyntax.rpt
     // with One symbol per page on DetCreditLimit, stored or as the formula True, placed in the Details section of an
     // unchanged BasicSyntax.rpt. Two main rows give two instances on one page. SAP starts each instance with its own symbol.
@@ -250,11 +363,11 @@ public sealed class OneCurrencySymbolPerPageTests
         Assert.Equal("M1: 1.00 1.00 | M1: $1.00 1.00 | M2: 2.00 2.00 | M2: 2.00 2.00 | M1: $1.00 1.00 | M2: 2.00 2.00", PrintedRows(printed.Pdf));
     }
 
-    // A report that licensed SAP SP40 saved (SAP probe gh_gf_fields): BasicSyntax.rpt grouped on tier, with a floating "$"
-    // and One symbol per page on a credit limit field in the group header and a DetBasicDoubleFn field in the group
-    // footer. The option is read from SAP's own bytes. The run of a page does not start again in each group: SAP prints
-    // the group header values "$100.50", "300.75" and "500.00" on one page. The group footer values are not checked here:
-    // SAP shows the symbol on a group footer field only when no Details row comes before it on the page.
+    // An invented report that licensed SAP SP40 made and saved (evidence/R-002/round5/lic/make_fixture.py): io7's blank
+    // report with an invented Ledger table, Details fields for the name and the amount, a group on the code, and an amount
+    // field in the group header with a floating "$" and One symbol per page on. The option is read from SAP's own bytes.
+    // The run of a page does not start again in each group: SAP's PDF of these five rows prints the group header values
+    // "$100.50", "300.75" and "500.00" on one page, and the Details amounts without a symbol.
     [Fact]
     public async Task ASapSavedGroupedReportKeepsOneRunPerPage()
     {
@@ -264,11 +377,11 @@ public sealed class OneCurrencySymbolPerPageTests
             .Single(o => o.NumberDisplay != null);
         Assert.Equal("true", doc.InspectFormat(new("", header.FormatIndex!.Value)).Properties.Single(p => p.Key == "OneCurrencySymbolPerPage").Value);
         string rows = "[" + string.Join(",", new[] { ("A", "100.50"), ("A", "200.25"), ("B", "300.75"), ("B", "400.00"), ("C", "500.00") }.Select((r, i) =>
-            $$"""{"customer.name":"R{{i + 1}}","customer.tier":"{{r.Item1}}","customer.credit_limit":{{r.Item2}},"customer.account_code":"A{{i + 1}}"}""")) + "]";
+            $$"""{"Ledger.Name":"R{{i + 1}}","Ledger.Code":"{{r.Item1}}","Ledger.Amount":{{r.Item2}}}""")) + "]";
         using var input = JsonDocument.Parse(rows);
         var printed = await PrintedReport.RenderAsync(bytes, input.RootElement);
         Assert.Empty(printed.Warnings);
-        Assert.Equal("R1: 100.50 100.50 | R2: 200.25 200.25 | R3: 300.75 300.75 | R4: 400.00 400.00 | R5: 500.00 500.00", PrintedRows(printed.Pdf));
+        Assert.Equal("R1: 100.50 | R2: 200.25 | R3: 300.75 | R4: 400.00 | R5: 500.00", PrintedRows(printed.Pdf));
         // A group header value is the amount line just above the group's first row.
         var lines = Lines(printed.Pdf).Single().Select(l => l.Text).Where(t => RowLine.IsMatch(t) || SingleAmount.IsMatch(t)).ToArray();
         var headerValues = lines.Where((t, i) => SingleAmount.IsMatch(t) && i + 1 < lines.Length && RowLine.IsMatch(lines[i + 1]));

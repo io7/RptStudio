@@ -49,7 +49,7 @@
     <None Include="../fixtures/meridian/ScriptRunningTotal.rpt" Link="ScriptRunningTotal.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/RecordFormulaConsumers.rpt" Link="RecordFormulaConsumers.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/BasicSyntax.rpt" Link="BasicSyntax.rpt" CopyToOutputDirectory="PreserveNewest" />
-    <None Include="../fixtures/meridian/OneSymbolPerPageGroups.rpt" Link="OneSymbolPerPageGroups.rpt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../fixtures/OneSymbolPerPageGroups.rpt" Link="OneSymbolPerPageGroups.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/GroupDrawings.rpt" Link="GroupDrawings.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/GroupDrawingsSpan.rpt" Link="GroupDrawingsSpan.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/GroupDrawingsNested.rpt" Link="GroupDrawingsNested.rpt" CopyToOutputDirectory="PreserveNewest" />
