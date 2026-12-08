@@ -3,8 +3,6 @@
 function Test-ParameterFields([string]$source) {
     $file = Join-Path $temp 'Report parameters.rpt'
     Copy-Item -LiteralPath $source -Destination $file
-    $label = (Read-Report $file).Sections.Objects | Where-Object Name -ceq 'Text1' | Select-Object -First 1
-    $objectId = 'RptStudioObject' + $label.Id
     function Open-ContextMenu([string]$nodeId) {
         $node = Editor-Control $nodeId
         $node.SetFocus()
@@ -63,8 +61,10 @@ function Test-ParameterFields([string]$source) {
         throw "The saved parameter is wrong: $($definition | ConvertTo-Json -Compress -Depth 4)"
     }
 
-    # Report > Parameter Fields… on a report object lists the same parameters.
-    Open-ContextMenu $objectId
+    # Report > Parameter Fields… on a report object lists the same parameters. An object ID is its record
+    # position, and the new parameter record comes before the objects, so read Text1's ID from the saved file.
+    $label = (Read-Report $file).Sections.Objects | Where-Object Name -ceq 'Text1' | Select-Object -First 1
+    Open-ContextMenu ('RptStudioObject' + $label.Id)
     $menu = Wait-For { Find-ThreadControl 'RptStudioReportMenu' } 'Report context submenu'
     $menu.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
     Invoke-MenuCommand 'RptStudioParameterFieldsMenu'
