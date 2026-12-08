@@ -201,8 +201,9 @@ public sealed class SubreportImportTests
             int index = records.FindIndex(r => r.Tag == 322);
             var record = records[index];
             record.ReadMutf8String(0, out int size);
+            // Re-import When Opening on (0), with the source file and its timestamp.
             byte[] data = [..NativeControlWriter.String("Previous source.rpt"), ..record.Data.AsSpan(size, 8),
-                1, ..NativeControlWriter.Int32(2456220), ..NativeControlWriter.Int32(34093)];
+                0, ..NativeControlWriter.Int32(2456220), ..NativeControlWriter.Int32(34093)];
             return ContentsCodec.Encode([..payload.AsSpan(0, record.StreamOffset), ..NativeControlWriter.Frame(322, data),
                 ..payload.AsSpan(records[index + 1].StreamOffset)], envelope);
         });
@@ -213,7 +214,8 @@ public sealed class SubreportImportTests
         Assert.Equal("Previous source.rpt", source.ReadMutf8String(0, out int size));
         Assert.Equal("", copy.ReadMutf8String(0, out int emptySize));
         Assert.Equal(source.Data.AsSpan(size, 8).ToArray(), copy.Data.AsSpan(emptySize, 8).ToArray());
-        Assert.Equal(new byte[9], copy.Data[(emptySize + 8)..]);
+        // Crystal reads 1 as Re-import When Opening off. No source timestamp follows.
+        Assert.Equal(new byte[] { 1, 0, 0, 0, 0, 0, 0, 0, 0 }, copy.Data[(emptySize + 8)..]);
     }
 
     [Fact]
