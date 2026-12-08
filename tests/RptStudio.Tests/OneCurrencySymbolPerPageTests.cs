@@ -156,6 +156,37 @@ public sealed class OneCurrencySymbolPerPageTests
         Assert.Equal(sapRows, PrintedRows(printed.Pdf));
     }
 
+    // The stored option is applied without the formula engine. With three flagged columns on a long report, every other
+    // print-time format still applies: here a print-time Suppress formula hides every second name.
+    [Fact]
+    public async Task TheStoredOptionKeepsOtherPrintTimeFormatsOnALongReport()
+    {
+        const int count = 4000;
+        var doc = ReportDocument.Open(Sample);
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(Target(doc, "DetName"),
+            [new("Suppress", Value: "false", Formula: "RecordNumber Mod 2 = 0", Syntax: "Crystal")])));
+        int details = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        string[] columns = ["DetCreditLimit", "DetAmount2", "DetAmount3"];
+        foreach (var (name, left) in columns.Skip(1).Zip([7400, 8800]))
+            doc = ReportDocument.Open(doc.InsertControl(new("", details, "Field", name, new(left, 20, 1300, 200)) { Binding = "customer.credit_limit" }));
+        byte[] bytes = [];
+        foreach (string name in columns)
+        {
+            bytes = doc.SetObjectFormat(new(Target(doc, name), Floating(new("OneCurrencySymbolPerPage", "true"))));
+            doc = ReportDocument.Open(bytes);
+        }
+        string rows = "[" + string.Join(",", Enumerable.Range(1, count).Select(i =>
+            $$"""{"customer.name":"R{{i}}","customer.tier":"A","customer.credit_limit":{{i}}.25,"customer.account_code":"A{{i}}"}""")) + "]";
+        using var input = JsonDocument.Parse(rows);
+        var printed = await PrintedReport.RenderAsync(bytes, input.RootElement);
+        Assert.Empty(printed.Warnings);
+        using var pdf = UglyToad.PdfPig.PdfDocument.Open(printed.Pdf);
+        var names = pdf.GetPages().SelectMany(page => page.GetWords()).Select(w => w.Text).Where(w => NameWord.IsMatch(w)).ToArray();
+        Assert.Equal(Enumerable.Range(0, count / 2).Select(i => "R" + (2 * i + 1)), names);
+        Assert.True(pdf.NumberOfPages > 40);
+        Assert.All(pdf.GetPages(), page => Assert.Equal(3, page.Letters.Count(l => l.Value == "$")));
+    }
+
     // What licensed SAP SP40 prints for the SAP probe "subreport": subreport Sub1 is BasicSyntax.rpt with One symbol per page
     // on DetCreditLimit, placed in the Details section of an unchanged BasicSyntax.rpt. Two main rows give two instances on
     // one page. SAP starts each instance with its own symbol.
@@ -181,6 +212,11 @@ public sealed class OneCurrencySymbolPerPageTests
         Assert.Equal("M1: 1.00 1.00 | M1: $1.00 1.00 | M2: 2.00 2.00 | M2: 2.00 2.00 | M1: $1.00 1.00 | M2: 2.00 2.00", PrintedRows(printed.Pdf));
     }
 
+    // A floating "$" in front of the value, "Use system defaults" off, and the given One symbol per page edit.
+    private static List<PropertyEdit> Floating(PropertyEdit option) =>
+        [new("SystemDefaults", "false"), new("CurrencySymbolType", "2"), new("CurrencySymbol", "$"), new("CurrencyPosition", "0"), option];
+
+    private static readonly Regex NameWord = new(@"^R\d+$");
     private static readonly string[] Amounts = ["100.50", "200.25", "300.75", "400.00"];
 
     // Rows R1..Rn (account codes A1..An) or M1..Mn (B1..Bn, amounts 1.00, 2.00, ...) as in the SAP probes.

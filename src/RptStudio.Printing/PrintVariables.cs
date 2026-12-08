@@ -194,6 +194,10 @@ internal sealed class PrintVariables
     private readonly HashSet<(string Stem, string Name)> evaluatedFields = [];
     private readonly HashSet<int> tabScripts = [];
     private readonly HashSet<int> savedLayoutDefaults = [];
+    // Stored number settings: their result is DefaultAttribute on every record, so they send the formula engine nothing.
+    private readonly HashSet<int> staticScripts = [];
+    private const int StaticResult = -1;
+    private static readonly JsonElement DefaultAttribute = JsonDocument.Parse("{\"default\":true}").RootElement.Clone();
     private readonly Dictionary<int, ObjectLinkFormat> hyperlinkScripts = [];
     private readonly Dictionary<int, bool> dropShadowDefaults = [];
     private readonly Dictionary<int, LayoutObject> numberFormats = [];
@@ -758,6 +762,7 @@ internal sealed class PrintVariables
                     if (!warnings.Contains(warning)) warnings.Add(warning);
                 }
                 if (formula.Tab != null) tabScripts.Add(scripts.Count);
+                if (formula.Condition?.Static == true) staticScripts.Add(scripts.Count);
                 if (formula.Condition?.TextElement is { } element) textElements.Add(scripts.Count, element);
                 if (formula.Condition is { Property: "Hyperlink", Link: { } link }) hyperlinkScripts.Add(scripts.Count, link);
                 if (formula.Condition is { Property: "DropShadow" or "DeltaX" or "DeltaWidth", DropShadowDefault: true }) dropShadowDefaults.Add(scripts.Count, true);
@@ -1132,6 +1137,7 @@ internal sealed class PrintVariables
                 for (int i = 0; i < site.Scripts.Length; i++)
                 {
                     int id = site.Scripts[i];
+                    if (staticScripts.Contains(id)) { result[i] = StaticResult; continue; }
                     var script = scripts[id];
                     var key = (script.Scope, printed.Instance, Name: script.Name.ToUpperInvariant());
                     var position = (script.Scope, printed.Instance, key.Name, site.Section, printed.Page, printed.Row);
@@ -1238,7 +1244,8 @@ internal sealed class PrintVariables
                     events.Add(new(id, instance, values, EarlierValues: earlier));
                 }
             }
-            var results = FormulaEngine.EvaluatePrintEvents(scripts, layouts, events, clock);
+            var computed = events.Count == 0 ? [] : FormulaEngine.EvaluatePrintEvents(scripts, layouts, events, clock);
+            JsonElement Result(int index) => index == StaticResult ? DefaultAttribute : computed[index];
             var changes = new List<Action>();
             // Compare the raw field value in print order, including records for which the condition was false.
             // A new page, group or linked subreport starts a fresh run of values.
@@ -1252,7 +1259,7 @@ internal sealed class PrintVariables
                 bool repeated = false;
                 if (site.DuplicateRule?.Field is string field)
                 {
-                    object? raw = scripts[site.Scripts[0]].Property == null ? DuplicateValue(results[indices[0]]) : printed.Values.GetValueOrDefault(field);
+                    object? raw = scripts[site.Scripts[0]].Property == null ? DuplicateValue(Result(indices[0])) : printed.Values.GetValueOrDefault(field);
                     var group = printed.Values.GetValueOrDefault(PrintGroupNumbers.Input);
                     var key = (printed.Placement, printed.Instance);
                     repeated = previous.TryGetValue(key, out var last) && (measuring || last.Page == printed.Page) &&
@@ -1271,28 +1278,28 @@ internal sealed class PrintVariables
                         if (savedLayoutDefaults.Contains(id)) continue;
                         if (script.Property == "SuppressDuplicate")
                         {
-                            if (repeated) format.SuppressDuplicate(results[indices[i]], site.DuplicateRule!.DuplicateDefault);
+                            if (repeated) format.SuppressDuplicate(Result(indices[i]), site.DuplicateRule!.DuplicateDefault);
                         }
                         else if (numberFormats.TryGetValue(id, out var numberField))
                         {
                             decimal? amount = scripts[site.Scripts[0]].Property == null
-                                ? results[indices[0]] is { ValueKind: JsonValueKind.Number } raw && raw.TryGetDecimal(out decimal value) ? value : null
+                                ? Result(indices[0]) is { ValueKind: JsonValueKind.Number } raw && raw.TryGetDecimal(out decimal value) ? value : null
                                 : printed.Values.GetValueOrDefault(PlacedNumber) as decimal?;
-                            format.SetNumericFormat(numberField, script.Property!, results[indices[i]], amount);
+                            format.SetNumericFormat(numberField, script.Property!, Result(indices[i]), amount);
                         }
                         else if (booleanFormats.TryGetValue(id, out var booleanField))
                         {
                             bool? flag = scripts[site.Scripts[0]].Property == null
-                                ? results[indices[0]].ValueKind is JsonValueKind.True or JsonValueKind.False ? results[indices[0]].GetBoolean() : null
+                                ? Result(indices[0]).ValueKind is JsonValueKind.True or JsonValueKind.False ? Result(indices[0]).GetBoolean() : null
                                 : printed.Values.GetValueOrDefault(PlacedBoolean) as bool?;
-                            format.SetBooleanFormat(booleanField, results[indices[i]], flag);
+                            format.SetBooleanFormat(booleanField, Result(indices[i]), flag);
                         }
                         else if (temporalFormats.TryGetValue(id, out var temporalField))
                         {
                             DateTime? dt = null;
                             if (scripts[site.Scripts[0]].Property == null)
                             {
-                                var raw = results[indices[0]];
+                                var raw = Result(indices[0]);
                                 if (raw.ValueKind == JsonValueKind.Object && raw.TryGetProperty("iso", out var iso) && iso.ValueKind == JsonValueKind.String &&
                                     TemporalDisplay.TryParseTemporal(iso.GetString(), out var parsed))
                                     dt = parsed;
@@ -1304,13 +1311,13 @@ internal sealed class PrintVariables
                             {
                                 dt = parsedInput;
                             }
-                            format.SetTemporalFormat(temporalField, script.Property!, results[indices[i]], dt);
+                            format.SetTemporalFormat(temporalField, script.Property!, Result(indices[i]), dt);
                         }
-                        else if (textElements.TryGetValue(id, out var element)) format.SetElement(element, script.Property, results[indices[i]]);
-                        else if (script.Property != null) format.Set(script.Property, results[indices[i]], hyperlinkScripts.GetValueOrDefault(id), dropShadowDefaults.GetValueOrDefault(id));
+                        else if (textElements.TryGetValue(id, out var element)) format.SetElement(element, script.Property, Result(indices[i]));
+                        else if (script.Property != null) format.Set(script.Property, Result(indices[i]), hyperlinkScripts.GetValueOrDefault(id), dropShadowDefaults.GetValueOrDefault(id));
                         else
                         {
-                            var value = Format(results[indices[i]], cell.SI._Format, cell.SI.Language);
+                            var value = Format(Result(indices[i]), cell.SI._Format, cell.SI.Language);
                             if (!tabScripts.Contains(id)) format.Text = value;
                             if (!measuring && drilldowns?.UsesCaption(cell, script.Name) == true)
                                 changes.Add(() => drilldowns.CalculatedCaptions[cell] = value);
