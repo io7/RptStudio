@@ -6,6 +6,15 @@ function Test-DrawingStyles([string]$template, [string]$dataFile) {
     function Select-Frame {
         (Editor-Control ('RptStudioObject' + $box.Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     }
+    # GroupGuide is a vertical line that ends in the group footer. Like SP40, the editor refuses to give
+    # it a width, which would make it a diagonal, and keeps the report unchanged.
+    $guide = (Read-Report $file).Sections.Objects | Where-Object Name -ceq 'GroupGuide'
+    (Editor-Control ('RptStudioObject' + $guide.Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Set-EditorValue 'RptStudioPositionWidth' '300'
+    Invoke-EditorButton 'RptStudioApplyBounds'
+    $refusal = 'Only vertical or horizontal lines are supported. A line that ends in another section must have a width of 0.'
+    Wait-For { (Editor-Control 'RptStudioSelection').Current.Name -ceq $refusal } 'refused width for the spanning line' | Out-Null
+    if (!$ide.ActiveDocument.Saved) { throw 'The refused line width changed the report.' }
     Select-Frame
     function Set-Destination([int]$target, [string]$bottom) {
         $combo = Editor-Control 'RptStudioEndSection'
