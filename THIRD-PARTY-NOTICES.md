@@ -72,6 +72,8 @@ The following fixtures in [tests/fixtures/meridian](tests/fixtures/meridian) der
 - GroupDrawingsSubreport.rpt places GroupDrawingsSpan.rpt's layout as a subreport in the details of BasicSyntax.rpt. SHA-256 `35230f03eabb3c83707debb3ca7f338cd5a0abcc5a882b712c781febb8c29096`.
 - GroupDrawingsSuppressedFooter.rpt suppresses the group footer of GroupDrawingsSpan.rpt's layout. SHA-256 `0e4ca34dea113de125b86ac336f23559f03dbbca801b350247622d3e95eb69db`.
 
+[OneSymbolPerPageGroups.rpt](tests/fixtures/meridian/OneSymbolPerPageGroups.rpt) also derives from the Meridian Basic syntax fixture under [MPL-2.0](tests/fixtures/meridian/LICENSE). It was edited and saved with Crystal Reports: a customer-tier group, a credit-limit field in the group header and a `@BasicDoubleFn` field in the group footer, each with a floating "$" and One symbol per page on. SHA-256 `f270b0897305e504a0d0a974a05786b8cfd0614982f4fa5b3d3d64058411fdac`.
+
 The unmodified [Meridian invoice-aging cross-tab](https://github.com/MrSrsen/rpt-rs/blob/3f5beb51dd34d36c4a4326280d25f473b44889d1/tests/meridian/reports/sales/05_invoice_aging_crosstab.rpt) is from the same MPL-2.0 source. SHA-256 `f8568d0f321d61cfdc1d8eb2b2f4e24af840bcac13e08cdecf80de7596db6e76`. RptStudio supplies its own two fictional preview rows.
 
 The unmodified [Meridian transit-time report](https://github.com/MrSrsen/rpt-rs/blob/3f5beb51dd34d36c4a4326280d25f473b44889d1/tests/meridian/reports/freight/10_transit_time_analysis.rpt) is from the same MPL-2.0 source. SHA-256 `5b2cde51cf26a59458ebecc02b3879758ac032358869990c1fe84ca0a5b32bb9`. RptStudio supplies the three fictional shipment rows.

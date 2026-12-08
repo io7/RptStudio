@@ -48,6 +48,9 @@ internal sealed class PrintVariables
         internal int SectionRow { get; init; } = -1;
         internal int NativeOrder { get; init; } = -1;
         internal bool HasRowNumber { get; init; }
+        // A Details field with one symbol per page whose section a Suppress formula can hide: the field reads its record
+        // number and whether the page breaks after the record (see CountHiddenRecords).
+        internal bool HiddenRecords { get; init; }
         // Earlier report-header placements and pure fields contribute to the value shown in the page header. A header
         // field that writes through a called formula moves with the readers only while it is a header reader itself.
         internal bool PassesHeader { get; init; }
@@ -59,7 +62,8 @@ internal sealed class PrintVariables
         // The field changes nothing itself. It can show a later evaluation of a formula it calls.
         internal bool LateDisplay { get; init; }
     }
-    private sealed record Occurrence(PageItem Item, int Placement, int Instance, int Page, int Row, int RecordCount, Dictionary<string, object?> Values);
+    private sealed record Occurrence(PageItem Item, int Placement, int Instance, int Page, int Row, int RecordCount, Dictionary<string, object?> Values,
+        bool BreakAfter = false);
 
     private static string? ValueSource(ReportObject obj) => obj switch
     {
@@ -821,10 +825,18 @@ internal sealed class PrintVariables
                 ? repeatedField?.Order ?? definition.Sections[band].Objects.FindIndex(o => first.Condition is { } rule
                     ? ReferenceEquals(rule.Object, o) : string.Equals(ValueSource(o), "@" + first.Name, StringComparison.OrdinalIgnoreCase))
                 : -1;
-            bool hasRowNumber = orderedScope || needsRecord || sectionRow >= 0 || headerReaders.Contains(cell) || calls.Count > 0 || calledField || nativeOrder >= 0;
+            // A record that a Suppress formula of its Details section hides prints no field, yet uses up the page's
+            // symbol (SAP SP40). The field then reads its record number and the page break after it, to find those records.
+            bool hiddenRecords = oneSymbolPerPage && definition.Sections.ElementAtOrDefault(band) is { Type: SectionType.Details } bandSection &&
+                (bandSection.SuppressFormula != null || first.Scope.Layout.Sections.Any(s => s.FileIndex == band &&
+                    s.StoredFormatRules?.Any(r => r.Property == "SectionSuppress") == true));
+            string? breakAfter = hiddenRecords ? BreakAfterRecord(cell, ns) : null;
+            bool hasRowNumber = orderedScope || needsRecord || sectionRow >= 0 || headerReaders.Contains(cell) || calls.Count > 0 || calledField || nativeOrder >= 0 ||
+                hiddenRecords;
             placements.Add(new(ids.ToArray(), inputs, childInstance, orderedScope, needsRecord, section, after)
             {
                 Band = band,
+                HiddenRecords = hiddenRecords,
                 NativeOrder = nativeOrder,
                 CallsByScript = calls,
                 // Only a detail record shows the header's later run. A report-header field also reads row 1, before it.
@@ -871,6 +883,7 @@ internal sealed class PrintVariables
                     else if (headerReaders.Contains(cell)) row = $"IIf(CountRows(\"DataSet1\") = 0, 1, {row})";
                     expression += $" & CStr({row}) & \"|\"";
                 }
+                if (hiddenRecords) expression += empty || breakAfter == null ? " & \"0|\"" : $" & IIf({breakAfter}, \"1|\", \"0|\")";
                 if (needsRecord) expression += empty ? " & \"0|\"" : " & CStr(CountRows(\"DataSet1\")) & \"|\"";
                 foreach (var input in inputs)
                 {
@@ -1072,6 +1085,7 @@ internal sealed class PrintVariables
                     var site = placements[id];
                     int instance = site.ChildInstance ? ReadNumber(ref tag, "subreport instance", 1) : 0;
                     int row = site.HasRowNumber ? ReadNumber(ref tag, "record number", 0) : 0;
+                    bool breakAfter = site.HiddenRecords && ReadNumber(ref tag, "page break after the record", 0) == 1;
                     if (site.SectionRow >= 0) firstSections.TryAdd(n, (row, site.SectionRow));
                     int recordCount = site.NeedsRecord ? ReadNumber(ref tag, "record count", 0) : 0;
                     foreach (var input in site.Inputs)
@@ -1085,7 +1099,7 @@ internal sealed class PrintVariables
                         if (length >= 0) tag = tag[length..];
                     }
                     if (!tag.IsEmpty) throw new FormatException("The renderer returned unexpected print formula inputs.");
-                    occurrences.Add(new(cell, id, instance, n, row, recordCount, values));
+                    occurrences.Add(new(cell, id, instance, n, row, recordCount, values, breakAfter));
                 }
             }
             if (occurrences.Count == 0) return;
@@ -1253,6 +1267,7 @@ internal sealed class PrintVariables
             // One symbol per page (SAP SP40): the first value of a field on a page, in each subreport instance, uses up the
             // page's currency symbol, also when it shows none (suppressed, null, a suppressed zero or symbol type None).
             var occurrenceOnPage = new HashSet<(int Placement, int Instance, int Page)>();
+            if (!measuring) CountHiddenRecords(occurrences, occurrenceOnPage);
             foreach (var (printed, indices) in cellsToFormat)
             {
                 var site = placements[printed.Placement];
@@ -1355,6 +1370,57 @@ internal sealed class PrintVariables
         previous is string a && current is string b
             ? a.AsSpan().TrimEnd().Equals(b.AsSpan().TrimEnd(), StringComparison.OrdinalIgnoreCase)
             : Equals(previous, current);
+
+    // The condition under which the page breaks after a Details record, or null when it never does. A stored New Page
+    // After is a page break on the record's Details grouping, which breaks after every record without a condition. A New
+    // Page After or New Page Before formula is a hidden zero-height row with a page break, shown when the formula is true;
+    // the rows after the record's own row break the page before the next record.
+    private static string? BreakAfterRecord(XElement cell, XNamespace ns)
+    {
+        var conditions = new List<string>();
+        var row = cell.Ancestors(ns + "TableRow").FirstOrDefault();
+        foreach (var next in row?.ElementsAfterSelf(ns + "TableRow") ?? [])
+        {
+            if ((string?)next.Element(ns + "Height") != "0pt" || !next.Elements(ns + "TableCells").Elements(ns + "TableCell")
+                .Elements(ns + "ReportItems").Elements(ns + "Rectangle").Elements(ns + "PageBreakAtEnd").Any(IsTrue)) continue;
+            string hidden = next.Element(ns + "Visibility")?.Element(ns + "Hidden")?.Value.Trim() ?? "";
+            if (hidden.StartsWith('=')) conditions.Add("Not (" + hidden[1..] + ")");
+            else if (!string.Equals(hidden, "true", StringComparison.OrdinalIgnoreCase)) conditions.Add("True");
+        }
+        var grouping = cell.Ancestors(ns + "Details").FirstOrDefault()?.Element(ns + "Grouping");
+        if (grouping?.Element(ns + "PageBreakAtEnd") is { } atEnd && IsTrue(atEnd))
+        {
+            string? condition = grouping.Element(ns + "PageBreakCondition")?.Value.Trim();
+            if (string.IsNullOrEmpty(condition)) conditions.Add("True");
+            else if (condition.StartsWith('=')) conditions.Add(condition[1..]);
+            else if (!string.Equals(condition, "false", StringComparison.OrdinalIgnoreCase)) conditions.Add("True");
+        }
+        return conditions.Count == 0 ? null : string.Join(" OrElse ", conditions.Select(c => "(" + c + ")"));
+
+        static bool IsTrue(XElement element) => string.Equals(element.Value.Trim(), "true", StringComparison.OrdinalIgnoreCase);
+    }
+
+    // A Details record that a Suppress formula of its section hides prints no field, but in SAP SP40 it still uses up the
+    // page's currency symbol, on the page where SAP formats it: the page of the record before it, or the next page when
+    // the page breaks after that record (New Page After). Of these two, only the second changes a printed value: the first
+    // record printed on that page then shows no symbol. Records hidden before the first printed record of a report or
+    // subreport instance count on that record's page, where SAP formats them unless the page breaks between them.
+    private void CountHiddenRecords(List<Occurrence> occurrences, HashSet<(int Placement, int Instance, int Page)> used)
+    {
+        foreach (var run in occurrences.Where(o => placements[o.Placement].HiddenRecords).GroupBy(o => (o.Placement, o.Instance)))
+        {
+            Occurrence? before = null;
+            foreach (var printed in run.OrderBy(o => o.Row))
+            {
+                if (printed.Row > (before?.Row ?? 0) + 1)
+                {
+                    if (before == null) used.Add((printed.Placement, printed.Instance, printed.Page));
+                    else if (before.BreakAfter) used.Add((printed.Placement, printed.Instance, before.Page + 1));
+                }
+                before = printed;
+            }
+        }
+    }
 
     private static int ReadNumber(ref ReadOnlySpan<char> tag, string name, int minimum)
     {

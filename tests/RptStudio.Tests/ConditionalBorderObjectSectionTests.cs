@@ -227,13 +227,15 @@ public sealed class ConditionalBorderObjectSectionTests
 
     // Static DropShadow=true plus a record-level DropShadow formula: the formula decides which rows have a shadow.
     // A print-time DeltaX or DeltaWidth (RecordNumber = 2) only moves or widens the field and must not change that.
-    // A row whose formula returns DefaultAttribute keeps the static shadow, also when the formula never resolves.
+    // A row whose formula returns DefaultAttribute keeps the static shadow, also when the formula never resolves, and
+    // also without any print-time rule (SAP SP40 probe ds_default_nodelta: one shadow, under Aster).
     [Theory]
     [InlineData("{customer.account_code} = \"A2\"", "DeltaX", "Birch")]
     [InlineData("{customer.account_code} = \"A1\"", "DeltaWidth", "Aster")]
     [InlineData("{customer.account_code} = \"A2\"", null, "Birch")]
     [InlineData("If {customer.account_code} = \"A2\" Then True Else DefaultAttribute", "DeltaX", "Aster,Birch")]
     [InlineData("If {customer.account_code} = \"ZZ\" Then False Else DefaultAttribute", "DeltaX", "Aster,Birch")]
+    [InlineData("If {customer.account_code} = \"A2\" Then False Else DefaultAttribute", null, "Aster")]
     public async Task RecordLevelDropShadowFormulaDecidesTheShadowWithPrintTimeDeltaXOrDeltaWidth(string shadowFormula, string? printTimeDelta, string shadowedNames)
     {
         var doc = ReportDocument.Open(Sample);
