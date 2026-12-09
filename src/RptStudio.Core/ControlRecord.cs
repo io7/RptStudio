@@ -314,10 +314,11 @@ internal sealed class ControlRecord
             bottom = (long)shape.Bottom + value.Top - Bounds.Top + dy - signedHeight;
             // A line that a file stores with both a width and a height, a line that ends in a later
             // section with a width, and a drawing of no size can only move. A move keeps its stored
-            // sizes, kind word and border edges, which decide how SP40 reads and prints it, and shifts
-            // its stored end with it. RAS moves main's horizontal line that ends in a later section much
-            // that way: it keeps word 1 and adds the move to the right, and it also sets the end section
-            // back to the start section; SP40 prints both the same (review of f71025b, M2).
+            // sizes (also a negative stored height, as main keeps it; review of 4b0d128, TM-2), kind word
+            // and border edges, which decide how SP40 reads and prints it, and shifts its stored end with
+            // it. RAS moves main's horizontal line that ends in a later section much that way: it keeps
+            // word 1 and adds the move to the right, and it also sets the end section back to the start
+            // section; SP40 prints both the same (review of f71025b, M2).
             bool line = Kind == "Line";
             bool storedDiagonal = line && (signedWidth != 0 && signedHeight != 0 || shown.Width != 0 && shown.Height != 0);
             if (!resized && (storedDiagonal || line && EndsInOwnSection == false && value.Width != 0 ||
@@ -350,7 +351,6 @@ internal sealed class ControlRecord
             else if (!line || value.Width == 0 || value.Height == 0)
                 MarkDrawing(payload, wrapper, value.Width, false);
         }
-        if (EndsInOwnSection == false) dy = Math.Abs(dy);
         Span<byte> sizes = stackalloc byte[8];
         BinaryPrimitives.WriteInt32BigEndian(sizes, dx);
         BinaryPrimitives.WriteInt32BigEndian(sizes[4..], dy);
@@ -360,6 +360,7 @@ internal sealed class ControlRecord
     }
 
     private const string DrawingWithoutSize = "Give the drawing a nonzero width or height.";
+    internal const string EndBelowTop = "Choose an endpoint below the top of the drawing, with a height of up to 65,535 twips.";
 
     // SP40 writes a vertical line with its orientation word 0 and its pattern in the left border
     // edge, a horizontal line with word 1 and the top edge, and a box with word FFFF. A line that
@@ -381,7 +382,7 @@ internal sealed class ControlRecord
         bool line = Kind == "Line";
         int height = end.BottomTwips - Bounds.Top;
         if (own && ((uint)height > ushort.MaxValue || (height == 0 && (line || Bounds.Width == 0))))
-            throw new ArgumentException("Choose an endpoint below the top of the drawing, with a height of up to 65,535 twips.");
+            throw new ArgumentException(EndBelowTop);
         // SP40 stores the distance from the top to the end bottom as the height, also when the end lies
         // in a later section, where it may lie higher than the top. It reads such a drawing from its end
         // section and bottom, and it writes that distance as a positive number when it saves a report.

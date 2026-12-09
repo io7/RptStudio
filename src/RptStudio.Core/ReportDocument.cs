@@ -369,6 +369,12 @@ public sealed partial class ReportDocument
             // (review of 676fdb5, R-1: DiagV Bottom 40 gives W800 H0). Any other end would make it diagonal.
             if (destination.Section == first && destination.BottomTwips == obj.Bounds.Top)
                 return WriteContents(part, control.SetHorizontalEnd(part, first, obj.Bounds));
+            // A line read with a height can take an end below its top once its width is 0. An end in its own
+            // section above its top, or more than 65,535 twips below it, stays refused then, so it gets that
+            // refusal at once, as on main (review of 4b0d128, ED-1).
+            if (destination.Section == first && ReadWithHeight(obj) &&
+                (uint)(destination.BottomTwips - obj.Bounds.Top) > ushort.MaxValue)
+                throw new ArgumentException(ControlRecord.EndBelowTop);
             throw new ArgumentException(NativeShapeGeometry.StraightLinesOnly + LineEndFix(obj));
         }
         if (!obj.CanSetDestination) throw new ArgumentException(NoEditableEnd);
@@ -385,9 +391,10 @@ public sealed partial class ReportDocument
     // its own section from its width and its end, so such a line with a height becomes vertical first
     // (review of f71025b, R141-REF-03). A word-1 line that ends in its own section reads with no height.
     private static string LineEndFix(LayoutObject line) =>
-        !line.VerticalBoundsReadOnly && line.Bounds.Height != 0
-            ? " Give the line a width of 0 before you move its end."
-            : HorizontalEnd;
+        ReadWithHeight(line) ? " Give the line a width of 0 before you move its end." : HorizontalEnd;
+
+    // A line that ends in its own section and is read with a height (and, here, a width).
+    private static bool ReadWithHeight(LayoutObject line) => !line.VerticalBoundsReadOnly && line.Bounds.Height != 0;
 
     private (ReportDefinitionPart Part, ReportLayout Layout) WritableScope(string scope)
     {

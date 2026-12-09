@@ -38,17 +38,17 @@ internal sealed record NativeShapeGeometry(int Section, int Right, int Bottom, i
     //   with the ends swapped when the bottom lies above the top or the right lies left of the left;
     // - a line by its kind word. Word 1 runs from its placement to the stored right, at its top,
     //   whatever its stored height and bottom (GuideTail200-x3 prints a word-1 guide with no length).
-    //   Word 0 runs from its placement by the stored width to the stored bottom, whatever its stored
-    //   right (M1-Word0WidthVsRight prints header width 600 with right = left + 1000 as 600 twips;
-    //   L2-GuideTail200-Word0 prints a guide to its stored bottom 200, below a stored height of 60).
-    // A line with another word keeps its stored reading when it has both a width and a height.
-    // SP40 stores the drawings it saves with positive sizes from the placement.
+    //   Word 0 runs from its placement by its stored width, whatever its sign, to the stored bottom,
+    //   whatever its stored right (M1-Word0WidthVsRight prints header width 600 with right = left + 1000
+    //   as 600 twips; L2-GuideTail200-Word0 prints a guide to its stored bottom 200, below a stored height
+    //   of 60; R-042's probe V2, V2b and V4 print a width of -800 from the placement to the right).
+    // A line with another word (none, 0002 or FFFF) keeps its stored reading when it has both a width
+    // and a height. SP40 stores the drawings it saves with positive sizes from the placement.
     internal ObjectBounds? OwnSectionBounds(int left, int top, bool box)
     {
         if (box) return new(Math.Min(left, Right), Math.Min(top, Bottom), Math.Abs(Right - left), Math.Abs(Bottom - top));
         if (Word == 1) return new(Math.Min(left, Right), top, Math.Abs(Right - left), 0);
-        if (Word == 0)
-            return new(Math.Min(left, left + SignedWidth), Math.Min(top, Bottom), Math.Abs(SignedWidth), Math.Abs(Bottom - top));
+        if (Word == 0) return new(left, Math.Min(top, Bottom), Math.Abs(SignedWidth), Math.Abs(Bottom - top));
         if (SignedWidth != 0 && SignedHeight != 0) return null;
         return new(Math.Min(left, Right), Math.Min(top, Bottom), Math.Abs(Right - left), Math.Abs(Bottom - top));
     }
