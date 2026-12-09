@@ -1155,16 +1155,17 @@ internal sealed class PrintVariables
             var headerCalls = order.Select((o, index) => (o, index)).Where(x => placements[x.o.Placement] is { HeaderReader: true, CallsByScript.Count: > 0 })
                 .ToLookup(x => (ScopeOf(x.o), x.o.Instance, x.o.Page, x.o.Row), x => x.index);
             // A One symbol per page formula adds one engine event for each printed value. When the formula engine stops at
-            // one of its limits, the events are built once more with the saved setting for these formulas: the engine then
-            // gets the events of the same report without the option, and each field says that it used the saved setting.
+            // one of its limits, or one of these formulas fails, the events are built once more with the saved setting for
+            // these formulas: the engine then gets the events and scripts of the same report without the option, and each
+            // field says that it used the saved setting.
             bool savedOneSymbol = false;
             BuildEvents();
             JsonElement[] computed;
             try
             {
-                computed = events.Count == 0 ? [] : FormulaEngine.EvaluatePrintEvents(scripts, layouts, events, clock);
+                computed = EvaluateEvents();
             }
-            catch (Exception ex) when (FormulaEngine.ReachedLimit(ex) && events.Any(e => oneSymbolScripts.ContainsKey(e.Script)))
+            catch (Exception ex) when ((FormulaEngine.ReachedLimit(ex) || ex is ArgumentException) && events.Any(e => oneSymbolScripts.ContainsKey(e.Script)))
             {
                 savedOneSymbol = true;
                 events.Clear();
@@ -1176,14 +1177,35 @@ internal sealed class PrintVariables
                 latest.Clear();
                 redisplay.Clear();
                 BuildEvents();
-                computed = events.Count == 0 ? [] : FormulaEngine.EvaluatePrintEvents(scripts, layouts, events, clock);
+                computed = EvaluateEvents();
                 string label = FormatProperties.Specs.First(spec => spec.Key == "OneCurrencySymbolPerPage").Label;
+                // The engine's limits apply to all print-time formulas together, so the reason names the whole set.
+                string reason = FormulaEngine.ReachedLimit(ex)
+                    ? "with its formula for every printed value, the print-time formulas exceed the formula engine's limits."
+                    : "the print-time formulas fail with its formula: " + ex.Message;
                 foreach (string name in order.SelectMany(o => placements[o.Placement].Scripts).Distinct()
                     .Where(oneSymbolScripts.ContainsKey).Select(id => oneSymbolScripts[id]).Distinct())
                 {
-                    string warning = $"{name}: print preview uses the saved {label} setting, because its formula for every printed value exceeds the formula engine's limits.";
+                    string warning = $"{name}: print preview uses the saved {label} setting, because {reason}";
                     if (!warnings.Contains(warning)) warnings.Add(warning);
                 }
+            }
+
+            // The engine gets only the scripts that the events run. A static option's script never has an event, and a One
+            // symbol per page formula has none on the saved-setting pass: sending them would make the request larger than
+            // main's for the same events, and the engine's limits would then stop a report that main prints.
+            JsonElement[] EvaluateEvents()
+            {
+                if (events.Count == 0) return [];
+                var run = events.Select(e => e.Script).ToHashSet();
+                var keep = Enumerable.Range(0, scripts.Count)
+                    .Where(id => run.Contains(id) || !(staticScripts.Contains(id) || savedOneSymbol && oneSymbolScripts.ContainsKey(id)))
+                    .ToList();
+                if (keep.Count == scripts.Count) return FormulaEngine.EvaluatePrintEvents(scripts, layouts, events, clock);
+                var index = new int[scripts.Count];
+                for (int k = 0; k < keep.Count; k++) index[keep[k]] = k;
+                return FormulaEngine.EvaluatePrintEvents(keep.Select(id => scripts[id]).ToList(), layouts,
+                    events.Select(e => e with { Script = index[e.Script] }).ToList(), clock);
             }
 
             void BuildEvents()
@@ -1444,9 +1466,11 @@ internal sealed class PrintVariables
             : Equals(previous, current);
 
     // The condition under which the page breaks after a Details record, or null when it never does. A stored New Page
-    // After is a page break on the record's Details grouping, which breaks after every record without a condition. A New
-    // Page After or New Page Before formula is a hidden zero-height row with a page break, shown when the formula is true;
-    // the rows after the record's own row break the page before the next record.
+    // After is a page break on the record's Details grouping, which breaks after every record without a condition. A
+    // stored New Page Before is a page break at the start of that grouping: every record but the first starts a page, so
+    // the page also breaks after every record (SAP SP40 dx_detnpb_hide_a2: a hidden R2 uses up the symbol of R3's page).
+    // A New Page After or New Page Before formula is a hidden zero-height row with a page break, shown when the formula
+    // is true; the rows after the record's own row break the page before the next record.
     private static string? BreakAfterRecord(XElement cell, XNamespace ns)
     {
         var conditions = new List<string>();
@@ -1467,6 +1491,8 @@ internal sealed class PrintVariables
             else if (condition.StartsWith('=')) conditions.Add(condition[1..]);
             else if (!string.Equals(condition, "false", StringComparison.OrdinalIgnoreCase)) conditions.Add("True");
         }
+        if (grouping?.Element(ns + "PageBreakAtStart") is { } atStart && IsTrue(atStart) && grouping.Element(ns + "PageBreakCondition") == null)
+            conditions.Add("True");
         return conditions.Count == 0 ? null : string.Join(" OrElse ", conditions.Select(c => "(" + c + ")"));
     }
 

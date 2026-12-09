@@ -119,6 +119,8 @@ public sealed class OneCurrencySymbolPerPageTests
     // would print on: the page of the record before it, or after New Page After the next page. storednpa_sec_suppress
     // (SAP probe of the fc6abb3 review's suites sweep) has a stored New Page After on Details: R2 is hidden after R1's
     // break, on page 2, so R3 prints no symbol there (SAP also prints an empty fourth page, a pagination difference).
+    // detnpb_sec_suppress (SAP probe dx_detnpb_hide_a2 of the a751a4c review) has a stored New Page Before on Details:
+    // every record starts a page, so the hidden R2 uses up the symbol of R3's page (SAP also prints an empty first page).
     [Theory]
     [InlineData("base_static", "R1: $100.50 100.50 | R2: 200.25 200.25 | R3: 300.75 300.75")]
     [InlineData("newpage_static", "R1: $100.50 100.50 | R2: 200.25 200.25 || R3: $300.75 300.75 | R4: 400.00 400.00")]
@@ -136,6 +138,7 @@ public sealed class OneCurrencySymbolPerPageTests
     [InlineData("sec_suppress_mid", "R1: $100.50 100.50 | R3: 300.75 300.75")]
     [InlineData("sec_suppress_p2", "R1: $100.50 100.50 | R2: 200.25 200.25 || R4: 400.00 400.00")]
     [InlineData("storednpa_sec_suppress", "R1: $100.50 100.50 || R3: 300.75 300.75 || R4: $400.00 400.00")]
+    [InlineData("detnpb_sec_suppress", "R1: $100.50 100.50 || R3: 300.75 300.75 || R4: $400.00 400.00")]
     public async Task DetailsRowsPrintWhatSapSp40Prints(string sapCase, string sapRows)
     {
         string symbolType = sapCase == "fixed_static" ? "1" : "2";
@@ -164,16 +167,17 @@ public sealed class OneCurrencySymbolPerPageTests
         if (sapCase is "newpage_static" or "sec_suppress_p2")
             section.Add(new("NewPageAfter", Formula: "{customer.account_code} = \"A2\"", Syntax: "Crystal"));
         if (sapCase == "storednpa_sec_suppress") section.Add(new("NewPageAfter", "true"));
+        if (sapCase == "detnpb_sec_suppress") section.Add(new("NewPageBefore", "true"));
         if (sapCase.Contains("sec_suppress", StringComparison.Ordinal))
             section.Add(new("SectionSuppress", Value: "false", Formula: sapCase switch
             {
                 "sec_suppress_first" => "{customer.account_code} = \"A1\"",
-                "sec_suppress_mid" or "storednpa_sec_suppress" => "{customer.account_code} = \"A2\"",
+                "sec_suppress_mid" or "storednpa_sec_suppress" or "detnpb_sec_suppress" => "{customer.account_code} = \"A2\"",
                 _ => "{customer.account_code} = \"A3\""
             }, Syntax: "Crystal"));
         if (section.Count > 0) bytes = DetailsFormat(bytes, section);
         string first = sapCase switch { "zero_suppress_first" or "zero_string_first" => "0", "null_first" => "null", _ => "100.50" };
-        using var input = JsonDocument.Parse(Rows("R", first, sapCase is "newpage_static" or "sec_suppress_p2" or "storednpa_sec_suppress" ? 4 : 3));
+        using var input = JsonDocument.Parse(Rows("R", first, sapCase is "newpage_static" or "sec_suppress_p2" or "storednpa_sec_suppress" or "detnpb_sec_suppress" ? 4 : 3));
         var printed = await PrintedReport.RenderAsync(bytes, input.RootElement);
         Assert.Empty(printed.Warnings);
         Assert.Equal(sapRows, PrintedRows(printed.Pdf));
@@ -223,6 +227,34 @@ public sealed class OneCurrencySymbolPerPageTests
     [InlineData("ghsup_npb_hide_first_b", "ghsup,ghnpb,hide", "R1: $100.50 100.50 | R2: 200.25 200.25 || R4: 400.00 400.00 || R5: $500.00 500.00")]
     public async Task AHiddenRecordUsesUpTheSymbolOfThePageOfTheSectionBeforeIt(string sapCase, string design, string sapRows)
     {
+        var printed = await PrintGrouped(design, sapCase.StartsWith("v_", StringComparison.Ordinal) ? 6 : 5);
+        Assert.Empty(printed.Warnings);
+        Assert.Equal(sapRows, RowsOnPrintedPages(printed.Pdf));
+        using var pdf = UglyToad.PdfPig.PdfDocument.Open(printed.Pdf);
+        Assert.Equal(sapRows.Count(c => c == '$'), pdf.GetPages().Sum(page => page.Letters.Count(l => l.Value == "$")));
+    }
+
+    // Documented limit: with the group header and the group footer both suppressed, the group's unconditional page
+    // break (a stored New Page After on the footer, or a stored New Page Before on the header) is not seen, so the hidden
+    // first record of group B counts on page 1. This pins RptStudio's output, not SAP's output: R-007. Licensed SAP SP40
+    // (the a751a4c review's probes ghsup_gfsup_gfnpa_hide_first_b and ghsup_gfsup_ghnpb_hide_first_b) prints
+    // "R4: 400.00" without the symbol on R4's page.
+    [Theory]
+    [InlineData("ghsup,gfsup,gfnpa,hide")]
+    [InlineData("ghsup,gfsup,ghnpb,hide")]
+    public async Task BothGroupBandsSuppressedKeepTheHiddenRecordOnTheEarlierPage(string design)
+    {
+        var printed = await PrintGrouped(design, 6);
+        Assert.Empty(printed.Warnings);
+        Assert.Equal("R1: $100.50 100.50 | R2: 200.25 200.25 || R4: $400.00 400.00 || R5: $500.00 500.00 | R6: 600.00 600.00",
+            RowsOnPrintedPages(printed.Pdf));
+    }
+
+    private static string RowsOnPrintedPages(byte[] pdf) => string.Join(" || ", PrintedRows(pdf).Split(" || ").Where(page => page.Length > 0));
+
+    // BasicSyntax.rpt grouped on tier as in the SAP probes, the given design edits, and rows R1..Rn in tiers A, A, B, B, ...
+    private static async Task<PrintedReport> PrintGrouped(string design, int count)
+    {
         var doc = ReportDocument.Open(Sample);
         byte[] bytes = doc.SetObjectFormat(new(Target(doc, "DetCreditLimit"), Floating(new("OneCurrencySymbolPerPage", "true"))));
         // The SAP probes' group has no group name field and a footer as tall as its header.
@@ -239,6 +271,7 @@ public sealed class OneCurrencySymbolPerPageTests
             var (section, change) = edit switch
             {
                 "ghsup" => ("Group header", new PropertyEdit("SectionSuppress", "true")),
+                "gfsup" => ("Group footer", new PropertyEdit("SectionSuppress", "true")),
                 "gfnpa" => ("Group footer", new PropertyEdit("NewPageAfter", "true")),
                 "ghnpb" => ("Group header", new PropertyEdit("NewPageBefore", "true")),
                 "gfnpaf" => ("Group footer", new PropertyEdit("NewPageAfter", Formula: "Not OnLastRecord", Syntax: "Crystal")),
@@ -251,14 +284,10 @@ public sealed class OneCurrencySymbolPerPageTests
             bytes = doc.SetObjectFormat(new(new("", Section: SectionIndex(doc, section)), [change]));
         }
         string[] amounts = ["100.50", "200.25", "300.75", "400.00", "500.00", "600.00"];
-        string rows = "[" + string.Join(",", amounts.Take(sapCase.StartsWith("v_", StringComparison.Ordinal) ? 6 : 5).Select((amount, i) =>
+        string rows = "[" + string.Join(",", amounts.Take(count).Select((amount, i) =>
             $$"""{"customer.name":"R{{i + 1}}","customer.tier":"{{(char)('A' + i / 2)}}","customer.credit_limit":{{amount}},"customer.account_code":"A{{i + 1}}"}""")) + "]";
         using var input = JsonDocument.Parse(rows);
-        var printed = await PrintedReport.RenderAsync(bytes, input.RootElement);
-        Assert.Empty(printed.Warnings);
-        Assert.Equal(sapRows, string.Join(" || ", PrintedRows(printed.Pdf).Split(" || ").Where(page => page.Length > 0)));
-        using var pdf = UglyToad.PdfPig.PdfDocument.Open(printed.Pdf);
-        Assert.Equal(sapRows.Count(c => c == '$'), pdf.GetPages().Sum(page => page.Letters.Count(l => l.Value == "$")));
+        return await PrintedReport.RenderAsync(bytes, input.RootElement);
     }
 
     private static int SectionIndex(ReportDocument doc, string name) =>
@@ -328,7 +357,7 @@ public sealed class OneCurrencySymbolPerPageTests
             $$"""{"customer.name":"R{{i}}","customer.tier":"A","customer.credit_limit":{{i}}.25,"customer.account_code":"A{{i}}"}""")) + "]";
         using var input = JsonDocument.Parse(rows);
         var printed = await PrintedReport.RenderAsync(bytes, input.RootElement);
-        Assert.Equal(["DetCreditLimit: print preview uses the saved One symbol per page setting, because its formula for every printed value exceeds the formula engine's limits."],
+        Assert.Equal(["DetCreditLimit: print preview uses the saved One symbol per page setting, because with its formula for every printed value, the print-time formulas exceed the formula engine's limits."],
             printed.Warnings);
         using var pdf = UglyToad.PdfPig.PdfDocument.Open(printed.Pdf);
         var names = pdf.GetPages().SelectMany(page => page.GetWords()).Select(w => w.Text).Where(w => NameWord.IsMatch(w)).ToArray();
@@ -339,6 +368,127 @@ public sealed class OneCurrencySymbolPerPageTests
     }
 
     private static readonly Regex Clock = new(@"^Q\d{8}$");
+
+    // A One symbol per page formula that fails (here a division by zero) does not drop the report's other print-time
+    // formats, which main prints: print preview prints the report with the saved setting, as past the engine's limits,
+    // and the warning keeps the error. Every second name stays hidden, and every value prints its "$" (stored off).
+    [Fact]
+    public async Task AFailingOneSymbolFormulaKeepsTheOtherPrintFormats()
+    {
+        var (printed, _) = await PrintWatched(HideEvenNames(Floating(new("OneCurrencySymbolPerPage", Value: "false", Formula: "1/0 > 0", Syntax: "Crystal"))), 4);
+        var warning = Assert.Single(printed.Warnings);
+        Assert.StartsWith("DetCreditLimit: print preview uses the saved One symbol per page setting, because the print-time formulas fail with its formula: ", warning);
+        Assert.EndsWith("division by zero", warning);
+        Assert.Equal(["R1", "R3"], Names(printed.Pdf));
+        Assert.Equal(4, Dollars(printed.Pdf));
+    }
+
+    // The engine gets no script without an event in the same request: not the script of the stored option (the a751a4c
+    // review's B2: a static report reached main's engine limits 2 rows earlier), and on the saved-setting pass not the One
+    // symbol per page formula (B1). Every event names a script of its own request.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheEngineGetsNoOptionScriptWithoutEvents(bool savedSettingPass)
+    {
+        var (printed, requests) = await PrintWatched(HideEvenNames(Floating(savedSettingPass
+            ? new("OneCurrencySymbolPerPage", Value: "false", Formula: "1/0 > 0", Syntax: "Crystal")
+            : new("OneCurrencySymbolPerPage", "true"))), 4);
+        Assert.Equal(savedSettingPass ? 2 : 1, requests.Count);
+        foreach (var (scripts, events) in requests)
+        {
+            Assert.All(events, e => Assert.InRange(e.Script, 0, scripts.Length - 1));
+            var run = events.Select(e => e.Script).ToHashSet();
+            Assert.All(scripts.Where((_, id) => !run.Contains(id)), script =>
+            {
+                Assert.NotEqual("OneCurrencySymbolPerPage", script.Property);
+                Assert.NotEqual("DisplayReverseSign", script.Property);
+            });
+        }
+        if (savedSettingPass)
+        {
+            Assert.Contains(requests[0].Scripts, script => script.Property == "OneCurrencySymbolPerPage");
+            Assert.DoesNotContain(requests[1].Scripts, script => script.Property == "OneCurrencySymbolPerPage");
+        }
+        Assert.Equal(["R1", "R3"], Names(printed.Pdf));
+        Assert.Equal(savedSettingPass ? 4 : 1, Dollars(printed.Pdf));
+    }
+
+    // The saved-setting pass starts from an empty print state (the a751a4c review's B4): with a named print-time formula
+    // that a Suppress formula calls, or with a BeforeReadingRecords initializer and a running WhilePrintingRecords
+    // variable, the report prints what it prints without the option.
+    [Theory]
+    [InlineData("called")]
+    [InlineData("accum")]
+    public async Task TheSavedSettingPassPrintsWhatTheReportPrintsWithoutTheOption(string design)
+    {
+        var doc = ReportDocument.Open(Sample);
+        if (design == "called")
+        {
+            doc = ReportDocument.Open(doc.SetScript(new("", "Even", "Crystal", "Boolean", "WhilePrintingRecords; RecordNumber Mod 2 = 0")));
+            doc = ReportDocument.Open(doc.SetObjectFormat(new(Target(doc, "DetName"), [new("Suppress", Value: "false", Formula: "{@Even}", Syntax: "Crystal")])));
+        }
+        else
+        {
+            doc = ReportDocument.Open(doc.SetScript(new("", "Init", "Crystal", "Number", "BeforeReadingRecords; NumberVar t := 1000; 0")));
+            doc = ReportDocument.Open(doc.SetScript(new("", "Accum", "Crystal", "Number", "WhilePrintingRecords; NumberVar t := t + 1; t")));
+            doc = ReportDocument.Open(doc.InsertControl(new("", SectionIndex(doc, "Report header"), "Field", "RhInit", new(0, 0, 1200, 220)) { BindingKind = "Formula", Binding = "@Init" }));
+            doc = ReportDocument.Open(doc.InsertControl(new("", SectionIndex(doc, "Details"), "Field", "DetAccum", new(7400, 20, 1300, 200)) { BindingKind = "Formula", Binding = "@Accum" }));
+            doc = ReportDocument.Open(doc.SetObjectFormat(new(Target(doc, "DetName"), [new("Suppress", Value: "false", Formula: "RecordNumber Mod 2 = 0", Syntax: "Crystal")])));
+        }
+        var (with, _) = await PrintWatched(doc.SetObjectFormat(new(Target(doc, "DetCreditLimit"),
+            Floating(new("OneCurrencySymbolPerPage", Value: "false", Formula: "1/0 > 0", Syntax: "Crystal")))), 6);
+        var (without, _) = await PrintWatched(doc.SetObjectFormat(new(Target(doc, "DetCreditLimit"), Floating(new("OneCurrencySymbolPerPage", "false")))), 6);
+        Assert.Single(with.Warnings);
+        Assert.Empty(without.Warnings);
+        Assert.Equal(["R1", "R3", "R5"], Names(without.Pdf));
+        Assert.Equal(PageTexts(without.Pdf), PageTexts(with.Pdf));
+    }
+
+    // BasicSyntax.rpt with the Suppress formula "RecordNumber Mod 2 = 0" on DetName and the given edits on DetCreditLimit.
+    private static byte[] HideEvenNames(List<PropertyEdit> edits)
+    {
+        var doc = ReportDocument.Open(Sample);
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(Target(doc, "DetName"),
+            [new("Suppress", Value: "false", Formula: "RecordNumber Mod 2 = 0", Syntax: "Crystal")])));
+        return doc.SetObjectFormat(new(Target(doc, "DetCreditLimit"), edits));
+    }
+
+    // Print rows R1..Rn and keep the scripts and events of each request that the print pass sends to the formula engine.
+    private static async Task<(PrintedReport Printed, List<(FormulaEngine.PrintScript[] Scripts, FormulaEngine.PrintEvent[] Events)> Requests)> PrintWatched(byte[] bytes, int count)
+    {
+        var requests = new List<(FormulaEngine.PrintScript[] Scripts, FormulaEngine.PrintEvent[] Events)>();
+        FormulaEngine.PrintRequestSent.Value = (scripts, events) => { lock (requests) requests.Add((scripts.ToArray(), events.ToArray())); };
+        try
+        {
+            string rows = "[" + string.Join(",", Enumerable.Range(1, count).Select(i =>
+                $$"""{"customer.name":"R{{i}}","customer.tier":"A","customer.credit_limit":{{i}}.25,"customer.account_code":"A{{i}}"}""")) + "]";
+            using var input = JsonDocument.Parse(rows);
+            return (await PrintedReport.RenderAsync(bytes, input.RootElement), requests);
+        }
+        finally
+        {
+            FormulaEngine.PrintRequestSent.Value = null;
+        }
+    }
+
+    private static string[] Names(byte[] pdf)
+    {
+        using var document = UglyToad.PdfPig.PdfDocument.Open(pdf);
+        return document.GetPages().SelectMany(page => page.GetWords()).Select(w => w.Text).Where(w => NameWord.IsMatch(w)).ToArray();
+    }
+
+    private static int Dollars(byte[] pdf)
+    {
+        using var document = UglyToad.PdfPig.PdfDocument.Open(pdf);
+        return document.GetPages().Sum(page => page.Letters.Count(l => l.Value == "$"));
+    }
+
+    private static string[] PageTexts(byte[] pdf)
+    {
+        using var document = UglyToad.PdfPig.PdfDocument.Open(pdf);
+        return document.GetPages().Select(page => string.Join(" ", page.GetWords().Select(w => w.Text))).ToArray();
+    }
 
     // What licensed SAP SP40 prints for the SAP probes "subreport" and "subreport_formula": subreport Sub1 is BasicSyntax.rpt
     // with One symbol per page on DetCreditLimit, stored or as the formula True, placed in the Details section of an
