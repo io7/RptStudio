@@ -15,9 +15,9 @@ internal static class NativeShapeModel
     // reads such a line as horizontal and ends it at its top, whatever its tail says
     // (NativeShapeGeometry.WriteKind): it prints a group guide of GroupDrawings.rpt as a point
     // and nothing of it on the pages after (the reviews of PR #141 at 676fdb5 and f229c79:
-    // F1__long, S0-main-x60, S2-head-x60 and S2-main-x60). RptStudio still draws it to that
-    // section where both print on one page; the group drawing print draws no piece of it on
-    // another page.
+    // F1__long, S0-main-x60, S2-head-x60 and S2-main-x60). The group drawing print keeps main's
+    // print of it: drawn to that section where both print on one page in a layout main extends,
+    // and at its local size everywhere else (backlog R-045 (a)).
     private static readonly ConditionalWeakTable<ShapeObject, object> endsAtItsTopInSap = new();
     private static readonly object Marked = new();
 

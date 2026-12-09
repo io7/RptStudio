@@ -3,12 +3,14 @@ using System.Text.RegularExpressions;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Objects;
 using Majorsilence.Crystal.Parser;
+using Majorsilence.Crystal.Parser.Chunks;
 using RptStudio.Core;
 using RptStudio.Printing;
 using SkiaSharp;
 using UglyToad.PdfPig;
 using UglyToad.PdfPig.Content;
 using Xunit;
+using static RptStudio.Tests.NativeReportFixture;
 
 namespace RptStudio.Tests;
 
@@ -621,6 +623,82 @@ public sealed class GroupDrawingPageBreakTests
         }
     }
 
+    [Theory]
+    // The layouts that only this print extends, each with a guide's kind word set to 1, as the
+    // guide of GroupDrawings.rpt has it. The guide is then a line whose tail names its group footer
+    // but which SP40 prints with no length (#141's reading of word 1, backlog R-045 (a)). No SP40
+    // evidence on disk has such a line in these layouts, so the expected value of the guide is
+    // main's print: main 88656d1 run on the same input (evidence/R-006/round6/noguide-main-pre.txt,
+    // and noguide-v2-main-pre.txt for nested) prints it at its local 7pt wherever its header
+    // prints, also in the groups that start and end on one page. The patch changes nothing but the
+    // kind words of the named guides. The other drawings are expected where SP40 prints them in the
+    // unpatched case whose report and rows these are:
+    // - nested: SAP case Nested (evidence/R-006/sap/Nested), SpanGuide and InnerGuide patched; the
+    //   outer group Strategic (page 3) and the inner groups K1 (page 1) and S1 (page 3) start and end
+    //   on one page. SpanGuide's footer prints as one band, InnerGuide's as a row of cells.
+    // - cells: SP40 probe FullFooterCounter (evidence/review-136-a8a7a1f/fixes-vs-sap/sap/FullFooterCounter),
+    //   a footer laid out as a row of cells, SpanGuide patched; both groups print on one page.
+    // - repeat: SAP case RepeatHeader (evidence/R-006/sap/RepeatHeader), SpanGuide patched; Strategic
+    //   starts and ends on page 3.
+    // - extend: SAP case Extend (evidence/R-006/sap/Extend), SpanGuide (Extend to Bottom of Section)
+    //   patched; Strategic starts and ends on page 3.
+    [InlineData("nested")]
+    [InlineData("cells")]
+    [InlineData("repeat")]
+    [InlineData("extend")]
+    public async Task AGuideSapPrintsWithNoLengthKeepsMainsSizeInEveryLayoutOnlyThisPrintExtends(string layout)
+    {
+        var (report, rows) = NoLengthGuide(layout);
+        using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(report, rows)).Pdf);
+        // Main's print of the patched guide per page, and SP40's pieces of the boxes beside it.
+        (double, double)[][] guide, boxes;
+        switch (layout)
+        {
+            case "nested":
+                guide = [[(99.1, 106.1), (724.1, 731.1)], [(630.6, 637.6)], [(324.6, 331.6)]];
+                boxes = [[(99.1, 718.6), (724.1, 775)], [(52.1, 625.1), (630.6, 775)], [(52.1, 289.1), (324.6, 380.1)]];
+                break;
+            case "cells":
+                guide = [[(84.1, 91.1), (198.1, 205.1)]];
+                boxes = [[(84.1, 190.1), (198.1, 376.1)]];
+                break;
+            case "repeat":
+                guide = [[(84.1, 91.1)], [(54.1, 61.1)], [(54.1, 61.1), (276.1, 283.1)]];
+                boxes = [[(84.1, 775)], [(54.1, 775)], [(54.1, 268.1), (276.1, 334.1)]];
+                break;
+            default:
+                guide = [[(84.1, 91.1)], [], [(237.1, 244.1)]];
+                boxes = [[(84.1, 775)], [(52.1, 775)], [(52.1, 229.1), (237.1, 295.1)]];
+                break;
+        }
+        Assert.Equal(guide.Length, pdf.NumberOfPages);
+        foreach (var page in pdf.GetPages())
+        {
+            int n = page.Number - 1;
+            if (layout == "nested")
+            {
+                // Both guides at main's print; the inner box and the outer boxes at SAP's pieces of
+                // case Nested.
+                (double, double)[][] outerGuide = [[(84.1, 91.1)], [], [(309.6, 316.6)]];
+                (double, double)[][] outer = [[(84.1, 775)], [(52.1, 775)], [(52.1, 301.6), (309.6, 392.6)]];
+                AssertLine(page, Guide, 72, outerGuide[n]);
+                AssertLine(page, InnerGuide, 288, guide[n]);
+                AssertBox(page, InnerFrame, 306, boxes[n]);
+                foreach (var (rgb, left) in Frames) AssertBox(page, rgb, left, outer[n]);
+                continue;
+            }
+            AssertLine(page, Guide, 72, guide[n]);
+            if (layout == "extend")
+            {
+                // ExtendFrame ends with the 15pt footer, GroupFrame 9pt into it (SAP case Extend).
+                (double, double)[][] extended = [[(84.1, 775)], [(52.1, 775)], [(52.1, 235.1), (237.1, 301.1)]];
+                AssertBox(page, 0x20A020, 126, extended[n]);
+                AssertBox(page, 0x1870B8, 90, boxes[n]);
+            }
+            else foreach (var (rgb, left) in Frames) AssertBox(page, rgb, left, boxes[n]);
+        }
+    }
+
     private static (double Left, double Right, double Top, double Bottom)[] Fills(Page page, int rgb) => page.Paths
         .Where(p => p.IsFilled && p.FillColor != null && ColorMatches(p.FillColor.ToRGBValues(), rgb))
         .Select(p => p.GetBoundingRectangle()!.Value)
@@ -809,6 +887,34 @@ public sealed class GroupDrawingPageBreakTests
     private static string[] Shades(Page page) =>
         Fills(page, Yellow).Select(f => (Name: "yellow", f.Left, f.Top)).Concat(Fills(page, Silver).Select(f => (Name: "silver", f.Left, f.Top)))
             .OrderBy(f => f.Top).Select(f => FormattableString.Invariant($"{f.Name} at {f.Left:0.#}, {f.Top:0.0}")).ToArray();
+
+    // The report and rows of each layout of the no-length guide test, with the guide's kind word set to 1.
+    private static (byte[] Report, JsonElement Rows) NoLengthGuide(string layout) => layout switch
+    {
+        "nested" => (KindWordOne(Fixture("GroupDrawingsNested.rpt"), "SpanGuide", "InnerGuide"), NestedRows()),
+        "cells" => (KindWordOne(FullFooter("FullFooterCounter"), "SpanGuide"), PvCountRows()),
+        "repeat" => (KindWordOne(Fixture("GroupDrawingsRepeat.rpt"), "SpanGuide"), Rows(("Key", 130), ("Strategic", 3))),
+        "extend" => (KindWordOne(Fixture("GroupDrawingsExtend.rpt"), "SpanGuide"), Rows(("Key", 130), ("Strategic", 3))),
+        _ => throw new ArgumentOutOfRangeException(nameof(layout)),
+    };
+
+    // The report with the kind word after each named line's drawing record set to 1 (horizontal).
+    // Every other byte of the decoded contents stays as it was.
+    private static byte[] KindWordOne(byte[] bytes, params string[] names) =>
+        ReplaceContents(bytes, "", contents =>
+        {
+            var payload = ContentsCodec.Decode(contents);
+            foreach (var name in names)
+            {
+                var wrapper = TslvReader.ReadAll(payload).Single(r => r.Tag == 170
+                    && r.ParseChildren()[0].ParseChildren()[0].ReadMutf8String(16, out _) == name);
+                var geometry = NativeShapeGeometry.Read(wrapper)!;
+                Assert.Equal(0, geometry.Word);
+                geometry.WriteKind(payload, wrapper, box: false, vertical: false);
+                Assert.Equal(1, NativeShapeGeometry.Read(TslvReader.ReadAll(payload).Single(r => r.StreamOffset == wrapper.StreamOffset))!.Word);
+            }
+            return ContentsCodec.Encode(payload, contents);
+        });
 
     private static Section OuterHeader(ReportDefinition report) =>
         report.Sections.Single(s => s.Type == SectionType.GroupHeader && s.GroupLevel == 0);

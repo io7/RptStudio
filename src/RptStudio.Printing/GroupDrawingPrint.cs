@@ -36,10 +36,13 @@ namespace RptStudio.Printing;
 // page takes the place of the body. Every piece of a box is closed, whatever its Close
 // Border on Page Break setting, and a box with a drop shadow casts it from every piece.
 // Drawings in a group header or footer of several sections keep their local size. A line
-// whose kind word says horizontal (1) but whose tail names the group footer is drawn to the
-// footer only on a page that holds the whole group and, inside an embedded subreport, only
-// where the placement prints on one page, as main draws it: SP40 reads such a line as ending
-// at its top and prints no piece of it on later pages (NativeShapeModel.EndsAtItsTopInSap).
+// whose kind word says horizontal (1) but whose tail names the group footer keeps main's
+// print: SP40 reads such a line as ending at its top and prints no piece of it on later pages
+// (NativeShapeModel.EndsAtItsTopInSap). It is drawn to the footer only in a layout main
+// extends (one group, no repeated group header, a footer printed as one band or one cell, not
+// Extend to Bottom of Section), only on a page that holds the whole group and, inside an
+// embedded subreport, only where the placement prints on one page. Anywhere else it keeps its
+// local size on every page.
 internal sealed class GroupDrawingPrint
 {
     private readonly string prefix = Guid.NewGuid().ToString("N");
@@ -68,7 +71,9 @@ internal sealed class GroupDrawingPrint
         internal List<bool> OnePageOnly { get; } = [];
     }
 
-    private sealed record Level(int Index, Section Footer, ShapeObject[] Candidates);
+    // MainLayout: the report has one group and no repeated group header, the only reports in
+    // which main extends group drawings.
+    private sealed record Level(int Index, Section Footer, ShapeObject[] Candidates, bool MainLayout);
 
     // formatCells: the cells a conditional format addresses, per report scope ("Report" or a
     // subreport's RDL name), as PrintConditionalFormats lists them. None of them is tagged.
@@ -162,6 +167,7 @@ internal sealed class GroupDrawingPrint
                 s.NewPageBeforeFormula != null || s.NewPageAfterFormula != null || s.NewPageAfterRecordsFormula != null))
             return [];
 
+        bool mainLayout = report.Groups is [{ RepeatGroupHeader: false }] && !bands.Any(s => s.RepeatGroupHeader);
         var levels = new List<Level>();
         for (int level = 0; level < report.Groups.Count; level++)
         {
@@ -177,7 +183,7 @@ internal sealed class GroupDrawingPrint
                 s.EndSection == footer && s.EndBottomTwips >= 0 &&
                 s.EndBottomTwips <= footer.HeightTwips && s.Bounds.Height > 0 &&
                 (s is LineObject && s.Bounds.Width == 0 || s is BoxObject && ClippedWidth(s, clipWidth) > 0)).ToArray();
-            if (candidates.Length > 0) levels.Add(new(level, footer, candidates));
+            if (candidates.Length > 0) levels.Add(new(level, footer, candidates, mainLayout));
         }
         return levels;
     }
@@ -243,9 +249,16 @@ internal sealed class GroupDrawingPrint
             int scopeId = scopes.Count;
             var scope = new ScopePlan(level.Footer.HeightTwips, embedded, marked.Count > 0 ? marked[0] : scopeId, level.Index,
                 samePage: unknownRepeat.Take(level.Index).Any(u => u));
+            bool footerOfCells = FooterOfCells(tableGroup.Element(ns + "Footer"), ns);
             var matched = new List<(XElement Source, int Offset, XElement[] Shadow, bool OnePageOnly)>();
             foreach (var shape in level.Candidates)
             {
+                // A line SP40 prints with no length keeps main's print. Main extends a drawing
+                // only in a report of one group with no repeated header, to a footer printed as
+                // one band or one cell, and never one set to Extend to Bottom of Section; in
+                // every other layout the line keeps its local size, so it takes no tag.
+                bool endsAtItsTop = NativeShapeModel.EndsAtItsTopInSap(shape);
+                if (endsAtItsTop && (!level.MainLayout || footerOfCells || shape.ExtendToBottomOfSection)) continue;
                 var source = Only(sources[Placement(shape, clipWidth)]);
                 if (source == null || source.Element(ns + "ToolTip") != null || source.Element(ns + "ZIndex") != null)
                     continue;
@@ -260,7 +273,7 @@ internal sealed class GroupDrawingPrint
                 }
                 // Extend to Bottom of Section ends the drawing at the bottom of its footer.
                 matched.Add((source, shape.ExtendToBottomOfSection ? level.Footer.HeightTwips : shape.EndBottomTwips, shadow,
-                    NativeShapeModel.EndsAtItsTopInSap(shape)));
+                    endsAtItsTop));
             }
             if (matched.Count == 0) continue;
             if (wrap)
@@ -419,6 +432,12 @@ internal sealed class GroupDrawingPrint
         wrap = item?.Name == ns + "Textbox" && item.Element(ns + "Top") == null && item.Element(ns + "Height") == null;
         return wrap ? item : null;
     }
+
+    // A group footer printed as a row of two or more cells. Main extends drawings only to a
+    // footer printed as one band or as one cell.
+    private static bool FooterOfCells(XElement? band, XNamespace ns) =>
+        PositionedBand(band, ns) is null
+        && Only(band?.Element(ns + "TableRows")?.Elements(ns + "TableRow"))?.Element(ns + "TableCells")?.Elements(ns + "TableCell").Skip(1).Any() == true;
 
     // Put a styleless band in the place of a text box that fills its table cell, and the text
     // box inside it at the cell's size, so the text prints where it printed in the cell. This
