@@ -25,6 +25,8 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     internal BooleanDisplay? BooleanDisplay { get; init; }
     internal TemporalDisplay? TemporalDisplay { get; init; }
     internal (string Function, byte Type, int ModelIndex)? PlacedClock { get; init; }
+    // A placed running total's display format for each type its operation can give.
+    internal IReadOnlyDictionary<byte, string?>? RunningTotalFormats { get; init; }
     internal bool CanRename { get; init; }
     public string FormatCommand => Kind switch
     {
@@ -147,6 +149,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
     public IReadOnlyList<LayoutBinding> Bindings { get; init; } = [];
     public IReadOnlyList<LayoutParameter> Parameters { get; init; } = [];
     public IReadOnlyList<LayoutRunningTotal> RunningTotals { get; init; } = [];
+    internal IReadOnlyList<NativeRunningTotal> RunningTotalDefinitions { get; init; } = [];
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? GroupSelectionFormula { get; init; }
     public IReadOnlyList<LayoutSubreport> Subreports { get; init; } = [];
@@ -317,7 +320,12 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 display = display with { Detail = summary };
             if (obj is FieldObject fieldObj && fieldObj.FieldName.StartsWith('#') &&
                 runningTotals.TryGetValue(fieldObj.FieldName[1..], out var rt))
+            {
                 display = display with { Detail = DescribeRunningTotal(rt) };
+                if (control != null)
+                    display = display with { RunningTotalFormats = RunningTotalTypes.ToDictionary(type => type, type =>
+                        Majorsilence.Crystal.Parser.RptParser.RunningTotalFieldFormat(part.Records, control.Start, control.End, type, MachineCurrency)) };
+            }
             if (control is { BindingTailAt: >= 0, Reference: { } source } && bindingTypes.TryGetValue(source, out var type))
                 display = display with { BindingType = type };
             if (obj is ShapeObject shape)
@@ -478,6 +486,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 .Select(p => new LayoutParameter(p.Name, p.DataType, p.DefaultValue, string.IsNullOrEmpty(p.PromptText) ? null : p.PromptText)).ToArray(),
             RunningTotals = report.Fields.OfType<RunningTotalField>()
                 .Select(rt => new LayoutRunningTotal(rt.Name.TrimStart('#'), rt.Function.ToString(), rt.SummarizedFieldName, rt.EvaluateOn.ToString(), rt.ResetOn.ToString())).ToArray(),
+            RunningTotalDefinitions = NativeRunningTotals.Read(part),
             GroupSelectionFormula = groupSelection,
             Selections = new(recordSelection, groupSelection ?? ""),
             DatabaseFields = part.DatabaseFields.Sources,
@@ -499,6 +508,12 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             Bindings = bands.SelectMany(s => s.Objects).Where(o => o.BindingType != null)
                 .Select(o => new LayoutBinding(o.Binding!, o.BindingType!)).Distinct().ToArray() };
     }
+
+    // The types a running total can print in that take a format: Int32, Number, Currency, Date, Time and DateTime.
+    private static readonly byte[] RunningTotalTypes = [4, 6, 7, 9, 10, 15];
+    // A print formats the machine's formats as English (United States), the language the
+    // converted report prints in.
+    private static readonly string MachineCurrency = System.Globalization.CultureInfo.GetCultureInfo("en-US").NumberFormat.CurrencySymbol;
 
     private static string SectionName(Section section) => section.Type switch
         {

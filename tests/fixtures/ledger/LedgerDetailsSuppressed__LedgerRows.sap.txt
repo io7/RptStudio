@@ -1,0 +1,26 @@
+1 Ledger
+1 [Head0]
+1 East
+1 41,118.55
+1 North
+1 29,100.01
+1 South
+1 24,151.68
+1 West
+1 33,892.39
+1 Units Sum 630.00
+1 Units Avg 6.30
+1 Units Max 12.00
+1 Units Cnt 100
+1 Units DCnt 13
+1 Units Pct40 5.00
+1 Amount Pct90 2,270.90
+1 Amount Pct10 228.91
+1 Price Pct75 75.01
+1 Price Sum 5,045.00
+1 Item DCnt 8
+1 Item Min apple
+1 Item Max Pear
+1 Item Mode apple
+1 Item Sm3 apple
+1 33,892.39 128,262.63 100

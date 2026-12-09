@@ -141,7 +141,11 @@ public sealed class RecordFormulaConsumptionTests
         }
         using var rows = JsonDocument.Parse("""{"parameters":{"Customer":1,"StatementDate":"2025-10-31","ReportingCurrency":12.34},"rows":[{"customer.customer_id":1,"customer.account_code":"First","invoice.invoice_id":11},{"customer.customer_id":1,"customer.account_code":"Second","invoice.invoice_id":12}]}""");
         var result = await PrintedReport.RenderAsync(report, rows.RootElement);
-        Assert.Empty(result.Warnings);
+        // @Balance fails on the second record ("East"[0]). The running total keeps the converter's
+        // expression, which skips the failed operand as before, and print warns: a running total
+        // never prints a value it could not compute without a warning (PR #137).
+        Assert.Equal(receivesZero ? Array.Empty<string>()
+            : ["#RTBalance: print preview cannot compute this running total from a value it cannot read or a formula that fails."], result.Warnings);
         var first = PrintedReport.ReadPage(result.Pdf, 1);
         string text = string.Join(" ", Enumerable.Range(1, first.Count).Select(i => i == 1 ? first.Text : PrintedReport.ReadPage(result.Pdf, i).Text));
         Assert.Contains("Second", text);

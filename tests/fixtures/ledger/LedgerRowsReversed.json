@@ -1,0 +1,804 @@
+{
+ "rows": [
+  {
+   "Entry.EntryId": 66,
+   "Entry.Branch": "North",
+   "Entry.Item": "elder",
+   "Entry.Amount": 770.33,
+   "Entry.Units": 5,
+   "Entry.Price": 74.3
+  },
+  {
+   "Entry.EntryId": 22,
+   "Entry.Branch": "North",
+   "Entry.Item": "banana",
+   "Entry.Amount": 1850.38,
+   "Entry.Units": 11,
+   "Entry.Price": 50.74
+  },
+  {
+   "Entry.EntryId": 87,
+   "Entry.Branch": "West",
+   "Entry.Item": "elder",
+   "Entry.Amount": 1112.66,
+   "Entry.Units": 9,
+   "Entry.Price": 29.19
+  },
+  {
+   "Entry.EntryId": 5,
+   "Entry.Branch": "North",
+   "Entry.Item": "date",
+   "Entry.Amount": 303.77,
+   "Entry.Units": 10,
+   "Entry.Price": 47.39
+  },
+  {
+   "Entry.EntryId": 69,
+   "Entry.Branch": "North",
+   "Entry.Item": "pear",
+   "Entry.Amount": 2271.99,
+   "Entry.Units": 12,
+   "Entry.Price": 83.97
+  },
+  {
+   "Entry.EntryId": 98,
+   "Entry.Branch": "West",
+   "Entry.Item": "cherry",
+   "Entry.Amount": 2431.89,
+   "Entry.Units": 1,
+   "Entry.Price": 13.8
+  },
+  {
+   "Entry.EntryId": 47,
+   "Entry.Branch": "North",
+   "Entry.Item": "Kiwi",
+   "Entry.Amount": 379.81,
+   "Entry.Units": 5,
+   "Entry.Price": 6.22
+  },
+  {
+   "Entry.EntryId": 41,
+   "Entry.Branch": "North",
+   "Entry.Item": "Banana",
+   "Entry.Amount": 688.27,
+   "Entry.Units": 0,
+   "Entry.Price": 40.0
+  },
+  {
+   "Entry.EntryId": 16,
+   "Entry.Branch": "North",
+   "Entry.Item": "fig",
+   "Entry.Amount": 1098.85,
+   "Entry.Units": 8,
+   "Entry.Price": 87.58
+  },
+  {
+   "Entry.EntryId": 79,
+   "Entry.Branch": "West",
+   "Entry.Item": "Banana",
+   "Entry.Amount": 653.94,
+   "Entry.Units": 8,
+   "Entry.Price": 77.29
+  },
+  {
+   "Entry.EntryId": 58,
+   "Entry.Branch": "South",
+   "Entry.Item": "kiwi",
+   "Entry.Amount": 1552.49,
+   "Entry.Units": 0,
+   "Entry.Price": 91.44
+  },
+  {
+   "Entry.EntryId": 30,
+   "Entry.Branch": "East",
+   "Entry.Item": "APPLE",
+   "Entry.Amount": 2325.38,
+   "Entry.Units": 10,
+   "Entry.Price": 2.78
+  },
+  {
+   "Entry.EntryId": 77,
+   "Entry.Branch": "West",
+   "Entry.Item": "Date",
+   "Entry.Amount": 1379.81,
+   "Entry.Units": 10,
+   "Entry.Price": 68.88
+  },
+  {
+   "Entry.EntryId": 67,
+   "Entry.Branch": "North",
+   "Entry.Item": "pear",
+   "Entry.Amount": 987.59,
+   "Entry.Units": 11,
+   "Entry.Price": 75.22
+  },
+  {
+   "Entry.EntryId": 68,
+   "Entry.Branch": "North",
+   "Entry.Item": "Pear",
+   "Entry.Amount": 2106.99,
+   "Entry.Units": 1,
+   "Entry.Price": 47.12
+  },
+  {
+   "Entry.EntryId": 88,
+   "Entry.Branch": "West",
+   "Entry.Item": "pear",
+   "Entry.Amount": 32.05,
+   "Entry.Units": 0,
+   "Entry.Price": 28.71
+  },
+  {
+   "Entry.EntryId": 83,
+   "Entry.Branch": "West",
+   "Entry.Item": "APPLE",
+   "Entry.Amount": 796.28,
+   "Entry.Units": 6,
+   "Entry.Price": 41.04
+  },
+  {
+   "Entry.EntryId": 80,
+   "Entry.Branch": "West",
+   "Entry.Item": "Banana",
+   "Entry.Amount": 272.43,
+   "Entry.Units": 9,
+   "Entry.Price": 59.48
+  },
+  {
+   "Entry.EntryId": 34,
+   "Entry.Branch": "North",
+   "Entry.Item": "kiwi",
+   "Entry.Amount": 1298.54,
+   "Entry.Units": 9,
+   "Entry.Price": 51.52
+  },
+  {
+   "Entry.EntryId": 74,
+   "Entry.Branch": "North",
+   "Entry.Item": "Pear",
+   "Entry.Amount": 1177.38,
+   "Entry.Units": 0,
+   "Entry.Price": 87.47
+  },
+  {
+   "Entry.EntryId": 57,
+   "Entry.Branch": "South",
+   "Entry.Item": "apple",
+   "Entry.Amount": 1063.31,
+   "Entry.Units": 2,
+   "Entry.Price": 51.74
+  },
+  {
+   "Entry.EntryId": 76,
+   "Entry.Branch": "West",
+   "Entry.Item": "apple",
+   "Entry.Amount": 1124.91,
+   "Entry.Units": 0,
+   "Entry.Price": 12.26
+  },
+  {
+   "Entry.EntryId": 51,
+   "Entry.Branch": "East",
+   "Entry.Item": "apple",
+   "Entry.Amount": 1628.8,
+   "Entry.Units": 12,
+   "Entry.Price": 78.84
+  },
+  {
+   "Entry.EntryId": 48,
+   "Entry.Branch": "East",
+   "Entry.Item": "apple",
+   "Entry.Amount": 1723.79,
+   "Entry.Units": 3,
+   "Entry.Price": 54.3
+  },
+  {
+   "Entry.EntryId": 9,
+   "Entry.Branch": "South",
+   "Entry.Item": "Kiwi",
+   "Entry.Amount": 2348.95,
+   "Entry.Units": 0,
+   "Entry.Price": 5.02
+  },
+  {
+   "Entry.EntryId": 8,
+   "Entry.Branch": "South",
+   "Entry.Item": "Kiwi",
+   "Entry.Amount": 2259.67,
+   "Entry.Units": 12,
+   "Entry.Price": 94.89
+  },
+  {
+   "Entry.EntryId": 95,
+   "Entry.Branch": "West",
+   "Entry.Item": "banana",
+   "Entry.Amount": 2065.52,
+   "Entry.Units": 12,
+   "Entry.Price": 59.33
+  },
+  {
+   "Entry.EntryId": 27,
+   "Entry.Branch": "East",
+   "Entry.Item": "pear",
+   "Entry.Amount": 898.49,
+   "Entry.Units": 6,
+   "Entry.Price": 50.16
+  },
+  {
+   "Entry.EntryId": 62,
+   "Entry.Branch": "North",
+   "Entry.Item": "pear",
+   "Entry.Amount": 1805.77,
+   "Entry.Units": 11,
+   "Entry.Price": 8.49
+  },
+  {
+   "Entry.EntryId": 17,
+   "Entry.Branch": "East",
+   "Entry.Item": "fig",
+   "Entry.Amount": 661.8,
+   "Entry.Units": 8,
+   "Entry.Price": 44.94
+  },
+  {
+   "Entry.EntryId": 43,
+   "Entry.Branch": "East",
+   "Entry.Item": "date",
+   "Entry.Amount": 1325.33,
+   "Entry.Units": 8,
+   "Entry.Price": 7.81
+  },
+  {
+   "Entry.EntryId": 12,
+   "Entry.Branch": "North",
+   "Entry.Item": "elder",
+   "Entry.Amount": 1772.01,
+   "Entry.Units": 11,
+   "Entry.Price": 27.13
+  },
+  {
+   "Entry.EntryId": 91,
+   "Entry.Branch": "West",
+   "Entry.Item": "kiwi",
+   "Entry.Amount": 2314.05,
+   "Entry.Units": 7,
+   "Entry.Price": 44.99
+  },
+  {
+   "Entry.EntryId": 90,
+   "Entry.Branch": "West",
+   "Entry.Item": "Kiwi",
+   "Entry.Amount": 2001.84,
+   "Entry.Units": 10,
+   "Entry.Price": 17.78
+  },
+  {
+   "Entry.EntryId": 93,
+   "Entry.Branch": "West",
+   "Entry.Item": "Apple",
+   "Entry.Amount": 170.01,
+   "Entry.Units": 9,
+   "Entry.Price": 6.97
+  },
+  {
+   "Entry.EntryId": 20,
+   "Entry.Branch": "East",
+   "Entry.Item": "date",
+   "Entry.Amount": 130.68,
+   "Entry.Units": 2,
+   "Entry.Price": 55.78
+  },
+  {
+   "Entry.EntryId": 75,
+   "Entry.Branch": "East",
+   "Entry.Item": "apple",
+   "Entry.Amount": 1181.88,
+   "Entry.Units": 1,
+   "Entry.Price": 15.57
+  },
+  {
+   "Entry.EntryId": 96,
+   "Entry.Branch": "West",
+   "Entry.Item": "apple",
+   "Entry.Amount": 1772.67,
+   "Entry.Units": 1,
+   "Entry.Price": 63.47
+  },
+  {
+   "Entry.EntryId": 2,
+   "Entry.Branch": "South",
+   "Entry.Item": "pear",
+   "Entry.Amount": 900.32,
+   "Entry.Units": 11,
+   "Entry.Price": 21.22
+  },
+  {
+   "Entry.EntryId": 63,
+   "Entry.Branch": "East",
+   "Entry.Item": "Banana",
+   "Entry.Amount": 1722.2,
+   "Entry.Units": 2,
+   "Entry.Price": 78.68
+  },
+  {
+   "Entry.EntryId": 99,
+   "Entry.Branch": "West",
+   "Entry.Item": "cherry",
+   "Entry.Amount": 1539.51,
+   "Entry.Units": 11,
+   "Entry.Price": 13.21
+  },
+  {
+   "Entry.EntryId": 14,
+   "Entry.Branch": "South",
+   "Entry.Item": "Apple",
+   "Entry.Amount": 2081.16,
+   "Entry.Units": 8,
+   "Entry.Price": 38.2
+  },
+  {
+   "Entry.EntryId": 94,
+   "Entry.Branch": "West",
+   "Entry.Item": "apple",
+   "Entry.Amount": 1914.64,
+   "Entry.Units": 7,
+   "Entry.Price": 64.77
+  },
+  {
+   "Entry.EntryId": 10,
+   "Entry.Branch": "East",
+   "Entry.Item": "banana",
+   "Entry.Amount": 262.8,
+   "Entry.Units": 4,
+   "Entry.Price": 70.96
+  },
+  {
+   "Entry.EntryId": 53,
+   "Entry.Branch": "East",
+   "Entry.Item": "Banana",
+   "Entry.Amount": 218.52,
+   "Entry.Units": 0,
+   "Entry.Price": 96.31
+  },
+  {
+   "Entry.EntryId": 13,
+   "Entry.Branch": "East",
+   "Entry.Item": "Date",
+   "Entry.Amount": 2269.74,
+   "Entry.Units": 8,
+   "Entry.Price": 34.75
+  },
+  {
+   "Entry.EntryId": 6,
+   "Entry.Branch": "East",
+   "Entry.Item": "Date",
+   "Entry.Amount": 1068.3,
+   "Entry.Units": 7,
+   "Entry.Price": 90.05
+  },
+  {
+   "Entry.EntryId": 11,
+   "Entry.Branch": "East",
+   "Entry.Item": "cherry",
+   "Entry.Amount": 2384.54,
+   "Entry.Units": 1,
+   "Entry.Price": 86.64
+  },
+  {
+   "Entry.EntryId": 72,
+   "Entry.Branch": "South",
+   "Entry.Item": "kiwi",
+   "Entry.Amount": 521.92,
+   "Entry.Units": 4,
+   "Entry.Price": 64.66
+  },
+  {
+   "Entry.EntryId": 73,
+   "Entry.Branch": "North",
+   "Entry.Item": "fig",
+   "Entry.Amount": 1228.86,
+   "Entry.Units": 8,
+   "Entry.Price": 92.52
+  },
+  {
+   "Entry.EntryId": 71,
+   "Entry.Branch": "East",
+   "Entry.Item": "banana",
+   "Entry.Amount": 2080.95,
+   "Entry.Units": 5,
+   "Entry.Price": 2.28
+  },
+  {
+   "Entry.EntryId": 92,
+   "Entry.Branch": "West",
+   "Entry.Item": "Apple",
+   "Entry.Amount": 1803.78,
+   "Entry.Units": 3,
+   "Entry.Price": 95.06
+  },
+  {
+   "Entry.EntryId": 1,
+   "Entry.Branch": "North",
+   "Entry.Item": "apple",
+   "Entry.Amount": 2483.85,
+   "Entry.Units": 1,
+   "Entry.Price": 71.33
+  },
+  {
+   "Entry.EntryId": 18,
+   "Entry.Branch": "East",
+   "Entry.Item": "Banana",
+   "Entry.Amount": 1842.85,
+   "Entry.Units": 11,
+   "Entry.Price": 1.47
+  },
+  {
+   "Entry.EntryId": 42,
+   "Entry.Branch": "North",
+   "Entry.Item": "apple",
+   "Entry.Amount": 2304.2,
+   "Entry.Units": 4,
+   "Entry.Price": 26.84
+  },
+  {
+   "Entry.EntryId": 21,
+   "Entry.Branch": "South",
+   "Entry.Item": "banana",
+   "Entry.Amount": 1784.57,
+   "Entry.Units": 10,
+   "Entry.Price": 39.21
+  },
+  {
+   "Entry.EntryId": 78,
+   "Entry.Branch": "West",
+   "Entry.Item": "pear",
+   "Entry.Amount": 2260.29,
+   "Entry.Units": 10,
+   "Entry.Price": 87.93
+  },
+  {
+   "Entry.EntryId": 45,
+   "Entry.Branch": "East",
+   "Entry.Item": "date",
+   "Entry.Amount": 213.59,
+   "Entry.Units": 9,
+   "Entry.Price": 24.8
+  },
+  {
+   "Entry.EntryId": 65,
+   "Entry.Branch": "North",
+   "Entry.Item": "date",
+   "Entry.Amount": 738.43,
+   "Entry.Units": 10,
+   "Entry.Price": 45.83
+  },
+  {
+   "Entry.EntryId": 32,
+   "Entry.Branch": "North",
+   "Entry.Item": "fig",
+   "Entry.Amount": 28.69,
+   "Entry.Units": 9,
+   "Entry.Price": 8.1
+  },
+  {
+   "Entry.EntryId": 84,
+   "Entry.Branch": "West",
+   "Entry.Item": "Kiwi",
+   "Entry.Amount": 1580.76,
+   "Entry.Units": 11,
+   "Entry.Price": 74.23
+  },
+  {
+   "Entry.EntryId": 25,
+   "Entry.Branch": "East",
+   "Entry.Item": "fig",
+   "Entry.Amount": 880.2,
+   "Entry.Units": 8,
+   "Entry.Price": 93.64
+  },
+  {
+   "Entry.EntryId": 81,
+   "Entry.Branch": "West",
+   "Entry.Item": "Kiwi",
+   "Entry.Amount": 294.54,
+   "Entry.Units": 0,
+   "Entry.Price": 99.71
+  },
+  {
+   "Entry.EntryId": 4,
+   "Entry.Branch": "East",
+   "Entry.Item": "apple",
+   "Entry.Amount": 1846.96,
+   "Entry.Units": 3,
+   "Entry.Price": 70.95
+  },
+  {
+   "Entry.EntryId": 52,
+   "Entry.Branch": "South",
+   "Entry.Item": "Pear",
+   "Entry.Amount": 856.72,
+   "Entry.Units": 4,
+   "Entry.Price": 30.79
+  },
+  {
+   "Entry.EntryId": 70,
+   "Entry.Branch": "South",
+   "Entry.Item": "Pear",
+   "Entry.Amount": 1965.08,
+   "Entry.Units": 6,
+   "Entry.Price": 60.68
+  },
+  {
+   "Entry.EntryId": 50,
+   "Entry.Branch": "South",
+   "Entry.Item": "pear",
+   "Entry.Amount": 2340.81,
+   "Entry.Units": 12,
+   "Entry.Price": 15.72
+  },
+  {
+   "Entry.EntryId": 59,
+   "Entry.Branch": "East",
+   "Entry.Item": "Apple",
+   "Entry.Amount": 1292.11,
+   "Entry.Units": 4,
+   "Entry.Price": 85.91
+  },
+  {
+   "Entry.EntryId": 97,
+   "Entry.Branch": "West",
+   "Entry.Item": "apple",
+   "Entry.Amount": 1431.12,
+   "Entry.Units": 3,
+   "Entry.Price": 35.13
+  },
+  {
+   "Entry.EntryId": 44,
+   "Entry.Branch": "North",
+   "Entry.Item": "Apple",
+   "Entry.Amount": 437.5,
+   "Entry.Units": 2,
+   "Entry.Price": 18.32
+  },
+  {
+   "Entry.EntryId": 24,
+   "Entry.Branch": "East",
+   "Entry.Item": "Apple",
+   "Entry.Amount": 1592.6,
+   "Entry.Units": 1,
+   "Entry.Price": 4.26
+  },
+  {
+   "Entry.EntryId": 54,
+   "Entry.Branch": "East",
+   "Entry.Item": "Pear",
+   "Entry.Amount": 2269.81,
+   "Entry.Units": 8,
+   "Entry.Price": 8.08
+  },
+  {
+   "Entry.EntryId": 39,
+   "Entry.Branch": "North",
+   "Entry.Item": "APPLE",
+   "Entry.Amount": 126.64,
+   "Entry.Units": 0,
+   "Entry.Price": 69.15
+  },
+  {
+   "Entry.EntryId": 33,
+   "Entry.Branch": "North",
+   "Entry.Item": "date",
+   "Entry.Amount": 2268.51,
+   "Entry.Units": 10,
+   "Entry.Price": 10.92
+  },
+  {
+   "Entry.EntryId": 86,
+   "Entry.Branch": "West",
+   "Entry.Item": "apple",
+   "Entry.Amount": 2009.44,
+   "Entry.Units": 2,
+   "Entry.Price": 74.79
+  },
+  {
+   "Entry.EntryId": 100,
+   "Entry.Branch": "West",
+   "Entry.Item": "Pear",
+   "Entry.Amount": 2277.64,
+   "Entry.Units": 9,
+   "Entry.Price": 39.65
+  },
+  {
+   "Entry.EntryId": 31,
+   "Entry.Branch": "South",
+   "Entry.Item": "Pear",
+   "Entry.Amount": 239.29,
+   "Entry.Units": 4,
+   "Entry.Price": 44.05
+  },
+  {
+   "Entry.EntryId": 19,
+   "Entry.Branch": "North",
+   "Entry.Item": "cherry",
+   "Entry.Amount": 827.43,
+   "Entry.Units": 2,
+   "Entry.Price": 53.37
+  },
+  {
+   "Entry.EntryId": 64,
+   "Entry.Branch": "South",
+   "Entry.Item": "Kiwi",
+   "Entry.Amount": 144.77,
+   "Entry.Units": 10,
+   "Entry.Price": 94.36
+  },
+  {
+   "Entry.EntryId": 29,
+   "Entry.Branch": "South",
+   "Entry.Item": "apple",
+   "Entry.Amount": 562.73,
+   "Entry.Units": 8,
+   "Entry.Price": 48.44
+  },
+  {
+   "Entry.EntryId": 23,
+   "Entry.Branch": "East",
+   "Entry.Item": "Pear",
+   "Entry.Amount": 1965.34,
+   "Entry.Units": 9,
+   "Entry.Price": 88.44
+  },
+  {
+   "Entry.EntryId": 49,
+   "Entry.Branch": "South",
+   "Entry.Item": "elder",
+   "Entry.Amount": 39.03,
+   "Entry.Units": 8,
+   "Entry.Price": 72.04
+  },
+  {
+   "Entry.EntryId": 61,
+   "Entry.Branch": "East",
+   "Entry.Item": "banana",
+   "Entry.Amount": 387.94,
+   "Entry.Units": 9,
+   "Entry.Price": 90.66
+  },
+  {
+   "Entry.EntryId": 38,
+   "Entry.Branch": "East",
+   "Entry.Item": "pear",
+   "Entry.Amount": 200.27,
+   "Entry.Units": 5,
+   "Entry.Price": 17.52
+  },
+  {
+   "Entry.EntryId": 28,
+   "Entry.Branch": "North",
+   "Entry.Item": "pear",
+   "Entry.Amount": 488.49,
+   "Entry.Units": 11,
+   "Entry.Price": 46.05
+  },
+  {
+   "Entry.EntryId": 7,
+   "Entry.Branch": "South",
+   "Entry.Item": "banana",
+   "Entry.Amount": 1807.07,
+   "Entry.Units": 6,
+   "Entry.Price": 21.72
+  },
+  {
+   "Entry.EntryId": 60,
+   "Entry.Branch": "South",
+   "Entry.Item": "date",
+   "Entry.Amount": 935.62,
+   "Entry.Units": 0,
+   "Entry.Price": 97.81
+  },
+  {
+   "Entry.EntryId": 82,
+   "Entry.Branch": "West",
+   "Entry.Item": "date",
+   "Entry.Amount": 438.95,
+   "Entry.Units": 3,
+   "Entry.Price": 58.99
+  },
+  {
+   "Entry.EntryId": 40,
+   "Entry.Branch": "North",
+   "Entry.Item": "Apple",
+   "Entry.Amount": 1655.73,
+   "Entry.Units": 12,
+   "Entry.Price": 29.22
+  },
+  {
+   "Entry.EntryId": 26,
+   "Entry.Branch": "East",
+   "Entry.Item": "apple",
+   "Entry.Amount": 2195.3,
+   "Entry.Units": 5,
+   "Entry.Price": 26.23
+  },
+  {
+   "Entry.EntryId": 89,
+   "Entry.Branch": "West",
+   "Entry.Item": "elder",
+   "Entry.Amount": 446.87,
+   "Entry.Units": 1,
+   "Entry.Price": 30.66
+  },
+  {
+   "Entry.EntryId": 55,
+   "Entry.Branch": "South",
+   "Entry.Item": "date",
+   "Entry.Amount": 656.84,
+   "Entry.Units": 12,
+   "Entry.Price": 29.01
+  },
+  {
+   "Entry.EntryId": 46,
+   "Entry.Branch": "East",
+   "Entry.Item": "APPLE",
+   "Entry.Amount": 2128.07,
+   "Entry.Units": 10,
+   "Entry.Price": 63.2
+  },
+  {
+   "Entry.EntryId": 15,
+   "Entry.Branch": "East",
+   "Entry.Item": "Date",
+   "Entry.Amount": 2213.47,
+   "Entry.Units": 6,
+   "Entry.Price": 75.56
+  },
+  {
+   "Entry.EntryId": 85,
+   "Entry.Branch": "West",
+   "Entry.Item": "Date",
+   "Entry.Amount": 1766.79,
+   "Entry.Units": 7,
+   "Entry.Price": 51.65
+  },
+  {
+   "Entry.EntryId": 56,
+   "Entry.Branch": "South",
+   "Entry.Item": "Kiwi",
+   "Entry.Amount": 734.76,
+   "Entry.Units": 8,
+   "Entry.Price": 1.94
+  },
+  {
+   "Entry.EntryId": 36,
+   "Entry.Branch": "East",
+   "Entry.Item": "date",
+   "Entry.Amount": 608.47,
+   "Entry.Units": 9,
+   "Entry.Price": 54.21
+  },
+  {
+   "Entry.EntryId": 3,
+   "Entry.Branch": "South",
+   "Entry.Item": "apple",
+   "Entry.Amount": 524.34,
+   "Entry.Units": 2,
+   "Entry.Price": 72.69
+  },
+  {
+   "Entry.EntryId": 35,
+   "Entry.Branch": "East",
+   "Entry.Item": "fig",
+   "Entry.Amount": 1598.37,
+   "Entry.Units": 10,
+   "Entry.Price": 84.65
+  },
+  {
+   "Entry.EntryId": 37,
+   "Entry.Branch": "South",
+   "Entry.Item": "Apple",
+   "Entry.Amount": 832.23,
+   "Entry.Units": 7,
+   "Entry.Price": 82.17
+  }
+ ]
+}

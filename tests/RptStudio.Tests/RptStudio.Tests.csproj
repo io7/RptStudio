@@ -35,6 +35,8 @@
     <None Include="../fixtures/SubreportNames.rpt" Link="SubreportNames.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/LinkedProducts.json" Link="LinkedProducts.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/PrintPreview.json" Link="PrintPreview.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../fixtures/runningtotals/*" Link="runningtotals/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../fixtures/ledger/*" Link="ledger/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../samples/ReportCustomer.rpt" Link="ReportCustomer.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/ProductCatalog.rpt" Link="ProductCatalog.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/InvoiceAging*.rpt" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />

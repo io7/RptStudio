@@ -1,0 +1,35 @@
+1 1 Alder Bronze True
+1 2 Birch Bronze False
+1 3 Cedar Bronze True
+1 4 Dogwood Bronze True
+1 5 Elm Gold True
+1 6 Fir Gold False
+1 7 Ginkgo Gold True
+1 8 Hazel Gold True
+1 9 Ivy Gold False
+1 10 Juniper Silver True
+1 11 Kapok Silver True
+1 12 Larch Silver False
+1 13 Maple Silver True
+1 14 Nutmeg Silver True
+1 15 Oak Silver False
+1 16 Pine Silver True
+1 Boolean Sum 0.00
+1 Boolean Avg 0.00
+1 Boolean SVar 0.00
+1 Boolean SStd 0.00
+1 Boolean Max True
+1 Boolean Min False
+1 Boolean Cnt 16
+1 Boolean PVar 0.00
+1 Boolean PStd 0.00
+1 Boolean DCnt 2
+1 Boolean Corr 1.00
+1 Boolean Cov 0.00
+1 Boolean WAvg
+1 Boolean Med 0.00
+1 Boolean Pct25 0.00
+1 Boolean Lg2 True
+1 Boolean Sm3 False
+1 Boolean Mode True
+1 Boolean Freq2

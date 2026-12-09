@@ -149,6 +149,10 @@ internal sealed class NativeDatabaseFields
         return tail[0] == 0 && tail[11] == 0 && slot == BinaryPrimitives.ReadUInt16BigEndian(tail[9..]) ? slot : -1;
     }
 
+    /// <summary>A tag-115 declaration's column name and stored value type.</summary>
+    internal static (string Name, byte Type)? StoredType(byte[] data) =>
+        ReadDeclaration(data) is { } declaration ? (declaration.Name, declaration.Storage.Type) : null;
+
     private static Declaration? ReadDeclaration(byte[] outer)
     {
         if (!Nested(outer, 114, out var middle) || !Nested(middle, 113, out var body) || middle.Length != body.Length + 8) return null;

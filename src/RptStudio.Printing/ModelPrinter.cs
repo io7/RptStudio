@@ -31,7 +31,7 @@ internal static class ModelPrinter
             var clock = printClock ?? PrintClock.Read();
             using var matrixFormats = new PrintCrossTabFormats(clock, overrides);
             string? childError = null;
-            var (loaded, drawings, variables, drilldowns, reload) = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames, formats, clock, layout, reading, flow, visibleRecords, decorations, message => childError ??= message);
+            var (loaded, drawings, variables, drilldowns, reload, runningTotals) = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames, formats, clock, layout, reading, flow, visibleRecords, decorations, message => childError ??= message);
             using var output = new MemoryStreamGen();
             IReadOnlyList<SubreportLink> links = [];
             for (int pass = 0; ; pass++)
@@ -39,17 +39,20 @@ internal static class ModelPrinter
                 using var result = pass == 0 ? loaded : await reload!();
                 visibleRecords.Reset();
                 using var lineLimits = formats?.HasLineLimits == true || flow.NeedsMeasurement && variables != null ? new PrintLineLimits(result) : null;
-                if (drawings is null && variables is null && drilldowns is null && fontSizes?.HasJustifiedFields != true && formats?.HasRecordErrors != true && formats?.HasDynamicGeometry != true && !decorations.HasCaptions)
+                if (drawings is null && variables is null && drilldowns is null && runningTotals?.HasPageFooters != true && fontSizes?.HasJustifiedFields != true && formats?.HasRecordErrors != true && formats?.HasDynamicGeometry != true && !decorations.HasCaptions)
                     await result.RunRender(output, OutputPresentationType.PDF);
                 else
                 {
                     using var pages = await result.BuildPages();
+                    // First: the running totals' marks ride on tooltips that the passes below read.
+                    runningTotals?.ReadMarks(pages);
                     flow.BindPieces(pages);
                     formats?.CheckRecordErrors(pages);
                     var shadows = formats?.ApplyGeometry(pages);
                     if (fontSizes?.HasJustifiedFields == true) fontSizes.Justify(pages);
                     drawings?.ExtendOnSamePage(pages);
                     variables?.Apply(pages, clock, warnings, flow, lineLimits);
+                    runningTotals?.ApplyPages(pages);
                     // Suppress If Duplicated starts over on a new page. A newly visible field can
                     // move the next page break, so use the final page assignments to settle the layout.
                     if (reload != null && flow.Replan())
@@ -104,7 +107,7 @@ internal static class ModelPrinter
         }
     }
 
-    private static async Task<(Report, GroupDrawingPrint?, PrintVariables?, PrintDrilldowns?, Func<Task<Report>>?)> LoadAsync(ReportDefinition report, RuntimeOverrides overrides, string tempDir,
+    private static async Task<(Report, GroupDrawingPrint?, PrintVariables?, PrintDrilldowns?, Func<Task<Report>>?, PrintRunningTotals?)> LoadAsync(ReportDefinition report, RuntimeOverrides overrides, string tempDir,
         List<string> warnings, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats, PrintClock printClock, ReportLayout? layout, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading, PrintObjectFlow flow, PrintVisibleRecords visibleRecords, PrintCaptionDecorations decorations, Action<string> recordError)
     {
         warnings.AddRange(RenderPrep.ApplyBakeTimeOverrides(report, overrides));
@@ -134,6 +137,7 @@ internal static class ModelPrinter
         // Data comes from SetData; a dataset given none renders empty.
         string mainRdl;
         Dictionary<string, string> subreportRdls;
+        var runningTotals = overrides.Data == null ? null : PrintRunningTotals.Plan(printModel, layout);
         using (var footers = new PrintReportFooterBreaks(printModel, definition => scopes?.GetValueOrDefault(definition).Layout))
         {
             using (var fields = new PrintFormulaPlacements())
@@ -204,6 +208,11 @@ internal static class ModelPrinter
         {
             var sections = layout == null ? null : formats?.GroupSections.GetValueOrDefault(layout);
             rows = await PrintGroupSelection.PrepareRowsAsync(report, mainRdl, rootData, parms, overrides.Parameters, printClock, layout, sections);
+            if (runningTotals != null)
+            {
+                rows = await runningTotals.ApplyAsync(report, mainRdl, rows, parms, overrides.Parameters, printClock, warnings);
+                printRdl = runningTotals.Rewrite(printRdl);
+            }
         }
 
         var initial = await Load(true);
@@ -229,15 +238,16 @@ internal static class ModelPrinter
             }
             if (unsettled) warnings.Add("Keep Group Together did not settle after 64 pagination passes under the visible-record limit.");
         }
-        if (!flow.NeedsMeasurement) return (initial, drawings, variables, drilldowns, null);
+        if (!flow.NeedsMeasurement) return (initial, drawings, variables, drilldowns, null, runningTotals);
         using (initial)
         using (var metrics = new PrintLineLimits(initial))
         using (var pages = await initial.BuildPages())
         {
+            runningTotals?.ReadMarks(pages);
             variables?.Apply(pages, printClock, warnings, flow, metrics, measuring: true);
             flow.Measure(pages, metrics);
         }
-        return (await Load(false), drawings, variables, drilldowns, () => Load(false));
+        return (await Load(false), drawings, variables, drilldowns, () => Load(false), runningTotals);
 
         async Task<Report> Load(bool measure)
         {
