@@ -17,7 +17,8 @@ namespace RptStudio.Printing;
 // that carries a tag, so a cell that a conditional format addresses is never tagged. Where a
 // group footer row has no other empty cell, its first cell's text box gets a styleless band
 // around it, at the cell's size, and the band carries the tag: the text box keeps its name
-// and prints what it printed.
+// and prints what it printed. A group footer that holds an object that can grow, a
+// subreport or a table gets no tag, and its drawings keep their local size, as on main.
 //
 // A group that runs over a page break prints one piece of each drawing per page, as SAP
 // Crystal Reports SP40 does: from the shape to the bottom of the body on the page where the
