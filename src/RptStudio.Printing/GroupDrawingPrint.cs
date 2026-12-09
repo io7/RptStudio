@@ -37,8 +37,9 @@ namespace RptStudio.Printing;
 // Border on Page Break setting, and a box with a drop shadow casts it from every piece.
 // Drawings in a group header or footer of several sections keep their local size. A line
 // whose kind word says horizontal (1) but whose tail names the group footer is drawn to the
-// footer only on a page that holds the whole group: SP40 reads such a line as ending at its
-// top and prints no piece of it on later pages (NativeShapeModel.EndsAtItsTopInSap).
+// footer only on a page that holds the whole group and, inside an embedded subreport, only
+// where the placement prints on one page, as main draws it: SP40 reads such a line as ending
+// at its top and prints no piece of it on later pages (NativeShapeModel.EndsAtItsTopInSap).
 internal sealed class GroupDrawingPrint
 {
     private readonly string prefix = Guid.NewGuid().ToString("N");
@@ -694,6 +695,10 @@ internal sealed class GroupDrawingPrint
                     if (bottom <= item.Y) continue;
                     if (scope.Embedded && (FrameOn(footer.PageIndex) is not { } box || !Inside(item, box, item.Y, bottom)))
                         continue;
+                    // A line SP40 prints with no length keeps main's print: inside an embedded
+                    // subreport main draws it to the footer only where the placement prints on
+                    // one page.
+                    if (scope.OnePageOnly[start.Shape] && frames is { Count: not 1 }) continue;
                     if (item is PageLine line && line.X == line.X2) line.Y2 = bottom;
                     else if (item is PageRectangle) item.H = bottom - item.Y;
                     else continue;

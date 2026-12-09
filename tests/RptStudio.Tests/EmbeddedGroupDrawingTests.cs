@@ -150,6 +150,33 @@ public sealed class EmbeddedGroupDrawingTests
         AssertFramesMatchGuides(page, guides, offsetFromGuide: 18, frameWidth: 24);
     }
 
+    [Theory]
+    // The child's GroupGuide has kind word 1 and ends in the group footer. SP40 prints such a
+    // line with no length (PR #141, Known difference (c)); RptStudio keeps main's print. In a
+    // placement split over pages main keeps the guide at its local 3pt, so this print does too,
+    // also where a group fits on one page. GroupFrame still draws its pieces. Main's print:
+    // the repository sweep of R-006 round 5 (EmbeddedGroupDrawings main1-sub120 and main3-sub60).
+    [InlineData(1, 120, 3)]
+    [InlineData(3, 60, 4)]
+    public async Task AGuideSapPrintsWithNoLengthKeepsMainsSizeInASplitPlacement(int parentRows, int childRows, int pages)
+    {
+        using var dataDoc = JsonDocument.Parse(Fixture("EmbeddedGroupDrawings.json"));
+        var data = System.Text.Json.Nodes.JsonNode.Parse(dataDoc.RootElement.GetRawText())!.AsObject();
+        static System.Text.Json.Nodes.JsonArray Cycle(System.Text.Json.Nodes.JsonArray rows, int count) =>
+            new(Enumerable.Range(0, count).Select(i => rows[i % rows.Count]!.DeepClone()).ToArray());
+        data["rows"] = Cycle(data["rows"]!.AsArray(), parentRows);
+        foreach (var name in data["subreports"]!.AsObject().Select(p => p.Key).ToArray())
+            data["subreports"]![name] = Cycle(data["subreports"]![name]!.AsArray(), childRows);
+        using var rows = JsonDocument.Parse(data.ToJsonString());
+
+        using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(Fixture("EmbeddedGroupDrawings.rpt"), rows.RootElement)).Pdf);
+        Assert.Equal(pages, pdf.NumberOfPages);
+        var guides = pdf.GetPages().SelectMany(p => VerticalPaths(p, Guide)).ToArray();
+        Assert.NotEmpty(guides);
+        Assert.All(guides, g => Assert.True(Near(g.Height, 3), $"guide at {g.Left}, {g.Bottom} is {g.Height}pt"));
+        Assert.Contains(pdf.GetPages().SelectMany(p => VerticalPaths(p, FrameColor)), f => f.Height > 100);
+    }
+
     [Fact]
     public async Task ManyParentRowsAcrossMultiplePagesExtendAllThirtySixGroupsWithoutShiftingGlyphs()
     {
