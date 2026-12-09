@@ -1,0 +1,935 @@
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Objects;
+using Majorsilence.Crystal.Parser;
+using Majorsilence.Crystal.Parser.Chunks;
+using RptStudio.Core;
+using RptStudio.Printing;
+using SkiaSharp;
+using UglyToad.PdfPig;
+using UglyToad.PdfPig.Content;
+using Xunit;
+using static RptStudio.Tests.NativeReportFixture;
+
+namespace RptStudio.Tests;
+
+// SAP Crystal Reports SP40 prints these reports and rows with the same coordinates, unless a
+// test says otherwise; each test names the SAP case or probe it was measured from. The
+// fixtures were saved by SAP: a line and five boxes run from 40 twips into the group header
+// to 180 twips into the group footer. The boxes close at a page break or not, statically or
+// by formula; SAP closes every piece anyway. SAP strokes a line 0.5pt right of the bounds
+// RptStudio strokes on and a box 0.5pt inside them, as on a single page, so the values below
+// are the bounds.
+public sealed class GroupDrawingPageBreakTests
+{
+    private const int Guide = 0xC000A0, InnerGuide = 0xE00000, InnerFrame = 0x606060;
+    // GroupFrame, OpenFrame (close false), FalseFrame (close true, formula false), KeyFrame
+    // (close false, formula on the tier) and OddFrame (close true, formula on the page number).
+    private static readonly (int Rgb, double Left)[] Frames =
+        [(0x1870B8, 90), (0x20A020, 126), (0xE06000, 162), (0x8040C0, 198), (0x008080, 234)];
+
+    [Fact]
+    public async Task AGroupOverThreePagesDrawsAClosedPieceOfEveryShapeOnEachPage()
+    {
+        // SAP case Span3.
+        using var pdf = await Render("GroupDrawingsSpan.rpt", Rows(("Key", 130), ("Strategic", 3)));
+        Assert.Equal(3, pdf.NumberOfPages);
+        // The piece reaches the page footer (775) and continues below the page header (52.1).
+        AssertPieces(pdf.GetPage(1), (84.1, 775));
+        AssertPieces(pdf.GetPage(2), (52.1, 775));
+        AssertPieces(pdf.GetPage(3), (52.1, 229.1), (237.1, 295.1));
+    }
+
+    [Fact]
+    public async Task AGroupEndingOnAPageLeavesRoomForTheNextGroupToContinue()
+    {
+        // SAP case TwoGroups.
+        using var pdf = await Render("GroupDrawingsSpan.rpt", Rows(("Key", 40), ("Strategic", 75)));
+        Assert.Equal(3, pdf.NumberOfPages);
+        AssertPieces(pdf.GetPage(1), (84.1, 586.1), (594.1, 775));
+        AssertPieces(pdf.GetPage(2), (52.1, 775));
+        AssertPieces(pdf.GetPage(3), (52.1, 85.1));
+    }
+
+    [Fact]
+    public async Task AFooterPrintedAloneOnTheNextPageGetsAPieceFromTheBodyTop()
+    {
+        // SAP case FooterAlone.
+        using var pdf = await Render("GroupDrawingsSpan.rpt", Rows(("Key", 56), ("Strategic", 3)));
+        Assert.Equal(2, pdf.NumberOfPages);
+        AssertPieces(pdf.GetPage(1), (84.1, 775));
+        AssertPieces(pdf.GetPage(2), (52.1, 61.1), (69.1, 127.1));
+    }
+
+    [Fact]
+    public async Task PageHeaderAndFooterHeightsBoundEveryPiece()
+    {
+        // SAP case Heights: the page header 1000 twips and the page footer 300 twips high.
+        var report = ReadModel("GroupDrawingsSpan.rpt");
+        report.Sections.Single(s => s.Type == SectionType.PageHeader).HeightTwips = 1000;
+        report.Sections.Single(s => s.Type == SectionType.PageFooter).HeightTwips = 300;
+        using var pdf = await Render(report, Rows(("Key", 130), ("Strategic", 3)));
+        Assert.Equal(3, pdf.NumberOfPages);
+        AssertPieces(pdf.GetPage(1), (117.1, 790));
+        AssertPieces(pdf.GetPage(2), (85.1, 790));
+        AssertPieces(pdf.GetPage(3), (85.1, 310.1), (318.1, 376.1));
+    }
+
+    [Fact]
+    public async Task ExtendToBottomOfSectionEndsTheLastPieceAtTheFooterBottom()
+    {
+        // SAP case Extend: a line and a box (ExtendFrame, green) set to Extend to Bottom of
+        // Section, beside GroupFrame, which is not.
+        using var pdf = await Render("GroupDrawingsExtend.rpt", Rows(("Key", 130), ("Strategic", 3)));
+        Assert.Equal(3, pdf.NumberOfPages);
+        (double, double)[][] extended = [[(84.1, 775)], [(52.1, 775)], [(52.1, 235.1), (237.1, 301.1)]];
+        (double, double)[][] plain = [[(84.1, 775)], [(52.1, 775)], [(52.1, 229.1), (237.1, 295.1)]];
+        foreach (var page in pdf.GetPages())
+        {
+            // The line and ExtendFrame end with the 15pt footer; GroupFrame 9pt into it.
+            AssertLine(page, Guide, 72, extended[page.Number - 1]);
+            AssertBox(page, 0x20A020, 126, extended[page.Number - 1]);
+            AssertBox(page, 0x1870B8, 90, plain[page.Number - 1]);
+            foreach (var (rgb, _) in Frames.Skip(2)) Assert.Empty(Sides(page, rgb));
+        }
+    }
+
+    [Fact]
+    public async Task GrowingDetailRowsMoveThePiecesWithThem()
+    {
+        // SAP case Growing: the detail name field can grow; every fourth Key row prints three lines.
+        using var pdf = await Render("GroupDrawingsGrowing.rpt", Rows([("Key", 90), ("Strategic", 3)],
+            (tier, i) => $"{tier[0]}{i % 7:00}", (tier, i) => tier == "Key" && i % 4 == 3 ? $"K{i + 1:000}\r\nsecond\r\nthird" : $"{tier[0]}{i + 1:000}"));
+        Assert.Equal(3, pdf.NumberOfPages);
+        AssertPieces(pdf.GetPage(1), (84.1, 775));
+        AssertPieces(pdf.GetPage(2), (52.1, 775));
+        AssertPieces(pdf.GetPage(3), (52.1, 222.1), (230.1, 288.1));
+    }
+
+    [Fact]
+    public async Task SuppressedDetailRowsTakeNoRoomInThePieces()
+    {
+        // SAP case SuppressedDetail: details suppressed when the credit limit is a multiple of 3.
+        using var pdf = await Render("GroupDrawingsSuppressedDetail.rpt", Rows(("Key", 160), ("Strategic", 3)));
+        Assert.Equal(2, pdf.NumberOfPages);
+        AssertPieces(pdf.GetPage(1), (84.1, 775));
+        AssertPieces(pdf.GetPage(2), (52.1, 673.1), (681.1, 727.1));
+    }
+
+    [Fact]
+    public async Task AGroupSplitInsideASubreportRunsToTheEndOfThePlacementOnItsFirstPage()
+    {
+        // SAP case Subreport, page 1: the layout of GroupDrawingsSpan.rpt as a subreport in
+        // the details of one parent row. Later pages are not compared: SAP prints the parent's
+        // page header above a continued subreport there, and RptStudio does not yet.
+        var rows = JsonSerializer.SerializeToElement(new Dictionary<string, object>
+        {
+            ["rows"] = new[] { new Dictionary<string, object>
+            {
+                ["customer.name"] = "Parent1", ["customer.account_code"] = "P01", ["customer.tier"] = "Key", ["customer.credit_limit"] = 1,
+            } },
+            ["subreports"] = new Dictionary<string, JsonElement> { ["GroupChild"] = Rows(("Key", 100), ("Strategic", 3)) },
+        });
+        using var pdf = await Render("GroupDrawingsSubreport.rpt", rows);
+        AssertPieces(pdf.GetPage(1), (144.1, 769.1));
+    }
+
+    [Theory]
+    // SP40 probes NarrowSum and NarrowSumSplit (R-006 round 4): GroupDrawingsSubreport.rpt with
+    // the placement 1700 twips wide and the footer sum 1600 twips wide. The converter prints the
+    // child in one column and its group footer as one cell that holds the sum. SAP draws the line
+    // and GroupFrame to the footers, on the first page of the placement too. SAP also prints the
+    // other four boxes, which lie beyond the placement's width; the converter clips them away.
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ANarrowSubreportWhoseOneCellFooterPrintsAValueDrawsToItsFooters(bool split)
+    {
+        var printed = await PrintedReport.RenderAsync(NarrowSubreport(),
+            SubreportRows(split ? [("Key", 100), ("Strategic", 3)] : [("Key", 1), ("Strategic", 2)]));
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        var page = pdf.GetPage(1);
+        (double, double)[] pieces = split ? [(144.1, 769.1)] : [(144.1, 178.1), (186.1, 232.1)];
+        AssertLine(page, Guide, 72, pieces);
+        AssertBox(page, Frames[0].Rgb, Frames[0].Left, pieces);
+        foreach (var (rgb, _) in Frames.Skip(1)) Assert.Empty(Sides(page, rgb));
+        if (!split) Assert.Equal(["10.00", "21.00"], FooterValues(page));
+    }
+
+    [Theory]
+    // SP40 probe NarrowCounter (R-006 round 4): as NarrowSum, with the footer sum replaced by a
+    // print-time counter 1600 twips wide. SAP prints 1.00 and 2.00 and draws the line and
+    // GroupFrame to the footers, as in NarrowSum. The print clock case is RptStudio's own: its
+    // clock is pinned at 09:41, and its pieces are the counter's.
+    [InlineData("WhilePrintingRecords;\r\nNumberVar pvCounter;\r\npvCounter := pvCounter + 1;\r\npvCounter", "1.00", "2.00")]
+    [InlineData("WhilePrintingRecords;\r\nHour(PrintTime) * 100 + Minute(PrintTime)", "941.00", "941.00")]
+    public async Task APrintTimeFormulaInANarrowSubreportsOneCellFooterPrintsItsValues(string formula, string first, string second)
+    {
+        var printed = await PrintedReport.RenderAsync(NarrowSubreport(formula), SubreportRows([("Key", 1), ("Strategic", 2)]));
+        Assert.DoesNotContain(printed.Warnings, w => w.StartsWith("Print variables", StringComparison.Ordinal));
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        var page = Assert.Single(pdf.GetPages());
+        Assert.Equal([first, second], FooterValues(page));
+        (double, double)[] pieces = [(144.1, 178.1), (186.1, 232.1)];
+        AssertLine(page, Guide, 72, pieces);
+        AssertBox(page, Frames[0].Rgb, Frames[0].Left, pieces);
+    }
+
+    [Fact]
+    public async Task ASuppressedGroupFooterKeepsTheLocalDrawings()
+    {
+        // Not SAP's output: in SAP case SuppressedFooter the pieces end at the bottom of the
+        // group's last printed section. A footer that does not print leaves no end to measure
+        // from, so RptStudio keeps each drawing at its local size in the group header.
+        using var pdf = await Render("GroupDrawingsSuppressedFooter.rpt", Rows(("Key", 130), ("Strategic", 3)));
+        Assert.Equal(3, pdf.NumberOfPages);
+        AssertLine(pdf.GetPage(1), Guide, 72, (84.1, 91.1));
+        Assert.Empty(Sides(pdf.GetPage(2), Guide));
+        AssertLine(pdf.GetPage(3), Guide, 72, (222.1, 229.1));
+    }
+
+    [Fact]
+    public async Task APageFooterWithFieldsKeepsDrawingsThatCrossAPageLocal()
+    {
+        // Not SAP's output: a page footer that holds a database field prints as rows kept at
+        // the bottom of each page, which RptStudio does not measure the body against, so a
+        // group that crosses a page keeps its local drawings. One on a single page extends.
+        var report = ReadModel("GroupDrawingsSpan.rpt");
+        var details = report.Sections.Single(s => s.Type == SectionType.Details);
+        var field = details.Objects.OfType<FieldObject>().First();
+        details.Objects.Remove(field);
+        field.Bounds = field.Bounds with { Top = 0 };
+        report.Sections.Single(s => s.Type == SectionType.PageFooter).Objects.Add(field);
+        using var pdf = await Render(report, Rows(("Key", 130), ("Strategic", 3)));
+        var guides = pdf.GetPages().Select(p => Sides(p, Guide)).ToArray();
+        Assert.True(guides.Length >= 3, $"{guides.Length} pages.");
+        Assert.True(guides[0] is [var start] && start.Bottom - start.Top < 10, "The Key group's guide keeps its local size.");
+        Assert.All(guides[1..^1], Assert.Empty);
+        Assert.True(guides[^1] is [var strategic] && strategic.Bottom - strategic.Top > 50, "The Strategic group's guide extends on its page.");
+    }
+
+    [Fact]
+    public async Task AFilledPieceStaysBehindTheTextOfEveryPageItCovers()
+    {
+        // SAP paints boxes before text (probe DetailsBack of the PR 136 review), so a filled box
+        // that spans three pages leaves the group name and every detail row it covers visible.
+        var report = ReadModel("GroupDrawingsSpan.rpt");
+        var box = report.Sections.Single(s => s.Type == SectionType.GroupHeader).Objects.OfType<BoxObject>().Single(o => o.Bounds.Left == 1080);
+        box.Bounds = box.Bounds with { Left = 0, Width = 2000, Top = 0 };
+        box.Format = box.Format with { BackColor = "#FFF2A6" };
+        var printed = await ModelPrinter.RenderAsync(report, PrintData.Read(Rows(("Key", 130), ("Strategic", 3)), report), new HashSet<string>());
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        Assert.Equal(3, pdf.NumberOfPages);
+        foreach (var page in pdf.GetPages())
+        {
+            var fills = Fills(page, 0xFFF2A6);
+            var covered = page.GetWords().Where(w => fills.Any(f => w.BoundingBox.Left >= f.Left - 1 && w.BoundingBox.Right <= f.Right + 1
+                && page.Height - w.BoundingBox.Top >= f.Top - 1 && page.Height - w.BoundingBox.Bottom <= f.Bottom + 1)).ToArray();
+            Assert.True(covered.Length > (page.Number == 3 ? 10 : 50), $"Page {page.Number}: {covered.Length} words inside the fill.");
+            if (page.Number == 1) Assert.Contains(covered, w => w.Text == "Key");
+            using var raster = SKBitmap.Decode(PrintedReport.ReadPage(printed.Pdf, page.Number).Image);
+            double scale = raster.Height / page.Height;
+            foreach (var word in covered)
+            {
+                int ink = 0, fill = 0;
+                for (int y = (int)((page.Height - word.BoundingBox.Top) * scale); y < (int)((page.Height - word.BoundingBox.Bottom) * scale); y++)
+                    for (int x = (int)(word.BoundingBox.Left * scale); x < (int)(word.BoundingBox.Right * scale); x++)
+                    {
+                        var pixel = raster.GetPixel(x, y);
+                        if (pixel.Red < 96 && pixel.Green < 96 && pixel.Blue < 96) ink++;
+                        if (pixel.Red == 255 && pixel.Green == 242 && pixel.Blue == 166) fill++;
+                    }
+                Assert.True(ink > 8 && fill > 8, $"Page {page.Number}: {word.Text} is hidden by the fill.");
+            }
+        }
+    }
+
+    [Fact]
+    public async Task ARepeatedGroupHeaderStartsThePieceOnItsPage()
+    {
+        // SAP case RepeatHeader.
+        using var pdf = await Render("GroupDrawingsRepeat.rpt", Rows(("Key", 130), ("Strategic", 3)));
+        Assert.Equal(3, pdf.NumberOfPages);
+        AssertPieces(pdf.GetPage(1), (84.1, 775));
+        AssertPieces(pdf.GetPage(2), (54.1, 775));
+        AssertPieces(pdf.GetPage(3), (54.1, 268.1), (276.1, 334.1));
+    }
+
+    [Fact]
+    public async Task NestedGroupsDrawTheirPiecesIndependently()
+    {
+        // Key has inner groups of 50, 50 and 30 rows; Strategic one inner group of 3 rows. It
+        // repeats Key's first value, so a group is known by its outer value too. SAP case
+        // Nested has S1 there; only the value differs, so the positions are the same.
+        using var pdf = await Render("GroupDrawingsNested.rpt", Rows([("Key", 130), ("Strategic", 3)],
+            (tier, i) => tier == "Key" ? (i < 50 ? "K1" : i < 100 ? "K2" : "K3") : "K1"));
+        Assert.Equal(3, pdf.NumberOfPages);
+        (double, double)[][] outer = [[(84.1, 775)], [(52.1, 775)], [(52.1, 301.6), (309.6, 392.6)]];
+        (double, double)[][] inner =
+            [[(99.1, 718.6), (724.1, 775)], [(52.1, 625.1), (630.6, 775)], [(52.1, 289.1), (324.6, 380.1)]];
+        foreach (var page in pdf.GetPages())
+        {
+            AssertPieces(page, outer[page.Number - 1]);
+            AssertLine(page, InnerGuide, 288, inner[page.Number - 1]);
+            AssertBox(page, InnerFrame, 306, inner[page.Number - 1]);
+        }
+    }
+
+    [Fact]
+    public async Task AnInnerGroupStartsBelowTheOuterHeaderRepeatedOnItsPage()
+    {
+        // SAP probe NestedRepeatOuter: GroupDrawingsNested.rpt with the outer group header
+        // repeated. The outer pieces start at the repeated shapes; the inner ones below the
+        // repeated 15pt band.
+        using var pdf = await Render("GroupDrawingsNestedRepeatOuter.rpt", Rows([("Key", 130), ("Strategic", 3)],
+            (tier, i) => tier == "Key" ? (i < 50 ? "K1" : i < 100 ? "K2" : "K3") : "S1"));
+        Assert.Equal(3, pdf.NumberOfPages);
+        (double, double)[][] outer = [[(84.1, 775)], [(54.1, 775)], [(54.1, 340.6), (348.6, 431.6)]];
+        (double, double)[][] inner =
+            [[(99.1, 718.6), (724.1, 775)], [(67.1, 640.1), (645.6, 775)], [(67.1, 328.1), (363.6, 419.1)]];
+        foreach (var page in pdf.GetPages())
+        {
+            AssertPieces(page, outer[page.Number - 1]);
+            AssertLine(page, InnerGuide, 288, inner[page.Number - 1]);
+            AssertBox(page, InnerFrame, 306, inner[page.Number - 1]);
+        }
+    }
+
+    [Fact]
+    public async Task AnInnerGroupStartsBelowARepeatedOuterHeaderPrintedAsARowOfCells()
+    {
+        // SAP probe OuterGridRepeat (review 136 at 2a92ebf, range-diff-correctness/sap-probes):
+        // GroupDrawingsNestedRepeatOuter.rpt without the six shapes of its outer header. That
+        // header prints its group name as a row of cells, which SAP repeats above the inner
+        // pieces on pages 2 and 3, as in NestedRepeatOuter. The outer group draws nothing.
+        var report = ReadModel("GroupDrawingsNestedRepeatOuter.rpt");
+        OuterHeader(report).Objects.RemoveAll(o => o is ShapeObject);
+        using var pdf = await Render(report, NestedRows());
+        Assert.Equal(3, pdf.NumberOfPages);
+        (double, double)[][] inner =
+            [[(99.1, 718.6), (724.1, 775)], [(67.1, 640.1), (645.6, 775)], [(67.1, 328.1), (363.6, 419.1)]];
+        foreach (var page in pdf.GetPages())
+        {
+            Assert.Empty(Sides(page, Guide));
+            AssertLine(page, InnerGuide, 288, inner[page.Number - 1]);
+            AssertBox(page, InnerFrame, 306, inner[page.Number - 1]);
+        }
+    }
+
+    [Fact]
+    public async Task AnInnerGroupStartsBelowEverySectionOfARepeatedOuterHeader()
+    {
+        // SAP probe OuterTwoSectionRepeat (review 136 at 2a92ebf, range-diff-correctness/sap-probes):
+        // GroupDrawingsNestedRepeatOuter.rpt with an empty second section of 200 twips in its
+        // repeated outer header. The inner pieces start below both sections, as SAP draws them.
+        // Not SAP's output for the outer group: SAP draws its guide at 84.1-775, 54.1-775, and
+        // 54.1-362.6 and 370.6-463.6. RptStudio keeps the drawings of a header of two sections
+        // at their local size, a 7pt guide where each copy of the header prints.
+        var report = ReadModel("GroupDrawingsNestedRepeatOuter.rpt");
+        int header = report.Sections.IndexOf(OuterHeader(report));
+        report.Sections.Insert(header + 1, new Section
+        {
+            Type = SectionType.GroupHeader, GroupLevel = 0, HeightTwips = 200,
+            RepeatGroupHeader = report.Sections[header].RepeatGroupHeader
+        });
+        using var pdf = await Render(report, NestedRows());
+        Assert.Equal(3, pdf.NumberOfPages);
+        (double, double)[][] inner =
+            [[(109.1, 728.6), (734.1, 775)], [(77.1, 662.1), (667.6, 775)], [(77.1, 350.1), (395.6, 451.1)]];
+        (double, double)[][] outerStubs = [[(84.1, 91.1)], [(54.1, 61.1)], [(54.1, 61.1), (370.6, 377.6)]];
+        foreach (var page in pdf.GetPages())
+        {
+            AssertLine(page, Guide, 72, outerStubs[page.Number - 1]);
+            AssertLine(page, InnerGuide, 288, inner[page.Number - 1]);
+            AssertBox(page, InnerFrame, 306, inner[page.Number - 1]);
+        }
+    }
+
+    [Fact]
+    public async Task WhereARepeatedOuterHeaderRowCanGrowOnlyAnInnerGroupOnOnePageExtends()
+    {
+        // SAP probe OuterGridRepeatCanGrow (R-006 round 3, evidence/R-006/round3/sap): OuterGridRepeat
+        // with Can Grow on the outer group name. SAP prints it as OuterGridRepeat. A row that can
+        // grow has no height RptStudio can rely on, so it does not know where a continued inner
+        // piece starts. K1 (page 1) and S1 (page 3) start and end on one page and extend as SAP
+        // draws them. Not SAP's output for K2 and K3, which cross a page break: they keep their
+        // local size, where SAP draws 724.1-775 and 67.1-640.1, and 645.6-775 and 67.1-328.1.
+        var report = ReadModel("GroupDrawingsNestedRepeatOuter.rpt");
+        var outer = OuterHeader(report);
+        outer.Objects.RemoveAll(o => o is ShapeObject);
+        var name = outer.Objects.Single(o => o.Name == "GroupName1");
+        name.Format = name.Format with { CanGrow = true };
+        using var pdf = await Render(report, NestedRows());
+        Assert.Equal(3, pdf.NumberOfPages);
+        (double, double)[][] inner = [[(99.1, 718.6), (724.1, 731.1)], [(645.6, 652.6)], [(363.6, 419.1)]];
+        foreach (var page in pdf.GetPages())
+        {
+            Assert.Empty(Sides(page, Guide));
+            AssertLine(page, InnerGuide, 288, inner[page.Number - 1]);
+            AssertBox(page, InnerFrame, 306, inner[page.Number - 1]);
+        }
+    }
+
+    [Theory]
+    // SP40 probes PVCount and PVCountTotal (review 136 at 2a92ebf, print-regression/pvprobe):
+    // GroupDrawingsSpan.rpt with GroupSum1 replaced by a print-time counter and, in
+    // PVCountTotal, the counter times 100 in the report footer. SAP prints 1.00 and 2.00 in
+    // the group footers, 200.00 in the report footer, and draws both groups to their footers.
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task APrintTimeFormulaInTheFooterThatEndsTheDrawingsPrintsItsValues(bool total)
+    {
+        var doc = ReportDocument.Open(Fixture("GroupDrawingsSpan.rpt"));
+        var sections = doc.Layout.Sections.ToList();
+        int footer = sections.FindIndex(s => s.Name == "Group footer 0");
+        byte[] bytes = doc.DeleteControl(sections[footer].Objects.Single(o => o.Name == "GroupSum1").Id);
+        bytes = ReportDocument.Open(bytes).SetScript(new("", "GroupCount", "Crystal", "Number",
+            "WhilePrintingRecords;\r\nNumberVar pvCounter;\r\npvCounter := pvCounter + 1;\r\npvCounter"));
+        bytes = ReportDocument.Open(bytes).InsertControl(new("", footer, "Field", "GroupCountField", new(0, 0, 1800, 240))
+            { BindingKind = "Formula", Binding = "@GroupCount" });
+        if (total)
+        {
+            bytes = ReportDocument.Open(bytes).SetScript(new("", "GroupTotal", "Crystal", "Number",
+                "WhilePrintingRecords;\r\nNumberVar pvCounter;\r\npvCounter * 100"));
+            bytes = ReportDocument.Open(bytes).InsertControl(new("", sections.FindIndex(s => s.Name == "Report footer"),
+                "Field", "GroupTotalField", new(0, 0, 1800, 240)) { BindingKind = "Formula", Binding = "@GroupTotal" });
+        }
+        var printed = await PrintedReport.RenderAsync(bytes, PvCountRows());
+        Assert.DoesNotContain(printed.Warnings, w => w.StartsWith("Print variables", StringComparison.Ordinal));
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        var page = Assert.Single(pdf.GetPages());
+        // Only the counter and the total print a number in the left margin column.
+        var values = page.GetWords().Where(w => w.BoundingBox.Left < 100 && Regex.IsMatch(w.Text, @"^\d+\.\d\d$"))
+            .OrderByDescending(w => w.BoundingBox.Bottom).Select(w => w.Text);
+        Assert.Equal(total ? ["1.00", "2.00", "200.00"] : ["1.00", "2.00"], values);
+        AssertPieces(page, (84.1, 190.1), (198.1, 376.1));
+    }
+
+    [Theory]
+    // SP40 probes of the review of a8a7a1f (fixes-vs-sap/sap): GroupDrawingsSpan.rpt with
+    // GroupSum1 replaced by the print-time counter of PVCount, written as a row of cells in
+    // which every cell prints, printed with PVCount's rows. FullFooterCounter puts the texts
+    // Foot1 to Foot7 under the other seven columns. TwoColumnTotal keeps two detail columns
+    // (name and credit limit) and puts the text "Group number" under the first and the
+    // counter under the second. SAP prints 1.00 and 2.00 and draws both groups to their
+    // footers, as in PVCount.
+    [InlineData("FullFooterCounter")]
+    [InlineData("TwoColumnTotal")]
+    public async Task AFooterInWhichEveryCellPrintsEndsTheDrawings(string probe)
+    {
+        var printed = await PrintedReport.RenderAsync(FullFooter(probe), PvCountRows());
+        Assert.DoesNotContain(printed.Warnings, w => w.StartsWith("Print variables", StringComparison.Ordinal));
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        var page = Assert.Single(pdf.GetPages());
+        AssertPieces(page, (84.1, 190.1), (198.1, 376.1));
+        var words = page.GetWords().Select(w => w.Text).ToArray();
+        Assert.Equal(["1.00", "2.00"], page.GetWords().Where(w => Regex.IsMatch(w.Text, @"^\d\.00$"))
+            .OrderByDescending(w => w.BoundingBox.Bottom).Select(w => w.Text));
+        if (probe == "TwoColumnTotal") Assert.Equal(2, words.Count(w => w == "Group"));
+        else foreach (int n in Enumerable.Range(1, 7)) Assert.Equal(2, words.Count(w => w == $"Foot{n}"));
+    }
+
+    [Fact]
+    public async Task AFooterInWhichEveryCellPrintsEndsThePiecesOfAGroupOverThreePages()
+    {
+        // SP40 probe FullFooterCounterSpan (review of a8a7a1f, fixes-vs-sap/sap):
+        // FullFooterCounter printed with Span3's rows. SAP draws Span3's pieces.
+        var printed = await PrintedReport.RenderAsync(FullFooter("FullFooterCounter"), Rows(("Key", 130), ("Strategic", 3)));
+        Assert.DoesNotContain(printed.Warnings, w => w.StartsWith("Print variables", StringComparison.Ordinal));
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        Assert.Equal(3, pdf.NumberOfPages);
+        AssertPieces(pdf.GetPage(1), (84.1, 775));
+        AssertPieces(pdf.GetPage(2), (52.1, 775));
+        AssertPieces(pdf.GetPage(3), (52.1, 229.1), (237.1, 295.1));
+    }
+
+    [Fact]
+    public async Task AnEmptyFooterCellWithAPrintTimeColourKeepsThePrintTimeValues()
+    {
+        // SP40 case SpanFooterShadeCounter-groupnumber__three (review of a8a7a1f,
+        // print-regression/synth/sap): GroupDrawingsSpan.rpt with GroupSum1 replaced by an empty
+        // text object under the first column, whose colour the formula
+        // "if GroupNumber mod 2 = 0 then crSilver else crYellow" sets, and the counter of
+        // PVCount under the second, printed with Span3's rows. SAP prints 1.00 and 2.00 in the
+        // footers on page 3, fills the empty object yellow (x 36, y 220.1) and then silver
+        // (y 286.1), and draws Span3's pieces. Not SAP's output: RptStudio fills the 15pt cell
+        // where SAP fills the 12pt object, and starts the counter at the left of its column
+        // where SAP ends it at the right, as main prints them.
+        var doc = ReportDocument.Open(Fixture("GroupDrawingsSpan.rpt"));
+        int footer = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Group footer 0");
+        byte[] bytes = doc.DeleteControl(doc.Layout.Sections[footer].Objects.Single(o => o.Name == "GroupSum1").Id);
+        bytes = Shade(bytes, "", footer, new(0, 0, 1800, 240), "if GroupNumber mod 2 = 0 then crSilver else crYellow");
+        bytes = Counter(bytes, "", footer, new(1800, 0, 1000, 240));
+        var printed = await PrintedReport.RenderAsync(bytes, Rows(("Key", 130), ("Strategic", 3)));
+        Assert.DoesNotContain(printed.Warnings, w => w.StartsWith("Print variables", StringComparison.Ordinal));
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        Assert.Equal(3, pdf.NumberOfPages);
+        AssertPieces(pdf.GetPage(1), (84.1, 775));
+        AssertPieces(pdf.GetPage(2), (52.1, 775));
+        AssertPieces(pdf.GetPage(3), (52.1, 229.1), (237.1, 295.1));
+        Assert.Equal(["1.00", "2.00"], Counters(pdf.GetPage(3)));
+        Assert.Empty(Counters(pdf.GetPage(1)).Concat(Counters(pdf.GetPage(2))));
+        Assert.Equal(["yellow at 36, 220.1", "silver at 36, 286.1"], Shades(pdf.GetPage(3)));
+        Assert.Empty(Shades(pdf.GetPage(1)).Concat(Shades(pdf.GetPage(2))));
+    }
+
+    [Fact]
+    public async Task AnEmptyRepeatedHeaderCellWithAPrintTimeColourKeepsThePrintTimeValues()
+    {
+        // SP40 case RepeatHeaderShadeCounter-printvar2__three (review of a8a7a1f,
+        // print-regression/synth/sap): OuterGridRepeat (GroupDrawingsNestedRepeatOuter.rpt
+        // without the shapes of its repeated outer header, a row of cells) with an empty text
+        // object under the second column, whose colour a WhilePrintingRecords formula
+        // alternates, and the counter of PVCount under the third. SAP repeats the header on
+        // pages 2 and 3: it prints 1.00, 2.00, 3.00 and 4.00 in the copies, fills them yellow,
+        // silver, yellow and silver, and draws OuterGridRepeat's inner pieces. Not SAP's output:
+        // the fill and counter positions, as in the footer case above.
+        var doc = ReportDocument.Open(Fixture("GroupDrawingsNestedRepeatOuter.rpt"));
+        int outer = doc.Layout.Sections.ToList().FindIndex(s => s.Name.StartsWith("Group header", StringComparison.Ordinal));
+        byte[] bytes = WithoutShapes(Fixture("GroupDrawingsNestedRepeatOuter.rpt"), outer);
+        bytes = Shade(bytes, "", outer, new(1800, 0, 1000, 240),
+            "WhilePrintingRecords;\r\nNumberVar shade;\r\nshade := shade + 1;\r\nif shade mod 2 = 0 then crSilver else crYellow");
+        bytes = Counter(bytes, "", outer, new(2800, 0, 900, 240));
+        var printed = await PrintedReport.RenderAsync(bytes, NestedRows());
+        Assert.DoesNotContain(printed.Warnings, w => w.StartsWith("Print variables", StringComparison.Ordinal));
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        Assert.Equal(3, pdf.NumberOfPages);
+        (double, double)[][] inner =
+            [[(99.1, 718.6), (724.1, 775)], [(67.1, 640.1), (645.6, 775)], [(67.1, 328.1), (363.6, 419.1)]];
+        string[][] counters = [["1.00"], ["2.00"], ["3.00", "4.00"]];
+        string[][] shades =
+            [["yellow at 126, 82.1"], ["silver at 126, 52.1"], ["yellow at 126, 52.1", "silver at 126, 346.6"]];
+        foreach (var page in pdf.GetPages())
+        {
+            AssertLine(page, InnerGuide, 288, inner[page.Number - 1]);
+            AssertBox(page, InnerFrame, 306, inner[page.Number - 1]);
+            Assert.Equal(counters[page.Number - 1], Counters(page));
+            Assert.Equal(shades[page.Number - 1], Shades(page));
+        }
+    }
+
+    [Fact]
+    public async Task ARepeatedHeaderInASectionWithABackgroundColourStillStartsTheInnerPieces()
+    {
+        // OuterGridRepeat with a fixed background colour on its repeated outer header. The
+        // converter gives every empty cell of a coloured section a style that holds the
+        // colour, and an empty cell stays a place to mark where the header prints. SAP never
+        // printed this colour; it moves nothing, so the inner pieces are expected where SAP
+        // draws them in OuterGridRepeat (review of 2a92ebf, range-diff-correctness/sap-probes).
+        var doc = ReportDocument.Open(Fixture("GroupDrawingsNestedRepeatOuter.rpt"));
+        int outer = doc.Layout.Sections.ToList().FindIndex(s => s.Name.StartsWith("Group header", StringComparison.Ordinal));
+        byte[] bytes = WithoutShapes(Fixture("GroupDrawingsNestedRepeatOuter.rpt"), outer);
+        bytes = ReportDocument.Open(bytes).SetObjectFormat(new(new FormatTarget("", Section: outer), [new PropertyEdit("SectionBackColor", "#E0E0E0")]));
+        using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(bytes, NestedRows())).Pdf);
+        Assert.Equal(3, pdf.NumberOfPages);
+        (double, double)[][] inner =
+            [[(99.1, 718.6), (724.1, 775)], [(67.1, 640.1), (645.6, 775)], [(67.1, 328.1), (363.6, 419.1)]];
+        foreach (var page in pdf.GetPages())
+        {
+            Assert.Contains(Fills(page, 0xE0E0E0), f => Near(f.Left, 36));
+            AssertLine(page, InnerGuide, 288, inner[page.Number - 1]);
+            AssertBox(page, InnerFrame, 306, inner[page.Number - 1]);
+        }
+    }
+
+    [Fact]
+    public async Task APageWithoutAFooterEndsThePiecesAtItsLastSection()
+    {
+        // SAP probe PageFooterSuppressed: GroupDrawingsSpan.rpt with its page footer suppressed.
+        using var pdf = await Render("GroupDrawingsPageFooterSuppressed.rpt", Rows(("Key", 130), ("Strategic", 3)));
+        Assert.Equal(3, pdf.NumberOfPages);
+        AssertPieces(pdf.GetPage(1), (84.1, 793.1));
+        AssertPieces(pdf.GetPage(2), (52.1, 796.1));
+        AssertPieces(pdf.GetPage(3), (52.1, 181.1), (189.1, 247.1));
+    }
+
+    [Theory]
+    // SAP probe TwoPageHeaders: an empty 15pt second page header section.
+    [InlineData("GroupDrawingsTwoPageHeaders.rpt", 99.1, 67.1, 280.1, 288.1, 346.1)]
+    // SAP probe PHSuppressed: the page header suppressed; the body starts at the top margin.
+    [InlineData("GroupDrawingsPageHeaderSuppressed.rpt", 67.1, 35.1, 188.1, 196.1, 254.1)]
+    // SAP probe PHFormulaAfterFirst: the page header suppressed by formula after page 1.
+    [InlineData("GroupDrawingsPageHeaderAfterFirst.rpt", 84.1, 35.1, 200.1, 208.1, 266.1)]
+    public async Task EveryPageStartsItsPiecesBelowThePageHeaderSectionsPrintedOnIt(
+        string fixture, double start, double bodyTop, double groupEnd, double nextStart, double nextEnd)
+    {
+        using var pdf = await Render(fixture, Rows(("Key", 130), ("Strategic", 3)));
+        Assert.Equal(3, pdf.NumberOfPages);
+        AssertPieces(pdf.GetPage(1), (start, 775));
+        AssertPieces(pdf.GetPage(2), (bodyTop, 775));
+        AssertPieces(pdf.GetPage(3), (bodyTop, groupEnd), (nextStart, nextEnd));
+    }
+
+    [Fact]
+    public async Task APageHeaderWithoutObjectsStillMovesThePiecesBelowIt()
+    {
+        // SAP probe PHEmpty (review 136 at 2a92ebf, fixes-vs-sap/sap): GroupDrawingsSpan.rpt with
+        // every object of its page header removed. The empty header keeps its 340 twips, so
+        // the pieces lie where they lie in Span3.
+        var report = ReadModel("GroupDrawingsSpan.rpt");
+        report.Sections.Single(s => s.Type == SectionType.PageHeader).Objects.Clear();
+        using var pdf = await Render(report, Rows(("Key", 130), ("Strategic", 3)));
+        Assert.Equal(3, pdf.NumberOfPages);
+        AssertPieces(pdf.GetPage(1), (84.1, 775));
+        AssertPieces(pdf.GetPage(2), (52.1, 775));
+        AssertPieces(pdf.GetPage(3), (52.1, 229.1), (237.1, 295.1));
+    }
+
+    [Fact]
+    public async Task ASecondPageHeaderSectionSuppressedOnEvenPagesMovesThePiecesOnOddPagesOnly()
+    {
+        // SAP probe PH2SuppEven (review 136 at 2a92ebf, fixes-vs-sap/sap): GroupDrawingsTwoPageHeaders.rpt
+        // with its empty second page header section suppressed by the formula
+        // PageNumber mod 2 = 0. Pages 1 and 3 print both sections, page 2 only the first.
+        var report = ReadModel("GroupDrawingsTwoPageHeaders.rpt");
+        int second = report.Sections.FindLastIndex(s => s.Type == SectionType.PageHeader);
+        var section = report.Sections[second];
+        report.Sections[second] = new Section
+        {
+            Type = section.Type, GroupLevel = section.GroupLevel, HeightTwips = section.HeightTwips,
+            Objects = section.Objects, SuppressFormula = "PageNumber mod 2 = 0"
+        };
+        using var pdf = await Render(report, Rows(("Key", 130), ("Strategic", 3)));
+        Assert.Equal(3, pdf.NumberOfPages);
+        AssertPieces(pdf.GetPage(1), (99.1, 775));
+        AssertPieces(pdf.GetPage(2), (52.1, 775));
+        AssertPieces(pdf.GetPage(3), (67.1, 256.1), (264.1, 322.1));
+    }
+
+    [Fact]
+    public async Task ADropShadowFollowsEveryPieceOfItsBox()
+    {
+        // SAP probe Shadow: GroupFrame and OpenFrame of GroupDrawingsSpan.rpt cast a drop
+        // shadow, which SAP fills in each box's line colour from every piece, 3pt right and
+        // down, where the box does not cover it.
+        using var pdf = await Render("GroupDrawingsShadow.rpt", Rows(("Key", 130), ("Strategic", 3)));
+        Assert.Equal(3, pdf.NumberOfPages);
+        (double, double)[][] pieces = [[(84.1, 775)], [(52.1, 775)], [(52.1, 229.1), (237.1, 295.1)]];
+        foreach (var page in pdf.GetPages())
+        {
+            AssertPieces(page, pieces[page.Number - 1]);
+            foreach (var (rgb, left) in Frames.Take(2))
+            {
+                var fills = Fills(page, rgb);
+                Assert.Equal(pieces[page.Number - 1].Length * 2, fills.Length);
+                foreach (var (top, bottom) in pieces[page.Number - 1])
+                {
+                    Assert.Contains(fills, f => Near(f.Left, left + 24) && Near(f.Right, left + 27) && Near(f.Top, top + 3) && Near(f.Bottom, bottom + 3));
+                    Assert.Contains(fills, f => Near(f.Left, left + 3) && Near(f.Right, left + 27) && Near(f.Top, bottom) && Near(f.Bottom, bottom + 3));
+                }
+            }
+            // The converter's black strips at the box's local size are gone.
+            Assert.DoesNotContain(Fills(page, 0x000000), f => f.Left < 300);
+        }
+    }
+
+    [Theory]
+    // The layouts that only this print extends, each with a guide's kind word set to 1, as the
+    // guide of GroupDrawings.rpt has it. The guide is then a line whose tail names its group footer
+    // but which SP40 prints with no length (#141's reading of word 1, backlog R-045 (a)). No SP40
+    // evidence on disk has such a line in these layouts, so the expected value of the guide is
+    // main's print: main 88656d1 run on the same input (evidence/R-006/round6/noguide-main-pre.txt,
+    // and noguide-v2-main-pre.txt for nested) prints it at its local 7pt wherever its header
+    // prints, also in the groups that start and end on one page. The patch changes nothing but the
+    // kind words of the named guides. The other drawings are expected where SP40 prints them in the
+    // unpatched case whose report and rows these are:
+    // - nested: SAP case Nested (evidence/R-006/sap/Nested), SpanGuide and InnerGuide patched; the
+    //   outer group Strategic (page 3) and the inner groups K1 (page 1) and S1 (page 3) start and end
+    //   on one page. SpanGuide's footer prints as one band, InnerGuide's as a row of cells.
+    // - cells: SP40 probe FullFooterCounter (evidence/review-136-a8a7a1f/fixes-vs-sap/sap/FullFooterCounter),
+    //   a footer laid out as a row of cells, SpanGuide patched; both groups print on one page.
+    // - repeat: SAP case RepeatHeader (evidence/R-006/sap/RepeatHeader), SpanGuide patched; Strategic
+    //   starts and ends on page 3.
+    // - extend: SAP case Extend (evidence/R-006/sap/Extend), SpanGuide (Extend to Bottom of Section)
+    //   patched; Strategic starts and ends on page 3.
+    [InlineData("nested")]
+    [InlineData("cells")]
+    [InlineData("repeat")]
+    [InlineData("extend")]
+    public async Task AGuideSapPrintsWithNoLengthKeepsMainsSizeInEveryLayoutOnlyThisPrintExtends(string layout)
+    {
+        var (report, rows) = NoLengthGuide(layout);
+        using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(report, rows)).Pdf);
+        // Main's print of the patched guide per page, and SP40's pieces of the boxes beside it.
+        (double, double)[][] guide, boxes;
+        switch (layout)
+        {
+            case "nested":
+                guide = [[(99.1, 106.1), (724.1, 731.1)], [(630.6, 637.6)], [(324.6, 331.6)]];
+                boxes = [[(99.1, 718.6), (724.1, 775)], [(52.1, 625.1), (630.6, 775)], [(52.1, 289.1), (324.6, 380.1)]];
+                break;
+            case "cells":
+                guide = [[(84.1, 91.1), (198.1, 205.1)]];
+                boxes = [[(84.1, 190.1), (198.1, 376.1)]];
+                break;
+            case "repeat":
+                guide = [[(84.1, 91.1)], [(54.1, 61.1)], [(54.1, 61.1), (276.1, 283.1)]];
+                boxes = [[(84.1, 775)], [(54.1, 775)], [(54.1, 268.1), (276.1, 334.1)]];
+                break;
+            default:
+                guide = [[(84.1, 91.1)], [], [(237.1, 244.1)]];
+                boxes = [[(84.1, 775)], [(52.1, 775)], [(52.1, 229.1), (237.1, 295.1)]];
+                break;
+        }
+        Assert.Equal(guide.Length, pdf.NumberOfPages);
+        foreach (var page in pdf.GetPages())
+        {
+            int n = page.Number - 1;
+            if (layout == "nested")
+            {
+                // Both guides at main's print; the inner box and the outer boxes at SAP's pieces of
+                // case Nested.
+                (double, double)[][] outerGuide = [[(84.1, 91.1)], [], [(309.6, 316.6)]];
+                (double, double)[][] outer = [[(84.1, 775)], [(52.1, 775)], [(52.1, 301.6), (309.6, 392.6)]];
+                AssertLine(page, Guide, 72, outerGuide[n]);
+                AssertLine(page, InnerGuide, 288, guide[n]);
+                AssertBox(page, InnerFrame, 306, boxes[n]);
+                foreach (var (rgb, left) in Frames) AssertBox(page, rgb, left, outer[n]);
+                continue;
+            }
+            AssertLine(page, Guide, 72, guide[n]);
+            if (layout == "extend")
+            {
+                // ExtendFrame ends with the 15pt footer, GroupFrame 9pt into it (SAP case Extend).
+                (double, double)[][] extended = [[(84.1, 775)], [(52.1, 775)], [(52.1, 235.1), (237.1, 301.1)]];
+                AssertBox(page, 0x20A020, 126, extended[n]);
+                AssertBox(page, 0x1870B8, 90, boxes[n]);
+            }
+            else foreach (var (rgb, left) in Frames) AssertBox(page, rgb, left, boxes[n]);
+        }
+    }
+
+    private static (double Left, double Right, double Top, double Bottom)[] Fills(Page page, int rgb) => page.Paths
+        .Where(p => p.IsFilled && p.FillColor != null && ColorMatches(p.FillColor.ToRGBValues(), rgb))
+        .Select(p => p.GetBoundingRectangle()!.Value)
+        .Select(r => (r.Left, r.Right, page.Height - r.Top, page.Height - r.Bottom)).ToArray();
+
+    private static void AssertPieces(Page page, params (double Top, double Bottom)[] pieces)
+    {
+        AssertLine(page, Guide, 72, pieces);
+        foreach (var (rgb, left) in Frames) AssertBox(page, rgb, left, pieces);
+    }
+
+    private static void AssertLine(Page page, int rgb, double x, params (double Top, double Bottom)[] pieces)
+    {
+        var lines = Sides(page, rgb).OrderBy(l => l.Top).ToArray();
+        Assert.Equal(pieces.Length, lines.Length);
+        foreach (var (line, piece) in lines.Zip(pieces))
+            Assert.True(Near(line.Left, x) && Near(line.Right, x) && Near(line.Top, piece.Top) && Near(line.Bottom, piece.Bottom),
+                $"Page {page.Number}: line {line} instead of x {x}, {piece}.");
+    }
+
+    // Every piece is a closed box: two sides and both edges.
+    private static void AssertBox(Page page, int rgb, double left, params (double Top, double Bottom)[] pieces)
+    {
+        const double width = 24;
+        var sides = Sides(page, rgb);
+        Assert.Equal(pieces.Length * 4, sides.Length);
+        foreach (var (top, bottom) in pieces)
+        {
+            foreach (double x in new[] { left, left + width })
+                Assert.Contains(sides, s => Near(s.Left, x) && Near(s.Right, x) && Near(s.Top, top) && Near(s.Bottom, bottom));
+            foreach (double y in new[] { top, bottom })
+                Assert.Contains(sides, s => Near(s.Left, left) && Near(s.Right, left + width) && Near(s.Top, y) && Near(s.Bottom, y));
+        }
+    }
+
+    private static (double Left, double Right, double Top, double Bottom)[] Sides(Page page, int rgb) => page.Paths
+        .Where(p => p.IsStroked && p.StrokeColor != null && ColorMatches(p.StrokeColor.ToRGBValues(), rgb))
+        .Select(p => p.GetBoundingRectangle()!.Value)
+        .Select(r => (r.Left, r.Right, page.Height - r.Top, page.Height - r.Bottom)).ToArray();
+
+    private static bool Near(double a, double b) => Math.Abs(a - b) <= .1;
+
+    private static bool ColorMatches((double R, double G, double B) c, int rgb) =>
+        Math.Abs(c.R * 255 - (rgb >> 16)) < 1 && Math.Abs(c.G * 255 - ((rgb >> 8) & 255)) < 1
+        && Math.Abs(c.B * 255 - (rgb & 255)) < 1;
+
+    // The invented rows of the SAP runs: names K001.., account codes cycling over seven values.
+    private static JsonElement Rows(params (string Tier, int Count)[] groups) =>
+        Rows(groups, (tier, i) => $"{tier[0]}{i % 7:00}");
+
+    private static JsonElement Rows((string Tier, int Count)[] groups, Func<string, int, string> code,
+        Func<string, int, string>? name = null) =>
+        JsonSerializer.SerializeToElement(groups.SelectMany(g => Enumerable.Range(0, g.Count).Select(i => new Dictionary<string, object>
+        {
+            ["customer.name"] = name?.Invoke(g.Tier, i) ?? $"{g.Tier[0]}{i + 1:000}",
+            ["customer.account_code"] = code(g.Tier, i),
+            ["customer.tier"] = g.Tier,
+            ["customer.credit_limit"] = 10 + i,
+        })));
+
+    // The invented rows of the nested SAP runs: Key's inner groups K1, K2 and K3 of 50, 50 and
+    // 30 rows, and Strategic's S1 of 3 rows.
+    private static JsonElement NestedRows() => Rows([("Key", 130), ("Strategic", 3)],
+        (tier, i) => tier == "Key" ? (i < 50 ? "K1" : i < 100 ? "K2" : "K3") : "S1");
+
+    // The rows of the narrow SP40 probes: one parent row and the child's invented rows.
+    private static JsonElement SubreportRows((string Tier, int Count)[] groups) =>
+        JsonSerializer.SerializeToElement(new Dictionary<string, object>
+        {
+            ["rows"] = new[] { new Dictionary<string, object>
+            {
+                ["customer.name"] = "Parent1", ["customer.account_code"] = "P01", ["customer.tier"] = "Key", ["customer.credit_limit"] = 1,
+            } },
+            ["subreports"] = new Dictionary<string, JsonElement> { ["GroupChild"] = Rows(groups) },
+            ["reportDate"] = "2026-12-08",
+            ["reportTime"] = "09:41:00",
+        });
+
+    // GroupDrawingsSubreport.rpt as in the narrow SP40 probes: the placement 1700 twips wide and
+    // the footer sum 1600 twips wide, or a field of a print-time formula in place of the sum.
+    private static byte[] NarrowSubreport(string? footerFormula = null)
+    {
+        var doc = ReportDocument.Open(Fixture("GroupDrawingsSubreport.rpt"));
+        var placement = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "GroupChild");
+        var child = Assert.Single(doc.Layout.Subreports);
+        int footer = child.Layout.Sections.ToList().FindIndex(s => s.Name == "Group footer 0");
+        var sum = child.Layout.Sections[footer].Objects.Single(o => o.Name == "GroupSum1");
+        byte[] bytes = doc.SaveDesign(new DesignChanges
+        {
+            Bounds = { [placement.Id] = placement.Bounds with { Width = 1700 }, [sum.Id] = sum.Bounds with { Width = 1600 } },
+        });
+        if (footerFormula is null) return bytes;
+        doc = ReportDocument.Open(bytes);
+        child = Assert.Single(doc.Layout.Subreports);
+        bytes = doc.DeleteControl(child.Layout.Sections[footer].Objects.Single(o => o.Name == "GroupSum1").Id);
+        bytes = ReportDocument.Open(bytes).SetScript(new(child.Id, "GroupCount", "Crystal", "Number", footerFormula));
+        return ReportDocument.Open(bytes).InsertControl(new(child.Id, footer, "Field", "GroupCountField", new(0, 0, 1600, 240))
+            { BindingKind = "Formula", Binding = "@GroupCount" });
+    }
+
+    // The numbers that start in the narrow placement's column (x 36 to 121): the group footers'
+    // values. SAP ends the sum at the right of its 1600-twip field (x 116); the converter at the
+    // right of the column (x 126), as before group drawings extended.
+    private static string[] FooterValues(Page page) => page.GetWords()
+        .Where(w => w.BoundingBox.Left > 35 && w.BoundingBox.Left < 121 && Regex.IsMatch(w.Text, @"^\d+\.\d\d$"))
+        .OrderByDescending(w => w.BoundingBox.Bottom).Select(w => w.Text).ToArray();
+
+    private const int Yellow = 0xFFFF00, Silver = 0xC0C0C0;
+    private const string PvCounter = "WhilePrintingRecords;\r\nNumberVar pvCounter;\r\npvCounter := pvCounter + 1;\r\npvCounter";
+
+    // The rows of SP40 probe PVCount and its relatives: Alpha (Strategic, 100), Birch (Key, 50)
+    // and Cedar (Strategic, -25) in turn, 20 rows.
+    private static JsonElement PvCountRows() =>
+        JsonSerializer.SerializeToElement(Enumerable.Range(0, 20).Select(i => new Dictionary<string, object>
+        {
+            ["customer.name"] = new[] { "Alpha", "Birch", "Cedar" }[i % 3],
+            ["customer.account_code"] = new[] { "A01", "B02", "C03" }[i % 3],
+            ["customer.tier"] = new[] { "Strategic", "Key", "Strategic" }[i % 3],
+            ["customer.credit_limit"] = new[] { 100, 50, -25 }[i % 3],
+        }));
+
+    // The footers of SP40 probes FullFooterCounter and TwoColumnTotal (review of a8a7a1f,
+    // fixes-vs-sap), written with the same edits as there.
+    private static byte[] FullFooter(string probe)
+    {
+        byte[] bytes = Fixture("GroupDrawingsSpan.rpt");
+        string[] gone = probe == "TwoColumnTotal"
+            ? ["DetAccount", "DetTier", "DetBasicHello", "DetBasicTierLabel", "DetBasicCreditBand", "DetBasicDoubleFn", "GroupSum1"]
+            : ["GroupSum1"];
+        foreach (var name in gone)
+        {
+            var doc = ReportDocument.Open(bytes);
+            bytes = doc.DeleteControl(doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == name).Id);
+        }
+        int footer = ReportDocument.Open(bytes).Layout.Sections.ToList().FindIndex(s => s.Name == "Group footer 0");
+        if (probe == "TwoColumnTotal")
+        {
+            var doc = ReportDocument.Open(bytes);
+            var credit = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "DetCreditLimit");
+            bytes = doc.SaveDesign(new DesignChanges { Bounds = { [credit.Id] = new(1800, 20, 1100, 200) } });
+            bytes = ReportDocument.Open(bytes).InsertControl(new("", footer, "Text", "TotalLabel", new(0, 0, 1800, 240), "Group number"));
+            return Counter(bytes, "", footer, new(1800, 0, 1100, 240));
+        }
+        bytes = Counter(bytes, "", footer, new(0, 0, 1800, 240));
+        (int Left, int Width)[] columns = [(1800, 1000), (2800, 900), (3700, 1100), (4800, 1900), (6700, 1400), (8100, 1100), (9200, 1267)];
+        foreach (var (column, n) in columns.Select((c, i) => (c, i + 1)))
+            bytes = ReportDocument.Open(bytes).InsertControl(new("", footer, "Text", $"FootText{n}", new(column.Left, 0, column.Width, 240), $"Foot{n}"));
+        return bytes;
+    }
+
+    // PVCount's print-time counter, @GroupCount, in a field at the given place.
+    private static byte[] Counter(byte[] bytes, string scope, int section, ObjectBounds bounds)
+    {
+        bytes = ReportDocument.Open(bytes).SetScript(new(scope, "GroupCount", "Crystal", "Number", PvCounter));
+        return ReportDocument.Open(bytes).InsertControl(new(scope, section, "Field", "GroupCountField", bounds)
+            { BindingKind = "Formula", Binding = "@GroupCount" });
+    }
+
+    // An empty text object whose background colour the formula sets, as in the shade cases of
+    // the review of a8a7a1f (print-regression/gen).
+    private static byte[] Shade(byte[] bytes, string scope, int section, ObjectBounds bounds, string formula)
+    {
+        bytes = ReportDocument.Open(bytes).InsertControl(new(scope, section, "Text", "ShadeText", bounds, ""));
+        var doc = ReportDocument.Open(bytes);
+        var shade = doc.Layout.Sections[section].Objects.Single(o => o.Name == "ShadeText");
+        return doc.SetObjectFormat(new(new FormatTarget(scope, shade.FormatIndex!.Value),
+            [new PropertyEdit("BackColor", "#FFFFCC", Formula: formula, Syntax: "Crystal")]));
+    }
+
+    private static byte[] WithoutShapes(byte[] bytes, int section)
+    {
+        foreach (var name in ReportDocument.Open(bytes).Layout.Sections[section].Objects.Where(o => o.Kind is "Line" or "Box").Select(o => o.Name).ToArray())
+        {
+            var doc = ReportDocument.Open(bytes);
+            bytes = doc.DeleteControl(doc.Layout.Sections[section].Objects.Single(o => o.Name == name).Id);
+        }
+        return bytes;
+    }
+
+    // The counter values a page prints left of the inner drawings, top to bottom.
+    private static string[] Counters(Page page) => page.GetWords()
+        .Where(w => w.BoundingBox.Left < 280 && Regex.IsMatch(w.Text, @"^\d\.00$"))
+        .OrderByDescending(w => w.BoundingBox.Bottom).Select(w => w.Text).ToArray();
+
+    // The yellow and silver fills of a page, top to bottom, with their left and top.
+    private static string[] Shades(Page page) =>
+        Fills(page, Yellow).Select(f => (Name: "yellow", f.Left, f.Top)).Concat(Fills(page, Silver).Select(f => (Name: "silver", f.Left, f.Top)))
+            .OrderBy(f => f.Top).Select(f => FormattableString.Invariant($"{f.Name} at {f.Left:0.#}, {f.Top:0.0}")).ToArray();
+
+    // The report and rows of each layout of the no-length guide test, with the guide's kind word set to 1.
+    private static (byte[] Report, JsonElement Rows) NoLengthGuide(string layout) => layout switch
+    {
+        "nested" => (KindWordOne(Fixture("GroupDrawingsNested.rpt"), "SpanGuide", "InnerGuide"), NestedRows()),
+        "cells" => (KindWordOne(FullFooter("FullFooterCounter"), "SpanGuide"), PvCountRows()),
+        "repeat" => (KindWordOne(Fixture("GroupDrawingsRepeat.rpt"), "SpanGuide"), Rows(("Key", 130), ("Strategic", 3))),
+        "extend" => (KindWordOne(Fixture("GroupDrawingsExtend.rpt"), "SpanGuide"), Rows(("Key", 130), ("Strategic", 3))),
+        _ => throw new ArgumentOutOfRangeException(nameof(layout)),
+    };
+
+    // The report with the kind word after each named line's drawing record set to 1 (horizontal).
+    // Every other byte of the decoded contents stays as it was.
+    private static byte[] KindWordOne(byte[] bytes, params string[] names) =>
+        ReplaceContents(bytes, "", contents =>
+        {
+            var payload = ContentsCodec.Decode(contents);
+            foreach (var name in names)
+            {
+                var wrapper = TslvReader.ReadAll(payload).Single(r => r.Tag == 170
+                    && r.ParseChildren()[0].ParseChildren()[0].ReadMutf8String(16, out _) == name);
+                var geometry = NativeShapeGeometry.Read(wrapper)!;
+                Assert.Equal(0, geometry.Word);
+                geometry.WriteKind(payload, wrapper, box: false, vertical: false);
+                Assert.Equal(1, NativeShapeGeometry.Read(TslvReader.ReadAll(payload).Single(r => r.StreamOffset == wrapper.StreamOffset))!.Word);
+            }
+            return ContentsCodec.Encode(payload, contents);
+        });
+
+    private static Section OuterHeader(ReportDefinition report) =>
+        report.Sections.Single(s => s.Type == SectionType.GroupHeader && s.GroupLevel == 0);
+
+    private static byte[] Fixture(string name) => File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, name));
+
+    private static ReportDefinition ReadModel(string name)
+    {
+        using var input = new MemoryStream(Fixture(name));
+        return RptParser.Parse(input).Report!;
+    }
+
+    private static async Task<PdfDocument> Render(string name, JsonElement rows) =>
+        PdfDocument.Open((await PrintedReport.RenderAsync(Fixture(name), rows)).Pdf);
+
+    private static async Task<PdfDocument> Render(ReportDefinition report, JsonElement rows) =>
+        PdfDocument.Open((await ModelPrinter.RenderAsync(report, PrintData.Read(rows, report), new HashSet<string>())).Pdf);
+}

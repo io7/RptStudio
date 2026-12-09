@@ -49,22 +49,67 @@ public sealed class GroupDrawingPrintTests
     }
 
     [Fact]
-    public async Task OnlyCompleteSamePageGroupsExtendTheirDrawings()
+    public async Task AGroupOverPageBreaksDrawsAClosedPieceOnEveryPage()
     {
-        using var source = JsonDocument.Parse(Fixture("CustomerGroups.json"));
-        var rows = source.RootElement.GetProperty("rows").EnumerateArray().ToArray();
-        var many = JsonSerializer.SerializeToElement(Enumerable.Range(0, 122).Select(i => rows[i % rows.Length]));
-        using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(Fixture("GroupDrawings.rpt"), many)).Pdf);
+        using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(Fixture("GroupDrawings.rpt"), CustomerGroups(122))).Pdf);
         Assert.Equal(3, pdf.NumberOfPages);
+        // Key fits onto the first page. Strategic starts there and ends on page three: its
+        // frame reaches the page footer (775) on page 1, covers the body of page 2 below the
+        // page header (52.1) and ends 9pt into its footer on page 3. SAP SP40 prints the frame
+        // at the same places for these rows (SAP case Base122).
         var first = pdf.GetPage(1);
-        // Key fits onto the first page. Strategic extends to page three and retains its local shape.
-        AssertGroup(first, 84.1, 598.1);
-        AssertGroup(first, 606.1, 609.1);
-        foreach (var page in pdf.GetPages().Skip(1))
+        AssertFrame(first, 84.1, 598.1);
+        AssertFrame(first, 606.1, 775);
+        AssertFrame(pdf.GetPage(2), 52.1, 775);
+        AssertFrame(pdf.GetPage(3), 52.1, 169.1);
+        // The guide's kind word is 1, so SAP reads it as ending at its top: Base122 prints it
+        // as a point at 84.1 and 606.1 and nothing of it on pages 2 and 3. RptStudio still
+        // draws it to Key's footer on page 1, where the whole group prints, and at its local
+        // 3pt for Strategic, as main does (known difference (c) of PR #141); it adds no piece on
+        // the later pages.
+        AssertLines(first, Guide, (84.1, 598.1), (606.1, 609.1));
+        foreach (var (page, pieces) in pdf.GetPages().Zip(new[] { 2, 1, 1 }))
         {
-            Assert.Empty(Paths(page, Guide));
-            Assert.Empty(Paths(page, Frame));
+            if (page.Number > 1) Assert.Empty(Paths(page, Guide));
+            Assert.Equal(pieces * 4, Paths(page, Frame).Length);
         }
+    }
+
+    [Theory]
+    // SP40 case F1__long (review of PR #141 at 676fdb5, native-format-vs-sap/sap/m3-modes):
+    // F1.rpt, which is this fixture with two short horizontal lines added in the group header
+    // that move no section, printed with 90 Strategic rows and one Key row. SAP draws the
+    // frame over pages 1 and 2 and the guide as a point at 84.1 and 126.1, nothing on page 2.
+    [InlineData("long", new[] { 84.1, 118.1, 126.1, 775, 52.1, 517.1 }, new[] { 84.1, 118.1, 126.1, 129.1 })]
+    // SP40 case S2-head-x60 (review of PR #141 at f71025b, print-regression/sp40): the fixture
+    // with the page header's ColHeadBar ended in the page footer at 500 twips, written by this
+    // build byte for byte as SAP printed it (edits/S2-head.rpt), and CustomerGroups.json
+    // repeated to 60 rows. SAP draws the guide as a point at 84.1 and 354.1, nothing on page 2,
+    // and the frame from 84.1 to 346.1 and from 354.1 to 775 on page 1 and from 52.1 to 145.1
+    // on page 2.
+    [InlineData("x60", new[] { 84.1, 346.1, 354.1, 775, 52.1, 145.1 }, new[] { 84.1, 346.1, 354.1, 357.1 })]
+    public async Task AGuideSapReadsAsHorizontalGetsNoPieceOnTheNextPage(string rows, double[] frame, double[] guide)
+    {
+        byte[] report = Fixture("GroupDrawings.rpt");
+        JsonElement data = LongGroupRows();
+        if (rows == "x60")
+        {
+            var doc = ReportDocument.Open(report);
+            int pageFooter = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Page footer");
+            report = doc.SetDrawingDestination(new(doc.Layout.Sections[1].Objects.Single(o => o.Name == "ColHeadBar").Id, pageFooter, 500));
+            data = CustomerGroups(60);
+        }
+        using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(report, data)).Pdf);
+        Assert.Equal(2, pdf.NumberOfPages);
+        AssertFrame(pdf.GetPage(1), frame[0], frame[1]);
+        AssertFrame(pdf.GetPage(1), frame[2], frame[3]);
+        AssertFrame(pdf.GetPage(2), frame[4], frame[5]);
+        Assert.Equal(8, Paths(pdf.GetPage(1), Frame).Length);
+        Assert.Equal(4, Paths(pdf.GetPage(2), Frame).Length);
+        // Not SAP's output on page 1: the first group's guide reaches its footer, where the
+        // whole group prints, and the second keeps its local 3pt, as main prints them.
+        AssertLines(pdf.GetPage(1), Guide, (guide[0], guide[1]), (guide[2], guide[3]));
+        Assert.Empty(Paths(pdf.GetPage(2), Guide));
     }
 
     [Fact]
@@ -153,6 +198,8 @@ public sealed class GroupDrawingPrintTests
         plain.Sections.Single(s => s.Type == SectionType.GroupHeader).Objects.RemoveAll(o => o is ShapeObject);
         using var pdf = PdfDocument.Open((await RenderModel(report)).Pdf);
         using var baseline = PdfDocument.Open((await RenderModel(plain)).Pdf);
+        // Not SAP's output: SAP never printed this report with New Page Before, so the two
+        // pages, and the pieces on them, are RptStudio's own layout.
         Assert.Equal(2, pdf.NumberOfPages);
         Assert.Equal(2, baseline.NumberOfPages);
         AssertGroup(pdf.GetPage(1), 84.1, 118.1);
@@ -214,6 +261,63 @@ public sealed class GroupDrawingPrintTests
         var page = Assert.Single(pdf.GetPages());
         AssertFrame(page, 84.1, 121.1);
         AssertFrame(page, 126.1, 175.1);
+    }
+
+    [Fact]
+    public async Task AGuideAndAFrameEndedAtTheFooterTopFollowTheirGroupOverAPageBreak()
+    {
+        // SP40 case M3B-x60 (review of PR #141 at 676fdb5, print-regression/sp40/M3B-x60, and
+        // at f229c79, print-vs-main-and-sap): GroupGuide and GroupFrame ended in the group
+        // footer at 40 twips, written by this build byte for byte as SAP printed it
+        // (scenarios/M3B-head.rpt), and CustomerGroups.json repeated to 60 rows. The second
+        // group starts on page 1 and ends on page 2. SAP draws both from 84.1 to 339.1 and from
+        // 354.1 to the page footer (775) on page 1, and from the page header (52.1) to 138.1
+        // on page 2.
+        var doc = ReportDocument.Open(Fixture("GroupDrawings.rpt"));
+        byte[] report = doc.SetDrawingDestination(new(doc.Layout.Sections[2].Objects.Single(o => o.Name == "GroupGuide").Id, 4, 40));
+        doc = ReportDocument.Open(report);
+        report = doc.SetDrawingDestination(new(doc.Layout.Sections[2].Objects.Single(o => o.Name == "GroupFrame").Id, 4, 40));
+        using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(report, CustomerGroups(60))).Pdf);
+        Assert.Equal(2, pdf.NumberOfPages);
+        AssertGroup(pdf.GetPage(1), 84.1, 339.1);
+        AssertGroup(pdf.GetPage(1), 354.1, 775);
+        AssertGroup(pdf.GetPage(2), 52.1, 138.1);
+        AssertLines(pdf.GetPage(1), Guide, (84.1, 339.1), (354.1, 775));
+        AssertLines(pdf.GetPage(2), Guide, (52.1, 138.1));
+        Assert.Equal(8, Paths(pdf.GetPage(1), Frame).Length);
+        Assert.Equal(4, Paths(pdf.GetPage(2), Frame).Length);
+    }
+
+    // CustomerGroups.json's rows repeated to the given count, as in SAP's x60 and Base122 runs.
+    private static JsonElement CustomerGroups(int count)
+    {
+        using var source = JsonDocument.Parse(Fixture("CustomerGroups.json"));
+        var rows = source.RootElement.GetProperty("rows").EnumerateArray().Select(r => r.Clone()).ToArray();
+        return JsonSerializer.SerializeToElement(Enumerable.Range(0, count).Select(i => rows[i % rows.Length]));
+    }
+
+    // The rows of SAP's long mode (review of PR #141 at 676fdb5, native-format-vs-sap/tools/
+    // LongGroupRows.json): 90 invented Strategic rows and one Key row.
+    private static JsonElement LongGroupRows() => JsonSerializer.SerializeToElement(new Dictionary<string, object>
+    {
+        ["rows"] = Enumerable.Range(0, 90).Select(i => new Dictionary<string, object>
+        {
+            ["customer.name"] = $"Strat{i:00}", ["customer.account_code"] = $"S{i:00}",
+            ["customer.tier"] = "Strategic", ["customer.credit_limit"] = 10 + i,
+        }).Append(new Dictionary<string, object>
+        {
+            ["customer.name"] = "Birch", ["customer.account_code"] = "B02", ["customer.tier"] = "Key", ["customer.credit_limit"] = 50,
+        }).ToArray(),
+    });
+
+    // The vertical lines of one colour on a page, top to bottom, are exactly these pieces at x 72.
+    private static void AssertLines(Page page, int rgb, params (double Top, double Bottom)[] pieces)
+    {
+        var lines = Paths(page, rgb).OrderByDescending(p => p.Top).ToArray();
+        Assert.Equal(pieces.Length, lines.Length);
+        foreach (var (line, piece) in lines.Zip(pieces))
+            Assert.True(Near(line.Left, 72) && Near(line.Right, 72) && Near(page.Height - line.Top, piece.Top)
+                && Near(page.Height - line.Bottom, piece.Bottom), $"Page {page.Number}: line at {page.Height - line.Top}-{page.Height - line.Bottom} instead of {piece}.");
     }
 
     private static void AssertGroup(Page page, double top, double bottom)

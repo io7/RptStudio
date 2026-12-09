@@ -50,7 +50,7 @@ internal static class ModelPrinter
                     formats?.CheckRecordErrors(pages);
                     var shadows = formats?.ApplyGeometry(pages);
                     if (fontSizes?.HasJustifiedFields == true) fontSizes.Justify(pages);
-                    drawings?.ExtendOnSamePage(pages);
+                    drawings?.Extend(pages);
                     variables?.Apply(pages, clock, warnings, flow, lineLimits);
                     runningTotals?.ApplyPages(pages);
                     // Suppress If Duplicated starts over on a new page. A newly visible field can
@@ -189,7 +189,7 @@ internal static class ModelPrinter
         var printSubreports = subreportRdls.Count > 0 ? new Dictionary<string, string>(subreportRdls, StringComparer.Ordinal) : null;
         formats?.RewriteRdl(ref printRdl, printSubreports);
         var drilldowns = PrintDrilldowns.Mark(printModel, layout, ref printRdl);
-        var drawings = GroupDrawingPrint.Mark(printModel, ref printRdl, printSubreports);
+        var drawings = GroupDrawingPrint.Mark(printModel, ref printRdl, printSubreports, formats?.Cells);
 
         var rangeParameters = rangeNames.Count == 0 ? null : overrides.Parameters.Where(p => rangeNames.Contains(p.Key))
             .ToDictionary(StringComparer.OrdinalIgnoreCase);

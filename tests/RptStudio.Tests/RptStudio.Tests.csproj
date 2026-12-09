@@ -50,6 +50,20 @@
     <None Include="../fixtures/meridian/RecordFormulaConsumers.rpt" Link="RecordFormulaConsumers.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/BasicSyntax.rpt" Link="BasicSyntax.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/GroupDrawings.rpt" Link="GroupDrawings.rpt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../fixtures/meridian/GroupDrawingsSpan.rpt" Link="GroupDrawingsSpan.rpt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../fixtures/meridian/GroupDrawingsNested.rpt" Link="GroupDrawingsNested.rpt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../fixtures/meridian/GroupDrawingsRepeat.rpt" Link="GroupDrawingsRepeat.rpt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../fixtures/meridian/GroupDrawingsPageFooterSuppressed.rpt" Link="GroupDrawingsPageFooterSuppressed.rpt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../fixtures/meridian/GroupDrawingsNestedRepeatOuter.rpt" Link="GroupDrawingsNestedRepeatOuter.rpt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../fixtures/meridian/GroupDrawingsTwoPageHeaders.rpt" Link="GroupDrawingsTwoPageHeaders.rpt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../fixtures/meridian/GroupDrawingsPageHeaderSuppressed.rpt" Link="GroupDrawingsPageHeaderSuppressed.rpt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../fixtures/meridian/GroupDrawingsPageHeaderAfterFirst.rpt" Link="GroupDrawingsPageHeaderAfterFirst.rpt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../fixtures/meridian/GroupDrawingsShadow.rpt" Link="GroupDrawingsShadow.rpt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../fixtures/meridian/GroupDrawingsExtend.rpt" Link="GroupDrawingsExtend.rpt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../fixtures/meridian/GroupDrawingsGrowing.rpt" Link="GroupDrawingsGrowing.rpt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../fixtures/meridian/GroupDrawingsSuppressedDetail.rpt" Link="GroupDrawingsSuppressedDetail.rpt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../fixtures/meridian/GroupDrawingsSubreport.rpt" Link="GroupDrawingsSubreport.rpt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../fixtures/meridian/GroupDrawingsSuppressedFooter.rpt" Link="GroupDrawingsSuppressedFooter.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/EmbeddedGroupDrawings.rpt" Link="EmbeddedGroupDrawings.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/EmbeddedGroupDrawings.json" Link="EmbeddedGroupDrawings.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/SuppressionDialects.rpt" Link="SuppressionDialects.rpt" CopyToOutputDirectory="PreserveNewest" />

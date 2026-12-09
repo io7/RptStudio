@@ -150,6 +150,33 @@ public sealed class EmbeddedGroupDrawingTests
         AssertFramesMatchGuides(page, guides, offsetFromGuide: 18, frameWidth: 24);
     }
 
+    [Theory]
+    // The child's GroupGuide has kind word 1 and ends in the group footer. SP40 prints such a
+    // line with no length (PR #141, Known difference (c)); RptStudio keeps main's print. In a
+    // placement split over pages main keeps the guide at its local 3pt, so this print does too,
+    // also where a group fits on one page. GroupFrame still draws its pieces. Main's print:
+    // the repository sweep of R-006 round 5 (EmbeddedGroupDrawings main1-sub120 and main3-sub60).
+    [InlineData(1, 120, 3)]
+    [InlineData(3, 60, 4)]
+    public async Task AGuideSapPrintsWithNoLengthKeepsMainsSizeInASplitPlacement(int parentRows, int childRows, int pages)
+    {
+        using var dataDoc = JsonDocument.Parse(Fixture("EmbeddedGroupDrawings.json"));
+        var data = System.Text.Json.Nodes.JsonNode.Parse(dataDoc.RootElement.GetRawText())!.AsObject();
+        static System.Text.Json.Nodes.JsonArray Cycle(System.Text.Json.Nodes.JsonArray rows, int count) =>
+            new(Enumerable.Range(0, count).Select(i => rows[i % rows.Count]!.DeepClone()).ToArray());
+        data["rows"] = Cycle(data["rows"]!.AsArray(), parentRows);
+        foreach (var name in data["subreports"]!.AsObject().Select(p => p.Key).ToArray())
+            data["subreports"]![name] = Cycle(data["subreports"]![name]!.AsArray(), childRows);
+        using var rows = JsonDocument.Parse(data.ToJsonString());
+
+        using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(Fixture("EmbeddedGroupDrawings.rpt"), rows.RootElement)).Pdf);
+        Assert.Equal(pages, pdf.NumberOfPages);
+        var guides = pdf.GetPages().SelectMany(p => VerticalPaths(p, Guide)).ToArray();
+        Assert.NotEmpty(guides);
+        Assert.All(guides, g => Assert.True(Near(g.Height, 3), $"guide at {g.Left}, {g.Bottom} is {g.Height}pt"));
+        Assert.Contains(pdf.GetPages().SelectMany(p => VerticalPaths(p, FrameColor)), f => f.Height > 100);
+    }
+
     [Fact]
     public async Task ManyParentRowsAcrossMultiplePagesExtendAllThirtySixGroupsWithoutShiftingGlyphs()
     {
@@ -170,11 +197,22 @@ public sealed class EmbeddedGroupDrawingTests
             AssertFramesMatchGuides(page, VerticalPaths(page, Guide), offsetFromGuide: 18, frameWidth: 24);
     }
 
-    [Fact]
-    public async Task CollidingPlacementNamesAndNarrowClippedWidthsExtendOnlySurvivingShapes()
+    [Theory]
+    // The child's group footer holds its sum, or nothing. The wide placement prints the footer
+    // as a band of positioned objects. The narrow ones print it as one cell: a cell that holds
+    // the sum gets a styleless band around its text box, which marks where the footer prints;
+    // an empty cell marks it itself. SP40 probe NarrowSum (R-006 round 4, a 1700-twip placement
+    // of GroupDrawingsSpan.rpt's layout whose one-cell footer prints the sum) draws GroupFrame
+    // to its footers: 34pt for a group of one row and 46pt for two, as here. This child is
+    // GroupDrawings.rpt, whose guide SAP prints as a point (R-019); the 34pt and 46pt guides
+    // are RptStudio's own reading of it, as on main.
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CollidingPlacementNamesAndNarrowClippedWidthsExtendOnlySurvivingShapes(bool footerPrintsASum)
     {
         var parent = ReadModel(Fixture("BasicSyntax.rpt"));
         var child = MakeLinkedChild();
+        if (!footerPrintsASum) child.Sections.Single(s => s.Type == SectionType.GroupFooter).Objects.Clear();
         parent.Sections.Clear();
         var band = new Section { Type = SectionType.Details, HeightTwips = 1200 };
         parent.Sections.Add(band);
@@ -194,8 +232,11 @@ public sealed class EmbeddedGroupDrawingTests
         foreach (var name in new[] { "By-Map", "By_Map", "By.Map" }) overrides.SubreportData[name] = childData;
 
         using var pdf = PdfDocument.Open((await ModelPrinter.RenderAsync(parent, overrides, new HashSet<string>())).Pdf);
+        using var expected = PdfDocument.Open((await ModelPrinter.RenderAsync(StripChildShapes(parent), overrides, new HashSet<string>())).Pdf);
         var page = Assert.Single(pdf.GetPages());
         AssertNoAnnotations(pdf);
+        // The band around a footer's text box moves no letter.
+        AssertIdenticalGlyphs(expected, pdf);
 
         // 2 parent rows x 3 placements x 2 groups = 12 guides (6 x 34pt, 6 x 46pt).
         var guides = VerticalPaths(page, Guide);
@@ -216,24 +257,45 @@ public sealed class EmbeddedGroupDrawingTests
     }
 
     [Fact]
-    public async Task SplitPlacementFrameRetainsFallbackWhileSamePagePlacementsStillExtend()
+    public async Task SplitPlacementDrawsAPieceOnEveryPageItsGroupsReach()
     {
         var (parent, overrides) = BuildSynthetic(parentCount: 3, repeatForB: 50, sharedName: false);
         var plain = StripChildShapes(parent);
         using var actual = PdfDocument.Open((await ModelPrinter.RenderAsync(parent, overrides, new HashSet<string>())).Pdf);
         using var expected = PdfDocument.Open((await ModelPrinter.RenderAsync(plain, overrides, new HashSet<string>())).Pdf);
 
-        Assert.True(actual.NumberOfPages >= 5);
+        Assert.Equal(7, actual.NumberOfPages);
         AssertNoAnnotations(actual);
         AssertIdenticalGlyphs(expected, actual);
 
-        var guides = actual.GetPages().SelectMany(p => VerticalPaths(p, Guide)).ToArray();
-        // Rows 1-2 fit on page 1 (4 placements x 2 groups = 8 extended guides).
-        // Row 3 splits across pages (2 placements x 2 groups = 4 local 3pt fallback guides).
-        Assert.Equal(12, guides.Length);
-        Assert.Equal(4, guides.Count(g => Near(g.Height, 34)));
-        Assert.Equal(4, guides.Count(g => Near(g.Height, 46)));
-        Assert.Equal(4, guides.Count(g => Near(g.Height, 3)));
+        // Rows 1-2 fit on page 1: each of the 8 guides ends at its own group footer. Row 3's
+        // Left placement prints on pages 2-4 and its Right placement on pages 4-7. A group
+        // continued over a page break draws to the bottom of the placement's piece on that page
+        // and starts below the child's repeated page header on the next. Page 1 of SAP case
+        // Subreport shows the first rule only. The continuation below the child's repeated
+        // header rows is RptStudio's own rule. SAP never printed this report, so these
+        // positions are RptStudio's own layout.
+        string[] pieces =
+        [
+            "72:84.1-118.1 72:126.1-172.1 72:227.1-261.1 72:269.1-315.1 342:84.1-118.1 342:126.1-172.1 342:227.1-261.1 342:269.1-315.1",
+            "72:84.1-706.1 72:714.1-799.1",
+            "72:52.1-796.1",
+            "72:52.1-445.1 342:500.1-801.1",
+            "342:52.1-373.1 342:381.1-802.1",
+            "342:52.1-796.1",
+            "342:52.1-109.1",
+        ];
+        foreach (var page in actual.GetPages())
+        {
+            var guides = VerticalPaths(page, Guide);
+            Assert.Equal(pieces[page.Number - 1], string.Join(" ", guides
+                .Select(g => (g.Left, Top: page.Height - g.Top, Bottom: page.Height - g.Bottom))
+                .OrderBy(g => g.Left).ThenBy(g => g.Top)
+                .Select(g => FormattableString.Invariant($"{g.Left:0.#}:{g.Top:0.0}-{g.Bottom:0.0}"))));
+            // Every frame piece is closed and runs beside its guide piece.
+            AssertFramesMatchGuides(page, guides, offsetFromGuide: 18, frameWidth: 24);
+            Assert.Equal(guides.Length * 2, VerticalPaths(page, FrameColor).Length);
+        }
     }
 
     [Fact]
@@ -415,6 +477,48 @@ public sealed class EmbeddedGroupDrawingTests
         Assert.Equal(6, childGuides.Length);
         Assert.Equal(3, childGuides.Count(g => Near(g.Height, 34)));
         Assert.Equal(3, childGuides.Count(g => Near(g.Height, 46)));
+    }
+
+    [Fact]
+    public async Task AChildWithTwoGroupLevelsContinuesBothLevelsInItsPlacement()
+    {
+        // GroupDrawingsNested.rpt as the subreport of one parent row: Key's inner groups of 50,
+        // 50 and 30 rows and Strategic's one of 3 run over the placement's pages. The pieces
+        // follow the rule SAP case Nested shows for a main report; SAP never printed this
+        // report, so the positions are RptStudio's own layout.
+        var child = ReadModel(Fixture("GroupDrawingsNested.rpt"));
+        var parent = ReadModel(Fixture("BasicSyntax.rpt"));
+        parent.Sections.Clear();
+        var band = new Section { Type = SectionType.Details, HeightTwips = 1200 };
+        band.Objects.Add(new SubreportObject { Name = "Nested", SubreportName = "Nested", Report = child, Bounds = new(0, 0, 10400, 1200) });
+        parent.Sections.Add(band);
+        var rows = JsonSerializer.SerializeToElement(Enumerable.Range(0, 133).Select(i => new Dictionary<string, object>
+        {
+            ["customer.name"] = i < 130 ? $"K{i + 1:000}" : $"S{i - 129:000}",
+            ["customer.account_code"] = i < 50 ? "K1" : i < 100 ? "K2" : i < 130 ? "K3" : "K1",
+            ["customer.tier"] = i < 130 ? "Key" : "Strategic",
+            ["customer.credit_limit"] = 10 + i,
+        }));
+        var table = PrintData.Read(rows, child).Data!;
+        var one = table.Clone();
+        one.ImportRow(table.Rows[0]);
+        var overrides = new RuntimeOverrides { Data = one };
+        overrides.SubreportData["Nested"] = table;
+
+        using var pdf = PdfDocument.Open((await ModelPrinter.RenderAsync(parent, overrides, new HashSet<string>())).Pdf);
+        AssertNoAnnotations(pdf);
+        string Pieces(Page page, int rgb) => string.Join(" ", VerticalPaths(page, rgb)
+            .Select(g => (g.Left, Top: page.Height - g.Top, Bottom: page.Height - g.Bottom))
+            .OrderBy(g => g.Left).ThenBy(g => g.Top)
+            .Select(g => FormattableString.Invariant($"{g.Left:0.#}:{g.Top:0.0}-{g.Bottom:0.0}")));
+        // Outer guide | inner guide | outer frame | inner frame. Each page continues below the
+        // child's header rows (35.1 + 17pt); the inner groups end and start on their own.
+        Assert.Equal(new[]
+        {
+            "72:84.1-794.6 | 288:99.1-718.6 288:724.1-794.6 | 90:84.1-794.6 114:84.1-794.6 | 306:99.1-718.6 306:724.1-794.6 330:99.1-718.6 330:724.1-794.6",
+            "72:52.1-797.1 | 288:52.1-601.1 288:606.6-797.1 | 90:52.1-797.1 114:52.1-797.1 | 306:52.1-601.1 306:606.6-797.1 330:52.1-601.1 330:606.6-797.1",
+            "72:52.1-253.6 72:261.6-344.6 | 288:52.1-241.1 288:276.6-332.1 | 90:52.1-253.6 90:261.6-344.6 114:52.1-253.6 114:261.6-344.6 | 306:52.1-241.1 306:276.6-332.1 330:52.1-241.1 330:276.6-332.1",
+        }, pdf.GetPages().Select(p => string.Join(" | ", new[] { Guide, 0xE00000, FrameColor, 0x606060 }.Select(rgb => Pieces(p, rgb)))).ToArray());
     }
 
     [Fact]
