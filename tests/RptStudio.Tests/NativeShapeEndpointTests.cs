@@ -20,7 +20,7 @@ public sealed class NativeShapeEndpointTests
     public void BoundsEditsKeepDrawingsVisibleAfterReopening(string kind, int width, int height)
     {
         var source = ReportDocument.Open(Sample("BasicSyntax.rpt"));
-        var original = source.InsertControl(new("", 0, kind, "Drawing", new(30, 30, 100, 100)));
+        var original = source.InsertControl(new("", 0, kind, "Drawing", new(30, 30, 100, kind == "Line" ? 0 : 100)));
         var doc = ReportDocument.Open(original);
         var drawing = doc.Layout.Sections[0].Objects.Single(o => o.Name == "Drawing");
         var point = drawing.Bounds with { Width = 0, Height = 0 };
@@ -93,8 +93,15 @@ public sealed class NativeShapeEndpointTests
         var others = TslvReader.ReadAll(Payload(original)).Where(r => r.Tag != 172);
         Assert.Equal(others.Select(r => (r.Tag, Convert.ToHexString(r.Data))),
             records.Where(r => r.Tag != 172).Select(r => (r.Tag, Convert.ToHexString(r.Data))));
-        var restored = ReportDocument.Open(saved).SaveDesign(new() { Bounds = { [box.Id] = box.Bounds } });
-        Assert.Equal(Payload(original), Payload(restored));
+        // The box ends in its own section, so its bounds come from the stored right and bottom. Restoring
+        // them restores those coordinates and stores matching sizes, as SP40 stores such a drawing.
+        var restored = TslvReader.ReadAll(Payload(ReportDocument.Open(saved).SaveDesign(new() { Bounds = { [box.Id] = box.Bounds } })));
+        var first = TslvReader.ReadAll(Payload(original));
+        Assert.Equal(DrawingTail(first.Single(r => r.Tag == 172)), DrawingTail(restored.Single(r => r.Tag == 172)));
+        Assert.Equal(others.Select(r => (r.Tag, Convert.ToHexString(r.Data))),
+            restored.Where(r => r.Tag != 172).Select(r => (r.Tag, Convert.ToHexString(r.Data))));
+        var header = restored.Single(r => r.Tag == 172).ParseChildren()[0].ParseChildren()[0];
+        Assert.Equal((box.Bounds.Width, box.Bounds.Height), (header.ReadInt32BE(0), header.ReadInt32BE(4)));
     }
 
     [Fact]
@@ -216,7 +223,8 @@ public sealed class NativeShapeEndpointTests
         Assert.Equal(original, doc.SetDrawingDestination(new(box.Id, 2, 300)));
         var saved = doc.SetDrawingDestination(new(box.Id, section, bottom));
         var reopened = Box(ReportDocument.Open(saved).Layout);
-        Assert.Equal(box.Bounds, reopened.Bounds);
+        // SP40 stores the distance from the top to the end bottom as the height of a drawing that ends in a later section.
+        Assert.Equal(box.Bounds with { Height = Math.Abs(bottom - box.Bounds.Top) }, reopened.Bounds);
         Assert.Equal((section, bottom, box.Endpoint!.X), (reopened.Stroke!.EndSection, reopened.Endpoint!.Y, reopened.Endpoint.X));
         var before = TslvReader.ReadAll(Payload(original));
         var after = TslvReader.ReadAll(Payload(saved));
@@ -248,7 +256,8 @@ public sealed class NativeShapeEndpointTests
         Assert.True(moved.VerticalBoundsReadOnly);
         Assert.Equal("Group footer 0", cross.Layout.Sections[moved.Stroke!.EndSection!.Value].Name);
         Assert.Equal(200, moved.Stroke.EndBottom);
-        Assert.Equal(local.Bounds, moved.Bounds);
+        // The stored height is the distance from the top to the end bottom, as SP40 stores it.
+        Assert.Equal(local.Bounds with { Height = 160 }, moved.Bounds);
     }
 
     [Fact]

@@ -174,7 +174,9 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
         var sections = NativeShapeModel.PrintOrder(report);
         var shapes = NativeShapeModel.Apply(report, sections, part.Records);
         var drawingRecords = part.Controls.Where(c => c.Kind is "Box" or "Line").ToDictionary(c => c.Start);
-        var available = part.Controls.Where(c => c.GridId is null).ToLookup(c => (c.Section, c.Kind, c.Bounds));
+        foreach (var bound in shapes.Values)
+            if (drawingRecords.TryGetValue(bound.Record, out var drawing)) drawing.EndsInOwnSection = bound.Own;
+        var available = part.Controls.Where(c => c.GridId is null).ToLookup(c => (c.Section, c.Kind, c.LayoutBounds));
         var fileOrder = report.Sections.Select((s, i) => (s, i)).ToDictionary(p => p.s, p => p.i);
         var fields = report.Fields.OfType<DatabaseField>().Where(f => !string.IsNullOrEmpty(f.TableName) && !string.IsNullOrEmpty(f.DataType))
             .ToLookup(f => f.TableName + "." + f.ColumnName, StringComparer.OrdinalIgnoreCase);
@@ -285,7 +287,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             var control = matches.Length == 1 ? matches[0] : null;
             if (obj is ShapeObject drawing && shapes.TryGetValue(drawing, out var placement) &&
                 drawingRecords.TryGetValue(placement.Record, out var native) && !used.Contains(native) &&
-                native.Section == sectionIndex && native.Kind == kind && native.Bounds == obj.Bounds &&
+                native.Section == sectionIndex && native.Kind == kind && native.LayoutBounds == obj.Bounds &&
                 (obj.Name.Length == 0 || obj.Name == native.Name) && native.ObjectName?.Value.Length > 0 &&
                 candidates.Count(c => string.Equals(c.Name, native.Name, StringComparison.OrdinalIgnoreCase)) == 1)
                 control = native;
@@ -339,7 +341,9 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                     control?.Rising ?? false, tail < 0 ? null : tail, shape.EndBottomTwips, hasBorder ? style : 1),
                     CanSetBounds = display.CanSetBounds && canMove &&
                         display.Bounds.Width <= ushort.MaxValue && display.Bounds.Height <= ushort.MaxValue,
-                    CanSetDestination = control?.Shape is { SignedHeight: >= 0 } && canMove,
+                    // Only a vertical line or a box can end below its start or in another section. A line
+                    // with a width that ends in another section can move its end back level with its start.
+                    CanSetDestination = control?.Shape != null && canMove && (kind != "Line" || display.Bounds.Width == 0 || tail >= 0),
                     VerticalBoundsReadOnly = tail >= 0,
                     Detail = tail >= 0 ? $"Ends in {SectionName(sections[tail])} (section {tail + 1}), {shape.EndBottomTwips} twips from the top. Top and height are fixed." : null };
             }

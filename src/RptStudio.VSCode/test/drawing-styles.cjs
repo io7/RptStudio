@@ -8,15 +8,53 @@ async function testDrawingStyles({page, openFile, closeFile, saveFile, history},
   const file = path.join(path.dirname(template), 'Drawing styles.rpt');
   await fs.copyFile(template, file);
   let view = await openFile(file);
-  async function selectFrame() {
-    const entry = view.locator('#tree').getByTitle('Box · GroupFrame', {exact:true});
+  async function selectDrawing(title) {
+    const entry = view.locator('#tree').getByTitle(title, {exact:true});
     if (await entry.isVisible()) await entry.click();
     else await view.locator('#object-picker').selectOption({label:await entry.getAttribute('aria-label')});
   }
-  await selectFrame();
+  const selectFrame = () => selectDrawing('Box · GroupFrame');
+  // GroupGuide is a vertical line that ends in the group footer. Like SP40, the editor refuses to give
+  // it a width, which would make it a diagonal, and keeps the report unchanged.
+  await selectDrawing('Line · GroupGuide');
+  const guideWidth = view.getByLabel('Width in twips');
+  if (!await guideWidth.isVisible()) await view.getByText('Position and size', {exact:true}).click();
+  await guideWidth.fill('300');
+  await view.getByRole('button', {name:'Apply bounds (twips)'}).click();
+  await until(async () => (await view.locator('#notice').textContent()) ===
+    'Only vertical or horizontal lines are supported. A line that ends in another section must have a width of 0.',
+    'The editor did not refuse a width for the spanning line');
+  const unchanged = page.getByRole('tab', {name:path.basename(file), exact:true, selected:true});
+  const dirty = () => unchanged.evaluate(el => el.classList.contains('dirty'));
+  assert.equal(await dirty(), false);
+  // The refusal leaves no pending edit behind, also a moment later.
+  await new Promise(resolve => setTimeout(resolve, 500));
+  assert.equal(await dirty(), false);
+  // A move keeps the line straight, so the editor takes it.
+  const guideLeft = view.getByLabel('Left in twips');
+  await guideWidth.fill('0');
+  await guideLeft.fill('780');
+  await view.getByRole('button', {name:'Apply bounds (twips)'}).click();
+  await until(dirty, 'The editor did not take the move of the spanning line');
+  await history('Undo');
+  await until(async () => await guideLeft.inputValue() === '720', 'Undo did not return the guide');
+  // Ended in its own section, the guide is refused a width with the message for such a line.
   const endSection = view.getByRole('combobox', {name:'End section', exact:true});
   const offset = view.getByLabel('End offset (twips)');
   const applyEnd = view.getByRole('button', {name:'Apply drawing destination'});
+  const fixedTop = () => view.getByLabel('Top in twips').evaluate(input => input.readOnly);
+  await endSection.selectOption('2');
+  await offset.fill('160');
+  await applyEnd.click();
+  await until(async () => !await fixedTop() && await offset.inputValue() === '160', 'The guide did not end in the group header');
+  await guideWidth.fill('300');
+  await view.getByRole('button', {name:'Apply bounds (twips)'}).click();
+  await until(async () => (await view.locator('#notice').textContent()) ===
+    'Only vertical or horizontal lines are supported. Give the line a width of 0 or a height of 0.',
+    'The editor did not refuse a width for the vertical line');
+  await history('Undo');
+  await until(async () => await fixedTop() && await offset.inputValue() === '180', 'Undo did not return the guide to the group footer');
+  await selectFrame();
   assert.equal(await endSection.inputValue(), '4');
   await endSection.selectOption('2');
   await offset.fill('160');

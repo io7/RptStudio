@@ -20,37 +20,53 @@ public sealed record DrawingStyle(int Pattern, int WidthTwips, string Color, str
 
 // Tag 237 owns the border settings. Write only the known attributes in its tag-236 child.
 // Conditional formula hooks and the drawing-type marker follow these bytes.
-internal sealed record NativeDrawingStyle(int Offset, bool Box, DrawingStyle Original)
+// A box repeats its pattern in all four edges. A line keeps it in one edge: SP40 writes and reads
+// the left edge for a vertical line and the top edge for any other line. Earlier RptStudio
+// versions wrote the top edge for every line. A style edit keeps the edge in use; a geometry edit
+// moves the pattern to the edge for the line's orientation.
+internal sealed record NativeDrawingStyle(int Offset, bool Box, DrawingStyle Original, int Edge = 2)
 {
-    internal static NativeDrawingStyle? Read(byte[] payload, TslvRecord border, bool box)
+    private const byte Mask = 237 ^ 236;
+
+    internal static NativeDrawingStyle? Read(byte[] payload, TslvRecord border, bool box, bool vertical = false)
     {
         if (payload[border.StreamOffset] != 0xf8 || border.Schema != 0x700 ||
             !NativeDatabaseFields.Nested(border.Data, 236, out var data) || data.Length < 22) return null;
-        int pattern = data[2];
+        int edge = 2;
+        if (!box && (data[0] != 0 || (data[2] == 0 && vertical))) edge = 0;
+        int pattern = data[edge];
         if (pattern > 4 || (box ? data[0] != pattern || data[1] != pattern || data[3] != pattern :
-            data[0] != 0 || data[1] != 0 || data[3] != 0)) return null;
+            data[2 - edge] != 0 || data[1] != 0 || data[3] != 0)) return null;
         int width = BinaryPrimitives.ReadInt32BigEndian(data.AsSpan(18));
         if (width < 0) return null;
 
         string? ColorAt(int at) => BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(at)) == uint.MaxValue
             ? null : $"#{data[at + 3]:X2}{data[at + 2]:X2}{data[at + 1]:X2}";
-        return new(border.StreamOffset + 16, box, new(pattern, width, ColorAt(10) ?? "#000000", box ? ColorAt(14) : null));
+        return new(border.StreamOffset + 16, box, new(pattern, width, ColorAt(10) ?? "#000000", box ? ColorAt(14) : null), edge);
+    }
+
+    // Put a line's pattern in the edge for its orientation, after a geometry edit.
+    internal void MoveLineEdge(byte[] payload, bool vertical)
+    {
+        if (Box) return;
+        int pattern = (payload[Offset] ^ Mask) | (payload[Offset + 2] ^ Mask);
+        payload[Offset] = (byte)((vertical ? pattern : 0) ^ Mask);
+        payload[Offset + 2] = (byte)((vertical ? 0 : pattern) ^ Mask);
     }
 
     internal void Write(byte[] payload, DrawingStyle style)
     {
-        const byte mask = 237 ^ 236;
         Span<byte> data = stackalloc byte[22];
-        for (int i = 0; i < data.Length; i++) data[i] = (byte)(payload[Offset + i] ^ mask);
+        for (int i = 0; i < data.Length; i++) data[i] = (byte)(payload[Offset + i] ^ Mask);
         if (style.Pattern != Original.Pattern)
         {
-            data[2] = (byte)style.Pattern;
+            data[Edge] = (byte)style.Pattern;
             if (Box) data[0] = data[1] = data[3] = data[2];
         }
         BinaryPrimitives.WriteInt32BigEndian(data[18..], style.WidthTwips);
         if (style.Color != Original.Color) WriteColor(data[10..14], style.Color);
         if (style.Fill != Original.Fill) WriteColor(data[14..18], style.Fill);
-        for (int i = 0; i < data.Length; i++) payload[Offset + i] = (byte)(data[i] ^ mask);
+        for (int i = 0; i < data.Length; i++) payload[Offset + i] = (byte)(data[i] ^ Mask);
     }
 
     private static void WriteColor(Span<byte> field, string? color)

@@ -18,9 +18,10 @@ internal static class NativeShapeModel
 
     // The parser adds each drawing to its physical section in wrapper order. Coincident
     // drawings can share kind and bounds, so verify that whole sequence before using the index.
-    internal static Dictionary<ShapeObject, (int Record, bool CanMove)> Apply(ReportDefinition report, Section[] display, List<TslvRecord> records)
+    internal static Dictionary<ShapeObject, (int Record, bool CanMove, bool Own)> Apply(ReportDefinition report, Section[] display, List<TslvRecord> records,
+        bool forPrint = false)
     {
-        var result = new Dictionary<ShapeObject, (int, bool)>();
+        var result = new Dictionary<ShapeObject, (int, bool, bool)>();
         if (!report.Sections.Any(s => s.Objects.Any(o => o is ShapeObject))) return result;
         var ordinals = display.Select((section, i) => (section, i)).ToDictionary(p => p.section, p => p.i);
         foreach (var group in ReadPlacements(records).GroupBy(p => p.Section))
@@ -33,7 +34,7 @@ internal static class NativeShapeModel
                 pair.First.Geometry != null && pair.First.Bounds == pair.Second.Bounds && pair.First.Box == (pair.Second is BoxObject));
             if (inOrder)
             {
-                for (int i = 0; i < source.Length; i++) Bind(shapes[i], source[i], ordinals[section]);
+                for (int i = 0; i < source.Length; i++) Bind(shapes[i], source[i], section);
                 continue;
             }
 
@@ -44,7 +45,7 @@ internal static class NativeShapeModel
             {
                 var matches = byBounds[placed.Key].ToArray();
                 if (matches.Length == 1 && placed.Count() == 1)
-                    Bind(matches[0], placed.First(), ordinals[section]);
+                    Bind(matches[0], placed.First(), section);
                 else if (placed.Any(p => p.Geometry!.RightSize == 4 || p.Geometry!.BottomSize == 4))
                     foreach (var ambiguous in matches)
                     {
@@ -55,13 +56,26 @@ internal static class NativeShapeModel
         }
         return result;
 
-        void Bind(ShapeObject shape, Placement placement, int own)
+        void Bind(ShapeObject shape, Placement placement, Section start)
         {
+            int own = ordinals[start];
             var geometry = placement.Geometry!;
             int target = geometry.Section;
             shape.EndSection = target > own && target < display.Length ? display[target] : null;
             shape.EndBottomTwips = shape.EndSection != null ? geometry.Bottom : 0;
-            result.Add(shape, (placement.Record, target >= own && target < display.Length));
+            if (target == own && geometry.OwnSectionBounds(placement.Bounds!.Left, placement.Bounds.Top, placement.Box) is { } read)
+                shape.Bounds = read;
+            // SP40 prints a box that ends in a later section from its top to its end, whatever its stored
+            // height. RAS and SP40 store height 0 when the end bottom lies level with the top (R-019
+            // round 3, M3-RasStore and M3-Sp40Resave: BZero). The printer extends only a box or a line of
+            // no width that has a height, so the print gives such a box the rest of its own section. A
+            // line with a width is never extended, and a height would make the converter draw it as a
+            // vertical stroke; SP40 and main print main's horizontal line that ends in a later section
+            // horizontal at its top (review of 676fdb5, F1). The parser drops a line of no width and no
+            // height, so in practice only boxes get the fill.
+            else if (forPrint && shape.EndSection != null && shape.Bounds.Height == 0 && (placement.Box || shape.Bounds.Width == 0))
+                shape.Bounds = shape.Bounds with { Height = Math.Max(1, start.HeightTwips - shape.Bounds.Top) };
+            result.Add(shape, (placement.Record, target >= own && target < display.Length, target == own));
         }
     }
 
@@ -70,7 +84,7 @@ internal static class NativeShapeModel
     internal static void ApplyForPrint(ParseResult parsed, byte[] template)
     {
         var main = parsed.Report!;
-        Apply(main, PrintOrder(main), parsed.RawChunks);
+        Apply(main, PrintOrder(main), parsed.RawChunks, forPrint: true);
         if (!Children(main).Any(s => ContainsShape(s.Report!, 1))) return;
         using var file = new MemoryStream(template, writable: false);
         using var root = RootStorage.Open(file);
@@ -94,7 +108,7 @@ internal static class NativeShapeModel
                         records = ReadChild(storage, template.Length, ref budget);
                         cache.Add(path, records);
                     }
-                    Apply(child, PrintOrder(child), records);
+                    Apply(child, PrintOrder(child), records, forPrint: true);
                 }
                 Visit(child, storage, path, depth + 1);
             }

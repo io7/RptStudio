@@ -347,18 +347,54 @@ public sealed partial class ReportDocument
     public byte[] SetDrawingDestination(DrawingDestination destination)
     {
         ArgumentNullException.ThrowIfNull(destination);
-        if (string.IsNullOrEmpty(destination.Id) || !controls.TryGetValue(destination.Id, out var obj) || !obj.CanSetDestination)
-            throw new ArgumentException("Choose a drawing with an editable section endpoint.");
+        var obj = string.IsNullOrEmpty(destination.Id) ? null : controls.GetValueOrDefault(destination.Id);
+        if (obj is not { Kind: "Line" or "Box" })
+            throw new ArgumentException(NoEditableEnd);
         var (part, layout) = WritableScope(destination.Id[..destination.Id.LastIndexOf(':')]);
-        var control = part.Controls.Single(c => c.Id == destination.Id);
+        var control = part.Controls.SingleOrDefault(c => c.Id == destination.Id);
+        if (control?.Shape is not { } stored) throw new ArgumentException(NoEditableEnd);
         int first = layout.Sections.Select(s => s.FileIndex).ToList().IndexOf(control.Section);
         if (first < 0 || destination.Section < first || destination.Section >= layout.Sections.Count ||
             destination.Section > short.MaxValue || destination.BottomTwips < 0)
             throw new ArgumentException("Choose the starting section or a later section and a nonnegative offset in twips.");
-        if (control.Shape is { } stored && stored.Section == destination.Section && stored.Bottom == destination.BottomTwips)
+        if (stored.Section == destination.Section && stored.Bottom == destination.BottomTwips)
             return (byte[])original.Clone();
-        return WriteContents(part, control.SetDestination(part, first, destination));
+        if (obj is { Kind: "Line", Bounds.Width: not 0 })
+        {
+            // The only end such a line can take is written as a bounds edit, so a line whose bounds cannot
+            // change has no end to edit (review of 676fdb5, R-5).
+            if (!obj.CanSetBounds) throw new ArgumentException(NoEditableEnd);
+            // RAS moves the end of a line with a width back to its own section, level with its top, and
+            // SP40 then prints it there as a horizontal line. RAS does so for a stored diagonal as well
+            // (review of 676fdb5, R-1: DiagV Bottom 40 gives W800 H0). Any other end would make it diagonal.
+            if (destination.Section == first && destination.BottomTwips == obj.Bounds.Top)
+                return WriteContents(part, control.SetHorizontalEnd(part, first, obj.Bounds));
+            // A line read with a height can take an end below its top once its width is 0. An end in its own
+            // section above its top, or more than 65,535 twips below it, stays refused then, so it gets that
+            // refusal at once, as on main (review of 4b0d128, ED-1).
+            if (destination.Section == first && ReadWithHeight(obj) &&
+                (uint)(destination.BottomTwips - obj.Bounds.Top) > ushort.MaxValue)
+                throw new ArgumentException(ControlRecord.EndBelowTop);
+            throw new ArgumentException(NativeShapeGeometry.StraightLinesOnly + LineEndFix(obj));
+        }
+        if (!obj.CanSetDestination) throw new ArgumentException(NoEditableEnd);
+        return WriteContents(part, control.SetDestination(part, first, destination, layout.Sections[first].HeightTwips));
     }
+
+    private const string NoEditableEnd = "Choose a drawing with an editable section endpoint.";
+    private const string HorizontalEnd = " A horizontal line ends in its own section, level with its start.";
+
+    // The edit that makes another end possible for a line with a width. A line that ends in another
+    // section moves its end back level with its start first, whatever its kind word; the bounds refusal,
+    // which the editors repeat without the word, names the same edit (review of 676fdb5, R-4: main's
+    // word-1 line with a height that ends in a later section). SP40 reads a line with word 0 that ends in
+    // its own section from its width and its end, so such a line with a height becomes vertical first
+    // (review of f71025b, R141-REF-03). A word-1 line that ends in its own section reads with no height.
+    private static string LineEndFix(LayoutObject line) =>
+        ReadWithHeight(line) ? " Give the line a width of 0 before you move its end." : HorizontalEnd;
+
+    // A line that ends in its own section and is read with a height (and, here, a width).
+    private static bool ReadWithHeight(LayoutObject line) => !line.VerticalBoundsReadOnly && line.Bounds.Height != 0;
 
     private (ReportDefinitionPart Part, ReportLayout Layout) WritableScope(string scope)
     {
@@ -437,6 +473,18 @@ public sealed partial class ReportDocument
             if (bounds is null || !controls.TryGetValue(id, out var obj) || !obj.CanSetBounds) throw new ArgumentException("This control manages its own layout.");
             if (obj.VerticalBoundsReadOnly && (bounds.Top != obj.Bounds.Top || bounds.Height != obj.Bounds.Height))
                 throw new ArgumentException("A shape spanning sections has a separate endpoint. Only its horizontal bounds can be changed.");
+            // A line that a file already stores with both a width and a height can still move. A vertical
+            // line that ends in another section keeps its width of 0. One with a width moves its end back
+            // level with its start before its size changes, as an end move of that line names (LineEndFix;
+            // review of 676fdb5, R-4); a width of 0 would leave such a line of no height with no size.
+            if (obj.Kind == "Line" && NativeShapeGeometry.Diagonal(bounds.Width, bounds.Height, obj.VerticalBoundsReadOnly) &&
+                (bounds.Width != obj.Bounds.Width || bounds.Height != obj.Bounds.Height))
+            {
+                string fix = " Give the line a width of 0 or a height of 0.";
+                if (obj.VerticalBoundsReadOnly)
+                    fix = obj.Bounds.Width != 0 ? HorizontalEnd : " A line that ends in another section must have a width of 0.";
+                throw new ArgumentException(NativeShapeGeometry.StraightLinesOnly + fix);
+            }
             if (bounds != obj.Bounds) edits.Bounds.Add(id, bounds);
         }
         foreach (var (id, grid) in changes.Grids)

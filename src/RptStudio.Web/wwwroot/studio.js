@@ -2,6 +2,7 @@ import {showFormatEditor} from "./format-editor.js";
 import {attachReportMenu, showPrintDateAndTime} from "./print-date-and-time.js";
 import {showSubreportLinks} from "./subreport-links.js";
 import {createFormulaComponents} from "./formula-components.js";
+import {drawingRefusal} from "./drawing-rules.js";
 const editorHost = globalThis.rptStudioHost;
 const byId = id => document.getElementById(id);
 const element = (tag, text, className) => {
@@ -1505,6 +1506,8 @@ function select(obj, scrollTo = false, textElement) {
         if (!input.value || !input.checkValidity() || !Number.isInteger(input.valueAsNumber)) { input.reportValidity(); return; }
         values[k] = input.valueAsNumber;
       }
+      const refusal = drawingRefusal(obj, values);
+      if (refusal) { notify(refusal, true); return; }
       if (Object.keys(values).every(k => obj.bounds[k] === values[k])) boxes.delete(obj.id); else boxes.set(obj.id, values);
       renderReport(); select(obj); updateActions();
     };
