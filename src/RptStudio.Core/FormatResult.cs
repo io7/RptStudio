@@ -20,7 +20,7 @@ internal static class FormatResult
             "CloseAtPageBreak" or "TightHorizontal" or "DropShadow" or
             "KeepSectionTogether" or "SuppressBlankSection" or "ResetPageNumberAfter" or "PrintAtBottom" or "Underlay")
             return v.ValueKind is JsonValueKind.True or JsonValueKind.False ? (v.GetBoolean() ? "true" : "false") : throw new ArgumentException("Expected True or False.");
-        if (key is "Zero" or "Thousands" or "LeadingZero" or "DisplayReverseSign")
+        if (key is "Zero" or "Thousands" or "LeadingZero" or "DisplayReverseSign" or "OneCurrencySymbolPerPage")
             return v.ValueKind == JsonValueKind.Null ? null
                 : v.ValueKind is JsonValueKind.True or JsonValueKind.False ? (v.GetBoolean() ? "true" : "false")
                 : throw new ArgumentException("Expected True or False.");

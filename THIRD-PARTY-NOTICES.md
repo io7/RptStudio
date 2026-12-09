@@ -22,6 +22,8 @@ The linked-subreport samples `tests/fixtures/LinkedSubreport.rpt` and `tests/fix
 
 `tests/fixtures/LinkSources.rpt` extends the same MIT sample with a parent formula and a single-value parameter. Its generator is in `tests/RptStudio.Tests/SubreportLinkSourceTests.cs`.
 
+`tests/fixtures/OneSymbolPerPageGroups.rpt` is RptStudio's own invented report. It starts from `src/RptStudio.Core/BlankReport.rpt` with an invented three-column Ledger table. SAP Crystal Reports for Visual Studio SP40 added the table, two Details fields, a group on the code and an amount field in the group header with a floating "$" and One symbol per page on, and saved it through its report application server. The test supplies fictional rows. SHA-256 `6b628c9777b0c9136d10eea1f89876d0f925d89360f459342ba39d2e1bcb9e83`.
+
 The following terms apply to both MIT-licensed works.
 
 > Permission is hereby granted, free of charge, to any person obtaining a copy

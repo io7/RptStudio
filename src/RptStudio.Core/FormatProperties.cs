@@ -92,6 +92,7 @@ internal static class FormatProperties
         "Zero" or "Negative" or "Thousands" or "LeadingZero" or
         "DecimalPlaces" or "Rounding" or
         "CurrencySymbolType" or "CurrencyPosition" or "CurrencySymbol" or
+        "OneCurrencySymbolPerPage" or
         "ThousandsSymbol" or "DecimalSymbol" or "DisplayReverseSign";
 
     internal static bool IsTemporalFormatProperty(string property) => property is
@@ -151,6 +152,7 @@ internal static class FormatProperties
         new("ThousandsSymbol", "Number", "Thousands symbol", 249, 9, 9, "Thousand_Symbol", "text", Result:"String"),
         new("DecimalSymbol", "Number", "Decimal symbol", 249, 10, 10, "Decimal_Symbol", "text", Result:"String"),
         new("CurrencySymbolType", "Number", "Currency symbol type", 249, 6, 6, "Currency_Symbol_Type", Options:"0=No currency symbol|1=Fixed currency symbol|2=Floating currency symbol", Result:"Number"),
+        new("OneCurrencySymbolPerPage", "Number", "One symbol per page", 249, 7, 7, "Use_One_Currency_Symbol_Per_Page", "boolean", Result:"Boolean"),
         new("CurrencyPosition", "Number", "Currency symbol position", 249, 8, 8, "Currency_Position_Type", Options:"0=$-123 / $(123)|1=-$123 / ($123)|2=-123$ / (123)$|3=-123$ / (123$)", Result:"Number"),
         new("CurrencySymbol", "Number", "Currency symbol", 249, 11, 11, "Currency_Symbol", Input:"text", Result:"String"),
         new("DisplayReverseSign", "Number", "Reverse sign for display", 249, 14, 13, "Use_Reverse_Sign_For_Display", "boolean", Result:"Boolean"),

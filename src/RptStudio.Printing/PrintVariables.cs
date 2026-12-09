@@ -48,6 +48,11 @@ internal sealed class PrintVariables
         internal int SectionRow { get; init; } = -1;
         internal int NativeOrder { get; init; } = -1;
         internal bool HasRowNumber { get; init; }
+        // A Details field with one symbol per page whose section a Suppress formula can hide: the field reads its record
+        // number and whether the page breaks after the record (see CountHiddenRecords).
+        internal bool HiddenRecords { get; init; }
+        // The place of the field's row among its table's rows in print order (see SectionMark), or -1.
+        internal int SectionOrder { get; init; } = -1;
         // Earlier report-header placements and pure fields contribute to the value shown in the page header. A header
         // field that writes through a called formula moves with the readers only while it is a header reader itself.
         internal bool PassesHeader { get; init; }
@@ -59,7 +64,12 @@ internal sealed class PrintVariables
         // The field changes nothing itself. It can show a later evaluation of a formula it calls.
         internal bool LateDisplay { get; init; }
     }
-    private sealed record Occurrence(PageItem Item, int Placement, int Instance, int Page, int Row, int RecordCount, Dictionary<string, object?> Values);
+    private sealed record Occurrence(PageItem Item, int Placement, int Instance, int Page, int Row, int RecordCount, Dictionary<string, object?> Values,
+        bool BreakAfter = false);
+    // A printed row of a group header, Details or group footer section: its report scope and subreport instance, its place
+    // among the table's rows in print order (group headers outermost first, Details, group footers innermost first), its
+    // record number and page, and whether a page break follows it.
+    private sealed record SectionMark(int Scope, int Instance, int Order, int Row, int Page, bool BreakAfter);
 
     private static string? ValueSource(ReportObject obj) => obj switch
     {
@@ -194,6 +204,12 @@ internal sealed class PrintVariables
     private readonly HashSet<(string Stem, string Name)> evaluatedFields = [];
     private readonly HashSet<int> tabScripts = [];
     private readonly HashSet<int> savedLayoutDefaults = [];
+    // Stored number settings: their result is DefaultAttribute on every record, so they send the formula engine nothing.
+    private readonly HashSet<int> staticScripts = [];
+    private const int StaticResult = -1;
+    // One symbol per page formulas, with the name of their field. Past the formula engine's limits they get StaticResult.
+    private readonly Dictionary<int, string> oneSymbolScripts = [];
+    private static readonly JsonElement DefaultAttribute = JsonDocument.Parse("{\"default\":true}").RootElement.Clone();
     private readonly Dictionary<int, ObjectLinkFormat> hyperlinkScripts = [];
     private readonly Dictionary<int, bool> dropShadowDefaults = [];
     private readonly Dictionary<int, LayoutObject> numberFormats = [];
@@ -202,6 +218,9 @@ internal sealed class PrintVariables
     private readonly Dictionary<int, PrintTextElements.ElementStyle> textElements = [];
     private readonly HashSet<(int Scope, string Name)> embeddedNames = [];
     private readonly Dictionary<(int Scope, string Name), int> helperScripts = [];
+    // The scope whose group header and Details rows set the page header's evaluation boundary, and how many such rows it has.
+    private int headerScope = -1;
+    private int headerBands;
     private PrintDrilldowns? drilldowns;
     private int mainScope = -1;
     private IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading;
@@ -648,6 +667,13 @@ internal sealed class PrintVariables
             .Select(g => g.Element(ns + "Header")) ?? [];
         var sectionRows = groupHeaders.Append(detailRows)
             .SelectMany(section => section?.Element(ns + "TableRows")?.Elements(ns + "TableRow") ?? []).ToArray();
+        // Every row of the table in print order: the group headers and Details rows above, then the group footers,
+        // innermost first. A row's place in this list is its SectionMark order; the first sectionRows.Length are sectionRows.
+        var groupFooters = detailTable?.Element(ns + "TableGroups")?.Elements(ns + "TableGroup").Reverse()
+            .Select(g => g.Element(ns + "Footer")) ?? [];
+        var tableRows = sectionRows.Concat(groupFooters.SelectMany(section => section?.Element(ns + "TableRows")?.Elements(ns + "TableRow") ?? []))
+            .ToArray();
+        int firstPlacement = placements.Count;
         bool InTableHeader(XElement cell) => tableHeader != null && cell.Ancestors(ns + "Header").Contains(tableHeader);
 
         var headerReaders = new HashSet<XElement>();
@@ -758,6 +784,8 @@ internal sealed class PrintVariables
                     if (!warnings.Contains(warning)) warnings.Add(warning);
                 }
                 if (formula.Tab != null) tabScripts.Add(scripts.Count);
+                if (formula.Condition?.Static == true) staticScripts.Add(scripts.Count);
+                else if (formula.Condition is { Property: "OneCurrencySymbolPerPage" } oneSymbol) oneSymbolScripts.Add(scripts.Count, oneSymbol.Object.Name);
                 if (formula.Condition?.TextElement is { } element) textElements.Add(scripts.Count, element);
                 if (formula.Condition is { Property: "Hyperlink", Link: { } link }) hyperlinkScripts.Add(scripts.Count, link);
                 if (formula.Condition is { Property: "DropShadow" or "DeltaX" or "DeltaWidth", DropShadowDefault: true }) dropShadowDefaults.Add(scripts.Count, true);
@@ -797,7 +825,10 @@ internal sealed class PrintVariables
             // A called formula runs once in each section and record of each linked instance. Without the instance,
             // a later instance's record finds the call of the first instance's record with the same number.
             bool calledField = ordered.Any(f => f.EmbeddedValue) || first.Condition == null && first.Tab == null && calledNames.Contains(first.Name);
-            bool childInstance = first.Scope.Stem != "Report" && (duplicate != null || readingScopes.ContainsKey(scope) || orderedScope || early.Length > 0 ||
+            // One symbol per page starts again in each subreport instance (SAP SP40), so the field reads its instance.
+            bool oneSymbolPerPage = ordered.Any(f => f.Condition is { NumberField: { } number } rule &&
+                (rule.Property == "OneCurrencySymbolPerPage" || number.NumberDisplay?.OneSymbolPerPage == true));
+            bool childInstance = first.Scope.Stem != "Report" && (oneSymbolPerPage || duplicate != null || readingScopes.ContainsKey(scope) || orderedScope || early.Length > 0 ||
                 calls.Count > 0 || calledField || ordered.Any(f => f.Check.Variables.Any(v => v.Scope == 1)));
             bool repeatedValue = repeatedCells.TryGetValue((string?)cell.Attribute("Name") ?? "", out var repeatedField) &&
                 first.Condition == null && first.Tab == null && repeatedField.Name.Equals(first.Name, StringComparison.OrdinalIgnoreCase);
@@ -813,10 +844,19 @@ internal sealed class PrintVariables
                 ? repeatedField?.Order ?? definition.Sections[band].Objects.FindIndex(o => first.Condition is { } rule
                     ? ReferenceEquals(rule.Object, o) : string.Equals(ValueSource(o), "@" + first.Name, StringComparison.OrdinalIgnoreCase))
                 : -1;
-            bool hasRowNumber = orderedScope || needsRecord || sectionRow >= 0 || headerReaders.Contains(cell) || calls.Count > 0 || calledField || nativeOrder >= 0;
+            // A record that a Suppress formula of its Details section hides prints no field, yet uses up the page's
+            // symbol (SAP SP40). The field then reads its record number and the page break after it, to find those records.
+            bool hiddenRecords = oneSymbolPerPage && definition.Sections.ElementAtOrDefault(band) is { Type: SectionType.Details } bandSection &&
+                (bandSection.SuppressFormula != null || first.Scope.Layout.Sections.Any(s => s.FileIndex == band &&
+                    s.StoredFormatRules?.Any(r => r.Property == "SectionSuppress") == true));
+            string? breakAfter = hiddenRecords ? BreakAfterRecord(cell, ns) : null;
+            bool hasRowNumber = orderedScope || needsRecord || sectionRow >= 0 || headerReaders.Contains(cell) || calls.Count > 0 || calledField || nativeOrder >= 0 ||
+                hiddenRecords;
             placements.Add(new(ids.ToArray(), inputs, childInstance, orderedScope, needsRecord, section, after)
             {
                 Band = band,
+                HiddenRecords = hiddenRecords,
+                SectionOrder = hiddenRecords ? Array.FindIndex(tableRows, tableRow => cell.Ancestors(ns + "TableRow").Contains(tableRow)) : -1,
                 NativeOrder = nativeOrder,
                 CallsByScript = calls,
                 // Only a detail record shows the header's later run. A report-header field also reads row 1, before it.
@@ -863,6 +903,7 @@ internal sealed class PrintVariables
                     else if (headerReaders.Contains(cell)) row = $"IIf(CountRows(\"DataSet1\") = 0, 1, {row})";
                     expression += $" & CStr({row}) & \"|\"";
                 }
+                if (hiddenRecords) expression += empty || breakAfter == null ? " & \"0|\"" : $" & IIf({breakAfter}, \"1|\", \"0|\")";
                 if (needsRecord) expression += empty ? " & \"0|\"" : " & CStr(CountRows(\"DataSet1\")) & \"|\"";
                 foreach (var input in inputs)
                 {
@@ -879,27 +920,40 @@ internal sealed class PrintVariables
                 return expression;
             }
         }
-        // A section with no printed formula still sets the page header's evaluation boundary. Any item of the section
-        // that prints shows it: a field hidden on this record leaves the others, and the band rectangle shows a section
-        // whose fields are all hidden. Tag only items without a tooltip. No item is added or resized.
-        if (headerReaders.Count > 0 && sectionRows.Length > 1)
+        // A section with no printed formula still sets the page header's evaluation boundary, and a record hidden by its
+        // Details section's Suppress formula uses up the page's currency symbol on the page of the last section printed
+        // before it (see CountHiddenRecords). Any item of the section that prints shows it: a field hidden on this record
+        // leaves the others, and the band rectangle shows a section whose fields are all hidden. Tag only items without a
+        // tooltip. No item is added or resized. The page header needs the group header and Details rows of the main report;
+        // hidden records need every row of their report's table, group footers too, in each subreport instance.
+        bool headerSections = headerReaders.Count > 0 && sectionRows.Length > 1;
+        bool hiddenSections = placements.Skip(firstPlacement).Any(p => p.HiddenRecords);
+        if (headerSections) (headerScope, headerBands) = (scope, sectionRows.Length);
+        var markedRows = hiddenSections ? tableRows : headerSections ? sectionRows : [];
+        string markInstance = hiddenSections && formulas.First().Scope.Stem != "Report"
+            ? $"CStr(First(Fields!{RdlConverter.RowSentinelDataSetName}.Value, \"{RdlConverter.RowSentinelDataSetName}\"))" : "\"0\"";
+        var emptyItems = doc.Descendants().Where(item => ((string?)item.Attribute("Name"))?.EndsWith("_NoRows", StringComparison.Ordinal) == true)
+            .ToLookup(item => (string)item.Attribute("Name")!, StringComparer.Ordinal);
+        for (int i = 0; i < markedRows.Length; i++)
         {
-            var emptyItems = doc.Descendants().Where(item => ((string?)item.Attribute("Name"))?.EndsWith("_NoRows", StringComparison.Ordinal) == true)
-                .ToLookup(item => (string)item.Attribute("Name")!, StringComparer.Ordinal);
-            for (int i = 0; i < sectionRows.Length; i++)
+            var row = markedRows[i];
+            // A Details row of zero height that holds a page break prints only when the page breaks after the record. The
+            // last row of a group footer is followed by its group's page break when the break has no condition.
+            var footerGrouping = row.Parent?.Parent is { } footer && footer.Name == ns + "Footer" && !row.ElementsAfterSelf(ns + "TableRow").Any()
+                ? footer.Parent?.Element(ns + "Grouping") : null;
+            string breaks = (string?)row.Element(ns + "Height") == "0pt" && row.Descendants(ns + "Rectangle").Elements(ns + "PageBreakAtEnd").Any(IsTrue) ||
+                footerGrouping?.Element(ns + "PageBreakAtEnd") is { } atEnd && IsTrue(atEnd) && footerGrouping.Element(ns + "PageBreakCondition") == null ? "1" : "0";
+            string mark = $"{prefix}band|{scope.ToString(CultureInfo.InvariantCulture)}|{i.ToString(CultureInfo.InvariantCulture)}|";
+            string tag = $"=\"{mark}\" & {markInstance} & \"|\" & CStr(RowNumber(Nothing)) & \"|{breaks}|\"";
+            foreach (var item in row.Descendants().Where(e => e.Name == ns + "Textbox" || e.Name == ns + "Rectangle" ||
+                         e.Name == ns + "Line" || e.Name == ns + "Image").ToArray())
             {
-                var row = sectionRows[i];
-                string tag = $"=\"{prefix}band|{i.ToString(CultureInfo.InvariantCulture)}|\" & CStr(RowNumber(Nothing)) & \"|\"";
-                foreach (var item in row.Descendants().Where(e => e.Name == ns + "Textbox" || e.Name == ns + "Rectangle" ||
-                             e.Name == ns + "Line" || e.Name == ns + "Image").ToArray())
-                {
-                    if (item.Ancestors(ns + "TableRow").First() != row || (string?)item.Attribute("Name") is not { } name) continue;
-                    if (item.Element(ns + "ToolTip") == null) item.Add(new XElement(ns + "ToolTip", tag));
-                    // On an empty dataset the converter prints its copied group and detail rows once.
-                    foreach (var empty in emptyItems[name + "_NoRows"])
-                        if (empty.Element(ns + "ToolTip") == null)
-                            empty.Add(new XElement(ns + "ToolTip", prefix + "band|" + i.ToString(CultureInfo.InvariantCulture) + "|1|"));
-                }
+                if (item.Ancestors(ns + "TableRow").First() != row || (string?)item.Attribute("Name") is not { } name) continue;
+                if (item.Element(ns + "ToolTip") == null) item.Add(new XElement(ns + "ToolTip", tag));
+                // On an empty dataset the converter prints its copied group and detail rows once.
+                foreach (var empty in emptyItems[name + "_NoRows"])
+                    if (empty.Element(ns + "ToolTip") == null)
+                        empty.Add(new XElement(ns + "ToolTip", mark + "0|1|0|"));
             }
         }
 
@@ -1039,6 +1093,7 @@ internal sealed class PrintVariables
     {
         var occurrences = new List<Occurrence>();
         var firstSections = new Dictionary<int, (int Row, int Band)>();
+        var sections = new List<SectionMark>();
         try
         {
             for (int n = 0; n < pages.Count; n++)
@@ -1051,9 +1106,13 @@ internal sealed class PrintVariables
                     if (tag.StartsWith("band|", StringComparison.Ordinal))
                     {
                         tag = tag[5..];
+                        int markScope = ReadNumber(ref tag, "report of a section", 0);
                         int band = ReadNumber(ref tag, "group or Details section", 0);
+                        int markInstance = ReadNumber(ref tag, "subreport instance of a section", 0);
                         int record = ReadNumber(ref tag, "record number", 0);
-                        firstSections.TryAdd(n, (record, band));
+                        bool breaks = ReadNumber(ref tag, "page break after a section", 0) == 1;
+                        if (markScope == headerScope && band < headerBands) firstSections.TryAdd(n, (record, band));
+                        sections.Add(new(markScope, markInstance, band, record, n, breaks));
                         continue;
                     }
                     int separator = tag.IndexOf('|');
@@ -1064,6 +1123,7 @@ internal sealed class PrintVariables
                     var site = placements[id];
                     int instance = site.ChildInstance ? ReadNumber(ref tag, "subreport instance", 1) : 0;
                     int row = site.HasRowNumber ? ReadNumber(ref tag, "record number", 0) : 0;
+                    bool breakAfter = site.HiddenRecords && ReadNumber(ref tag, "page break after the record", 0) == 1;
                     if (site.SectionRow >= 0) firstSections.TryAdd(n, (row, site.SectionRow));
                     int recordCount = site.NeedsRecord ? ReadNumber(ref tag, "record count", 0) : 0;
                     foreach (var input in site.Inputs)
@@ -1077,7 +1137,7 @@ internal sealed class PrintVariables
                         if (length >= 0) tag = tag[length..];
                     }
                     if (!tag.IsEmpty) throw new FormatException("The renderer returned unexpected print formula inputs.");
-                    occurrences.Add(new(cell, id, instance, n, row, recordCount, values));
+                    occurrences.Add(new(cell, id, instance, n, row, recordCount, values, breakAfter));
                 }
             }
             if (occurrences.Count == 0) return;
@@ -1087,11 +1147,6 @@ internal sealed class PrintVariables
             var lastValues = new Dictionary<(int Scope, int Instance, string Name), int>();
             var repeatedValues = new Dictionary<(int Scope, int Instance, string Name, int Section, int Page, int Row), int>();
             var started = new HashSet<(int Scope, int Instance)>();
-            if (readingScopes.ContainsKey(mainScope) || initializers.ContainsKey(mainScope))
-            {
-                var parent = occurrences.FirstOrDefault(o => scripts[placements[o.Placement].Scripts[0]].Scope == mainScope);
-                Start(mainScope, 0, parent?.Values ?? []);
-            }
             // A called formula runs once in each report section and record, before the first field there that names it.
             var calls = new Dictionary<(int Scope, int Instance, string Name, int Band, int Page, int Row), int>();
             var latest = new Dictionary<(int Scope, int Instance, string Name, int Page, int Row), int>();
@@ -1099,22 +1154,84 @@ internal sealed class PrintVariables
             var order = EvaluationOrder(occurrences, firstSections).ToList();
             var headerCalls = order.Select((o, index) => (o, index)).Where(x => placements[x.o.Placement] is { HeaderReader: true, CallsByScript.Count: > 0 })
                 .ToLookup(x => (ScopeOf(x.o), x.o.Instance, x.o.Page, x.o.Row), x => x.index);
-            for (int i = 0; i < order.Count; i++)
+            // A One symbol per page formula adds one engine event for each printed value. When the formula engine stops at
+            // one of its limits, or one of these formulas fails, the events are built once more with the saved setting for
+            // these formulas: the engine then gets the events and scripts of the same report without the option, and each
+            // field says that it used the saved setting.
+            bool savedOneSymbol = false;
+            BuildEvents();
+            JsonElement[] computed;
+            try
             {
-                var printed = order[i];
-                var site = placements[printed.Placement];
-                Start(ScopeOf(printed), printed.Instance, printed.Values);
-                int slot = Evaluate(printed, -1);
-                // SP40 shows the page header's later run of a called formula in a first-record field that only calls it.
-                int last = !site.LateDisplay ? -1 : headerCalls[(ScopeOf(printed), printed.Instance, printed.Page, printed.Row)]
-                    .LastOrDefault(j => j > i && placements[order[j].Placement].Helpers.Any(h => site.Helpers.Any(own => own.Script == h.Script)), -1);
-                if (last > i)
+                computed = EvaluateEvents();
+            }
+            catch (Exception ex) when ((FormulaEngine.ReachedLimit(ex) || ex is ArgumentException) && events.Any(e => oneSymbolScripts.ContainsKey(e.Script)))
+            {
+                savedOneSymbol = true;
+                events.Clear();
+                cellsToFormat.Clear();
+                lastValues.Clear();
+                repeatedValues.Clear();
+                started.Clear();
+                calls.Clear();
+                latest.Clear();
+                redisplay.Clear();
+                BuildEvents();
+                computed = EvaluateEvents();
+                string label = FormatProperties.Specs.First(spec => spec.Key == "OneCurrencySymbolPerPage").Label;
+                // The engine's limits apply to all print-time formulas together, so the reason names the whole set.
+                string reason = FormulaEngine.ReachedLimit(ex)
+                    ? "with its formula for every printed value, the print-time formulas exceed the formula engine's limits."
+                    : "the print-time formulas fail with its formula: " + ex.Message;
+                foreach (string name in order.SelectMany(o => placements[o.Placement].Scripts).Distinct()
+                    .Where(oneSymbolScripts.ContainsKey).Select(id => oneSymbolScripts[id]).Distinct())
                 {
-                    if (!redisplay.TryGetValue(last, out var waiting)) redisplay.Add(last, waiting = []);
-                    waiting.Add((printed, slot));
+                    string warning = $"{name}: print preview uses the saved {label} setting, because {reason}";
+                    if (!warnings.Contains(warning)) warnings.Add(warning);
                 }
-                if (redisplay.Remove(i, out var shown))
-                    foreach (var (again, at) in shown) Evaluate(again, at);
+            }
+
+            // The engine gets only the scripts that the events run. A static option's script never has an event, and a One
+            // symbol per page formula has none on the saved-setting pass: sending them would make the request larger than
+            // main's for the same events, and the engine's limits would then stop a report that main prints.
+            JsonElement[] EvaluateEvents()
+            {
+                if (events.Count == 0) return [];
+                var run = events.Select(e => e.Script).ToHashSet();
+                var keep = Enumerable.Range(0, scripts.Count)
+                    .Where(id => run.Contains(id) || !(staticScripts.Contains(id) || savedOneSymbol && oneSymbolScripts.ContainsKey(id)))
+                    .ToList();
+                if (keep.Count == scripts.Count) return FormulaEngine.EvaluatePrintEvents(scripts, layouts, events, clock);
+                var index = new int[scripts.Count];
+                for (int k = 0; k < keep.Count; k++) index[keep[k]] = k;
+                return FormulaEngine.EvaluatePrintEvents(keep.Select(id => scripts[id]).ToList(), layouts,
+                    events.Select(e => e with { Script = index[e.Script] }).ToList(), clock);
+            }
+
+            void BuildEvents()
+            {
+                if (readingScopes.ContainsKey(mainScope) || initializers.ContainsKey(mainScope))
+                {
+                    var parent = occurrences.FirstOrDefault(o => scripts[placements[o.Placement].Scripts[0]].Scope == mainScope);
+                    Start(mainScope, 0, parent?.Values ?? []);
+                }
+                for (int i = 0; i < order.Count; i++)
+                {
+                    var printed = order[i];
+                    var site = placements[printed.Placement];
+                    Start(ScopeOf(printed), printed.Instance, printed.Values);
+                    int slot = Evaluate(printed, -1);
+                    // SP40 shows the page header's later run of a called formula in a first-record field that only calls it.
+                    int last = !site.LateDisplay ? -1 : headerCalls[(ScopeOf(printed), printed.Instance, printed.Page, printed.Row)]
+                        .LastOrDefault(j => j > i && placements[order[j].Placement].Helpers.Any(h => site.Helpers.Any(own => own.Script == h.Script)), -1);
+                    if (last > i)
+                    {
+                        if (!redisplay.TryGetValue(last, out var waiting)) redisplay.Add(last, waiting = []);
+                        waiting.Add((printed, slot));
+                    }
+                    if (redisplay.Remove(i, out var shown))
+                        foreach (var (again, at) in shown) Evaluate(again, at);
+                }
             }
 
             int ScopeOf(Occurrence o) => scripts[placements[o.Placement].Scripts[0]].Scope;
@@ -1129,6 +1246,7 @@ internal sealed class PrintVariables
                 for (int i = 0; i < site.Scripts.Length; i++)
                 {
                     int id = site.Scripts[i];
+                    if (staticScripts.Contains(id) || savedOneSymbol && oneSymbolScripts.ContainsKey(id)) { result[i] = StaticResult; continue; }
                     var script = scripts[id];
                     var key = (script.Scope, printed.Instance, Name: script.Name.ToUpperInvariant());
                     var position = (script.Scope, printed.Instance, key.Name, site.Section, printed.Page, printed.Row);
@@ -1235,18 +1353,22 @@ internal sealed class PrintVariables
                     events.Add(new(id, instance, values, EarlierValues: earlier));
                 }
             }
-            var results = FormulaEngine.EvaluatePrintEvents(scripts, layouts, events, clock);
+            JsonElement Result(int index) => index == StaticResult ? DefaultAttribute : computed[index];
             var changes = new List<Action>();
             // Compare the raw field value in print order, including records for which the condition was false.
             // A new page, group or linked subreport starts a fresh run of values.
             var previous = new Dictionary<(int Placement, int Instance), (int Page, object? Group, object? Value)>();
+            // One symbol per page (SAP SP40): the first value of a field on a page, in each subreport instance, uses up the
+            // page's currency symbol, also when it shows none (suppressed, null, a suppressed zero or symbol type None).
+            var occurrenceOnPage = new HashSet<(int Placement, int Instance, int Page)>();
+            if (!measuring) CountHiddenRecords(occurrences, sections, occurrenceOnPage);
             foreach (var (printed, indices) in cellsToFormat)
             {
                 var site = placements[printed.Placement];
                 bool repeated = false;
                 if (site.DuplicateRule?.Field is string field)
                 {
-                    object? raw = scripts[site.Scripts[0]].Property == null ? DuplicateValue(results[indices[0]]) : printed.Values.GetValueOrDefault(field);
+                    object? raw = scripts[site.Scripts[0]].Property == null ? DuplicateValue(Result(indices[0])) : printed.Values.GetValueOrDefault(field);
                     var group = printed.Values.GetValueOrDefault(PrintGroupNumbers.Input);
                     var key = (printed.Placement, printed.Instance);
                     repeated = previous.TryGetValue(key, out var last) && (measuring || last.Page == printed.Page) &&
@@ -1254,6 +1376,7 @@ internal sealed class PrintVariables
                     previous[key] = (printed.Page, group, raw);
                 }
                 bool hidden = site.Suppressed || printed.Values.GetValueOrDefault(SuppressedCell) is true;
+                bool laterOnPage = !measuring && !occurrenceOnPage.Add((printed.Placement, printed.Instance, printed.Page));
                 foreach (var cell in flow.Pieces(printed.Item))
                 {
                     var format = new PrintedCellFormat(cell, hidden);
@@ -1264,28 +1387,28 @@ internal sealed class PrintVariables
                         if (savedLayoutDefaults.Contains(id)) continue;
                         if (script.Property == "SuppressDuplicate")
                         {
-                            if (repeated) format.SuppressDuplicate(results[indices[i]], site.DuplicateRule!.DuplicateDefault);
+                            if (repeated) format.SuppressDuplicate(Result(indices[i]), site.DuplicateRule!.DuplicateDefault);
                         }
                         else if (numberFormats.TryGetValue(id, out var numberField))
                         {
                             decimal? amount = scripts[site.Scripts[0]].Property == null
-                                ? results[indices[0]] is { ValueKind: JsonValueKind.Number } raw && raw.TryGetDecimal(out decimal value) ? value : null
+                                ? Result(indices[0]) is { ValueKind: JsonValueKind.Number } raw && raw.TryGetDecimal(out decimal value) ? value : null
                                 : printed.Values.GetValueOrDefault(PlacedNumber) as decimal?;
-                            format.SetNumericFormat(numberField, script.Property!, results[indices[i]], amount);
+                            format.SetNumericFormat(numberField, script.Property!, Result(indices[i]), amount);
                         }
                         else if (booleanFormats.TryGetValue(id, out var booleanField))
                         {
                             bool? flag = scripts[site.Scripts[0]].Property == null
-                                ? results[indices[0]].ValueKind is JsonValueKind.True or JsonValueKind.False ? results[indices[0]].GetBoolean() : null
+                                ? Result(indices[0]).ValueKind is JsonValueKind.True or JsonValueKind.False ? Result(indices[0]).GetBoolean() : null
                                 : printed.Values.GetValueOrDefault(PlacedBoolean) as bool?;
-                            format.SetBooleanFormat(booleanField, results[indices[i]], flag);
+                            format.SetBooleanFormat(booleanField, Result(indices[i]), flag);
                         }
                         else if (temporalFormats.TryGetValue(id, out var temporalField))
                         {
                             DateTime? dt = null;
                             if (scripts[site.Scripts[0]].Property == null)
                             {
-                                var raw = results[indices[0]];
+                                var raw = Result(indices[0]);
                                 if (raw.ValueKind == JsonValueKind.Object && raw.TryGetProperty("iso", out var iso) && iso.ValueKind == JsonValueKind.String &&
                                     TemporalDisplay.TryParseTemporal(iso.GetString(), out var parsed))
                                     dt = parsed;
@@ -1297,19 +1420,19 @@ internal sealed class PrintVariables
                             {
                                 dt = parsedInput;
                             }
-                            format.SetTemporalFormat(temporalField, script.Property!, results[indices[i]], dt);
+                            format.SetTemporalFormat(temporalField, script.Property!, Result(indices[i]), dt);
                         }
-                        else if (textElements.TryGetValue(id, out var element)) format.SetElement(element, script.Property, results[indices[i]]);
-                        else if (script.Property != null) format.Set(script.Property, results[indices[i]], hyperlinkScripts.GetValueOrDefault(id), dropShadowDefaults.GetValueOrDefault(id));
+                        else if (textElements.TryGetValue(id, out var element)) format.SetElement(element, script.Property, Result(indices[i]));
+                        else if (script.Property != null) format.Set(script.Property, Result(indices[i]), hyperlinkScripts.GetValueOrDefault(id), dropShadowDefaults.GetValueOrDefault(id));
                         else
                         {
-                            var value = Format(results[indices[i]], cell.SI._Format, cell.SI.Language);
+                            var value = Format(Result(indices[i]), cell.SI._Format, cell.SI.Language);
                             if (!tabScripts.Contains(id)) format.Text = value;
                             if (!measuring && drilldowns?.UsesCaption(cell, script.Name) == true)
                                 changes.Add(() => drilldowns.CalculatedCaptions[cell] = value);
                         }
                     }
-                    format.FinishNumber();
+                    format.FinishNumber(laterOnPage);
                     changes.Add(() => format.Apply(flow, metrics, measuring));
                 }
             }
@@ -1341,6 +1464,71 @@ internal sealed class PrintVariables
         previous is string a && current is string b
             ? a.AsSpan().TrimEnd().Equals(b.AsSpan().TrimEnd(), StringComparison.OrdinalIgnoreCase)
             : Equals(previous, current);
+
+    // The condition under which the page breaks after a Details record, or null when it never does. A stored New Page
+    // After is a page break on the record's Details grouping, which breaks after every record without a condition. A
+    // stored New Page Before is a page break at the start of that grouping: every record but the first starts a page, so
+    // the page also breaks after every record (SAP SP40 dx_detnpb_hide_a2: a hidden R2 uses up the symbol of R3's page).
+    // A New Page After or New Page Before formula is a hidden zero-height row with a page break, shown when the formula
+    // is true; the rows after the record's own row break the page before the next record.
+    private static string? BreakAfterRecord(XElement cell, XNamespace ns)
+    {
+        var conditions = new List<string>();
+        var row = cell.Ancestors(ns + "TableRow").FirstOrDefault();
+        foreach (var next in row?.ElementsAfterSelf(ns + "TableRow") ?? [])
+        {
+            if ((string?)next.Element(ns + "Height") != "0pt" || !next.Elements(ns + "TableCells").Elements(ns + "TableCell")
+                .Elements(ns + "ReportItems").Elements(ns + "Rectangle").Elements(ns + "PageBreakAtEnd").Any(IsTrue)) continue;
+            string hidden = next.Element(ns + "Visibility")?.Element(ns + "Hidden")?.Value.Trim() ?? "";
+            if (hidden.StartsWith('=')) conditions.Add("Not (" + hidden[1..] + ")");
+            else if (!string.Equals(hidden, "true", StringComparison.OrdinalIgnoreCase)) conditions.Add("True");
+        }
+        var grouping = cell.Ancestors(ns + "Details").FirstOrDefault()?.Element(ns + "Grouping");
+        if (grouping?.Element(ns + "PageBreakAtEnd") is { } atEnd && IsTrue(atEnd))
+        {
+            string? condition = grouping.Element(ns + "PageBreakCondition")?.Value.Trim();
+            if (string.IsNullOrEmpty(condition)) conditions.Add("True");
+            else if (condition.StartsWith('=')) conditions.Add(condition[1..]);
+            else if (!string.Equals(condition, "false", StringComparison.OrdinalIgnoreCase)) conditions.Add("True");
+        }
+        if (grouping?.Element(ns + "PageBreakAtStart") is { } atStart && IsTrue(atStart) && grouping.Element(ns + "PageBreakCondition") == null)
+            conditions.Add("True");
+        return conditions.Count == 0 ? null : string.Join(" OrElse ", conditions.Select(c => "(" + c + ")"));
+    }
+
+    private static bool IsTrue(XElement element) => string.Equals(element.Value.Trim(), "true", StringComparison.OrdinalIgnoreCase);
+
+    // A Details record that a Suppress formula of its section hides prints no field, but in SAP SP40 it still uses up the
+    // page's currency symbol, on the page where SAP formats it: the page of the last section printed before it in print
+    // order (a group header or footer, or an earlier record), or the next page when the page breaks after that section (a
+    // record's New Page After, a group's unconditional break after its footer). A natural page break keeps it on the
+    // earlier page. Only a page where no earlier value of the field printed changes: the first value printed there then
+    // shows no symbol. A record with no printed section before it in its report or subreport instance counts on the page
+    // of the next printed record. A section is seen through any of its items without a print formula of its own.
+    private void CountHiddenRecords(List<Occurrence> occurrences, List<SectionMark> marks, HashSet<(int Placement, int Instance, int Page)> used)
+    {
+        foreach (var run in occurrences.Where(o => placements[o.Placement].HiddenRecords).GroupBy(o => (o.Placement, o.Instance)))
+        {
+            var site = placements[run.Key.Placement];
+            int scope = scripts[site.Scripts[0]].Scope;
+            var printed = run.OrderBy(o => o.Row).ToList();
+            var sections = marks.Where(m => m.Scope == scope && m.Instance == run.Key.Instance)
+                .Concat(printed.Select(o => new SectionMark(scope, o.Instance, site.SectionOrder, o.Row, o.Page, o.BreakAfter)))
+                .OrderBy(m => m.Row).ThenBy(m => m.Order).ThenBy(m => m.Page).ThenBy(m => m.BreakAfter).ToList();
+            int last = -1;
+            for (int i = 0, row = 1; i < printed.Count; row = printed[i++].Row + 1)
+                for (; row < printed[i].Row; row++)
+                {
+                    // The record's section follows the group headers that start at it and the sections of earlier records.
+                    while (last + 1 < sections.Count && (sections[last + 1].Row < row || sections[last + 1].Row == row && sections[last + 1].Order < site.SectionOrder))
+                        last++;
+                    var before = last < 0 ? null : sections[last];
+                    int page = before == null ? printed[i].Page : before.BreakAfter ? before.Page + 1 : before.Page;
+                    // On the page of the record printed before it, the symbol is already used up.
+                    if (i == 0 || page != printed[i - 1].Page) used.Add((run.Key.Placement, run.Key.Instance, page));
+                }
+        }
+    }
 
     private static int ReadNumber(ref ReadOnlySpan<char> tag, string name, int minimum)
     {

@@ -43,6 +43,9 @@ internal static class PrintConditionalFormats
         internal bool KeepTogether { get; init; }
         internal bool UsesPrintedField { get; init; }
         internal bool DropShadowDefault { get; init; }
+        // A stored number setting (reverse sign, the zero value, one symbol per page) applied as a DefaultAttribute
+        // result. The print pass records that result itself: the formula engine has nothing to evaluate.
+        internal bool Static { get; init; }
     }
     internal sealed record FormulaPlacement(string Name, int Section, bool Suppressed, int Order);
     internal sealed record ConditionalCell(string Name, string? OriginalValue, IReadOnlyList<PrintCondition> Rules, string Element = "Textbox")
@@ -235,7 +238,13 @@ internal static class PrintConditionalFormats
                 else Target(obj).Hyperlink = address;
             }
             foreach (var (obj, rules) in printConditions)
-                Target(obj).Conditions.AddRange(rules);
+            {
+                var target = Target(obj);
+                // A record-level DropShadow column draws the shadow through the geometry bookmark. A print-time
+                // DeltaX or DeltaWidth then only moves or widens the item and must not draw the static shadow too.
+                target.Conditions.AddRange(target.Columns.ContainsKey("DropShadow")
+                    ? rules.Select(rule => rule with { DropShadowDefault = false }) : rules);
+            }
         }
 
         internal FormatTarget Target(ReportObject obj)
@@ -532,6 +541,7 @@ internal static class PrintConditionalFormats
         var ruleSites = new Dictionary<string, (Section Section, string Name, FormatRule Rule)>();
         var rendererSuppression = new HashSet<string>();
         var staticDetailsShadows = new List<ReportObject>();
+        var staticNumberRules = new HashSet<string>();
 
         // An embedded named formula is a print placement in its own right, even with no font rules.
         // Read-time formulas retain the converter's normal typed dataset column.
@@ -643,15 +653,16 @@ internal static class PrintConditionalFormats
                 }
                 if (layoutObj.NumberDisplay is { } numDisplay && (numDisplay.HasDynamicFormulas || numDisplay.NeedsStaticOverride))
                 {
-                    void AddNumberRule(string property, string label, ReportFormula? formula)
+                    string? AddNumberRule(string property, string label, ReportFormula? formula)
                     {
-                        if (formula == null || !presentProps.Add(property)) return;
+                        if (formula == null || !presentProps.Add(property)) return null;
                         var numRule = new FormatRule("", property, label, formula.Text, formula.Basic ? "Basic" : "Crystal")
                             { DefaultValuesForNulls = formula.DefaultValuesForNulls };
                         string numKey = "obj_" + rules.Count.ToString(CultureInfo.InvariantCulture);
                         rules.Add(new(numKey, formula, layoutObj.Binding));
                         placedRules.Add((modelObj, numRule, numKey));
                         ruleSites.Add(numKey, (section, modelObj.Name, numRule));
+                        return numKey;
                     }
                     if (numDisplay.Currency is { } currency)
                     {
@@ -661,8 +672,10 @@ internal static class PrintConditionalFormats
                     }
                     foreach (var ext in numDisplay.ExtendedFormulas)
                         AddNumberRule(ext.Property, ext.Label, ext.Formula);
-                    if (numDisplay.NeedsStaticOverride)
-                        AddNumberRule("DisplayReverseSign", "Reverse sign for display", new ReportFormula("DefaultAttribute"));
+                    // The stored settings print through a DefaultAttribute rule, which the print pass applies itself.
+                    if (numDisplay.NeedsStaticOverride &&
+                        AddNumberRule("DisplayReverseSign", "Reverse sign for display", new ReportFormula("DefaultAttribute")) is { } staticKey)
+                        staticNumberRules.Add(staticKey);
                 }
                 if (layoutObj.BooleanDisplay is { NeedsFormatting: true } boolDisplay && presentProps.Add("BooleanOutput"))
                 {
@@ -741,7 +754,7 @@ internal static class PrintConditionalFormats
             var element = elementRules.GetValueOrDefault(key);
             if (element != null) element.AtPrint = true;
             plan.AddPrintCondition(layout, obj, new(rule.Property, script.Formula, checks[i], script.Current, report.Sections.FindIndex(section => section.Objects.Contains(obj)), obj, plan.Links.GetValueOrDefault(obj)?.Format)
-                { TextElement = element, NumberField = FormatPrintedNumber(obj, rule) ? numberFields[obj] : null, BooleanField = FormatPrintedBoolean(obj, rule) ? booleanFields[obj] : null, TemporalField = FormatPrintedTemporal(obj, rule) ? temporalFields[obj] : null, GrowDefault = obj.Format.CanGrow, DuplicateDefault = obj.Format.SuppressIfDuplicated, DropShadowDefault = initialDropShadow[obj], UsesPrintedField = printedFieldRules.Contains(key), KeepTogether = keepTogether.GetValueOrDefault(obj) });
+                { TextElement = element, NumberField = FormatPrintedNumber(obj, rule) ? numberFields[obj] : null, BooleanField = FormatPrintedBoolean(obj, rule) ? booleanFields[obj] : null, TemporalField = FormatPrintedTemporal(obj, rule) ? temporalFields[obj] : null, GrowDefault = obj.Format.CanGrow, DuplicateDefault = obj.Format.SuppressIfDuplicated, DropShadowDefault = initialDropShadow[obj], UsesPrintedField = printedFieldRules.Contains(key), KeepTogether = keepTogether.GetValueOrDefault(obj), Static = staticNumberRules.Contains(key) });
             if (rule.Property == "SuppressDuplicate") obj.Format = obj.Format with { SuppressIfDuplicated = false };
             deferred.Add(key);
         }
@@ -845,8 +858,9 @@ internal static class PrintConditionalFormats
                     AddColumn("String", obj.Format.Italic ? "Italic" : "Normal")));
             else if (rule.Property is "CanGrow" or "KeepTogether")
                 objectColumns.Add((obj, rule, key, AddColumn("Boolean", rule.Property == "CanGrow" ? obj.Format.CanGrow : keepTogether[obj]), null));
+            // A print-time DeltaX or DeltaWidth may have cleared the static shadow. DefaultAttribute rows still use it.
             else if (rule.Property is "DropShadow" or "TightHorizontal" or "CloseAtPageBreak")
-                objectColumns.Add((obj, rule, key, AddColumn("Boolean", rule.Property == "DropShadow" && obj.Format.DropShadow), null));
+                objectColumns.Add((obj, rule, key, AddColumn("Boolean", rule.Property == "DropShadow" && initialDropShadow.GetValueOrDefault(obj, obj.Format.DropShadow)), null));
             else if (rule.Property is "DeltaX" or "DeltaWidth")
                 objectColumns.Add((obj, rule, key, AddColumn("Int32", 0), null));
             else if (rule.Property == "Suppress")

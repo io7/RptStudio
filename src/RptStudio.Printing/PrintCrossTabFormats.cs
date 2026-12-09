@@ -509,6 +509,9 @@ internal sealed class PrintCrossTabFormats : IDisposable
                         case "DisplayReverseSign":
                             overrides.ReverseSign = FormatResult.BooleanOrNull(result.Value, "Reverse sign for display");
                             break;
+                        case "OneCurrencySymbolPerPage":
+                            _ = FormatResult.BooleanOrNull(result.Value, "One symbol per page");
+                            break;
                     }
                 }
                 catch (ArgumentException) { invalidNumber = true; }

@@ -21,6 +21,16 @@ public sealed record FormulaPreview(IReadOnlyList<PreviewSection> Sections, IRea
 
 internal static class FormulaEngine
 {
+    // The formula engine stopped at one of its limits (fuel, memory, a request or a result over 4 MiB): the work was too
+    // large, not wrong. The exception keeps the type that callers already handle and carries this mark.
+    private const string LimitMark = "RptStudio.FormulaEngineLimit";
+    private static T AtLimit<T>(T ex) where T : Exception
+    {
+        ex.Data[LimitMark] = true;
+        return ex;
+    }
+    internal static bool ReachedLimit(Exception ex) => ex.Data.Contains(LimitMark);
+
     private static readonly Lazy<(Engine Engine, Module Module)> Runtime = new(() =>
     {
         using var config = new Config().WithFuelConsumption(true);
@@ -98,14 +108,18 @@ internal static class FormulaEngine
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] PrintPosition? Page = null,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] PrintPosition? Record = null);
 
+    // Tests read each print request's scripts and events here before it is sent.
+    internal static readonly AsyncLocal<Action<IReadOnlyList<PrintScript>, IReadOnlyList<PrintEvent>>?> PrintRequestSent = new();
+
     internal static JsonElement[] EvaluatePrintEvents(IReadOnlyList<PrintScript> printScripts,
         IReadOnlyList<ReportLayout> scopes, List<PrintEvent> events, PrintClock printClock)
     {
+        PrintRequestSent.Value?.Invoke(printScripts, events);
         var defaultScopes = printScripts.Where(s => s.Formula.DefaultValuesForNulls).Select(s => s.Scope).ToHashSet();
         var printNulls = scopes.Select((s, i) => s.Inputs?.Nulls is { } n && (n.ConvertDatabase || defaultScopes.Contains(i)) ? n : null);
         byte[] request = JsonSerializer.SerializeToUtf8Bytes(new { rows = Array.Empty<object>(), definitions = new Dictionary<string, ReportFormula>(),
             rules = Array.Empty<Rule>(), reportDate = printClock.Date, reportTime = printClock.Time, nowText = printClock.LocalTimeText, fixedPrint = printClock.Stored, preferInputs = true, printScripts, printNulls, printModifications = scopes.Select(s => s.Inputs?.Modification), printFunctions = scopes.Select(s => s.Functions), printSelections = scopes.Select(s => s.Selections), events }, JsonSerializerOptions.Web);
-        if (request.Length > 4 * 1024 * 1024) throw new ArgumentException("The print formulas and their inputs exceed 4 MiB. Choose fewer preview rows.");
+        if (request.Length > 4 * 1024 * 1024) throw AtLimit(new ArgumentException("The print formulas and their inputs exceed 4 MiB. Choose fewer preview rows."));
         var values = Call(request, response => response.GetProperty("results").Deserialize<JsonElement[]>()!);
         if (values.Length != events.Count) throw new InvalidDataException("The formula engine returned an incomplete set of print values.");
         return values;
@@ -151,12 +165,12 @@ internal static class FormulaEngine
             request.CopyTo(memory.GetSpan(start, request.Length));
             long result = instance.GetFunction<long>("calculate")!();
             int size = (int)result;
-            if (size is < 0 or > 4 * 1024 * 1024) throw new InvalidDataException("The formula result exceeds 4 MiB.");
+            if (size is < 0 or > 4 * 1024 * 1024) throw AtLimit(new InvalidDataException("The formula result exceeds 4 MiB."));
             using var response = JsonDocument.Parse(memory.GetSpan(result >>> 32, size).ToArray());
             if (response.RootElement.TryGetProperty("error", out var error)) throw new ArgumentException(error.GetString());
             return read(response.RootElement);
         }
-        catch (WasmtimeException ex) { throw new InvalidDataException("The formula preview exceeded its execution limits.", ex); }
+        catch (WasmtimeException ex) { throw AtLimit(new InvalidDataException("The formula preview exceeded its execution limits.", ex)); }
     }
 
     internal static FormulaPreview Preview(ReportLayout layout, string json, IReadOnlyDictionary<string, JsonElement>? saved = null)
@@ -367,6 +381,7 @@ internal static class FormulaEngine
                     else if (prop == "CurrencySymbolType") numberOverrides.CurrencySymbolType = int.Parse(decoded, CultureInfo.InvariantCulture);
                     else if (prop == "CurrencyPosition") numberOverrides.CurrencyPosition = int.Parse(decoded, CultureInfo.InvariantCulture);
                     else if (prop == "DisplayReverseSign") numberOverrides.ReverseSign = decoded == "true";
+                    else if (prop == "OneCurrencySymbolPerPage") { }
                 }
                 if (o.NumberDisplay is { HasExtendedFormulas: true } numWithExt)
                 {
