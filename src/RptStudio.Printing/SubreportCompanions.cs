@@ -5,6 +5,7 @@ using Majorsilence.Crystal.Converter;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Objects;
 using Majorsilence.Crystal.Runtime;
+using RptStudio.Core;
 
 namespace RptStudio.Printing;
 
@@ -181,6 +182,7 @@ internal sealed class SubreportCompanions
         copy.EndSection = source.EndSection == null ? null : sections.GetValueOrDefault(source.EndSection);
         copy.EndBottomTwips = source.EndBottomTwips;
         copy.ExtendToBottomOfSection = source.ExtendToBottomOfSection;
+        NativeShapeModel.CopyPrintReading(source, copy);
         return copy;
     }
 }

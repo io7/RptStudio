@@ -392,16 +392,7 @@ public sealed class GroupDrawingPageBreakTests
             bytes = ReportDocument.Open(bytes).InsertControl(new("", sections.FindIndex(s => s.Name == "Report footer"),
                 "Field", "GroupTotalField", new(0, 0, 1800, 240)) { BindingKind = "Formula", Binding = "@GroupTotal" });
         }
-        // The probes' rows: Alpha (Strategic, 100), Birch (Key, 50) and Cedar (Strategic, -25) in turn.
-        var rows = JsonSerializer.SerializeToElement(Enumerable.Range(0, 20).Select(i => new Dictionary<string, object>
-        {
-            ["customer.name"] = new[] { "Alpha", "Birch", "Cedar" }[i % 3],
-            ["customer.account_code"] = new[] { "A01", "B02", "C03" }[i % 3],
-            ["customer.tier"] = new[] { "Strategic", "Key", "Strategic" }[i % 3],
-            ["customer.credit_limit"] = new[] { 100, 50, -25 }[i % 3],
-        }));
-
-        var printed = await PrintedReport.RenderAsync(bytes, rows);
+        var printed = await PrintedReport.RenderAsync(bytes, PvCountRows());
         Assert.DoesNotContain(printed.Warnings, w => w.StartsWith("Print variables", StringComparison.Ordinal));
         using var pdf = PdfDocument.Open(printed.Pdf);
         var page = Assert.Single(pdf.GetPages());
@@ -410,6 +401,133 @@ public sealed class GroupDrawingPageBreakTests
             .OrderByDescending(w => w.BoundingBox.Bottom).Select(w => w.Text);
         Assert.Equal(total ? ["1.00", "2.00", "200.00"] : ["1.00", "2.00"], values);
         AssertPieces(page, (84.1, 190.1), (198.1, 376.1));
+    }
+
+    [Theory]
+    // SP40 probes of the review of a8a7a1f (fixes-vs-sap/sap): GroupDrawingsSpan.rpt with
+    // GroupSum1 replaced by the print-time counter of PVCount, written as a row of cells in
+    // which every cell prints, printed with PVCount's rows. FullFooterCounter puts the texts
+    // Foot1 to Foot7 under the other seven columns. TwoColumnTotal keeps two detail columns
+    // (name and credit limit) and puts the text "Group number" under the first and the
+    // counter under the second. SAP prints 1.00 and 2.00 and draws both groups to their
+    // footers, as in PVCount.
+    [InlineData("FullFooterCounter")]
+    [InlineData("TwoColumnTotal")]
+    public async Task AFooterInWhichEveryCellPrintsEndsTheDrawings(string probe)
+    {
+        var printed = await PrintedReport.RenderAsync(FullFooter(probe), PvCountRows());
+        Assert.DoesNotContain(printed.Warnings, w => w.StartsWith("Print variables", StringComparison.Ordinal));
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        var page = Assert.Single(pdf.GetPages());
+        AssertPieces(page, (84.1, 190.1), (198.1, 376.1));
+        var words = page.GetWords().Select(w => w.Text).ToArray();
+        Assert.Equal(["1.00", "2.00"], page.GetWords().Where(w => Regex.IsMatch(w.Text, @"^\d\.00$"))
+            .OrderByDescending(w => w.BoundingBox.Bottom).Select(w => w.Text));
+        if (probe == "TwoColumnTotal") Assert.Equal(2, words.Count(w => w == "Group"));
+        else foreach (int n in Enumerable.Range(1, 7)) Assert.Equal(2, words.Count(w => w == $"Foot{n}"));
+    }
+
+    [Fact]
+    public async Task AFooterInWhichEveryCellPrintsEndsThePiecesOfAGroupOverThreePages()
+    {
+        // SP40 probe FullFooterCounterSpan (review of a8a7a1f, fixes-vs-sap/sap):
+        // FullFooterCounter printed with Span3's rows. SAP draws Span3's pieces.
+        var printed = await PrintedReport.RenderAsync(FullFooter("FullFooterCounter"), Rows(("Key", 130), ("Strategic", 3)));
+        Assert.DoesNotContain(printed.Warnings, w => w.StartsWith("Print variables", StringComparison.Ordinal));
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        Assert.Equal(3, pdf.NumberOfPages);
+        AssertPieces(pdf.GetPage(1), (84.1, 775));
+        AssertPieces(pdf.GetPage(2), (52.1, 775));
+        AssertPieces(pdf.GetPage(3), (52.1, 229.1), (237.1, 295.1));
+    }
+
+    [Fact]
+    public async Task AnEmptyFooterCellWithAPrintTimeColourKeepsThePrintTimeValues()
+    {
+        // SP40 case SpanFooterShadeCounter-groupnumber__three (review of a8a7a1f,
+        // print-regression/synth/sap): GroupDrawingsSpan.rpt with GroupSum1 replaced by an empty
+        // text object under the first column, whose colour the formula
+        // "if GroupNumber mod 2 = 0 then crSilver else crYellow" sets, and the counter of
+        // PVCount under the second, printed with Span3's rows. SAP prints 1.00 and 2.00 in the
+        // footers on page 3, fills the empty object yellow (x 36, y 220.1) and then silver
+        // (y 286.1), and draws Span3's pieces. Not SAP's output: RptStudio fills the 15pt cell
+        // where SAP fills the 12pt object, and starts the counter at the left of its column
+        // where SAP ends it at the right, as main prints them.
+        var doc = ReportDocument.Open(Fixture("GroupDrawingsSpan.rpt"));
+        int footer = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Group footer 0");
+        byte[] bytes = doc.DeleteControl(doc.Layout.Sections[footer].Objects.Single(o => o.Name == "GroupSum1").Id);
+        bytes = Shade(bytes, "", footer, new(0, 0, 1800, 240), "if GroupNumber mod 2 = 0 then crSilver else crYellow");
+        bytes = Counter(bytes, "", footer, new(1800, 0, 1000, 240));
+        var printed = await PrintedReport.RenderAsync(bytes, Rows(("Key", 130), ("Strategic", 3)));
+        Assert.DoesNotContain(printed.Warnings, w => w.StartsWith("Print variables", StringComparison.Ordinal));
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        Assert.Equal(3, pdf.NumberOfPages);
+        AssertPieces(pdf.GetPage(1), (84.1, 775));
+        AssertPieces(pdf.GetPage(2), (52.1, 775));
+        AssertPieces(pdf.GetPage(3), (52.1, 229.1), (237.1, 295.1));
+        Assert.Equal(["1.00", "2.00"], Counters(pdf.GetPage(3)));
+        Assert.Empty(Counters(pdf.GetPage(1)).Concat(Counters(pdf.GetPage(2))));
+        Assert.Equal(["yellow at 36, 220.1", "silver at 36, 286.1"], Shades(pdf.GetPage(3)));
+        Assert.Empty(Shades(pdf.GetPage(1)).Concat(Shades(pdf.GetPage(2))));
+    }
+
+    [Fact]
+    public async Task AnEmptyRepeatedHeaderCellWithAPrintTimeColourKeepsThePrintTimeValues()
+    {
+        // SP40 case RepeatHeaderShadeCounter-printvar2__three (review of a8a7a1f,
+        // print-regression/synth/sap): OuterGridRepeat (GroupDrawingsNestedRepeatOuter.rpt
+        // without the shapes of its repeated outer header, a row of cells) with an empty text
+        // object under the second column, whose colour a WhilePrintingRecords formula
+        // alternates, and the counter of PVCount under the third. SAP repeats the header on
+        // pages 2 and 3: it prints 1.00, 2.00, 3.00 and 4.00 in the copies, fills them yellow,
+        // silver, yellow and silver, and draws OuterGridRepeat's inner pieces. Not SAP's output:
+        // the fill and counter positions, as in the footer case above.
+        var doc = ReportDocument.Open(Fixture("GroupDrawingsNestedRepeatOuter.rpt"));
+        int outer = doc.Layout.Sections.ToList().FindIndex(s => s.Name.StartsWith("Group header", StringComparison.Ordinal));
+        byte[] bytes = WithoutShapes(Fixture("GroupDrawingsNestedRepeatOuter.rpt"), outer);
+        bytes = Shade(bytes, "", outer, new(1800, 0, 1000, 240),
+            "WhilePrintingRecords;\r\nNumberVar shade;\r\nshade := shade + 1;\r\nif shade mod 2 = 0 then crSilver else crYellow");
+        bytes = Counter(bytes, "", outer, new(2800, 0, 900, 240));
+        var printed = await PrintedReport.RenderAsync(bytes, NestedRows());
+        Assert.DoesNotContain(printed.Warnings, w => w.StartsWith("Print variables", StringComparison.Ordinal));
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        Assert.Equal(3, pdf.NumberOfPages);
+        (double, double)[][] inner =
+            [[(99.1, 718.6), (724.1, 775)], [(67.1, 640.1), (645.6, 775)], [(67.1, 328.1), (363.6, 419.1)]];
+        string[][] counters = [["1.00"], ["2.00"], ["3.00", "4.00"]];
+        string[][] shades =
+            [["yellow at 126, 82.1"], ["silver at 126, 52.1"], ["yellow at 126, 52.1", "silver at 126, 346.6"]];
+        foreach (var page in pdf.GetPages())
+        {
+            AssertLine(page, InnerGuide, 288, inner[page.Number - 1]);
+            AssertBox(page, InnerFrame, 306, inner[page.Number - 1]);
+            Assert.Equal(counters[page.Number - 1], Counters(page));
+            Assert.Equal(shades[page.Number - 1], Shades(page));
+        }
+    }
+
+    [Fact]
+    public async Task ARepeatedHeaderInASectionWithABackgroundColourStillStartsTheInnerPieces()
+    {
+        // OuterGridRepeat with a fixed background colour on its repeated outer header. The
+        // converter gives every empty cell of a coloured section a style that holds the
+        // colour, and an empty cell stays a place to mark where the header prints. SAP never
+        // printed this colour; it moves nothing, so the inner pieces are expected where SAP
+        // draws them in OuterGridRepeat (review of 2a92ebf, range-diff-correctness/sap-probes).
+        var doc = ReportDocument.Open(Fixture("GroupDrawingsNestedRepeatOuter.rpt"));
+        int outer = doc.Layout.Sections.ToList().FindIndex(s => s.Name.StartsWith("Group header", StringComparison.Ordinal));
+        byte[] bytes = WithoutShapes(Fixture("GroupDrawingsNestedRepeatOuter.rpt"), outer);
+        bytes = ReportDocument.Open(bytes).SetObjectFormat(new(new FormatTarget("", Section: outer), [new PropertyEdit("SectionBackColor", "#E0E0E0")]));
+        using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(bytes, NestedRows())).Pdf);
+        Assert.Equal(3, pdf.NumberOfPages);
+        (double, double)[][] inner =
+            [[(99.1, 718.6), (724.1, 775)], [(67.1, 640.1), (645.6, 775)], [(67.1, 328.1), (363.6, 419.1)]];
+        foreach (var page in pdf.GetPages())
+        {
+            Assert.Contains(Fills(page, 0xE0E0E0), f => Near(f.Left, 36));
+            AssertLine(page, InnerGuide, 288, inner[page.Number - 1]);
+            AssertBox(page, InnerFrame, 306, inner[page.Number - 1]);
+        }
     }
 
     [Fact]
@@ -609,6 +727,88 @@ public sealed class GroupDrawingPageBreakTests
     private static string[] FooterValues(Page page) => page.GetWords()
         .Where(w => w.BoundingBox.Left > 35 && w.BoundingBox.Left < 121 && Regex.IsMatch(w.Text, @"^\d+\.\d\d$"))
         .OrderByDescending(w => w.BoundingBox.Bottom).Select(w => w.Text).ToArray();
+
+    private const int Yellow = 0xFFFF00, Silver = 0xC0C0C0;
+    private const string PvCounter = "WhilePrintingRecords;\r\nNumberVar pvCounter;\r\npvCounter := pvCounter + 1;\r\npvCounter";
+
+    // The rows of SP40 probe PVCount and its relatives: Alpha (Strategic, 100), Birch (Key, 50)
+    // and Cedar (Strategic, -25) in turn, 20 rows.
+    private static JsonElement PvCountRows() =>
+        JsonSerializer.SerializeToElement(Enumerable.Range(0, 20).Select(i => new Dictionary<string, object>
+        {
+            ["customer.name"] = new[] { "Alpha", "Birch", "Cedar" }[i % 3],
+            ["customer.account_code"] = new[] { "A01", "B02", "C03" }[i % 3],
+            ["customer.tier"] = new[] { "Strategic", "Key", "Strategic" }[i % 3],
+            ["customer.credit_limit"] = new[] { 100, 50, -25 }[i % 3],
+        }));
+
+    // The footers of SP40 probes FullFooterCounter and TwoColumnTotal (review of a8a7a1f,
+    // fixes-vs-sap), written with the same edits as there.
+    private static byte[] FullFooter(string probe)
+    {
+        byte[] bytes = Fixture("GroupDrawingsSpan.rpt");
+        string[] gone = probe == "TwoColumnTotal"
+            ? ["DetAccount", "DetTier", "DetBasicHello", "DetBasicTierLabel", "DetBasicCreditBand", "DetBasicDoubleFn", "GroupSum1"]
+            : ["GroupSum1"];
+        foreach (var name in gone)
+        {
+            var doc = ReportDocument.Open(bytes);
+            bytes = doc.DeleteControl(doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == name).Id);
+        }
+        int footer = ReportDocument.Open(bytes).Layout.Sections.ToList().FindIndex(s => s.Name == "Group footer 0");
+        if (probe == "TwoColumnTotal")
+        {
+            var doc = ReportDocument.Open(bytes);
+            var credit = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "DetCreditLimit");
+            bytes = doc.SaveDesign(new DesignChanges { Bounds = { [credit.Id] = new(1800, 20, 1100, 200) } });
+            bytes = ReportDocument.Open(bytes).InsertControl(new("", footer, "Text", "TotalLabel", new(0, 0, 1800, 240), "Group number"));
+            return Counter(bytes, "", footer, new(1800, 0, 1100, 240));
+        }
+        bytes = Counter(bytes, "", footer, new(0, 0, 1800, 240));
+        (int Left, int Width)[] columns = [(1800, 1000), (2800, 900), (3700, 1100), (4800, 1900), (6700, 1400), (8100, 1100), (9200, 1267)];
+        foreach (var (column, n) in columns.Select((c, i) => (c, i + 1)))
+            bytes = ReportDocument.Open(bytes).InsertControl(new("", footer, "Text", $"FootText{n}", new(column.Left, 0, column.Width, 240), $"Foot{n}"));
+        return bytes;
+    }
+
+    // PVCount's print-time counter, @GroupCount, in a field at the given place.
+    private static byte[] Counter(byte[] bytes, string scope, int section, ObjectBounds bounds)
+    {
+        bytes = ReportDocument.Open(bytes).SetScript(new(scope, "GroupCount", "Crystal", "Number", PvCounter));
+        return ReportDocument.Open(bytes).InsertControl(new(scope, section, "Field", "GroupCountField", bounds)
+            { BindingKind = "Formula", Binding = "@GroupCount" });
+    }
+
+    // An empty text object whose background colour the formula sets, as in the shade cases of
+    // the review of a8a7a1f (print-regression/gen).
+    private static byte[] Shade(byte[] bytes, string scope, int section, ObjectBounds bounds, string formula)
+    {
+        bytes = ReportDocument.Open(bytes).InsertControl(new(scope, section, "Text", "ShadeText", bounds, ""));
+        var doc = ReportDocument.Open(bytes);
+        var shade = doc.Layout.Sections[section].Objects.Single(o => o.Name == "ShadeText");
+        return doc.SetObjectFormat(new(new FormatTarget(scope, shade.FormatIndex!.Value),
+            [new PropertyEdit("BackColor", "#FFFFCC", Formula: formula, Syntax: "Crystal")]));
+    }
+
+    private static byte[] WithoutShapes(byte[] bytes, int section)
+    {
+        foreach (var name in ReportDocument.Open(bytes).Layout.Sections[section].Objects.Where(o => o.Kind is "Line" or "Box").Select(o => o.Name).ToArray())
+        {
+            var doc = ReportDocument.Open(bytes);
+            bytes = doc.DeleteControl(doc.Layout.Sections[section].Objects.Single(o => o.Name == name).Id);
+        }
+        return bytes;
+    }
+
+    // The counter values a page prints left of the inner drawings, top to bottom.
+    private static string[] Counters(Page page) => page.GetWords()
+        .Where(w => w.BoundingBox.Left < 280 && Regex.IsMatch(w.Text, @"^\d\.00$"))
+        .OrderByDescending(w => w.BoundingBox.Bottom).Select(w => w.Text).ToArray();
+
+    // The yellow and silver fills of a page, top to bottom, with their left and top.
+    private static string[] Shades(Page page) =>
+        Fills(page, Yellow).Select(f => (Name: "yellow", f.Left, f.Top)).Concat(Fills(page, Silver).Select(f => (Name: "silver", f.Left, f.Top)))
+            .OrderBy(f => f.Top).Select(f => FormattableString.Invariant($"{f.Name} at {f.Left:0.#}, {f.Top:0.0}")).ToArray();
 
     private static Section OuterHeader(ReportDefinition report) =>
         report.Sections.Single(s => s.Type == SectionType.GroupHeader && s.GroupLevel == 0);

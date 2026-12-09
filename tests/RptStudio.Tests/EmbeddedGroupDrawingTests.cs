@@ -175,8 +175,10 @@ public sealed class EmbeddedGroupDrawingTests
     // as a band of positioned objects. The narrow ones print it as one cell: a cell that holds
     // the sum gets a styleless band around its text box, which marks where the footer prints;
     // an empty cell marks it itself. SP40 probe NarrowSum (R-006 round 4, a 1700-twip placement
-    // of GroupDrawingsSpan.rpt's layout whose one-cell footer prints the sum) draws the guide
-    // and GroupFrame to their footers: 34pt for a group of one row and 46pt for two, as here.
+    // of GroupDrawingsSpan.rpt's layout whose one-cell footer prints the sum) draws GroupFrame
+    // to its footers: 34pt for a group of one row and 46pt for two, as here. This child is
+    // GroupDrawings.rpt, whose guide SAP prints as a point (R-019); the 34pt and 46pt guides
+    // are RptStudio's own reading of it, as on main.
     [InlineData(true)]
     [InlineData(false)]
     public async Task CollidingPlacementNamesAndNarrowClippedWidthsExtendOnlySurvivingShapes(bool footerPrintsASum)

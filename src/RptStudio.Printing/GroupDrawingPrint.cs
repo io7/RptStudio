@@ -4,6 +4,7 @@ using Majorsilence.Crystal.Converter;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Objects;
 using Majorsilence.Reporting.Rdl;
+using RptStudio.Core;
 
 namespace RptStudio.Printing;
 
@@ -11,10 +12,12 @@ namespace RptStudio.Printing;
 // its actual footer and source have absolute positions. Tag items of the converted report,
 // never add a box to the Crystal model: that can change a section's layout and whether a
 // blank band prints. A row is tagged on the band that holds its section's objects or on an
-// empty cell, never on a cell that prints something: later passes, such as the one for
-// print-time formulas, refuse a placement that carries a tag. The one cell in which a
-// narrow subreport prints a footer's value gets a styleless band around its text box, at
-// the cell's size, and the band carries the tag.
+// empty cell. An empty cell can still print a fill or a border, and a conditional format
+// can address it; later passes, such as the one for print-time formulas, refuse a placement
+// that carries a tag, so a cell that a conditional format addresses is never tagged. Where a
+// group footer row has no other empty cell, its first cell's text box gets a styleless band
+// around it, at the cell's size, and the band carries the tag: the text box keeps its name
+// and prints what it printed.
 //
 // A group that runs over a page break prints one piece of each drawing per page, as SAP
 // Crystal Reports SP40 does: from the shape to the bottom of the body on the page where the
@@ -31,7 +34,10 @@ namespace RptStudio.Printing;
 // that holds their whole group. Inside an embedded subreport, the placement's extent on each
 // page takes the place of the body. Every piece of a box is closed, whatever its Close
 // Border on Page Break setting, and a box with a drop shadow casts it from every piece.
-// Drawings in a group header or footer of several sections keep their local size.
+// Drawings in a group header or footer of several sections keep their local size. A line
+// whose kind word says horizontal (1) but whose tail names the group footer is drawn to the
+// footer only on a page that holds the whole group: SP40 reads such a line as ending at its
+// top and prints no piece of it on later pages (NativeShapeModel.EndsAtItsTopInSap).
 internal sealed class GroupDrawingPrint
 {
     private readonly string prefix = Guid.NewGuid().ToString("N");
@@ -56,12 +62,19 @@ internal sealed class GroupDrawingPrint
         // one page.
         internal bool SamePage { get; } = samePage;
         internal List<int> FooterOffsets { get; } = [];
+        // Per shape, as FooterOffsets: the shape extends only where the whole group is on one page.
+        internal List<bool> OnePageOnly { get; } = [];
     }
 
     private sealed record Level(int Index, Section Footer, ShapeObject[] Candidates);
 
-    internal static GroupDrawingPrint? Mark(ReportDefinition report, ref string rdl, Dictionary<string, string>? subreportRdls = null)
+    // formatCells: the cells a conditional format addresses, per report scope ("Report" or a
+    // subreport's RDL name), as PrintConditionalFormats lists them. None of them is tagged.
+    internal static GroupDrawingPrint? Mark(ReportDefinition report, ref string rdl, Dictionary<string, string>? subreportRdls = null,
+        IReadOnlyDictionary<string, List<PrintConditionalFormats.ConditionalCell>>? formatCells = null)
     {
+        HashSet<string> Formatted(string stem) =>
+            formatCells?.GetValueOrDefault(stem)?.Select(c => c.Name).ToHashSet(StringComparer.Ordinal) ?? [];
         var mainLevels = FindCandidates(report, clipWidth: 0);
         var embeddedCandidates = new List<(SubreportObject Sub, string Stem, int Groups, List<Level> Levels)>();
         if (report.DetailColumns is null && subreportRdls is { Count: > 0 })
@@ -87,7 +100,7 @@ internal sealed class GroupDrawingPrint
         bool mainChanged = false;
 
         if (mainLevels.Count > 0
-            && plan.MarkScopes(mainDoc, report.Groups.Count, mainLevels, embedded: false, clipWidth: 0, rowParam: null) is { Count: > 0 })
+            && plan.MarkScopes(mainDoc, report.Groups.Count, mainLevels, embedded: false, clipWidth: 0, rowParam: null, Formatted("Report")) is { Count: > 0 })
         {
             mainChanged = true;
             plan.MarkBody(mainDoc);
@@ -105,7 +118,7 @@ internal sealed class GroupDrawingPrint
                 continue;
 
             var childDoc = XDocument.Parse(subreportRdls![stem], LoadOptions.PreserveWhitespace);
-            if (plan.MarkScopes(childDoc, groups, childLevels, embedded: true, clipWidth: sub.Bounds.Width, rowParam) is not [var frame, ..])
+            if (plan.MarkScopes(childDoc, groups, childLevels, embedded: true, clipWidth: sub.Bounds.Width, rowParam, Formatted(stem)) is not [var frame, ..])
                 continue;
 
             subreportRdls[stem] = childDoc.ToString(SaveOptions.DisableFormatting);
@@ -167,7 +180,8 @@ internal sealed class GroupDrawingPrint
         return levels;
     }
 
-    private List<int> MarkScopes(XDocument doc, int groupCount, List<Level> levels, bool embedded, int clipWidth, string? rowParam)
+    private List<int> MarkScopes(XDocument doc, int groupCount, List<Level> levels, bool embedded, int clipWidth, string? rowParam,
+        HashSet<string> formatted)
     {
         XNamespace ns = doc.Root!.Name.Namespace;
         var marked = new List<int>();
@@ -202,7 +216,7 @@ internal sealed class GroupDrawingPrint
         {
             var header = tableGroups[g].Element(ns + "Header");
             if (!Repeats(header, ns)) continue;
-            if (RowMarks(header!, ns) is { } bands) repeatBands[g] = bands;
+            if (RowMarks(header!, ns, formatted) is { } bands) repeatBands[g] = bands;
             else unknownRepeat[g] = true;
         }
 
@@ -212,7 +226,7 @@ internal sealed class GroupDrawingPrint
             string key = string.Join(" & \"|\" & ", keys.Take(level.Index + 1));
             var tableGroup = tableGroups[level.Index];
             var startBand = PositionedBand(tableGroup.Element(ns + "Header"), ns);
-            var endBand = FooterBand(tableGroup.Element(ns + "Footer"), ns, level.Footer.HeightTwips, out bool wrap);
+            var endBand = FooterBand(tableGroup.Element(ns + "Footer"), ns, level.Footer.HeightTwips, formatted, out bool wrap);
             if (startBand == null || endBand == null || endBand.Element(ns + "ToolTip") != null ||
                 endBand.Element(ns + "ZIndex") != null ||
                 (endBand.Name == ns + "Rectangle" && endBand.Element(ns + "Style") != null) ||
@@ -227,7 +241,7 @@ internal sealed class GroupDrawingPrint
             int scopeId = scopes.Count;
             var scope = new ScopePlan(level.Footer.HeightTwips, embedded, marked.Count > 0 ? marked[0] : scopeId, level.Index,
                 samePage: unknownRepeat.Take(level.Index).Any(u => u));
-            var matched = new List<(XElement Source, int Offset, XElement[] Shadow)>();
+            var matched = new List<(XElement Source, int Offset, XElement[] Shadow, bool OnePageOnly)>();
             foreach (var shape in level.Candidates)
             {
                 var source = Only(sources[Placement(shape, clipWidth)]);
@@ -243,19 +257,20 @@ internal sealed class GroupDrawingPrint
                         continue;
                 }
                 // Extend to Bottom of Section ends the drawing at the bottom of its footer.
-                matched.Add((source, shape.ExtendToBottomOfSection ? level.Footer.HeightTwips : shape.EndBottomTwips, shadow));
+                matched.Add((source, shape.ExtendToBottomOfSection ? level.Footer.HeightTwips : shape.EndBottomTwips, shadow,
+                    NativeShapeModel.EndsAtItsTopInSap(shape)));
             }
             if (matched.Count == 0) continue;
             if (wrap)
             {
-                // The cell's text box prints a value, so it takes no tag of its own: a
-                // styleless band wraps it, as the converter writes a wider footer, and
-                // carries the tag.
+                // The cell's text box prints a value or a conditional format addresses it, so
+                // it takes no tag of its own: a styleless band wraps it, as the converter
+                // writes a footer printed as one band, and carries the tag.
                 if (WrapInBand(endBand, ns) is not { } band) continue;
                 endBand = band;
             }
 
-            foreach (var (source, offset, shadow) in matched)
+            foreach (var (source, offset, shadow, onePageOnly) in matched)
             {
                 string index = scope.FooterOffsets.Count.ToString(CultureInfo.InvariantCulture);
                 Tag(source, "S" + index, scopeId, rowParam, key);
@@ -264,11 +279,13 @@ internal sealed class GroupDrawingPrint
                 // drawing sort its items, so an extended drawing can move behind text.
                 source.Add(new XElement(ns + "ZIndex", 1));
                 scope.FooterOffsets.Add(offset);
+                scope.OnePageOnly.Add(onePageOnly);
             }
 
             Tag(endBand, "F", scopeId, rowParam, key);
-            // A styleless band or an empty cell: it prints no value. Its temporary layer enables
-            // the page engine to reorder a successfully extended shape behind overlapping text.
+            // A styleless band or an empty cell that no conditional format addresses. Its
+            // temporary layer enables the page engine to reorder a successfully extended shape
+            // behind overlapping text.
             endBand.Add(new XElement(ns + "ZIndex", 1));
             scopes.Add(scope);
             marked.Add(scopeId);
@@ -310,7 +327,10 @@ internal sealed class GroupDrawingPrint
     // The main report's body starts below the page header rows that its table repeats on
     // every page, and at the top margin (below a page header outside the table) on a page
     // where none of them prints. Rows kept at the bottom of each page move the body bottom,
-    // so such a report keeps drawings on one page.
+    // so such a report keeps drawings on one page. A row that cannot grow ends at its own
+    // height even where a drawing in it reaches lower: a page header box drawn into the page
+    // footer prints taller than its row, and the body still starts below the row (SP40 case
+    // S2-head-x60 of the review of PR #141 at f71025b starts the frame's piece at 52.1).
     private void MarkBody(XDocument doc)
     {
         XNamespace ns = doc.Root!.Name.Namespace;
@@ -323,7 +343,13 @@ internal sealed class GroupDrawingPrint
         if (table.Element(ns + "Header") is { } header)
         {
             if (!Repeats(header, ns) || HeaderRowBands(header, ns) is not { } rows) return;
-            foreach (var row in rows) row.Add(new XElement(ns + "ToolTip", prefix + "P|"));
+            foreach (var row in rows)
+            {
+                var tableRow = row.Ancestors(ns + "TableRow").First();
+                string fixedHeight = !Unsized(tableRow) && Twips(tableRow, "Height") is { } rowTwips
+                    ? (rowTwips / 20).ToString(CultureInfo.InvariantCulture) : "";
+                row.Add(new XElement(ns + "ToolTip", prefix + "P|" + fixedHeight));
+            }
         }
         fixedBodyTop = (float)((top + height) / 20);
         pageFooterPrints = doc.Root.Element(ns + "PageFooter") is { } pageFooter && Twips(pageFooter, "Height") > 0;
@@ -371,19 +397,23 @@ internal sealed class GroupDrawingPrint
             (item.Element(ns + "Top") == null || Twips(item, "Top") == 0) ? item : null;
     }
 
-    // The item that marks a group footer of one row: its positioned band or an empty cell.
-    // The converter lays a footer out as cells when its objects fill grid columns or it has
-    // none, and a narrow single-column subreport prints a one-cell footer as a text box that
-    // spans the row. Where that text box prints a value, wrap is set: the band that wraps it
-    // marks the footer (WrapInBand).
-    private static XElement? FooterBand(XElement? band, XNamespace ns, int footerHeightTwips, out bool wrap)
+    // The item that marks a group footer of one row: its positioned band or an empty cell that
+    // no conditional format addresses (RowMark). The converter lays a footer out as cells when
+    // its objects fill grid columns or it has none; a narrow single-column subreport prints a
+    // one-cell footer as a text box that spans the row. Where the row has no such cell, and no
+    // cell can grow or holds a subreport or table, wrap is set and the first cell's text box is
+    // returned: the band that wraps it marks the footer (WrapInBand). SP40 draws the drawings
+    // to a footer in which every cell prints (the review of a8a7a1f, fixes-vs-sap/sap:
+    // TwoColumnTotal, FullFooterCounter and FullFooterCounterSpan).
+    private static XElement? FooterBand(XElement? band, XNamespace ns, int footerHeightTwips, HashSet<string> formatted, out bool wrap)
     {
         wrap = false;
         if (PositionedBand(band, ns) is { } rectangle) return rectangle;
         var row = Only(band?.Element(ns + "TableRows")?.Elements(ns + "TableRow"));
         if (row is null || Twips(row, "Height") != footerHeightTwips) return null;
-        if (RowMark(row, ns) is { } mark) return mark;
-        var item = Only(Only(row.Element(ns + "TableCells")?.Elements(ns + "TableCell"))?.Element(ns + "ReportItems")?.Elements());
+        if (RowMark(row, ns, formatted) is { } mark) return mark;
+        if (Unsized(row)) return null;
+        var item = Only(row.Element(ns + "TableCells")?.Elements(ns + "TableCell").FirstOrDefault()?.Element(ns + "ReportItems")?.Elements());
         wrap = item?.Name == ns + "Textbox" && item.Element(ns + "Top") == null && item.Element(ns + "Height") == null;
         return wrap ? item : null;
     }
@@ -412,38 +442,45 @@ internal sealed class GroupDrawingPrint
     }
 
     // The item to tag in each row of a table band. Null when a row has nothing to tag.
-    private static List<XElement>? RowMarks(XElement band, XNamespace ns)
+    private static List<XElement>? RowMarks(XElement band, XNamespace ns, HashSet<string> formatted)
     {
         var marks = new List<XElement>();
         foreach (var row in band.Element(ns + "TableRows")?.Elements(ns + "TableRow") ?? [])
         {
-            if (RowMark(row, ns) is not { } mark) return null;
+            if (RowMark(row, ns, formatted) is not { } mark) return null;
             marks.Add(mark);
         }
         return marks.Count > 0 ? marks : null;
     }
 
-    // An item that spans a table row and prints nothing of its own: the rectangle that holds
-    // the objects of a section printed as one band or, in a row of cells, the first empty
-    // cell, a text box with no value, link, bookmark or tooltip. Every cell spans its row, so
-    // an empty one has the row's top and height while no cell of the row can grow. Null when
-    // the row has neither: a tag on a cell that prints something collides with later passes,
-    // such as the one for print-time formulas.
-    private static XElement? RowMark(XElement row, XNamespace ns)
+    // An item that spans a table row and can carry a tag: the rectangle that holds the objects
+    // of a section printed as one band or, in a row of cells, the first empty cell that no
+    // conditional format addresses, a text box with no value, link, bookmark, tooltip or
+    // visibility. Every cell spans its row, so an empty one has the row's top and height while
+    // no cell of the row can grow. An empty cell can still print a fill or a border, its own or
+    // its section's colour; the tag changes neither. A cell that a conditional format addresses
+    // is never chosen: the pass for print-time formulas refuses a placement that carries a tag,
+    // and would then print none of the report's print-time values. Null when the row has none.
+    private static XElement? RowMark(XElement row, XNamespace ns, HashSet<string> formatted)
     {
         var items = row.Element(ns + "TableCells")?.Elements(ns + "TableCell")
             .Select(cell => Only(cell.Element(ns + "ReportItems")?.Elements())).ToArray() ?? [];
         if (items is [{ } band] && band.Name == ns + "Rectangle" && band.Element(ns + "ReportItems") != null
             && (band.Element(ns + "Top") == null || Twips(band, "Top") == 0))
             return band.Element(ns + "ToolTip") == null ? band : null;
-        if (row.Descendants().Any(n => n.Name.LocalName is "Subreport" or "Table" or "List" or "Matrix"
-                || n.Name.LocalName == "CanGrow" && n.Value.Equals("true", StringComparison.OrdinalIgnoreCase)))
-            return null;
+        if (Unsized(row)) return null;
         return items.FirstOrDefault(item => item is not null && item.Name == ns + "Textbox"
             && string.IsNullOrEmpty(item.Element(ns + "Value")?.Value)
+            && !formatted.Contains((string?)item.Attribute("Name") ?? "")
             && !item.Elements().Any(e => e.Name.LocalName is "Top" or "Height" or "ToolTip" or "Bookmark" or "Action"
                 or "Visibility" or "ZIndex"));
     }
+
+    // A row with a cell that can grow or holds a subreport or table: its printed height is not
+    // the converter's, so no item in it marks where the row prints.
+    private static bool Unsized(XElement row) =>
+        row.Descendants().Any(n => n.Name.LocalName is "Subreport" or "Table" or "List" or "Matrix"
+            || n.Name.LocalName == "CanGrow" && n.Value.Equals("true", StringComparison.OrdinalIgnoreCase));
 
     private static decimal? Twips(XElement item, string name)
     {
@@ -498,8 +535,10 @@ internal sealed class GroupDrawingPrint
                 rest = rest[(first + 1)..];
                 if (role.SequenceEqual("P"))
                 {
-                    if (item is PageRectangle or PageText && float.IsFinite(item.Y + item.H))
-                        bodyTops[n] = bodyTops.TryGetValue(n, out float above) ? Math.Max(above, item.Y + item.H) : item.Y + item.H;
+                    float rowBottom = float.TryParse(rest, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out float rowHeight)
+                        ? item.Y + Math.Min(item.H, rowHeight) : item.Y + item.H;
+                    if (item is PageRectangle or PageText && float.IsFinite(rowBottom))
+                        bodyTops[n] = bodyTops.TryGetValue(n, out float above) ? Math.Max(above, rowBottom) : rowBottom;
                     continue;
                 }
                 if (role[0] is 'S' or 'F')
@@ -662,7 +701,7 @@ internal sealed class GroupDrawingPrint
                     continue;
                 }
 
-                if (scope.SamePage || start.PageIndex >= footer.PageIndex || starts[^1].PageIndex > footer.PageIndex
+                if (scope.SamePage || scope.OnePageOnly[start.Shape] || start.PageIndex >= footer.PageIndex || starts[^1].PageIndex > footer.PageIndex
                     || starts.Select(a => a.PageIndex).Distinct().Count() != starts.Length
                     || start.Item is not (PageRectangle or PageLine) || start.Item is PageLine { } upright && upright.X != upright.X2)
                     continue;

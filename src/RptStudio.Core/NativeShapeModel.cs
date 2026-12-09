@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Objects;
 using Majorsilence.Crystal.Parser;
@@ -9,6 +10,24 @@ namespace RptStudio.Core;
 internal static class NativeShapeModel
 {
     private sealed record Placement(int Section, int Record, bool Box, ObjectBounds? Bounds, NativeShapeGeometry? Geometry);
+
+    // The lines a print binds whose kind word is 1 and whose tail names a later section. SP40
+    // reads such a line as horizontal and ends it at its top, whatever its tail says
+    // (NativeShapeGeometry.WriteKind): it prints a group guide of GroupDrawings.rpt as a point
+    // and nothing of it on the pages after (the reviews of PR #141 at 676fdb5 and f229c79:
+    // F1__long, S0-main-x60, S2-head-x60 and S2-main-x60). RptStudio still draws it to that
+    // section where both print on one page; the group drawing print draws no piece of it on
+    // another page.
+    private static readonly ConditionalWeakTable<ShapeObject, object> endsAtItsTopInSap = new();
+    private static readonly object Marked = new();
+
+    internal static bool EndsAtItsTopInSap(ShapeObject shape) => endsAtItsTopInSap.TryGetValue(shape, out _);
+
+    // A print that copies a bound drawing keeps how SP40 reads it.
+    internal static void CopyPrintReading(ShapeObject source, ShapeObject copy)
+    {
+        if (EndsAtItsTopInSap(source)) endsAtItsTopInSap.AddOrUpdate(copy, Marked);
+    }
 
     internal static Section[] PrintOrder(ReportDefinition report) =>
         report.Sections.OrderBy(s => s.Type switch
@@ -75,6 +94,10 @@ internal static class NativeShapeModel
             // height, so in practice only boxes get the fill.
             else if (forPrint && shape.EndSection != null && shape.Bounds.Height == 0 && (placement.Box || shape.Bounds.Width == 0))
                 shape.Bounds = shape.Bounds with { Height = Math.Max(1, start.HeightTwips - shape.Bounds.Top) };
+            if (forPrint && !placement.Box && geometry.Word == 1 && shape.EndSection != null)
+                endsAtItsTopInSap.AddOrUpdate(shape, Marked);
+            else if (forPrint)
+                endsAtItsTopInSap.Remove(shape);
             result.Add(shape, (placement.Record, target >= own && target < display.Length, target == own));
         }
     }
