@@ -315,8 +315,9 @@ internal sealed class ControlRecord
             // A line that a file stores with both a width and a height, a line that ends in a later
             // section with a width, and a drawing of no size can only move. A move keeps its stored
             // sizes, kind word and border edges, which decide how SP40 reads and prints it, and shifts
-            // its stored end with it. RAS moves a horizontal line that ends in a later section that way:
-            // it keeps word 1 and adds the move to the right (review of f71025b, M2).
+            // its stored end with it. RAS moves main's horizontal line that ends in a later section much
+            // that way: it keeps word 1 and adds the move to the right, and it also sets the end section
+            // back to the start section; SP40 prints both the same (review of f71025b, M2).
             bool line = Kind == "Line";
             bool storedDiagonal = line && (signedWidth != 0 && signedHeight != 0 || shown.Width != 0 && shown.Height != 0);
             if (!resized && (storedDiagonal || line && EndsInOwnSection == false && value.Width != 0 ||

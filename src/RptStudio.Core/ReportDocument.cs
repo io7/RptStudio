@@ -361,16 +361,15 @@ public sealed partial class ReportDocument
             return (byte[])original.Clone();
         if (obj is { Kind: "Line", Bounds.Width: not 0 })
         {
-            // RAS moves the end of a horizontal line back to its own section, level with its top, and
-            // SP40 then prints it there as a horizontal line. Any other end would make it diagonal.
-            if (destination.Section == first && destination.BottomTwips == obj.Bounds.Top && obj.CanSetBounds &&
-                (obj.Bounds.Height == 0 || obj.VerticalBoundsReadOnly))
+            // The only end such a line can take is written as a bounds edit, so a line whose bounds cannot
+            // change has no end to edit (review of 676fdb5, R-5).
+            if (!obj.CanSetBounds) throw new ArgumentException(NoEditableEnd);
+            // RAS moves the end of a line with a width back to its own section, level with its top, and
+            // SP40 then prints it there as a horizontal line. RAS does so for a stored diagonal as well
+            // (review of 676fdb5, R-1: DiagV Bottom 40 gives W800 H0). Any other end would make it diagonal.
+            if (destination.Section == first && destination.BottomTwips == obj.Bounds.Top)
                 return WriteContents(part, control.SetHorizontalEnd(part, first, obj.Bounds));
-            // SP40 reads a line with word 0 from its width and its end, so such a line with a height
-            // becomes vertical first (review of f71025b, R141-REF-03).
-            throw new ArgumentException(NativeShapeGeometry.StraightLinesOnly + (stored.Word != 1 && obj.Bounds.Height != 0
-                ? " Give the line a width of 0 before you move its end."
-                : HorizontalEnd));
+            throw new ArgumentException(NativeShapeGeometry.StraightLinesOnly + LineEndFix(obj));
         }
         if (!obj.CanSetDestination) throw new ArgumentException(NoEditableEnd);
         return WriteContents(part, control.SetDestination(part, first, destination, layout.Sections[first].HeightTwips));
@@ -378,6 +377,17 @@ public sealed partial class ReportDocument
 
     private const string NoEditableEnd = "Choose a drawing with an editable section endpoint.";
     private const string HorizontalEnd = " A horizontal line ends in its own section, level with its start.";
+
+    // The edit that makes another end possible for a line with a width. A line that ends in another
+    // section moves its end back level with its start first, whatever its kind word; the bounds refusal,
+    // which the editors repeat without the word, names the same edit (review of 676fdb5, R-4: main's
+    // word-1 line with a height that ends in a later section). SP40 reads a line with word 0 that ends in
+    // its own section from its width and its end, so such a line with a height becomes vertical first
+    // (review of f71025b, R141-REF-03). A word-1 line that ends in its own section reads with no height.
+    private static string LineEndFix(LayoutObject line) =>
+        !line.VerticalBoundsReadOnly && line.Bounds.Height != 0
+            ? " Give the line a width of 0 before you move its end."
+            : HorizontalEnd;
 
     private (ReportDefinitionPart Part, ReportLayout Layout) WritableScope(string scope)
     {
@@ -456,15 +466,16 @@ public sealed partial class ReportDocument
             if (bounds is null || !controls.TryGetValue(id, out var obj) || !obj.CanSetBounds) throw new ArgumentException("This control manages its own layout.");
             if (obj.VerticalBoundsReadOnly && (bounds.Top != obj.Bounds.Top || bounds.Height != obj.Bounds.Height))
                 throw new ArgumentException("A shape spanning sections has a separate endpoint. Only its horizontal bounds can be changed.");
-            // A line that a file already stores with both a width and a height can still move. A line of
-            // no height that ends in another section cannot take a width of 0, which would leave it with no
-            // size; its end moves back level with its start instead.
+            // A line that a file already stores with both a width and a height can still move. A vertical
+            // line that ends in another section keeps its width of 0. One with a width moves its end back
+            // level with its start before its size changes, as an end move of that line names (LineEndFix;
+            // review of 676fdb5, R-4); a width of 0 would leave such a line of no height with no size.
             if (obj.Kind == "Line" && NativeShapeGeometry.Diagonal(bounds.Width, bounds.Height, obj.VerticalBoundsReadOnly) &&
                 (bounds.Width != obj.Bounds.Width || bounds.Height != obj.Bounds.Height))
             {
                 string fix = " Give the line a width of 0 or a height of 0.";
                 if (obj.VerticalBoundsReadOnly)
-                    fix = obj.Bounds.Height == 0 ? HorizontalEnd : " A line that ends in another section must have a width of 0.";
+                    fix = obj.Bounds.Width != 0 ? HorizontalEnd : " A line that ends in another section must have a width of 0.";
                 throw new ArgumentException(NativeShapeGeometry.StraightLinesOnly + fix);
             }
             if (bounds != obj.Bounds) edits.Bounds.Add(id, bounds);

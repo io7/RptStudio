@@ -836,14 +836,16 @@ test('the editors refuse the drawing sizes the engine refuses, with the engine m
     if (message) await assert.rejects(edit(inserted, layout.revision, obj.id, bounds), error => error.message.includes(message));
     else if (obj.kind === 'Line') assert.deepEqual(byBounds(await run('inspect', await edit(inserted, layout.revision, obj.id, bounds)), obj.name), bounds);
   }
-  // Forms only SAP writes: a line that ends in another section with a width (RAS's horizontal span), with
-  // and without a height, and a line stored with both a width and a height.
+  // Forms only SAP or main write: a line that ends in another section with a width (RAS's horizontal span,
+  // and main's line with a height), and a line stored with both a width and a height. A line with a width
+  // that ends in another section moves its end back first, as its end move names (the engine's
+  // SpanningDrawingRecordTests pin both messages for main's form).
   const spanning = (height) => ({kind:'Line', verticalBoundsReadOnly:true, bounds:{left:4900, top:100, width:1000, height}});
   assert.equal(drawingRefusal(spanning(0), {left:4900, top:100, width:800, height:0}),
     straight + 'A horizontal line ends in its own section, level with its start.');
   assert.equal(drawingRefusal(spanning(0), {left:4900, top:100, width:0, height:0}), 'Give the drawing a nonzero width or height.');
   assert.equal(drawingRefusal(spanning(160), {left:4900, top:100, width:800, height:160}),
-    straight + 'A line that ends in another section must have a width of 0.');
+    straight + 'A horizontal line ends in its own section, level with its start.');
   assert.equal(drawingRefusal(spanning(160), {left:5000, top:100, width:1000, height:160}), '');
   const diagonal = {kind:'Line', verticalBoundsReadOnly:false, bounds:{left:1500, top:40, width:800, height:200}};
   assert.equal(drawingRefusal(diagonal, {left:1700, top:60, width:800, height:200}), '');

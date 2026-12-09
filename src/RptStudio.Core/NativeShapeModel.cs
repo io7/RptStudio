@@ -65,11 +65,15 @@ internal static class NativeShapeModel
             shape.EndBottomTwips = shape.EndSection != null ? geometry.Bottom : 0;
             if (target == own && geometry.OwnSectionBounds(placement.Bounds!.Left, placement.Bounds.Top, placement.Box) is { } read)
                 shape.Bounds = read;
-            // SP40 prints a drawing that ends in a later section from its top to its end, whatever its
-            // stored height. RAS and SP40 store height 0 when the end bottom lies level with the top
-            // (R-019 round 3, M3-RasStore and M3-Sp40Resave). The printer extends only a drawing with a
-            // height, so the print gives such a drawing the rest of its own section.
-            else if (forPrint && shape.EndSection != null && shape.Bounds.Height == 0)
+            // SP40 prints a box that ends in a later section from its top to its end, whatever its stored
+            // height. RAS and SP40 store height 0 when the end bottom lies level with the top (R-019
+            // round 3, M3-RasStore and M3-Sp40Resave: BZero). The printer extends only a box or a line of
+            // no width that has a height, so the print gives such a box the rest of its own section. A
+            // line with a width is never extended, and a height would make the converter draw it as a
+            // vertical stroke; SP40 and main print main's horizontal line that ends in a later section
+            // horizontal at its top (review of 676fdb5, F1). The parser drops a line of no width and no
+            // height, so in practice only boxes get the fill.
+            else if (forPrint && shape.EndSection != null && shape.Bounds.Height == 0 && (placement.Box || shape.Bounds.Width == 0))
                 shape.Bounds = shape.Bounds with { Height = Math.Max(1, start.HeightTwips - shape.Bounds.Top) };
             result.Add(shape, (placement.Record, target >= own && target < display.Length, target == own));
         }

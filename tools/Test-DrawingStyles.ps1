@@ -1,4 +1,4 @@
-function Test-DrawingStyles([string]$template, [string]$dataFile) {
+function Test-DrawingStyles([string]$template, [string]$dataFile, [string]$spanningLines) {
     $file = Join-Path $temp 'Drawing styles.rpt'
     Copy-Item $template $file
     Open-Report $file -Designer
@@ -113,4 +113,25 @@ function Test-DrawingStyles([string]$template, [string]$dataFile) {
     Invoke-EditorButton 'RptStudioPrintClose'
     Close-Report $file
     Write-Host 'Verified native border color, width and fill after reopen and in the two printed group frames.'
+
+    # HSpan has a width and ends in the Details section, as main stored a horizontal line whose end moved
+    # into a later section (SpanningLines.rpt; its generator is in SpanningDrawingRecordTests). The
+    # inspector refuses a new width, since the line's end moves back level with its start first, and a
+    # width of 0, which would leave it with no size. Each refusal keeps the report unchanged.
+    $spanFile = Join-Path $temp 'Spanning lines.rpt'
+    Copy-Item $spanningLines $spanFile
+    Open-Report $spanFile -Designer
+    $span = (Read-Report $spanFile).Sections.Objects | Where-Object Name -ceq 'HSpan'
+    (Editor-Control ('RptStudioObject' + $span.Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    $cases = @(
+        @('3000', 'Only vertical or horizontal lines are supported. A horizontal line ends in its own section, level with its start.'),
+        @('0', 'Give the drawing a nonzero width or height.'))
+    foreach ($case in $cases) {
+        Set-EditorValue 'RptStudioPositionWidth' $case[0]
+        Invoke-EditorButton 'RptStudioApplyBounds'
+        Wait-For { (Editor-Control 'RptStudioSelection').Current.Name -ceq $case[1] } "refused width $($case[0]) for the line that ends in another section" | Out-Null
+        if (!$ide.ActiveDocument.Saved) { throw "The refused width $($case[0]) changed the report." }
+    }
+    Close-Report $spanFile
+    Write-Host 'Verified the refusals for a line with a width that ends in another section.'
 }

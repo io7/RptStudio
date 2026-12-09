@@ -195,11 +195,17 @@ public sealed class SpanningDrawingRecordTests
                 doc.SaveDesign(new() { Bounds = { [line.Id] = resized } })).Message);
         var straight = doc.SaveDesign(new() { Bounds = { [line.Id] = line.Bounds with { Height = 0 } } });
         Assert.Equal((0x0001, "00000100", 800, 0, 2300, 40), Saved(straight, "Diagonal"));
-        // Its end cannot move while it has a width; the message names the edit that makes that possible.
+        // RAS accepts its end at its own top and stores a horizontal line there (review-141-676fdb5/
+        // refusals-vs-sap/ras-attempts-676fdb5.json, diagonals attempt 1: DiagV Bottom 40 gives W800 H0).
+        // RptStudio stores the same line as the height-0 edit does (review of 676fdb5, R-1).
+        Assert.Equal(straight, doc.SetDrawingDestination(new(line.Id, 2, 40)));
+        // Any other end cannot move while it has a width; the message names the edit that makes it possible.
         Assert.Equal(Straight + " Give the line a width of 0 before you move its end.",
-            Assert.Throws<ArgumentException>(() => doc.SetDrawingDestination(new(line.Id, 2, 40))).Message);
+            Assert.Throws<ArgumentException>(() => doc.SetDrawingDestination(new(line.Id, 2, 300))).Message);
         var upright = ReportDocument.Open(doc.SaveDesign(new() { Bounds = { [line.Id] = line.Bounds with { Width = 0 } } }));
         Assert.True(Named(upright, "Diagonal").CanSetDestination);
+        var ended = Drawing(upright.SetDrawingDestination(new(Named(upright, "Diagonal").Id, 2, 300)), "Diagonal");
+        Assert.Equal((0x0000, 0, 260, 2, 1500, 300), (ended.Word, ended.Width, ended.Height, ended.Section, ended.Right, ended.Bottom));
     }
 
     [Fact]
@@ -282,9 +288,10 @@ public sealed class SpanningDrawingRecordTests
     {
         // Main stored a horizontal line whose end moved into the group footer with word 1, the top edge,
         // its stored height and its right at left + width (review-141-f71025b-refusals P11-main-written-
-        // hspan.rpt). SP40 prints it as a horizontal line at its top. RAS moves it with word 1 kept and
-        // the move added to its right (refusals/ras-attempts-main-hspan.json); SP40 prints the moved
-        // line horizontal as well (R-019 round 3, R3-AfterEdits: HMain and DMine, moved by RptStudio).
+        // hspan.rpt). SP40 prints it as a horizontal line at its top. RAS moves it with word 1 kept, the
+        // move added to its right and its end section set back to its own (refusals/ras-attempts-main-
+        // hspan.json); RptStudio keeps the end section. SP40 prints the moved line horizontal either way
+        // (R-019 round 3, R3-AfterEdits: HMain and DMine, moved by RptStudio).
         var inserted = ReportDocument.Open(Fixture("GroupDrawings.rpt")).InsertControl(new("", 2, "Line", "HMain", new(4900, 40, 1000, 0)));
         var bytes = SetTail(inserted, "HMain", 4, 5900, bottom, height, word: 1);
         var doc = ReportDocument.Open(bytes);
@@ -297,6 +304,156 @@ public sealed class SpanningDrawingRecordTests
         // Its end moves back level with its start, as RAS allows.
         var back = Drawing(doc.SetDrawingDestination(new(line.Id, 2, 40)), "HMain");
         Assert.Equal((0x0001, "00000100", 1000, 0, 2, 5900, 40), (back.Word, back.Edges, back.Width, back.Height, back.Section, back.Right, back.Bottom));
+
+        // A new width and another end name that same edit, with or without a stored height (review of
+        // 676fdb5, R-4: SP40 reads this word-1 line as a horizontal line at its top, so a width of 0, which
+        // would make it a vertical span, is not the edit to name). The VS Code document test and
+        // tools/Test-DrawingStyles.ps1 pin the editors' copy of the bounds message.
+        Assert.Equal(HorizontalEnd, Assert.Throws<ArgumentException>(() =>
+            doc.SaveDesign(new() { Bounds = { [line.Id] = line.Bounds with { Width = 1200 } } })).Message);
+        Assert.Equal(HorizontalEnd, Assert.Throws<ArgumentException>(() => doc.SetDrawingDestination(new(line.Id, 4, 100))).Message);
+    }
+
+    // tests/fixtures/SpanningLines.rpt is an invented report that RptStudio makes from its own blank report
+    // (src/RptStudio.Core/BlankReport.rpt). Its one line, HSpan, has a width and ends in the Details
+    // section, stored as main stored a horizontal line whose end moved into a later section. RptStudio no
+    // longer writes that form, so tools/Test-DrawingStyles.ps1 opens this file to check the Visual Studio
+    // inspector's refusals for it (review of 676fdb5, R-2).
+    internal static byte[] CreateSpanningLinesSample() =>
+        SetTail(ReportDocument.Open(ReportDocument.CreateBlank()).InsertControl(new("", 0, "Line", "HSpan", new(1440, 120, 2880, 0))),
+            "HSpan", 2, 4320, 240, 0, word: 1);
+
+    [Fact]
+    public void TheSpanningLinesFixtureHoldsMainsHorizontalLineThatEndsInALaterSection()
+    {
+        byte[] sample = Fixture("SpanningLines.rpt");
+        Assert.Equal(CreateSpanningLinesSample(), sample);
+        Assert.Equal((0x0001, "00000100", 2880, 0, 4320, 240), Saved(sample, "HSpan"));
+        var doc = ReportDocument.Open(sample);
+        var line = Named(doc, "HSpan");
+        Assert.Equal((new ObjectBounds(1440, 120, 2880, 0), 2, true, true),
+            (line.Bounds, line.Stroke!.EndSection, line.VerticalBoundsReadOnly, line.CanSetBounds));
+        // The engine messages that Test-DrawingStyles.ps1 expects from the Visual Studio inspector.
+        Assert.Equal(HorizontalEnd, Assert.Throws<ArgumentException>(() =>
+            doc.SaveDesign(new() { Bounds = { [line.Id] = line.Bounds with { Width = 3000 } } })).Message);
+        Assert.Equal("Give the drawing a nonzero width or height.", Assert.Throws<ArgumentException>(() =>
+            doc.SaveDesign(new() { Bounds = { [line.Id] = line.Bounds with { Width = 0 } } })).Message);
+    }
+
+    [Fact]
+    public void ALineWithAWidthThatEndsInALaterSectionNamesItsEndBackWhateverItsWord()
+    {
+        // The same line with word 0 and a height, a form that neither SAP nor main is known to write. The
+        // editors see no kind word, so the engine names the edit by the width alone: the end moves back
+        // level with the start (review of 676fdb5, R-4), and RptStudio then stores it as RAS stores such
+        // an end, a horizontal line with word 1.
+        var inserted = ReportDocument.Open(Fixture("GroupDrawings.rpt")).InsertControl(new("", 2, "Line", "HWord0", new(4900, 40, 1000, 0)));
+        var doc = ReportDocument.Open(SetTail(inserted, "HWord0", 4, 4900, 180, 160, word: 0));
+        var line = Named(doc, "HWord0");
+        Assert.Equal((new ObjectBounds(4900, 40, 1000, 160), true), (line.Bounds, line.VerticalBoundsReadOnly));
+        Assert.Equal(HorizontalEnd, Assert.Throws<ArgumentException>(() =>
+            doc.SaveDesign(new() { Bounds = { [line.Id] = line.Bounds with { Width = 1200 } } })).Message);
+        Assert.Equal(HorizontalEnd, Assert.Throws<ArgumentException>(() => doc.SetDrawingDestination(new(line.Id, 4, 100))).Message);
+        Assert.Equal((0x0001, "00000100", 1000, 0, 5900, 40), Saved(doc.SetDrawingDestination(new(line.Id, 2, 40)), "HWord0"));
+    }
+
+    [Theory]
+    [InlineData(4900, 40, 200, 100, 281, 291, 84.6, 126.6)]
+    [InlineData(2000, 40, 200, 100, 136, 146, 84.6, 126.6)]
+    [InlineData(3400, 40, 100, 100, 206, 211, 84.6, 126.6)]
+    [InlineData(5000, 40, 259, 100, 286, 298.95, 84.6, 126.6)]
+    [InlineData(8000, 200, 50, 40, 436, 438.5, 92.6, 134.6)]
+    public async Task AHorizontalLineThatMainMovedIntoALaterSectionPrintsHorizontalAtItsTop(int left, int top, int width, int bottom,
+        double x0, double x1, double first, double second)
+    {
+        // Main stored this line with word 1, the top edge, height 0 and its right at left + width when its
+        // end moved into the group footer. SP40 prints it horizontal at its top, as main does, also when it
+        // is narrower than the rest of the 300-twip group header: review-141-676fdb5/print-regression/sp40/
+        // H1/sap.pdf (L4900 T40 W200: x281..291 at y84.6 and y126.6) and review-141-676fdb5/verify-native-
+        // format-vs-sap-1/sp40-V2.pdf (V_W200, V_W100, V_W259 and V_T200W50). The print must not give it a
+        // height, which would draw it as a vertical stroke (review of 676fdb5, F1).
+        var inserted = ReportDocument.Open(Fixture("GroupDrawings.rpt")).InsertControl(new("", 2, "Line", "HShort", new(left, top, width, 0)));
+        var bytes = SetTail(inserted, "HShort", 4, left + width, bottom, 0, word: 1);
+        Assert.Equal((0x0001, "00000100", width, 0, left + width, bottom), Saved(bytes, "HShort"));
+        Assert.Equal(new[] { (x0, x1, first, first), (x0, x1, second, second) }, await BlackStrokes(bytes, x0));
+    }
+
+    [Fact]
+    public async Task AWordZeroHorizontalLineThatEndsInALaterSectionPrintsAsMainPrintsIt()
+    {
+        // SAP's own form (S_HSS: word 0, W100 H0, its right at its left, its end in the group footer). SP40
+        // prints it as a diagonal from its top left to its end (review-141-676fdb5/native-format-vs-sap/
+        // compare-B0.txt, S_HSS: (206,87.1) to (211,114.1)); no build of RptStudio draws diagonals yet
+        // (R-042, Known difference (e)). This pins main's print of it, a horizontal line at its top (the
+        // same file, "RptStudio base": x206..211 at y87.6 and y129.6), not SP40's output: the print must
+        // not turn it into a vertical stroke.
+        var inserted = ReportDocument.Open(Fixture("GroupDrawings.rpt")).InsertControl(new("", 2, "Line", "HShort", new(3400, 100, 100, 0)));
+        var bytes = SetTail(inserted, "HShort", 4, 3400, 100, 0, word: 0);
+        Assert.Equal((0x0000, "00000100", 100, 0, 3400, 100), Saved(bytes, "HShort"));
+        Assert.Equal(new[] { (206.0, 211.0, 87.6, 87.6), (206.0, 211.0, 129.6, 129.6) }, await BlackStrokes(bytes, 206));
+    }
+
+    [Fact]
+    public async Task AWordZeroLineThatEndsInItsOwnSectionIsReadByItsStoredWidthWhateverItsRight()
+    {
+        // RAS's attempt3 (R-019/r2/sap/ExistingHorizontalSpan/attempt3.rpt): word 0, header W1000 H0, its
+        // right at its left, in its own section. SP40 prints it as a 50 pt line (review-141-f71025b-native/
+        // C1-attempt3-base/sap-input.pdf: x281..331 at y87.6 and y129.6), a horizontal line whose end stays
+        // in its own section (review of 676fdb5, T-1).
+        var inserted = ReportDocument.Open(Fixture("GroupDrawings.rpt")).InsertControl(new("", 2, "Line", "HSpan", new(4900, 100, 1000, 0)));
+        var bytes = SetTail(inserted, "HSpan", 2, 4900, 100, 0, word: 0);
+        Assert.Equal((0x0000, "00000100", 1000, 0, 4900, 100), Saved(bytes, "HSpan"));
+        var doc = ReportDocument.Open(bytes);
+        var line = Named(doc, "HSpan");
+        Assert.Equal((new ObjectBounds(4900, 100, 1000, 0), false), (line.Bounds, line.CanSetDestination));
+        Assert.Equal(new[] { (281.0, 331.0, 87.6, 87.6), (281.0, 331.0, 129.6, 129.6) }, await BlackStrokes(bytes, 281));
+        Assert.Equal(HorizontalEnd, Assert.Throws<ArgumentException>(() => doc.SetDrawingDestination(new(line.Id, 4, 180))).Message);
+        Assert.Equal(bytes, doc.SetDrawingDestination(new(line.Id, 2, 100)));
+
+        // Header width 600 with its right 1,000 twips from its left: SP40 prints 30 pt (R-019 round 3,
+        // M1-Word0WidthVsRight/sap-input.pdf: x186..216 at y87.6 and y129.6).
+        var wide = SetTail(ReportDocument.Open(Fixture("GroupDrawings.rpt")).InsertControl(new("", 2, "Line", "W0Wide", new(3000, 100, 600, 0))),
+            "W0Wide", 2, 4000, 100, 0, word: 0);
+        Assert.Equal(new ObjectBounds(3000, 100, 600, 0), Named(ReportDocument.Open(wide), "W0Wide").Bounds);
+        Assert.Equal(new[] { (186.0, 216.0, 87.6, 87.6), (186.0, 216.0, 129.6, 129.6) }, await BlackStrokes(wide, 186));
+    }
+
+    [Theory]
+    [InlineData("Line")]
+    [InlineData("Box")]
+    public void ADrawingReadWithNoSizeKeepsItsRecordWhenItMoves(string kind)
+    {
+        // Main stored a vertical line that ends in its own section with word 1 (R-019 inputs/StudioMain.rpt,
+        // VLocal: word 1, W0 H160, right at its left, bottom 200). SP40 prints it as a horizontal line with
+        // no length (review-141-676fdb5/native-format-vs-sap/compare-B0.txt, M_V: a dot at x321.5), and
+        // RptStudio reads it so. RptStudio reads a box whose stored right and bottom lie at its placement
+        // with no size as well, as SP40 reads a box from its stored right and bottom (R-019 sap/OwnVariants).
+        // A move keeps the stored record, so the drawing stays in the file: the parser drops a drawing
+        // stored with no width and no height (review of 676fdb5, T-2).
+        string name = kind == "Line" ? "VLocal" : "BLocal";
+        var inserted = ReportDocument.Open(Fixture("GroupDrawings.rpt")).InsertControl(new("", 2, kind, name, new(4800, 40, kind == "Line" ? 0 : 480, 160)));
+        var bytes = kind == "Line" ? SetTail(inserted, name, 2, 4800, 200, 160, word: 1) : SetTail(inserted, name, 2, 4800, 40, 160);
+        var before = Drawing(bytes, name);
+        var doc = ReportDocument.Open(bytes);
+        var drawing = Named(doc, name);
+        Assert.Equal(new ObjectBounds(4800, 40, 0, 0), drawing.Bounds);
+        var moved = doc.SaveDesign(new() { Bounds = { [drawing.Id] = drawing.Bounds with { Left = 4900 } } });
+        Assert.Equal(before with { Right = 4900 }, Drawing(moved, name));
+        Assert.Equal(new ObjectBounds(4900, 40, 0, 0), Named(ReportDocument.Open(moved), name).Bounds);
+    }
+
+    [Fact]
+    public void ALineWhoseEndNamesAnEarlierSectionHasNoEditableEnd()
+    {
+        // A line whose tail names a section before its own cannot move or take a new size, so it has no end
+        // that RptStudio can write, also not its own top (review of 676fdb5, R-5).
+        var inserted = ReportDocument.Open(Fixture("GroupDrawings.rpt")).InsertControl(new("", 3, "Line", "Back", new(3000, 20, 1000, 0)));
+        var doc = ReportDocument.Open(SetTail(inserted, "Back", 2, 4000, 20, 0, word: 1));
+        var line = Named(doc, "Back");
+        Assert.Equal((false, false), (line.CanSetBounds, line.CanSetDestination));
+        foreach (var (section, bottom) in new[] { (3, 20), (4, 100) })
+            Assert.Equal("Choose a drawing with an editable section endpoint.",
+                Assert.Throws<ArgumentException>(() => doc.SetDrawingDestination(new(line.Id, section, bottom))).Message);
     }
 
     [Fact]
@@ -517,6 +674,18 @@ public sealed class SpanningDrawingRecordTests
             var frame = NativeControlWriter.Frame(wrapper.Tag, [..body, ..kind]);
             return ContentsCodec.Encode([..payload[..wrapper.StreamOffset], ..frame, ..payload[(wrapper.StreamOffset + 8 + wrapper.Data.Length)..]], contents);
         });
+
+    // The black strokes that start at x points when the report prints the CustomerGroups rows, as
+    // (left, right, top, bottom) in points from the page top.
+    private static async Task<(double, double, double, double)[]> BlackStrokes(byte[] bytes, double x)
+    {
+        using var rows = JsonDocument.Parse(Fixture("CustomerGroups.json"));
+        using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(bytes, rows.RootElement)).Pdf);
+        var page = Assert.Single(pdf.GetPages());
+        return Paths(page, 0).Where(p => Math.Abs(p.Left - x) <= .6)
+            .Select(p => (Math.Round(p.Left, 2), Math.Round(p.Right, 2), Math.Round(page.Height - p.Top, 1), Math.Round(page.Height - p.Bottom, 1)))
+            .Order().ToArray();
+    }
 
     private static PdfRectangle[] Paths(Page page, int rgb) => page.Paths
         .Where(p => p.IsStroked && p.StrokeColor != null && ColorMatches(p.StrokeColor.ToRGBValues(), rgb))

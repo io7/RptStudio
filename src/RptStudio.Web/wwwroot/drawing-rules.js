@@ -9,7 +9,8 @@ export function drawingRefusal(obj, bounds) {
   if (obj.kind !== "Line" || bounds.width === 0 || (bounds.height === 0 && !obj.verticalBoundsReadOnly)) return "";
   const straight = "Only vertical or horizontal lines are supported. ";
   if (!obj.verticalBoundsReadOnly) return straight + "Give the line a width of 0 or a height of 0.";
-  // A width of 0 would leave a line of no height with no size, so its end moves back instead.
-  if (obj.bounds.height === 0) return straight + "A horizontal line ends in its own section, level with its start.";
+  // A line with a width moves its end back before its size changes, as its end move names; a vertical
+  // line keeps its width of 0.
+  if (obj.bounds.width !== 0) return straight + "A horizontal line ends in its own section, level with its start.";
   return straight + "A line that ends in another section must have a width of 0.";
 }

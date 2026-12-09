@@ -299,8 +299,9 @@ internal sealed partial class TemplateView
         if (obj.Kind != "Line" || bounds.Width == 0 || (bounds.Height == 0 && !obj.VerticalBoundsReadOnly)) return null;
         const string straight = "Only vertical or horizontal lines are supported. ";
         if (!obj.VerticalBoundsReadOnly) return straight + "Give the line a width of 0 or a height of 0.";
-        // A width of 0 would leave a line of no height with no size, so its end moves back instead.
-        if (obj.Bounds.Height == 0) return straight + "A horizontal line ends in its own section, level with its start.";
+        // A line with a width moves its end back before its size changes, as its end move names; a vertical
+        // line keeps its width of 0.
+        if (obj.Bounds.Width != 0) return straight + "A horizontal line ends in its own section, level with its start.";
         return straight + "A line that ends in another section must have a width of 0.";
     }
 
