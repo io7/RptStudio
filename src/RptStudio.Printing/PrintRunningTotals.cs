@@ -24,7 +24,8 @@ namespace RptStudio.Printing;
 /// footer its last, a page header the page's first and a page footer the page's last printed
 /// record (on the last page every record, when a group or report footer prints after them).
 /// The pass runs for the report it prints: a main report, or an on-demand subreport opened from
-/// the preview. An embedded subreport's totals keep the converter's expressions.
+/// the preview. An embedded subreport's totals keep the converter's expressions, and so does a
+/// total that meets a value it cannot read or a formula that fails, with a warning.
 /// </summary>
 internal sealed partial class PrintRunningTotals
 {
@@ -33,7 +34,10 @@ internal sealed partial class PrintRunningTotals
     // Crystal counts the records of a String or DateTime database field for an operation that
     // needs numbers (Operation becomes Count), and adds a Date field's values and a formula's
     // other values as 0 (Zero). Boolean and Time database fields are counted too (not measured).
-    private sealed record Total(NativeRunningTotal Native, string Field, ValueKind Input, ValueKind Result, int Operation, bool Zero)
+    // The second field of a correlation, covariance or weighted average adds 0 for each record
+    // when its type is not a number (SecondZero).
+    private sealed record Total(NativeRunningTotal Native, string Field, ValueKind Input, ValueKind Result, int Operation, bool Zero,
+        bool SecondZero = false)
     {
         internal string Column { get; set; } = "";
         // The value after each printed record, in print order.
@@ -76,6 +80,13 @@ internal sealed partial class PrintRunningTotals
             bool numericOperation = native.Operation is 0 or 1 or 2 or 3 or 7 or 8 or 10 or 11 or 12 or 13 or 14;
             bool zero = numericOperation && !numeric && (formula || input == ValueKind.Date);
             int operation = numericOperation && !numeric && !zero ? 6 : native.Operation;
+            bool secondZero = false;
+            if (operation is 10 or 11 or 12)
+            {
+                int? stored = native.Secondary.Equals(native.Summarized, StringComparison.OrdinalIgnoreCase) ? native.SummarizedType : null;
+                if (FieldKind(report, layout, native.Secondary, stored) is not { } second) continue;
+                secondZero = second is not (ValueKind.Int or ValueKind.Number or ValueKind.Currency);
+            }
             // A count is a whole number. The largest, smallest, Nth and most frequent values keep
             // the field's type. Over a currency field the operations in the field's own unit print
             // as currency; the variances, correlation and covariance, like every other, as numbers.
@@ -86,7 +97,7 @@ internal sealed partial class PrintRunningTotals
                 0 or 1 or 3 or 8 or 12 or 13 or 14 when input == ValueKind.Currency => ValueKind.Currency,
                 _ => ValueKind.Number
             };
-            totals.Add(new(native, RdlConverter.SubreportRdlName("", native.Name), input, result, operation, zero));
+            totals.Add(new(native, RdlConverter.SubreportRdlName("", native.Name), input, result, operation, zero, secondZero));
         }
         if (totals.Count == 0) return null;
         var plan = new PrintRunningTotals(layout, totals, report.CaseInsensitiveStrings);
@@ -120,13 +131,15 @@ internal sealed partial class PrintRunningTotals
         ValueKind.Date => 9, ValueKind.Time => 10, ValueKind.DateTime => 15, _ => 11
     };
 
-    private static ValueKind? InputKind(ReportDefinition report, ReportLayout layout, NativeRunningTotal native)
+    private static ValueKind? InputKind(ReportDefinition report, ReportLayout layout, NativeRunningTotal native) =>
+        FieldKind(report, layout, native.Summarized, native.SummarizedType);
+
+    private static ValueKind? FieldKind(ReportDefinition report, ReportLayout layout, string name, int? stored)
     {
-        string name = native.Summarized;
         // The field's own declaration, numbered as the runtime numbers types: 0 to 5 the
         // integers (8, 16 and 32 bits), 6 Number, 7 Currency, 8 Boolean, 9 Date, 10 Time, 11 to
         // 13 strings and 15 DateTime. Crystal summarizes a whole-number field as a Number.
-        if (native.SummarizedType is { } declared)
+        if (stored is { } declared)
             return declared switch
             {
                 <= 6 => ValueKind.Number,
@@ -245,12 +258,19 @@ internal sealed partial class PrintRunningTotals
         }
         foreach (var total in usable)
         {
+            var values = Run(total, answers, order.Length, groups, order, comparer, out bool unread);
+            // A value the total cannot read would make every later value wrong, so the total
+            // keeps the converter's expression.
+            if (unread)
+            {
+                warnings.Add($"#{total.Native.Name}: print preview cannot compute this running total from a value it cannot read or a formula that fails.");
+                continue;
+            }
             total.Column = NewColumn(ColumnType(total.Result));
-            total.Values = Run(total, answers, order.Length, groups, order, comparer, out bool unread);
+            total.Values = values;
             for (int i = 0; i < order.Length; ++i)
                 result.Rows[order[i]][total.Column] = total.Values[i] ?? DBNull.Value;
             computed.Add(total);
-            if (unread) warnings.Add($"#{total.Native.Name}: print preview could not read the values this running total summarizes.");
         }
         recordColumn = NewColumn(typeof(int));
         for (int i = 0; i < order.Length; ++i) result.Rows[order[i]][recordColumn] = i + 1;
@@ -289,13 +309,18 @@ internal sealed partial class PrintRunningTotals
 
     private static string Key(ReportFormula formula) => (formula.Basic ? "B:" : "C:") + formula.Text;
 
+    // A record's fields as the formulas read them. A number that the preview rows hold as text,
+    // in a column the report declares as a number or currency, reaches them as that number.
     private Dictionary<string, object?> ReadRow(DataRow row, DataTable data, IReadOnlyDictionary<string, object?> parameters)
     {
+        var types = layout.Inputs?.Types;
         var fields = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
         foreach (DataColumn column in data.Columns)
         {
             if (column.ColumnName.StartsWith('\u0001')) continue;
             var value = row[column];
+            if (value is string text && types?.GetValueOrDefault(column.ColumnName) is 1 or 2 && ReadNumber(text) is { } number)
+                value = number;
             fields[column.ColumnName] = value is DBNull ? null : value is byte[] ? true : value;
         }
         foreach (var (name, value) in parameters) fields["?" + name] = value;
@@ -344,8 +369,9 @@ internal sealed partial class PrintRunningTotals
         return result;
     }
 
-    // The total's value after each printed record. Unread when records have a value that is
-    // not of the summarized field's type, and none has one that is.
+    // The total's value after each printed record. Unread when a record that the total adds has
+    // a value that is not of the summarized field's type, or when a field or condition the total
+    // reads fails to evaluate: the values after that record could not be trusted.
     private static object?[] Run(Total total, Dictionary<string, FormulaEngine.Answer>[] answers, int count,
         SelectionProbe.GroupRow?[] groups, int[] order, ValueComparer comparer, out bool unread)
     {
@@ -353,43 +379,54 @@ internal sealed partial class PrintRunningTotals
         string summarized = Key(Reference(native.Summarized)), secondary = Key(Reference(native.Secondary));
         var state = new State(total, comparer);
         var values = new object?[count];
-        bool read = false, other = false;
+        bool failed = false;
         for (int i = 0; i < count; ++i)
         {
             if (i > 0 && Triggered(native.Reset, i)) state.Clear();
             if (native.Evaluate.Kind == 0 || i == 0 && native.Evaluate.Kind is 1 or 2 || Triggered(native.Evaluate, i))
             {
-                var answer = answers[i][summarized];
-                object? x = Value(answer, total.Input, total.Zero);
-                if (x != null) read = true;
-                else if (Raw(answer) is { } raw)
-                {
-                    other = true;
-                    // A count counts each record with a value, whatever its type.
-                    if (total.Operation is 6 or 9) x = raw;
-                }
-                // The second field of a correlation, covariance or weighted average is a number:
-                // another value adds 0.
-                object? y = total.Operation is not (10 or 11 or 12) ? null
-                    : Value(answers[i][secondary], ValueKind.Number, zero: false) ?? (Raw(answers[i][secondary]) is null ? null : 0d);
+                object? x = Read(answers[i][summarized], total.Input, total.Zero);
+                // The second field of a correlation, covariance or weighted average is a number.
+                object? y = total.Operation is 10 or 11 or 12 ? Read(answers[i][secondary], ValueKind.Number, total.SecondZero) : null;
                 state.Add(x, y);
             }
             values[i] = state.Result();
         }
-        unread = other && !read && total.Operation is not (6 or 9);
+        unread = failed;
         return values;
 
-        bool Triggered(RunningTotalTrigger trigger, int i) => trigger.Kind switch
+        // A null value is skipped, as Crystal skips it.
+        object? Read(FormulaEngine.Answer answer, ValueKind kind, bool zero)
         {
-            1 => i > 0 && !comparer.Same(Raw(answers[i][Key(Reference(trigger.Field!))]), Raw(answers[i - 1][Key(Reference(trigger.Field!))])),
-            2 => i > 0 && groups[order[i]]!.Levels[trigger.Group - 1] != groups[order[i - 1]]!.Levels[trigger.Group - 1],
-            3 => answers[i][Key(trigger.Formula!)] is { Error: null, Value.ValueKind: JsonValueKind.True },
-            _ => false
-        };
+            var value = Value(answer, kind, zero);
+            if (value == null && (answer.Error != null || Raw(answer) != null)) failed = true;
+            return value;
+        }
+
+        bool Triggered(RunningTotalTrigger trigger, int i)
+        {
+            switch (trigger.Kind)
+            {
+                case 1:
+                    if (i == 0) return false;
+                    var (now, before) = (answers[i][Key(Reference(trigger.Field!))], answers[i - 1][Key(Reference(trigger.Field!))]);
+                    if (now.Error != null || before.Error != null) failed = true;
+                    return !comparer.Same(Raw(now), Raw(before));
+                case 2:
+                    return i > 0 && groups[order[i]]!.Levels[trigger.Group - 1] != groups[order[i - 1]]!.Levels[trigger.Group - 1];
+                case 3:
+                    var condition = answers[i][Key(trigger.Formula!)];
+                    if (condition.Error != null) failed = true;
+                    return condition is { Error: null, Value.ValueKind: JsonValueKind.True };
+                default:
+                    return false;
+            }
+        }
     }
 
-    // A field's value as Crystal compares and summarizes it. A failed or null value is skipped.
-    // A number that the preview rows store as text is read with the invariant culture.
+    // A field's value as Crystal compares and summarizes it, or null for a failed or null value
+    // or a value of another type. A number that the preview rows hold as text is read by
+    // ReadNumber's rule.
     private static object? Value(FormulaEngine.Answer answer, ValueKind kind, bool zero)
     {
         var raw = Raw(answer);
@@ -400,7 +437,7 @@ internal sealed partial class PrintRunningTotals
             ValueKind.Int or ValueKind.Number or ValueKind.Currency => raw switch
             {
                 double number => number,
-                string text when double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed) && double.IsFinite(parsed) => parsed,
+                string text when ReadNumber(text) is { } parsed => (double)parsed,
                 _ => null
             },
             ValueKind.Boolean => raw as bool?,
@@ -424,6 +461,20 @@ internal sealed partial class PrintRunningTotals
             _ => null
         };
     }
+
+    /// <summary>The number that text holds, read by one rule whatever the machine's culture: an
+    /// optional sign, then digits with an optional decimal point and fraction, where commas may
+    /// separate the digits before the point in groups of three, with spaces around it ignored.
+    /// "1,200.00", "1200" and "-0.5" are read; "500,00", "1.200,00", "1,20" and "1e3" are not.</summary>
+    internal static decimal? ReadNumber(string text)
+    {
+        text = text.Trim();
+        return NumericText().IsMatch(text) && decimal.TryParse(text.Replace(",", "", StringComparison.Ordinal),
+            NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out decimal number) ? number : null;
+    }
+
+    [GeneratedRegex(@"^[-+]?(?:(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]*)?|\.[0-9]+)$")]
+    private static partial Regex NumericText();
 
     private static readonly CompareInfo Collation = CultureInfo.GetCultureInfo("en-US").CompareInfo;
 

@@ -44,8 +44,9 @@ public sealed class RunningTotalLedgerTests : IDisposable
     [InlineData("LedgerRecordSelection", "LedgerRows.json")]
     [InlineData("LedgerGroupSelection", "LedgerRows.json")]
     [InlineData("LedgerGroupSumSelection", "LedgerRows.json")]
-    // No group or report footer prints: the last page footer still counts the suppressed records
-    // after the last printed one, and with no Details at all it is still the final value.
+    // No group or report footer prints after the last record: the last page footer shows the value
+    // at the last printed record (97, without the suppressed records after it), and with no Details
+    // at all the value at the last group header's record (76).
     [InlineData("LedgerTailOnly", "LedgerRows.json")]
     [InlineData("LedgerHeadersOnly", "LedgerRows.json")]
     // An empty report footer prints after every record, suppressed ones included: the last page
@@ -97,17 +98,19 @@ public sealed class RunningTotalLedgerTests : IDisposable
         }
     }
 
-    // Numbers that arrive as text, from JSON strings or from TEXT columns of a SQLite file, give
-    // SP40's totals of the same numbers. The details print the text as it is, so only the
-    // report-footer totals are compared.
-    [Fact]
-    public async Task NumbersStoredAsTextGiveTheRuntimesTotals()
+    // Numbers that arrive as text, from JSON strings or from TEXT columns of a SQLite file, plain or
+    // with commas between groups of three digits ("1,846.96"), give SP40's totals of the same
+    // numbers. The details print the text as it is, so only the report-footer totals are compared.
+    [Theory]
+    [InlineData("R")]
+    [InlineData("#,##0.00")]
+    public async Task NumbersStoredAsTextGiveTheRuntimesTotals(string format)
     {
         var expected = Footer(File.ReadAllLines(Path.Combine(Folder, "Ledger__LedgerRows.sap.txt")));
         var rows = (JsonArray)Rows("LedgerRows.json").DeepClone();
         foreach (var row in rows.Cast<JsonObject>())
             foreach (string column in new[] { "Entry.Amount", "Entry.Units", "Entry.Price" })
-                row[column] = ((double)row[column]!).ToString(CultureInfo.InvariantCulture);
+                row[column] = ((double)row[column]!).ToString(format, CultureInfo.InvariantCulture);
         var (text, textWarnings) = await Print(Ledger(), new JsonObject { ["rows"] = rows });
         Assert.Empty(textWarnings);
         Assert.Equal(expected, Footer(text));
@@ -135,6 +138,61 @@ public sealed class RunningTotalLedgerTests : IDisposable
         var (stored, storedWarnings) = await Print(Ledger(), new JsonArray(), database);
         Assert.Empty(storedWarnings);
         Assert.Equal(expected, Footer(stored));
+    }
+
+    // A total that meets a value no rule reads keeps the converter's expression and warns, and the
+    // totals over other fields are still computed (review of PR #137 at a975b24, PM decision on M1
+    // and M2). The amounts arrive as text, "1,846.96", and entry 37's as "832,23", where the comma
+    // does not separate three digits. BranchSum, AllSum, AllCnt, AmountPct90 and AmountPct10 total
+    // Entry.Amount: they warn and print the converter's expressions, as main (67f7d5b) prints them
+    // for these rows (R-012 round 5 probe U-ledger-amount-one-unread), which read "832,23" as
+    // 83,223 and show the next record's value in a page footer. Every other line is SP40's print of
+    // the numbers (Ledger__LedgerRows.sap.txt), the Units, Price and Item totals among them.
+    [Fact]
+    public async Task AValueNoRuleReadsKeepsTheConvertersExpressionAndWarns()
+    {
+        var rows = (JsonArray)Rows("LedgerRows.json").DeepClone();
+        foreach (var row in rows.Cast<JsonObject>())
+            row["Entry.Amount"] = (int)row["Entry.EntryId"]! == 37 ? "832,23" : ((double)row["Entry.Amount"]!).ToString("#,##0.00", CultureInfo.InvariantCulture);
+        var (lines, warnings) = await Print(Ledger(), new JsonObject { ["rows"] = rows });
+        Assert.Equal(new[] { "BranchSum", "AllSum", "AllCnt", "AmountPct90", "AmountPct10" }
+            .Select(name => $"#{name}: print preview cannot compute this running total from a value it cannot read or a formula that fails."), warnings);
+        var converter = new Dictionary<string, string>
+        {
+            ["1 34,453.47 34,453.47 25"] = "1 35,745.58 35,745.58 26",
+            ["2 22,314.79 63,433.34 50"] = "2 24,421.78 65,540.33 51",
+            ["3 37 South Apple 832.23 7 82.17"] = "3 37 South Apple 832,23 7 82.17",
+            ["3 24,151.68"] = "3 106,542.45",
+            ["3 24,151.68 94,370.24 75"] = "3 1,124.91 177,885.92 76",
+            ["4 33,892.39 128,262.63 100"] = "4 33,892.39 210,653.40 100",
+            ["5 Amount Pct90 2,270.90"] = "5 Amount Pct90 210,653.40",
+            ["5 Amount Pct10 228.91"] = "5 Amount Pct10 210,653.40",
+            ["5 33,892.39 128,262.63 100"] = "5 33,892.39 210,653.40 100",
+        };
+        var sap = File.ReadAllLines(Path.Combine(Folder, "Ledger__LedgerRows.sap.txt"));
+        Assert.All(converter.Keys, line => Assert.Single(sap, line));
+        Assert.Equal(sap.Select(line => converter.GetValueOrDefault(line, line)), lines);
+    }
+
+    // The variable pass keeps its page-header values beside page-footer running totals, whose
+    // marks ride on the same tooltips. A Details formula counts the printed records in the shared
+    // variable that the ledger's page-header formula prints. The page headers print the same with
+    // the page-footer totals as without them, as on main (review of PR #137 at a975b24, M3, probe
+    // P1). RptStudio made both reports with its editing API; SP40 printed neither.
+    [Fact]
+    public async Task PageHeaderVariablesPrintTheSameBesidePageFooterTotals()
+    {
+        byte[] counting = LedgerVariants.CountingDetails(Ledger());
+        byte[] withoutTotals = LedgerVariants.Empty(counting, "Page footer");
+        Assert.NotEmpty(ReportDocument.Open(counting).Layout.Sections.Single(s => s.Name == "Page footer").Objects);
+        var data = new JsonObject { ["rows"] = Rows("LedgerRows.json").DeepClone() };
+        var (with, withWarnings) = await Print(counting, data);
+        var (without, withoutWarnings) = await Print(withoutTotals, data);
+        Assert.Empty(withWarnings);
+        Assert.Empty(withoutWarnings);
+        static string[] Headers(string[] lines) => lines.Where(line => line.Contains("[Head", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(new[] { "1 [Head0]", "2 [Head26]", "3 [Head51]", "4 [Head75]", "5 [Head100]" }, Headers(without));
+        Assert.Equal(Headers(without), Headers(with));
     }
 
     // A running total placed nowhere, in a report with no group and no object (so no data region),
@@ -181,8 +239,8 @@ public sealed class RunningTotalLedgerTests : IDisposable
     }
 }
 
-/// <summary>The ledger variants SP40 printed, made with RptStudio's editing API from
-/// <c>ledger/Ledger.rpt</c>.</summary>
+/// <summary>The ledger variants SP40 printed (<see cref="Make"/>), and one it did not
+/// (<see cref="CountingDetails"/>), made with RptStudio's editing API from <c>ledger/Ledger.rpt</c>.</summary>
 internal static class LedgerVariants
 {
     internal static byte[] Make(string name, byte[] ledger) => name switch
@@ -213,12 +271,24 @@ internal static class LedgerVariants
         return doc.SetObjectFormat(new(new("", Section: index), [edit]));
     }
 
-    private static byte[] Empty(byte[] report, string section)
+    // The section without its objects.
+    internal static byte[] Empty(byte[] report, string section)
     {
         var doc = ReportDocument.Open(report);
         while (doc.Layout.Sections.Single(s => s.Name == section).Objects.FirstOrDefault() is { } item)
             doc = ReportDocument.Open(report = doc.DeleteControl(item.Id));
         return report;
+    }
+
+    // Not printed by SP40: Details also print a formula that adds 1 to the shared variable the
+    // page-header formula reads, so each page header shows the records printed before it.
+    internal static byte[] CountingDetails(byte[] ledger)
+    {
+        var doc = ReportDocument.Open(ReportDocument.Open(ledger).SetScript(new("", "Bump", "Crystal", "Auto", "WhilePrintingRecords; Shared NumberVar n := n + 1")));
+        int details = doc.Layout.Sections.Select((s, i) => (s, i)).Single(p => p.s.Name == "Details").i;
+        int right = doc.Layout.Sections[details].Objects.Max(o => o.Bounds.Left + o.Bounds.Width);
+        int left = Math.Min(right + 100, doc.Layout.WidthTwips - 700);
+        return doc.InsertControl(new("", details, "Field", "BumpField", new ObjectBounds(left, 0, 600, 200)) { BindingKind = "Formula", Binding = "@Bump" });
     }
 
     private static byte[] Script(byte[] report, string kind, string text)

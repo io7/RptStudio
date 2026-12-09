@@ -2,6 +2,8 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Majorsilence.Crystal.Parser.Chunks;
+using RptStudio.Core;
 using RptStudio.Printing;
 using UglyToad.PdfPig;
 using UglyToad.PdfPig.Content;
@@ -116,19 +118,178 @@ public sealed class RunningTotalPrintTests
         Assert.Equal(expected, PrintRunningTotals.Percentile(values, p));
     }
 
-    // Numbers that arrive as JSON strings give the runtime's totals of the same numbers (review of
-    // PR #137, regression-sweep type-mismatch). The details print the text as it is, so only the
-    // totals are compared.
-    [Fact]
-    public async Task NumbersInJsonStringsGiveTheRuntimesTotals()
+    // Numbers that arrive as JSON strings give the runtime's totals of the same numbers, as plain
+    // text (review of PR #137, regression-sweep type-mismatch) and with commas between groups of
+    // three digits, "1,200.00": SP40 printed Sum 19,550.00 and Average 1,221.88 for the numbers
+    // (RtOpsNumber-placed.sap.txt), as main does for the text, where a975b24 left out every value
+    // with a comma and printed 5,450.00 and 605.56 (review of PR #137 at a975b24, M1, verdict-repro).
+    // The details print the text as it is, so only the totals are compared.
+    [Theory]
+    [InlineData("0.##", "1200")]
+    [InlineData("#,##0.00", "1,200.00")]
+    public async Task NumbersInJsonStringsGiveTheRuntimesTotals(string format, string sample)
     {
-        var data = JsonNode.Parse(File.ReadAllText(Path.Combine(Folder, "Rows16.json")))!;
-        foreach (var row in data["rows"]!.AsArray())
-            row!["customer.credit_limit"] = ((double)row["customer.credit_limit"]!).ToString(CultureInfo.InvariantCulture);
         bool IsTotal(string line) => Text(line).StartsWith("Number ", StringComparison.Ordinal);
         var expected = File.ReadAllLines(Path.Combine(Folder, "RtOpsNumber-placed.sap.txt")).Where(IsTotal).ToArray();
         Assert.Equal(19, expected.Length);
+        Assert.Contains("1 Number Sum 19,550.00", expected);
+        Assert.Contains("1 Number Avg 1,221.88", expected);
+        var data = TextRows("customer.credit_limit", format);
+        Assert.Contains(sample, data["rows"]!.AsArray().Select(row => (string?)row!["customer.credit_limit"]));
         Assert.Equal(expected, (await Print(File.ReadAllBytes(Path.Combine(Folder, "RtOpsNumber-placed.rpt")), data)).Where(IsTotal));
+    }
+
+    // One rule reads numbers held as text, whatever the machine's culture: a comma separates groups
+    // of three digits before the decimal point and nothing else, so "500,00" is not 50,000 (review of
+    // PR #137 at a975b24, M1).
+    [Theory]
+    [InlineData("1,200.00", "1200.00")]
+    [InlineData("1200", "1200")]
+    [InlineData("1,234,567.891", "1234567.891")]
+    [InlineData(" -0.5 ", "-0.5")]
+    [InlineData("+7", "7")]
+    [InlineData(".5", "0.5")]
+    [InlineData("1200.", "1200")]
+    [InlineData("500,00", null)]
+    [InlineData("1.200,00", null)]
+    [InlineData("1,20", null)]
+    [InlineData("12,3456", null)]
+    [InlineData(",123", null)]
+    [InlineData("1,,234", null)]
+    [InlineData("1e3", null)]
+    [InlineData("12 345", null)]
+    [InlineData("\u0661\u0662", null)]
+    [InlineData("", null)]
+    [InlineData("-", null)]
+    [InlineData("N/A", null)]
+    public void NumbersHeldAsTextAreReadByOneRule(string text, string? expected)
+    {
+        var previous = CultureInfo.CurrentCulture;
+        CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("de-DE");
+        try
+        {
+            Assert.Equal(expected == null ? null : decimal.Parse(expected, CultureInfo.InvariantCulture), PrintRunningTotals.ReadNumber(text));
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previous;
+        }
+    }
+
+    // A total over a formula reads the formula on rows that hold its numbers as text: numeric
+    // text in a column the report declares numeric reaches the formula as a number.
+    // RtOpsCurrency-placed totals @RtAmount = CCur({customer.credit_limit} / 10). SP40 printed Sum
+    // $1,955.00 and Count 16 for the numbers (RtOpsCurrency-placed.sap.txt); main prints the same
+    // sum and count for the text, and a975b24 printed blank totals and Count 0 without a warning
+    // (review of PR #137 at a975b24, M2, verdict-repro F2-currency-plain-text).
+    [Theory]
+    [InlineData("0.00", "1200.00")]
+    [InlineData("#,##0.00", "1,200.00")]
+    public async Task NumbersInJsonStringsGiveTheRuntimesTotalsOverAFormula(string format, string sample)
+    {
+        bool IsTotal(string line) => Text(line).StartsWith("Currency ", StringComparison.Ordinal);
+        var expected = File.ReadAllLines(Path.Combine(Folder, "RtOpsCurrency-placed.sap.txt")).Where(IsTotal).ToArray();
+        Assert.Equal(19, expected.Length);
+        Assert.Contains("1 Currency Sum $1,955.00", expected);
+        Assert.Contains("1 Currency Cnt 16", expected);
+        var data = TextRows("customer.credit_limit", format);
+        Assert.Contains(sample, data["rows"]!.AsArray().Select(row => (string?)row!["customer.credit_limit"]));
+        Assert.Equal(expected, (await Print(File.ReadAllBytes(Path.Combine(Folder, "RtOpsCurrency-placed.rpt")), data)).Where(IsTotal));
+    }
+
+    // A running total never prints a value it could not compute: a total that meets a value no
+    // rule reads, or a formula that fails on it, keeps the converter's expression and warns with
+    // its name (review of PR #137 at a975b24, M1, M2 and L-7). The second record's credit limit is
+    // "1.200,00". Every total of RtOpsNumber-placed reads the field and every total of
+    // RtOpsCurrency-placed reads @RtAmount = CCur({customer.credit_limit} / 10), which fails on the
+    // text. Of RtEval-placed's totals, EvEach adds the field at each record, EvFxCr's evaluate
+    // formula {customer.credit_limit} > 900 fails on the text, and EvFxBas adds the field when the
+    // tier is not Gold; the totals that add only on a change of tier or currency never meet the
+    // second record's value and are computed.
+    [Theory]
+    [InlineData("RtOpsNumber-placed", null)]
+    [InlineData("RtOpsCurrency-placed", null)]
+    [InlineData("RtEval-placed", "EvEach EvFxCr EvFxBas")]
+    public async Task AValueNoRuleReadsMakesTheTotalsThatMeetItWarn(string stem, string? warned)
+    {
+        byte[] report = File.ReadAllBytes(Path.Combine(Folder, stem + ".rpt"));
+        var names = warned?.Split(' ') ?? ReportDocument.Open(report).Layout.RunningTotalDefinitions.Select(t => t.Name).ToArray();
+        var data = TextRows("customer.credit_limit", "#,##0.00");
+        Assert.Equal("1,200.00", (string?)data["rows"]![1]!["customer.credit_limit"]);
+        data["rows"]![1]!["customer.credit_limit"] = "1.200,00";
+        var (_, warnings) = await PrintWithWarnings(report, data);
+        Assert.Equal(names.Select(name => $"#{name}: print preview cannot compute this running total from a value it cannot read or a formula that fails."), warnings);
+    }
+
+    // Evaluate and reset formulas read numbers that the rows hold as text: RtEval-placed's EvFxCr
+    // adds a record when {customer.credit_limit} > 900, and RtReset-placed's RsFxBas starts over
+    // when {customer.customer_id} mod 4 = 0. At a975b24 the formulas failed on the text and counted
+    // as false, without a warning (review of PR #137 at a975b24, L-7). The text prints as SP40
+    // printed the numbers, so the whole print is SP40's (RtEval-placed.sap.txt, RtReset-placed.sap.txt).
+    [Theory]
+    [InlineData("RtEval-placed", "customer.credit_limit", "#,##0.00")]
+    [InlineData("RtReset-placed", "customer.customer_id", "0")]
+    public async Task ConditionFormulasReadNumbersHeldAsText(string stem, string column, string format)
+    {
+        var expected = File.ReadAllLines(Path.Combine(Folder, stem + ".sap.txt"));
+        Assert.Equal(expected, await Print(File.ReadAllBytes(Path.Combine(Folder, stem + ".rpt")), TextRows(column, format)));
+    }
+
+    // Of string values that are equal without case, Maximum and the Nth largest show the first
+    // printed spelling, as Minimum and the Nth smallest do. SP40 printed RtOpsString-placed with
+    // invented names that differ only in case, in the order Alder, alder, ALDER, ..., Ivy, ivy
+    // (V8-case.json): Max Ivy, Lg2 Ivy, Min Alder, Sm3 Alder (review of PR #137, SP40 probe
+    // correctness/sp40/case/RtOpsString-placed__V8-case-sap.pdf).
+    [Fact]
+    public async Task EqualStringsShowTheirFirstPrintedSpelling()
+    {
+        var expected = File.ReadAllLines(Path.Combine(Folder, "RtOpsString-placed__V8-case.sap.txt"));
+        Assert.Contains("1 String Max Ivy", expected);
+        Assert.Equal(expected, await Print("RtOpsString-placed", "V8-case.json"));
+    }
+
+    // A numeric operation over a DateTime database field counts its records. SP40 printed the
+    // committed RtOpsDate-placed.rpt with since_date bound as a DateTime field: each numeric
+    // operation prints 16, the count (review of PR #137, SP40 probe verify-testsF13-refute-sap,
+    // RtOpsDate-placed-datetime.lines.txt). RptStudio makes the same report with since_date declared
+    // as DateTime (type 15) instead of Date (9). The details and the totals that keep the field's
+    // type print the field as the report declares it, so only the counted totals are compared.
+    [Fact]
+    public async Task ANumericOperationOverADateTimeFieldCountsItsRecords()
+    {
+        string[] counted = ["Sum", "Avg", "SVar", "SStd", "Cnt", "PVar", "PStd", "DCnt", "Corr", "Cov", "WAvg", "Med", "Pct25"];
+        byte[] report = Retype(File.ReadAllBytes(Path.Combine(Folder, "RtOpsDate-placed.rpt")), "since_date", 9, 15);
+        Assert.Equal(15, Assert.Single(ReportDocument.Open(report).Layout.RunningTotalDefinitions.Select(t => t.SummarizedType).Distinct()));
+        var printed = await Print(report, JsonNode.Parse(File.ReadAllText(Path.Combine(Folder, "Rows16.json")))!);
+        Assert.Equal(counted.Select(label => $"1 Date {label} 16"),
+            printed.Where(line => counted.Any(label => line == $"1 Date {label}" || line.StartsWith($"1 Date {label} ", StringComparison.Ordinal))));
+    }
+
+    // A copy of the report whose database field declaration (tag 115) stores another value type.
+    private static byte[] Retype(byte[] report, string column, byte from, byte to) => NativeReportFixture.ReplaceContents(report, "", encoded =>
+    {
+        byte[] payload = ContentsCodec.Decode(encoded);
+        var record = Assert.Single(TslvReader.ReadAll(payload), r => r.Tag == 115 && NativeDatabaseFields.StoredType(r.Data) == (column, from));
+        // The record's 8-byte header, then its 114 frame and that frame's 113 frame, each with an
+        // 8-byte header; the record and each frame mask their bytes with their tag. The type follows
+        // the column name (Int32 length, then the name and its terminating zero). The assertion
+        // below reads the type back.
+        const int frames = 8 + 8 + 8;
+        int length = System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(
+            payload.AsSpan(record.StreamOffset + frames, 4).ToArray().Select(b => (byte)(b ^ 115 ^ 114 ^ 113)).ToArray());
+        payload[record.StreamOffset + frames + 4 + length] ^= (byte)(from ^ to);
+        Assert.Equal((column, to), NativeDatabaseFields.StoredType(TslvReader.ReadAll(payload).Single(r => r.StreamOffset == record.StreamOffset).Data));
+        return ContentsCodec.Encode(payload, encoded);
+    });
+
+    // Rows16.json with a numeric column held as invariant text in the given format.
+    private static JsonNode TextRows(string column, string format)
+    {
+        var data = JsonNode.Parse(File.ReadAllText(Path.Combine(Folder, "Rows16.json")))!;
+        foreach (var row in data["rows"]!.AsArray())
+            if (row![column] is JsonValue value)
+                row[column] = ((double)value).ToString(format, CultureInfo.InvariantCulture);
+        return data;
     }
 
     private static string Text(string line) => line[(line.IndexOf(' ') + 1)..];
@@ -136,16 +297,22 @@ public sealed class RunningTotalPrintTests
     private static Task<string[]> Print(string stem, string rows) =>
         Print(File.ReadAllBytes(Path.Combine(Folder, stem + ".rpt")), JsonNode.Parse(File.ReadAllText(Path.Combine(Folder, rows)))!);
 
-    // The runtime printed in en-US; the values the tests assert are that culture's text.
     private static async Task<string[]> Print(byte[] report, JsonNode data)
+    {
+        var (lines, warnings) = await PrintWithWarnings(report, data);
+        Assert.Empty(warnings);
+        return lines;
+    }
+
+    // The runtime printed in en-US; the values the tests assert are that culture's text.
+    private static async Task<(string[] Lines, IReadOnlyList<string> Warnings)> PrintWithWarnings(byte[] report, JsonNode data)
     {
         var previous = CultureInfo.CurrentCulture;
         CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("en-US");
         try
         {
             var result = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(data));
-            Assert.Empty(result.Warnings);
-            return Lines(result.Pdf);
+            return (Lines(result.Pdf), result.Warnings);
         }
         finally
         {
