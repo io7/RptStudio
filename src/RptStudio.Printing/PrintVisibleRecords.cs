@@ -257,9 +257,10 @@ internal sealed class PrintVisibleRecords : IDisposable
         XNamespace ns = table.Name.Namespace;
         var hidden = rows.Take(detailBands).Select(r => r.Element(ns + "Visibility")?.Element(ns + "Hidden")?.Value.TrimStart('=')).ToArray();
         string visible = hidden.Any(h => h == null) ? "True" : $"Not ({string.Join(" AndAlso ", hidden.Select(h => $"({h})"))})";
-        string arguments = $"{Position(scope)}, {limit}, {visible}";
+        // The detail's level is -1: RDL takes it as "-1", whatever the machine's minus sign.
+        string arguments = FormattableString.Invariant($"{Position(scope)}, {limit}, {visible}");
         string At(string boundary, int level, string groupRows = "0") =>
-            $"{RdlType}.BreakBefore({arguments}, {boundary}, {level}, {groupRows})";
+            FormattableString.Invariant($"{RdlType}.BreakBefore({arguments}, {boundary}, {level}, {groupRows})");
         // The first group opening on this record owns the boundary. When every open
         // group began earlier, the detail opens the new page and its headers stay put.
         string boundary = "True";
@@ -299,7 +300,7 @@ internal sealed class PrintVisibleRecords : IDisposable
     private static void AttachPageObserver(XElement row, XNamespace ns, string scope, int level)
     {
         string instance = scope == "Report" ? "0" : $"CInt(First(Fields!{RdlConverter.RowSentinelDataSetName}.Value, \"{RdlConverter.RowSentinelDataSetName}\"))";
-        string observe = $"{RdlType}.ObservePage(\"{scope.Replace("\"", "\"\"")}\", {instance}, Globals!OverallPageNumber, {level})";
+        string observe = FormattableString.Invariant($"{RdlType}.ObservePage(\"{scope.Replace("\"", "\"\"")}\", {instance}, Globals!OverallPageNumber, {level})");
         var visibility = row.Element(ns + "Visibility");
         if (visibility == null) row.Add(visibility = new XElement(ns + "Visibility"));
         var hidden = (string?)visibility.Element(ns + "Hidden");

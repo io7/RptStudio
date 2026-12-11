@@ -25,7 +25,7 @@ internal static class PrintBalances
         {
             Visit(report);
             if (displays.Count == 0) return unresolved;
-            var (model, children) = RenderPrep.ConvertWithSubreports(report, omitConnections: true, keyedDescriptions: true, rowSentinel: true);
+            var (model, children) = RdlCulture.Convert(() => RenderPrep.ConvertWithSubreports(report, omitConnections: true, keyedDescriptions: true, rowSentinel: true));
             main = Rewrite("Report", main, model);
             foreach (string key in subreports.Keys.ToArray())
                 if (children.TryGetValue(key, out var candidate)) subreports[key] = Rewrite(key, subreports[key], candidate);
@@ -47,8 +47,8 @@ internal static class PrintBalances
                 var field = fields[i];
                 var placed = objects.OfType<FieldObject>().Where(o => o.FieldName.TrimStart('@').Equals(field.Name.TrimStart('@'), StringComparison.OrdinalIgnoreCase)).ToArray();
                 if (placed.Length == 0) continue;
-                var expression = FormulaTranspiler.ToRdlExpression(new FormulaField {
-                    FormulaText = balance.Display, Syntax = field.Syntax, ResultType = field.ResultType });
+                var expression = RdlCulture.Convert(() => FormulaTranspiler.ToRdlExpression(new FormulaField {
+                    FormulaText = balance.Display, Syntax = field.Syntax, ResultType = field.ResultType }));
                 if (!expression.StartsWith('=') || !expression.Contains(Placeholder, StringComparison.OrdinalIgnoreCase)) continue;
                 string token = "__RPTSTUDIO_BALANCE_" + Guid.NewGuid().ToString("N") + "__";
                 displays.Add(token, (field.Name, expression));

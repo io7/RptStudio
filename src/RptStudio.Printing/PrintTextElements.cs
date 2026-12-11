@@ -108,7 +108,7 @@ internal sealed class PrintTextElements
             // The renderer uses single declaration values. Keep any literal family name
             // containing CSS delimiters inside the font rather than accepting another style.
             string family = string.Concat(font.Family.Where(c => c is not (';' or ':' or '"' or '<' or '>') && !char.IsControl(c)));
-            return FormattableString.Invariant($"font-family:{WebUtility.HtmlEncode(family)};font-size:{size:0.###}pt;font-weight:{(font.Bold ? "bold" : "normal")};font-style:{(font.Italic ? "italic" : "normal")};text-decoration:{decoration};color:{color}");
+            return FormattableString.Invariant($"font-family:{WebUtility.HtmlEncode(family)};font-size:{HtmlFontSize.Points(size)}pt;font-weight:{(font.Bold ? "bold" : "normal")};font-style:{(font.Italic ? "italic" : "normal")};text-decoration:{decoration};color:{color}");
         }
     }
 
@@ -129,7 +129,12 @@ internal sealed class PrintTextElements
         return styles;
     }
 
-    internal string Rewrite(ReportDefinition report, ReportLayout? layout, string rdl)
+    // The converter's helpers below write sizes and a formula's decimal numbers in the current
+    // culture (RdlCulture), so the whole rewrite runs in the invariant one.
+    internal string Rewrite(ReportDefinition report, ReportLayout? layout, string rdl) =>
+        RdlCulture.Convert(() => RewriteRdl(report, layout, rdl));
+
+    private string RewriteRdl(ReportDefinition report, ReportLayout? layout, string rdl)
     {
         if (layout == null || !scopes.TryGetValue(layout, out var names)) return rdl;
         var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);

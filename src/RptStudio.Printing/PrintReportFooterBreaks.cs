@@ -40,7 +40,7 @@ internal sealed class PrintReportFooterBreaks : IDisposable
                     string name;
                     do { name = "RptStudioFooter" + ++next; } while (!taken.Add(name));
                     // Preserve the real fields' blank visibility before adding the marker.
-                    if (footer.SuppressBlank && BlankHidden(new RdlConverter(), footer, definition) is { } hidden)
+                    if (footer.SuppressBlank && RdlCulture.Convert(() => BlankHidden(new RdlConverter(), footer, definition)) is { } hidden)
                         blankVisibility.Add(footer, hidden);
                     var marker = new TextObject { Name = name, Text = "{PageNumber}", Bounds = new(0, 0, 1, 1) };
                     footer.Objects.Add(marker);

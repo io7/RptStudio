@@ -109,7 +109,7 @@ internal sealed class PrintCaptionDecorations
     private static async Task AddStrokes(Report report, Pages strokes, List<List<Ink>> owners)
     {
         using var buffer = new MemoryStreamGen();
-        await report.RunRenderPdf(buffer, strokes);
+        await PdfCulture.Write(() => report.RunRenderPdf(buffer, strokes));
         var stream = buffer.GetStream();
         stream.Position = 0;
         using var pdf = PdfDocument.Open(stream, new ParsingOptions { ClipPaths = true });

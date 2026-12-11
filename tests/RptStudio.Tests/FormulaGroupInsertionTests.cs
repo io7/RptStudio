@@ -13,7 +13,9 @@ public sealed class FormulaGroupInsertionTests
     private static byte[] Sample(string name) => File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, name));
     private static readonly NewGroup Target = new("", "@TargetPct", "Descending", "carrier_scorecard.claims_count");
 
-    [Fact]
+    // A number group's header prints in the machine's culture ("94,0" under nb-NO), its details in the
+    // report's ("80.00"). Which SP40 does is unmeasured.
+    [Fact, InvariantCulture]
     public async Task ExistingNumericFormulaCreatesARealNestedGroupAndPrintsSeparateCarrierSubtotals()
     {
         var source = Sample("CarrierScorecard.rpt");

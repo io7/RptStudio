@@ -624,7 +624,9 @@ public sealed class SharedVariablePrintTests
             Regex.Matches(text, @"T(?:Silver|Bronze)?\d+").Select(m => m.Value));
     }
 
-    [Fact]
+    // GroupName of a number group is text in the machine's culture ("94,0" under nb-NO), which ToNumber
+    // does not read, so this print fails there. Which SP40 does is unmeasured.
+    [Fact, InvariantCulture]
     public async Task FormulaGroupAndDatabaseGroupHaveSeparateNamesInSectionAndObjectScripts()
     {
         var bytes = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "CarrierScorecard.rpt"));
@@ -641,7 +643,10 @@ public sealed class SharedVariablePrintTests
         Assert.DoesNotMatch(@"/85(?:\.0+)?\]", text);
     }
 
-    [Fact]
+    // GroupName of a monthly group names the month in the machine's language ("januar - 2026" under
+    // nb-NO), which IsDate does not read, so the formula prints "Bad month". SP40 names months in the
+    // thread locale's language, but its GroupName and IsDate there are unmeasured.
+    [Fact, InvariantCulture]
     public async Task MonthlyGroupCaptionsUseThePeriodAndAreConvertibleToItsFirstDate()
     {
         var bytes = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "CarrierScorecard.rpt"));

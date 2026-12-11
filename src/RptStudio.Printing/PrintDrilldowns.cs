@@ -58,7 +58,7 @@ internal sealed class PrintDrilldowns
                 var design = objects[ordinal];
                 var fields = sub.Report.Fields.OfType<ParameterField>().ToDictionary(RdlConverter.ParameterRdlName, StringComparer.OrdinalIgnoreCase);
                 var bindings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var (key, expression) in Bindings(null, sub, report))
+                foreach (var (key, expression) in RdlCulture.Convert(() => Bindings(null, sub, report)))
                     if (fields.TryGetValue(key, out var field) && !sub.ParameterValueOverrides.ContainsKey(field.Name))
                     {
                         string value = expression.TrimStart('=');
@@ -86,7 +86,7 @@ internal sealed class PrintDrilldowns
                 foreach (var pair in sub.ParameterValueOverrides) marker.ParameterValueOverrides.Add(pair.Key, pair.Value);
                 site.Section.Objects[site.Index] = marker;
             }
-            probe = XDocument.Parse(new RdlConverter { OmitConnections = true }.Convert(report, "Report_"));
+            probe = XDocument.Parse(RdlCulture.Convert(() => new RdlConverter { OmitConnections = true }.Convert(report, "Report_")));
         }
         finally
         {
