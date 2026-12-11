@@ -19,8 +19,10 @@ function Assert-EmbeddedGroupDrawingPage($page, [int]$childDelta, [int]$narrowDe
                 return $false
             }
             $placements = @((72 + ($childDelta / 20.0)), (322 + (($childDelta + $narrowDelta) / 20.0)))
-            $spans = @(@(146.1, 180.1), @(188.1, 234.1), @(304.1, 338.1), @(346.1, 392.1))
-            $gaps = @(184.1, 342.1, 472.0)
+            # Each placement ends below its child's blank 30 pt report footer, as Crystal prints it (SAP case
+            # ChildReportFooter), so the second parent row's groups start 30 pt lower and the third row's box 60 pt lower.
+            $spans = @(@(146.1, 180.1), @(188.1, 234.1), @(334.1, 368.1), @(376.1, 422.1))
+            $gaps = @(184.1, 372.1, 532.0)
             foreach ($line in $placements) {
                 $left = $line + 18.0
                 foreach ($span in $spans) {

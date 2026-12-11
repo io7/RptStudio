@@ -24,6 +24,8 @@ The linked-subreport samples `tests/fixtures/LinkedSubreport.rpt` and `tests/fix
 
 `tests/fixtures/OneSymbolPerPageGroups.rpt` is RptStudio's own invented report. It starts from `src/RptStudio.Core/BlankReport.rpt` with an invented three-column Ledger table. SAP Crystal Reports for Visual Studio SP40 added the table, two Details fields, a group on the code and an amount field in the group header with a floating "$" and One symbol per page on, and saved it through its report application server. The test supplies fictional rows. SHA-256 `6b628c9777b0c9136d10eea1f89876d0f925d89360f459342ba39d2e1bcb9e83`.
 
+The subreport continuation samples `tests/fixtures/SubreportContinuation.rpt`, `tests/fixtures/SubreportContinuationBare.rpt` and `tests/fixtures/SubreportContinuationGroupFooter.rpt` are RptStudio's own invented reports. They start from `src/RptStudio.Core/BlankReport.rpt` with an invented two-column Item table. SAP Crystal Reports for Visual Studio SP40 added the table, the name field, the group, the page fields, margins and section settings and saved them through its report application server. RptStudio's insertion API placed the two captions and embedded the Lines report. The tests supply fictional rows. SHA-256 `43b68afe56621cca4c48b4154a464f439641b28b05599b3a4dde37b6f3e53eab`, `ea0c2398d72f7ea3a6e0d8c106c4d0d7b7c15a03aa36024f10f15798d92a4103` and `12800306c777d061820b551787ff25ac1e2c18a976df4308ec2e1e49222447c0`.
+
 The following terms apply to both MIT-licensed works.
 
 > Permission is hereby granted, free of charge, to any person obtaining a copy

@@ -164,7 +164,7 @@ internal sealed class PrintReportFooterBreaks : IDisposable
         }
     }
 
-    private static IEnumerable<(SubreportObject Placement, ReportDefinition Child, LayoutObject? Design)> Placements(ReportDefinition report, ReportLayout? layout)
+    internal static IEnumerable<(SubreportObject Placement, ReportDefinition Child, LayoutObject? Design)> Placements(ReportDefinition report, ReportLayout? layout)
     {
         for (int i = 0; i < report.Sections.Count; i++)
         {

@@ -185,7 +185,9 @@ public sealed class EmbeddedGroupDrawingTests
         using var actual = PdfDocument.Open((await ModelPrinter.RenderAsync(parent, overrides, new HashSet<string>())).Pdf);
         using var expected = PdfDocument.Open((await ModelPrinter.RenderAsync(plain, overrides, new HashSet<string>())).Pdf);
 
-        Assert.Equal(2, actual.NumberOfPages);
+        // Each placement ends below its child's blank report footer, as Crystal prints it
+        // (SAP cases ChildReportFooter and InvTwoSplit).
+        Assert.Equal(3, actual.NumberOfPages);
         AssertNoAnnotations(actual);
         AssertIdenticalGlyphs(expected, actual);
 
@@ -274,16 +276,18 @@ public sealed class EmbeddedGroupDrawingTests
         // and starts below the child's repeated page header on the next. Page 1 of SAP case
         // Subreport shows the first rule only. The continuation below the child's repeated
         // header rows is RptStudio's own rule. SAP never printed this report, so these
-        // positions are RptStudio's own layout.
+        // positions are RptStudio's own layout. Each finished placement ends below its child's
+        // blank 30pt report footer, as Crystal prints it (SAP cases ChildReportFooter and
+        // InvTwoSplit): row 2 starts 30pt lower, and so does row 3's Right placement on page 4.
         string[] pieces =
         [
-            "72:84.1-118.1 72:126.1-172.1 72:227.1-261.1 72:269.1-315.1 342:84.1-118.1 342:126.1-172.1 342:227.1-261.1 342:269.1-315.1",
+            "72:84.1-118.1 72:126.1-172.1 72:257.1-291.1 72:299.1-345.1 342:84.1-118.1 342:126.1-172.1 342:257.1-291.1 342:299.1-345.1",
             "72:84.1-706.1 72:714.1-799.1",
             "72:52.1-796.1",
-            "72:52.1-445.1 342:500.1-801.1",
-            "342:52.1-373.1 342:381.1-802.1",
+            "72:52.1-445.1 342:530.1-795.1",
+            "342:52.1-409.1 342:417.1-802.1",
             "342:52.1-796.1",
-            "342:52.1-109.1",
+            "342:52.1-145.1",
         ];
         foreach (var page in actual.GetPages())
         {
