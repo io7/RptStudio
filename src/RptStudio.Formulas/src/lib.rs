@@ -1,4 +1,5 @@
 mod basic;
+mod culture;
 mod functions;
 mod ranges;
 mod record_layout;
@@ -159,6 +160,8 @@ struct Request {
     types: Option<HashMap<String, u8>>,
     #[serde(default)]
     parameters: Vec<String>,
+    #[serde(default)]
+    culture: Option<culture::Culture>,
 }
 
 struct Row<'a> {
@@ -180,6 +183,7 @@ struct Row<'a> {
     visiting: RefCell<HashSet<String>>,
     error: RefCell<Option<RowError>>,
     current: Option<&'a str>,
+    culture: Option<&'a culture::Culture>,
 }
 
 // Retain a native formula failure across named references. An unsupported operation
@@ -317,6 +321,10 @@ impl EvalContext for Row<'_> {
                     None
                 }
             };
+        }
+        if let Some(reader) = name.strip_prefix(culture::QUERY) {
+            let argument = self.range_argument.take()?;
+            return Some(culture::read(self.culture, reader, argument));
         }
         if name.starts_with("\u{1}groupname:") {
             if !self.has_group_order {
@@ -566,6 +574,7 @@ fn evaluate(formula: &Formula, row: &Row) -> Result<Value, RowError> {
                 None,
                 &scopes,
                 &lookup,
+                row.culture.is_some(),
             )
         });
         formula.parsed.replace(Some(CompiledFormula {
@@ -990,6 +999,7 @@ fn check(
             Some(&mut bindings),
             &scopes,
             &lookup,
+            false,
         )
     });
     for variable in &mut bindings.variables {
@@ -1174,6 +1184,7 @@ fn preview(input: &[u8]) -> Result<Json, String> {
                 visiting: RefCell::default(),
                 error: RefCell::default(),
                 current: script.current.as_deref(),
+                culture: request.culture.as_ref(),
             };
             let answer = evaluate(&script.formula, &row);
             let result = match row.error.take().map_or(answer, Err) {
@@ -1229,6 +1240,7 @@ fn preview(input: &[u8]) -> Result<Json, String> {
             visiting: RefCell::default(),
             error: RefCell::default(),
             current: None,
+            culture: request.culture.as_ref(),
         };
         results.push(evaluate_rules(&mut row, &request.rules));
     }

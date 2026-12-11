@@ -245,6 +245,7 @@ pub(super) fn compile(
     bindings: Option<&mut super::Bindings>,
     scopes: &HashMap<usize, VarScope>,
     lookup: &dyn Fn(RefKind, &str) -> Option<ResultKind>,
+    culture: bool,
 ) -> Result<Node, String> {
     let mut state = Expansion {
         functions,
@@ -259,6 +260,7 @@ pub(super) fn compile(
         declared_numeric: HashMap::new(),
         reads_records: false,
         uses_shared: false,
+        culture,
     };
     if let Some(name) = checking {
         // A zero-value declaration for each formal lets us check an uncalled function's body.
@@ -291,6 +293,8 @@ struct Expansion<'a, 'b> {
     declared_numeric: HashMap<String, VarKind>,
     reads_records: bool,
     uses_shared: bool,
+    // The request describes the current culture: text readers also read its forms (culture.rs).
+    culture: bool,
 }
 
 impl Expansion<'_, '_> {
@@ -674,7 +678,20 @@ impl Expansion<'_, '_> {
                             return Err(message.into());
                         }
                     }
-                    return calendar_call(node, self.dialect, self.nodes);
+                    // Only an evaluation reads the culture; a check keeps the formula as written.
+                    let culture = self.culture && self.bindings.is_none();
+                    if culture && args.len() == 1 {
+                        let reader = match key.as_str() {
+                            "tonumber" | "cdbl" | "isnumeric" => Some(super::culture::NUMBER),
+                            "isdatetime" | "istime" => Some(super::culture::DATE),
+                            _ => None,
+                        };
+                        if let Some(reader) = reader {
+                            let argument = args.remove(0);
+                            args.push(super::culture::wrap(argument, reader));
+                        }
+                    }
+                    return calendar_call(node, self.dialect, self.nodes, culture);
                 };
                 if self.stack.contains(&key) || self.stack.len() >= 24 {
                     return Err(format!(
@@ -1092,7 +1109,13 @@ fn adjacent_call(
 
 // SAP exposes Date/Time/DateTime as constructors only in Crystal syntax. Both dialects
 // accept the C-prefixed conversions. The native source stays intact in the report.
-fn calendar_call(node: &mut Node, dialect: Syntax, sequence: usize) -> Result<(), String> {
+// With `culture`, the text a conversion reads also takes the current culture's forms (culture.rs).
+fn calendar_call(
+    node: &mut Node,
+    dialect: Syntax,
+    sequence: usize,
+    culture: bool,
+) -> Result<(), String> {
     let NodeKind::Call { name, args } = &mut node.kind else {
         return Ok(());
     };
@@ -1113,7 +1136,18 @@ fn calendar_call(node: &mut Node, dialect: Syntax, sequence: usize) -> Result<()
         return Err(format!("Invalid number of arguments for {name}."));
     }
     *name = canonical.to_owned();
+    let text = |argument: Node| {
+        if culture {
+            super::culture::wrap(argument, super::culture::DATE)
+        } else {
+            argument
+        }
+    };
     if args.len() != 1 || canonical == "CDateTime" {
+        if canonical == "CDateTime" && args.len() == 1 {
+            let argument = args.remove(0);
+            args.push(text(argument));
+        }
         return Ok(());
     }
     let span = node.span;
@@ -1123,7 +1157,7 @@ fn calendar_call(node: &mut Node, dialect: Syntax, sequence: usize) -> Result<()
         argument = monthly_date_text(argument, arg_kind, sequence);
     }
     if canonical == "IsDate" {
-        args.push(argument);
+        args.push(text(argument));
         return Ok(());
     }
     let call = |func: &str, arg: Node| {
@@ -1164,13 +1198,13 @@ fn calendar_call(node: &mut Node, dialect: Syntax, sequence: usize) -> Result<()
                     cond: Box::new(call("IsNumeric", read())),
                     then: Box::new(serial(read())),
                     elifs: vec![],
-                    els: Some(Box::new(call(canonical, read()))),
+                    els: Some(Box::new(call(canonical, text(read())))),
                 },
                 span,
             );
             Node::new(NodeKind::Seq(vec![assign, choose]), span)
         }
-        _ => call(canonical, argument),
+        _ => call(canonical, text(argument)),
     };
     Ok(())
 }
