@@ -242,6 +242,38 @@ public sealed partial class ParameterAuthoringTests
         Assert.True(large < 7 * small, $"Opening 120 parameters took {large:F1} ms, 30 took {small:F1} ms.");
     }
 
+    // A damaged PromptManager directory entry (R-004 review RS-2: evidence/review-138-ee95b91/verify-RS2/rs2-summary.tsv) must not stop
+    // the open, as on main: the parameters become read-only. SP40 loads the size-4095 and +64 variants; main opens all four.
+    [Theory]
+    [InlineData("badstart")]
+    [InlineData("size4095")]
+    [InlineData("plus64")]
+    [InlineData("huge")]
+    public void DamagedPromptManagerEntryDoesNotStopOpen(string damage)
+    {
+        byte[] file = Load("usage_base");
+        byte[] name = Encoding.Unicode.GetBytes("PromptManager");
+        int damaged = 0;
+        for (int at = 0; at + 128 <= file.Length; at += 128)
+        {
+            if (!file.AsSpan(at, name.Length).SequenceEqual(name) || BinaryPrimitives.ReadUInt16LittleEndian(file.AsSpan(at + 64)) != name.Length + 2)
+                continue;
+            ulong size = BinaryPrimitives.ReadUInt64LittleEndian(file.AsSpan(at + 0x78));
+            switch (damage)
+            {
+                case "badstart": BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(at + 0x74), 0xFFFFFFFE); break;
+                case "size4095": BinaryPrimitives.WriteUInt64LittleEndian(file.AsSpan(at + 0x78), 4095); break;
+                case "plus64": BinaryPrimitives.WriteUInt64LittleEndian(file.AsSpan(at + 0x78), size + 64); break;
+                default: BinaryPrimitives.WriteUInt64LittleEndian(file.AsSpan(at + 0x78), 0x7FFFFFFF); break;
+            }
+            damaged++;
+        }
+        Assert.True(damaged > 0);
+        var layout = ReportDocument.Open(file).Layout;
+        Assert.Equal(ReportDocument.Open(Load("usage_base")).Layout.Sections.Count, layout.Sections.Count);
+        Assert.False(layout.CanCreateParameter);
+    }
+
     // SP40 cannot load a report whose prompt text, edit mask or default value holds another control character
     // (evidence/review-138-ee95b91/native-format/p4/readback_result.json), and XML 1.0 cannot hold one. RptStudio refuses them.
     [Fact]

@@ -75,14 +75,24 @@ internal sealed class ReportDefinitionPart
         }
         var payload = ContentsCodec.Decode(encoded);
         byte[]? prompts = null;
-        if (source.TryOpenStream("PromptManager", out var promptStream))
+        // Only parameter authoring reads the PromptManager stream. A stream that cannot be read leaves the parameters read-only;
+        // it never stops an open or a print (R-004 review RS-2: main opens such files, and SP40 loads some of them).
+        try
         {
-            using (promptStream)
+            if (source.TryOpenStream("PromptManager", out var promptStream))
             {
-                if (promptStream.Length > maxInput) throw new InvalidDataException("Invalid PromptManager stream size.");
-                prompts = new byte[(int)promptStream.Length];
-                promptStream.ReadExactly(prompts);
+                using (promptStream)
+                {
+                    if (promptStream.Length > maxInput) throw new InvalidDataException("Invalid PromptManager stream size.");
+                    prompts = new byte[(int)promptStream.Length];
+                    promptStream.ReadExactly(prompts);
+                }
             }
+        }
+        catch (Exception e) when (e is InvalidDataException or FileFormatException or IOException or ArgumentException or InvalidOperationException
+                                      or OverflowException)
+        {
+            prompts = null;
         }
         const int expandedLimit = 64 * 1024 * 1024;
         if (payload.Length > expandedLimit - expanded) throw new InvalidDataException("The combined report designs exceed 64 MiB.");
