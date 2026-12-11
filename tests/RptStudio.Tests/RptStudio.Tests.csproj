@@ -43,6 +43,7 @@
     <None Include="../../samples/ReportCustomer.rpt" Link="ReportCustomer.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/ProductCatalog.rpt" Link="ProductCatalog.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/InvoiceAging*.rpt" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../fixtures/meridian/Temporal*.rpt;../fixtures/meridian/TemporalFormats.json" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/AgingPreview.json" Link="AgingPreview.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/AgingInvoices.json" Link="AgingInvoices.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/meridian/CustomerGroups.json" Link="CustomerGroups.json" CopyToOutputDirectory="PreserveNewest" />

@@ -701,7 +701,7 @@ internal static class PrintConditionalFormats
                     }
                     foreach (var tf in tempDisplay.Formulas)
                         AddTemporalRule(tf.Property, tf.Label, tf.Formula);
-                    if ((tempDisplay.HasCustomAmPm || tempDisplay.HasStaticWindowsLong) && !tempDisplay.HasFormulas)
+                    if (!tempDisplay.HasFormulas)
                         AddTemporalRule(tempDisplay.HasStaticWindowsLong ? "DateWindowsDefault" : "TimeBase",
                             tempDisplay.HasStaticWindowsLong ? "Windows default" : "Clock", new ReportFormula("DefaultAttribute"));
                 }

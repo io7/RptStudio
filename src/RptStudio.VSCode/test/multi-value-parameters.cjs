@@ -10,11 +10,12 @@ async function testMultiValueParameters({page, openFile, closeFile}, workspace) 
   const original = await fs.readFile(file);
   const data = JSON.parse(await fs.readFile(path.join(workspace, 'MultiValuePrompts.json'), 'utf8'));
   const view = await openFile(file);
+  // The time prompt uses the system default format: Crystal pads a one-digit hour with a space.
   const cases = [
     {parameters: {}, markers: ['PECHO|LIMA:2', 'N4/2033', 'A$32.4745/2033', 'BLIMA:38', 'ECHO', '$5.10', '1/2/2019']},
-    {parameters: data.parameters, markers: ['PGOLD|BLUE|GOLD:3', 'OPASS', 'A$11.3750/2044', 'BBLUE:30', 'GOLD', '$5.13', '3:04:05AM']},
-    {parameters: {...data.parameters, Choice: ['']}, markers: ['PGOLD|BLUE|GOLD:3', 'O', 'A$11.3750/2044', 'BBLUE:30', 'GOLD', '$5.13', '3:04:05AM']},
-    {parameters: {...data.parameters, Choice: null}, markers: ['PGOLD|BLUE|GOLD:3', 'N3/2055', 'A$11.3750/2044', 'BBLUE:30', 'GOLD', '$5.13', '3:04:05AM']}
+    {parameters: data.parameters, markers: ['PGOLD|BLUE|GOLD:3', 'OPASS', 'A$11.3750/2044', 'BBLUE:30', 'GOLD', '$5.13', ' 3:04:05AM']},
+    {parameters: {...data.parameters, Choice: ['']}, markers: ['PGOLD|BLUE|GOLD:3', 'O', 'A$11.3750/2044', 'BBLUE:30', 'GOLD', '$5.13', ' 3:04:05AM']},
+    {parameters: {...data.parameters, Choice: null}, markers: ['PGOLD|BLUE|GOLD:3', 'N3/2055', 'A$11.3750/2044', 'BBLUE:30', 'GOLD', '$5.13', ' 3:04:05AM']}
   ];
   for (const {parameters, markers} of cases) {
     await view.locator('#row-preview').click();
@@ -33,7 +34,7 @@ async function testMultiValueParameters({page, openFile, closeFile}, workspace) 
     const shown = await until(async () => {
       const value = await preview.locator('.print-text pre').textContent();
       const lines = value.split(/\r?\n/).map(line => line.trim());
-      return markers.every(marker => lines.includes(marker)) && value;
+      return markers.every(marker => lines.includes(marker.trim())) && value;
     }, 'Printed prompt values for ' + JSON.stringify(parameters));
     if (index === cases.length - 1) {
       const pdf = await exportPdf(preview, page.locator('.quick-input-widget:visible'), path.join(workspace, 'Multi-value selections.pdf'));

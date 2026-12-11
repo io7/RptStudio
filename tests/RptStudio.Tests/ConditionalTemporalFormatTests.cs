@@ -6,6 +6,8 @@ using Xunit;
 
 namespace RptStudio.Tests;
 
+// The expected text is SP40's on en-US; system-default dates follow the machine's locale.
+[InvariantCulture]
 public sealed class ConditionalTemporalFormatTests
 {
     private static readonly byte[] Sample = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
@@ -276,7 +278,8 @@ public sealed class ConditionalTemporalFormatTests
         Assert.Contains("2026-7/4", sysPrinted);
         Assert.Contains("7/4/2026", sysPrinted);
 
-        // SAP Cases 6a, 7a, 7b: Time SystemDefaults=true uses 1:05:09PM (no space before PM) with or without no-op formula,
+        // SAP Cases 6a, 7a, 7b: Time SystemDefaults=true uses " 1:05:09PM" (the one-digit hour padded with a space, as SP40's
+        // PDF text runs show, and no space before PM) with or without no-op formula,
         // and ignores static custom AM/PM; SystemDefaults=false applies static custom AM/PM.
         var (tDoc, tTarget, tBand, tIndex) = CreateTemporalField("SampleStaticTime", "Time", "Time(13, 5, 9)", "DetStaticTime");
         var tSysNoOpBytes = tDoc.SetObjectFormat(new(tTarget, [
@@ -286,8 +289,8 @@ public sealed class ConditionalTemporalFormatTests
             new("Hour", Formula: "DefaultAttribute", Syntax: "Crystal")
         ]));
         var tSysNoOpDoc = ReportDocument.Open(tSysNoOpBytes);
-        Assert.Equal("1:05:09PM", tSysNoOpDoc.PreviewRow("", input.RootElement[0].GetRawText()).Sections[tBand].Objects[tIndex].Text);
-        Assert.Contains("1:05:09PM", await Print(tSysNoOpBytes, input.RootElement));
+        Assert.Equal(" 1:05:09PM", tSysNoOpDoc.PreviewRow("", input.RootElement[0].GetRawText()).Sections[tBand].Objects[tIndex].Text);
+        Assert.Contains(" 1:05:09PM", await Print(tSysNoOpBytes, input.RootElement));
 
         var tBytes = tDoc.SetObjectFormat(new(tTarget, [
             new("SystemDefaults", "false"),
@@ -304,15 +307,15 @@ public sealed class ConditionalTemporalFormatTests
         Assert.Equal("01:05 p.m.", tReopened.PreviewRow("", input.RootElement[0].GetRawText()).Sections[tBand].Objects[tIndex].Text);
         Assert.Contains("01:05 p.m.", await Print(tBytes, input.RootElement));
 
-        // DateTime under SystemDefaults=true matches TemporalFieldFormat single-space join (7/4/2026 1:05:09PM).
+        // DateTime under SystemDefaults=true joins with its separator formula's single space before the padded hour.
         var (dtDoc, dtTarget, dtBand, dtIndex) = CreateTemporalField("SampleSysDT", "DateTime", "DateTime(2026, 7, 4, 13, 5, 9)", "DetSysDT");
         var dtSysBytes = dtDoc.SetObjectFormat(new(dtTarget, [
             new("SystemDefaults", "true"),
             new("DateTimeSeparator", Formula: "\" \"", Syntax: "Crystal")
         ]));
         var dtSysDoc = ReportDocument.Open(dtSysBytes);
-        Assert.Equal("7/4/2026 1:05:09PM", dtSysDoc.PreviewRow("", input.RootElement[0].GetRawText()).Sections[dtBand].Objects[dtIndex].Text);
-        Assert.Contains("7/4/2026 1:05:09PM", await Print(dtSysBytes, input.RootElement));
+        Assert.Equal("7/4/2026  1:05:09PM", dtSysDoc.PreviewRow("", input.RootElement[0].GetRawText()).Sections[dtBand].Objects[dtIndex].Text);
+        Assert.Contains("7/4/2026  1:05:09PM", await Print(dtSysBytes, input.RootElement));
 
         // Report.Language (e.g. de-DE for European number separators) must not localize temporal output.
         var tdShort = new TemporalDisplay(9, true, new(2, 1, 0, 0, 2, 1, "", "/", "/", "", "", 0), null, null, []);

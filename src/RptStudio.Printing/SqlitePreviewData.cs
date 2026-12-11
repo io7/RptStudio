@@ -139,7 +139,12 @@ internal static class SqlitePreviewData
                         else if (rows.GetFieldType(i) == typeof(string) &&
                             column.Type is "Int16" or "Int32" or "Int64" or "Float32" or "Float64" or "Decimal" or "Currency")
                         {
-                            if (!decimal.TryParse(rows.GetString(i), NumberStyles.Float, CultureInfo.InvariantCulture, out decimal value))
+                            // Text with commas between groups of three digits ("1,846.96") is read as the
+                            // running totals read text, on every machine; "832,23" is still not a number.
+                            string text = rows.GetString(i);
+                            decimal? number = PrintRunningTotals.ReadNumber(text);
+                            if (decimal.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out decimal plain)) number = plain;
+                            if (number is not { } value)
                                 throw new InvalidDataException($"The preview needs a number for '{alias}.{column.Column}'.");
                             json.WriteNumberValue(value);
                         }

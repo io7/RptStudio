@@ -142,7 +142,8 @@ internal sealed record NativeParameterPrompt(int Id, string Name, byte NativeTyp
     }
 }
 
-internal sealed record PlacedParameter(NativeParameterPrompt Prompt, int ModelIndex, string? Format, string? NumberLanguage)
+internal sealed record PlacedParameter(NativeParameterPrompt Prompt, int ModelIndex, string? Format, string? NumberLanguage,
+    bool MachineFormats = false, int JoinOrder = 0, string JoinSeparator = " ")
 {
     // Placing the parameter itself shows its first selection in the object's native format.
     // The formulas referencing the same parameter keep the entire ordered selection.
@@ -152,12 +153,18 @@ internal sealed record PlacedParameter(NativeParameterPrompt Prompt, int ModelIn
         var value = selected[0];
         if (value.ValueKind == JsonValueKind.Object)
             value = value.GetProperty(Prompt.NativeType == 7 ? "currency" : "date");
-        var culture = CultureInfo.GetCultureInfo(Prompt.NativeType is 6 or 7 ? NumberLanguage ?? "en-US" : "en-US");
-        return Prompt.NativeType switch
-        {
-            6 or 7 => value.GetDecimal().ToString(Format, culture),
-            9 or 10 or 15 => DateTime.Parse(value.GetString()!, CultureInfo.InvariantCulture, DateTimeStyles.NoCurrentDateDefault).ToString(Format, culture),
-            _ => value.GetString()!
-        };
+        if (Prompt.NativeType is 9 or 10 or 15) return TemporalText(value.GetString()!);
+        if (Prompt.NativeType is 6 or 7) return value.GetDecimal().ToString(Format, CultureInfo.GetCultureInfo(NumberLanguage ?? "en-US"));
+        return value.GetString()!;
+    }
+
+    // On the machine's formats a date or time prints as Crystal composes the printing machine's
+    // formats, and a DateTime joins them as its date-time record says, as a database field does:
+    // SP40 prints "2/3/2011   4:05:06AM" with the record's two spaces and a padded hour.
+    private string TemporalText(string iso)
+    {
+        var value = DateTime.Parse(iso, CultureInfo.InvariantCulture, DateTimeStyles.NoCurrentDateDefault);
+        if (MachineFormats) return Majorsilence.Crystal.Parser.MachineFormats.Current.Text(Prompt.NativeType, value, JoinOrder, JoinSeparator);
+        return value.ToString(Format, CultureInfo.GetCultureInfo("en-US"));
     }
 }

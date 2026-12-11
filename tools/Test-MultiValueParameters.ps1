@@ -7,11 +7,12 @@ function Test-MultiValueParameters([string]$template, [string]$dataFile) {
     $noValue.Choice = $null
     $empty = (Get-Content $dataFile -Raw | ConvertFrom-Json).parameters
     $empty.Choice = @('')
+    # The time prompt uses the system default format: Crystal pads a one-digit hour with a space.
     $cases = @(
         @{ Parameters = @{}; Markers = @('PECHO|LIMA:2','N4/2033','A$32.4745/2033','BLIMA:38', 'ECHO', '$5.10', '1/2/2019') }
-        @{ Parameters = $supplied; Markers = @('PGOLD|BLUE|GOLD:3','OPASS','A$11.3750/2044','BBLUE:30', 'GOLD', '$5.13', '3:04:05AM') }
-        @{ Parameters = $empty; Markers = @('PGOLD|BLUE|GOLD:3','O','A$11.3750/2044','BBLUE:30', 'GOLD', '$5.13', '3:04:05AM') }
-        @{ Parameters = $noValue; Markers = @('PGOLD|BLUE|GOLD:3','N3/2055','A$11.3750/2044','BBLUE:30', 'GOLD', '$5.13', '3:04:05AM') }
+        @{ Parameters = $supplied; Markers = @('PGOLD|BLUE|GOLD:3','OPASS','A$11.3750/2044','BBLUE:30', 'GOLD', '$5.13', ' 3:04:05AM') }
+        @{ Parameters = $empty; Markers = @('PGOLD|BLUE|GOLD:3','O','A$11.3750/2044','BBLUE:30', 'GOLD', '$5.13', ' 3:04:05AM') }
+        @{ Parameters = $noValue; Markers = @('PGOLD|BLUE|GOLD:3','N3/2055','A$11.3750/2044','BBLUE:30', 'GOLD', '$5.13', ' 3:04:05AM') }
     )
     $rowPanel = (Editor-Control 'RptStudioRowPreview').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
     $rowPanel.Expand()
@@ -34,7 +35,7 @@ function Test-MultiValueParameters([string]$template, [string]$dataFile) {
         $shown = Wait-For {
             $value = (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
             $lines = @($value -split "`r?`n" | ForEach-Object { $_.Trim() })
-            foreach ($marker in $case.Markers) { if ($lines -cnotcontains $marker) { return $null } }
+            foreach ($marker in $case.Markers) { if ($lines -cnotcontains $marker.Trim()) { return $null } }
             $value
         } "printed multi-value selections $($case.Markers -join ', ')"
     }
