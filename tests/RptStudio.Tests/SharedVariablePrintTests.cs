@@ -624,10 +624,18 @@ public sealed class SharedVariablePrintTests
             Regex.Matches(text, @"T(?:Silver|Bronze)?\d+").Select(m => m.Value));
     }
 
-    // GroupName of a number group is text in the machine's culture ("94,0" under nb-NO), which ToNumber
-    // does not read, so this print fails there. Which SP40 does is unmeasured.
-    [Fact, InvariantCulture]
-    public async Task FormulaGroupAndDatabaseGroupHaveSeparateNamesInSectionAndObjectScripts()
+    // GroupName of a number group is text in the machine's culture ("94,0" under nb-NO and de-DE). ToNumber
+    // reads it back in that culture, so the section formula hides the 85 group in every culture.
+    [Fact, Culture("en-US")]
+    public Task FormulaGroupAndDatabaseGroupHaveSeparateNamesInSectionAndObjectScripts() => FormulaAndDatabaseGroupNames(@"\.");
+
+    [Fact, Culture("nb-NO")]
+    public Task NorwegianFormulaGroupNameReadsBackAsItsNumber() => FormulaAndDatabaseGroupNames(",");
+
+    [Fact, Culture("de-DE")]
+    public Task GermanFormulaGroupNameReadsBackAsItsNumber() => FormulaAndDatabaseGroupNames(",");
+
+    private async Task FormulaAndDatabaseGroupNames(string decimalPoint)
     {
         var bytes = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "CarrierScorecard.rpt"));
         var doc = ReportDocument.Open(ReportDocument.Open(bytes).InsertGroup(new("", "@TargetPct", "Descending")));
@@ -639,15 +647,23 @@ public sealed class SharedVariablePrintTests
             { BindingKind = "Formula", Binding = "@BothNames" });
         var data = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "FormulaScorecards.json")))!.AsObject();
         var text = await Print(file, data);
-        Assert.Matches(@"G\[Apex Freight/94(?:\.0+)?\]", text);
-        Assert.DoesNotMatch(@"/85(?:\.0+)?\]", text);
+        Assert.Matches(@"G\[Apex Freight/94(?:" + decimalPoint + @"0+)?\]", text);
+        Assert.DoesNotMatch(@"/85(?:[.,]0+)?\]", text);
     }
 
-    // GroupName of a monthly group names the month in the machine's language ("januar - 2026" under
-    // nb-NO), which IsDate does not read, so the formula prints "Bad month". SP40 names months in the
-    // thread locale's language, but its GroupName and IsDate there are unmeasured.
-    [Fact, InvariantCulture]
-    public async Task MonthlyGroupCaptionsUseThePeriodAndAreConvertibleToItsFirstDate()
+    // GroupName of a monthly group names the month in the machine's language ("januar - 2026" under nb-NO,
+    // "Januar - 2026" under de-DE). IsDate and CDate read it back in that language. SP40 names months in
+    // the thread locale's language too, but its GroupName and IsDate there are unmeasured.
+    [Fact, Culture("en-US")]
+    public Task MonthlyGroupCaptionsUseThePeriodAndAreConvertibleToItsFirstDate() => MonthlyGroupCaptions("January");
+
+    [Fact, Culture("nb-NO")]
+    public Task NorwegianMonthlyGroupCaptionsAreConvertibleToTheirFirstDate() => MonthlyGroupCaptions("januar");
+
+    [Fact, Culture("de-DE")]
+    public Task GermanMonthlyGroupCaptionsAreConvertibleToTheirFirstDate() => MonthlyGroupCaptions("Januar");
+
+    private async Task MonthlyGroupCaptions(string january)
     {
         var bytes = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "CarrierScorecard.rpt"));
         var doc = ReportDocument.Open(ReportDocument.Open(bytes).InsertGroup(new("", "carrier_scorecard.period_month", "Descending") { Interval = "Monthly" }));
@@ -657,8 +673,8 @@ public sealed class SharedVariablePrintTests
         var file = doc.InsertControl(new("", detail, "Field", "Month caption", new(0, 340, 5400, 240)) { BindingKind = "Formula", Binding = "@MonthName" });
         var data = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "DateScorecards.json")))!.AsObject();
         string text = await Print(file, data);
-        Assert.Contains("January - 2026/2026-01-01", text);
-        Assert.Equal(3, Regex.Matches(text, "January - 2025/2025-01-01").Count);
+        Assert.Contains(january + " - 2026/2026-01-01", text);
+        Assert.Equal(3, Regex.Matches(text, january + " - 2025/2025-01-01").Count);
         Assert.DoesNotContain("Bad month", text);
     }
 
