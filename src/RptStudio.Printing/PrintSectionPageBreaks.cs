@@ -20,6 +20,67 @@ internal static class PrintSectionPageBreaks
     internal static Section[] DetailBands(ReportDefinition report) => report.Sections.Where(s => s.Type == SectionType.Details &&
         !(s.Suppress && s.SuppressFormula == null) && (s.HeightTwips > 0 || s.Objects.Count > 0)).ToArray();
 
+    [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "ContainsAggregateCall")]
+    private static extern bool ContainsAggregateCall(RdlConverter? converter, string expr);
+
+    // A section that prints with nothing in it: its height is kept and nothing can hide it.
+    private static bool PrintsBlank(Section section) => section.Objects.Count == 0 && section.HeightTwips > 0 &&
+        !section.Suppress && section.SuppressFormula == null && !section.SuppressBlank;
+
+    /// <summary>
+    /// The condition, read on the last record, under which a New Page After breaks the page
+    /// after the last section before the report footer, or null when the rule does not apply.
+    /// SAP SP40 then prints the report footer on a page of its own, under the page header,
+    /// also when the footer holds nothing (a stored New Page After on the Details or on the
+    /// group footer; a group footer's breaks also when the footer is suppressed). A New Page
+    /// After formula that is false on the last record ("Not OnLastRecord") prints no such
+    /// page. The converter writes no row for an empty report footer, so the page is only kept
+    /// here for one with height that nothing hides; a footer with objects already has its row.
+    /// A group header's New Page Before or After is written as a break after every group but
+    /// the last, so with one the rule is left out. So are breaks whose formula needs an aggregate.
+    /// </summary>
+    private static string? ReportEndBreak(ReportDefinition report, Section[] bands)
+    {
+        var footers = report.Sections.Where(s => s.Type == SectionType.ReportFooter).ToArray();
+        if (footers.Any(s => s.Objects.Count > 0 || s.NewPageBefore || s.NewPageBeforeFormula != null) || !footers.Any(PrintsBlank) ||
+            report.Sections.Any(s => s.Type == SectionType.GroupHeader && (s.NewPageBefore || s.NewPageBeforeFormula != null ||
+                s.NewPageAfter || s.NewPageAfterFormula != null)))
+            return null;
+        var conditions = new List<string>();
+        foreach (var section in bands.TakeLast(1).Concat(report.Sections.Where(s => s.Type == SectionType.GroupFooter)))
+        {
+            if (section.NewPageAfterFormula == null)
+            {
+                if (section.NewPageAfter) conditions.Add("True");
+                continue;
+            }
+            if (Condition(null, section.NewPageAfterFormula, "SectionNewPageAfter", report)?.TrimStart('=') is { } condition &&
+                !ContainsAggregateCall(null, condition))
+                conditions.Add(condition);
+        }
+        return conditions.Count == 0 ? null : string.Join(" OrElse ", conditions.Select(c => $"({c})"));
+    }
+
+    /// <summary>
+    /// Whether the main report's page 1 ends after the report header. SAP SP40 prints the
+    /// report header alone on page 1, without the page header, when the first section after
+    /// it has a stored New Page Before: the first group's header (also when it is suppressed),
+    /// or the first record's Details in a report without groups. Measured with a report header
+    /// that prints and keeps its height; a New Page Before formula is not measured, and a
+    /// report header that ends its own page (a cover page) already does this.
+    /// </summary>
+    private static bool BreaksAfterReportHeader(ReportDefinition report, Section[] bands)
+    {
+        var headers = report.Sections.Where(s => s.Type == SectionType.ReportHeader).ToArray();
+        if (!headers.Any(s => s.HeightTwips > 0 && !s.Suppress && s.SuppressFormula == null && !s.SuppressBlank) ||
+            headers.Any(s => s.NewPageAfter || s.NewPageAfterFormula != null))
+            return false;
+        var first = report.Sections.Any(s => s.Type == SectionType.GroupHeader)
+            ? report.Sections.FirstOrDefault(s => s.Type == SectionType.GroupHeader && s.GroupLevel == 0)
+            : bands.FirstOrDefault();
+        return first is { NewPageBefore: true, NewPageBeforeFormula: null };
+    }
+
     internal static string Rewrite(ReportDefinition report, string rdl, PrintReportFooterBreaks footers, string reportScope, ReportLayout? layout)
     {
         var bands = DetailBands(report);
@@ -28,7 +89,10 @@ internal static class PrintSectionPageBreaks
         var dualGroups = report.Sections.Where(s => s.Type == SectionType.GroupFooter).GroupBy(s => s.GroupLevel)
             .Select(group => group.Last()).Where(footer => (footer.NewPageAfter || footer.NewPageAfterFormula != null) &&
                 report.Sections.Any(s => s.Type == SectionType.GroupHeader && s.GroupLevel == footer.GroupLevel && s.NewPageBeforeFormula != null)).ToArray();
-        if (!detailBreaks && pageLimit == 0 && dualGroups.Length == 0 && !footers.Affects(report)) return rdl;
+        bool main = reportScope == "Report";
+        string? endBreak = main ? ReportEndBreak(report, bands) : null;
+        bool firstPageBreak = main && BreaksAfterReportHeader(report, bands);
+        if (!detailBreaks && pageLimit == 0 && dualGroups.Length == 0 && !footers.Affects(report) && endBreak == null && !firstPageBreak) return rdl;
 
         var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         XNamespace ns = doc.Root!.Name.Namespace;
@@ -74,27 +138,85 @@ internal static class PrintSectionPageBreaks
         var countRow = pageLimit > 0 && rows is { Length: > 0 }
             ? PrintVisibleRecords.Insert(table, rows, bands.Length, reportScope, pageLimit, condition => BreakRow(condition), NewName) : null;
         changed |= countRow != null;
+        string? dataSet = (string?)table.Element(ns + "DataSetName");
+        if (endBreak != null && dataSet != null)
+        {
+            // The renderer drops a last page that nothing is placed on. A row of no height,
+            // shown when the final New Page After is true, keeps the report footer's page.
+            var footer = table.Element(ns + "Footer");
+            if (footer == null) table.Add(footer = new XElement(ns + "Footer"));
+            var footerRows = footer.Element(ns + "TableRows");
+            if (footerRows == null) footer.Add(footerRows = new XElement(ns + "TableRows"));
+            footerRows.Add(BreakRow($"CountRows(\"{dataSet}\") > 0 AndAlso ({endBreak})", false));
+            changed = true;
+        }
+        if (firstPageBreak && dataSet != null)
+        {
+            // A table of its own between the report header and the page header ends page 1
+            // when there are records: with none, no group header or record starts a page.
+            var header = BreakRow($"CountRows(\"{dataSet}\") > 0");
+            header.Descendants(ns + "ColSpan").Remove();
+            table.AddBeforeSelf(new XElement(ns + "Table", new XAttribute("Name", NewName()),
+                table.Element(ns + "Top") is { } top ? new XElement(ns + "Top", top.Value) : null,
+                new XElement(ns + "DataSetName", dataSet),
+                new XElement(ns + "Width", "1pt"),
+                new XElement(ns + "TableColumns", new XElement(ns + "TableColumn", new XElement(ns + "Width", "1pt"))),
+                new XElement(ns + "Header", new XElement(ns + "RepeatOnNewPage", false), new XElement(ns + "TableRows", header)),
+                new XElement(ns + "Details", new XElement(ns + "TableRows", new XElement(ns + "TableRow",
+                    new XElement(ns + "Height", "0pt"), new XElement(ns + "Visibility", new XElement(ns + "Hidden", true)),
+                    new XElement(ns + "TableCells", new XElement(ns + "TableCell", new XElement(ns + "ReportItems",
+                        new XElement(ns + "Textbox", new XAttribute("Name", NewName()), new XElement(ns + "Value", ""))))))))));
+            changed = true;
+        }
         if (!detailBreaks || rows == null || rows.Length < bands.Length || rows.Length > bands.Length + 1)
             return changed ? doc.ToString(SaveOptions.DisableFormatting) : rdl;
 
         // Each direction has its own Boolean expression. A zero-height row at the actual
         // band boundary preserves the surrounding group headers, footers and record order.
         // The pinned renderer uses the same kind of row for multi-section group footers.
+        // A record that its band's Suppress formula hides still breaks the page after it when
+        // its New Page After formula is true: SAP SP40 prints R1 on page 1 and R3 on page 2
+        // when the formula hides R2 and breaks after it. But a break right after another, with
+        // nothing printed between, starts no page: the hidden R2 does not break when R1 did.
+        // Measured after an earlier record of the group, without New Page Before: elsewhere a
+        // hidden band still does not break.
+        var fields = doc.Descendants(ns + "DataSet").FirstOrDefault(ds =>
+            (string?)ds.Attribute("Name") == (string?)table.Element(ns + "DataSetName"))?.Element(ns + "Fields");
+        var inner = table.Element(ns + "TableGroups")?.Elements(ns + "TableGroup").LastOrDefault()?.Element(ns + "Grouping");
+        string scope = inner?.Attribute("Name") is { } groupName ? "\"" + groupName.Value + "\"" : "Nothing";
+        bool hiddenBreaks = fields != null && !bands.Any(b => b.NewPageBefore || b.NewPageBeforeFormula != null);
+        string? previousAfter = null;
         var boundaries = new string?[bands.Length + 1];
         for (int i = 0; i < bands.Length; ++i)
         {
             var band = bands[i];
-            Add(i, band.NewPageBeforeFormula, band.NewPageBefore, "SectionNewPageBefore");
-            Add(i + 1, band.NewPageAfterFormula, band.NewPageAfter, "SectionNewPageAfter");
-            void Add(int boundary, string? source, bool fixedValue, string property)
+            string? hidden = Condition(null, band.SuppressFormula, "SectionSuppress", report)?.TrimStart('=');
+            Add(i, band.NewPageBeforeFormula, band.NewPageBefore, "SectionNewPageBefore", before: true);
+            Add(i + 1, band.NewPageAfterFormula, band.NewPageAfter, "SectionNewPageAfter", before: false);
+            void Add(int boundary, string? source, bool fixedValue, string property, bool before)
             {
                 var condition = Condition(null, source, property, report)?.TrimStart('=');
                 if (condition == null && (source != null || !fixedValue)) return;
                 condition ??= "True";
-                if (Condition(null, band.SuppressFormula, "SectionSuppress", report) is { } hidden)
-                    condition = $"({condition}) AndAlso Not ({hidden.TrimStart('=')})";
+                if (hidden != null && (before || !hiddenBreaks)) condition = $"({condition}) AndAlso Not ({hidden})";
+                else if (hidden != null) condition = $"({condition}) AndAlso (Not ({hidden}) OrElse ({NoBreakBefore(i)}))";
                 boundaries[boundary] = boundaries[boundary] is { } previous ? $"({previous}) OrElse ({condition})" : condition;
             }
+        }
+        // Whether band i follows a record of its group, or a band of its own record, that did
+        // not break the page after itself.
+        string NoBreakBefore(int i)
+        {
+            if (i > 0) return boundaries[i] is { } broke ? $"Not ({broke})" : "True";
+            if (previousAfter == null)
+            {
+                var last = bands[^1];
+                var after = Condition(null, last.NewPageAfterFormula, "SectionNewPageAfter", report)?.TrimStart('=');
+                previousAfter = NewName();
+                fields!.Add(new XElement(ns + "Field", new XAttribute("Name", previousAfter), new XElement(ns + "Value",
+                    "=" + (after ?? (last.NewPageAfter && last.NewPageAfterFormula == null ? "True" : "False")))));
+            }
+            return $"RowNumber({scope}) > 1 AndAlso Not Previous(Fields!{previousAfter}.Value)";
         }
 
         if (boundaries.All(condition => condition == null)) return changed ? doc.ToString(SaveOptions.DisableFormatting) : rdl;
@@ -102,12 +224,8 @@ internal static class PrintSectionPageBreaks
         {
             // With no band between two adjoining records, New Page After and New Page
             // Before request the same break. Group headers and footers can separate them.
-            var fields = doc.Descendants(ns + "DataSet").First(ds =>
-                (string?)ds.Attribute("Name") == (string?)table.Element(ns + "DataSetName")).Element(ns + "Fields")!;
             string previousBreak = NewName();
-            fields.Add(new XElement(ns + "Field", new XAttribute("Name", previousBreak), new XElement(ns + "Value", "=" + last)));
-            var inner = table.Element(ns + "TableGroups")?.Elements(ns + "TableGroup").LastOrDefault()?.Element(ns + "Grouping");
-            string scope = inner?.Attribute("Name") is { } groupName ? "\"" + groupName.Value + "\"" : "Nothing";
+            fields!.Add(new XElement(ns + "Field", new XAttribute("Name", previousBreak), new XElement(ns + "Value", "=" + last)));
             boundaries[0] = $"({first}) AndAlso (RowNumber({scope}) = 1 OrElse Not Previous(Fields!{previousBreak}.Value))";
         }
         var grouping = details!.Element(ns + "Grouping");
