@@ -140,6 +140,24 @@ public sealed class RunningTotalLedgerTests : IDisposable
         Assert.Equal(expected, Footer(stored));
     }
 
+    // The Ledger's DataSet columns are typed (Amount is a number), so a SQLite TEXT value must read
+    // as one. A decimal comma ("832,23") does not: the preview stops and names the column.
+    [Fact]
+    public async Task TextThatIsNotANumberStopsTheSqlitePreview()
+    {
+        string database = Path.Combine(temp, "comma.sqlite");
+        using (var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = database, Pooling = false }.ToString()))
+        {
+            db.Open();
+            using var create = db.CreateCommand();
+            create.CommandText = "CREATE TABLE Entry(EntryId INTEGER, Branch TEXT, Item TEXT, Amount TEXT, Units TEXT, Price TEXT);" +
+                                 "INSERT INTO Entry VALUES (37, 'North', 'Bolts', '832,23', '3', '1.50')";
+            create.ExecuteNonQuery();
+        }
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => Print(Ledger(), new JsonArray(), database));
+        Assert.Equal("The preview needs a number for 'Entry.Amount'.", error.Message);
+    }
+
     // A total that meets a value no rule reads keeps the converter's expression and warns, and the
     // totals over other fields are still computed (review of PR #137 at a975b24, PM decision on M1
     // and M2). The amounts arrive as text, "1,846.96", and entry 37's as "832,23", where the comma
