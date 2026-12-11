@@ -226,7 +226,7 @@ internal static class ModelPrinter
             }
         }
 
-        if (patterns.Active)
+        if (patterns.Active || patterns.Unstroked)
         {
             printRdl = PrintLinePatterns.Rewrite(printRdl);
             var children = printSubreports ?? subreportRdls;

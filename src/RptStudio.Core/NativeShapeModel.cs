@@ -9,7 +9,7 @@ namespace RptStudio.Core;
 
 internal static class NativeShapeModel
 {
-    private sealed record Placement(int Section, int Record, bool Box, ObjectBounds? Bounds, NativeShapeGeometry? Geometry);
+    private sealed record Placement(int Section, int Record, bool Box, ObjectBounds? Bounds, NativeShapeGeometry? Geometry, bool NoPattern = false);
 
     // The lines a print binds whose kind word is 1 and whose tail names a later section. SP40
     // reads such a line as horizontal and ends it at its top, whatever its tail says
@@ -19,14 +19,23 @@ internal static class NativeShapeModel
     // print of it: drawn to that section where both print on one page in a layout main extends,
     // and at its local size everywhere else (backlog R-045 (a)).
     private static readonly ConditionalWeakTable<ShapeObject, object> endsAtItsTopInSap = new();
+    // The lines a print binds whose border record gives them no pattern (style 0): all four edges 0,
+    // so NativeDrawingStyle.LinePattern reads 0. SP40 prints nothing for such a line, upright, level or
+    // diagonal (the review of PR #141 at 4b0d128, verify-print-vs-main-and-sap-1/style0-readbacks.txt
+    // and sp40-ras-edits-all-strokes.txt). The parser drops a border record whose edges are all 0, so
+    // the print model cannot tell such a line from one with no record, which prints solid.
+    private static readonly ConditionalWeakTable<ShapeObject, object> noPatternInSap = new();
     private static readonly object Marked = new();
 
     internal static bool EndsAtItsTopInSap(ShapeObject shape) => endsAtItsTopInSap.TryGetValue(shape, out _);
+
+    internal static bool HasNoPatternInSap(ShapeObject shape) => noPatternInSap.TryGetValue(shape, out _);
 
     // A print that copies a bound drawing keeps how SP40 reads it.
     internal static void CopyPrintReading(ShapeObject source, ShapeObject copy)
     {
         if (EndsAtItsTopInSap(source)) endsAtItsTopInSap.AddOrUpdate(copy, Marked);
+        if (HasNoPatternInSap(source)) noPatternInSap.AddOrUpdate(copy, Marked);
     }
 
     internal static Section[] PrintOrder(ReportDefinition report) =>
@@ -98,6 +107,10 @@ internal static class NativeShapeModel
                 endsAtItsTopInSap.AddOrUpdate(shape, Marked);
             else if (forPrint)
                 endsAtItsTopInSap.Remove(shape);
+            if (forPrint && placement.NoPattern)
+                noPatternInSap.AddOrUpdate(shape, Marked);
+            else if (forPrint)
+                noPatternInSap.Remove(shape);
             result.Add(shape, (placement.Record, target >= own && target < display.Length, target == own));
         }
     }
@@ -186,7 +199,23 @@ internal static class NativeShapeModel
             ObjectBounds? bounds = position.Tag == 190 && position.Data.Length == 4 && position.Data[0] < 128 &&
                 position.Data[2] < 128 && geometry != null
                 ? new(position.ReadInt16BE(0), position.ReadInt16BE(2), Math.Abs(geometry.SignedWidth), Math.Abs(geometry.SignedHeight)) : null;
-            yield return new(section, i, r.Tag == 172, bounds, geometry);
+            yield return new(section, i, r.Tag == 172, bounds, geometry, r.Tag == 170 && HasNoPattern(records, i));
         }
+    }
+
+    // A line's one border record (tag 237), read as the parser reads it (its tag-236 child of at least 22
+    // bytes), with the four edges 0. A record with the right or bottom edge set is not one NativeDrawingStyle
+    // reads, so it is left as main prints it.
+    private static bool HasNoPattern(List<TslvRecord> records, int wrapper)
+    {
+        TslvRecord? border = null;
+        for (int k = wrapper + 1; k < records.Count && records[k].Tag != records[wrapper].Tag + 1; k++)
+        {
+            if (records[k].Tag != 237) continue;
+            if (border != null) return false;
+            border = records[k];
+        }
+        if (border?.ParseChildren().FirstOrDefault(c => c.Tag == 236 && c.Data.Length >= 22)?.Data is not { } edges) return false;
+        return edges[1] == 0 && edges[3] == 0 && NativeDrawingStyle.LinePattern(edges[0], edges[2]) == 0;
     }
 }

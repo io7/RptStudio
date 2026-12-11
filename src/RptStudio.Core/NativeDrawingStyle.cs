@@ -28,6 +28,10 @@ internal sealed record NativeDrawingStyle(int Offset, bool Box, DrawingStyle Ori
 {
     private const byte Mask = 237 ^ 236;
 
+    // A line's pattern as Read takes it: the left edge's, else the top edge's. The print reads a line by
+    // this rule too (PrintLinePatterns, NativeShapeModel), so the designer and the print agree.
+    internal static byte LinePattern(byte left, byte top) => left != 0 ? left : top;
+
     internal static NativeDrawingStyle? Read(byte[] payload, TslvRecord border, bool box, bool vertical = false)
     {
         if (payload[border.StreamOffset] != 0xf8 || border.Schema != 0x700 ||
