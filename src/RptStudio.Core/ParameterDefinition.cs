@@ -111,7 +111,7 @@ public sealed record ParameterDefinition
     }
 
     private static readonly char[] Unstorable =
-        [.. Enumerable.Range(1, 31).Where(c => c is not (9 or 10 or 13)).Select(c => (char)c), '￾', '￿'];
+        [.. Enumerable.Range(1, 31).Where(c => c is not (9 or 10 or 13)).Select(c => (char)c), '\uFFFE', '\uFFFF'];
 
     private static void CheckText(string text, string what)
     {
