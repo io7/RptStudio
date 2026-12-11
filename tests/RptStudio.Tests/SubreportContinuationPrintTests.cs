@@ -80,15 +80,23 @@ public sealed partial class SubreportContinuationPrintTests
             [("Name of row", 46.9), ("Page 4 of 4", 64.0), ("C073", 77.0), ("C075", 126.0), ("Page 4 of 4 Parent2", 740.0)],
         ]);
 
-    private static async Task AssertPrint(string fixture, int rows, int lines, (string Text, double Bottom)[][] expected)
+    private static Task AssertPrint(string fixture, int rows, int lines, (string Text, double Bottom)[][] expected) =>
+        AssertPrint(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, fixture)), rows, lines, expected);
+
+    // Parent rows Parent1, Parent2, ... and, for each, the child lines C001, C002, ...
+    private static JsonElement Rows(int rows, int lines)
     {
         static Dictionary<string, string> Row(string name, string code) => new() { ["Item.Name"] = name, ["Item.Code"] = code };
-        var data = JsonSerializer.SerializeToElement(new
+        return JsonSerializer.SerializeToElement(new
         {
             rows = Enumerable.Range(1, rows).Select(i => Row("Parent" + i, "K")),
             subreports = new Dictionary<string, object> { ["Lines"] = Enumerable.Range(1, lines).Select(i => Row($"C{i:000}", "L")) }
         });
-        var printed = await PrintedReport.RenderAsync(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, fixture)), data);
+    }
+
+    private static async Task AssertPrint(byte[] report, int rows, int lines, (string Text, double Bottom)[][] expected)
+    {
+        var printed = await PrintedReport.RenderAsync(report, Rows(rows, lines));
         Assert.Empty(printed.Warnings);
         using var pdf = PdfDocument.Open(printed.Pdf);
         Assert.Equal(expected.Length, pdf.NumberOfPages);
