@@ -356,3 +356,32 @@ dialog th, dialog td { border: 1px solid #bbc6d6; padding: .3rem .65rem; }
 .print-date-fields input:disabled { opacity: .65; }
 .print-date-and-time footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 12px 20px; border-top: 1px solid var(--dialog-edge); }
 .print-date-and-time [role=alert] { margin-inline-end: auto; }
+.outline .parameter-new { color: var(--muted); }
+.format-dialog.parameter-fields { width: min(30rem, calc(100vw - 24px)); }
+.format-dialog.parameter-dialog { width: min(46rem, calc(100vw - 24px)); }
+.format-dialog.parameter-rename, .format-dialog.parameter-confirm { width: min(27rem, calc(100vw - 24px)); }
+.parameter-form { display: flex; flex-direction: column; min-height: 0; }
+.parameter-body { display: grid; gap: 12px; padding: 4px 20px 18px; overflow: auto; min-height: 0; }
+.parameter-body label { display: grid; gap: 4px; min-width: 0; color: inherit; }
+.parameter-body .parameter-check { display: flex; align-items: center; gap: 7px; }
+.parameter-body [hidden] { display: none; }
+.parameter-head { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 12px; }
+.parameter-body fieldset { margin: 0; padding: 8px 12px 12px; min-width: 0; border: 1px solid var(--dialog-edge); border-radius: 4px; }
+.parameter-body legend { padding: 0 4px; font-weight: 600; }
+.parameter-values table { width: 100%; border-collapse: collapse; margin-bottom: 8px; }
+.parameter-values th { text-align: start; font-weight: 600; padding: 2px 4px; }
+.parameter-values td { padding: 2px 4px; }
+.parameter-values td:last-child { width: 1%; white-space: nowrap; }
+.format-dialog .parameter-row-command { min-width: 28px; padding: 2px 6px; }
+.parameter-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px 16px; align-items: end; }
+.parameter-options .parameter-wide { grid-column: 1 / -1; }
+.parameter-list { min-height: 9rem; }
+.parameter-commands { display: flex; flex-wrap: wrap; gap: 8px; }
+.parameter-detail, .parameter-note { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
+.parameter-detail { color: var(--vscode-descriptionForeground, #526174); }
+.parameter-modal footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 12px 20px; border-top: 1px solid var(--dialog-edge); }
+.parameter-modal footer button { min-width: 65px; }
+.parameter-status { margin-inline-end: auto; overflow-wrap: anywhere; }
+@media (max-width: 560px) {
+  .parameter-head, .parameter-options { grid-template-columns: minmax(0, 1fr); }
+}

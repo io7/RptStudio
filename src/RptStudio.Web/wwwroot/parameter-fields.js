@@ -1,0 +1,403 @@
+// Field Explorer > Parameter Fields for the web editor and the VS Code webview: the list of a report's
+// parameter fields with New…, Edit…, Rename… and Delete, and the dialogs of those commands. Each command
+// is one SetParameter edit for the report engine, which checks it against the SAP rules. Its message
+// shows in the dialog that sent the change, and the dialog stays open.
+
+const PARAMETER_TYPES = [["String", "String"], ["Number", "Number"], ["Currency", "Currency"], ["Boolean", "Boolean"],
+  ["Date", "Date"], ["Time", "Time"], ["DateTime", "Date Time"]];
+const PARAMETER_PANEL = [["None", "Do not show"], ["Editable", "Editable"], ["ReadOnly", "Read only"]];
+const PARAMETER_FIELDS = ["name", "type", "promptText", "descriptionOnly", "optional", "allowCustomValues", "allowMultipleValues",
+  "valueKind", "values", "defaultValue", "minLength", "maxLength", "editMask", "minValue", "maxValue", "showOnPanel"];
+let parameterDialogCount = 0;
+
+function parameterNode(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+function parameterButton(text, action, className) {
+  const button = parameterNode("button", text, className);
+  button.type = "button";
+  if (action) button.onclick = action;
+  return button;
+}
+
+function parameterLabel(text, control) {
+  const label = parameterNode("label", text);
+  label.append(control);
+  return label;
+}
+
+function parameterCheck(text, checked) {
+  const box = parameterNode("input");
+  box.type = "checkbox";
+  box.checked = !!checked;
+  const label = parameterNode("label", undefined, "parameter-check");
+  label.append(box, text);
+  return {label, box};
+}
+
+function parameterTypeName(type) {
+  return PARAMETER_TYPES.find(([value]) => value === type)?.[1] ?? type;
+}
+
+// A modal dialog in the style of the Format Editor. run(save) keeps the dialog open with the
+// engine's message when save fails, and closes it when save succeeds.
+function parameterModal(title, className, restoreFocus) {
+  const id = "parameter-dialog-" + ++parameterDialogCount;
+  const dialog = parameterNode("dialog", undefined, "format-dialog parameter-modal " + className);
+  dialog.setAttribute("aria-labelledby", id);
+  const header = parameterNode("header"), heading = parameterNode("h2", title);
+  heading.id = id;
+  header.append(heading);
+  const form = parameterNode("form", undefined, "parameter-form"), body = parameterNode("div", undefined, "parameter-body");
+  const status = parameterNode("span", undefined, "parameter-status");
+  status.setAttribute("role", "alert");
+  const ok = parameterNode("button", "OK", "primary");
+  ok.type = "submit";
+  const cancel = parameterButton("Cancel", () => dialog.close());
+  const footer = parameterNode("footer");
+  footer.append(status, ok, cancel);
+  form.append(body, footer);
+  dialog.append(header, form);
+  let saving = false;
+  // A message answers the values that were sent. It goes when they change.
+  form.addEventListener("input", () => { if (!saving) status.textContent = ""; });
+  dialog.oncancel = event => { if (saving) event.preventDefault(); };
+  dialog.onclose = () => { dialog.remove(); restoreFocus(); };
+  return {
+    dialog, header, form, body, status, ok, cancel,
+    async run(save, focusOnError) {
+      if (saving) return;
+      saving = true;
+      form.inert = true;
+      status.textContent = "";
+      let failure;
+      try {
+        await save();
+        dialog.close();
+      } catch (error) {
+        failure = error.message;
+      } finally {
+        saving = false;
+        form.inert = false;
+        if (dialog.open && failure) {
+          status.textContent = failure;
+          (focusOnError ?? ok).focus();
+        }
+      }
+    },
+    open(first) {
+      document.body.append(dialog);
+      dialog.showModal();
+      first?.focus();
+    }
+  };
+}
+
+// An input for one value of a parameter type, in the invariant text the engine reads:
+// 1.5, true, 2024-01-15, 08:30:00 and 2024-01-15T08:30:00.
+function parameterValueInput(type, value, label, allowEmpty) {
+  let input;
+  if (type === "Boolean") {
+    input = parameterNode("select");
+    if (allowEmpty) input.add(new Option("(none)", ""));
+    input.add(new Option("True", "true"));
+    input.add(new Option("False", "false"));
+  } else {
+    input = parameterNode("input");
+    input.type = {Date: "date", Time: "time", DateTime: "datetime-local"}[type] ?? "text";
+    if (type === "Time" || type === "DateTime") input.step = 1;
+    if (type === "Number" || type === "Currency") input.inputMode = "decimal";
+    input.autocomplete = "off";
+  }
+  input.value = value ?? "";
+  if (type === "Boolean" && !allowEmpty && input.value === "") input.value = "true";
+  input.setAttribute("aria-label", label);
+  return input;
+}
+
+// Browsers drop zero seconds from time inputs. The engine stores seconds, so add them back.
+function parameterValueText(type, input) {
+  const value = input.value;
+  if (type === "Time" && /^\d\d:\d\d$/.test(value)) return value + ":00";
+  if (type === "DateTime" && /T\d\d:\d\d$/.test(value)) return value + ":00";
+  return value;
+}
+
+function sameParameterDefinition(a, b) {
+  const text = definition => JSON.stringify(PARAMETER_FIELDS.map(key => key === "values"
+    ? definition.values.map(row => [row.value, row.description ?? null]) : definition[key] ?? null));
+  return text(a) === text(b);
+}
+
+// The Create New Parameter and Edit Parameter dialog.
+function showParameterDefinition(entry, save, restoreFocus) {
+  const original = entry?.definition;
+  const modal = parameterModal(original ? "Edit Parameter" : "Create New Parameter", "parameter-dialog", restoreFocus);
+  const name = parameterNode("input");
+  name.maxLength = 255;
+  name.autocomplete = "off";
+  name.spellcheck = false;
+  name.value = original?.name ?? "";
+  // Rename changes the name, and the references to it, as one command.
+  name.readOnly = !!original;
+  const type = parameterNode("select");
+  for (const [value, label] of PARAMETER_TYPES) type.add(new Option(label, value));
+  type.value = original?.type ?? "String";
+  const head = parameterNode("div", undefined, "parameter-head");
+  head.append(parameterLabel("Name", name), parameterLabel("Type", type));
+
+  const list = parameterNode("fieldset", undefined, "parameter-values");
+  list.append(parameterNode("legend", "List of Values"));
+  const table = parameterNode("table"), headings = parameterNode("tr"), rows = parameterNode("tbody");
+  for (const text of ["Value", "Description", ""]) headings.append(parameterNode("th", text));
+  headings.lastElementChild.setAttribute("aria-label", "Row commands");
+  const thead = parameterNode("thead");
+  thead.append(headings);
+  table.append(thead, rows);
+  const addValue = parameterButton("Add value", () => {
+    addRow("", null);
+    rows.lastElementChild.querySelector("input, select").focus();
+  });
+  list.append(table, addValue);
+
+  const options = parameterNode("fieldset", undefined, "parameter-options");
+  options.append(parameterNode("legend", "Value Options"));
+  const panel = parameterNode("select");
+  for (const [value, label] of PARAMETER_PANEL) panel.add(new Option(label, value));
+  panel.value = original?.showOnPanel ?? "None";
+  const prompt = parameterNode("input");
+  prompt.value = original?.promptText ?? "";
+  const descriptionOnly = parameterCheck("Prompt With Description Only", original?.descriptionOnly);
+  const optional = parameterCheck("Optional Prompt", original?.optional);
+  const defaultHost = parameterNode("label", "Default Value", "parameter-wide");
+  const custom = parameterCheck("Allow custom values", original?.allowCustomValues ?? true);
+  const multiple = parameterCheck("Allow multiple values", original?.allowMultipleValues);
+  const discrete = parameterCheck("Allow discrete values", original?.valueKind !== "Range");
+  const range = parameterCheck("Allow range values", original?.valueKind === "Range" || original?.valueKind === "DiscreteAndRange");
+  const minLength = parameterNode("input"), maxLength = parameterNode("input");
+  for (const [input, value] of [[minLength, original?.minLength], [maxLength, original?.maxLength]]) {
+    input.type = "number";
+    input.min = 0;
+    input.step = 1;
+    input.value = value ?? "";
+  }
+  const mask = parameterNode("input");
+  mask.value = original?.editMask ?? "";
+  const stringOptions = [parameterLabel("Min Length", minLength), parameterLabel("Max Length", maxLength), parameterLabel("Edit Mask", mask)];
+  const minHost = parameterNode("label", "Min Value"), maxHost = parameterNode("label", "Max Value");
+  options.append(parameterLabel("Show on (Viewer) Panel", panel), parameterLabel("Prompt Text", prompt), descriptionOnly.label,
+    optional.label, defaultHost, custom.label, multiple.label, discrete.label, range.label, ...stringOptions, minHost, maxHost);
+  modal.body.append(head, list, options);
+
+  // The typed inputs follow the Type. A value the new type cannot show is cleared.
+  let defaultValue, minValue, maxValue;
+  function addRow(value, description) {
+    const row = parameterNode("tr");
+    const valueCell = parameterNode("td"), descriptionCell = parameterNode("td"), commands = parameterNode("td");
+    const text = parameterNode("input");
+    text.value = description ?? "";
+    text.setAttribute("aria-label", "Description");
+    valueCell.append(parameterValueInput(type.value, value, "Value", false));
+    descriptionCell.append(text);
+    const up = parameterButton("↑", () => { if (row.previousElementSibling) row.previousElementSibling.before(row); up.focus(); }, "parameter-row-command");
+    const down = parameterButton("↓", () => { if (row.nextElementSibling) row.nextElementSibling.after(row); down.focus(); }, "parameter-row-command");
+    const remove = parameterButton("×", () => {
+      const next = row.nextElementSibling ?? row.previousElementSibling;
+      row.remove();
+      (next?.querySelector("input, select") ?? addValue).focus();
+      labelRows();
+    }, "parameter-row-command");
+    commands.append(up, down, remove);
+    row.append(valueCell, descriptionCell, commands);
+    rows.append(row);
+    labelRows();
+  }
+  function labelRows() {
+    for (const [index, row] of [...rows.rows].entries()) {
+      const number = index + 1;
+      row.cells[0].firstElementChild.setAttribute("aria-label", "Value " + number);
+      row.cells[1].firstElementChild.setAttribute("aria-label", "Description " + number);
+      const [up, down, remove] = row.cells[2].children;
+      up.setAttribute("aria-label", "Move value " + number + " up");
+      down.setAttribute("aria-label", "Move value " + number + " down");
+      remove.setAttribute("aria-label", "Remove value " + number);
+    }
+  }
+  function typeChanged() {
+    const kind = type.value;
+    for (const row of rows.rows) {
+      const old = row.cells[0].firstElementChild;
+      row.cells[0].replaceChildren(parameterValueInput(kind, parameterValueText(kind, old), old.getAttribute("aria-label"), false));
+    }
+    defaultValue = parameterValueInput(kind, defaultValue ? parameterValueText(kind, defaultValue) : original?.defaultValue, "Default Value", true);
+    minValue = parameterValueInput(kind, minValue ? parameterValueText(kind, minValue) : original?.minValue, "Min Value", true);
+    maxValue = parameterValueInput(kind, maxValue ? parameterValueText(kind, maxValue) : original?.maxValue, "Max Value", true);
+    defaultHost.replaceChildren("Default Value", defaultValue);
+    minHost.replaceChildren("Min Value", minValue);
+    maxHost.replaceChildren("Max Value", maxValue);
+    for (const label of stringOptions) label.hidden = kind !== "String";
+    minHost.hidden = maxHost.hidden = kind === "String" || kind === "Boolean";
+    range.box.disabled = kind === "Boolean";
+    if (kind === "Boolean") { range.box.checked = false; discrete.box.checked = true; }
+    kindChanged();
+    modal.status.textContent = "";
+  }
+  // A parameter of range values only has no default value.
+  function kindChanged() { defaultValue.disabled = range.box.checked && !discrete.box.checked; }
+  for (const row of original?.values ?? []) addRow(row.value, row.description);
+  typeChanged();
+  type.onchange = typeChanged;
+  discrete.box.onchange = range.box.onchange = kindChanged;
+
+  function whole(input, what) {
+    if (input.value === "") return null;
+    if (!Number.isInteger(input.valueAsNumber)) throw new Error("Enter the " + what + " as a whole number.");
+    return input.valueAsNumber;
+  }
+  function definition() {
+    const kind = type.value;
+    if (!discrete.box.checked && !range.box.checked) throw new Error("Allow discrete values, range values, or both.");
+    let valueKind = "Discrete";
+    if (range.box.checked) valueKind = discrete.box.checked ? "DiscreteAndRange" : "Range";
+    const values = [];
+    for (const row of rows.rows) {
+      const value = parameterValueText(kind, row.cells[0].firstElementChild), description = row.cells[1].firstElementChild.value;
+      if (value !== "" || description !== "") values.push({value, description: description === "" ? null : description});
+    }
+    const optionalText = input => input.value === "" ? null : parameterValueText(kind, input);
+    const limits = kind !== "String" && kind !== "Boolean";
+    return {
+      name: name.value, type: kind, promptText: prompt.value, descriptionOnly: descriptionOnly.box.checked,
+      optional: optional.box.checked, allowCustomValues: custom.box.checked, allowMultipleValues: multiple.box.checked,
+      valueKind, values, defaultValue: defaultValue.disabled ? null : optionalText(defaultValue),
+      minLength: kind === "String" ? whole(minLength, "minimum length") : null,
+      maxLength: kind === "String" ? whole(maxLength, "maximum length") : null,
+      editMask: kind === "String" ? mask.value : "",
+      minValue: limits ? optionalText(minValue) : null, maxValue: limits ? optionalText(maxValue) : null,
+      showOnPanel: panel.value
+    };
+  }
+  modal.form.onsubmit = event => {
+    event.preventDefault();
+    let value;
+    try { value = definition(); }
+    catch (error) { modal.status.textContent = error.message; return; }
+    if (original && sameParameterDefinition(value, original)) { modal.dialog.close(); return; }
+    const change = original ? {action: "Edit", name: original.name, definition: value} : {action: "Create", definition: value};
+    modal.run(() => save(change), original ? type : name);
+  };
+  modal.open(original ? type : name);
+}
+
+function showParameterRename(entry, save, restoreFocus) {
+  const oldName = entry.definition.name;
+  const modal = parameterModal("Rename Parameter Field", "parameter-rename", restoreFocus);
+  const input = parameterNode("input");
+  input.maxLength = 255;
+  input.autocomplete = "off";
+  input.spellcheck = false;
+  input.value = oldName;
+  modal.body.append(parameterLabel("Name", input));
+  if (entry.uses?.length) modal.body.append(parameterNode("p", "The formulas, selection formulas and placed fields that use the parameter keep using it under the new name.", "parameter-note"));
+  modal.form.onsubmit = event => {
+    event.preventDefault();
+    if (input.value === oldName) { modal.dialog.close(); return; }
+    modal.run(() => save({action: "Rename", name: oldName, newName: input.value}, input.value), input);
+  };
+  modal.open(input);
+  input.select();
+}
+
+function showParameterDelete(entry, save, restoreFocus) {
+  const name = entry.definition.name, placed = entry.placedCount ?? 0;
+  const modal = parameterModal("Delete Parameter Field", "parameter-confirm", restoreFocus);
+  modal.body.append(parameterNode("p", "Delete the parameter field " + name + "?", "parameter-note"));
+  if (placed) modal.body.append(parameterNode("p", placed === 1 ? "Its field on the report is deleted with it."
+    : "Its " + placed + " fields on the report are deleted with it.", "parameter-note"));
+  modal.ok.textContent = "Delete";
+  modal.form.onsubmit = event => {
+    event.preventDefault();
+    modal.run(() => save({action: "Delete", name}));
+  };
+  modal.open(modal.ok);
+}
+
+function describeParameter(entry) {
+  const d = entry.definition, lines = [];
+  if (entry.canEdit) {
+    let line = parameterTypeName(d.type) + ({Range: " · Range values", DiscreteAndRange: " · Discrete and range values"}[d.valueKind] ?? "");
+    if (d.allowMultipleValues) line += " · Multiple values";
+    lines.push(line);
+    if (d.promptText) lines.push("Prompt: " + d.promptText);
+  }
+  lines.push(entry.uses?.length ? "Used by: " + entry.uses.join(", ") + "." : "Not used in the report.");
+  if (entry.readOnlyReason) lines.push(entry.readOnlyReason);
+  else if (entry.canEdit && !entry.canDelete) lines.push("Delete is not available while formulas or selection formulas use the parameter.");
+  return lines.join("\n");
+}
+
+// The Parameter Fields list of one report or subreport. read() returns the current
+// {definitions, canCreate, reason}; save(change) applies one command and resolves after the
+// report shows the result. restoreFocus(name) gets the parameter that was selected last.
+export function showParameterFields({title, read, save, restoreFocus}, selectName, createNew = false) {
+  let state, chosen = selectName;
+  const modal = parameterModal(title, "parameter-fields", () => restoreFocus(chosen));
+  modal.ok.textContent = "Close";
+  modal.cancel.remove();
+  modal.form.onsubmit = event => { event.preventDefault(); modal.dialog.close(); };
+  const list = parameterNode("select", undefined, "parameter-list");
+  list.size = 8;
+  list.setAttribute("aria-label", "Parameter fields");
+  const detail = parameterNode("p", undefined, "parameter-detail");
+  detail.id = modal.dialog.getAttribute("aria-labelledby") + "-detail";
+  detail.setAttribute("aria-live", "polite");
+  list.setAttribute("aria-describedby", detail.id);
+  const commands = parameterNode("div", undefined, "parameter-commands");
+  const entry = () => state.definitions[list.selectedIndex];
+  const reopen = () => list.options.length ? list : create;
+  const apply = (change, name) => save(change).then(() => refresh(name));
+  const create = parameterButton("New…", () => showParameterDefinition(null,
+    change => apply(change, change.definition.name), reopen));
+  const edit = parameterButton("Edit…", () => showParameterDefinition(entry(), change => apply(change, change.name), reopen));
+  const rename = parameterButton("Rename…", () => showParameterRename(entry(), (change, name) => apply(change, name), reopen));
+  const remove = parameterButton("Delete", () => {
+    const index = list.selectedIndex, next = state.definitions[index + 1] ?? state.definitions[index - 1];
+    showParameterDelete(entry(), change => apply(change, next?.definition.name), reopen);
+  });
+  commands.append(create, edit, rename, remove);
+  modal.body.append(list, commands, detail);
+
+  function refresh(name) {
+    state = read();
+    list.replaceChildren(...state.definitions.map(item => new Option(item.definition.name + (item.canEdit
+      ? " · " + parameterTypeName(item.definition.type) : " · read only"), item.definition.name)));
+    const index = state.definitions.findIndex(item => item.definition.name === name);
+    list.selectedIndex = index >= 0 ? index : Math.min(Math.max(list.selectedIndex, 0), list.options.length - 1);
+    update();
+  }
+  function update() {
+    const selected = entry();
+    chosen = selected?.definition.name;
+    create.disabled = !state.canCreate;
+    create.title = state.canCreate ? "" : state.reason ?? "";
+    edit.disabled = !selected?.canEdit;
+    rename.disabled = !selected?.canRename;
+    remove.disabled = !selected?.canDelete;
+    if (selected) detail.textContent = describeParameter(selected);
+    else detail.textContent = state.canCreate ? "The report has no parameter fields." : state.reason ?? "";
+  }
+  list.onchange = update;
+  list.ondblclick = () => { if (!edit.disabled) edit.click(); };
+  list.onkeydown = event => {
+    if (event.key === "Enter" && !edit.disabled) { event.preventDefault(); edit.click(); }
+    else if (event.key === "Delete" && !remove.disabled) { event.preventDefault(); remove.click(); }
+    else if (event.key === "F2" && !rename.disabled) { event.preventDefault(); rename.click(); }
+  };
+  refresh(selectName);
+  modal.open(reopen());
+  if (createNew && !create.disabled) create.click();
+}

@@ -35,6 +35,7 @@ const {testSuppressionFormulas} = require('./suppression-formulas.cjs');
 const {testConditionalFormats} = require('./conditional-formats.cjs');
 const {testTextElements} = require('./text-elements.cjs');
 const {testDeleteControls} = require('./delete-controls.cjs');
+const {testParameterFields} = require('./parameter-fields.cjs');
 
 const fixtures = ['PlacedPrompts.rpt','MultiValuePrompts.json','StringRangeCustomers.rpt','StringRangeCustomers.json','RangeCustomers.rpt','RangeCustomers.json','PrintPreview.json','LinkedProducts.json',
   'LinkedSubreport.rpt','LinkedSubreport.json','SubreportNames.rpt','LinkSources.rpt','MixedTextFields.rpt',
@@ -84,6 +85,7 @@ async function exercise(session) {
   await testInsertGroup(session,workspace);
   await testScripts(session,workspace);
   await testReportFields(session,workspace);
+  await testParameterFields(session,sample);
   await testFormulaGroup(session,workspace);
   await testPrinting(session, report, path.join(workspace, 'PrintPreview.json'));
   await testRangePrinting(session,path.join(workspace,'RangeCustomers.rpt'),path.join(workspace,'RangeCustomers.json'));

@@ -93,6 +93,18 @@ internal static class ContentsCodec
         return result;
     }
 
+    // A PromptManager slot is compressed and encrypted on its own like Contents, with a zero IV and no header.
+    internal static byte[] DecodeSegment(ReadOnlySpan<byte> segment, ref int budget) =>
+        Inflate(Transform(segment, Key, new byte[16], encrypt: false), ref budget);
+
+    internal static byte[] EncodeSegment(byte[] payload)
+    {
+        using var compressed = new MemoryStream();
+        using (var deflater = new ZLibStream(compressed, CompressionLevel.Optimal, leaveOpen: true))
+            deflater.Write(payload);
+        return Transform(compressed.GetBuffer().AsSpan(0, (int)compressed.Length), Key, new byte[16], encrypt: true);
+    }
+
     private static byte[] ContentsIv(byte[] header)
     {
         var iv = header.AsSpan(16, 16).ToArray();
