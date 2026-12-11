@@ -509,6 +509,38 @@ public sealed class GroupDrawingPageBreakTests
         AssertPieces(pdf.GetPage(3), (52.1, 229.1), (237.1, 295.1));
     }
 
+    [Theory]
+    // FullFooterCounter with an invented picture under the first column, the counter under the
+    // second and texts under the other six (probe PicFirst of the review of 7c674a5,
+    // fixes-vs-sap/pic, and V-PicFirst of its fact-checker): every cell prints, and the first
+    // holds no text box. No SP40 print on disk has a picture in a group footer, so this layout is
+    // unmeasured. The pieces expected here are SP40's where the first cell is a text box: probe
+    // FullFooterCounter with PVCount's rows on one page, and FullFooterCounterSpan with Span3's
+    // rows over three pages (review of a8a7a1f, fixes-vs-sap/sap). That SP40 draws this layout the
+    // same way is an inference. Main prints every drawing here at its local size (V-PicFirst).
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AFooterInWhichEveryCellPrintsAndTheFirstHoldsAPictureEndsTheDrawings(bool threePages)
+    {
+        var printed = await PrintedReport.RenderAsync(PictureFirstFooter(), threePages ? Rows(("Key", 130), ("Strategic", 3)) : PvCountRows());
+        Assert.DoesNotContain(printed.Warnings, w => w.StartsWith("Print variables", StringComparison.Ordinal));
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        if (threePages)
+        {
+            Assert.Equal(3, pdf.NumberOfPages);
+            AssertPieces(pdf.GetPage(1), (84.1, 775));
+            AssertPieces(pdf.GetPage(2), (52.1, 775));
+            AssertPieces(pdf.GetPage(3), (52.1, 229.1), (237.1, 295.1));
+        }
+        else AssertPieces(Assert.Single(pdf.GetPages()), (84.1, 190.1), (198.1, 376.1));
+        var last = pdf.GetPage(pdf.NumberOfPages);
+        // Both footers print their picture, their counter and their texts, as before.
+        Assert.Equal(2, last.GetImages().Count());
+        Assert.Equal(["1.00", "2.00"], Counters(last));
+        var words = last.GetWords().Select(w => w.Text).ToArray();
+        foreach (int n in Enumerable.Range(2, 6)) Assert.Equal(2, words.Count(w => w == $"Foot{n}"));
+    }
+
     [Fact]
     public async Task AFooterInWhichEveryCellPrintsAndOneCanGrowKeepsTheLocalDrawings()
     {
@@ -1019,6 +1051,26 @@ public sealed class GroupDrawingPageBreakTests
             bytes = ReportDocument.Open(bytes).InsertControl(new("", footer, "Text", $"FootText{n}", new(column.Left, 0, column.Width, 240),
                 n == growingText ? LongNote : $"Foot{n}"));
         return growingText > 0 ? Grow(bytes, "", $"FootText{growingText}") : bytes;
+    }
+
+    // FullFooterCounter's footer with an invented 8x8 grey picture under the first column, the
+    // counter under the second and the texts Foot2 to Foot7 under the other six, as in probe
+    // PicFirst of the review of 7c674a5 (fixes-vs-sap/pic).
+    private static byte[] PictureFirstFooter()
+    {
+        var doc = ReportDocument.Open(Fixture("GroupDrawingsSpan.rpt"));
+        byte[] bytes = doc.DeleteControl(doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "GroupSum1").Id);
+        int footer = ReportDocument.Open(bytes).Layout.Sections.ToList().FindIndex(s => s.Name == "Group footer 0");
+        using var bitmap = new SKBitmap(8, 8);
+        bitmap.Erase(new SKColor(0x80, 0x80, 0x80));
+        using var image = SKImage.FromBitmap(bitmap);
+        using var picture = image.Encode(SKEncodedImageFormat.Png, 100);
+        bytes = ReportDocument.Open(bytes).InsertControl(new("", footer, "Picture", "FootPicture", new(0, 0, 1800, 240)) { Image = picture.ToArray() });
+        bytes = Counter(bytes, "", footer, new(1800, 0, 1000, 240));
+        (int Left, int Width)[] columns = [(2800, 900), (3700, 1100), (4800, 1900), (6700, 1400), (8100, 1100), (9200, 1267)];
+        foreach (var (column, n) in columns.Select((c, i) => (c, i + 2)))
+            bytes = ReportDocument.Open(bytes).InsertControl(new("", footer, "Text", $"FootText{n}", new(column.Left, 0, column.Width, 240), $"Foot{n}"));
+        return bytes;
     }
 
     // The report with the named object set to Can Grow.
