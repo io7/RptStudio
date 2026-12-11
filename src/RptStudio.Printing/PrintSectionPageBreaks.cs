@@ -65,15 +65,15 @@ internal static class PrintSectionPageBreaks
     /// Whether the main report's page 1 ends after the report header. SAP SP40 prints the
     /// report header alone on page 1, without the page header, when the first section after
     /// it has a stored New Page Before: the first group's header (also when it is suppressed),
-    /// or the first record's Details in a report without groups. Measured with a report header
-    /// that prints and keeps its height; a New Page Before formula is not measured, and a
-    /// report header that ends its own page (a cover page) already does this.
+    /// or the first record's Details in a report without groups. Measured with an empty report
+    /// header that prints and keeps its height; a header with objects and a New Page Before
+    /// formula are not measured, and a header that ends its own page (a cover page) already
+    /// does this.
     /// </summary>
     private static bool BreaksAfterReportHeader(ReportDefinition report, Section[] bands)
     {
         var headers = report.Sections.Where(s => s.Type == SectionType.ReportHeader).ToArray();
-        if (!headers.Any(s => s.HeightTwips > 0 && !s.Suppress && s.SuppressFormula == null && !s.SuppressBlank) ||
-            headers.Any(s => s.NewPageAfter || s.NewPageAfterFormula != null))
+        if (!headers.Any(PrintsBlank) || headers.Any(s => s.Objects.Count > 0 || s.NewPageAfter || s.NewPageAfterFormula != null))
             return false;
         var first = report.Sections.Any(s => s.Type == SectionType.GroupHeader)
             ? report.Sections.FirstOrDefault(s => s.Type == SectionType.GroupHeader && s.GroupLevel == 0)
