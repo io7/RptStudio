@@ -29,10 +29,11 @@ internal static class ModelPrinter
             using var visibleRecords = new PrintVisibleRecords();
             var decorations = new PrintCaptionDecorations();
             using var continuation = new PrintSubreportContinuation();
+            var patterns = new PrintLinePatterns();
             var clock = printClock ?? PrintClock.Read();
             using var matrixFormats = new PrintCrossTabFormats(clock, overrides);
             string? childError = null;
-            var (loaded, drawings, variables, drilldowns, reload, runningTotals) = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames, formats, clock, layout, reading, flow, visibleRecords, decorations, continuation, message => childError ??= message);
+            var (loaded, drawings, variables, drilldowns, reload, runningTotals) = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames, formats, clock, layout, reading, flow, visibleRecords, decorations, continuation, patterns, message => childError ??= message);
             using var output = new MemoryStreamGen();
             IReadOnlyList<SubreportLink> links = [];
             for (int pass = 0; ; pass++)
@@ -76,7 +77,8 @@ internal static class ModelPrinter
             }
             var pdf = (MemoryStream)output.GetStream();
             if (pdf.Length > PrintedReport.MaxPdfSize) throw new InvalidDataException("The printed PDF exceeds 32 MiB. Choose fewer preview rows.");
-            return new(pdf.ToArray(), warnings.Distinct().ToList()) { Links = links };
+            byte[] bytes = patterns.Active ? PrintLinePatterns.Stroke(pdf.ToArray()) : pdf.ToArray();
+            return new(bytes, warnings.Distinct().ToList()) { Links = links };
         }
         finally { directory.Delete(recursive: true); }
     }
@@ -112,7 +114,7 @@ internal static class ModelPrinter
     }
 
     private static async Task<(Report, GroupDrawingPrint?, PrintVariables?, PrintDrilldowns?, Func<Task<Report>>?, PrintRunningTotals?)> LoadAsync(ReportDefinition report, RuntimeOverrides overrides, string tempDir,
-        List<string> warnings, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats, PrintClock printClock, ReportLayout? layout, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading, PrintObjectFlow flow, PrintVisibleRecords visibleRecords, PrintCaptionDecorations decorations, PrintSubreportContinuation continuation, Action<string> recordError)
+        List<string> warnings, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats, PrintClock printClock, ReportLayout? layout, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading, PrintObjectFlow flow, PrintVisibleRecords visibleRecords, PrintCaptionDecorations decorations, PrintSubreportContinuation continuation, PrintLinePatterns patterns, Action<string> recordError)
     {
         warnings.AddRange(RenderPrep.ApplyBakeTimeOverrides(report, overrides));
         // Interval predicates already have typed bounds. The upstream coercer handles scalars.
@@ -149,6 +151,7 @@ internal static class ModelPrinter
                 if (scopes != null)
                     foreach (var (definition, scope) in scopes)
                         fields.Mark(definition, scope.Layout, ref formats);
+                patterns.Mark(printModel);
                 (mainRdl, subreportRdls) = RenderPrep.ConvertWithSubreports(printModel, omitConnections: true, keyedDescriptions: true, rowSentinel: true);
             }
             ApplyLayout(printModel, ref mainRdl, subreportRdls, definition => scopes?.GetValueOrDefault(definition).Layout, formats, decorations, footers);
@@ -221,6 +224,13 @@ internal static class ModelPrinter
                 rows = await runningTotals.ApplyAsync(report, mainRdl, rows, parms, overrides.Parameters, printClock, warnings);
                 printRdl = runningTotals.Rewrite(printRdl);
             }
+        }
+
+        if (patterns.Active)
+        {
+            printRdl = PrintLinePatterns.Rewrite(printRdl);
+            var children = printSubreports ?? subreportRdls;
+            foreach (var name in children.Keys.ToList()) children[name] = PrintLinePatterns.Rewrite(children[name]);
         }
 
         var initial = await Load(true);
