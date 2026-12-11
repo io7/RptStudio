@@ -189,6 +189,48 @@ public sealed partial class ParameterAuthoringTests
         Assert.Equal(new[] { "Tromsø", "Bærum", "日本" }, reopened.Definition.Values.Select(v => v.Value));
     }
 
+    // SP40 stores CR and LF in the PromptManager as &#xD; and &#xA; (evidence/review-138-ee95b91/native-format/p4/rb_sap_SapCrlf.rpt).
+    // Raw, an XML reader turns CR LF into LF, so the CR was lost (R-004 review B2).
+    [Fact]
+    public void LineBreaksAreStoredAsCharacterReferences()
+    {
+        var definition = new ParameterDefinition
+        {
+            Name = "PNote", Type = "String", PromptText = "First line\r\nSecond line", Values = [new("A\r\nB", "Two\nlines")], DefaultValue = "A\r\nB"
+        };
+        byte[] created = Apply(Load("none"), new("", "Create", Definition: definition));
+        string slots = string.Concat(Slots(created));
+        Assert.Contains("First line&#xD;&#xA;Second line", slots);
+        Assert.Contains("A&#xD;&#xA;B", slots);
+        Assert.Contains("Two&#xA;lines", slots);
+        var reopened = Only(created);
+        Assert.True(reopened.CanEdit, reopened.ReadOnlyReason);
+        Assert.Equal(definition with { Values = definition.Values.ToArray() }, reopened.Definition with { Values = reopened.Definition.Values.ToArray() },
+            DefinitionComparer.Instance);
+        byte[] edited = Apply(created, new("", "Edit", "PNote", reopened.Definition with { PromptText = "One\rTwo\nThree" }));
+        Assert.Contains("One&#xD;Two&#xA;Three", string.Concat(Slots(edited)));
+        Assert.Equal("One\rTwo\nThree", Only(edited).Definition.PromptText);
+    }
+
+    // SP40 cannot load a report whose prompt text, edit mask or default value holds another control character
+    // (evidence/review-138-ee95b91/native-format/p4/readback_result.json), and XML 1.0 cannot hold one. RptStudio refuses them.
+    [Fact]
+    public void ControlCharactersThatSapCannotLoadAreRefused()
+    {
+        var doc = ReportDocument.Open(Load("none"));
+        void Refused(ParameterDefinition d, string what) =>
+            Assert.Contains($"from the {what}.", Assert.Throws<ArgumentException>(() => doc.SetParameter(new("", "Create", Definition: d))).Message);
+        Refused(new() { Name = "A", Type = "String", PromptText = "Pick\vone" }, "prompt text");
+        Refused(new() { Name = "A", Type = "String", EditMask = "AA\u0001" }, "edit mask");
+        Refused(new() { Name = "A", Type = "String", DefaultValue = "x\fy" }, "default value");
+        Refused(new() { Name = "A", Type = "String", Values = [new("a", "d\u001Fe")] }, "description");
+        Refused(new() { Name = "A", Type = "String", Values = [new("a￿")] }, "list value");
+        byte[] created = Apply(Load("none"), new("", "Create", Definition: new ParameterDefinition { Name = "PEdit", Type = "String", PromptText = "Fine" }));
+        var definition = Only(created).Definition;
+        Assert.Contains("from the prompt text.", Assert.Throws<ArgumentException>(() =>
+            ReportDocument.Open(created).SetParameter(new("", "Edit", "PEdit", definition with { PromptText = "Bad\vtext" }))).Message);
+    }
+
     [Fact]
     public void DeleteOfUnusedParameterMatchesSap()
     {

@@ -144,7 +144,10 @@ internal sealed class XmlSpans
         return result.ToString();
     }
 
-    internal static string Escape(string text) => text.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;");
+    // CR and LF as character references, as SP40 writes them (evidence/review-138-ee95b91/native-format/p4/rb_sap_SapCrlf.rpt):
+    // a raw CR LF reads back as LF only.
+    internal static string Escape(string text) =>
+        text.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;").Replace("\r", "&#xD;").Replace("\n", "&#xA;");
 
     /// <summary>An element with text content, or the self-closing form for empty text.</summary>
     internal static string Element(string name, string text) => text.Length == 0 ? $"<{name}/>" : $"<{name}>{Escape(text)}</{name}>";

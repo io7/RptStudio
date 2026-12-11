@@ -110,10 +110,18 @@ public sealed record ParameterDefinition
         if (!TextRecord.IsSupported(name) || name.Any(char.IsControl)) throw new ArgumentException("Use letters, digits, spaces and punctuation in the parameter name.");
     }
 
+    private static readonly char[] Unstorable =
+        [.. Enumerable.Range(1, 31).Where(c => c is not (9 or 10 or 13)).Select(c => (char)c), '￾', '￿'];
+
     private static void CheckText(string text, string what)
     {
         if (text.Any(c => c == '\0' || char.IsSurrogate(c)) || Encoding.UTF8.GetByteCount(text) > MaxTextLength)
             throw new ArgumentException($"Use a {what} of up to {MaxTextLength} UTF-8 bytes without NUL characters.");
+        // XML 1.0 cannot hold the other control characters, and SP40 cannot load a report whose prompt text, edit mask or
+        // default value contains one (R-004 review B2). Tab, CR and LF are allowed: CR and LF are stored as references.
+        int bad = text.IndexOfAny(Unstorable);
+        if (bad >= 0)
+            throw new ArgumentException($"Remove the character U+{(int)text[bad]:X4} from the {what}. Crystal Reports cannot load a report that stores it.");
     }
 
     private static string Show(string value) => "\"" + value + "\"";
