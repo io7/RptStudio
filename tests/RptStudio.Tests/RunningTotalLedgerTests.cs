@@ -162,10 +162,11 @@ public sealed class RunningTotalLedgerTests : IDisposable
     // totals over other fields are still computed (review of PR #137 at a975b24, PM decision on M1
     // and M2). The amounts arrive as text, "1,846.96", and entry 37's as "832,23", where the comma
     // does not separate three digits. BranchSum, AllSum, AllCnt, AmountPct90 and AmountPct10 total
-    // Entry.Amount: they warn and print the converter's expressions, as main (67f7d5b) prints them
-    // for these rows (R-012 round 5 probe U-ledger-amount-one-unread), which read "832,23" as
-    // 83,223 and show the next record's value in a page footer. Every other line is SP40's print of
-    // the numbers (Ledger__LedgerRows.sap.txt), the Units, Price and Item totals among them.
+    // Entry.Amount: they warn and print the converter's expressions, which give main's (67f7d5b)
+    // values for these rows (R-012 round 5 probe U-ledger-amount-one-unread), in PR #137's count
+    // format (AllCnt 26, where 67f7d5b printed 26.00). The expressions read "832,23" as 83,223 and
+    // show the next record's value in a page footer. Every other line is SP40's print of the
+    // numbers (Ledger__LedgerRows.sap.txt), the Units, Price and Item totals among them.
     [Fact]
     public async Task AValueNoRuleReadsKeepsTheConvertersExpressionAndWarns()
     {
