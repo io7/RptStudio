@@ -1427,7 +1427,11 @@ internal sealed class PrintVariables
                         else
                         {
                             var value = Format(Result(indices[i]), cell.SI._Format, cell.SI.Language);
-                            if (!tabScripts.Contains(id)) format.Text = value;
+                            if (!tabScripts.Contains(id))
+                            {
+                                format.Text = value;
+                                if (Result(indices[i]).ValueKind == JsonValueKind.Number) format.PlaceAsNumber();
+                            }
                             if (!measuring && drilldowns?.UsesCaption(cell, script.Name) == true)
                                 changes.Add(() => drilldowns.CalculatedCaptions[cell] = value);
                         }

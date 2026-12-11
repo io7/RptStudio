@@ -19,6 +19,7 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
     private int? deltaX, deltaWidth;
 
     private bool? grow, keep;
+    private bool number;
     private sealed class ElementChange
     {
         internal string? Text { get; set; }
@@ -26,6 +27,12 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
     }
     private Dictionary<PrintTextElements.ElementStyle, ElementChange>? elementStyles;
     internal string? Text { get; set; }
+
+    // The placed value is a number. RDL's General alignment places a value by the type the
+    // engine is handed, a number at the right, as Crystal's default alignment prints one; the
+    // engine laid this cell out around its marker string, so Apply puts the number where General
+    // puts a number. An alignment the field or its formula chooses is kept.
+    internal void PlaceAsNumber() => number = true;
     private string? numberText, booleanText, temporalText, displayString;
     private LayoutObject? numberField, booleanField, temporalField;
     private decimal? numberAmount;
@@ -274,6 +281,8 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
             html.Reset();
         }
         if (hyperlink != null) cell.HyperLink = hyperlink;
+        if (number && (style ?? cell.SI).TextAlign == TextAlignEnum.General)
+            (style ??= (StyleInfo)cell.SI.Clone()).TextAlign = TextAlignEnum.Right;
         if (style != null) ApplyStyle(style);
         if (!measuring)
         {
