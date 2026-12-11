@@ -95,10 +95,27 @@ internal sealed class NativePromptManager
 
     private static XmlSpans? Parse(string? text) => text == null ? null : XmlSpans.Parse(text);
 
+    private const string NoId = "\0";
+    private readonly (string? Text, XmlSpans? Doc, ILookup<string, XmlSpans.Node>? Ids)[] parsed =
+        new (string?, XmlSpans?, ILookup<string, XmlSpans.Node>?)[SlotCount];
+
+    // Each slot is parsed once per text, with its MetaObjects indexed by ID, so reading every parameter on open is linear
+    // in their number (R-004 review B5: parsing per parameter took 3 s at 200 parameters).
+    private (XmlSpans Doc, ILookup<string, XmlSpans.Node> Ids)? Slot(int slot)
+    {
+        if (documents[slot] is not { } text) return null;
+        if (!ReferenceEquals(parsed[slot].Text, text))
+        {
+            var doc = XmlSpans.Parse(text);
+            parsed[slot] = (text, doc, doc == null ? null : Metas(doc).ToLookup(m => doc.Value(m.Child("ID")) ?? NoId));
+        }
+        return parsed[slot].Doc is { } d ? (d, parsed[slot].Ids!) : null;
+    }
+
     internal Entry? Find(string id)
     {
-        if (Parse(documents[ParameterSlot]) is not { } parameters) return null;
-        var metas = Metas(parameters).Where(m => parameters.Value(m.Child("ID")) == id).ToArray();
+        if (Slot(ParameterSlot) is not (var parameters, var ids)) return null;
+        var metas = ids[id].ToArray();
         if (metas.Length != 1) return metas.Length == 0 ? null : new Entry(id, "") { Problem = "The parameter has more than one prompt definition." };
         var meta = metas[0];
         var parameter = meta.Child("Object");
@@ -135,8 +152,8 @@ internal sealed class NativePromptManager
 
     private (Dictionary<string, string?> Fields, List<(string, string)> Rows)? Prompt(int slot, string group, bool withList)
     {
-        if (Parse(documents[slot]) is not { } doc) return null;
-        var metas = Metas(doc).Where(m => doc.Value(m.Child("ID")) == group).ToArray();
+        if (Slot(slot) is not (var doc, var ids)) return null;
+        var metas = ids[group].ToArray();
         if (metas.Length != 1 || metas[0].Child("Object") is not { } promptGroup || doc.Attribute(promptGroup, "xsi:type") != "PromptGroup" ||
             promptGroup.Child("Prompts")?.Children is not [{ Name: "Prompt" } prompt]) return null;
         var fields = new Dictionary<string, string?>();

@@ -212,6 +212,36 @@ public sealed partial class ParameterAuthoringTests
         Assert.Equal("One\rTwo\nThree", Only(edited).Definition.PromptText);
     }
 
+    // Opening a report reads every parameter's PromptManager entry. Parsing the slots again for each parameter made that
+    // quadratic (R-004 review B5: 3 s at 200 parameters); each slot is now parsed once. The 120 parameters are made by RptStudio.
+    [Fact]
+    public void OpenIsLinearInTheNumberOfParameters()
+    {
+        byte[] file = Load("none"), quarter = file;
+        for (int n = 0; n < 120; n++)
+        {
+            file = Apply(file, new("", "Create", Definition: new ParameterDefinition
+            {
+                Name = $"P{n:000}", Type = "String", PromptText = $"Prompt {n}", Values = [.. Enumerable.Range(1, 5).Select(v => new ParameterListValue($"Value {v}", $"Row {v}"))]
+            }));
+            if (n == 29) quarter = file;
+        }
+        static double Open(byte[] bytes, int count)
+        {
+            double best = double.MaxValue;
+            for (int i = 0; i < 5; i++)
+            {
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                Assert.Equal(count, ReportDocument.Open(bytes).Layout.ParameterDefinitions!.Count(p => p.CanEdit));
+                best = Math.Min(best, watch.Elapsed.TotalMilliseconds);
+            }
+            return best;
+        }
+        double small = Open(quarter, 30), large = Open(file, 120);
+        // Four times the parameters: about 3 times the time with one parse per slot, about 15 times with a parse per parameter.
+        Assert.True(large < 7 * small, $"Opening 120 parameters took {large:F1} ms, 30 took {small:F1} ms.");
+    }
+
     // SP40 cannot load a report whose prompt text, edit mask or default value holds another control character
     // (evidence/review-138-ee95b91/native-format/p4/readback_result.json), and XML 1.0 cannot hold one. RptStudio refuses them.
     [Fact]
