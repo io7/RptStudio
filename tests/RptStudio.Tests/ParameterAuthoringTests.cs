@@ -166,6 +166,29 @@ public sealed partial class ParameterAuthoringTests
         Assert.Equal(definition, Only(created).Definition, DefinitionComparer.Instance);
     }
 
+    // SP40 sizes each String list value in UTF-16 code units + 1, before the value's own UTF-8 string
+    // (evidence/review-138-ee95b91/sap-parity/out/uni_sap.rpt: Tromsø 7, Bærum 6, 日本 3). RptStudio writes that form
+    // and reads it back as an editable list.
+    [Fact]
+    public void NonAsciiListValuesUseSapSizes()
+    {
+        var definition = new ParameterDefinition { Name = "PTown", Type = "String", PromptText = "Town", Values = [new("Tromsø"), new("Bærum"), new("日本")] };
+        byte[] created = Apply(Load("none"), new("", "Create", Definition: definition));
+        byte[] record = Assert.Single(Parameters(created));
+        foreach (var (value, size) in new[] { ("Tromsø", 7), ("Bærum", 6), ("日本", 3) })
+        {
+            byte[] utf8 = Encoding.UTF8.GetBytes(value);
+            var stored = new byte[8 + utf8.Length + 1];
+            BinaryPrimitives.WriteInt32BigEndian(stored, size);
+            BinaryPrimitives.WriteInt32BigEndian(stored.AsSpan(4), utf8.Length + 1);
+            utf8.CopyTo(stored, 8);
+            Assert.True(record.AsSpan().IndexOf(stored) >= 0, $"{value} is stored with size {size}");
+        }
+        var reopened = Only(created);
+        Assert.True(reopened.CanEdit, reopened.ReadOnlyReason);
+        Assert.Equal(new[] { "Tromsø", "Bærum", "日本" }, reopened.Definition.Values.Select(v => v.Value));
+    }
+
     [Fact]
     public void DeleteOfUnusedParameterMatchesSap()
     {
@@ -174,7 +197,8 @@ public sealed partial class ParameterAuthoringTests
         Assert.Equal(Parameters(sap), Parameters(deleted));
         Assert.Equal(Census(sap), Census(deleted));
         Assert.Equal(Slots(sap), Slots(deleted));
-        // The formula that uses PTime follows it from slot 6 to slot 5.
+        // The formula records equal SP40's. No parameter after PDate has a stored reference in usage_base, so this test does
+        // not cover how Delete renumbers later parameters (R-004 B6, backlog).
         Assert.Equal(Records(sap).Where(r => r.Tag == 119).Select(r => r.Data), Records(deleted).Where(r => r.Tag == 119).Select(r => r.Data));
     }
 

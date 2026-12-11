@@ -94,9 +94,9 @@ internal sealed class NativeParameterRecord
                 if (size <= 0) return null;
                 if (code == 11)
                 {
-                    int s = at;
                     values.Add(ReadString(data, ref at));
-                    if (at - s != size + 4) return null;
+                    // SP40's size counts UTF-16 code units + 1 (see EncodeValue).
+                    if (size != values[^1].Length + 1) return null;
                 }
                 else
                 {
@@ -241,7 +241,9 @@ internal sealed class NativeParameterRecord
 
     private static byte[] EncodeValue(string type, string value) => type switch
     {
-        "String" => [.. Int32(Encoding.UTF8.GetByteCount(value) + 1), .. String(value)],
+        // SP40 sizes a String list value in UTF-16 code units + 1, not in the UTF-8 bytes that follow
+        // (uni_sap.rpt in evidence/review-138-ee95b91: Tromsø 7, Bærum 6, 日本 3).
+        "String" => [.. Int32(value.Length + 1), .. String(value)],
         "Number" or "Currency" => [.. Int32(8), .. Double(double.Parse(value, Invariant) * 100)],
         "Boolean" => [.. Int32(2), .. UInt16(value == "true" ? 1 : 0)],
         "Date" => [.. Int32(4), .. Int32(DayNumber(value))],
