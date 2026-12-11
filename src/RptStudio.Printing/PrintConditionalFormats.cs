@@ -28,7 +28,9 @@ internal static class PrintConditionalFormats
         typeof(Majorsilence.Crystal.Converter.RdlConverter).GetMethod("ObjectSuppressExpression", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
             .CreateDelegate<Func<ReportObject, ReportDefinition?, string?>>();
     internal static double FontEmPoints(string? family, double points, bool bold, bool italic) => EmPoints(family, points, bold, italic);
-    internal static string? ObjectSuppressExpression(ReportObject obj, ReportDefinition? report) => ObjectSuppress(obj, report);
+    // The converter writes a formula's decimal numbers in the current culture (RdlCulture).
+    internal static string? ObjectSuppressExpression(ReportObject obj, ReportDefinition? report) =>
+        RdlCulture.Convert(() => ObjectSuppress(obj, report));
     private static string FontPoints(ObjectFormat font, double points) =>
         FontEmPoints(font.FontName, points, font.Bold, font.Italic).ToString("0.###", CultureInfo.InvariantCulture) + "pt";
 

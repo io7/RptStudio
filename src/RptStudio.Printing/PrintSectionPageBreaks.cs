@@ -10,8 +10,12 @@ internal static class PrintSectionPageBreaks
 {
     // Use the same translation of Crystal/Basic, group names and null record neighbours as
     // the pinned converter already uses for the equivalent property on a group.
+    // The converter writes a formula's decimal numbers in the current culture (RdlCulture).
+    internal static string? Condition(RdlConverter? converter, string? formula, string property, ReportDefinition report) =>
+        RdlCulture.Convert(() => TranspileCondition(converter, formula, property, report));
+
     [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "TranspileSectionFormula")]
-    internal static extern string? Condition(RdlConverter? converter, string? formula, string property, ReportDefinition report);
+    private static extern string? TranspileCondition(RdlConverter? converter, string? formula, string property, ReportDefinition report);
 
     internal static Section[] DetailBands(ReportDefinition report) => report.Sections.Where(s => s.Type == SectionType.Details &&
         !(s.Suppress && s.SuppressFormula == null) && (s.HeightTwips > 0 || s.Objects.Count > 0)).ToArray();

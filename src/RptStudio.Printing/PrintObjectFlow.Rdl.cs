@@ -109,7 +109,8 @@ internal sealed partial class PrintObjectFlow
                 if (!PrintVariables.IsMarked(box.Element(ns + "ToolTip")?.Value)) return;
                 string? bookmark = box.Element(ns + "Bookmark")?.Value;
                 string original = bookmark?.StartsWith('=') == true ? bookmark[1..] : "\"" + bookmark?.Replace("\"", "\"\"") + "\"";
-                box.SetElementValue(ns + "Bookmark", $"=\"{prefix}{band.Id}|{field}|\" & CStr({instance}) & \"|\" & CStr(RowNumber(Nothing)) & \"|{part}|\" & ({original})");
+                box.SetElementValue(ns + "Bookmark", FormattableString.Invariant(
+                    $"=\"{prefix}{band.Id}|{field}|\" & CStr({instance}) & \"|\" & CStr(RowNumber(Nothing)) & \"|{part}|\" & ({original})"));
             }
         }
         foreach (var box in targets.Where(b => !handled.Contains(b)))

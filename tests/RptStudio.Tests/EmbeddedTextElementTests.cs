@@ -8,6 +8,10 @@ namespace RptStudio.Tests;
 
 public sealed class EmbeddedTextElementTests
 {
+    // Tests marked InvariantCulture expect a number as en-US prints it. A print-time formula in a text
+    // object prints its number in the machine's culture ("1,00" under nb-NO), the same formula in a
+    // field object in the report's ("1.00"). Which of the two SP40 does is unmeasured.
+
     // SP40 wrote two occurrences of customer.account_code. Only the first has three
     // conditional fonts. The adjoining words are plain Arial, 8 points.
     private static readonly byte[] Template = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "MixedTextFields.rpt"));
@@ -34,7 +38,8 @@ public sealed class EmbeddedTextElementTests
         return doc.SetScript(new("", field.Name, "Crystal", type, expression) { Ordinal = field.Ordinal });
     }
 
-    [Theory]
+    // The printed number follows the machine's culture (see the class comment).
+    [Theory, InvariantCulture]
     [InlineData("WhilePrintingRecords; Global NumberVar PositionCount; PositionCount := PositionCount + 1; PositionCount", true, false, false, "2.00")]
     [InlineData("WhilePrintingRecords; Global NumberVar PositionCount; PositionCount := PositionCount + 1; PositionCount", false, false, false, "2.00")]
     [InlineData("WhilePrintingRecords; RecordNumber", true, false, false, "2.00")]
@@ -80,7 +85,8 @@ public sealed class EmbeddedTextElementTests
         Assert.Equal(2, row);
     }
 
-    [Fact]
+    // The printed number follows the machine's culture (see the class comment).
+    [Fact, InvariantCulture]
     public async Task EmbeddedPrintTimeFormulaUsesTheReportClockForItsOwnFontCondition()
     {
         var doc = ReportDocument.Open(PrintSequence("WhilePrintingRecords; Hour(PrintTime) + RecordNumber"));
@@ -117,7 +123,8 @@ public sealed class EmbeddedTextElementTests
         Assert.Equal(2, occurrences);
     }
 
-    [Theory]
+    // The printed number follows the machine's culture (see the class comment).
+    [Theory, InvariantCulture]
     [InlineData("Number", "WhilePrintingRecords; RecordNumber + 0.004", "CurrentFieldValue > 1.003 And CurrentFieldValue < 1.005", "1.00", "2.00")]
     [InlineData("String", "WhilePrintingRecords; If RecordNumber = 1 Then \"<&>\" Else \"END&OK\"", "CurrentFieldValue = \"<&>\"", "<&>", "END&OK")]
     public async Task SelectedFontReadsTheTypedValueBeforeFormattingOrHtmlEscaping(string type, string expression, string predicate, string first, string second)
@@ -139,7 +146,8 @@ public sealed class EmbeddedTextElementTests
         }
     }
 
-    [Theory]
+    // The printed number follows the machine's culture (see the class comment).
+    [Theory, InvariantCulture]
     [InlineData("WhilePrintingRecords; Global NumberVar PositionCount; PositionCount := PositionCount + 1; PositionCount")]
     [InlineData("WhilePrintingRecords; RecordNumber")]
     [InlineData("WhilePrintingRecords; PageNumber")]
@@ -157,7 +165,8 @@ public sealed class EmbeddedTextElementTests
         Assert.Equal((0d, 0d, 1d), words[at + 3].Letters[0].Color.ToRGBValues());
     }
 
-    [Theory]
+    // The printed number follows the machine's culture (see the class comment).
+    [Theory, InvariantCulture]
     [InlineData(true)]
     [InlineData(false)]
     public async Task ATextObjectContainingOnlyTheCounterShowsTheValueReadByTheReportFooter(bool empty)
@@ -178,7 +187,8 @@ public sealed class EmbeddedTextElementTests
         Assert.Equal(empty ? 0 : 1, words.Count(w => w.Text == "2.00" && w.Letters[0].Color.ToRGBValues() == (1d, 0d, 0d)));
     }
 
-    [Theory]
+    // The printed number follows the machine's culture (see the class comment).
+    [Theory, InvariantCulture]
     [InlineData(true)]
     [InlineData(false)]
     public async Task EmbeddedPrintFormulaKeepsItsNullTreatmentWhenTheDatabaseHasNoRows(bool defaults)

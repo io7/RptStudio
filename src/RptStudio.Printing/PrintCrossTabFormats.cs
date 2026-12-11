@@ -320,10 +320,11 @@ internal sealed class PrintCrossTabFormats : IDisposable
             format.Underline, placement?.Font?.Strikeout == true, format.ForeColor ?? "#000000");
         string[] keys = ["FontFamily", "FontSize", "FontWeight", "FontStyle", "TextDecoration", "Color"];
         var values = keys.ToDictionary(key => key, key => Literal(literal.Get(key)));
-        values["Format"] = (DateFormat(null, format) ?? CurrencyFormat(null, format)) is { Length: > 1 } expression && expression[0] == '='
+        values["Format"] = RdlCulture.Convert(() => DateFormat(null, format) ?? CurrencyFormat(null, format)) is { Length: > 1 } expression && expression[0] == '='
             ? expression[1..] : Literal(format.FormatString ?? "");
         string summary = aggregate.TrimStart('=');
-        values["Value"] = roundPlaces.HasValue ? $"{RdlType}.Rounded({summary}, {roundPlaces.Value})" : summary;
+        // Rounding to tens or hundreds has negative places: RDL takes "-1" whatever the machine's minus sign.
+        values["Value"] = roundPlaces.HasValue ? FormattableString.Invariant($"{RdlType}.Rounded({summary}, {roundPlaces.Value})") : summary;
         var rules = placement?.AppliedFormatRules.Where(FontRule)
             .Select(r => new FormulaEngine.Rule(r.Property, r.Expression, "RptStudioMatrixValue")).ToList() ?? [];
         var numericRules = number == null ? [] : placement?.AppliedFormatRules.Where(r => FormatProperties.IsNumericFormatProperty(r.Property)).ToList() ?? [];

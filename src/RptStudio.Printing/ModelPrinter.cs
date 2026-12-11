@@ -41,7 +41,9 @@ internal static class ModelPrinter
                 using var result = pass == 0 ? loaded : await reload!();
                 visibleRecords.Reset();
                 using var lineLimits = formats?.HasLineLimits == true || flow.NeedsMeasurement && variables != null ? new PrintLineLimits(result) : null;
-                if (drawings is null && variables is null && drilldowns is null && runningTotals?.HasPageFooters != true && fontSizes?.HasJustifiedFields != true && formats?.HasRecordErrors != true && formats?.HasDynamicGeometry != true && !decorations.HasCaptions && !continuation.Active)
+                // RunRender lays out and writes the pages in one call, in the current culture, so it is only
+                // used where the PDF writer works in that culture (PdfCulture).
+                if (PdfCulture.CurrentWritesPdf && drawings is null && variables is null && drilldowns is null && runningTotals?.HasPageFooters != true && fontSizes?.HasJustifiedFields != true && formats?.HasRecordErrors != true && formats?.HasDynamicGeometry != true && !decorations.HasCaptions && !continuation.Active)
                     await result.RunRender(output, OutputPresentationType.PDF);
                 else
                 {
@@ -69,7 +71,7 @@ internal static class ModelPrinter
                         foreach (var (page, item) in shadows) PrintConditionalFormats.Plan.InsertDropShadow(page, item);
                     links = drilldowns?.Read(pages, clock.StartedAt) ?? [];
                     if (decorations.HasCaptions) await decorations.Apply(result, pages);
-                    await result.RunRenderPdf(output, pages);
+                    await PdfCulture.Write(() => result.RunRenderPdf(output, pages));
                 }
                 if (childError != null) throw new ArgumentException(childError);
                 matrixFormats.ThrowIfError();
@@ -152,7 +154,7 @@ internal static class ModelPrinter
                     foreach (var (definition, scope) in scopes)
                         fields.Mark(definition, scope.Layout, ref formats);
                 patterns.Mark(printModel);
-                (mainRdl, subreportRdls) = RenderPrep.ConvertWithSubreports(printModel, omitConnections: true, keyedDescriptions: true, rowSentinel: true);
+                (mainRdl, subreportRdls) = RdlCulture.Convert(() => RenderPrep.ConvertWithSubreports(printModel, omitConnections: true, keyedDescriptions: true, rowSentinel: true));
             }
             ApplyLayout(printModel, ref mainRdl, subreportRdls, definition => scopes?.GetValueOrDefault(definition).Layout, formats, decorations, footers);
         }
@@ -271,10 +273,11 @@ internal static class ModelPrinter
         async Task<Report> Load(bool measure)
         {
             foreach (var (name, rdl) in printSubreports ?? subreportRdls)
-                File.WriteAllText(Path.Combine(tempDir, name + ".rdl"), flow.Rewrite(name, visibleRecords.ApplyGroupLayout(name, rdl), measure));
+                File.WriteAllText(Path.Combine(tempDir, name + ".rdl"), HtmlFontSize.Rewrite(flow.Rewrite(name, visibleRecords.ApplyGroupLayout(name, rdl), measure)));
 
             // The continuation's markers go on last, so they are the first read after pagination.
-            var parser = new RDLParser(continuation.Rewrite(flow.Rewrite("Report", visibleRecords.ApplyGroupLayout("Report", printRdl), measure))) { Folder = tempDir, SkipDatabaseSchemaValidation = true };
+            var parser = new RDLParser(HtmlFontSize.Rewrite(continuation.Rewrite(flow.Rewrite("Report", visibleRecords.ApplyGroupLayout("Report", printRdl), measure))))
+                { Folder = tempDir, SkipDatabaseSchemaValidation = true };
             var engineReport = await parser.Parse();
             continuation.Attach(engineReport);
             if (rows != null) await engineReport.DataSets["DataSet1"].SetData(rows);

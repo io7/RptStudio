@@ -9,7 +9,9 @@ namespace RptStudio.Tests;
 
 public sealed class PrintedReportTests
 {
-    [Fact]
+    // This prints through the upstream engine's own export, which RptStudio does not use. Its PDF
+    // writer breaks in a culture whose minus sign is not "-" (ModelPrinter works around that).
+    [Fact, InvariantCulture]
     public async Task NativeEditsPrintTheNewHeadingAndFieldValueOnThePage()
     {
         byte[] original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "ReportCustomer.rpt"));

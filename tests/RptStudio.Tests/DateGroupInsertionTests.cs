@@ -55,7 +55,9 @@ public sealed class DateGroupInsertionTests
         Assert.Matches(@"(?s)Beacon Line\s+2025-01\s+.*?18\.00\s+Avg.*?Claims:\s*18\.00", text);
     }
 
-    [Fact]
+    // The expected subtotal follows the machine's culture, but a field object prints its number in the
+    // report's ("25.00" under nb-NO). Which SP40 does is unmeasured.
+    [Fact, InvariantCulture]
     public async Task SaturdayAndSundayTimestampsHaveSeparateWeeklySubtotalsInTheInnermostManifestGroup()
     {
         var doc = ReportDocument.Open(Sample("OperationalManifest.rpt"));

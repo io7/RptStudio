@@ -36,3 +36,11 @@ jobs:
       - run: node tools/get-saved-rows-fixture.cjs --inputs
       - run: dotnet build RptStudio.slnx --configuration Release
       - run: dotnet test RptStudio.slnx --configuration Release --no-build
+      # Again in a culture other than en-US: Norwegian writes "−" (U+2212) for minus and "," for the
+      # decimal point. .NET reads the culture from LC_ALL through ICU, so the runner needs no locale.
+      - if: runner.os == 'Linux'
+        run: dotnet test RptStudio.slnx --configuration Release --no-build
+        env:
+          LC_ALL: nb_NO.UTF-8
+          LANG: nb_NO.UTF-8
+          RPTSTUDIO_TEST_CULTURE: nb-NO
