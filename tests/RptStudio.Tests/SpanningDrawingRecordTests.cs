@@ -715,7 +715,7 @@ public sealed class SpanningDrawingRecordTests
 
     // Rewrite a drawing's end section, right and bottom, and its stored height; the stored width and
     // the kind word stay unless given.
-    private static byte[] SetTail(byte[] source, string name, int section, int right, int bottom, int height = 60,
+    internal static byte[] SetTail(byte[] source, string name, int section, int right, int bottom, int height = 60,
         int? width = null, int? word = null) =>
         ReplaceContents(source, "", contents =>
         {

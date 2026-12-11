@@ -5,6 +5,7 @@ using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Objects;
+using RptStudio.Core;
 
 namespace RptStudio.Printing;
 
@@ -20,10 +21,20 @@ namespace RptStudio.Printing;
 // engine unit (0.01 mm), which no other drawing can have: the converter gives a box at least 0.25 pt and
 // a frame at least one twip. In the finished PDF that marked stroke state becomes SP40's. Boxes and field
 // borders have no SP40 print with a dash on disk and print as before.
+//
+// SP40 prints nothing for a line with no pattern (style 0), upright, level or diagonal (review of PR #141 at
+// 4b0d128, verify-print-vs-main-and-sap-1/style0-readbacks.txt and sp40-ras-edits-all-strokes.txt). Main
+// printed such a line solid black at 1 pt: the parser drops a border record whose edges are all 0, and the
+// converter strokes a line without one so. NativeShapeModel marks these lines from their records. Each keeps
+// its place, so the layout does not change, and gets the RDL width 0, which the engine does not stroke.
+// The converter writes the line's border colour as it is, so a marker there finds its RDL line; no other
+// colour has that form. Boxes and field borders with no pattern print as before: no SP40 print on disk has a
+// box with no pattern and no fill.
 internal sealed class PrintLinePatterns
 {
     private const string Dashed = "Dashed", Dotted = "Dotted";
     private const string MarkerWidth = "0.01mm";
+    private const string NoPatternColor = "__RPTSTUDIO_NO_PATTERN__";
     // The engine writes the marker width as 0.028 (RSize: 1/2540 in), then the dash of the style.
     private static readonly (string Engine, string Sp40)[] Strokes =
     [
@@ -32,7 +43,10 @@ internal sealed class PrintLinePatterns
     ];
     private static readonly Encoding Latin1 = Encoding.Latin1;
 
+    // A dashed or dotted line is marked: the RDL is rewritten and the PDF restroked.
     internal bool Active { get; private set; }
+    // A line with no pattern is marked: the RDL is rewritten.
+    internal bool Unstroked { get; private set; }
 
     // The left edge holds an upright or diagonal line's style, the top edge any other line's
     // (NativeDrawingStyle reads them in that order).
@@ -42,7 +56,13 @@ internal sealed class PrintLinePatterns
         {
             if (obj is SubreportObject { Report: { } child }) Mark(child);
             if (obj is not LineObject line) continue;
-            byte style = line.Format.BorderLeft != 0 ? line.Format.BorderLeft : line.Format.BorderTop;
+            if (NativeShapeModel.HasNoPatternInSap(line))
+            {
+                line.Format = line.Format with { BorderColor = NoPatternColor };
+                Unstroked = true;
+                continue;
+            }
+            byte style = NativeDrawingStyle.LinePattern(line.Format.BorderLeft, line.Format.BorderTop);
             if (style is not (3 or 4)) continue;
             if (line.Format.BorderTop != style) line.Format = line.Format with { BorderTop = style };
             Active = true;
@@ -56,10 +76,20 @@ internal sealed class PrintLinePatterns
         bool changed = false;
         foreach (var style in doc.Descendants(ns + "Line").Select(l => l.Element(ns + "Style")).OfType<XElement>())
         {
-            if (style.Element(ns + "BorderStyle")?.Element(ns + "Default")?.Value is not (Dashed or Dotted)) continue;
-            var width = style.Element(ns + "BorderWidth");
-            if (width == null) style.Add(width = new XElement(ns + "BorderWidth"));
-            width.SetElementValue(ns + "Default", MarkerWidth);
+            string width;
+            var color = style.Element(ns + "BorderColor");
+            if (color?.Element(ns + "Default")?.Value == NoPatternColor)
+            {
+                color.Remove();
+                width = "0pt";
+            }
+            else if (style.Element(ns + "BorderStyle")?.Element(ns + "Default")?.Value is Dashed or Dotted)
+                width = MarkerWidth;
+            else
+                continue;
+            var border = style.Element(ns + "BorderWidth");
+            if (border == null) style.Add(border = new XElement(ns + "BorderWidth"));
+            border.SetElementValue(ns + "Default", width);
             changed = true;
         }
         return changed ? doc.ToString(SaveOptions.DisableFormatting) : rdl;
