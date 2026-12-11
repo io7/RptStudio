@@ -398,10 +398,12 @@ public sealed class GroupDrawingPageBreakTests
         Assert.DoesNotContain(printed.Warnings, w => w.StartsWith("Print variables", StringComparison.Ordinal));
         using var pdf = PdfDocument.Open(printed.Pdf);
         var page = Assert.Single(pdf.GetPages());
-        // Only the counter and the total print a number in the left margin column.
-        var values = page.GetWords().Where(w => w.BoundingBox.Left < 100 && Regex.IsMatch(w.Text, @"^\d+\.\d\d$"))
-            .OrderByDescending(w => w.BoundingBox.Bottom).Select(w => w.Text);
-        Assert.Equal(total ? ["1.00", "2.00", "200.00"] : ["1.00", "2.00"], values);
+        // Only the counter and the total print a number in their fields' column (x 36 to 126). SAP
+        // prints each at the right of its field: 1.00 and 2.00 at x 108.5 to 125.9, 200.00 at 98.5 to 125.9.
+        var values = page.GetWords().Where(w => w.BoundingBox.Right < 130 && Regex.IsMatch(w.Text, @"^\d+\.\d\d$"))
+            .OrderByDescending(w => w.BoundingBox.Bottom).ToArray();
+        Assert.Equal(total ? ["1.00", "2.00", "200.00"] : ["1.00", "2.00"], values.Select(w => w.Text));
+        Assert.All(values, w => Assert.InRange(w.BoundingBox.Right, 125.4, 126.4));
         AssertPieces(page, (84.1, 190.1), (198.1, 376.1));
     }
 
