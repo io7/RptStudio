@@ -6,6 +6,8 @@ using Xunit;
 
 namespace RptStudio.Tests;
 
+// The expected text is SP40's on en-US; system-default dates follow the machine's locale.
+[InvariantCulture]
 public sealed class ConditionalTemporalFormatTests
 {
     private static readonly byte[] Sample = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
