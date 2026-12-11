@@ -370,6 +370,70 @@ public sealed class GroupDrawingPageBreakTests
         }
     }
 
+    [Fact]
+    public async Task WhereOnlyTheSecondRowOfARepeatedOuterHeaderCanGrowOnlyAnInnerGroupOnOnePageExtends()
+    {
+        // Probe V4 of the review of a8a7a1f (verify-range-diff-correctness-1/probes):
+        // GroupDrawingsNestedRepeatOuter.rpt with a second repeated outer header section that holds
+        // the group name again, 1700 twips wide and set to Can Grow. The first row prints as a band
+        // and can be marked; the second cannot. Not SAP's output: SAP was not measured for this
+        // header. The rule is the one above: K1 (page 1) and S1 (page 3) extend, and K2 and K3,
+        // which cross a page break, keep their local size rather than start below the first row
+        // only. The outer drawings, in a header of two sections, keep their local size.
+        var report = ReadModel("GroupDrawingsNestedRepeatOuter.rpt");
+        var outer = OuterHeader(report);
+        var name = (FieldObject)outer.Objects.Single(o => o.Name == "GroupName1");
+        var second = new Section { Type = SectionType.GroupHeader, GroupLevel = 0, HeightTwips = 240, RepeatGroupHeader = outer.RepeatGroupHeader };
+        second.Objects.Add(new FieldObject
+        {
+            Name = "GroupName1b", FieldName = name.FieldName, Bounds = new(0, 0, 1700, 240), Format = name.Format with { CanGrow = true },
+        });
+        report.Sections.Insert(report.Sections.IndexOf(outer) + 1, second);
+        using var pdf = await Render(report, NestedRows());
+        Assert.Equal(3, pdf.NumberOfPages);
+        (double, double)[][] outerStubs = [[(84.1, 91.1)], [(54.1, 61.1)], [(54.1, 61.1), (384.6, 391.6)]];
+        (double, double)[][] inner = [[(111.1, 730.6), (736.1, 743.1)], [(669.6, 676.6)], [(411.6, 467.1)]];
+        foreach (var page in pdf.GetPages())
+        {
+            AssertLine(page, Guide, 72, outerStubs[page.Number - 1]);
+            AssertLine(page, InnerGuide, 288, inner[page.Number - 1]);
+            AssertBox(page, InnerFrame, 306, inner[page.Number - 1]);
+        }
+    }
+
+    [Fact]
+    public async Task AnInnerRepeatedHeaderWithNothingToMarkLeavesTheOuterPiecesWhole()
+    {
+        // Probe V5 of the review of a8a7a1f (verify-range-diff-correctness-1/probes):
+        // GroupDrawingsNestedRepeatOuter.rpt with the inner group header repeated, its drawings
+        // removed and a field 1700 twips wide that can grow in their place, so its row cannot be
+        // marked. Only groups inside the inner group would lose the top of a continued piece; the
+        // outer drawings still start at the repeated outer header and run over every page, as in
+        // SAP probe NestedRepeatOuter, which crosses repeated inner headers the same way (SAP probe
+        // OuterGridRepeat). Not SAP's output: SAP was not measured with an inner header that repeats.
+        var report = ReadModel("GroupDrawingsNestedRepeatOuter.rpt");
+        var name = (FieldObject)OuterHeader(report).Objects.Single(o => o.Name == "GroupName1");
+        int index = report.Sections.FindIndex(s => s.Type == SectionType.GroupHeader && s.GroupLevel == 1);
+        var inner = report.Sections[index];
+        report.Sections[index] = new Section
+        {
+            Type = inner.Type, GroupLevel = inner.GroupLevel, HeightTwips = inner.HeightTwips, KeepTogether = inner.KeepTogether,
+            RepeatGroupHeader = true,
+            Objects = [.. inner.Objects.Where(o => o is not ShapeObject), new FieldObject
+            {
+                Name = "InnerGrow", FieldName = name.FieldName, Bounds = new(0, 0, 1700, 240), Format = name.Format with { CanGrow = true },
+            }],
+        };
+        using var pdf = await Render(report, NestedRows());
+        Assert.Equal(3, pdf.NumberOfPages);
+        (double, double)[][] outer = [[(84.1, 775)], [(54.1, 775)], [(54.1, 365.1), (373.1, 456.1)]];
+        foreach (var page in pdf.GetPages())
+        {
+            AssertPieces(page, outer[page.Number - 1]);
+            Assert.Empty(Sides(page, InnerGuide));
+        }
+    }
+
     [Theory]
     // SP40 probes PVCount and PVCountTotal (review 136 at 2a92ebf, print-regression/pvprobe):
     // GroupDrawingsSpan.rpt with GroupSum1 replaced by a print-time counter and, in
@@ -446,6 +510,27 @@ public sealed class GroupDrawingPageBreakTests
     }
 
     [Fact]
+    public async Task AFooterInWhichEveryCellPrintsAndOneCanGrowKeepsTheLocalDrawings()
+    {
+        // FullFooterCounter with the text under the fourth column made long and set to Can Grow,
+        // printed with PVCount's rows (probe P-growfoot of the review of 7c674a5,
+        // range-diff-and-print-regression/synth). The first cell's text box cannot grow, but the
+        // row can, so its printed height is not the converter's. Not SAP's output: SAP was not
+        // measured for a footer that can grow. Main prints each drawing at its local size, the
+        // guide at 84.1-91.1 and 266.4-273.4 (main 88656d1 and #136's head 7c674a5:
+        // verify-range-diff-and-print-regression-1/base-vs-head.txt), and so does this print:
+        // GroupFrame 3pt and the line and other boxes 7pt, where each header prints.
+        var printed = await PrintedReport.RenderAsync(FullFooter("FullFooterCounter", growingText: 3), PvCountRows());
+        Assert.DoesNotContain(printed.Warnings, w => w.StartsWith("Print variables", StringComparison.Ordinal));
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        var page = Assert.Single(pdf.GetPages());
+        AssertLine(page, Guide, 72, (84.1, 91.1), (266.4, 273.4));
+        AssertBox(page, Frames[0].Rgb, Frames[0].Left, (84.1, 87.1), (266.4, 269.4));
+        foreach (var (rgb, left) in Frames.Skip(1)) AssertBox(page, rgb, left, (84.1, 91.1), (266.4, 273.4));
+        Assert.Equal(["1.00", "2.00"], Counters(page));
+    }
+
+    [Fact]
     public async Task AnEmptyFooterCellWithAPrintTimeColourKeepsThePrintTimeValues()
     {
         // SP40 case SpanFooterShadeCounter-groupnumber__three (review of a8a7a1f,
@@ -473,6 +558,32 @@ public sealed class GroupDrawingPageBreakTests
         Assert.Empty(Counters(pdf.GetPage(1)).Concat(Counters(pdf.GetPage(2))));
         Assert.Equal(["yellow at 36, 220.1", "silver at 36, 286.1"], Shades(pdf.GetPage(3)));
         Assert.Empty(Shades(pdf.GetPage(1)).Concat(Shades(pdf.GetPage(2))));
+    }
+
+    [Fact]
+    public async Task AnEmptyFooterCellWithAPrintTimeColourInASubreportKeepsThePrintTimeValues()
+    {
+        // The case above inside an embedded subreport (probe F-sub-groupnumber-counter__subsmall of
+        // the review of 7c674a5, range-diff-and-print-regression/synth): GroupDrawingsSubreport.rpt
+        // with the child's GroupSum1 replaced by the same empty text object and counter, printed
+        // with one parent row and the child rows Key 5 and Strategic 3, on one page. Not measured
+        // in SP40. Main 88656d1 prints the values, fills and warnings as here (base-vs-head.txt of
+        // verify-range-diff-and-print-regression-1); the drawings reach the footers, as #136
+        // prints them in an embedded placement on one page.
+        static string Child(byte[] bytes) => Assert.Single(ReportDocument.Open(bytes).Layout.Subreports).Id;
+        byte[] bytes = Fixture("GroupDrawingsSubreport.rpt");
+        var child = Assert.Single(ReportDocument.Open(bytes).Layout.Subreports);
+        int footer = child.Layout.Sections.ToList().FindIndex(s => s.Name == "Group footer 0");
+        bytes = ReportDocument.Open(bytes).DeleteControl(child.Layout.Sections[footer].Objects.Single(o => o.Name == "GroupSum1").Id);
+        bytes = Shade(bytes, Child(bytes), footer, new(0, 0, 1800, 240), "if GroupNumber mod 2 = 0 then crSilver else crYellow");
+        bytes = Counter(bytes, Child(bytes), footer, new(1800, 0, 1000, 240));
+        var printed = await PrintedReport.RenderAsync(bytes, SubreportRows([("Key", 5), ("Strategic", 3)]));
+        Assert.DoesNotContain(printed.Warnings, w => w.StartsWith("Print variables", StringComparison.Ordinal));
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        var page = Assert.Single(pdf.GetPages());
+        AssertPieces(page, (144.1, 226.1), (234.1, 292.1));
+        Assert.Equal(["1.00", "2.00"], Counters(page));
+        Assert.Equal(["yellow at 36, 217.1", "silver at 36, 283.1"], Shades(page));
     }
 
     [Fact]
@@ -578,6 +689,30 @@ public sealed class GroupDrawingPageBreakTests
     }
 
     [Fact]
+    public async Task APageHeaderThatGrowsMovesThePiecesBelowItsPrintedHeight()
+    {
+        // Probe P-growhead of the review of 7c674a5 (range-diff-and-print-regression/synth):
+        // GroupDrawingsSpan.rpt with a long text set to Can Grow in its page header, 1100 twips
+        // wide at the right, printed with 57 Key rows and 3 Strategic rows. The page header grows
+        // to several lines on every page. Not SAP's output: SAP was not measured for a page header
+        // that grows. As for every page header SAP printed, the pieces start below it on page 2,
+        // not at the 17pt the converter gives its row. #136 prints these pieces (its head 7c674a5:
+        // verify-range-diff-and-print-regression-1/head-vs-ph-unsized.txt); main before it kept the
+        // Key group's drawings at their local size.
+        byte[] bytes = Fixture("GroupDrawingsSpan.rpt");
+        int header = ReportDocument.Open(bytes).Layout.Sections.ToList().FindIndex(s => s.Name == "Page header");
+        bytes = ReportDocument.Open(bytes).InsertControl(new("", header, "Text", "PageNote", new(8100, 0, 1100, 240), LongNote));
+        bytes = Grow(bytes, "", "PageNote");
+        using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(bytes, Rows(("Key", 57), ("Strategic", 3)))).Pdf);
+        Assert.Equal(2, pdf.NumberOfPages);
+        AssertPieces(pdf.GetPage(1), (163.1, 775));
+        AssertPieces(pdf.GetPage(2), (131.1, 236.1), (244.1, 302.1));
+        // The last line of the grown page header ends just above the first piece of page 2.
+        var last = Assert.Single(pdf.GetPage(2).GetWords(), w => w.Text == "grow");
+        Assert.InRange(pdf.GetPage(2).Height - last.BoundingBox.Bottom, 100, 131.1);
+    }
+
+    [Fact]
     public async Task ASecondPageHeaderSectionSuppressedOnEvenPagesMovesThePiecesOnOddPagesOnly()
     {
         // SAP probe PH2SuppEven (review 136 at 2a92ebf, fixes-vs-sap/sap): GroupDrawingsTwoPageHeaders.rpt
@@ -640,12 +775,16 @@ public sealed class GroupDrawingPageBreakTests
     //   on one page. SpanGuide's footer prints as one band, InnerGuide's as a row of cells.
     // - cells: SP40 probe FullFooterCounter (evidence/review-136-a8a7a1f/fixes-vs-sap/sap/FullFooterCounter),
     //   a footer laid out as a row of cells, SpanGuide patched; both groups print on one page.
+    // - twocol: SP40 probe TwoColumnTotal (evidence/review-136-a8a7a1f/fixes-vs-sap/sap/TwoColumnTotal),
+    //   a footer of exactly two cells, SpanGuide patched; both groups print on one page. Main's print:
+    //   evidence/review-136-7c674a5/verify-range-diff-and-print-regression-1/base-vs-head.txt (W-twocol).
     // - repeat: SAP case RepeatHeader (evidence/R-006/sap/RepeatHeader), SpanGuide patched; Strategic
     //   starts and ends on page 3.
     // - extend: SAP case Extend (evidence/R-006/sap/Extend), SpanGuide (Extend to Bottom of Section)
     //   patched; Strategic starts and ends on page 3.
     [InlineData("nested")]
     [InlineData("cells")]
+    [InlineData("twocol")]
     [InlineData("repeat")]
     [InlineData("extend")]
     public async Task AGuideSapPrintsWithNoLengthKeepsMainsSizeInEveryLayoutOnlyThisPrintExtends(string layout)
@@ -661,6 +800,7 @@ public sealed class GroupDrawingPageBreakTests
                 boxes = [[(99.1, 718.6), (724.1, 775)], [(52.1, 625.1), (630.6, 775)], [(52.1, 289.1), (324.6, 380.1)]];
                 break;
             case "cells":
+            case "twocol":
                 guide = [[(84.1, 91.1), (198.1, 205.1)]];
                 boxes = [[(84.1, 190.1), (198.1, 376.1)]];
                 break;
@@ -699,6 +839,31 @@ public sealed class GroupDrawingPageBreakTests
             }
             else foreach (var (rgb, left) in Frames) AssertBox(page, rgb, left, boxes[n]);
         }
+    }
+
+    [Theory]
+    // The child's SpanGuide of GroupDrawingsSubreport.rpt with its kind word set to 1, in a
+    // placement that Span3's child rows split over three pages (probe W-sub__subspan3 of the review
+    // of 7c674a5, range-diff-and-print-regression/synth). Child rows keyed by the placement's scope
+    // ("/1") make the print use a copy of the child, which must carry the guide's reading; keyed by
+    // the placement's name, the print uses the child itself. No SP40 evidence on disk has such a
+    // line in a subreport. Main keeps the guide at its local 7pt where each group header prints
+    // and prints none of it on page 2, in both cases (main 88656d1:
+    // verify-range-diff-and-print-regression-1/base-vs-head.txt). Main dbcd049 prints the same
+    // guides, the one on page 3 29pt lower: #142 prints the parent's page header and footer on the
+    // pages a split placement continues onto. GroupFrame runs to the end of the placement on page 1,
+    // as in SAP case Subreport.
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AGuideSapPrintsWithNoLengthKeepsMainsSizeInASplitSubreportPlacement(bool scoped)
+    {
+        byte[] report = KindWordOneIn(Fixture("GroupDrawingsSubreport.rpt"), "Subdocument 1", "SpanGuide");
+        using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(report, SubreportRows([("Key", 130), ("Strategic", 3)], scoped))).Pdf);
+        Assert.Equal(3, pdf.NumberOfPages);
+        AssertLine(pdf.GetPage(1), Guide, 72, (144.1, 151.1));
+        Assert.Empty(Sides(pdf.GetPage(2), Guide));
+        AssertLine(pdf.GetPage(3), Guide, 72, (297.1, 304.1));
+        AssertBox(pdf.GetPage(1), Frames[0].Rgb, Frames[0].Left, (144.1, 769.1));
     }
 
     private static (double Left, double Right, double Top, double Bottom)[] Fills(Page page, int rgb) => page.Paths
@@ -766,15 +931,16 @@ public sealed class GroupDrawingPageBreakTests
     private static JsonElement NestedRows() => Rows([("Key", 130), ("Strategic", 3)],
         (tier, i) => tier == "Key" ? (i < 50 ? "K1" : i < 100 ? "K2" : "K3") : "S1");
 
-    // The rows of the narrow SP40 probes: one parent row and the child's invented rows.
-    private static JsonElement SubreportRows((string Tier, int Count)[] groups) =>
+    // The rows of the narrow SP40 probes: one parent row and the child's invented rows, keyed by
+    // the placement's name or by its scope.
+    private static JsonElement SubreportRows((string Tier, int Count)[] groups, bool scoped = false) =>
         JsonSerializer.SerializeToElement(new Dictionary<string, object>
         {
             ["rows"] = new[] { new Dictionary<string, object>
             {
                 ["customer.name"] = "Parent1", ["customer.account_code"] = "P01", ["customer.tier"] = "Key", ["customer.credit_limit"] = 1,
             } },
-            ["subreports"] = new Dictionary<string, JsonElement> { ["GroupChild"] = Rows(groups) },
+            ["subreports"] = new Dictionary<string, JsonElement> { [scoped ? "/1" : "GroupChild"] = Rows(groups) },
             ["reportDate"] = "2026-12-08",
             ["reportTime"] = "09:41:00",
         });
@@ -822,9 +988,12 @@ public sealed class GroupDrawingPageBreakTests
             ["customer.credit_limit"] = new[] { 100, 50, -25 }[i % 3],
         }));
 
+    private const string LongNote = "A long note that wraps over several lines in this narrow cell and makes the row grow";
+
     // The footers of SP40 probes FullFooterCounter and TwoColumnTotal (review of a8a7a1f,
-    // fixes-vs-sap), written with the same edits as there.
-    private static byte[] FullFooter(string probe)
+    // fixes-vs-sap), written with the same edits as there. With growingText, the text under that
+    // column of FullFooterCounter is LongNote and can grow.
+    private static byte[] FullFooter(string probe, int growingText = 0)
     {
         byte[] bytes = Fixture("GroupDrawingsSpan.rpt");
         string[] gone = probe == "TwoColumnTotal"
@@ -847,9 +1016,21 @@ public sealed class GroupDrawingPageBreakTests
         bytes = Counter(bytes, "", footer, new(0, 0, 1800, 240));
         (int Left, int Width)[] columns = [(1800, 1000), (2800, 900), (3700, 1100), (4800, 1900), (6700, 1400), (8100, 1100), (9200, 1267)];
         foreach (var (column, n) in columns.Select((c, i) => (c, i + 1)))
-            bytes = ReportDocument.Open(bytes).InsertControl(new("", footer, "Text", $"FootText{n}", new(column.Left, 0, column.Width, 240), $"Foot{n}"));
-        return bytes;
+            bytes = ReportDocument.Open(bytes).InsertControl(new("", footer, "Text", $"FootText{n}", new(column.Left, 0, column.Width, 240),
+                n == growingText ? LongNote : $"Foot{n}"));
+        return growingText > 0 ? Grow(bytes, "", $"FootText{growingText}") : bytes;
     }
+
+    // The report with the named object set to Can Grow.
+    private static byte[] Grow(byte[] bytes, string scope, string name)
+    {
+        var doc = ReportDocument.Open(bytes);
+        var obj = ScopeLayout(doc, scope).Sections.SelectMany(s => s.Objects).Single(o => o.Name == name);
+        return doc.SetObjectFormat(new(new FormatTarget(scope, obj.FormatIndex!.Value), [new PropertyEdit("CanGrow", "true")]));
+    }
+
+    private static ReportLayout ScopeLayout(ReportDocument doc, string scope) =>
+        scope.Length == 0 ? doc.Layout : doc.Layout.Subreports.Single(s => s.Id == scope).Layout;
 
     // PVCount's print-time counter, @GroupCount, in a field at the given place.
     private static byte[] Counter(byte[] bytes, string scope, int section, ObjectBounds bounds)
@@ -865,7 +1046,7 @@ public sealed class GroupDrawingPageBreakTests
     {
         bytes = ReportDocument.Open(bytes).InsertControl(new(scope, section, "Text", "ShadeText", bounds, ""));
         var doc = ReportDocument.Open(bytes);
-        var shade = doc.Layout.Sections[section].Objects.Single(o => o.Name == "ShadeText");
+        var shade = ScopeLayout(doc, scope).Sections[section].Objects.Single(o => o.Name == "ShadeText");
         return doc.SetObjectFormat(new(new FormatTarget(scope, shade.FormatIndex!.Value),
             [new PropertyEdit("BackColor", "#FFFFCC", Formula: formula, Syntax: "Crystal")]));
     }
@@ -895,6 +1076,7 @@ public sealed class GroupDrawingPageBreakTests
     {
         "nested" => (KindWordOne(Fixture("GroupDrawingsNested.rpt"), "SpanGuide", "InnerGuide"), NestedRows()),
         "cells" => (KindWordOne(FullFooter("FullFooterCounter"), "SpanGuide"), PvCountRows()),
+        "twocol" => (KindWordOne(FullFooter("TwoColumnTotal"), "SpanGuide"), PvCountRows()),
         "repeat" => (KindWordOne(Fixture("GroupDrawingsRepeat.rpt"), "SpanGuide"), Rows(("Key", 130), ("Strategic", 3))),
         "extend" => (KindWordOne(Fixture("GroupDrawingsExtend.rpt"), "SpanGuide"), Rows(("Key", 130), ("Strategic", 3))),
         _ => throw new ArgumentOutOfRangeException(nameof(layout)),
@@ -902,8 +1084,11 @@ public sealed class GroupDrawingPageBreakTests
 
     // The report with the kind word after each named line's drawing record set to 1 (horizontal).
     // Every other byte of the decoded contents stays as it was.
-    private static byte[] KindWordOne(byte[] bytes, params string[] names) =>
-        ReplaceContents(bytes, "", contents =>
+    private static byte[] KindWordOne(byte[] bytes, params string[] names) => KindWordOneIn(bytes, "", names);
+
+    // As above, for the lines of the report in the named storage ("" for the main report).
+    private static byte[] KindWordOneIn(byte[] bytes, string storage, params string[] names) =>
+        ReplaceContents(bytes, storage, contents =>
         {
             var payload = ContentsCodec.Decode(contents);
             foreach (var name in names)

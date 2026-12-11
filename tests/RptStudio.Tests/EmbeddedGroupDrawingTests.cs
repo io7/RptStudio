@@ -177,6 +177,41 @@ public sealed class EmbeddedGroupDrawingTests
         Assert.Contains(pdf.GetPages().SelectMany(p => VerticalPaths(p, FrameColor)), f => f.Height > 100);
     }
 
+    [Theory]
+    // The same word-1 GroupGuide, in the unedited fixture with its own rows: every placement prints
+    // on one page, where main draws the guide to its footer. With NarrowGroups at its own 3600 twips
+    // the narrow placement prints its group footer as a band; at 1700 twips as one cell. Main's
+    // print of both: the guides at x 72 and x 322 are 34pt and 46pt for the two parent rows that
+    // match child rows, and the third parent row, which matches none, keeps the local 3pt (main
+    // 88656d1: review of 7c674a5, tests-docs-licensing/probe2-out.txt). Main dbcd049 prints the same
+    // guides, the second row 30pt and the third 60pt lower: #142 ends each placement below its
+    // child's blank 30pt report footer. GroupFrame runs beside them.
+    [InlineData(3600)]
+    [InlineData(1700)]
+    public async Task AGuideSapPrintsWithNoLengthKeepsMainsPrintInAPlacementOnOnePage(int narrowWidth)
+    {
+        byte[] report = Fixture("EmbeddedGroupDrawings.rpt");
+        if (narrowWidth != 3600)
+        {
+            var doc = ReportDocument.Open(report);
+            var narrow = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "NarrowGroups");
+            report = doc.SaveDesign(new DesignChanges { Bounds = { [narrow.Id] = narrow.Bounds with { Width = narrowWidth } } });
+        }
+        using var rows = JsonDocument.Parse(Fixture("EmbeddedGroupDrawings.json"));
+        using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(report, rows.RootElement)).Pdf);
+        var page = Assert.Single(pdf.GetPages());
+        (double Top, double Bottom)[] pieces = [(146.1, 180.1), (188.1, 234.1), (334.1, 368.1), (376.1, 422.1), (522.1, 525.1)];
+        foreach (double x in new[] { 72.0, 322.0 })
+        {
+            var guides = VerticalPaths(page, Guide).Where(g => Near(g.Left, x))
+                .Select(g => (Top: page.Height - g.Top, Bottom: page.Height - g.Bottom)).OrderBy(g => g.Top).ToArray();
+            Assert.Equal(pieces.Length, guides.Length);
+            foreach (var (guide, piece) in guides.Zip(pieces))
+                Assert.True(Near(guide.Top, piece.Top) && Near(guide.Bottom, piece.Bottom), $"guide at x {x}: {guide} instead of {piece}");
+        }
+        AssertFramesMatchGuides(page, VerticalPaths(page, Guide), offsetFromGuide: 18, frameWidth: 24);
+    }
+
     [Fact]
     public async Task ManyParentRowsAcrossMultiplePagesExtendAllThirtySixGroupsWithoutShiftingGlyphs()
     {
