@@ -19,7 +19,7 @@ public sealed record PreviewObject(bool Hidden, string? Text, string? Color = nu
 public sealed record PreviewSection(bool Hidden, IReadOnlyList<PreviewObject> Objects, string? Background = null);
 public sealed record FormulaPreview(IReadOnlyList<PreviewSection> Sections, IReadOnlyList<string> Diagnostics);
 
-internal static class FormulaEngine
+internal static partial class FormulaEngine
 {
     // The formula engine stopped at one of its limits (fuel, memory, a request or a result over 4 MiB): the work was too
     // large, not wrong. The exception keeps the type that callers already handle and carries this mark.
@@ -102,28 +102,18 @@ internal static class FormulaEngine
         [property: System.Text.Json.Serialization.JsonIgnore] bool NeedsPage = false,
         [property: System.Text.Json.Serialization.JsonIgnore] bool NeedsRecord = false);
     internal sealed record PrintPosition(int Number, int Count);
-    internal sealed record PrintEvent(int Script, int Instance, Dictionary<string, object?> Values, bool UsePlacedValue = false,
+    internal sealed record PrintEvent(int Script, int Instance, Dictionary<string, object?> Values,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? PlacedValue = null,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Dictionary<string, int>? EarlierValues = null,
-        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? Reuse = null,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] PrintPosition? Page = null,
-        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] PrintPosition? Record = null);
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] PrintPosition? Record = null)
+    {
+        // Absolute result slot. A retry may omit a format that uses its stored setting.
+        public int Index { get; init; }
+    }
 
     // Tests read each print request's scripts and events here before it is sent.
     internal static readonly AsyncLocal<Action<IReadOnlyList<PrintScript>, IReadOnlyList<PrintEvent>>?> PrintRequestSent = new();
-
-    internal static JsonElement[] EvaluatePrintEvents(IReadOnlyList<PrintScript> printScripts,
-        IReadOnlyList<ReportLayout> scopes, List<PrintEvent> events, PrintClock printClock)
-    {
-        PrintRequestSent.Value?.Invoke(printScripts, events);
-        var defaultScopes = printScripts.Where(s => s.Formula.DefaultValuesForNulls).Select(s => s.Scope).ToHashSet();
-        var printNulls = scopes.Select((s, i) => s.Inputs?.Nulls is { } n && (n.ConvertDatabase || defaultScopes.Contains(i)) ? n : null);
-        byte[] request = JsonSerializer.SerializeToUtf8Bytes(new { rows = Array.Empty<object>(), definitions = new Dictionary<string, ReportFormula>(),
-            rules = Array.Empty<Rule>(), reportDate = printClock.Date, reportTime = printClock.Time, nowText = printClock.LocalTimeText, fixedPrint = printClock.Stored, preferInputs = true, printScripts, printNulls, printModifications = scopes.Select(s => s.Inputs?.Modification), printFunctions = scopes.Select(s => s.Functions), printSelections = scopes.Select(s => s.Selections), events, culture = FormulaCulture.Current }, JsonSerializerOptions.Web);
-        if (request.Length > 4 * 1024 * 1024) throw AtLimit(new ArgumentException("The print formulas and their inputs exceed 4 MiB. Choose fewer preview rows."));
-        var values = Call(request, response => response.GetProperty("results").Deserialize<JsonElement[]>()!);
-        if (values.Length != events.Count) throw new InvalidDataException("The formula engine returned an incomplete set of print values.");
-        return values;
-    }
 
     internal sealed record Reference(string Name, string? Summary, bool After = false);
     internal sealed record Variable(string Name, byte Kind, byte Scope, bool Assigned = true);

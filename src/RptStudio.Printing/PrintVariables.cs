@@ -204,10 +204,10 @@ internal sealed class PrintVariables
     private readonly HashSet<(string Stem, string Name)> evaluatedFields = [];
     private readonly HashSet<int> tabScripts = [];
     private readonly HashSet<int> savedLayoutDefaults = [];
-    // Stored number settings: their result is DefaultAttribute on every record, so they send the formula engine nothing.
+    // Stored settings use the field's default on every record.
     private readonly HashSet<int> staticScripts = [];
     private const int StaticResult = -1;
-    // One symbol per page formulas, with the name of their field. Past the formula engine's limits they get StaticResult.
+    // One symbol per page formulas, with the name of their field.
     private readonly Dictionary<int, string> oneSymbolScripts = [];
     private static readonly JsonElement DefaultAttribute = JsonDocument.Parse("{\"default\":true}").RootElement.Clone();
     private readonly Dictionary<int, ObjectLinkFormat> hyperlinkScripts = [];
@@ -1154,59 +1154,10 @@ internal sealed class PrintVariables
             var order = EvaluationOrder(occurrences, firstSections).ToList();
             var headerCalls = order.Select((o, index) => (o, index)).Where(x => placements[x.o.Placement] is { HeaderReader: true, CallsByScript.Count: > 0 })
                 .ToLookup(x => (ScopeOf(x.o), x.o.Instance, x.o.Page, x.o.Row), x => x.index);
-            // A One symbol per page formula adds one engine event for each printed value. When the formula engine stops at
-            // one of its limits, or one of these formulas fails, the events are built once more with the saved setting for
-            // these formulas: the engine then gets the events and scripts of the same report without the option, and each
-            // field says that it used the saved setting.
-            bool savedOneSymbol = false;
             BuildEvents();
-            JsonElement[] computed;
-            try
-            {
-                computed = EvaluateEvents();
-            }
-            catch (Exception ex) when ((FormulaEngine.ReachedLimit(ex) || ex is ArgumentException) && events.Any(e => oneSymbolScripts.ContainsKey(e.Script)))
-            {
-                savedOneSymbol = true;
-                events.Clear();
-                cellsToFormat.Clear();
-                lastValues.Clear();
-                repeatedValues.Clear();
-                started.Clear();
-                calls.Clear();
-                latest.Clear();
-                redisplay.Clear();
-                BuildEvents();
-                computed = EvaluateEvents();
-                string label = FormatProperties.Specs.First(spec => spec.Key == "OneCurrencySymbolPerPage").Label;
-                // The engine's limits apply to all print-time formulas together, so the reason names the whole set.
-                string reason = FormulaEngine.ReachedLimit(ex)
-                    ? "with its formula for every printed value, the print-time formulas exceed the formula engine's limits."
-                    : "the print-time formulas fail with its formula: " + ex.Message;
-                foreach (string name in order.SelectMany(o => placements[o.Placement].Scripts).Distinct()
-                    .Where(oneSymbolScripts.ContainsKey).Select(id => oneSymbolScripts[id]).Distinct())
-                {
-                    string warning = $"{name}: print preview uses the saved {label} setting, because {reason}";
-                    if (!warnings.Contains(warning)) warnings.Add(warning);
-                }
-            }
-
-            // The engine gets only the scripts that the events run. A static option's script never has an event, and a One
-            // symbol per page formula has none on the saved-setting pass: sending them would make the request larger than
-            // main's for the same events, and the engine's limits would then stop a report that main prints.
-            JsonElement[] EvaluateEvents()
-            {
-                if (events.Count == 0) return [];
-                var run = events.Select(e => e.Script).ToHashSet();
-                var keep = Enumerable.Range(0, scripts.Count)
-                    .Where(id => run.Contains(id) || !(staticScripts.Contains(id) || savedOneSymbol && oneSymbolScripts.ContainsKey(id)))
-                    .ToList();
-                if (keep.Count == scripts.Count) return FormulaEngine.EvaluatePrintEvents(scripts, layouts, events, clock);
-                var index = new int[scripts.Count];
-                for (int k = 0; k < keep.Count; k++) index[keep[k]] = k;
-                return FormulaEngine.EvaluatePrintEvents(keep.Select(id => scripts[id]).ToList(), layouts,
-                    events.Select(e => e with { Script = index[e.Script] }).ToList(), clock);
-            }
+            string? failure = null;
+            var computed = FormulaEngine.EvaluatePrintEvents(scripts, layouts, events, clock,
+                error => failure ??= error.Message, oneSymbolScripts.ContainsKey);
 
             void BuildEvents()
             {
@@ -1246,7 +1197,7 @@ internal sealed class PrintVariables
                 for (int i = 0; i < site.Scripts.Length; i++)
                 {
                     int id = site.Scripts[i];
-                    if (staticScripts.Contains(id) || savedOneSymbol && oneSymbolScripts.ContainsKey(id)) { result[i] = StaticResult; continue; }
+                    if (staticScripts.Contains(id)) { result[i] = StaticResult; continue; }
                     var script = scripts[id];
                     var key = (script.Scope, printed.Instance, Name: script.Name.ToUpperInvariant());
                     var position = (script.Scope, printed.Instance, key.Name, site.Section, printed.Page, printed.Row);
@@ -1281,7 +1232,6 @@ internal sealed class PrintVariables
                         (earlier ??= [])[script.Current[1..]] = result[0];
                         hasPlacedValue = false;
                     }
-                    if (hasPlacedValue) events.Add(new(site.Scripts[0], printed.Instance, [], Reuse: result[0]));
                     result[i] = events.Count;
                     if (site.RepeatedValue && script.Property == null) repeatedValues[position] = result[i];
                     if (placedCallee)
@@ -1290,7 +1240,7 @@ internal sealed class PrintVariables
                         latest[(script.Scope, printed.Instance, key.Name, printed.Page, printed.Row)] = result[i];
                     }
                     if (site.Ordered && script.Property == null) lastValues[key] = result[i];
-                    events.Add(new(id, printed.Instance, printed.Values, hasPlacedValue, earlier,
+                    events.Add(new(id, printed.Instance, printed.Values, hasPlacedValue ? result[0] : null, earlier,
                         Page: script.NeedsPage ? pageNumbers[printed.Page] : null,
                         Record: script.NeedsRecord ? new(Math.Max(1, printed.Row), printed.RecordCount) : null));
                 }
@@ -1353,7 +1303,24 @@ internal sealed class PrintVariables
                     events.Add(new(id, instance, values, EarlierValues: earlier));
                 }
             }
-            JsonElement Result(int index) => index == StaticResult ? DefaultAttribute : computed[index];
+            bool Missing(int index) => index != StaticResult && computed[index].ValueKind == JsonValueKind.Undefined;
+            JsonElement Result(int index) => index == StaticResult || Missing(index) ? DefaultAttribute : computed[index];
+            if (failure != null)
+            {
+                // Count each format once per placement, even when a cell spans pages.
+                var dropped = cellsToFormat.SelectMany(cell => cell.Results).Where(Missing)
+                    .ToLookup(index => oneSymbolScripts.GetValueOrDefault(events[index].Script));
+                if (dropped.Count == 0) warnings.Add($"Print variables: dropped 0 print-time formats. {failure}");
+                foreach (var group in dropped)
+                {
+                    int count = group.Count();
+                    string prefix = group.Key is string name
+                        ? $"{name}: print preview uses the saved One symbol per page setting, because the print-time formulas fail with its formula: "
+                        : "Print variables: ";
+                    string warning = $"{prefix}dropped {count} print-time format{(count == 1 ? "" : "s")}. {failure}";
+                    if (!warnings.Contains(warning)) warnings.Add(warning);
+                }
+            }
             var changes = new List<Action>();
             // Compare the raw field value in print order, including records for which the condition was false.
             // A new page, group or linked subreport starts a fresh run of values.
@@ -1385,6 +1352,8 @@ internal sealed class PrintVariables
                         int id = site.Scripts[i];
                         var script = scripts[id];
                         if (savedLayoutDefaults.Contains(id)) continue;
+                        // A missing display string must leave the field's original text in place.
+                        if (script.Property is null or "DisplayString" && Missing(indices[i])) continue;
                         if (script.Property == "SuppressDuplicate")
                         {
                             if (repeated) format.SuppressDuplicate(Result(indices[i]), site.DuplicateRule!.DuplicateDefault);
