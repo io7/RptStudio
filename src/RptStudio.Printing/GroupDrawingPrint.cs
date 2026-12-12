@@ -39,14 +39,10 @@ namespace RptStudio.Printing;
 // page takes the place of the body. Every piece of a box is closed, whatever its Close
 // Border on Page Break setting, and a box with a drop shadow casts it from every piece.
 // A repeated header can have empty sections after its first section. Other headers and
-// footers of several sections keep their drawings at their local size. A line
-// whose kind word says horizontal (1) but whose tail names the group footer keeps main's
-// print: SP40 reads such a line as ending at its top and prints no piece of it on later pages
-// (NativeShapeModel.EndsAtItsTopInSap). It is drawn to the footer only in a layout main
-// extends (one group, no repeated group header, a footer printed as one band or one cell, not
-// Extend to Bottom of Section), only on a page that holds the whole group and, inside an
-// embedded subreport, only where the placement prints on one page. Anywhere else it keeps its
-// local size on every page.
+// footers of several sections keep their drawings at their local size. A word-1
+// line can name a footer even though SP40 prints it horizontally. In a main
+// report with one nonrepeating group, equal endpoints give a point in its
+// header. Embedded reports retain the previous single-page behavior.
 internal sealed class GroupDrawingPrint
 {
     private readonly string prefix = Guid.NewGuid().ToString("N");
@@ -60,7 +56,7 @@ internal sealed class GroupDrawingPrint
 
     private enum SpanKind { HeaderToFooter, HeaderToDetail, DetailToFooter }
     private sealed record DrawingSpan(SpanKind Kind, int Offset, int EndHeight, bool OnePageOnly,
-        int DiagonalWidthTwips, float StartShiftPoints);
+        int DiagonalWidthTwips, float StartShiftPoints, bool PrintAsPoint);
     private sealed class ScopePlan(bool embedded, int frame, int level, bool samePage)
     {
         internal bool Embedded { get; } = embedded;
@@ -302,10 +298,8 @@ internal sealed class GroupDrawingPrint
             foreach (var (shape, kind) in level.Candidates)
             {
                 if (kind == SpanKind.HeaderToDetail && detailMark == null) continue;
-                // A line SP40 prints with no length keeps main's print. Main extends a drawing
-                // only in a report of one group with no repeated header, to a footer printed as
-                // one band or one cell, and never one set to Extend to Bottom of Section; in
-                // every other layout the line keeps its local size, so it takes no tag.
+                // SP40 samples cover a single nonrepeating group and a footer printed
+                // as one band or one cell. Keep the local size in other layouts.
                 bool endsAtItsTop = NativeShapeModel.EndsAtItsTopInSap(shape);
                 if (endsAtItsTop && (!level.MainLayout || footerOfCells || shape.ExtendToBottomOfSection)) continue;
                 var source = Only((kind == SpanKind.DetailToFooter ? detailSources : sources)[Placement(shape, clipWidth)]);
@@ -324,8 +318,9 @@ internal sealed class GroupDrawingPrint
                 // Both that case and Extend to Bottom of Section use the entire end band.
                 int height = lastDetail ? endHeight : shape.EndSection!.HeightTwips;
                 int diagonal = NativeShapeModel.IsDiagonalInSap(shape) ? shape.Bounds.Width : 0;
+                bool point = endsAtItsTop && !embedded && shape.Bounds.Height > 0 && NativeShapeModel.IsHorizontalPoint(shape);
                 matched.Add((source, new(kind, lastDetail || shape.ExtendToBottomOfSection ? height : shape.EndBottomTwips, height,
-                    endsAtItsTop || kind != SpanKind.HeaderToFooter || diagonal > 0, diagonal, (float)StartShiftTwips(shape) / 20), shadow));
+                    endsAtItsTop || kind != SpanKind.HeaderToFooter || diagonal > 0, diagonal, (float)StartShiftTwips(shape) / 20, point), shadow));
             }
             if (matched.Count == 0) continue;
             if (wrap)
@@ -797,6 +792,14 @@ internal sealed class GroupDrawingPrint
                 var starts = matching.OrderBy(a => a.PageIndex).ThenBy(a => a.Item.Y).ToArray();
                 var start = starts[0];
                 var span = scope.Spans[start.Shape];
+                if (span.PrintAsPoint)
+                {
+                    // Only collapse a guide once its group has a real footer. The
+                    // empty-data fallback above has no group to resolve.
+                    if (starts.Length == 1 && start.Item is PageLine guide && guide.X == guide.X2)
+                        guide.Y2 = guide.Y;
+                    continue;
+                }
                 var end = span.Kind == SpanKind.HeaderToDetail ? firstDetail : footer;
                 if (end == null || end.PageIndex != footer.PageIndex) continue;
                 float offset = span.Offset / 20f;
@@ -845,9 +848,7 @@ internal sealed class GroupDrawingPrint
                     if (bottom <= item.Y) continue;
                     if (scope.Embedded && (FrameOn(footer.PageIndex) is not { } box || !Inside(item, box, item.Y, bottom)))
                         continue;
-                    // A line SP40 prints with no length keeps main's print: inside an embedded
-                    // subreport main draws it to the footer only where the placement prints on
-                    // one page.
+                    // Embedded legacy guides follow a footer only in an unsplit placement.
                     if (span.OnePageOnly && frames is { Count: not 1 }) continue;
                     if (item is PageLine line && span.DiagonalWidthTwips > 0)
                     {
