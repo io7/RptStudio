@@ -1,4 +1,6 @@
 using System.Xml.Linq;
+using Majorsilence.Crystal.Converter;
+using Majorsilence.Crystal.Model;
 using Majorsilence.Reporting.Rdl;
 
 namespace RptStudio.Printing;
@@ -10,29 +12,41 @@ internal sealed class PrintSubreportEdges
     private readonly HashSet<string> marks = [];
     internal bool Active => marks.Count != 0;
 
-    internal void Mark(ref string main, Dictionary<string, string> children)
+    internal void Mark(ReportDefinition report, ref string main, Dictionary<string, string> children)
     {
         if (children.Count == 0) return;
+        // The verified placements are unlinked. Linked instances can share a design
+        // while using different keys, frames and data. Preserve those as they print today.
+        var linked = PrintReportFooterBreaks.Placements(report, null)
+            .Where(p => p.Placement.Links.Count != 0)
+            .Select(p => RdlConverter.SubreportRdlName("Report_", p.Placement.SubreportName))
+            .ToHashSet(StringComparer.Ordinal);
         var parent = XDocument.Parse(main, LoadOptions.PreserveWhitespace);
         XNamespace ns = parent.Root!.Name.Namespace;
         foreach (var placements in parent.Descendants(ns + "Subreport")
             .GroupBy(x => x.Element(ns + "ReportName")?.Value))
         {
-            if (placements.Key is not { } name || !children.TryGetValue(name, out var rdl)) continue;
+            if (placements.Key is not { } name || linked.Contains(name) || !children.TryGetValue(name, out var rdl)) continue;
             var frames = placements.Select(x => x.Parent?.Parent).OfType<XElement>()
                 .Where(x => x.Name == ns + "Rectangle" && x.Element(ns + "ToolTip") == null && PrintLineLimits.FrameWidth(x) > 0)
                 .ToArray();
             if (frames.Length == 0) continue;
             var child = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
             double width = frames.Min(PrintLineLimits.FrameWidth);
-            if (!child.Descendants(ns + "Table").Any(t => PrintLineLimits.FrameWidth(t) > width + 0.001)) continue;
+            var amounts = child.Descendants(ns + "Table")
+                .Where(t => PrintLineLimits.FrameWidth(t) > width + 0.001)
+                .SelectMany(t => t.Descendants(ns + "Textbox"))
+                .Where(b => b.Element(ns + "ToolTip") == null && b.Element(ns + "Style") is { } style &&
+                    style.Element(ns + "TextAlign")?.Value == "Right" &&
+                    style.Element(ns + "Format")?.Value is ['#' or '0', ..])
+                .ToArray();
+            if (amounts.Length == 0) continue;
 
             // Each child has its own token. Other print passes own any existing tooltips.
             var mark = "RptStudioChildEdge" + Guid.NewGuid().ToString("N");
             marks.Add(mark);
             foreach (var frame in frames) frame.SetElementValue(ns + "ToolTip", mark);
-            foreach (var box in child.Descendants(ns + "Textbox").Where(x => x.Element(ns + "ToolTip") == null))
-                box.SetElementValue(ns + "ToolTip", mark);
+            foreach (var box in amounts) box.SetElementValue(ns + "ToolTip", mark);
             children[name] = child.ToString(SaveOptions.DisableFormatting);
         }
         if (Active) main = parent.ToString(SaveOptions.DisableFormatting);

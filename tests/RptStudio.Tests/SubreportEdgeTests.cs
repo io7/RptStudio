@@ -81,6 +81,50 @@ public sealed class SubreportEdgeTests
         Assert.Equal(expected.Order(), values.Order());
     }
 
+    // These two layouts have no matching reference print. Keep their established
+    // behavior until the linked amount and left-aligned caption can be verified.
+    [Fact]
+    public async Task AnAmountInALinkedChildKeepsItsExistingInk()
+    {
+        var file = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "LinkedCountedChild.rpt"));
+        static Dictionary<string, object> Row(string name, int amount) => new()
+        {
+            ["customer.name"] = name, ["customer.tier"] = "A",
+            ["customer.account_code"] = "LinkA", ["customer.credit_limit"] = amount
+        };
+        var data = JsonSerializer.SerializeToElement(new
+        {
+            rows = new[] { Row("Main", 1) },
+            subreports = new Dictionary<string, object> { ["/1"] = new[] { Row("Child", 100) } }
+        });
+        var printed = await PrintedReport.RenderAsync(file, data);
+        Assert.Empty(printed.Warnings);
+        AssertVisible(printed, "100.00", 530, 560);
+    }
+
+    [Fact]
+    public async Task ANarrowGalleryCaptionKeepsItsExistingInk()
+    {
+        var file = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "ComponentGallery.rpt"));
+        var data = JsonSerializer.SerializeToElement(new
+        {
+            rows = new[] { new { CustomerID = 1, CustomerName = "Parent", CustomerCity = "City", CustomerBalance = 10 } }
+        });
+        var printed = await PrintedReport.RenderAsync(file, data);
+        AssertVisible(printed, "ID", 59, 70);
+    }
+
+    private static void AssertVisible(PrintedReport printed, string expected, double left, double right)
+    {
+        using var document = PdfDocument.Open(printed.Pdf);
+        var page = document.GetPage(1);
+        var words = page.GetWords().Where(w => w.Text.Replace(',', '.') == expected &&
+            w.BoundingBox.Left >= left && w.BoundingBox.Right <= right + 1).ToList();
+        Assert.NotEmpty(words);
+        using var raster = SKBitmap.Decode(PrintedReport.ReadPage(printed.Pdf, page.Number).Image);
+        Assert.All(words, w => Assert.True(HasInk(raster, raster.Width / page.Width, page.Height, w.BoundingBox, left, right)));
+    }
+
     private static bool HasInk(SKBitmap raster, double scale, double height, PdfRectangle box, double start, double limit)
     {
         for (int y = (int)((height - box.Top) * scale); y < (height - box.Bottom) * scale; y++)

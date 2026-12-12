@@ -260,7 +260,7 @@ internal static class ModelPrinter
         printRdl = PrintTimeFunctions.Rewrite(printRdl);
         var printed = printSubreports ?? subreportRdls;
         foreach (var name in printed.Keys.ToList()) printed[name] = PrintTimeFunctions.Rewrite(printed[name]);
-        edges.Mark(ref printRdl, printed);
+        edges.Mark(printModel, ref printRdl, printed);
 
         var initial = await Load(true);
         if (visibleRecords.NeedsNaturalPages)
