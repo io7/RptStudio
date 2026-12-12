@@ -69,18 +69,19 @@ try
         JsonSerializer.Serialize(output, PrintedReport.ReadPage(file.ToArray(), Read<int>()), jsonOptions);
         return 0;
     }
-    var report = ReportDocument.Open(file.GetBuffer().AsSpan(0, (int)file.Length));
+    // Printing opens the layout itself, without loading the parameter editor's definitions.
     switch (args[0])
     {
         case "print-subreport":
             var drill = Read<SubreportPreviewRequest>();
             JsonSerializer.Serialize(output, await SubreportPreview.RenderAsync(file.ToArray(), drill.Data, drill.Path, drill.SavedSelection), jsonOptions);
-            break;
+            return 0;
         case "print-report":
         case "print-with-ranges":
         case "print-sqlite":
         case "print-saved":
-            if (report.Layout.LegacyArchive != null) throw new InvalidDataException("Print preview is unavailable for this legacy archive.");
+            var template = file.ToArray();
+            if (LegacyArchive.IsArchive(template)) throw new InvalidDataException("Print preview is unavailable for this legacy archive.");
             var data = Read<JsonElement>();
             JsonElement ranges = default;
             string? sqlitePath = null;
@@ -95,9 +96,13 @@ try
                         ? path.GetString()! : throw new InvalidDataException("Choose a local SQLite database.");
                 data = source;
             }
-            var printed = await PrintedReport.RenderAsync(file.ToArray(), data, ranges, sqlitePath, useSavedRows: args[0] == "print-saved");
+            var printed = await PrintedReport.RenderAsync(template, data, ranges, sqlitePath, useSavedRows: args[0] == "print-saved");
             JsonSerializer.Serialize(output, printed, jsonOptions);
-            break;
+            return 0;
+    }
+    var report = ReportDocument.Open(file.GetBuffer().AsSpan(0, (int)file.Length));
+    switch (args[0])
+    {
         case "save-clocks":
         case "preview-clocks":
             output.Write(report.WithModificationClocks(json, args[0] == "save-clocks" ? DateTime.Now : null, newChildren));

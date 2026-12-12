@@ -23,6 +23,7 @@ internal sealed class NativeFormula
     public required TslvRecord Wrapper { get; init; }
     public required string Name { get; init; }
     public required string Text { get; init; }
+    internal int TextStart { get; private init; }
     public required bool Basic { get; init; }
     internal string Syntax => Basic ? "Basic" : "Crystal";
     internal ReportFormula Expression => new(Text, Basic) { DefaultValuesForNulls = this.DefaultValuesForNulls == true };
@@ -91,6 +92,7 @@ internal sealed class NativeFormula
             HasNumberResult = definition.Data.AsSpan(nameSize).SequenceEqual((ReadOnlySpan<byte>)[6, 0, 8, 0, 0, 0, 1, 0, 0, 0, 0, 8]),
             typeAt = HeaderSize + nameSize, sizeAt = HeaderSize + definitionSize - 4,
             Dependencies = dependencies, dependenciesAt = dependenciesAt, textEnd = textEnd, dialectAt = dialectAt, nullTreatmentAt = nullAt,
+            TextStart = wrapper.StreamOffset + 2 * HeaderSize + textEnd - size,
             DefaultValuesForNulls = nullMode switch { 0 => false, 1 => true, _ => null }, body = body };
     }
 

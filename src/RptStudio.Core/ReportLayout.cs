@@ -172,11 +172,11 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
     internal bool HasOlapGrid => Sections.Any(s => s.Objects.Any(o => o.Kind == "OLAP grid")) ||
         Subreports.Any(s => s.Layout.HasOlapGrid);
 
-    internal static ReportLayout From(ReportDefinition report, ReportDefinitionPart part) =>
-        From(report, part, NativeLinkParameter.UniqueIds(part), null, NativeParameterAuthoring.LinkedIds(part));
+    internal static ReportLayout From(ReportDefinition report, ReportDefinitionPart part, bool readDefinitions) =>
+        From(report, part, NativeLinkParameter.UniqueIds(part), null, readDefinitions ? NativeParameterAuthoring.LinkedIds(part) : null);
 
     private static ReportLayout From(ReportDefinition report, ReportDefinitionPart part, HashSet<int> uniqueParameterIds, SavedReportClock? fixedPrintClock,
-        HashSet<int> linkedParameterIds)
+        HashSet<int>? linkedParameterIds)
     {
         var sections = NativeShapeModel.PrintOrder(report);
         var shapes = NativeShapeModel.Apply(report, sections, part.Records, embedded: part.Scope.Length > 0);
@@ -489,9 +489,9 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             recordSelection = string.IsNullOrWhiteSpace(recordSelection) ? storedRecord : $"({recordSelection}) And ({storedRecord})";
         string? groupSelection = !string.IsNullOrWhiteSpace(report.GroupSelectionFormula) ? report.GroupSelectionFormula :
             scripts.FirstOrDefault(s => s.Kind == "Group selection" && !string.IsNullOrWhiteSpace(s.Text))?.Text;
-        var parameterAuthoring = ParameterAuthoring(part, linkedParameterIds);
+        var parameterAuthoring = linkedParameterIds == null ? default : ParameterAuthoring(part, linkedParameterIds, report);
         return new(page.WidthTwips - page.LeftMarginTwips - page.RightMarginTwips, bands) { Subreports = children.Values.ToArray(),
-            ParameterDefinitions = parameterAuthoring.Definitions, CanCreateParameter = parameterAuthoring.Reason == null,
+            ParameterDefinitions = parameterAuthoring.Definitions, CanCreateParameter = linkedParameterIds != null && parameterAuthoring.Reason == null,
             ParameterReadOnlyReason = parameterAuthoring.Reason,
             Pictures = part.Pictures.ToDictionary(p => p.Key.ToString(System.Globalization.CultureInfo.InvariantCulture), p => p.Value),
             BasicConditions = nativeFormulas.GroupBy(f => f.Formula.Text).Where(g => g.All(f => f.Formula.Basic))
@@ -533,12 +533,27 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
     // converted report prints in.
     private static readonly string MachineCurrency = System.Globalization.CultureInfo.GetCultureInfo("en-US").NumberFormat.CurrencySymbol;
 
-    private static (IReadOnlyList<LayoutParameterDefinition> Definitions, string? Reason) ParameterAuthoring(ReportDefinitionPart part, HashSet<int> linked)
+    private static (IReadOnlyList<LayoutParameterDefinition> Definitions, string? Reason) ParameterAuthoring(
+        ReportDefinitionPart part, HashSet<int> linked, ReportDefinition report)
     {
         try
         {
             var authoring = NativeParameterAuthoring.Read(part, linked, part.Scope.Length > 0);
-            return (authoring.Parameters.Select(authoring.Show).ToArray(), authoring.Problem);
+            var definitions = authoring.Parameters.Select(authoring.Show).ToList();
+            // The parser supplies missing print parameters from braced text. Show a dangling
+            // formula reference as read-only, but never resurrect a name from a comment or literal.
+            var declared = authoring.Parameters.Select(p => p.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var field in report.Fields.OfType<ParameterField>().Where(f => !declared.Contains(f.Name)))
+            {
+                var uses = authoring.Uses(field.Name);
+                if (!uses.Any(u => u.Formula)) continue;
+                definitions.Add(new(new() { Name = field.Name, Type = field.DataType }, false, false, false)
+                {
+                    ReadOnlyReason = "This parameter has no definition in the report.",
+                    Uses = uses.Select(u => u.Text).ToArray()
+                });
+            }
+            return (definitions, authoring.Problem);
         }
         catch (Exception e) when (e is InvalidDataException or ArgumentException or IndexOutOfRangeException or InvalidOperationException)
         {

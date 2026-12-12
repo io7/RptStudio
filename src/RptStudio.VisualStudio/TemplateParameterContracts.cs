@@ -52,6 +52,8 @@ internal sealed class TemplateParameterInfo
     [DataMember] public bool CanRename { get; set; }
     [DataMember] public bool CanDelete { get; set; }
     [DataMember] public string? ReadOnlyReason { get; set; }
+    [DataMember] public string? StoredDefaultsNotice { get; set; }
+    [DataMember] public string? Restriction { get; set; }
     [DataMember] public string[]? Uses { get; set; }
     [DataMember] public int PlacedCount { get; set; }
 }

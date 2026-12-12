@@ -194,8 +194,9 @@ internal sealed class NativePromptManager
         "Boolean" => value == "true" ? "-1" : "0",
         "Date" => DateOnly.ParseExact(value, "yyyy-MM-dd", Invariant).ToString("M/d/yyyy", Invariant),
         // SP40 stores a time default with this fixed date (probe g/t_time).
-        "Time" => "11/30/1999 " + TimeOnly.ParseExact(value, "HH:mm:ss", Invariant).ToString("h:mm:ss tt", Invariant),
-        "DateTime" => DateTime.ParseExact(value, "yyyy-MM-ddTHH:mm:ss", Invariant).ToString("M/d/yyyy h:mm:ss tt", Invariant),
+        "Time" => value == "00:00:00" ? "11/30/1999" : "11/30/1999 " + TimeOnly.ParseExact(value, "HH:mm:ss", Invariant).ToString("h:mm:ss tt", Invariant),
+        "DateTime" => DateTime.ParseExact(value, "yyyy-MM-ddTHH:mm:ss", Invariant)
+            .ToString(value.EndsWith("T00:00:00", StringComparison.Ordinal) ? "M/d/yyyy" : "M/d/yyyy h:mm:ss tt", Invariant),
         _ => value
     };
 

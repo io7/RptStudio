@@ -49,7 +49,13 @@ public sealed partial class ReportDocument
         // Later placements first, so the record IDs of the earlier ones stay valid.
         foreach (var control in placed.OrderByDescending(c => c.Start))
             current = Open(current.DeleteControl(control.Id));
-        return current.SetParameter(change);
+        // DeleteControl leaves the formula pool intact. Retire only the hooks that disappeared
+        // with these placements, never a condition that another object or section still shares.
+        var (remaining, _) = current.WritableScope(change.Scope);
+        var hooks = NativeConditions.CountUses(placed.SelectMany(c => c.FormatRecords(part.Records)).ToList());
+        var kept = NativeConditions.CountUses(remaining.Records);
+        var updated = NativeParameterAuthoring.Read(remaining, NativeParameterAuthoring.LinkedIds(current.rootPart!), remaining.Scope.Length > 0);
+        return current.WriteParameters(remaining, updated.Delete(name, hooks.Keys.Except(kept.Keys)));
     }
 
     private byte[] WriteParameters(ReportDefinitionPart part, NativeParameterAuthoring.Result result) =>

@@ -103,7 +103,7 @@ function parameterValueInput(type, value, label, allowEmpty) {
   let input;
   if (type === "Boolean") {
     input = parameterNode("select");
-    if (allowEmpty) input.add(new Option("(none)", ""));
+    input.add(new Option(allowEmpty ? "(none)" : "Choose a value", ""));
     input.add(new Option("True", "true"));
     input.add(new Option("False", "false"));
   } else {
@@ -114,7 +114,6 @@ function parameterValueInput(type, value, label, allowEmpty) {
     input.autocomplete = "off";
   }
   input.value = value ?? "";
-  if (type === "Boolean" && !allowEmpty && input.value === "") input.value = "true";
   input.setAttribute("aria-label", label);
   return input;
 }
@@ -174,6 +173,7 @@ function showParameterDefinition(entry, save, restoreFocus) {
   const descriptionOnly = parameterCheck("Prompt With Description Only", original?.descriptionOnly);
   const optional = parameterCheck("Optional Prompt", original?.optional);
   const defaultHost = parameterNode("label", "Default Value", "parameter-wide");
+  const notice = entry?.storedDefaultsNotice ? parameterNode("p", entry.storedDefaultsNotice, "parameter-note parameter-wide") : null;
   const custom = parameterCheck("Allow custom values", original?.allowCustomValues ?? true);
   const multiple = parameterCheck("Allow multiple values", original?.allowMultipleValues);
   const discrete = parameterCheck("Allow discrete values", original?.valueKind !== "Range");
@@ -192,6 +192,7 @@ function showParameterDefinition(entry, save, restoreFocus) {
   options.append(parameterLabel("Show on (Viewer) Panel", panel), parameterLabel("Prompt Text", prompt), descriptionOnly.label,
     optional.label, defaultHost, custom.label, multiple.label, discrete.label, range.label, ...stringOptions, minHost, maxHost);
   modal.body.append(head, list, options);
+  if (notice) defaultHost.after(notice);
 
   // The typed inputs follow the Type. A value the new type cannot show is cleared.
   let defaultValue, minValue, maxValue;
@@ -306,7 +307,7 @@ function showParameterRename(entry, save, restoreFocus) {
   modal.form.onsubmit = event => {
     event.preventDefault();
     if (input.value === oldName) { modal.dialog.close(); return; }
-    modal.run(() => save({action: "Rename", name: oldName, newName: input.value}, input.value), input);
+    modal.run(() => save({action: "Rename", name: oldName, newName: input.value}), input);
   };
   modal.open(input);
   input.select();
@@ -336,12 +337,12 @@ function describeParameter(entry) {
   }
   lines.push(entry.uses?.length ? "Used by: " + entry.uses.join(", ") + "." : "Not used in the report.");
   if (entry.readOnlyReason) lines.push(entry.readOnlyReason);
-  else if (entry.canEdit && !entry.canDelete) lines.push("Delete is not available while formulas or selection formulas use the parameter.");
+  else if (entry.restriction) lines.push(entry.restriction);
   return lines.join("\n");
 }
 
 // The Parameter Fields list of one report or subreport. read() returns the current
-// {definitions, canCreate, reason}; save(change) applies one command and resolves after the
+// {revision, definitions, canCreate, reason}; save(change, revision) resolves after the
 // report shows the result. restoreFocus(name) gets the parameter that was selected last.
 export function showParameterFields({title, read, save, restoreFocus}, selectName, createNew = false) {
   let state, chosen = selectName;
@@ -358,15 +359,19 @@ export function showParameterFields({title, read, save, restoreFocus}, selectNam
   list.setAttribute("aria-describedby", detail.id);
   const commands = parameterNode("div", undefined, "parameter-commands");
   const entry = () => state.definitions[list.selectedIndex];
-  const reopen = () => list.options.length ? list : create;
-  const apply = (change, name) => save(change).then(() => refresh(name));
-  const create = parameterButton("New…", () => showParameterDefinition(null,
-    change => apply(change, change.definition.name), reopen));
-  const edit = parameterButton("Edit…", () => showParameterDefinition(entry(), change => apply(change, change.name), reopen));
-  const rename = parameterButton("Rename…", () => showParameterRename(entry(), (change, name) => apply(change, name), reopen));
+  const target = () => list.options.length ? list : create;
+  const reopen = () => target().focus();
+  // A host undo can refresh the list while a nested dialog still shows the old values.
+  function command(next) {
+    const revision = state.revision;
+    return change => save(change, revision).then(() => refresh(change.newName ?? change.definition?.name ?? next));
+  }
+  const create = parameterButton("New…", () => showParameterDefinition(null, command(), reopen));
+  const edit = parameterButton("Edit…", () => showParameterDefinition(entry(), command(), reopen));
+  const rename = parameterButton("Rename…", () => showParameterRename(entry(), command(), reopen));
   const remove = parameterButton("Delete", () => {
     const index = list.selectedIndex, next = state.definitions[index + 1] ?? state.definitions[index - 1];
-    showParameterDelete(entry(), change => apply(change, next?.definition.name), reopen);
+    showParameterDelete(entry(), command(next?.definition.name), reopen);
   });
   commands.append(create, edit, rename, remove);
   modal.body.append(list, commands, detail);
@@ -398,6 +403,7 @@ export function showParameterFields({title, read, save, restoreFocus}, selectNam
     else if (event.key === "F2" && !rename.disabled) { event.preventDefault(); rename.click(); }
   };
   refresh(selectName);
-  modal.open(reopen());
+  modal.open(target());
   if (createNew && !create.disabled) create.click();
+  return () => refresh(chosen);
 }

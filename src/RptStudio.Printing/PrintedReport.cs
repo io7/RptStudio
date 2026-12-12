@@ -45,7 +45,7 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         using var input = new MemoryStream(template, writable: false);
         var parsed = RptParser.Parse(input);
         if (!parsed.Success || parsed.Report == null) throw new InvalidDataException("This template cannot be printed.");
-        var layout = PlacedReportClocks.ForPrinting(ReportDocument.Open(template).Layout, parsed.Report);
+        var layout = PlacedReportClocks.ForPrinting(ReportDocument.OpenForPrint(template), parsed.Report);
         PrintSubreportParameters.ResolveLinkedFieldTables(parsed.Report);
         if (layout.HasOlapGrid)
             throw new InvalidDataException("This report contains an OLAP grid. Printing its cube values is not yet supported.");

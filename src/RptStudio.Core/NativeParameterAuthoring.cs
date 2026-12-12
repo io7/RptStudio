@@ -90,6 +90,14 @@ internal sealed class NativeParameterAuthoring
         string reference = "?" + name;
         var uses = new List<Use>();
         foreach (var formula in Part.Formulas.OfType<NativeFormula>().Where(f => Refers(f, reference)))
+        {
+            var locations = ConditionLocations(formula).ToArray();
+            if (formula.Purpose == 6 || locations.Length > 0)
+            {
+                foreach (string location in locations.DefaultIfEmpty("Conditional formatting formula"))
+                    uses.Add(new(location, true, false, false));
+                continue;
+            }
             uses.Add(new(formula.Purpose switch
             {
                 0 => "Formula @" + formula.Name,
@@ -98,17 +106,29 @@ internal sealed class NativeParameterAuthoring
                 23 => "Saved data selection formula",
                 _ => "Formula " + formula.Name
             }, true, false, true));
-        if (Part.Conditions.Values.Any(f => Refers(f, reference)) || Part.AllFormatRules().Any(r => Refers(r.Formula, reference)))
-            uses.Add(new("Conditional formatting formula", true, false, false));
+        }
         int placed = Part.Controls.Count(c => reference.Equals(c.Reference, StringComparison.OrdinalIgnoreCase));
         if (placed > 0) uses.Add(new(placed == 1 ? "Placed on the report" : $"Placed on the report {placed} times", false, true, true));
-        foreach (var link in Part.Records.Where(r => r.Tag == 262 && r.Data.Length > 6))
-            if (link.ReadMutf8String(2, out _) is { } source && source.Equals(reference, StringComparison.OrdinalIgnoreCase))
+        foreach (var (index, link) in Part.Records.Index())
+            if (link.Tag == 262 && link.Data.Length > 6 && link.ReadMutf8String(2, out _) is { } source &&
+                source.Equals(reference, StringComparison.OrdinalIgnoreCase))
             {
-                uses.Add(new("Subreport link", false, false, false));
-                break;
+                var owner = Part.Controls.FirstOrDefault(c => c.Subdocument != null && c.Start < index && index < c.End);
+                uses.Add(new(owner == null ? "Subreport link" : "Subreport link to " + owner.Name, false, false, false));
             }
         return uses;
+    }
+
+    private IEnumerable<string> ConditionLocations(NativeFormula formula)
+    {
+        foreach (var (control, condition) in Part.Conditions)
+            if (condition == formula) yield return "Suppress formula of " + control.Name;
+        foreach (var (control, rules) in Part.ObjectFormatRules)
+            foreach (var rule in rules)
+                if (rule.Formula == formula) yield return $"{rule.Label} formula of {control.Name}";
+        foreach (var (section, rules) in Part.SectionFormatRules)
+            foreach (var rule in rules)
+                if (rule.Formula == formula) yield return $"{rule.Label} formula in section {section + 1}";
     }
 
     internal LayoutParameterDefinition Show(Parameter parameter)
@@ -120,6 +140,14 @@ internal sealed class NativeParameterAuthoring
             editable && !referenced)
         {
             ReadOnlyReason = parameter.Problem,
+            Restriction = uses.FirstOrDefault(u => !u.Renamable) is { } blocker
+                ? (blocker.Formula ? "A conditional formula" : "A subreport link") + " uses this parameter and prevents Rename and Delete."
+                : referenced ? "A formula uses this parameter and prevents Delete." : null,
+            StoredDefaultsNotice = parameter.Definition?.DefaultValue == null && parameter.Entry is { DefaultTexts.Count: > 0 } entry
+                ? (entry.DefaultTexts.All(t => t.Length > 0) ? "Stored defaults: " + string.Join(", ", entry.DefaultTexts) + ". "
+                    : "This parameter has stored defaults that the editor cannot display. ") +
+                  "Changing the type or entering a new default replaces the stored defaults."
+                : null,
             Uses = uses.Select(u => u.Text).ToArray(),
             PlacedCount = Part.Controls.Count(c => ("?" + parameter.Name).Equals(c.Reference, StringComparison.OrdinalIgnoreCase))
         };
@@ -204,11 +232,11 @@ internal sealed class NativeParameterAuthoring
         var edits = new List<(int Start, int End, byte[] Bytes)>();
         var handled = new List<(int Start, int End)>();
         if (Uses(name).FirstOrDefault(u => !u.Renamable) is { } blocked)
-            throw new ArgumentException($"RptStudio cannot rename this parameter: it is used by a {blocked.Text.ToLowerInvariant()}.");
+            throw new ArgumentException($"RptStudio cannot rename this parameter. Used by: {blocked.Text}.");
         var formulas = Part.Formulas.OfType<NativeFormula>().Where(f => Refers(f, oldReference)).ToArray();
         var placements = Part.Controls.Where(c => oldReference.Equals(c.Reference, StringComparison.OrdinalIgnoreCase)).ToArray();
         // Every stored copy of the reference, as a field name or in formula text, must be one that this rename rewrites.
-        var strings = NativeFieldPool.FindStrings(Part.Payload, oldReference).Concat(NativeFieldPool.FindText(Part.Payload, "{" + oldReference + "}"));
+        var strings = StoredReferences(oldReference);
         var payload = Part.Payload;
         foreach (var formula in formulas)
         {
@@ -245,6 +273,37 @@ internal sealed class NativeParameterAuthoring
         return new(payload, stream);
     }
 
+    // Keep the payload-wide guard for unrecognized objects and dependency entries. Only the exact
+    // text spans the formula scanner skipped as comments or literals are safe to leave untouched.
+    private IEnumerable<int> StoredReferences(string reference)
+    {
+        foreach (int at in NativeFieldPool.FindStrings(Part.Payload, reference)) yield return at;
+        string token = "{" + reference + "}";
+        var hits = NativeFieldPool.FindText(Part.Payload, token).ToHashSet();
+        if (hits.Count == 0) yield break;
+        foreach (var formula in Part.Formulas.Concat(Part.CustomFunctions).OfType<NativeFormula>())
+        {
+            if (!formula.Text.Contains(token, StringComparison.OrdinalIgnoreCase)) continue;
+            int position = 0, offset = formula.TextStart;
+            FormulaReferences.Rename(formula.Text, formula.Basic, reference, reference, (start, length) =>
+            {
+                // Formula text uses modified UTF-8. Even a supplementary character before a hit
+                // must advance the offset by the number of bytes in the original record.
+                int end = start + length;
+                while (start < end)
+                {
+                    int at = formula.Text.IndexOf(token, start, end - start, StringComparison.OrdinalIgnoreCase);
+                    if (at < 0) break;
+                    offset += FormulaString.Encode(formula.Text[position..at]).Length;
+                    hits.Remove(offset);
+                    position = at;
+                    start = at + token.Length;
+                }
+            });
+        }
+        foreach (int at in hits) yield return at;
+    }
+
     private static string Describe(IEnumerable<Use> uses)
     {
         var list = uses.Select(u => u.Text).Distinct().ToArray();
@@ -252,14 +311,14 @@ internal sealed class NativeParameterAuthoring
     }
 
     /// <summary>Delete a parameter that nothing refers to any more; later parameters move down one slot.</summary>
-    internal Result Delete(string name)
+    internal Result Delete(string name, IEnumerable<int>? removedHooks = null)
     {
         Require();
         var parameter = Find(name);
         var uses = Uses(name);
-        if (uses.Count > 0 || NativeFieldPool.FindStrings(Part.Payload, "?" + name).Count > 0 ||
-            NativeFieldPool.FindText(Part.Payload, "{?" + name + "}").Count > 0)
-            throw new ArgumentException("Field is in use." + Describe(uses));
+        if (uses.Count > 0) throw new ArgumentException("Field is in use." + Describe(uses));
+        if (StoredReferences("?" + name).Any())
+            throw new ArgumentException("Field is in use. Another report object refers to this parameter.");
         var entry = parameter.Entry!;
         Prompts!.Remove(entry.Id, entry.GroupId);
         var stream = Prompts.Write(out byte[] table);
@@ -268,7 +327,38 @@ internal sealed class NativeParameterAuthoring
         var later = Parameters.Where(p => p.Slot > parameter.Slot).Select(p => ("?" + p.Name, p.Slot)).ToArray();
         foreach (var (reference, slot) in later)
             NativeFieldPool.Renumber(payload, NativeFieldPool.FindReferences(payload, reference, NativeFieldPool.Parameter.Pool, slot), slot - 1);
+        if (removedHooks != null) payload = RemoveConditions(payload, removedHooks);
         return new(payload, stream);
+    }
+
+    // A placement stores the formula slot twice. Formatting hooks store it once and may omit
+    // the @ prefix. Use the original ordinals until all obsolete records have been removed.
+    private byte[] RemoveConditions(byte[] payload, IEnumerable<int> removedHooks)
+    {
+        var kind = NativeFieldPool.Formula;
+        int count = NativeFieldPool.Locate(Part.Payload, Part.Records)!.Count(kind);
+        var removed = new HashSet<int>();
+        IEnumerable<NativeFieldPool.Reference> References(NativeFormula formula) =>
+            NativeFieldPool.FindReferences(payload, "@" + formula.Name, kind.Pool, formula.Ordinal)
+                .Concat(NativeFieldPool.FindReferences(payload, formula.Name, kind.Pool, formula.Ordinal));
+        foreach (int slot in removedHooks.OrderDescending())
+        {
+            if (slot >= count || Part.Formulas.ElementAtOrDefault(slot) is not { Purpose: 6 } formula || References(formula).Any()) continue;
+            var pool = NativeFieldPool.Locate(payload, TslvReader.ReadAll(payload))!;
+            if (!pool.Consistent(kind)) throw new ArgumentException("The report's formula count does not match its formula fields.");
+            payload = pool.Remove(kind, slot);
+            removed.Add(slot);
+        }
+        if (removed.Count == 0) return payload;
+        int shift = 0;
+        for (int slot = 0; slot < count; slot++)
+        {
+            if (removed.Contains(slot)) { shift++; continue; }
+            if (shift == 0) continue;
+            var formula = Part.Formulas[slot] ?? throw new ArgumentException("RptStudio cannot renumber a formula in this report.");
+            NativeFieldPool.Renumber(payload, References(formula), slot - shift);
+        }
+        return payload;
     }
 
     // ---- IDs -----------------------------------------------------------------------------------------------------
@@ -311,7 +401,7 @@ internal sealed class NativeParameterAuthoring
 /// <summary>Rewrites <c>{?Name}</c> field references in formula text outside string literals and comments.</summary>
 internal static class FormulaReferences
 {
-    internal static string Rename(string text, bool basic, string oldReference, string newReference)
+    internal static string Rename(string text, bool basic, string oldReference, string newReference, Action<int, int>? skipped = null)
     {
         var result = new StringBuilder(text.Length);
         int i = 0;
@@ -328,14 +418,16 @@ internal static class FormulaReferences
                     j++;
                     break;
                 }
+                skipped?.Invoke(i, j - i);
                 result.Append(text, i, j - i);
                 i = j;
                 continue;
             }
             if (!basic && c == '/' && i + 1 < text.Length && text[i + 1] == '/' || basic && (c == '\'' || IsRem(text, i)))
             {
-                int j = text.IndexOf('\n', i);
+                int j = text.IndexOfAny(['\r', '\n'], i);
                 if (j < 0) j = text.Length;
+                skipped?.Invoke(i, j - i);
                 result.Append(text, i, j - i);
                 i = j;
                 continue;

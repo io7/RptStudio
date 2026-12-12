@@ -1,6 +1,8 @@
 using System.Text;
+using System.Text.Json;
 using OpenMcdf;
 using RptStudio.Core;
+using RptStudio.Printing;
 using Xunit;
 
 namespace RptStudio.Tests;
@@ -24,6 +26,20 @@ public class LegacyArchiveTests
             stream.Write([255,255,0,0,32,0,82,68]); // incomplete declaration
         }
         return file.ToArray();
+    }
+
+    [Fact]
+    public async Task LegacyArchivePreviewRestrictionStaysInTheEditor()
+    {
+        byte[] bytes = CreateArchive();
+        Assert.True(LegacyArchive.IsArchive(bytes));
+        Assert.False(LegacyArchive.IsArchive(ReportDocument.CreateBlank()));
+        using var data = JsonDocument.Parse("{}");
+        var printed = await PrintedReport.RenderAsync(bytes, data.RootElement);
+        Assert.NotEmpty(printed.Pdf);
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            PrintedReport.RenderAsync(bytes, data.RootElement, useSavedRows: true));
+        Assert.Contains("saved rows", error.Message);
     }
 
     [Fact]
