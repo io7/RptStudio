@@ -7,6 +7,12 @@ namespace RptStudio.Core;
 internal sealed record NativeSubreportFormat(TslvRecord Wrapper, int DemandOffset, int? BlankOffset, NativeSubreportFormat.Reference? Caption, NativeSubreportFormat.Reference? TabCaption)
 {
     internal bool CanGrow { get; init; }
+    internal bool FixedHeight { get; init; }
+
+    internal static bool HasStaticCanGrow(FormatProperties.Block block) =>
+        block.Cells.ElementAtOrDefault(5)?.Value is "0" or "1" &&
+        block.Slots.ElementAtOrDefault(5) is { Name.Length: 0, Ordinal: -1 };
+
     internal bool OnDemand => Wrapper.ReadInt16BE(DemandOffset) == 1;
     internal bool? SuppressBlank => BlankOffset is int offset ? Wrapper.ReadInt16BE(offset) == 1 : null;
 
@@ -26,8 +32,13 @@ internal sealed record NativeSubreportFormat(TslvRecord Wrapper, int DemandOffse
         var tab = caption == null ? null : ReadReference(record, ref cursor);
         int? blank = tab != null && record.Data.Length - cursor == 2 && record.ReadInt16BE(cursor) <= 1 ? cursor : null;
         var common = part.Records.Skip(control.Start + 1).Take(control.End - control.Start - 1).FirstOrDefault(r => r.Tag == 253);
-        bool grows = common != null && FormatProperties.Block.Read(part, common)?.Cells.ElementAtOrDefault(5)?.Value == "1";
-        return new(record, slot + 6, blank, caption, tab) { CanGrow = grows };
+        var block = common == null ? null : FormatProperties.Block.Read(part, common);
+        bool grows = block?.Cells.ElementAtOrDefault(5)?.Value == "1";
+        return new(record, slot + 6, blank, caption, tab)
+        {
+            CanGrow = grows,
+            FixedHeight = !grows && block != null && HasStaticCanGrow(block)
+        };
     }
 
     internal sealed record Reference(int Start, int End, string Name, int Pool, int Ordinal)

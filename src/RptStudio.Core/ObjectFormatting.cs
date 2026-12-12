@@ -62,7 +62,15 @@ internal sealed class ObjectFormatting
                 spec.Tag == 239 && type != 8 || spec.Tag == 243 && type is not (9 or 15) ||
                 spec.Tag == 247 && type is not (10 or 15) || spec.Tag == 245 && type != 15 ||
                 spec.Key == "DisplayString" && control.Kind != "Field" ||
-                !text && spec.Key is ("Alignment" or "VerticalAlignment" or "Rotation" or "CanGrow" or "TightHorizontal")) continue;
+                !text && spec.Key is ("Alignment" or "VerticalAlignment" or "Rotation" or "TightHorizontal")) continue;
+            if (!text && spec.Key == "CanGrow")
+            {
+                if (control.Kind != "Subreport" || !NativeSubreportFormat.HasStaticCanGrow(block)) continue;
+                // Only the saved checkbox is supported on a subreport placement.
+                var fixedSetting = spec with { Slot = -1, Result = null };
+                if (Describe(part, fixedSetting, block, false, spec.Tab) is { } grow) Entries.Add(grow);
+                continue;
+            }
             string? fallback = spec.Tag == 257 && spec.Field < 0 && control.UniformFont is { } font ? FontValue(font, spec.Key) : null;
             if (Describe(part, spec, block, canCreate, spec.Tab == "Field" ? FieldTab(type) : spec.Tab, fallback) is not { } entry) continue;
             if (spec.Key == "HyperlinkType" && entry.Property.Choices is { } choices)
