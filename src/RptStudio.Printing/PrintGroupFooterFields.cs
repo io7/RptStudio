@@ -1,6 +1,8 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Fields;
 using Majorsilence.Crystal.Model.Objects;
 using RptStudio.Core;
 
@@ -45,6 +47,54 @@ internal static class PrintGroupFooterFields
             }
         }
         return changed ? doc.ToString(SaveOptions.DisableFormatting) : rdl;
+    }
+
+    // In a narrow child the converter can keep a detail column wider than the placement.
+    // SP40 ends the total at the right edge of its field, inside the clip (NarrowSum,
+    // NarrowSumSplit and NarrowCounter). Leave the detail grid and the aggregate alone.
+    internal static string FitNarrowFooter(SubreportObject placement, string rdl)
+    {
+        if (placement.Report is not { Groups.Count: 1 } report ||
+            report.Sections.Where(s => s.Type == SectionType.GroupFooter).ToArray() is not
+                [{ Objects: [FieldObject { Bounds: { Left: 0, Width: > 0 } } field] }] ||
+            field.Bounds.Width > placement.Bounds.Width ||
+            field.Format.HAlign is not (HorizontalAlignment.Default or HorizontalAlignment.Right)) return rdl;
+
+        string name = DataSetName(field.FieldName);
+        string? expected = field.SummaryFunction == AggregateFunction.Sum ? $"=Sum(Fields!{name}.Value)" :
+            field.SummaryFunction == null && field.FieldName.StartsWith('@') ? $"=Fields!{name}.Value" : null;
+        if (expected == null) return rdl;
+
+        var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
+        XNamespace ns = doc.Root!.Name.Namespace;
+        if (doc.Descendants(ns + "TableGroup").Take(2).ToArray() is not [var group] ||
+            SingleColumnWidth(group) is not { } points || points <= placement.Bounds.Width / 20m) return rdl;
+
+        var rows = group.Element(ns + "Footer")?.Element(ns + "TableRows");
+        if (rows?.Elements(ns + "TableRow").ToArray() is not [var row] ||
+            row.Element(ns + "TableCells")?.Elements(ns + "TableCell").ToArray() is not [var cell] ||
+            cell.Element(ns + "ReportItems")?.Elements().ToArray() is not [var box] || box.Name != ns + "Textbox" ||
+            box.Element(ns + "Value")?.Value != expected || box.Element(ns + "Width") != null ||
+            box.Element(ns + "Custom")?.Element(ns + "NoWrap")?.Value != "true") return rdl;
+
+        var style = box.Element(ns + "Style");
+        if (style == null || style.Element(ns + "PaddingRight") != null ||
+            style.Element(ns + "TextAlign")?.Value is not (null or "Right") ||
+            style.Element(ns + "Format")?.Value is not ['#' or '0', ..]) return rdl;
+
+        style.SetElementValue(ns + "PaddingRight", FormattableString.Invariant($"{points - field.Bounds.Width / 20m}pt"));
+        return doc.ToString(SaveOptions.DisableFormatting);
+    }
+
+    private static decimal? SingleColumnWidth(XElement group)
+    {
+        XNamespace ns = group.Name.Namespace;
+        var columns = group.Ancestors(ns + "Table").FirstOrDefault()?.Element(ns + "TableColumns");
+        if (columns?.Elements(ns + "TableColumn").ToArray() is not [var column]) return null;
+        var width = column.Element(ns + "Width")?.Value;
+        return width != null && width.EndsWith("pt", StringComparison.Ordinal) &&
+            decimal.TryParse(width.AsSpan(0, width.Length - 2), NumberStyles.AllowDecimalPoint,
+                CultureInfo.InvariantCulture, out decimal points) ? points : null;
     }
 
     // For each group level, the DataSet names of the text fields that its footers place only as plain database fields.

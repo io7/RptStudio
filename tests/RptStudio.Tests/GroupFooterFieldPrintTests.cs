@@ -141,4 +141,41 @@ public sealed class GroupFooterFieldPrintTests
         Assert.Equal(new[] { "=Last(Fields!name.Value)", "=Sum(Fields!region.Value)", "=Sum(Fields!code.Value)" },
             Regex.Matches(rewritten, "<Value>([^<]*)</Value>").Select(m => m.Groups[1].Value));
     }
+
+    [Fact]
+    public void OnlyAnOverflowingSingleColumnWithAnUnpaddedNumericFooterGetsAnInset()
+    {
+        var field = new FieldObject { FieldName = "@Counter", Bounds = new(0, 0, 1500, 240) };
+        var placement = new SubreportObject
+        {
+            Bounds = new(0, 0, 1700, 600),
+            Report = new ReportDefinition
+            {
+                Groups = [new() { Level = 0, FieldName = "tier" }],
+                Sections = [new() { Type = SectionType.GroupFooter, GroupLevel = 0, Objects = [field] }]
+            }
+        };
+        string rdl = """
+            <Report><Table><TableColumns><TableColumn><Width>90.5pt</Width></TableColumn></TableColumns>
+            <TableGroups><TableGroup><Footer><TableRows><TableRow><TableCells><TableCell><ReportItems>
+            <Textbox><Value>=Fields!Counter.Value</Value><Custom><NoWrap>true</NoWrap></Custom><Style><Format>0.00</Format></Style></Textbox>
+            </ReportItems></TableCell></TableCells></TableRow></TableRows></Footer></TableGroup></TableGroups></Table></Report>
+            """;
+        string Fit(string value) => PrintGroupFooterFields.FitNarrowFooter(placement, value);
+        var fitted = Fit(rdl);
+        Assert.Equal(rdl.Replace("</Style>", "<PaddingRight>15.5pt</PaddingRight></Style>").ReplaceLineEndings(),
+            fitted.ReplaceLineEndings());
+        Assert.Equal(fitted, Fit(fitted));
+        foreach (var keep in new[]
+        {
+            rdl.Replace("90.5pt", "85pt"),
+            rdl.Replace("90.5pt", "1.5in"),
+            rdl.Replace("</TableColumns>", "<TableColumn><Width>30pt</Width></TableColumn></TableColumns>"),
+            rdl.Replace("Counter", "AnotherField"),
+            rdl.Replace("true", "false"),
+            rdl.Replace("0.00", "yyyy-MM-dd"),
+            rdl.Replace("<Style>", "<Style><TextAlign>Left</TextAlign>"),
+            rdl.Replace("<Style>", "<Style><PaddingRight>3pt</PaddingRight>"),
+        }) Assert.Equal(keep, Fit(keep));
+    }
 }
