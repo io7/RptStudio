@@ -11,15 +11,29 @@ public sealed record LegacyArchive(IReadOnlyList<string> DeclaredControls)
     // Pre-Unicode MFC archive header, including the serialized root class declaration.
     private static readonly byte[] Header = [1,5,5,0,0,0,0,0,0,255,255,0,0,18,0, .. "RDReportDefinition"u8];
 
+    /// <summary>Check the editor's print-preview restriction without loading the design.</summary>
+    public static bool IsArchive(byte[] file)
+    {
+        using var input = new MemoryStream(file, writable: false);
+        using var root = RootStorage.Open(input);
+        if (!root.TryOpenStream("Contents", out var contents)) return false;
+        using (contents) return ReadHeader(contents);
+    }
+
+    private static bool ReadHeader(Stream contents)
+    {
+        if (contents.Length < Header.Length || contents.Length > ReportDocument.MaxFileSize) return false;
+        Span<byte> prefix = stackalloc byte[Header.Length];
+        contents.ReadExactly(prefix);
+        return prefix.SequenceEqual(Header);
+    }
+
     internal static LegacyArchive? Read(Storage root)
     {
         if (!root.TryOpenStream("Contents", out var contents)) return null;
         using (contents)
         {
-            if (contents.Length < Header.Length || contents.Length > ReportDocument.MaxFileSize) return null;
-            Span<byte> prefix = stackalloc byte[Header.Length];
-            contents.ReadExactly(prefix);
-            if (!prefix.SequenceEqual(Header)) return null;
+            if (!ReadHeader(contents)) return null;
             var bytes = new byte[(int)(contents.Length - Header.Length)];
             contents.ReadExactly(bytes);
             var names = new SortedSet<string>(StringComparer.Ordinal);

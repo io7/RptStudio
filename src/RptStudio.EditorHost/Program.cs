@@ -80,6 +80,8 @@ try
         case "print-with-ranges":
         case "print-sqlite":
         case "print-saved":
+            var template = file.ToArray();
+            if (LegacyArchive.IsArchive(template)) throw new InvalidDataException("Print preview is unavailable for this legacy archive.");
             var data = Read<JsonElement>();
             JsonElement ranges = default;
             string? sqlitePath = null;
@@ -94,7 +96,7 @@ try
                         ? path.GetString()! : throw new InvalidDataException("Choose a local SQLite database.");
                 data = source;
             }
-            var printed = await PrintedReport.RenderAsync(file.ToArray(), data, ranges, sqlitePath, useSavedRows: args[0] == "print-saved");
+            var printed = await PrintedReport.RenderAsync(template, data, ranges, sqlitePath, useSavedRows: args[0] == "print-saved");
             JsonSerializer.Serialize(output, printed, jsonOptions);
             return 0;
     }

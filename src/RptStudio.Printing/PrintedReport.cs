@@ -42,12 +42,10 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
     internal static async Task<PrintedReport> RenderCoreAsync(byte[] template, JsonElement data, PrintClock? parentClock,
         JsonElement rangeEdits = default, string? sqlitePath = null, bool useSavedRows = false, bool applySavedSelection = false)
     {
-        var design = ReportDocument.OpenForPrint(template);
-        if (design.LegacyArchive != null) throw new InvalidDataException("Print preview is unavailable for this legacy archive.");
         using var input = new MemoryStream(template, writable: false);
         var parsed = RptParser.Parse(input);
         if (!parsed.Success || parsed.Report == null) throw new InvalidDataException("This template cannot be printed.");
-        var layout = PlacedReportClocks.ForPrinting(design, parsed.Report);
+        var layout = PlacedReportClocks.ForPrinting(ReportDocument.OpenForPrint(template), parsed.Report);
         PrintSubreportParameters.ResolveLinkedFieldTables(parsed.Report);
         if (layout.HasOlapGrid)
             throw new InvalidDataException("This report contains an OLAP grid. Printing its cube values is not yet supported.");
