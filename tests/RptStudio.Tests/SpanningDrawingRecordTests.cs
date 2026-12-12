@@ -209,6 +209,13 @@ public sealed class SpanningDrawingRecordTests
             Assert.Equal(EndBelowTop, Assert.Throws<ArgumentException>(() => doc.SetDrawingDestination(new(line.Id, 2, bottom))).Message);
         var upright = ReportDocument.Open(doc.SaveDesign(new() { Bounds = { [line.Id] = line.Bounds with { Width = 0 } } }));
         Assert.True(Named(upright, "Diagonal").CanSetDestination);
+        foreach (var (section, bottom) in new[] { (4, 20), (2, 40 + 65_535) })
+        {
+            Assert.Equal(Straight + " Give the line a width of 0 before you move its end.",
+                Assert.Throws<ArgumentException>(() => doc.SetDrawingDestination(new(line.Id, section, bottom))).Message);
+            var changed = Drawing(upright.SetDrawingDestination(new(Named(upright, "Diagonal").Id, section, bottom)), "Diagonal");
+            Assert.Equal((section, bottom), (changed.Section, changed.Bottom));
+        }
         Assert.Equal(EndBelowTop, Assert.Throws<ArgumentException>(() =>
             upright.SetDrawingDestination(new(Named(upright, "Diagonal").Id, 2, 20))).Message);
         var ended = Drawing(upright.SetDrawingDestination(new(Named(upright, "Diagonal").Id, 2, 300)), "Diagonal");
@@ -228,6 +235,7 @@ public sealed class SpanningDrawingRecordTests
         var doc = ReportDocument.Open(bytes);
         var line = Named(doc, "Diag");
         Assert.Equal((new ObjectBounds(3000, 40, 1000, 0), false), (line.Bounds, line.CanSetDestination));
+        Assert.Equal(HorizontalEnd, Assert.Throws<ArgumentException>(() => doc.SetDrawingDestination(new(line.Id, 2, 20))).Message);
         using (var rows = JsonDocument.Parse(Fixture("CustomerGroups.json")))
         using (var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(bytes, rows.RootElement)).Pdf))
         {
@@ -356,9 +364,9 @@ public sealed class SpanningDrawingRecordTests
         // The same line with word 0 and a height. RAS writes this form (review-141-verify-R141REF03/
         // DiagV-end-gf-180/ras-saved.rpt: word 0, W800 H200, its end in the group footer), and SP40 prints
         // it as a diagonal to its end (DiagV-end-gf-180/sap.pdf, review-141-f71025b-tests/sp40/
-        // DMainHeadMoved and review-141-f71025b-native/C1-span); RptStudio prints it horizontal at its top,
-        // as main does (Known difference (e)). This test pins only its messages. The editors see no kind
-        // word, so the engine names the edit by the width alone: the end moves back level with the start
+        // DMainHeadMoved and review-141-f71025b-native/C1-span). This test pins only its messages.
+        // The editors see no kind word, so the engine names the edit by the width alone: the end
+        // moves back level with the start
         // (review of 676fdb5, R-4), and RptStudio then stores it as RAS stores such an end, a horizontal
         // line with word 1.
         var inserted = ReportDocument.Open(Fixture("GroupDrawings.rpt")).InsertControl(new("", 2, "Line", "HWord0", new(4900, 40, 1000, 0)));
@@ -392,19 +400,63 @@ public sealed class SpanningDrawingRecordTests
         Assert.Equal(new[] { (x0, x1, first, first), (x0, x1, second, second) }, await BlackStrokes(bytes, x0));
     }
 
-    [Fact]
-    public async Task AWordZeroHorizontalLineThatEndsInALaterSectionPrintsAsMainPrintsIt()
+    [Theory]
+    [InlineData(0, 100)]
+    [InlineData(0, -100)]
+    [InlineData(200, 100)]
+    public async Task AWordZeroLineRunsFromTheHeaderIntoItsGroupFooter(int height, int width)
     {
-        // SAP's own form (S_HSS: word 0, W100 H0, its right at its left, its end in the group footer). SP40
-        // prints it as a diagonal from its top left to its end (review-141-676fdb5/native-format-vs-sap/
-        // compare-B0.txt, S_HSS: (206,87.1) to (211,114.1)); no build of RptStudio draws diagonals yet
-        // (R-042, Known difference (e)). This pins main's print of it, a horizontal line at its top (the
-        // same file, "RptStudio base": x206..211 at y87.6 and y129.6), not SP40's output: the print must
-        // not turn it into a vertical stroke.
+        // R-019 S_HSS and R-042 V7a..e. The second group has one more detail row.
+        // The horizontal distance is the magnitude of the stored width.
         var inserted = ReportDocument.Open(Fixture("GroupDrawings.rpt")).InsertControl(new("", 2, "Line", "HShort", new(3400, 100, 100, 0)));
-        var bytes = SetTail(inserted, "HShort", 4, 3400, 100, 0, word: 0);
-        Assert.Equal((0x0000, "00000100", 100, 0, 3400, 100), Saved(bytes, "HShort"));
-        Assert.Equal(new[] { (206.0, 211.0, 87.6, 87.6), (206.0, 211.0, 129.6, 129.6) }, await BlackStrokes(bytes, 206));
+        var bytes = SetTail(inserted, "HShort", 4, 3400, 100, height, width, word: 0);
+        Assert.Equal((0x0000, "00000100", width, height, 3400, 100), Saved(bytes, "HShort"));
+        Assert.Equal(new[] { (206.0, 211.0, 87.1, 114.1), (206.0, 211.0, 129.1, 168.1) }, await BlackStrokes(bytes, 206));
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(0xffff)]
+    public async Task AnUnknownKindKeepsItsOwnStoredSizeAndPrintsLevel(int word)
+    {
+        // R-052 XN. Make the tail and header disagree to distinguish the two readings.
+        var inserted = ReportDocument.Open(Fixture("GroupDrawings.rpt")).InsertControl(new("", 2, "Line", "Unknown", new(4900, 40, 0, 160)));
+        var bytes = SetTail(inserted, "Unknown", 2, 5400, 140, 160, 1000, word);
+        Assert.Equal(new ObjectBounds(4900, 40, 1000, 160), Named(ReportDocument.Open(bytes), "Unknown").Bounds);
+        Assert.Equal(new[] { (281.0, 331.0, 84.6, 84.6), (281.0, 331.0, 126.6, 126.6) }, await BlackStrokes(bytes, 281));
+    }
+
+    [Fact]
+    public async Task AnUnmeasuredDiagonalAcrossPagesKeepsTheLocalStroke()
+    {
+        var inserted = ReportDocument.Open(Fixture("GroupDrawings.rpt")).InsertControl(new("", 2, "Line", "Across", new(3400, 100, 100, 0)));
+        var template = SetTail(inserted, "Across", 4, 3400, 100, 0, word: 0);
+        using var input = JsonDocument.Parse(Fixture("CustomerGroups.json"));
+        var data = JsonSerializer.SerializeToElement(new { rows = Enumerable.Repeat(input.RootElement.GetProperty("rows")[0], 130) });
+        using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(template, data)).Pdf);
+        Assert.True(pdf.NumberOfPages > 1);
+        var local = Assert.Single(pdf.GetPages().SelectMany(page => Paths(page, 0)), p => Math.Abs(p.Left - 206) <= .1);
+        Assert.Equal(5, local.Width, 2);
+        Assert.Equal(0, local.Height, 2);
+    }
+
+    [Fact]
+    public async Task AStoredDiagonalCanExtendToTheSectionBottom()
+    {
+        // R-042 check X-ext. The header is 300 twips high. The start stays at 40.
+        var inserted = ReportDocument.Open(Fixture("GroupDrawings.rpt")).InsertControl(new("", 2, "Line", "Extended", new(1500, 40, 0, 160)));
+        var bytes = SetTail(inserted, "Extended", 2, 1500, 240, 200, 800, extend: true);
+        Assert.Equal(new[] { (111.0, 151.0, 84.1, 97.1), (111.0, 151.0, 126.1, 139.1) }, await BlackStrokes(bytes, 111));
+    }
+
+    [Fact]
+    public async Task AStoredDiagonalEndingInThePreviousHeaderHasNoVisibleStroke()
+    {
+        // R-042 V7f. Keep the out-of-order record intact.
+        var inserted = ReportDocument.Open(Fixture("GroupDrawings.rpt")).InsertControl(new("", 2, "Line", "Earlier", new(1500, 40, 0, 160)));
+        var bytes = SetTail(inserted, "Earlier", 1, 2300, 240, 200, 800);
+        Assert.Empty(await BlackStrokes(bytes, 111));
+        Assert.Equal(bytes, ReportDocument.Open(bytes).SaveDesign(new()));
     }
 
     [Fact]
@@ -445,16 +497,14 @@ public sealed class SpanningDrawingRecordTests
         // its sign, and prints a diagonal from (left, the upper of top and bottom) over 800 twips
         // (evidence/R-042/probe/report.md, "Measured print rule for word 0000"): R-042/probe/sap/V2/
         // sap-input.pdf and V2b/sap-input.pdf at x111..151, V4/sap-input.pdf at x151..191, each from y84.1 to
-        // y94.1 and from y126.1 to y136.1. Main reads it from its placement too. No build of RptStudio draws
-        // diagonals yet (R-042), so it prints a horizontal line at the top of that diagonal, over the same
-        // points (review of 4b0d128, TM-1).
+        // y94.1 and from y126.1 to y136.1.
         var inserted = ReportDocument.Open(Fixture("GroupDrawings.rpt")).InsertControl(new("", 2, "Line", "DiagV", new(left, top, 0, 40)));
         var bytes = SetTail(inserted, "DiagV", 2, right, bottom, height, width: -800, word: 0);
         Assert.Equal((0x0000, "01000000", -800, height, right, bottom), Saved(bytes, "DiagV"));
         var doc = ReportDocument.Open(bytes);
         var line = Named(doc, "DiagV");
         Assert.Equal(new ObjectBounds(left, 40, 800, 200), line.Bounds);
-        Assert.Equal(new[] { (x0, x1, 84.6, 84.6), (x0, x1, 126.6, 126.6) }, await BlackStrokes(bytes, x0));
+        Assert.Equal(new[] { (x0, x1, 84.1, 94.1), (x0, x1, 126.1, 136.1) }, await BlackStrokes(bytes, x0));
 
         // The edits that build on this reading keep the line at its placement, as main keeps it: its end at
         // its own top stores a horizontal line there (V4 already stores that end, so nothing changes), a
@@ -471,7 +521,7 @@ public sealed class SpanningDrawingRecordTests
         var moved = doc.SaveDesign(new() { Bounds = { [line.Id] = line.Bounds with { Left = left + 100 } } });
         Assert.Equal((0x0000, "01000000", -800, height, right + 100, bottom), Saved(moved, "DiagV"));
         Assert.Equal(new ObjectBounds(left + 100, 40, 800, 200), Named(ReportDocument.Open(moved), "DiagV").Bounds);
-        Assert.Equal(new[] { (x0 + 5, x1 + 5, 84.6, 84.6), (x0 + 5, x1 + 5, 126.6, 126.6) }, await BlackStrokes(moved, x0 + 5));
+        Assert.Equal(new[] { (x0 + 5, x1 + 5, 84.1, 94.1), (x0 + 5, x1 + 5, 126.1, 136.1) }, await BlackStrokes(moved, x0 + 5));
     }
 
     [Theory]
@@ -716,8 +766,8 @@ public sealed class SpanningDrawingRecordTests
     // Rewrite a drawing's end section, right and bottom, and its stored height; the stored width and
     // the kind word stay unless given.
     internal static byte[] SetTail(byte[] source, string name, int section, int right, int bottom, int height = 60,
-        int? width = null, int? word = null) =>
-        ReplaceContents(source, "", contents =>
+        int? width = null, int? word = null, bool extend = false, string scope = "") =>
+        ReplaceContents(source, scope, contents =>
         {
             var payload = ContentsCodec.Decode(contents);
             var wrapper = TslvReader.ReadAll(payload).Single(r => r.Tag is 170 or 172 &&
@@ -727,7 +777,8 @@ public sealed class SpanningDrawingRecordTests
             BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(4), height);
             if (width is int w) BinaryPrimitives.WriteInt32BigEndian(header, w);
             var body = NativeControlWriter.Frame(169, [..NativeControlWriter.Frame(158, header), ..NativeControlWriter.UInt16(section),
-                ..NativeShapeGeometry.Coordinate(right), ..NativeShapeGeometry.Coordinate(bottom), ..drawing.Data[^2..]]);
+                ..NativeShapeGeometry.Coordinate(right), ..NativeShapeGeometry.Coordinate(bottom),
+                ..(extend ? NativeControlWriter.UInt16(1) : drawing.Data[^2..])]);
             byte[] kind = word is int k ? NativeControlWriter.UInt16(k) : wrapper.Data[(8 + drawing.Data.Length)..];
             var frame = NativeControlWriter.Frame(wrapper.Tag, [..body, ..kind]);
             return ContentsCodec.Encode([..payload[..wrapper.StreamOffset], ..frame, ..payload[(wrapper.StreamOffset + 8 + wrapper.Data.Length)..]], contents);

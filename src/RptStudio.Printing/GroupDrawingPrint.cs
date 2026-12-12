@@ -58,7 +58,8 @@ internal sealed class GroupDrawingPrint
     private bool conditionalFooter;
 
     private enum SpanKind { HeaderToFooter, HeaderToDetail, DetailToFooter }
-    private sealed record DrawingSpan(SpanKind Kind, int Offset, int EndHeight, bool OnePageOnly);
+    private sealed record DrawingSpan(SpanKind Kind, int Offset, int EndHeight, bool OnePageOnly,
+        int DiagonalWidthTwips, float StartShiftPoints);
     private sealed class ScopePlan(bool embedded, int frame, int level, bool samePage)
     {
         internal bool Embedded { get; } = embedded;
@@ -196,7 +197,9 @@ internal sealed class GroupDrawingPrint
                 foreach (var shape in shapes.Where(g => g.Count() == 1).Select(g => g.First()))
                 {
                     if (shape.EndSection != to || shape.EndBottomTwips < 0 || shape.EndBottomTwips > to.HeightTwips ||
-                        !(shape is LineObject && shape.Bounds.Width == 0 || shape is BoxObject && ClippedWidth(shape, clipWidth) > 0))
+                        !(shape is LineObject && (shape.Bounds.Width == 0 ||
+                            kind == SpanKind.HeaderToFooter && clipWidth == 0 && NativeShapeModel.IsDiagonalInSap(shape))
+                          || shape is BoxObject && ClippedWidth(shape, clipWidth) > 0))
                         continue;
                     if (kind != SpanKind.HeaderToFooter && (shape.ExtendToBottomOfSection || NativeShapeModel.EndsAtItsTopInSap(shape)
                         || shape.SuppressOverride == true || shape.SuppressFormula != null || shape.Bounds.Height == 0
@@ -302,8 +305,9 @@ internal sealed class GroupDrawingPrint
                 }
                 // Extend to Bottom of Section ends the drawing at the bottom of its footer.
                 int height = shape.EndSection!.HeightTwips;
+                int diagonal = NativeShapeModel.IsDiagonalInSap(shape) ? shape.Bounds.Width : 0;
                 matched.Add((source, new(kind, shape.ExtendToBottomOfSection ? height : shape.EndBottomTwips, height,
-                    endsAtItsTop || kind != SpanKind.HeaderToFooter), shadow));
+                    endsAtItsTop || kind != SpanKind.HeaderToFooter || diagonal > 0, diagonal, (float)StartShiftTwips(shape) / 20), shadow));
             }
             if (matched.Count == 0) continue;
             if (wrap)
@@ -444,9 +448,17 @@ internal sealed class GroupDrawingPrint
             ? Math.Max(0, clipWidth - s.Bounds.Left)
             : s.Bounds.Width;
 
+    // Locate the line as the converter emitted it. A wide line was flattened and its
+    // top moved down by half a stroke. Leave that fallback alone until both ends print.
+    private static decimal StartShiftTwips(ShapeObject s) =>
+        NativeShapeModel.IsDiagonalInSap(s) && s.Bounds.Width >= s.Bounds.Height
+            ? Math.Max(5, s.Format.BorderWidthTwips) / 2m : 0;
+
     private static (string, decimal?, decimal?, decimal?, decimal?) Placement(ShapeObject s, int clipWidth)
     {
         int width = ClippedWidth(s, clipWidth);
+        if (NativeShapeModel.IsDiagonalInSap(s) && width >= s.Bounds.Height)
+            return ("Line", s.Bounds.Left, s.Bounds.Top + StartShiftTwips(s), width, 0);
         return (s is LineObject ? "Line" : "Rectangle", s.Bounds.Left, s.Bounds.Top,
             s is LineObject && s.Bounds.Height > width ? 0 : width, s.Bounds.Height);
     }
@@ -800,7 +812,13 @@ internal sealed class GroupDrawingPrint
                     // subreport main draws it to the footer only where the placement prints on
                     // one page.
                     if (span.OnePageOnly && frames is { Count: not 1 }) continue;
-                    if (item is PageLine line && line.X == line.X2) line.Y2 = bottom;
+                    if (item is PageLine line && span.DiagonalWidthTwips > 0)
+                    {
+                        line.Y -= span.StartShiftPoints;
+                        line.X2 = line.X + span.DiagonalWidthTwips / 20f;
+                        line.Y2 = bottom;
+                    }
+                    else if (item is PageLine uprightLine && uprightLine.X == uprightLine.X2) uprightLine.Y2 = bottom;
                     else if (item is PageRectangle) item.H = bottom - item.Y;
                     else continue;
                     Extended(start.Page, item);

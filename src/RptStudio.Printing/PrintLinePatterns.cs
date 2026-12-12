@@ -35,41 +35,80 @@ internal sealed class PrintLinePatterns
     private const string Dashed = "Dashed", Dotted = "Dotted";
     private const string MarkerWidth = "0.01mm";
     private const string NoPatternColor = "__RPTSTUDIO_NO_PATTERN__";
+    private sealed record Diagonal(ObjectBounds Bounds, int SectionHeight, bool Extend, string? Color, int Thickness);
+    private readonly Dictionary<string, Diagonal> diagonals = new(StringComparer.Ordinal);
     // The engine writes the marker width as 0.028 (RSize: 1/2540 in), then the dash of the style.
     private static readonly (string Engine, string Sp40)[] Strokes =
     [
-        ("0.028 w\n[6 3] 0 d\n", "0 w\n[11 5] 0 d\n"),
-        ("0.028 w\n[1 3] 0 d\n", "0 w\n[1 3] 0 d\n"),
+        ("\n0.028 w\n[6 3] 0 d\n", "\n0 w\n[11 5] 0 d\n"),
+        ("\n0.028 w\n[1 3] 0 d\n", "\n0 w\n[1 3] 0 d\n"),
+        ("\n0.028 w\n[] 0 d\n", "\n0 w\n[] 0 d\n"),
     ];
     private static readonly Encoding Latin1 = Encoding.Latin1;
 
-    // A dashed or dotted line is marked: the RDL is rewritten and the PDF restroked.
+    internal bool NeedsRewrite => Active || unstroked || diagonals.Count > 0;
+
+    // A dash, dot or hairline needs a PDF stroke the engine cannot emit directly.
     internal bool Active { get; private set; }
     // A line with no pattern is marked: the RDL is rewritten.
-    internal bool Unstroked { get; private set; }
+    private bool unstroked;
 
     // The left edge holds an upright or diagonal line's style, the top edge any other line's
     // (NativeDrawingStyle reads them in that order).
     internal void Mark(ReportDefinition report)
     {
-        foreach (var obj in report.Sections.SelectMany(s => s.Objects))
+        foreach (var section in report.Sections)
+        foreach (var obj in section.Objects)
         {
             if (obj is SubreportObject { Report: { } child }) Mark(child);
             if (obj is not LineObject line) continue;
-            if (NativeShapeModel.HasNoPatternInSap(line))
+            if (NativeShapeModel.HasNoStrokeInSap(line))
             {
                 line.Format = line.Format with { BorderColor = NoPatternColor };
-                Unstroked = true;
+                unstroked = true;
                 continue;
             }
             byte style = NativeDrawingStyle.LinePattern(line.Format.BorderLeft, line.Format.BorderTop);
+            if (NativeShapeModel.IsDiagonalInSap(line) && line.EndSection == null)
+            {
+                // A marker follows the line through generated bands and copied child reports.
+                // The converter flattens both shallow and steep lines. Only undo this for a
+                // known diagonal, without changing its place in the layout.
+                if (line.Format.BorderColor is { } marked && diagonals.ContainsKey(marked)) continue;
+                var key = FormattableString.Invariant($"__RPTSTUDIO_DIAGONAL_{diagonals.Count}__");
+                int thickness = style == 0 ? 20 : line.Format.BorderWidthTwips;
+                diagonals.Add(key, new(line.Bounds, section.HeightTwips, line.ExtendToBottomOfSection, line.Format.BorderColor, thickness));
+                line.Format = line.Format with { BorderColor = key, BorderTop = style is 3 or 4 ? style : (byte)1, BorderWidthTwips = thickness };
+                if (thickness == 0 || style is 3 or 4) Active = true;
+                continue;
+            }
             if (style is not (3 or 4)) continue;
             if (line.Format.BorderTop != style) line.Format = line.Format with { BorderTop = style };
             Active = true;
         }
     }
 
-    internal static string Rewrite(string rdl)
+    private static void RestoreDiagonal(XElement line, XElement marker, Diagonal diagonal)
+    {
+        XNamespace ns = line.Name.Namespace;
+        var bounds = diagonal.Bounds;
+        if (diagonal.Color is { } original) marker.Value = original;
+        else marker.Parent!.Remove();
+        if (bounds.Width >= bounds.Height && line.Element(ns + "Top") is { } top && top.Value.EndsWith("pt", StringComparison.Ordinal)
+            && decimal.TryParse(top.Value.AsSpan(0, top.Value.Length - 2), NumberStyles.Number, CultureInfo.InvariantCulture, out decimal y))
+        {
+            // Keep the band offset. Level lines were displaced by half their thickness
+            // and, for Extend to Bottom, moved to the bottom of the band.
+            y -= Math.Max(5, diagonal.Thickness) / 40m;
+            if (diagonal.Extend) y -= (diagonal.SectionHeight - bounds.Top) / 20m;
+            top.Value = FormattableString.Invariant($"{y:0.###}pt");
+        }
+        int height = diagonal.Extend ? Math.Max(0, diagonal.SectionHeight - bounds.Top) : bounds.Height;
+        line.SetElementValue(ns + "Width", FormattableString.Invariant($"{bounds.Width / 20m}pt"));
+        line.SetElementValue(ns + "Height", FormattableString.Invariant($"{height / 20m}pt"));
+    }
+
+    internal string Rewrite(string rdl)
     {
         var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         XNamespace ns = doc.Root!.Name.Namespace;
@@ -78,7 +117,13 @@ internal sealed class PrintLinePatterns
         {
             string width;
             var color = style.Element(ns + "BorderColor");
-            if (color?.Element(ns + "Default")?.Value == NoPatternColor)
+            if (color?.Element(ns + "Default") is { } marker && diagonals.TryGetValue(marker.Value, out var diagonal))
+            {
+                RestoreDiagonal(style.Parent!, marker, diagonal);
+                width = diagonal.Thickness == 0 || style.Element(ns + "BorderStyle")?.Element(ns + "Default")?.Value is Dashed or Dotted
+                    ? MarkerWidth : FormattableString.Invariant($"{diagonal.Thickness / 20m}pt");
+            }
+            else if (color?.Element(ns + "Default")?.Value == NoPatternColor)
             {
                 color.Remove();
                 width = "0pt";
