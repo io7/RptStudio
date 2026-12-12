@@ -46,8 +46,11 @@ internal static class SubreportPresence
             new XElement(ns + "Details", new XElement(ns + "TableRows", new XElement(ns + "TableRow", new XElement(ns + "Height", "8pt"),
                 new XElement(ns + "TableCells", new XElement(ns + "TableCell", new XElement(ns + "ReportItems", instance)))))));
         var parentProbe = Report(parent, new XElement(ns + "DataSets", parentSet), parent.Element(ns + "ReportParameters"), table);
-        var parser = new RDLParser(parentProbe.ToString()) { Folder = directory, SkipDatabaseSchemaValidation = true };
-        using var report = await parser.Parse();
+        var failing = new List<SubreportCompilation.Failure>();
+        using var report = await SubreportCompilation.ParseAsync(parentProbe.ToString(), directory, [companion], failing);
+        // A child the engine cannot compile has no count to give. Take every row as having records
+        // and let the print itself decide: it prints the child, or names what does not compile.
+        if (failing.Count > 0) return Enumerable.Repeat(true, parentRows.Rows.Count).ToArray();
         using var indexed = parentRows.Copy();
         var id = indexed.Columns.Add(row, typeof(int));
         for (int i = 0; i < indexed.Rows.Count; i++) indexed.Rows[i][id] = i;

@@ -22,6 +22,7 @@ internal static class ModelPrinter
         var warnings = new List<string>();
         if (formats != null) warnings.AddRange(formats.Warnings);
         var directory = Directory.CreateTempSubdirectory("rptstudio-print-");
+        var compilation = new SubreportCompilation();
         try
         {
             using var fontSizes = formats == null ? null : new PrintFontSize(report.PrinterName != null);
@@ -33,7 +34,7 @@ internal static class ModelPrinter
             var clock = printClock ?? PrintClock.Read();
             using var matrixFormats = new PrintCrossTabFormats(clock, overrides);
             string? childError = null;
-            var (loaded, drawings, variables, drilldowns, reload, runningTotals) = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames, formats, clock, layout, reading, flow, visibleRecords, decorations, continuation, patterns, message => childError ??= message);
+            var (loaded, drawings, variables, drilldowns, reload, runningTotals) = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames, formats, clock, layout, reading, flow, visibleRecords, decorations, continuation, patterns, compilation, message => childError ??= message);
             using var output = new MemoryStreamGen();
             IReadOnlyList<SubreportLink> links = [];
             for (int pass = 0; ; pass++)
@@ -82,6 +83,9 @@ internal static class ModelPrinter
             byte[] bytes = patterns.Active ? PrintLinePatterns.Stroke(pdf.ToArray()) : pdf.ToArray();
             return new(bytes, warnings.Distinct().ToList()) { Links = links };
         }
+        // A subreport the engine could not compile fails only where it prints: a hidden one, or one
+        // that is never reached, prints as before.
+        catch (Exception e) when (compilation.Explain(e) is { } error) { throw error; }
         finally { directory.Delete(recursive: true); }
     }
 
@@ -116,7 +120,7 @@ internal static class ModelPrinter
     }
 
     private static async Task<(Report, GroupDrawingPrint?, PrintVariables?, PrintDrilldowns?, Func<Task<Report>>?, PrintRunningTotals?)> LoadAsync(ReportDefinition report, RuntimeOverrides overrides, string tempDir,
-        List<string> warnings, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats, PrintClock printClock, ReportLayout? layout, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading, PrintObjectFlow flow, PrintVisibleRecords visibleRecords, PrintCaptionDecorations decorations, PrintSubreportContinuation continuation, PrintLinePatterns patterns, Action<string> recordError)
+        List<string> warnings, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats, PrintClock printClock, ReportLayout? layout, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading, PrintObjectFlow flow, PrintVisibleRecords visibleRecords, PrintCaptionDecorations decorations, PrintSubreportContinuation continuation, PrintLinePatterns patterns, SubreportCompilation compilation, Action<string> recordError)
     {
         warnings.AddRange(RenderPrep.ApplyBakeTimeOverrides(report, overrides));
         // Interval predicates already have typed bounds. The upstream coercer handles scalars.
@@ -128,6 +132,7 @@ internal static class ModelPrinter
         warnings.AddRange(parameterWarnings);
         var companions = SubreportCompanions.Resolve(report, overrides.SubreportData.Keys.Any(PrintData.IsScope));
         var printModel = companions?.Report ?? report;
+        compilation.Placements = SubreportCompilation.PlacementsOf(printModel);
         var scopes = layout == null ? null : PrintData.Scopes(printModel, layout, overrides);
         if (scopes != null)
             foreach (var (definition, scope) in scopes) PrintCrossTabFormats.Bind(definition, scope.Layout, scope.Tables);
@@ -164,6 +169,9 @@ internal static class ModelPrinter
             if (design?.FormatIndex != null && !design.KeepObjectTogether)
                 continuation.Splitting.Add(RdlConverter.SubreportRdlName("Report_", placement.SubreportName));
         var unresolvedBalances = PrintBalances.Apply(printModel, ref mainRdl, subreportRdls);
+        // Crystal's Time functions in terms the engine has; the probes below run it on these too.
+        mainRdl = PrintTimeFunctions.Rewrite(mainRdl);
+        foreach (var name in subreportRdls.Keys.ToList()) subreportRdls[name] = PrintTimeFunctions.Rewrite(subreportRdls[name]);
 
         var linkedSelections = new Dictionary<string, PrintGroupSelection.Linked>(StringComparer.Ordinal);
         // A subreport's group selection and top/bottom N run over the rows its own record selection keeps.
@@ -234,6 +242,10 @@ internal static class ModelPrinter
             var children = printSubreports ?? subreportRdls;
             foreach (var name in children.Keys.ToList()) children[name] = PrintLinePatterns.Rewrite(children[name]);
         }
+        // The formats, drawings and variables above transpile formulas of their own.
+        printRdl = PrintTimeFunctions.Rewrite(printRdl);
+        var printed = printSubreports ?? subreportRdls;
+        foreach (var name in printed.Keys.ToList()) printed[name] = PrintTimeFunctions.Rewrite(printed[name]);
 
         var initial = await Load(true);
         if (visibleRecords.NeedsNaturalPages)
@@ -276,9 +288,8 @@ internal static class ModelPrinter
                 File.WriteAllText(Path.Combine(tempDir, name + ".rdl"), HtmlFontSize.Rewrite(flow.Rewrite(name, visibleRecords.ApplyGroupLayout(name, rdl), measure)));
 
             // The continuation's markers go on last, so they are the first read after pagination.
-            var parser = new RDLParser(HtmlFontSize.Rewrite(continuation.Rewrite(flow.Rewrite("Report", visibleRecords.ApplyGroupLayout("Report", printRdl), measure))))
-                { Folder = tempDir, SkipDatabaseSchemaValidation = true };
-            var engineReport = await parser.Parse();
+            string main = HtmlFontSize.Rewrite(continuation.Rewrite(flow.Rewrite("Report", visibleRecords.ApplyGroupLayout("Report", printRdl), measure)));
+            var engineReport = await compilation.ParseAsync(main, tempDir, (printSubreports ?? subreportRdls).Keys);
             continuation.Attach(engineReport);
             if (rows != null) await engineReport.DataSets["DataSet1"].SetData(rows);
 
