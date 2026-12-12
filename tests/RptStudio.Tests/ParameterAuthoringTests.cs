@@ -301,8 +301,7 @@ public sealed partial class ParameterAuthoringTests
         Assert.Equal(Parameters(sap), Parameters(deleted));
         Assert.Equal(Census(sap), Census(deleted));
         Assert.Equal(Slots(sap), Slots(deleted));
-        // The formula records equal SP40's. No parameter after PDate has a stored reference in usage_base, so this test does
-        // not cover how Delete renumbers later parameters (R-004 B6, backlog).
+        // No later parameter has a stored reference here. DeleteRenumbersStoredReferences covers those slots.
         Assert.Equal(Records(sap).Where(r => r.Tag == 119).Select(r => r.Data), Records(deleted).Where(r => r.Tag == 119).Select(r => r.Data));
     }
 
