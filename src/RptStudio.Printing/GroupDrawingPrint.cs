@@ -70,6 +70,7 @@ internal sealed class GroupDrawingPrint
         // continued piece is not known: the drawings extend only where the whole group is on
         // one page.
         internal bool SamePage { get; } = samePage;
+        internal bool EndAtLastDetail { get; init; }
         internal List<DrawingSpan> Spans { get; } = [];
     }
 
@@ -175,14 +176,17 @@ internal sealed class GroupDrawingPrint
         {
             if (bands.Where(s => s.Type == SectionType.GroupHeader && s.GroupLevel == level).ToArray() is not [var header]
                 || bands.Where(s => s.Type == SectionType.GroupFooter && s.GroupLevel == level).ToArray() is not [var footer]
-                || header.Suppress || footer.Suppress || header.SuppressFormula != null || footer.SuppressFormula != null)
+                || header.Suppress || header.SuppressFormula != null || footer.SuppressFormula != null)
                 continue;
 
             var candidates = new List<(ShapeObject, SpanKind)>();
             Section? detail = mainLayout && clipWidth == 0 &&
                 bands.Where(s => s.Type == SectionType.Details).ToArray() is [{ Suppress: false, SuppressFormula: null } row] ? row : null;
+            // SuppressedFooter: SP40 ends the frame at the last printed detail.
+            // Only a single visible detail in a non-repeating group has an unambiguous end.
+            if (footer.Suppress && detail == null) continue;
             Collect(header, footer, SpanKind.HeaderToFooter);
-            if (detail != null)
+            if (detail != null && !footer.Suppress)
             {
                 Collect(header, detail, SpanKind.HeaderToDetail);
                 Collect(detail, footer, SpanKind.DetailToFooter);
@@ -196,6 +200,7 @@ internal sealed class GroupDrawingPrint
                     .GroupBy(s => Placement(s, clipWidth));
                 foreach (var shape in shapes.Where(g => g.Count() == 1).Select(g => g.First()))
                 {
+                    if (footer.Suppress && (NativeShapeModel.IsDiagonalInSap(shape) || NativeShapeModel.EndsAtItsTopInSap(shape))) continue;
                     if (shape.EndSection != to || shape.EndBottomTwips < 0 || shape.EndBottomTwips > to.HeightTwips ||
                         !(shape is LineObject && (shape.Bounds.Width == 0 ||
                             kind == SpanKind.HeaderToFooter && clipWidth == 0 && NativeShapeModel.IsDiagonalInSap(shape))
@@ -258,7 +263,9 @@ internal sealed class GroupDrawingPrint
             var tableGroup = tableGroups[level.Index];
             var startBand = PositionedBand(tableGroup.Element(ns + "Header"), ns);
             var details = tableGroup.Parent?.Parent?.Element(ns + "Details");
-            var endBand = EndpointBand(tableGroup.Element(ns + "Footer"), ns, level.Footer.HeightTwips, formatted, out bool wrap);
+            bool lastDetail = level.Footer.Suppress;
+            int endHeight = lastDetail ? level.Detail!.HeightTwips : level.Footer.HeightTwips;
+            var endBand = EndpointBand(lastDetail ? details : tableGroup.Element(ns + "Footer"), ns, endHeight, formatted, out bool wrap);
             if (endBand == null || endBand.Element(ns + "ToolTip") != null ||
                 endBand.Element(ns + "ZIndex") != null ||
                 (endBand.Name == ns + "Rectangle" && endBand.Element(ns + "Style") != null) ||
@@ -279,7 +286,7 @@ internal sealed class GroupDrawingPrint
 
             int scopeId = scopes.Count;
             var scope = new ScopePlan(embedded, marked.Count > 0 ? marked[0] : scopeId, level.Index,
-                samePage: unknownRepeat.Take(level.Index).Any(u => u));
+                samePage: unknownRepeat.Take(level.Index).Any(u => u)) { EndAtLastDetail = lastDetail };
             bool footerOfCells = FooterOfCells(tableGroup.Element(ns + "Footer"), ns);
             var matched = new List<(XElement Source, DrawingSpan Span, XElement[] Shadow)>();
             foreach (var (shape, kind) in level.Candidates)
@@ -303,10 +310,11 @@ internal sealed class GroupDrawingPrint
                             || s.Element(ns + "ToolTip") != null || ((string?)s.Attribute("Name"))?.StartsWith("shadow_", StringComparison.Ordinal) != true))
                         continue;
                 }
-                // Extend to Bottom of Section ends the drawing at the bottom of its footer.
-                int height = shape.EndSection!.HeightTwips;
+                // When the group footer is suppressed, its stored offset no longer applies.
+                // Both that case and Extend to Bottom of Section use the entire end band.
+                int height = lastDetail ? endHeight : shape.EndSection!.HeightTwips;
                 int diagonal = NativeShapeModel.IsDiagonalInSap(shape) ? shape.Bounds.Width : 0;
-                matched.Add((source, new(kind, shape.ExtendToBottomOfSection ? height : shape.EndBottomTwips, height,
+                matched.Add((source, new(kind, lastDetail || shape.ExtendToBottomOfSection ? height : shape.EndBottomTwips, height,
                     endsAtItsTop || kind != SpanKind.HeaderToFooter || diagonal > 0, diagonal, (float)StartShiftTwips(shape) / 20), shadow));
             }
             if (matched.Count == 0) continue;
@@ -727,7 +735,12 @@ internal sealed class GroupDrawingPrint
             var scope = scopes[groupKey.ScopeId];
             List<(int PageIndex, PageRectangle Item)>? frames = null;
             if (scope.Embedded && !wrappers.TryGetValue(new ScopeRow(scope.Frame, groupKey.ParentRow), out frames)) continue;
-            if (group.Where(a => a.Shape == FooterAnchor).Take(2).ToArray() is not [{ Item: PageRectangle or PageText } footer]) continue;
+            // A normal footer has one marker. With a hidden footer each printed
+            // detail carries the marker, so use the last one in page order.
+            var ends = group.Where(a => a.Shape == FooterAnchor);
+            var footer = scope.EndAtLastDetail ? ends.MaxBy(a => (a.PageIndex, a.Item.Y)) :
+                ends.Take(2).ToArray() is [var single] ? single : null;
+            if (footer?.Item is not (PageRectangle or PageText)) continue;
             var firstDetail = group.Where(a => a.Shape == DetailAnchor).MinBy(a => (a.PageIndex, a.Item.Y));
 
             // The placement frame on a page: the parent row's subreport piece printed there.

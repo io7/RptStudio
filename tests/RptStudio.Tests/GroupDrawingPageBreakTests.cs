@@ -311,16 +311,46 @@ public sealed class GroupDrawingPageBreakTests
     }
 
     [Fact]
-    public async Task ASuppressedGroupFooterKeepsTheLocalDrawings()
+    public async Task ASuppressedGroupFooterEndsTheDrawingsAtTheLastPrintedDetail()
     {
-        // Not SAP's output: in SAP case SuppressedFooter the pieces end at the bottom of the
-        // group's last printed section. A footer that does not print leaves no end to measure
-        // from, so RptStudio keeps each drawing at its local size in the group header.
+        // SP40 SuppressedFooter. The last page holds the end of Key and all of Strategic.
+        // The drawings stop at the bottom of each group's own final detail row.
         using var pdf = await Render("GroupDrawingsSuppressedFooter.rpt", Rows(("Key", 130), ("Strategic", 3)));
         Assert.Equal(3, pdf.NumberOfPages);
-        AssertLine(pdf.GetPage(1), Guide, 72, (84.1, 91.1));
-        Assert.Empty(Sides(pdf.GetPage(2), Guide));
-        AssertLine(pdf.GetPage(3), Guide, 72, (222.1, 229.1));
+        AssertPieces(pdf.GetPage(1), (84.1, 775));
+        AssertPieces(pdf.GetPage(2), (52.1, 775));
+        AssertPieces(pdf.GetPage(3), (52.1, 220.1), (222.1, 271.1));
+    }
+
+    // Controls on the first page. The header starts at 82.1 pt, its guide 2 pt
+    // below that. Allow 15 pt for the header and 12 pt for each visible detail.
+    [Theory]
+    [InlineData(1, 109.1)]
+    [InlineData(3, 133.1)]
+    [InlineData(56, 769.1)]
+    public async Task TheLastDetailClosesItsOwnFrameBeforeTheNextBreak(int count, double bottom)
+    {
+        using var pdf = await Render("GroupDrawingsSuppressedFooter.rpt", Rows(("Key", count)));
+        AssertPieces(pdf.GetPage(1), (84.1, bottom));
+        Assert.Equal(count, pdf.GetPages().SelectMany(p => p.GetWords()).Count(w => Regex.IsMatch(w.Text, @"^K\d{3}$")));
+    }
+
+    [Fact]
+    public async Task TheFirstDetailOnTheNextPageCanCloseAFrame()
+    {
+        using var pdf = await Render("GroupDrawingsSuppressedFooter.rpt", Rows(("Key", 57)));
+        Assert.Equal(2, pdf.NumberOfPages);
+        AssertPieces(pdf.GetPage(1), (84.1, 775));
+        AssertPieces(pdf.GetPage(2), (52.1, 64.1));
+        Assert.Contains(pdf.GetPage(2).GetWords(), w => w.Text == "K057");
+    }
+
+    [Fact]
+    public async Task EachSuppressedFooterUsesItsOwnGroupsLastRow()
+    {
+        using var pdf = await Render("GroupDrawingsSuppressedFooter.rpt", Rows(("Key", 1), ("Strategic", 2), ("Volume", 3)));
+        var page = Assert.Single(pdf.GetPages());
+        AssertPieces(page, (84.1, 109.1), (111.1, 148.1), (150.1, 199.1));
     }
 
     [Fact]
