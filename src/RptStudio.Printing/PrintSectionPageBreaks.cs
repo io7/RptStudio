@@ -62,7 +62,7 @@ internal static class PrintSectionPageBreaks
     }
 
     /// <summary>
-    /// Whether the main report's page 1 ends after the report header. SAP SP40 prints the
+    /// The section that starts page 2 after the main report header. SAP SP40 prints the
     /// report header alone on page 1, without the page header, when the first section after
     /// it has a stored New Page Before: the first group's header (also when it is suppressed),
     /// or the first record's Details in a report without groups. Measured with an empty report
@@ -70,15 +70,15 @@ internal static class PrintSectionPageBreaks
     /// formula are not measured, and a header that ends its own page (a cover page) already
     /// does this.
     /// </summary>
-    private static bool BreaksAfterReportHeader(ReportDefinition report, Section[] bands)
+    private static Section? StartsAfterReportHeader(ReportDefinition report, Section[] bands)
     {
         var headers = report.Sections.Where(s => s.Type == SectionType.ReportHeader).ToArray();
         if (!headers.Any(PrintsBlank) || headers.Any(s => s.Objects.Count > 0 || s.NewPageAfter || s.NewPageAfterFormula != null))
-            return false;
+            return null;
         var first = report.Sections.Any(s => s.Type == SectionType.GroupHeader)
             ? report.Sections.FirstOrDefault(s => s.Type == SectionType.GroupHeader && s.GroupLevel == 0)
             : bands.FirstOrDefault();
-        return first is { NewPageBefore: true, NewPageBeforeFormula: null };
+        return first is { NewPageBefore: true, NewPageBeforeFormula: null } ? first : null;
     }
 
     internal static string Rewrite(ReportDefinition report, string rdl, PrintReportFooterBreaks footers, string reportScope, ReportLayout? layout)
@@ -91,8 +91,8 @@ internal static class PrintSectionPageBreaks
                 report.Sections.Any(s => s.Type == SectionType.GroupHeader && s.GroupLevel == footer.GroupLevel && s.NewPageBeforeFormula != null)).ToArray();
         bool main = reportScope == "Report";
         string? endBreak = main ? ReportEndBreak(report, bands) : null;
-        bool firstPageBreak = main && BreaksAfterReportHeader(report, bands);
-        if (!detailBreaks && pageLimit == 0 && dualGroups.Length == 0 && !footers.Affects(report) && endBreak == null && !firstPageBreak) return rdl;
+        var startsPageTwo = main ? StartsAfterReportHeader(report, bands) : null;
+        if (!detailBreaks && pageLimit == 0 && dualGroups.Length == 0 && !footers.Affects(report) && endBreak == null && startsPageTwo == null) return rdl;
 
         var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         XNamespace ns = doc.Root!.Name.Namespace;
@@ -134,11 +134,12 @@ internal static class PrintSectionPageBreaks
             after.Remove();
             changed = true;
         }
-        changed |= footers.Rewrite(report, table, reportScope, layout, BreakRow, NewName, groupEnds, out bool placedBelow);
+        string? dataSet = (string?)table.Element(ns + "DataSetName");
+        bool firstDetailStartsPage = dataSet != null && startsPageTwo?.Type == SectionType.Details;
+        changed |= footers.Rewrite(report, table, reportScope, layout, BreakRow, NewName, groupEnds, firstDetailStartsPage, out bool placedBelow);
         var countRow = pageLimit > 0 && rows is { Length: > 0 }
             ? PrintVisibleRecords.Insert(table, rows, bands.Length, reportScope, pageLimit, condition => BreakRow(condition), NewName) : null;
         changed |= countRow != null;
-        string? dataSet = (string?)table.Element(ns + "DataSetName");
         if (endBreak != null && dataSet != null)
         {
             // The renderer drops a last page that nothing is placed on. A row of no height,
@@ -150,7 +151,7 @@ internal static class PrintSectionPageBreaks
             footerRows.Add(BreakRow($"CountRows(\"{dataSet}\") > 0 AndAlso ({endBreak})", false));
             changed = true;
         }
-        if (firstPageBreak && dataSet != null)
+        if (startsPageTwo != null && dataSet != null)
         {
             // A table of its own between the report header and the page header ends page 1
             // when there are records: with none, no group header or record starts a page.

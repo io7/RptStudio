@@ -91,7 +91,7 @@ internal sealed class PrintReportFooterBreaks : IDisposable
     internal bool CountsRecords(ReportDefinition report) => recordPages.Contains(report);
     internal bool Affects(ReportDefinition report) => splittingReports.Contains(report) || bands.ContainsKey(report);
 
-    internal bool Rewrite(ReportDefinition report, XElement table, string scope, ReportLayout? layout, Func<string, bool, XElement> boundary, Func<string> name, Dictionary<int, string> groupEnds, out bool placedBelow)
+    internal bool Rewrite(ReportDefinition report, XElement table, string scope, ReportLayout? layout, Func<string, bool, XElement> boundary, Func<string> name, Dictionary<int, string> groupEnds, bool firstDetailStartsPage, out bool placedBelow)
     {
         placedBelow = false;
         if (!Affects(report)) return false;
@@ -168,7 +168,11 @@ internal sealed class PrintReportFooterBreaks : IDisposable
                 }
                 else after = null;
             }
-            if (before != null || after != null)
+            // A stored New Page Before on Details can leave the report header alone
+            // on page 1. Then even the first record shares a fresh page with its child.
+            if (firstDetailStartsPage)
+                freshDetail = "True";
+            else if (before != null || after != null)
                 freshDetail = $"RowNumber(\"Table1\") > 1 AndAlso (({before ?? "False"}) OrElse ({after ?? "False"}))";
         }
         return PositionChildren(table, splitting, boundary, name, freshDetail, out placedBelow) || changed;
