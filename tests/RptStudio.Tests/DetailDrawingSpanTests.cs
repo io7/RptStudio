@@ -133,18 +133,25 @@ public sealed class DetailDrawingSpanTests
     }
 
     [Fact]
-    public async Task OnlyTheUnbrokenGroupGetsItsFullSpans()
+    public async Task ZeroSizeLineFollowsTheGroupAcrossPagesWhileDetailStrokesStayLocal()
     {
         var bytes = Draw(LevelLine(), "Through", 6600, 3, 4, 180);
+        bytes = Draw(bytes, "FullHeight", 5400, 2, 4, 40);
         using var pdf = await Print(bytes, secondLot: 80);
         Assert.Equal(2, pdf.NumberOfPages);
-        // No SP40 measurement across a break. The second group keeps main's
-        // 80 local lines and no zero-size stroke. The first group fits.
+        // No SP40 measurement for a line from Details across a break.
+        // The second group keeps main's 80 local strokes. The first fits.
         var strokes = pdf.GetPages().SelectMany(p => Lines(p, 6600)).ToArray();
         Assert.Equal(81, strokes.Length);
         Assert.All(strokes.Skip(1), s => Assert.Equal(8, s.Bottom - s.Top, 1));
         Assert.Equal(20, strokes[0].Bottom - strokes[0].Top, 1);
-        var level = Assert.Single(pdf.GetPages().SelectMany(p => Lines(p, 4800)));
-        Assert.Equal(27, level.Bottom - level.Top, 1);
+        // review-141-676fdb5/native-format-vs-sap/sap/m3-modes/head-m3__long.pdf:
+        // S_VZ prints to the page footer, then from below the next page header
+        // to the footer offset, like a header line with a nonzero local height.
+        var first = Lines(pdf.GetPage(1), 4800);
+        Assert.Equal(2, first.Length);
+        Assert.Equal(27, first[0].Bottom - first[0].Top, 1);
+        Assert.Single(Lines(pdf.GetPage(2), 4800));
+        foreach (var page in pdf.GetPages()) Assert.Equal(Lines(page, 5400), Lines(page, 4800));
     }
 }

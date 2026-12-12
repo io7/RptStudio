@@ -305,7 +305,7 @@ internal sealed class GroupDrawingPrint
                 // Extend to Bottom of Section ends the drawing at the bottom of its footer.
                 int height = shape.EndSection!.HeightTwips;
                 matched.Add((source, new(kind, shape.ExtendToBottomOfSection ? height : shape.EndBottomTwips, height,
-                    endsAtItsTop || kind != SpanKind.HeaderToFooter || shape.Bounds.Height == 0), shadow));
+                    endsAtItsTop || kind != SpanKind.HeaderToFooter), shadow));
             }
             if (matched.Count == 0) continue;
             if (wrap)
@@ -840,8 +840,8 @@ internal sealed class GroupDrawingPrint
             }
         }
 
-        // A recovered W0 H0 line has no local stroke to fall back to across
-        // a page break. Omit its point unless it reached the footer.
+        // A recovered W0 H0 line has no local stroke to fall back to.
+        // Omit its point if the printer could not resolve the span.
         foreach (var point in points.Where(p => p.Y == p.Y2))
             PrintedCellFormat.RemoveObject(point.Page, point);
 

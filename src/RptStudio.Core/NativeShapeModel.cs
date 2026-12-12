@@ -120,7 +120,7 @@ internal static class NativeShapeModel
             // line with a width is never extended, and a height would make the converter draw it as a
             // vertical stroke; SP40 and main print main's horizontal line that ends in a later section
             // horizontal at its top (review of 676fdb5, F1). Keep a zero-size line at its actual
-            // size until the printer finds its footer on the same page.
+            // size until the printer finds its footer and lays out each page.
             else if (forPrint && shape.EndSection != null && shape.Bounds.Height == 0 && placement.Box)
                 shape.Bounds = shape.Bounds with { Height = Math.Max(1, start.HeightTwips - shape.Bounds.Top) };
             if (forPrint && !placement.Box && geometry.Word == 1 && shape.EndSection != null)
