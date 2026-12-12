@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Xml.Linq;
 using Majorsilence.Crystal.Converter;
@@ -135,6 +136,8 @@ internal static class PrintSectionPageBreaks
             changed = true;
         }
         string? dataSet = (string?)table.Element(ns + "DataSetName");
+        int.TryParse(table.Element(ns + "Custom")?.Element(ns + "FooterRowsAtBottomOfPage")?.Value,
+            NumberStyles.None, CultureInfo.InvariantCulture, out int bottomRows);
         bool firstDetailStartsPage = dataSet != null && startsPageTwo?.Type == SectionType.Details;
         changed |= footers.Rewrite(report, table, reportScope, layout, BreakRow, NewName, groupEnds, firstDetailStartsPage, out bool placedBelow);
         var countRow = pageLimit > 0 && rows is { Length: > 0 }
@@ -148,7 +151,14 @@ internal static class PrintSectionPageBreaks
             if (footer == null) table.Add(footer = new XElement(ns + "Footer"));
             var footerRows = footer.Element(ns + "TableRows");
             if (footerRows == null) footer.Add(footerRows = new XElement(ns + "TableRows"));
-            footerRows.Add(BreakRow($"CountRows(\"{dataSet}\") > 0 AndAlso ({endBreak})", false));
+            // The last rows belong to the physical page footer. Its row count
+            // must still address the same fields after adding the report footer.
+            var marker = BreakRow($"CountRows(\"{dataSet}\") > 0 AndAlso ({endBreak})", false);
+            var existing = footerRows.Elements(ns + "TableRow").ToArray();
+            if (bottomRows > 0 && bottomRows <= existing.Length)
+                existing[^bottomRows].AddBeforeSelf(marker);
+            else
+                footerRows.Add(marker);
             changed = true;
         }
         if (startsPageTwo != null && dataSet != null)
@@ -230,6 +240,18 @@ internal static class PrintSectionPageBreaks
             boundaries[0] = $"({first}) AndAlso (RowNumber({scope}) = 1 OrElse Not Previous(Fields!{previousBreak}.Value))";
         }
         var grouping = details!.Element(ns + "Grouping");
+        // A break rectangle starts the next page while the old record is still
+        // current and skips the table's bottom rows. For one visible detail row,
+        // the converter's record grouping runs the footer with the last record
+        // and the repeated header with the next one (SP40 pf_field, ph_rf_fields).
+        if (main && report.Groups.Count == 0 && report.DetailColumns == null && rows.Length == 1 &&
+            bands is [{ Suppress: false, SuppressFormula: null, NewPageBefore: false, NewPageBeforeFormula: null,
+                NewPageAfterFormula: not null, NewPageAfterRecords: 0, NewPageAfterRecordsFormula: null }] &&
+            (string?)grouping?.Attribute("Name") == "CrystalDetailRecord" &&
+            (bool?)grouping.Element(ns + "PageBreakAtEnd") == true && grouping.Element(ns + "PageBreakCondition") != null &&
+            (bottomRows > 0 || layout?.Sections.Any(s => report.Sections.ElementAtOrDefault(s.FileIndex)?.Type == SectionType.PageHeader &&
+                s.Objects.Any(o => o.BindingType != null)) == true))
+            return changed ? doc.ToString(SaveOptions.DisableFormatting) : rdl;
         if ((string?)grouping?.Attribute("Name") == "CrystalDetailRecord" &&
             !bands.Any(s => s.NewPageAfterRecords > 0 || s.NewPageAfterRecordsFormula != null)) grouping.Remove();
         for (int i = 0; i < boundaries.Length; ++i)
