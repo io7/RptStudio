@@ -213,6 +213,49 @@ public sealed class GroupDrawingPageBreakTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BlankChildFootersCanBreakBetweenSectionsBeforeTheNextParent(bool scoped)
+    {
+        // R-006 Subreport2. One blank footer fits after the first child's last row.
+        // The next one starts page 3. Parent2 and its child align with page 1.
+        var rows = SubreportRows([("Key", 100), ("Strategic", 3)], scoped, parents: 2);
+        using var pdf = await Render("GroupDrawingsSubreport.rpt", rows);
+        Assert.Equal(5, pdf.NumberOfPages);
+        foreach (int pageNumber in new[] { 1, 3 })
+        {
+            var page = pdf.GetPage(pageNumber);
+            var parent = Assert.Single(page.GetWords(), w => w.Text == (pageNumber == 1 ? "Parent1" : "Parent2"));
+            // PDF text bounds depend on the available font. Both references end at 92.1 pt.
+            Assert.InRange(page.Height - parent.BoundingBox.Bottom, 91.1, 93.1);
+            Assert.Equal(Enumerable.Range(1, 51).Select(i => $"K{i:000}"), Keys(page));
+            Assert.Equal(Enumerable.Range(52, 49).Select(i => $"K{i:000}"), Keys(pdf.GetPage(pageNumber + 1)));
+        }
+        Assert.Empty(Keys(pdf.GetPage(5)));
+
+        static IEnumerable<string> Keys(Page page) => page.GetWords()
+            .Where(w => w.BoundingBox.Left < 90 && Regex.IsMatch(w.Text, @"^K\d{3}$"))
+            .OrderByDescending(w => w.BoundingBox.Bottom).Select(w => w.Text);
+    }
+
+    // RptStudio controls on either side of the measured case. Keep both sections
+    // when there are no child rows, when both fit, and when neither fits.
+    [Theory]
+    [InlineData(0, 1, 253.4)]
+    [InlineData(99, 3, 61.4)]
+    [InlineData(102, 3, 121.4)]
+    public async Task EmptyChildFootersTakeTheirOwnRoomOncePerParent(int count, int pageNumber, double y)
+    {
+        var rows = SubreportRows(count == 0 ? [] : [("Key", count), ("Strategic", 3)], parents: 2);
+        using var pdf = await Render("GroupDrawingsSubreport.rpt", rows);
+        var page = pdf.GetPage(pageNumber);
+        var parent = Assert.Single(page.GetWords(), w => w.Text == "Parent2");
+        Assert.InRange(page.Height - parent.BoundingBox.Bottom, y - 1, y + 1);
+        Assert.Equal(count * 2, pdf.GetPages().SelectMany(p => p.GetWords())
+            .Count(w => w.BoundingBox.Left < 90 && Regex.IsMatch(w.Text, @"^K\d{3}$")));
+    }
+
+    [Theory]
     // SP40 probes NarrowSum and NarrowSumSplit (R-006 round 4): GroupDrawingsSubreport.rpt with
     // the placement 1700 twips wide and the footer sum 1600 twips wide. The converter prints the
     // child in one column and its group footer as one cell that holds the sum. SAP draws the line
@@ -1042,13 +1085,13 @@ public sealed class GroupDrawingPageBreakTests
 
     // The rows of the narrow SP40 probes: one parent row and the child's invented rows, keyed by
     // the placement's name or by its scope.
-    private static JsonElement SubreportRows((string Tier, int Count)[] groups, bool scoped = false) =>
+    private static JsonElement SubreportRows((string Tier, int Count)[] groups, bool scoped = false, int parents = 1) =>
         JsonSerializer.SerializeToElement(new Dictionary<string, object>
         {
-            ["rows"] = new[] { new Dictionary<string, object>
+            ["rows"] = Enumerable.Range(1, parents).Select(i => new Dictionary<string, object>
             {
-                ["customer.name"] = "Parent1", ["customer.account_code"] = "P01", ["customer.tier"] = "Key", ["customer.credit_limit"] = 1,
-            } },
+                ["customer.name"] = $"Parent{i}", ["customer.account_code"] = "P01", ["customer.tier"] = "Key", ["customer.credit_limit"] = i,
+            }),
             ["subreports"] = new Dictionary<string, JsonElement> { [scoped ? "/1" : "GroupChild"] = Rows(groups) },
             ["reportDate"] = "2026-12-08",
             ["reportTime"] = "09:41:00",

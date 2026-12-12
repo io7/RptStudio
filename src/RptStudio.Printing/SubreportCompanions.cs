@@ -89,8 +89,12 @@ internal sealed class SubreportCompanions
     // prints becomes an empty row of its height at the end of the subreport's last table, where
     // the subreport ends, ahead of the room the converter leaves for a bottom border. Crystal
     // places them one by one, so the last record stays on its page whether or not they fit.
-    internal static void ApplyFooterRoom(ReportDefinition report, Dictionary<string, string> rdls)
+    internal static void ApplyFooterRoom(ReportDefinition report, Dictionary<string, string> rdls, ReportLayout? layout)
     {
+        var growing = PrintReportFooterBreaks.Placements(report, layout)
+            .Where(p => p.Design?.SubreportFormat?.CanGrow == true &&
+                p.Design.StoredFormatRules?.Any(r => r.Property is "CanGrow" or "Height") != true)
+            .Select(p => p.Placement).ToHashSet();
         foreach (var (stem, placement) in Placements(report))
         {
             var footers = placement.Report!.Sections.Where(s => s.Type == SectionType.ReportFooter).ToList();
@@ -113,6 +117,15 @@ internal sealed class SubreportCompanions
                 .Any(t => ((string?)t.Attribute("Name"))?.EndsWith("_Room", StringComparison.Ordinal) == true));
             var names = document.Descendants().Attributes("Name").Select(a => a.Value).ToHashSet(StringComparer.OrdinalIgnoreCase);
             int columns = table.Element(ns + "TableColumns")?.Elements(ns + "TableColumn").Count() ?? 1, next = 0;
+            if (blank.Count > 1 && blank.Count == footers.Count && border == null && growing.Contains(placement) &&
+                // The former page footer can retain its trailing page break flag.
+                !blank.SkipLast(1).Any(s => s.NewPageAfter || s.NewPageAfterFormula != null) &&
+                SeparateFooterRows(table, names) is { } separate)
+            {
+                if (!rows.HasElements) footer.Remove();
+                rows = separate;
+                columns = 1;
+            }
             foreach (var section in blank)
             {
                 string name;
@@ -126,10 +139,45 @@ internal sealed class SubreportCompanions
                 else rows.Add(row);
             }
             var custom = table.Element(ns + "Custom");
-            if (custom == null) footer.AddAfterSelf(custom = new XElement(ns + "Custom"));
+            if (custom == null) table.Add(custom = new XElement(ns + "Custom"));
             custom.SetElementValue(ns + "KeepGroupFootersWithLastRow", "false");
             rdls[stem] = document.ToString(SaveOptions.DisableFormatting);
         }
+    }
+
+    // The engine tests the combined height of a table's Footer before it tries to
+    // place any row, even with KeepFooterRowsTogether off. In R-006 Subreport2 this
+    // moves two blank sections together and pushes three details off the next page.
+    // In a growing grouped child, put them in separate detail rows of a following
+    // table. Its one sentinel record makes the rows print once per placement.
+    private static XElement? SeparateFooterRows(XElement table, HashSet<string> names)
+    {
+        XNamespace ns = table.Name.Namespace;
+        if (table.Element(ns + "TableGroups") == null || table.ElementsAfterSelf().Any() ||
+            table.Element(ns + "Height") != null || table.Element(ns + "Width") is not { } width ||
+            table.Document?.Root?.Element(ns + "DataSets")?.Elements(ns + "DataSet")
+                .Any(d => (string?)d.Attribute("Name") == RdlConverter.RowSentinelDataSetName) != true)
+            return null;
+
+        string position = table.Element(ns + "Top")?.Value ?? "0pt";
+        if (!position.EndsWith("pt", StringComparison.Ordinal) ||
+            !decimal.TryParse(position.AsSpan(0, position.Length - 2), NumberStyles.Number, CultureInfo.InvariantCulture, out var top))
+            return null;
+
+        // The engine links siblings at their design edges. A nominal height with
+        // the next Top exactly at its end puts the first blank at the table's
+        // actual printed bottom, even when the table has grown onto another page.
+        table.Add(new XElement(ns + "Height", "1pt"));
+        string name = "RptStudioBlankFooters";
+        while (!names.Add(name)) name += "_";
+        var rows = new XElement(ns + "TableRows");
+        table.AddAfterSelf(new XElement(ns + "Table", new XAttribute("Name", name),
+            new XElement(ns + "Top", FormattableString.Invariant($"{top + 1}pt")),
+            new XElement(ns + "DataSetName", RdlConverter.RowSentinelDataSetName),
+            width, new XElement(ns + "TableColumns", new XElement(ns + "TableColumn", width)),
+            new XElement(ns + "Details", rows),
+            new XElement(ns + "Custom", new XElement(ns + "KeepDetailRowsTogether", "false"))));
+        return rows;
     }
 
     private static IEnumerable<string> Names(ReportDefinition report)
