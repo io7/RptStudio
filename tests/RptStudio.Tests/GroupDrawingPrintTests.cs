@@ -198,17 +198,20 @@ public sealed class GroupDrawingPrintTests
         plain.Sections.Single(s => s.Type == SectionType.GroupHeader).Objects.RemoveAll(o => o is ShapeObject);
         using var pdf = PdfDocument.Open((await RenderModel(report)).Pdf);
         using var baseline = PdfDocument.Open((await RenderModel(plain)).Pdf);
-        // Not SAP's output: SAP never printed this report with New Page Before, so the two
-        // pages, and the pieces on them, are RptStudio's own layout.
-        Assert.Equal(2, pdf.NumberOfPages);
-        Assert.Equal(2, baseline.NumberOfPages);
-        AssertGroup(pdf.GetPage(1), 84.1, 118.1);
-        AssertGroup(pdf.GetPage(2), 54.1, 100.1);
-        Assert.Contains("Birch", pdf.GetPage(1).Text);
-        Assert.DoesNotContain("Cedar", pdf.GetPage(1).Text);
-        Assert.Contains("Cedar", pdf.GetPage(2).Text);
-        Assert.DoesNotContain("Birch", pdf.GetPage(2).Text);
-        foreach (var page in pdf.GetPages())
+        // SAP SP40 printed this report with New Page Before on other rows (R-006 round 3,
+        // parity/neighbours/NPBTop/sap.pdf): the report header alone on page 1, and each group
+        // from 54.1 under the page header. The pieces' ends here are RptStudio's own layout.
+        Assert.Equal(3, pdf.NumberOfPages);
+        Assert.Equal(3, baseline.NumberOfPages);
+        Assert.Empty(pdf.GetPage(1).Letters);
+        Assert.Empty(Paths(pdf.GetPage(1), Guide));
+        AssertGroup(pdf.GetPage(2), 54.1, 88.1);
+        AssertGroup(pdf.GetPage(3), 54.1, 100.1);
+        Assert.Contains("Birch", pdf.GetPage(2).Text);
+        Assert.DoesNotContain("Cedar", pdf.GetPage(2).Text);
+        Assert.Contains("Cedar", pdf.GetPage(3).Text);
+        Assert.DoesNotContain("Birch", pdf.GetPage(3).Text);
+        foreach (var page in pdf.GetPages().Skip(1))
         {
             Assert.Single(Paths(page, Guide));
             Assert.Equal(baseline.GetPage(page.Number).Letters.Select(l => (l.Value, l.StartBaseLine, l.EndBaseLine)),

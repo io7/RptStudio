@@ -118,9 +118,9 @@ public sealed class OneCurrencySymbolPerPageTests
     // A record that the Details section's Suppress formula hides prints nothing but uses up the symbol of the page it
     // would print on: the page of the record before it, or after New Page After the next page. storednpa_sec_suppress
     // (SAP probe of the fc6abb3 review's suites sweep) has a stored New Page After on Details: R2 is hidden after R1's
-    // break, on page 2, so R3 prints no symbol there (SAP also prints an empty fourth page, a pagination difference).
+    // break, on page 2, so R3 prints no symbol there, and the report footer gets a fourth page of its own.
     // detnpb_sec_suppress (SAP probe dx_detnpb_hide_a2 of the a751a4c review) has a stored New Page Before on Details:
-    // every record starts a page, so the hidden R2 uses up the symbol of R3's page (SAP also prints an empty first page).
+    // every record starts a page, so the hidden R2 uses up the symbol of R3's page; the report header is alone on page 1.
     [Theory]
     [InlineData("base_static", "R1: $100.50 100.50 | R2: 200.25 200.25 | R3: 300.75 300.75")]
     [InlineData("newpage_static", "R1: $100.50 100.50 | R2: 200.25 200.25 || R3: $300.75 300.75 | R4: 400.00 400.00")]
@@ -137,8 +137,8 @@ public sealed class OneCurrencySymbolPerPageTests
     [InlineData("sec_suppress_first", "R2: 200.25 200.25 | R3: 300.75 300.75")]
     [InlineData("sec_suppress_mid", "R1: $100.50 100.50 | R3: 300.75 300.75")]
     [InlineData("sec_suppress_p2", "R1: $100.50 100.50 | R2: 200.25 200.25 || R4: 400.00 400.00")]
-    [InlineData("storednpa_sec_suppress", "R1: $100.50 100.50 || R3: 300.75 300.75 || R4: $400.00 400.00")]
-    [InlineData("detnpb_sec_suppress", "R1: $100.50 100.50 || R3: 300.75 300.75 || R4: $400.00 400.00")]
+    [InlineData("storednpa_sec_suppress", "R1: $100.50 100.50 || R3: 300.75 300.75 || R4: $400.00 400.00 || ")]
+    [InlineData("detnpb_sec_suppress", " || R1: $100.50 100.50 || R3: 300.75 300.75 || R4: $400.00 400.00")]
     public async Task DetailsRowsPrintWhatSapSp40Prints(string sapCase, string sapRows)
     {
         string symbolType = sapCase == "fixed_static" ? "1" : "2";
