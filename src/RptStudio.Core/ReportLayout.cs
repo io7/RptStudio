@@ -218,6 +218,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             control != null && formula != null && part.Conditions.TryGetValue(control, out var stored) && stored.Text == formula
                 ? stored : null;
 
+        var nativeTotals = NativeRunningTotals.Read(part);
+        var totalsByName = nativeTotals.ToLookup(t => t.Name, StringComparer.OrdinalIgnoreCase);
         var runningTotals = report.Fields.OfType<RunningTotalField>()
             .GroupBy(f => f.Name.TrimStart('#'), StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
@@ -260,6 +262,21 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             if (fieldType is 9 or 10 or 15 && TemporalDisplay.Read(part.Records, control, fieldType, part.Formulas) is { } td)
                 return item with { TemporalDisplay = td, NumberLanguage = report.Language };
             return item;
+        }
+
+        // A sum binds to the summary or running-total pool. Select the numeric
+        // format of its result without treating that placement as an editable
+        // database field. Other totals keep their existing print path.
+        LayoutObject SumSymbol(LayoutObject item, ControlRecord control, ObjectFormat format, int? input)
+        {
+            if (part.Scope.Length != 0 || item.NumberDisplay != null || input is not (>= 0 and <= 7)) return item;
+            byte type = input == 7 ? (byte)7 : (byte)6;
+            if (item.RunningTotalFormats?.GetValueOrDefault(type) is { } pattern)
+                format = format with { FormatString = pattern };
+            var display = NumberDisplay.Read(part.Records, control, type, part.Formulas, format);
+            return display is { HasStaticOneSymbolPerPage: true, HasDynamicFormulas: false }
+                ? item with { NumberDisplay = display, NumberPattern = format.FormatString, NumberLanguage = report.Language }
+                : item;
         }
 
         IEnumerable<LayoutObject> Describe(ReportObject obj, int sectionIndex, int modelIndex)
@@ -329,8 +346,15 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 part.ReportFields.ClockField(slot, control.Reference) is { } clock)
                 display = display with { PlacedClock = (clock.Function, clock.Type, modelIndex),
                     TemporalFormat = Majorsilence.Crystal.Parser.RptParser.TemporalFieldFormat(part.Records, control.Start, control.End, clock.Type) };
-            if (obj is FieldObject { SummaryFunction: not null } && control?.Reference is { } summary)
+            if (obj is FieldObject { SummaryFunction: { } function } && control?.Reference is { } summary)
+            {
                 display = display with { Detail = summary };
+                // The model drops the table name. Read the full source from the stored reference.
+                const string sumPrefix = "Sum of ";
+                if (function == AggregateFunction.Sum && report.Sections[sectionIndex].Type == SectionType.GroupFooter &&
+                    summary.StartsWith(sumPrefix, StringComparison.OrdinalIgnoreCase))
+                    display = SumSymbol(display, control, obj.Format, part.DatabaseFields.FindDeclared(summary[sumPrefix.Length..])?.NativeType?.Type);
+            }
             if (obj is FieldObject fieldObj && fieldObj.FieldName.StartsWith('#') &&
                 runningTotals.TryGetValue(fieldObj.FieldName[1..], out var rt))
             {
@@ -338,6 +362,9 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 if (control != null)
                     display = display with { RunningTotalFormats = RunningTotalTypes.ToDictionary(type => type, type =>
                         Majorsilence.Crystal.Parser.RptParser.RunningTotalFieldFormat(part.Records, control.Start, control.End, type, MachineCurrency)) };
+                if (control != null && report.Sections[sectionIndex].Type == SectionType.Details &&
+                    totalsByName[fieldObj.FieldName[1..]].Take(2).ToArray() is [{ Operation: 0 } total])
+                    display = SumSymbol(display, control, obj.Format, total.SummarizedType);
             }
             if (control is { BindingTailAt: >= 0, Reference: { } source } && bindingTypes.TryGetValue(source, out var type))
                 display = display with { BindingType = type };
@@ -504,7 +531,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 .Select(p => new LayoutParameter(p.Name, p.DataType, p.DefaultValue, string.IsNullOrEmpty(p.PromptText) ? null : p.PromptText)).ToArray(),
             RunningTotals = report.Fields.OfType<RunningTotalField>()
                 .Select(rt => new LayoutRunningTotal(rt.Name.TrimStart('#'), rt.Function.ToString(), rt.SummarizedFieldName, rt.EvaluateOn.ToString(), rt.ResetOn.ToString())).ToArray(),
-            RunningTotalDefinitions = NativeRunningTotals.Read(part),
+            RunningTotalDefinitions = nativeTotals,
             GroupSelectionFormula = groupSelection,
             Selections = new(recordSelection, groupSelection ?? ""),
             DatabaseFields = part.DatabaseFields.Sources,

@@ -51,6 +51,8 @@ internal sealed class PrintVariables
         // A Details field with one symbol per page whose section a Suppress formula can hide: the field reads its record
         // number and whether the page breaks after the record (see CountHiddenRecords).
         internal bool HiddenRecords { get; init; }
+        internal bool MainDetail { get; init; }
+        internal bool SymbolBeforeDetailsOnly { get; init; }
         // The place of the field's row among its table's rows in print order (see SectionMark), or -1.
         internal int SectionOrder { get; init; } = -1;
         // Earlier report-header placements and pure fields contribute to the value shown in the page header. A header
@@ -65,7 +67,7 @@ internal sealed class PrintVariables
         internal bool LateDisplay { get; init; }
     }
     private sealed record Occurrence(PageItem Item, int Placement, int Instance, int Page, int Row, int RecordCount, Dictionary<string, object?> Values,
-        bool BreakAfter = false);
+        bool BreakAfter = false, bool SymbolUsedByDetails = false);
     // A printed row of a group header, Details or group footer section: its report scope and subreport instance, its place
     // among the table's rows in print order (group headers outermost first, Details, group footers innermost first), its
     // record number and page, and whether a page break follows it.
@@ -221,6 +223,7 @@ internal sealed class PrintVariables
     // The scope whose group header and Details rows set the page header's evaluation boundary, and how many such rows it has.
     private int headerScope = -1;
     private int headerBands;
+    private readonly HashSet<int> mainDetailRows = [];
     private PrintDrilldowns? drilldowns;
     private int mainScope = -1;
     private IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading;
@@ -850,12 +853,15 @@ internal sealed class PrintVariables
                 (bandSection.SuppressFormula != null || first.Scope.Layout.Sections.Any(s => s.FileIndex == band &&
                     s.StoredFormatRules?.Any(r => r.Property == "SectionSuppress") == true));
             string? breakAfter = hiddenRecords ? BreakAfterRecord(cell, ns) : null;
+            var mainBand = scope == mainScope ? definition.Sections.ElementAtOrDefault(band)?.Type : null;
             bool hasRowNumber = orderedScope || needsRecord || sectionRow >= 0 || headerReaders.Contains(cell) || calls.Count > 0 || calledField || nativeOrder >= 0 ||
                 hiddenRecords;
             placements.Add(new(ids.ToArray(), inputs, childInstance, orderedScope, needsRecord, section, after)
             {
                 Band = band,
                 HiddenRecords = hiddenRecords,
+                MainDetail = mainBand == SectionType.Details,
+                SymbolBeforeDetailsOnly = oneSymbolPerPage && mainBand is SectionType.GroupHeader or SectionType.GroupFooter or SectionType.ReportFooter,
                 SectionOrder = hiddenRecords ? Array.FindIndex(tableRows, tableRow => cell.Ancestors(ns + "TableRow").Contains(tableRow)) : -1,
                 NativeOrder = nativeOrder,
                 CallsByScript = calls,
@@ -942,7 +948,11 @@ internal sealed class PrintVariables
         bool headerSections = headerReaders.Count > 0 && sectionRows.Length > 1;
         bool hiddenSections = placements.Skip(firstPlacement).Any(p => p.HiddenRecords);
         if (headerSections) (headerScope, headerBands) = (scope, sectionRows.Length);
-        var markedRows = hiddenSections ? tableRows : headerSections ? sectionRows : [];
+        // A main group or report footer, or a later group header, loses the
+        // symbol after the first Details row on the physical page (SP40).
+        // A row counts even if it contains no amount. Page bands are independent.
+        bool markDetails = placements.Skip(firstPlacement).Any(p => p.SymbolBeforeDetailsOnly);
+        var markedRows = hiddenSections ? tableRows : headerSections || markDetails ? sectionRows : [];
         string markInstance = hiddenSections && formulas.First().Scope.Stem != "Report"
             ? $"CStr(First(Fields!{RdlConverter.RowSentinelDataSetName}.Value, \"{RdlConverter.RowSentinelDataSetName}\"))" : "\"0\"";
         var emptyItems = doc.Descendants().Where(item => ((string?)item.Attribute("Name"))?.EndsWith("_NoRows", StringComparison.Ordinal) == true)
@@ -950,6 +960,9 @@ internal sealed class PrintVariables
         for (int i = 0; i < markedRows.Length; i++)
         {
             var row = markedRows[i];
+            if (markDetails && row.Parent?.Parent == detailRows && (string?)row.Element(ns + "Height") != "0pt")
+                mainDetailRows.Add(i);
+            else if (!hiddenSections && !headerSections) continue;
             // A Details row of zero height that holds a page break prints only when the page breaks after the record. The
             // last row of a group footer is followed by its group's page break when the break has no condition.
             var footerGrouping = row.Parent?.Parent is { } footer && footer.Name == ns + "Footer" && !row.ElementsAfterSelf(ns + "TableRow").Any()
@@ -1112,6 +1125,7 @@ internal sealed class PrintVariables
             for (int n = 0; n < pages.Count; n++)
             {
                 Dictionary<int, string>? lastDetails = null;
+                bool printedDetails = false;
                 var cells = pages[n].Cast<PageItem>().Where(p => p.Tooltip?.StartsWith(prefix, StringComparison.Ordinal) == true)
                     .OrderBy(p => p.Y).ThenBy(p => p.X).ThenBy(p => p.ItemNumber);
                 foreach (var cell in cells)
@@ -1126,6 +1140,7 @@ internal sealed class PrintVariables
                         int record = ReadNumber(ref tag, "record number", 0);
                         bool breaks = ReadNumber(ref tag, "page break after a section", 0) == 1;
                         if (markScope == headerScope && band < headerBands) firstSections.TryAdd(n, (record, band));
+                        if (markScope == mainScope && mainDetailRows.Contains(band)) printedDetails = true;
                         sections.Add(new(markScope, markInstance, band, record, n, breaks));
                         continue;
                     }
@@ -1138,6 +1153,7 @@ internal sealed class PrintVariables
                     if (lastDetail)
                     {
                         (lastDetails ??= [])[id] = tag.ToString();
+                        printedDetails = true;
                         continue;
                     }
                     string? detail = lastDetails?.GetValueOrDefault(id);
@@ -1164,7 +1180,9 @@ internal sealed class PrintVariables
                     // Clear any amount the renderer took from the next page.
                     if (detail != null && values[PlacedNumber] == null && cell is PageText footer)
                         footer.Text = "";
-                    occurrences.Add(new(cell, id, instance, n, row, recordCount, values, breakAfter));
+                    occurrences.Add(new(cell, id, instance, n, row, recordCount, values, breakAfter,
+                        printedDetails && site.SymbolBeforeDetailsOnly));
+                    printedDetails |= site.MainDetail;
                 }
             }
             if (occurrences.Count == 0) return;
@@ -1370,7 +1388,8 @@ internal sealed class PrintVariables
                     previous[key] = (printed.Page, group, raw);
                 }
                 bool hidden = site.Suppressed || printed.Values.GetValueOrDefault(SuppressedCell) is true;
-                bool laterOnPage = !measuring && !occurrenceOnPage.Add((printed.Placement, printed.Instance, printed.Page));
+                bool laterOnPage = !measuring && (printed.SymbolUsedByDetails ||
+                    !occurrenceOnPage.Add((printed.Placement, printed.Instance, printed.Page)));
                 foreach (var cell in flow.Pieces(printed.Item))
                 {
                     var format = new PrintedCellFormat(cell, hidden);
