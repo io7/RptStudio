@@ -314,5 +314,5 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
     }
 
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "RemoveObject")]
-    private static extern void RemoveObject(Page page, PageItem item);
+    internal static extern void RemoveObject(Page page, PageItem item);
 }
