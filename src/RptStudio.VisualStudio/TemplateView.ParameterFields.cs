@@ -90,7 +90,7 @@ internal sealed partial class TemplateView
         if (parameter != null)
         {
             Add("_Edit…", "RptStudioEditParameter", () => parameter.CanEdit, () => EditParameterInOutline(parameter));
-            Add("Re_name…", "RptStudioRenameParameter", () => parameter.CanRename, () => RenameParameterInOutline(parameter));
+            Add("_Rename…", "RptStudioRenameParameter", () => parameter.CanRename, () => RenameParameterInOutline(parameter));
             Add("_Delete", "RptStudioDeleteParameter", () => parameter.CanDelete, () => DeleteParameterInOutline(parameter));
             menu.Items.Add(new Separator());
         }
@@ -144,7 +144,7 @@ internal sealed partial class TemplateView
         }
         lines.Add(entry.Uses is { Length: > 0 } uses ? "Used by: " + string.Join(", ", uses) + "." : "Not used in the report.");
         if (entry.ReadOnlyReason != null) lines.Add(entry.ReadOnlyReason);
-        else if (entry.CanEdit && !entry.CanDelete) lines.Add("Delete is not available while formulas or selection formulas use the parameter.");
+        else if (entry.Restriction != null) lines.Add(entry.Restriction);
         return string.Join("\n", lines);
     }
 
@@ -349,6 +349,12 @@ internal sealed partial class TemplateView
         Place(descriptionOnly, optional);
         var defaultBlock = Field("Default _Value", defaultValue);
         Place(defaultBlock, wide: true);
+        if (entry?.StoredDefaultsNotice is string notice)
+        {
+            var note = new TextBlock { Text = notice, TextWrapping = TextWrapping.Wrap };
+            UseDesignerTextColor(note);
+            Place(note, wide: true);
+        }
         Place(custom, multiple);
         Place(discrete, range);
         var lengthBlocks = (Field("Min Len_gth", minLength), Field("Max Lengt_h", maxLength));
@@ -526,7 +532,7 @@ internal sealed partial class TemplateView
         }
         var create = Command("_New…", "RptStudioParameterFieldsNew");
         var edit = Command("_Edit…", "RptStudioParameterFieldsEdit");
-        var rename = Command("Re_name…", "RptStudioParameterFieldsRename");
+        var rename = Command("_Rename…", "RptStudioParameterFieldsRename");
         var remove = Command("_Delete", "RptStudioParameterFieldsDelete");
         TemplateParameterInfo? Selected() => (list.SelectedItem as ListBoxItem)?.Tag as TemplateParameterInfo;
         void Update()

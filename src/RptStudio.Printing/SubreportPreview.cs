@@ -15,7 +15,7 @@ public static class SubreportPreview
         // A drill-down renders a child storage on its own. Its inherited clock must come
         // from the original main report, including when the user opens a tab later.
         var startedAt = path[0]?.StartedAtUnixSeconds;
-        var clock = PrintClock.Read(data, ReportDocument.Open(template).Layout.FixedPrintClock,
+        var clock = PrintClock.Read(data, ReportDocument.OpenForPrint(template).FixedPrintClock,
             startedAt.HasValue ? DateTimeOffset.FromUnixTimeSeconds(startedAt.Value).LocalDateTime : null);
         foreach (var target in path)
         {

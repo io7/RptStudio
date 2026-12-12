@@ -89,7 +89,11 @@ public sealed partial class ReportDocument
         return layout;
     }
 
-    public static ReportDocument Open(ReadOnlySpan<byte> file)
+    internal static ReportLayout OpenForPrint(ReadOnlySpan<byte> file) => Open(file, readDefinitions: false).Layout;
+
+    public static ReportDocument Open(ReadOnlySpan<byte> file) => Open(file, readDefinitions: true);
+
+    private static ReportDocument Open(ReadOnlySpan<byte> file, bool readDefinitions)
     {
         if (file.Length > MaxFileSize) throw new InvalidDataException("Choose a report of 16 MiB or less.");
         if (!file.StartsWith(new byte[] { 0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1 }))
@@ -105,7 +109,7 @@ public sealed partial class ReportDocument
                 return new(bytes, null, new ReportLayout(0, []) { LegacyArchive = legacy });
             using var projection = RootStorage.Create(design, OpenMcdf.Version.V3, StorageModeFlags.LeaveOpen);
             int total = 0, count = 0, schemaBudget = ContentsCodec.MaxPayloadSize, pictureBudget = 32 * 1024 * 1024;
-            part = ReportDefinitionPart.Read(source, projection, "", 0, bytes.Length, ref total, ref count, ref schemaBudget, ref pictureBudget);
+            part = ReportDefinitionPart.Read(source, projection, "", 0, bytes.Length, ref total, ref count, ref schemaBudget, ref pictureBudget, readDefinitions);
         }
         catch (Exception ex) when (ex is FileFormatException or IOException or ArgumentException or InvalidOperationException or OverflowException)
         {
@@ -115,7 +119,7 @@ public sealed partial class ReportDocument
         var parsed = RptParser.Parse(design);
         if (!parsed.Success || parsed.Report is null || parsed.Report.Sections.Count == 0)
             throw new InvalidDataException("No supported report sections could be read.");
-        return new(bytes, part, ReportLayout.From(parsed.Report, part));
+        return new(bytes, part, ReportLayout.From(parsed.Report, part, readDefinitions));
     }
 
     public CrossTabPreview PreviewCrossTab(string id, string data, int measure = 0) => PreviewCrossTab(id, data, (int?)measure);

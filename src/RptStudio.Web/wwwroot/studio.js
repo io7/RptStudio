@@ -28,6 +28,7 @@ const canvasItems = new Map();
 const outlineItems = new Map();
 // Outline entries of the parameter fields by name; "" is the Parameter Fields heading.
 const parameterItems = new Map();
+let refreshParameterFields;
 const sectionsByObject = new Map();
 const formatTargets = new Map();
 const objectList = [];
@@ -141,6 +142,7 @@ function stepWebHistory(from, to) {
 byId("undo").onclick = () => stepWebHistory(undoSteps, redoSteps);
 byId("redo").onclick = () => stepWebHistory(redoSteps, undoSteps);
 if (!editorHost) document.addEventListener("keydown", event => {
+  if (document.querySelector("dialog[open]")) return;
   if (!(event.ctrlKey || event.metaKey) || event.altKey || event.target.closest("input, textarea, [contenteditable=true]")) return;
   const key = event.key.toLowerCase();
   if (key !== "z" && key !== "y") return;
@@ -454,6 +456,7 @@ async function saveStructuralEdit(mutation, scope, id, target, current) {
     const edited = new File([await response.blob()], file.name, {type:file.type});
     const model = await read(edited);
     current();
+    if (model.revision === docs.get("")?.revision && !editCount()) return;
     let selectedId = id;
     if (target?.index != null) {
       let page = model;
@@ -470,20 +473,20 @@ function openParameterFields(opener, selectName, createNew = false) {
   const scope = byId("scope").value;
   const name = scope ? byId("scope").selectedOptions[0]?.textContent : "";
   const page = () => docs.get(scope);
-  showParameterFields({
+  refreshParameterFields = showParameterFields({
     title: name ? "Parameter Fields · " + name : "Parameter Fields",
-    read: () => ({definitions:page()?.parameterDefinitions ?? [], canCreate:!!page()?.canCreateParameter,
+    read: () => ({revision:docs.get("")?.revision, definitions:page()?.parameterDefinitions ?? [], canCreate:!!page()?.canCreateParameter,
       reason:page()?.parameterReadOnlyReason}),
-    save: change => setParameter({scope, ...change}),
+    save: (change, revision) => setParameter({scope, ...change}, revision),
     restoreFocus: chosen => {
+      refreshParameterFields = undefined;
       const node = opener?.isConnected ? opener : parameterItems.get(chosen) ?? parameterItems.get("");
       (node?.offsetWidth ? node : byId("object-picker"))?.focus({preventScroll:true});
     }
   }, selectName, createNew);
 }
 
-async function setParameter(change) {
-  const revision = docs.get("")?.revision;
+async function setParameter(change, revision) {
   const current = () => {
     if (docs.get("")?.revision !== revision || !docs.has(change.scope)) throw new Error("The report changed. Reopen Parameter Fields.");
   };
@@ -702,6 +705,7 @@ function setDocument(input, model, selectId, scope = "", changes = {}, selectNam
   byId("filename").textContent = file.name;
   document.title = file.name + " · RptStudio";
   showScope(docs.has(scope) ? scope : "", selectId, selectName, pictureIndex, textElement);
+  refreshParameterFields?.();
 }
 function showScope(id, selectId, selectName, pictureIndex, textElement) {
   rowPreview = undefined;

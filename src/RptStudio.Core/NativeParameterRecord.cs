@@ -136,7 +136,8 @@ internal sealed class NativeParameterRecord
             start = at;
             string link = ReadString(data, ref at);
             Take(Field.Link, start, at);
-            if (at + 4 != data.Length) return null;
+            // The identity check below also rejects an unknown extension after the four-byte tail.
+            if (at + 4 > data.Length) return null;
             bool optional = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(at + 2)) != 0;
             Take(Field.Tail, at, at + 4);
             bool discrete = flags[3] != 0, range = flags[4] != 0;

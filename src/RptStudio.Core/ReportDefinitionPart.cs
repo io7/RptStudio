@@ -62,7 +62,7 @@ internal sealed class ReportDefinitionPart
 
     // Only design streams referenced by an actual placement enter the parser's working file.
     public static ReportDefinitionPart Read(Storage source, Storage projection, string scope, int depth,
-        int maxInput, ref int expanded, ref int parts, ref int schemaBudget, ref int pictureBudget)
+        int maxInput, ref int expanded, ref int parts, ref int schemaBudget, ref int pictureBudget, bool readDefinitions = true)
     {
         if (++parts > 128) throw new InvalidDataException("The report contains too many embedded designs.");
         if (!source.TryOpenStream("Contents", out var contents)) throw new InvalidDataException("The file has no Crystal Reports Contents stream.");
@@ -79,7 +79,7 @@ internal sealed class ReportDefinitionPart
         // it never stops an open or a print (R-004 review RS-2: main opens such files, and SP40 loads some of them).
         try
         {
-            if (source.TryOpenStream("PromptManager", out var promptStream))
+            if (readDefinitions && source.TryOpenStream("PromptManager", out var promptStream))
             {
                 using (promptStream)
                 {
@@ -154,7 +154,7 @@ internal sealed class ReportDefinitionPart
                 childContents.ReadExactly(header);
                 if (!ContentsCodec.SupportsHeader(header)) continue;
             }
-            part.Children[index] = Read(child, projection.CreateStorage(name), scope + "/" + index, depth + 1, maxInput, ref expanded, ref parts, ref schemaBudget, ref pictureBudget);
+            part.Children[index] = Read(child, projection.CreateStorage(name), scope + "/" + index, depth + 1, maxInput, ref expanded, ref parts, ref schemaBudget, ref pictureBudget, readDefinitions);
         }
         return part;
     }
