@@ -36,12 +36,13 @@ const {testConditionalFormats} = require('./conditional-formats.cjs');
 const {testTextElements} = require('./text-elements.cjs');
 const {testDeleteControls} = require('./delete-controls.cjs');
 const {testParameterFields} = require('./parameter-fields.cjs');
+const {testRunningTotal} = require('./running-totals.cjs');
 
 const fixtures = ['PlacedPrompts.rpt','MultiValuePrompts.json','StringRangeCustomers.rpt','StringRangeCustomers.json','RangeCustomers.rpt','RangeCustomers.json','PrintPreview.json','LinkedProducts.json',
   'LinkedSubreport.rpt','LinkedSubreport.json','SubreportNames.rpt','LinkSources.rpt','MixedTextFields.rpt',
   'ComponentGallery.rpt','PictureMark.png','meridian/ProductCatalog.rpt','meridian/BasicSyntax.rpt','meridian/SharedInvoices.rpt','meridian/SharedInvoices.json','meridian/WideShape.rpt','LegacyArchive.rpt','LegacyFields.rpt','OlapGrid.rpt',
   'meridian/TransitTime.rpt','meridian/TransitShipments.json','meridian/CustomerGroups.json','meridian/GroupDrawings.rpt',
-  'meridian/EmbeddedGroupDrawings.rpt','meridian/EmbeddedGroupDrawings.json',
+  'meridian/EmbeddedGroupDrawings.rpt','meridian/EmbeddedGroupDrawings.json','ledger/Ledger.rpt',
   'meridian/SuppressionDialects.rpt','meridian/SuppressionDialects.json',
   'meridian/ConditionalFormatDialects.rpt','meridian/CarrierScorecard.rpt','meridian/FormulaScorecards.json','meridian/DateScorecards.json','meridian/CarrierScorecard.json','meridian/CustomerStatement.rpt','meridian/StatementFields.json',
   'meridian/InvoiceAging.rpt','meridian/AgingInvoices.json','meridian/PreviewCustomers.sqlite','meridian/ProductPictures.sqlite','meridian/SummaryCustomers.json']
@@ -86,6 +87,7 @@ async function exercise(session) {
   await testScripts(session,workspace);
   await testReportFields(session,workspace);
   await testParameterFields(session,sample);
+  await testRunningTotal(session,path.join(workspace,'Ledger.rpt'));
   await testFormulaGroup(session,workspace);
   await testPrinting(session, report, path.join(workspace, 'PrintPreview.json'));
   await testRangePrinting(session,path.join(workspace,'RangeCustomers.rpt'),path.join(workspace,'RangeCustomers.json'));

@@ -5,8 +5,8 @@ using Majorsilence.Crystal.Parser.Chunks;
 namespace RptStudio.Core;
 
 /// <summary>
-/// Adds, replaces and removes the records of one field-manager pool, for any record kind that lives there (parameters
-/// now, running totals next). The pools sit between tag 111 and tag 112 in a fixed order. The census (tag 110, nested
+/// Adds, replaces and removes the records of one field-manager pool, including parameters
+/// and running totals. The pools sit between tag 111 and tag 112 in a fixed order. The census (tag 110, nested
 /// in 111) counts each pool; a stored census word is count ^ 0x0101 (the masks of 111 and 110). Other records refer to a
 /// pool entry as <c>String(name)</c>, the pool byte and a u16 slot, so removing an entry renumbers later slots
 /// (<see cref="FindReferences"/>, <see cref="Renumber"/>).

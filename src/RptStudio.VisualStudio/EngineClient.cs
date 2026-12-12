@@ -29,7 +29,7 @@ internal static class EngineClient
     public static Task<byte[]> SaveAsync(byte[] report, TemplateChanges edits, TemplateInsertion? insert = null, TemplateNewGroup? insertGroup = null,
         string? deleteControl = null, TemplateDestination? destination = null, TemplateGroupSummary? summary = null,
         TemplateSubreportLinkChange? subreportLink = null, TemplatePictureBinding? pictureBinding = null, TemplateScript? script = null, TemplateObjectFormat? format = null, TemplateSubreportLinkChange[]? subreportLinks = null, TemplatePrintDateAndTime? printDateAndTime = null,
-        TemplateParameterChange? parameter = null)
+        TemplateParameterChange? parameter = null, TemplateNewRunningTotal? runningTotal = null)
     {
         if (edits.WriteVersion != 1 || edits.Revision is not { Length: > 0 } revision)
             throw new InvalidOperationException("The report engine and editor use different save protocols. Reopen the report with matching versions.");
@@ -38,7 +38,7 @@ internal static class EngineClient
             Revision = revision,
             Changes = edits.Count == 0 && (insert != null || insertGroup != null || deleteControl != null || destination != null ||
                 summary != null || subreportLink != null || subreportLinks != null || pictureBinding != null || script != null || format != null || printDateAndTime != null ||
-                parameter != null) ? null : edits,
+                parameter != null || runningTotal != null) ? null : edits,
             Insert = insert,
             InsertGroup = insertGroup,
             DeleteControl = deleteControl,
@@ -49,6 +49,7 @@ internal static class EngineClient
             SetObjectFormat = format,
             SetPrintDateAndTime = printDateAndTime,
             SetParameter = parameter,
+            InsertRunningTotal = runningTotal,
             InsertSummary = summary
         };
         return RunAsync(report, "edit-v1", Serialize(request));
@@ -230,6 +231,7 @@ internal sealed class TemplateLayout
     // Null when the report's parameters cannot be authored, such as in a legacy archive.
     [DataMember] public TemplateParameterInfo[]? ParameterDefinitions { get; set; }
     [DataMember] public bool CanCreateParameter { get; set; }
+    [DataMember] public TemplateRunningTotalOptions? RunningTotalOptions { get; set; }
     [DataMember] public string? ParameterReadOnlyReason { get; set; }
     [DataMember] public TemplateComponentGroup[]? FormulaVocabulary { get; set; }
     [DataMember] public TemplateComponentGroup[]? FormulaReferences { get; set; }
@@ -281,22 +283,6 @@ internal sealed class TemplateGroup
     [DataMember] public bool CanEditInterval { get; set; }
     [DataMember] public bool CanAddSummary { get; set; }
     [DataMember] public int HeaderSection { get; set; }
-}
-
-[DataContract]
-internal sealed class TemplateSummarySource
-{
-    [DataMember] public string Source { get; set; } = "";
-    [DataMember] public bool Numeric { get; set; }
-}
-
-[DataContract]
-internal sealed class TemplateSummaryFunction
-{
-    [DataMember] public string Name { get; set; } = "";
-    [DataMember] public string Label { get; set; } = "";
-    [DataMember] public bool NumericOnly { get; set; }
-    public override string ToString() => Label;
 }
 
 [DataContract]
@@ -680,6 +666,7 @@ internal sealed class TemplateWrite
     [DataMember(EmitDefaultValue = false)] public TemplateObjectFormat? SetObjectFormat { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplatePrintDateAndTime? SetPrintDateAndTime { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplateParameterChange? SetParameter { get; set; }
+    [DataMember(EmitDefaultValue = false)] public TemplateNewRunningTotal? InsertRunningTotal { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplateScript? SetScript { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplatePictureBinding? SetDatabasePictureField { get; set; }
 }

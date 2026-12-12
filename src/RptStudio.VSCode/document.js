@@ -220,6 +220,11 @@ class Report {
   setPrintDateAndTime(setting, selection, epoch, token) {
     return this.structuralEdit({setPrintDateAndTime:setting}, epoch, token, selection.scope, selection);
   }
+  // One definition and any pending edits share a revision and an undo step.
+  // Adding a field keeps the current control selected.
+  insertRunningTotal(total, selection, epoch, token) {
+    return this.structuralEdit({insertRunningTotal:total}, epoch, token, total.scope, {...selection, scope:total.scope});
+  }
   // A Parameter Fields command (Create, Edit, Rename or Delete) in change.scope. The selection is
   // the object selected in that scope, which stays selected when the command keeps it.
   setParameter(change, selection, epoch, token) {

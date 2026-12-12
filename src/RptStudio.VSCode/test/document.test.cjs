@@ -101,11 +101,11 @@ test('an incompatible worker or an obsolete layout cannot apply a pending edit',
   assert.equal(doc.edits.labels[item.id],'Keep this edit');
 });
 
-async function fixture(t) {
+async function fixture(t, source = sample) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'rptstudio-code-'));
   t.after(() => fs.rm(dir, {recursive:true,force:true}));
   const uri = {fsPath:path.join(dir,'report.rpt')};
-  await fs.copyFile(sample, uri.fsPath);
+  await fs.copyFile(source, uri.fsPath);
   return {uri, doc:await Report.open(uri)};
 }
 test('report print date has one undo step and survives native save and reopen', async t => {
@@ -127,6 +127,41 @@ test('report print date has one undo step and survives native save and reopen', 
   await doc.save(uri, true);
   assert.deepEqual((await Report.open(uri)).layout.printDateAndTime, fixed);
 });
+test('a running total has its own undo step, can be placed and survives save and reopen', async t => {
+  const ledger = path.resolve(__dirname, '../../../tests/fixtures/ledger/Ledger.rpt');
+  const {doc, uri} = await fixture(t, ledger);
+  const before = doc.layout.runningTotals, epoch = doc.epoch;
+  const total = {scope:'', name:'Minimum per branch', field:'Entry.Amount', function:'Percentile',
+    parameter:0, reset:{group:1}};
+  const added = await doc.insertRunningTotal(total, {}, epoch);
+  const created = doc.layout.runningTotals.at(-1);
+  assert.deepEqual(doc.layout.runningTotals.slice(0,-1), before);
+  assert.equal(created.parameter, 0);
+  assert.equal(created.resetOn, 'OnChangeOfGroup');
+  assert.deepEqual(added.selection, {scope:'',id:undefined});
+  assert.ok(doc.layout.reportFields.some(f => f.source === '#Minimum per branch' && f.kind === 'Running total'));
+  await assert.rejects(doc.insertRunningTotal(total, {}, epoch), /report changed/);
+  await added.undo();
+  assert.deepEqual(doc.layout.runningTotals, before);
+  await added.redo();
+  await assert.rejects(doc.insertRunningTotal({...total,name:'MINIMUM PER BRANCH'}, {}, doc.epoch), /already exists/);
+  assert.deepEqual(doc.layout.runningTotals.at(-1), created);
+  const section = doc.layout.sections.findIndex(s => s.name === 'Details');
+  const placement = await doc.insert({scope:'', section, kind:'Field', name:'BranchLow', binding:'#Minimum per branch',
+    bindingKind:'Running total', bounds:{left:30,top:480,width:1400,height:240}}, doc.epoch);
+  function placed(report) { return report.layout.sections[section].objects.find(o => o.name === 'BranchLow'); }
+  assert.equal(placed(doc).binding, '#Minimum per branch');
+  await placement.undo();
+  assert.equal(placed(doc), undefined);
+  assert.deepEqual(doc.layout.runningTotals.at(-1), created);
+  await placement.redo();
+  assert.deepEqual(await fs.readFile(uri.fsPath), await fs.readFile(ledger));
+  await doc.save(uri,true);
+  const reopened = await Report.open(uri);
+  assert.deepEqual(reopened.layout.runningTotals.at(-1), created);
+  assert.equal(placed(reopened).detail, 'Running 0th percentile of {Entry.Amount} · Evaluate every record · Reset on change of group 1');
+});
+
 test('parameter fields are created, edited, renamed and deleted with undo, and survive save and reopen', async t => {
   const {doc, uri} = await fixture(t);
   const definitions = layout => layout.parameterDefinitions.map(p => p.definition);

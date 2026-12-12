@@ -285,6 +285,15 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
   return {
     context: bindProperties,
     fragments(item, parts) { fragments.set(item, parts); },
+    selectRunningTotal(source) {
+      if (previewMode || tools.hidden || buttons.get('Field').disabled) return false;
+      const option = [...picker.options].find(o => o.dataset.kind === 'Running total' && o.value === source);
+      if (!option) return false;
+      option.selected = true;
+      choose('Field');
+      picker.focus();
+      return true;
+    },
     reset(current, id, preview) {
       endDrag(); hideMenu();
       if (layout && scope === id && (current.subreports?.length ?? 0) > (layout.subreports?.length ?? 0)) subreportName.value = '';

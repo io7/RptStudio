@@ -49,9 +49,9 @@ internal static class NativeGroupRecords
     internal static byte[] Summary(NativeDatabaseFields.Field measure, int level, GroupSummaryFunction function)
     {
         // SummaryFunctions.rpt stores both counts as Int32 and its five numeric aggregates as Number.
-        var resultType = function.Operation is 6 or 9 ? Value("", 4, 4, 4) : Value("", 6, 8, 8);
-        var definition = Frame(126, [..resultType, function.Operation, 0, 0, 0, ..Reference(measure.Source, 0, measure.Slot),
-            ..NoField, ..Int32(0)]);
+        NativeDatabaseFields.StorageType resultType = function.Operation is 6 or 9 ? new(4, 4, 4) : new(6, 8, 8);
+        var definition = new NativeSummaryDefinition("", function.Operation, 0,
+            NativeSummaryDefinition.Reference.Database(measure), new("", 0, ushort.MaxValue)).Encode(resultType);
         return Frame(127, [..definition, ..UInt16(1), ..UInt16(level + 1)]);
     }
 
