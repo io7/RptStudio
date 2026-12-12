@@ -369,12 +369,20 @@ internal sealed class NativeParameterAuthoring
     /// </summary>
     internal static int NextId(ReportDefinitionPart root, byte[] file)
     {
-        int max = -1;
+        var ids = ParameterIds(root, file);
+        int max = ids.Count == 0 ? -1 : ids.Max();
+        if (max >= ushort.MaxValue) throw new ArgumentException("The report has no free parameter number.");
+        return max + 1;
+    }
+
+    internal static HashSet<int> ParameterIds(ReportDefinitionPart root, byte[] file)
+    {
+        var ids = new HashSet<int>();
         foreach (var record in root.Parts().SelectMany(p => p.Records).Where(r => r.Tag == NativeParameterRecord.Tag))
             if (record.Data.Length >= 10 && record.Data[0] == 0xf8 && record.Data[1] == 113)
             {
                 int at = 8 + BinaryPrimitives.ReadInt32BigEndian(record.Data.AsSpan(4));
-                if (at >= 8 && at + 2 <= record.Data.Length) max = Math.Max(max, BinaryPrimitives.ReadUInt16BigEndian(record.Data.AsSpan(at)));
+                if (at >= 8 && at <= record.Data.Length - 2) ids.Add(BinaryPrimitives.ReadUInt16BigEndian(record.Data.AsSpan(at)));
             }
         try
         {
@@ -382,14 +390,16 @@ internal sealed class NativeParameterAuthoring
             int budget = ContentsCodec.MaxPayloadSize;
             foreach (string stream in ole.ListStreamNames().Where(n => n.StartsWith("ReportParametersStream ", StringComparison.Ordinal)))
                 foreach (var saved in TslvReader.ReadAll(ContentsCodec.Decode(ole.ReadStream(stream), ref budget)).Where(r => r.Tag == 49 && r.Data.Length >= 4))
-                    max = Math.Max(max, saved.ReadInt32BE(0));
+                {
+                    int id = saved.ReadInt32BE(0);
+                    if (id >= 0) ids.Add(id);
+                }
         }
         catch (Exception e) when (e is InvalidDataException or IOException or ArgumentException)
         {
             // Saved values that cannot be read do not limit the choice.
         }
-        if (max + 1 > ushort.MaxValue) throw new ArgumentException("The report has no free parameter number.");
-        return max + 1;
+        return ids;
     }
 
     /// <summary>Engine IDs of subreport parameters that a placement in any design links to (tag 262).</summary>
