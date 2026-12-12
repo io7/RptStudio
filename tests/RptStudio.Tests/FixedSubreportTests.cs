@@ -1,0 +1,129 @@
+using System.Text.Json;
+using Majorsilence.Crystal.Parser.Chunks;
+using RptStudio.Core;
+using RptStudio.Printing;
+using UglyToad.PdfPig;
+using Xunit;
+
+namespace RptStudio.Tests;
+
+public sealed class FixedSubreportTests
+{
+    private static byte[] Report(string band, int height, bool suppressHeader = false, bool split = false, bool breakAfter = false, bool title = false)
+    {
+        var basic = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
+        int Index(string name) => basic.Layout.Sections.ToList().FindIndex(s => s.Name == name);
+        var child = basic.InsertControl(new("", Index("Report footer"), "Text", "End", new(0, 60, 2000, 240), "RFMARK"));
+        child = ReportDocument.Open(child).InsertControl(new("", Index("Page footer"), "Text", "PageEnd", new(0, 60, 2000, 240), "PFMARK"));
+        if (title)
+            child = ReportDocument.Open(child).InsertControl(new("", Index("Report header"), "Text", "Title", new(0, 60, 2000, 240), "RHMARK"));
+        if (split)
+            foreach (string name in new[] { "Report header", "Page header", "Details", "Report footer", "Page footer" })
+                child = ReportDocument.Open(child).SetObjectFormat(new(new("", Section: Index(name)), [new("KeepSectionTogether", "false")]));
+        if (breakAfter)
+            child = ReportDocument.Open(child).SetObjectFormat(new(new("", Section: Index("Details")), [new("NewPageAfter", "true")]));
+        if (suppressHeader)
+            child = ReportDocument.Open(child).SetObjectFormat(new(new("", Section: Index("Report header")), [new("SectionSuppress", "true")]));
+        var file = basic.InsertControl(new("", Index(band), "Subreport", "Sub1", new(0, band == "Details" ? 240 : 0, 9000, height))
+            { Report = child, ReportName = "Sub1" });
+        // Reproduce the stored switch in reports saved before inserts defaulted to Can Grow.
+        return NativeReportFixture.ReplaceContents(file, "", envelope =>
+        {
+            var bytes = ContentsCodec.Decode(envelope);
+            var records = TslvReader.ReadAll(bytes);
+            var common = records.Skip(records.FindIndex(r => r.Tag == 163) + 1).TakeWhile(r => r.Tag != 164).Single(r => r.Tag == 253);
+            var flags = common.ParseChildren().Single(r => r.Tag == 252);
+            Assert.Equal(1, flags.Data[9]);
+            bytes[common.StreamOffset + 8 + flags.StreamOffset + 8 + 9] ^= 1;
+            return ContentsCodec.Encode(bytes, envelope);
+        });
+    }
+
+    private static async Task<string[]> Words(byte[] file, int count)
+    {
+        static Dictionary<string, object> Row(string name) => new()
+        {
+            ["customer.name"] = name, ["customer.account_code"] = (name[0] == 'M' ? "B" : "C") + name[1],
+            ["customer.tier"] = name[0] == 'M' ? "A" : "B", ["customer.credit_limit"] = (name[1] - '0') * (name[0] == 'M' ? 1 : 11)
+        };
+        var data = JsonSerializer.SerializeToElement(new
+        {
+            rows = new[] { Row("M1"), Row("M2") },
+            subreports = new Dictionary<string, object> { ["/1"] = Enumerable.Range(1, count).Select(i => Row("S" + i)).ToArray() }
+        });
+        var printed = await PrintedReport.RenderAsync(file, data);
+        Assert.Empty(printed.Warnings);
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        return Assert.Single(pdf.GetPages()).GetWords().Where(w => w.BoundingBox.Left < 40)
+            .OrderByDescending(w => w.BoundingBox.Bottom).Select(w => w.Text).ToArray();
+    }
+
+    // The 600-twip blank header fills these fixed boxes. SP40 R-014/sap/rs-details-before.pdf
+    // and rs-footer-before.pdf show only the parent, even with three child rows. R-005/fixtures/
+    // page-sub/RtSub3-placed-sap.pdf likewise has no child totals. Check zero rows separately.
+    [Theory]
+    [InlineData("Details", 300, 3)]
+    [InlineData("Report footer", 400, 3)]
+    [InlineData("Report footer", 400, 0)]
+    // R-025/sap/clip/clip-C1-900.pdf. The 340-twip second header must fit as a whole.
+    [InlineData("Report footer", 900, 6)]
+    public async Task TheChildCannotPrintPastItsFixedBox(string band, int height, int count)
+    {
+        Assert.Equal(["Customer", "M1", "M2"], await Words(Report(band, height), count));
+    }
+
+    // R-025/sap/clip/clip-C1-940.pdf and clip-C2-340.pdf. The page header
+    // appears as soon as it fits. A suppressed report header uses no space.
+    [Theory]
+    // The other heights use the matching clip-C1 and clip-C2 PDFs in that directory,
+    // and R-025/sap/clip2/clip2-C4 and clip2-C6 for split sections and page breaks.
+    [InlineData("C1", 940, "Customer")]
+    [InlineData("C1", 1160, "Customer")]
+    [InlineData("C1", 1180, "Customer S1")]
+    [InlineData("C1", 2380, "Customer S1 S2 S3 S4 S5 S6")]
+    [InlineData("C1", 2980, "Customer S1 S2 S3 S4 S5 S6 RFMARK")]
+    [InlineData("C1", 3580, "Customer S1 S2 S3 S4 S5 S6 RFMARK PFMARK")]
+    [InlineData("C2", 340, "Customer")]
+    [InlineData("C2", 580, "Customer S1")]
+    [InlineData("C3", 600, "RHMARK")]
+    [InlineData("C3", 1180, "RHMARK Customer S1")]
+    [InlineData("C4", 900, "Customer")]
+    [InlineData("C4", 1160, "Customer S1")]
+    [InlineData("C6", 5000, "Customer S1")]
+    public async Task AFixedBoxStopsAtTheLastLineOnItsFirstPage(string variant, int height, string expected)
+    {
+        var report = Report("Report footer", height, variant == "C2", variant == "C4", variant == "C6", variant == "C3");
+        Assert.Equal("Customer M1 M2 " + expected, string.Join(" ", await Words(report, 6)));
+    }
+
+    [Fact]
+    public async Task EachParentRowHasItsOwnSpace()
+    {
+        // SP40 R-025/sap/clip/clip-det-C1-1180.pdf has one child row per parent.
+        Assert.Equal(["Customer", "M1", "Customer", "S1", "M2", "Customer", "S1"],
+            await Words(Report("Details", 1180), 6));
+    }
+
+    [Fact]
+    public async Task CanGrowRestoresTheChildAfterSavingAndReopening()
+    {
+        var original = Report("Report footer", 400);
+        var doc = ReportDocument.Open(original);
+        var sub = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Kind == "Subreport");
+        var target = new FormatTarget("", sub.FormatIndex!.Value) { FormatDialog = true };
+        FormatProperty Grow(ReportDocument report) => report.InspectFormat(target).Properties.Single(p => p.Key == "CanGrow");
+        Assert.Equal(("boolean", "false", "Common"), (Grow(doc).Input, Grow(doc).Value, Grow(doc).Tab));
+        Assert.Null(Grow(doc).ResultType);
+        Assert.Throws<ArgumentException>(() => doc.SetObjectFormat(new(target, [new("CanGrow", Formula: "true", Syntax: "Crystal")])));
+        var saved = doc.SetObjectFormat(new(target, [new("CanGrow", "true")]));
+        var reopened = ReportDocument.Open(saved);
+        Assert.Equal("true", Grow(reopened).Value);
+        Assert.Equal(saved, reopened.SaveDesign(new()));
+        Assert.Equal(NativeReportFixture.StreamBytes(original, "Subdocument 1"), NativeReportFixture.StreamBytes(saved, "Subdocument 1"));
+        // SP40 R-014/sap/rs-footer-before-grow.pdf prints S1 through S3 once.
+        Assert.Equal(["Customer", "M1", "M2", "Customer", "S1", "S2", "S3", "RFMARK", "PFMARK"], await Words(saved, 3));
+        Assert.Contains("RFMARK", await Words(saved, 0));
+        var fixedAgain = reopened.SetObjectFormat(new(target, [new("CanGrow", "false")]));
+        Assert.Equal(NativeReportFixture.Payload(original), NativeReportFixture.Payload(fixedAgain));
+    }
+}

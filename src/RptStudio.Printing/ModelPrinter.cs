@@ -166,6 +166,8 @@ internal static class ModelPrinter
             // while the conversion markers still distinguish the two.
             SubreportCompanions.ApplyFooterRoom(printModel, subreportRdls);
         }
+        mainRdl = PrintFixedSubreports.Apply(printModel, layout, mainRdl, subreportRdls,
+            definition => scopes?.GetValueOrDefault(definition).Layout);
         SubreportCompanions.ApplyBlankSuppression(printModel, subreportRdls);
         foreach (var (placement, _, design) in PrintReportFooterBreaks.Placements(printModel, scopes?.GetValueOrDefault(printModel).Layout))
             if (design?.FormatIndex != null && !design.KeepObjectTogether)
