@@ -482,14 +482,12 @@ public sealed class GroupDrawingPageBreakTests
     }
 
     [Fact]
-    public async Task AnInnerGroupStartsBelowEverySectionOfARepeatedOuterHeader()
+    public async Task ARepeatedHeaderWithAnEmptySecondSectionExtendsBothLevels()
     {
         // SAP probe OuterTwoSectionRepeat (review 136 at 2a92ebf, range-diff-correctness/sap-probes):
         // GroupDrawingsNestedRepeatOuter.rpt with an empty second section of 200 twips in its
-        // repeated outer header. The inner pieces start below both sections, as SAP draws them.
-        // Not SAP's output for the outer group: SAP draws its guide at 84.1-775, 54.1-775, and
-        // 54.1-362.6 and 370.6-463.6. RptStudio keeps the drawings of a header of two sections
-        // at their local size, a 7pt guide where each copy of the header prints.
+        // repeated outer header. Outer frames start in the first section. Inner frames
+        // resume below both sections, even on pages where the outer header repeats.
         var report = ReadModel("GroupDrawingsNestedRepeatOuter.rpt");
         int header = report.Sections.IndexOf(OuterHeader(report));
         report.Sections.Insert(header + 1, new Section
@@ -501,24 +499,49 @@ public sealed class GroupDrawingPageBreakTests
         Assert.Equal(3, pdf.NumberOfPages);
         (double, double)[][] inner =
             [[(109.1, 728.6), (734.1, 775)], [(77.1, 662.1), (667.6, 775)], [(77.1, 350.1), (395.6, 451.1)]];
-        (double, double)[][] outerStubs = [[(84.1, 91.1)], [(54.1, 61.1)], [(54.1, 61.1), (370.6, 377.6)]];
+        (double, double)[][] outer = [[(84.1, 775)], [(54.1, 775)], [(54.1, 362.6), (370.6, 463.6)]];
         foreach (var page in pdf.GetPages())
         {
-            AssertLine(page, Guide, 72, outerStubs[page.Number - 1]);
+            AssertPieces(page, outer[page.Number - 1]);
             AssertLine(page, InnerGuide, 288, inner[page.Number - 1]);
             AssertBox(page, InnerFrame, 306, inner[page.Number - 1]);
         }
     }
 
+    [Theory]
+    [InlineData(1, 80)]
+    [InlineData(2, 240)]
+    public async Task EmptyRepeatedSectionsMoveAShortGroupsFooterWithItsInnerFrame(int extraRows, int height)
+    {
+        // Local controls. Adding space in the outer header moves its footer and
+        // the entire inner frame down without shifting the start of the outer frame.
+        var rows = Rows([("Key", 3)], (_, _) => "K1");
+        using var reference = await Render(ReadModel("GroupDrawingsNestedRepeatOuter.rpt"), rows);
+        var original = Assert.Single(reference.GetPages());
+        var outside = Assert.Single(Sides(original, Guide));
+        var inside = Assert.Single(Sides(original, InnerGuide));
+        var report = ReadModel("GroupDrawingsNestedRepeatOuter.rpt");
+        int header = report.Sections.IndexOf(OuterHeader(report));
+        for (int i = 0; i < extraRows; i++)
+            report.Sections.Insert(header + 1, new Section
+            {
+                Type = SectionType.GroupHeader, GroupLevel = 0, HeightTwips = height, RepeatGroupHeader = true
+            });
+        using var pdf = await Render(report, rows);
+        var page = Assert.Single(pdf.GetPages());
+        double shift = extraRows * height / 20.0;
+        AssertPieces(page, (outside.Top, outside.Bottom + shift));
+        AssertLine(page, InnerGuide, 288, (inside.Top + shift, inside.Bottom + shift));
+        AssertBox(page, InnerFrame, 306, (inside.Top + shift, inside.Bottom + shift));
+        Assert.Equal(original.GetWords().Select(w => w.Text), page.GetWords().Select(w => w.Text));
+    }
+
     [Fact]
-    public async Task WhereARepeatedOuterHeaderRowCanGrowOnlyAnInnerGroupOnOnePageExtends()
+    public async Task InnerFramesResumeBelowARepeatedGroupNameWithCanGrow()
     {
         // SAP probe OuterGridRepeatCanGrow (R-006 round 3, evidence/R-006/round3/sap): OuterGridRepeat
-        // with Can Grow on the outer group name. SAP prints it as OuterGridRepeat. A row that can
-        // grow has no height RptStudio can rely on, so it does not know where a continued inner
-        // piece starts. K1 (page 1) and S1 (page 3) start and end on one page and extend as SAP
-        // draws them. Not SAP's output for K2 and K3, which cross a page break: they keep their
-        // local size, where SAP draws 724.1-775 and 67.1-640.1, and 645.6-775 and 67.1-328.1.
+        // with Can Grow on the outer group name. K2 and K3 cross page breaks. They continue
+        // at the bottom of the repeated name row. K1 and S1 fit on one page each.
         var report = ReadModel("GroupDrawingsNestedRepeatOuter.rpt");
         var outer = OuterHeader(report);
         outer.Objects.RemoveAll(o => o is ShapeObject);
@@ -526,13 +549,36 @@ public sealed class GroupDrawingPageBreakTests
         name.Format = name.Format with { CanGrow = true };
         using var pdf = await Render(report, NestedRows());
         Assert.Equal(3, pdf.NumberOfPages);
-        (double, double)[][] inner = [[(99.1, 718.6), (724.1, 731.1)], [(645.6, 652.6)], [(363.6, 419.1)]];
+        (double, double)[][] inner =
+            [[(99.1, 718.6), (724.1, 775)], [(67.1, 640.1), (645.6, 775)], [(67.1, 328.1), (363.6, 419.1)]];
         foreach (var page in pdf.GetPages())
         {
             Assert.Empty(Sides(page, Guide));
             AssertLine(page, InnerGuide, 288, inner[page.Number - 1]);
             AssertBox(page, InnerFrame, 306, inner[page.Number - 1]);
         }
+    }
+
+    [Fact]
+    public async Task AContinuedFrameClearsThePrintedLinesOfTheRepeatedName()
+    {
+        // Local layout control. The archived example has Can Grow on but a short name.
+        var report = ReadModel("GroupDrawingsNestedRepeatOuter.rpt");
+        var outer = OuterHeader(report);
+        outer.Objects.RemoveAll(o => o is ShapeObject);
+        var name = outer.Objects.Single(o => o.Name == "GroupName1");
+        name.Format = name.Format with { CanGrow = true };
+        using var pdf = await Render(report, Rows([("Key\nMiddle\nEnding", 75)], (_, _) => "K1"));
+        Assert.Equal(2, pdf.NumberOfPages);
+        var page = pdf.GetPage(2);
+        var guide = Assert.Single(Sides(page, InnerGuide));
+        var bottom = page.GetWords().Where(w => w.Text == "Ending" && Near(w.BoundingBox.Left, 36))
+            .Select(w => page.Height - w.BoundingBox.Bottom).Single();
+        var first = page.GetWords().Where(w => Regex.IsMatch(w.Text, @"^K\d{3}$"))
+            .Min(w => page.Height - w.BoundingBox.Top);
+        Assert.True(bottom > 67.1 && bottom <= guide.Top && guide.Top < first,
+            $"The last header word ends at {bottom}, the frame starts at {guide.Top} and the first detail starts at {first}.");
+        AssertBox(page, InnerFrame, 306, (guide.Top, guide.Bottom));
     }
 
     [Fact]
