@@ -179,7 +179,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
         HashSet<int> linkedParameterIds)
     {
         var sections = NativeShapeModel.PrintOrder(report);
-        var shapes = NativeShapeModel.Apply(report, sections, part.Records);
+        var shapes = NativeShapeModel.Apply(report, sections, part.Records, embedded: part.Scope.Length > 0);
         var drawingRecords = part.Controls.Where(c => c.Kind is "Box" or "Line").ToDictionary(c => c.Start);
         foreach (var bound in shapes.Values)
             if (drawingRecords.TryGetValue(bound.Record, out var drawing)) drawing.EndsInOwnSection = bound.Own;

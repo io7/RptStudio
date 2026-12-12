@@ -47,10 +47,10 @@ internal static class NativeShapeModel
     // The parser adds each drawing to its physical section in wrapper order. Coincident
     // drawings can share kind and bounds, so verify that whole sequence before using the index.
     internal static Dictionary<ShapeObject, (int Record, bool CanMove, bool Own)> Apply(ReportDefinition report, Section[] display, List<TslvRecord> records,
-        bool forPrint = false)
+        bool forPrint = false, bool embedded = false)
     {
         var result = new Dictionary<ShapeObject, (int, bool, bool)>();
-        if (!report.Sections.Any(s => s.Objects.Any(o => o is ShapeObject))) return result;
+        if (!report.Sections.Any(s => s.Objects.Any(o => o is ShapeObject)) && !records.Any(r => r.Tag == 170)) return result;
         var ordinals = display.Select((section, i) => (section, i)).ToDictionary(p => p.section, p => p.i);
         foreach (var group in ReadPlacements(records).GroupBy(p => p.Section))
         {
@@ -58,6 +58,26 @@ internal static class NativeShapeModel
             var section = report.Sections[group.Key];
             var shapes = section.Objects.OfType<ShapeObject>().ToArray();
             var source = group.ToArray();
+            // R-019 round3/sap/M3-RasStore and M3-Sp40Resave: the vertical
+            // line ends at the same offset in the footer. Its stored size is
+            // zero in both files. Restore it in memory only, without changing
+            // the indices or matches of objects the section reader returned.
+            if (!embedded && section.Type == SectionType.GroupHeader && report.Groups is [{ RepeatGroupHeader: false }] &&
+                display.Count(s => s.Type == SectionType.GroupHeader) == 1 && display.Count(s => s.Type == SectionType.GroupFooter) == 1 &&
+                !shapes.Any(s => s.Bounds is { Width: 0, Height: 0 }))
+            {
+                foreach (var p in source)
+                {
+                    if (p.Box || p.Bounds is not { Width: 0, Height: 0 } at || p.Geometry is not { Word: 0 } g ||
+                        g.Right != at.Left || g.Bottom != at.Top || g.Section <= ordinals[section] || g.Section >= display.Length ||
+                        display[g.Section] is not { Type: SectionType.GroupFooter } footer || footer.GroupLevel != section.GroupLevel ||
+                        g.Bottom > footer.HeightTwips || forPrint && (section.Suppress || section.SuppressFormula != null ||
+                            footer.Suppress || footer.SuppressFormula != null || report.DetailColumns != null) ||
+                        RptParser.ReadSpanningLine(records, p.Record, at) is not { } line) continue;
+                    section.Objects.Add(line);
+                    Bind(line, p, section);
+                }
+            }
             bool inOrder = source.Length == shapes.Length && source.Zip(shapes).All(pair =>
                 pair.First.Geometry != null && pair.First.Bounds == pair.Second.Bounds && pair.First.Box == (pair.Second is BoxObject));
             if (inOrder)
@@ -96,12 +116,12 @@ internal static class NativeShapeModel
             // SP40 prints a box that ends in a later section from its top to its end, whatever its stored
             // height. RAS and SP40 store height 0 when the end bottom lies level with the top (R-019
             // round 3, M3-RasStore and M3-Sp40Resave: BZero). The printer extends only a box or a line of
-            // no width that has a height, so the print gives such a box the rest of its own section. A
+            // no width, so the print gives such a box the rest of its own section. A
             // line with a width is never extended, and a height would make the converter draw it as a
             // vertical stroke; SP40 and main print main's horizontal line that ends in a later section
-            // horizontal at its top (review of 676fdb5, F1). The parser drops a line of no width and no
-            // height, so in practice only boxes get the fill.
-            else if (forPrint && shape.EndSection != null && shape.Bounds.Height == 0 && (placement.Box || shape.Bounds.Width == 0))
+            // horizontal at its top (review of 676fdb5, F1). Keep a zero-size line at its actual
+            // size until the printer finds its footer on the same page.
+            else if (forPrint && shape.EndSection != null && shape.Bounds.Height == 0 && placement.Box)
                 shape.Bounds = shape.Bounds with { Height = Math.Max(1, start.HeightTwips - shape.Bounds.Top) };
             if (forPrint && !placement.Box && geometry.Word == 1 && shape.EndSection != null)
                 endsAtItsTopInSap.AddOrUpdate(shape, Marked);
@@ -144,7 +164,7 @@ internal static class NativeShapeModel
                         records = ReadChild(storage, template.Length, ref budget);
                         cache.Add(path, records);
                     }
-                    Apply(child, PrintOrder(child), records, forPrint: true);
+                    Apply(child, PrintOrder(child), records, forPrint: true, embedded: true);
                 }
                 Visit(child, storage, path, depth + 1);
             }
