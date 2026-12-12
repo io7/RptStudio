@@ -39,7 +39,7 @@ public sealed class FixedSubreportTests
         });
     }
 
-    private static async Task<string[]> Words(byte[] file, int count)
+    private static async Task<PdfDocument> Render(byte[] file, int count)
     {
         static Dictionary<string, object> Row(string name) => new()
         {
@@ -53,7 +53,12 @@ public sealed class FixedSubreportTests
         });
         var printed = await PrintedReport.RenderAsync(file, data);
         Assert.Empty(printed.Warnings);
-        using var pdf = PdfDocument.Open(printed.Pdf);
+        return PdfDocument.Open(printed.Pdf);
+    }
+
+    private static async Task<string[]> Words(byte[] file, int count)
+    {
+        using var pdf = await Render(file, count);
         return Assert.Single(pdf.GetPages()).GetWords().Where(w => w.BoundingBox.Left < 40)
             .OrderByDescending(w => w.BoundingBox.Bottom).Select(w => w.Text).ToArray();
     }
@@ -94,6 +99,37 @@ public sealed class FixedSubreportTests
     {
         var report = Report("Report footer", height, variant == "C2", variant == "C4", variant == "C6", variant == "C3");
         Assert.Equal("Customer M1 M2 " + expected, string.Join(" ", await Words(report, 6)));
+    }
+
+    // Stored clip2-C4-700.pdf: the blank first header uses 30 pt. The next
+    // header starts with 3 pt of background above the first line, which cannot
+    // fit in the remaining 5 pt. A header kept together contributes nothing.
+    [Theory]
+    [InlineData(true, 700, 3)]
+    [InlineData(true, 900, 15)]
+    [InlineData(false, 900, 0)]
+    public async Task FixedChildShowsTheBackgroundOnlyUpToItsFirstUnprintedLine(bool split, int height, int ink)
+    {
+        using var pdf = await Render(Report("Report footer", height, split: split), 6);
+        var page = Assert.Single(pdf.GetPages());
+        Assert.DoesNotContain(page.GetWords(), w => w.Text == "S1");
+        Assert.Equal(ink == 15 ? 2 : 1, page.GetWords().Count(w => w.Text == "Customer"));
+        var backgrounds = page.Paths.Where(p => p.IsFilled && p.FillColor != null)
+            .Select(p => (Rect: p.GetBoundingRectangle()!.Value, Color: p.FillColor!.ToRGBValues()))
+            .Where(p => page.Height - p.Rect.Top > 100).ToArray();
+        if (ink == 0)
+        {
+            Assert.Empty(backgrounds);
+            return;
+        }
+        var (rect, (red, green, blue)) = Assert.Single(backgrounds);
+        Assert.InRange(red * 255, 94, 96);
+        Assert.InRange(green * 255, 57, 59);
+        Assert.InRange(blue * 255, 30, 32);
+        Assert.InRange(rect.Left, 35.9, 36.1);
+        Assert.InRange(rect.Right, 485.9, 486.1);
+        Assert.InRange(page.Height - rect.Top, 136, 136.2);
+        Assert.InRange(rect.Height, ink - 0.1, ink + 0.1);
     }
 
     [Fact]

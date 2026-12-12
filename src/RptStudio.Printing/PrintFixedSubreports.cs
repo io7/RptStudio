@@ -32,8 +32,19 @@ internal static class PrintFixedSubreports
                 XNamespace ns = parent.Root!.Name.Namespace;
                 foreach (var sub in parent.Descendants(ns + "Subreport").Where(s =>
                     (string?)s.Element(ns + "ReportName") == stem && s.Parent?.Parent?.Name == ns + "Rectangle").ToArray())
-                    sub.ReplaceWith(new XElement(ns + "Textbox", sub.Attribute("Name"),
-                        sub.Element(ns + "Width"), sub.Element(ns + "Height"), new XElement(ns + "Value", "")));
+                {
+                    var placeholder = new XElement(ns + "Textbox", sub.Attribute("Name"),
+                        sub.Element(ns + "Width"), sub.Element(ns + "Height"), new XElement(ns + "Value", ""));
+                    if (page.Strip is { } strip && placement.Bounds.Width > 0)
+                    {
+                        placeholder.SetElementValue(ns + "Top", FormattableString.Invariant($"{strip.Top / 20m}pt"));
+                        placeholder.SetElementValue(ns + "Height", FormattableString.Invariant($"{strip.Height / 20m}pt"));
+                        int width = Math.Min(strip.Width, placement.Bounds.Width);
+                        placeholder.SetElementValue(ns + "Width", FormattableString.Invariant($"{width / 20m}pt"));
+                        placeholder.Add(new XElement(ns + "Style", new XElement(ns + "BackgroundColor", strip.Color)));
+                    }
+                    sub.ReplaceWith(placeholder);
+                }
             }
             else if (page.CutAt is int top)
                 children[stem] = KeepOpeningHeaders(content, top);
@@ -51,7 +62,26 @@ internal static class PrintFixedSubreports
     private static bool HasFixedLayout(Section band) => !band.Underlay && !band.SuppressBlank && band.SuppressFormula == null &&
         !band.PrintAtBottomOfPage && band.NewPageBeforeFormula == null && band.NewPageAfterFormula == null;
 
-    private readonly record struct FirstPage(int Remaining, bool Empty = false, int? CutAt = null);
+    private readonly record struct HeaderStrip(int Top, int Width, int Height, string Color);
+    private readonly record struct FirstPage(int Remaining, bool Empty = false, int? CutAt = null, HeaderStrip? Strip = null);
+
+    // SP40 clip2-C4-700: when a header can split, the solid box behind its
+    // captions reaches the top of the first unprinted line. No text fits.
+    private static HeaderStrip? LeadingFill(Section header, LayoutSection band, int top, int room)
+    {
+        if (header.KeepTogether || header.BackColorFormula != null ||
+            band.Objects.Any(o => o.Suppressed || o.SuppressFormula != null || o.StoredFormatRules?.Count > 0) ||
+            header.Objects.OfType<BoxObject>().ToArray() is not [var box] ||
+            box.EndSection != null || box.ExtendToBottomOfSection || box.SuppressOverride == true || box.SuppressFormula != null ||
+            box.Bounds is not { Left: 0, Top: 0, Width: > 0 } ||
+            box.Format is not { BackColor: { Length: 7 } color, BorderLeft: 0, BorderRight: 0,
+                BorderTop: 0, BorderBottom: 0, DropShadow: false } || color[0] != '#')
+            return null;
+        var lines = header.Objects.Where(o => o != box).ToList();
+        if (lines.Count == 0 || lines.Any(o => o is not (FieldObject or TextObject))) return null;
+        int first = lines.Min(o => o.Bounds.Top);
+        return first > 0 && first <= room && first < box.Bounds.Height ? new(top, box.Bounds.Width, first, color) : null;
+    }
 
     private static FirstPage? MeasureHeaders(ReportDefinition child, ReportLayout layout, int height)
     {
@@ -68,7 +98,7 @@ internal static class PrintFixedSubreports
             if (Required(header) > room)
             {
                 if (!header.KeepTogether && header.Objects.Any(o => o.Bounds.Top + o.Bounds.Height <= room)) return null;
-                return new(0, empty, height - room);
+                return new(0, empty, height - room, empty ? LeadingFill(header, band, height - room, room) : null);
             }
             if (header.Objects.Count != 0) empty = false;
             room -= header.HeightTwips;
