@@ -259,8 +259,8 @@ public sealed class GroupDrawingPageBreakTests
     // SP40 probes NarrowSum and NarrowSumSplit (R-006 round 4): GroupDrawingsSubreport.rpt with
     // the placement 1700 twips wide and the footer sum 1600 twips wide. The converter prints the
     // child in one column and its group footer as one cell that holds the sum. SAP draws the line
-    // and GroupFrame to the footers, on the first page of the placement too. SAP also prints the
-    // other four boxes, which lie beyond the placement's width; the converter clips them away.
+    // and GroupFrame to the footers, on the first page of the placement too. The other
+    // four boxes are outside the reference PDF's clip, as are the columns to the right.
     [InlineData(false)]
     [InlineData(true)]
     public async Task ANarrowSubreportWhoseOneCellFooterPrintsAValueDrawsToItsFooters(bool split)
@@ -273,7 +273,22 @@ public sealed class GroupDrawingPageBreakTests
         AssertLine(page, Guide, 72, pieces);
         AssertBox(page, Frames[0].Rgb, Frames[0].Left, pieces);
         foreach (var (rgb, _) in Frames.Skip(1)) Assert.Empty(Sides(page, rgb));
-        if (!split) Assert.Equal(["10.00", "21.00"], FooterValues(page));
+        Assert.Equal(split ? new[] { "5,950.00", "33.00" } : ["10.00", "21.00"], FooterValues(pdf.GetPage(split ? 2 : 1)));
+    }
+
+    // RptStudio controls. The field's edge determines where the values end,
+    // not the width of the child placement or the detail column.
+    [Theory]
+    [InlineData(1460, 1700)]
+    [InlineData(1600, 1600)]
+    [InlineData(1501, 1750)]
+    public async Task NarrowTotalsUseTheStoredFieldWidth(int fieldWidth, int placementWidth)
+    {
+        var report = NarrowSubreport(fieldWidth: fieldWidth, placementWidth: placementWidth);
+        var printed = await PrintedReport.RenderAsync(report, SubreportRows([("Key", 1), ("Strategic", 2)]));
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        var page = Assert.Single(pdf.GetPages());
+        Assert.Equal(["10.00", "21.00"], FooterValues(page, 36 + fieldWidth / 20d));
     }
 
     [Theory]
@@ -1099,7 +1114,7 @@ public sealed class GroupDrawingPageBreakTests
 
     // GroupDrawingsSubreport.rpt as in the narrow SP40 probes: the placement 1700 twips wide and
     // the footer sum 1600 twips wide, or a field of a print-time formula in place of the sum.
-    private static byte[] NarrowSubreport(string? footerFormula = null)
+    private static byte[] NarrowSubreport(string? footerFormula = null, int fieldWidth = 1600, int placementWidth = 1700)
     {
         var doc = ReportDocument.Open(Fixture("GroupDrawingsSubreport.rpt"));
         var placement = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "GroupChild");
@@ -1108,23 +1123,26 @@ public sealed class GroupDrawingPageBreakTests
         var sum = child.Layout.Sections[footer].Objects.Single(o => o.Name == "GroupSum1");
         byte[] bytes = doc.SaveDesign(new DesignChanges
         {
-            Bounds = { [placement.Id] = placement.Bounds with { Width = 1700 }, [sum.Id] = sum.Bounds with { Width = 1600 } },
+            Bounds = { [placement.Id] = placement.Bounds with { Width = placementWidth }, [sum.Id] = sum.Bounds with { Width = fieldWidth } },
         });
         if (footerFormula is null) return bytes;
         doc = ReportDocument.Open(bytes);
         child = Assert.Single(doc.Layout.Subreports);
         bytes = doc.DeleteControl(child.Layout.Sections[footer].Objects.Single(o => o.Name == "GroupSum1").Id);
         bytes = ReportDocument.Open(bytes).SetScript(new(child.Id, "GroupCount", "Crystal", "Number", footerFormula));
-        return ReportDocument.Open(bytes).InsertControl(new(child.Id, footer, "Field", "GroupCountField", new(0, 0, 1600, 240))
+        return ReportDocument.Open(bytes).InsertControl(new(child.Id, footer, "Field", "GroupCountField", new(0, 0, fieldWidth, 240))
             { BindingKind = "Formula", Binding = "@GroupCount" });
     }
 
-    // The numbers that start in the narrow placement's column (x 36 to 121): the group footers'
-    // values. SAP ends the sum at the right of its 1600-twip field (x 116); the converter at the
-    // right of the column (x 126), as before group drawings extended.
-    private static string[] FooterValues(Page page) => page.GetWords()
-        .Where(w => w.BoundingBox.Left > 35 && w.BoundingBox.Left < 121 && Regex.IsMatch(w.Text, @"^\d+\.\d\d$"))
-        .OrderByDescending(w => w.BoundingBox.Bottom).Select(w => w.Text).ToArray();
+    // The 1600-twip field ends at x 116 pt. The child frame ends at 121 pt and
+    // the generated column at 126 pt. The values must fit inside the field.
+    private static string[] FooterValues(Page page, double right = 116)
+    {
+        var totals = page.GetWords().Where(w => w.BoundingBox.Left > 35 && w.BoundingBox.Left < 121 &&
+            Regex.IsMatch(w.Text, @"^[\d,]+\.\d\d$")).OrderByDescending(w => w.BoundingBox.Bottom).ToArray();
+        Assert.All(totals, w => Assert.InRange(w.BoundingBox.Right, right - 1, right + 0.5));
+        return totals.Select(w => w.Text).ToArray();
+    }
 
     private const int Yellow = 0xFFFF00, Silver = 0xC0C0C0;
     private const string PvCounter = "WhilePrintingRecords;\r\nNumberVar pvCounter;\r\npvCounter := pvCounter + 1;\r\npvCounter";

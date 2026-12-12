@@ -108,11 +108,15 @@ internal static class ModelPrinter
         Visit(report, "Report");
         void Visit(ReportDefinition parent, string scope)
         {
-            foreach (var placement in parent.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>()
-                .Where(s => s.Report != null).DistinctBy(s => s.SubreportName, StringComparer.Ordinal))
+            foreach (var placements in parent.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>()
+                .Where(s => s.Report != null).GroupBy(s => s.SubreportName, StringComparer.Ordinal))
             {
+                var placement = placements.First();
                 var name = RdlConverter.SubreportRdlName(scope + "_", placement.SubreportName);
                 if (!children.TryGetValue(name, out var rdl)) continue;
+                // All placements with this name share one child definition.
+                if (placements.All(p => p.Bounds.Width == placement.Bounds.Width))
+                    rdl = PrintGroupFooterFields.FitNarrowFooter(placement, rdl);
                 children[name] = Rewrite(placement.Report!, rdl, name);
                 Visit(placement.Report!, name);
             }
