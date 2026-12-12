@@ -1220,7 +1220,8 @@ internal static class PrintConditionalFormats
     internal static void ReplaceSection(ReportDefinition report, int idx, bool suppress, string? suppressFormula, string? backFormula,
         string? newPageBeforeFormula = null, string? newPageAfterFormula = null, string? backColor = null,
         bool? newPageBefore = null, bool? newPageAfter = null,
-        bool? keepTogether = null, bool? suppressBlank = null, bool? resetPageNumber = null, bool? printAtBottom = null, bool? underlay = null)
+        bool? keepTogether = null, bool? suppressBlank = null, bool? resetPageNumber = null, bool? printAtBottom = null, bool? underlay = null,
+        string? newPageAfterRecordsFormula = null)
     {
         var oldSection = report.Sections[idx];
         var replacement = new Section
@@ -1236,7 +1237,7 @@ internal static class PrintConditionalFormats
             NewPageAfter = newPageAfter ?? oldSection.NewPageAfter,
             NewPageAfterFormula = newPageAfter.HasValue ? null : newPageAfterFormula ?? oldSection.NewPageAfterFormula,
             NewPageAfterRecords = oldSection.NewPageAfterRecords,
-            NewPageAfterRecordsFormula = oldSection.NewPageAfterRecordsFormula,
+            NewPageAfterRecordsFormula = newPageAfterRecordsFormula ?? oldSection.NewPageAfterRecordsFormula,
             ResetPageNumber = resetPageNumber ?? oldSection.ResetPageNumber,
             PrintAtBottomOfPage = printAtBottom ?? oldSection.PrintAtBottomOfPage,
             Underlay = underlay ?? oldSection.Underlay,

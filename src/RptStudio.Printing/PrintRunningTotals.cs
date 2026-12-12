@@ -74,7 +74,7 @@ internal sealed partial class PrintRunningTotals
     /// <summary>The running totals of the report's stored definitions, with each placement's format
     /// set for the type its operation prints, and the totals this pass cannot compute, for their
     /// warnings. Null when the report has neither.</summary>
-    internal static PrintRunningTotals? Plan(ReportDefinition report, ReportLayout? layout)
+    internal static PrintRunningTotals? Plan(ReportDefinition report, ReportLayout? layout, IReadOnlyDictionary<string, string>? aliases = null)
     {
         if (layout is not { RunningTotalDefinitions.Count: > 0 }) return null;
         var declared = report.Fields.OfType<RunningTotalField>().Select(f => f.Name.TrimStart('#')).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -82,7 +82,7 @@ internal sealed partial class PrintRunningTotals
         var skipped = new List<(string, string, string)>();
         foreach (var native in layout.RunningTotalDefinitions.Where(n => declared.Contains(n.Name)).DistinctBy(n => n.Name, StringComparer.OrdinalIgnoreCase))
         {
-            string field = RdlConverter.SubreportRdlName("", native.Name);
+            string field = aliases?.GetValueOrDefault(native.Name) ?? RdlConverter.SubreportRdlName("", native.Name);
             if (InputKind(report, layout, native) is not { } input)
             {
                 skipped.Add((native.Name, field, Untyped(native.Summarized)));
