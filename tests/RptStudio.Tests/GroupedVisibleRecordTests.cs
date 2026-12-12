@@ -163,6 +163,16 @@ public sealed class GroupedVisibleRecordTests
     [InlineData(true, "NewPageBefore", "Not OnFirstRecord", "MainA|ReportStart LineA LineB|LineC LineD|LineE LineF FooterAnchor|MainB ReportStart LineA LineB|LineC LineD|LineE LineF FooterAnchor")]
     [InlineData(true, "NewPageAfter", "OnLastRecord", "MainA|ReportStart LineA LineB|LineC LineD|LineE LineF FooterAnchor MainB|ReportStart LineA LineB|LineC LineD|LineE LineF FooterAnchor|")]
     [InlineData(true, "NewPageAfter", "True", "MainA|ReportStart LineA LineB|LineC LineD|LineE LineF FooterAnchor|MainB ReportStart LineA LineB|LineC LineD|LineE LineF FooterAnchor|")]
+    // Four parent records, as in review-139-5264b2a/print-regression/pdf/
+    // sap-sp40_parent-breaks_ChildStaticAfter.pdf and sap-sp40_parent-breaks_ChildStaticBefore.pdf.
+    [InlineData(true, "NewPageAfter", null, "MainA|ReportStart LineA LineB|LineC LineD|LineE LineF FooterAnchor|" +
+        "MainB ReportStart LineA LineB|LineC LineD|LineE LineF FooterAnchor|" +
+        "MainC ReportStart LineA LineB|LineC LineD|LineE LineF FooterAnchor|" +
+        "MainD ReportStart LineA LineB|LineC LineD|LineE LineF FooterAnchor|")]
+    [InlineData(true, "NewPageBefore", null, "|MainA ReportStart LineA LineB|LineC LineD|LineE LineF FooterAnchor|" +
+        "MainB ReportStart LineA LineB|LineC LineD|LineE LineF FooterAnchor|" +
+        "MainC ReportStart LineA LineB|LineC LineD|LineE LineF FooterAnchor|" +
+        "MainD ReportStart LineA LineB|LineC LineD|LineE LineF FooterAnchor")]
     public async Task OnlyGrowingSubreportPlacementsStartMoreParentPages(bool grow, string? property, string? formula, string? expected)
     {
         Assert.Equal(expected, await ChildPages(grow, property, formula, "AABBCC", keep: false, hideDetails: false));
@@ -191,9 +201,10 @@ public sealed class GroupedVisibleRecordTests
         }
         var report = parent.InsertControl(new("", detail, "Subreport", "GroupedChild", new(0, 380, 9800, 3200))
             { Report = SetPaging(child.SaveDesign(new()), keep ? (short)4 : (short)2, 0, keep ? 0 : null), ReportName = "GroupedChild.rpt" });
+        bool checkbox = property != null && formula == null;
         if (property != null)
             report = ReportDocument.Open(report).SetObjectFormat(new(new("", Section: detail),
-                [new(property, Formula: formula, Syntax: "Crystal")]));
+                [checkbox ? new(property, "true") : new(property, Formula: formula, Syntax: "Crystal")]));
         // An inserted placement can grow. Turn Can Grow off for a fixed placement.
         if (!grow)
             report = NativeReportFixture.ReplaceContents(report, "", envelope =>
@@ -212,7 +223,7 @@ public sealed class GroupedVisibleRecordTests
             ["customer.name"] = prefix + (char)('A' + i), ["customer.tier"] = "Tier" + tier,
             ["customer.account_code"] = "Sub" + (char)('A' + i / 2 % 2), ["customer.credit_limit"] = 1
         }).ToArray();
-        var data = JsonSerializer.SerializeToElement(new { rows = Rows("AA", "Main"),
+        var data = JsonSerializer.SerializeToElement(new { rows = Rows(checkbox ? "ABAB" : "AA", "Main"),
             subreports = new Dictionary<string, Dictionary<string, object>[]> { ["/1"] = Rows(tiers, "Line") } });
         var result = await PrintedReport.RenderAsync(report, data);
         Assert.Empty(result.Warnings);
@@ -224,6 +235,8 @@ public sealed class GroupedVisibleRecordTests
             Assert.Contains("MainB", first.Text);
             return null;
         }
+        if (checkbox && property == "NewPageBefore") Assert.Empty(first.Text.Trim());
+        if (checkbox && property == "NewPageAfter") Assert.Contains("Customer", PrintedReport.ReadPage(result.Pdf, first.Count).Text);
         const string pattern = "Main[A-Z]|ReportStart|Line[A-Z]|FooterAnchor";
         var pages = Enumerable.Range(1, first.Count).Select(i => string.Join(" ",
             Regex.Matches((i == 1 ? first : PrintedReport.ReadPage(result.Pdf, i)).Text, pattern).Select(m => m.Value)));

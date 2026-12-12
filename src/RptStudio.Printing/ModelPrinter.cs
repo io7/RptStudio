@@ -162,8 +162,10 @@ internal static class ModelPrinter
                 (mainRdl, subreportRdls) = RdlCulture.Convert(() => RenderPrep.ConvertWithSubreports(printModel, omitConnections: true, keyedDescriptions: true, rowSentinel: true));
             }
             ApplyLayout(printModel, ref mainRdl, subreportRdls, definition => scopes?.GetValueOrDefault(definition).Layout, formats, decorations, footers);
+            // A marked blank footer already has its own row. Count unmarked blanks
+            // while the conversion markers still distinguish the two.
+            SubreportCompanions.ApplyFooterRoom(printModel, subreportRdls);
         }
-        SubreportCompanions.ApplyFooterRoom(printModel, subreportRdls);
         SubreportCompanions.ApplyBlankSuppression(printModel, subreportRdls);
         foreach (var (placement, _, design) in PrintReportFooterBreaks.Placements(printModel, scopes?.GetValueOrDefault(printModel).Layout))
             if (design?.FormatIndex != null && !design.KeepObjectTogether)

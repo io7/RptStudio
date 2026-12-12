@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Xml.Linq;
 using Majorsilence.Crystal.Converter;
 using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Fields;
 using Majorsilence.Crystal.Model.Objects;
 using RptStudio.Core;
 
@@ -12,7 +13,7 @@ internal sealed class PrintReportFooterBreaks : IDisposable
 {
     private readonly Dictionary<ReportDefinition, Dictionary<string, Section>> bands = [];
     private readonly Dictionary<Section, string> blankVisibility = [];
-    private readonly HashSet<ReportDefinition> affected = [];
+    private readonly HashSet<ReportDefinition> splittingReports = [];
     private readonly HashSet<ReportDefinition> recordPages = [];
     private readonly List<(Section Band, TextObject Marker)> markers = [];
 
@@ -26,8 +27,10 @@ internal sealed class PrintReportFooterBreaks : IDisposable
         void Visit(ReportDefinition definition, bool canExtend)
         {
             if (!visited.Add(definition)) return;
+            var layout = layoutFor(definition);
             var footers = definition.Sections.Where(s => s.Type == SectionType.ReportFooter).ToArray();
-            if (footers.Any(s => s.NewPageBefore || s.NewPageBeforeFormula != null))
+            bool breaks = footers.Any(s => s.NewPageBefore || s.NewPageBeforeFormula != null);
+            if (breaks || definition != report && HasFormerPageFooterText(definition, layout, footers))
             {
                 // The converter joins plain captions and drops blank footers. A field reference
                 // routes each section through its positioned table row, in its original order.
@@ -47,9 +50,9 @@ internal sealed class PrintReportFooterBreaks : IDisposable
                     names.Add(name, footer);
                     markers.Add((footer, marker));
                 }
-                affected.Add(definition);
+                if (breaks) splittingReports.Add(definition);
             }
-            foreach (var (_, child, design) in Placements(definition, layoutFor(definition)))
+            foreach (var (_, child, design) in Placements(definition, layout))
             {
                 bool childCanExtend = canExtend && design?.SubreportFormat?.CanGrow == true;
                 if (childCanExtend &&
@@ -58,19 +61,37 @@ internal sealed class PrintReportFooterBreaks : IDisposable
                     // A fixed child clips its later pages inside the parent frame. A growing
                     // placement can move following objects and open physical pages.
                     recordPages.Add(child);
-                    affected.Add(child);
+                    splittingReports.Add(child);
                 }
                 Visit(child, childCanExtend);
-                if (affected.Contains(child)) affected.Add(definition);
+                if (splittingReports.Contains(child)) splittingReports.Add(definition);
             }
         }
         Visit(report, true);
     }
 
-    internal bool CountsRecords(ReportDefinition report) => recordPages.Contains(report);
-    internal bool Affects(ReportDefinition report) => affected.Contains(report);
+    // A child's former page footer is its second report footer. The converter takes
+    // plain text from the first one only. Give both their own rows in the child's
+    // detail table, even when the first is empty, without splitting the parent.
+    private static bool HasFormerPageFooterText(ReportDefinition child, ReportLayout? layout, Section[] footers)
+    {
+        if (footers.Length != 2 || footers[1].Objects.Count == 0) return false;
+        // A suppression formula deferred to print time has already left the model.
+        // Check the saved layout as well so conditional footers keep their old path.
+        if (layout?.Sections.Any(s => child.Sections.ElementAtOrDefault(s.FileIndex)?.Type == SectionType.ReportFooter &&
+            (s.Suppressed || s.SuppressFormula != null || s.StoredFormatRules?.Any(r => r.Property == "SectionSuppress") == true ||
+             s.Objects.Any(o => o.Suppressed || o.SuppressFormula != null || o.StoredSuppression != null))) == true) return false;
+        return footers.All(s => s.HeightTwips > 0 && !s.Suppress && s.SuppressFormula == null && !s.SuppressBlank &&
+                !s.Underlay && !s.PrintAtBottomOfPage && s.Objects.All(o =>
+                    o is TextObject { SuppressOverride: not true, SuppressFormula: null } t && !t.Text.Contains('{'))) &&
+            child.Fields.OfType<DatabaseField>().Any() &&
+            child.Sections.Any(s => s.Type == SectionType.Details && s.Objects.Count > 0);
+    }
 
-    internal bool Rewrite(ReportDefinition report, XElement table, string scope, ReportLayout? layout, Func<string, bool, XElement> boundary, Func<string> name, Dictionary<int, string> groupEnds, out bool placedBelow)
+    internal bool CountsRecords(ReportDefinition report) => recordPages.Contains(report);
+    internal bool Affects(ReportDefinition report) => splittingReports.Contains(report) || bands.ContainsKey(report);
+
+    internal bool Rewrite(ReportDefinition report, XElement table, string scope, ReportLayout? layout, Func<string, bool, XElement> boundary, Func<string> name, Dictionary<int, string> groupEnds, bool firstDetailStartsPage, out bool placedBelow)
     {
         placedBelow = false;
         if (!Affects(report)) return false;
@@ -147,7 +168,11 @@ internal sealed class PrintReportFooterBreaks : IDisposable
                 }
                 else after = null;
             }
-            if (before != null || after != null)
+            // A stored New Page Before on Details can leave the report header alone
+            // on page 1. Then even the first record shares a fresh page with its child.
+            if (firstDetailStartsPage)
+                freshDetail = "True";
+            else if (before != null || after != null)
                 freshDetail = $"RowNumber(\"Table1\") > 1 AndAlso (({before ?? "False"}) OrElse ({after ?? "False"}))";
         }
         return PositionChildren(table, splitting, boundary, name, freshDetail, out placedBelow) || changed;
@@ -183,7 +208,7 @@ internal sealed class PrintReportFooterBreaks : IDisposable
         var splitting = new Dictionary<string, (bool? Keep, bool Counted)>(StringComparer.Ordinal);
         foreach (var (placement, child, design) in Placements(report, layout))
         {
-            if (!Affects(child)) continue;
+            if (!splittingReports.Contains(child)) continue;
             string stem = RdlConverter.SubreportRdlName(scope + "_", placement.SubreportName);
             splitting[stem] = (design?.FormatIndex != null ? design.KeepObjectTogether : null, CountsRecords(child));
         }
