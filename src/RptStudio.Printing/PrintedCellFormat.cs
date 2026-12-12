@@ -180,8 +180,9 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
         temporalOverrides.ApplyDecoded(property, value.GetString()!);
     }
 
-    // laterOnPage: an earlier value of this field on the page (in this subreport instance) has used up the page's currency
-    // symbol, whether it showed it or not. One symbol per page then prints this value without a symbol.
+    // With one symbol per page, an earlier value of this field in this instance
+    // uses the symbol even when it hides it. For a main group or report footer
+    // or a group header, a preceding Details row also uses the symbol.
     internal void FinishNumber(bool laterOnPage)
     {
         if (numberField != null && numberAmount is decimal number)
