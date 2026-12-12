@@ -45,7 +45,7 @@ internal sealed class PrintCaptionDecorations
         const int batchSize = 16;
         for (int first = 0; first < pages.Count; first += batchSize)
         {
-            using var strokes = new StrokePages(report);
+            using var strokes = new PrintPdf.BorrowedPages(report);
             var owners = new List<List<Ink>>();
             for (int i = first; i < Math.Min(pages.Count, first + batchSize); i++)
             {
@@ -136,16 +136,6 @@ internal sealed class PrintCaptionDecorations
                 var items = Items(box.Page);
                 items.InsertRange(items.IndexOf(box) + 1, after);
             }
-        }
-    }
-
-    // Pages.Dispose also closes its Report. The real pages still own and use that report.
-    private sealed class StrokePages(Report report) : Pages(report), IDisposable
-    {
-        public new void Dispose()
-        {
-            foreach (Page page in this) page.Dispose();
-            CleanUp();
         }
     }
 
