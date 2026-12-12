@@ -76,6 +76,83 @@ public sealed class GroupDrawingPageBreakTests
         AssertPieces(pdf.GetPage(3), (85.1, 310.1), (318.1, 376.1));
     }
 
+    // Archived SP40 cases in R-006/round3/parity/neighbours. A conditional footer
+    // reserves room even on pages where only the last row bounds the drawing.
+    [Theory]
+    [InlineData(false, "PageNumber = 1", false, 769.1, 775)] // PFFormulaFirst
+    [InlineData(false, "PageNumber = TotalPageCount", false, 775, 775)] // PFFormulaLast
+    [InlineData(true, "PageNumber = 1", false, 769.1, 775)] // PFBoxFormulaFirst
+    [InlineData(true, "PageNumber mod 2 = 0", false, 775, 772.1)] // PFBoxFormulaEven
+    [InlineData(true, "PageNumber = TotalPageCount", false, 775, 775)] // PFBoxFormulaLast
+    [InlineData(false, "PageNumber = 1", true, 769.1, 775)] // PFContentFormulaFirst
+    public async Task AConditionalPageFooterBoundsOnlyPagesWhereItPrints(
+        bool suppress, string formula, bool content, double first, double second)
+    {
+        var report = WithPageFooter(suppress, formula, content);
+        using var pdf = await Render(report, Rows(("Key", 130), ("Strategic", 3)));
+        Assert.Equal(3, pdf.NumberOfPages);
+        AssertPieces(pdf.GetPage(1), (84.1, first));
+        AssertPieces(pdf.GetPage(2), (52.1, second));
+        AssertPieces(pdf.GetPage(3), (52.1, 229.1), (237.1, 295.1));
+        Assert.Contains(pdf.GetPage(1).GetWords(), w => w.Text == "K056");
+        Assert.Contains(pdf.GetPage(2).GetWords(), w => w.Text == "K057");
+        if (content)
+        {
+            Assert.DoesNotContain(Fills(pdf.GetPage(1), 0x5F3A1F), f => f.Top > 775);
+            Assert.Contains(Fills(pdf.GetPage(2), 0x5F3A1F), f => f.Top > 775);
+        }
+    }
+
+    [Fact]
+    public async Task AStaticallySuppressedPageFooterFreesItsRoomEvenWithObjects()
+    {
+        // SP40 PFContentSuppressed fits two more rows on each full page.
+        var report = WithPageFooter(true, null, content: true);
+        using var pdf = await Render(report, Rows(("Key", 130), ("Strategic", 3)));
+        Assert.Equal(3, pdf.NumberOfPages);
+        AssertPieces(pdf.GetPage(1), (84.1, 793.1));
+        AssertPieces(pdf.GetPage(2), (52.1, 796.1));
+        AssertPieces(pdf.GetPage(3), (52.1, 181.1), (189.1, 247.1));
+        Assert.Contains(pdf.GetPage(1).GetWords(), w => w.Text == "K058");
+        Assert.Contains(pdf.GetPage(2).GetWords(), w => w.Text == "K059");
+    }
+
+    [Fact]
+    public async Task HidingTheFootersOnlyObjectDoesNotHideTheSection()
+    {
+        var report = WithPageFooter(false, null, content: true);
+        report.Sections.Single(s => s.Type == SectionType.PageFooter).Objects.Single().SuppressFormula = "PageNumber = 1";
+        using var pdf = await Render(report, Rows(("Key", 130), ("Strategic", 3)));
+        AssertPieces(pdf.GetPage(1), (84.1, 775));
+        AssertPieces(pdf.GetPage(2), (52.1, 775));
+        Assert.DoesNotContain(Fills(pdf.GetPage(1), 0x5F3A1F), f => f.Top > 775);
+        Assert.Contains(Fills(pdf.GetPage(2), 0x5F3A1F), f => f.Top > 775);
+    }
+
+    [Theory]
+    [InlineData("PageNumber = 1 And {customer.credit_limit} > 0")]
+    [InlineData("PageNumber = {?FirstPage}")]
+    [InlineData("PageNumber + 1")]
+    [InlineData("// PageNumber = 1")]
+    public void OnlyPageConditionsRestoreAnEmptyFooter(string formula)
+    {
+        var report = WithPageFooter(false, formula, content: false);
+        const string original = "<Report><Body /></Report>";
+        string rdl = original;
+        Assert.Null(PrintPageFooter.Apply(report, ref rdl));
+        Assert.Equal(original, rdl);
+    }
+
+    private static ReportDefinition WithPageFooter(bool suppress, string? formula, bool content)
+    {
+        var report = ReadModel("GroupDrawingsSpan.rpt");
+        var footer = new Section { Type = SectionType.PageFooter, HeightTwips = 600, Suppress = suppress, SuppressFormula = formula };
+        if (content)
+            footer.Objects.Add(new BoxObject { Bounds = new(0, 120, 3000, 300), Format = new() { BackColor = "#5F3A1F" } });
+        report.Sections[report.Sections.FindIndex(s => s.Type == SectionType.PageFooter)] = footer;
+        return report;
+    }
+
     [Fact]
     public async Task ExtendToBottomOfSectionEndsTheLastPieceAtTheFooterBottom()
     {

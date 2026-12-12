@@ -214,7 +214,8 @@ internal static class ModelPrinter
         var printSubreports = subreportRdls.Count > 0 ? new Dictionary<string, string>(subreportRdls, StringComparer.Ordinal) : null;
         formats?.RewriteRdl(ref printRdl, printSubreports);
         var drilldowns = PrintDrilldowns.Mark(printModel, layout, ref printRdl);
-        var drawings = GroupDrawingPrint.Mark(printModel, ref printRdl, printSubreports, formats?.Cells);
+        string? hideFooter = PrintPageFooter.Apply(printModel, ref printRdl);
+        var drawings = GroupDrawingPrint.Mark(printModel, ref printRdl, printSubreports, formats?.Cells, hideFooter);
 
         var rangeParameters = rangeNames.Count == 0 ? null : overrides.Parameters.Where(p => rangeNames.Contains(p.Key))
             .ToDictionary(StringComparer.OrdinalIgnoreCase);
