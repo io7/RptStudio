@@ -881,6 +881,54 @@ test('deleting a control preserves pending edits on other controls, supports und
   assert.equal(byName(reopened.layout, 'Text1').text, 'Kept title');
 });
 
+test('Extended accepts only supported diagonals, including when converting a straight line', async () => {
+  const rules = path.resolve(__dirname, '../../RptStudio.Web/wwwroot/drawing-rules.js');
+  const {drawingRefusal} = await import(require('node:url').pathToFileURL(rules).href);
+  const obj = {kind:'Line',canDrawDiagonal:true,bounds:{width:720,height:0},drawingStyle:{pattern:1}};
+  const size = {width:720,height:150};
+  assert.match(drawingRefusal(obj,size), /Only vertical or horizontal/);
+  assert.equal(drawingRefusal(obj,size,true), '');
+  assert.equal(drawingRefusal(obj,{...size,top:10},false,size), '');
+  assert.match(drawingRefusal(obj,{...size,height:170},false,size), /Only vertical or horizontal/);
+  assert.match(drawingRefusal(obj,{...size,height:-1},true), /top left to bottom right/);
+  assert.match(drawingRefusal({...obj,canDrawDiagonal:false},size,true), /cannot be made diagonal/);
+  assert.match(drawingRefusal({...obj,verticalBoundsReadOnly:true},size,true), /own section/);
+  for (const pattern of [0,2]) assert.match(drawingRefusal(obj,size,true,obj.bounds,{pattern}), /Single, Dashed or Dotted/);
+  for (const pattern of [1,3,4]) assert.equal(drawingRefusal(obj,size,true,obj.bounds,{pattern}), '');
+  const stored = {...obj,bounds:size,isDiagonal:true};
+  assert.equal(drawingRefusal(stored,size,false,obj.bounds), '');
+  assert.match(drawingRefusal(stored,size,false,obj.bounds,{pattern:2}), /Single, Dashed or Dotted/);
+});
+
+test('pending diagonal edits survive an opt-out and undo without enabling new resizes', async t => {
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(),'rptstudio-diagonal-'));
+  t.after(() => fs.rm(folder,{recursive:true,force:true}));
+  const uri = {fsPath:path.join(folder,'Lines.rpt')};
+  await run('new-report',Buffer.alloc(0),uri.fsPath);
+  const doc = await Report.open(uri);
+  const control = {scope:'',section:0,kind:'Line',name:'Slope',bounds:{left:90,top:0,width:720,height:200}};
+  await assert.rejects(doc.insert(control,doc.epoch), /Only vertical or horizontal/);
+  await doc.insert({...control,bounds:{...control.bounds,height:0}},doc.epoch);
+  const obj = doc.layout.sections[0].objects[0];
+  const edit = (value,mode) => doc.change([{group:'bounds',id:obj.id,value}],doc.epoch,undefined,mode);
+  assert.throws(() => edit(control.bounds), /Only vertical or horizontal/);
+  const change = edit(control.bounds,true);
+  assert.ok(change.undo());
+  assert.throws(() => edit(control.bounds), /Only vertical or horizontal/);
+  assert.ok(change.redo());
+  assert.throws(() => edit({...control.bounds,height:180}), /Only vertical or horizontal/);
+  edit({...control.bounds,top:10});
+  await doc.save(uri,true);
+  const reopened = await Report.open(uri);
+  const line = reopened.layout.sections[0].objects[0];
+  assert.equal(line.isDiagonal,true);
+  assert.equal(line.bounds.height,200);
+  assert.equal(line.bounds.top,10);
+  assert.equal(reopened.edits.allowDiagonalLines,undefined);
+  assert.throws(() => reopened.change([{group:'bounds',id:line.id,value:{...control.bounds,height:170}}],reopened.epoch),
+    /Only vertical or horizontal/);
+});
+
 test('the editors refuse the drawing sizes the engine refuses, with the engine messages', async () => {
   const rules = path.resolve(__dirname, '../../RptStudio.Web/wwwroot/drawing-rules.js');
   const {drawingRefusal} = await import(require('node:url').pathToFileURL(rules).href);

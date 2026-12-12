@@ -24,6 +24,12 @@ let webState, savedWebRevision;
 const hasWebChanges = () => file && (docs.get("")?.revision !== savedWebRevision || editCount() > 0);
 const design = () => Object.fromEntries(Object.entries(editMaps).map(([key, map]) => [key, Object.fromEntries(map)]));
 const boundsOf = obj => boxes.get(obj.id) ?? obj.bounds;
+function isDiagonal(obj) {
+  if (obj.kind !== "Line") return false;
+  const b = boundsOf(obj);
+  if (b.width === obj.bounds.width && b.height === obj.bounds.height) return !!obj.isDiagonal;
+  return !!obj.canDrawDiagonal && b.width > 0 && b.height > 0;
+}
 const canvasItems = new Map();
 const outlineItems = new Map();
 // Outline entries of the parameter fields by name; "" is the Parameter Fields heading.
@@ -49,7 +55,7 @@ function formatCaption(obj) {
 
 const authoring = editorHost?.createCanvas({
   formatCaption, navigateMenu, editFormula:openWorkshop, editSubreport, subreportLinks:openSubreportLinks,
-  boundsOf, select, reportMenu,
+  boundsOf, select, reportMenu, notify, isDiagonal, docs, showScope,
   move(obj, bounds) {
     if (Object.keys(bounds).every(k => bounds[k] === obj.bounds[k])) boxes.delete(obj.id);
     else boxes.set(obj.id, bounds);
@@ -1153,9 +1159,11 @@ function paintShape(item, obj, b, rowFill) {
     shape.setAttribute("width","100%"); shape.setAttribute("height","100%"); shape.setAttribute("fill", fill || "none");
   } else {
     shape.setAttribute("x1","0"); shape.setAttribute("x2", b.width ? "100%" : "0");
-    shape.setAttribute("y1", stroke.rising ? "100%" : "0"); shape.setAttribute("y2", !stroke.rising && b.height ? "100%" : "0");
+    const rising = stroke.rising && !isDiagonal(obj);
+    shape.setAttribute("y1", rising ? "100%" : "0"); shape.setAttribute("y2", !rising && b.height ? "100%" : "0");
   }
-  const width = Math.max(0.65, (pending?.widthTwips ?? stroke.twips)/15);
+  const hairline = isDiagonal(obj) && (pattern === 3 || pattern === 4);
+  const width = hairline ? 0.65 : Math.max(0.65, (pending?.widthTwips ?? stroke.twips)/15);
   shape.setAttribute("stroke", pattern === 0 ? "none" : pending?.color ?? stroke.color ?? "black");
   shape.setAttribute("stroke-width", width);
   if (pattern === 3) shape.setAttribute("stroke-dasharray", (4 * width) + " " + (2 * width));
@@ -1381,13 +1389,26 @@ function addDrawingInspector(obj, properties) {
     return input;
   };
   const pattern = field("Line pattern", element("select"));
+  const diagonal = isDiagonal(obj);
   for (const [index, name] of ["None", "Solid", "Double", "Dashed", "Dotted"].entries()) {
-    const option = element("option", name);
+    if (diagonal && (index === 0 || index === 2)) continue;
+    const option = element("option", diagonal && index === 1 ? "Single" : name);
     option.value = index; pattern.append(option);
   }
   pattern.value = style.pattern;
   const width = field("Width (twips)", element("input"));
   width.type = "number"; width.min = 0; width.max = 2147483647; width.step = 1; width.required = true; width.value = style.widthTwips;
+  if (diagonal) {
+    pattern.required = true;
+    let singleWidth = style.widthTwips;
+    pattern.onchange = () => {
+      if (!width.disabled) singleWidth = width.value;
+      width.disabled = pattern.value === "3" || pattern.value === "4";
+      width.value = width.disabled ? 0 : singleWidth;
+    };
+    pattern.onchange();
+    panel.append(element("p", "SAP’s designer may straighten this line. Dashed and dotted lines print at width 0."));
+  }
   const color = field("Line color", element("input"));
   color.type = "color"; color.value = style.color;
   let fill;
@@ -1397,7 +1418,7 @@ function addDrawingInspector(obj, properties) {
   }
   const apply = element("button", "Apply drawing style"); apply.type = "button";
   apply.onclick = () => {
-    if (!width.reportValidity() || (fill && !fill.reportValidity())) return;
+    if (!pattern.reportValidity() || !width.reportValidity() || (fill && !fill.reportValidity())) return;
     const next = {pattern:Number(pattern.value), widthTwips:Number(width.value), color:color.value.toUpperCase(), fill:fill?.value.toUpperCase() || null};
     if (Object.keys(next).every(key => next[key] === obj.drawingStyle[key])) drawingStyles.delete(obj.id);
     else drawingStyles.set(obj.id, next);
@@ -1647,11 +1668,16 @@ function select(obj, scrollTo = false, textElement) {
     const apply = element("button", "Apply bounds (twips)");
     apply.onclick = () => {
       const values = {};
+      const extended = !!editorHost?.extended;
+      if (extended && obj.kind === "Line" && (inputs.width.valueAsNumber < 0 || inputs.height.valueAsNumber < 0)) {
+        notify("Draw the line from top left to bottom right. Upward diagonals are not supported.", true);
+        return;
+      }
       for (const [k, input] of Object.entries(inputs)) {
         if (!input.value || !input.checkValidity() || !Number.isInteger(input.valueAsNumber)) { input.reportValidity(); return; }
         values[k] = input.valueAsNumber;
       }
-      const refusal = drawingRefusal(obj, values);
+      const refusal = drawingRefusal(obj, values, extended, bounds, drawingStyles.get(obj.id) ?? obj.drawingStyle);
       if (refusal) { notify(refusal, true); return; }
       if (Object.keys(values).every(k => obj.bounds[k] === values[k])) boxes.delete(obj.id); else boxes.set(obj.id, values);
       renderReport(); select(obj); updateActions();

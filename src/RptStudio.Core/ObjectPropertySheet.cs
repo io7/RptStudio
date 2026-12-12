@@ -59,7 +59,8 @@ internal static class ObjectPropertySheet
             string[] patterns = ["None", "Single", "Double", "Dashed", "Dotted"];
             int pattern = style?.Pattern ?? stroke.Style;
             Add("StrokePattern", tab, "Line style", style == null && (uint)pattern < patterns.Length ? patterns[pattern] : Number(pattern),
-                style != null ? "choice" : "readonly", style == null ? null : patterns.Select((p,i) => new FormatChoice(Number(i), p)).ToArray());
+                style != null ? "choice" : "readonly", style == null ? null : patterns.Select((p,i) => new FormatChoice(Number(i), p))
+                    .Where(c => !obj.IsDiagonal || c.Value is "1" or "3" or "4").ToArray());
             Add("StrokeWidth", tab, "Line width (twips)", Number(style?.WidthTwips ?? stroke.Twips), style != null ? "number" : "readonly");
             if (stroke.EndSection is int end && (uint)end < layout.Sections.Count)
             {

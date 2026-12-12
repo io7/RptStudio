@@ -371,6 +371,8 @@ internal sealed class TemplateObject
     [DataMember] public bool CanSetDestination { get; set; }
     [DataMember] public bool CanDelete { get; set; }
     [DataMember] public bool VerticalBoundsReadOnly { get; set; }
+    [DataMember] public bool IsDiagonal { get; set; }
+    [DataMember] public bool CanDrawDiagonal { get; set; }
     [DataMember] public TemplateGrid? CrossTab { get; set; }
     [DataMember] public TemplateDrawingStyle? DrawingStyle { get; set; }
     [DataMember] public TemplateStroke? Stroke { get; set; }
@@ -455,6 +457,7 @@ internal sealed class TemplateFieldChoice
 [DataContract]
 internal sealed class TemplateInsertion
 {
+    [DataMember(EmitDefaultValue = false)] public bool AllowDiagonalLines { get; set; }
     [DataMember(EmitDefaultValue = false)] public bool CreateSubreport { get; set; }
     [DataMember(EmitDefaultValue = false)] public string? Report { get; set; }
     [DataMember(EmitDefaultValue = false)] public string? ReportName { get; set; }

@@ -29,6 +29,7 @@ const {testSummaryFunctions} = require('./summary-functions.cjs');
 const {getSavedRowsFixture,getSavedSubreportFixture} = require('../../../tools/get-saved-rows-fixture.cjs');
 const {testWideShape} = require('./wide-shape.cjs');
 const {testDrawingStyles} = require('./drawing-styles.cjs');
+const {testExtendedLines} = require('./extended-lines.cjs');
 const {testGroupDrawings} = require('./group-drawings.cjs');
 const {testEmbeddedGroupDrawings} = require('./embedded-group-drawings.cjs');
 const {testSuppressionFormulas} = require('./suppression-formulas.cjs');
@@ -80,6 +81,7 @@ async function exercise(session) {
     await testDeleteControls(session,report,path.join(workspace,'PrintPreview.json'));
   }
   if (shard !== 'all' && shard !== '2/2') return;
+  await testExtendedLines(session,path.join(workspace,'GroupDrawings.rpt'));
   await testDrawingStyles(session,path.join(workspace,'GroupDrawings.rpt'));
   await testGroupDrawings(session,path.join(workspace,'GroupDrawings.rpt'));
   await testWideShape(session,path.join(workspace,'WideShape.rpt'));

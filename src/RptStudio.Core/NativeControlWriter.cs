@@ -13,6 +13,7 @@ public sealed record NewControl(string Scope, int Section, string Kind, string N
     public byte[]? Report { get; init; }
     public string? ReportName { get; init; }
     public bool CreateSubreport { get; init; }
+    public bool AllowDiagonalLines { get; init; }
 }
 
 // A writable section has a paired end record and a schema-7 header containing its object count.
@@ -180,7 +181,7 @@ internal static class NativeControlWriter
         if (control.Kind == "Field" ? field == null : control.Binding != null)
             throw new ArgumentException("Only a database field takes a field source.");
         if (control.Text != null && !text) throw new ArgumentException("Only a text control accepts a caption.");
-        if (control.Kind == "Line" && NativeShapeGeometry.Diagonal(b.Width, b.Height, false))
+        if (control.Kind == "Line" && !control.AllowDiagonalLines && NativeShapeGeometry.Diagonal(b.Width, b.Height, false))
             throw new ArgumentException(NativeShapeGeometry.StraightLinesOnly + " Give the line a width of 0 or a height of 0.");
         using var result = new MemoryStream();
         if (text)
@@ -206,17 +207,16 @@ internal static class NativeControlWriter
         else
         {
             int tag = control.Kind == "Box" ? 172 : 170;
-            bool vertical = tag == 170 && b.Width == 0;
-            var drawing = Frame(169, [..common, ..UInt16(control.Section), ..NativeShapeGeometry.Coordinate(b.Left + b.Width), ..NativeShapeGeometry.Coordinate(b.Top + b.Height), 0, 0]);
-            // The word after the drawing is its kind, as SP40 writes it: 0 for a vertical line,
-            // 1 for a horizontal line, FFFF for a box. SP40 reads a line marked 1 as horizontal.
-            result.Write(Frame(tag, [..drawing, ..UInt16(NativeShapeGeometry.Kind(tag == 172, vertical))]));
+            // R-042 V1c. A diagonal uses the vertical line record. Width lives in the header alone.
+            bool leftEdge = tag == 170 && b.Height != 0;
+            int right = leftEdge ? b.Left : b.Left + b.Width;
+            var drawing = Frame(169, [..common, ..UInt16(control.Section), ..NativeShapeGeometry.Coordinate(right), ..NativeShapeGeometry.Coordinate(b.Top + b.Height), 0, 0]);
+            result.Write(Frame(tag, [..drawing, ..UInt16(NativeShapeGeometry.Kind(tag == 172, leftEdge))]));
             result.Write(placement);
             result.Write(Frame(253, Blank.Single(r => r.Tag == 253).Data));
             var border = Blank.Single(r => r.Tag == 237);
             var edges = border.ParseChildren()[0];
-            // A line keeps its pattern in the left edge when vertical and in the top edge otherwise.
-            edges.Data[vertical ? 0 : 2] = 1;
+            edges.Data[leftEdge ? 0 : 2] = 1;
             // The native border also identifies the drawing. A box wrapper alone prints as a line in some readers.
             edges.Data[25] = (byte)(tag == 172 ? 1 : 2);
             // The text template sets byte 24; SP40 writes 0 for lines and boxes.
@@ -231,6 +231,8 @@ internal static class NativeControlWriter
     private static (byte[] Header, byte[] Placement) Geometry(NewControl control)
     {
         var b = control.Bounds;
+        if (control is { Kind: "Line", AllowDiagonalLines: true } && b is { Width: not 0, Height: not 0 } &&
+            (b.Width < 0 || b.Height < 0)) throw new ArgumentException(NativeShapeGeometry.DownwardOnly);
         if (b == null || (uint)b.Left > short.MaxValue || (uint)b.Top > short.MaxValue
             || (uint)b.Width > ushort.MaxValue || (uint)b.Height > ushort.MaxValue
             || (control.Kind == "Line" ? b.Width == 0 && b.Height == 0 : b.Width == 0 || b.Height == 0))

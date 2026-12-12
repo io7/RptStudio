@@ -14,6 +14,13 @@ public sealed record DrawingStyle(int Pattern, int WidthTwips, string Color, str
         return this with { Color = Color.ToUpperInvariant(), Fill = Fill?.ToUpperInvariant() };
     }
 
+    internal DrawingStyle ForDiagonal() => Pattern switch
+    {
+        1 => this,
+        3 or 4 => this with { WidthTwips = 0 },
+        _ => throw new ArgumentException("Choose Single, Dashed or Dotted for a diagonal line.")
+    };
+
     private static bool IsColor(string? value) =>
         value is { Length: 7 } && value[0] == '#' && value.AsSpan(1).IndexOfAnyExcept("0123456789abcdefABCDEF") < 0;
 }
@@ -21,7 +28,7 @@ public sealed record DrawingStyle(int Pattern, int WidthTwips, string Color, str
 // Tag 237 owns the border settings. Write only the known attributes in its tag-236 child.
 // Conditional formula hooks and the drawing-type marker follow these bytes.
 // A box repeats its pattern in all four edges. A line keeps it in one edge: SP40 writes and reads
-// the left edge for a vertical line and the top edge for any other line. Earlier RptStudio
+// the left edge for a vertical or diagonal line and the top edge for a horizontal line. Earlier RptStudio
 // versions wrote the top edge for every line. A style edit keeps the edge in use; a geometry edit
 // moves the pattern to the edge for the line's orientation.
 internal sealed record NativeDrawingStyle(int Offset, bool Box, DrawingStyle Original, int Edge = 2)

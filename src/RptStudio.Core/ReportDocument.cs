@@ -11,6 +11,8 @@ public sealed class DesignChanges
     public Dictionary<string, string> Labels { get; init; } = new(StringComparer.Ordinal);
     public Dictionary<string, string> Bindings { get; init; } = new(StringComparer.Ordinal);
     public Dictionary<string, ObjectBounds> Bounds { get; init; } = new(StringComparer.Ordinal);
+    /// <summary>The editor explicitly accepted new diagonal sizes in this batch. Never stored in the file.</summary>
+    public bool AllowDiagonalLines { get; init; }
     public Dictionary<string, CrossTabOptions> Grids { get; init; } = new(StringComparer.Ordinal);
     public Dictionary<string, string> GroupIntervals { get; init; } = new(StringComparer.Ordinal);
     public Dictionary<string, string> GroupOrders { get; init; } = new(StringComparer.Ordinal);
@@ -471,6 +473,7 @@ public sealed partial class ReportDocument
                 throw new ArgumentException("Choose a field of the same type in this report.");
             edits.Bindings[id] = source;
         }
+        var diagonalSizes = new HashSet<string>(StringComparer.Ordinal);
         foreach (var (id, bounds) in changes.Bounds)
         {
             if (bounds is null || !controls.TryGetValue(id, out var obj) || !obj.CanSetBounds) throw new ArgumentException("This control manages its own layout.");
@@ -483,10 +486,14 @@ public sealed partial class ReportDocument
             if (obj.Kind == "Line" && NativeShapeGeometry.Diagonal(bounds.Width, bounds.Height, obj.VerticalBoundsReadOnly) &&
                 (bounds.Width != obj.Bounds.Width || bounds.Height != obj.Bounds.Height))
             {
-                string fix = " Give the line a width of 0 or a height of 0.";
                 if (obj.VerticalBoundsReadOnly)
-                    fix = obj.Bounds.Width != 0 ? HorizontalEnd : " A line that ends in another section must have a width of 0.";
-                throw new ArgumentException(NativeShapeGeometry.StraightLinesOnly + fix);
+                    throw new ArgumentException(NativeShapeGeometry.StraightLinesOnly + (obj.Bounds.Width != 0
+                        ? HorizontalEnd : " A line that ends in another section must have a width of 0."));
+                if (!changes.AllowDiagonalLines)
+                    throw new ArgumentException(NativeShapeGeometry.StraightLinesOnly + " Give the line a width of 0 or a height of 0.");
+                if (bounds.Width < 0 || bounds.Height < 0) throw new ArgumentException(NativeShapeGeometry.DownwardOnly);
+                if (!obj.CanDrawDiagonal) throw new ArgumentException(NativeShapeGeometry.CannotResize);
+                diagonalSizes.Add(id);
             }
             if (bounds != obj.Bounds) edits.Bounds.Add(id, bounds);
         }
@@ -521,6 +528,18 @@ public sealed partial class ReportDocument
                 throw new ArgumentException("Choose a line or box with editable native border settings.");
             var normalized = style.Validate(obj.Kind == "Box");
             if (normalized != obj.DrawingStyle) edits.DrawingStyles.Add(id, normalized);
+        }
+        // Check the combined change. A dashed horizontal line can become diagonal without an
+        // explicit style edit. Moving a legacy diagonal alone must preserve its stored border.
+        foreach (string id in diagonalSizes.Union(edits.DrawingStyles.Keys).ToArray())
+        {
+            var obj = controls[id];
+            var size = edits.Bounds.GetValueOrDefault(id, obj.Bounds);
+            if (!diagonalSizes.Contains(id) && !(obj.IsDiagonal &&
+                NativeShapeGeometry.Diagonal(size.Width, size.Height, obj.VerticalBoundsReadOnly))) continue;
+            var style = edits.DrawingStyles.GetValueOrDefault(id, obj.DrawingStyle!).ForDiagonal();
+            if (style != obj.DrawingStyle) edits.DrawingStyles[id] = style;
+            else edits.DrawingStyles.Remove(id);
         }
         foreach (var (id, formula) in changes.SuppressFormulas)
         {

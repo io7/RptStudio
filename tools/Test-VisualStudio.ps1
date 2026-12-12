@@ -496,6 +496,8 @@ EndGlobal
     Test-WideShape "$root/tests/fixtures/meridian/WideShape.rpt"
     . "$PSScriptRoot/Test-DrawingStyles.ps1"
     Test-DrawingStyles "$root/tests/fixtures/meridian/GroupDrawings.rpt" "$root/tests/fixtures/meridian/CustomerGroups.json" "$root/tests/fixtures/SpanningLines.rpt"
+    . "$PSScriptRoot/Test-ExtendedLines.ps1"
+    Test-ExtendedLines "$root/tests/fixtures/meridian/GroupDrawings.rpt" "$root/tests/fixtures/meridian/CustomerGroups.json"
     . "$PSScriptRoot/Test-GroupDrawings.ps1"
     Test-GroupDrawings "$root/tests/fixtures/meridian/GroupDrawings.rpt" "$root/tests/fixtures/meridian/CustomerGroups.json"
     . "$PSScriptRoot/Test-EmbeddedGroupDrawings.ps1"
