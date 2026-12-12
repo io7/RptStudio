@@ -55,7 +55,8 @@ public sealed class GroupFooterFieldPrintTests
         var result = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(Rows));
         Assert.Empty(result.Warnings);
         using var pdf = PdfDocument.Open(result.Pdf);
-        return string.Join("\n", pdf.GetPages().Select(p => ContentOrderTextExtractor.GetText(p)));
+        // The multiline patterns below expect LF. PdfPig separates lines with CRLF on Windows.
+        return string.Join("\n", pdf.GetPages().Select(p => ContentOrderTextExtractor.GetText(p))).ReplaceLineEndings("\n");
     }
 
     // The printed lines that hold a name and an amount and nothing else: the footers. A detail line holds more.
