@@ -38,7 +38,8 @@ namespace RptStudio.Printing;
 // that holds their whole group. Inside an embedded subreport, the placement's extent on each
 // page takes the place of the body. Every piece of a box is closed, whatever its Close
 // Border on Page Break setting, and a box with a drop shadow casts it from every piece.
-// Drawings in a group header or footer of several sections keep their local size. A line
+// A repeated header can have empty sections after its first section. Other headers and
+// footers of several sections keep their drawings at their local size. A line
 // whose kind word says horizontal (1) but whose tail names the group footer keeps main's
 // print: SP40 reads such a line as ending at its top and prints no piece of it on later pages
 // (NativeShapeModel.EndsAtItsTopInSap). It is drawn to the footer only in a layout main
@@ -76,7 +77,8 @@ internal sealed class GroupDrawingPrint
 
     // MainLayout: the report has one group and no repeated group header, the only reports in
     // which main extends group drawings.
-    private sealed record Level(int Index, Section Footer, Section? Detail, List<(ShapeObject Shape, SpanKind Kind)> Candidates, bool MainLayout);
+    private sealed record Level(int Index, Section Footer, Section? Detail, List<(ShapeObject Shape, SpanKind Kind)> Candidates,
+        bool MainLayout, int HeaderRows);
 
     // formatCells: the cells a conditional format addresses, per report scope ("Report" or a
     // subreport's RDL name), as PrintConditionalFormats lists them. None of them is tagged.
@@ -174,7 +176,13 @@ internal sealed class GroupDrawingPrint
         var levels = new List<Level>();
         for (int level = 0; level < report.Groups.Count; level++)
         {
-            if (bands.Where(s => s.Type == SectionType.GroupHeader && s.GroupLevel == level).ToArray() is not [var header]
+            var headers = bands.Where(s => s.Type == SectionType.GroupHeader && s.GroupLevel == level).ToArray();
+            // OuterTwoSectionRepeat: the source is still the first positioned row.
+            // Later empty sections only add space above the inner group.
+            if (headers.Length > 1 && (clipWidth != 0 || !report.Groups[level].RepeatGroupHeader ||
+                headers.Any(s => !s.RepeatGroupHeader || s.Suppress || s.SuppressFormula != null || s.HeightTwips <= 0) ||
+                headers.Skip(1).Any(s => s.Objects.Count != 0))) continue;
+            if (headers is not [var header, ..]
                 || bands.Where(s => s.Type == SectionType.GroupFooter && s.GroupLevel == level).ToArray() is not [var footer]
                 || header.Suppress || header.SuppressFormula != null || footer.SuppressFormula != null)
                 continue;
@@ -191,7 +199,7 @@ internal sealed class GroupDrawingPrint
                 Collect(header, detail, SpanKind.HeaderToDetail);
                 Collect(detail, footer, SpanKind.DetailToFooter);
             }
-            if (candidates.Count > 0) levels.Add(new(level, footer, detail, candidates, mainLayout));
+            if (candidates.Count > 0) levels.Add(new(level, footer, detail, candidates, mainLayout, headers.Length));
 
             void Collect(Section from, Section to, SpanKind kind)
             {
@@ -252,7 +260,7 @@ internal sealed class GroupDrawingPrint
         {
             var header = tableGroups[g].Element(ns + "Header");
             if (!Repeats(header, ns)) continue;
-            if (RowMarks(header!, ns, formatted) is { } bands) repeatBands[g] = bands;
+            if (RowMarks(header!, ns, formatted, embedded) is { } bands) repeatBands[g] = bands;
             else unknownRepeat[g] = true;
         }
 
@@ -261,7 +269,9 @@ internal sealed class GroupDrawingPrint
             if (level.Index >= keys.Count) continue;
             string key = string.Join(" & \"|\" & ", keys.Take(level.Index + 1));
             var tableGroup = tableGroups[level.Index];
-            var startBand = PositionedBand(tableGroup.Element(ns + "Header"), ns);
+            var repeated = repeatBands[level.Index];
+            if (level.HeaderRows > 1 && repeated?.Count != level.HeaderRows) continue;
+            var startBand = level.HeaderRows > 1 ? repeated![0] : PositionedBand(tableGroup.Element(ns + "Header"), ns);
             var details = tableGroup.Parent?.Parent?.Element(ns + "Details");
             bool lastDetail = level.Footer.Suppress;
             int endHeight = lastDetail ? level.Detail!.HeightTwips : level.Footer.HeightTwips;
@@ -537,12 +547,13 @@ internal sealed class GroupDrawingPrint
     }
 
     // The item to tag in each row of a table band. Null when a row has nothing to tag.
-    private static List<XElement>? RowMarks(XElement band, XNamespace ns, HashSet<string> formatted)
+    private static List<XElement>? RowMarks(XElement band, XNamespace ns, HashSet<string> formatted, bool embedded)
     {
         var marks = new List<XElement>();
-        foreach (var row in band.Element(ns + "TableRows")?.Elements(ns + "TableRow") ?? [])
+        var rows = band.Element(ns + "TableRows")?.Elements(ns + "TableRow").ToArray() ?? [];
+        foreach (var row in rows)
         {
-            if (RowMark(row, ns, formatted) is not { } mark) return null;
+            if (RowMark(row, ns, formatted, singleHeader: !embedded && rows.Length == 1) is not { } mark) return null;
             marks.Add(mark);
         }
         return marks.Count > 0 ? marks : null;
@@ -551,19 +562,32 @@ internal sealed class GroupDrawingPrint
     // An item that spans a table row and can carry a tag: the rectangle that holds the objects
     // of a section printed as one band or, in a row of cells, the first empty cell that no
     // conditional format addresses, a text box with no value, link, bookmark, tooltip or
-    // visibility. Every cell spans its row, so an empty one has the row's top and height while
-    // no cell of the row can grow. An empty cell can still print a fill or a border, its own or
+    // visibility. In a single repeated header the cell around a growing name can instead
+    // mark its printed height. An empty cell can still print a fill or a border, its own or
     // its section's colour; the tag changes neither. A cell that a conditional format addresses
     // is never chosen: the pass for print-time formulas refuses a placement that carries a tag,
     // and would then print none of the report's print-time values. Null when the row has none.
-    private static XElement? RowMark(XElement row, XNamespace ns, HashSet<string> formatted)
+    private static XElement? RowMark(XElement row, XNamespace ns, HashSet<string> formatted, bool singleHeader = false)
     {
         var items = row.Element(ns + "TableCells")?.Elements(ns + "TableCell")
             .Select(cell => Only(cell.Element(ns + "ReportItems")?.Elements())).ToArray() ?? [];
         if (items is [{ } band] && band.Name == ns + "Rectangle" && band.Element(ns + "ReportItems") != null
             && (band.Element(ns + "Top") == null || Twips(band, "Top") == 0))
             return band.Element(ns + "ToolTip") == null ? band : null;
-        if (Unsized(row)) return null;
+        if (Unsized(row))
+        {
+            // OuterGridRepeatCanGrow: an empty neighbour keeps the design height.
+            // Only the cell that contains the growing name gives its printed bottom.
+            if (!singleHeader) return null;
+            var content = items.Where(i => i?.Name != ns + "Textbox" ||
+                !string.IsNullOrEmpty(i.Element(ns + "Value")?.Value)).ToArray();
+            if (content is not [{ } cell] || cell.Name != ns + "Rectangle" ||
+                cell.Elements().Any(e => e.Name != ns + "ReportItems") ||
+                formatted.Contains((string?)cell.Attribute("Name") ?? "") ||
+                Only(cell.Element(ns + "ReportItems")?.Elements()) is not { } text || text.Name != ns + "Textbox" ||
+                !string.Equals(text.Element(ns + "CanGrow")?.Value, "true", StringComparison.OrdinalIgnoreCase)) return null;
+            return cell;
+        }
         return items.FirstOrDefault(item => item is not null && item.Name == ns + "Textbox"
             && string.IsNullOrEmpty(item.Element(ns + "Value")?.Value)
             && !formatted.Contains((string?)item.Attribute("Name") ?? "")
@@ -572,7 +596,7 @@ internal sealed class GroupDrawingPrint
     }
 
     // A row with a cell that can grow or holds a subreport or table: its printed height is not
-    // the converter's, so no item in it marks where the row prints.
+    // the converter's. A fixed-height endpoint cannot be inferred from its design height.
     private static bool Unsized(XElement row) =>
         row.Descendants().Any(n => n.Name.LocalName is "Subreport" or "Table" or "List" or "Matrix"
             || n.Name.LocalName == "CanGrow" && n.Value.Equals("true", StringComparison.OrdinalIgnoreCase));
