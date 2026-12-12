@@ -1,6 +1,7 @@
 mod basic;
 mod culture;
 mod functions;
+mod print_state;
 mod ranges;
 mod record_layout;
 mod report_clock;
@@ -99,16 +100,16 @@ struct PrintPosition {
 
 #[derive(Deserialize)]
 struct PrintEvent {
+    index: Option<usize>,
     page: Option<PrintPosition>,
     record: Option<PrintPosition>,
     script: usize,
     instance: usize,
-    reuse: Option<usize>,
+    #[serde(rename = "placedValue")]
+    placed_value: Option<usize>,
     #[serde(rename = "earlierValues")]
     earlier_values: Option<HashMap<String, usize>>,
     values: BTreeMap<String, Json>,
-    #[serde(default, rename = "usePlacedValue")]
-    use_placed_value: bool,
 }
 
 #[derive(Deserialize)]
@@ -135,6 +136,10 @@ struct Request {
     selections: Option<SelectionText>,
     #[serde(default)]
     events: Vec<PrintEvent>,
+    #[serde(default, rename = "printState")]
+    print_state: print_state::State,
+    #[serde(rename = "saveValues")]
+    save_values: Option<Vec<usize>>,
     rows: Vec<BTreeMap<String, Json>>,
     #[serde(default, rename = "groupSelection")]
     group_selection: bool,
@@ -1100,10 +1105,8 @@ fn preview(input: &[u8]) -> Result<Json, String> {
         .map(|p| p.trim_start_matches('?').to_lowercase())
         .collect();
     if !request.print_scripts.is_empty() {
-        // The PDF renderer supplies only the events that actually printed, across all
-        // linked subreport instances. A new request owns a new shared variable store.
-        let shared = RefCell::new(HashMap::new());
-        let mut report_globals = HashMap::new();
+        // A shared variable spans the print run. Globals belong to one report instance.
+        let mut state = request.print_state.restore();
         let libraries: Vec<HashMap<_, _>> = request
             .print_functions
             .into_iter()
@@ -1114,44 +1117,38 @@ fn preview(input: &[u8]) -> Result<Json, String> {
             })
             .collect();
         let mut results = Vec::with_capacity(request.events.len());
-        let mut placed_value: Option<Value> = None;
         let needed: HashSet<usize> = request
             .events
             .iter()
             .filter_map(|e| e.earlier_values.as_ref())
             .flat_map(|m| m.values().copied())
-            .chain(request.events.iter().filter_map(|e| e.reuse))
+            .chain(request.events.iter().filter_map(|e| e.placed_value))
+            .chain(request.save_values.iter().flatten().copied())
             .collect();
-        let mut printed_values = HashMap::<usize, Value>::new();
         for (index, event) in request.events.into_iter().enumerate() {
+            let index = event.index.unwrap_or(index);
             let script = request
                 .print_scripts
                 .get(event.script)
                 .ok_or("Unknown print formula.")?;
             let library = libraries.get(script.scope).ok_or("Unknown print scope.")?;
-            if let Some(earlier) = event.reuse {
-                let value = printed_values
-                    .get(&earlier)
-                    .ok_or("The before-reading formula has not run.")?;
-                placed_value = Some(value.clone());
-                results.push(print_result(value.clone())?);
-                continue;
-            }
             let mut values = row_values(&event.values)?;
             for (name, earlier) in event.earlier_values.into_iter().flatten() {
-                let value = printed_values
+                let value = state
+                    .values
                     .get(&earlier)
                     .ok_or("A referenced print formula has not run.")?;
                 values.insert((RefKind::Formula, name.to_lowercase()), value.clone());
             }
-            if event.use_placed_value {
+            if let Some(earlier) = event.placed_value {
                 let current = script
                     .current
                     .as_deref()
                     .ok_or("No current field for this condition.")?;
                 let (kind, name) = split_reference(current);
-                let value = placed_value
-                    .as_ref()
+                let value = state
+                    .values
+                    .get(&earlier)
                     .ok_or("No printed field value for this condition.")?;
                 values.insert((kind, name.to_lowercase()), value.clone());
             }
@@ -1169,9 +1166,10 @@ fn preview(input: &[u8]) -> Result<Json, String> {
                     .get(script.scope)
                     .and_then(Option::as_ref),
                 values,
-                shared: Some(&shared),
+                shared: Some(&state.shared),
                 globals: Some(
-                    report_globals
+                    state
+                        .globals
                         .entry((script.scope, event.instance))
                         .or_default(),
                 ),
@@ -1189,11 +1187,8 @@ fn preview(input: &[u8]) -> Result<Json, String> {
             let answer = evaluate(&script.formula, &row);
             let result = match row.error.take().map_or(answer, Err) {
                 Ok(value) => {
-                    if script.property.is_none() {
-                        if needed.contains(&index) {
-                            printed_values.insert(index, value.clone());
-                        }
-                        placed_value = Some(value.clone());
+                    if script.property.is_none() && needed.contains(&index) {
+                        state.values.insert(index, value.clone());
                     }
                     print_result(value)
                 }
@@ -1208,6 +1203,9 @@ fn preview(input: &[u8]) -> Result<Json, String> {
                 Err(error) => Err(error.message),
             };
             results.push(result.map_err(|e| format!("@{}: {e}", script.name))?);
+        }
+        if let Some(keep) = request.save_values {
+            return Ok(json!({"results": results, "state": state.save(&keep)}));
         }
         return Ok(json!({"results": results}));
     }

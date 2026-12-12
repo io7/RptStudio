@@ -332,13 +332,8 @@ public sealed class OneCurrencySymbolPerPageTests
         Assert.All(pdf.GetPages(), page => Assert.Equal(3, page.Letters.Count(l => l.Value == "$")));
     }
 
-    // The fc6abb3 review's engine-scale probes v-f7-1-rn and v-f7-1-pc: One symbol per page as the formula True (stored
-    // off) on DetCreditLimit, a WhilePrintingRecords print-clock field in the page footer and, at 4,000 rows, the Suppress
-    // formula "RecordNumber Mod 2 = 0" on DetName. One engine event for each printed value passes the formula engine's
-    // limits at these row counts, where the same report without the option prints. Print preview then evaluates the report
-    // without the option's formula and says so: every second name stays hidden (as SAP SP40 hides them), the clock prints
-    // on every page, and DetCreditLimit warns that it uses the saved setting. At 7,500 rows the Suppress formula alone
-    // passes the limits, with or without the option.
+    // A conditional symbol, a page-footer clock and optional Suppress once exhausted
+    // the fuel for a single request. Each page now prints the conditional symbol.
     [Theory]
     [InlineData(4000, true)]
     [InlineData(7500, false)]
@@ -357,9 +352,9 @@ public sealed class OneCurrencySymbolPerPageTests
             $$"""{"customer.name":"R{{i}}","customer.tier":"A","customer.credit_limit":{{i}}.25,"customer.account_code":"A{{i}}"}""")) + "]";
         using var input = JsonDocument.Parse(rows);
         var printed = await PrintedReport.RenderAsync(bytes, input.RootElement);
-        Assert.Equal(["DetCreditLimit: print preview uses the saved One symbol per page setting, because with its formula for every printed value, the print-time formulas exceed the formula engine's limits."],
-            printed.Warnings);
+        Assert.Empty(printed.Warnings);
         using var pdf = UglyToad.PdfPig.PdfDocument.Open(printed.Pdf);
+        Assert.All(pdf.GetPages(), page => Assert.Single(page.Letters, l => l.Value == "$"));
         var names = pdf.GetPages().SelectMany(page => page.GetWords()).Select(w => w.Text).Where(w => NameWord.IsMatch(w)).ToArray();
         Assert.Equal(hideEvenNames ? Enumerable.Range(0, count / 2).Select(i => "R" + (2 * i + 1)) : Enumerable.Range(1, count).Select(i => "R" + i), names);
         var clocks = pdf.GetPages().Select(page => page.GetWords().Select(w => w.Text).Where(w => Clock.IsMatch(w)).ToArray()).ToArray();
@@ -370,7 +365,7 @@ public sealed class OneCurrencySymbolPerPageTests
     private static readonly Regex Clock = new(@"^Q\d{8}$");
 
     // A One symbol per page formula that fails (here a division by zero) does not drop the report's other print-time
-    // formats, which main prints: print preview prints the report with the saved setting, as past the engine's limits,
+    // formats. Print preview prints the report with the saved setting,
     // and the warning keeps the error. Every second name stays hidden, and every value prints its "$" (stored off).
     [Fact]
     public async Task AFailingOneSymbolFormulaKeepsTheOtherPrintFormats()
