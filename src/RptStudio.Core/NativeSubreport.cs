@@ -87,8 +87,45 @@ internal static class NativeSubreport
         return ContentsCodec.Encode(output.ToArray(), child.Envelope);
     }
 
-    internal static byte[] Prepare(ReportDefinitionPart source, string name, bool fromBlank)
+    // Imported reports number their parameters independently. Once embedded, all placements
+    // share the parent's number space. Keep existing numbers and change only incoming collisions.
+    private static Dictionary<int, byte[]> ParameterEdits(ReportDefinitionPart parent, byte[] report,
+        ReportDefinitionPart source, byte[] file)
     {
+        var incoming = new Dictionary<int, int>();
+        foreach (var (index, record) in source.Records.Index())
+        {
+            if (record.Tag != NativeParameterRecord.Tag) continue;
+            if (NativeParameterRecord.Read(record) is not { Source.Length: 0 } parameter ||
+                parameter.Name.StartsWith("Pm-", StringComparison.OrdinalIgnoreCase) ||
+                !incoming.TryAdd(parameter.Id, index)) return [];
+        }
+        if (incoming.Count == 0) return [];
+        var used = NativeParameterAuthoring.ParameterIds(parent, report);
+        used.UnionWith(NativeParameterAuthoring.LinkedIds(parent));
+        if (!used.Overlaps(incoming.Keys)) return [];
+
+        // The imported storage is copied verbatim. Never disconnect a saved selection from
+        // its definition, or rewrite a parameter whose native format is ambiguous.
+        using var storage = RootStorage.Open(new MemoryStream(file, writable: false));
+        if (storage.EnumerateEntries().Any(e => e.Name.StartsWith("ReportParametersStream ", StringComparison.Ordinal))) return [];
+
+        int last = Math.Max(used.Max(), incoming.Keys.Max());
+        var edits = new Dictionary<int, byte[]>();
+        foreach (var (id, index) in incoming)
+        {
+            if (!used.Contains(id)) continue;
+            if (last >= ushort.MaxValue) return [];
+            var record = source.Records[index];
+            int afterHeader = 8 + BinaryPrimitives.ReadInt32BigEndian(record.Data.AsSpan(4));
+            edits[index] = WithWord(record, afterHeader, ++last);
+        }
+        return edits;
+    }
+
+    internal static byte[] Prepare(ReportDefinitionPart parent, byte[] report, ReportDefinitionPart source, NewControl placement)
+    {
+        string name = placement.ReportName ?? (placement.CreateSubreport ? placement.Name : placement.Name + ".rpt");
         ValidateName(name);
         if (source.Records.Any(r => r.Tag == 163))
             throw new ArgumentException("Crystal subreports cannot contain another subreport.");
@@ -96,10 +133,8 @@ internal static class NativeSubreport
         var root = source.Records[0];
         if (root.Tag != 100 || root.ReadMutf8String(7, out int oldSize) == null)
             throw new ArgumentException("The report has no readable native document name.");
-        var replacements = new Dictionary<int, byte[]>
-        {
-            [0] = Like(root, [..root.Data.AsSpan(0, 7), ..String(name), ..root.Data.AsSpan(7 + oldSize)])
-        };
+        var replacements = placement.Report is { } file ? ParameterEdits(parent, report, source, file) : [];
+        replacements[0] = Like(root, [..root.Data.AsSpan(0, 7), ..String(name), ..root.Data.AsSpan(7 + oldSize)]);
         for (int i = 0; i < source.Records.Count; i++)
         {
             var record = source.Records[i];
@@ -117,7 +152,7 @@ internal static class NativeSubreport
                 ..new byte[8], ..record.Data.AsSpan(setting + settingSize + 8)]);
         }
         var pages = source.Records.FindIndex(r => r.Tag == 132);
-        if (pages >= 0) ConvertPageBands(source, replacements, pages, fromBlank);
+        if (pages >= 0) ConvertPageBands(source, replacements, pages, placement.CreateSubreport);
         else if (source.Records.Any(r => r.Tag is 133 or 145 or 146 or 147 or 148))
             throw UnsupportedBands();
 

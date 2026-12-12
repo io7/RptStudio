@@ -83,6 +83,10 @@ The 8.5 reader was checked against a pinned set of 23 original reports. The desk
 
 ## Control authoring parity
 
+When two imported reports use the same parameter number, RptStudio can assign a new number to the incoming parameter. This lets you link one report to a customer name and another to a city. Each report keeps its own value when the rows change order.
+
+This applies to new imports with independent parameter definitions that RptStudio can read and write. Reports with saved parameter selections or ambiguous definitions keep their original numbers. A conflicting parameter can still be unavailable for linking in those reports and in previously embedded designs.
+
 The public Top5France report also exists as an embedded design in USAvsFrance. Its page header and page footer appear as additional report sections in the embedded version. The imported file follows that arrangement and keeps all 51 cached rows. Crystal supports one level of embedded reports. [SAP subreport guide](https://help.sap.com/docs/SAP_CRYSTAL_REPORTS/dfc124becfa845ffa91b1e717b20e3ec/47797a9d6e041014910aba7db0e91070.html)
 
 In a check of 128 public samples and 29 SAP examples, 147 imported and reopened. Eight already contained subreports. Product Catalog and Order Packing List use different drill-down settings for sections that would share a single area. The editor identifies that conflict before saving. Different native page breaks and page-number resets stay with their original band boundaries. [Public samples](https://github.com/MrSrsen/rpt-rs/tree/3f5beb51dd34d36c4a4326280d25f473b44889d1/tests/fixtures/reports) · [SAP examples](https://userapps.support.sap.com/sap/support/knowledge/en/1231843)

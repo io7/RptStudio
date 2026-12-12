@@ -154,8 +154,7 @@ public sealed partial class ReportDocument
             var source = request.CreateSubreport ? CreateBlank() : request.Report;
             if (source is not { Length: > 0 }) throw new ArgumentException("Choose the report to insert.");
             var child = Open(source).rootPart ?? throw new ArgumentException("Import needs a supported native section layout.");
-            string name = request.ReportName ?? (request.CreateSubreport ? request.Name : request.Name + ".rpt");
-            var contents = NativeSubreport.Prepare(child, name, request.CreateSubreport);
+            var contents = NativeSubreport.Prepare(part, original, child, request);
             int slot = 0;
             var saved = WriteContents(part, storage =>
             {
