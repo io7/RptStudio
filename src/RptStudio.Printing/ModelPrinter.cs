@@ -164,7 +164,7 @@ internal static class ModelPrinter
             ApplyLayout(printModel, ref mainRdl, subreportRdls, definition => scopes?.GetValueOrDefault(definition).Layout, formats, decorations, footers);
             // A marked blank footer already has its own row. Count unmarked blanks
             // while the conversion markers still distinguish the two.
-            SubreportCompanions.ApplyFooterRoom(printModel, subreportRdls);
+            SubreportCompanions.ApplyFooterRoom(printModel, subreportRdls, layout);
         }
         mainRdl = PrintFixedSubreports.Apply(printModel, layout, mainRdl, subreportRdls,
             definition => scopes?.GetValueOrDefault(definition).Layout);
@@ -301,8 +301,8 @@ internal static class ModelPrinter
             // A subreport's data. The engine raises SubreportDataRetrieval as each subreport is
             // about to fetch its data, with the report switched to that subreport's definition, so
             // a table set on its dataset then is what it renders from; its Description is the
-            // companion's stem, written for this. Each companion also carries a dataset no data
-            // region reads, given one row here, because the engine draws a subreport's body only
+            // companion's stem, written for this. Each companion also gets a one-row sentinel
+            // for blank footer sections and empty children. The engine draws a subreport's body only
             // when some dataset of it has a row: Crystal prints a subreport's headers and footers
             // however few rows it has (#38). With a handler attached the engine stops caching a
             // subreport's data between its instances, since the handler might change it.

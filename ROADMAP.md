@@ -58,6 +58,8 @@ During the follow-up architecture review, Claude identified an error if rows wer
 
 ### 3. Resolve linked subreports and conditional formatting in context
 
+In a growing grouped subreport, the blank report footer and blank page footer can land on different pages. Each takes its own height once per parent record. In the two-parent reference, the first footer fits on page 2 and the second starts page 3. Both parent records now start at the same vertical position on their respective pages.
+
 A Format Editor condition can read the same Shared variable as a formula in a linked subreport. The invoice fixture checks font size and visibility on the accumulated amount, display text on an ordinary database field, and the final value in the parent footer. Conditional picture visibility also runs in print order. Shared formatting on growing text and section pagination remains open. [Shared invoice report](tests/fixtures/meridian/SharedInvoices.rpt) · [SAP shared variables for Visual Studio](https://help.sap.com/docs/SAP_CRYSTAL_REPORTS%2C_DEVELOPER_VERSION_FOR_MICROSOFT_VISUAL_STUDIO/0d6684e153174710b8b2eb114bb7f843/45b6ded46e041014910aba7db0e91070.html)
 
 The current print adapter resolves the two placements independently. Keep that rendering path as coverage expands to section and object suppression, optional parameters, group selection and running totals. Render twice with different inputs and check for values carried over from the first run. [SAP report processing](https://help.sap.com/docs/SAP_CRYSTAL_REPORTS/dfc124becfa845ffa91b1e717b20e3ec/4775cbb16e041014910aba7db0e91070.html)
