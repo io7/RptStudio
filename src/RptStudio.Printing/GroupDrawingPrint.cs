@@ -15,10 +15,14 @@ namespace RptStudio.Printing;
 // empty cell. An empty cell can still print a fill or a border, and a conditional format
 // can address it; later passes, such as the one for print-time formulas, refuse a placement
 // that carries a tag, so a cell that a conditional format addresses is never tagged. Where a
-// group footer row has no other empty cell, its first cell's text box gets a styleless band
-// around it, at the cell's size, and the band carries the tag: the text box keeps its name
-// and prints what it printed. A group footer that holds an object that can grow, a
-// subreport or a table gets no tag, and its drawings keep their local size, as on main.
+// group footer row has no other empty cell, the text box of its first cell that holds one gets
+// a styleless band around it, at the cell's size, and the band carries the tag: the text box
+// keeps its name and prints what it printed. SP40 ends the drawings at such a footer where
+// its first cell is a text box; where the first cell holds a picture or another object, it is
+// not measured, and that SAP ends them there too is an inference. A group footer that holds
+// an object that can grow, a subreport or a table gets no tag, and its drawings keep their
+// local size, as on main. So do a group footer with a background colour, printed as one
+// band, and a footer row with no text box in any cell. SAP was not measured for either.
 //
 // A group that runs over a page break prints one piece of each drawing per page, as SAP
 // Crystal Reports SP40 does: from the shape to the bottom of the body on the page where the
@@ -416,10 +420,12 @@ internal sealed class GroupDrawingPrint
     // no conditional format addresses (RowMark). The converter lays a footer out as cells when
     // its objects fill grid columns or it has none; a narrow single-column subreport prints a
     // one-cell footer as a text box that spans the row. Where the row has no such cell, and no
-    // cell can grow or holds a subreport or table, wrap is set and the first cell's text box is
-    // returned: the band that wraps it marks the footer (WrapInBand). SP40 draws the drawings
-    // to a footer in which every cell prints (the review of a8a7a1f, fixes-vs-sap/sap:
-    // TwoColumnTotal, FullFooterCounter and FullFooterCounterSpan).
+    // cell can grow or holds a subreport or table, wrap is set and the text box of the first
+    // cell that holds one, filling the cell, is returned: the band that wraps it marks the
+    // footer (WrapInBand). SP40 draws the drawings to a footer in which every cell prints (the
+    // review of a8a7a1f, fixes-vs-sap/sap: TwoColumnTotal, FullFooterCounter and
+    // FullFooterCounterSpan), each with a text box in its first cell. A footer whose first cell
+    // holds a picture is not measured; that SP40 draws to it as well is an inference.
     private static XElement? FooterBand(XElement? band, XNamespace ns, int footerHeightTwips, HashSet<string> formatted, out bool wrap)
     {
         wrap = false;
@@ -428,9 +434,11 @@ internal sealed class GroupDrawingPrint
         if (row is null || Twips(row, "Height") != footerHeightTwips) return null;
         if (RowMark(row, ns, formatted) is { } mark) return mark;
         if (Unsized(row)) return null;
-        var item = Only(row.Element(ns + "TableCells")?.Elements(ns + "TableCell").FirstOrDefault()?.Element(ns + "ReportItems")?.Elements());
-        wrap = item?.Name == ns + "Textbox" && item.Element(ns + "Top") == null && item.Element(ns + "Height") == null;
-        return wrap ? item : null;
+        var item = row.Element(ns + "TableCells")?.Elements(ns + "TableCell")
+            .Select(cell => Only(cell.Element(ns + "ReportItems")?.Elements()))
+            .FirstOrDefault(box => box?.Name == ns + "Textbox" && box.Element(ns + "Top") == null && box.Element(ns + "Height") == null);
+        wrap = item is not null;
+        return item;
     }
 
     // A group footer printed as a row of two or more cells. Main extends drawings only to a
