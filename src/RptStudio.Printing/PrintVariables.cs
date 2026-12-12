@@ -880,14 +880,27 @@ internal sealed class PrintVariables
             bool emptySection = embeddedValue != null || (needsRecord || sectionRow >= 0 || headerReaders.Contains(cell)) &&
                 inputs.All(input => input.Name.StartsWith('?') || input.EmptyRecord != null);
             cell.Add(new XElement(ns + "ToolTip", Tag(false)));
+            // On overflow the table may evaluate the page footer with the row
+            // that moved to the next page. For a simple numeric footer, carry
+            // its input on an existing detail cell with the same expression.
+            if (first.Scope.Stem == "Report" && definition.Groups.Count == 0 && definition.DetailColumns == null &&
+                definition.Sections.ElementAtOrDefault(band)?.Type == SectionType.PageFooter &&
+                inputs is [{ Name: PlacedNumber }] && !hasRowNumber && ordered.All(f => f.Condition?.Static == true) &&
+                sectionRows is [var detailRow] && detailRow.Element(ns + "Visibility") == null &&
+                cellSite?.OriginalValue is { } source && source.StartsWith("=Fields!", StringComparison.Ordinal) &&
+                detailRow.Descendants(ns + "Textbox").FirstOrDefault(t => t.Element(ns + "Value")?.Value == source &&
+                    t.Element(ns + "Visibility") == null && t.Element(ns + "ToolTip") == null &&
+                    t.Element(ns + "CanGrow")?.Value != "true" && !targets.ContainsKey(t)) is { } carrier)
+                carrier.Add(new XElement(ns + "ToolTip", Tag(false, lastDetail: true)));
             if ((BeforeRecords(first) || emptySection) && (string?)cell.Attribute("Name") is string cellName &&
                 doc.Descendants(ns + "Textbox").FirstOrDefault(b => (string?)b.Attribute("Name") == cellName + "_NoRows") is { } emptyCell &&
                 (embeddedValue == null || embeddedValue.MarksEmptyCopy(emptyCell)))
                 emptyCell.Add(new XElement(ns + "ToolTip", Tag(true)));
 
-            string Tag(bool empty)
+            string Tag(bool empty, bool lastDetail = false)
             {
-                string expression = $"=\"{prefix}{id.ToString(CultureInfo.InvariantCulture)}|\"";
+                string marker = lastDetail ? prefix + "last|" : prefix;
+                string expression = $"=\"{marker}{id.ToString(CultureInfo.InvariantCulture)}|\"";
                 if (childInstance)
                 {
                     string sentinel = RdlConverter.RowSentinelDataSetName;
@@ -1098,6 +1111,7 @@ internal sealed class PrintVariables
         {
             for (int n = 0; n < pages.Count; n++)
             {
+                Dictionary<int, string>? lastDetails = null;
                 var cells = pages[n].Cast<PageItem>().Where(p => p.Tooltip?.StartsWith(prefix, StringComparison.Ordinal) == true)
                     .OrderBy(p => p.Y).ThenBy(p => p.X).ThenBy(p => p.ItemNumber);
                 foreach (var cell in cells)
@@ -1115,10 +1129,19 @@ internal sealed class PrintVariables
                         sections.Add(new(markScope, markInstance, band, record, n, breaks));
                         continue;
                     }
+                    bool lastDetail = tag.StartsWith("last|", StringComparison.Ordinal);
+                    if (lastDetail) tag = tag[5..];
                     int separator = tag.IndexOf('|');
                     if (separator < 0 || !int.TryParse(tag[..separator], NumberStyles.None, CultureInfo.InvariantCulture, out int id) || (uint)id >= (uint)placements.Count)
                         throw new FormatException("The renderer could not identify a print formula placement.");
                     tag = tag[(separator + 1)..];
+                    if (lastDetail)
+                    {
+                        (lastDetails ??= [])[id] = tag.ToString();
+                        continue;
+                    }
+                    string? detail = lastDetails?.GetValueOrDefault(id);
+                    if (detail != null) tag = detail.AsSpan();
                     var values = new Dictionary<string, object?>();
                     var site = placements[id];
                     int instance = site.ChildInstance ? ReadNumber(ref tag, "subreport instance", 1) : 0;
@@ -1137,6 +1160,10 @@ internal sealed class PrintVariables
                         if (length >= 0) tag = tag[length..];
                     }
                     if (!tag.IsEmpty) throw new FormatException("The renderer returned unexpected print formula inputs.");
+                    // A null input leaves the formatter with no replacement text.
+                    // Clear any amount the renderer took from the next page.
+                    if (detail != null && values[PlacedNumber] == null && cell is PageText footer)
+                        footer.Text = "";
                     occurrences.Add(new(cell, id, instance, n, row, recordCount, values, breakAfter));
                 }
             }
