@@ -138,6 +138,12 @@ internal sealed class PrintReportFooterBreaks : IDisposable
                         previous = $"CountRows(\"{data.Value}\") > 0 AndAlso ({previous})";
                     condition = $"({condition}) AndAlso Not ({previous})";
                 }
+                // With a table-bound page footer the renderer can move the entire report
+                // footer to a fresh page. A break row moved with it opens yet another page.
+                // End the last group instead. With no records keep the original break row.
+                if (scope == "Report" && sections.Count == 1 && groupEnds.Count == 0 &&
+                    BreakAfterLastGroup(report, table, band, name) is { } source)
+                    condition = $"CountRows(\"{source}\") = 0";
                 row.AddBeforeSelf(boundary(condition, true));
                 // A collapsed band still opens the new page. Retain it when this is
                 // the last section and the renderer would discard its empty final page.
@@ -187,6 +193,34 @@ internal sealed class PrintReportFooterBreaks : IDisposable
             condition ??= "True";
             return hidden == null ? condition : $"({condition}) AndAlso Not ({hidden})";
         }
+    }
+
+    private static string? BreakAfterLastGroup(ReportDefinition report, XElement table, Section footer, Func<string> name)
+    {
+        // A single unconditional boundary. Keep the original handling of hidden,
+        // collapsed and conditional footers, nested groups and competing breaks.
+        if (!footer.NewPageBefore || footer.NewPageBeforeFormula != null || footer.Suppress || footer.SuppressBlank ||
+            (footer.SuppressFormula != null && !string.Equals(footer.SuppressFormula.Trim(), "false", StringComparison.OrdinalIgnoreCase)) ||
+            report.Sections.Any(s => (s.Type is SectionType.Details or SectionType.GroupFooter) &&
+                (s.NewPageAfter || s.NewPageAfterFormula != null || s.NewPageAfterRecords > 0 || s.NewPageAfterRecordsFormula != null)))
+            return null;
+        XNamespace ns = table.Name.Namespace;
+        if (!int.TryParse(table.Element(ns + "Custom")?.Element(ns + "FooterRowsAtBottomOfPage")?.Value,
+                NumberStyles.None, CultureInfo.InvariantCulture, out int count) || count <= 0 ||
+            table.Element(ns + "TableGroups")?.Elements(ns + "TableGroup").ToArray() is not [var group] ||
+            group.Element(ns + "Grouping") is not { } rule ||
+            rule.Elements().Any(e => e.Name.LocalName is "PageBreakAtStart" or "PageBreakAtEnd" or "PageBreakCondition") ||
+            table.Element(ns + "DataSetName")?.Value is not { } source ||
+            table.Document?.Descendants(ns + "DataSet").FirstOrDefault(d => (string?)d.Attribute("Name") == source)?
+                .Element(ns + "Fields") is not { } fields) return null;
+
+        // Grouping conditions cannot use aggregates directly. The calculated field
+        // is read on the last record of each group, in print order.
+        string last = name();
+        fields.Add(new XElement(ns + "Field", new XAttribute("Name", last),
+            new XElement(ns + "Value", $"=RowNumber(Nothing) = CountRows(\"{source}\")")));
+        rule.Add(new XElement(ns + "PageBreakAtEnd", true), new XElement(ns + "PageBreakCondition", $"=Fields!{last}.Value"));
+        return source;
     }
 
     internal static IEnumerable<(SubreportObject Placement, ReportDefinition Child, LayoutObject? Design)> Placements(ReportDefinition report, ReportLayout? layout)

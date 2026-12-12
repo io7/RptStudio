@@ -103,6 +103,12 @@ The Visual Studio and VS Code toolbars now insert text, lines, boxes and scalar 
 
 An independent reader reopened new database-picture placements in all 12 public reports that offered a picture field. It verified the qualified source, the native field-table entry, the size and position, and the cache reference in each saved copy. Ten of the selected fields had no previous placement.
 
+### Report footer after the last group
+
+In the ledger example, the page footer shows running totals. With **New Page Before** on the report footer, the 100 entries fill four pages. The report footer starts on page five. There is no intervening page that contains only a header. A one-entry report still starts the footer on page two. Both pages show the totals.
+
+These local tests cover one group level, a page footer that reads table fields and one report footer with an unconditional break. We have no Crystal reference export for this combination.
+
 ### Drawing positions on printed pages
 
 Existing diagonal lines print down and to the right. For a line stored with kind word 0, the horizontal distance comes from the absolute width. The top and the saved bottom set the vertical distance. **Extend to Bottom of Section** carries the end to the section boundary. A line from a group header to its matching footer follows the printed rows when both ends are on the same page in the main report. Across pages or between sections in a subreport it keeps the local stroke. The editors still create straight lines.

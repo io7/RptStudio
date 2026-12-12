@@ -214,6 +214,139 @@ public sealed class RunningTotalLedgerTests : IDisposable
         Assert.Equal(Headers(without), Headers(with));
     }
 
+    [Theory]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, true)]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, false)]
+    public async Task ReportFooterBreaksOnceAfterTheLastLedgerEntry(bool empty, bool formula, bool newPage)
+    {
+        // Local pagination controls from the N-4 ledger variants. No SP40 measurements.
+        byte[] report = LedgerVariants.FooterPage(Ledger(), empty, formula, newPage);
+        var (lines, warnings) = await Print(report, new JsonObject { ["rows"] = Rows("LedgerRows.json").DeepClone() });
+        Assert.Empty(warnings);
+        int last = newPage ? 5 : 4;
+        Assert.Equal(last, lines.Max(Page));
+        Assert.Equal(Enumerable.Range(1, last), lines.Where(l => Text(l) == "[Head0]").Select(Page));
+        Assert.Contains(lines, l => Page(l) == 4 && Text(l).StartsWith("100 West ", StringComparison.Ordinal));
+        const string totals = "33,892.39 128,262.63 100";
+        Assert.Contains($"4 {totals}", lines);
+        Assert.Contains($"{last} {totals}", lines);
+        if (empty && newPage)
+            Assert.Equal(new[] { "5 [Head0]", $"5 {totals}" }, lines.Where(l => Page(l) == 5));
+        if (!empty) Assert.Contains("5 Units Sum 630.00", lines);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task AnExplicitBreakStillSeparatesAFooterThatWouldFit(bool empty, bool formula)
+    {
+        var data = new JsonObject { ["rows"] = new JsonArray(Rows("LedgerRows.json")[0]!.DeepClone()) };
+        var (without, beforeWarnings) = await Print(LedgerVariants.FooterPage(Ledger(), empty, formula, false), data);
+        var (with, afterWarnings) = await Print(LedgerVariants.FooterPage(Ledger(), empty, formula, true), data);
+        Assert.Empty(beforeWarnings);
+        Assert.Empty(afterWarnings);
+        Assert.Equal(1, without.Max(Page));
+        Assert.Equal(2, with.Max(Page));
+        Assert.Equal(2, with.Count(l => Text(l) == "[Head0]"));
+        Assert.Contains("1 " + Text(without[^1]), with);
+        Assert.Equal("2 " + Text(without[^1]), with[^1]);
+        Assert.Equal(Footer(without).Select(Text), Footer(with).Select(Text));
+        Assert.All(Footer(with), line => Assert.Equal(2, Page(line)));
+    }
+
+    [Theory]
+    [InlineData("Ledger", "LedgerRowsReversed.json")]
+    [InlineData("LedgerRecordSelection", "LedgerRows.json")]
+    [InlineData("LedgerGroupSelection", "LedgerRows.json")]
+    [InlineData("LedgerGroupSumSelection", "LedgerRows.json")]
+    public async Task OnlyTheLastSelectedGroupStartsTheReportFooterPage(string variant, string file)
+    {
+        byte[] report = LedgerVariants.Make(variant, Ledger());
+        var data = new JsonObject { ["rows"] = Rows(file).DeepClone() };
+        var (before, originalWarnings) = await Print(LedgerVariants.FooterPage(report, true, false, false), data);
+        var (after, warnings) = await Print(LedgerVariants.FooterPage(report, true, false, true), data);
+        Assert.Empty(originalWarnings);
+        Assert.Empty(warnings);
+        int last = before.Max(Page) + 1;
+        Assert.Equal(before, after.Where(l => Page(l) < last));
+        Assert.Equal(new[] { $"{last} [Head0]", $"{last} {Text(before[^1])}" }, after.Where(l => Page(l) >= last));
+    }
+
+    [Fact]
+    public async Task AnEmptyLedgerKeepsTheExplicitReportFooterBreak()
+    {
+        byte[] report = LedgerVariants.FooterPage(Ledger(), true, false, true);
+        var (lines, warnings) = await Print(report, new JsonObject { ["rows"] = new JsonArray() });
+        Assert.Empty(warnings);
+        Assert.Equal(2, lines.Max(Page));
+        Assert.Contains("1 Ledger", lines);
+        Assert.Contains("2 0", lines);
+    }
+
+    [Fact]
+    public async Task AVisibleGroupFooterStaysWithTheEntriesAndOnlyTheReportTotalsMove()
+    {
+        var doc = ReportDocument.Open(Ledger());
+        var report = doc.SetObjectFormat(new(new("", Section: Section(doc, "Report footer")), [new("NewPageBefore", "true")]));
+        var data = new JsonObject { ["rows"] = Rows("LedgerRows.json").DeepClone() };
+        var (before, originalWarnings) = await Print(Ledger(), data);
+        var (after, warnings) = await Print(report, data);
+        Assert.Empty(originalWarnings);
+        Assert.Empty(warnings);
+        // In this input the report footer already moves to page five on its own.
+        Assert.Equal(5, before.Max(Page));
+        Assert.Equal(before, after);
+    }
+
+    [Fact]
+    public async Task AGroupEndBreakAlreadyStartsTheReportFooterPage()
+    {
+        var doc = ReportDocument.Open(Ledger());
+        var grouped = doc.SetObjectFormat(new(new("", Section: Section(doc, "Group footer 0")), [new("NewPageAfter", "true")]));
+        doc = ReportDocument.Open(grouped);
+        var both = doc.SetObjectFormat(new(new("", Section: Section(doc, "Report footer")), [new("NewPageBefore", "true")]));
+        var data = new JsonObject { ["rows"] = new JsonArray(Rows("LedgerRows.json")[0]!.DeepClone()) };
+        var (before, firstWarnings) = await Print(grouped, data);
+        var (after, warnings) = await Print(both, data);
+        Assert.Empty(firstWarnings);
+        Assert.Empty(warnings);
+        Assert.Equal(2, before.Max(Page));
+        Assert.Equal(before, after);
+    }
+
+    [Fact]
+    public async Task AConditionalFooterBreakCanStayOnTheLastRecordPage()
+    {
+        var original = LedgerVariants.FooterPage(Ledger(), false, false, false);
+        var doc = ReportDocument.Open(original);
+        var conditional = doc.SetObjectFormat(new(new("", Section: Section(doc, "Report footer")),
+            [new("NewPageBefore", Formula: "{Entry.EntryId} < 0", Syntax: "Crystal")]));
+        var data = new JsonObject { ["rows"] = new JsonArray(Rows("LedgerRows.json")[0]!.DeepClone()) };
+        var (before, firstWarnings) = await Print(original, data);
+        var (after, warnings) = await Print(conditional, data);
+        Assert.Empty(firstWarnings);
+        Assert.Empty(warnings);
+        Assert.Equal(1, before.Max(Page));
+        Assert.Equal(before, after);
+    }
+
+    [Fact]
+    public async Task AHiddenReportFooterDoesNotEndTheLastGroupEarly()
+    {
+        var doc = ReportDocument.Open(LedgerVariants.FooterPage(Ledger(), false, false, true));
+        var report = doc.SetObjectFormat(new(new("", Section: Section(doc, "Report footer")),
+            [new("SectionSuppress", Formula: "true", Syntax: "Crystal")]));
+        var data = new JsonObject { ["rows"] = new JsonArray(Rows("LedgerRows.json")[0]!.DeepClone()) };
+        var (lines, warnings) = await Print(report, data);
+        Assert.Empty(warnings);
+        Assert.Equal(1, lines.Max(Page));
+        Assert.Empty(Footer(lines));
+        Assert.Equal("1 832.23 832.23 1", lines[^1]);
+    }
+
     // A running total placed nowhere, in a report with no group and no object (so no data region),
     // computes nothing and warns of nothing. SP40 built LedgerFlat.rpt from the blank report and the
     // invented Entry table with one running total (R-012 round 3 SP40 probe sap_r012.py flat).
@@ -288,6 +421,15 @@ internal static class LedgerVariants
         var doc = ReportDocument.Open(report);
         int index = doc.Layout.Sections.Select((s, i) => (s, i)).Single(p => p.s.Name == section).i;
         return doc.SetObjectFormat(new(new("", Section: index), [edit]));
+    }
+
+    internal static byte[] FooterPage(byte[] report, bool empty, bool formula, bool newPage)
+    {
+        report = Format(report, "Group footer 0", new("SectionSuppress", "true"));
+        if (empty) report = Empty(report, "Report footer");
+        if (newPage) report = Format(report, "Report footer", new("NewPageBefore", "true"));
+        if (formula) report = Format(report, "Report footer", new("SectionSuppress", Formula: "false", Syntax: "Crystal"));
+        return report;
     }
 
     // The section without its objects.
