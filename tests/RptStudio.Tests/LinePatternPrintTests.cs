@@ -8,6 +8,7 @@ using Majorsilence.Crystal.Parser;
 using RptStudio.Core;
 using RptStudio.Printing;
 using UglyToad.PdfPig;
+using UglyToad.PdfPig.Core;
 using UglyToad.PdfPig.Graphics;
 using UglyToad.PdfPig.Graphics.Core;
 using Xunit;
@@ -41,6 +42,33 @@ public sealed class LinePatternPrintTests
         Assert.Equal(LeftMargin(template) + 240, bounds.Left, 3);
         Assert.Equal(bounds.Left, bounds.Right, 3);
         Assert.Equal(8, bounds.Height, 3);
+    }
+
+    // R-042 V1c, V5e and V8. A stored line runs down and to the right, from the actual
+    // placement, even if the tail disagrees with the stored height.
+    [Theory]
+    [InlineData(1, 0, 800, 240)]
+    [InlineData(1, 20, 800, 140)]
+    [InlineData(1, 60, 800, 240)]
+    [InlineData(1, 20, 100, 240)]
+    [InlineData(2, 20, 800, 240)]
+    [InlineData(3, 60, 800, 240)]
+    [InlineData(4, 0, 800, 240)]
+    public async Task AStoredDiagonalKeepsItsDirectionColorAndStroke(int pattern, int thickness, int width, int bottom)
+    {
+        var upright = Report(("Report header", new ObjectBounds(1500, 40, 0, 200), pattern, thickness));
+        var template = SpanningDrawingRecordTests.SetTail(upright, "Drawing1", 0, 1500, bottom, 200, width);
+        var path = Assert.Single(await Strokes(template, Red));
+        var segment = Assert.Single(Assert.Single(path).Commands.OfType<PdfSubpath.Line>());
+        Assert.Equal(LeftMargin(template) + 75, segment.From.X, 2);
+        Assert.Equal(width / 20.0, segment.To.X - segment.From.X, 2);
+        Assert.Equal((bottom - 40) / 20.0, segment.From.Y - segment.To.Y, 2);
+        if (pattern is 3 or 4) AssertSp40Stroke(path, pattern == 3 ? [11, 5] : [1, 3]);
+        else
+        {
+            Assert.Equal(thickness / 20.0, path.LineWidth, 2);
+            Assert.True(path.LineDashPattern is not { Array.Count: > 0 });
+        }
     }
 
     // SP40 gives a diagonal line the stroke it gives an upright one (sap/V8d and sap/S8d, sap/V8e and sap/S8e).
@@ -148,6 +176,26 @@ public sealed class LinePatternPrintTests
         Assert.Equal(1, solid.LineWidth, 3);
         Assert.Equal(LeftMargin(template) + 300, solid.GetBoundingRectangle()!.Value.Left, 3);
         AssertSp40Stroke(Assert.Single(lines, l => l != solid), [11, 5]);  // sap/S8d/sap-input.pdf
+    }
+
+    [Fact]
+    public async Task AStoredDiagonalKeepsItsShapeInBothCopiesOfAChildReport()
+    {
+        var template = SpanningDrawingRecordTests.SetTail(Fixture("EmbeddedGroupDrawings.rpt"), "GroupGuide",
+            2, 720, 240, 200, 800, 0, scope: "Subdocument 7");
+        using var input = new MemoryStream(template);
+        var scope = PrintData.ScopedSubreports(RptParser.Parse(input).Report!).Select(s => s.Scope).Distinct().Single();
+        var json = JsonNode.Parse(Fixture("EmbeddedGroupDrawings.json"))!.AsObject();
+        json["subreports"] = new JsonObject { [scope] = json["subreports"]!["WideGroups"]!.DeepClone() };
+        var guides = await Strokes(template, "#C000A0", JsonSerializer.SerializeToElement(json));
+        foreach (double left in new[] { 72.0, 322.0 })
+            Assert.Contains(guides, guide => Math.Abs(guide.GetBoundingRectangle()!.Value.Left - left) < .1);
+        Assert.All(guides, guide =>
+        {
+            var line = Assert.Single(Assert.Single(guide).Commands.OfType<PdfSubpath.Line>());
+            Assert.Equal(40, line.To.X - line.From.X, 2);
+            Assert.Equal(10, line.From.Y - line.To.Y, 2);
+        });
     }
 
     // GroupGuide is style 0 in R_move, R_resize and R_style, and in R-006 Guide3, whose SP40 print strokes only

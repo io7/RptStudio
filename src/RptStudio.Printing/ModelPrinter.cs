@@ -241,11 +241,11 @@ internal static class ModelPrinter
             }
         }
 
-        if (patterns.Active || patterns.Unstroked)
+        if (patterns.NeedsRewrite)
         {
-            printRdl = PrintLinePatterns.Rewrite(printRdl);
+            printRdl = patterns.Rewrite(printRdl);
             var children = printSubreports ?? subreportRdls;
-            foreach (var name in children.Keys.ToList()) children[name] = PrintLinePatterns.Rewrite(children[name]);
+            foreach (var name in children.Keys.ToList()) children[name] = patterns.Rewrite(children[name]);
         }
         // The formats, drawings and variables above transpile formulas of their own.
         printRdl = PrintTimeFunctions.Rewrite(printRdl);
