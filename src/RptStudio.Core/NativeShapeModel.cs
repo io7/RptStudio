@@ -24,18 +24,24 @@ internal static class NativeShapeModel
     // diagonal (the review of PR #141 at 4b0d128, verify-print-vs-main-and-sap-1/style0-readbacks.txt
     // and sp40-ras-edits-all-strokes.txt). The parser drops a border record whose edges are all 0, so
     // the print model cannot tell such a line from one with no record, which prints solid.
-    private static readonly ConditionalWeakTable<ShapeObject, object> noPatternInSap = new();
+    private static readonly ConditionalWeakTable<ShapeObject, object> noStrokeInSap = new();
+    // Two positive dimensions alone do not identify a diagonal. Only a bound word-0
+    // line uses its stored width and the tail bottom together (R-042 V1..V7).
+    private static readonly ConditionalWeakTable<ShapeObject, object> diagonals = new();
     private static readonly object Marked = new();
+
+    internal static bool IsDiagonalInSap(ShapeObject shape) => diagonals.TryGetValue(shape, out _);
 
     internal static bool EndsAtItsTopInSap(ShapeObject shape) => endsAtItsTopInSap.TryGetValue(shape, out _);
 
-    internal static bool HasNoPatternInSap(ShapeObject shape) => noPatternInSap.TryGetValue(shape, out _);
+    internal static bool HasNoStrokeInSap(ShapeObject shape) => noStrokeInSap.TryGetValue(shape, out _);
 
     // A print that copies a bound drawing keeps how SP40 reads it.
     internal static void CopyPrintReading(ShapeObject source, ShapeObject copy)
     {
         if (EndsAtItsTopInSap(source)) endsAtItsTopInSap.AddOrUpdate(copy, Marked);
-        if (HasNoPatternInSap(source)) noPatternInSap.AddOrUpdate(copy, Marked);
+        if (HasNoStrokeInSap(source)) noStrokeInSap.AddOrUpdate(copy, Marked);
+        if (IsDiagonalInSap(source)) diagonals.AddOrUpdate(copy, Marked);
     }
 
     internal static Section[] PrintOrder(ReportDefinition report) =>
@@ -115,11 +121,10 @@ internal static class NativeShapeModel
                 shape.Bounds = read;
             // SP40 prints a box that ends in a later section from its top to its end, whatever its stored
             // height. RAS and SP40 store height 0 when the end bottom lies level with the top (R-019
-            // round 3, M3-RasStore and M3-Sp40Resave: BZero). The printer extends only a box or a line of
-            // no width, so the print gives such a box the rest of its own section. A
-            // line with a width is never extended, and a height would make the converter draw it as a
-            // vertical stroke; SP40 and main print main's horizontal line that ends in a later section
-            // horizontal at its top (review of 676fdb5, F1). Keep a zero-size line at its actual
+            // round 3, M3-RasStore and M3-Sp40Resave: BZero). Give that box the rest
+            // of its own section. Keep a line's original size until the printer can
+            // locate both endpoints. Adding height here could turn a level word-1
+            // line into a vertical stroke (review of 676fdb5, F1).
             // size until the printer finds its footer and lays out each page.
             else if (forPrint && shape.EndSection != null && shape.Bounds.Height == 0 && placement.Box)
                 shape.Bounds = shape.Bounds with { Height = Math.Max(1, start.HeightTwips - shape.Bounds.Top) };
@@ -127,10 +132,17 @@ internal static class NativeShapeModel
                 endsAtItsTopInSap.AddOrUpdate(shape, Marked);
             else if (forPrint)
                 endsAtItsTopInSap.Remove(shape);
-            if (forPrint && placement.NoPattern)
-                noPatternInSap.AddOrUpdate(shape, Marked);
+            bool wideLine = !placement.Box && geometry.Word == 0 && shape.Bounds.Width > 0;
+            if (forPrint && wideLine && (target == own && shape.Bounds.Height > 0 || shape.EndSection != null))
+                diagonals.AddOrUpdate(shape, Marked);
             else if (forPrint)
-                noPatternInSap.Remove(shape);
+                diagonals.Remove(shape);
+            // V7f has a visible style but names a section before the start. Its saved
+            // copies retain that record and none of the three prints has a stroke.
+            if (forPrint && (placement.NoPattern || wideLine && shape.Bounds.Height > 0 && target >= 0 && target < own))
+                noStrokeInSap.AddOrUpdate(shape, Marked);
+            else if (forPrint)
+                noStrokeInSap.Remove(shape);
             result.Add(shape, (placement.Record, target >= own && target < display.Length, target == own));
         }
     }
