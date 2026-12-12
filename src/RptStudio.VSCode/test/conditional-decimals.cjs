@@ -43,6 +43,19 @@ module.exports = async function testConditionalDecimals({page, openFile, closeFi
   const tab = page.getByRole('tab', {name: path.basename(file), exact: true});
   const dirty = () => tab.evaluate(item => item.classList.contains('dirty'));
 
+  // The workbench changes the dirty flag before the designer finishes a history step.
+  async function changeStyle(command, expectedDirty) {
+    const field = await view.getByRole('button', {name: 'Select DetCreditLimit', exact: true}).elementHandle();
+    try {
+      await history(command);
+      await until(() => field.evaluate(node => !node.isConnected), command + ' did not redraw DetCreditLimit');
+      await until(async () => await dirty() === expectedDirty,
+        command + ' left the report tab ' + (expectedDirty ? 'clean' : 'dirty'));
+    } finally {
+      await field.dispose();
+    }
+  }
+
   async function openFormat(name = 'DetCreditLimit') {
     await view.getByRole('button', {name: 'Select ' + name, exact: true}).click({button: 'right'});
     await view.getByRole('menuitem', {name: 'Format Object', exact: true}).click();
@@ -132,11 +145,13 @@ module.exports = async function testConditionalDecimals({page, openFile, closeFi
   await action(custom(), 'OK');
   assert.equal(await stylePicker().inputValue(), 'custom');
   await action(format(), 'OK');
+  await format().waitFor({state: 'hidden'});
   await until(dirty, 'accepted one conditional numeric format');
-  await history('Undo');
-  await until(async () => !await dirty(), 'one undo restored the entire number style');
-  await history('Redo');
-  await until(dirty, 'redo restored the number style');
+  await changeStyle('Undo', false);
+  await openFormat();
+  assert.equal(await stylePicker().inputValue(), 'system');
+  await action(format(), 'Cancel');
+  await changeStyle('Redo', true);
   await saveFile(file);
   await closeFile(file);
   view = await openFile(file);
