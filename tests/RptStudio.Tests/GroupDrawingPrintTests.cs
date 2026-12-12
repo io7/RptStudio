@@ -18,7 +18,7 @@ public sealed class GroupDrawingPrintTests
     private const int Guide = 0xC000A0, Frame = 0x1870B8;
 
     [Fact]
-    public async Task GroupDrawingsFollowTheFooterOfEachGroupWithoutMovingTheRows()
+    public async Task LegacyHorizontalGuidesStayAtTheTopWhileFramesFollowTheirGroupFooter()
     {
         var source = Fixture("GroupDrawings.rpt");
         var layout = ReportDocument.Open(source).Layout;
@@ -43,9 +43,22 @@ public sealed class GroupDrawingPrintTests
         var plainPage = Assert.Single(original.GetPages());
         Assert.Equal(plainPage.Letters.Select(l => (l.Value, l.StartBaseLine, l.EndBaseLine)),
             page.Letters.Select(l => (l.Value, l.StartBaseLine, l.EndBaseLine)));
-        AssertGroup(page, 84.1, 118.1);
-        AssertGroup(page, 126.1, 172.1);
-        Assert.Equal(2, Paths(page, Guide).Length);
+        // SP40 H1 (review of PR #141 at 676fdb5, print-regression/sp40/H1/sap.pdf).
+        // The two guide endpoints have the same x. Only the frame reaches the footer.
+        AssertFrame(page, 84.1, 118.1);
+        AssertFrame(page, 126.1, 172.1);
+        AssertLines(page, Guide, (84.1, 84.1), (126.1, 126.1));
+    }
+
+    [Theory]
+    [InlineData(0, 720)]  // An upright guide reaches the footer.
+    [InlineData(1, 1440)] // Conflicting width and right. Preserve the previous print pending SP40 evidence.
+    public async Task UprightGuidesAndGuidesWithConflictingWidthsStillFollowTheGroupFooter(int word, int right)
+    {
+        var source = SpanningDrawingRecordTests.SetTail(Fixture("GroupDrawings.rpt"), "GroupGuide", 4, right, 180, word: word);
+        using var rows = JsonDocument.Parse(Fixture("CustomerGroups.json"));
+        using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(source, rows.RootElement)).Pdf);
+        AssertLines(Assert.Single(pdf.GetPages()), Guide, (84.1, 118.1), (126.1, 172.1));
     }
 
     [Fact]
@@ -62,12 +75,9 @@ public sealed class GroupDrawingPrintTests
         AssertFrame(first, 606.1, 775);
         AssertFrame(pdf.GetPage(2), 52.1, 775);
         AssertFrame(pdf.GetPage(3), 52.1, 169.1);
-        // The guide's kind word is 1, so SAP reads it as ending at its top: Base122 prints it
-        // as a point at 84.1 and 606.1 and nothing of it on pages 2 and 3. RptStudio still
-        // draws it to Key's footer on page 1, where the whole group prints, and at its local
-        // 3pt for Strategic, as main does (known difference (c) of PR #141); it adds no piece on
-        // the later pages.
-        AssertLines(first, Guide, (84.1, 598.1), (606.1, 609.1));
+        // Base122 (R-006 round 6) prints the word-1 guide as a point for each group
+        // on the first page. No part of the guide appears on the following pages.
+        AssertLines(first, Guide, (84.1, 84.1), (606.1, 606.1));
         foreach (var (page, pieces) in pdf.GetPages().Zip(new[] { 2, 1, 1 }))
         {
             if (page.Number > 1) Assert.Empty(Paths(page, Guide));
@@ -80,15 +90,15 @@ public sealed class GroupDrawingPrintTests
     // F1.rpt, which is this fixture with two short horizontal lines added in the group header
     // that move no section, printed with 90 Strategic rows and one Key row. SAP draws the
     // frame over pages 1 and 2 and the guide as a point at 84.1 and 126.1, nothing on page 2.
-    [InlineData("long", new[] { 84.1, 118.1, 126.1, 775, 52.1, 517.1 }, new[] { 84.1, 118.1, 126.1, 129.1 })]
+    [InlineData("long", new[] { 84.1, 118.1, 126.1, 775, 52.1, 517.1 })]
     // SP40 case S2-head-x60 (review of PR #141 at f71025b, print-regression/sp40): the fixture
     // with the page header's ColHeadBar ended in the page footer at 500 twips, written by this
     // build byte for byte as SAP printed it (edits/S2-head.rpt), and CustomerGroups.json
     // repeated to 60 rows. SAP draws the guide as a point at 84.1 and 354.1, nothing on page 2,
     // and the frame from 84.1 to 346.1 and from 354.1 to 775 on page 1 and from 52.1 to 145.1
     // on page 2.
-    [InlineData("x60", new[] { 84.1, 346.1, 354.1, 775, 52.1, 145.1 }, new[] { 84.1, 346.1, 354.1, 357.1 })]
-    public async Task AGuideSapReadsAsHorizontalGetsNoPieceOnTheNextPage(string rows, double[] frame, double[] guide)
+    [InlineData("x60", new[] { 84.1, 346.1, 354.1, 775, 52.1, 145.1 })]
+    public async Task AGuideSapReadsAsHorizontalGetsNoPieceOnTheNextPage(string rows, double[] frame)
     {
         byte[] report = Fixture("GroupDrawings.rpt");
         JsonElement data = LongGroupRows();
@@ -106,9 +116,7 @@ public sealed class GroupDrawingPrintTests
         AssertFrame(pdf.GetPage(2), frame[4], frame[5]);
         Assert.Equal(8, Paths(pdf.GetPage(1), Frame).Length);
         Assert.Equal(4, Paths(pdf.GetPage(2), Frame).Length);
-        // Not SAP's output on page 1: the first group's guide reaches its footer, where the
-        // whole group prints, and the second keeps its local 3pt, as main prints them.
-        AssertLines(pdf.GetPage(1), Guide, (guide[0], guide[1]), (guide[2], guide[3]));
+        AssertLines(pdf.GetPage(1), Guide, (frame[0], frame[0]), (frame[2], frame[2]));
         Assert.Empty(Paths(pdf.GetPage(2), Guide));
     }
 

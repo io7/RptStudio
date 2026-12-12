@@ -11,14 +11,10 @@ internal static class NativeShapeModel
 {
     private sealed record Placement(int Section, int Record, bool Box, ObjectBounds? Bounds, NativeShapeGeometry? Geometry, bool NoPattern = false);
 
-    // The lines a print binds whose kind word is 1 and whose tail names a later section. SP40
-    // reads such a line as horizontal and ends it at its top, whatever its tail says
-    // (NativeShapeGeometry.WriteKind): it prints a group guide of GroupDrawings.rpt as a point
-    // and nothing of it on the pages after (the reviews of PR #141 at 676fdb5 and f229c79:
-    // F1__long, S0-main-x60, S2-head-x60 and S2-main-x60). The group drawing print keeps main's
-    // print of it: drawn to that section where both print on one page in a layout main extends,
-    // and at its local size everywhere else (backlog R-045 (a)).
-    private static readonly ConditionalWeakTable<ShapeObject, object> endsAtItsTopInSap = new();
+    // Word 1 names a horizontal line even if its record ends in a later section.
+    // Keep its native right edge for printing. The group guide in GroupDrawings.rpt
+    // has equal endpoints (SP40 F1__long and S2-head-x60, review of PR #141).
+    private static readonly ConditionalWeakTable<ShapeObject, NativeShapeGeometry> horizontalSpans = new();
     // The lines a print binds whose border record gives them no pattern (style 0): all four edges 0,
     // so NativeDrawingStyle.LinePattern reads 0. SP40 prints nothing for such a line, upright, level or
     // diagonal (the review of PR #141 at 4b0d128, verify-print-vs-main-and-sap-1/style0-readbacks.txt
@@ -32,14 +28,17 @@ internal static class NativeShapeModel
 
     internal static bool IsDiagonalInSap(ShapeObject shape) => diagonals.TryGetValue(shape, out _);
 
-    internal static bool EndsAtItsTopInSap(ShapeObject shape) => endsAtItsTopInSap.TryGetValue(shape, out _);
+    internal static bool EndsAtItsTopInSap(ShapeObject shape) => horizontalSpans.TryGetValue(shape, out _);
+
+    internal static bool IsHorizontalPoint(ShapeObject shape) =>
+        horizontalSpans.TryGetValue(shape, out var geometry) && geometry.SignedWidth == 0 && geometry.Right == shape.Bounds.Left;
 
     internal static bool HasNoStrokeInSap(ShapeObject shape) => noStrokeInSap.TryGetValue(shape, out _);
 
     // A print that copies a bound drawing keeps how SP40 reads it.
     internal static void CopyPrintReading(ShapeObject source, ShapeObject copy)
     {
-        if (EndsAtItsTopInSap(source)) endsAtItsTopInSap.AddOrUpdate(copy, Marked);
+        if (horizontalSpans.TryGetValue(source, out var geometry)) horizontalSpans.AddOrUpdate(copy, geometry);
         if (HasNoStrokeInSap(source)) noStrokeInSap.AddOrUpdate(copy, Marked);
         if (IsDiagonalInSap(source)) diagonals.AddOrUpdate(copy, Marked);
     }
@@ -125,13 +124,12 @@ internal static class NativeShapeModel
             // of its own section. Keep a line's original size until the printer can
             // locate both endpoints. Adding height here could turn a level word-1
             // line into a vertical stroke (review of 676fdb5, F1).
-            // size until the printer finds its footer and lays out each page.
             else if (forPrint && shape.EndSection != null && shape.Bounds.Height == 0 && placement.Box)
                 shape.Bounds = shape.Bounds with { Height = Math.Max(1, start.HeightTwips - shape.Bounds.Top) };
             if (forPrint && !placement.Box && geometry.Word == 1 && shape.EndSection != null)
-                endsAtItsTopInSap.AddOrUpdate(shape, Marked);
+                horizontalSpans.AddOrUpdate(shape, geometry);
             else if (forPrint)
-                endsAtItsTopInSap.Remove(shape);
+                horizontalSpans.Remove(shape);
             bool wideLine = !placement.Box && geometry.Word == 0 && shape.Bounds.Width > 0;
             if (forPrint && wideLine && (target == own && shape.Bounds.Height > 0 || shape.EndSection != null))
                 diagonals.AddOrUpdate(shape, Marked);
