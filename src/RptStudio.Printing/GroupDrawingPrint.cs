@@ -29,9 +29,8 @@ namespace RptStudio.Printing;
 // group starts, over the whole body of every page between, and from the top of the body to
 // the footer offset on the page where the group ends. The body ends at the top of the page
 // footer or, where the report prints no page footer, at the bottom of the last section
-// printed on the page. That is decided once for the report: a page footer that a formula
-// hides on some pages counts as printed on all of them, where SAP ends the pieces of those
-// pages at their last section. The body starts below the page header sections that print
+// printed on the page. A single footer hidden by a page-number condition reserves room
+// even where it does not print. The body starts below the page header sections that print
 // on the page, at the top margin where none does. A piece of an inner group also starts
 // below the rows of the headers its enclosing groups repeat on the page, and a group header
 // repeated on a page starts that page's piece at the repeated shape. Where a repeated
@@ -55,9 +54,8 @@ internal sealed class GroupDrawingPrint
     // and any page header outside the table. Null when the body top is not known, which
     // keeps a main report drawing on its own page.
     private float? fixedBodyTop;
-    // Whether the main report prints a page footer, read once from the RDL. Without one, the
-    // body of a page ends with the last section printed on it.
     private bool pageFooterPrints = true;
+    private bool conditionalFooter;
 
     private enum SpanKind { HeaderToFooter, HeaderToDetail, DetailToFooter }
     private sealed record DrawingSpan(SpanKind Kind, int Offset, int EndHeight, bool OnePageOnly);
@@ -81,7 +79,7 @@ internal sealed class GroupDrawingPrint
     // formatCells: the cells a conditional format addresses, per report scope ("Report" or a
     // subreport's RDL name), as PrintConditionalFormats lists them. None of them is tagged.
     internal static GroupDrawingPrint? Mark(ReportDefinition report, ref string rdl, Dictionary<string, string>? subreportRdls = null,
-        IReadOnlyDictionary<string, List<PrintConditionalFormats.ConditionalCell>>? formatCells = null)
+        IReadOnlyDictionary<string, List<PrintConditionalFormats.ConditionalCell>>? formatCells = null, string? hideFooter = null)
     {
         HashSet<string> Formatted(string stem) =>
             formatCells?.GetValueOrDefault(stem)?.Select(c => c.Name).ToHashSet(StringComparer.Ordinal) ?? [];
@@ -113,7 +111,7 @@ internal sealed class GroupDrawingPrint
             && plan.MarkScopes(mainDoc, report.Groups.Count, mainLevels, embedded: false, clipWidth: 0, rowParam: null, Formatted("Report")) is { Count: > 0 })
         {
             mainChanged = true;
-            plan.MarkBody(mainDoc);
+            plan.MarkBody(mainDoc, hideFooter);
         }
 
         string rowParam = "RptStudioRow_" + plan.prefix;
@@ -385,7 +383,7 @@ internal sealed class GroupDrawingPrint
     // height even where a drawing in it reaches lower: a page header box drawn into the page
     // footer prints taller than its row, and the body still starts below the row (SP40 case
     // S2-head-x60 of the review of PR #141 at f71025b starts the frame's piece at 52.1).
-    private void MarkBody(XDocument doc)
+    private void MarkBody(XDocument doc, string? hideFooter)
     {
         XNamespace ns = doc.Root!.Name.Namespace;
         if (doc.Descendants(ns + "TableGroup").FirstOrDefault()?.Parent?.Parent is not { } table || table.Name != ns + "Table"
@@ -406,7 +404,20 @@ internal sealed class GroupDrawingPrint
             }
         }
         fixedBodyTop = (float)((top + height) / 20);
-        pageFooterPrints = doc.Root.Element(ns + "PageFooter") is { } pageFooter && Twips(pageFooter, "Height") > 0;
+        var pageFooter = doc.Root.Element(ns + "PageFooter");
+        pageFooterPrints = pageFooter != null && Twips(pageFooter, "Height") > 0;
+        if (pageFooter != null && pageFooterPrints && hideFooter != null)
+        {
+            // Let the engine evaluate the section condition with the page's own
+            // logical number and total, independently of individual object visibility.
+            conditionalFooter = true;
+            var items = pageFooter.Element(ns + "ReportItems");
+            if (items == null) pageFooter.Add(items = new XElement(ns + "ReportItems"));
+            items.Add(new XElement(ns + "Textbox", new XAttribute("Name", "RptStudioFooter_" + prefix),
+                new XElement(ns + "Width", "0.01pt"), new XElement(ns + "Height", "0pt"),
+                new XElement(ns + "Value", ""), new XElement(ns + "ToolTip", prefix + "B|"),
+                new XElement(ns + "Visibility", new XElement(ns + "Hidden", hideFooter))));
+        }
     }
 
     private static bool Repeats(XElement? header, XNamespace ns) =>
@@ -582,10 +593,12 @@ internal sealed class GroupDrawingPrint
         var headers = new Dictionary<(ScopeRow Table, int PageIndex), List<HeaderBand>>();
         var bodyTops = new Dictionary<int, float>();
         var bodyBottoms = new Dictionary<int, float>();
+        var visibleFooters = conditionalFooter ? new bool[pages.Count] : null;
         var sortedPages = new HashSet<Page>();
         for (int n = 0; n < pages.Count; n++)
         {
             var page = pages[n];
+            PageItem? footerMarker = null;
             foreach (PageItem item in page)
             {
                 float itemBottom = item is PageLine edge ? Math.Max(edge.Y, edge.Y2) : item.Y + item.H;
@@ -599,6 +612,12 @@ internal sealed class GroupDrawingPrint
                 if (first <= 0) continue;
                 var role = rest[..first];
                 rest = rest[(first + 1)..];
+                if (visibleFooters != null && role.SequenceEqual("B"))
+                {
+                    visibleFooters[n] = true;
+                    footerMarker = item;
+                    continue;
+                }
                 if (role.SequenceEqual("P"))
                 {
                     float rowBottom = float.TryParse(rest, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out float rowHeight)
@@ -677,6 +696,7 @@ internal sealed class GroupDrawingPrint
                     points.Add(point);
                 anchors.Add(new(page, n, item, shape));
             }
+            if (footerMarker != null) PrintedCellFormat.RemoveObject(page, footerMarker);
         }
 
         // RDL sizes are quantized to 1/2540 inch. A native endpoint on the footer edge or
@@ -811,7 +831,7 @@ internal sealed class GroupDrawingPrint
                         else if (fixedBodyTop is { } fixedTop) top = Math.Max(fixedTop, HeadersAbove(n));
                         else break;
                         if (n == footer.PageIndex) pieceBottom = bottom;
-                        else if (pageFooterPrints) pieceBottom = pages.BottomOfPage;
+                        else if (pageFooterPrints && (visibleFooters == null || visibleFooters[n])) pieceBottom = pages.BottomOfPage;
                         else if (!bodyBottoms.TryGetValue(n, out pieceBottom)) break;
                     }
                     if (!float.IsFinite(top) || !float.IsFinite(pieceBottom) || pieceBottom <= top) break;
