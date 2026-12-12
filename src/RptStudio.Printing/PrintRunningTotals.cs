@@ -24,8 +24,10 @@ namespace RptStudio.Printing;
 /// footer its last, a page header the page's first and a page footer the page's last printed
 /// record (on the last page every record, when a group or report footer prints after them).
 /// The pass runs for the report it prints: a main report, or an on-demand subreport opened from
-/// the preview. An embedded subreport's totals keep the converter's expressions, and so does a
-/// total that meets a value it cannot read or a formula that fails, with a warning.
+/// the preview. An embedded subreport's totals keep the converter's expressions. So does a total
+/// over a field whose type the pass cannot tell, on a group the report does not have, or that meets
+/// a value it cannot read or a formula that fails, with a warning when the report prints or reads
+/// it. A change of a number field told from text that is not a number is computed, with a warning.
 /// </summary>
 internal sealed partial class PrintRunningTotals
 {
@@ -39,6 +41,9 @@ internal sealed partial class PrintRunningTotals
     private sealed record Total(NativeRunningTotal Native, string Field, ValueKind Input, ValueKind Result, int Operation, bool Zero,
         bool SecondZero = false)
     {
+        // The type of the field a change-of-field reset or evaluate condition reads, when known.
+        internal ValueKind? ResetKind { get; init; }
+        internal ValueKind? EvaluateKind { get; init; }
         internal string Column { get; set; } = "";
         // The value after each printed record, in print order.
         internal object?[] Values { get; set; } = [];
@@ -46,6 +51,9 @@ internal sealed partial class PrintRunningTotals
 
     private readonly ReportLayout layout;
     private readonly List<Total> totals;
+    // The totals the plan cannot compute, with their dataset field and what stops them. They
+    // keep the converter's expression; ApplyAsync warns for those the report prints or reads.
+    private readonly List<(string Name, string Field, string Problem)> skipped;
     private readonly ValueComparer comparer;
     private readonly List<Total> computed = [];
     // Each printed row's position in print order, from 1, for the page footer pass.
@@ -57,24 +65,34 @@ internal sealed partial class PrintRunningTotals
     private readonly List<(int Page, PageText Text, Total Total)> pageFooterTexts = [];
     private readonly string prefix = "RptStudioRunningTotal" + Guid.NewGuid().ToString("N") + "|";
 
-    private PrintRunningTotals(ReportLayout layout, List<Total> totals, bool ignoreCase) =>
-        (this.layout, this.totals, comparer) = (layout, totals, new ValueComparer(ignoreCase));
+    private PrintRunningTotals(ReportLayout layout, List<Total> totals, List<(string, string, string)> skipped, bool ignoreCase) =>
+        (this.layout, this.totals, this.skipped, comparer) = (layout, totals, skipped, new ValueComparer(ignoreCase));
 
     /// <summary>Whether a page footer prints a running total that the page pass sets.</summary>
     internal bool HasPageFooters => pageFooterTotals.Count > 0;
 
     /// <summary>The running totals of the report's stored definitions, with each placement's format
-    /// set for the type its operation prints. Null when the report has none this pass can compute.</summary>
+    /// set for the type its operation prints, and the totals this pass cannot compute, for their
+    /// warnings. Null when the report has neither.</summary>
     internal static PrintRunningTotals? Plan(ReportDefinition report, ReportLayout? layout)
     {
         if (layout is not { RunningTotalDefinitions.Count: > 0 }) return null;
         var declared = report.Fields.OfType<RunningTotalField>().Select(f => f.Name.TrimStart('#')).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var totals = new List<Total>();
+        var skipped = new List<(string, string, string)>();
         foreach (var native in layout.RunningTotalDefinitions.Where(n => declared.Contains(n.Name)).DistinctBy(n => n.Name, StringComparer.OrdinalIgnoreCase))
         {
-            if (InputKind(report, layout, native) is not { } input) continue;
-            if (native.Reset.Kind == 2 && native.Reset.Group > report.Groups.Count || native.Evaluate.Kind == 2 && native.Evaluate.Group > report.Groups.Count)
+            string field = RdlConverter.SubreportRdlName("", native.Name);
+            if (InputKind(report, layout, native) is not { } input)
+            {
+                skipped.Add((native.Name, field, Untyped(native.Summarized)));
                 continue;
+            }
+            if (new[] { native.Reset, native.Evaluate }.FirstOrDefault(t => t.Kind == 2 && t.Group > report.Groups.Count) is { } missing)
+            {
+                skipped.Add((native.Name, field, $"group {missing.Group.ToString(CultureInfo.InvariantCulture)}, which the report does not have"));
+                continue;
+            }
             bool formula = native.Summarized.StartsWith('@');
             bool numeric = input is ValueKind.Int or ValueKind.Number or ValueKind.Currency;
             bool numericOperation = native.Operation is 0 or 1 or 2 or 3 or 7 or 8 or 10 or 11 or 12 or 13 or 14;
@@ -84,7 +102,11 @@ internal sealed partial class PrintRunningTotals
             if (operation is 10 or 11 or 12)
             {
                 int? stored = native.Secondary.Equals(native.Summarized, StringComparison.OrdinalIgnoreCase) ? native.SummarizedType : null;
-                if (FieldKind(report, layout, native.Secondary, stored) is not { } second) continue;
+                if (FieldKind(report, layout, native.Secondary, stored) is not { } second)
+                {
+                    skipped.Add((native.Name, field, Untyped(native.Secondary)));
+                    continue;
+                }
                 secondZero = second is not (ValueKind.Int or ValueKind.Number or ValueKind.Currency);
             }
             // A count is a whole number. The largest, smallest, Nth and most frequent values keep
@@ -97,12 +119,18 @@ internal sealed partial class PrintRunningTotals
                 0 or 1 or 3 or 8 or 12 or 13 or 14 when input == ValueKind.Currency => ValueKind.Currency,
                 _ => ValueKind.Number
             };
-            totals.Add(new(native, RdlConverter.SubreportRdlName("", native.Name), input, result, operation, zero, secondZero));
+            totals.Add(new(native, field, input, result, operation, zero, secondZero)
+            {
+                ResetKind = native.Reset.Kind == 1 ? FieldKind(report, layout, native.Reset.Field!, null) : null,
+                EvaluateKind = native.Evaluate.Kind == 1 ? FieldKind(report, layout, native.Evaluate.Field!, null) : null
+            });
         }
-        if (totals.Count == 0) return null;
-        var plan = new PrintRunningTotals(layout, totals, report.CaseInsensitiveStrings);
+        if (totals.Count == 0 && skipped.Count == 0) return null;
+        var plan = new PrintRunningTotals(layout, totals, skipped, report.CaseInsensitiveStrings);
         plan.SetFormats(report);
         return plan;
+
+        static string Untyped(string name) => "{" + name + "}, whose type it cannot tell";
     }
 
     // Each placement prints in the type the operation gives, with the object's own format for it.
@@ -190,6 +218,8 @@ internal sealed partial class PrintRunningTotals
         if (data.Rows.Count == 0) return data;
         var source = XDocument.Parse(rdl);
         var shown = Shown(source);
+        foreach (var (name, field, problem) in skipped.Where(s => shown.Contains(s.Field)))
+            warnings.Add($"#{name}: print preview cannot compute this running total from {problem}.");
 
         // Every formula a total reads, with the neighboring records and group names it needs.
         var rules = new Dictionary<string, FormulaEngine.Rule>(StringComparer.Ordinal);
@@ -258,7 +288,7 @@ internal sealed partial class PrintRunningTotals
         }
         foreach (var total in usable)
         {
-            var values = Run(total, answers, order.Length, groups, order, comparer, out bool unread);
+            var values = Run(total, answers, order.Length, groups, order, comparer, out bool unread, out string? compared);
             // A value the total cannot read would make every later value wrong, so the total
             // keeps the converter's expression.
             if (unread)
@@ -266,6 +296,9 @@ internal sealed partial class PrintRunningTotals
                 warnings.Add($"#{total.Native.Name}: print preview cannot compute this running total from a value it cannot read or a formula that fails.");
                 continue;
             }
+            // The total is computed, but a change of its number field was told from text.
+            if (compared != null)
+                warnings.Add($"#{total.Native.Name}: print preview tells when {{{compared}}} changes by comparing text that does not read as a number.");
             total.Column = NewColumn(ColumnType(total.Result));
             total.Values = values;
             for (int i = 0; i < order.Length; ++i)
@@ -371,19 +404,22 @@ internal sealed partial class PrintRunningTotals
 
     // The total's value after each printed record. Unread when a record that the total adds has
     // a value that is not of the summarized field's type, or when a field or condition the total
-    // reads fails to evaluate: the values after that record could not be trusted.
+    // reads fails to evaluate: the values after that record could not be trusted. Compared names
+    // a number field of a change-of-field condition that held text no rule reads as a number:
+    // the condition compared that text as it is, so the values are a guess.
     private static object?[] Run(Total total, Dictionary<string, FormulaEngine.Answer>[] answers, int count,
-        SelectionProbe.GroupRow?[] groups, int[] order, ValueComparer comparer, out bool unread)
+        SelectionProbe.GroupRow?[] groups, int[] order, ValueComparer comparer, out bool unread, out string? compared)
     {
         var native = total.Native;
         string summarized = Key(Reference(native.Summarized)), secondary = Key(Reference(native.Secondary));
         var state = new State(total, comparer);
         var values = new object?[count];
         bool failed = false;
+        string? text = null;
         for (int i = 0; i < count; ++i)
         {
-            if (i > 0 && Triggered(native.Reset, i)) state.Clear();
-            if (native.Evaluate.Kind == 0 || i == 0 && native.Evaluate.Kind is 1 or 2 || Triggered(native.Evaluate, i))
+            if (i > 0 && Triggered(native.Reset, total.ResetKind, i)) state.Clear();
+            if (native.Evaluate.Kind == 0 || i == 0 && native.Evaluate.Kind is 1 or 2 || Triggered(native.Evaluate, total.EvaluateKind, i))
             {
                 object? x = Read(answers[i][summarized], total.Input, total.Zero);
                 // The second field of a correlation, covariance or weighted average is a number.
@@ -393,6 +429,7 @@ internal sealed partial class PrintRunningTotals
             values[i] = state.Result();
         }
         unread = failed;
+        compared = text;
         return values;
 
         // A null value is skipped, as Crystal skips it.
@@ -403,7 +440,10 @@ internal sealed partial class PrintRunningTotals
             return value;
         }
 
-        bool Triggered(RunningTotalTrigger trigger, int i)
+        // A value that no rule reads as a number, such as the text "1.200,00" or blank text.
+        static bool NotANumber(FormulaEngine.Answer answer) => Raw(answer) != null && Value(answer, ValueKind.Number, false) == null;
+
+        bool Triggered(RunningTotalTrigger trigger, ValueKind? kind, int i)
         {
             switch (trigger.Kind)
             {
@@ -411,6 +451,8 @@ internal sealed partial class PrintRunningTotals
                     if (i == 0) return false;
                     var (now, before) = (answers[i][Key(Reference(trigger.Field!))], answers[i - 1][Key(Reference(trigger.Field!))]);
                     if (now.Error != null || before.Error != null) failed = true;
+                    if (kind is ValueKind.Int or ValueKind.Number or ValueKind.Currency && (NotANumber(now) || NotANumber(before)))
+                        text ??= trigger.Field;
                     return !comparer.Same(Raw(now), Raw(before));
                 case 2:
                     return i > 0 && groups[order[i]]!.Levels[trigger.Group - 1] != groups[order[i - 1]]!.Levels[trigger.Group - 1];
