@@ -1,0 +1,111 @@
+using System;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace RptStudio.VisualStudio;
+
+// One worker per command. Keep its streams, lifetime and limits independent of the editor's JSON types.
+internal static class EngineTransport
+{
+    internal static async Task<byte[]> RunAsync(byte[] report, string command, byte[]? request, CancellationToken token = default,
+        byte[]? clockOrigins = null)
+    {
+        token.ThrowIfCancellationRequested();
+        string folder = Path.GetDirectoryName(typeof(EngineTransport).Assembly.Location);
+        var start = new ProcessStartInfo(Path.Combine(folder, "Engine", "RptStudio.EditorHost.exe"),
+            command)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        using var process = Process.Start(start) ?? throw new IOException("Could not start the RptStudio report engine.");
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(60));
+        using var registration = timeout.Token.Register(() =>
+        {
+            try { process.Kill(); }
+            catch (InvalidOperationException) { }
+            catch (Win32Exception) { }
+        });
+
+        using var output = new MemoryStream();
+        var readOutput = ReadBoundedAsync(process.StandardOutput.BaseStream, output, 64 * 1024 * 1024);
+        var readError = ReadBoundedErrorAsync(process.StandardError, 64 * 1024);
+        var wait = Task.Run(() => process.WaitForExit());
+        try
+        {
+            using var input = process.StandardInput.BaseStream;
+            await WriteInputAsync(input, report, request, clockOrigins).ConfigureAwait(false);
+        }
+        catch (IOException)
+        {
+            // An engine that rejects its input can close the pipe before the last write.
+            await wait.ConfigureAwait(false);
+            if (process.ExitCode == 0) throw;
+        }
+        await Task.WhenAll(wait, readOutput, readError).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        if (timeout.IsCancellationRequested) throw new IOException("The report engine timed out.");
+        if (await readOutput.ConfigureAwait(false)) throw new InvalidDataException("The report engine output exceeded 64 MiB.");
+        if (process.ExitCode != 0)
+        {
+            string detail = (await readError.ConfigureAwait(false)).Trim();
+            throw new InvalidDataException(detail.Length > 0 ? detail : "The report engine could not process this file. Check that the x64 .NET 10 runtime is installed.");
+        }
+        return output.ToArray();
+    }
+
+    // EditorProtocol reads a length for each present frame, then takes the remaining bytes as the file.
+    // An empty frame still writes its length. A missing frame writes nothing.
+    internal static async Task WriteInputAsync(Stream input, byte[] report, byte[]? request, byte[]? clockOrigins)
+    {
+        if (request != null) await WriteFrameAsync(input, request).ConfigureAwait(false);
+        if (clockOrigins != null) await WriteFrameAsync(input, clockOrigins).ConfigureAwait(false);
+        await input.WriteAsync(report, 0, report.Length).ConfigureAwait(false);
+    }
+
+    private static async Task WriteFrameAsync(Stream input, byte[] frame)
+    {
+        byte[] prefix = BitConverter.GetBytes(frame.Length);
+        await input.WriteAsync(prefix, 0, prefix.Length).ConfigureAwait(false);
+        await input.WriteAsync(frame, 0, frame.Length).ConfigureAwait(false);
+    }
+
+    // Keep draining both pipes past the limits so the worker can finish writing and exit.
+    internal static async Task<bool> ReadBoundedAsync(Stream source, MemoryStream destination, int limit)
+    {
+        byte[] buffer = new byte[65536];
+        int total = 0;
+        bool overflow = false;
+        int read;
+        while ((read = await source.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false)) > 0)
+        {
+            if (overflow) continue;
+            if (total + read > limit) { overflow = true; continue; }
+            await destination.WriteAsync(buffer, 0, read).ConfigureAwait(false);
+            total += read;
+        }
+        return overflow;
+    }
+
+    internal static async Task<string> ReadBoundedErrorAsync(StreamReader reader, int limit)
+    {
+        var sb = new StringBuilder();
+        char[] buffer = new char[4096];
+        int read;
+        while ((read = await reader.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false)) > 0)
+        {
+            if (sb.Length >= limit) continue;
+            int keep = Math.Min(read, limit - sb.Length);
+            sb.Append(buffer, 0, keep);
+        }
+        return sb.ToString();
+    }
+}

@@ -1,13 +1,10 @@
 using System;
 using System.Collections.Generic;
-using System.ComponentModel;
-using System.Diagnostics;
-using System.IO;
 using System.Runtime.Serialization;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using static RptStudio.VisualStudio.EngineJson;
+using static RptStudio.VisualStudio.EngineTransport;
 
 namespace RptStudio.VisualStudio;
 
@@ -97,101 +94,6 @@ internal static class EngineClient
 
     public static async Task<PrintPage> PrintPageAsync(byte[] pdf, int page, CancellationToken token = default) =>
         Deserialize<PrintPage>(await RunAsync(pdf, "print-page", Serialize(page), token).ConfigureAwait(false));
-
-    private static async Task<byte[]> RunAsync(byte[] report, string command, byte[]? request, CancellationToken token = default,
-        byte[]? clockOrigins = null)
-    {
-        token.ThrowIfCancellationRequested();
-        string folder = Path.GetDirectoryName(typeof(EngineClient).Assembly.Location);
-        var start = new ProcessStartInfo(Path.Combine(folder, "Engine", "RptStudio.EditorHost.exe"),
-            command)
-        {
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true
-        };
-        using var process = Process.Start(start) ?? throw new IOException("Could not start the RptStudio report engine.");
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-        timeout.CancelAfter(TimeSpan.FromSeconds(60));
-        using var registration = timeout.Token.Register(() =>
-        {
-            try { process.Kill(); }
-            catch (InvalidOperationException) { }
-            catch (Win32Exception) { }
-        });
-
-        using var output = new MemoryStream();
-        var readOutput = ReadBoundedAsync(process.StandardOutput.BaseStream, output, 64 * 1024 * 1024);
-        var readError = ReadBoundedErrorAsync(process.StandardError, 64 * 1024);
-        var wait = Task.Run(() => process.WaitForExit());
-        try
-        {
-            using (var input = process.StandardInput.BaseStream)
-            {
-                if (request != null)
-                {
-                    byte[] prefix = BitConverter.GetBytes(request.Length);
-                    await input.WriteAsync(prefix, 0, prefix.Length).ConfigureAwait(false);
-                    await input.WriteAsync(request, 0, request.Length).ConfigureAwait(false);
-                }
-                if (clockOrigins != null)
-                {
-                    byte[] prefix = BitConverter.GetBytes(clockOrigins.Length);
-                    await input.WriteAsync(prefix, 0, prefix.Length).ConfigureAwait(false);
-                    await input.WriteAsync(clockOrigins, 0, clockOrigins.Length).ConfigureAwait(false);
-                }
-                await input.WriteAsync(report, 0, report.Length).ConfigureAwait(false);
-            }
-        }
-        catch (IOException)
-        {
-            // An engine that rejects its input can close the pipe before the last write.
-            await wait.ConfigureAwait(false);
-            if (process.ExitCode == 0) throw;
-        }
-        await Task.WhenAll(wait, readOutput, readError).ConfigureAwait(false);
-        token.ThrowIfCancellationRequested();
-        if (timeout.IsCancellationRequested) throw new IOException("The report engine timed out.");
-        if (await readOutput.ConfigureAwait(false)) throw new InvalidDataException("The report engine output exceeded 64 MiB.");
-        if (process.ExitCode != 0)
-        {
-            string detail = (await readError.ConfigureAwait(false)).Trim();
-            throw new InvalidDataException(detail.Length > 0 ? detail : "The report engine could not process this file. Check that the x64 .NET 10 runtime is installed.");
-        }
-        return output.ToArray();
-    }
-
-    private static async Task<bool> ReadBoundedAsync(Stream source, MemoryStream destination, int limit)
-    {
-        byte[] buffer = new byte[65536];
-        int total = 0;
-        bool overflow = false;
-        int read;
-        while ((read = await source.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false)) > 0)
-        {
-            if (overflow) continue;
-            if (total + read > limit) { overflow = true; continue; }
-            await destination.WriteAsync(buffer, 0, read).ConfigureAwait(false);
-            total += read;
-        }
-        return overflow;
-    }
-
-    private static async Task<string> ReadBoundedErrorAsync(StreamReader reader, int limit)
-    {
-        var sb = new StringBuilder();
-        char[] buffer = new char[4096];
-        int read;
-        while ((read = await reader.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false)) > 0)
-        {
-            if (sb.Length >= limit) continue;
-            int keep = Math.Min(read, limit - sb.Length);
-            sb.Append(buffer, 0, keep);
-        }
-        return sb.ToString();
-    }
 }
 
 // Projection of the core layout for the .NET Framework Visual Studio host.
