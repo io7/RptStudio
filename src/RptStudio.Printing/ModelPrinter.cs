@@ -30,7 +30,7 @@ internal static class ModelPrinter
             using var visibleRecords = new PrintVisibleRecords();
             var decorations = new PrintCaptionDecorations();
             using var continuation = new PrintSubreportContinuation();
-            var edges = new PrintSubreportEdges();
+            var edges = new PrintSubreportEdges(report.Page);
             var patterns = new PrintLinePatterns();
             var clock = printClock ?? PrintClock.Read();
             using var matrixFormats = new PrintCrossTabFormats(clock, overrides);
