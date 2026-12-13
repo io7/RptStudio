@@ -162,9 +162,15 @@ public class SqlServerReportTests
         bytes = ReportDocument.Open(bytes).InsertControl(new("", 2, "Field", "Amount", new(3600, 0, 2100, 240)) { Binding = "Entries.Credit" });
         bytes = ReportDocument.Open(bytes).InsertGroup(new("", "Entries.Region", "Ascending", "Entries.Credit"));
         SqlServerReportSource.VerifyReport(bytes, choice);
-        using var previous = JsonDocument.Parse("""{"rows":[{"Old":5}],"reportDate":"2026-10-04","parameters":{}}""");
+        using var previous = JsonDocument.Parse("""
+            {"rows":[{"Old":5}],"tables":{"Old":[]},"subreports":{"Old":[]},"reportDate":"2026-10-04",
+             "reportTime":"15:23:11","parameters":{},"subreportParameters":{"/7":{"Code":"West"}},"server":"discard"}
+            """);
         var first = """[{"Code":"Fictional","Region":"Ås","Credit":-10.42},{"Code":"Other","Region":"Ås","Credit":30.75}]""";
         using var data = SqlServerReportSource.PreviewData(first, Ledger, previous.RootElement);
+        Assert.Equal(["reportDate", "reportTime", "parameters", "tables"],
+            data.RootElement.EnumerateObject().Select(p => p.Name));
+        Assert.Equal("15:23:11", data.RootElement.GetProperty("reportTime").GetString());
         Assert.DoesNotContain("Old", data.RootElement.GetRawText());
         Assert.Equal("2026-10-04", data.RootElement.GetProperty("reportDate").GetString());
         var print = await PrintedReport.RenderAsync(bytes, data.RootElement);

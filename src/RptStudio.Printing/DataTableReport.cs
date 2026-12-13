@@ -10,8 +10,8 @@ namespace RptStudio.Printing;
 /// </summary>
 public static class DataTableReport
 {
-    internal const long MaxCells = 2_000_000;
-    internal const int MaxJsonBytes = 8 * 1024 * 1024;
+    internal const long MaxCells = PrintData.MaxCells;
+    internal const int MaxJsonBytes = PrintData.MaxJsonBytes;
 
     private static readonly DateOnly TimeOnlyBaseDate = new(1899, 12, 30);
 

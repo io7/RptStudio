@@ -10,7 +10,6 @@ namespace RptStudio.Printing;
 
 internal static class SqlitePreviewData
 {
-    private const int MaxBytes = 8 * 1024 * 1024;
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
 
     internal static SqliteConnection LocalDatabase(string path)
@@ -26,7 +25,7 @@ internal static class SqlitePreviewData
     internal static void OpenReadOnly(SqliteConnection connection)
     {
         connection.Open();
-        SQLitePCL.raw.sqlite3_limit(connection.Handle, SQLitePCL.raw.SQLITE_LIMIT_LENGTH, MaxBytes);
+        SQLitePCL.raw.sqlite3_limit(connection.Handle, SQLitePCL.raw.SQLITE_LIMIT_LENGTH, PrintData.MaxJsonBytes);
         using (var configure = connection.CreateCommand())
         {
             configure.CommandText = "PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;";
@@ -43,9 +42,7 @@ internal static class SqlitePreviewData
         using var buffer = new MemoryStream();
         using var json = new Utf8JsonWriter(buffer);
         json.WriteStartObject();
-        if (previous.ValueKind == JsonValueKind.Object)
-            foreach (var property in previous.EnumerateObject())
-                if (property.Name is "parameters" or "subreportParameters" or "reportDate" or "reportTime") property.WriteTo(json);
+        PrintData.WriteRefreshSettings(json, previous, includeSubreportParameters: true);
         long cells = 0;
         int tables = WriteTables(report);
         var children = PrintData.ScopedSubreports(report).GroupBy(child =>
@@ -78,7 +75,7 @@ internal static class SqlitePreviewData
         json.WriteEndObject();
         json.Flush();
         if (tables == 0) throw new ArgumentException("This report has no saved table names to refresh.");
-        if (buffer.Length > MaxBytes) throw TooLarge();
+        if (buffer.Length > PrintData.MaxJsonBytes) throw TooLarge();
         transaction.Commit();
         return JsonDocument.Parse(buffer.GetBuffer().AsMemory(0, (int)buffer.Length));
 
@@ -129,7 +126,7 @@ internal static class SqlitePreviewData
                 while (rows.Read())
                 {
                     cells += columns.Length;
-                    if (cells > 2_000_000) throw TooLarge();
+                    if (cells > PrintData.MaxCells) throw TooLarge();
                     json.WriteStartObject();
                     for (int i = 0; i < columns.Length; i++)
                     {
@@ -160,7 +157,7 @@ internal static class SqlitePreviewData
                             json.WriteNumberValue(value);
                         }
                         else JsonSerializer.Serialize(json, rows.GetValue(i));
-                        if (json.BytesCommitted + json.BytesPending > MaxBytes) throw TooLarge();
+                        if (json.BytesCommitted + json.BytesPending > PrintData.MaxJsonBytes) throw TooLarge();
                     }
                     json.WriteEndObject();
                 }
