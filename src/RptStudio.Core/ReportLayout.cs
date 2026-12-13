@@ -189,10 +189,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
     {
         var sections = NativeShapeModel.PrintOrder(report);
         var shapes = NativeShapeModel.Apply(report, sections, part.Records, embedded: part.Scope.Length > 0);
-        var drawingRecords = part.Controls.Where(c => c.Kind is "Box" or "Line").ToDictionary(c => c.Start);
-        foreach (var bound in shapes.Values)
-            if (drawingRecords.TryGetValue(bound.Record, out var drawing)) drawing.EndsInOwnSection = bound.Own;
-        var available = part.Controls.Where(c => c.GridId is null).ToLookup(c => (c.Section, c.Kind, c.LayoutBounds));
+        var controls = new LayoutControlIndex(part.Controls, shapes);
         var fileOrder = report.Sections.Select((s, i) => (s, i)).ToDictionary(p => p.s, p => p.i);
         var fields = report.Fields.OfType<DatabaseField>().Where(f => !string.IsNullOrEmpty(f.TableName) && !string.IsNullOrEmpty(f.DataType))
             .ToLookup(f => f.TableName + "." + f.ColumnName, StringComparer.OrdinalIgnoreCase);
@@ -203,7 +200,6 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             var f = fields[c.Reference!].First();
             bindingTypes[c.Reference!] = f.DateOnly ? "Date" : f.TimeOnly ? "Time" : f.Currency ? "Currency" : f.DataType;
         }
-        var used = new HashSet<ControlRecord>();
         part.ReadFieldsAndFormatRules(report);
         var namedTypes = part.Formulas.OfType<NativeFormula>().Where(f => f.Purpose == 0)
             .Select(f => KeyValuePair.Create("@" + f.Name, ReportScripts.ResultKind(f.ResultCode)));
@@ -218,10 +214,6 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
         var linkParameterTypes = new HashSet<byte>();
         var children = new Dictionary<int, LayoutSubreport>();
         var gridCells = part.Controls.Where(c => c.GridId is not null).ToLookup(c => c.GridId);
-        var graphics = part.Controls.Where(c => c.Kind is "Chart" or "Picture" or "BLOB field" or "Map").ToLookup(c => c.Section);
-        var graphicPositions = graphics.SelectMany(group => group)
-            .ToLookup(c => (c.Section, c.Kind, c.Bounds.Left, c.Bounds.Top));
-        var graphicSources = new Dictionary<ControlRecord, ReportObject>();
 
         NativeFormula? Suppression(ControlRecord? control, string? formula) =>
             control != null && formula != null && part.Conditions.TryGetValue(control, out var stored) && stored.Text == formula
@@ -281,36 +273,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 ChartObject => ("Chart", obj.Name),
                 CrossTabObject => ("Cross-tab", obj.Name), _ => ("Object", obj.Name)
             };
-            // The shared parser can report a BLOB placement with zero size and no
-            // name. Its native wrapper carries the field and the correct dimensions.
-            if (obj is ChartObject or ImageObject)
-            {
-                var placed = graphicPositions[(sectionIndex, kind, obj.Bounds.Left, obj.Bounds.Top)].ToArray();
-                if (placed.Length != 0)
-                {
-                    var matching = placed.Where(c => c.Name == obj.Name).ToArray();
-                    if (matching.Length == 1) graphicSources[matching[0]] = obj;
-                    else if (placed.Length == 1) graphicSources[placed[0]] = obj;
-                    yield break;
-                }
-            }
-            var candidates = available[(sectionIndex, kind, obj.Bounds)].AsEnumerable();
-            if (obj is TextObject) candidates = candidates.Concat(available[(sectionIndex, "Field heading", obj.Bounds)]);
-            var matches = candidates.Where(c => !used.Contains(c) && c.Name == obj.Name).Take(2).ToArray();
-            if (matches.Length == 0)
-                matches = candidates.Where(c => !used.Contains(c) && (obj.Name.Length == 0 || c.Name.Length == 0)).Take(2).ToArray();
-            // An ambiguous record can be displayed, but must never receive an edit.
-            var control = matches.Length == 1 ? matches[0] : null;
-            if (obj is ShapeObject drawing && shapes.TryGetValue(drawing, out var placement) &&
-                drawingRecords.TryGetValue(placement.Record, out var native) && !used.Contains(native) &&
-                native.Section == sectionIndex && native.Kind == kind && native.LayoutBounds == obj.Bounds &&
-                (obj.Name.Length == 0 || obj.Name == native.Name) && native.ObjectName?.Value.Length > 0 &&
-                candidates.Count(c => string.Equals(c.Name, native.Name, StringComparison.OrdinalIgnoreCase)) == 1)
-                control = native;
-            if (control is not null) used.Add(control);
-            string name = obj.Name;
-            if (name.Length == 0 && matches.Length > 1 && candidates.Select(c => c.Name).Distinct().Take(2).Count() == 1)
-                name = matches[0].Name;
+            if (controls.DeferGraphic(obj, sectionIndex, kind)) yield break;
+            var (control, name) = controls.Match(obj, sectionIndex, kind);
             var suppression = Suppression(control, obj.SuppressFormula);
             var display = Make(part, control, name, kind, text, obj.Bounds, obj.Format) with {
                 Suppressed = obj.SuppressOverride == true, SuppressFormula = obj.SuppressFormula, SuppressSyntax = suppression != null && !part.IsShared(suppression) ? suppression.Syntax : null,
@@ -437,7 +401,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             var picture = c.Embedding is int index ? part.Pictures.GetValueOrDefault(index) : null;
             var text = c.Chart?.Title ?? c.Label?.Text ?? (c.Kind == "BLOB field" ? "{" + c.Reference + "}" : c.Name);
             var result = Make(part, c, c.Name, c.Kind, text, c.Bounds, new ObjectFormat());
-            var parsed = graphicSources.GetValueOrDefault(c);
+            var parsed = controls.GraphicSource(c);
             // A sparse database picture can be absent from the general parser's placements.
             // Its own native object properties still control visibility in row preview.
             string? condition = parsed?.SuppressFormula ?? part.Conditions.GetValueOrDefault(c)?.Text;
@@ -469,7 +433,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             var items = section.Objects.SelectMany((obj, i) => Describe(obj, number, i)).ToList();
             // Some chart families and maps have no object in the general-purpose reader.
             // Insert each native placement at its original drawing order.
-            foreach (var control in graphics[number].Where(c => !used.Contains(c)))
+            foreach (var control in controls.RemainingGraphics(number))
             {
                 int next = items.FindIndex(o => positions.GetValueOrDefault(o.Id, -1) > control.Start);
                 items.Insert(next < 0 ? items.Count : next, Graphic(control));
