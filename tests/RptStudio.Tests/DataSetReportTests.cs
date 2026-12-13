@@ -914,13 +914,13 @@ public sealed class DataSetReportTests
             // Raw array for 1 row of {"A":"..."} is [{"A":"..."}] = 10 + payloadLen bytes.
             // With {"tables":{"Buyers":...}} wrapper (+22 bytes), payloadLen = 8 MiB - 20 fits flat array (8 MiB - 10)
             // but exceeds 8 MiB with the DataSet container overhead (+12 bytes over limit).
-            int payloadLen = DataTableReport.MaxJsonBytes - 20;
+            int payloadLen = TablePrintInput.MaxJsonBytes - 20;
             t.Rows.Add(new string('X', payloadLen));
 
-            using (var flat = DataTableReport.ToJson(t))
-                Assert.True(flat.RootElement.GetRawText().Length <= DataTableReport.MaxJsonBytes);
+            using (var flat = TablePrintInput.FromTable(t))
+                Assert.True(flat.RootElement.GetRawText().Length <= TablePrintInput.MaxJsonBytes);
 
-            var err = Assert.Throws<ArgumentException>(() => DataSetReport.ToJson(keyOverhead));
+            var err = Assert.Throws<ArgumentException>(() => TablePrintInput.FromDataSet(keyOverhead));
             Assert.Contains("8 MiB", err.Message, StringComparison.Ordinal);
         }
 
@@ -931,7 +931,7 @@ public sealed class DataSetReportTests
             for (int i = 0; i < 100; i++)
                 manyEmptyTables.Tables.Add($"{i:D3}_{pad}");
 
-            var err = Assert.Throws<ArgumentException>(() => DataSetReport.ToJson(manyEmptyTables));
+            var err = Assert.Throws<ArgumentException>(() => TablePrintInput.FromDataSet(manyEmptyTables));
             Assert.Contains("8 MiB", err.Message, StringComparison.Ordinal);
         }
 
@@ -951,7 +951,7 @@ public sealed class DataSetReportTests
             for (int r = 1; r < t1.Rows.Count; r++) t1.Rows[r].Delete();
             for (int r = 1; r < t2.Rows.Count; r++) t2.Rows[r].Delete();
 
-            using var ok = DataSetReport.ToJson(deletedNotCounted);
+            using var ok = TablePrintInput.FromDataSet(deletedNotCounted);
             Assert.Equal(1, ok.RootElement.GetProperty("tables").GetProperty("Buyers").GetArrayLength());
             Assert.Equal(1, ok.RootElement.GetProperty("tables").GetProperty("Lines").GetArrayLength());
         }
@@ -1004,8 +1004,8 @@ public sealed class DataSetReportTests
             new DateOnly(2025, 10, 1),
             new TimeOnly(9, 41, 30));
 
-        using var fromTable = DataTableReport.ToJson(t);
-        using var fromSet = DataSetReport.ToJson(ds);
+        using var fromTable = TablePrintInput.FromTable(t);
+        using var fromSet = TablePrintInput.FromDataSet(ds);
         Assert.Equal(fromTable.RootElement.GetRawText(), fromSet.RootElement.GetProperty("tables").GetProperty("Entry").GetRawText());
     }
 
@@ -1123,7 +1123,7 @@ public sealed class DataSetReportTests
         {
             var orders = dottedAlias.Tables.Add("dbo.Orders");
             orders.Columns.Add("DBO.ORDERS.Total", typeof(decimal));
-            var err = Assert.Throws<ArgumentException>(() => DataSetReport.ToJson(dottedAlias));
+            var err = Assert.Throws<ArgumentException>(() => TablePrintInput.FromDataSet(dottedAlias));
             Assert.Contains("dbo.Orders", err.Message, StringComparison.Ordinal);
             Assert.Contains("DBO.ORDERS.Total", err.Message, StringComparison.Ordinal);
             Assert.Contains("bare", err.Message, StringComparison.OrdinalIgnoreCase);
@@ -1133,7 +1133,7 @@ public sealed class DataSetReportTests
             dottedAliasOther.Tables.Add("dbo.Orders");
             var lines = dottedAliasOther.Tables.Add("Lines");
             lines.Columns.Add("dbo.Orders.Total", typeof(decimal));
-            var err = Assert.Throws<ArgumentException>(() => DataSetReport.ToJson(dottedAliasOther));
+            var err = Assert.Throws<ArgumentException>(() => TablePrintInput.FromDataSet(dottedAliasOther));
             Assert.Contains("Lines", err.Message, StringComparison.Ordinal);
             Assert.Contains("dbo.Orders.Total", err.Message, StringComparison.Ordinal);
         }
@@ -1147,7 +1147,7 @@ public sealed class DataSetReportTests
             product.Rows[0]["v1.0"] = "revA";
             product.Rows[0]["price.usd"] = 180m;
 
-            using var json = DataSetReport.ToJson(literalDot);
+            using var json = TablePrintInput.FromDataSet(literalDot);
             Assert.Equal("revA", json.RootElement.GetProperty("tables").GetProperty("product")[0].GetProperty("v1.0").GetString());
             Assert.Equal(180m, json.RootElement.GetProperty("tables").GetProperty("product")[0].GetProperty("price.usd").GetDecimal());
 

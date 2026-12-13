@@ -275,7 +275,7 @@ public sealed class DataTableReportTests
         stampRows.Rows.Add(1, new DateTime(2019, 3, 4, 0, 5, 7, DateTimeKind.Unspecified));
         stampRows.Rows.Add(2, new DateTime(2021, 11, 23, 9, 41, 30, 125, DateTimeKind.Utc));
         using var stampJson = JsonDocument.Parse("""[{"customer.customer_id":1,"customer.since_date":"2019-03-04T00:05:07"},{"customer.customer_id":2,"customer.since_date":"2021-11-23T09:41:30.125"}]""");
-        using var producedStampJson = DataTableReport.ToJson(stampRows);
+        using var producedStampJson = TablePrintInput.FromTable(stampRows);
         Assert.Equal("2021-11-23T09:41:30.125", producedStampJson.RootElement[1].GetProperty("customer.since_date").GetString());
         var stampFromJson = await PrintedReport.RenderAsync(stampTemplate, stampJson.RootElement);
         var stampFromTable = await DataTableReport.RenderAsync(stampTemplate, stampRows);
@@ -423,7 +423,7 @@ public sealed class DataTableReportTests
         // Open BeginEdit reads the proposed value without calling EndEdit or changing RowState.
         unchanged.BeginEdit();
         unchanged["Entry.Label"] = "ProposedOnly";
-        using var proposedJson = DataTableReport.ToJson(table);
+        using var proposedJson = TablePrintInput.FromTable(table);
         Assert.Equal("ProposedOnly", proposedJson.RootElement[0].GetProperty("Entry.Label").GetString());
         Assert.True(unchanged.HasVersion(DataRowVersion.Proposed));
         Assert.Equal(DataRowState.Unchanged, unchanged.RowState);
@@ -501,7 +501,7 @@ public sealed class DataTableReportTests
         rows.Rows.Add(byte.MinValue, sbyte.MaxValue, short.MaxValue, ushort.MinValue,
             int.MaxValue, uint.MinValue, long.MinValue, ulong.MinValue, 0.05m, 313.9, -0.25f);
 
-        using var doc = DataTableReport.ToJson(rows);
+        using var doc = TablePrintInput.FromTable(rows);
         var first = doc.RootElement[0];
         var second = doc.RootElement[1];
         Assert.Equal(255m, first.GetProperty("B").GetDecimal());
@@ -634,7 +634,7 @@ public sealed class DataTableReportTests
         valid.Columns.Add("Entry." + field, typeof(string));
         valid.Columns.Add("Entry.\U0001F389", typeof(string));
         valid.Rows.Add("Valid field", "Unbound");
-        using var json = DataTableReport.ToJson(valid);
+        using var json = TablePrintInput.FromTable(valid);
         Assert.Equal("Unbound", json.RootElement[0].GetProperty("Entry.\U0001F389").GetString());
         var result = await DataTableReport.RenderAsync(template, valid);
         Assert.Contains("Valid field", PrintedReport.ReadPage(result.Pdf, 1).Text);
@@ -649,7 +649,7 @@ public sealed class DataTableReportTests
             Assert.Equal(name, rows.Columns[0].ColumnName);
             Assert.Equal(DataRowState.Added, rows.Rows[0].RowState);
             rows.Clear();
-            Assert.Throws<ArgumentException>(() => DataTableReport.ToJson(rows));
+            Assert.Throws<ArgumentException>(() => TablePrintInput.FromTable(rows));
         }
     }
 
@@ -674,7 +674,7 @@ public sealed class DataTableReportTests
         using var validPair = new DataTable();
         validPair.Columns.Add("Entry.Label", typeof(string));
         validPair.Rows.Add("A\U0001F389B");
-        using var pairJson = DataTableReport.ToJson(validPair);
+        using var pairJson = TablePrintInput.FromTable(validPair);
         Assert.Equal("A\U0001F389B", pairJson.RootElement[0].GetProperty("Entry.Label").GetString());
 
         // Exceed 2,000,000 cell limit (1,000 columns x 2,001 rows = 2,001,000 cells).
