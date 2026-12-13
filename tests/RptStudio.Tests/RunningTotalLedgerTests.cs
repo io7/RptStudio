@@ -52,7 +52,20 @@ public sealed class RunningTotalLedgerTests : IDisposable
     // An empty report footer prints after every record, suppressed ones included: the last page
     // footer counts them.
     [InlineData("LedgerHeadersEmptyFooter", "LedgerRows.json")]
-    public async Task LedgerTotalsPrintAsTheRuntimePrintsThem(string variant, string rows)
+    public Task LedgerTotalsPrintAsTheRuntimePrintsThem(string variant, string rows) =>
+        VerifyLedger(variant, rows);
+
+    [Fact]
+    public async Task ConcurrentPrintsKeepTheirOwnPageTotals()
+    {
+        // The same hundred rows produce five pages ending at record 100 in one job,
+        // and one page whose footer stops at the last visible group header (76) in the other.
+        await Task.WhenAll(
+            Task.Run(() => VerifyLedger("Ledger", "LedgerRows.json")),
+            Task.Run(() => VerifyLedger("LedgerHeadersOnly", "LedgerRows.json")));
+    }
+
+    private static async Task VerifyLedger(string variant, string rows)
     {
         var expected = File.ReadAllLines(Path.Combine(Folder, $"{variant}__{Path.GetFileNameWithoutExtension(rows)}.sap.txt"));
         var report = LedgerVariants.Make(variant, Ledger());

@@ -1,0 +1,135 @@
+// Adapted from Majorsilence.Crystal.RptEngine v0.5.0 under the MIT license.
+// Copyright (c) 2026 Peter Gill. See PRINTING-LICENSES.txt.
+using RptStudio.Core;
+using Majorsilence.Crystal.Model;
+using Majorsilence.Reporting.Rdl;
+
+namespace RptStudio.Printing;
+
+// The same markers must survive the measurement, group keep and final passes of one print.
+// Construct and dispose on the calling path so the engine sees the matching async-local callbacks.
+internal sealed class PrintPagination(PageLayout paper, PrintClock clock, List<string> warnings) : IDisposable
+{
+    internal delegate Task<Report> LoadReport(bool measure);
+    internal sealed record Plan(LoadReport Load, GroupDrawingPrint? Drawings, PrintVariables? Variables,
+        PrintDrilldowns? Drilldowns, PrintRunningTotals? RunningTotals);
+
+    internal PrintObjectFlow Flow { get; } = new();
+    internal PrintVisibleRecords VisibleRecords { get; } = new();
+    internal PrintCaptionDecorations Decorations { get; } = new();
+    internal PrintSubreportContinuation Continuation { get; } = new();
+    internal PrintSubreportEdges Edges { get; } = new(paper);
+    internal PrintLinePatterns Patterns { get; } = new();
+    internal PrintCrossTabSheets Sheets { get; } = new(paper);
+
+    public void Dispose()
+    {
+        Continuation.Dispose();
+        VisibleRecords.Dispose();
+        Flow.Dispose();
+    }
+
+    // A group may move again after an earlier group is kept together. Start with its
+    // natural page, then replay only while a physical break still moves.
+    private async Task<Report> PlaceGroupsAsync(LoadReport load)
+    {
+        var initial = await load(measure: true);
+        if (VisibleRecords.NeedsNaturalPages)
+        {
+            // A kept group moves when it does not fit naturally. Crystal can still split it
+            // at its first numerical cutoff; the renderer otherwise retries the whole group.
+            VisibleRecords.BeginNaturalPages();
+            using (initial)
+            using (await initial.BuildPages()) { }
+            VisibleRecords.EndNaturalPages();
+            initial = await load(measure: true);
+            bool unsettled = false;
+            while (VisibleRecords.NeedsPhysicalKeepPass)
+            {
+                VisibleRecords.BeginPhysicalKeepPass();
+                using (initial)
+                using (await initial.BuildPages()) { }
+                bool changed = VisibleRecords.EndPhysicalKeepPass();
+                initial = await load(measure: true);
+                if (!changed) { unsettled = false; break; }
+                unsettled = true;
+            }
+            if (unsettled) warnings.Add("Keep Group Together did not settle after 64 pagination passes under the visible-record limit.");
+        }
+        return initial;
+    }
+
+    private async Task MeasureAsync(Report initial, Plan plan)
+    {
+        using (initial)
+        using (var metrics = new PrintLineLimits(initial))
+        using (var pages = await initial.BuildPages())
+        {
+            Continuation.Complete(pages);
+            plan.RunningTotals?.ReadMarks(pages);
+            plan.Variables?.Apply(pages, clock, warnings, Flow, metrics, measuring: true);
+            Flow.Measure(pages, metrics);
+        }
+    }
+
+    private bool CanRenderDirectly(Plan plan, PrintConditionalFormats.Plan? formats, PrintFontSize? fontSizes) =>
+        PdfCulture.CurrentWritesPdf && plan.Drawings is null && plan.Variables is null && plan.Drilldowns is null &&
+        plan.RunningTotals?.HasPageFooters != true && fontSizes?.HasJustifiedFields != true &&
+        formats?.HasRecordErrors != true && formats?.HasDynamicGeometry != true &&
+        !Decorations.HasCaptions && !Continuation.Active && !Edges.Active && !Sheets.Active;
+
+    internal async Task<IReadOnlyList<SubreportLink>> RenderAsync(Plan plan, MemoryStreamGen output,
+        PrintConditionalFormats.Plan? formats, PrintFontSize? fontSizes)
+    {
+        var first = await PlaceGroupsAsync(plan.Load);
+        bool measured = Flow.NeedsMeasurement;
+        if (measured)
+        {
+            await MeasureAsync(first, plan);
+            first = await plan.Load(measure: false);
+        }
+
+        for (int pass = 0; ; pass++)
+        {
+            using var result = pass == 0 ? first : await plan.Load(measure: false);
+            VisibleRecords.Reset();
+            using var lineLimits = formats?.HasLineLimits == true || Flow.NeedsMeasurement && plan.Variables != null
+                ? new PrintLineLimits(result) : null;
+            // RunRender paginates and writes the PDF in the current culture in one call.
+            if (CanRenderDirectly(plan, formats, fontSizes))
+            {
+                await result.RunRender(output, OutputPresentationType.PDF);
+                return [];
+            }
+
+            using var pages = await result.BuildPages();
+            // First the continuation: its copies of the parent's page header and footer keep the running totals' marks,
+            // so a copied page footer total gets its own page's value. Read the temporary
+            // tooltip marks in reverse order before applying variable formats.
+            Continuation.Complete(pages);
+            Edges.ReadMarks(pages);
+            plan.RunningTotals?.ReadMarks(pages);
+            Flow.BindPieces(pages);
+            formats?.CheckRecordErrors(pages);
+            var shadows = formats?.ApplyGeometry(pages);
+            if (fontSizes?.HasJustifiedFields == true) fontSizes.Justify(pages);
+            plan.Drawings?.Extend(pages);
+            plan.Variables?.Apply(pages, clock, warnings, Flow, lineLimits);
+            plan.RunningTotals?.ApplyPages(pages);
+            // Suppress If Duplicated starts over on a new page. A newly visible field can
+            // move the next page break, so use the final page assignments to settle the layout.
+            if (measured && Flow.Replan())
+            {
+                if (pass < 7) continue;
+                warnings.Add("Conditional object visibility did not settle after eight pagination passes.");
+            }
+            if (shadows != null)
+                foreach (var (page, item) in shadows) PrintConditionalFormats.Plan.InsertDropShadow(page, item);
+            Sheets.Split(pages);
+            var links = plan.Drilldowns?.Read(pages, clock.StartedAt) ?? [];
+            if (Decorations.HasCaptions) await Decorations.Apply(result, pages);
+            await PdfCulture.Write(() => Edges.Render(result, output, pages));
+            return links;
+        }
+    }
+}
