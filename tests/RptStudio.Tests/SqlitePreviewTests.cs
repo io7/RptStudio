@@ -28,11 +28,20 @@ public sealed class SqlitePreviewTests : IDisposable
     public async Task RefreshReadsCurrentRowsAndTotalsAndKeepsTheOriginalFilesAndPrintInputs()
     {
         var group = Fixture("GroupDrawings.rpt");
-        using var previous = JsonDocument.Parse("""{"rows":[],"reportDate":"2026-01-02","reportTime":"15:23:11","parameters":{}}""");
+        using var previous = JsonDocument.Parse("""
+            {"rows":[{"stale":1}],"tables":{"obsolete":[]},"subreports":{"old":[]},
+             "reportDate":"2026-01-02","reportTime":"15:23:11","parameters":{},"subreportParameters":{},
+             "ReportDate":"wrong case","server":"discard"}
+            """);
         var first = await PrintedReport.RenderAsync(group, previous.RootElement, sqlitePath: Database);
         Assert.Equal(Fixture("PreviewCustomers.sqlite"), File.ReadAllBytes(Database));
         Assert.EndsWith("75.00", PrintedReport.ReadPage(first.Pdf, 1).Text);
         using var input = JsonDocument.Parse(first.RefreshedData!);
+        Assert.Equal(["reportDate", "reportTime", "parameters", "subreportParameters", "tables", "subreports"],
+            input.RootElement.EnumerateObject().Select(p => p.Name));
+        Assert.Empty(input.RootElement.GetProperty("subreportParameters").EnumerateObject());
+        Assert.DoesNotContain("obsolete", first.RefreshedData);
+        Assert.Empty(input.RootElement.GetProperty("subreports").EnumerateObject());
         Assert.Equal("2026-01-02", input.RootElement.GetProperty("reportDate").GetString());
         Assert.Equal("15:23:11", input.RootElement.GetProperty("reportTime").GetString());
         Assert.Equal(3, input.RootElement.GetProperty("tables").GetProperty("customer").GetArrayLength());
@@ -91,13 +100,15 @@ public sealed class SqlitePreviewTests : IDisposable
             new ColumnDefinition { Name = "active", DataType = "Boolean" }
         ] };
         var report = new ReportDefinition { DataSources = [new DataSource { Tables = [table] }] };
-        using var previous = JsonDocument.Parse("""{"parameters":{"region":"North"}}""");
+        using var previous = JsonDocument.Parse("""{"parameters":{"region":"North"},"subreportParameters":{"/7/3":{"Codes":["A","B"]}}}""");
         using var refreshed = SqlitePreviewData.Read(Database, report, previous.RootElement);
         var row = refreshed.RootElement.GetProperty("tables").GetProperty("typed")[0];
         Assert.Equal(120.50m, row.GetProperty("amount").GetDecimal());
         Assert.Equal(new DateTime(2026, 11, 9, 14, 5, 30), row.GetProperty("placed").GetDateTime());
         Assert.True(row.GetProperty("active").GetBoolean());
         Assert.Equal("North", refreshed.RootElement.GetProperty("parameters").GetProperty("region").GetString());
+        var child = refreshed.RootElement.GetProperty("subreportParameters").GetProperty("/7/3");
+        Assert.Equal(["A", "B"], child.GetProperty("Codes").EnumerateArray().Select(code => code.GetString()));
     }
 
     [Fact]

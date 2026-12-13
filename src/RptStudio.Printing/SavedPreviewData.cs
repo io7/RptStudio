@@ -8,7 +8,6 @@ namespace RptStudio.Printing;
 
 internal static class SavedPreviewData
 {
-    private const int MaxJson = 8 * 1024 * 1024;
     private static readonly Lazy<(Engine Engine, Module Module)> Runtime = new(() =>
     {
         using var config = new Config().WithFuelConsumption(true);
@@ -21,7 +20,7 @@ internal static class SavedPreviewData
     {
         counts = null;
         ulong fuel = 500_000_000;
-        int readBudget = MaxJson;
+        int readBudget = PrintData.MaxJsonBytes;
         var children = PrintData.ScopedSubreports(definition, includeUnavailable: true).DistinctBy(c => c.Scope).ToArray();
         var available = AvailableScopes(layout).ToHashSet(StringComparer.Ordinal);
         foreach (var (placement, scope) in children)
@@ -32,9 +31,7 @@ internal static class SavedPreviewData
         using (var writer = new Utf8JsonWriter(buffer))
         {
             writer.WriteStartObject();
-            if (previous.ValueKind == JsonValueKind.Object)
-                foreach (var property in previous.EnumerateObject())
-                    if (property.Name is "parameters" or "subreportParameters" or "reportDate" or "reportTime") property.WriteTo(writer);
+            PrintData.WriteRefreshSettings(writer, previous, includeSubreportParameters: true);
 
             if (targets.Length > 0)
             {
@@ -75,7 +72,7 @@ internal static class SavedPreviewData
             }
             writer.WriteEndObject();
         }
-        if (buffer.Length > MaxJson) throw new InvalidDataException("The preview data exceeds 8 MiB.");
+        if (buffer.Length > PrintData.MaxJsonBytes) throw new InvalidDataException("The preview data exceeds 8 MiB.");
         return JsonDocument.Parse(buffer.GetBuffer().AsMemory(0, (int)buffer.Length));
     }
 

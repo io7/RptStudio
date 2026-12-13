@@ -32,7 +32,10 @@ public sealed class SavedRowsTests
     public async Task ParentAndChildReadTheirOwnNativeCachesAndReplayTheSixMonthlyPages()
     {
         var original = ControlTests.CreateSavedSubreport(Report("SavedOrders.rpt"), Report("SavedChildLines.rpt"));
-        var previous = JsonSerializer.Deserialize<JsonElement>("""{"rows":[{"old":1}],"subreports":{},"reportDate":"2026-02-10","reportTime":"15:23:11","parameters":{}}""");
+        var previous = JsonSerializer.Deserialize<JsonElement>("""
+            {"rows":[{"old":1}],"subreports":{"old":[]},"tables":{"old":[]},"reportDate":"2026-02-10",
+             "reportTime":"15:23:11","parameters":{},"subreportParameters":{"/7":{}},"server":"discard"}
+            """);
         var result = await PrintedReport.RenderAsync(original, previous, useSavedRows: true);
         Assert.Equal(30, result.SavedRowCount);
         Assert.Equal(new SavedSubreportCounts(1, 3), result.SavedSubreports);
@@ -40,6 +43,9 @@ public sealed class SavedRowsTests
         using var data = JsonDocument.Parse(result.RefreshedData!);
         var input = data.RootElement;
         Assert.Equal("2026-02-10", input.GetProperty("reportDate").GetString());
+        Assert.Equal(["reportDate", "reportTime", "parameters", "subreportParameters", "subreports", "rows"],
+            input.EnumerateObject().Select(p => p.Name));
+        Assert.Empty(input.GetProperty("subreportParameters").GetProperty("/7").EnumerateObject());
         Assert.Equal("15:23:11", input.GetProperty("reportTime").GetString());
         Assert.Empty(input.GetProperty("parameters").EnumerateObject());
         Assert.Equal(Enumerable.Range(1,30), input.GetProperty("rows").EnumerateArray().Select(row => row.GetProperty("orders.id").GetInt32()));

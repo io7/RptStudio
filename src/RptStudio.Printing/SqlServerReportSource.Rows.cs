@@ -10,9 +10,7 @@ namespace RptStudio.Printing;
 
 public static partial class SqlServerReportSource
 {
-    private const int MaxBytes = 8 * 1024 * 1024;
     private const int MaxRows = 10_000;
-    private const int MaxCells = 2_000_000;
 
     public static async Task<PrintedReport> PrintAsync(byte[] template, SqlServerSelection selection, JsonElement previous,
         JsonElement ranges = default)
@@ -73,7 +71,7 @@ public static partial class SqlServerReportSource
         }
         // Ask for one extra row to distinguish a full result from a truncated one. Read
         // JSON as text so neither a driver locale nor a JS number round-trip changes a value.
-        int limit = Math.Min(MaxRows, MaxCells / table.Columns.Length) + 1;
+        int limit = Math.Min(MaxRows, PrintData.MaxCells / table.Columns.Length) + 1;
         return $"""
             SELECT TOP ({limit}) {string.Join(", ", table.Columns.Select(Field))}
             FROM {Quote(table.Schema)}.{Quote(table.Name)} AS t
@@ -97,7 +95,7 @@ public static partial class SqlServerReportSource
             {
                 long count = reader.GetChars(0, offset, buffer, 0, buffer.Length);
                 if (count <= 0) break;
-                if (text.Length + count > MaxBytes) throw TooLarge();
+                if (text.Length + count > PrintData.MaxJsonBytes) throw TooLarge();
                 text.Append(buffer, 0, (int)count);
                 offset += count;
             }
@@ -107,13 +105,13 @@ public static partial class SqlServerReportSource
 
     internal static JsonDocument PreviewData(string rows, SqlServerObject table, JsonElement previous)
     {
-        if (Encoding.UTF8.GetByteCount(rows) > MaxBytes) throw TooLarge();
+        if (Encoding.UTF8.GetByteCount(rows) > PrintData.MaxJsonBytes) throw TooLarge();
         try
         {
             using var batch = JsonDocument.Parse(rows);
             if (batch.RootElement.ValueKind != JsonValueKind.Array) throw Changed();
             int count = batch.RootElement.GetArrayLength();
-            if (count > MaxRows || (long)count * table.Columns.Length > MaxCells) throw TooLarge();
+            if (count > MaxRows || (long)count * table.Columns.Length > PrintData.MaxCells) throw TooLarge();
             var types = table.Columns.ToDictionary(c => c.Name, c => c.Type, StringComparer.Ordinal);
             var names = new HashSet<string>(StringComparer.Ordinal);
             foreach (var row in batch.RootElement.EnumerateArray())
@@ -140,16 +138,14 @@ public static partial class SqlServerReportSource
             using (var json = new Utf8JsonWriter(bytes))
             {
                 json.WriteStartObject();
-                if (previous.ValueKind == JsonValueKind.Object)
-                    foreach (var option in previous.EnumerateObject())
-                        if (option.Name is "parameters" or "reportDate" or "reportTime") option.WriteTo(json);
+                PrintData.WriteRefreshSettings(json, previous, includeSubreportParameters: false);
                 json.WriteStartObject("tables");
                 json.WritePropertyName(table.Name);
                 json.WriteRawValue(rows, skipInputValidation: true); // Parsed and checked above.
                 json.WriteEndObject();
                 json.WriteEndObject();
             }
-            if (bytes.Length > MaxBytes) throw TooLarge();
+            if (bytes.Length > PrintData.MaxJsonBytes) throw TooLarge();
             return JsonDocument.Parse(bytes.GetBuffer().AsMemory(0, (int)bytes.Length));
         }
         catch (JsonException)

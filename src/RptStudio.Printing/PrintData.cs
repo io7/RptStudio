@@ -12,11 +12,28 @@ namespace RptStudio.Printing;
 
 internal static class PrintData
 {
+    // One JSON snapshot can contain a parent and several child sources. Each reader
+    // checks the bounds as it reads. Joined tables also charge cells during expansion.
+    internal const int MaxJsonBytes = 8 * 1024 * 1024;
+    internal const int MaxCells = 2_000_000;
+
+    // Only user inputs cross a refresh. The source supplies every row again.
+    internal static void WriteRefreshSettings(Utf8JsonWriter writer, JsonElement previous, bool includeSubreportParameters)
+    {
+        if (previous.ValueKind != JsonValueKind.Object) return;
+        foreach (var property in previous.EnumerateObject())
+        {
+            if (property.Name is "parameters" or "reportDate" or "reportTime" ||
+                (includeSubreportParameters && property.Name == "subreportParameters"))
+                property.WriteTo(writer);
+        }
+    }
+
     public static RuntimeOverrides Read(JsonElement data, ReportDefinition report, Dictionary<DataRow, JsonElement>? sourceRows = null,
         IReadOnlyDictionary<ReportDefinition, HashSet<string>>? pictureFields = null)
     {
         var result = new RuntimeOverrides();
-        long remainingCells = 2_000_000;
+        long remainingCells = MaxCells;
         if (data.ValueKind == JsonValueKind.Array)
         {
             result.Data = Table(data, report, ref remainingCells, sourceRows: sourceRows);
@@ -99,7 +116,7 @@ internal static class PrintData
     }
 
     internal static long AvailableCells(RuntimeOverrides data) =>
-        2_000_000 - data.SubreportData.Values.Append(data.Data).OfType<DataTable>().Distinct()
+        MaxCells - data.SubreportData.Values.Append(data.Data).OfType<DataTable>().Distinct()
             .Sum(t => (long)t.Rows.Count * Math.Max(1, t.Columns.Count));
 
     internal static IEnumerable<SubreportObject> Descendants(ReportDefinition report) =>
