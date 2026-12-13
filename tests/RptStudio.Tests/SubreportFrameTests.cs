@@ -53,7 +53,8 @@ public sealed class SubreportFrameTests
             AssertFrame(page, frames[i], 34.5 + left / 20.0, 37.5 + (left + width) / 20.0, 95.6 + 244 * i, 325.6 + 244 * i);
     }
 
-    // These shapes and split frames have no matching single, complete rectangle.
+    // These shapes have no matching single, complete rectangle. Split frames are
+    // covered in SplitSubreportFrameTests.
     [Theory]
     [InlineData("0", "#000000", "0")]
     [InlineData("1", "#000000", "0")]
@@ -70,16 +71,6 @@ public sealed class SubreportFrameTests
         var lines = page.Paths.Where(p => p.IsStroked).Select(p => p.GetBoundingRectangle()!.Value);
         if (style == "0") Assert.Empty(lines);
         else Assert.Contains(lines, p => Math.Abs(p.Left - 36) < 0.01 && p.Height > 100);
-    }
-
-    [Fact]
-    public async Task SplitFramesKeepTheirOpenEdges()
-    {
-        var printed = await PrintChild(0, 10400, count: 75);
-        using var doc = PdfDocument.Open(printed.Pdf);
-        Assert.True(doc.NumberOfPages > 1);
-        Assert.All(doc.GetPages(), page => Assert.Empty(Frames(page)));
-        Assert.Contains(doc.GetPage(1).Paths, path => path.IsStroked);
     }
 
     [Theory]
