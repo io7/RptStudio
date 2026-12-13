@@ -290,6 +290,11 @@ internal sealed class PrintVariables
             f.Check.References.Any(r => r.Name.StartsWith('?') && rangeParameters.ContainsKey(r.Name[1..]));
         // Summaries and running totals have their own evaluation passes.
         static bool WithoutTotals(Formula f) => f.Check.References.All(r => r.Summary == null && !r.Name.StartsWith('#'));
+        // A child can span several pages while the last parent row stays the
+        // same. Re-evaluate PageNumber for each occurrence of its page footer.
+        var footerFields = report.Sections.Where(s => s.Type == SectionType.PageFooter)
+            .SelectMany(s => s.Objects).OfType<FieldObject>().Select(o => o.FieldName)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var displayedSources = candidates.Where(f => f.Condition?.UsesPrintedField == true)
             .Select(f => (f.Scope, f.Condition!.Field![1..].ToUpperInvariant())).ToHashSet();
         var duplicateSources = candidates.Where(f => f.Condition is { Property: "SuppressDuplicate", Field: { } field } && field.StartsWith('@'))
@@ -302,7 +307,8 @@ internal sealed class PrintVariables
             f.Tab != null && (f.Check.Variables.Count > 0 || UsesPage(f.Check) || UsesRecord(f.Check)) ||
             UsesRecord(f.Check) && WithoutTotals(f) ||
             f.Scope.Stem == "Report" && UsesPage(f.Check) && (f.Condition != null ||
-                f.Check.Identifiers.Any(id => id is "pagenofm" or "totalpagecount") && WithoutTotals(f) ||
+                WithoutTotals(f) && (f.Check.Identifiers.Any(id => id is "pagenofm" or "totalpagecount") ||
+                    footerFields.Contains("@" + f.Name)) ||
                 f.Check.Identifiers.Any(id => id is "whileprintingrecords" or "for" or "while" or "do") ||
                 f.Check.Calls.Any(f.Scope.Layout.Functions.ContainsKey)) ||
             f.Check.References.Any(r => r.After && ReadPass(f.Scope)?.Columns.ContainsKey(r.Name) == true)).ToArray();
