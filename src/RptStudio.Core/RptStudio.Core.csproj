@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
     <Compile Include="../Shared/NumberFormatSample.cs" Link="NumberFormatSample.cs" />
+    <Compile Include="../Shared/NumberStyleRules.cs" Link="NumberStyleRules.cs" />
     <ProjectReference Include="../Majorsilence.Crystal.Parser/Majorsilence.Crystal.Parser.csproj" />
     <InternalsVisibleTo Include="RptStudio.Tests" />
     <InternalsVisibleTo Include="RptStudio.Printing" />

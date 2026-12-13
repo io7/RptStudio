@@ -13,8 +13,8 @@ public sealed record NumberStylePreset(
 
 public static class NumberFormatPresets
 {
-    public const string SystemId = "system";
-    public const string CustomId = "custom";
+    public const string SystemId = NumberStyleRules.SystemId;
+    public const string CustomId = NumberStyleRules.CustomId;
     public const string CustomLabel = "Custom Style";
     public const string FormulaWarningTitle = "Warning!";
     public const string FormulaWarningMessage = "A new format without formulas was selected.  This will delete your previous formulas.";
@@ -39,40 +39,20 @@ public static class NumberFormatPresets
     private static NumberStylePreset Preset(string id, string label, string negative, bool thousands, int decimals) =>
         new(id, label, false, negative, thousands ? "true" : "false",
             decimals.ToString(CultureInfo.InvariantCulture),
-            (11 - decimals).ToString(CultureInfo.InvariantCulture));
+            NumberStyleRules.DefaultRounding(decimals).ToString(CultureInfo.InvariantCulture));
 
+    // Core counts a formula on any Number property, and an unset SystemDefaults falls through to the presets.
+    // The hosts differ on both edges; NumberStyleRules leaves that choice to each caller.
     public static string Classify(IReadOnlyList<FormatProperty> properties)
     {
         FormatProperty? Find(string key) => properties.FirstOrDefault(p => p.Key == key);
         var numberProps = properties.Where(p => p.Tab == "Number").ToArray();
-        if (numberProps.Any(p => !string.IsNullOrWhiteSpace(p.Formula)))
-            return CustomId;
         var system = Find("SystemDefaults");
-        if (system is { Mixed: true }) return "";
-        if (system?.Value == "true") return SystemId;
-        if (numberProps.Any(p => p.Mixed && p.Key is "Zero" or "Negative" or "Thousands" or "LeadingZero" or "DecimalPlaces" or "Rounding" or "ThousandsSymbol" or "DecimalSymbol" or "DisplayReverseSign" or "ZeroValueString"))
-            return "";
-        string? Value(string key) => Find(key)?.Value;
-        if (Value("Zero") is not (null or "false") ||
-            Value("LeadingZero") is not (null or "true") ||
-            Value("ThousandsSymbol") is not (null or ",") ||
-            Value("DecimalSymbol") is not (null or ".") ||
-            Value("DisplayReverseSign") is not (null or "false") ||
-            Value("ZeroValueString") is not (null or "<Default Format>"))
-            return CustomId;
-        string? negative = Value("Negative");
-        string? thousands = Value("Thousands");
-        string? decimals = Value("DecimalPlaces");
-        string? rounding = Value("Rounding");
-        foreach (var preset in All)
-        {
-            if (preset.SystemDefaults) continue;
-            if (preset.Negative == negative &&
-                preset.Thousands == thousands &&
-                preset.DecimalPlaces == decimals &&
-                preset.Rounding == rounding)
-                return preset.Id;
-        }
-        return CustomId;
+        return NumberStyleRules.Classify(
+            anyFormula: numberProps.Any(p => !string.IsNullOrWhiteSpace(p.Formula)),
+            systemDefaults: system?.Value,
+            systemDefaultsMixed: system is { Mixed: true },
+            read: key => (Find(key)?.Value, numberProps.Any(p => p.Key == key && p.Mixed)),
+            presets: All.Select(p => (p.Id, p.SystemDefaults, p.Negative, p.Thousands, p.DecimalPlaces, p.Rounding)));
     }
 }
