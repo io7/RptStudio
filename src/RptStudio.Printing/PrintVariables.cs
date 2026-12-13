@@ -83,29 +83,9 @@ internal sealed class PrintVariables
     private static IEnumerable<VariableKey> Variables(Formula formula, bool assignedOnly = false) => formula.Check.Variables
         .Where(v => !assignedOnly || v.Assigned).Select(v => new VariableKey(v.Scope == 0 ? null : formula.Scope.Stem, v.Name.ToUpperInvariant()));
 
-    internal static bool UsesPage(FormulaEngine.Check check) =>
-        check.Identifiers.Any(id => id is "pagenumber" or "totalpagecount" or "pagenofm");
-
-    internal static bool UsesRecord(FormulaEngine.Check check) =>
-        check.Groups.Count != 0 || check.Adjacent.Count != 0 || check.Identifiers.Any(id => id is "recordnumber" or "onfirstrecord" or "onlastrecord" or "groupnumber");
-
-    internal static bool UsesSelectionText(FormulaEngine.Check check) =>
-        check.Identifiers.Any(id => id is "recordselection" or "groupselection");
-
-    internal static bool MayUseSelectionText(string source) => source.Contains("recordselection", StringComparison.OrdinalIgnoreCase) ||
-        source.Contains("groupselection", StringComparison.OrdinalIgnoreCase);
-
     // The bound parameter belongs to this child placement. The record prepass only has the report defaults.
-    private static bool NeedsBoundSelection(Formula formula) => UsesSelectionText(formula.Check) &&
-        (formula.Tab != null || UsesPage(formula.Check) || formula.Scope.Stem != "Report" && formula.Check.References.Any(r => r.Name.StartsWith('?')));
-
-    internal static bool MayUsePrintState(string source) => source.Contains("whileprintingrecords", StringComparison.OrdinalIgnoreCase) ||
-        source.Contains("pagenumber", StringComparison.OrdinalIgnoreCase) ||
-        source.Contains("groupname", StringComparison.OrdinalIgnoreCase) || source.Contains("groupnumber", StringComparison.OrdinalIgnoreCase) || source.Contains("previous", StringComparison.OrdinalIgnoreCase) || source.Contains("next", StringComparison.OrdinalIgnoreCase) ||
-        source.Contains("recordnumber", StringComparison.OrdinalIgnoreCase) || source.Contains("onfirstrecord", StringComparison.OrdinalIgnoreCase) ||
-        source.Contains("onlastrecord", StringComparison.OrdinalIgnoreCase) || source.Contains("totalpagecount", StringComparison.OrdinalIgnoreCase) || source.Contains("pagenofm", StringComparison.OrdinalIgnoreCase) || source.Contains("var", StringComparison.OrdinalIgnoreCase) ||
-        source.Contains("global", StringComparison.OrdinalIgnoreCase) || source.Contains("shared", StringComparison.OrdinalIgnoreCase) ||
-        source.Contains("evaluateafter", StringComparison.OrdinalIgnoreCase) || source.Contains("beforereadingrecords", StringComparison.OrdinalIgnoreCase) || MayUseSelectionText(source);
+    private static bool NeedsBoundSelection(Formula formula) => FormulaDependencies.UsesSelectionText(formula.Check) &&
+        (formula.Tab != null || FormulaDependencies.UsesPage(formula.Check) || formula.Scope.Stem != "Report" && formula.Check.References.Any(r => r.Name.StartsWith('?')));
 
     internal static HashSet<string> PlacedSources(ReportDefinition report) => report.Sections.SelectMany(s => s.Objects)
         .Select(ValueSource).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -115,7 +95,7 @@ internal sealed class PrintVariables
     // formula keeps its own pass, so it does not make the field a print formula.
     internal static bool MayUsePrintState(ReportDefinition report, ReportLayout layout, string source)
     {
-        if (MayUsePrintState(source)) return true;
+        if (FormulaDependencies.MayUsePrintState(source)) return true;
         if (!source.Contains("{@", StringComparison.Ordinal)) return false;
         var placed = PlacedSources(report);
         var named = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -128,7 +108,7 @@ internal sealed class PrintVariables
                     placed.Contains("@" + name) && !PrintFormulaCalls.ExplicitPrintFormula(formula) ||
                     formula.Text.Contains("whilereadingrecords", StringComparison.OrdinalIgnoreCase) ||
                     formula.Text.Contains("beforereadingrecords", StringComparison.OrdinalIgnoreCase)) continue;
-                if (MayUsePrintState(formula.Text)) return true;
+                if (FormulaDependencies.MayUsePrintState(formula.Text)) return true;
                 pending.Enqueue(formula.Text);
             }
         return false;
@@ -219,7 +199,7 @@ internal sealed class PrintVariables
         var users = candidates.SelectMany(f => Variables(f).Select(variable => (variable, formula: f)))
             .ToLookup(pair => pair.variable, pair => pair.formula);
         var active = users.Where(group => group.Key.Report == null || group.Any(f =>
-                f.Condition != null || UsesRecord(f.Check) || f.Scope.Stem == "Report" && UsesPage(f.Check) ||
+                f.Condition != null || FormulaDependencies.UsesRecord(f.Check) || f.Scope.Stem == "Report" && FormulaDependencies.UsesPage(f.Check) ||
                 ReadPass(f.Scope)?.UsesGlobal(group.Key.Name) == true ||
                 f.Check.Balance == null && f.Check.Identifiers.Contains("whileprintingrecords")))
             .Select(group => group.Key).ToHashSet();
@@ -248,9 +228,9 @@ internal sealed class PrintVariables
             f.Condition == null && displayedSources.Contains((f.Scope, f.Name.ToUpperInvariant())) ||
             f.Condition == null && f.Check.Identifiers.Contains("whileprintingrecords") && duplicateSources.Contains((f.Scope, f.Name.ToUpperInvariant())) || f.Dependencies.Length > 0 || BeforeRecords(f) || NeedsBoundSelection(f) || UsesPrintRange(f) ||
             f.Condition != null && ReadPass(f.Scope)?.ReadsStoredValue(f.Check, f.Condition.Field) == true ||
-            f.Tab != null && (f.Check.Variables.Count > 0 || UsesPage(f.Check) || UsesRecord(f.Check)) ||
-            UsesRecord(f.Check) && WithoutTotals(f) ||
-            f.Scope.Stem == "Report" && UsesPage(f.Check) && (f.Condition != null ||
+            f.Tab != null && (f.Check.Variables.Count > 0 || FormulaDependencies.UsesPage(f.Check) || FormulaDependencies.UsesRecord(f.Check)) ||
+            FormulaDependencies.UsesRecord(f.Check) && WithoutTotals(f) ||
+            f.Scope.Stem == "Report" && FormulaDependencies.UsesPage(f.Check) && (f.Condition != null ||
                 WithoutTotals(f) && (f.Check.Identifiers.Any(id => id is "pagenofm" or "totalpagecount") ||
                     footerFields.Contains("@" + f.Name)) ||
                 f.Check.Identifiers.Any(id => id is "whileprintingrecords" or "for" or "while" or "do") ||
@@ -338,10 +318,10 @@ internal sealed class PrintVariables
             // A field is also a candidate when it names a called formula that may use print state, directly or through
             // the formulas that one names. Bare {@HiddenUpdate} and {@Bridge} -> {@HiddenUpdate} both write in SP40.
             var callable = scope.Layout.Formulas.Where(f => formulaCalls.CanCall(f.Key)).ToArray();
-            var stateful = callable.Where(f => MayUsePrintState(f.Value.Text)).Select(f => f.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var stateful = callable.Where(f => FormulaDependencies.MayUsePrintState(f.Value.Text)).Select(f => f.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
             while (callable.FirstOrDefault(f => !stateful.Contains(f.Key) && NamesStateful(f.Value.Text)).Key is { } more) stateful.Add(more);
             bool NamesStateful(string text) => stateful.Any(name => text.Contains("{@" + name + "}", StringComparison.OrdinalIgnoreCase));
-            bool Candidate(string text) => hasOrder || MayUsePrintState(text) || NamesStateful(text);
+            bool Candidate(string text) => hasOrder || FormulaDependencies.MayUsePrintState(text) || NamesStateful(text);
             var formulas = scope.Layout.Formulas.Where(f => fields.Contains("@" + f.Key.TrimStart('@')) && Candidate(f.Value.Text)).ToArray();
             var checks = FormulaEngine.CheckFormulas(formulas.Select(f => f.Value).ToArray(), functions: scope.Layout.Functions);
             var tabs = scope.Stem == "Report" && drilldowns != null ? drilldowns.TabFields.Where(t =>
@@ -489,7 +469,7 @@ internal sealed class PrintVariables
             ? f.Scope.Definition.Sections.ElementAtOrDefault(rule.Section)?.Type is SectionType.PageHeader or SectionType.PageFooter
             : pageFields[f.Scope].Contains("@" + f.Name);
 
-        var pending = new Queue<Formula>(candidates.Where(f => UsesPage(f.Check) || !BeforeRecords(f) && InPageBand(f)));
+        var pending = new Queue<Formula>(candidates.Where(f => FormulaDependencies.UsesPage(f.Check) || !BeforeRecords(f) && InPageBand(f)));
         var seen = new HashSet<Formula>();
         var tracedVariables = new HashSet<VariableKey>();
         while (pending.TryDequeue(out var source))
@@ -535,7 +515,7 @@ internal sealed class PrintVariables
         foreach (var formula in formulas)
         {
             string name = formula.Name;
-            bool independent = formula.Condition == null && formula.Tab == null && (UsesRecord(formula.Check) || NeedsBoundSelection(formula) || formula.Check.Identifiers.Contains("whileprintingrecords")) &&
+            bool independent = formula.Condition == null && formula.Tab == null && (FormulaDependencies.UsesRecord(formula.Check) || NeedsBoundSelection(formula) || formula.Check.Identifiers.Contains("whileprintingrecords")) &&
                 formula.Check.Variables.Count == 0 && formula.Dependencies.Length == 0;
             bool repeated = formula.Condition == null && formula.Tab == null && repeatedNames.Contains(name);
             var matches = formula.Tab is { } tab ? cells.Where(b => (string?)b.Attribute("Name") == tab.Cell) : formula.Cell != null
@@ -613,7 +593,7 @@ internal sealed class PrintVariables
 
         bool WaitsForFirstRecord(List<Formula> sources) => sources.Any(f => f.Check.Variables.Count > 0) &&
             sources.All(f => f.Tab == null && (f.Condition == null || f.Condition.Property == "Suppress" && WritesThroughCalls(f)) &&
-                f.Check.Error == null && f.Dependencies.Length == 0 && !UsesRecord(f.Check) && !NeedsBoundSelection(f) &&
+                f.Check.Error == null && f.Dependencies.Length == 0 && !FormulaDependencies.UsesRecord(f.Check) && !NeedsBoundSelection(f) &&
                 !f.Check.References.Any(r => r.Summary != null || r.Name.StartsWith('@') && reading?.GetValueOrDefault(f.Scope.Layout)?.Columns.ContainsKey(r.Name) != true));
 
         if (headerReaders.Count > 0 && detailRows != null)
@@ -637,7 +617,8 @@ internal sealed class PrintVariables
                     throw new NotSupportedException($"@{formula.Name}: BeforeReadingRecords needs a named formula field.");
                 bool before = BeforeRecords(formula);
                 if (before && (formula.Check.Groups.Count != 0 || formula.Check.References.Any(r => !r.Name.StartsWith('?') && !r.Name.StartsWith('@')) ||
-                    formula.Check.Identifiers.Any(id => id is "currentfieldvalue" or "recordnumber" or "groupnumber" or "onfirstrecord" or "onlastrecord" or "pagenumber" or "totalpagecount" or "pagenofm" or "whileprintingrecords")))
+                    formula.Check.Identifiers.Any(id => id == "currentfieldvalue" || FormulaDependencies.IsRecordIdentifier(id) ||
+                        FormulaDependencies.RequiresPrintPass(id))))
                     throw new NotSupportedException($"@{formula.Name}: BeforeReadingRecords needs a value available before the first record.");
                 string? current = formula.Check.Identifiers.Contains("currentfieldvalue", StringComparer.OrdinalIgnoreCase) ? formula.Condition?.Field : null;
                 if (formula.Condition?.NumberField is { } numberField)
@@ -712,7 +693,7 @@ internal sealed class PrintVariables
                 if (formula.Condition is { Property: "DropShadow" or "DeltaX" or "DeltaWidth", DropShadowDefault: true }) dropShadowDefaults.Add(scripts.Count, true);
                 ids.Add(scripts.Count);
                 scripts.Add(new(formula.Name, formula.Source, scope, formula.EmbeddedValue ? null : formula.Condition?.Property, current, earlier.Length == 0 ? null : earlier, before,
-                    NeedsPage: formula.Scope.Stem == "Report" && UsesPage(formula.Check), NeedsRecord: UsesRecord(formula.Check)));
+                    NeedsPage: formula.Scope.Stem == "Report" && FormulaDependencies.UsesPage(formula.Check), NeedsRecord: FormulaDependencies.UsesRecord(formula.Check)));
             }
             var first = ordered[0];
             // One script per called formula and report scope. Each print position gives it its own event.
@@ -721,8 +702,8 @@ internal sealed class PrintVariables
                 if (!helperScripts.TryGetValue((scope, helper.Name.ToUpperInvariant()), out int script))
                 {
                     helperScripts.Add((scope, helper.Name.ToUpperInvariant()), script = scripts.Count);
-                    scripts.Add(new(helper.Name, helper.Source, scope, NeedsPage: first.Scope.Stem == "Report" && UsesPage(helper.Check),
-                        NeedsRecord: UsesRecord(helper.Check)));
+                    scripts.Add(new(helper.Name, helper.Source, scope, NeedsPage: first.Scope.Stem == "Report" && FormulaDependencies.UsesPage(helper.Check),
+                        NeedsRecord: FormulaDependencies.UsesRecord(helper.Check)));
                 }
                 bool canRedisplay = helper.Callees.Length > 0 && !helper.Check.Variables.Any(v => v.Assigned) &&
                     !helper.Check.Calls.Any(first.Scope.Layout.Functions.ContainsKey);
@@ -997,7 +978,7 @@ internal sealed class PrintVariables
         if (allowCalculated && fieldName.StartsWith('@') && scope.Layout.Formulas.TryGetValue(fieldName[1..], out var formula))
         {
             var check = FormulaEngine.CheckFormulas([formula], functions: scope.Layout.Functions)[0];
-            if (check.Variables.Count != 0 || UsesRecord(check) || UsesPage(check) || check.Identifiers.Contains("whileprintingrecords"))
+            if (check.Variables.Count != 0 || FormulaDependencies.UsesRecord(check) || FormulaDependencies.UsesPage(check) || check.Identifiers.Contains("whileprintingrecords"))
                 throw new NotSupportedException($"The value of {name} needs a formula calculated before printing.");
             string expression = FormulaTranspiler.ToRdlExpression(new FormulaField { FormulaText = "{" + name + "}" });
             var definition = scope.Definition.Fields.OfType<FormulaField>().FirstOrDefault(f => f.Name.Equals(fieldName[1..], StringComparison.OrdinalIgnoreCase));

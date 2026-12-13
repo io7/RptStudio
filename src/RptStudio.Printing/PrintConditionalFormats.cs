@@ -494,7 +494,7 @@ internal static class PrintConditionalFormats
         obj.TextElements?.Select(PrintTextElements.NamedField).OfType<string>() ?? [];
 
     private static bool PossibleEmbeddedValue(ReportFormula source) =>
-        PrintVariables.MayUsePrintState(source.Text) || source.Text.Contains("{@", StringComparison.Ordinal);
+        FormulaDependencies.MayUsePrintState(source.Text) || source.Text.Contains("{@", StringComparison.Ordinal);
 
     internal static bool HasRules(ReportLayout layout, ReportDefinition? report = null) =>
         layout.Sections.Any(s => s.StoredFormatRules is { Count: > 0 } || s.Objects.Any(o => HasObjectFormatting(o) ||
@@ -559,8 +559,8 @@ internal static class PrintConditionalFormats
         {
             var check = IncludingCalls(namedChecks[i]);
             if (check.Error != null || check.Identifiers.Any(id => id is "whilereadingrecords" or "beforereadingrecords") ||
-                check.References.Any(r => r.Summary != null) || !mainReport && PrintVariables.UsesPage(check)) continue;
-            if (check.Variables.Count > 0 || check.Identifiers.Contains("whileprintingrecords") || PrintVariables.UsesRecord(check) || PrintVariables.UsesPage(check))
+                check.References.Any(r => r.Summary != null) || !mainReport && FormulaDependencies.UsesPage(check)) continue;
+            if (check.Variables.Count > 0 || check.Identifiers.Contains("whileprintingrecords") || FormulaDependencies.UsesRecord(check) || FormulaDependencies.UsesPage(check))
                 printedValues.Add(namedFields[i], namedChecks[i]);
         }
 
@@ -730,7 +730,7 @@ internal static class PrintConditionalFormats
             .Select(IncludingCalls).ToArray();
         var printedFieldRules = calculated.Where((_, i) => !fieldChecks[i].Identifiers.Contains("whilereadingrecords") &&
             (fieldChecks[i].Variables.Count > 0 || fieldChecks[i].Identifiers.Contains("whileprintingrecords") ||
-             fieldChecks[i].Identifiers.Contains("beforereadingrecords") || PrintVariables.UsesRecord(fieldChecks[i]) || mainReport && PrintVariables.UsesPage(fieldChecks[i])))
+             fieldChecks[i].Identifiers.Contains("beforereadingrecords") || FormulaDependencies.UsesRecord(fieldChecks[i]) || mainReport && FormulaDependencies.UsesPage(fieldChecks[i])))
             .SelectMany(name => fieldRules[name].Select(t => t.Key)).ToHashSet();
         printedFieldRules.UnionWith(elementRules.Where(pair => pair.Value.PrintedName != null &&
             byKey[pair.Key].Formula.Text.Contains("currentfieldvalue", StringComparison.OrdinalIgnoreCase)).Select(pair => pair.Key));
@@ -747,7 +747,7 @@ internal static class PrintConditionalFormats
             .Select(t => t.Obj).ToHashSet();
         var possible = placedRules.Where(t => (t.Obj is FieldObject or TextObject ||
             t.Obj is ImageObject && t.Rule.Property is "Suppress" or "Hyperlink") && (t.Rule.Property == "SuppressDuplicate" || FormatPrintedNumber(t.Obj, t.Rule) || FormatPrintedBoolean(t.Obj, t.Rule) || FormatPrintedTemporal(t.Obj, t.Rule) ||
-            printedFieldRules.Contains(t.Key) || childReading != null || (t.Rule.Property == "Suppress" ? PrintVariables.MayUsePrintState(report, layout, t.Rule.Formula) : PrintVariables.MayUsePrintState(t.Rule.Formula)))).ToArray();
+            printedFieldRules.Contains(t.Key) || childReading != null || (t.Rule.Property == "Suppress" ? PrintVariables.MayUsePrintState(report, layout, t.Rule.Formula) : FormulaDependencies.MayUsePrintState(t.Rule.Formula)))).ToArray();
         var checks = FormulaEngine.CheckFormulas(possible.Select(t => byKey[t.Key].Formula).ToArray(), functions: layout.Functions);
         var initialDropShadow = possible.Select(t => t.Obj).Distinct().ToDictionary(o => o, o => o.Format.DropShadow);
         var deferred = new HashSet<string>();
@@ -756,7 +756,7 @@ internal static class PrintConditionalFormats
             var check = possible[i].Rule.Property == "Suppress" && checks[i].References.Any(r => r.Name.StartsWith('@'))
                 ? IncludingCalls(checks[i]) : checks[i];
             if (possible[i].Rule.Property != "SuppressDuplicate" && !FormatPrintedNumber(possible[i].Obj, possible[i].Rule) && !FormatPrintedBoolean(possible[i].Obj, possible[i].Rule) && !FormatPrintedTemporal(possible[i].Obj, possible[i].Rule) && !printedFieldRules.Contains(possible[i].Key) && check.Variables.Count == 0 &&
-                !check.References.Any(r => r.After) && !PrintVariables.UsesRecord(check) && !(mainReport && PrintVariables.UsesPage(check)) &&
+                !check.References.Any(r => r.After) && !FormulaDependencies.UsesRecord(check) && !(mainReport && FormulaDependencies.UsesPage(check)) &&
                 childReading?.ReadsStoredValue(check, byKey[possible[i].Key].Current) != true) continue;
             var (obj, rule, key) = possible[i];
             var script = byKey[key];

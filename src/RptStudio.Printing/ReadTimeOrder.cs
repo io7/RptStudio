@@ -18,7 +18,7 @@ internal static class ReadTimeOrder
         if (!string.IsNullOrWhiteSpace(selection))
         {
             var check = FormulaEngine.CheckFormulas([new(selection)], functions: functions)[0];
-            if (check.Error != null || check.Variables.Count != 0 || PrintVariables.UsesRecord(check) || PrintVariables.UsesPage(check) ||
+            if (check.Error != null || check.Variables.Count != 0 || FormulaDependencies.UsesRecord(check) || FormulaDependencies.UsesPage(check) ||
                 check.Calls.Any(functions.ContainsKey) || check.Identifiers.Any(i => i is "whilereadingrecords" or "whileprintingrecords") ||
                 check.References.Any(r => r.Name.StartsWith('@') || r.Name.StartsWith('#') || r.Summary != null ||
                     r.Name.StartsWith('?') && ranges.Contains(r.Name[1..])))
