@@ -633,6 +633,8 @@ EndGlobal
     . "$PSScriptRoot/Test-MultiValueParameters.ps1"
     Test-MultiValueParameters "$root/tests/fixtures/PlacedPrompts.rpt" "$root/tests/fixtures/MultiValuePrompts.json"
     Test-DatabaseFieldAuthoring $catalog 'product.hs_code'
+    . "$PSScriptRoot/Test-DatabaseFieldOutline.ps1"
+    Test-DatabaseFieldOutline "$root/tests/fixtures/meridian/CustomerStatement.rpt" "$root/src/RptStudio.Core/BlankReport.rpt" "$root/tests/fixtures/LegacyFields.rpt"
     . "$PSScriptRoot/Test-ReportFields.ps1"
     Test-ReportFields "$root/tests/fixtures/meridian/CustomerStatement.rpt" "$root/tests/fixtures/meridian/StatementFields.json"
     . "$PSScriptRoot/Test-BlankReport.ps1"
