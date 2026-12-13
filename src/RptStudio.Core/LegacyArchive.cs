@@ -1,11 +1,22 @@
 using System.Buffers.Binary;
 using System.Text;
+using System.Text.Json.Serialization;
 using OpenMcdf;
 using RptStudio.Core.Legacy85;
 
 namespace RptStudio.Core;
 
-public sealed record LegacyLayout(int Areas, int Sections, int Objects, string? Problem = null);
+public sealed record LegacyLayoutSection(
+    string Id,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Label,
+    int Objects,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? HeightTwips = null);
+
+public sealed record LegacyLayout(int Areas, int Sections, int Objects, string? Problem = null)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<LegacyLayoutSection>? SectionList { get; init; }
+}
 
 public sealed record LegacyArchive(IReadOnlyList<string> DeclaredControls)
 {

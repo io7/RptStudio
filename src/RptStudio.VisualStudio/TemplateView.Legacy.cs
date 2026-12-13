@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+using System.Globalization;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -19,6 +21,30 @@ internal sealed partial class TemplateView
         };
         AutomationProperties.SetAutomationId(summary, "RptStudioLegacyLayout");
         paper.Children.Add(summary);
+        if (layout.Problem != null || layout.SectionList is not { Length: > 0 } sections) return;
+        var panel = new StackPanel { Margin = new Thickness(8, 0, 8, 8) };
+        AutomationProperties.SetAutomationId(panel, "RptStudioLegacySections");
+        panel.Children.Add(new TextBlock
+        {
+            Text = "Sections", FontWeight = FontWeights.Bold, Margin = new Thickness(0, 4, 0, 4)
+        });
+        for (int i = 0; i < sections.Length; i++)
+        {
+            var section = sections[i];
+            var parts = new List<string> { section.Id };
+            if (section.Label is { Length: > 0 } label) parts.Add(label);
+            parts.Add(section.Objects == 0 ? "Empty (0 objects)" : Count(section.Objects, "object"));
+            if (section.HeightTwips is int height) parts.Add(height.ToString(CultureInfo.InvariantCulture) + " twips");
+            var item = new TextBlock
+            {
+                Text = string.Join(" · ", parts),
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 1, 0, 1)
+            };
+            AutomationProperties.SetAutomationId(item, "RptStudioLegacySection" + i.ToString(CultureInfo.InvariantCulture));
+            panel.Children.Add(item);
+        }
+        paper.Children.Add(panel);
     }
 
     private void ShowLegacyFields(TemplateLegacyFields fields)

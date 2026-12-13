@@ -7,8 +7,17 @@ async function testLegacyFields({page,openFile,closeFile}, workspace) {
   const grouped = path.join(workspace, 'Legacy85Layout.rpt');
   const groupedView = await openFile(grouped);
   assert.equal(await groupedView.locator('.archive-layout').innerText(), '7 areas · 7 sections · 8 objects');
+  assert.deepEqual(await groupedView.locator('.archive-sections li').allTextContents(), [
+    'PH · Page header · 2 objects · 300 twips',
+    'PF · Page footer · Empty (0 objects) · 300 twips',
+    'RH · Report header · 1 object · 420 twips',
+    'RF · Report footer · 1 object · 300 twips',
+    'GH1 · Group header 1 · 1 object · 300 twips',
+    'GF1 · Group footer 1 · 1 object · 300 twips',
+    'D · Details · 2 objects · 300 twips'
+  ]);
   const colors = await groupedView.locator('#sheet').evaluate(sheet =>
-    ['.archive-layout', '.archive-fields li', '.archive-fields summary'].map(selector =>
+    ['.archive-layout', '.archive-sections li', '.archive-fields li', '.archive-fields summary'].map(selector =>
       getComputedStyle(sheet.querySelector(selector)).color));
   for (const color of colors) {
     const [red, green, blue] = color.match(/\d+/g).map(component => {
@@ -28,6 +37,7 @@ async function testLegacyFields({page,openFile,closeFile}, workspace) {
   async function inspect() {
     assert.equal(await view.locator('#row-preview').isDisabled(), true);
     assert.match(await view.locator('.archive-layout').innerText(), /cannot count/);
+    assert.equal(await view.locator('.archive-sections').count(), 0);
     await until(() => view.locator('#sheet').evaluate(sheet => {
       const scale = new DOMMatrix(getComputedStyle(sheet).transform).a;
       return scale > 0 && document.querySelector('#sizer').offsetHeight === Math.ceil(sheet.offsetHeight * scale);

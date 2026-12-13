@@ -7,6 +7,21 @@ function Test-LegacyFields([string]$fixture) {
     if ($summary -cne ('7 areas' + $separator + '7 sections' + $separator + '8 objects')) {
         throw 'The legacy order layout counts differ from the generated design.'
     }
+    $expectedSections = @(
+        (('PH', 'Page header', '2 objects', '300 twips') -join $separator)
+        (('PF', 'Page footer', 'Empty (0 objects)', '300 twips') -join $separator)
+        (('RH', 'Report header', '1 object', '420 twips') -join $separator)
+        (('RF', 'Report footer', '1 object', '300 twips') -join $separator)
+        (('GH1', 'Group header 1', '1 object', '300 twips') -join $separator)
+        (('GF1', 'Group footer 1', '1 object', '300 twips') -join $separator)
+        (('D', 'Details', '2 objects', '300 twips') -join $separator)
+    )
+    for ($i = 0; $i -lt $expectedSections.Count; $i++) {
+        $actualSection = (Editor-Control ('RptStudioLegacySection' + $i)).Current.Name
+        if ($actualSection -cne $expectedSections[$i]) {
+            throw ("Legacy section $i mismatch: expected '$($expectedSections[$i])', got '$actualSection'.")
+        }
+    }
     Close-Report $grouped
     $file = Join-Path $temp 'Legacy field inspection.rpt'
     $copy = Join-Path $temp 'Legacy inspection copy.rpt'
@@ -17,6 +32,10 @@ function Test-LegacyFields([string]$fixture) {
     function Inspect-LegacyFields {
         if ((Editor-Control 'RptStudioLegacyLayout').Current.Name -notmatch 'cannot count') {
             throw 'The partial archive must not show layout counts.'
+        }
+        $missingSectionQuery = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::AutomationIdProperty), 'RptStudioLegacySection0'
+        if (@(Find-EditorControls $missingSectionQuery).Count -ne 0) {
+            throw 'The partial archive must not invent a section list.'
         }
         $group = Editor-Control 'RptStudioLegacyFormula0'
         $group.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
