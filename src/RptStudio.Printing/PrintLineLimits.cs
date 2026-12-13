@@ -96,7 +96,7 @@ internal sealed class PrintLineLimits : IDisposable
         Math.Max(1, width - Points(left) - Points(right) - Points(wrap));
 
     private static string Expression(string value) => value.StartsWith('=') ? value[1..] : "\"" + value.Replace("\"", "\"\"") + "\"";
-    private static double Points(string? value) => value is { Length: > 2 } &&
+    internal static double Points(string? value) => value is { Length: > 2 } &&
         double.TryParse(value[..^2], NumberStyles.Float, CultureInfo.InvariantCulture, out var points) ? points : 0;
 
     // The RDL expression parser binds registered static methods by their public signatures.

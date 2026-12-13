@@ -7,11 +7,14 @@ namespace RptStudio.Printing;
 
 // A child table can retain its original columns inside a narrower placement. Reflowing
 // the last column would move right-aligned amounts and change wrapping and pagination.
-internal sealed class PrintSubreportEdges(PageLayout paper)
+internal sealed partial class PrintSubreportEdges(PageLayout paper)
 {
     // A child can mark the frame, the amounts to be clipped and the final row
     // the converter reserves for the bottom border. Keep those last rows distinct.
-    private readonly Dictionary<string, (string Child, bool IsRoom)> marks = [];
+    private enum Part { Frame, RightAligned, Room, Content }
+    private readonly string prefix = "RptStudioChildEdge" + Guid.NewGuid().ToString("N");
+    private readonly Dictionary<string, (string Child, Part Part)> marks = [];
+    private readonly Dictionary<PageItem, (string Child, Part Part)> items = [];
     internal bool Active => marks.Count != 0;
 
     internal void Mark(ReportDefinition report, ref string main, Dictionary<string, string> children)
@@ -29,19 +32,26 @@ internal sealed class PrintSubreportEdges(PageLayout paper)
             .GroupBy(x => x.Element(ns + "ReportName")?.Value))
         {
             if (placements.Key is not { } name || !children.TryGetValue(name, out var rdl)) continue;
+            bool sidePage = sideChildren.Contains(name);
             var frames = placements.Select(x => x.Parent?.Parent).OfType<XElement>()
-                .Where(x => x.Name == ns + "Rectangle" && x.Element(ns + "ToolTip") == null && PrintLineLimits.FrameWidth(x) > 0)
+                .Where(x => x.Name == ns + "Rectangle" && (sidePage || x.Element(ns + "ToolTip") == null)
+                    && PrintLineLimits.FrameWidth(x) > 0)
                 .ToArray();
             if (frames.Length == 0) continue;
             var child = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
             double width = frames.Min(PrintLineLimits.FrameWidth);
-            var amounts = linked.Contains(name) ? [] : child.Descendants(ns + "Table")
-                .Where(t => PrintLineLimits.FrameWidth(t) > width + 0.001)
-                .SelectMany(t => t.Descendants(ns + "Textbox"))
-                .Where(b => b.Element(ns + "ToolTip") == null && b.Element(ns + "Style") is { } style &&
-                    style.Element(ns + "TextAlign")?.Value == "Right" &&
-                    style.Element(ns + "Format")?.Value is ['#' or '0', ..])
-                .ToArray();
+            var rightAligned = linked.Contains(name) || sidePage ? [] : child.Descendants(ns + "Table")
+                .SelectMany(table =>
+                {
+                    bool wider = PrintLineLimits.FrameWidth(table) > width + 0.001;
+                    bool header = (string?)table.Attribute("Name") == "TableReportHeader";
+                    return table.Descendants(ns + "Textbox").Where(b =>
+                        b.Element(ns + "ToolTip") == null && b.Element(ns + "Style") is { } style &&
+                        style.Element(ns + "TextAlign")?.Value == "Right" &&
+                        (wider && style.Element(ns + "Format")?.Value is ['#' or '0', ..] ||
+                         header && b.Element(ns + "Left") is { } left &&
+                         PrintLineLimits.Points(left.Value) + PrintLineLimits.FrameWidth(b) > width + 0.001));
+                }).ToArray();
             // The bordered child ends with a 2 pt spacer. Only adjust a frame when
             // we actually find that spacer at its foot on the printed page.
             bool bordered = frames.Any(f => f.Element(ns + "Style")?.Element(ns + "BorderStyle") != null);
@@ -50,47 +60,82 @@ internal sealed class PrintSubreportEdges(PageLayout paper)
                     ((string?)t.Attribute("Name"))?.EndsWith("_Room", StringComparison.Ordinal) == true &&
                     t.Ancestors(ns + "Footer").Any())
                 .ToArray();
-            if (amounts.Length == 0 && rooms.Length == 0) continue;
+            if (rightAligned.Length == 0 && rooms.Length == 0 && !sidePage) continue;
 
-            // Each child has its own token. Other print passes own any existing tooltips.
-            var mark = "RptStudioChildEdge" + Guid.NewGuid().ToString("N");
-            marks.Add(mark, (name, false));
-            if (rooms.Length != 0)
+            // Each child has its own tokens. Keep a previously tagged bottom
+            // spacer out of the content so it cannot generate a second sheet.
+            Tag(frames, Part.Frame);
+            Tag(rooms, Part.Room);
+            if (sidePage)
+                Tag(child.Descendants().Where(x => x.Name == ns + "Textbox" || x.Name == ns + "Rectangle")
+                    .Except(rooms), Part.Content);
+            else
+                Tag(rightAligned, Part.RightAligned);
+
+            void Tag(IEnumerable<XElement> boxes, Part part)
             {
-                string roomMark = mark + "Room";
-                marks.Add(roomMark, (name, true));
-                foreach (var room in rooms) room.SetElementValue(ns + "ToolTip", roomMark);
+                var token = prefix + marks.Count;
+                marks.Add(token, (name, part));
+                foreach (var box in boxes.ToArray())
+                {
+                    if (box.Element(ns + "ToolTip") == null) box.SetElementValue(ns + "ToolTip", token);
+                    else PrintItemMarks.Append(box, $"\"{token}\"");
+                }
             }
-            foreach (var frame in frames) frame.SetElementValue(ns + "ToolTip", mark);
-            foreach (var box in amounts) box.SetElementValue(ns + "ToolTip", mark);
             children[name] = child.ToString(SaveOptions.DisableFormatting);
         }
         if (Active) main = parent.ToString(SaveOptions.DisableFormatting);
     }
 
+    // A conditional currency format uses the same tooltip to evaluate its
+    // expression. Keep the association even when that pass consumes its text.
+    internal void ReadMarks(Pages pages)
+    {
+        if (!Active) return;
+        items.Clear();
+        foreach (Page page in pages)
+            foreach (PageItem item in page)
+            {
+                if (item.Tooltip is not { } tip || tip.IndexOf(prefix, StringComparison.Ordinal) is not (>= 0 and var at)
+                    || !marks.TryGetValue(tip[at..], out var mark)) continue;
+                items[item] = mark;
+                item.Tooltip = at == 0 ? null! : tip[..at];
+            }
+    }
+
     internal Task Render(Report report, MemoryStreamGen output, Pages pages)
     {
         if (!Active) return report.RunRenderPdf(output, pages);
-        var clips = new Dictionary<PageItem, float>();
-        var borders = new HashSet<PageItem>();
+        var ink = new PrintPdf.SubreportInk(paper);
         foreach (Page page in pages)
         {
-            var groups = page.Cast<PageItem>().Where(x => x.Tooltip != null && marks.ContainsKey(x.Tooltip))
-                .GroupBy(x => marks[x.Tooltip].Child);
+            var groups = page.Cast<PageItem>().Where(items.ContainsKey).GroupBy(x => items[x].Child);
             foreach (var group in groups)
             {
-                var frames = group.OfType<PageRectangle>().ToArray();
+                var frames = group.OfType<PageRectangle>().Where(f => items[f].Part == Part.Frame).ToArray();
                 foreach (var item in group)
                 {
-                    bool room = marks[item.Tooltip].IsRoom;
-                    item.Tooltip = null!;
+                    var part = items[item].Part;
+                    if (part == Part.Content)
+                    {
+                        if (item is PageText t && item.X >= ink.SheetWidth - 0.01f)
+                        {
+                            if (item.W > 0 && !string.IsNullOrWhiteSpace(t.Text)) ink.OnNextSheet.Add(item);
+                            continue;
+                        }
+                        var parent = frames.FirstOrDefault(f => item.Y >= f.Y - 0.01f && item.Y < f.Y + f.H &&
+                            item.X >= f.X - 0.01f);
+                        if (parent != null && item.X + item.W > parent.X + parent.W)
+                            ink.Clips.Add(item, parent.X + parent.W);
+                        continue;
+                    }
                     if (item is not PageText text || text.W <= 0) continue;
-                    if (room)
+                    if (part == Part.Room)
                     {
                         // Text and rectangle coordinates can differ by a fraction of a twip.
                         var box = frames.FirstOrDefault(f => f.H > text.H && Math.Abs(text.X - f.X) < 0.05f &&
                             Math.Abs(text.Y + text.H - f.Y - f.H) < 0.05f);
-                        if (box != null && text.H == 2 && HasSingleBlackBorder(box.SI)) borders.Add(box);
+                        if (box != null && text.H == 2 && HasSingleBlackBorder(box.SI)) ink.Borders.Add(box);
                         continue;
                     }
                     // Repeated placements have the same token. Resolve them on each final
@@ -98,12 +143,11 @@ internal sealed class PrintSubreportEdges(PageLayout paper)
                     var frame = frames.FirstOrDefault(f => text.Y >= f.Y && text.Y < f.Y + f.H &&
                         text.X >= f.X && text.X < f.X + f.W);
                     if (frame != null && text.X + text.W > frame.X + frame.W + 0.001f)
-                        clips.Add(text, frame.X + frame.W);
+                        ink.Clips.Add(text, frame.X + frame.W);
                 }
             }
         }
-        return clips.Count == 0 && borders.Count == 0 ? report.RunRenderPdf(output, pages)
-            : PrintPdf.WriteSubreportEdges(report, output, pages, clips, borders, paper);
+        return ink.Empty ? report.RunRenderPdf(output, pages) : PrintPdf.WriteSubreportEdges(report, output, pages, ink);
     }
 
     // Only complete single black frames have a measured reference. A split frame

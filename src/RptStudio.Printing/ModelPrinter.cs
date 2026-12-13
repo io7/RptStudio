@@ -51,9 +51,10 @@ internal static class ModelPrinter
                 {
                     using var pages = await result.BuildPages();
                     // First the continuation: its copies of the parent's page header and footer keep the running totals' marks,
-                    // so a copied page footer total gets its own page's value. Then the running totals' marks, which ride on
-                    // tooltips that the passes below read.
+                    // so a copied page footer total gets its own page's value. Read the temporary
+                    // tooltip marks in reverse order before applying variable formats.
                     continuation.Complete(pages);
+                    edges.ReadMarks(pages);
                     runningTotals?.ReadMarks(pages);
                     flow.BindPieces(pages);
                     formats?.CheckRecordErrors(pages);
@@ -169,6 +170,7 @@ internal static class ModelPrinter
                         fields.Mark(definition, scope.Layout, ref formats);
                 patterns.Mark(printModel);
                 (mainRdl, subreportRdls) = RdlCulture.Convert(() => RenderPrep.ConvertWithSubreports(printModel, omitConnections: true, keyedDescriptions: true, rowSentinel: true));
+                edges.RetainSideColumns(printModel, layout, subreportRdls);
             }
             ApplyLayout(printModel, ref mainRdl, subreportRdls, definition => scopes?.GetValueOrDefault(definition).Layout, formats, decorations, footers);
             // A marked blank footer already has its own row. Count unmarked blanks

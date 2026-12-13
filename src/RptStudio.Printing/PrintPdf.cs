@@ -23,15 +23,29 @@ internal static class PrintPdf
         }
     }
 
+    internal sealed class SubreportInk(PageLayout paper)
+    {
+        internal PageLayout Paper { get; } = paper;
+        internal float SheetWidth { get; } = paper.WidthTwips / 20f;
+        internal Dictionary<PageItem, float> Clips { get; } = [];
+        internal HashSet<PageItem> Borders { get; } = [];
+        internal HashSet<PageItem> OnNextSheet { get; } = [];
+        internal bool Empty => Clips.Count == 0 && Borders.Count == 0 && OnNextSheet.Count == 0;
+    }
+
     // Clip outside the writer's text measurement. Its own ClipSides uses the same
     // width for alignment, wrapping and clipping.
-    internal static async Task WriteSubreportEdges(Report report, MemoryStreamGen output, Pages pages,
-        Dictionary<PageItem, float> clips, HashSet<PageItem> borders, PageLayout paper)
+    internal static async Task WriteSubreportEdges(Report report, MemoryStreamGen output, Pages pages, SubreportInk ink)
     {
         using var writer = Create(report, output);
         using var wrapped = new BorrowedPages(report);
         foreach (Page page in pages)
-            wrapped.AddPage(new SubreportPage(page, pages.PageHeight, writer, clips, borders, paper));
+        {
+            int number = ink.OnNextSheet.Count == 0 ? page.PageNumber : wrapped.Count + 1;
+            wrapped.AddPage(new SubreportPage(page, number, pages.PageHeight, writer, ink));
+            if (ink.OnNextSheet.Count > 0 && page.Cast<PageItem>().Any(ink.OnNextSheet.Contains))
+                wrapped.AddPage(new SubreportPage(page, number + 1, pages.PageHeight, writer, ink, side: true));
+        }
         Renderer.GetMethod("Start")!.CreateDelegate<Action>(writer)();
         await Renderer.GetMethod("RunPages")!.CreateDelegate<Func<Pages, Task>>(writer)(wrapped);
         await Renderer.GetMethod("End")!.CreateDelegate<Func<Task>>(writer)();
@@ -39,19 +53,59 @@ internal static class PrintPdf
 
     // The pinned PDF writer visits each page through IEnumerable. Keep its canvas
     // clipped for precisely one item, including any text decoration it paints.
-    private sealed class SubreportPage(Page source, float height, IDisposable writer,
-        Dictionary<PageItem, float> clips, HashSet<PageItem> borders, PageLayout paper)
-        : Page(source.PageNumber), IEnumerable
+    private sealed class SubreportPage(Page source, int number, float height, IDisposable writer,
+        SubreportInk ink, bool side = false)
+        : Page(number), IEnumerable
     {
         private static readonly FieldInfo CurrentPage = Renderer.GetField("_currentPage", BindingFlags.NonPublic | BindingFlags.Instance)
             ?? throw new MissingFieldException(Renderer.FullName, "_currentPage");
 
+        private void ClipToMargins(PdfCanvas canvas)
+        {
+            // PDF page height is truncated to whole points. Measure the
+            // top edge up from the bottom of that final page.
+            var paper = ink.Paper;
+            float top = (int)height - (paper.HeightTwips - paper.TopMarginTwips) / 20f;
+            canvas.ClipRectangle(paper.LeftMarginTwips / 20f, top,
+                (paper.WidthTwips - paper.LeftMarginTwips - paper.RightMarginTwips) / 20f,
+                (paper.HeightTwips - paper.TopMarginTwips - paper.BottomMarginTwips) / 20f);
+        }
+
         IEnumerator IEnumerable.GetEnumerator()
         {
             var canvas = (PdfCanvas)CurrentPage.GetValue(writer)!;
+            if (side)
+            {
+                // Reuse the evaluated cells. A second pass over the data would
+                // advance running variables and could select a different row.
+                canvas.SaveState();
+                try
+                {
+                    ClipToMargins(canvas);
+                    foreach (PageItem item in source)
+                    {
+                        if (!ink.OnNextSheet.Contains(item)) continue;
+                        var copy = (PageItem)item.Clone();
+                        copy.Page = this;
+                        // Accumulated column widths can drift by a fraction
+                        // of a twip. Keep the stored paper width fractional too.
+                        copy.X = MathF.Round(item.X * 20) / 20 - ink.SheetWidth;
+                        canvas.SaveState();
+                        try
+                        {
+                            canvas.ClipRectangle(copy.X, 0, copy.W, height);
+                            yield return copy;
+                        }
+                        finally { canvas.RestoreState(); }
+                    }
+                }
+                finally { canvas.RestoreState(); }
+                yield break;
+            }
             foreach (PageItem item in source)
             {
-                if (borders.Contains(item))
+                if (ink.OnNextSheet.Contains(item)) continue;
+                if (ink.Borders.Contains(item))
                 {
                     // Keep the original item for any background and link. Crystal draws the
                     // stroke 1.5 pt beyond the content. The last 2 pt in H are border room.
@@ -66,19 +120,14 @@ internal static class PrintPdf
                     canvas.SaveState();
                     try
                     {
-                        // PDF page height is truncated to whole points. Measure the
-                        // top edge up from the bottom of that final page.
-                        float top = (int)height - (paper.HeightTwips - paper.TopMarginTwips) / 20f;
-                        canvas.ClipRectangle(paper.LeftMarginTwips / 20f, top,
-                            (paper.WidthTwips - paper.LeftMarginTwips - paper.RightMarginTwips) / 20f,
-                            (paper.HeightTwips - paper.TopMarginTwips - paper.BottomMarginTwips) / 20f);
+                        ClipToMargins(canvas);
                         canvas.DrawRectangle(item.X - 1.5f, item.Y - 1.5f, item.W + 3, item.H + 1,
                             ShapeStyle.Stroked(PdfColor.Black, 1));
                     }
                     finally { canvas.RestoreState(); }
                     continue;
                 }
-                if (!clips.TryGetValue(item, out var right))
+                if (!ink.Clips.TryGetValue(item, out var right))
                 {
                     yield return item;
                     continue;
