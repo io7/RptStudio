@@ -75,8 +75,38 @@ public sealed class SplitGroupHeaderDrawingPrintTests
         // section to the footer, and one that extends to the bottom of its section.
         Assert.Equal(local, Ink(page, Purple, 406));
         Assert.Equal(first, Ink(page, Brown, 416));
-        Assert.All(Ink(page, Teal, 426).Zip(box), p => Assert.True(p.First.Bottom < p.Second.Item2 - 9));
+        var teal = Ink(page, Teal, 426);
+        Assert.Equal(3, teal.Count);
+        Assert.All(teal.Zip(box), p => Assert.True(p.First.Bottom < p.Second.Item2 - 9));
         await AssertSameText(page, Design(header2Twips, sp40: false).Report, data);
+    }
+
+    [Theory]
+    [InlineData("record selection")]
+    [InlineData("group selection")]
+    [InlineData("suppressed detail")]
+    [InlineData("three header sections")]
+    public async Task UnmeasuredLayoutsKeepTheLocalDrawingsOfMain(string variant)
+    {
+        // Selections that pass every row and group, a suppressed detail and a third header
+        // section: SP40 has not printed these, so the drawings keep their local size.
+        var data = Rows(("Basic", 3), ("Key", 1), ("Strategic", 2));
+        using var pdf = await Print(Design(200, sp40: true, variant: variant).Report, data);
+        var page = Assert.Single(pdf.GetPages());
+
+        double third = variant == "three header sections" ? 8 : 0, row = variant == "suppressed detail" ? 0 : Row, top = BodyTop;
+        var box = new List<(double, double)>();
+        var green = new List<(double, double)>();
+        foreach (int count in new[] { 3, 1, 2 })
+        {
+            double second = top + Header1;
+            box.Add((second + 1, second + 9));
+            green.Add((second + 1, second + 10));
+            top = second + 10 + third + count * row + Footer;
+        }
+        AssertBox(page, Blue, 306, 330, [.. box]);
+        Assert.Equal(green, Ink(page, Green, 336));
+        await AssertSameText(page, Design(200, sp40: false, variant: variant).Report, data);
     }
 
     [Fact]
@@ -96,7 +126,7 @@ public sealed class SplitGroupHeaderDrawingPrintTests
 
     // GroupDrawings.rpt without its two group drawings, a second header section and the
     // drawings of S-Multi at their stored places.
-    private static DesignedReport Design(int header2Twips, bool sp40, bool controls = false)
+    private static DesignedReport Design(int header2Twips, bool sp40, bool controls = false, string? variant = null)
     {
         using var input = new MemoryStream(Fixture("GroupDrawings.rpt"));
         var report = RptParser.Parse(input).Report!;
@@ -107,6 +137,21 @@ public sealed class SplitGroupHeaderDrawingPrintTests
         header.Objects.Remove(frame);
         var second = new Section { Type = SectionType.GroupHeader, GroupLevel = header.GroupLevel, HeightTwips = header2Twips };
         report.Sections.Insert(report.Sections.IndexOf(header) + 1, second);
+        switch (variant)
+        {
+            case "record selection": report.RecordSelectionFormula = "True"; break;
+            case "group selection": report.GroupSelectionFormula = "True"; break;
+            case "suppressed detail":
+                int d = report.Sections.FindIndex(s => s.Type == SectionType.Details);
+                var shown = report.Sections[d];
+                report.Sections[d] = new Section { Type = shown.Type, GroupLevel = shown.GroupLevel, HeightTwips = shown.HeightTwips,
+                    Objects = shown.Objects, Suppress = true };
+                break;
+            case "three header sections":
+                report.Sections.Insert(report.Sections.IndexOf(second) + 1,
+                    new Section { Type = SectionType.GroupHeader, GroupLevel = header.GroupLevel, HeightTwips = 160 });
+                break;
+        }
         if (!sp40) return new(report);
 
         var detail = report.Sections.Single(s => s.Type == SectionType.Details);

@@ -39,8 +39,9 @@ namespace RptStudio.Printing;
 // page takes the place of the body. Every piece of a box is closed, whatever its Close
 // Border on Page Break setting, and a box with a drop shadow casts it from every piece.
 // A repeated header can have empty sections after its first section. In a main report with
-// one nonrepeating group, a drawing that starts in a later section of its header ends at its
-// stored offset into the first detail row or the footer where the group prints on one page.
+// one nonrepeating group of two header sections, one visible detail section and no record or
+// group selection, a drawing that starts in the second header section ends at its stored
+// offset into the first detail row or the footer where the group prints on one page.
 // Other headers and footers of several sections keep their drawings at their local size. A word-1
 // line can name a footer even though SP40 prints it horizontally. In a main
 // report with one nonrepeating group, equal endpoints give a point in its
@@ -178,10 +179,13 @@ internal sealed partial class GroupDrawingPrint
         for (int level = 0; level < report.Groups.Count; level++)
         {
             var headers = bands.Where(s => s.Type == SectionType.GroupHeader && s.GroupLevel == level).ToArray();
-            // A main report group header of several sections, none suppressed and none repeated:
-            // SP40 ends a drawing that starts in a later section at its stored offset into the
+            // A main report group header of two sections, neither suppressed nor repeated, over
+            // one visible detail section, in a report with no record or group selection: SP40
+            // ends a drawing that starts in the second section at its stored offset into the
             // first detail row or the group footer, as it does for a header of one section.
-            bool split = headers.Length > 1 && mainLayout && clipWidth == 0
+            bool split = headers.Length == 2 && mainLayout && clipWidth == 0
+                && string.IsNullOrWhiteSpace(report.RecordSelectionFormula) && string.IsNullOrWhiteSpace(report.GroupSelectionFormula)
+                && bands.Where(s => s.Type == SectionType.Details).ToArray() is [{ Suppress: false, SuppressFormula: null }]
                 && headers.All(s => !s.Suppress && s.SuppressFormula == null && s.HeightTwips > 0);
             // OuterTwoSectionRepeat: the source is still the first positioned row.
             // Later empty sections only add space above the inner group.
