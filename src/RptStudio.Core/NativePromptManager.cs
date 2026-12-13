@@ -23,9 +23,7 @@ internal sealed class NativePromptManager
     private static readonly UTF8Encoding Strict = new(false, true);
     private static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
 
-    private readonly string?[] documents = new string?[SlotCount];
-    private readonly string?[] stored = new string?[SlotCount];
-    private readonly byte[]?[] segments = new byte[]?[SlotCount];
+    private readonly PromptDocument?[] documents = new PromptDocument?[SlotCount];
     private readonly byte[]? original;
 
     /// <summary>The tag-365 record.</summary>
@@ -57,9 +55,8 @@ internal sealed class NativePromptManager
             try
             {
                 string text = Strict.GetString(ContentsCodec.DecodeSegment(segment, ref budget));
-                if (XmlSpans.Parse(text) is not { Root.Name: "CRMetaObjects" }) throw new InvalidDataException();
-                manager.documents[slot] = manager.stored[slot] = text;
-                manager.segments[slot] = segment;
+                if (XmlSpans.Parse(text) is not { Root.Name: "CRMetaObjects" } document) throw new InvalidDataException();
+                manager.documents[slot] = new PromptDocument(document, segment);
             }
             catch (Exception e) when (e is InvalidDataException or DecoderFallbackException or IOException)
             {
@@ -91,31 +88,40 @@ internal sealed class NativePromptManager
     private static readonly string[] PromptFields = ["Name", "Desc", "ValueType", "Nullable", "AllowMultiValues", "AllowDiscreteValue",
         "AllowRangeValue", "AllowCustomValue", "HasRangeLimit", "Min", "Max", "EditMask", "IsPassword", "ValueRequired"];
 
-    private static List<XmlSpans.Node> Metas(XmlSpans doc) => doc.Root.All("MetaObject").ToList();
-
-    private static XmlSpans? Parse(string? text) => text == null ? null : XmlSpans.Parse(text);
-
-    private const string NoId = "\0";
-    private readonly (string? Text, XmlSpans? Doc, ILookup<string, XmlSpans.Node>? Ids)[] parsed =
-        new (string?, XmlSpans?, ILookup<string, XmlSpans.Node>?)[SlotCount];
-
-    // Each slot is parsed once per text, with its MetaObjects indexed by ID, so reading every parameter on open is linear
-    // in their number (R-004 review B5: parsing per parameter took 3 s at 200 parameters).
-    private (XmlSpans Doc, ILookup<string, XmlSpans.Node> Ids)? Slot(int slot)
+    // A slot owns its original bytes, current text and lookups. Keep the tree we validated on
+    // open. Replacing the text invalidates both the node offsets and the index into that tree.
+    private sealed class PromptDocument(XmlSpans? loaded = null, byte[]? segment = null)
     {
-        if (documents[slot] is not { } text) return null;
-        if (!ReferenceEquals(parsed[slot].Text, text))
+        private readonly string? stored = loaded?.Text;
+        private XmlSpans? parsed = loaded;
+        private ILookup<string, XmlSpans.Node>? ids;
+
+        internal string Text { get; private set; } = loaded?.Text ?? RootStart + RootEnd;
+        internal bool Changed => Text != stored;
+        internal XmlSpans Xml => parsed ??= XmlSpans.Parse(Text) ?? throw new InvalidDataException("The PromptManager XML is not well formed.");
+
+        internal IEnumerable<XmlSpans.Node> Find(string id)
         {
-            var doc = XmlSpans.Parse(text);
-            parsed[slot] = (text, doc, doc == null ? null : Metas(doc).ToLookup(m => doc.Value(m.Child("ID")) ?? NoId));
+            var doc = Xml;
+            ids ??= doc.Root.All("MetaObject").ToLookup(m => doc.Value(m.Child("ID")) ?? "\0");
+            return ids[id];
         }
-        return parsed[slot].Doc is { } d ? (d, parsed[slot].Ids!) : null;
+
+        internal void Replace(string text)
+        {
+            Text = XmlSpans.Renumber(text);
+            parsed = null;
+            ids = null;
+        }
+
+        internal byte[] Encode() => !Changed && segment != null ? segment : ContentsCodec.EncodeSegment(Strict.GetBytes(Text));
     }
 
     internal Entry? Find(string id)
     {
-        if (Slot(ParameterSlot) is not (var parameters, var ids)) return null;
-        var metas = ids[id].ToArray();
+        if (documents[ParameterSlot] is not { } slot) return null;
+        var parameters = slot.Xml;
+        var metas = slot.Find(id).ToArray();
         if (metas.Length != 1) return metas.Length == 0 ? null : new Entry(id, "") { Problem = "The parameter has more than one prompt definition." };
         var meta = metas[0];
         var parameter = meta.Child("Object");
@@ -138,7 +144,7 @@ internal sealed class NativePromptManager
             DefaultTexts = texts, DefaultsAreSimple = simple && texts.Length <= 1, ParameterType = parameters.Value(parameter.Child("ValueType"))
         };
         if (entry.ShowOnPanel.Length == 0) return entry with { Problem = "The parameter has a viewer panel setting that RptStudio does not edit." };
-        if (documents[2] is { } other && (other.Contains(id, StringComparison.Ordinal) || other.Contains(group, StringComparison.Ordinal)))
+        if (documents[2]?.Text is { } other && (other.Contains(id, StringComparison.Ordinal) || other.Contains(group, StringComparison.Ordinal)))
             return entry with { Problem = "The parameter uses prompt settings that RptStudio does not edit." };
         var withList = Prompt(GroupSlot, group, true);
         var withoutList = Prompt(PromptSlot, group, false);
@@ -152,8 +158,9 @@ internal sealed class NativePromptManager
 
     private (Dictionary<string, string?> Fields, List<(string, string)> Rows)? Prompt(int slot, string group, bool withList)
     {
-        if (Slot(slot) is not (var doc, var ids)) return null;
-        var metas = ids[group].ToArray();
+        if (documents[slot] is not { } document) return null;
+        var doc = document.Xml;
+        var metas = document.Find(group).ToArray();
         if (metas.Length != 1 || metas[0].Child("Object") is not { } promptGroup || doc.Attribute(promptGroup, "xsi:type") != "PromptGroup" ||
             promptGroup.Child("Prompts")?.Children is not [{ Name: "Prompt" } prompt]) return null;
         var fields = new Dictionary<string, string?>();
@@ -298,10 +305,9 @@ internal sealed class NativePromptManager
 
     private void Append(int slot, string meta)
     {
-        string document = documents[slot] ?? RootStart + RootEnd;
-        var parsed = XmlSpans.Parse(document) ?? throw new InvalidDataException("The PromptManager XML is not well formed.");
-        int at = parsed.Root.CloseStart;
-        documents[slot] = XmlSpans.Renumber(document[..at] + meta + document[at..]);
+        var document = documents[slot] ??= new PromptDocument();
+        int at = document.Xml.Root.CloseStart;
+        document.Replace(document.Text[..at] + meta + document.Text[at..]);
     }
 
     internal void Add(ParameterDefinition d, string id, string group)
@@ -320,18 +326,19 @@ internal sealed class NativePromptManager
 
     private void Drop(int slot, string id)
     {
-        if (Parse(documents[slot]) is not { } doc) return;
-        var edits = Metas(doc).Where(m => doc.Value(m.Child("ID")) == id).Select(m => (m.Start, m.End, "")).ToArray();
+        if (documents[slot] is not { } document) return;
+        var edits = document.Find(id).Select(m => (m.Start, m.End, "")).ToArray();
         if (edits.Length != 1) throw new InvalidDataException("The parameter's prompt definition could not be found.");
-        documents[slot] = XmlSpans.Renumber(XmlSpans.Splice(doc.Text, edits));
+        document.Replace(XmlSpans.Splice(document.Text, edits));
     }
 
     /// <summary>Rewrite the elements whose value differs between two definitions of the parameter.</summary>
     internal void Update(Entry entry, ParameterDefinition before, ParameterDefinition after)
     {
         // Slot 0: the Parameter object.
-        var doc = Parse(documents[ParameterSlot])!;
-        var meta = Metas(doc).Single(m => doc.Value(m.Child("ID")) == entry.Id);
+        var document = documents[ParameterSlot]!;
+        var doc = document.Xml;
+        var meta = document.Find(entry.Id).Single();
         var parameter = meta.Child("Object")!;
         var edits = new List<(int, int, string)>();
         void Set(XmlSpans.Node? node, string? oldValue, string newValue)
@@ -348,16 +355,17 @@ internal sealed class NativePromptManager
         // A stored default that the dialog cannot show (several values, a range) stays until the default or the type changes.
         if (Defaults(before) != Defaults(after) || before.Type != after.Type)
             edits.Add(Content(doc, parameter.Child("DefaultValues") ?? throw new InvalidDataException("The prompt definition lacks its default values."), Defaults(after)));
-        documents[ParameterSlot] = XmlSpans.Renumber(XmlSpans.Splice(doc.Text, edits));
+        document.Replace(XmlSpans.Splice(doc.Text, edits));
 
         // Slots 1 and 3: the PromptGroup and its prompt.
         var oldPrompt = PromptValues(before, entry.Prompt.GetValueOrDefault("Nullable") ?? "false");
         var newPrompt = PromptValues(after, entry.Prompt.GetValueOrDefault("Nullable") ?? "false");
         foreach (int slot in new[] { GroupSlot, PromptSlot })
         {
-            doc = Parse(documents[slot])!;
+            document = documents[slot]!;
+            doc = document.Xml;
             edits = [];
-            var group = Metas(doc).Single(m => doc.Value(m.Child("ID")) == entry.GroupId);
+            var group = document.Find(entry.GroupId).Single();
             var promptGroup = group.Child("Object")!;
             Set(group.Child("Desc"), before.Name + " Prompt Group", after.Name + " Prompt Group");
             Set(promptGroup.Child("Name"), before.Name + " Prompt Group", after.Name + " Prompt Group");
@@ -369,7 +377,7 @@ internal sealed class NativePromptManager
                 Set(list.Child("Columns")!.Children[0].Child("ValueType"), before.Type, after.Type);
                 if (Rows(before) != Rows(after)) edits.Add(Content(doc, list.Child("Rows")!, Rows(after)));
             }
-            documents[slot] = XmlSpans.Renumber(XmlSpans.Splice(doc.Text, edits));
+            document.Replace(XmlSpans.Splice(doc.Text, edits));
         }
     }
 
@@ -378,7 +386,7 @@ internal sealed class NativePromptManager
         ? (node.Start, node.End, doc.Text[node.Start..node.OpenEnd].TrimEnd('>').TrimEnd('/').TrimEnd() + ">" + content + "</" + node.Name + ">")
         : (node.OpenEnd, node.CloseStart, content);
 
-    internal bool Changed => !documents.SequenceEqual(stored);
+    internal bool Changed => documents.Any(document => document?.Changed == true);
 
     /// <summary>
     /// The new PromptManager stream and tag-365 table. With no parameter left, SP40 removes the stream and zeroes the
@@ -388,7 +396,7 @@ internal sealed class NativePromptManager
     {
         table = new byte[32];
         bool empty = documents[2] == null && new[] { ParameterSlot, GroupSlot, PromptSlot }
-            .All(slot => Parse(documents[slot]) is not { } doc || !doc.Root.Children.Any());
+            .All(slot => documents[slot]?.Xml.Root.Children.Any() != true);
         if (empty) return null;
         if (!Changed && original != null)
         {
@@ -399,7 +407,7 @@ internal sealed class NativePromptManager
         for (int slot = 0; slot < SlotCount; slot++)
         {
             if (documents[slot] is not { } document) continue;
-            byte[] segment = document == stored[slot] && segments[slot] is { } kept ? kept : ContentsCodec.EncodeSegment(Strict.GetBytes(document));
+            byte[] segment = document.Encode();
             System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(table.AsSpan(slot * 8), checked((int)stream.Length));
             System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(table.AsSpan(slot * 8 + 4), segment.Length);
             stream.Write(segment);
