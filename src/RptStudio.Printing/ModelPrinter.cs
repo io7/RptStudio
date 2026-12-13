@@ -180,9 +180,14 @@ internal static class ModelPrinter
         mainRdl = PrintFixedSubreports.Apply(printModel, layout, mainRdl, subreportRdls,
             definition => scopes?.GetValueOrDefault(definition).Layout);
         SubreportCompanions.ApplyBlankSuppression(printModel, subreportRdls);
-        foreach (var (placement, _, design) in PrintReportFooterBreaks.Placements(printModel, scopes?.GetValueOrDefault(printModel).Layout))
-            if (design?.FormatIndex != null && !design.KeepObjectTogether)
-                continuation.Splitting.Add(RdlConverter.SubreportRdlName("Report_", placement.SubreportName));
+        var keptChildren = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (placement, child, design) in PrintReportFooterBreaks.Placements(printModel, scopes?.GetValueOrDefault(printModel).Layout))
+        {
+            if (design?.FormatIndex == null) continue;
+            var stem = RdlConverter.SubreportRdlName("Report_", placement.SubreportName);
+            if (!design.KeepObjectTogether) continuation.Splitting.Add(stem);
+            else if (PrintKeptSubreport.CanKeep(printModel, placement, child, design)) keptChildren.Add(stem);
+        }
         var unresolvedBalances = PrintBalances.Apply(printModel, ref mainRdl, subreportRdls);
         // Crystal's Time functions in terms the engine has; the probes below run it on these too.
         mainRdl = PrintTimeFunctions.Rewrite(mainRdl);
@@ -302,7 +307,12 @@ internal static class ModelPrinter
         async Task<Report> Load(bool measure)
         {
             foreach (var (name, rdl) in printSubreports ?? subreportRdls)
-                File.WriteAllText(Path.Combine(tempDir, name + ".rdl"), HtmlFontSize.Rewrite(flow.Rewrite(name, visibleRecords.ApplyGroupLayout(name, rdl), measure)));
+            {
+                string childRdl = HtmlFontSize.Rewrite(flow.Rewrite(name, visibleRecords.ApplyGroupLayout(name, rdl), measure));
+                if (keptChildren.Contains(name) && subreportData.TryGetValue(name, out var data) && data.Rows.Count > 0)
+                    childRdl = PrintKeptSubreport.Apply(childRdl);
+                File.WriteAllText(Path.Combine(tempDir, name + ".rdl"), childRdl);
+            }
 
             // The continuation's markers go on last, so they are the first read after pagination.
             string main = HtmlFontSize.Rewrite(continuation.Rewrite(flow.Rewrite("Report", visibleRecords.ApplyGroupLayout("Report", printRdl), measure)));
