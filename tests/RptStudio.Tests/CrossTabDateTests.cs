@@ -1,0 +1,108 @@
+using System.Text.Json;
+using Majorsilence.Crystal.Parser;
+using Majorsilence.Crystal.Parser.Chunks;
+using RptStudio.Core;
+using RptStudio.Printing;
+using Xunit;
+
+namespace RptStudio.Tests;
+
+public sealed class CrossTabDateTests
+{
+    private static readonly byte[] Invoice = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "InvoiceAging.rpt"));
+    private static readonly string[] Dates = ["2026-03-17", "2026-01-02", "2025-12-29", "2026-03-03"];
+    private static string Label(int month, int day, int year = 2026) => MachineFormats.Current.ShortDate(new DateTime(year, month, day));
+
+    private static byte[] ByDueDate(byte option, int slot = 1)
+    {
+        var saved = ReportDocument.Open(Invoice).SetScript(new("", "AgingBucket", "Crystal", "Auto", "{invoice.due_date}") { Ordinal = 0 });
+        return NativeReportFixture.ReplaceContents(saved, "", envelope =>
+        {
+            var payload = ContentsCodec.Decode(envelope);
+            foreach (var axis in TslvReader.ReadAll(payload).Where(r => r.Tag == 229).Reverse())
+            {
+                string? field = axis.ReadMutf8String(0, out int end);
+                if (field is not ("region.name" or "@AgingBucket")) continue;
+                var tail = axis.Data[end..];
+                tail[3] = option;
+                if (field == "region.name")
+                {
+                    field = "invoice.due_date";
+                    tail[2] = (byte)slot;
+                }
+                byte[] replacement = NativeControlWriter.Frame(229, [..NativeControlWriter.String(field), ..tail]);
+                payload = [..payload[..axis.StreamOffset], ..replacement, ..payload[(axis.StreamOffset + 8 + axis.Data.Length)..]];
+            }
+            return ContentsCodec.Encode(payload, envelope);
+        });
+    }
+
+    private static JsonElement Data() => JsonSerializer.SerializeToElement(
+        Dates.Select((date, index) => new { due_date = date, amount_gross = index + 1, invoice_id = index }));
+
+    private static (CrossTabDefinition Grid, CrossTabPreview Preview) Preview(byte[] bytes, JsonElement data)
+    {
+        var doc = ReportDocument.Open(bytes);
+        var obj = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.CrossTab != null);
+        return (obj.CrossTab!, doc.PreviewCrossTab(obj.Id, data.GetRawText(), 0));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(4)]
+    public async Task GroupFormulaRowsAndDatabaseColumnsByDayInCalendarOrder(byte option)
+    {
+        byte[] bytes = ByDueDate(option);
+        var data = Data();
+        var (grid, table) = Preview(bytes, data);
+        Assert.Null(Assert.Single(grid.Rows).Period);
+        Assert.Null(Assert.Single(grid.Columns).Period);
+        string[] expected = [Label(12, 29, 2025), Label(1, 2), Label(3, 3), Label(3, 17), "Total"];
+        Assert.Equal(expected, table.Headers.Skip(1));
+        Assert.Equal(expected, table.Rows.Select(row => row[0]));
+        Assert.Equal(new[] { "3.00", "2.00", "4.00", "1.00", "10.00" }, table.Rows.Select(row => row[^1]));
+
+        var printed = await PrintedReport.RenderAsync(bytes, data);
+        Assert.Empty(printed.Warnings);
+        var lines = PrintedReport.ReadPage(printed.Pdf, 1).Text
+            .Split(['\r', '\n'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Skip(1).ToArray();
+        Assert.Equal(string.Join(" ", expected), lines[0]);
+        for (int i = 0; i < table.Rows.Count; i++)
+            Assert.Equal(string.Join(" ", table.Rows[i]), lines[1 + i * 2]);
+    }
+
+    [Fact]
+    public void IgnoreANameThatDisagreesWithItsDatabaseSlot()
+    {
+        var (grid, _) = Preview(ByDueDate(0, 2), Data());
+        Assert.False(Assert.Single(grid.Columns).IsDate);
+        Assert.True(Assert.Single(grid.Rows).IsDate);
+    }
+
+    [Fact]
+    public void TreatDateLabelsAndMidnightAsOneDayForAStoredDate()
+    {
+        var data = JsonSerializer.SerializeToElement(new[] { "2026-03-03", "2026-03-03T00:00:00.000Z", "3/3/2026" }
+            .Select((value, i) => new Dictionary<string, object>
+            {
+                ["@AgingBucket"] = value, ["due_date"] = value, ["amount_gross"] = 1, ["invoice_id"] = i + 1
+            }));
+        var (_, table) = Preview(ByDueDate(4), data);
+        Assert.Equal(new[] { "@AgingBucket", Label(3, 3), "Total" }, table.Headers);
+        Assert.Equal(new[] { Label(3, 3), "3.00", "3.00" }, table.Rows[0]);
+    }
+
+    [Fact]
+    public void KeepDateLikeTextAsText()
+    {
+        string[] names = ["3/17/2026", "3/3/2026", "2026-03-03"];
+        var data = JsonSerializer.SerializeToElement(names.Select((name, i) => new Dictionary<string, object>
+        {
+            ["@AgingBucket"] = name, ["name"] = name, ["amount_gross"] = 1, ["invoice_id"] = i
+        }));
+        var (_, table) = Preview(Invoice, data);
+        string[] expected = ["2026-03-03", "3/17/2026", "3/3/2026", "Total"];
+        Assert.Equal(expected, table.Headers.Skip(1));
+        Assert.Equal(expected, table.Rows.Select(row => row[0]));
+    }
+}

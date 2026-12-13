@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using Majorsilence.Crystal.Model.Objects;
+using Majorsilence.Crystal.Parser;
 
 namespace RptStudio.Core;
 
@@ -362,7 +363,8 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
     private sealed class Group(object?[] parts) : IComparable<Group>
     {
         private readonly object?[] values = parts;
-        public string Label => string.Join(" / ", values.Select(v => Convert.ToString(v, CultureInfo.InvariantCulture)));
+        public string Label => string.Join(" / ", values.Select(v =>
+            v is DateOnly day ? MachineFormats.Current.ShortDate(day.ToDateTime(TimeOnly.MinValue)) : Convert.ToString(v, CultureInfo.InvariantCulture)));
 
         public int CompareTo(Group? other)
         {
@@ -374,6 +376,7 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
                 int result = (a, b) switch
                 {
                     (decimal x, decimal y) => x.CompareTo(y),
+                    (DateOnly x, DateOnly y) => x.CompareTo(y),
                     (string x, string y) => StringComparer.Ordinal.Compare(x, y),
                     (bool x, bool y) => x.CompareTo(y),
                     _ => Convert.GetTypeCode(a).CompareTo(Convert.GetTypeCode(b))
@@ -392,6 +395,11 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
             var axis = axes[i];
             var cell = Field(row, axis.Field);
             if (cell.ValueKind == JsonValueKind.Null) continue;
+            if (axis.IsDate && cell.ValueKind == JsonValueKind.String && TryDay(cell, out var date))
+            {
+                values[i] = date;
+                continue;
+            }
             if (axis.Period == "Monthly")
             {
                 string? text = cell.ValueKind == JsonValueKind.String ? cell.GetString() : null;
@@ -410,6 +418,18 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
             };
         }
         return new(values);
+    }
+
+    private static bool TryDay(JsonElement cell, out DateOnly day)
+    {
+        // Database values are ISO dates. An evaluated formula can supply
+        // the same day as an invariant short date.
+        if (cell.TryGetDateTime(out var date) && date.TimeOfDay == TimeSpan.Zero)
+        {
+            day = DateOnly.FromDateTime(date);
+            return true;
+        }
+        return DateOnly.TryParseExact(cell.GetString(), "M/d/yyyy", CultureInfo.InvariantCulture, DateTimeStyles.None, out day);
     }
 
     private static JsonElement Field(JsonElement row, string field)
