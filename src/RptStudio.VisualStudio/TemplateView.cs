@@ -716,7 +716,7 @@ internal sealed partial class TemplateView : UserControl
         if (captionSession is not { } session) return;
         captionSession = null;
         if (SameCaption(session.After, session.Before)) return;
-        PushHistory(() => RestoreCaption(session, session.Before), () => RestoreCaption(session, session.After));
+        history.Record(() => RestoreCaption(session, session.Before), () => RestoreCaption(session, session.After));
     }
 
     // Adding paragraphs changes the record offsets used in later object IDs. The placement

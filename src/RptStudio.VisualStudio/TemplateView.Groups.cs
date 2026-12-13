@@ -4,8 +4,6 @@ using System.Linq;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
-using System.Windows.Input;
 
 namespace RptStudio.VisualStudio;
 
@@ -19,7 +17,6 @@ internal sealed partial class TemplateView
     private readonly Action<TemplateGroupSummary> insertSummary;
     private readonly RadioButton ascending = new() { Content = "_Ascending", Margin = new Thickness(0, 4, 12, 4) };
     private readonly RadioButton descending = new() { Content = "_Descending", Margin = new Thickness(0, 4, 0, 4) };
-    private readonly Stack<(Func<bool> Undo, Func<bool> Redo)> undoGroups = new(), redoGroups = new();
     private TemplateGroup? selectedGroup;
 
     private void BuildGroupInspector(StackPanel inspector)
@@ -124,70 +121,6 @@ internal sealed partial class TemplateView
         if (before == value || !SetGroupValue(group, setting, value)) return;
         string scope = Selection.Scope, id = group.Id;
         RecordGroupEdit(() => RestoreGroupValue(scope, id, setting, before), () => RestoreGroupValue(scope, id, setting, value));
-    }
-
-    internal void RecordGroupEdit(Func<bool> undo, Func<bool> redo)
-    {
-        // A caption change that is still open happened before this edit, so it goes in first.
-        SealCaptionSession();
-        PushHistory(undo, redo);
-    }
-
-    private void PushHistory(Func<bool> undo, Func<bool> redo)
-    {
-        undoGroups.Push((undo, redo));
-        redoGroups.Clear();
-    }
-
-    private void ClearGroupHistory()
-    {
-        undoGroups.Clear();
-        redoGroups.Clear();
-        captionSession = null;
-    }
-
-    // Navigating the design preserves undo. A text box owns undo while it has focus.
-    // Edits outside this history start a new undo boundary. A caption change that is not yet
-    // in the history can be undone, and it makes the redo steps out of date.
-    internal bool CanStepGroupEdit(bool redo) => !readOnly && !showingPreview &&
-        IsEnabled && Keyboard.FocusedElement is not TextBoxBase && ReferenceEquals(Content, designSurface) &&
-        (redo ? redoGroups.Count > 0 && !CaptionChanged : undoGroups.Count > 0 || CaptionChanged);
-
-    internal void StepGroupEdit(bool redo)
-    {
-        if (!CanStepGroupEdit(redo)) return;
-        // An open Edit Text Object box or sidebar caption change is one step. Close it first.
-        CommitTextEdit();
-        if (!CanStepGroupEdit(redo)) return;
-        var from = redo ? redoGroups : undoGroups;
-        var to = redo ? undoGroups : redoGroups;
-        var edit = from.Peek();
-        historyTargetMissing = false;
-        bool done = redo ? edit.Redo() : edit.Undo();
-        if (historyTargetMissing)
-        {
-            // The step's object is not in the design any more. Keeping the step would block every
-            // earlier one, so the history starts again from the current design.
-            ClearGroupHistory();
-            description.Text = "Undo history was reset because an object of the next step is no longer in the design.";
-            return;
-        }
-        if (!done) return;
-        to.Push(from.Pop());
-        HistoryStepped?.Invoke();
-    }
-
-    // Raised after an Undo or Redo step. The pane then checks whether the pending edits on the
-    // working revision are the saved file again.
-    internal event Action? HistoryStepped;
-
-    // Set by a restore that cannot find its object, as opposed to a declined checkout.
-    private bool historyTargetMissing;
-
-    private bool MissingHistoryTarget()
-    {
-        historyTargetMissing = true;
-        return false;
     }
 
     private bool RestoreGroupValue(string scopeId, string groupId, GroupSetting setting, string value)
