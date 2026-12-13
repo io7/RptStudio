@@ -100,12 +100,13 @@ internal sealed class GroupDrawingPrint
                 }
             }
         }
-        if (mainLevels.Count == 0 && embeddedCandidates.Count == 0) return null;
+        var background = hideFooter == null ? PageBackground(report) : null;
+        if (mainLevels.Count == 0 && embeddedCandidates.Count == 0 && background == null) return null;
 
         var mainDoc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         XNamespace mainNs = mainDoc.Root!.Name.Namespace;
         var plan = new GroupDrawingPrint();
-        bool mainChanged = false;
+        bool mainChanged = background != null && plan.MarkPageBackground(mainDoc, background, Formatted("Report"));
 
         if (mainLevels.Count > 0
             && plan.MarkScopes(mainDoc, report.Groups.Count, mainLevels, embedded: false, clipWidth: 0, rowParam: null, Formatted("Report")) is { Count: > 0 })
@@ -283,12 +284,8 @@ internal sealed class GroupDrawingPrint
             var detailMark = level.Detail != null && level.Candidates.Any(c => c.Kind == SpanKind.HeaderToDetail)
                 ? EndpointBand(details, ns, level.Detail.HeightTwips, formatted, out wrapDetail) : null;
             if (detailMark?.Element(ns + "ToolTip") != null) detailMark = null;
-            var sources = Sources(startBand);
-            var detailSources = Sources(PositionedBand(details, ns));
-            ILookup<(string, decimal?, decimal?, decimal?, decimal?), XElement> Sources(XElement? band) =>
-                (band?.Element(ns + "ReportItems")?.Elements() ?? [])
-                .Where(e => e.Name.LocalName is "Line" or "Rectangle" && e.Element(ns + "ReportItems") == null)
-                .ToLookup(e => (e.Name.LocalName, Twips(e, "Left"), Twips(e, "Top"), Twips(e, "Width"), Twips(e, "Height")));
+            var sources = Sources(startBand, ns);
+            var detailSources = Sources(PositionedBand(details, ns), ns);
 
             int scopeId = scopes.Count;
             var scope = new ScopePlan(embedded, marked.Count > 0 ? marked[0] : scopeId, level.Index,
@@ -392,6 +389,52 @@ internal sealed class GroupDrawingPrint
         }
         return marked;
     }
+
+    // A filled box can start in the repeated page header and end inside the page
+    // footer. Its local height can differ between saves of the same design. Keep
+    // the header row at its original size and extend the paint after pagination.
+    private static BoxObject? PageBackground(ReportDefinition report)
+    {
+        if (report.DetailColumns != null || report.Page.Orientation != PageOrientation.Portrait ||
+            report.Sections.Where(s => s.Type == SectionType.PageHeader).ToArray() is not [var header] ||
+            report.Sections.Where(s => s.Type == SectionType.PageFooter).ToArray() is not [var footer] ||
+            !Fixed(header) || !Fixed(footer) ||
+            header.Objects.OfType<BoxObject>().Where(b => b.EndSection == footer).ToArray() is not [var box] ||
+            box.SuppressOverride == true || box.SuppressFormula != null || box.ExtendToBottomOfSection ||
+            box.EndBottomTwips < 0 || box.EndBottomTwips > footer.HeightTwips ||
+            box.Bounds.Width <= 0 || box.Bounds.Height <= 0 || box.Bounds.Top < 0 || box.Bounds.Top >= header.HeightTwips ||
+            box.Format is not { BackColor: { Length: > 0 }, DropShadow: false, BorderTop: 0, BorderBottom: 0,
+                BorderLeft: 0, BorderRight: 0, Conditions.Count: 0 })
+            return null;
+        return box;
+
+        static bool Fixed(Section section) => !section.Suppress && section.SuppressFormula == null &&
+            !section.SuppressBlank && !section.Underlay && section.HeightTwips > 0;
+    }
+
+    private bool MarkPageBackground(XDocument doc, BoxObject box, HashSet<string> formatted)
+    {
+        XNamespace ns = doc.Root!.Name.Namespace;
+        if (doc.Root.Element(ns + "PageHeader") != null || Only(doc.Descendants(ns + "Table")) is not { } table ||
+            table.Element(ns + "Custom")?.Elements().Any(e => e.Name.LocalName == "FooterRowsAtBottomOfPage") == true ||
+            table.Element(ns + "Header") is not { } header || !Repeats(header, ns) ||
+            PositionedBand(header, ns) is not { } band || Unsized(header) ||
+            doc.Root.Element(ns + "PageFooter") is not { } footer || Unsized(footer) ||
+            Twips(footer, "Height") != box.EndSection!.HeightTwips) return false;
+
+        var item = Only(Sources(band, ns)[Placement(box, 0)]);
+        if (item == null || formatted.Contains((string?)item.Attribute("Name") ?? "") ||
+            item.Element(ns + "ToolTip") != null || item.Element(ns + "Visibility") != null ||
+            item.Element(ns + "ZIndex") != null || !string.Equals(item.Element(ns + "Style")?.Element(ns + "BackgroundColor")?.Value,
+                box.Format.BackColor, StringComparison.OrdinalIgnoreCase)) return false;
+        item.Add(new XElement(ns + "ToolTip", prefix + "Fill|" + box.EndBottomTwips.ToString(CultureInfo.InvariantCulture)));
+        return true;
+    }
+
+    private static ILookup<(string, decimal?, decimal?, decimal?, decimal?), XElement> Sources(XElement? band, XNamespace ns) =>
+        (band?.Element(ns + "ReportItems")?.Elements() ?? [])
+        .Where(e => e.Name.LocalName is "Line" or "Rectangle" && e.Element(ns + "ReportItems") == null)
+        .ToLookup(e => (e.Name.LocalName, Twips(e, "Left"), Twips(e, "Top"), Twips(e, "Width"), Twips(e, "Height")));
 
     // The main report's body starts below the page header rows that its table repeats on
     // every page, and at the top margin (below a page header outside the table) on a page
@@ -655,6 +698,13 @@ internal sealed class GroupDrawingPrint
                 {
                     visibleFooters[n] = true;
                     footerMarker = item;
+                    continue;
+                }
+                if (role.SequenceEqual("Fill") && item is PageRectangle background &&
+                    int.TryParse(rest, NumberStyles.None, CultureInfo.InvariantCulture, out int offset))
+                {
+                    float height = pages.BottomOfPage + offset / 20f - background.Y;
+                    if (float.IsFinite(height) && height > 0) background.H = height;
                     continue;
                 }
                 if (role.SequenceEqual("P"))

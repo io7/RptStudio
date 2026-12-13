@@ -120,6 +120,118 @@ public sealed class GroupDrawingPrintTests
         Assert.Empty(Paths(pdf.GetPage(2), Guide));
     }
 
+    // The archived S2 designs have different local heights but both end 500 twips
+    // into the same footer. In S0 the box ends in its own row.
+    [Theory]
+    [InlineData("local")]
+    [InlineData("edited")]
+    [InlineData("stored")]
+    public async Task APageHeaderBackgroundFollowsItsStoredFooterOnEveryPage(string variant)
+    {
+        var rows = CustomerGroups(60);
+        var source = Fixture("GroupDrawings.rpt");
+        PrintedReport printed;
+        if (variant == "stored")
+        {
+            var report = ReadModel();
+            var background = PageBackground(report);
+            background.EndSection = report.Sections.Single(s => s.Type == SectionType.PageFooter);
+            background.EndBottomTwips = 500;
+            Assert.Equal(300, background.Bounds.Height);
+            printed = await ModelPrinter.RenderAsync(report, PrintData.Read(rows, report), new HashSet<string>());
+        }
+        else
+        {
+            if (variant == "edited")
+            {
+                var doc = ReportDocument.Open(source);
+                var box = doc.Layout.Sections[1].Objects.Single(o => o.Name == "ColHeadBar");
+                int footer = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Page footer");
+                source = doc.SetDrawingDestination(new(box.Id, footer, 500));
+            }
+            printed = await PrintedReport.RenderAsync(source, rows);
+        }
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        Assert.Equal(2, pdf.NumberOfPages);
+        foreach (var page in pdf.GetPages())
+        {
+            var box = BackgroundBounds(page);
+            double top = page.Number == 1 ? 65.1 : 35.1;
+            Assert.True(Near(box.Left, 36) && Near(box.Right, 559.35));
+            Assert.True(Near(page.Height - box.Top, top));
+            double bottom = variant == "local" ? top + 15 : 800;
+            Assert.Equal(bottom, page.Height - box.Bottom, .1);
+            using var raster = SKBitmap.Decode(PrintedReport.ReadPage(printed.Pdf, page.Number).Image);
+            double scale = raster.Height / page.Height;
+            bool Filled(int y)
+            {
+                var pixel = raster.GetPixel((int)(50 * scale), (int)(y * scale));
+                return pixel is { Red: 95, Green: 58, Blue: 31 };
+            }
+            Assert.Equal(variant != "local", Filled(455));
+            Assert.Equal(variant != "local", Filled(789));
+            Assert.False(Filled(802));
+        }
+    }
+
+    [Theory]
+    [InlineData("other-section")]
+    [InlineData("suppressed-footer")]
+    [InlineData("conditional-footer")]
+    [InlineData("ambiguous")]
+    [InlineData("outside-footer")]
+    [InlineData("extend-to-bottom")]
+    [InlineData("outline")]
+    [InlineData("shadow")]
+    public async Task UnmeasuredPageBoxesKeepTheirLocalHeight(string variant)
+    {
+        var report = ReadModel();
+        var box = PageBackground(report);
+        if (variant is "suppressed-footer" or "conditional-footer")
+        {
+            int footer = report.Sections.FindIndex(s => s.Type == SectionType.PageFooter);
+            report.Sections[footer] = new Section
+            {
+                Type = SectionType.PageFooter, HeightTwips = 600, Suppress = variant == "suppressed-footer",
+                SuppressFormula = variant == "conditional-footer" ? "PageNumber = 2" : null
+            };
+        }
+        if (variant == "ambiguous")
+        {
+            var header = report.Sections.Single(s => s.Type == SectionType.PageHeader);
+            header.Objects.Add(new BoxObject { Name = "Duplicate", Bounds = box.Bounds, Format = box.Format with { BackColor = "#147FB2" } });
+        }
+        box.EndSection = report.Sections.Single(s => s.Type == (variant == "other-section" ? SectionType.Details : SectionType.PageFooter));
+        box.EndBottomTwips = variant == "outside-footer" ? box.EndSection.HeightTwips + 1 : 500;
+        box.ExtendToBottomOfSection = variant == "extend-to-bottom";
+        if (variant == "outline") box.Format = box.Format with { BorderTop = 1, BorderRight = 1, BorderBottom = 1, BorderLeft = 1 };
+        if (variant == "shadow") box.Format = box.Format with { DropShadow = true };
+        using var pdf = PdfDocument.Open((await RenderModel(report)).Pdf);
+        var bounds = BackgroundBounds(Assert.Single(pdf.GetPages()));
+        Assert.Equal(15, bounds.Height, .1);
+    }
+
+    [Fact]
+    public async Task ABackgroundUsesTheFooterOffsetWithoutAnyGroupDrawings()
+    {
+        var report = ReadModel();
+        foreach (var drawing in report.Sections.SelectMany(s => s.Objects).OfType<ShapeObject>())
+            drawing.EndSection = null;
+        var box = PageBackground(report);
+        box.EndSection = report.Sections.Single(s => s.Type == SectionType.PageFooter);
+        box.EndBottomTwips = 120;
+        using var pdf = PdfDocument.Open((await RenderModel(report)).Pdf);
+        var page = Assert.Single(pdf.GetPages());
+        Assert.Equal(781, page.Height - BackgroundBounds(page).Bottom, .1);
+    }
+
+    private static BoxObject PageBackground(ReportDefinition report) =>
+        report.Sections.Single(s => s.Type == SectionType.PageHeader).Objects.OfType<BoxObject>().Single();
+
+    private static PdfRectangle BackgroundBounds(Page page) =>
+        Assert.Single(page.Paths, p => p.IsFilled && p.FillColor != null && ColorMatches(p.FillColor.ToRGBValues(), 0x5f3a1f))
+            .GetBoundingRectangle()!.Value;
+
     [Fact]
     public async Task EmptyDataRetainsTheFallbackGroupDrawing()
     {
