@@ -117,7 +117,8 @@ public sealed class RunningTotalAccumulatorTests
     {
         double[] values = [1, 2, 3, 4];
         Assert.Equal(2.5m, Assert.IsType<decimal>(With(Make(1, Output.Decimal), values.Cast<object?>().ToArray()).Result()));
-        Assert.Equal((decimal)(5d / 3), Assert.IsType<decimal>(With(Make(2, Output.Decimal), values.Cast<object?>().ToArray()).Result()));
+        // Some compilers fold a constant double-to-decimal cast at higher precision than the runtime conversion.
+        Assert.Equal(1.66666666666667m, Assert.IsType<decimal>(With(Make(2, Output.Decimal), values.Cast<object?>().ToArray()).Result()));
         Assert.Equal((decimal)Math.Sqrt(5d / 3), Assert.IsType<decimal>(With(Make(3, Output.Decimal), values.Cast<object?>().ToArray()).Result()));
         Assert.Equal(1.25m, Assert.IsType<decimal>(With(Make(7, Output.Decimal), values.Cast<object?>().ToArray()).Result()));
         Assert.Equal((decimal)Math.Sqrt(1.25), Assert.IsType<decimal>(With(Make(8, Output.Decimal), values.Cast<object?>().ToArray()).Result()));
@@ -161,7 +162,7 @@ public sealed class RunningTotalAccumulatorTests
         covariance.Add(1d, 2d);
         covariance.Add(2d, 4d);
         covariance.Add(3d, 6d);
-        Assert.Equal((decimal)(4d / 3), Assert.IsType<decimal>(covariance.Result()));
+        Assert.Equal(1.33333333333333m, Assert.IsType<decimal>(covariance.Result()));
     }
 
     [Fact]
