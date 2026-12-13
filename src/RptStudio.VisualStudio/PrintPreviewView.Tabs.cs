@@ -64,7 +64,7 @@ internal sealed partial class PrintPreviewView
         savedSelection = savedRows;
         openTabs.Clear();
         activeTab = new ReportTab("Main report", null, -1, Array.Empty<PrintSubreportTarget>()) { Pdf = candidate, Links = snapshot.Links,
-            Message = string.Join("\n", new[] { snapshot.SavedRowsMessage }.Concat(snapshot.Warnings).Where(s => !string.IsNullOrEmpty(s))) };
+            Message = string.Join("\n", new[] { snapshot.RefreshMessage ?? snapshot.SavedRowsMessage }.Concat(snapshot.Warnings).Where(s => !string.IsNullOrEmpty(s))) };
         pdf = candidate;
         openTabs.Add(activeTab);
         UpdateTabs();

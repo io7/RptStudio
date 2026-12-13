@@ -102,7 +102,7 @@ internal sealed partial class TemplateView : UserControl
         AutomationProperties.SetAutomationId(printButton, "RptStudioPrintPreview");
         printButton.Click += (_, _) =>
         {
-            var preview = new PrintPreviewView(print, reportPath(), ClosePrintPreview);
+            var preview = new PrintPreviewView(print, RootLayout, reportPath(), ClosePrintPreview);
             Content = preview;
             PropertySelectionChanged?.Invoke();
             preview.Open();

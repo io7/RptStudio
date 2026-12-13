@@ -17,7 +17,8 @@ function createPrintPreview(request, closeSnapshot) {
       <details class="print-data"><summary>Preview data</summary>
         <label>JSON preview data<textarea rows="3" spellcheck="false">[]</textarea></label>
         <button data-action="load">Open JSON…</button><button data-action="apply">Apply data</button>
-        <button data-action="saved">Use saved rows</button><button data-action="sqlite">Refresh from SQLite…</button><button data-action="cancel" hidden>Cancel refresh</button>
+        <button data-action="saved">Use saved rows</button><button data-action="sqlite">Refresh from SQLite…</button><button data-action="sqlserver">Refresh from SQL Server…</button>
+        <button data-action="cancel" hidden>Cancel refresh</button>
         <details class="print-tables" hidden><summary>Report tables and links</summary><div aria-label="Saved tables, columns and links"></div></details>
       </details><details class="print-ranges" hidden><summary>Report parameters</summary><div class="range-fields"></div>
         <button data-action="apply-ranges">Apply parameters</button><button data-action="reset-ranges">Reset parameters</button>
@@ -72,12 +73,12 @@ function createPrintPreview(request, closeSnapshot) {
       previous.disabled = busy || page <= 1;
       next.disabled = busy || page >= count;
       save.disabled = busy || !page;
-      button('apply').disabled = button('load').disabled = button('sqlite').disabled = button('saved').disabled = busy;
+      button('apply').disabled = button('load').disabled = button('sqlite').disabled = button('sqlserver').disabled = button('saved').disabled = busy;
       for (const control of dialog.querySelectorAll('.print-tab-bar button, .print-links button, .print-ranges fieldset, .print-ranges button')) control.disabled = busy;
     }
     async function show(action, arg) {
       const current = ++generation;
-      const loadingRows = action === 'sqlite' || action === 'saved';
+      const loadingRows = action === 'sqlite' || action === 'sqlserver' || action === 'saved';
       button('cancel').hidden = !loadingRows;
       input.readOnly = loadingRows;
       state(true);
@@ -127,7 +128,7 @@ function createPrintPreview(request, closeSnapshot) {
       if (!page) position.textContent = 'Preparing preview…';
       await show('render', {data:input.value, ranges:ranges.edits()});
     }
-    for (const action of ['sqlite','saved']) button(action).onclick = () => {
+    for (const action of ['sqlite','sqlserver','saved']) button(action).onclick = () => {
       const invalid = dialog.querySelector('.range-fields input:invalid');
       if (invalid) { invalid.reportValidity(); return; }
       return show(action, {data:input.value, ranges:ranges.edits()});

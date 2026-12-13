@@ -31,6 +31,13 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run package
       - run: npm test
+      - name: Start a private SQL Server with synthetic rows
+        if: runner.os == 'Windows' && matrix.shard == '1/2'
+        shell: powershell
+        run: ../../tools/New-SqlServerFixture.ps1
+      - name: Verify SQL Server tables, views and refresh limits
+        if: runner.os == 'Windows' && matrix.shard == '1/2'
+        run: node test/sql-server-worker.cjs
       - if: runner.os == 'Linux'
         env:
           RPTSTUDIO_DESKTOP_SHARD: ${{ matrix.shard }}

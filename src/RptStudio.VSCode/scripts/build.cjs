@@ -31,7 +31,7 @@ const engine = path.join(dir, 'engine');
 fs.rmSync(engine, {recursive: true, force: true});
 execFileSync('dotnet', ['publish', path.join(root, 'src/RptStudio.EditorHost'), '-c', 'Release',
   '--self-contained', 'false', '-p:UseAppHost=false', '-p:DebugType=None', '-o', engine], {stdio: 'inherit'});
-const supportedRids = new Set(['linux', 'linux-x64', 'linux-arm64', 'osx', 'osx-x64', 'osx-arm64', 'win', 'win-x64', 'win-arm64']);
+const supportedRids = new Set(['unix', 'linux', 'linux-x64', 'linux-arm64', 'osx', 'osx-x64', 'osx-arm64', 'win', 'win-x64', 'win-arm64']);
 const runtimes = path.join(engine, 'runtimes');
 if (fs.existsSync(runtimes)) {
   for (const entry of fs.readdirSync(runtimes)) {

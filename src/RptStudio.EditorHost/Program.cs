@@ -6,9 +6,9 @@ using RptStudio.Printing;
 
 var jsonOptions = args is [_, "--web"] ? JsonSerializerOptions.Web : JsonSerializerOptions.Default;
 if (args.Length == 0 || args.Length > 2 || (args.Length == 2 && args[1] != "--web") ||
-    args[0] is not ("inspect" or "new-report" or "sqlite-schema" or "new-sqlite-report" or "save" or "save-design" or "insert-control" or "edit-v1" or "save-clocks" or "preview-clocks" or "new-subreport-clock" or "inspect-format" or "check-object-format" or "check-suppress" or "check-format" or "check-script" or "preview-grid" or "preview-row" or "print-report" or "print-subreport" or "print-with-ranges" or "print-sqlite" or "print-saved" or "print-page" or "commit-file"))
+    args[0] is not ("inspect" or "new-report" or "sqlite-schema" or "new-sqlite-report" or "sqlserver-schema" or "new-sqlserver-report" or "print-sqlserver" or "save" or "save-design" or "insert-control" or "edit-v1" or "save-clocks" or "preview-clocks" or "new-subreport-clock" or "inspect-format" or "check-object-format" or "check-suppress" or "check-format" or "check-script" or "preview-grid" or "preview-row" or "print-report" or "print-subreport" or "print-with-ranges" or "print-sqlite" or "print-saved" or "print-page" or "commit-file"))
 {
-    Console.Error.WriteLine("Unknown editor command or protocol version. Expected inspect, new-report, sqlite-schema, new-sqlite-report, save, save-design, insert-control, edit-v1, save-clocks, preview-clocks, new-subreport-clock, inspect-format, check-object-format, check-suppress, check-format, check-script, preview-grid, preview-row, print-report, print-subreport, print-with-ranges, print-sqlite, print-saved, print-page or commit-file.");
+    Console.Error.WriteLine("Unknown editor command or protocol version. Expected inspect, new-report, sqlite-schema, new-sqlite-report, sqlserver-schema, new-sqlserver-report, print-sqlserver, save, save-design, insert-control, edit-v1, save-clocks, preview-clocks, new-subreport-clock, inspect-format, check-object-format, check-suppress, check-format, check-script, preview-grid, preview-row, print-report, print-subreport, print-with-ranges, print-sqlite, print-saved, print-page or commit-file.");
     return 2;
 }
 
@@ -27,11 +27,18 @@ try
         {
             "edit-v1" or "insert-control" => editBudget + ImportTextBudget(ReportDocument.MaxFileSize),
             "print-with-ranges" or "print-sqlite" or "print-saved" or "print-subreport" => editBudget + 256 * 1024,
+            "print-sqlserver" => editBudget + 512 * 1024,
             _ => editBudget
         };
         json = ReadFrame(clockRequest ? 0 : 1, limit);
         if (clockRequest && ReadFrame(0, 64 * 1024) is { Length: > 0 } origins)
             newChildren = JsonSerializer.Deserialize<NewSubreportClock[]>(origins, jsonOptions);
+    }
+
+    if (args[0] == "sqlserver-schema")
+    {
+        JsonSerializer.Serialize(output, SqlServerReportSource.Inspect(ReadWrite<SqlServerDatabase>()), jsonOptions);
+        return 0;
     }
 
     if (args[0] == "sqlite-schema")
@@ -40,13 +47,15 @@ try
         return 0;
     }
 
-    if (args[0] is "new-report" or "new-sqlite-report")
+    if (args[0] is "new-report" or "new-sqlite-report" or "new-sqlserver-report")
     {
         var request = args[0] == "new-sqlite-report" ? ReadWrite<SqliteCreation>() : null;
-        string target = request == null ? Read<string>() : request.Target;
+        var sql = args[0] == "new-sqlserver-report" ? ReadWrite<SqlServerCreation>() : null;
+        string target = sql?.Target ?? request?.Target ?? (args[0] == "new-report" ? Read<string>() : "");
         if (!Path.IsPathFullyQualified(target) || !string.Equals(Path.GetExtension(target), ".rpt", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("Choose a full path ending in .rpt for the new report.");
-        byte[] created = request == null ? ReportDocument.CreateBlank()
+        byte[] created = sql != null ? SqlServerReportSource.Create(sql.Selection)
+            : request == null ? ReportDocument.CreateBlank()
             : SqliteReportSource.Create(request.Database, request.Table, request.Columns);
         EditorFile.Write(target, created, null, createNew: true);
         JsonSerializer.Serialize(output, true);
@@ -84,6 +93,11 @@ try
         case "print-subreport":
             var drill = Read<SubreportPreviewRequest>();
             JsonSerializer.Serialize(output, await SubreportPreview.RenderAsync(file.ToArray(), drill.Data, drill.Path, drill.SavedSelection), jsonOptions);
+            return 0;
+        case "print-sqlserver":
+            var sqlPrint = ReadWrite<SqlServerPrint>();
+            var refreshed = await SqlServerReportSource.PrintAsync(file.ToArray(), sqlPrint.Selection, sqlPrint.Data, sqlPrint.Ranges);
+            JsonSerializer.Serialize(output, refreshed, jsonOptions);
             return 0;
         case "print-report":
         case "print-with-ranges":
@@ -192,6 +206,8 @@ catch (Exception ex) when (ex is not OutOfMemoryException)
 }
 
 internal sealed record SqliteCreation(string Target, string Database, string Table, SqliteReportColumn[] Columns);
+internal sealed record SqlServerCreation(string Target, SqlServerSelection Selection);
+internal sealed record SqlServerPrint(SqlServerSelection Selection, JsonElement Data, JsonElement Ranges);
 internal sealed record GridRequest(string Id, string Data, int? Measure = 0);
 internal sealed record NewClockRequest(string Scope, bool Created);
 internal sealed record SuppressCheckRequest(string Id, string Formula);

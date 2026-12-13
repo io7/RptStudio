@@ -19,6 +19,7 @@ const {testSectionExpert} = require('./section-expert.cjs');
 const {testChartExpert} = require('./chart-expert.cjs');
 const {testBlankReport, testBlankSubreport} = require('./blank-report.cjs');
 const {testNewSqliteReport} = require('./new-sqlite-report.cjs');
+const {testSqlServer} = require('./new-sqlserver-report.cjs');
 const {testInvoiceAging} = require('./invoice-aging.cjs');
 const {testSqlitePreview, testDatabasePictures} = require('./sqlite-preview.cjs');
 const {testSavedRows} = require('./saved-rows.cjs');
@@ -63,6 +64,7 @@ async function exercise(session) {
     await testOlapGrid(session, workspace);
     await testBlankReport(session, workspace);
     await testNewSqliteReport(session, workspace);
+    await testSqlServer(session, workspace);
     await testBlankSubreport(session, workspace);
     await testInsertPicture(session, workspace);
     await testImportSubreport(session, workspace);
