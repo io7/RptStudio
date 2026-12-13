@@ -34,6 +34,20 @@ public static class DataTableReport
     {
         ArgumentNullException.ThrowIfNull(rows);
 
+        long remainingCells = MaxCells;
+        string[] columns = ValidateTable(rows, ref remainingCells, nameof(rows));
+        using var buffer = new MemoryStream();
+        using var writer = new Utf8JsonWriter(buffer);
+        WriteTable(writer, rows, columns, nameof(rows));
+        writer.Flush();
+        if (buffer.Length > MaxJsonBytes)
+            throw new ArgumentException("Choose fewer rows or smaller values. Print preview data is limited to 8 MiB.", nameof(rows));
+
+        return JsonDocument.Parse(buffer.GetBuffer().AsMemory(0, (int)buffer.Length));
+    }
+
+    internal static string[] ValidateTable(DataTable rows, ref long remainingCells, string paramName, string? tableName = null)
+    {
         int columnCount = rows.Columns.Count;
         var columns = new string[columnCount];
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -42,13 +56,21 @@ public static class DataTableReport
             DataColumn column = rows.Columns[c];
             string name = column.ColumnName;
             if (string.IsNullOrWhiteSpace(name))
-                throw new ArgumentException($"Column at index {c} needs a non-empty name.", nameof(rows));
+                throw new ArgumentException(tableName is null
+                    ? $"Column at index {c} needs a non-empty name."
+                    : $"Column at index {c} in table '{tableName}' needs a non-empty name.", paramName);
             if (!IsValidUtf16(name))
-                throw new ArgumentException($"Column at index {c} has an invalid UTF-16 name.", nameof(rows));
+                throw new ArgumentException(tableName is null
+                    ? $"Column at index {c} has an invalid UTF-16 name."
+                    : $"Column at index {c} in table '{tableName}' has an invalid UTF-16 name.", paramName);
             if (!seen.Add(name))
-                throw new ArgumentException($"Duplicate column name '{name}'. Column names must be distinct without regard to letter case.", nameof(rows));
+                throw new ArgumentException(tableName is null
+                    ? $"Duplicate column name '{name}'. Column names must be distinct without regard to letter case."
+                    : $"Duplicate column name '{name}' in table '{tableName}'. Column names must be distinct without regard to letter case.", paramName);
             if (!IsSupportedColumnType(column.DataType))
-                throw new ArgumentException($"Unsupported column type '{column.DataType.FullName ?? column.DataType.Name}' for column '{name}'.", nameof(rows));
+                throw new ArgumentException(tableName is null
+                    ? $"Unsupported column type '{column.DataType.FullName ?? column.DataType.Name}' for column '{name}'."
+                    : $"Unsupported column type '{column.DataType.FullName ?? column.DataType.Name}' for column '{name}' in table '{tableName}'.", paramName);
             columns[c] = name;
         }
 
@@ -59,13 +81,18 @@ public static class DataTableReport
                 activeRowCount++;
         }
         long width = Math.Max(1, columnCount);
-        if (activeRowCount > MaxCells / width)
-            throw new ArgumentException("Choose fewer rows or columns. Print preview can contain up to two million cells.", nameof(rows));
+        if (activeRowCount > remainingCells / width)
+            throw new ArgumentException("Choose fewer rows or columns. Print preview can contain up to two million cells.", paramName);
+        remainingCells -= activeRowCount * width;
+        return columns;
+    }
 
+    internal static void WriteTable(Utf8JsonWriter writer, DataTable rows, string[] columns, string paramName, string? tableName = null)
+    {
+        int columnCount = columns.Length;
         long activeRows = 0;
-        using var buffer = new MemoryStream();
-        using var writer = new Utf8JsonWriter(buffer);
         writer.WriteStartArray();
+        CheckJsonSize(writer, paramName);
         for (int r = 0; r < rows.Rows.Count; r++)
         {
             DataRow row = rows.Rows[r];
@@ -77,26 +104,34 @@ public static class DataTableReport
             for (int c = 0; c < columnCount; c++)
             {
                 string name = columns[c];
+                CheckJsonRoom(writer, name.Length, paramName);
                 writer.WritePropertyName(name);
+                CheckJsonSize(writer, paramName);
                 object? value = row[c];
                 if (value is null || value == DBNull.Value)
                     writer.WriteNullValue();
                 else
-                    WriteValue(writer, value, name, activeRows);
+                    WriteValue(writer, value, name, activeRows, paramName, tableName);
 
-                if (writer.BytesCommitted + writer.BytesPending > MaxJsonBytes)
-                    throw new ArgumentException("Choose fewer rows or smaller values. Print preview data is limited to 8 MiB.", nameof(rows));
+                CheckJsonSize(writer, paramName);
             }
             writer.WriteEndObject();
-            if (writer.BytesCommitted + writer.BytesPending > MaxJsonBytes)
-                throw new ArgumentException("Choose fewer rows or smaller values. Print preview data is limited to 8 MiB.", nameof(rows));
+            CheckJsonSize(writer, paramName);
         }
         writer.WriteEndArray();
-        writer.Flush();
-        if (buffer.Length > MaxJsonBytes)
-            throw new ArgumentException("Choose fewer rows or smaller values. Print preview data is limited to 8 MiB.", nameof(rows));
+        CheckJsonSize(writer, paramName);
+    }
 
-        return JsonDocument.Parse(buffer.GetBuffer().AsMemory(0, (int)buffer.Length));
+    internal static void CheckJsonSize(Utf8JsonWriter writer, string paramName)
+    {
+        if (writer.BytesCommitted + writer.BytesPending > MaxJsonBytes)
+            throw new ArgumentException("Choose fewer rows or smaller values. Print preview data is limited to 8 MiB.", paramName);
+    }
+
+    internal static void CheckJsonRoom(Utf8JsonWriter writer, int incomingChars, string paramName)
+    {
+        if (incomingChars > MaxJsonBytes - (writer.BytesCommitted + writer.BytesPending))
+            throw new ArgumentException("Choose fewer rows or smaller values. Print preview data is limited to 8 MiB.", paramName);
     }
 
     private static bool IsSupportedColumnType(Type type) =>
@@ -117,13 +152,14 @@ public static class DataTableReport
         type == typeof(DateOnly) ||
         type == typeof(TimeOnly);
 
-    private static void WriteValue(Utf8JsonWriter writer, object value, string columnName, long rowNumber)
+    private static void WriteValue(Utf8JsonWriter writer, object value, string columnName, long rowNumber, string paramName, string? tableName)
     {
         switch (value)
         {
             case string text:
                 if (!IsValidUtf16(text))
-                    throw new ArgumentException($"Column '{columnName}' on row {rowNumber} contains an invalid UTF-16 surrogate character.");
+                    throw new ArgumentException(FormatCellError(tableName, columnName, rowNumber, "contains an invalid UTF-16 surrogate character."), paramName);
+                CheckJsonRoom(writer, text.Length, paramName);
                 writer.WriteStringValue(text);
                 break;
             case bool flag:
@@ -157,10 +193,10 @@ public static class DataTableReport
                 writer.WriteNumberValue(n);
                 break;
             case double n:
-                writer.WriteNumberValue(ToExactDecimal(n, columnName, rowNumber));
+                writer.WriteNumberValue(ToExactDecimal(n, columnName, rowNumber, paramName, tableName));
                 break;
             case float n:
-                writer.WriteNumberValue(ToExactDecimal(n, columnName, rowNumber));
+                writer.WriteNumberValue(ToExactDecimal(n, columnName, rowNumber, paramName, tableName));
                 break;
             case DateTime dt:
                 writer.WriteStringValue(FormatDateTime(dt));
@@ -172,29 +208,36 @@ public static class DataTableReport
                 writer.WriteStringValue(FormatDateTime(TimeOnlyBaseDate.ToDateTime(time)));
                 break;
             default:
-                throw new ArgumentException($"Unsupported value type '{value.GetType().FullName ?? value.GetType().Name}' for column '{columnName}' on row {rowNumber}.");
+                throw new ArgumentException(tableName is null
+                    ? $"Unsupported value type '{value.GetType().FullName ?? value.GetType().Name}' for column '{columnName}' on row {rowNumber}."
+                    : $"Unsupported value type '{value.GetType().FullName ?? value.GetType().Name}' for column '{columnName}' in table '{tableName}' on row {rowNumber}.", paramName);
         }
     }
 
-    private static decimal ToExactDecimal(double value, string columnName, long rowNumber)
+    private static string FormatCellError(string? tableName, string columnName, long rowNumber, string detail) =>
+        tableName is null
+            ? $"Column '{columnName}' on row {rowNumber} {detail}"
+            : $"Column '{columnName}' in table '{tableName}' on row {rowNumber} {detail}";
+
+    private static decimal ToExactDecimal(double value, string columnName, long rowNumber, string paramName, string? tableName)
     {
         if (!double.IsFinite(value))
-            throw new ArgumentException($"Column '{columnName}' on row {rowNumber} contains a non-finite number.");
+            throw new ArgumentException(FormatCellError(tableName, columnName, rowNumber, "contains a non-finite number."), paramName);
         if (value == 0d) return 0m;
         string text = value.ToString(CultureInfo.InvariantCulture);
         if (!decimal.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out decimal exact) || (double)exact != value)
-            throw new ArgumentException($"Column '{columnName}' on row {rowNumber} contains a floating-point value outside the exact decimal range supported by print preview.");
+            throw new ArgumentException(FormatCellError(tableName, columnName, rowNumber, "contains a floating-point value outside the exact decimal range supported by print preview."), paramName);
         return exact;
     }
 
-    private static decimal ToExactDecimal(float value, string columnName, long rowNumber)
+    private static decimal ToExactDecimal(float value, string columnName, long rowNumber, string paramName, string? tableName)
     {
         if (!float.IsFinite(value))
-            throw new ArgumentException($"Column '{columnName}' on row {rowNumber} contains a non-finite number.");
+            throw new ArgumentException(FormatCellError(tableName, columnName, rowNumber, "contains a non-finite number."), paramName);
         if (value == 0f) return 0m;
         string text = value.ToString(CultureInfo.InvariantCulture);
         if (!decimal.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out decimal exact) || (float)exact != value)
-            throw new ArgumentException($"Column '{columnName}' on row {rowNumber} contains a floating-point value outside the exact decimal range supported by print preview.");
+            throw new ArgumentException(FormatCellError(tableName, columnName, rowNumber, "contains a floating-point value outside the exact decimal range supported by print preview."), paramName);
         return exact;
     }
 
@@ -203,7 +246,7 @@ public static class DataTableReport
             ? dt.ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture)
             : dt.ToString("yyyy-MM-dd'T'HH:mm:ss.FFFFFFF", CultureInfo.InvariantCulture);
 
-    private static bool IsValidUtf16(string text)
+    internal static bool IsValidUtf16(string text)
     {
         for (int i = 0; i < text.Length; i++)
         {
