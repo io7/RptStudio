@@ -24,12 +24,13 @@ internal static class PrintPdf
 
     // Clip outside the writer's text measurement. Its own ClipSides uses the same
     // width for alignment, wrapping and clipping.
-    internal static async Task WriteClipped(Report report, MemoryStreamGen output, Pages pages, Dictionary<PageItem, float> clips)
+    internal static async Task WriteSubreportEdges(Report report, MemoryStreamGen output, Pages pages,
+        Dictionary<PageItem, float> clips, HashSet<PageItem> borders)
     {
         using var writer = Create(report, output);
         using var wrapped = new BorrowedPages(report);
         foreach (Page page in pages)
-            wrapped.AddPage(new ClippedPage(page, pages.PageHeight, writer, clips));
+            wrapped.AddPage(new SubreportPage(page, pages.PageHeight, writer, clips, borders));
         Renderer.GetMethod("Start")!.CreateDelegate<Action>(writer)();
         await Renderer.GetMethod("RunPages")!.CreateDelegate<Func<Pages, Task>>(writer)(wrapped);
         await Renderer.GetMethod("End")!.CreateDelegate<Func<Task>>(writer)();
@@ -37,7 +38,8 @@ internal static class PrintPdf
 
     // The pinned PDF writer visits each page through IEnumerable. Keep its canvas
     // clipped for precisely one item, including any text decoration it paints.
-    private sealed class ClippedPage(Page source, float height, IDisposable writer, Dictionary<PageItem, float> clips)
+    private sealed class SubreportPage(Page source, float height, IDisposable writer,
+        Dictionary<PageItem, float> clips, HashSet<PageItem> borders)
         : Page(source.PageNumber), IEnumerable
     {
         private static readonly FieldInfo CurrentPage = Renderer.GetField("_currentPage", BindingFlags.NonPublic | BindingFlags.Instance)
@@ -48,6 +50,20 @@ internal static class PrintPdf
             var canvas = (PdfCanvas)CurrentPage.GetValue(writer)!;
             foreach (PageItem item in source)
             {
+                if (borders.Contains(item))
+                {
+                    // Keep the original item for any background and link. Crystal draws the
+                    // stroke 1.5 pt beyond the content. The last 2 pt in H are border room.
+                    var original = item.SI;
+                    var style = (StyleInfo)original.Clone();
+                    style.BStyleTop = style.BStyleLeft = style.BStyleRight = style.BStyleBottom = BorderStyleEnum.None;
+                    item.SI = style;
+                    try { yield return item; }
+                    finally { item.SI = original; }
+                    canvas.DrawRectangle(item.X - 1.5f, item.Y - 1.5f, item.W + 3, item.H + 1,
+                        ShapeStyle.Stroked(PdfColor.Black, 1));
+                    continue;
+                }
                 if (!clips.TryGetValue(item, out var right))
                 {
                     yield return item;
