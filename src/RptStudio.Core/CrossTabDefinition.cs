@@ -7,7 +7,20 @@ namespace RptStudio.Core;
 public sealed record CrossTabAxis(string Field, string? Period);
 public sealed record CrossTabMeasure(string Field, string Function)
 {
-    public string Label => (Function == "DistinctCount" ? "Distinct count" : Function) + " of " + Field;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? Parameter { get; init; }
+    public string Label => (Function switch
+    {
+        "DistinctCount" => "Distinct count",
+        "StandardDeviation" => "Standard deviation",
+        "PopulationVariance" => "Population variance",
+        "PopulationStandardDeviation" => "Population standard deviation",
+        "Percentile" => $"Percentile {Parameter}",
+        "NthLargest" => $"Nth largest ({Parameter})",
+        "NthSmallest" => $"Nth smallest ({Parameter})",
+        "NthMostFrequent" => $"Nth most frequent ({Parameter})",
+        _ => Function
+    }) + " of " + Field;
 }
 public sealed record CrossTabOptions(bool ShowGrid, bool RowGrandTotals, bool ColumnGrandTotals);
 public sealed record CrossTabDefinition(IReadOnlyList<CrossTabAxis> Rows, IReadOnlyList<CrossTabAxis> Columns,
@@ -16,7 +29,9 @@ public sealed record CrossTabDefinition(IReadOnlyList<CrossTabAxis> Rows, IReadO
     public bool CanEditOptions { get; init; } = true;
     internal IReadOnlyList<CrossTabCellLayout> CellLayouts { get; init; } = [];
     internal string? NumberLanguage { get; init; }
-    private sealed record SummaryPlacement(string? Reference, int? FormatIndex, NumberDisplay? Number);
+    internal bool HasStoredSummaries { get; init; }
+    internal string? SummaryError { get; init; }
+    private sealed record SummaryPlacement(string? Reference, int? FormatIndex, NumberDisplay? Number, NativeCrossTabSummary? Summary);
     private IReadOnlyDictionary<(int Row, int Column), List<SummaryPlacement>> SummaryPlacements { get; init; }
         = new Dictionary<(int, int), List<SummaryPlacement>>();
     private IReadOnlyList<SummaryPlacement> SummaryOrder { get; init; } = [];
@@ -28,7 +43,9 @@ public sealed record CrossTabDefinition(IReadOnlyList<CrossTabAxis> Rows, IReadO
         var positions = SummaryPlacements.GetValueOrDefault((cell.RowLevel, cell.ColumnLevel));
         var order = positions ?? SummaryOrder;
         int slot = -1;
-        if (order.Count == cell.SummaryFormats.Count)
+        if (HasStoredSummaries && order.Count == Measures.Count && order.Count == cell.SummaryFormats.Count)
+            slot = index;
+        else if (order.Count == cell.SummaryFormats.Count)
         {
             string name = Measures[index].Function + " of " + Measures[index].Field;
             for (int i = 0; i < order.Count; i++)
@@ -49,6 +66,10 @@ public sealed record CrossTabDefinition(IReadOnlyList<CrossTabAxis> Rows, IReadO
         var (format, placement) = SummarySlot(cell, index);
         if (format == null) return default;
         var number = placement?.Number;
+        // A caption the converter does not recognize can leave the style untyped.
+        // Read the numeric pattern in the same slot, including the cell's own precision.
+        if (HasStoredSummaries && format.FormatString == null && number?.ResolvePattern(null, null, null) is { } pattern)
+            format = format with { FormatString = pattern };
         return (number?.Apply(format) ?? format, placement?.FormatIndex,
             number is { SystemDecimals: null } && number.RoundPlaces < number.Decimals ? number.RoundPlaces : null);
     }
@@ -84,7 +105,8 @@ public sealed record CrossTabDefinition(IReadOnlyList<CrossTabAxis> Rows, IReadO
     [JsonIgnore]
     public string Description => string.Join("\n", new[] {
         "Rows: " + string.Join(", ", Rows.Select(AxisName)), "Columns: " + string.Join(", ", Columns.Select(AxisName)),
-        "Values: " + string.Join(", ", Measures.Select(m => m.Function + "(" + m.Field + ")"))
+        "Values: " + (SummaryError ?? string.Join(", ", Measures.Select(m =>
+            m.Parameter is { } p ? $"{m.Function}({m.Field}, {p})" : $"{m.Function}({m.Field})")))
     });
 
     private static string AxisName(CrossTabAxis axis) => axis.Period == null ? axis.Field : axis.Field + " (" + axis.Period + ")";
@@ -112,7 +134,9 @@ public sealed record CrossTabDefinition(IReadOnlyList<CrossTabAxis> Rows, IReadO
             if (rec.Tag == 161 && currentSummaries != null)
             {
                 var placement = fieldsByStart.GetValueOrDefault(i);
-                currentSummaries.Add(new(placement?.Reference, placement?.FormatIndex, placement == null ? null : NumberDisplay.Read(records, placement, reportFields?.GridType(placement.GridField), formulas, reserveRoom: false)));
+                currentSummaries.Add(new(placement?.Reference, placement?.FormatIndex, placement == null ? null :
+                    NumberDisplay.Read(records, placement, reportFields?.GridType(placement.GridField), formulas, reserveRoom: false),
+                    reportFields?.GridSummary(placement?.GridField)));
             }
             if (rec.Tag == 216 && currentSummaries != null)
             {
@@ -129,7 +153,15 @@ public sealed record CrossTabDefinition(IReadOnlyList<CrossTabAxis> Rows, IReadO
                 axis.Add(new(field, period));
             }
         }
-        var measures = grid.Cells.Select(s =>
+        bool stored = summaryOrder.Count > 0 && summaryOrder.All(p => p.Summary != null);
+        string? error = summaryOrder.Select(p => p.Summary?.Error).FirstOrDefault(message => message != null);
+        // A native summary cell must have an intact binding even if every caption
+        // still looks valid. Older caption-only grids have no stored cell placements.
+        if (!stored && reportFields != null && summaryOrder.Count > 0)
+            error ??= NativeCrossTabSummary.Missing.Error;
+        if (stored && placements.Values.Any(group => !group.Select(p => p.Summary).SequenceEqual(summaryOrder.Select(p => p.Summary))))
+            error ??= "The stored cross-tab summary fields differ between cells.";
+        var measures = stored ? summaryOrder.Select(p => p.Summary!.Measure).ToArray() : grid.Cells.Select(s =>
         {
             string fn = s.Function.ToString();
             string prefix = fn + " of ";
@@ -139,6 +171,9 @@ public sealed record CrossTabDefinition(IReadOnlyList<CrossTabAxis> Rows, IReadO
             return new CrossTabMeasure(reference?[prefix.Length..] ?? s.FieldName, fn);
         }).Distinct().ToArray();
         return new(rows, columns, measures, new(control.GridLines ?? grid.ShowGrid, !grid.SuppressRowGrandTotals, !grid.SuppressColumnGrandTotals))
-            { CanEditOptions = control.SupportsGridOptions, CellLayouts = grid.CellLayouts, NumberLanguage = language, SummaryOrder = summaryOrder, SummaryPlacements = placements };
+            {
+                CanEditOptions = control.SupportsGridOptions, CellLayouts = grid.CellLayouts, NumberLanguage = language,
+                SummaryOrder = summaryOrder, SummaryPlacements = placements, HasStoredSummaries = stored, SummaryError = error
+            };
     }
 }

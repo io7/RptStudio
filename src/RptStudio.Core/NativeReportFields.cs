@@ -14,6 +14,9 @@ internal sealed class NativeReportFields
     private sealed record Entry(ReportFieldChoice Choice, byte Pool, int Slot, byte? ScalarType);
     private readonly Dictionary<string, Entry> fields = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<(byte Pool, int Slot), byte> gridTypes = [];
+    private readonly Dictionary<int, NativeCrossTabSummary> gridSummaries = [];
+    internal NativeCrossTabSummary? GridSummary((byte Pool, int Slot)? field) =>
+        field is { Pool: 2 } key ? gridSummaries.GetValueOrDefault(key.Slot, NativeCrossTabSummary.Missing) : null;
     internal byte? GridType((byte Pool, int Slot)? field) =>
         field is { } key && gridTypes.TryGetValue(key, out byte type) ? type : null;
     internal (string Function, byte Type)? ClockField(int? slot, string? source)
@@ -81,7 +84,11 @@ internal sealed class NativeReportFields
             if (entries.Length != BinaryPrimitives.ReadUInt16BigEndian(census.AsSpan(countAt))) return;
             for (int i = 0; i < entries.Length; i++)
                 if (entries[i].Schema == 0x700 && FieldType(entries[i], parentTag) is byte type)
+                {
                     result.gridTypes.Add((pool, i), type);
+                    if (pool == 2 && NativeCrossTabSummary.Read(entries[i], part.DatabaseFields, type) is { } summary)
+                        result.gridSummaries.Add(i, summary);
+                }
         }
 
         void ReadPool(int tag, int countAt, byte pool, string kind, Func<TslvRecord, string?> sourceOf)

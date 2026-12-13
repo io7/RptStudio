@@ -16,7 +16,7 @@ namespace RptStudio.Printing;
 
 // The RDL Matrix reuses one textbox per measure for detail, row totals, column totals
 // and their intersection. Crystal stores a separate field and format at each intersection.
-internal sealed class PrintCrossTabFormats : IDisposable
+internal sealed partial class PrintCrossTabFormats : IDisposable
 {
     private const string RdlType = "RptStudio.Printing.PrintCrossTabFormats";
     private static readonly AsyncLocal<PrintCrossTabFormats?> Active = new();
@@ -77,11 +77,22 @@ internal sealed class PrintCrossTabFormats : IDisposable
         foreach (var section in layout.Sections.Where(s => s.FileIndex >= 0 && s.FileIndex < report.Sections.Count))
         {
             var objects = report.Sections[section.FileIndex].Objects;
-            foreach (var placement in section.Objects.Where(o => o.CrossTab is { CellLayouts.Count: > 0 }))
+            foreach (var placement in section.Objects.Where(o => o.CrossTab != null))
             {
+                if (placement.CrossTab!.SummaryError is { } error) throw new InvalidDataException(error);
+                if (placement.CrossTab.CellLayouts.Count == 0)
+                {
+                    if (placement.CrossTab.HasStoredSummaries) throw new InvalidDataException("Missing cross-tab cell layout.");
+                    continue;
+                }
                 var matches = objects.OfType<CrossTabObject>().Where(g => g.Bounds == placement.Bounds &&
                     (g.Name.Length == 0 || g.Name == placement.Name)).Take(2).ToArray();
-                if (matches is not [var grid]) continue;
+                if (matches is not [var grid])
+                {
+                    if (placement.CrossTab!.HasStoredSummaries) throw new InvalidDataException("Cannot identify the cross-tab for its stored summaries.");
+                    continue;
+                }
+                BindSummaries(grid, placement.CrossTab!);
                 if (grid.Name.Length > 0 && report.Sections.SelectMany(s => s.Objects).Count(o => o.Name == grid.Name) == 1)
                 {
                     names[(layout, placement.Id)] = RdlConverter.SubreportRdlName("", grid.Name);
@@ -105,7 +116,7 @@ internal sealed class PrintCrossTabFormats : IDisposable
     internal static void Bind(ReportDefinition report, ReportLayout layout, HashSet<DataTable> tables)
     {
         var active = Active.Value;
-        if (active == null || !layout.Sections.Any(s => s.Objects.Any(o => o.CrossTab is { CellLayouts.Count: > 0 }))) return;
+        if (active == null || !layout.Sections.Any(s => s.Objects.Any(o => o.CrossTab != null))) return;
         active.NameGrids(report, layout);
         if (tables.Count == 0) return;
         static IEnumerable<ReportFormula> SectionRules(LayoutSection s, PrintCrossTabFormats active, ReportLayout layout)
@@ -211,7 +222,8 @@ internal sealed class PrintCrossTabFormats : IDisposable
 
     internal static string Rewrite(ReportDefinition definition, ReportLayout? layout, string rdl)
     {
-        if (layout == null || !rdl.Contains("<Matrix ", StringComparison.Ordinal)) return rdl;
+        if (layout == null || !rdl.Contains("<Matrix ", StringComparison.Ordinal) &&
+            !layout.Sections.Any(s => s.Objects.Any(o => o.CrossTab is { HasStoredSummaries: true }))) return rdl;
         var document = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         XNamespace ns = document.Root!.Name.Namespace;
         var matrices = document.Descendants(ns + "Matrix").ToLookup(m => (string?)m.Attribute("Name"), StringComparer.Ordinal);
@@ -219,9 +231,18 @@ internal sealed class PrintCrossTabFormats : IDisposable
         foreach (var section in layout.Sections)
         foreach (var obj in section.Objects)
         {
-            if (obj.CrossTab is not { CellLayouts.Count: > 0 } grid || Active.Value is not { } active || !active.names.TryGetValue((layout, obj.Id), out string? name)) continue;
+            if (obj.CrossTab is not { CellLayouts.Count: > 0 } grid) continue;
+            if (Active.Value is not { } active || !active.names.TryGetValue((layout, obj.Id), out string? name))
+            {
+                if (grid.HasStoredSummaries) throw new InvalidDataException("Cannot bind the printed cross-tab.");
+                continue;
+            }
             var matches = matrices[name].Take(2).ToArray();
-            if (matches.Length != 1) continue;
+            if (matches.Length != 1)
+            {
+                if (grid.HasStoredSummaries) throw new InvalidDataException("Cannot identify the cross-tab in the printed report.");
+                continue;
+            }
             var fields = section.Objects.Where(o => o.GridId == obj.Id && o.FormatIndex != null).ToDictionary(o => o.FormatIndex!.Value);
             changed |= active.RewriteGrid(matches[0], grid, fields, layout, definition.Sections[section.FileIndex]);
         }
@@ -238,13 +259,28 @@ internal sealed class PrintCrossTabFormats : IDisposable
         var columnGroups = Groups("Column");
         var boxes = matrix.Element(ns + "MatrixRows")?.Descendants(ns + "MatrixCell")
             .Select(c => c.Element(ns + "ReportItems")?.Element(ns + "Textbox")).ToArray() ?? [];
-        if (boxes.Length != grid.Measures.Count) return false;
+        if (boxes.Length != grid.Measures.Count)
+        {
+            if (grid.HasStoredSummaries) throw new InvalidDataException("The printed cross-tab has a different number of summaries.");
+            return false;
+        }
         string input = RecordInput(matrix, section, layout, rowGroups.FirstOrDefault() ?? columnGroups.FirstOrDefault());
         bool changed = false;
         for (int i = 0; i < boxes.Length; i++)
         {
             var box = boxes[i];
-            if (box?.Element(ns + "Style") is not { } style || box.Element(ns + "Value")?.Value is not { } aggregate) continue;
+            if (box?.Element(ns + "Style") is not { } style || box.Element(ns + "Value")?.Value is not { } aggregate)
+            {
+                if (grid.HasStoredSummaries) throw new InvalidDataException("Cannot locate the printed cross-tab value.");
+                continue;
+            }
+            if (grid.HasStoredSummaries) VerifySummarySource(matrix, grid.Measures[i], aggregate);
+            if (grid.HasStoredSummaries && NeedsCalculation(grid.Measures[i]))
+            {
+                aggregate = SummaryExpression(grid.Measures[i], aggregate);
+                box.SetElementValue(ns + "Value", aggregate);
+                changed = true;
+            }
             var roles = new Dictionary<(int Row, int Column), Dictionary<string, string>>();
             bool hasDecimalRule = false;
             foreach (var intersection in grid.CellLayouts)

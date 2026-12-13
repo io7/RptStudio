@@ -6,49 +6,6 @@ namespace RptStudio.Core;
 
 public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyList<string[]> Rows)
 {
-    private sealed class Accumulator
-    {
-        private decimal sum, min, max;
-        private int count;
-        private HashSet<object>? distinct;
-
-        public void Add(JsonElement value, string fn)
-        {
-            if (value.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null) return;
-            if (fn == "Count") { count++; return; }
-            if (fn == "DistinctCount")
-            {
-                object key = value.ValueKind switch
-                {
-                    JsonValueKind.String => value.GetString()!,
-                    JsonValueKind.Number when value.TryGetDecimal(out var number) => number,
-                    JsonValueKind.True or JsonValueKind.False => value.GetBoolean(),
-                    _ => throw new ArgumentException("Distinct count requires text, numbers, booleans or null.")
-                };
-                (distinct ??= []).Add(key);
-                return;
-            }
-            if (value.ValueKind != JsonValueKind.Number || !value.TryGetDecimal(out decimal n))
-                throw new ArgumentException("The summary field must contain JSON numbers.");
-            min = count == 0 ? n : Math.Min(min, n);
-            max = count == 0 ? n : Math.Max(max, n);
-            if (fn is "Sum" or "Average") sum = checked(sum + n);
-            count++;
-        }
-
-        public decimal? Result(string fn) => fn switch
-        {
-            "Count" => count,
-            "DistinctCount" => distinct?.Count ?? 0,
-            _ when count == 0 => null,
-            "Sum" => sum,
-            "Average" => sum / count,
-            "Minimum" => min,
-            "Maximum" => max,
-            _ => throw new ArgumentException("This summary function is unsupported.")
-        };
-    }
-
     /// <summary>Evaluate the selected measure against caller-supplied rows. The report is never connected to a database.</summary>
     public static CrossTabPreview Build(CrossTabDefinition grid, string json, int measureIndex = 0) =>
         Build(grid, json, measureIndex, null);
@@ -57,6 +14,7 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
 
     internal static CrossTabPreview Build(CrossTabDefinition grid, string json, int? measureIndex, ReportLayout? layout)
     {
+        if (grid.SummaryError != null) throw new ArgumentException(grid.SummaryError);
         if (grid.Measures.Count == 0 || (measureIndex is int index && (uint)index >= grid.Measures.Count))
             throw new ArgumentException("Choose an available cross-tab measure.");
         int measureCount = measureIndex.HasValue ? 1 : grid.Measures.Count;
@@ -189,7 +147,7 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
         private sealed record NumberRule(FormulaEngine.Rule? Decimals, FormulaEngine.Rule? Rounding, NumberDisplay Number, string? Pattern, string? Language, CurrencyDisplay? Currency);
         public CrossTabMeasure Definition { get; }
         private readonly CrossTabDefinition grid;
-        private readonly Dictionary<(int? Row, int? Column), Accumulator> values = [];
+        private readonly Dictionary<(int? Row, int? Column), CrossTabStatistics> values = [];
         private readonly Dictionary<(int RowLevel, int ColumnLevel), (string? Format, int? RoundPlaces)> formats = [];
         private readonly Dictionary<(int RowLevel, int ColumnLevel), NumberRule> numberRules = [];
         private readonly Dictionary<((int RowLevel, int ColumnLevel) Level, decimal Raw), string?> evaluatedNumbers = [];
@@ -198,7 +156,7 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
         {
             this.grid = grid;
             Definition = grid.Measures[index];
-            if (Definition.Function is not ("Sum" or "Average" or "Count" or "DistinctCount" or "Minimum" or "Maximum"))
+            if (!CrossTabStatistics.Supports(Definition))
                 throw new ArgumentException($"The preview does not support {Definition.Label}.");
             foreach (var cell in grid.CellLayouts)
             {
@@ -231,8 +189,8 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
 
             void Include(int? y, int? x)
             {
-                if (!values.TryGetValue((y, x), out var acc)) values[(y, x)] = acc = new();
-                try { acc.Add(value, Definition.Function); }
+                if (!values.TryGetValue((y, x), out var acc)) values[(y, x)] = acc = new(Definition);
+                try { acc.Add(value); }
                 catch (OverflowException) { throw new ArgumentException("The numeric total exceeds the supported range."); }
             }
         }
@@ -244,7 +202,10 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
             formats.TryGetValue(level, out format);
             numberRules.TryGetValue(level, out rule);
             values.TryGetValue((row, column), out var acc);
-            decimal? value = acc?.Result(Definition.Function);
+            if (acc == null && grid.HasStoredSummaries && row.HasValue && column.HasValue) return 0;
+            decimal? value;
+            try { value = acc?.Result(); }
+            catch (OverflowException) { throw new ArgumentException("The cross-tab summary exceeds the supported numeric range."); }
             if (value == null && (acc != null || (row.HasValue && column.HasValue))
                 && (Definition.Function == "DistinctCount" || ((format.Format != null || rule != null) && Definition.Function is "Sum" or "Count")))
                 value = 0;
