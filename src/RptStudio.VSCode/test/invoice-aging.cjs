@@ -100,8 +100,17 @@ async function testInvoiceAging({page, openFile, closeFile, saveFile}, workspace
   await destination.fill(output); await destination.press('Enter');
   await until(async()=>(await fs.stat(output)).size > 1000, 'Aging PDF was not exported');
   assert.equal((await run('print-page',await fs.readFile(output),1)).text,text);
-  await dialog.getByRole('button',{name:'Return to design'}).press('Enter');
-  await dialog.waitFor({state:'hidden'});
+  const back = dialog.getByRole('button',{name:'Return to design'});
+  // Move to the next control as soon as close() releases the modal, before
+  // the browser dispatches its queued close event.
+  await back.evaluate(button => {
+    button.addEventListener('click', () => {
+      document.querySelector('#sheet [aria-label="Select CrossTab1"]').focus();
+    }, {once:true});
+  });
+  await back.press('Enter');
+  await view.locator('dialog.print-preview').waitFor({state:'detached'});
+  assert.ok(await grid().evaluate(node => document.activeElement === node),'Print preview took focus back from the cross-tab');
   await openExpert(false);
   assert.equal(await calculation().inputValue(),'Sum');
   await calculation().selectOption({label:'Nth largest'});

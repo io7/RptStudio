@@ -158,7 +158,14 @@ function createPrintPreview(request, closeSnapshot) {
       finally { state(false); }
     };
     button('close').onclick = () => dialog.close();
-    dialog.onclose = () => { closeSnapshot(); dialog.remove(); open = undefined; launch.focus(); };
+    dialog.onclose = () => {
+      closeSnapshot();
+      dialog.remove();
+      open = undefined;
+      // The user may already have moved to a control or opened its menu
+      // between close() and this event. Keep that selection.
+      if (document.activeElement === document.body) launch.focus();
+    };
     document.body.append(dialog); dialog.showModal(); button('close').focus(); void render();
   };
   return layout => {
