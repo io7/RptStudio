@@ -43,7 +43,7 @@ namespace RptStudio.Printing;
 // line can name a footer even though SP40 prints it horizontally. In a main
 // report with one nonrepeating group, equal endpoints give a point in its
 // header. Embedded reports retain the previous single-page behavior.
-internal sealed class GroupDrawingPrint
+internal sealed partial class GroupDrawingPrint
 {
     private readonly string prefix = Guid.NewGuid().ToString("N");
     private readonly List<ScopePlan> scopes = [];
@@ -78,7 +78,8 @@ internal sealed class GroupDrawingPrint
 
     // formatCells: the cells a conditional format addresses, per report scope ("Report" or a
     // subreport's RDL name), as PrintConditionalFormats lists them. None of them is tagged.
-    internal static GroupDrawingPrint? Mark(ReportDefinition report, ref string rdl, Dictionary<string, string>? subreportRdls = null,
+    // Mark (GroupDrawingPrint.Footers.cs) runs this, then tags the drawings that end in a footer.
+    private static GroupDrawingPrint? MarkGroups(ReportDefinition report, ref string rdl, Dictionary<string, string>? subreportRdls = null,
         IReadOnlyDictionary<string, List<PrintConditionalFormats.ConditionalCell>>? formatCells = null, string? hideFooter = null)
     {
         HashSet<string> Formatted(string stem) =>
@@ -976,6 +977,7 @@ internal sealed class GroupDrawingPrint
             if (extended.TryGetValue(page, out var drawings)) PaintBehindText(page, drawings);
             page.SortPageItems();
         }
+        ExtendToFooters(pages);
     }
 
     // A copy of the drawing for a page that holds none of its own. Its passing layer makes
