@@ -5,7 +5,8 @@ public sealed partial class ReportDocument
     private byte[] SetCrossTabProperties(ObjectFormatChange change)
     {
         var sheet = InspectFormat(change.Target);
-        static bool Definition(PropertyEdit p) => p.Key == NativeCrossTabColumn.Key || p.Key.StartsWith("Summary", StringComparison.Ordinal);
+        static bool Definition(PropertyEdit p) => p.Key is NativeCrossTabRow.Key or NativeCrossTabColumn.Key ||
+            p.Key.StartsWith("Summary", StringComparison.Ordinal);
         var style = change.Properties.Where(p => !Definition(p)).ToArray();
         var settings = CrossTabExpert.Translate(change with { Properties = style }, sheet);
         if (style.Length == change.Properties.Count) return SetObjectFormat(settings);
@@ -20,6 +21,12 @@ public sealed partial class ReportDocument
         var (part, layout) = WritableScope(change.Target.Scope);
         var edits = new SortedDictionary<int, (int Size, byte[] Data)>();
         var summaries = NativeCrossTabEdit.Read(part, layout, change.Target.Index, out var grid);
+        if (values.Remove(NativeCrossTabRow.Key, out string? rowField))
+        {
+            var row = NativeCrossTabRow.Read(part, change.Target.Index, grid)
+                ?? throw new ArgumentException("This cross-tab row cannot be changed.");
+            row.Change(rowField, edits);
+        }
         if (values.Remove(NativeCrossTabColumn.Key, out string? field))
         {
             var column = NativeCrossTabColumn.Read(part, change.Target.Index, grid)
