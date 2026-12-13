@@ -130,6 +130,8 @@ internal static class NativeShapeModel
                 horizontalSpans.AddOrUpdate(shape, geometry);
             else if (forPrint)
                 horizontalSpans.Remove(shape);
+            if (forPrint && target == own && shape is BoxObject box)
+                PrintFlatBox(box, start.HeightTwips);
             bool wideLine = !placement.Box && geometry.Word == 0 && shape.Bounds.Width > 0;
             // The editor's Extended list uses the same reading as the printer.
             if (wideLine && (target == own && shape.Bounds.Height > 0 || shape.EndSection != null))
@@ -144,6 +146,32 @@ internal static class NativeShapeModel
                 noStrokeInSap.Remove(shape);
             result.Add(shape, (placement.Record, target >= own && target < display.Length, target == own));
         }
+    }
+
+    // SP40 Sap-zero-box-height strokes an inverted inset rectangle. The two
+    // horizontal edges touch, one above and one below the saved top. With
+    // zero width it draws a vertical stroke with projecting square caps
+    // (Sap-zero-box-width). The converter drops zero-sized rectangles, so
+    // use the measured ink as a solid fill in the print model only.
+    private static void PrintFlatBox(BoxObject box, int sectionHeight)
+    {
+        const int penWidth = 20, cap = penWidth / 2;
+        if (box.ExtendToBottomOfSection || box.Format is not
+            { BorderLeft: 1, BorderRight: 1, BorderTop: 1, BorderBottom: 1,
+              BorderWidthTwips: penWidth, BackColor: null, DropShadow: false } pen) return;
+
+        // Keep the mark inside its band so it cannot move a page break.
+        var at = box.Bounds;
+        if (at is { Height: 0, Width: >= penWidth, Top: >= penWidth } && at.Top <= sectionHeight - penWidth)
+            box.Bounds = at with { Top = at.Top - penWidth, Height = penWidth * 2 };
+        else if (at is { Width: 0, Height: > 0, Left: >= cap, Top: >= cap } && at.Height <= sectionHeight - at.Top - cap)
+            box.Bounds = new(at.Left - cap, at.Top - cap, penWidth, at.Height + penWidth);
+        else return;
+        box.Format = pen with
+        {
+            BorderLeft = 0, BorderRight = 0, BorderTop = 0, BorderBottom = 0,
+            BackColor = pen.BorderColor ?? "#000000"
+        };
     }
 
     // ParseResult exposes the main Contents records directly; child models do not expose
