@@ -620,6 +620,40 @@ public sealed class DataTableReportTests
     }
 
     [Fact]
+    public async Task InvalidColumnNamesCannotBindToAFieldWithAReplacementCharacter()
+    {
+        // A JSON writer can replace a lone surrogate with U+FFFD. That would
+        // bind a malformed name to a different, valid field without warning.
+        const string field = "Amount\uFFFD";
+        var report = ReportDocument.Open(ReportDocument.CreateFromTable("Entry", [new(field, TableColumnType.Text)]));
+        int details = report.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        byte[] template = report.InsertControl(new("", details, "Field", "Amount", new(0, 0, 3800, 240))
+            { Binding = "Entry." + field });
+
+        using var valid = new DataTable();
+        valid.Columns.Add("Entry." + field, typeof(string));
+        valid.Columns.Add("Entry.\U0001F389", typeof(string));
+        valid.Rows.Add("Valid field", "Unbound");
+        using var json = DataTableReport.ToJson(valid);
+        Assert.Equal("Unbound", json.RootElement[0].GetProperty("Entry.\U0001F389").GetString());
+        var result = await DataTableReport.RenderAsync(template, valid);
+        Assert.Contains("Valid field", PrintedReport.ReadPage(result.Pdf, 1).Text);
+
+        foreach (string name in new[] { "Entry.Amount\uD800", "Entry.Amount\uDC00", "\uD800A" })
+        {
+            using var rows = new DataTable();
+            rows.Columns.Add(name, typeof(string));
+            rows.Rows.Add("Wrong field");
+            var error = await Assert.ThrowsAsync<ArgumentException>(() => DataTableReport.RenderAsync(template, rows));
+            Assert.Contains("UTF-16", error.Message);
+            Assert.Equal(name, rows.Columns[0].ColumnName);
+            Assert.Equal(DataRowState.Added, rows.Rows[0].RowState);
+            rows.Clear();
+            Assert.Throws<ArgumentException>(() => DataTableReport.ToJson(rows));
+        }
+    }
+
+    [Fact]
     public async Task RejectsInvalidUtf16SurrogateAndOversizedPayloads()
     {
         byte[] template = CreateOrdinaryRowReport();

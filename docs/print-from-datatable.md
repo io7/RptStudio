@@ -46,7 +46,7 @@ dotnet run --project docs/examples/PrintFromDataTable
 ## Column names and row states
 
 - **Single flat table:** Column names are preserved as given, including qualified names such as `Entry.Amount` and bare names such as `Amount`. `DataTable.TableName` is not prepended.
-- **Ambiguous or blank names:** Empty or whitespace-only column names and duplicate names that differ only in letter case (for example when `DataTable.CaseSensitive` is `true`) are rejected with `ArgumentException`, including on zero-row tables.
+- **Column names:** The adapter rejects blank names, unpaired UTF-16 surrogates and names that differ only in letter case. It throws `ArgumentException` even when the table has no rows.
 - **Row order and states:** Rows are read in `DataTable.Rows` order. `Unchanged`, `Added` and `Modified` rows use their current values (or the pending proposed value if `BeginEdit()` is open). `Deleted` rows are skipped.
 - **Zero-row tables:** Tables with zero active rows (or all rows `Deleted`) render identically to an empty flat JSON array `[]`, after column names and types are validated.
 - **No mutation:** `DataTableReport.RenderAsync` never calls `AcceptChanges()` or `RejectChanges()` and never modifies `template`, `rows`, column metadata, row states, original values, errors or `DataSet` ownership, even when an exception is thrown.

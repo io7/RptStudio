@@ -43,6 +43,8 @@ public static class DataTableReport
             string name = column.ColumnName;
             if (string.IsNullOrWhiteSpace(name))
                 throw new ArgumentException($"Column at index {c} needs a non-empty name.", nameof(rows));
+            if (!IsValidUtf16(name))
+                throw new ArgumentException($"Column at index {c} has an invalid UTF-16 name.", nameof(rows));
             if (!seen.Add(name))
                 throw new ArgumentException($"Duplicate column name '{name}'. Column names must be distinct without regard to letter case.", nameof(rows));
             if (!IsSupportedColumnType(column.DataType))
@@ -120,7 +122,8 @@ public static class DataTableReport
         switch (value)
         {
             case string text:
-                ValidateUtf16(text, columnName, rowNumber);
+                if (!IsValidUtf16(text))
+                    throw new ArgumentException($"Column '{columnName}' on row {rowNumber} contains an invalid UTF-16 surrogate character.");
                 writer.WriteStringValue(text);
                 break;
             case bool flag:
@@ -200,7 +203,7 @@ public static class DataTableReport
             ? dt.ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture)
             : dt.ToString("yyyy-MM-dd'T'HH:mm:ss.FFFFFFF", CultureInfo.InvariantCulture);
 
-    private static void ValidateUtf16(string text, string columnName, long rowNumber)
+    private static bool IsValidUtf16(string text)
     {
         for (int i = 0; i < text.Length; i++)
         {
@@ -211,7 +214,8 @@ public static class DataTableReport
                 i++;
                 continue;
             }
-            throw new ArgumentException($"Column '{columnName}' on row {rowNumber} contains an invalid UTF-16 surrogate character.");
+            return false;
         }
+        return true;
     }
 }
