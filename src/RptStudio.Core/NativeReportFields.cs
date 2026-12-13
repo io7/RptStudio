@@ -29,6 +29,11 @@ internal sealed class NativeReportFields
 
     public ReportFieldChoice[] Choices => fields.Values.Select(f => f.Choice)
         .OrderBy(f => f.Kind, StringComparer.Ordinal).ThenBy(f => f.Source, StringComparer.OrdinalIgnoreCase).ToArray();
+    // A name alone is ambiguous. Require both copies of the placement's slot
+    // to agree with the field manager before restoring a missing reference.
+    internal bool IsRunningTotal(string source, int slot) =>
+        fields.TryGetValue(source, out var field) && field.Pool == 9 && field.Slot == slot;
+
     internal IEnumerable<SubreportLinkField> LinkSources => fields.Values.Where(f => f.ScalarType.HasValue)
         .Select(f => new SubreportLinkField(f.Choice.Source, f.ScalarType!.Value) { Pool = f.Pool, Slot = f.Slot });
 

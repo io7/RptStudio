@@ -1,6 +1,6 @@
 using System.Buffers.Binary;
-using System.Text;
 using Majorsilence.Crystal.Parser.Chunks;
+using static RptStudio.Core.NativeSummaryDefinition;
 
 namespace RptStudio.Core;
 
@@ -49,18 +49,9 @@ internal static class NativeRunningTotals
     private static NativeRunningTotal? Decode(byte[] data, TslvRecord[] formulas, TslvRecord[] fields, ReportDefinitionPart part)
     {
         // 128: 126 frame, reset condition, evaluate condition, UInt16 0.
-        if (!NativeDatabaseFields.Nested(data, 126, out var total) || !NativeDatabaseFields.Nested(total, 113, out var definition))
-            return null;
-        if (ReadString(definition, 0, out int at) is not { Length: > 0 } name) return null;
-        // 126 after its 113 frame: operation byte, 0, UInt16BE N or P, the summarized and the
-        // secondary field references, Int32 0.
-        at = Header + definition.Length;
-        if (at + 4 > total.Length) return null;
-        int operation = total[at];
-        int parameter = BinaryPrimitives.ReadUInt16BigEndian(total.AsSpan(at + 2));
-        at += 4;
-        if (operation > 18 || ReadReference(total, ref at) is not { } summarized || ReadReference(total, ref at) is not { } secondary)
-            return null;
+        if (!NativeDatabaseFields.Nested(data, 126, out var total) ||
+            NativeSummaryDefinition.Read(total) is not { Name.Length: > 0, Operation: <= 18 } definition) return null;
+        var (name, operation, parameter, summarized, secondary) = definition;
         int next = Header + total.Length;
         if (ReadCondition(data, ref next, formulas, part) is not { } reset || ReadCondition(data, ref next, formulas, part) is not { } evaluate)
             return null;
@@ -99,29 +90,5 @@ internal static class NativeRunningTotals
                 return formula == null ? null : new(3, Formula: formula);
             default: return null;
         }
-    }
-
-    private sealed record Reference(string Name, byte Pool, int Slot);
-
-    // A field reference: its name, its pool and its slot in that pool.
-    private static Reference? ReadReference(byte[] data, ref int at)
-    {
-        if (ReadString(data, at, out int size) is not { } name || at + size + 3 > data.Length) return null;
-        at += size;
-        byte pool = data[at];
-        int slot = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(at + 1));
-        at += 3;
-        return new(name, pool, slot);
-    }
-
-    // Int32BE length including the terminating zero, then the UTF-8 text.
-    private static string? ReadString(byte[] data, int at, out int size)
-    {
-        size = 0;
-        if (at + 4 > data.Length) return null;
-        int length = BinaryPrimitives.ReadInt32BigEndian(data.AsSpan(at));
-        if (length < 1 || length > data.Length - at - 4 || data[at + 3 + length] != 0) return null;
-        size = 4 + length;
-        return Encoding.UTF8.GetString(data, at + 4, length - 1);
     }
 }

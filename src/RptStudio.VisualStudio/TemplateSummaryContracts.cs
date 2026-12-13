@@ -1,0 +1,48 @@
+using System;
+using System.Runtime.Serialization;
+
+namespace RptStudio.VisualStudio;
+
+[DataContract]
+internal sealed class TemplateSummarySource
+{
+    [DataMember] public string Source { get; set; } = "";
+    [DataMember] public bool Numeric { get; set; }
+}
+
+[DataContract]
+internal sealed class TemplateSummaryFunction
+{
+    [DataMember] public string Name { get; set; } = "";
+    [DataMember] public string Label { get; set; } = "";
+    [DataMember] public bool NumericOnly { get; set; }
+    [DataMember] public string? Argument { get; set; }
+    public override string ToString() => Label;
+}
+
+[DataContract]
+internal sealed class TemplateRunningTotalOptions
+{
+    [DataMember] public TemplateSummarySource[] Sources { get; set; } = Array.Empty<TemplateSummarySource>();
+    [DataMember] public TemplateSummaryFunction[] Functions { get; set; } = Array.Empty<TemplateSummaryFunction>();
+}
+
+[DataContract]
+internal sealed class TemplateRunningTotalWhen
+{
+    [DataMember(EmitDefaultValue = false)] public string? Field { get; set; }
+    [DataMember(EmitDefaultValue = false)] public int? Group { get; set; }
+}
+
+[DataContract]
+internal sealed class TemplateNewRunningTotal
+{
+    [DataMember] public string Scope { get; set; } = "";
+    [DataMember] public string Name { get; set; } = "";
+    [DataMember] public string Field { get; set; } = "";
+    [DataMember] public string Function { get; set; } = "";
+    [DataMember(EmitDefaultValue = false)] public int? Parameter { get; set; }
+    [DataMember(EmitDefaultValue = false)] public string? SecondaryField { get; set; }
+    [DataMember(EmitDefaultValue = false)] public TemplateRunningTotalWhen? Evaluate { get; set; }
+    [DataMember(EmitDefaultValue = false)] public TemplateRunningTotalWhen? Reset { get; set; }
+}

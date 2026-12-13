@@ -2,6 +2,7 @@
 // parameter fields with New…, Edit…, Rename… and Delete, and the dialogs of those commands. Each command
 // is one SetParameter edit for the report engine, which checks it against the SAP rules. Its message
 // shows in the dialog that sent the change, and the dialog stays open.
+// New Running Total uses the same dialog shell, focus handling and error display.
 
 const PARAMETER_TYPES = [["String", "String"], ["Number", "Number"], ["Currency", "Currency"], ["Boolean", "Boolean"],
   ["Date", "Date"], ["Time", "Time"], ["DateTime", "Date Time"]];
@@ -339,6 +340,89 @@ function describeParameter(entry) {
   if (entry.readOnlyReason) lines.push(entry.readOnlyReason);
   else if (entry.restriction) lines.push(entry.restriction);
   return lines.join("\n");
+}
+
+// The report engine supplies the supported operations and validates the final definition.
+// Use the same field dialog as Parameter Fields so errors stay beside the values entered.
+export function showNewRunningTotal({options, groups, save, restoreFocus, canPlace}) {
+  const modal = parameterModal("Create Running Total", "running-total-dialog", restoreFocus);
+  modal.ok.textContent = "Create";
+  const name = parameterNode("input");
+  name.required = true;
+  name.maxLength = 255;
+  name.autocomplete = "off";
+  const field = parameterNode("select"), operation = parameterNode("select"), second = parameterNode("select");
+  for (const source of options.sources) {
+    field.add(new Option(source.source, source.source));
+    if (source.numeric) second.add(new Option(source.source, source.source));
+  }
+  field.value = options.sources.find(s => s.numeric)?.source ?? options.sources[0].source;
+  const parameter = parameterNode("input");
+  parameter.type = "number";
+  parameter.step = "1";
+  const extra = parameterNode("label"), caption = parameterNode("span");
+  extra.append(caption);
+
+  function condition(initial) {
+    const select = parameterNode("select"), values = [undefined];
+    select.add(new Option(initial));
+    for (const [index, group] of groups.entries()) {
+      select.add(new Option("On change of group " + (index + 1) + " · " + group.field));
+      values.push({group:index + 1});
+    }
+    for (const {source} of options.sources) {
+      select.add(new Option("On change of " + source));
+      values.push({field:source});
+    }
+    return {select, read:() => values[select.selectedIndex]};
+  }
+
+  const evaluate = condition("For each record"), reset = condition("Never");
+  function updateArgument() {
+    const kind = options.functions.find(f => f.name === operation.value)?.argument;
+    const number = kind === "Percentile" || kind === "Rank";
+    extra.hidden = !kind;
+    // Keep only the active control in the label. A hidden numeric input would take
+    // the accessible name of the second-field picker.
+    extra.replaceChildren(caption, number ? parameter : second);
+    parameter.hidden = parameter.disabled = !number;
+    parameter.required = number;
+    second.hidden = second.disabled = number || !kind;
+    caption.textContent = {Weight:"Weight field", SecondField:"Second field", Rank:"Rank", Percentile:"Percentile (0–100)"}[kind] ?? "";
+    if (number && parameter.dataset.kind !== kind) {
+      parameter.dataset.kind = kind;
+      const rank = kind === "Rank";
+      parameter.min = rank ? "1" : "0";
+      parameter.max = rank ? "65535" : "100";
+      parameter.value = rank ? "2" : "50";
+    }
+  }
+
+  function updateOperations() {
+    const previous = operation.value;
+    const numeric = options.sources[field.selectedIndex].numeric;
+    operation.replaceChildren();
+    for (const f of options.functions) {
+      if (numeric || !f.numericOnly) operation.add(new Option(f.label, f.name, false, f.name === previous));
+    }
+    updateArgument();
+  }
+
+  field.onchange = updateOperations;
+  operation.onchange = updateArgument;
+  updateOperations();
+  modal.body.append(parameterLabel("Running total name", name), parameterLabel("Field to summarize", field),
+    parameterLabel("Type of summary", operation), extra, parameterLabel("Evaluate", evaluate.select),
+    parameterLabel("Reset", reset.select));
+  if (canPlace) modal.body.append(parameterNode("p", "After you create the total, click a report section to place it.", "parameter-detail"));
+  modal.form.onsubmit = event => {
+    event.preventDefault();
+    modal.run(() => save({name:name.value.trim(), field:field.value, function:operation.value,
+      parameter:parameter.disabled ? undefined : parameter.valueAsNumber,
+      secondaryField:second.disabled ? undefined : second.value,
+      evaluate:evaluate.read(), reset:reset.read()}));
+  };
+  modal.open(name);
 }
 
 // The Parameter Fields list of one report or subreport. read() returns the current

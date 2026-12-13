@@ -37,9 +37,19 @@ export function attachReportMenu(menu, commands) {
     panel.hidden = false;
     item.setAttribute("aria-expanded", "true");
     const rect = item.getBoundingClientRect();
-    const left = rect.right + panel.offsetWidth > innerWidth ? rect.left - panel.offsetWidth : rect.right;
-    panel.style.left = Math.max(0, Math.min(innerWidth - panel.offsetWidth, left)) + "px";
-    panel.style.top = Math.max(0, Math.min(innerHeight - panel.offsetHeight, rect.top)) + "px";
+    const width = panel.offsetWidth, height = panel.offsetHeight;
+    let left = rect.right, top = rect.top;
+    if (left + width > innerWidth) {
+      if (rect.left >= width) left = rect.left - width;
+      else {
+        // On a narrow screen, opening on hover must leave Report under the pointer.
+        left = rect.left;
+        top = innerHeight - rect.bottom >= height || innerHeight - rect.bottom >= rect.top
+          ? rect.bottom : rect.top - height;
+      }
+    }
+    panel.style.left = Math.max(0, Math.min(innerWidth - width, left)) + "px";
+    panel.style.top = Math.max(0, Math.min(innerHeight - height, top)) + "px";
     if (focus) shown()[0]?.focus();
   }
   item.onclick = () => expand(true);
@@ -56,8 +66,9 @@ export function attachReportMenu(menu, commands) {
       e.preventDefault(); e.stopPropagation(); items[next].focus();
     }
   };
-  for (const type of ["pointerover", "focusin"])
-    menu.addEventListener(type, e => { if (e.target !== item && !panel.contains(e.target)) collapse(); });
+  // Crossing the menu padding on the way to a command must not close it.
+  // A stationary pointer can also receive pointerover when a keyboard menu appears.
+  menu.addEventListener("focusin", e => { if (e.target !== item && !panel.contains(e.target)) collapse(); });
   return () => {
     collapse();
     commands.forEach(({available}, index) => { buttons[index].hidden = !available(); });

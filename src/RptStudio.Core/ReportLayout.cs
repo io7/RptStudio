@@ -27,6 +27,7 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     internal (string Function, byte Type, int ModelIndex)? PlacedClock { get; init; }
     // A placed running total's display format for each type its operation can give.
     internal IReadOnlyDictionary<byte, string?>? RunningTotalFormats { get; init; }
+    internal (string Source, int ModelIndex)? RecoveredRunningTotal { get; init; }
     internal bool CanRename { get; init; }
     public string FormatCommand => Kind switch
     {
@@ -154,6 +155,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ParameterReadOnlyReason { get; init; }
     public IReadOnlyList<LayoutRunningTotal> RunningTotals { get; init; } = [];
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RunningTotalOptions? RunningTotalOptions { get; init; }
     internal IReadOnlyList<NativeRunningTotal> RunningTotalDefinitions { get; init; } = [];
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? GroupSelectionFormula { get; init; }
@@ -337,15 +340,22 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                     summary.StartsWith(sumPrefix, StringComparison.OrdinalIgnoreCase))
                     display = SumSymbol(display, control, obj.Format, part.DatabaseFields.FindDeclared(summary[sumPrefix.Length..])?.NativeType?.Type);
             }
-            if (obj is FieldObject fieldObj && fieldObj.FieldName.StartsWith('#') &&
-                runningTotals.TryGetValue(fieldObj.FieldName[1..], out var rt))
+            // The general parser splits a dotted reference at the first period and skips
+            // non-ASCII names. A native pool-9 placement still identifies the complete name.
+            if (obj is FieldObject { SummaryFunction: null } parsedField &&
+                control is { RunningTotalSlot: int slotNumber, Reference: { } reference } &&
+                reference.StartsWith('#') && reference != parsedField.FieldName && part.ReportFields.IsRunningTotal(reference, slotNumber) &&
+                totalsByName.ContainsKey(reference[1..]))
+                display = display with { Text = "{" + reference + "}", RecoveredRunningTotal = (reference, modelIndex) };
+            if (obj is FieldObject fieldObj && (display.RecoveredRunningTotal?.Source ?? fieldObj.FieldName) is { } totalName &&
+                totalName.StartsWith('#') && runningTotals.TryGetValue(totalName[1..], out var rt))
             {
                 display = display with { Detail = rt.Detail };
                 if (control != null)
                     display = display with { RunningTotalFormats = RunningTotalTypes.ToDictionary(type => type, type =>
                         Majorsilence.Crystal.Parser.RptParser.RunningTotalFieldFormat(part.Records, control.Start, control.End, type, MachineCurrency)) };
                 if (control != null && report.Sections[sectionIndex].Type == SectionType.Details &&
-                    totalsByName.GetValueOrDefault(fieldObj.FieldName[1..]) is { Operation: 0 } total)
+                    totalsByName.GetValueOrDefault(totalName[1..]) is { Operation: 0 } total)
                     display = SumSymbol(display, control, obj.Format, total.SummarizedType);
             }
             if (control is { BindingTailAt: >= 0, Reference: { } source } && bindingTypes.TryGetValue(source, out var type))
@@ -512,6 +522,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             Parameters = report.Fields.OfType<ParameterField>()
                 .Select(p => new LayoutParameter(p.Name, p.DataType, p.DefaultValue, string.IsNullOrEmpty(p.PromptText) ? null : p.PromptText)).ToArray(),
             RunningTotals = describedTotals,
+            RunningTotalOptions = linkedParameterIds == null ? null : RunningTotalOptions.For(part, nativeTotals, describedTotals),
             RunningTotalDefinitions = nativeTotals,
             GroupSelectionFormula = groupSelection,
             Selections = new(recordSelection, groupSelection ?? ""),

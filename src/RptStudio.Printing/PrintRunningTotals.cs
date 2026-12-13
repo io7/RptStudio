@@ -141,10 +141,20 @@ internal sealed partial class PrintRunningTotals
         {
             if ((uint)band.FileIndex >= (uint)report.Sections.Count) continue;
             var placed = band.Objects.Where(o => o.RunningTotalFormats != null).ToLookup(o => (o.Name, o.Bounds));
-            foreach (var site in report.Sections[band.FileIndex].Objects.OfType<FieldObject>())
+            var objects = report.Sections[band.FileIndex].Objects;
+            for (int i = 0; i < objects.Count; i++)
             {
+                if (objects[i] is not FieldObject site) continue;
+                var matches = placed[(site.Name, site.Bounds)];
+                if (matches.FirstOrDefault() is not { RunningTotalFormats: { } formats } placement) continue;
+                if (placement.RecoveredRunningTotal is { } recovered && recovered.ModelIndex == i &&
+                    !matches.Skip(1).Any() && site.SummaryFunction == null && site.PercentageOfGroupLevel == null)
+                {
+                    site = new FieldObject { Name = site.Name, FieldName = recovered.Source, Bounds = site.Bounds, Format = site.Format,
+                        SuppressFormula = site.SuppressFormula, SuppressOverride = site.SuppressOverride };
+                    objects[i] = site;
+                }
                 if (!site.FieldName.StartsWith('#') || !byName.TryGetValue(site.FieldName[1..], out var total)) continue;
-                if (placed[(site.Name, site.Bounds)].Select(o => o.RunningTotalFormats).FirstOrDefault() is not { } formats) continue;
                 // A Boolean or String total takes no number format; another keeps the converter's
                 // format where the object stores none for its type.
                 if (total.Result is ValueKind.Boolean or ValueKind.String) site.Format = site.Format with { FormatString = null };

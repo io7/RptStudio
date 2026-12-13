@@ -256,6 +256,10 @@ internal sealed partial class TemplateView
         AutomationProperties.SetAutomationId(parameterFields, "RptStudioParameterFieldsMenu");
         parameterFields.Click += (_, _) => OpenParameterFields();
         reportMenu.Items.Add(parameterFields);
+        var runningTotal = new MenuItem { Header = "New Running _Total…" };
+        AutomationProperties.SetAutomationId(runningTotal, "RptStudioNewRunningTotalMenu");
+        runningTotal.Click += (_, _) => CreateRunningTotal();
+        reportMenu.Items.Add(runningTotal);
         objectMenu.Items.Add(reportMenu);
         AutomationProperties.SetAutomationId(deleteMenuItem, "RptStudioObjectDelete");
         deleteMenuItem.Click += (_, _) => DeleteSelectedControl();
@@ -277,7 +281,8 @@ internal sealed partial class TemplateView
             bool reportCommands = documents.Items.Count > 0 && !showingPreview;
             printClock.Visibility = reportCommands && RootLayout.PrintDateAndTime != null ? Visibility.Visible : Visibility.Collapsed;
             parameterFields.Visibility = reportCommands && current.ParameterDefinitions != null ? Visibility.Visible : Visibility.Collapsed;
-            reportMenu.Visibility = printClock.Visibility == Visibility.Visible || parameterFields.Visibility == Visibility.Visible
+            runningTotal.Visibility = reportCommands && !readOnly && current.RunningTotalOptions != null ? Visibility.Visible : Visibility.Collapsed;
+            reportMenu.Visibility = printClock.Visibility == Visibility.Visible || parameterFields.Visibility == Visibility.Visible || runningTotal.Visibility == Visibility.Visible
                 ? Visibility.Visible : Visibility.Collapsed;
             subreportLinks.Visibility = editSubreport.Visibility = selected?.SubreportId != null ? Visibility.Visible : Visibility.Collapsed;
             crossTabExpert.Visibility = selected?.CrossTab != null ? Visibility.Visible : Visibility.Collapsed;

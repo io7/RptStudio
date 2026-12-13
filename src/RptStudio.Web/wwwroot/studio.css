@@ -45,8 +45,8 @@ h2 { margin: 0; font-size: .95rem; font-weight: 680; letter-spacing: -.015em; co
 .outline details { border-bottom: 1px solid #edf0f5; }
 .outline summary { cursor: pointer; padding: 9px 2px; font-size: .9rem; color: #354963; }
 .outline summary span { float: right; font-variant-numeric: tabular-nums; color: var(--muted); font-size: .8rem; }
-.outline button { display: block; text-align: left; width: 100%; background: transparent; border: 0; padding: 5px 4px 5px 17px; font-size: .86rem; font-weight: 450; color: #44526a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.outline button:last-child { margin-bottom: 7px; }
+.outline button, .outline .running-total-label { display: block; text-align: left; width: 100%; background: transparent; border: 0; padding: 5px 4px 5px 17px; font-size: .86rem; font-weight: 450; color: #44526a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.outline :is(button, .running-total-label):last-child { margin-bottom: 7px; }
 .outline [aria-current=true], .bandname.selected { background: #e8efff; color: #244a9e; font-weight: 600; }
 .canvas-panel { background: #e5eaf1; min-width: 0; }
 .canvas-toolbar { display: flex; align-items: center; justify-content: space-between; background: #f6f8fb; padding: 10px 20px; border-bottom: 1px solid var(--border); gap: 8px; }
@@ -96,8 +96,8 @@ select { border: 1px solid #bbc6d6; background: white; color: var(--ink); border
   .mobile-picker { display: block; font-size: .85rem; margin: 10px 0 15px; }
 }
 @media (max-width: 700px) {
-  .appbar { gap: 6px; }
-  .file-actions { gap: 5px; }
+  .appbar { gap: 6px; flex-wrap: wrap; }
+  .file-actions { gap: 5px; flex-wrap: wrap; }
   .file-actions button { font-size: .85rem; padding: .44rem .65rem; }
   .document-bar { flex-wrap: wrap; align-items: flex-start; padding-block: 14px; gap: 9px; }
   .canvas-scroll { padding: 12px 8px; }
@@ -155,7 +155,7 @@ dialog th, dialog td { border: 1px solid #bbc6d6; padding: .3rem .65rem; }
 .vscode-editor .modes button[aria-pressed=true], .vscode-editor .modes button:hover:enabled {
   background: var(--vscode-toolbar-hoverBackground, #e9eef5); color: var(--ink); border-color: var(--border);
 }
-.vscode-editor .outline :is(summary, button), .vscode-editor .mobile-picker,
+.vscode-editor .outline :is(summary, button, .running-total-label), .vscode-editor .mobile-picker,
 .vscode-editor #properties :is(label, legend, summary, dd) { color: var(--ink); }
 .vscode-editor .outline details, .vscode-editor .inspector fieldset { border-color: var(--border); }
 .vscode-editor .outline button:hover:enabled { background: var(--vscode-list-hoverBackground, #e9eef5); }
@@ -344,7 +344,7 @@ dialog th, dialog td { border: 1px solid #bbc6d6; padding: .3rem .65rem; }
 }
 
 .report-menu-button::after { content: "›"; float: right; margin-inline-start: 1em; }
-.report-submenu { position: fixed; z-index: 101; padding: 3px; background: var(--vscode-menu-background, Canvas); color: var(--vscode-menu-foreground, CanvasText); border: 1px solid var(--vscode-menu-border, var(--border)); }
+.report-submenu { position: fixed; width: max-content; max-width: 100vw; z-index: 101; padding: 3px; background: var(--vscode-menu-background, Canvas); color: var(--vscode-menu-foreground, CanvasText); border: 1px solid var(--vscode-menu-border, var(--border)); }
 .report-submenu[hidden], .web-properties-menu [hidden] { display: none; }
 .format-dialog.print-date-and-time { width: min(25rem, calc(100vw - 24px)); }
 .print-date-and-time form { overflow: auto; }
@@ -356,8 +356,11 @@ dialog th, dialog td { border: 1px solid #bbc6d6; padding: .3rem .65rem; }
 .print-date-fields input:disabled { opacity: .65; }
 .print-date-and-time footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 12px 20px; border-top: 1px solid var(--dialog-edge); }
 .print-date-and-time [role=alert] { margin-inline-end: auto; }
-.outline .parameter-new { color: var(--muted); }
+.outline .parameter-new, .outline .running-total-new { color: var(--muted); }
 .format-dialog.parameter-fields { width: min(30rem, calc(100vw - 24px)); }
+.format-dialog.running-total-dialog { width: min(31rem, calc(100vw - 24px)); }
+.running-total-dialog .parameter-body { grid-template-columns: minmax(0, 1fr); }
+.running-total-dialog select { width: 100%; }
 .format-dialog.parameter-dialog { width: min(46rem, calc(100vw - 24px)); }
 .format-dialog.parameter-rename, .format-dialog.parameter-confirm { width: min(27rem, calc(100vw - 24px)); }
 .parameter-form { display: flex; flex-direction: column; min-height: 0; }
@@ -379,9 +382,10 @@ dialog th, dialog td { border: 1px solid #bbc6d6; padding: .3rem .65rem; }
 .parameter-commands { display: flex; flex-wrap: wrap; gap: 8px; }
 .parameter-detail, .parameter-note { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
 .parameter-detail { color: var(--vscode-descriptionForeground, #526174); }
-.parameter-modal footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 12px 20px; border-top: 1px solid var(--dialog-edge); }
-.parameter-modal footer button { min-width: 65px; }
-.parameter-status { margin-inline-end: auto; overflow-wrap: anywhere; }
+.parameter-modal footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; padding: 12px 20px; border-top: 1px solid var(--dialog-edge); }
+.parameter-modal footer button { flex: none; min-width: 65px; }
+.parameter-status { margin-inline-end: auto; }
+.parameter-status:not(:empty) { flex-basis: 100%; overflow-wrap: anywhere; overflow: auto; max-height: 18vh; color: var(--vscode-errorForeground, #a01c27); }
 @media (max-width: 560px) {
   .parameter-head, .parameter-options { grid-template-columns: minmax(0, 1fr); }
 }

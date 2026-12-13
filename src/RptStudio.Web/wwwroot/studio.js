@@ -1,7 +1,7 @@
 import {showFormatEditor} from "./format-editor.js";
 import {attachReportMenu, showPrintDateAndTime} from "./print-date-and-time.js";
 import {showSubreportLinks} from "./subreport-links.js";
-import {showParameterFields} from "./parameter-fields.js";
+import {showParameterFields, showNewRunningTotal} from "./parameter-fields.js";
 import {createFormulaComponents} from "./formula-components.js";
 import {drawingRefusal} from "./drawing-rules.js";
 const editorHost = globalThis.rptStudioHost;
@@ -422,7 +422,9 @@ function reportMenu(menu, selectedOpener, close) {
     {label:"Set Print Date and Time…", available:() => !preview && !!docs.get("")?.printDateAndTime,
       open:() => openPrintDateAndTime(selectedOpener(), close)},
     {label:"Parameter Fields…", available:() => !preview && !!layout?.parameterDefinitions,
-      open:() => { const opener = selectedOpener(); close(); openParameterFields(opener); }}
+      open:() => { const opener = selectedOpener(); close(); openParameterFields(opener); }},
+    {label:"New Running Total…", available:() => !preview && !!layout?.runningTotalOptions,
+      open:() => { const opener = selectedOpener(); close(); openRunningTotal(opener); }}
   ];
   return attachReportMenu(menu, commands);
 }
@@ -465,6 +467,32 @@ async function saveStructuralEdit(mutation, scope, id, target, current) {
     }
     setDocument(edited, model, selectedId, scope);
   }, error => { throw error; });
+}
+
+function openRunningTotal(opener) {
+  if (busy || preview || !layout?.runningTotalOptions) return;
+  const scope = byId("scope").value, revision = docs.get("")?.revision;
+  const current = () => {
+    if (docs.get("")?.revision !== revision || byId("scope").value !== scope || !docs.has(scope))
+      throw new Error("The report changed. Reopen Create Running Total.");
+  };
+  let created;
+  showNewRunningTotal({
+    options:layout.runningTotalOptions, groups:layout.groups,
+    canPlace:!!authoring && layout.sections.some(s => s.canInsert),
+    save:async definition => {
+      current();
+      const total = {scope, ...definition}, id = selected?.id, target = formatTargets.get(selected);
+      if (editorHost) await editorHost.insertRunningTotal(total, {scope, id, ...target});
+      else await saveStructuralEdit({insertRunningTotal:total}, scope, id, target, current);
+      created = "#" + total.name;
+    },
+    restoreFocus:() => {
+      if (created && authoring?.selectRunningTotal(created)) return;
+      const button = opener?.isConnected ? opener : byId("tree").querySelector(".running-total-new");
+      (button?.offsetWidth ? button : byId("object-picker"))?.focus({preventScroll:true});
+    }
+  });
 }
 
 // Field Explorer > Parameter Fields of the report or subreport on show.
@@ -1020,6 +1048,7 @@ function renderReport() {
     linkGroup(reportGroup, entry, picker);
   }
   if (layout.parameterDefinitions) tree.append(parameterOutline(layout.parameterDefinitions));
+  if (layout.runningTotalOptions || layout.runningTotals?.length) tree.append(runningTotalOutline());
   // Draw a clipped portion in each section so the rule never paints over a section title.
   for (const {item, obj, box, first, rowFill} of spanning) {
     const last = obj.stroke.endSection, top = starts[first] + box.top / 15;
@@ -1050,6 +1079,36 @@ function renderReport() {
     item.classList.add("drawn-shape");
   }
   sizeSheet();
+}
+
+function runningTotalOutline() {
+  const group = element("details"), heading = element("summary", "Running Total Fields");
+  heading.append(element("span", String(layout.runningTotals.length)));
+  group.append(heading);
+  group.open = true;
+  if (layout.runningTotalOptions) {
+    const create = element("button", "New running total…", "running-total-new");
+    create.type = "button";
+    create.setAttribute("aria-haspopup", "dialog");
+    create.disabled = preview;
+    create.onclick = () => openRunningTotal(create);
+    group.append(create);
+  }
+  const placeable = new Set(authoring && !preview && layout.sections.some(s => s.canInsert)
+    ? layout.reportFields.filter(f => f.kind === "Running total").map(f => f.source) : []);
+  for (const {name, field, function:kind} of layout.runningTotals) {
+    const source = "#" + name, canPlace = placeable.has(source);
+    const item = canPlace ? element("button", source) : element("span", source, "running-total-label");
+    const label = layout.runningTotalOptions?.functions.find(f => f.name === kind)?.label ?? kind;
+    item.title = source + " · " + label + " · " + field;
+    if (canPlace) {
+      item.title += " · Select to place in a section";
+      item.type = "button";
+      item.onclick = () => authoring.selectRunningTotal(source);
+    }
+    group.append(item);
+  }
+  return group;
 }
 
 // The Field Explorer's Parameter Fields node: each entry opens Parameter Fields with it selected.

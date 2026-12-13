@@ -57,7 +57,8 @@ internal sealed partial class TemplateView : UserControl
         Func<TemplateScript, Task<string>> checkScript, Func<TemplateScript, bool> applyScript,
         Func<TemplateFormatTarget, Task<TemplatePropertySheet>> inspectFormat, Func<TemplateObjectFormat, Task<string>> validateObjectFormat,
         Func<TemplateObjectFormat, bool> setObjectFormat, Func<TemplatePrintDateAndTime, bool> setPrintDateAndTime,
-        Func<TemplateParameterChange, string?> setParameter, RenderPreview print, Func<string> reportPath)
+        Func<TemplateParameterChange, string?> setParameter, Func<TemplateNewRunningTotal, string?> insertRunningTotal,
+        RenderPreview print, Func<string> reportPath)
     {
         this.previewGrid = previewGrid;
         this.previewRow = previewRow;
@@ -77,6 +78,7 @@ internal sealed partial class TemplateView : UserControl
         this.setObjectFormat = setObjectFormat;
         this.setPrintDateAndTime = setPrintDateAndTime;
         this.setParameter = setParameter;
+        this.insertRunningTotal = insertRunningTotal;
         ThemedDialogStyleLoader.SetUseDefaultThemedDialogStyles(this, true);
         SetResourceReference(BackgroundProperty, EnvironmentColors.ToolWindowBackgroundBrushKey);
         SetResourceReference(ForegroundProperty, EnvironmentColors.ToolWindowTextBrushKey);
@@ -366,6 +368,7 @@ internal sealed partial class TemplateView : UserControl
             }
         }
         AddParameterOutline(layout);
+        AddRunningTotalOutline(layout);
         if (previousGroupNode != null)
         {
             previousGroupNode.IsSelected = true;

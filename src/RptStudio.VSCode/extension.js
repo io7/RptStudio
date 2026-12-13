@@ -99,6 +99,7 @@ function activate(context) {
         setSubreportLink: msg => [(msg.link.action ?? 'Change') + ' subreport link', doc.setSubreportLink(msg.link, doc.epoch)],
         setSubreportLinks: msg => ['Change subreport links', doc.setSubreportLinks(msg.links, msg.target, doc.epoch)],
         setPrintDateAndTime: msg => ['Set print date and time', doc.setPrintDateAndTime(msg.setting, msg.selection, doc.epoch)],
+        insertRunningTotal: msg => ['Create running total', doc.insertRunningTotal(msg.total, msg.selection, doc.epoch)],
         setParameter: msg => [parameterCommand(msg.change) + ' parameter field', doc.setParameter(msg.change, msg.selection, doc.epoch)],
         setObjectFormat: msg => ['Format object', doc.setObjectFormat(msg.format, doc.epoch)],
         setScript: msg => ['Edit report script', doc.setScript(msg.script, doc.epoch)],

@@ -38,7 +38,7 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
     {
         this.site = site;
         Content = surface = new TemplateView(QueryEdit, NotifyDirty, PreviewGridAsync, PreviewRowAsync, CheckSuppressAsync, CheckFormatAsync,
-            InsertControl, InsertGroup, InsertGroupSummary, DeleteControl, SetDrawingDestination, SetSubreportLinks, SetPictureBinding, s => EngineClient.CheckScriptAsync(Working, s), SetScript, InspectFormatAsync, CheckObjectFormatAsync, SetObjectFormat, SetPrintDateAndTime, SetParameter, PrintAsync, () => moniker);
+            InsertControl, InsertGroup, InsertGroupSummary, DeleteControl, SetDrawingDestination, SetSubreportLinks, SetPictureBinding, s => EngineClient.CheckScriptAsync(Working, s), SetScript, InspectFormatAsync, CheckObjectFormatAsync, SetObjectFormat, SetPrintDateAndTime, SetParameter, InsertRunningTotal, PrintAsync, () => moniker);
         surface.HistoryStepped += SettleHistoryStep;
     }
 
@@ -340,6 +340,17 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
         string? error = null;
         bool changed = ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, parameter: change),
             keep ? surface.Selection.Control : null, selectGroup: surface.Selection.Group, formatIndex: placement, focusOutline: false,
+            reportError: message => error = message);
+        return changed ? null : error ?? "The report could not be changed. Check write access and try again.";
+    }
+
+    private string? InsertRunningTotal(TemplateNewRunningTotal total)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        string? error = null;
+        int? placement = surface.FormatTargetForSelection() is { Index: >= 0 } target ? target.Index : null;
+        bool changed = ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, runningTotal: total),
+            surface.Selection.Control, selectGroup: surface.Selection.Group, formatIndex: placement, focusOutline: false,
             reportError: message => error = message);
         return changed ? null : error ?? "The report could not be changed. Check write access and try again.";
     }
