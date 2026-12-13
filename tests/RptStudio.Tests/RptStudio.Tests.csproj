@@ -9,7 +9,7 @@
     <PackageReference Include="xunit" Version="2.9.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" PrivateAssets="all" />
     <ProjectReference Include="../../src/RptStudio.Core/RptStudio.Core.csproj" />
-    <Compile Include="../../src/Shared/EditorFile.cs" Link="EditorFile.cs" />
+    <ProjectReference Include="../../src/RptStudio.EditorHost/RptStudio.EditorHost.csproj" />
     <Compile Include="../../src/RptStudio.VisualStudio/CanvasMove.cs" Link="CanvasMove.cs" />
     <Compile Include="../../src/RptStudio.VisualStudio/DatabaseFieldOutline.cs" Link="DatabaseFieldOutline.cs" />
     <Compile Include="../../src/RptStudio.VisualStudio/TemplateParameterContracts.cs" Link="TemplateParameterContracts.cs" />
