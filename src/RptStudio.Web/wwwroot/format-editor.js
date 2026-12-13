@@ -1,5 +1,48 @@
 import {createFormulaComponents} from "./formula-components.js";
 
+const NUMBER_SYSTEM_ID = "system";
+const NUMBER_CUSTOM_ID = "custom";
+
+// Keep the defaults used to recognize a style beside the values we apply to a draft.
+// NumberStyleRules uses the same order and defaults in the Visual Studio host.
+const numberStyleDefaults = {
+  Zero: "false", LeadingZero: "true", ThousandsSymbol: ",", DecimalSymbol: ".",
+  DisplayReverseSign: "false", ZeroValueString: "<Default Format>"
+};
+
+export function numberStyleValues(preset) {
+  if (preset.systemDefaults) return {SystemDefaults: "true"};
+  return {
+    SystemDefaults: "false", Negative: preset.negative, Thousands: preset.thousands,
+    DecimalPlaces: preset.decimalPlaces, Rounding: preset.rounding, ...numberStyleDefaults
+  };
+}
+
+export function classifyNumberStyle(presets, systemDefaults, customProps, targetEdits) {
+  if (customProps.some(p => p.resultType && (targetEdits.get(p.key)?.formula ?? p.formula)?.trim()))
+    return NUMBER_CUSTOM_ID;
+  const effective = prop => prop ? (targetEdits.get(prop.key)?.value ?? (prop.mixed ? null : prop.value)) : null;
+  if (systemDefaults) {
+    const sys = effective(systemDefaults);
+    if (sys == null) return "";
+    if (sys === "true") return NUMBER_SYSTEM_ID;
+  }
+  const byKey = new Map(customProps.map(p => [p.key, p]));
+  const values = {};
+  for (const key of ["Negative", "Thousands", "DecimalPlaces", "Rounding", ...Object.keys(numberStyleDefaults)]) {
+    const prop = byKey.get(key);
+    values[key] = effective(prop);
+    if (values[key] == null && prop?.mixed) return "";
+  }
+  for (const [key, expected] of Object.entries(numberStyleDefaults)) {
+    if (values[key] != null && values[key] !== expected) return NUMBER_CUSTOM_ID;
+  }
+  const match = presets.find(p => !p.systemDefaults &&
+    p.negative === values.Negative && p.thousands === values.Thousands &&
+    p.decimalPlaces === values.DecimalPlaces && p.rounding === values.Rounding);
+  return match?.id ?? NUMBER_CUSTOM_ID;
+}
+
 // Object Properties shares one draft across all tabs. A nested formula dialog edits that draft.
 export function showFormatEditor(model, check, apply, restoreFocus, readOnly = false, initialSection, expertTitle, vocabulary, references) {
   const node = (tag, text, cls) => {
@@ -29,8 +72,6 @@ export function showFormatEditor(model, check, apply, restoreFocus, readOnly = f
   const header = node("header");
   header.append(heading);
   if (!sections) header.append(node("span", model.name, "format-object"));
-  const NUMBER_SYSTEM_ID = "system";
-  const NUMBER_CUSTOM_ID = "custom";
   const NUMBER_CUSTOM_LABEL = "Custom Style";
   const NUMBER_FORMULA_WARNING_TITLE = "Warning!";
   const NUMBER_FORMULA_WARNING_MESSAGE = "A new format without formulas was selected.  This will delete your previous formulas.";
@@ -116,48 +157,6 @@ export function showFormatEditor(model, check, apply, restoreFocus, readOnly = f
     return formatNumberSampleValue(zero === "true", negative ?? "1", thousands !== "false", leadingZero !== "false",
       decimals, rounding, thousandsSymbol ?? ",", decimalSymbol ?? ".", currencySymbolType ?? "0", currencySymbol ?? "", currencyPosition ?? "0",
       reverseSign === "true", zeroValueString);
-  }
-
-  function classifyNumberStyle(presets, systemDefaults, customProps, targetEdits) {
-    if (customProps.some(p => p.resultType && (targetEdits.get(p.key)?.formula ?? p.formula)?.trim()))
-      return NUMBER_CUSTOM_ID;
-    const effective = prop => prop ? (targetEdits.get(prop.key)?.value ?? (prop.mixed ? null : prop.value)) : null;
-    if (systemDefaults) {
-      const sys = effective(systemDefaults);
-      if (sys == null) return "";
-      if (sys === "true") return NUMBER_SYSTEM_ID;
-    }
-    const byKey = new Map(customProps.map(p => [p.key, p]));
-    let anyMixed = false;
-    const read = key => {
-      const prop = byKey.get(key);
-      if (!prop) return null;
-      const val = effective(prop);
-      if (val == null && prop.mixed) anyMixed = true;
-      return val;
-    };
-    const zero = read("Zero");
-    const negative = read("Negative");
-    const thousands = read("Thousands");
-    const leadingZero = read("LeadingZero");
-    const decimals = read("DecimalPlaces");
-    const rounding = read("Rounding");
-    const thousandsSymbol = read("ThousandsSymbol");
-    const decimalSymbol = read("DecimalSymbol");
-    const reverseSign = read("DisplayReverseSign");
-    const zeroValueString = read("ZeroValueString");
-    if (anyMixed) return "";
-    if ((zero != null && zero !== "false") || (leadingZero != null && leadingZero !== "true") ||
-        (thousandsSymbol != null && thousandsSymbol !== ",") || (decimalSymbol != null && decimalSymbol !== ".") ||
-        (reverseSign != null && reverseSign !== "false") || (zeroValueString != null && zeroValueString !== "<Default Format>"))
-      return NUMBER_CUSTOM_ID;
-    for (const preset of presets) {
-      if (preset.systemDefaults) continue;
-      if (preset.negative === negative && preset.thousands === thousands &&
-          preset.decimalPlaces === decimals && preset.rounding === rounding)
-        return preset.id;
-    }
-    return NUMBER_CUSTOM_ID;
   }
 
   function confirmFormulaDeletion(owner) {
@@ -444,21 +443,9 @@ export function showFormatEditor(model, check, apply, restoreFocus, readOnly = f
         } else {
           const preset = presetById.get(chosen);
           if (preset) {
+            for (const [key, value] of Object.entries(numberStyleValues(preset))) stageValue(key, value);
             if (preset.systemDefaults) {
-              stageValue("SystemDefaults", "true");
               for (const p of customProps) stageValue(p.key, null);
-            } else {
-              stageValue("SystemDefaults", "false");
-              stageValue("Negative", preset.negative);
-              stageValue("Thousands", preset.thousands);
-              stageValue("DecimalPlaces", preset.decimalPlaces);
-              stageValue("Rounding", preset.rounding);
-              stageValue("Zero", "false");
-              stageValue("LeadingZero", "true");
-              stageValue("ThousandsSymbol", ",");
-              stageValue("DecimalSymbol", ".");
-              stageValue("DisplayReverseSign", "false");
-              stageValue("ZeroValueString", "<Default Format>");
             }
           }
         }
