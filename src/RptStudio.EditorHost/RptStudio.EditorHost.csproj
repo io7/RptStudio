@@ -3,6 +3,7 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="RptStudio.Tests" />
     <Compile Include="../Shared/EditorFile.cs" Link="EditorFile.cs" />
     <ProjectReference Include="../RptStudio.Core/RptStudio.Core.csproj" />
     <ProjectReference Include="../RptStudio.Printing/RptStudio.Printing.csproj" />
