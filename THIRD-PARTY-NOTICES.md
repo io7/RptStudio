@@ -26,7 +26,7 @@ The linked-subreport samples `tests/fixtures/LinkedSubreport.rpt` and `tests/fix
 
 The subreport continuation samples `tests/fixtures/SubreportContinuation.rpt`, `tests/fixtures/SubreportContinuationBare.rpt` and `tests/fixtures/SubreportContinuationGroupFooter.rpt` are RptStudio's own invented reports. They start from `src/RptStudio.Core/BlankReport.rpt` with an invented two-column Item table. SAP Crystal Reports for Visual Studio SP40 added the table, the name field, the group, the page fields, margins and section settings and saved them through its report application server. RptStudio's insertion API placed the two captions and embedded the Lines report. The tests supply fictional rows. SHA-256 `43b68afe56621cca4c48b4154a464f439641b28b05599b3a4dde37b6f3e53eab`, `ea0c2398d72f7ea3a6e0d8c106c4d0d7b7c15a03aa36024f10f15798d92a4103` and `12800306c777d061820b551787ff25ac1e2c18a976df4308ec2e1e49222447c0`.
 
-The following terms apply to both MIT-licensed works.
+The following terms apply to all the MIT-licensed works listed above.
 
 > Permission is hereby granted, free of charge, to any person obtaining a copy
 > of this software and associated documentation files (the "Software"), to deal
@@ -77,6 +77,21 @@ The following fixtures in [tests/fixtures/meridian](tests/fixtures/meridian) der
 - GroupDrawingsSuppressedFooter.rpt suppresses the group footer of GroupDrawingsSpan.rpt's layout. SHA-256 `0e4ca34dea113de125b86ac336f23559f03dbbca801b350247622d3e95eb69db`.
 
 The unmodified [Meridian invoice-aging cross-tab](https://github.com/MrSrsen/rpt-rs/blob/3f5beb51dd34d36c4a4326280d25f473b44889d1/tests/meridian/reports/sales/05_invoice_aging_crosstab.rpt) is from the same MPL-2.0 source. SHA-256 `f8568d0f321d61cfdc1d8eb2b2f4e24af840bcac13e08cdecf80de7596db6e76`. RptStudio supplies its own two fictional preview rows.
+
+The ten test reports below use material from three Meridian examples in rpt-rs. Their [MPL-2.0 license](tests/fixtures/meridian/LICENSE) also appears in [tests/fixtures/LICENSE-MERIDIAN](tests/fixtures/LICENSE-MERIDIAN) for the six reports outside the `meridian` folder.
+
+| Test report | Meridian source | SHA-256 of test report |
+|---|---|---|
+| [EmbeddedPrintCounter.rpt](tests/fixtures/EmbeddedPrintCounter.rpt) | [SharedInvoices.rpt](tests/fixtures/meridian/SharedInvoices.rpt) | `6fa488ab5446e10ee6d5e72e35eb9f5e68957a0785e478ce766a27e1387e8061` |
+| [EmbeddedSingleCounter.rpt](tests/fixtures/EmbeddedSingleCounter.rpt) | [SharedInvoices.rpt](tests/fixtures/meridian/SharedInvoices.rpt) | `6f010bcc0c0d77b76783736fc5bca3613142cf2889084f8d7f1a55ea415f9f07` |
+| [HeaderDetailSections.rpt](tests/fixtures/HeaderDetailSections.rpt) | [BasicSyntax.rpt](tests/fixtures/meridian/BasicSyntax.rpt) | `fb05b0236f33e313f47e5a17e267f0217dd3edec5c5b832c340355ae9195bd77` |
+| [LinkedCountedChild.rpt](tests/fixtures/LinkedCountedChild.rpt) | [BasicSyntax.rpt](tests/fixtures/meridian/BasicSyntax.rpt) and the query session from [SharedInvoices.rpt](tests/fixtures/meridian/SharedInvoices.rpt) | `c77fae6847985b9e8b288d9f304914169c8d991f8aa87987f710765ff5ab0216` |
+| [MixedTextFields.rpt](tests/fixtures/MixedTextFields.rpt) | [SharedInvoices.rpt](tests/fixtures/meridian/SharedInvoices.rpt) | `94248cb9c615b08e8aeda975b554f97dbd8f284583a842904770e381ffd9833c` |
+| [MixedTextParagraphs.rpt](tests/fixtures/MixedTextParagraphs.rpt) | [SharedInvoices.rpt](tests/fixtures/meridian/SharedInvoices.rpt) | `18ad8f711ec4a64d856f51e87496ea38fce26abfe66fe617fd5fcc92a0a5a7f4` |
+| [InvoiceAgingGroupFooter.rpt](tests/fixtures/meridian/InvoiceAgingGroupFooter.rpt) | [InvoiceAging.rpt](tests/fixtures/meridian/InvoiceAging.rpt) | `7a93dfd103fe4df4b37ea6622fe9800116cbee53c51d4af85eeddbb802c87292` |
+| [InvoiceAgingRecordSort.rpt](tests/fixtures/meridian/InvoiceAgingRecordSort.rpt) | [InvoiceAging.rpt](tests/fixtures/meridian/InvoiceAging.rpt) | `9c9ccd2b0bd85e67082469d31b6ff79d9eed351b45d2e693b3d48995d683351e` |
+| [InvoiceAgingReportFooter.rpt](tests/fixtures/meridian/InvoiceAgingReportFooter.rpt) | [InvoiceAging.rpt](tests/fixtures/meridian/InvoiceAging.rpt) | `2355ef27888987f5f3c46a7763b0ba4c1286082905c52b0facb5ce637127d837` |
+| [RecordFormulaConsumers.rpt](tests/fixtures/meridian/RecordFormulaConsumers.rpt) | [BasicSyntax.rpt](tests/fixtures/meridian/BasicSyntax.rpt) | `b2c9b2103c5cb8ed04e1ca8fb796fdc51a0bc4715a930e11e55e171be5397944` |
 
 The unmodified [Meridian transit-time report](https://github.com/MrSrsen/rpt-rs/blob/3f5beb51dd34d36c4a4326280d25f473b44889d1/tests/meridian/reports/freight/10_transit_time_analysis.rpt) is from the same MPL-2.0 source. SHA-256 `5b2cde51cf26a59458ebecc02b3879758ac032358869990c1fe84ca0a5b32bb9`. RptStudio supplies the three fictional shipment rows.
 
