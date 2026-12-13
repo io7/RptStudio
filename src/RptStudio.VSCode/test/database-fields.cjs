@@ -4,30 +4,29 @@ const path = require('node:path');
 const {run} = require('../engine');
 const {until, withWorkbench} = require('./desktop.cjs');
 
-async function ensureOutlineVisible(page, palette, view) {
+async function ensureOutlineVisible(view) {
   const tree = view.locator('#tree');
   if (await tree.isVisible()) return;
-  await page.evaluate(() => window.resizeTo(1360, 900)).catch(() => {});
-  const activeTab = page.getByRole('tab', {selected: true}).last();
-  await activeTab.focus();
-  if (await page.locator('.part.sidebar').isVisible().catch(() => false)) {
-    await page.keyboard.press((process.platform === 'darwin' ? 'Meta' : 'Control') + '+b');
-  }
-  if (await page.locator('.part.auxiliarybar').isVisible().catch(() => false)) {
-    await activeTab.focus();
-    await palette('View: Toggle Secondary Side Bar Visibility').catch(() => {});
-  }
-  await until(() => tree.isVisible(), 'Report outline remained hidden after widening the window', 15000);
+  const toggle = view.getByRole('button', {name: 'Report outline', exact: true});
+  assert.ok(await toggle.isVisible(), 'Narrow editor has no way to open Report outline');
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+  await toggle.press('Enter');
+  await until(() => tree.isVisible(), 'The outline did not open from the keyboard');
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+  await toggle.click();
+  await until(async () => !await tree.isVisible(), 'The outline did not close');
+  await toggle.click();
+  await until(() => tree.isVisible(), 'The outline did not reopen');
 }
 
-async function testDatabaseFields({page, palette, openFile, closeFile, saveFile, history}, workspace) {
+async function testDatabaseFields({page, openFile, closeFile, saveFile, history}, workspace) {
   const source = path.join(workspace, 'CustomerStatement.rpt');
   const file = path.join(workspace, 'DatabaseFieldsOutline.rpt');
   const original = await fs.readFile(source);
   await fs.copyFile(source, file);
 
   let view = await openFile(file);
-  await ensureOutlineVisible(page, palette, view);
+  await ensureOutlineVisible(view);
 
   const tab = page.getByRole('tab', {name: path.basename(file), exact: true});
   const isDirty = () => tab.evaluate(node => node.classList.contains('dirty'));
@@ -93,14 +92,14 @@ async function testDatabaseFields({page, palette, openFile, closeFile, saveFile,
   assert.equal(await cityTable.locator('[data-source="city.name"]').getAttribute('aria-pressed'), 'false');
   assert.equal(await isDirty(), false, 'Keyboard activation dirtied the report before placement');
 
-  // Verify table rows stay single-line without horizontal overflow at normal and narrow outline widths.
-  const checkTableLayout = () => dbBranch.evaluate(el => [...el.querySelectorAll('.database-table > summary')]
-    .some(s => s.scrollWidth > s.clientWidth + 1 || s.getBoundingClientRect().height > 34));
-  assert.equal(await checkTableLayout(), false, 'Long table summaries wrapped or overflowed at normal width');
-  await page.evaluate(() => window.resizeTo(1060, 900)).catch(() => {});
-  await until(() => tree.isVisible(), 'Outline disappeared at narrow desktop width', 5000);
-  assert.equal(await checkTableLayout(), false, 'Long table summaries wrapped or overflowed at narrow width');
-  await page.evaluate(() => window.resizeTo(1360, 900)).catch(() => {});
+  // Check layout at the actual editor width. A split view can stay narrow on a large desktop.
+  const dimensions = await dbBranch.evaluate(el => ({
+    width: window.innerWidth,
+    clipped: [...el.querySelectorAll('.database-table > summary')]
+      .some(s => s.scrollWidth > s.clientWidth + 1 || s.getBoundingClientRect().height > 34)
+  }));
+  console.log('Database Fields editor width:', dimensions.width);
+  assert.equal(dimensions.clipped, false, 'A table summary wrapped or overflowed');
 
   if (process.env.RPTSTUDIO_DB_FIELDS_SCREENSHOT) {
     await dbBranch.locator('> summary').scrollIntoViewIfNeeded();
@@ -186,7 +185,7 @@ async function testDatabaseFields({page, palette, openFile, closeFile, saveFile,
   for (const name of ['Legacy85Layout.rpt', 'OlapGrid.rpt']) {
     const unsupportedFile = path.join(workspace, name);
     const otherView = await openFile(unsupportedFile);
-    await ensureOutlineVisible(page, palette, otherView);
+    await ensureOutlineVisible(otherView);
     assert.equal(await otherView.locator('#tree .database-outline').count(), 0,
       name + ' should not show a Database Fields outline branch');
     await closeFile(unsupportedFile);

@@ -833,6 +833,17 @@ byId("row-preview").onclick = () => {
   dialog.onclose = () => dialog.remove();
   document.body.append(dialog); dialog.showModal(); input.focus();
 };
+// The compact object picker only lists placed objects. Keep the whole
+// outline available when an editor group is too narrow for the sidebar.
+if (authoring) {
+  const toggle = element("button", "Report outline");
+  toggle.type = "button";
+  toggle.id = "outline-toggle";
+  toggle.setAttribute("aria-controls", "tree");
+  toggle.setAttribute("aria-expanded", "false");
+  toggle.onclick = () => toggle.setAttribute("aria-expanded", String(toggle.getAttribute("aria-expanded") !== "true"));
+  byId("tree").before(toggle);
+}
 byId("zoom").onchange = sizeSheet;
 byId("object-picker").onchange = e => {
   const value = e.target.value;
