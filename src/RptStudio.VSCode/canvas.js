@@ -152,7 +152,7 @@ function extendedFeatures(docs, isDiagonal, showScope) {
 }
 
 function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, deleteControl, properties, editText, editFormula, editSubreport, subreportLinks, formatCaption, navigateMenu, reportMenu,
-  notify, isDiagonal, docs, showScope, requestMode, onFieldToolChange, objectLabel = obj => obj.name || obj.kind}) {
+  notify, isDiagonal, docs, showScope, requestMode, onFieldToolChange, canvasItem, objectLabel = obj => obj.name || obj.kind}) {
   const tools = document.createElement('div');
   tools.className = 'report-tools';
   tools.setAttribute('role', 'group');
@@ -213,7 +213,6 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
   document.body.append(menu);
   const buttons = new Map();
   const fragments = new WeakMap();
-  const items = new Map();
   let layout, scope, tool, context, drag, selectedBand = 0;
 
   let drawing;
@@ -289,7 +288,9 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
     formulaButton.hidden = previewMode || obj?.formulaOrdinal == null;
     textButton.hidden = previewMode || !obj?.editable || !['Text','Field heading'].includes(obj.kind);
     deleteButton.hidden = previewMode || !obj?.canDelete || !deleteControl;
-    alignButton.hidden = !alignable(obj) || !alignmentChoices(obj).length;
+    // The menu needs only the first possible reference. Build labels when the dialog opens.
+    alignButton.hidden = !alignable(obj) ||
+      !layout.sections.some(section => section.objects.some(other => other !== obj && alignable(other)));
     refreshReportMenu();
     menu.hidden = false;
     const bounds = node.getBoundingClientRect();
@@ -354,7 +355,7 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
   // Drawings, pictures, grids, cross-tabs and subreport objects keep their own move rules.
   function alignable(obj) {
     if (previewMode || tools.hidden || layout?.legacyArchive || !['Text', 'Field heading', 'Field'].includes(obj?.kind)) return false;
-    if (!obj.canSetBounds || obj.endpoint || !layout.sections.some(s => s.objects.includes(obj))) return false;
+    if (!obj.canSetBounds || obj.endpoint || !canvasItem(obj)) return false;
     const b = boundsOf(obj);
     return b.width > 0 && b.height > 0;
   }
@@ -453,7 +454,7 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
     dialog.onclose = () => {
       dialog.remove();
       // Apply re-renders the canvas, so the opener is gone; Cancel and Escape go back to it.
-      const node = opener?.isConnected ? opener : items.get(target);
+      const node = opener?.isConnected ? opener : canvasItem(target);
       if (node?.isConnected) node.focus({preventScroll:true});
     };
     document.body.append(dialog);
@@ -528,7 +529,7 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
       return true;
     },
     reset(current, id, preview) {
-      endDrag(); hideMenu(); items.clear();
+      endDrag(); hideMenu();
       showFeatures();
       const sameScope = layout != null && scope === id;
       if (sameScope && (current.subreports?.length ?? 0) > (layout.subreports?.length ?? 0)) subreportName.value = '';
@@ -613,7 +614,6 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
       });
     },
     object(item, outline, obj, band, index) {
-      items.set(obj, item);
       if (tools.hidden) return;
       if (!obj.canSetBounds) return;
       item.addEventListener('pointerdown', event => {
