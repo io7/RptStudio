@@ -74,5 +74,35 @@ async function testSectionExpert({openFile,saveFile,closeFile,history}, workspac
   assert.ok(last.text.includes('Cedar') && !last.text.includes('Pine Leaf'));
   await closeFile(file);
   console.log('Section Expert reopened the Basic suppression and Crystal page break, then printed Pine Leaf and Cedar on their own pages.');
+
+  // Verify inherited area New Page Before reaches the live Section Expert UI only on the first subsection.
+  const statement = path.join(workspace, 'CustomerStatement.rpt');
+  view = await openFile(statement);
+  await view.locator('#sheet').getByRole('heading', {name: 'Group header 0', exact: true}).first().click({button: 'right'});
+  await view.getByRole('menuitem', {name: 'Section Expert…', exact: true}).click();
+  dialog = view.getByRole('dialog', {name: 'Section Expert', exact: true});
+  await dialog.getByRole('tab', {name: 'Paging', exact: true}).click();
+  const localBefore = dialog.getByLabel('New Page Before', {exact: true});
+  assert.ok(!await localBefore.isChecked());
+  const areaBefore = dialog.getByLabel('Area New Page Before', {exact: true});
+  const areaText = await areaBefore.textContent();
+  assert.ok(areaText.includes('Enabled on area (read-only)'), areaText);
+  assert.ok(areaText.includes('formulas or suppression'), areaText);
+  assert.equal(await dialog.getByLabel('Area New Page After', {exact: true}).count(), 0);
+  const picker = dialog.getByRole('listbox', {name: 'Sections'});
+  for (const label of ['Group header 0 b', 'Group header 0 c', 'Report header', 'Report footer', 'Page footer']) {
+    await picker.selectOption({label});
+    assert.equal(await dialog.getByLabel('Area New Page Before', {exact: true}).count(), 0, label);
+    assert.equal(await dialog.getByLabel('Area New Page After', {exact: true}).count(), 0, label);
+  }
+  await picker.selectOption({label: 'Group header 0 a'});
+  assert.equal(await dialog.getByLabel('Area New Page Before', {exact: true}).count(), 1);
+  // Local switch stays editable; checking then unchecking is a clean no-op on OK.
+  await localBefore.check();
+  await localBefore.uncheck();
+  await dialog.getByRole('button', {name: 'OK', exact: true}).click();
+  await dialog.waitFor({state: 'hidden'});
+  await closeFile(statement);
+  console.log('Section Expert displayed read-only inherited area paging only on Group header 0 a.');
 }
 module.exports = {testSectionExpert};

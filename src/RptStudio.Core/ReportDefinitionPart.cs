@@ -49,6 +49,7 @@ internal sealed class ReportDefinitionPart
             ReportFields.LinkSources.FirstOrDefault(f => f.Source.Equals(control.Reference, StringComparison.OrdinalIgnoreCase))?.Type;
     }
     public required Dictionary<int, TslvRecord> SectionFormats { get; init; }
+    public Dictionary<int, NativeConditions.AreaPagingFlags> AreaPaging { get; private init; } = [];
     public Dictionary<int, List<NativeFormatRule>> SectionFormatRules { get; private init; } = [];
 
     private Dictionary<int, int> conditionUses = [];
@@ -129,7 +130,8 @@ internal sealed class ReportDefinitionPart
             DatabaseTypes = FormulaNulls.DatabaseTypes(schema, databaseFields), WritableSections = NativeSection.Read(payload, chunks),
             CustomFunctions = NativeFormula.Read(payload, chunks, 335), Formulas = formulas, conditionUses = NativeConditions.CountUses(chunks),
             Conditions = NativeConditions.ReadSuppression(chunks, controls, formulas),
-            SectionFormats = sectionFormats, SectionFormatRules = NativeConditions.ReadSectionFormatRules(sectionFormats, scope, formulas) };
+            SectionFormats = sectionFormats, AreaPaging = NativeConditions.AreaPaging(chunks),
+            SectionFormatRules = NativeConditions.ReadSectionFormatRules(sectionFormats, scope, formulas) };
         using (var stream = projection.CreateStream("Contents")) NativeOlapGrid.WriteProjection(stream, payload, chunks, olap);
         foreach (int index in part.Controls.Select(c => c.Embedding).OfType<int>().Where(i => i >= 0).Distinct())
         {

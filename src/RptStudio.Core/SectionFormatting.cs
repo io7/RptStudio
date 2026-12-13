@@ -45,6 +45,11 @@ internal static class SectionFormatting
         }).ToArray();
     }
 
+    private const string InheritedAreaNewPageBefore =
+        "Enabled on area (read-only). Unchecking New Page Before here does not clear it; formulas or suppression may still affect paging.";
+    private const string InheritedAreaNewPageAfter =
+        "Enabled on area (read-only). Unchecking New Page After here does not clear it; formulas or suppression may still affect paging.";
+
     internal static ObjectFormatEditor Inspect(ReportDefinitionPart part, LayoutSection section, bool? canCreate = null)
     {
         var rows = Entries(part, section, canCreate).Select(e => e.Property).ToList();
@@ -54,6 +59,13 @@ internal static class SectionFormatting
             if (section.BackColor != null) rows.Add(Row("BackColor", "Color", "Background Color", section.BackColor));
             if (!string.IsNullOrWhiteSpace(section.SuppressFormula)) rows.Add(Row("SuppressFormula", "Common", "Suppress formula", section.SuppressFormula));
             if (!string.IsNullOrWhiteSpace(section.BackColorFormula)) rows.Add(Row("BackColorFormula", "Color", "Background formula", section.BackColorFormula));
+        }
+        if (part.AreaPaging.TryGetValue(section.FileIndex, out var areaPaging))
+        {
+            if (areaPaging.NewPageBefore)
+                rows.Add(Row("AreaNewPageBefore", "Paging", "Area New Page Before", InheritedAreaNewPageBefore));
+            if (areaPaging.NewPageAfter)
+                rows.Add(Row("AreaNewPageAfter", "Paging", "Area New Page After", InheritedAreaNewPageAfter));
         }
         rows.Add(Row("Height", "Common", "Height (twips)", Number(section.HeightTwips)));
         rows.Add(Row("ObjectCount", "Common", "Controls", Number(section.Objects.Count)));
