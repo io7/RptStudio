@@ -745,7 +745,7 @@ internal sealed partial class PrintRunningTotals
         foreach (var box in footerRows[^count..].SelectMany(row => row.Descendants(ns + "Textbox")))
         {
             if (!byValue.TryGetValue(((string?)box.Element(ns + "Value"))?.Trim() ?? "", out var total)) continue;
-            Mark(box, $"\"{prefix}p|{pageFooterTotals.Count.ToString(CultureInfo.InvariantCulture)}\"");
+            PrintItemMarks.Append(box, $"\"{prefix}p|{pageFooterTotals.Count.ToString(CultureInfo.InvariantCulture)}\"");
             pageFooterTotals.Add(total);
         }
         if (pageFooterTotals.Count == 0) return;
@@ -762,22 +762,7 @@ internal sealed partial class PrintRunningTotals
         foreach (var item in bands.SelectMany(row => row.Descendants()).Where(e =>
                      (e.Name == ns + "Textbox" || e.Name == ns + "Rectangle" || e.Name == ns + "Line" || e.Name == ns + "Image") &&
                      ((string?)e.Attribute("Name"))?.EndsWith("_NoRows", StringComparison.Ordinal) != true).ToArray())
-            Mark(item, tag);
-
-        // The item's tooltip, then the mark. A tooltip of the variable pass keeps its leading
-        // text, which the object flow reads from the report definition.
-        void Mark(XElement item, string mark)
-        {
-            if (item.Element(ns + "ToolTip") is not { } tooltip)
-            {
-                item.Add(new XElement(ns + "ToolTip", "=" + mark));
-                return;
-            }
-            string value = tooltip.Value;
-            string original = !value.StartsWith('=') ? "\"" + value.Replace("\"", "\"\"") + "\""
-                : PrintVariables.IsMarked(value) ? value[1..] : "(" + value[1..] + ")";
-            tooltip.Value = "=" + original + " & " + mark;
-        }
+            PrintItemMarks.Append(item, tag);
     }
 
     /// <summary>Reads and removes this pass's marks from the tooltips of built pages: the
