@@ -38,8 +38,10 @@ namespace RptStudio.Printing;
 // that holds their whole group. Inside an embedded subreport, the placement's extent on each
 // page takes the place of the body. Every piece of a box is closed, whatever its Close
 // Border on Page Break setting, and a box with a drop shadow casts it from every piece.
-// A repeated header can have empty sections after its first section. Other headers and
-// footers of several sections keep their drawings at their local size. A word-1
+// A repeated header can have empty sections after its first section. In a main report with
+// one nonrepeating group, a drawing that starts in a later section of its header ends at its
+// stored offset into the first detail row or the footer where the group prints on one page.
+// Other headers and footers of several sections keep their drawings at their local size. A word-1
 // line can name a footer even though SP40 prints it horizontally. In a main
 // report with one nonrepeating group, equal endpoints give a point in its
 // header. Embedded reports retain the previous single-page behavior.
@@ -73,7 +75,8 @@ internal sealed partial class GroupDrawingPrint
 
     // MainLayout: the report has one group and no repeated group header, the only reports in
     // which main extends group drawings.
-    private sealed record Level(int Index, Section Footer, Section? Detail, List<(ShapeObject Shape, SpanKind Kind)> Candidates,
+    // Row: the header section, by its row in the group header, that a candidate starts in.
+    private sealed record Level(int Index, Section Footer, Section? Detail, List<(ShapeObject Shape, SpanKind Kind, int Row)> Candidates,
         bool MainLayout, int HeaderRows);
 
     // formatCells: the cells a conditional format addresses, per report scope ("Report" or a
@@ -175,9 +178,14 @@ internal sealed partial class GroupDrawingPrint
         for (int level = 0; level < report.Groups.Count; level++)
         {
             var headers = bands.Where(s => s.Type == SectionType.GroupHeader && s.GroupLevel == level).ToArray();
+            // A main report group header of several sections, none suppressed and none repeated:
+            // SP40 ends a drawing that starts in a later section at its stored offset into the
+            // first detail row or the group footer, as it does for a header of one section.
+            bool split = headers.Length > 1 && mainLayout && clipWidth == 0
+                && headers.All(s => !s.Suppress && s.SuppressFormula == null && s.HeightTwips > 0);
             // OuterTwoSectionRepeat: the source is still the first positioned row.
             // Later empty sections only add space above the inner group.
-            if (headers.Length > 1 && (clipWidth != 0 || !report.Groups[level].RepeatGroupHeader ||
+            if (headers.Length > 1 && !split && (clipWidth != 0 || !report.Groups[level].RepeatGroupHeader ||
                 headers.Any(s => !s.RepeatGroupHeader || s.Suppress || s.SuppressFormula != null || s.HeightTwips <= 0) ||
                 headers.Skip(1).Any(s => s.Objects.Count != 0))) continue;
             if (headers is not [var header, ..]
@@ -185,21 +193,23 @@ internal sealed partial class GroupDrawingPrint
                 || header.Suppress || header.SuppressFormula != null || footer.SuppressFormula != null)
                 continue;
 
-            var candidates = new List<(ShapeObject, SpanKind)>();
+            var candidates = new List<(ShapeObject, SpanKind, int)>();
             Section? detail = mainLayout && clipWidth == 0 &&
                 bands.Where(s => s.Type == SectionType.Details).ToArray() is [{ Suppress: false, SuppressFormula: null } row] ? row : null;
             // SuppressedFooter: SP40 ends the frame at the last printed detail.
             // Only a single visible detail in a non-repeating group has an unambiguous end.
-            if (footer.Suppress && detail == null) continue;
-            Collect(header, footer, SpanKind.HeaderToFooter);
+            if (footer.Suppress && (detail == null || split)) continue;
+            // A split header keeps the drawings of its first section at their local size.
+            var starts = split ? headers.Skip(1).Select((s, i) => (Section: s, Row: i + 1)).ToArray() : [(header, 0)];
+            foreach (var (from, headerRow) in starts) Collect(from, footer, SpanKind.HeaderToFooter, headerRow);
             if (detail != null && !footer.Suppress)
             {
-                Collect(header, detail, SpanKind.HeaderToDetail);
-                Collect(detail, footer, SpanKind.DetailToFooter);
+                foreach (var (from, headerRow) in starts) Collect(from, detail, SpanKind.HeaderToDetail, headerRow);
+                if (!split) Collect(detail, footer, SpanKind.DetailToFooter, 0);
             }
             if (candidates.Count > 0) levels.Add(new(level, footer, detail, candidates, mainLayout, headers.Length));
 
-            void Collect(Section from, Section to, SpanKind kind)
+            void Collect(Section from, Section to, SpanKind kind, int startRow)
             {
                 var shapes = from.Objects.OfType<ShapeObject>()
                     .Where(s => clipWidth <= 0 || s.Bounds.Left < clipWidth)
@@ -215,7 +225,12 @@ internal sealed partial class GroupDrawingPrint
                     if (kind != SpanKind.HeaderToFooter && (shape.ExtendToBottomOfSection || NativeShapeModel.EndsAtItsTopInSap(shape)
                         || shape.SuppressOverride == true || shape.SuppressFormula != null || shape.Bounds.Height == 0
                         || kind == SpanKind.DetailToFooter && shape is not LineObject)) continue;
-                    candidates.Add((shape, kind));
+                    // From a later header section, only an upright line or a box without a
+                    // shadow that prints unconditionally to its stored offset.
+                    if (startRow > 0 && (shape.ExtendToBottomOfSection || shape.SuppressOverride == true || shape.SuppressFormula != null
+                        || shape.Bounds.Height == 0 || NativeShapeModel.IsDiagonalInSap(shape) || NativeShapeModel.EndsAtItsTopInSap(shape)
+                        || shape is BoxObject && shape.Format?.DropShadow == true)) continue;
+                    candidates.Add((shape, kind, startRow));
                 }
             }
         }
@@ -268,8 +283,13 @@ internal sealed partial class GroupDrawingPrint
             string key = string.Join(" & \"|\" & ", keys.Take(level.Index + 1));
             var tableGroup = tableGroups[level.Index];
             var repeated = repeatBands[level.Index];
-            if (level.HeaderRows > 1 && repeated?.Count != level.HeaderRows) continue;
-            var startBand = level.HeaderRows > 1 ? repeated![0] : PositionedBand(tableGroup.Element(ns + "Header"), ns);
+            // Split: a nonrepeating header of several sections, one table row for each.
+            bool split = level.HeaderRows > 1 && level.MainLayout;
+            if (level.HeaderRows > 1 && !split && repeated?.Count != level.HeaderRows) continue;
+            var startBand = level.HeaderRows > 1 && !split ? repeated![0] : PositionedBand(tableGroup.Element(ns + "Header"), ns);
+            var headerRows = tableGroup.Element(ns + "Header")?.Element(ns + "TableRows")?.Elements(ns + "TableRow").ToArray() ?? [];
+            if (split && headerRows.Length != level.HeaderRows) continue;
+            var rowSources = split ? headerRows.Select(r => Sources(PositionedRow(r, ns), ns)).ToArray() : null;
             var details = tableGroup.Parent?.Parent?.Element(ns + "Details");
             bool lastDetail = level.Footer.Suppress;
             int endHeight = lastDetail ? level.Detail!.HeightTwips : level.Footer.HeightTwips;
@@ -293,14 +313,14 @@ internal sealed partial class GroupDrawingPrint
                 samePage: unknownRepeat.Take(level.Index).Any(u => u)) { EndAtLastDetail = lastDetail };
             bool footerOfCells = FooterOfCells(tableGroup.Element(ns + "Footer"), ns);
             var matched = new List<(XElement Source, DrawingSpan Span, XElement[] Shadow)>();
-            foreach (var (shape, kind) in level.Candidates)
+            foreach (var (shape, kind, startRow) in level.Candidates)
             {
                 if (kind == SpanKind.HeaderToDetail && detailMark == null) continue;
                 // SP40 samples cover a single nonrepeating group and a footer printed
                 // as one band or one cell. Keep the local size in other layouts.
                 bool endsAtItsTop = NativeShapeModel.EndsAtItsTopInSap(shape);
                 if (endsAtItsTop && (!level.MainLayout || footerOfCells || shape.ExtendToBottomOfSection)) continue;
-                var source = Only((kind == SpanKind.DetailToFooter ? detailSources : sources)[Placement(shape, clipWidth)]);
+                var source = Only((kind == SpanKind.DetailToFooter ? detailSources : rowSources?[startRow] ?? sources)[Placement(shape, clipWidth)]);
                 if (source == null || source.Element(ns + "ToolTip") != null || source.Element(ns + "ZIndex") != null)
                     continue;
                 XElement[] shadow = [];
@@ -318,7 +338,8 @@ internal sealed partial class GroupDrawingPrint
                 int diagonal = NativeShapeModel.IsDiagonalInSap(shape) ? shape.Bounds.Width : 0;
                 bool point = endsAtItsTop && !embedded && shape.Bounds.Height > 0 && NativeShapeModel.IsHorizontalPoint(shape);
                 matched.Add((source, new(kind, lastDetail || shape.ExtendToBottomOfSection ? height : shape.EndBottomTwips, height,
-                    endsAtItsTop || kind != SpanKind.HeaderToFooter || diagonal > 0, diagonal, (float)StartShiftTwips(shape) / 20, point), shadow));
+                    // A split header's drawings are measured only where the group is on one page.
+                    endsAtItsTop || kind != SpanKind.HeaderToFooter || diagonal > 0 || split, diagonal, (float)StartShiftTwips(shape) / 20, point), shadow));
             }
             if (matched.Count == 0) continue;
             if (wrap)
@@ -522,9 +543,11 @@ internal sealed partial class GroupDrawingPrint
 
     // A single positioned table row maps its sole inner rectangle to the section origin.
     // Grid cells, split bands and different converter layouts retain their native fallback.
-    private static XElement? PositionedBand(XElement? band, XNamespace ns)
+    private static XElement? PositionedBand(XElement? band, XNamespace ns) =>
+        PositionedRow(Only(band?.Element(ns + "TableRows")?.Elements(ns + "TableRow")), ns);
+
+    private static XElement? PositionedRow(XElement? row, XNamespace ns)
     {
-        var row = Only(band?.Element(ns + "TableRows")?.Elements(ns + "TableRow"));
         var cell = Only(row?.Element(ns + "TableCells")?.Elements(ns + "TableCell"));
         var item = Only(cell?.Element(ns + "ReportItems")?.Elements());
         return item?.Name == ns + "Rectangle" && item.Element(ns + "ReportItems") != null &&
