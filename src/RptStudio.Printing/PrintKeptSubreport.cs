@@ -12,7 +12,10 @@ internal static class PrintKeptSubreport
     // decides where its pages start. Do not add another break around it.
     internal static bool CanKeep(ReportDefinition parent, SubreportObject placement, ReportDefinition child, LayoutObject design) =>
         design.SubreportFormat?.CanGrow == true && placement.Links.Count == 0 &&
-        design.StoredFormatRules?.Any(r => r.Property is "CanGrow" or "KeepTogether" or "Height") != true &&
+        // A styled frame belongs to the parent. Moving only its contents would
+        // leave an empty outline or fill at the foot of the previous page.
+        design.StoredFormatRules is not { Count: > 0 } &&
+        placement.Format is null or { BorderLeft: 0, BorderRight: 0, BorderTop: 0, BorderBottom: 0, DropShadow: false, BackColor: null } &&
         parent.Groups.Count == 0 && parent.Sections.Any(s => s.Type == SectionType.Details && s.KeepTogether &&
             s.Objects.Contains(placement) && s.Objects.Count(o => o is SubreportObject) == 1) &&
         child.Groups.Count == 0 && string.IsNullOrWhiteSpace(child.RecordSelectionFormula) &&

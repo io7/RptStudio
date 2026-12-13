@@ -96,12 +96,25 @@ public sealed partial class SubreportContinuationPrintTests
         AssertLine(first, "C005", 697.2);
     }
 
-    private static async Task<PdfDocument> TallHeader(bool keep, int lines, bool keepSection = true)
+    [Fact]
+    public async Task AFrameNeverStartsOnAPageWithoutItsChild()
+    {
+        using var pdf = await TallHeader(true, 30, border: true);
+        var first = pdf.GetPage(1);
+        Assert.Contains(first.Paths, p => p.IsStroked);
+        AssertLine(AllLines(first), "Name of line", 549.9);
+        AssertLine(AllLines(first), "C001", 599.2);
+    }
+
+    private static async Task<PdfDocument> TallHeader(bool keep, int lines, bool keepSection = true, bool border = false)
     {
         var source = Continuation();
         var child = source.Layout.Sections[Details].Objects.Single(o => o.Name == "Lines");
         var bytes = source.SetObjectFormat(new(new FormatTarget("", child.FormatIndex!.Value),
             [new PropertyEdit("KeepTogether", keep ? "true" : "false")]));
+        if (border)
+            bytes = ReportDocument.Open(bytes).SetObjectFormat(new(new FormatTarget("", child.FormatIndex.Value),
+                [new("LeftLine", "1"), new("RightLine", "1"), new("TopLine", "1"), new("BottomLine", "1")]));
         if (!keepSection)
             bytes = ReportDocument.Open(bytes).SetObjectFormat(new(new("", Section: Details), [new("KeepSectionTogether", "false")]));
         var layout = ReportDocument.Open(bytes).Layout;
