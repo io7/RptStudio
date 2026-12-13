@@ -366,6 +366,20 @@ dialog th, dialog td { border: 1px solid #bbc6d6; padding: .3rem .65rem; }
 .print-date-and-time footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 12px 20px; border-top: 1px solid var(--dialog-edge); }
 .print-date-and-time [role=alert] { margin-inline-end: auto; }
 .outline .parameter-new, .outline .running-total-new { color: var(--muted); }
+.outline .database-table { border-bottom: 0; margin: 0; min-width: 0; }
+.outline .database-table > summary { display: flex; align-items: center; gap: 6px; list-style: none; padding: 5px 4px 5px 12px; font-size: .86rem; font-weight: 500; }
+.outline .database-table > summary::-webkit-details-marker { display: none; }
+.outline .database-table > summary::before { content: "▸"; flex: none; width: 10px; color: var(--muted); font-size: .78rem; }
+.outline .database-table[open] > summary::before { content: "▾"; }
+.outline .database-table-name { float: none; flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: inherit; color: inherit; }
+.outline .database-table-count { float: none; flex: none; font-variant-numeric: tabular-nums; color: var(--muted); font-size: .8rem; }
+.outline .database-fields-list { max-height: min(16rem, 36vh); overflow-y: auto; margin-bottom: 4px; min-width: 0; }
+.outline .database-field-item { padding: 4px 4px 4px 24px; }
+.outline .database-outline > .database-field-item { padding: 4px 4px 4px 17px; }
+.outline .database-fields-list .database-field-item:last-child { margin-bottom: 0; }
+.outline .database-field-item:focus-visible { outline-offset: -2px; }
+.outline .database-field-item[aria-pressed=true] { background: #e8efff; color: #244a9e; font-weight: 600; }
+.vscode-editor .outline .database-field-item[aria-pressed=true] { color: var(--vscode-inputOption-activeForeground, var(--vscode-foreground)); background: var(--vscode-inputOption-activeBackground, #e8efff); box-shadow: inset 2px 0 0 var(--vscode-focusBorder, #284ea9); }
 .format-dialog.parameter-fields { width: min(30rem, calc(100vw - 24px)); }
 .format-dialog.running-total-dialog { width: min(31rem, calc(100vw - 24px)); }
 .running-total-dialog .parameter-body { grid-template-columns: minmax(0, 1fr); }

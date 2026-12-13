@@ -4,6 +4,7 @@ import {showSubreportLinks} from "./subreport-links.js";
 import {showParameterFields, showNewRunningTotal} from "./parameter-fields.js";
 import {createFormulaComponents} from "./formula-components.js";
 import {drawingRefusal} from "./drawing-rules.js";
+import {groupDatabaseFields} from "./database-fields.js";
 const editorHost = globalThis.rptStudioHost;
 const byId = id => document.getElementById(id);
 const element = (tag, text, className) => {
@@ -34,6 +35,7 @@ const canvasItems = new Map();
 const outlineItems = new Map();
 // Outline entries of the parameter fields by name; "" is the Parameter Fields heading.
 const parameterItems = new Map();
+const databaseFieldItems = new Map();
 let refreshParameterFields;
 const sectionsByObject = new Map();
 const formatTargets = new Map();
@@ -81,6 +83,9 @@ const authoring = editorHost?.createCanvas({
   properties(obj, opener, action) {
     select(obj);
     openFormat(obj, opener, action);
+  },
+  onFieldToolChange(source) {
+    for (const [key, item] of databaseFieldItems) item.setAttribute("aria-pressed", String(source !== null && key === source));
   },
   editText: editTextObject
 });
@@ -859,7 +864,7 @@ function renderReport() {
   const tree = byId("tree"), sheet = byId("sheet"), picker = byId("object-picker");
   tree.replaceChildren(); sheet.replaceChildren(); picker.replaceChildren();
   sheet.classList.toggle("archive-sheet", !!layout.legacyArchive);
-  canvasItems.clear(); outlineItems.clear(); sectionsByObject.clear(); formatTargets.clear(); parameterItems.clear();
+  canvasItems.clear(); outlineItems.clear(); sectionsByObject.clear(); formatTargets.clear(); parameterItems.clear(); databaseFieldItems.clear();
   objectList.length = 0;
   authoring?.reset(layout, byId("scope").value, preview);
   if (layout.legacyArchive) {
@@ -1086,6 +1091,8 @@ function renderReport() {
     tree.append(entry);
     linkGroup(reportGroup, entry, picker);
   }
+  const databaseFields = authoring?.databaseFields?.() ?? [];
+  if (databaseFields.length) tree.append(databaseFieldOutline(databaseFields));
   if (layout.parameterDefinitions) tree.append(parameterOutline(layout.parameterDefinitions));
   if (layout.runningTotalOptions || layout.runningTotals?.length) tree.append(runningTotalOutline());
   // Draw a clipped portion in each section so the rule never paints over a section title.
@@ -1118,6 +1125,39 @@ function renderReport() {
     item.classList.add("drawn-shape");
   }
   sizeSheet();
+}
+
+function databaseFieldOutline(sources) {
+  const group = element("details", undefined, "database-outline");
+  const heading = element("summary", "Database Fields");
+  heading.append(element("span", String(sources.length)));
+  group.append(heading);
+  const {tables, ungrouped} = groupDatabaseFields(sources);
+  const makeLeaf = entry => {
+    const item = element("button", entry.field, "database-field-item");
+    item.type = "button";
+    item.dataset.source = entry.source;
+    item.setAttribute("aria-label", entry.source);
+    item.setAttribute("aria-pressed", "false");
+    item.title = entry.source + " · Select to place in a section";
+    item.onclick = () => authoring.selectDatabaseField(entry.source);
+    databaseFieldItems.set(entry.source, item);
+    return item;
+  };
+  for (const {table, fields} of tables) {
+    const tableGroup = element("details", undefined, "database-table");
+    const tableHeading = element("summary");
+    tableHeading.title = table;
+    tableHeading.append(element("span", table, "database-table-name"), element("span", String(fields.length), "database-table-count"));
+    tableGroup.append(tableHeading);
+    tableGroup.open = tables.length === 1 && ungrouped.length === 0;
+    const list = element("div", undefined, "database-fields-list");
+    for (const entry of fields) list.append(makeLeaf(entry));
+    tableGroup.append(list);
+    group.append(tableGroup);
+  }
+  for (const entry of ungrouped) group.append(makeLeaf(entry));
+  return group;
 }
 
 function runningTotalOutline() {
