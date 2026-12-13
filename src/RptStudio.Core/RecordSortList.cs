@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Parser.Chunks;
 
@@ -6,7 +7,11 @@ namespace RptStudio.Core;
 /// <summary>One key of the sort order that the design defines. Kind is Group, Summary (a group's
 /// top or bottom N), Database or Formula (record sorts). Direction is null when RptStudio does not
 /// recognize the saved value.</summary>
-public sealed record LayoutRecordSort(string Kind, string Field, string? Direction);
+public sealed record LayoutRecordSort(string Kind, string Field, string? Direction)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RankedBy { get; init; }
+}
 
 /// <summary>The sort keys of one report scope in priority order: the groups by level, then the record
 /// sorts in the order the file stores them. Unreadable counts the stored sort entries that are not listed.
@@ -28,17 +33,27 @@ public sealed record RecordSortList(IReadOnlyList<LayoutRecordSort> Keys, int Un
             if (string.IsNullOrEmpty(name) || used + 4 > record.Data.Length || record.Data[used] > 2) unreadable++;
             else stored.Add((name, record.Data[used], record.Data[used + 3]));
         }
-        bool summaries = report.Groups.Any(g => g.TopN != null);
-        if (report.SortFields.Count == 0 && !summaries && unreadable == 0) return null;
+        // A summary belongs to the next ranked group by level. The parser can discard a
+        // malformed summary or an extra one. Never shift its name or direction onto another group.
+        var summaries = stored.Where(s => s.Kind == 2).ToArray();
+        int rankedGroups = report.Groups.Count(g => g.TopN != null);
+        bool paired = summaries.Length == rankedGroups;
+        if (!paired) unreadable += summaries.Length;
+        if (report.SortFields.Count == 0 && rankedGroups == 0 && unreadable == 0) return null;
 
         var keys = new List<LayoutRecordSort>();
         // Report.Groups and the described groups share one order: by level.
-        bool summaryDirections = stored.Where(s => s.Kind == 2).All(s => s.Direction is 0 or 1);
+        int nextSummary = 0;
         for (int i = 0; i < groups.Count && i < report.Groups.Count; i++)
         {
             var group = groups[i];
             bool ranked = group.Order.StartsWith("Top ", StringComparison.Ordinal) || group.Order.StartsWith("Bottom ", StringComparison.Ordinal);
-            if (report.Groups[i].TopN != null) keys.Add(new("Summary", group.Field, summaryDirections && ranked ? group.Order : null));
+            if (report.Groups[i].TopN != null)
+            {
+                var summary = paired ? summaries[nextSummary++] : default;
+                string? order = paired && ranked && summary.Direction is 0 or 1 ? group.Order : null;
+                keys.Add(new("Summary", group.Field, order) { RankedBy = summary.Name });
+            }
             else keys.Add(new("Group", group.Field, group.Order switch
             {
                 "Ascending" or "Descending" => group.Order,

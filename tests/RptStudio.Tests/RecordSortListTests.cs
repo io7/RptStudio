@@ -85,7 +85,22 @@ public sealed class RecordSortListTests
             return ContentsCodec.Encode([..b, ..SortFrame(2, "Sum of shipment.freight_cost", rankDirection)], stored);
         });
         var doc = ReportDocument.Open(original);
-        Assert.Equal([new LayoutRecordSort("Summary", "@TransitDays", expected)], doc.Layout.RecordSorts!.Keys);
+        var key = Assert.Single(doc.Layout.RecordSorts!.Keys);
+        Assert.Equal(("Summary", "@TransitDays", expected), (key.Kind, key.Field, key.Direction));
+        Assert.Equal("Sum of shipment.freight_cost", key.RankedBy);
+        Assert.Equal(original, doc.SaveDesign(new()));
+    }
+
+    [Fact]
+    public void AnOrphanSummaryCannotBecomeARankOnAnOrdinaryGroup()
+    {
+        var original = ReplaceContents(Fixture("TransitTime.rpt"), "", stored =>
+            ContentsCodec.Encode([..ContentsCodec.Decode(stored), ..SortFrame(2, "Sum of shipment.freight_cost", 1)], stored));
+        var doc = ReportDocument.Open(original);
+        var list = Assert.IsType<RecordSortList>(doc.Layout.RecordSorts);
+        Assert.Equal(1, list.Unreadable);
+        Assert.All(list.Keys, k => Assert.Null(k.RankedBy));
+        Assert.DoesNotContain("RankedBy", JsonSerializer.Serialize(list));
         Assert.Equal(original, doc.SaveDesign(new()));
     }
 

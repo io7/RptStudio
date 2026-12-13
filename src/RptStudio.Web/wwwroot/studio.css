@@ -48,7 +48,8 @@ h2 { margin: 0; font-size: .95rem; font-weight: 680; letter-spacing: -.015em; co
 .outline button, .outline .running-total-label { display: block; text-align: left; width: 100%; background: transparent; border: 0; padding: 5px 4px 5px 17px; font-size: .86rem; font-weight: 450; color: #44526a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .outline :is(button, .running-total-label):last-child { margin-bottom: 7px; }
 .outline .record-sort-list { margin: 0 0 7px; padding: 0 4px 0 2.1rem; font-size: .86rem; font-weight: 450; color: #44526a; }
-.outline .record-sort-list li { padding: 3px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.outline .record-sort-list li { padding: 4px 0; white-space: normal; overflow-wrap: anywhere; }
+.outline .record-sort-list strong { font-weight: 600; }
 .outline .record-sort-note { margin: 0 0 5px; padding: 0 4px 0 17px; font-size: .78rem; color: var(--muted); }
 .outline [aria-current=true], .bandname.selected { background: #e8efff; color: #244a9e; font-weight: 600; }
 .canvas-panel { background: #e5eaf1; min-width: 0; }
