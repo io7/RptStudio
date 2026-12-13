@@ -150,6 +150,9 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
     public IReadOnlyList<LayoutScript> Scripts { get; init; } = [];
     public IReadOnlyList<ReportFieldChoice> ReportFields { get; init; } = [];
     public IReadOnlyList<LayoutGroup> Groups { get; init; } = [];
+    /// <summary>The sort keys the design defines, read only; null when it defines no record or summary sort.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RecordSortList? RecordSorts { get; init; }
     public IReadOnlyList<LayoutBinding> Bindings { get; init; } = [];
     public IReadOnlyList<LayoutParameter> Parameters { get; init; } = [];
     /// <summary>Parameter fields as the Create/Edit Parameter dialog shows them, with what the Field Explorer may do.</summary>
@@ -517,6 +520,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
         string? groupSelection = !string.IsNullOrWhiteSpace(report.GroupSelectionFormula) ? report.GroupSelectionFormula :
             scripts.FirstOrDefault(s => s.Kind == "Group selection" && !string.IsNullOrWhiteSpace(s.Text))?.Text;
         var parameterAuthoring = linkedParameterIds == null ? default : ParameterAuthoring(part, linkedParameterIds, report);
+        var groups = NativeGroupOrder.Describe(report, part, sections, bands);
         return new(page.WidthTwips - page.LeftMarginTwips - page.RightMarginTwips, bands) { Subreports = children.Values.ToArray(),
             ParameterDefinitions = parameterAuthoring.Definitions, CanCreateParameter = linkedParameterIds != null && parameterAuthoring.Reason == null,
             ParameterReadOnlyReason = parameterAuthoring.Reason,
@@ -526,7 +530,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             Formulas = report.Fields.OfType<FormulaField>().GroupBy(f => f.Name.TrimStart('@'), StringComparer.OrdinalIgnoreCase)
                 .Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => byName[g.Key].FirstOrDefault(f => f.Formula.Text == g.First().FormulaText)?.Formula
                     ?? (byName[g.Key].Count() == 1 ? byName[g.Key].First().Formula : new ReportFormula(g.First().FormulaText, g.First().Syntax == FormulaSyntax.Basic) { DefaultValuesForNulls = g.First().DefaultValuesForNulls }), StringComparer.OrdinalIgnoreCase),
-            Groups = NativeGroupOrder.Describe(report, part, sections, bands),
+            Groups = groups, RecordSorts = RecordSortList.Describe(report, part, groups),
             Parameters = report.Fields.OfType<ParameterField>()
                 .Select(p => new LayoutParameter(p.Name, p.DataType, p.DefaultValue, string.IsNullOrEmpty(p.PromptText) ? null : p.PromptText)).ToArray(),
             RunningTotals = describedTotals,

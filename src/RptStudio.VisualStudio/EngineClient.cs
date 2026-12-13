@@ -269,6 +269,8 @@ internal sealed class TemplateLayout
     [DataMember] public TemplateSummarySource[] SummarySources { get; set; } = Array.Empty<TemplateSummarySource>();
     [DataMember] public TemplateSummaryFunction[] SummaryFunctions { get; set; } = Array.Empty<TemplateSummaryFunction>();
     [DataMember] public TemplateGroup[] Groups { get; set; } = Array.Empty<TemplateGroup>();
+    // Null when the design defines no record or summary sort.
+    [DataMember] public TemplateRecordSortList? RecordSorts { get; set; }
     [DataMember] public TemplateSection[] Sections { get; set; } = Array.Empty<TemplateSection>();
 }
 
