@@ -3,9 +3,10 @@ namespace RptStudio.Core;
 internal static class CrossTabExpert
 {
     internal static ObjectFormatEditor Describe(ObjectFormatEditor sheet,
-        IReadOnlyList<NativeCrossTabEdit> calculations, CrossTabDefinition? grid)
+        IReadOnlyList<NativeCrossTabEdit> calculations, CrossTabDefinition? grid, NativeCrossTabColumn? column)
     {
         var properties = sheet.Properties.Where(p => p.Tab == "Cross-tab").Select(p => p.Key switch {
+            NativeCrossTabColumn.Key when column != null => column.Describe(p) with { Tab = "Cross-Tab" },
             "Measures" => p with { Tab = "Cross-Tab", Label = "Summarized fields" },
             "ShowGrid" => p with { Tab = "Customize Style" },
             "RowTotals" => Suppression(p, "SuppressRowGrandTotals", "Suppress row grand totals"),
