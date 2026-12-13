@@ -1,12 +1,16 @@
 using System.Buffers.Binary;
 using System.Text;
 using OpenMcdf;
+using RptStudio.Core.Legacy85;
 
 namespace RptStudio.Core;
+
+public sealed record LegacyLayout(int Areas, int Sections, int Objects, string? Problem = null);
 
 public sealed record LegacyArchive(IReadOnlyList<string> DeclaredControls)
 {
     public LegacyFieldDefinitions? Fields { get; init; }
+    public LegacyLayout? Layout { get; init; }
 
     // Pre-Unicode MFC archive header, including the serialized root class declaration.
     private static readonly byte[] Header = [1,5,5,0,0,0,0,0,0,255,255,0,0,18,0, .. "RDReportDefinition"u8];
@@ -34,10 +38,11 @@ public sealed record LegacyArchive(IReadOnlyList<string> DeclaredControls)
         using (contents)
         {
             if (!ReadHeader(contents)) return null;
-            var bytes = new byte[(int)(contents.Length - Header.Length)];
-            contents.ReadExactly(bytes);
+            var bytes = new byte[(int)contents.Length];
+            Header.CopyTo(bytes, 0);
+            contents.ReadExactly(bytes.AsSpan(Header.Length));
             var names = new SortedSet<string>(StringComparer.Ordinal);
-            ReadOnlySpan<byte> tail = bytes;
+            ReadOnlySpan<byte> tail = bytes.AsSpan(Header.Length);
             while (tail.Length >= 6)
             {
                 int at = tail.IndexOf((byte)255);
@@ -53,13 +58,18 @@ public sealed record LegacyArchive(IReadOnlyList<string> DeclaredControls)
                 if (className.All(char.IsAsciiLetter)) names.Add(className);
                 tail = record[(6 + size)..];
             }
-            return new(names.ToArray()) { Fields = LegacyFieldReader.Read(bytes, ArchiveEncoding(root)) };
+            var encoding = ArchiveEncoding(root);
+            return new(names.ToArray())
+            {
+                Fields = LegacyFieldReader.Read(bytes.AsSpan(Header.Length), encoding),
+                Layout = LegacyLayoutReader.Inspect(root, bytes, encoding)
+            };
         }
     }
 
     // PID_CODEPAGE in the Summary Information property set identifies the ANSI encoding.
     // With missing or untested metadata, ASCII identifiers and formulas are still unambiguous.
-    private static Encoding ArchiveEncoding(Storage root)
+    internal static Encoding ArchiveEncoding(Storage root)
     {
         if (root.TryOpenStream("\u0005SummaryInformation", out var stream))
         {

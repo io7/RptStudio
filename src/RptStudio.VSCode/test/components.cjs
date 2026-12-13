@@ -41,7 +41,7 @@ const {testRunningTotal} = require('./running-totals.cjs');
 
 const fixtures = ['PlacedPrompts.rpt','MultiValuePrompts.json','StringRangeCustomers.rpt','StringRangeCustomers.json','RangeCustomers.rpt','RangeCustomers.json','PrintPreview.json','LinkedProducts.json',
   'LinkedSubreport.rpt','LinkedSubreport.json','SubreportNames.rpt','LinkSources.rpt','MixedTextFields.rpt',
-  'ComponentGallery.rpt','PictureMark.png','meridian/ProductCatalog.rpt','meridian/BasicSyntax.rpt','meridian/SharedInvoices.rpt','meridian/SharedInvoices.json','meridian/WideShape.rpt','LegacyArchive.rpt','LegacyFields.rpt','OlapGrid.rpt',
+  'ComponentGallery.rpt','PictureMark.png','meridian/ProductCatalog.rpt','meridian/BasicSyntax.rpt','meridian/SharedInvoices.rpt','meridian/SharedInvoices.json','meridian/WideShape.rpt','LegacyArchive.rpt','LegacyFields.rpt','Legacy85Layout.rpt','OlapGrid.rpt',
   'meridian/TransitTime.rpt','meridian/TransitShipments.json','meridian/CustomerGroups.json','meridian/GroupDrawings.rpt',
   'meridian/EmbeddedGroupDrawings.rpt','meridian/EmbeddedGroupDrawings.json','ledger/Ledger.rpt',
   'meridian/SuppressionDialects.rpt','meridian/SuppressionDialects.json',

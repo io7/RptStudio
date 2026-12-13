@@ -1,0 +1,68 @@
+namespace RptStudio.Core.Legacy85;
+
+// IDs are stream-local MFC object numbers. The host gets counts only. No strings
+// or byte ranges from an unrecognized record are sent to a webview.
+internal sealed class LegacyModel
+{
+    internal List<LegacyArea> Areas { get; } = [];
+    internal List<LegacySection> Sections { get; } = [];
+    internal List<LegacyObject> Objects { get; } = [];
+    internal List<LegacyObject> CellObjects { get; } = [];
+    internal Dictionary<int, LegacyField> Fields { get; } = [];
+    internal Dictionary<int, LegacyGroup> Groups { get; } = [];
+    internal List<LegacySort> Sorts { get; } = [];
+    internal List<LegacyVariable> Variables { get; } = [];
+    internal List<LegacyGuide> Guides { get; } = [];
+    internal List<LegacyConnection> Connections { get; } = [];
+    internal List<LegacyRange> Unmapped { get; } = [];
+    internal int[] SelectionFormulas { get; set; } = [];
+    internal int[] Printer { get; set; } = [];
+    internal int[] Margins { get; set; } = [];
+    internal int[] SectionOrder { get; set; } = [];
+    internal int EndOffset { get; set; }
+}
+
+internal sealed record LegacyRange(int Owner, int Offset, int Length);
+internal sealed record LegacyGuide(int Id, int Position, int[] Connections);
+internal sealed record LegacyConnection(int Id, int Edge, int Guide);
+internal sealed record LegacySort(int Field, int Order);
+internal sealed record LegacyGroup(int Index, int Field, int Order, int NameField, int Formula);
+internal sealed record LegacyVariable(string Name, int Type);
+internal sealed record LegacyField(MfcClass Kind, string Name, int Type, int Width, string Alias,
+    string? Source = null, int[]? References = null, int Operation = 0);
+
+internal sealed record LegacyBandFormat(int Kind, int[] Options, uint Background)
+{
+    internal bool Suppressed => Options[2] == 0;
+    internal bool NewPageBefore => Options[4] != 0;
+    internal bool NewPageAfter => Options[5] != 0;
+    internal bool KeepTogether => Options[6] != 0;
+    internal bool ResetPageNumber => Options[8] != 0;
+    internal bool PrintAtBottom => Options[9] != 0;
+}
+
+internal sealed record LegacyArea(int Id, int Pair, int Kind, int Group, bool Header,
+    LegacyBandFormat Format, int[] Sections);
+internal sealed record LegacySection(int Id, int Area, int Kind, int Group, bool Header,
+    int Number, int Height, LegacyBandFormat Format, int[] Objects);
+internal sealed record LegacyPlacement(int Section, int Left, int Top, int Width, int Height,
+    int[] Horizontal, int[] Vertical);
+internal sealed record LegacyObjectFormat(bool Suppressed, int Alignment, int VerticalAlignment,
+    bool KeepTogether, bool CloseAtPageBreak, bool Grow);
+internal sealed record LegacyBorder(int Left, int Right, int Top, int Bottom, bool Tight,
+    bool Shadow, uint Background, int Thickness);
+internal sealed record LegacyFont(string Face, int Pitch, int Twips, bool Underline, int Weight);
+internal sealed record LegacyFieldFormat(bool SystemDefaults, int Currency, string[] Separators);
+internal sealed record LegacyElement(LegacyFont Font, string? Text, int Field, LegacyFieldFormat? Format);
+internal sealed record LegacyParagraph(int Alignment, int Options, LegacyElement[] Elements);
+internal sealed record LegacyObject(int Id, int Kind, LegacyPlacement Placement, LegacyObjectFormat Format,
+    LegacyBorder Border, int Field, LegacyFont? Font, LegacyFieldFormat? FieldFormat,
+    LegacyParagraph[] Paragraphs, string? ChartTitle)
+{
+    // Crystal takes the alignment from the paragraph, even with a zero word on its
+    // enclosing text object. Growth also depends on the following option in
+    // the observed single-paragraph records. Preserve both stored values.
+    internal LegacyObjectFormat DisplayFormat => Kind == 2 && Paragraphs is [var p]
+        ? Format with { Alignment = p.Alignment, Grow = Format.Grow && p.Options != 0 }
+        : Format;
+}

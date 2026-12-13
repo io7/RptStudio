@@ -4,11 +4,30 @@ const path = require('node:path');
 const {until} = require('./desktop.cjs');
 
 async function testLegacyFields({page,openFile,closeFile}, workspace) {
+  const grouped = path.join(workspace, 'Legacy85Layout.rpt');
+  const groupedView = await openFile(grouped);
+  assert.equal(await groupedView.locator('.archive-layout').innerText(), '7 areas · 7 sections · 8 objects');
+  const colors = await groupedView.locator('#sheet').evaluate(sheet =>
+    ['.archive-layout', '.archive-fields li', '.archive-fields summary'].map(selector =>
+      getComputedStyle(sheet.querySelector(selector)).color));
+  for (const color of colors) {
+    const [red, green, blue] = color.match(/\d+/g).map(component => {
+      const srgb = Number(component) / 255;
+      return srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
+    });
+    const luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+    assert.ok(1.05 / (luminance + 0.05) >= 4.5, color + ' is hard to read on white paper');
+  }
+  assert.equal(await groupedView.locator('#row-preview').isDisabled(), true);
+  assert.deepEqual(await groupedView.locator('.archive-fields li').allTextContents(),
+    ['Orders.Customer · Int32', 'Orders.Amount · Number']);
+  await closeFile(grouped);
   const original = path.join(workspace,'LegacyFields.rpt');
   const bytes = await fs.readFile(original);
   let view = await openFile(original);
   async function inspect() {
     assert.equal(await view.locator('#row-preview').isDisabled(), true);
+    assert.match(await view.locator('.archive-layout').innerText(), /cannot count/);
     await until(() => view.locator('#sheet').evaluate(sheet => {
       const scale = new DOMMatrix(getComputedStyle(sheet).transform).a;
       return scale > 0 && document.querySelector('#sizer').offsetHeight === Math.ceil(sheet.offsetHeight * scale);

@@ -251,7 +251,7 @@ Each save starts from the original file and rewrites only the design streams wit
 
 Both desktop editors check that the document on disk still matches the version they opened. If another editor saves first, use **Save As** to keep your changes in a separate report. If the engine rejects a property, the editor keeps the pending changes so you can correct or undo that edit and save again.
 
-Pre-Unicode MFC archives open for read-only inspection. Both editors list the declared control classes. In supported Crystal Reports 8.5 archives, the report sheet also lists qualified database fields and their types. Expand a formula to read its stored source. Save As preserves the original bytes. Rendering legacy sections and converting them to a newer format remain open work.
+Pre-Unicode MFC archives open for read-only inspection. Both editors list the declared control classes. In supported Crystal Reports 8.5 archives, the report sheet counts areas, sections and placed objects. A cross-tab counts once, including its cells. The sheet lists qualified database fields and their types. Expand a formula to read its stored source. Save As preserves the original bytes. Rendering legacy sections and converting them to a newer format remain open work.
 
 ## Use the .NET library
 
@@ -274,10 +274,11 @@ Use `SaveDesign(new DesignChanges { ... })` for scoped edits. Each control has a
 
 ## Verify a change
 
-The native saved-row test uses a public synthetic report from the pinned reader revision. Run the first command once to cache its verified copy. Future test runs can reuse it offline.
+Run both download commands once. They verify and cache the saved-row samples and 23 public Crystal Reports 8.5 reports. Further test runs can use the same files offline.
 
 ```sh
 node tools/get-saved-rows-fixture.cjs --inputs
+node tools/get-legacy85-fixtures.cjs
 dotnet build RptStudio.slnx -c Release
 dotnet test RptStudio.slnx -c Release --no-build
 ```

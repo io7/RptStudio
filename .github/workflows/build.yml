@@ -34,6 +34,7 @@ jobs:
         with:
           dotnet-version: '10.0.x'
       - run: node tools/get-saved-rows-fixture.cjs --inputs
+      - run: node tools/get-legacy85-fixtures.cjs
       - run: dotnet build RptStudio.slnx --configuration Release
       - run: dotnet test RptStudio.slnx --configuration Release --no-build
       # Again in a culture other than en-US: Norwegian writes "−" (U+2212) for minus and "," for the

@@ -7,6 +7,20 @@ namespace RptStudio.VisualStudio;
 
 internal sealed partial class TemplateView
 {
+    private void ShowLegacyLayout(TemplateLegacyLayout layout)
+    {
+        string Count(int n, string label) => n + " " + label + (n == 1 ? "" : "s");
+        var summary = new TextBlock
+        {
+            Text = layout.Problem ?? string.Join(" · ", Count(layout.Areas, "area"), Count(layout.Sections, "section"),
+                Count(layout.Objects, "object")),
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(8, 0, 8, 8)
+        };
+        AutomationProperties.SetAutomationId(summary, "RptStudioLegacyLayout");
+        paper.Children.Add(summary);
+    }
+
     private void ShowLegacyFields(TemplateLegacyFields fields)
     {
         var panel = new StackPanel { Margin = new Thickness(8) };

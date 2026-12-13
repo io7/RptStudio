@@ -1,4 +1,13 @@
 function Test-LegacyFields([string]$fixture) {
+    $grouped = Join-Path $temp 'Legacy grouped orders.rpt'
+    Copy-Item (Join-Path (Split-Path $fixture) 'Legacy85Layout.rpt') $grouped
+    Open-Report $grouped -Designer
+    $summary = (Editor-Control 'RptStudioLegacyLayout').Current.Name
+    $separator = ' ' + [char]0x00b7 + ' '
+    if ($summary -cne ('7 areas' + $separator + '7 sections' + $separator + '8 objects')) {
+        throw 'The legacy order layout counts differ from the generated design.'
+    }
+    Close-Report $grouped
     $file = Join-Path $temp 'Legacy field inspection.rpt'
     $copy = Join-Path $temp 'Legacy inspection copy.rpt'
     Copy-Item $fixture $file
@@ -6,6 +15,9 @@ function Test-LegacyFields([string]$fixture) {
     $cafe = 'Caf' + [char]0x00e9
     $expected = '// ' + $cafe + ' ' + [char]0x20ac + [char]10 + '{orders.total} * 1.25'
     function Inspect-LegacyFields {
+        if ((Editor-Control 'RptStudioLegacyLayout').Current.Name -notmatch 'cannot count') {
+            throw 'The partial archive must not show layout counts.'
+        }
         $group = Editor-Control 'RptStudioLegacyFormula0'
         $group.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
         $source = (Editor-Control 'RptStudioLegacySource0').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)

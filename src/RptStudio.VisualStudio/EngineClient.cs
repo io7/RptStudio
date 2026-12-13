@@ -298,6 +298,16 @@ internal sealed class TemplateArchive
 {
     [DataMember] public string[] DeclaredControls { get; set; } = Array.Empty<string>();
     [DataMember] public TemplateLegacyFields? Fields { get; set; }
+    [DataMember] public TemplateLegacyLayout? Layout { get; set; }
+}
+
+[DataContract]
+internal sealed class TemplateLegacyLayout
+{
+    [DataMember] public int Areas { get; set; }
+    [DataMember] public int Sections { get; set; }
+    [DataMember] public int Objects { get; set; }
+    [DataMember] public string? Problem { get; set; }
 }
 
 [DataContract]
