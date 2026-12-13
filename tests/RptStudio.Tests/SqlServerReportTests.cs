@@ -20,7 +20,10 @@ public class SqlServerReportTests
     [Theory]
     [InlineData("example.invalid,1433")]
     [InlineData(@"EXAMPLE\EXPRESS")]
-    [InlineData(@"(localdb)\MSSQLLocalDB")]
+    [InlineData(@"localdb\MSSQLLocalDB")]
+    [InlineData(@".\MSSQLLocalDB")]
+    [InlineData("localhost")]
+    [InlineData("localdb.example.invalid")]
     [InlineData("127.0.0.1")]
     public void ConnectionUsesOnlyTheRequestedHostAndIntegratedIdentity(string host)
     {
@@ -36,6 +39,25 @@ public class SqlServerReportTests
     }
 
     [Theory]
+    [InlineData(@"(localdb)\MSSQLLocalDB", 18)]
+    [InlineData(@"(LocalDB)\Personal", 17)]
+    public void OnlyAnExplicitLocalDbInstanceUsesLocalTransport(string host, int driver)
+    {
+        var database = Source with { Server = host };
+        var options = new OdbcConnectionStringBuilder(SqlServerReportSource.ConnectionString(database, driver));
+        Assert.Equal(host, options["Server"]);
+        Assert.Equal("No", options["Encrypt"]);
+        Assert.Equal("No", options["TrustServerCertificate"]);
+        Assert.Equal("Yes", options["Trusted_Connection"]);
+        Assert.Equal("ReadOnly", options["ApplicationIntent"]);
+        if (!OperatingSystem.IsWindows())
+            Assert.Throws<InvalidDataException>(() => SqlServerReportSource.Inspect(database));
+    }
+
+    [Theory]
+    [InlineData(@"(localdb)\Shared,1234", "Books")]
+    [InlineData(@"(localdb)\Host\Instance", "Books")]
+    [InlineData(@"(localdb)\User;Server=somewhere", "Books")]
     [InlineData("example.invalid;Trusted_Connection=no", "Books")]
     [InlineData("example.invalid", "Books;UID=Someone")]
     [InlineData("example.invalid", "{Books}")]

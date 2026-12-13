@@ -66,7 +66,9 @@ Select an **OLAP grid** in the outline to inspect its row and column levels, fil
 
 ## Use a SQL Server table or view
 
-Use SQL Server 2016 or later. Install the 64-bit Microsoft ODBC Driver 18 for SQL Server on the editor machine. The editor can also use Driver 17 when 18 is absent. Use an account with read access to the source. The connection uses your current Windows identity or Kerberos credentials and checks the server certificate. Enter only a server you trust.
+Use SQL Server 2016 or later. Install the 64-bit Microsoft ODBC Driver 18 for SQL Server on the editor machine. The editor can also use Driver 17 when 18 is absent. Use an account with read access to the source. The editor uses your current Windows identity or Kerberos credentials. Network connections require encryption and a trusted server certificate. Enter only a server you trust.
+
+On Windows, enter `(localdb)\MSSQLLocalDB` or the name of your own LocalDB instance after `(localdb)\`. LocalDB uses a local pipe without TLS. Other names, including `localhost`, still require a trusted certificate.
 
 1. In either desktop editor, choose the SQL Server command under **New**. Enter a server name, `server\instance` or `server,port`, then the database name.
 2. Choose one table or view. Select 1 to 256 fields and save under a new `.rpt` filename.

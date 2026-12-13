@@ -52,10 +52,14 @@ public static partial class SqlServerReportSource
         {
             Driver = $"ODBC Driver {driver} for SQL Server",
             ["Server"] = server, ["Database"] = name,
-            ["Trusted_Connection"] = "Yes", ["Encrypt"] = "Yes", ["TrustServerCertificate"] = "No",
+            ["Trusted_Connection"] = "Yes", ["TrustServerCertificate"] = "No",
+            // LocalDB uses a local pipe. Require TLS for every ordinary endpoint, including loopback.
+            ["Encrypt"] = IsLocalDb(server) ? "No" : "Yes",
             ["ApplicationIntent"] = "ReadOnly", ["APP"] = "RptStudio"
         }.ConnectionString;
     }
+
+    private static bool IsLocalDb(string server) => server.StartsWith(@"(localdb)\", StringComparison.OrdinalIgnoreCase);
 
     private static T WithConnection<T>(SqlServerDatabase source, Func<OdbcConnection, T> read)
     {
@@ -63,11 +67,14 @@ public static partial class SqlServerReportSource
         bool connected = false;
         try
         {
-            using var connection = new OdbcConnection(ConnectionString(source)) { ConnectionTimeout = 12 };
+            string settings = ConnectionString(source);
+            if (IsLocalDb(source.Server) && !OperatingSystem.IsWindows())
+                throw new InvalidDataException("SQL Server Express LocalDB requires Windows.");
+            using var connection = new OdbcConnection(settings) { ConnectionTimeout = 12 };
             try { connection.Open(); }
             catch (OdbcException ex) when (MissingDriver(ex))
             {
-                // Some Visual Studio installations include only driver 17. Keep the same TLS requirements.
+                // Some Visual Studio installations include only driver 17. Keep the same transport settings.
                 connection.ConnectionString = ConnectionString(source, 17);
                 connection.Open();
             }
