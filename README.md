@@ -83,6 +83,8 @@ To print with local data, expand **Preview data**. Paste a JSON array of main-re
 }
 ```
 
+When you supply preview rows, the editor warns if a subreport requests data you left out. Check the name and path in the warning. Supply the rows under `subreports`, or use an empty array such as `"Subreport1": []` when there are no rows. You can still export the preview.
+
 The preview starts with empty data. It uses the supplied rows offline. Charts, cross-tabs, zero-row headers and print-time formulas can differ from SAP output. Pre-Unicode archives support inspection and byte-preserving Save As.
 
 To try a formula group, open [TransitTime.rpt](tests/fixtures/meridian/TransitTime.rpt) and apply its [shipment rows](tests/fixtures/meridian/TransitShipments.json). The report calculates transit days from pickup and delivery times. The two-day group contains two shipments with a total freight cost of 15.00. The five-day group contains one with a cost of 13.00. Select the group header in the report outline and choose **Descending**. Print preview shows the five-day group first. Save the report and open it in the other editor to see the same order.

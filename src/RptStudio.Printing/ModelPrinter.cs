@@ -20,6 +20,7 @@ internal static class ModelPrinter
     internal static async Task<PrintedReport> RenderAsync(ReportDefinition report, RuntimeOverrides overrides, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats = null, PrintClock? printClock = null, ReportLayout? layout = null, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading = null)
     {
         var warnings = new List<string>();
+        var missingData = new HashSet<string>();
         if (formats != null) warnings.AddRange(formats.Warnings);
         var directory = Directory.CreateTempSubdirectory("rptstudio-print-");
         var compilation = new SubreportCompilation();
@@ -36,7 +37,7 @@ internal static class ModelPrinter
             using var matrixFormats = new PrintCrossTabFormats(clock, overrides);
             var sheets = new PrintCrossTabSheets(report.Page);
             string? childError = null;
-            var (loaded, drawings, variables, drilldowns, reload, runningTotals) = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames, formats, clock, layout, reading, flow, visibleRecords, decorations, continuation, edges, patterns, sheets, compilation, message => childError ??= message);
+            var (loaded, drawings, variables, drilldowns, reload, runningTotals) = await LoadAsync(report, overrides, directory.FullName, warnings, missingData, rangeNames, formats, clock, layout, reading, flow, visibleRecords, decorations, continuation, edges, patterns, sheets, compilation, message => childError ??= message);
             using var output = new MemoryStreamGen();
             IReadOnlyList<SubreportLink> links = [];
             for (int pass = 0; ; pass++)
@@ -85,7 +86,7 @@ internal static class ModelPrinter
             var pdf = (MemoryStream)output.GetStream();
             if (pdf.Length > PrintedReport.MaxPdfSize) throw new InvalidDataException("The printed PDF exceeds 32 MiB. Choose fewer preview rows.");
             byte[] bytes = patterns.Active ? PrintLinePatterns.Stroke(pdf.ToArray()) : pdf.ToArray();
-            return new(bytes, warnings.Distinct().ToList()) { Links = links };
+            return new(bytes, warnings.Concat(missingData).Distinct().ToList()) { Links = links };
         }
         // A subreport the engine could not compile fails only where it prints: a hidden one, or one
         // that is never reached, prints as before.
@@ -128,7 +129,7 @@ internal static class ModelPrinter
     }
 
     private static async Task<(Report, GroupDrawingPrint?, PrintVariables?, PrintDrilldowns?, Func<Task<Report>>?, PrintRunningTotals?)> LoadAsync(ReportDefinition report, RuntimeOverrides overrides, string tempDir,
-        List<string> warnings, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats, PrintClock printClock, ReportLayout? layout, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading, PrintObjectFlow flow, PrintVisibleRecords visibleRecords, PrintCaptionDecorations decorations, PrintSubreportContinuation continuation, PrintSubreportEdges edges, PrintLinePatterns patterns, PrintCrossTabSheets sheets, SubreportCompilation compilation, Action<string> recordError)
+        List<string> warnings, HashSet<string> missingData, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats, PrintClock printClock, ReportLayout? layout, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading, PrintObjectFlow flow, PrintVisibleRecords visibleRecords, PrintCaptionDecorations decorations, PrintSubreportContinuation continuation, PrintSubreportEdges edges, PrintLinePatterns patterns, PrintCrossTabSheets sheets, SubreportCompilation compilation, Action<string> recordError)
     {
         warnings.AddRange(RenderPrep.ApplyBakeTimeOverrides(report, overrides));
         // Interval predicates already have typed bounds. The upstream coercer handles scalars.
@@ -151,6 +152,7 @@ internal static class ModelPrinter
         PrintParameters.RewriteSubreportOptionalParameters(printModel, overrides, rangeNames);
         PrintSubreportParameters.BindFormulaSources(printModel);
         var subreportData = companions?.Bind(overrides, warnings) ?? RenderPrep.SubreportDataByCompanion(report, overrides, warnings);
+        var missingByStem = PrintData.MissingSubreportWarnings(printModel, overrides, compilation.Placements, subreportData, companions);
 
         var rootData = overrides.Data == null ? null : TableJoiner.QualifyColumns(report, overrides.Data);
         var blankSections = PrintBlankSections.Prepare(printModel, rootData, subreportData, PrintData.AvailableCells(overrides));
@@ -317,6 +319,8 @@ internal static class ModelPrinter
 
         async Task<Report> Load(bool measure)
         {
+            // Earlier passes can measure a child that is hidden on the final page.
+            missingData.Clear();
             foreach (var (name, rdl) in printSubreports ?? subreportRdls)
             {
                 string childRdl = HtmlFontSize.Rewrite(flow.Rewrite(name, visibleRecords.ApplyGroupLayout(name, rdl), measure));
@@ -347,7 +351,9 @@ internal static class ModelPrinter
                 {
                     if (e.Report.DataSets?[RdlConverter.RowSentinelDataSetName] is { } sentinel)
                         sentinel.SetData(SentinelRow(++instance)).GetAwaiter().GetResult();
-                    if (e.Report.Description is string stem && subreportData.TryGetValue(stem, out var table)
+                    if (e.Report.Description is not string stem) return;
+                    if (missingByStem.TryGetValue(stem, out var message)) missingData.Add(message);
+                    if (subreportData.TryGetValue(stem, out var table)
                         && e.Report.DataSets?["DataSet1"] is { } dataSet)
                     {
                         if (linkedSelections.TryGetValue(stem, out var selection))

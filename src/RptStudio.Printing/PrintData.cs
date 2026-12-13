@@ -125,6 +125,30 @@ internal static class PrintData
         }
     }
 
+    // The editor starts with no preview rows. Once rows are supplied, an omitted child
+    // differs from a child explicitly given an empty table. Report it only if the
+    // engine actually asks for that child's data during the final rendering pass.
+    internal static Dictionary<string, string> MissingSubreportWarnings(ReportDefinition report, RuntimeOverrides data,
+        IReadOnlyDictionary<string, SubreportObject> placements, IReadOnlyDictionary<string, DataTable> supplied,
+        SubreportCompanions? companions)
+    {
+        var messages = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (placements.Count == 0 || (data.Data?.Rows.Count is not > 0 && !data.SubreportData.Values.Any(t => t.Rows.Count > 0)))
+            return messages;
+
+        var scopes = ScopedSubreports(report).ToDictionary(p => p.Placement, p => p.Scope);
+        foreach (var (stem, child) in placements)
+        {
+            if (supplied.ContainsKey(stem) || child.OnDemand || child.SuppressOverride == true ||
+                child.Report == null || TableAliases(child.Report).Length == 0) continue;
+            string name = companions?.PlacementName(stem) ?? child.SubreportName;
+            if (name.Length == 0) name = child.ReportName;
+            messages.Add(stem, $"Subreport {name} ({scopes[child]}) has no preview data. " +
+                "Supply its rows under 'subreports' or use [] for an empty result.");
+        }
+        return messages;
+    }
+
     internal static string[] TableAliases(ReportDefinition report)
     {
         var names = report.DataSources.SelectMany(s => s.Tables).Select(t => t.Alias.Length > 0 ? t.Alias : t.Name).ToArray();
