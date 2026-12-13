@@ -8,6 +8,7 @@ using RptStudio.Printing;
 using UglyToad.PdfPig;
 using UglyToad.PdfPig.Content;
 using UglyToad.PdfPig.Core;
+using UglyToad.PdfPig.Graphics.Colors;
 using Xunit;
 
 namespace RptStudio.Tests;
@@ -18,7 +19,8 @@ namespace RptStudio.Tests;
 // the SP40 cases named at each test, whose drawings sit at these places.
 public sealed class FooterDrawingPrintTests
 {
-    private const int Red = 0xFF0000, Blue = 0x0000FF, Green = 0x00C000, Olive = 0x808000, Guide = 0xC000A0, Frame = 0x1870B8;
+    private const int Red = 0xFF0000, Blue = 0x0000FF, Green = 0x00C000, Olive = 0x808000, Guide = 0xC000A0, Frame = 0x1870B8,
+        Band = 0x5F3A1F;
 
     private static byte[] Fixture(string name) => File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, name));
 
@@ -33,7 +35,28 @@ public sealed class FooterDrawingPrintTests
         var page = Assert.Single(pdf.GetPages());
         AssertLines(page, Red, 276, (37.1, 187.1));
         AssertBox(page, Blue, 306, 330, 37.1, 187.1);
+        // SAP paints the box, then the page header's band over it, then the line over the band.
+        var paths = page.Paths.ToList();
+        int band = paths.FindIndex(p => p.IsFilled && Is(p.FillColor, Band));
+        Assert.InRange(paths.FindLastIndex(p => p.IsStroked && Is(p.StrokeColor, Blue)), 0, band - 1);
+        Assert.True(paths.FindIndex(p => p.IsStroked && Is(p.StrokeColor, Red)) > band, "The line paints under the band.");
         await AssertSameText(page, Design(_ => []));
+    }
+
+    [Fact]
+    public async Task BoxesToAFooterThatSp40WasNotMeasuredForKeepTheirLocalSize()
+    {
+        // SP40 was measured for a box from the report header to the report footer only. A box
+        // from the report header to the page footer, and one from the group header to the report
+        // footer, keep their local height, in every group; the line beside them still extends.
+        var report = Design(d => [d.Box(Blue, d.ReportHeader, 5400, 480, d.PageFooter), d.Box(Green, d.GroupHeader, 6000, 480, d.ReportFooter),
+            d.Line(Red, d.ReportHeader, 4800, d.ReportFooter)]);
+        using var pdf = await Print(report);
+        var page = Assert.Single(pdf.GetPages());
+        AssertLines(page, Red, 276, (37.1, 187.1));
+        AssertBox(page, Blue, 306, 330, 37.1, 44.1);
+        AssertBox(page, Green, 336, 360, 84.1, 91.1);
+        AssertBox(page, Green, 336, 360, 126.1, 133.1);
     }
 
     [Fact]
@@ -241,6 +264,8 @@ public sealed class FooterDrawingPrintTests
     private static PdfRectangle[] Paths(Page page, int rgb) => page.Paths
         .Where(p => p.IsStroked && p.StrokeColor != null && ColorMatches(p.StrokeColor.ToRGBValues(), rgb))
         .Select(p => p.GetBoundingRectangle()!.Value).ToArray();
+
+    private static bool Is(IColor? color, int rgb) => color != null && ColorMatches(color.ToRGBValues(), rgb);
 
     private static bool ColorMatches((double R, double G, double B) c, int rgb) =>
         Math.Abs(c.R * 255 - (rgb >> 16)) < 1 && Math.Abs(c.G * 255 - ((rgb >> 8) & 255)) < 1

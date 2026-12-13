@@ -7,14 +7,16 @@ using RptStudio.Core;
 
 namespace RptStudio.Printing;
 
-// A line or box in the report header, or in the header of the report's only group, can end
-// in the report footer or the page footer. The converter draws it at its local height. SP40
-// draws it from its place down to its stored offset in that footer. In a report printed on
-// one page, the report header's line and box end 9pt into the report footer (R-019
-// SapReportSpan), and its lines end 9pt into the report footer and into the page footer (the
-// review of PR #141 at f71025b, SapFooters and S-Footers). A group header's line is drawn
-// once, from the first group's header: to the report footer (SapFooters) or the page footer
-// (print-regression S4-head-x20). The headers of the later groups print none of it.
+// A line in the report header, or in the header of the report's only group, can end in the
+// report footer or the page footer, and a box in the report header can end in the report
+// footer. The converter draws it at its local height. SP40 draws it from its place down to
+// its stored offset in that footer. In a report printed on one page, the report header's line
+// and box end 9pt into the report footer (R-019 SapReportSpan), and its lines end 9pt into
+// the report footer and into the page footer (the review of PR #141 at f71025b, SapFooters
+// and S-Footers). A group header's line is drawn once, from the first group's header: to the
+// report footer (SapFooters) or the page footer (print-regression S4-head-x20). The headers
+// of the later groups print none of it. SP40 was not measured for a box to the page footer
+// or from a group header, so those keep their local size.
 //
 // The converter writes no row for a report footer that holds nothing, so the footer starts
 // below the last printed footer of the group. The page footer starts at the foot of the body.
@@ -76,7 +78,8 @@ internal sealed partial class GroupDrawingPrint
             {
                 if (shape.EndSection is not { } end || (end != reportFooter && end != pageFooter)
                     || shape.EndBottomTwips < 0 || shape.EndBottomTwips > end.HeightTwips || shape.Bounds.Height <= 0
-                    || !(shape is LineObject && shape.Bounds.Width == 0 || shape is BoxObject && shape.Bounds.Width > 0)
+                    || !(shape is LineObject && shape.Bounds.Width == 0
+                        || shape is BoxObject && shape.Bounds.Width > 0 && start.Type == SectionType.ReportHeader && end == reportFooter)
                     || shape.ExtendToBottomOfSection || shape.SuppressOverride == true || shape.SuppressFormula != null
                     || shape.Format is { DropShadow: true } or { Conditions.Count: > 0 }
                     || NativeShapeModel.IsDiagonalInSap(shape) || NativeShapeModel.EndsAtItsTopInSap(shape)
@@ -226,11 +229,12 @@ internal sealed partial class GroupDrawingPrint
         }
     }
 
-    // SP40 paints a drawing over the fills it crosses and under the text it crosses: in
-    // SapFooters the report header's lines run over the page header's band, and every word
-    // prints over them. The report header's drawing prints before the page header, so it
-    // moves after the last fill it crosses, and the text it crosses that would then be under it
-    // moves after it, keeping its order.
+    // SP40 paints a line over the fills it crosses, a box under the fills that follow it, and
+    // every word over both: in SapFooters and SapReportSpan the report header's lines run over
+    // the page header's band, the band covers the report header's box, and the text prints over
+    // all of them. The report header prints before the page header, so a line moves after the
+    // last fill it crosses, and the text it crosses that would then be under it moves after it,
+    // keeping its order.
     private static void PaintOverFills(Page page, HashSet<PageItem> drawings)
     {
         var order = page.Cast<PageItem>().OrderBy(p => p.ZIndex).ThenBy(p => p.ItemNumber).ToList();
@@ -242,8 +246,8 @@ internal sealed partial class GroupDrawingPrint
             bool Crosses(PageItem p) => p != drawing && p.ZIndex == drawing.ZIndex
                 && p.X <= right && p.X + p.W >= drawing.X && p.Y <= bottom && p.Y + p.H >= drawing.Y;
             int at = order.IndexOf(drawing);
-            int fill = order.FindLastIndex(p => p is PageRectangle { SI: { } style } && !drawings.Contains(p)
-                && !style.BackgroundColor.IsEmpty && style.BackgroundColor.A > 0 && Crosses(p));
+            int fill = drawing is PageLine ? order.FindLastIndex(p => p is PageRectangle { SI: { } style } && !drawings.Contains(p)
+                && !style.BackgroundColor.IsEmpty && style.BackgroundColor.A > 0 && Crosses(p)) : -1;
             if (fill > at)
             {
                 order.RemoveAt(at);
