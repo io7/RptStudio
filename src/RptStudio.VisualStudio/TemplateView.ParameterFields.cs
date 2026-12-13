@@ -370,11 +370,14 @@ internal sealed partial class TemplateView
         void TypeChanged()
         {
             string kind = TypeValue();
-            var text = kind == "String" ? Visibility.Visible : Visibility.Collapsed;
-            lengthBlocks.Item1.Visibility = lengthBlocks.Item2.Visibility = maskBlock.Visibility = text;
-            limitBlocks.Item1.Visibility = limitBlocks.Item2.Visibility = kind is "String" or "Boolean" ? Visibility.Collapsed : Visibility.Visible;
-            range.IsEnabled = kind != "Boolean";
-            if (kind == "Boolean") { range.IsChecked = false; discrete.IsChecked = true; }
+            bool allowsRange = ParameterTypeRules.AllowsRange(kind);
+            lengthBlocks.Item1.Visibility = lengthBlocks.Item2.Visibility =
+                ParameterTypeRules.AllowsLengthLimits(kind) ? Visibility.Visible : Visibility.Collapsed;
+            maskBlock.Visibility = ParameterTypeRules.AllowsEditMask(kind) ? Visibility.Visible : Visibility.Collapsed;
+            limitBlocks.Item1.Visibility = limitBlocks.Item2.Visibility =
+                ParameterTypeRules.AllowsValueBounds(kind) ? Visibility.Visible : Visibility.Collapsed;
+            range.IsEnabled = allowsRange;
+            if (!allowsRange) { range.IsChecked = false; discrete.IsChecked = true; }
             valueHint.Text = kind switch
             {
                 "Number" or "Currency" => "Enter numbers with a period, for example 1.5.",
@@ -398,8 +401,8 @@ internal sealed partial class TemplateView
         {
             string kind = TypeValue();
             if (discrete.IsChecked != true && range.IsChecked != true) { status("Allow discrete values, range values, or both."); discrete.Focus(); return; }
-            bool text = kind == "String", limits = kind is not ("String" or "Boolean");
-            if (!WholeNumber(minLength, "minimum length", text, out int? shortest) || !WholeNumber(maxLength, "maximum length", text, out int? longest)) return;
+            bool lengths = ParameterTypeRules.AllowsLengthLimits(kind), masks = ParameterTypeRules.AllowsEditMask(kind), limits = ParameterTypeRules.AllowsValueBounds(kind);
+            if (!WholeNumber(minLength, "minimum length", lengths, out int? shortest) || !WholeNumber(maxLength, "maximum length", lengths, out int? longest)) return;
             string? Optional(TextBox box) => box.Text.Length == 0 ? null : box.Text;
             var definition = new TemplateParameterDefinition
             {
@@ -409,7 +412,7 @@ internal sealed partial class TemplateView
                 Values = rows.Where(r => r.Value.Text.Length > 0 || r.Description.Text.Length > 0)
                     .Select(r => new TemplateParameterValue { Value = r.Value.Text, Description = r.Description.Text.Length == 0 ? null : r.Description.Text }).ToArray(),
                 DefaultValue = defaultBlock.IsEnabled ? Optional(defaultValue) : null,
-                MinLength = shortest, MaxLength = longest, EditMask = text ? mask.Text : "",
+                MinLength = shortest, MaxLength = longest, EditMask = masks ? mask.Text : "",
                 MinValue = limits ? Optional(minValue) : null, MaxValue = limits ? Optional(maxValue) : null,
                 ShowOnPanel = (panel.SelectedItem as ComboBoxItem)?.Tag as string ?? "None"
             };
