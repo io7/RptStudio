@@ -45,6 +45,9 @@ internal static class SectionFormatting
         }).ToArray();
     }
 
+    private const string InheritedAreaBreak =
+        "Enabled on area (read-only). Clearing the section checkbox keeps this setting. Check formulas or suppression if the break changes.";
+
     internal static ObjectFormatEditor Inspect(ReportDefinitionPart part, LayoutSection section, bool? canCreate = null)
     {
         var rows = Entries(part, section, canCreate).Select(e => e.Property).ToList();
@@ -54,6 +57,13 @@ internal static class SectionFormatting
             if (section.BackColor != null) rows.Add(Row("BackColor", "Color", "Background Color", section.BackColor));
             if (!string.IsNullOrWhiteSpace(section.SuppressFormula)) rows.Add(Row("SuppressFormula", "Common", "Suppress formula", section.SuppressFormula));
             if (!string.IsNullOrWhiteSpace(section.BackColorFormula)) rows.Add(Row("BackColorFormula", "Color", "Background formula", section.BackColorFormula));
+        }
+        if (part.AreaPaging.TryGetValue(section.FileIndex, out var areaPaging))
+        {
+            if (areaPaging.NewPageBefore)
+                rows.Add(Row("AreaNewPageBefore", "Paging", "Area New Page Before", InheritedAreaBreak));
+            if (areaPaging.NewPageAfter)
+                rows.Add(Row("AreaNewPageAfter", "Paging", "Area New Page After", InheritedAreaBreak));
         }
         rows.Add(Row("Height", "Common", "Height (twips)", Number(section.HeightTwips)));
         rows.Add(Row("ObjectCount", "Common", "Controls", Number(section.Objects.Count)));

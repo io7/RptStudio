@@ -1080,3 +1080,26 @@ function twips({left, top, width, height}) {
 function byBounds(layout, name) {
   return twips(layout.sections.flatMap(s => s.objects).find(o => o.name === name).bounds);
 }
+
+test('Section Expert inspect-format separates read-only inherited area paging from stored section flags', async () => {
+  const bytes = await fs.readFile(path.resolve(__dirname, '../../../tests/fixtures/meridian/CustomerStatement.rpt'));
+  const sheet = await run('inspect-format', bytes, {scope:'', section:0, includeSections:true});
+  const ghA = sheet.sections.find(s => s.name === 'Group header 0 a');
+  const ghB = sheet.sections.find(s => s.name === 'Group header 0 b');
+  const ghC = sheet.sections.find(s => s.name === 'Group header 0 c');
+  assert.equal(ghA.properties.find(p => p.key === 'NewPageBefore').value, 'false');
+  const areaBefore = ghA.properties.find(p => p.key === 'AreaNewPageBefore');
+  assert.equal(areaBefore.tab, 'Paging');
+  assert.equal(areaBefore.input, 'readonly');
+  assert.match(areaBefore.value, /Enabled on area \(read-only\)/);
+  assert.equal(ghB.properties.find(p => p.key === 'AreaNewPageBefore'), undefined);
+  assert.equal(ghC.properties.find(p => p.key === 'AreaNewPageBefore'), undefined);
+  for (const name of ['Report header', 'Report footer', 'Page footer']) {
+    const sec = sheet.sections.find(s => s.name === name);
+    assert.equal(sec.properties.find(p => p.key === 'AreaNewPageBefore' || p.key === 'AreaNewPageAfter'), undefined, name);
+  }
+  await assert.rejects(run('check-object-format', bytes, {
+    target:{scope:'', section:ghA.section},
+    properties:[{key:'AreaNewPageBefore', value:'false'}]
+  }));
+});

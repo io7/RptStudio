@@ -42,7 +42,8 @@ public sealed class ReportPropertySelection : CustomTypeDescriptor
         public override string DisplayName => property.Label;
         public override string Category => property.Tab;
         public override string Description => !string.IsNullOrEmpty(property.Formula) ? property.Syntax + " formula: " + property.Formula :
-            property.ResultType != null ? "Use the Format Editor to set a conditional formula." : "";
+            property.ResultType != null ? "Use the Format Editor to set a conditional formula." :
+            property.Key is "AreaNewPageBefore" or "AreaNewPageAfter" ? property.Value ?? "" : "";
         public override Type ComponentType => typeof(ReportPropertySelection);
         public override Type PropertyType => property.Input == "boolean" ? typeof(bool) : typeof(string);
         public override TypeConverter Converter => property.Choices is { Length: > 0 } choices ? new Choices(choices) : base.Converter;
