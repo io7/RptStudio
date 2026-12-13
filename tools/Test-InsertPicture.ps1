@@ -17,29 +17,30 @@ function Test-InsertPicture([string]$template, [string]$mark) {
         (Editor-Control 'RptStudioSelection').Current.Name -like 'Picture1 *' } 'selected picture in the active report' | Out-Null
     # Closing the file picker can leave the report disabled for one more UI dispatch.
     # Resolve the active control again after activation instead of holding the old UIA element.
-    function Focus-PictureDesigner {
+    function Invoke-PictureHistory([string]$command, [bool]$savedBefore) {
         $selector = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::AutomationIdProperty, 'RptStudioToolSelect')
         Wait-For {
-            if ($ide.ActiveDocument.FullName -ne $file) { return $false }
+            if ($ide.ActiveDocument.FullName -ne $file -or $ide.ActiveDocument.Saved -ne $savedBefore) { return $false }
             $ide.ActiveDocument.Activate()
             foreach ($tool in Find-EditorControls $selector) {
                 if ($tool.Current.IsOffscreen -or !$tool.Current.IsEnabled -or !$tool.Current.IsKeyboardFocusable) { continue }
                 $tool.SetFocus()
-                if ($tool.Current.HasKeyboardFocus) { return $true }
+                if (!$tool.Current.HasKeyboardFocus -or !$ide.Commands.Item($command).IsAvailable) { continue }
+                # The shell can still refuse the command after IsAvailable. Wait-For may retry
+                # only while the same report is in its original state.
+                if ($ide.ActiveDocument.FullName -ne $file -or $ide.ActiveDocument.Saved -ne $savedBefore) { return $false }
+                $ide.ExecuteCommand($command)
+                return $true
             }
             return $false
-        } 'keyboard focus in the active picture designer' | Out-Null
+        } "$command in the active picture designer" | Out-Null
     }
 
     # The size box has its own edit history. Focus the designer toolbar to undo the placement.
-    Focus-PictureDesigner
-    Wait-For { $ide.Commands.Item('Edit.Undo').IsAvailable } 'designer undo command' | Out-Null
-    $ide.ExecuteCommand('Edit.Undo')
+    Invoke-PictureHistory 'Edit.Undo' $false
     Wait-For { $ide.ActiveDocument.FullName -eq $file -and $ide.ActiveDocument.Saved } 'undo picture' | Out-Null
-    Focus-PictureDesigner
-    Wait-For { $ide.Commands.Item('Edit.Redo').IsAvailable } 'designer redo command' | Out-Null
-    $ide.ExecuteCommand('Edit.Redo')
-    Wait-For { $ide.ActiveDocument.Saved -eq $false -and
+    Invoke-PictureHistory 'Edit.Redo' $true
+    Wait-For { $ide.ActiveDocument.FullName -eq $file -and $ide.ActiveDocument.Saved -eq $false -and
         (Editor-Control 'RptStudioSelection').Current.Name -like 'Picture1 *' } 'redo picture' | Out-Null
     $ide.ExecuteCommand('File.SaveSelectedItems')
     Wait-For { $ide.ActiveDocument.Saved -and (Read-Report $file).Sections[0].Objects[0].Name -ceq 'Picture1' } 'saved picture' | Out-Null

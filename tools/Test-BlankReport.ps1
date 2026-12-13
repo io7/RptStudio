@@ -32,22 +32,27 @@ function Test-BlankReport {
 }
 
 function Test-NewSqliteReport([string]$fixture) {
-    function Choose-ReportFile([string]$title, [string]$path) {
+    function Confirm-ReportPicker([string]$title, [string]$path) {
         $handle = Wait-For {
             $dialog = [RptStudioTestAutomation]::FindFileDialog($process, $title)
             if ($dialog -ne [IntPtr]::Zero) { $dialog }
         } $title
-        Wait-For { [RptStudioTestAutomation]::SetFileName($handle, $path) } "Name in $title" | Out-Null
+        if ($path) {
+            Wait-For { [RptStudioTestAutomation]::SetFileName($handle, $path) } "Name in $title" | Out-Null
+        }
         if (![RptStudioTestAutomation]::AcceptFileDialog($handle)) { throw "Could not choose a file in $title." }
+        Wait-For { [RptStudioTestAutomation]::FindFileDialog($process, $title) -eq [IntPtr]::Zero } "$title to close" | Out-Null
     }
 
     Open-Report $anchor -Designer
-    $file = Join-Path $temp 'New credit.rpt'
-    $database = Join-Path $temp 'Sample credit.sqlite'
+    # The blank report test already saved Report.rpt. Use the real default name in a fresh database folder.
+    $folder = New-Item -Type Directory -Path (Join-Path $temp 'New credit')
+    $file = Join-Path $folder 'Report.rpt'
+    $database = Join-Path $folder 'Sample credit.sqlite'
     Copy-Item -LiteralPath $fixture -Destination $database
     $command = $ide.Commands.Item('{64C181C2-0A31-4845-9EB6-410694D9C55B}', 0x0101)
     $ide.ExecuteCommand($command.Name)
-    Choose-ReportFile 'Choose a SQLite database' $database
+    Confirm-ReportPicker 'Choose a SQLite database' $database
     $null = FormatControl 'RptStudioSqliteFieldsTable'
     InvokeFormat 'RptStudioSqliteFieldsNone'
     Wait-For { !(FormatControl 'RptStudioSqliteFieldsOK').Current.IsEnabled } 'no fields selected' | Out-Null
@@ -56,8 +61,11 @@ function Test-NewSqliteReport([string]$fixture) {
     }
     Wait-For { (FormatControl 'RptStudioSqliteFieldsStatus').Current.Name -like '3 of 11 selected*' } 'selected SQLite fields' | Out-Null
     InvokeFormat 'RptStudioSqliteFieldsOK'
-    Choose-ReportFile 'Create report from SQLite' $file
-    Wait-For { (Test-Path $file) -and $ide.ActiveDocument.FullName -eq $file } 'new SQLite report in the designer' | Out-Null
+    Confirm-ReportPicker 'Create report from SQLite'
+    Wait-For { Test-Path -LiteralPath $file } 'Report.rpt beside the selected SQLite database' | Out-Null
+    Wait-For { $ide.ActiveDocument.FullName -eq $file } 'new SQLite report in the designer' | Out-Null
+    Close-Report $file
+    Open-Report $file -Designer
     $model = Read-Report $file
     if ((($model.DatabaseFields | Sort-Object) -join ',') -cne 'customer.credit_limit,customer.name,customer.tier') {
         throw 'New SQLite report did not retain exactly the selected fields.'
@@ -66,7 +74,8 @@ function Test-NewSqliteReport([string]$fixture) {
         throw 'New SQLite report has unexpected sections or objects.'
     }
     Close-Report $file
-    Write-Host 'Installed Visual Studio created an empty report with the three selected SQLite fields.'
+    if ((Get-FileHash $database).Hash -ne (Get-FileHash $fixture).Hash) { throw 'Creating a report changed the SQLite database.' }
+    Write-Host 'Installed Visual Studio created and reopened an empty report with the three selected SQLite fields.'
 }
 
 function Test-BlankSubreport([string]$blank) {
