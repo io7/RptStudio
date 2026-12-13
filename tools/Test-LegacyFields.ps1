@@ -8,13 +8,13 @@ function Test-LegacyFields([string]$fixture) {
         throw 'The legacy order layout counts differ from the generated design.'
     }
     $expectedSections = @(
-        'PH' + $separator + 'Page header' + $separator + '2 objects' + $separator + '300 twips',
-        'PF' + $separator + 'Page footer' + $separator + 'Empty (0 objects)' + $separator + '300 twips',
-        'RH' + $separator + 'Report header' + $separator + '1 object' + $separator + '420 twips',
-        'RF' + $separator + 'Report footer' + $separator + '1 object' + $separator + '300 twips',
-        'GH1' + $separator + 'Group header 1' + $separator + '1 object' + $separator + '300 twips',
-        'GF1' + $separator + 'Group footer 1' + $separator + '1 object' + $separator + '300 twips',
-        'D' + $separator + 'Details' + $separator + '2 objects' + $separator + '300 twips'
+        (('PH', 'Page header', '2 objects', '300 twips') -join $separator)
+        (('PF', 'Page footer', 'Empty (0 objects)', '300 twips') -join $separator)
+        (('RH', 'Report header', '1 object', '420 twips') -join $separator)
+        (('RF', 'Report footer', '1 object', '300 twips') -join $separator)
+        (('GH1', 'Group header 1', '1 object', '300 twips') -join $separator)
+        (('GF1', 'Group footer 1', '1 object', '300 twips') -join $separator)
+        (('D', 'Details', '2 objects', '300 twips') -join $separator)
     )
     for ($i = 0; $i -lt $expectedSections.Count; $i++) {
         $actualSection = (Editor-Control ('RptStudioLegacySection' + $i)).Current.Name
