@@ -5,6 +5,7 @@
 !THIRD-PARTY-NOTICES.md
 !extension.js
 !document.js
+!document-edits.js
 !engine.js
 !print-preview.js
 !sql-server.js
