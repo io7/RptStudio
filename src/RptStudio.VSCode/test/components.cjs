@@ -28,6 +28,7 @@ const {testMultiValueParameters} = require('./multi-value-parameters.cjs');
 const {testLegacyFields} = require('./legacy-fields.cjs');
 const {testOlapGrid} = require('./olap-grid.cjs');
 const {testSummaryFunctions} = require('./summary-functions.cjs');
+const {testInspectorLayout} = require('./inspector-layout.cjs');
 const {getSavedRowsFixture,getSavedSubreportFixture} = require('../../../tools/get-saved-rows-fixture.cjs');
 const {testWideShape} = require('./wide-shape.cjs');
 const {testDrawingStyles} = require('./drawing-styles.cjs');
@@ -78,6 +79,7 @@ async function exercise(session) {
     await testStringRange(session, workspace);
     await testMultiValueParameters(session, workspace);
     await testSummaryFunctions(session, workspace);
+    await testInspectorLayout(session, workspace);
     await testCarrierGroups(session,workspace);
     await testSubreportNames(session,path.join(workspace,'SubreportNames.rpt'),path.join(workspace,'LinkedSubreport.json'));
     await testEmbeddedGroupDrawings(session,path.join(workspace,'EmbeddedGroupDrawings.rpt'),path.join(workspace,'EmbeddedGroupDrawings.json'));
