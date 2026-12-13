@@ -1830,7 +1830,7 @@ public sealed class SharedVariablePrintTests
         var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "CustomerStatement.rpt"));
         var report = Change(original, "", "InvoiceNumber", "Crystal", "String",
             "WhileReadingRecords; ToText(Day({?StatementDate}),0) & \"-\" & ToText(Day({invoice.invoice_date}),0) & \"-\" & ToText({?ReportingCurrency},2)");
-        var data = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "StatementFields.json")))!.AsObject();
+        var data = StatementFormulaTests.WithEmptyBreakdown();
         var text = await Print(report, data);
         Assert.Contains("31-10-$12.34", text);
     }

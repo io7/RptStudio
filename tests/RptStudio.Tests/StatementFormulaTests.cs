@@ -10,6 +10,15 @@ namespace RptStudio.Tests;
 
 public sealed class StatementFormulaTests
 {
+    // The sample has rows only for the main statement. These checks intentionally
+    // leave its separate invoice breakdown empty.
+    internal static JsonObject WithEmptyBreakdown()
+    {
+        var data = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "StatementFields.json")))!.AsObject();
+        data["subreports"] = new JsonObject { ["/1"] = new JsonArray() };
+        return data;
+    }
+
     [Fact]
     public async Task TheRunningBalanceContinuesAcrossBatchesAndPages()
     {
@@ -18,7 +27,7 @@ public sealed class StatementFormulaTests
         int detail = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
         var report = doc.InsertControl(new("", detail, "Field", "Cumulative", new(0, 480, 2400, 240))
             { BindingKind = "Running total", Binding = "#RTBalance" });
-        var input = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "StatementFields.json")))!;
+        var input = WithEmptyBreakdown();
         var example = input["rows"]![0]!;
         var rows = new JsonArray();
         decimal balance = 0;
@@ -36,6 +45,7 @@ public sealed class StatementFormulaTests
             expected.Add(("INV-" + n.ToString("000000", CultureInfo.InvariantCulture), balance.ToString("N2", CultureInfo.InvariantCulture)));
         }
         input["rows"] = rows;
+
         var result = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(input));
         Assert.Empty(result.Warnings);
         using var pdf = PdfDocument.Open(result.Pdf);
@@ -92,15 +102,10 @@ public sealed class StatementFormulaTests
     public async Task ALongStatementPrintsEveryInvoiceAndTheFullBalance(int count, string expected)
     {
         var report = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "CustomerStatement.rpt"));
-        using var sample = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "StatementFields.json")));
-        var root = sample.RootElement;
-        var data = JsonSerializer.SerializeToElement(new
-        {
-            reportDate = root.GetProperty("reportDate"),
-            parameters = root.GetProperty("parameters"),
-            rows = Enumerable.Range(0, count).Select(i => root.GetProperty("rows")[i % 2])
-        });
-        var result = await PrintedReport.RenderAsync(report, data);
+        var data = WithEmptyBreakdown();
+        var sample = data["rows"]!;
+        data["rows"] = new JsonArray(Enumerable.Range(0, count).Select(i => sample[i % 2]!.DeepClone()).ToArray());
+        var result = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(data));
         Assert.Empty(result.Warnings);
         using var pdf = PdfDocument.Open(result.Pdf);
         var words = pdf.GetPages().SelectMany(p => p.GetWords()).Select(w => w.Text).ToArray();

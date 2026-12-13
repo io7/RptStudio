@@ -14,8 +14,8 @@ public sealed class PictureTransparencyTests
     [Fact]
     public async Task TheWatermarkIsPaleAndTheHeaderLogoStaysDark()
     {
-        using var rows = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "StatementFields.json")));
-        var pdf = await PrintedReport.RenderAsync(Statement, rows.RootElement);
+        var rows = StatementFormulaTests.WithEmptyBreakdown();
+        var pdf = await PrintedReport.RenderAsync(Statement, JsonSerializer.SerializeToElement(rows));
         Assert.Empty(pdf.Warnings);
         var page = PrintedReport.ReadPage(pdf.Pdf, 1);
         Assert.Contains("INV-000015", page.Text);
