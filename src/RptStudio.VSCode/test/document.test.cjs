@@ -62,6 +62,38 @@ test('cross-tab preview selects a summary or all summaries after pending grid ch
   assert.deepEqual(report.bytes,original);
 });
 
+test('a cross-tab calculation survives rejection, undo, redo, save and reopen', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(),'rptstudio-calculation-'));
+  t.after(() => fs.rm(dir,{recursive:true,force:true}));
+  const uri = {fsPath:path.join(dir,'InvoiceAging.rpt')};
+  await fs.copyFile(path.resolve(__dirname,'../../../tests/fixtures/meridian/InvoiceAging.rpt'),uri.fsPath);
+  const report = await Report.open(uri), original = Buffer.from(report.bytes);
+  const grid = doc => doc.layout.sections.flatMap(s => s.objects).find(o => o.crossTab);
+  const target = {scope:'',index:grid(report).formatIndex,crossTabExpert:true};
+  const choice = async doc => (await doc.queryFormat('inspect-format',target)).properties.find(p => p.key === 'SummaryOperation0');
+  const data = JSON.stringify([
+    {'@AgingBucket':'Current',name:'East',invoice_id:1,amount_gross:10},
+    {'@AgingBucket':'Current',name:'East',invoice_id:2,amount_gross:2}
+  ]);
+  const total = async doc => (await doc.preview(grid(doc).id,data)).rows.at(-1).at(-1);
+  assert.equal((await choice(report)).value,'Sum');
+  const edit = await report.setObjectFormat({target,properties:[{key:'SummaryOperation0',value:'Average'}]},report.epoch);
+  assert.equal(await total(report),'6.00');
+  const rejected = [{key:'SummaryOperation0',value:'Percentile'},{key:'SummaryPercentile0',value:'101'}];
+  await assert.rejects(report.setObjectFormat({target,properties:rejected},report.epoch),/percentile from 0 to 100/);
+  assert.equal((await choice(report)).value,'Average');
+  await edit.undo();
+  assert.deepEqual(report.bytes,original);
+  assert.equal(await total(report),'12.00');
+  await edit.redo();
+  assert.deepEqual(await fs.readFile(uri.fsPath),original);
+  await report.save(uri,true);
+  const reopened = await Report.open(uri);
+  assert.equal((await choice(reopened)).value,'Average');
+  assert.equal(await total(reopened),'6.00');
+  assert.equal(grid(reopened).crossTab.measures[1].function,'DistinctCount');
+});
+
 test('native writes reject unknown edit properties without producing a saved report', async () => {
   const bytes = await fs.readFile(sample);
   const id = heading(await run('inspect',bytes)).id;

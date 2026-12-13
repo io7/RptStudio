@@ -574,6 +574,9 @@ export function showFormatEditor(model, check, apply, restoreFocus, readOnly = f
         if (active && focus) entry.tab.focus();
       }
     }
+    function needsParameter(operation, which) {
+      return which === "Rank" ? ["NthLargest","NthSmallest","NthMostFrequent"].includes(operation) : operation === "Percentile";
+    }
     for (const name of order) {
       const list = properties.filter(p => p.tab === name);
       if (!list.length) continue;
@@ -591,7 +594,13 @@ export function showFormatEditor(model, check, apply, restoreFocus, readOnly = f
         renderNumberTab(panel, list, presets);
         continue;
       }
-      for (const p of list) panel.append(renderPropertyRow(p));
+      for (const p of list) {
+        if (readOnly) {
+          const match = /^Summary(Rank|Percentile)(\d+)$/.exec(p.key);
+          if (match && !needsParameter(list.find(v => v.key === "SummaryOperation" + match[2])?.value, match[1])) continue;
+        }
+        panel.append(renderPropertyRow(p));
+      }
     }
     defaultTab = presets && pages.has("Number") ? "Number" : pages.keys().next().value;
     const linkType = panels.querySelector("select#format-value-HyperlinkType");
@@ -605,6 +614,26 @@ export function showFormatEditor(model, check, apply, restoreFocus, readOnly = f
       };
       linkType.addEventListener("change", updateTarget);
       updateTarget();
+    }
+    for (const choice of panels.querySelectorAll('select[id^="format-value-SummaryOperation"]')) {
+      const index = choice.id.slice("format-value-SummaryOperation".length);
+      const rank = panels.querySelector("#format-value-SummaryRank" + index);
+      const percent = panels.querySelector("#format-value-SummaryPercentile" + index);
+      function parameter(input, visible, min, max) {
+        input.min = min; input.max = max; input.step = "1";
+        input.closest(".format-row").hidden = !visible;
+        if (!visible) {
+          const key = input.id.slice("format-value-".length);
+          input.value = properties.find(p => p.key === key).value;
+          edits.delete(key);
+        }
+      }
+      function showParameters() {
+        parameter(rank, needsParameter(choice.value, "Rank"), "1", "65535");
+        parameter(percent, needsParameter(choice.value, "Percentile"), "0", "100");
+      }
+      choice.addEventListener("change", showParameters);
+      showParameters();
     }
     const grow = panels.querySelector("input#format-value-CanGrow");
     const maxLines = panels.querySelector("input#format-value-MaxLines");

@@ -255,6 +255,8 @@ dialog th, dialog td { border: 1px solid #bbc6d6; padding: .3rem .65rem; }
 .format-row { display: grid; grid-template-columns: minmax(8rem, 1fr) minmax(0,1.2fr) 3rem; column-gap: 12px; align-items: center; min-height: 38px; }
 .format-fact { grid-column: 2 / -1; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .format-row label { font-size: inherit; margin: 0; color: inherit; }
+.format-row[hidden] { display: none; }
+.format-row label[for^="format-value-SummaryOperation"] { overflow-wrap: anywhere; }
 .number-style-panel { display: grid; gap: 6px; padding-top: 4px; }
 .number-style-panel > label { margin: 0; color: inherit; }
 .number-action-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 2px; }

@@ -177,7 +177,7 @@ public sealed partial class ReportDocument
             return result.original;
         }
         if (change.Target.CrossTabExpert)
-            return SetObjectFormat(CrossTabExpert.Translate(change, InspectFormat(change.Target)));
+            return SetCrossTabProperties(change);
         if (change.Target.ChartExpert)
         {
             var sheet = InspectFormat(change.Target);

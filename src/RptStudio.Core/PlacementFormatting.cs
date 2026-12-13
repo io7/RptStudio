@@ -18,7 +18,9 @@ public sealed partial class ReportDocument
         {
             if (target.ChartExpert || target.IncludeSections) throw new ArgumentException("Choose one expert.");
             var sheet = InspectFormat(target with { CrossTabExpert = false, FormatDialog = false });
-            return CrossTabExpert.Describe(sheet);
+            var (owner, scope) = WritableScope(target.Scope);
+            var edits = NativeCrossTabEdit.Read(owner, scope, target.Index, out var grid);
+            return CrossTabExpert.Describe(sheet, edits, grid);
         }
         if (target.ChartExpert)
         {

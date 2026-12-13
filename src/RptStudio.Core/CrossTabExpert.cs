@@ -2,7 +2,8 @@ namespace RptStudio.Core;
 
 internal static class CrossTabExpert
 {
-    internal static ObjectFormatEditor Describe(ObjectFormatEditor sheet)
+    internal static ObjectFormatEditor Describe(ObjectFormatEditor sheet,
+        IReadOnlyList<NativeCrossTabEdit> calculations, CrossTabDefinition? grid)
     {
         var properties = sheet.Properties.Where(p => p.Tab == "Cross-tab").Select(p => p.Key switch {
             "Measures" => p with { Tab = "Cross-Tab", Label = "Summarized fields" },
@@ -12,7 +13,17 @@ internal static class CrossTabExpert
             _ => p with { Tab = "Cross-Tab" }
         }).ToArray();
         if (!properties.Any(p => p.Key == "RowFields")) throw new ArgumentException("Select a cross-tab to open the Cross-Tab Expert.");
-        return new(sheet.Name, properties);
+        if (calculations.Count == 0 || grid == null) return new(sheet.Name, properties);
+
+        // Do not show the saved calculation next to a different pending selection.
+        var editable = calculations.Select(c => c.Index).ToHashSet();
+        var others = grid.Measures.Where((_, i) => !editable.Contains(i)).Select(m => m.Label).ToArray();
+        var rows = properties.Where(p => p.Key != "Measures").ToList();
+        rows.AddRange(calculations.SelectMany(c => c.Properties()));
+        if (others.Length > 0)
+            rows.Add(properties.Single(p => p.Key == "Measures") with
+                { Label = "Other summaries", Value = string.Join("\n", others) });
+        return new(sheet.Name, rows);
     }
 
     private static FormatProperty Suppression(FormatProperty property, string key, string label) =>

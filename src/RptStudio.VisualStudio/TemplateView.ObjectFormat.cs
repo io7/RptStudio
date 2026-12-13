@@ -325,6 +325,9 @@ internal sealed partial class TemplateView
         UseDesignerTextColor(tabs);
         AutomationProperties.SetAutomationId(tabs, "RptStudioFormatTabs");
         var dimensions = new Dictionary<string, TextBox>();
+        var calculations = new Dictionary<string, ComboBox>();
+        static bool NeedsParameter(object? operation, bool rank) => rank
+            ? operation is "NthLargest" or "NthSmallest" or "NthMostFrequent" : operation is "Percentile";
         CheckBox? canGrow = null;
         TextBox? maxLines = null;
         ComboBox? linkType = null;
@@ -345,10 +348,29 @@ internal sealed partial class TemplateView
             }
             foreach (var p in items)
             {
+                bool rank = p.Key.StartsWith("SummaryRank", StringComparison.Ordinal);
+                bool parameterRow = rank || p.Key.StartsWith("SummaryPercentile", StringComparison.Ordinal);
+                string operationKey = parameterRow
+                    ? "SummaryOperation" + p.Key.Substring(rank ? "SummaryRank".Length : "SummaryPercentile".Length) : "";
+                if (viewOnly && parameterRow && !NeedsParameter(items.First(v => v.Key == operationKey).Value, rank)) continue;
                 var draft = new TemplatePropertyEdit { Key = p.Key };
                 drafts.Add(p.Key, draft);
-                AddFormatPropertyRow(page, p, draft, target, viewOnly, dialog, status, dimensions,
+                var input = AddFormatPropertyRow(page, p, draft, target, viewOnly, dialog, status, dimensions,
                     flag => canGrow = flag, field => maxLines = field, choice => linkType = choice, row => linkTarget = row);
+                if (input is ComboBox choice && p.Key.StartsWith("SummaryOperation", StringComparison.Ordinal))
+                    calculations.Add(p.Key, choice);
+                if (parameterRow && input is TextBox parameter && parameter.Parent is Grid row)
+                {
+                    var operation = calculations[operationKey];
+                    void ShowParameter()
+                    {
+                        bool visible = NeedsParameter(operation.SelectedValue, rank);
+                        row.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+                        if (!visible) parameter.Text = p.Value ?? "";
+                    }
+                    operation.SelectionChanged += (_, _) => ShowParameter();
+                    ShowParameter();
+                }
             }
         }
         if (linkType != null && linkTarget != null)
@@ -378,6 +400,8 @@ internal sealed partial class TemplateView
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.15, GridUnitType.Star) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(50) });
         var label = new Label { Content = p.Label, Padding = new Thickness(0, 2, 8, 2), VerticalAlignment = VerticalAlignment.Center };
+        if (target.CrossTabExpert && p.Key.StartsWith("SummaryOperation", StringComparison.Ordinal))
+            label.Content = new TextBlock { Text = p.Label, TextWrapping = TextWrapping.Wrap };
         UseDesignerTextColor(label); row.Children.Add(label);
         string? currentValue = draft.Value ?? p.Value;
         bool isMixed = p.Mixed && draft.Value == null;

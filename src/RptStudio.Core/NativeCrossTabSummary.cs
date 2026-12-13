@@ -17,14 +17,7 @@ internal sealed record NativeCrossTabSummary(CrossTabMeasure Measure, string? Er
         var source = summary.Summarized;
         if (source.Pool != 0 || database.FindDeclared(source.Name) is not { } field)
             return new(new(source.Name, "Unknown"), "Cannot find the source field for a cross-tab summary.");
-        string? function = summary.Operation switch
-        {
-            0 => "Sum", 1 => "Average", 2 => "Variance", 3 => "StandardDeviation",
-            4 => "Maximum", 5 => "Minimum", 6 => "Count", 7 => "PopulationVariance",
-            8 => "PopulationStandardDeviation", 9 => "DistinctCount", 13 => "Median",
-            14 => "Percentile", 15 => "NthLargest", 16 => "NthSmallest", 17 => "Mode",
-            18 => "NthMostFrequent", _ => null
-        };
+        string? function = CrossTabCalculation.Find(summary.Operation)?.Function;
         var measure = new CrossTabMeasure(field.Source, function ?? "Unsupported")
         {
             Parameter = summary.Operation is 14 or 15 or 16 or 18 ? summary.Parameter : null
