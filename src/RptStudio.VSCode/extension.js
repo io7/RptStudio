@@ -9,8 +9,57 @@ const {run, MAX_FILE, MAX_CLOCKS} = require('./engine');
 const viewType = 'rptstudio.design';
 // The undo label of a Parameter Fields command, such as "Rename parameter field".
 const parameterCommand = change => ({Create:'Create', Edit:'Edit', Rename:'Rename', Delete:'Delete'})[change?.action] ?? 'Change';
+async function newReportFromSqlite() {
+  try {
+    const [database] = await vscode.window.showOpenDialog({
+      title:'Choose a SQLite database', canSelectMany:false,
+      filters:{'SQLite databases':['sqlite','sqlite3','db']}
+    }) ?? [];
+    if (!database) return;
+    if (database.scheme !== 'file') throw new Error('Choose a local SQLite database.');
+    const schema = await run('sqlite-schema', Buffer.alloc(0), database.fsPath);
+    const selected = await vscode.window.showQuickPick(schema.tables.map(table => ({
+      label:table.name, table,
+      description:table.columns.length === 1 ? '1 field' : table.columns.length+' fields'
+    })), {
+      title:'Choose a table', placeHolder:schema.skipped
+        ? 'Only supported tables are shown. The report saves field definitions only.'
+        : 'The report saves the field definitions. Load rows in Print preview.'
+    });
+    if (!selected) return;
+    const {name, columns, skipped} = selected.table;
+    const choices = columns.map(column => ({
+      label:column.name, description:column.type, picked:columns.length <= 256, column
+    }));
+    let fields;
+    do {
+      const title = fields ? 'Select between 1 and 256 fields to continue' : 'Choose fields from '+name;
+      if (fields) {
+        const selectedFields = new Set(fields);
+        for (const item of choices) item.picked = selectedFields.has(item);
+      }
+      fields = await vscode.window.showQuickPick(choices, {
+        title, canPickMany:true, placeHolder:'Choose up to 256 fields.' +
+          (skipped ? ' Hidden or unsupported columns omitted ('+skipped+').' : '')
+      });
+      if (!fields) return;
+    } while (!fields.length || fields.length > 256);
+    const target = await vscode.window.showSaveDialog({
+      title:'Create report from SQLite', filters:{'Crystal report':['rpt']},
+      defaultUri:vscode.Uri.file(path.join(path.dirname(database.fsPath), 'Report.rpt'))
+    });
+    if (!target) return;
+    if (target.scheme !== 'file') throw new Error('Choose a local file on the extension host.');
+    await run('new-sqlite-report', Buffer.alloc(0), {
+      target:target.fsPath, database:database.fsPath, table:name, columns:fields.map(f => f.column)
+    });
+    await vscode.commands.executeCommand('vscode.openWith', target, viewType);
+  } catch (err) { void vscode.window.showErrorMessage(err.message); }
+}
+
 function activate(context) {
   const events = new vscode.EventEmitter();
+  context.subscriptions.push(vscode.commands.registerCommand('rptstudio.newReportFromSqlite', newReportFromSqlite));
   context.subscriptions.push(vscode.commands.registerCommand('rptstudio.newReport', async () => {
     const folder = vscode.workspace.workspaceFolders?.find(f => f.uri.scheme === 'file');
     const target = await vscode.window.showSaveDialog({

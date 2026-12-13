@@ -10,6 +10,8 @@ Install the .NET 10 runtime on the machine running VS Code's extension host. Dow
 
 To start a report, choose **RptStudio: New Blank Report** in the Command Palette and enter a new `.rpt` filename. The designer opens the report header, page header, details, report footer and page footer. Choose **Text** and click a section to place your first label.
 
+To start with a table, run **RptStudio: New Report from SQLite…**. Choose a local database, a table and the fields you need. Save the design under a new `.rpt` filename. The editor opens five empty sections. Select **Field**, choose a source and click **Details** to place it.
+
 Open a local `.rpt` file or select **Reopen Editor With… → RptStudio Report Designer**. The extension uses the same designer as the browser and runs the report engine locally over standard input and output. Save, Save As, undo, redo, revert and unsaved-document recovery use VS Code’s document commands. The controls toolbar places text, lines, boxes and database fields in writable sections. Drag a control to move it, or right-click to open its properties.
 
 To build the VS Code package from source, run `npm ci` and `npm run package` in `src/RptStudio.VSCode`.
@@ -27,6 +29,8 @@ The extension targets x64 Visual Studio 2022 version 17.14 and Visual Studio 202
 The outline, page and text field are native WPF controls in the document tab. A bundled process runs the .NET 10 report engine. If another program changes the source file while the tab is open, use **Save As** to keep your edits.
 
 Choose **File → New → RptStudio Report…** to create the same blank design in Visual Studio. Both editors create the fixed-key Unicode format with schema-7 section records. The blank report opens directly in SAP Crystal Reports for Visual Studio. If SAP reports an unknown database connector on a blank template created with RptStudio 0.3.79 or earlier, open it in RptStudio, make a design edit and save.
+
+For a new report with database fields, choose **File → New → RptStudio Report from SQLite…**. Choose the database and table, select the fields, then choose **Next** and enter an unused `.rpt` filename.
 
 To build the installer on Windows, run `./tools/Build-Vsix.ps1` with the .NET 10 SDK and Visual Studio MSBuild installed. The script writes `artifacts/RptStudio.vsix`.
 
@@ -61,6 +65,10 @@ Select an **OLAP grid** in the outline to inspect its row and column levels, fil
 To open results stored in a report, choose **Print preview → Preview data → Use saved rows**. Both editors read complete scalar caches offline and show separate counts for the main report and embedded subreports. Each placement applies its own saved links to the child rows. Missing or unreadable data leaves the previous preview available.
 
 For a saved text interval, expand **Report parameters** and edit its lower or upper bound. Use **Unbounded** to remove a limit. An enabled empty text box represents the empty string. Choose **Apply parameters** to check the selected names, or **Reset parameters** to restore the native interval. Try the [customer name range](tests/fixtures/StringRangeCustomers.rpt) with its [five customer rows](tests/fixtures/StringRangeCustomers.json).
+
+A new SQLite design stores one table name and 1 to 256 field definitions. The database path and rows stay out of the report. Use **Refresh from SQLite…** each time you need to load rows. You can also supply matching JSON to the preview or print engine.
+
+The picker lists ordinary tables with declared text, integer, real or decimal columns. It skips views, hidden and generated columns, BLOBs and unsupported types. The picker also skips tables whose names or column names differ only in letter case. Table and column names can have up to 128 characters. Avoid periods, braces and surrounding spaces. A table name cannot start with `@`, `?` or `#`. RptStudio uses an offline ADO.NET schema for these designs. Opening them in Crystal still needs testing.
 
 To refresh from a local SQLite test database, open **Print preview → Preview data → Refresh from SQLite…** and choose the file. Supply a table for each alias listed under **Report tables and links**, with the report's column names. For an existing database picture, store the PNG, JPEG or BMP in its BLOB column. In JSON preview rows, supply a base64 string under the same field or use `null` for an empty picture. The editor reads a snapshot from the selected database and shows its rows in the preview data box. Choose the file again to read later changes. **Cancel refresh** keeps the last complete page and PDF available for export.
 

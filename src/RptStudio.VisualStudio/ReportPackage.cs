@@ -27,24 +27,48 @@ public sealed class ReportPackage : AsyncPackage
         var menus = (IMenuCommandService?)await GetServiceAsync(typeof(IMenuCommandService));
         await JoinableTaskFactory.SwitchToMainThreadAsync(cancellationToken);
         var command = new CommandID(new Guid("64C181C2-0A31-4845-9EB6-410694D9C55B"), 0x0100);
-        menus?.AddCommand(new MenuCommand((_, _) => JoinableTaskFactory.RunAsync(NewReportAsync)
+        menus?.AddCommand(new MenuCommand((_, _) => JoinableTaskFactory.RunAsync(() => NewReportAsync(false))
             .FileAndForget("RptStudio/NewReport"), command));
+        var fromTable = new CommandID(command.Guid, 0x0101);
+        menus?.AddCommand(new MenuCommand((_, _) => JoinableTaskFactory.RunAsync(() => NewReportAsync(true))
+            .FileAndForget("RptStudio/NewReportFromSqlite"), fromTable));
     }
 
-    private async Task NewReportAsync()
+    private async Task NewReportAsync(bool fromTable)
     {
         // Return control to the shell before opening the modal file picker.
         await Task.Yield();
         var service = await GetServiceAsync(typeof(EnvDTE.DTE));
         await JoinableTaskFactory.SwitchToMainThreadAsync(DisposalToken);
         string? active = (service as EnvDTE.DTE)?.ActiveDocument?.FullName;
-        var picker = new SaveFileDialog { Title = "Create blank report", Filter = "Crystal report (*.rpt)|*.rpt",
+        string title = fromTable ? "Create report from SQLite" : "Create blank report";
+        var picker = new SaveFileDialog { Title = title, Filter = "Crystal report (*.rpt)|*.rpt",
             DefaultExt = ".rpt", FileName = "Report.rpt", OverwritePrompt = false };
         if (active != null && Path.IsPathRooted(active)) picker.InitialDirectory = Path.GetDirectoryName(active);
-        if (picker.ShowDialog() != true) return;
+        SqliteCreation? source = null;
         try
         {
-            await EngineClient.CreateBlankAsync(picker.FileName);
+            if (fromTable)
+            {
+                var database = new OpenFileDialog
+                {
+                    Title = "Choose a SQLite database", Filter = "SQLite databases|*.sqlite;*.sqlite3;*.db",
+                    InitialDirectory = picker.InitialDirectory, CheckFileExists = true
+                };
+                if (database.ShowDialog() != true) return;
+                var schema = await EngineClient.InspectSqliteAsync(database.FileName);
+                await JoinableTaskFactory.SwitchToMainThreadAsync(DisposalToken);
+                source = TemplateView.ChooseSqliteFields(database.FileName, schema);
+                if (source == null) return;
+                picker.InitialDirectory = Path.GetDirectoryName(source.Database);
+            }
+            if (picker.ShowDialog() != true) return;
+            if (source == null) await EngineClient.CreateBlankAsync(picker.FileName);
+            else
+            {
+                source.Target = picker.FileName;
+                await EngineClient.CreateSqliteReportAsync(source);
+            }
             await JoinableTaskFactory.SwitchToMainThreadAsync(DisposalToken);
             VsShellUtilities.OpenDocumentWithSpecificEditor(this, picker.FileName, typeof(ReportEditorFactory).GUID,
                 VSConstants.LOGVIEWID_Designer);
@@ -53,7 +77,7 @@ public sealed class ReportPackage : AsyncPackage
             UnauthorizedAccessException or COMException or System.ComponentModel.Win32Exception)
         {
             await JoinableTaskFactory.SwitchToMainThreadAsync(DisposalToken);
-            VsShellUtilities.ShowMessageBox(this, ex.Message, "Create blank report",
+            VsShellUtilities.ShowMessageBox(this, ex.Message, title,
                 OLEMSGICON.OLEMSGICON_WARNING, OLEMSGBUTTON.OLEMSGBUTTON_OK, OLEMSGDEFBUTTON.OLEMSGDEFBUTTON_FIRST);
         }
     }

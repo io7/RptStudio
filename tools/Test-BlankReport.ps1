@@ -31,6 +31,44 @@ function Test-BlankReport {
     Write-Host 'Installed Visual Studio created a blank native report, saved its first heading, reopened it and exported one page.'
 }
 
+function Test-NewSqliteReport([string]$fixture) {
+    function Choose-ReportFile([string]$title, [string]$path) {
+        $handle = Wait-For {
+            $dialog = [RptStudioTestAutomation]::FindFileDialog($process, $title)
+            if ($dialog -ne [IntPtr]::Zero) { $dialog }
+        } $title
+        Wait-For { [RptStudioTestAutomation]::SetFileName($handle, $path) } "Name in $title" | Out-Null
+        if (![RptStudioTestAutomation]::AcceptFileDialog($handle)) { throw "Could not choose a file in $title." }
+    }
+
+    Open-Report $anchor -Designer
+    $file = Join-Path $temp 'New credit.rpt'
+    $database = Join-Path $temp 'Sample credit.sqlite'
+    Copy-Item -LiteralPath $fixture -Destination $database
+    $command = $ide.Commands.Item('{64C181C2-0A31-4845-9EB6-410694D9C55B}', 0x0101)
+    $ide.ExecuteCommand($command.Name)
+    Choose-ReportFile 'Choose a SQLite database' $database
+    $null = FormatControl 'RptStudioSqliteFieldsTable'
+    InvokeFormat 'RptStudioSqliteFieldsNone'
+    Wait-For { !(FormatControl 'RptStudioSqliteFieldsOK').Current.IsEnabled } 'no fields selected' | Out-Null
+    foreach ($index in 3,5,9) {
+        (FormatControl "RptStudioSqliteFieldsField$index").GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
+    }
+    Wait-For { (FormatControl 'RptStudioSqliteFieldsStatus').Current.Name -like '3 of 11 selected*' } 'selected SQLite fields' | Out-Null
+    InvokeFormat 'RptStudioSqliteFieldsOK'
+    Choose-ReportFile 'Create report from SQLite' $file
+    Wait-For { (Test-Path $file) -and $ide.ActiveDocument.FullName -eq $file } 'new SQLite report in the designer' | Out-Null
+    $model = Read-Report $file
+    if ((($model.DatabaseFields | Sort-Object) -join ',') -cne 'customer.credit_limit,customer.name,customer.tier') {
+        throw 'New SQLite report did not retain exactly the selected fields.'
+    }
+    if ($model.Sections.Count -ne 5 -or @($model.Sections | Where-Object { $_.Objects.Count -gt 0 }).Count) {
+        throw 'New SQLite report has unexpected sections or objects.'
+    }
+    Close-Report $file
+    Write-Host 'Installed Visual Studio created an empty report with the three selected SQLite fields.'
+}
+
 function Test-BlankSubreport([string]$blank) {
     function Add-ShippingSubreport {
         (Editor-Control 'RptStudioToolSubreport').GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()

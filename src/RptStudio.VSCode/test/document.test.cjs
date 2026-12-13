@@ -10,6 +10,32 @@ async function assertOnlyClockChanged(file, original) {
 }
 const heading = layout => layout.sections.flatMap(s => s.objects).find(o => o.name === 'Text1');
 
+test('new SQLite reports use only checked fields and protect existing documents', async t => {
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(),'rptstudio-source-'));
+  t.after(() => fs.rm(folder,{recursive:true,force:true}));
+  const database = path.resolve(__dirname,'../../../tests/fixtures/meridian/PreviewCustomers.sqlite');
+  const original = await fs.readFile(database);
+  const schema = await run('sqlite-schema',Buffer.alloc(0),database);
+  const table = schema.tables.find(t => t.name === 'customer');
+  assert.equal(table.skipped,1);
+  const columns = table.columns.filter(c => ['name','credit_limit','tier'].includes(c.name));
+  const target = path.join(folder,'Credit.rpt');
+  const create = data => run('new-sqlite-report',Buffer.alloc(0),{target,database,table:table.name,columns,...data});
+  await assert.rejects(create({columns:[{name:'name',type:'Number'}]}),/changed/);
+  await assert.rejects(create({target:path.join(folder,'Credit.pdf')}),/ending in/);
+  await assert.rejects(create({unknown:true}));
+  await assert.rejects(create({columns:[]}),/Select/);
+  assert.deepEqual(await fs.readdir(folder),[]);
+  assert.equal(await create(),true);
+  const bytes = await fs.readFile(target);
+  const doc = await Report.open({fsPath:target});
+  assert.deepEqual([...doc.layout.databaseFields].sort(),['customer.credit_limit','customer.name','customer.tier']);
+  assert.ok(doc.layout.sections.every(s => s.canInsert && !s.objects.length));
+  await assert.rejects(create(),/unused report filename/);
+  assert.deepEqual(await fs.readFile(target),bytes);
+  assert.deepEqual(await fs.readFile(database),original);
+});
+
 test('new reports require an unused native filename and open in the document editor', async t => {
   const folder = await fs.mkdtemp(path.join(os.tmpdir(),'rptstudio-new-'));
   t.after(() => fs.rm(folder,{recursive:true,force:true}));

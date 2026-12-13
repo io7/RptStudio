@@ -15,6 +15,12 @@ internal static class EngineClient
 {
     public static Task CreateBlankAsync(string path) => RunAsync(Array.Empty<byte>(), "new-report", Serialize(path));
 
+    public static async Task<SqliteSchema> InspectSqliteAsync(string path) =>
+        Deserialize<SqliteSchema>(await RunAsync(Array.Empty<byte>(), "sqlite-schema", Serialize(path)).ConfigureAwait(false));
+
+    public static Task CreateSqliteReportAsync(SqliteCreation request) =>
+        RunAsync(Array.Empty<byte>(), "new-sqlite-report", Serialize(request));
+
     public static async Task<TemplateLayout> InspectAsync(byte[] report) =>
         Deserialize<TemplateLayout>(await RunAsync(report, "inspect", null).ConfigureAwait(false));
 
