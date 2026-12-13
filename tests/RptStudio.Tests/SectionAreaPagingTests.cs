@@ -91,6 +91,28 @@ public sealed class SectionAreaPagingTests
     }
 
     [Fact]
+    public void AreaBreaksUseTheSameFileIndexAsLocalFormatsEvenAfterAnUnwrappedSection()
+    {
+        // Only the second Details section is inside an area. Include its optional tag 156.
+        static byte[] Frame(int tag) => NativeControlWriter.Frame(tag, []);
+        byte[] area = new byte[13];
+        area[10] = area[12] = 1;
+        byte[] flags = NativeControlWriter.Frame(255, NativeControlWriter.Frame(254, area));
+        var records = TslvReader.ReadAll([
+            .. Frame(149), .. Frame(255), .. Frame(150),
+            .. Frame(134), .. Frame(138), .. Frame(156), .. flags,
+            .. Frame(149), .. Frame(255), .. Frame(150), .. Frame(139), .. Frame(135)
+        ]);
+
+        var (formats, paging) = NativeConditions.SectionFormats(records);
+        Assert.Same(records[1], formats[0]);
+        Assert.Same(records[8], formats[1]);
+        var inherited = Assert.Single(paging);
+        Assert.Equal(1, inherited.Key);
+        Assert.Equal(new NativeConditions.AreaPagingFlags(true, true), inherited.Value);
+    }
+
+    [Fact]
     public void BlankAndOrdinaryLocalOnlyReportsShowNoInheritedAreaPaging()
     {
         var blankBytes = ReportDocument.CreateBlank();

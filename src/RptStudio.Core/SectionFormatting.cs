@@ -45,10 +45,8 @@ internal static class SectionFormatting
         }).ToArray();
     }
 
-    private const string InheritedAreaNewPageBefore =
-        "Enabled on area (read-only). Unchecking New Page Before here does not clear it; formulas or suppression may still affect paging.";
-    private const string InheritedAreaNewPageAfter =
-        "Enabled on area (read-only). Unchecking New Page After here does not clear it; formulas or suppression may still affect paging.";
+    private const string InheritedAreaBreak =
+        "Enabled on area (read-only). Clearing the section checkbox keeps this setting. Check formulas or suppression if the break changes.";
 
     internal static ObjectFormatEditor Inspect(ReportDefinitionPart part, LayoutSection section, bool? canCreate = null)
     {
@@ -63,9 +61,9 @@ internal static class SectionFormatting
         if (part.AreaPaging.TryGetValue(section.FileIndex, out var areaPaging))
         {
             if (areaPaging.NewPageBefore)
-                rows.Add(Row("AreaNewPageBefore", "Paging", "Area New Page Before", InheritedAreaNewPageBefore));
+                rows.Add(Row("AreaNewPageBefore", "Paging", "Area New Page Before", InheritedAreaBreak));
             if (areaPaging.NewPageAfter)
-                rows.Add(Row("AreaNewPageAfter", "Paging", "Area New Page After", InheritedAreaNewPageAfter));
+                rows.Add(Row("AreaNewPageAfter", "Paging", "Area New Page After", InheritedAreaBreak));
         }
         rows.Add(Row("Height", "Common", "Height (twips)", Number(section.HeightTwips)));
         rows.Add(Row("ObjectCount", "Common", "Controls", Number(section.Objects.Count)));

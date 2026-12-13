@@ -124,13 +124,13 @@ internal sealed class ReportDefinitionPart
         var schema = SavedDatabaseSchema.Read(source, maxInput, ref schemaBudget);
         var databaseFields = NativeDatabaseFields.Read(payload, chunks, controls, schema);
         var formulas = NativeFormula.Read(payload, chunks);
-        var sectionFormats = NativeConditions.SectionFormats(chunks);
+        var (sectionFormats, areaPaging) = NativeConditions.SectionFormats(chunks);
         var part = new ReportDefinitionPart { Scope = scope, Envelope = encoded, Payload = payload, PromptManager = prompts, HasSubreportRepair = subreports != null,
             Records = chunks, Controls = controls, OlapGrids = olap, DatabaseFields = databaseFields,
             DatabaseTypes = FormulaNulls.DatabaseTypes(schema, databaseFields), WritableSections = NativeSection.Read(payload, chunks),
             CustomFunctions = NativeFormula.Read(payload, chunks, 335), Formulas = formulas, conditionUses = NativeConditions.CountUses(chunks),
             Conditions = NativeConditions.ReadSuppression(chunks, controls, formulas),
-            SectionFormats = sectionFormats, AreaPaging = NativeConditions.AreaPaging(chunks),
+            SectionFormats = sectionFormats, AreaPaging = areaPaging,
             SectionFormatRules = NativeConditions.ReadSectionFormatRules(sectionFormats, scope, formulas) };
         using (var stream = projection.CreateStream("Contents")) NativeOlapGrid.WriteProjection(stream, payload, chunks, olap);
         foreach (int index in part.Controls.Select(c => c.Embedding).OfType<int>().Where(i => i >= 0).Distinct())

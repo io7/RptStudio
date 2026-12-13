@@ -344,94 +344,61 @@ internal static class NativeConditions
 
     internal readonly record struct AreaPagingFlags(bool NewPageBefore, bool NewPageAfter);
 
-    internal static Dictionary<int, TslvRecord> SectionFormats(List<TslvRecord> records)
+    internal static (Dictionary<int, TslvRecord> Formats, Dictionary<int, AreaPagingFlags> Paging)
+        SectionFormats(List<TslvRecord> records)
     {
+        // Match the file index used by controls and writes, even for sections outside an area.
         var formats = new Dictionary<int, TslvRecord>();
-        int index = -1;
+        var paging = new Dictionary<int, AreaPagingFlags>();
+        int index = -1, lastTag = 0, pairEnd = -1, firstInArea = -1;
         bool inside = false;
-        foreach (var record in records)
+        AreaPagingFlags area = default;
+        for (int i = 0; i < records.Count; i++)
         {
-            if (TslvRecord.IsSectionStart(record.Tag)) { index++; inside = true; }
-            else if (TslvRecord.IsSectionEnd(record.Tag)) inside = false;
-            else if (inside && record.Tag == SectionProperties) { formats[index] = record; inside = false; }
+            var record = records[i];
+            int tag = record.Tag;
+            if (tag is 130 or 132 or 134 or 136)
+            {
+                pairEnd = tag + 1;
+                firstInArea = -1;
+            }
+            else if (tag == 138 && pairEnd >= 0)
+            {
+                firstInArea = index + 1;
+                area = ReadAreaNewPage(records, i + 1);
+            }
+            else if (tag == 139 || tag == pairEnd)
+            {
+                // Ignore Crystal's default report-footer break and the page header/footer bands.
+                if (firstInArea >= 0 && index >= firstInArea && area.NewPageAfter && lastTag is 141 or 149 or 151 or 153)
+                    paging[index] = paging.GetValueOrDefault(index) with { NewPageAfter = true };
+                firstInArea = -1;
+                if (tag == pairEnd) pairEnd = -1;
+            }
+            else if (TslvRecord.IsSectionStart(tag))
+            {
+                index++;
+                lastTag = tag;
+                inside = true;
+                // Likewise, New Page Before on a report header is a stored default.
+                if (index == firstInArea && area.NewPageBefore && tag is 143 or 149 or 151 or 153)
+                    paging[index] = new(true, false);
+            }
+            else if (TslvRecord.IsSectionEnd(tag)) inside = false;
+            else if (inside && tag == SectionProperties) { formats[index] = record; inside = false; }
         }
-        return formats;
+        return (formats, paging);
     }
 
-    internal static Dictionary<int, AreaPagingFlags> AreaPaging(List<TslvRecord> records)
+    private static AreaPagingFlags ReadAreaNewPage(List<TslvRecord> records, int i)
     {
-        var result = new Dictionary<int, AreaPagingFlags>();
-        int sectionIndex = -1;
-        int i = 0;
-        while (i < records.Count)
-        {
-            int pairTag = records[i].Tag;
-            if (pairTag is not (130 or 132 or 134 or 136))
-            {
-                i++;
-                continue;
-            }
-            int pairEnd = pairTag + 1;
-            i++;
-            while (i < records.Count && records[i].Tag != pairEnd)
-            {
-                if (records[i].Tag != 138)
-                {
-                    i++;
-                    continue;
-                }
-                i++;
-                if (i < records.Count && records[i].Tag == 156) i++;
-                bool areaBefore = false, areaAfter = false;
-                if (i < records.Count && records[i].Tag == SectionProperties)
-                {
-                    (areaBefore, areaAfter) = ReadAreaNewPage(records[i]);
-                    i++;
-                }
-                int first = -1, last = -1;
-                int firstTag = 0, lastTag = 0;
-                while (i < records.Count && records[i].Tag != 139 && records[i].Tag != pairEnd)
-                {
-                    int tag = records[i].Tag;
-                    if (TslvRecord.IsSectionStart(tag))
-                    {
-                        sectionIndex++;
-                        if (first < 0) { first = sectionIndex; firstTag = tag; }
-                        last = sectionIndex; lastTag = tag;
-                        int sectionEnd = tag + 1;
-                        i++;
-                        while (i < records.Count && records[i].Tag != sectionEnd && records[i].Tag != 139 && records[i].Tag != pairEnd)
-                            i++;
-                        if (i < records.Count && records[i].Tag == sectionEnd) i++;
-                        continue;
-                    }
-                    i++;
-                }
-                if (first >= 0)
-                {
-                    // Crystal stores New Page Before on Report Header and New Page After on Report Footer
-                    // and Page Footer by default; Page Header and Page Footer do not trigger report page breaks.
-                    bool before = areaBefore && firstTag is 143 or 149 or 151 or 153;
-                    bool after = areaAfter && lastTag is 141 or 149 or 151 or 153;
-                    if (before)
-                        result[first] = result.TryGetValue(first, out var cur) ? cur with { NewPageBefore = true } : new(true, false);
-                    if (after)
-                        result[last] = result.TryGetValue(last, out var cur) ? cur with { NewPageAfter = true } : new(false, true);
-                }
-                if (i < records.Count && records[i].Tag == 139) i++;
-            }
-            if (i < records.Count && records[i].Tag == pairEnd) i++;
-        }
-        return result;
-    }
-
-    private static (bool Before, bool After) ReadAreaNewPage(TslvRecord areaProps)
-    {
-        var inner = areaProps.ParseChildren().FirstOrDefault(c => c.Tag == SectionPropertiesInner);
-        if (inner is null || inner.Data.Length < 13) return (false, false);
+        if (i < records.Count && records[i].Tag == 156) i++;
+        if (i >= records.Count || records[i].Tag != SectionProperties) return default;
+        var inner = records[i].ParseChildren().FirstOrDefault(c => c.Tag == SectionPropertiesInner);
+        if (inner is null || inner.Data.Length < 13) return default;
         var d = inner.Data;
-        if (d[3] != 0 || d[4] != 0) return (false, false);
-        return (d[9] != 0 || d[10] != 0, d[11] != 0 || d[12] != 0);
+        if (d[3] != 0 || d[4] != 0) return default;
+        return new(d[9] != 0 || d[10] != 0, d[11] != 0 || d[12] != 0);
     }
 
     internal static Dictionary<int, List<NativeFormatRule>> ReadSectionFormatRules(Dictionary<int, TslvRecord> formats,
