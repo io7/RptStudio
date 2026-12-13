@@ -7,7 +7,7 @@ namespace RptStudio.Printing;
 
 // A child table can retain its original columns inside a narrower placement. Reflowing
 // the last column would move right-aligned amounts and change wrapping and pagination.
-internal sealed class PrintSubreportEdges
+internal sealed class PrintSubreportEdges(PageLayout paper)
 {
     // A child can mark the frame, the amounts to be clipped and the final row
     // the converter reserves for the bottom border. Keep those last rows distinct.
@@ -103,7 +103,7 @@ internal sealed class PrintSubreportEdges
             }
         }
         return clips.Count == 0 && borders.Count == 0 ? report.RunRenderPdf(output, pages)
-            : PrintPdf.WriteSubreportEdges(report, output, pages, clips, borders);
+            : PrintPdf.WriteSubreportEdges(report, output, pages, clips, borders, paper);
     }
 
     // Only complete single black frames have a measured reference. A split frame

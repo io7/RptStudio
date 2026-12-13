@@ -1,6 +1,7 @@
 using System.Text.Json;
 using RptStudio.Core;
 using RptStudio.Printing;
+using SkiaSharp;
 using UglyToad.PdfPig;
 using UglyToad.PdfPig.Content;
 using UglyToad.PdfPig.Core;
@@ -27,6 +28,8 @@ public sealed class SubreportFrameTests
         Assert.Empty(printed.Warnings);
         using var doc = PdfDocument.Open(printed.Pdf);
         Assert.Equal(6, doc.NumberOfPages);
+        // The opposite side extends beyond the printable right margin.
+        AssertEdge(printed, doc.GetPage(1), 560.85, 76, visible: false);
         Assert.Equal(24, doc.GetPages().Sum(p => Frames(p).Length));
         var first = doc.GetPage(1);
         var boxes = Frames(first);
@@ -41,7 +44,8 @@ public sealed class SubreportFrameTests
     [InlineData(3000, 4000)]
     public async Task ARepeatedFrameFollowsThePlacement(int left, int width)
     {
-        using var doc = await WithChild(left, width);
+        var printed = await PrintChild(left, width);
+        using var doc = PdfDocument.Open(printed.Pdf);
         var page = doc.GetPage(1);
         var frames = Frames(page);
         Assert.Equal(2, frames.Length);
@@ -59,7 +63,8 @@ public sealed class SubreportFrameTests
     [InlineData("4", "#000000", "4")]
     public async Task OtherBordersKeepTheWritersOwnStrokes(string style, string color, string bottom)
     {
-        using var doc = await WithChild(0, 10400, style, color, bottom);
+        var printed = await PrintChild(0, 10400, style, color, bottom);
+        using var doc = PdfDocument.Open(printed.Pdf);
         var page = doc.GetPage(1);
         Assert.Empty(Frames(page));
         var lines = page.Paths.Where(p => p.IsStroked).Select(p => p.GetBoundingRectangle()!.Value);
@@ -70,7 +75,8 @@ public sealed class SubreportFrameTests
     [Fact]
     public async Task SplitFramesKeepTheirOpenEdges()
     {
-        using var doc = await WithChild(0, 10400, count: 75);
+        var printed = await PrintChild(0, 10400, count: 75);
+        using var doc = PdfDocument.Open(printed.Pdf);
         Assert.True(doc.NumberOfPages > 1);
         Assert.All(doc.GetPages(), page => Assert.Empty(Frames(page)));
         Assert.Contains(doc.GetPage(1).Paths, path => path.IsStroked);
@@ -81,13 +87,35 @@ public sealed class SubreportFrameTests
     [InlineData(true, 1, 0)]
     public async Task BlankChildFollowsTheStoredSuppression(bool suppress, int headings, int frames)
     {
-        using var doc = await WithChild(0, 10400, count: 0, suppress: suppress);
+        var printed = await PrintChild(0, 10400, count: 0, suppress: suppress);
+        using var doc = PdfDocument.Open(printed.Pdf);
         var page = Assert.Single(doc.GetPages());
         Assert.Equal(headings, page.GetWords().Count(w => w.Text == "Customer"));
         Assert.Equal(frames, Frames(page).Length);
     }
 
-    private static async Task<PdfDocument> WithChild(int left, int width, string style = "1",
+    [Theory]
+    [InlineData(0, 10400, false)]
+    [InlineData(3000, 4000, true)]
+    public async Task PrintableAreaClipsOnlyTheStrokeBeyondTheMargin(int left, int width, bool leftVisible)
+    {
+        var printed = await PrintChild(left, width);
+        using var doc = PdfDocument.Open(printed.Pdf);
+        var page = doc.GetPage(1);
+        AssertEdge(printed, page, 34.5 + left / 20.0, 112, leftVisible);
+        AssertEdge(printed, page, 37.5 + (left + width) / 20.0, 112, visible: true);
+    }
+
+    private static void AssertEdge(PrintedReport printed, Page page, double x, double y, bool visible)
+    {
+        using var raster = SKBitmap.Decode(PrintedReport.ReadPage(printed.Pdf, page.Number).Image);
+        double scale = raster.Width / page.Width;
+        int i = (int)(x * scale), j = (int)(y * scale);
+        bool ink = Enumerable.Range(i - 1, 3).Any(px => raster.GetPixel(px, j).Red < 180);
+        Assert.Equal(visible, ink);
+    }
+
+    private static async Task<PrintedReport> PrintChild(int left, int width, string style = "1",
         string color = "#000000", string? bottom = null, int count = 10, bool suppress = false)
     {
         var basic = Read("BasicSyntax.rpt");
@@ -113,7 +141,7 @@ public sealed class SubreportFrameTests
         });
         var printed = await PrintedReport.RenderAsync(file, data);
         Assert.Empty(printed.Warnings);
-        return PdfDocument.Open(printed.Pdf);
+        return printed;
     }
 
     private static PdfRectangle[] Frames(Page page) => page.Paths.Where(p => p.IsStroked && !p.IsFilled)
