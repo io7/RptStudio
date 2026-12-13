@@ -165,8 +165,33 @@ internal static class RecordFormulas
         IEnumerable<JsonElement> ProjectRows()
         {
             var rules = fields.Select(field => new FormulaEngine.Rule(field, new("{" + field + "}"))).ToList();
+            var parameters = layout.Parameters.Select(p => p.Name).ToArray();
+            const int window = 64;
+            int maxRows = window;
+
+            Dictionary<string, FormulaEngine.Answer>[] Evaluate(JsonElement[] rows)
+            {
+                // These formulas read only the current record. No shared variables
+                // or page state carry across calls. Retry only a resource limit,
+                // and keep the smaller size for the rest of this projection.
+                if (rows.Length <= maxRows)
+                {
+                    try
+                    {
+                        return FormulaEngine.EvaluateRows(rows, layout.Formulas, rules, printClock, true, parameters,
+                            layout.Functions, selections: layout.Selections, inputs: layout.Inputs);
+                    }
+                    catch (Exception ex) when (rows.Length > 1 && FormulaEngine.ReachedLimit(ex))
+                    {
+                        maxRows = rows.Length / 2;
+                    }
+                }
+                int half = rows.Length / 2;
+                return [.. Evaluate(rows[..half]), .. Evaluate(rows[half..])];
+            }
+
             int offset = 0;
-            foreach (var batch in records.Chunk(64))
+            foreach (var batch in records.Chunk(window))
             {
                 var missing = new List<int>();
                 for (int i = 0; i < batch.Length; i++)
@@ -177,8 +202,8 @@ internal static class RecordFormulas
                 if (missing.Count > 0)
                 {
                     var bound = missing.Select(i => layout.Inputs?.Bind(batch[i]) ?? batch[i]).ToArray();
-                    var parameters = layout.Parameters.Select(p => p.Name).ToArray();
-                    var results = FormulaEngine.EvaluateRows(bound, layout.Formulas, rules, printClock, true, parameters, layout.Functions, selections: layout.Selections, inputs: layout.Inputs);
+                    var results = Evaluate(bound);
+                    // Commit field values and error callbacks once, in the original input order.
                     for (int i = 0; i < missing.Count; i++)
                     {
                         int index = missing[i];

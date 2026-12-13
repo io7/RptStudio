@@ -92,7 +92,7 @@ internal static partial class FormulaEngine
             nulls = null;
         byte[] request = JsonSerializer.SerializeToUtf8Bytes(new { rows, definitions, rules, reportDate = printClock.Date, reportTime = printClock.Time, nowText = printClock.LocalTimeText, fixedPrint = printClock.Stored, preferInputs, groupSelection, recordPositions, selections, nulls, modification = inputs?.Modification,
             parameters = parameters ?? [], functions = functions ?? new Dictionary<string, ReportFormula>(), culture = FormulaCulture.Current }, JsonSerializerOptions.Web);
-        if (request.Length > 4 * 1024 * 1024) throw new ArgumentException("The preview formulas and row exceed 4 MiB.");
+        if (request.Length > 4 * 1024 * 1024) throw AtLimit(new ArgumentException("The preview formulas and row exceed 4 MiB."));
         return Call(request, response => response.GetProperty("results").Deserialize<Dictionary<string, Answer>[]>(JsonSerializerOptions.Web)!);
     }
 
