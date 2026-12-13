@@ -50,8 +50,9 @@ public sealed class Legacy85CorpusTests
             var document = ReportDocument.Open(bytes);
             var summary = Assert.IsType<LegacyLayout>(document.Layout.LegacyArchive?.Layout);
             Assert.Null(summary.Problem);
-            Assert.Equal(new LegacyLayout(reference.GetProperty("areas").GetInt32(),
-                reference.GetProperty("sections").GetInt32(), reference.GetProperty("objects").GetInt32()), summary);
+            Assert.Equal((reference.GetProperty("areas").GetInt32(),
+                reference.GetProperty("sections").GetInt32(), reference.GetProperty("objects").GetInt32()),
+                (summary.Areas, summary.Sections, summary.Objects));
             Assert.Empty(document.Layout.Sections);
             Assert.Equal(bytes, document.SaveDesign(new()));
             Assert.Throws<ArgumentException>(() => document.SaveDesign(new() { Labels = { [":0"] = "Edit" } }));

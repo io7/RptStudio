@@ -870,6 +870,30 @@ function renderReport() {
       const text = summary.problem || [count(summary.areas, "area"), count(summary.sections, "section"),
         count(summary.objects, "object")].join(" · ");
       sheet.append(element("p", text, "archive-layout"));
+      if (!summary.problem && Array.isArray(summary.sectionList) && summary.sectionList.length > 0) {
+        const sections = element("section", undefined, "archive-sections");
+        const heading = element("h4", "Sections");
+        heading.id = "archive-sections-heading";
+        heading.style.margin = "16px 0 6px";
+        sections.setAttribute("aria-labelledby", heading.id);
+        const list = element("ol");
+        list.style.listStyle = "none";
+        list.style.padding = "0";
+        list.style.margin = "0";
+        list.style.fontVariantNumeric = "tabular-nums";
+        for (const item of summary.sectionList) {
+          const parts = [item.id];
+          if (item.label) parts.push(item.label);
+          parts.push(item.objects === 0 ? "Empty (0 objects)" : count(item.objects, "object"));
+          if (typeof item.heightTwips === "number") parts.push(item.heightTwips + " twips");
+          const row = element("li", parts.join(" · "));
+          row.style.padding = "3px 0";
+          row.style.overflowWrap = "anywhere";
+          list.append(row);
+        }
+        sections.append(heading, list);
+        sheet.append(sections);
+      }
     }
     for (const name of layout.legacyArchive.declaredControls) {
       const declaration = {name, kind:"Declared control class"};

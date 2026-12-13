@@ -40,7 +40,9 @@ public sealed class LegacyGrammarTests
         Assert.Equal(new[] {360, 360, 360, 360}, model.Margins);
         byte[] original = writer.Report();
         var doc = ReportDocument.Open(original);
-        Assert.Equal(new LegacyLayout(sections, sections, objects), doc.Layout.LegacyArchive!.Layout);
+        var layout = doc.Layout.LegacyArchive!.Layout!;
+        Assert.Null(layout.Problem);
+        Assert.Equal((sections, sections, objects), (layout.Areas, layout.Sections, layout.Objects));
         Assert.Equal(original, doc.SaveDesign(new()));
     }
 
@@ -50,7 +52,8 @@ public sealed class LegacyGrammarTests
         byte[] file = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Legacy85Layout.rpt"));
         Assert.Equal(new LegacyArchiveWriter(grouped: true).Report(), file);
         var archive = ReportDocument.Open(file).Layout.LegacyArchive!;
-        Assert.Equal(new LegacyLayout(7, 7, 8), archive.Layout);
+        Assert.Null(archive.Layout!.Problem);
+        Assert.Equal((7, 7, 8), (archive.Layout.Areas, archive.Layout.Sections, archive.Layout.Objects));
         Assert.Equal(2, archive.Fields!.Database.Count);
         Assert.Equal("Gross", Assert.Single(archive.Fields.Formulas!).Name);
     }

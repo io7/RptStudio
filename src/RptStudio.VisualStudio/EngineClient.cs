@@ -314,6 +314,16 @@ internal sealed class TemplateLegacyLayout
     [DataMember] public int Sections { get; set; }
     [DataMember] public int Objects { get; set; }
     [DataMember] public string? Problem { get; set; }
+    [DataMember] public TemplateLegacySection[]? SectionList { get; set; }
+}
+
+[DataContract]
+internal sealed class TemplateLegacySection
+{
+    [DataMember] public string Id { get; set; } = "";
+    [DataMember] public string? Label { get; set; }
+    [DataMember] public int Objects { get; set; }
+    [DataMember] public int? HeightTwips { get; set; }
 }
 
 [DataContract]

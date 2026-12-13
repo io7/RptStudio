@@ -7,6 +7,21 @@ function Test-LegacyFields([string]$fixture) {
     if ($summary -cne ('7 areas' + $separator + '7 sections' + $separator + '8 objects')) {
         throw 'The legacy order layout counts differ from the generated design.'
     }
+    $expectedSections = @(
+        'PH' + $separator + 'Page header' + $separator + '2 objects' + $separator + '300 twips',
+        'PF' + $separator + 'Page footer' + $separator + 'Empty (0 objects)' + $separator + '300 twips',
+        'RH' + $separator + 'Report header' + $separator + '1 object' + $separator + '420 twips',
+        'RF' + $separator + 'Report footer' + $separator + '1 object' + $separator + '300 twips',
+        'GH1' + $separator + 'Group header 1' + $separator + '1 object' + $separator + '300 twips',
+        'GF1' + $separator + 'Group footer 1' + $separator + '1 object' + $separator + '300 twips',
+        'D' + $separator + 'Details' + $separator + '2 objects' + $separator + '300 twips'
+    )
+    for ($i = 0; $i -lt $expectedSections.Count; $i++) {
+        $actualSection = (Editor-Control ('RptStudioLegacySection' + $i)).Current.Name
+        if ($actualSection -cne $expectedSections[$i]) {
+            throw ("Legacy section $i mismatch: expected '$($expectedSections[$i])', got '$actualSection'.")
+        }
+    }
     Close-Report $grouped
     $file = Join-Path $temp 'Legacy field inspection.rpt'
     $copy = Join-Path $temp 'Legacy inspection copy.rpt'
@@ -17,6 +32,10 @@ function Test-LegacyFields([string]$fixture) {
     function Inspect-LegacyFields {
         if ((Editor-Control 'RptStudioLegacyLayout').Current.Name -notmatch 'cannot count') {
             throw 'The partial archive must not show layout counts.'
+        }
+        $missingSectionQuery = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::AutomationIdProperty), 'RptStudioLegacySection0'
+        if (@(Find-EditorControls $missingSectionQuery).Count -ne 0) {
+            throw 'The partial archive must not invent a section list.'
         }
         $group = Editor-Control 'RptStudioLegacyFormula0'
         $group.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
