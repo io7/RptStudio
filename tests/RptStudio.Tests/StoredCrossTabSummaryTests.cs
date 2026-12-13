@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Majorsilence.Crystal.Parser.Chunks;
 using RptStudio.Core;
@@ -258,7 +259,17 @@ public sealed class StoredCrossTabSummaryTests
         var grid = Grid(doc);
         Assert.Equal(2, grid.CrossTab!.Measures.Count);
         Assert.Equal("6.80", doc.PreviewCrossTab(grid.Id, data.GetRawText(), 0).Rows[^1][^1]);
-        Assert.Contains("Total 6.80 6.80\n5 5", await Print(bytes, data));
+        // The report uses a decimal point even if the machine uses a comma.
+        var previous = CultureInfo.CurrentCulture;
+        try
+        {
+            foreach (string locale in new[] { "en-US", "nb-NO" })
+            {
+                CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(locale);
+                Assert.Contains("Total 6.80 6.80\n5 5", await Print(bytes, data));
+            }
+        }
+        finally { CultureInfo.CurrentCulture = previous; }
     }
 
     [Fact]

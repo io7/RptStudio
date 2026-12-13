@@ -17,11 +17,17 @@ internal sealed partial class PrintCrossTabFormats
     private static void BindSummaries(CrossTabObject model, CrossTabDefinition grid)
     {
         if (!grid.HasStoredSummaries) return;
-        // Unknown captions also lose the usual right alignment of a number.
+        // The converter chooses the report's number separators while building
+        // the textbox style. Restore the numeric pattern before that step when
+        // an unfamiliar caption left the field untyped.
         foreach (var cell in model.CellLayouts)
-            for (int i = 0; i < cell.SummaryFormats.Count; i++)
-                if (cell.SummaryFormats[i] is { HAlign: HorizontalAlignment.Default } format)
-                    cell.SummaryFormats[i] = format with { HAlign = HorizontalAlignment.Right };
+            for (int i = 0; i < cell.SummaryFormats.Count && i < grid.Measures.Count; i++)
+                if (cell.SummaryFormats[i] is { } format)
+                {
+                    var pattern = format.FormatString ?? grid.SummaryNumber(cell, i)?.ResolvePattern(null, null, null);
+                    var alignment = format.HAlign == HorizontalAlignment.Default ? HorizontalAlignment.Right : format.HAlign;
+                    cell.SummaryFormats[i] = format with { HAlign = alignment, FormatString = pattern };
+                }
         model.Cells.Clear();
         foreach (var measure in grid.Measures)
         {
