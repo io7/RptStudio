@@ -4,7 +4,10 @@ using System.Text.Json.Serialization;
 
 namespace RptStudio.Core;
 
-public sealed record CrossTabAxis(string Field, string? Period);
+public sealed record CrossTabAxis(string Field, string? Period)
+{
+    internal bool IsDate { get; init; }
+}
 public sealed record CrossTabMeasure(string Field, string Function)
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -112,7 +115,7 @@ public sealed record CrossTabDefinition(IReadOnlyList<CrossTabAxis> Rows, IReadO
     private static string AxisName(CrossTabAxis axis) => axis.Period == null ? axis.Field : axis.Field + " (" + axis.Period + ")";
 
     internal static CrossTabDefinition Read(List<TslvRecord> records, ControlRecord control, CrossTabObject grid, ControlRecord[] cells, string? language,
-        NativeReportFields? reportFields = null, IReadOnlyList<NativeFormula?>? formulas = null)
+        NativeReportFields? reportFields = null, IReadOnlyList<NativeFormula?>? formulas = null, NativeDatabaseFields? database = null)
     {
         var rows = new List<CrossTabAxis>();
         var columns = new List<CrossTabAxis>();
@@ -149,8 +152,22 @@ public sealed record CrossTabDefinition(IReadOnlyList<CrossTabAxis> Rows, IReadO
             if (rec.Tag is 207 or 211) axis = null;
             if (rec.Tag == 229 && axis is not null && rec.ReadMutf8String(0, out int end) is { Length: > 0 } field)
             {
-                string? period = rec.Data.Length >= end + 4 && rec.Data[end + 3] == 4 ? "Monthly" : null;
-                axis.Add(new(field, period));
+                // A full native date axis can have option 4 and still group by
+                // day. Check the declared type and slot before using that option.
+                bool date = false;
+                if (rec.Schema == 0x700 && rec.Data.Length > end + 4)
+                {
+                    int slot = rec.ReadInt16BE(end + 1);
+                    date = rec.Data[end] switch
+                    {
+                        0 => database?.FindDeclared(field) is { NativeType.Type: 9 } column && column.Slot == slot,
+                        1 => field.StartsWith('@') && formulas?.ElementAtOrDefault(slot) is { Purpose: 0, ResultCode: 9 } formula &&
+                            formula.Name.Equals(field[1..], StringComparison.OrdinalIgnoreCase),
+                        _ => false
+                    };
+                }
+                string? period = !date && rec.Data.Length >= end + 4 && rec.Data[end + 3] == 4 ? "Monthly" : null;
+                axis.Add(new(field, period) { IsDate = date });
             }
         }
         bool stored = summaryOrder.Count > 0 && summaryOrder.All(p => p.Summary != null);

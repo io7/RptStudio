@@ -8,6 +8,7 @@ using Majorsilence.Crystal.Converter;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Fields;
 using Majorsilence.Crystal.Model.Objects;
+using Majorsilence.Crystal.Parser;
 using Majorsilence.Crystal.Runtime;
 using Majorsilence.Reporting.Rdl;
 using RptStudio.Core;
@@ -227,6 +228,10 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
         var document = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         XNamespace ns = document.Root!.Name.Namespace;
         var matrices = document.Descendants(ns + "Matrix").ToLookup(m => (string?)m.Attribute("Name"), StringComparer.Ordinal);
+        var dateExpressions = document.Descendants(ns + "Field")
+            .Where(f => (string?)f.Element(ns + "TypeName") == "DateTime")
+            .Select(f => "=Fields!" + (string?)f.Attribute("Name") + ".Value")
+            .ToHashSet(StringComparer.Ordinal);
         bool changed = false;
         foreach (var section in layout.Sections)
         foreach (var obj in section.Objects)
@@ -244,9 +249,46 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
                 continue;
             }
             var fields = section.Objects.Where(o => o.GridId == obj.Id && o.FormatIndex != null).ToDictionary(o => o.FormatIndex!.Value);
+            changed |= DateAxes(matches[0], grid, dateExpressions);
             changed |= active.RewriteGrid(matches[0], grid, fields, layout, definition.Sections[section.FileIndex]);
         }
         return changed ? document.ToString(SaveOptions.DisableFormatting) : rdl;
+    }
+
+    // A matrix normally orders the formatted group labels. An explicit
+    // typed sort keeps March 3 before March 17 without changing the grouping.
+    private static bool DateAxes(XElement matrix, CrossTabDefinition grid, HashSet<string> dates)
+    {
+        if (dates.Count == 0) return false;
+        XNamespace ns = matrix.Name.Namespace;
+        bool changed = false;
+        Apply("Row", grid.Rows);
+        Apply("Column", grid.Columns);
+        return changed;
+
+        void Apply(string kind, IReadOnlyList<CrossTabAxis> fields)
+        {
+            var axes = matrix.Element(ns + (kind + "Groupings"))?.Elements(ns + (kind + "Grouping"))
+                .Select(g => g.Element(ns + ("Dynamic" + kind + "s"))).OfType<XElement>().ToArray();
+            if (axes == null || axes.Length != fields.Count) return;
+            for (int i = 0; i < axes.Length; i++)
+            {
+                var axis = axes[i];
+                if (!fields[i].IsDate || axis.Element(ns + "Grouping")?.Element(ns + "GroupExpressions")?
+                    .Elements(ns + "GroupExpression").ToArray() is not [var expression] || !dates.Contains(expression.Value)) continue;
+                if (axis.Element(ns + "Sorting") == null)
+                {
+                    axis.Add(new XElement(ns + "Sorting", new XElement(ns + "SortBy",
+                        new XElement(ns + "SortExpression", expression.Value), new XElement(ns + "Direction", "Ascending"))));
+                    changed = true;
+                }
+                var label = axis.Element(ns + "ReportItems")?.Element(ns + "Textbox");
+                if (label?.Element(ns + "Value")?.Value != expression.Value ||
+                    label.Element(ns + "Style") is not { } style || style.Element(ns + "Format") != null) continue;
+                style.Add(new XElement(ns + "Format", MachineFormats.Current.ShortDatePattern));
+                changed = true;
+            }
+        }
     }
 
     private bool RewriteGrid(XElement matrix, CrossTabDefinition grid, Dictionary<int, LayoutObject> fields, ReportLayout layout, Section section)
