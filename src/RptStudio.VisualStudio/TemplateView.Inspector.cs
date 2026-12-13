@@ -296,14 +296,39 @@ internal sealed partial class TemplateView
             });
             return;
         }
+        // A sample-row preview takes no edits, as a style change does not.
+        if (showingPreview) return;
+        var before = Bounds(obj);
+        string scope = Selection.Scope, id = obj.Id;
+        int? placement = obj.FormatIndex;
+        if (!PutBounds(obj, bounds)) return;
+        // A drag or Apply bounds is one step, like a style change. Earlier steps stay.
+        RecordGroupEdit(() => RestoreBounds(scope, placement, id, before), () => RestoreBounds(scope, placement, id, bounds));
+    }
+
+    private bool PutBounds(TemplateObject obj, TemplateBounds bounds)
+    {
         bool wasDirty = IsDirty;
         bool original = bounds.SameAs(obj.Bounds);
-        if (!wasDirty && !original && !canEdit()) { Select(obj); return; }
-        ClearGroupHistory();
+        if (!wasDirty && !original && !canEdit()) { Select(obj); return false; }
         if (original) edits.Bounds.Remove(obj.Id);
         else edits.Bounds[obj.Id] = bounds;
         Render(current, obj);
         if (IsDirty != wasDirty) dirtyChanged(IsDirty);
+        return true;
+    }
+
+    // Saving a caption with more paragraphs moves the record IDs of later objects. The placement
+    // ordinal survives that save, so Undo and Redo find the object by placement, in its own scope.
+    private bool RestoreBounds(string scopeId, int? placement, string id, TemplateBounds bounds)
+    {
+        var scope = documents.Items.Cast<TemplateSubreport>().FirstOrDefault(s => s.Id == scopeId);
+        if (scope == null) return MissingHistoryTarget();
+        documents.SelectedItem = scope;
+        var objects = scope.Layout.Sections.SelectMany(section => section.Objects);
+        var obj = placement is int index ? objects.FirstOrDefault(o => o.FormatIndex == index) : objects.FirstOrDefault(o => o.Id == id);
+        if (obj == null || !obj.CanSetBounds) return MissingHistoryTarget();
+        return PutBounds(obj, bounds);
     }
 
     // Mirror the engine before committing a native edit. A stored diagonal can move in both modes.
