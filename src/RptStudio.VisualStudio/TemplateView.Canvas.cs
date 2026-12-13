@@ -286,6 +286,9 @@ internal sealed partial class TemplateView
         runningTotal.Click += (_, _) => CreateRunningTotal();
         reportMenu.Items.Add(runningTotal);
         objectMenu.Items.Add(reportMenu);
+        AutomationProperties.SetAutomationId(alignMenuItem, "RptStudioAlignWithObject");
+        alignMenuItem.Click += (_, _) => OpenAlignment();
+        objectMenu.Items.Add(alignMenuItem);
         AutomationProperties.SetAutomationId(deleteMenuItem, "RptStudioObjectDelete");
         deleteMenuItem.Click += (_, _) => DeleteSelectedControl();
         objectMenu.Items.Add(deleteMenuItem);
@@ -315,6 +318,8 @@ internal sealed partial class TemplateView
             editText.Visibility = !readOnly && !showingPreview && selected is { Editable: true, Kind: "Text" or "Field heading" }
                 ? Visibility.Visible : Visibility.Collapsed;
             formula.Visibility = !readOnly && !showingPreview && selected?.FormulaOrdinal != null ? Visibility.Visible : Visibility.Collapsed;
+            // A text element node in the outline belongs to its object; the command aligns the object.
+            alignMenuItem.Visibility = CanAlign(selected) ? Visibility.Visible : Visibility.Collapsed;
             deleteMenuItem.IsEnabled = !readOnly && !showingPreview && selected is { CanDelete: true };
             deleteMenuItem.Visibility = selected is { CanDelete: true } ? Visibility.Visible : Visibility.Collapsed;
         };

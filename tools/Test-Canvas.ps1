@@ -398,6 +398,151 @@ public static class RptCanvasMouse {
         Close-Report $file
         Write-Host 'Verified caption, insertion and drawing-style Undo and Redo across Save, with moved record IDs, line endings and focused label keystrokes.'
     }
+    # Align with Object by keyboard, as in VS Code: Escape, Apply as one Undo step, Redo, a half
+    # twip, a no-op, Same width or its refusal, save and reopen; row preview hides the command.
+    # The statement's first column heading lines up with the customer total in the group footer.
+    function Test-AlignWithObject([string]$file) {
+        Copy-Item -LiteralPath "$root/tests/fixtures/meridian/CustomerStatement.rpt" -Destination $file
+        $initial = Read-Report $file
+        function Find-Placed([string]$name) {
+            foreach ($section in $initial.Sections) {
+                $found = @($section.Objects | Where-Object Name -ceq $name)
+                if ($found.Count -eq 1) { return @{ Section = $section.Name; Object = $found[0] } }
+            }
+            throw "The statement has no single object named $name."
+        }
+        $target = Find-Placed 'ColHead0'
+        $reference = Find-Placed 'TotalDueAmt'
+        $t = $target.Object.Bounds
+        $r = $reference.Object.Bounds
+        $page = [long]$initial.WidthTwips
+        $twice = 2 * [long]$r.Left + $r.Width - $t.Width
+        if ($twice -lt 0 -or $twice % 2 -ne 1) { throw 'The fixture no longer needs a half twip.' }
+        $centered = [long](($twice + 1) / 2)
+        if ($centered + $t.Width -gt $page) { throw 'The centered heading no longer fits on the page.' }
+        $sameWidthFits = $centered -le 32767 -and $centered + $r.Width -le $page
+        # Reference labels are "<section> <middle dot> <object>". Keep this file ASCII for Windows PowerShell.
+        $dot = ' ' + [char]0x00B7 + ' '
+        $referenceLabel = $reference.Section + $dot + $reference.Object.Name
+        $nodeId = 'RptStudioObject' + $target.Object.Id
+        function Open-AlignDialog {
+            $node = Editor-Control $nodeId
+            $node.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+            $node.SetFocus()
+            Wait-For { $node.Current.HasKeyboardFocus } 'keyboard focus on the heading in the outline' | Out-Null
+            PressKey 0x5D $node
+            $command = Wait-For { Find-ThreadControl 'RptStudioAlignWithObject' } 'Align with Object in the context menu' 15
+            $command.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+            $dialog = FormatControl 'RptStudioAlignObject'
+            if ($dialog.Current.Name -cne 'Align with Object' -or ![RptStudioTestAutomation]::HasDisabledOwner($dialog.Current.NativeWindowHandle)) {
+                throw 'Align with Object must open as an owned modal.'
+            }
+            Wait-For { (FormatControl 'RptStudioAlignReference').Current.HasKeyboardFocus } 'keyboard focus on the reference list' | Out-Null
+        }
+        function Select-AlignChoice([string]$id, [string]$text) {
+            $box = FormatControl $id
+            $dropdown = $box.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
+            $dropdown.Expand()
+            $query = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::NameProperty), $text
+            $option = Wait-For { $box.FindFirst([Windows.Automation.TreeScope]::Descendants, $query) } "$text in $id"
+            $option.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+            if ($dropdown.Current.ExpandCollapseState -eq [Windows.Automation.ExpandCollapseState]::Expanded) { $dropdown.Collapse() }
+        }
+        function Apply-Alignment([string]$edge) {
+            Select-AlignChoice 'RptStudioAlignReference' $referenceLabel
+            Select-AlignChoice 'RptStudioAlignEdge' $edge
+            InvokeFormat 'RptStudioAlignApply'
+        }
+        function Align-Status { (FormatControl 'RptStudioAlignStatus').Current.Name }
+        function Wait-Closed([string]$what) {
+            Wait-For { !(FindFormatControl 'RptStudioAlignObject') } $what | Out-Null
+            Wait-For { (Editor-Control $nodeId).Current.HasKeyboardFocus } "keyboard focus back on the heading after $what" | Out-Null
+        }
+
+        Open-Report $file -Designer
+        # Escape leaves no edit. The heading is not its own reference; the total is offered.
+        Open-AlignDialog
+        $listItem = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::ControlTypeProperty), ([Windows.Automation.ControlType]::ListItem)
+        $referenceBox = FormatControl 'RptStudioAlignReference'
+        $referenceList = $referenceBox.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
+        $referenceList.Expand()
+        # The list creates its items when it opens.
+        $offered = @(Wait-For {
+            $names = @($referenceBox.FindAll([Windows.Automation.TreeScope]::Descendants, $listItem) | ForEach-Object { $_.Current.Name })
+            if ($names.Count) { ,$names }
+        } 'the offered references')
+        $referenceList.Collapse()
+        if ($offered -cnotcontains $referenceLabel) { throw "The total is not offered: $($offered -join ', ')" }
+        if ($offered | Where-Object { $_ -ceq ($target.Section + $dot + 'ColHead0') -or $_ -clike ($target.Section + $dot + '*(ColHead0)*') }) {
+            throw 'The heading is offered as its own reference.'
+        }
+        $referenceBox = Wait-For {
+            $box = FormatControl 'RptStudioAlignReference'
+            if (!$box.Current.HasKeyboardFocus) { $box.SetFocus() }
+            if ($box.Current.HasKeyboardFocus) { $box }
+        } 'keyboard focus on the reference list before Escape'
+        PressKey 0x1B $referenceBox
+        Wait-Closed 'Escape'
+        if (!$ide.ActiveDocument.Saved -or (Coordinate 'Left') -ne $t.Left) { throw 'Escape left an edit.' }
+
+        # Apply is one pending bounds edit and one designer Undo step. The half twip rounds up.
+        Open-AlignDialog
+        Apply-Alignment 'Horizontal centers'
+        Wait-Closed 'Apply'
+        if ((Coordinate 'Left') -ne $centered -or (Coordinate 'Top') -ne $t.Top -or (Coordinate 'Width') -ne $t.Width -or $ide.ActiveDocument.Saved) {
+            throw "Horizontal centers did not move the heading to $centered twips alone."
+        }
+        Invoke-DesignerHistory 'Edit.Undo' $nodeId
+        Wait-For { (Coordinate 'Left') -eq $t.Left -and $ide.ActiveDocument.Saved } 'one Undo step for the alignment' | Out-Null
+        Invoke-DesignerHistory 'Edit.Redo' $nodeId
+        Wait-For { (Coordinate 'Left') -eq $centered -and !$ide.ActiveDocument.Saved } 'Redo of the alignment' | Out-Null
+
+        # The same alignment again changes nothing and says so. Same width follows it, or is refused.
+        Open-AlignDialog
+        Apply-Alignment 'Horizontal centers'
+        Wait-For { (Align-Status) -like 'Already aligned*' } 'a no-op that says so' | Out-Null
+        InvokeFormat 'RptStudioAlignCancel'
+        Wait-Closed 'Cancel'
+        Open-AlignDialog
+        Apply-Alignment 'Same width'
+        $width = $t.Width
+        if ($sameWidthFits) {
+            Wait-Closed 'Same width'
+            $width = $r.Width
+        } else {
+            Wait-For { (Align-Status) -like '*right edge of the page*' } 'a refused overflow' | Out-Null
+            InvokeFormat 'RptStudioAlignCancel'
+            Wait-Closed 'Cancel after a refusal'
+        }
+        if ((Coordinate 'Width') -ne $width -or (Coordinate 'Left') -ne $centered) { throw 'Same width changed the wrong bounds.' }
+        SaveCanvas
+        $saved = (Read-Report $file).Sections.Objects | Where-Object Name -ceq 'ColHead0'
+        if ($saved.Bounds.Left -ne $centered -or $saved.Bounds.Top -ne $t.Top -or $saved.Bounds.Width -ne $width -or $saved.Bounds.Height -ne $t.Height) {
+            throw 'The saved heading has other bounds than the alignment.'
+        }
+        Close-Report $file
+        Open-Report $file -Designer
+        $nodeId = 'RptStudioObject' + $saved.Id
+        (Editor-Control $nodeId).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        Wait-For { (Coordinate 'Left') -eq $centered } 'the reopened aligned heading' | Out-Null
+
+        # Row preview offers no alignment.
+        $preview = (Editor-Control 'RptStudioRowPreview').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
+        $preview.Expand()
+        Invoke-EditorButton 'RptStudioCalculateRow'
+        Wait-For { (Editor-Control $nodeId).Current.ItemStatus -like '*row preview*' } 'the heading in row preview' | Out-Null
+        $node = Editor-Control $nodeId
+        $node.SetFocus()
+        Wait-For { $node.Current.HasKeyboardFocus } 'keyboard focus on the heading in row preview' | Out-Null
+        PressKey 0x5D $node
+        Wait-For { Find-ThreadControl 'RptStudioObjectFormat' } 'the context menu in row preview' 15 | Out-Null
+        if (Find-ThreadControl 'RptStudioAlignWithObject') { throw 'Row preview offers Align with Object.' }
+        PressKey 0x1B ([Windows.Automation.AutomationElement]::FocusedElement)
+        Wait-For { !(Find-ThreadControl 'RptStudioObjectFormat') } 'the closed context menu' | Out-Null
+        $preview.Collapse()
+        Close-Report $file
+        Write-Host "Aligned ColHead0 with TotalDueAmt at $centered twips by keyboard: Escape, apply, one Undo step, Redo, no-op, same width, save and reopen; row preview hides the command."
+    }
     . "$PSScriptRoot/Test-PrintDateAndTime.ps1"
     Test-PrintDateAndTime $path
     . "$PSScriptRoot/Test-ParameterFields.ps1"
@@ -611,6 +756,7 @@ public static class RptCanvasMouse {
     Close-Report $path
     Write-Host "Inserted text, line and box, edited the caption in place and reopened the moved text at $movedLeft twips."
     Test-CaptionHistory (Join-Path (Split-Path $path) 'Caption staging.rpt')
+    Test-AlignWithObject (Join-Path (Split-Path $path) 'Align staging.rpt')
 }
 
 function Select-FieldSource([string]$source) {
