@@ -394,6 +394,7 @@ dialog th, dialog td { border: 1px solid #bbc6d6; padding: .3rem .65rem; }
 .format-dialog.running-total-dialog { width: min(31rem, calc(100vw - 24px)); }
 .running-total-dialog .parameter-body { grid-template-columns: minmax(0, 1fr); }
 .running-total-dialog select { width: 100%; }
+.format-dialog.align-dialog { width: min(26rem, calc(100vw - 24px)); }
 .format-dialog.parameter-dialog { width: min(46rem, calc(100vw - 24px)); }
 .format-dialog.parameter-rename, .format-dialog.parameter-confirm { width: min(27rem, calc(100vw - 24px)); }
 .parameter-form { display: flex; flex-direction: column; min-height: 0; }

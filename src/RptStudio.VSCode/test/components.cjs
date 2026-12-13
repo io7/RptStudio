@@ -42,6 +42,7 @@ const {testDeleteControls} = require('./delete-controls.cjs');
 const {testParameterFields} = require('./parameter-fields.cjs');
 const {testRunningTotal} = require('./running-totals.cjs');
 const {testDatabaseFields} = require('./database-fields.cjs');
+const {testAlignObjects} = require('./align-objects.cjs');
 
 const fixtures = ['PlacedPrompts.rpt','MultiValuePrompts.json','StringRangeCustomers.rpt','StringRangeCustomers.json','RangeCustomers.rpt','RangeCustomers.json','PrintPreview.json','LinkedProducts.json',
   'LinkedSubreport.rpt','LinkedSubreport.json','SubreportNames.rpt','LinkSources.rpt','MixedTextFields.rpt',
@@ -60,6 +61,8 @@ async function exercise(session) {
   const workspace = path.dirname(sample);
   const report = path.join(workspace, 'ComponentGallery.rpt');
   const shard = process.env.RPTSTUDIO_DESKTOP_SHARD || 'all';
+  // A local run of one editor command: RPTSTUDIO_DESKTOP_SHARD=align.
+  if (shard === 'align') return testAlignObjects(session, path.join(workspace, 'CustomerStatement.rpt'));
   if (shard === 'all' || shard === '1/2') {
     await testTextElements(session, workspace);
     await testLegacyFields(session, workspace);
@@ -92,6 +95,7 @@ async function exercise(session) {
   await testDrawingStyles(session,path.join(workspace,'GroupDrawings.rpt'));
   await testGroupDrawings(session,path.join(workspace,'GroupDrawings.rpt'));
   await testWideShape(session,path.join(workspace,'WideShape.rpt'));
+  await testAlignObjects(session,path.join(workspace,'CustomerStatement.rpt'));
   await testInsertGroup(session,workspace);
   await testScripts(session,workspace);
   await testDatabaseFields(session,workspace);
