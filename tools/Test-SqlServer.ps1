@@ -46,9 +46,12 @@ function Test-SqlServer {
     Wait-For { Test-Path $file } 'native SQL Server report on disk' | Out-Null
     Wait-For { $ide.ActiveDocument.FullName -eq $file } 'new SQL Server report in the designer' | Out-Null
     if (((Read-Report $file).DatabaseFields -join ',') -cne 'Entries.Label') { throw 'Unexpected SQL Server fields.' }
+    # A newly created document starts with Report tools collapsed. Show its selection inspector.
+    Open-Report $file -Designer
     Select-FieldSource 'Entries.Label'
     Invoke-EditorButton 'RptStudioBand2'
     Wait-For { (Editor-Control 'RptStudioSelection').Current.Name -like 'Field1 *' } 'new detail field' | Out-Null
+    Wait-For { $ide.ActiveDocument.FullName -eq $file -and !$ide.ActiveDocument.Saved } 'unsaved SQL Server detail field' | Out-Null
     $ide.ExecuteCommand('File.SaveSelectedItems')
     Wait-For { $ide.ActiveDocument.Saved -and (Read-Report $file).Sections[2].Objects[0].Binding -ceq 'Entries.Label' } 'saved label field' | Out-Null
     Close-Report $file
