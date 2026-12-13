@@ -269,6 +269,7 @@ internal sealed partial class TemplateView : UserControl
         // An open sidebar caption change, such as before switching subreports, is one step too.
         SealCaptionSession();
         EndCanvasMove();
+        pressedDatabaseField = null;
         showingPreview = row != null;
         selectTool.IsChecked = true;
         newGroupForm.Visibility = Visibility.Collapsed;
@@ -371,6 +372,7 @@ internal sealed partial class TemplateView : UserControl
                 if (obj.CrossTab != null) { groups[obj.Id] = visuals[obj].Node; visuals[obj].Node.IsExpanded = true; }
             }
         }
+        AddDatabaseFieldsOutline(layout);
         AddParameterOutline(layout);
         AddRunningTotalOutline(layout);
         if (previousGroupNode != null)
@@ -740,6 +742,7 @@ internal sealed partial class TemplateView : UserControl
     {
         readOnly = false;
         UpdateToolbar(current);
+        SyncDatabaseFieldsOutline(current);
         Select(selected, selectedGroup, selectedSection);
     }
 
