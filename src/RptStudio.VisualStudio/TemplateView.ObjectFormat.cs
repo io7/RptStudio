@@ -88,6 +88,7 @@ internal sealed class TemplatePropertyEdit
 [DataContract]
 internal sealed class TemplateObjectFormat
 {
+    [DataMember(EmitDefaultValue = false)] public bool AllowDiagonalLines { get; set; }
     [DataMember] public TemplateFormatTarget Target { get; set; } = new();
     [DataMember] public TemplatePropertyEdit[] Properties { get; set; } = Array.Empty<TemplatePropertyEdit>();
     [DataMember(EmitDefaultValue = false)] public TemplateSectionPropertyChange[]? OtherSections { get; set; }

@@ -131,9 +131,10 @@ internal static class NativeShapeModel
             else if (forPrint)
                 horizontalSpans.Remove(shape);
             bool wideLine = !placement.Box && geometry.Word == 0 && shape.Bounds.Width > 0;
-            if (forPrint && wideLine && (target == own && shape.Bounds.Height > 0 || shape.EndSection != null))
+            // The editor's Extended list uses the same reading as the printer.
+            if (wideLine && (target == own && shape.Bounds.Height > 0 || shape.EndSection != null))
                 diagonals.AddOrUpdate(shape, Marked);
-            else if (forPrint)
+            else
                 diagonals.Remove(shape);
             // V7f has a visible style but names a section before the start. Its saved
             // copies retain that record and none of the three prints has a stroke.

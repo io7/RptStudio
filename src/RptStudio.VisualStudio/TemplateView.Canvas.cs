@@ -138,9 +138,10 @@ internal sealed partial class TemplateView
             naming.Visibility = insertKind == "Subreport" && subreportSource.SelectedIndex == 1 ? Visibility.Visible : Visibility.Collapsed;
         }
         subreportSource.SelectionChanged += (_, _) => ShowSubreportOptions();
-        foreach (var name in new[] { "Select", "Text", "Line", "Box", "Field", "Picture", "Subreport" })
+        foreach (var name in new[] { "Select", "Text", "Line", "Diagonal", "Box", "Field", "Picture", "Subreport" })
         {
-            var button = name switch { "Select" => selectTool, "Field" => fieldTool, "Subreport" => subreportTool, _ => new RadioButton() };
+            var button = name switch { "Select" => selectTool, "Diagonal" => diagonalTool, "Field" => fieldTool,
+                "Subreport" => subreportTool, _ => new RadioButton() };
             button.SetResourceReference(StyleProperty, VsResourceKeys.ThemedDialogToggleButtonStyleKey);
             SetToolCaption(button, name == "Subreport" ? "S_ubreport" : "_" + name);
             button.Margin = new Thickness(0, 0, button == selectTool ? 10 : 4, 4);
@@ -157,6 +158,7 @@ internal sealed partial class TemplateView
             };
             toolbar.Children.Add(button);
         }
+        diagonalTool.ToolTip = "Draw from top left to bottom right in one section. SAP’s designer may straighten this line.";
         AutomationProperties.SetName(fieldPicker, "Field source");
         AutomationProperties.SetAutomationId(fieldPicker, "RptStudioFieldPicker");
         placementOptions.Children.Add(fieldPicker);
@@ -177,12 +179,19 @@ internal sealed partial class TemplateView
     {
         if (insertKind == null || sender is not Canvas band) return;
         e.Handled = true;
-        InsertAt((int)band.Tag, e.GetPosition(band));
+        if (insertKind == "Diagonal") StartDiagonal(band, e.GetPosition(band));
+        else InsertAt((int)band.Tag, e.GetPosition(band));
     }
 
-    private void InsertAt(int section, Point point)
+    private void InsertAt(int section, Point point, Vector? size = null)
     {
         if (insertKind is not string kind || readOnly || showingPreview || !current.Sections[section].CanInsert) return;
+        bool diagonal = kind == "Diagonal";
+        if (diagonal)
+        {
+            if (!Extended) return;
+            kind = "Line";
+        }
         var source = kind == "Field" ? fieldPicker.SelectedItem as TemplateFieldChoice : null;
         if (kind == "Field" && source == null) return;
         var names = new HashSet<string>(current.Sections.SelectMany(s => s.Objects).Select(o => o.Name), StringComparer.OrdinalIgnoreCase);
@@ -196,13 +205,29 @@ internal sealed partial class TemplateView
         int width = kind == "Subreport" ? Math.Max(1, Math.Min(ushort.MaxValue, current.WidthTwips - left))
             : kind == "Picture" ? 0 : drawing ? 720 : 1440;
         int height = kind == "Subreport" ? 600 : kind == "Picture" ? 0 : pictureField ? 1440 : drawing ? (kind == "Line" ? 0 : 360) : 240;
+        if (diagonal)
+        {
+            width = Math.Max(1, Math.Min(720, current.WidthTwips - left));
+            height = Math.Max(1, Math.Min(360, current.Sections[section].HeightTwips - top));
+            if (size is Vector delta)
+            {
+                width = (int)Math.Round(delta.X * CanvasMove.TwipsPerDip);
+                height = (int)Math.Round(delta.Y * CanvasMove.TwipsPerDip);
+                if (width <= 0 || height <= 0 || top + height > current.Sections[section].HeightTwips)
+                {
+                    selectTool.IsChecked = true;
+                    ShowError(width <= 0 || height <= 0 ? DownwardOnly : "Keep both ends of the diagonal in the same section.");
+                    return;
+                }
+            }
+        }
         bool blank = kind == "Subreport" && subreportSource.SelectedIndex == 1;
         string? name = blank && !string.IsNullOrWhiteSpace(subreportName.Text) ? subreportName.Text.Trim() : null;
         int childCount = current.Subreports.Length;
         selectTool.IsChecked = true;
         insertControl(new TemplateInsertion { Scope = ((TemplateSubreport)documents.SelectedItem).Id, Section = section,
             Kind = kind, Binding = source?.Source, BindingKind = source?.Kind, Name = prefix + ordinal.ToString(CultureInfo.InvariantCulture),
-            CreateSubreport = blank, ReportName = name,
+            CreateSubreport = blank, ReportName = name, AllowDiagonalLines = diagonal,
             Bounds = new TemplateBounds { Left = left, Top = top, Width = width, Height = height } });
         if (blank && current.Subreports.Length > childCount) subreportName.Clear();
     }
@@ -308,9 +333,28 @@ internal sealed partial class TemplateView
             EndTextEdit(TextEditEnd.Commit, false);
             if (focused) paper.Focus();
         };
-        paper.MouseMove += (_, e) => TrackCanvasMove(e.GetPosition(paper));
+        paper.MouseMove += (_, e) =>
+        {
+            if (drawingLine is { } drawing)
+            {
+                var at = e.GetPosition(drawing.Band);
+                drawing.Guide.X2 = at.X;
+                drawing.Guide.Y2 = at.Y;
+            }
+            else TrackCanvasMove(e.GetPosition(paper));
+        };
         paper.MouseLeftButtonUp += (_, e) =>
         {
+            if (drawingLine is { } drawing)
+            {
+                var delta = e.GetPosition(drawing.Band) - drawing.Start;
+                EndCanvasMove();
+                bool click = Math.Abs(delta.X) < SystemParameters.MinimumHorizontalDragDistance &&
+                    Math.Abs(delta.Y) < SystemParameters.MinimumVerticalDragDistance;
+                InsertAt((int)drawing.Band.Tag, drawing.Start, click ? null : delta);
+                e.Handled = true;
+                return;
+            }
             if (drag is not { } active) return;
             TrackCanvasMove(e.GetPosition(paper));
             EndCanvasMove();
@@ -321,7 +365,7 @@ internal sealed partial class TemplateView
         Unloaded += (_, _) => EndCanvasMove();
         PreviewKeyDown += (_, e) =>
         {
-            if (fieldPicker.IsDropDownOpen || subreportSource.IsDropDownOpen) return;
+            if (fieldPicker.IsDropDownOpen || subreportSource.IsDropDownOpen || compatibility.IsDropDownOpen) return;
             if (e.Key == Key.Escape && (drag != null || insertKind != null))
             {
                 EndCanvasMove();
@@ -394,8 +438,28 @@ internal sealed partial class TemplateView
         paper.Cursor = active.Object.VerticalBoundsReadOnly ? Cursors.SizeWE : Cursors.SizeAll;
     }
 
+    private (Canvas Band, Point Start, System.Windows.Shapes.Line Guide)? drawingLine;
+
+    private void StartDiagonal(Canvas band, Point start)
+    {
+        if (!Extended || readOnly || showingPreview || !current.Sections[(int)band.Tag].CanInsert) return;
+        EndCanvasMove();
+        paper.Focus();
+        if (!paper.CaptureMouse()) return;
+        var guide = new System.Windows.Shapes.Line { X1 = start.X, Y1 = start.Y, X2 = start.X, Y2 = start.Y,
+            IsHitTestVisible = false, StrokeThickness = 2, Stroke = Brushes.RoyalBlue };
+        band.Children.Add(guide);
+        drawingLine = (band, start, guide);
+    }
+
     private void EndCanvasMove()
     {
+        if (drawingLine is { } drawing)
+        {
+            drawingLine = null;
+            drawing.Band.Children.Remove(drawing.Guide);
+            if (paper.IsMouseCaptured) paper.ReleaseMouseCapture();
+        }
         if (drag is not { } active) return;
         drag = null;
         active.Transform.X = active.Transform.Y = 0;

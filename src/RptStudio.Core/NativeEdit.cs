@@ -82,6 +82,7 @@ public sealed record NativeEdit(string Revision, DesignChanges? Changes = null, 
         string rulePrefix = id + "#";
         return new DesignChanges
         {
+            AllowDiagonalLines = source.AllowDiagonalLines,
             Labels = source.Labels.Where(p => p.Key != id).ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal),
             Bindings = source.Bindings.Where(p => p.Key != id).ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal),
             Bounds = source.Bounds.Where(p => p.Key != id).ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal),

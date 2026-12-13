@@ -252,6 +252,11 @@ internal sealed partial class TemplateView
     {
         var obj = selected;
         if (obj == null || !obj.CanSetBounds || readOnly) return;
+        if (Extended && obj.Kind == "Line" && coordinates.Skip(2).Any(c => c.Text.TrimStart().StartsWith("-", StringComparison.Ordinal)))
+        {
+            ShowError(DownwardOnly);
+            return;
+        }
         var numbers = new int[4];
         for (int i = 0; i < numbers.Length; i++)
         {
@@ -277,6 +282,20 @@ internal sealed partial class TemplateView
             ShowError(refusal);
             return;
         }
+        if (obj.Kind == "Line" && !obj.VerticalBoundsReadOnly &&
+            (obj.IsDiagonal || bounds.Width != 0 && bounds.Height != 0) && obj.FormatIndex is int index)
+        {
+            // Use the same native transaction and undo entry as Format Object. Once accepted,
+            // this size can still be saved or redone after the user returns to SAP compatible.
+            TemplatePropertyEdit Coordinate(string key, int value) => new() { Key = key, Value = value.ToString(CultureInfo.InvariantCulture) };
+            setObjectFormat(new TemplateObjectFormat
+            {
+                Target = new TemplateFormatTarget { Scope = Selection.Scope, Index = index },
+                Properties = new[] { Coordinate("Left", bounds.Left), Coordinate("Top", bounds.Top),
+                    Coordinate("Width", bounds.Width), Coordinate("Height", bounds.Height) }
+            });
+            return;
+        }
         bool wasDirty = IsDirty;
         bool original = bounds.SameAs(obj.Bounds);
         if (!wasDirty && !original && !canEdit()) { Select(obj); return; }
@@ -287,18 +306,21 @@ internal sealed partial class TemplateView
         if (IsDirty != wasDirty) dirtyChanged(IsDirty);
     }
 
-    // The engine refuses, as SP40 does, a size that leaves a drawing with no width and no height, a size
-    // that gives a line both a width and a height, and a width for a line that ends in another section.
-    // A drawing that a file already stores that way can still move. The web inspector (drawing-rules.js)
-    // and ReportDocument.SaveDesign apply the same rules with the same messages.
-    private static string? DrawingRefusal(TemplateObject obj, TemplateBounds bounds)
+    // Mirror the engine before committing a native edit. A stored diagonal can move in both modes.
+    private string? DrawingRefusal(TemplateObject obj, TemplateBounds bounds)
     {
         if (obj.Kind is not ("Line" or "Box")) return null;
         if (bounds.Width == obj.Bounds.Width && bounds.Height == obj.Bounds.Height) return null;
         if (bounds.Width == 0 && bounds.Height == 0) return "Give the drawing a nonzero width or height.";
         if (obj.Kind != "Line" || bounds.Width == 0 || (bounds.Height == 0 && !obj.VerticalBoundsReadOnly)) return null;
         const string straight = "Only vertical or horizontal lines are supported. ";
-        if (!obj.VerticalBoundsReadOnly) return straight + "Give the line a width of 0 or a height of 0.";
+        if (!obj.VerticalBoundsReadOnly)
+        {
+            if (!Extended) return straight + "Give the line a width of 0 or a height of 0.";
+            if (!obj.CanDrawDiagonal || obj.FormatIndex == null) return "This line cannot be made diagonal. Insert a new diagonal in the same section.";
+            var style = edits.DrawingStyles.TryGetValue(obj.Id, out var pending) ? pending : obj.DrawingStyle;
+            return style?.Pattern is 1 or 3 or 4 ? null : "Choose Single, Dashed or Dotted for a diagonal line.";
+        }
         // A line with a width moves its end back before its size changes, as its end move names; a vertical
         // line keeps its width of 0.
         if (obj.Bounds.Width != 0) return straight + "A horizontal line ends in its own section, level with its start.";

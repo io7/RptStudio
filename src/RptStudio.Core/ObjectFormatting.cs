@@ -210,7 +210,7 @@ public sealed partial class ReportDocument
         // Build the transaction entirely in memory. New declarations can shift the following records;
         // resolve the selected placement by its stable ordinal after each structural change.
         var objectEdits = change.Properties.Where(p => ObjectPropertySheet.EditableKeys.Contains(p.Key)).ToArray();
-        var current = objectEdits.Length == 0 ? this : ApplyPlacementProperties(change.Target, objectEdits);
+        var current = objectEdits.Length == 0 ? this : ApplyPlacementProperties(change.Target, objectEdits, change.AllowDiagonalLines);
         if ((change.Properties.FirstOrDefault(p => p.Key == "DecimalPlaces")?.Value != null ||
              change.Properties.FirstOrDefault(p => p.Key == "Rounding")?.Value != null) &&
             !change.Properties.Any(p => p.Key == "SystemDefaults" && p.Value != null))

@@ -2,7 +2,7 @@
   "name": "rptstudio",
   "displayName": "RptStudio",
   "description": "Open and edit Crystal Reports templates with the local .NET 10 report engine.",
-  "version": "0.3.180",
+  "version": "0.3.181",
   "publisher": "io7",
   "license": "MIT",
   "repository": {
@@ -46,6 +46,19 @@
         "priority": "default"
       }
     ],
+    "configuration": {
+      "title": "RptStudio",
+      "properties": {
+        "rptstudio.compatibilityMode": {
+          "type": "string",
+          "scope": "application",
+          "enum": ["sap", "extended"],
+          "enumItemLabels": ["SAP compatible", "Extended"],
+          "default": "sap",
+          "description": "Extended mode lets you draw diagonal lines from top left to bottom right. SAP's designer may straighten them. Both modes keep and print existing diagonals."
+        }
+      }
+    },
     "configurationDefaults": {
       "workbench.editorAssociations": {
         "*.rpt": "rptstudio.design",

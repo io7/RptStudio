@@ -36,9 +36,11 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
 
     internal ReportPane(IServiceProvider site) : base(site)
     {
+        ThreadHelper.ThrowIfNotOnUIThread();
         this.site = site;
         Content = surface = new TemplateView(QueryEdit, NotifyDirty, PreviewGridAsync, PreviewRowAsync, CheckSuppressAsync, CheckFormatAsync,
             InsertControl, InsertGroup, InsertGroupSummary, DeleteControl, SetDrawingDestination, SetSubreportLinks, SetPictureBinding, s => EngineClient.CheckScriptAsync(Working, s), SetScript, InspectFormatAsync, CheckObjectFormatAsync, SetObjectFormat, SetPrintDateAndTime, SetParameter, InsertRunningTotal, PrintAsync, () => moniker);
+        surface.BindCompatibility(site);
         surface.HistoryStepped += SettleHistoryStep;
     }
 
@@ -296,8 +298,11 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
     private async Task<TemplatePropertySheet> InspectFormatAsync(TemplateFormatTarget target) =>
         await EngineClient.InspectFormatAsync(await PreviewBytesAsync().ConfigureAwait(false), target).ConfigureAwait(false);
 
-    private async Task<string> CheckObjectFormatAsync(TemplateObjectFormat change) =>
-        await EngineClient.CheckObjectFormatAsync(await PreviewBytesAsync().ConfigureAwait(false), change).ConfigureAwait(false);
+    private async Task<string> CheckObjectFormatAsync(TemplateObjectFormat change)
+    {
+        change.AllowDiagonalLines = surface.Extended;
+        return await EngineClient.CheckObjectFormatAsync(await PreviewBytesAsync().ConfigureAwait(false), change).ConfigureAwait(false);
+    }
 
     private bool SetObjectFormat(TemplateObjectFormat format)
     {
@@ -308,6 +313,7 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
     private bool SetObjectFormat(TemplateObjectFormat format, bool focusOutline)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
+        format.AllowDiagonalLines = surface.Extended;
         return ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, format:format), format.Target.Section.HasValue ? surface.Selection.Control : null,
             selectGroup:format.Target.Group, formatIndex:format.Target.Index >= 0 ? format.Target.Index : null, focusOutline:focusOutline);
     }

@@ -41,6 +41,10 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     public bool CanSetDestination { get; init; }
     public bool CanDelete { get; init; }
     public bool VerticalBoundsReadOnly { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsDiagonal { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CanDrawDiagonal { get; init; }
     public string? BindingType { get; init; }
     public string? Binding { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -367,8 +371,12 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 var f = obj.Format;
                 int style = new[] {f.BorderLeft, f.BorderRight, f.BorderTop, f.BorderBottom}.Max();
                 bool hasBorder = control is not null && part.Records.FindIndex(control.Start, control.End - control.Start, r => r.Tag == 237) >= 0;
+                bool diagonal = NativeShapeModel.IsDiagonalInSap(shape);
                 display = display with { Stroke = new(f.BorderColor, f.BorderWidthTwips,
-                    control?.Rising ?? false, tail < 0 ? null : tail, shape.EndBottomTwips, hasBorder ? style : 1),
+                    !diagonal && control?.Rising == true, tail < 0 ? null : tail, shape.EndBottomTwips, hasBorder ? style : 1),
+                    IsDiagonal = diagonal,
+                    CanDrawDiagonal = kind == "Line" && canMove && matched.Own && control is
+                        { Shape: { Word: 0 or 1, ExtendedEnd: false }, Drawing: not null },
                     CanSetBounds = display.CanSetBounds && canMove &&
                         display.Bounds.Width <= ushort.MaxValue && display.Bounds.Height <= ushort.MaxValue,
                     // Only a vertical line or a box can end below its start or in another section. A line

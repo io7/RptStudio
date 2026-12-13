@@ -314,8 +314,8 @@ internal sealed class ControlRecord
         {
             right = (long)shape.Right + value.Left - Bounds.Left + dx - signedWidth;
             bottom = (long)shape.Bottom + value.Top - Bounds.Top + dy - signedHeight;
-            // A line that a file stores with both a width and a height, a line that ends in a later
-            // section with a width, and a drawing of no size can only move. A move keeps its stored
+            // On a move, preserve a stored diagonal, a line that ends in a later section with a width,
+            // or a drawing of no size. A move keeps its stored
             // sizes (also a negative stored height, as main keeps it; review of 4b0d128, TM-2), kind word
             // and border edges, which decide how SP40 reads and prints it, and shifts its stored end with
             // it. RAS moves main's horizontal line that ends in a later section much that way: it keeps
@@ -336,9 +336,11 @@ internal sealed class ControlRecord
             else if (EndsInOwnSection == true)
             {
                 (dx, dy) = (value.Width, value.Height);
-                right = (long)value.Left + value.Width;
+                // A diagonal stores its width in the header, with its right at the placement (R-042 V1c).
+                bool diagonal = line && dx != 0 && dy != 0;
+                right = diagonal ? value.Left : (long)value.Left + value.Width;
                 bottom = (long)value.Top + value.Height;
-                MarkDrawing(payload, wrapper, value.Width, false);
+                MarkDrawing(payload, wrapper, value.Width == 0 || diagonal, false);
             }
             // One that ends in a later section keeps its end; SP40 reads that drawing from its end
             // section and bottom, not from the height, and saves the height as a positive number. SP40
@@ -348,10 +350,10 @@ internal sealed class ControlRecord
                 dy = value.Height;
                 bottom = shape.Bottom;
                 if (Kind == "Line") right = value.Left;
-                MarkDrawing(payload, wrapper, value.Width, true);
+                MarkDrawing(payload, wrapper, value.Width == 0, true);
             }
             else if (!line || value.Width == 0 || value.Height == 0)
-                MarkDrawing(payload, wrapper, value.Width, false);
+                MarkDrawing(payload, wrapper, value.Width == 0, false);
         }
         Span<byte> sizes = stackalloc byte[8];
         BinaryPrimitives.WriteInt32BigEndian(sizes, dx);
@@ -364,13 +366,13 @@ internal sealed class ControlRecord
     private const string DrawingWithoutSize = "Give the drawing a nonzero width or height.";
     internal const string EndBelowTop = "Choose an endpoint below the top of the drawing, with a height of up to 65,535 twips.";
 
-    // SP40 writes a vertical line with its orientation word 0 and its pattern in the left border
+    // SP40 writes a vertical or diagonal line with word 0 and its pattern in the left border
     // edge, a horizontal line with word 1 and the top edge, and a box with word FFFF. A line that
     // ends in another section takes word 0 as well. Each geometry edit stores that form again.
-    private void MarkDrawing(byte[] payload, TslvRecord wrapper, int width, bool spanning)
+    private void MarkDrawing(byte[] payload, TslvRecord wrapper, bool leftEdge, bool spanning)
     {
-        Shape!.WriteKind(payload, wrapper, Kind == "Box", width == 0 || spanning);
-        if (Kind == "Line") Drawing?.MoveLineEdge(payload, width == 0);
+        Shape!.WriteKind(payload, wrapper, Kind == "Box", leftEdge || spanning);
+        if (Kind == "Line") Drawing?.MoveLineEdge(payload, leftEdge);
     }
 
     // Only a box or a line of no width gets here (ReportDocument refuses the others; see SetHorizontalEnd).
@@ -397,7 +399,7 @@ internal sealed class ControlRecord
         // A line here is vertical: its width is 0 in the header, and SP40 stores its end with the right
         // at its left, also when the end lies in a later section.
         if (line) header.Set(payload, 0, NativeControlWriter.Int32(0));
-        MarkDrawing(payload, wrapper, line ? 0 : Bounds.Width, !own);
+        MarkDrawing(payload, wrapper, line, !own);
         long right = line ? Bounds.Left : shape.Right;
         return Encode(part, payload, wrapper, shape.Move(payload, wrapper, right, end.BottomTwips, end.Section));
     }
@@ -414,7 +416,7 @@ internal sealed class ControlRecord
         BinaryPrimitives.WriteInt32BigEndian(sizes, shown.Width);
         header.Set(payload, 0, sizes);
         PutPair(payload, placement, shown.Left, shown.Top);
-        MarkDrawing(payload, wrapper, shown.Width, false);
+        MarkDrawing(payload, wrapper, shown.Width == 0, false);
         return Encode(part, payload, wrapper, shape.Move(payload, wrapper, (long)shown.Left + shown.Width, shown.Top, ownSection));
     }
 

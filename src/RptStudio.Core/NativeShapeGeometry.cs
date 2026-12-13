@@ -10,7 +10,7 @@ public sealed record DrawingDestination(string Id, int Section, int BottomTwips)
 // Its tail is a signed section index, two independently narrowing unsigned twips, and a flag.
 // The kind word follows the nested record in the wrapper; it is null when the wrapper holds no word.
 internal sealed record NativeShapeGeometry(int Section, int Right, int Bottom, int SignedWidth, int SignedHeight,
-    int SectionOffset, int RightSize, int BottomSize, int DrawingLength, int? Word = null)
+    int SectionOffset, int RightSize, int BottomSize, int DrawingLength, int? Word = null, bool ExtendedEnd = false)
 {
     internal static NativeShapeGeometry? Read(TslvRecord wrapper)
     {
@@ -29,7 +29,8 @@ internal sealed record NativeShapeGeometry(int Section, int Right, int Bottom, i
         int? word = wrapper.Data.Length == 8 + drawing.Length + 2
             ? BinaryPrimitives.ReadUInt16BigEndian(wrapper.Data.AsSpan(8 + drawing.Length)) : null;
         // Offset from the start of the outer record's full 8-byte frame, for writes only.
-        return new(section, right, bottom, w, h, 16 + start, split - start - 2, pos - split, drawing.Length, word);
+        return new(section, right, bottom, w, h, 16 + start, split - start - 2, pos - split, drawing.Length, word,
+            drawing[pos] != 0 || drawing[pos + 1] != 0);
     }
 
     // SP40 reads a drawing that ends in its own section as follows (R-019 round 3 and the review of
@@ -53,7 +54,7 @@ internal sealed record NativeShapeGeometry(int Section, int Right, int Bottom, i
         return new(Math.Min(left, Right), Math.Min(top, Bottom), Math.Abs(Right - left), Math.Abs(Bottom - top));
     }
 
-    // After the nested drawing record the wrapper holds one word: 0 for a vertical line and for a
+    // After the nested drawing record the wrapper holds one word: 0 for a vertical or diagonal line or a
     // line that ends in another section, 1 for a horizontal line, FFFF for a box. SP40 reads a line
     // stored with 1 as horizontal and ends it in its own section at its top, whatever its tail says;
     // RptStudio still reads a word-1 line whose tail names a later section as ending there.
@@ -76,6 +77,9 @@ internal sealed record NativeShapeGeometry(int Section, int Right, int Bottom, i
     // and a height: "The line object's coordinates are not valid. Only vertical or horizontal lines are
     // supported." SP40 prints a horizontal line whose end lies in another section as a diagonal.
     internal const string StraightLinesOnly = "Only vertical or horizontal lines are supported.";
+
+    internal const string DownwardOnly = "Draw the line from top left to bottom right. Upward diagonals are not supported.";
+    internal const string CannotResize = "This line cannot be made diagonal. Insert a new diagonal in the same section.";
 
     internal static bool Diagonal(int width, int height, bool endsInAnotherSection) =>
         width != 0 && (height != 0 || endsInAnotherSection);

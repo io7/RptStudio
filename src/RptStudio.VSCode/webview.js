@@ -2,7 +2,7 @@
 (() => {
   const vscode = acquireVsCodeApi();
   const pending = new Map();
-  let generation = 0, last = {}, next = 0, restore;
+  let generation = 0, last = {}, next = 0, restore, canvas;
   const updatePrint = createPrintPreview((action, value) => {
     const requestId = ++next;
     return new Promise((resolve,reject) => {
@@ -18,7 +18,12 @@
     });
   }
   globalThis.rptStudioHost = {
-    createCanvas: createAuthoringCanvas,
+    extended:false,
+    createCanvas(options) {
+      canvas = createAuthoringCanvas({...options,
+        requestMode:extended => vscode.postMessage({type:'compatibility',generation,extended})});
+      return canvas;
+    },
     start(callback) { restore = callback; vscode.postMessage({type:'ready'}); },
     // Every change goes to the host at once, so a save, Save All from another tab, a backup
     // or Close never has to ask this view (which may be hidden) for pending text. gesture
@@ -82,6 +87,10 @@
   };
   window.addEventListener('message', event => {
     const msg = event.data;
+    if (msg.type === 'document' || msg.type === 'compatibility') {
+      globalThis.rptStudioHost.extended = msg.extended === true;
+      canvas.setMode(globalThis.rptStudioHost.extended);
+    }
     if (msg.type === 'document') {
       generation = 0; last = msg.edits; updatePrint(msg.layout);
       restore(msg.name, msg.layout, msg.edits, msg.selection);

@@ -10,7 +10,12 @@ namespace RptStudio.VisualStudio;
 internal sealed partial class TemplateView
 {
     private readonly WrapPanel drawingPanel = new() { Margin = new Thickness(0, 4, 0, 4) };
-    private readonly ComboBox linePattern = new() { ItemsSource = new[] { "None", "Solid", "Double", "Dashed", "Dotted" } };
+    private readonly ComboBox linePattern = new();
+    private static readonly string[] Patterns = { "None", "Solid", "Double", "Dashed", "Dotted" };
+    private static readonly string[] DiagonalPatterns = { "Single", "Dashed", "Dotted" };
+    private readonly TextBlock lineHint = new() { TextWrapping = TextWrapping.Wrap,
+        Text = "SAP’s designer may straighten this line. Dashed and dotted lines print at width 0." };
+    private string singleWidth = "";
     private readonly TextBox lineWidth = new() { Width = 54 };
     private readonly TextBox lineColor = new() { Width = 75, MaxLength = 7 };
     private readonly TextBox fillColor = new() { Width = 75, MaxLength = 7 };
@@ -40,6 +45,15 @@ internal sealed partial class TemplateView
         apply.Click += (_, _) => ApplyDrawingStyle();
         drawingPanel.Children.Add(apply);
         inspector.Children.Add(drawingPanel);
+        inspector.Children.Add(lineHint);
+        linePattern.SelectionChanged += (_, _) =>
+        {
+            if (linePattern.ItemsSource != DiagonalPatterns) return;
+            if (lineWidth.IsEnabled) singleWidth = lineWidth.Text;
+            bool dashed = linePattern.SelectedIndex is 1 or 2;
+            lineWidth.IsEnabled = !dashed;
+            lineWidth.Text = dashed ? "0" : singleWidth;
+        };
         destinationPanel.Children.Add(new Label { Content = "End section", Target = endSection });
         AutomationProperties.SetAutomationId(endSection, "RptStudioEndSection");
         destinationPanel.Children.Add(endSection);
@@ -86,12 +100,18 @@ internal sealed partial class TemplateView
 
     private void ShowDrawingStyle(TemplateObject? obj)
     {
+        bool diagonal = obj != null && Diagonal(obj);
+        lineHint.Visibility = diagonal ? Visibility.Visible : Visibility.Collapsed;
         drawingPanel.Visibility = obj?.DrawingStyle == null ? Visibility.Collapsed : Visibility.Visible;
         if (obj?.DrawingStyle == null) return;
         drawingPanel.IsEnabled = !readOnly && !showingPreview;
         var style = edits.DrawingStyles.TryGetValue(obj.Id, out var pending) ? pending : obj.DrawingStyle;
-        linePattern.SelectedIndex = style.Pattern;
-        lineWidth.Text = style.WidthTwips.ToString(CultureInfo.CurrentCulture);
+        linePattern.ItemsSource = diagonal ? DiagonalPatterns : Patterns;
+        linePattern.SelectedIndex = diagonal ? style.Pattern switch { 1 => 0, 3 => 1, 4 => 2, _ => -1 } : style.Pattern;
+        singleWidth = style.WidthTwips.ToString(CultureInfo.CurrentCulture);
+        bool dashed = diagonal && style.Pattern is 3 or 4;
+        lineWidth.IsEnabled = !dashed;
+        lineWidth.Text = dashed ? "0" : singleWidth;
         lineColor.Text = style.Color;
         fillLabel.Visibility = fillColor.Visibility = obj.Kind == "Box" ? Visibility.Visible : Visibility.Collapsed;
         fillColor.Text = style.Fill ?? "";
@@ -108,7 +128,8 @@ internal sealed partial class TemplateView
             description.Text = "Enter a nonnegative width in twips and colors in #RRGGBB format.";
             return;
         }
-        var style = new TemplateDrawingStyle { Pattern = linePattern.SelectedIndex, Color = color,
+        int pattern = Diagonal(obj) ? linePattern.SelectedIndex switch { 0 => 1, 1 => 3, _ => 4 } : linePattern.SelectedIndex;
+        var style = new TemplateDrawingStyle { Pattern = pattern, Color = color,
             WidthTwips = width, Fill = obj.Kind == "Box" && fill.Length > 0 ? fill : null };
         var previous = edits.DrawingStyles.TryGetValue(obj.Id, out var pending) ? pending : original;
         if (style.SameAs(previous)) return;

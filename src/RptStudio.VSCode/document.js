@@ -134,10 +134,11 @@ class Report {
   // of the same session join that step while it is still the newest change. A save, an undo or
   // redo, or any other edit ends the joining, so the next change is a new step and the workbench
   // sees the report dirty again. Undo and redo return whether the edits changed.
-  change(patches, epoch, gesture) {
+  change(patches, epoch, gesture, extended = false) {
     if (epoch !== this.epoch || !Array.isArray(patches) || !patches.length) return;
     if (this.pendingHistory) throw new Error('Undo or redo is in progress. Try the edit again.');
     const changes = this.edits;
+    let acceptedDiagonal = false;
     const updates = [];
     for (const patch of patches) {
       if (!patch || !groups.includes(patch.group)) throw new Error('Unknown report edit target.');
@@ -150,9 +151,21 @@ class Report {
           (['grids','bounds','fonts','drawingStyles'].includes(patch.group) && (typeof value !== 'object' || Array.isArray(value))))) throw new Error('Invalid report edit.');
       const previous = this.edits[patch.group][patch.id] ?? null;
       if (JSON.stringify(value) === JSON.stringify(previous)) continue;
+      if (patch.group === 'bounds' && value?.width && value.height) {
+        const layout = layoutInScope(this.layout, patch.id.slice(0, patch.id.lastIndexOf(':')));
+        const obj = layout.sections.flatMap(s => s.objects).find(o => o.id === patch.id);
+        const sameSize = b => value.width === b?.width && value.height === b?.height;
+        if (obj?.kind === 'Line' && !sameSize(obj.bounds) && !sameSize(previous)) {
+          if (!extended) throw new Error('Only vertical or horizontal lines are supported. Give the line a width of 0 or a height of 0.');
+          acceptedDiagonal = true;
+        }
+      }
       updates.push({group:patch.group, id:patch.id, before:previous, after:value});
     }
     if (!updates.length) return;
+    // A pending resize can still be saved, moved or redone after a mode change. The check
+    // above uses the current setting on each new resize, even within this batch.
+    if (acceptedDiagonal) changes.allowDiagonalLines = true;
     const open = this.gesture;
     if (typeof gesture === 'string' && open?.id === gesture && open.edits === changes && open.version === this.editVersion) {
       for (const update of updates) {

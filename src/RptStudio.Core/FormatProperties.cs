@@ -34,6 +34,7 @@ public sealed record SectionPropertyChange(int Section, IReadOnlyList<PropertyEd
 public sealed record ObjectFormatChange(FormatTarget Target, IReadOnlyList<PropertyEdit> Properties)
 {
     public IReadOnlyList<SectionPropertyChange>? OtherSections { get; init; }
+    public bool AllowDiagonalLines { get; init; }
 }
 public sealed record FormatChoice(string Value, string Label);
 public sealed record FormatProperty(string Key, string Tab, string Label, string? Value, string Input,

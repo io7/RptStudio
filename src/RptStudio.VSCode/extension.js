@@ -26,11 +26,15 @@ function activate(context) {
   }));
   const media = vscode.Uri.joinPath(context.extensionUri, 'media');
   const template = fs.readFileSync(path.join(context.extensionPath, 'media', 'index.html'), 'utf8');
+  // A workspace, report or webview request cannot opt a user in to Extended mode.
+  const configuration = () => vscode.workspace.getConfiguration('rptstudio');
+  const extended = () => configuration().inspect('compatibilityMode')?.globalValue === 'extended';
+  const withMode = edit => ({...edit, allowDiagonalLines:extended()});
   function show(doc, selection) {
     if (!doc.panel) return;
     doc.generation = (doc.generation ?? 0) + 1;
     return doc.panel.webview.postMessage({type:'document', generation:doc.generation, name:path.basename(doc.uri.fsPath),
-      layout:doc.layout, edits:doc.edits, selection});
+      layout:doc.layout, edits:doc.edits, selection, extended:extended()});
   }
   // A live caption makes the working copy dirty immediately. Register its undo step when it
   // ends, so Escape or typing back to the original cannot leave an empty step in the history.
@@ -92,7 +96,7 @@ function activate(context) {
       const policy = "default-src 'none'; style-src " + web.cspSource + " 'unsafe-inline'; script-src 'nonce-" + nonce + "'; img-src data:;";
       const print = printPreview(doc);
       const nativeCommands = {
-        insert: msg => ['Insert ' + msg.control.kind, insertControl(msg.control, doc.epoch)],
+        insert: msg => ['Insert ' + msg.control.kind, insertControl(withMode(msg.control), doc.epoch)],
         insertGroup: msg => ['Insert group', doc.insertGroup(msg.group, doc.epoch)],
         insertSummary: msg => ['Add group summary', doc.insertSummary(msg.summary, doc.epoch)],
         deleteControl: msg => ['Delete control', doc.deleteControl(msg.id, msg.scope ?? '', doc.epoch)],
@@ -101,7 +105,7 @@ function activate(context) {
         setPrintDateAndTime: msg => ['Set print date and time', doc.setPrintDateAndTime(msg.setting, msg.selection, doc.epoch)],
         insertRunningTotal: msg => ['Create running total', doc.insertRunningTotal(msg.total, msg.selection, doc.epoch)],
         setParameter: msg => [parameterCommand(msg.change) + ' parameter field', doc.setParameter(msg.change, msg.selection, doc.epoch)],
-        setObjectFormat: msg => ['Format object', doc.setObjectFormat(msg.format, doc.epoch)],
+        setObjectFormat: msg => ['Format object', doc.setObjectFormat(withMode(msg.format), doc.epoch)],
         setScript: msg => ['Edit report script', doc.setScript(msg.script, doc.epoch)],
         setDatabasePictureField: msg => ['Change picture field', doc.setDatabasePictureField(msg.binding, doc.epoch)],
         setDrawingDestination: msg => ['Change drawing destination', doc.setDrawingDestination(msg.destination, doc.epoch)]
@@ -133,13 +137,21 @@ function activate(context) {
             : {...control, image:data}, epoch);
         } finally { await handle.close(); }
       }
+      const sendMode = () => web.postMessage({type:'compatibility',extended:extended()});
+      const onConfiguration = vscode.workspace.onDidChangeConfiguration(event => {
+        if (event.affectsConfiguration('rptstudio.compatibilityMode') && doc.ready) void sendMode();
+      });
       const onMessage = web.onDidReceiveMessage(async msg => {
         try {
           if (msg?.type === 'ready') { doc.ready = true; await show(doc); }
-          else if (msg?.type === 'edit' && msg.generation === doc.generation) {
+          else if (msg?.type === 'compatibility' && msg.generation === doc.generation) {
+            try {
+              await configuration().update('compatibilityMode', msg.extended === true ? 'extended' : 'sap', vscode.ConfigurationTarget.Global);
+            } finally { await sendMode(); }
+          } else if (msg?.type === 'edit' && msg.generation === doc.generation) {
             const gesture = typeof msg.gesture === 'string' ? msg.gesture : undefined;
             if (doc.gesture && doc.gesture.id !== gesture) finishCaption(doc, doc.gesture.id, false);
-            const change = doc.change(msg.patches, doc.epoch, gesture);
+            const change = doc.change(msg.patches, doc.epoch, gesture, extended());
             if (change && gesture) {
               doc.inlineDirty = true;
               events.fire({document:doc});
@@ -162,7 +174,7 @@ function activate(context) {
           } else if (msg?.type === 'inspectFormat' || msg?.type === 'checkObjectFormat') {
             if (msg.generation !== doc.generation) throw new Error('The report changed. Reopen the Format Editor.');
             const result = msg.type === 'inspectFormat' ? await doc.queryFormat('inspect-format', msg.target)
-              : await doc.queryFormat('check-object-format', msg.format);
+              : await doc.queryFormat('check-object-format', withMode(msg.format));
             await web.postMessage({type:'previewResult',requestId:msg.requestId,result});
           }
           else if (msg?.type === 'checkScript') {
@@ -206,7 +218,7 @@ function activate(context) {
         }
       });
       panel.onDidDispose(() => {
-        void print('close'); onMessage.dispose(); doc.panel = undefined; doc.ready = false;
+        void print('close'); onMessage.dispose(); onConfiguration.dispose(); doc.panel = undefined; doc.ready = false;
       });
       web.html = template.replace('<head>', '<head><meta http-equiv="Content-Security-Policy" content="' + policy + '">')
         .replace('href="studio.css"', 'href="' + uri('studio.css') + '"')

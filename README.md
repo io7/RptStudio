@@ -30,6 +30,14 @@ Choose **File → New → RptStudio Report…** to create the same blank design 
 
 To build the installer on Windows, run `./tools/Build-Vsix.ps1` with the .NET 10 SDK and Visual Studio MSBuild installed. The script writes `artifacts/RptStudio.vsix`.
 
+## Draw a diagonal in Visual Studio or VS Code
+
+Both editors start in **SAP compatible** mode. Open the compatibility menu on the report toolbar and choose **Extended**. The choice applies to your other reports in that editor. It does not change the report file.
+
+Choose **Diagonal**. Click to place a short line, or drag from top left to bottom right within one section. Use **Position and size** to change the width and height in twips. Choose a single, dashed or dotted line. Dashed and dotted lines use a stroke width of zero.
+
+Both modes keep and print existing diagonals. Open **Extended features** to find them in the main report and its subreports. SAP’s designer may straighten them when you edit the report there.
+
 ## Run the browser editor
 
 From the repository root, run this command with the .NET 10 SDK.

@@ -141,6 +141,8 @@ internal sealed partial class TemplateView : UserControl
         BuildToolbar();
         DockPanel.SetDock(toolbar, Dock.Top);
         designer.Children.Add(toolbar);
+        DockPanel.SetDock(features, Dock.Top);
+        designer.Children.Add(features);
         DockPanel.SetDock(placementOptions, Dock.Top);
         designer.Children.Add(placementOptions);
         BuildInsertGroup();
@@ -271,6 +273,7 @@ internal sealed partial class TemplateView : UserControl
         selectTool.IsChecked = true;
         newGroupForm.Visibility = Visibility.Collapsed;
         UpdateToolbar(layout);
+        ShowExtendedFeatures();
         var fieldChoices = layout.DatabaseFields.Select(source => new TemplateFieldChoice { Source = source })
             .Concat(layout.ReportFields ?? Array.Empty<TemplateFieldChoice>()).ToArray();
         fieldPicker.ItemsSource = fieldChoices;
@@ -550,7 +553,7 @@ internal sealed partial class TemplateView : UserControl
         double top = starts[first] + box.Top / 15d, width = box.Width / 15d;
         double height = last == first ? box.Height / 15d : Math.Max(0, starts[last] + stroke.EndBottom / 15d - top);
         var brush = ColorBrush(style?.Color ?? stroke.Color) ?? Brushes.Black;
-        double thickness = Math.Max(.65, (style?.WidthTwips ?? stroke.Twips) / 15d);
+        double thickness = Diagonal(obj) && pattern is 3 or 4 ? .65 : Math.Max(.65, (style?.WidthTwips ?? stroke.Twips) / 15d);
         double pen = pattern == 2 ? thickness / 3 : thickness;
         for (int i = first; i <= last; i++)
         {

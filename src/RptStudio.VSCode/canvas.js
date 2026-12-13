@@ -88,7 +88,46 @@ function createGroupForm(toolbar, scroll, openForm, submit) {
   };
 }
 
-function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, deleteControl, properties, editText, editFormula, editSubreport, subreportLinks, formatCaption, navigateMenu, reportMenu}) {
+function extendedFeatures(docs, isDiagonal, showScope) {
+  const badge = document.createElement('details'), heading = document.createElement('summary');
+  badge.className = 'extended-features';
+  const warning = document.createElement('p'), list = document.createElement('ul');
+  warning.textContent = 'SAP Crystal Reports can print these diagonal lines. Editing the report in SAP’s designer may straighten them.';
+  badge.append(heading, warning, list);
+  document.querySelector('.document-title').append(badge);
+  badge.onkeydown = event => {
+    if (event.key === 'Escape' && badge.open) {
+      event.stopPropagation();
+      badge.open = false;
+      heading.focus();
+    }
+  };
+  return () => {
+    const items = [];
+    for (const [id, doc] of docs) {
+      const name = Array.from(document.getElementById('scope').options).find(o => o.value === id).text;
+      for (const [index, section] of doc.sections.entries()) {
+        for (const obj of section.objects) {
+          if (!isDiagonal(obj)) continue;
+          const li = document.createElement('li'), button = document.createElement('button');
+          button.type = 'button';
+          button.textContent = [name, section.name + ' (' + (index + 1) + ')', obj.name || 'Diagonal line'].join(' · ');
+          button.disabled = !obj.id;
+          button.onclick = () => { badge.open = false; heading.focus(); showScope(id, obj.id); };
+          li.append(button);
+          items.push(li);
+        }
+      }
+    }
+    heading.textContent = 'Extended features (' + items.length + ')';
+    if (!items.length) badge.open = false;
+    badge.hidden = items.length === 0;
+    list.replaceChildren(...items);
+  };
+}
+
+function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, deleteControl, properties, editText, editFormula, editSubreport, subreportLinks, formatCaption, navigateMenu, reportMenu,
+  notify, isDiagonal, docs, showScope, requestMode}) {
   const tools = document.createElement('div');
   tools.className = 'report-tools';
   tools.setAttribute('role', 'group');
@@ -147,7 +186,13 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
   const fragments = new WeakMap();
   let layout, scope, tool, context, drag, selectedBand = 0;
 
+  let drawing;
+  function cancelDrawing() {
+    drawing?.guide.remove();
+    drawing = undefined;
+  }
   function choose(kind) {
+    cancelDrawing();
     tool = kind;
     for (const [key, button] of buttons) button.setAttribute('aria-pressed', String(key === kind));
     picker.hidden = kind !== 'Field';
@@ -155,7 +200,7 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
     nameLabel.hidden = kind !== 'Subreport' || subreportSource.value !== 'blank';
     scroll.classList.toggle('placing-control', kind !== 'Select');
   }
-  for (const kind of ['Select','Text','Line','Box','Field','Picture','Subreport']) {
+  for (const kind of ['Select','Text','Line','Diagonal','Box','Field','Picture','Subreport']) {
     const button = document.createElement('button');
     button.type = 'button';
     button.textContent = kind;
@@ -171,6 +216,18 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
   }
   tools.append(picker, subreportSource, nameLabel);
   const resetGroupForm = createGroupForm(tools, scroll, () => choose('Select'), insertGroup);
+  const showFeatures = extendedFeatures(docs, isDiagonal, showScope);
+  const mode = document.createElement('select');
+  mode.className = 'compatibility-mode';
+  mode.setAttribute('aria-label', 'Compatibility mode');
+  mode.title = 'Applies to all reports in VS Code. Extended mode allows diagonal lines. SAP’s designer may straighten them.';
+  mode.add(new Option('SAP compatible', 'sap'));
+  mode.add(new Option('Extended', 'extended'));
+  tools.append(mode);
+  mode.onchange = () => { mode.disabled = true; requestMode(mode.value === 'extended'); };
+  const diagonal = buttons.get('Diagonal');
+  diagonal.title = 'Draw from top left to bottom right in one section. SAP’s designer may straighten this line.';
+  diagonal.hidden = true;
 
   function hideMenu() { menu.hidden = true; context = undefined; }
   function endDrag() {
@@ -260,9 +317,10 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
     event.preventDefault();
   });
 
-  function place(index, x, y) {
+  function place(index, x, y, size) {
     if (tools.hidden || tool === 'Select' || !layout.sections[index]?.canInsert) return;
-    const kind = tool, drawing = kind === 'Line' || kind === 'Box';
+    const slope = tool === 'Diagonal';
+    const kind = slope ? 'Line' : tool, drawing = kind === 'Line' || kind === 'Box';
     const binding = kind === 'Field' ? picker.value : undefined;
     const bindingKind = kind === 'Field' ? picker.selectedOptions[0]?.dataset.kind : undefined;
     if (kind === 'Field' && !binding) return;
@@ -272,9 +330,11 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
     while (names.has((prefix + i).toLowerCase())) i++;
     const left = Math.max(0, Math.min(32767, Math.round(x * 15)));
     const top = Math.max(0, Math.min(32767, Math.round(y * 15)));
-    const width = kind === 'Subreport' ? Math.max(1, Math.min(65535, layout.widthTwips - left))
+    const width = slope ? size?.width ?? Math.max(1, Math.min(720, layout.widthTwips - left))
+      : kind === 'Subreport' ? Math.max(1, Math.min(65535, layout.widthTwips - left))
       : kind === 'Picture' ? 0 : drawing ? 720 : 1440;
-    const height = kind === 'Subreport' ? 600 : kind === 'Picture' ? 0 : pictureField ? 1440 : drawing ? (kind === 'Line' ? 0 : 360) : 240;
+    const height = slope ? size?.height ?? Math.max(1, Math.min(360, layout.sections[index].heightTwips - top))
+      : kind === 'Subreport' ? 600 : kind === 'Picture' ? 0 : pictureField ? 1440 : drawing ? (kind === 'Line' ? 0 : 360) : 240;
     const blank = kind === 'Subreport' && subreportSource.value === 'blank';
     const reportName = blank ? subreportName.value.trim() || undefined : undefined;
     choose('Select');
@@ -283,6 +343,12 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
   }
 
   return {
+    setMode(extended) {
+      mode.value = extended ? 'extended' : 'sap';
+      mode.disabled = false;
+      if (!extended && tool === 'Diagonal') choose('Select');
+      diagonal.hidden = !extended;
+    },
     context: bindProperties,
     fragments(item, parts) { fragments.set(item, parts); },
     selectRunningTotal(source) {
@@ -296,6 +362,7 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
     },
     reset(current, id, preview) {
       endDrag(); hideMenu();
+      showFeatures();
       if (layout && scope === id && (current.subreports?.length ?? 0) > (layout.subreports?.length ?? 0)) subreportName.value = '';
       if (layout !== current || scope !== id) selectedBand = 0;
       layout = current; scope = id; previewMode = preview;
@@ -331,6 +398,41 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
       node.tabIndex = 0;
       node.setAttribute('aria-label', layout.sections[index].name + ' section');
       node.onfocus = () => { selectedBand = index; };
+      node.addEventListener('pointerdown', event => {
+        if (tool !== 'Diagonal' || !event.isPrimary || event.button !== 0) return;
+        event.preventDefault();
+        node.setPointerCapture(event.pointerId);
+        const rect = node.getBoundingClientRect(), scale = rect.width / node.offsetWidth;
+        const x = (event.clientX - rect.left) / scale, y = (event.clientY - rect.top) / scale;
+        const guide = document.createElement('span');
+        guide.className = 'diagonal-guide';
+        guide.style.left = x + 'px'; guide.style.top = y + 'px';
+        node.append(guide);
+        drawing = {node, guide, rect, scale, x, y, pointer:event.pointerId};
+      }, true);
+      function trackLine(event) {
+        if (drawing?.node !== node || drawing.pointer !== event.pointerId) return;
+        const {rect, scale, x, y, guide} = drawing;
+        const dx = (event.clientX - rect.left) / scale - x, dy = (event.clientY - rect.top) / scale - y;
+        if (Math.max(Math.abs(dx), Math.abs(dy)) < 4) { guide.style.width = '0'; return; }
+        guide.style.width = Math.hypot(dx, dy) + 'px';
+        guide.style.transform = 'rotate(' + Math.atan2(dy, dx) + 'rad)';
+        return {width:Math.round(dx * 15), height:Math.round(dy * 15)};
+      }
+      node.addEventListener('pointermove', trackLine);
+      node.addEventListener('lostpointercapture', () => { if (drawing?.node === node) cancelDrawing(); });
+      node.addEventListener('pointerup', event => {
+        if (drawing?.node !== node || drawing.pointer !== event.pointerId) return;
+        const {x, y} = drawing, size = trackLine(event);
+        cancelDrawing();
+        if (size && (size.width <= 0 || size.height <= 0)) {
+          choose('Select');
+          notify('Draw the line from top left to bottom right. Upward diagonals are not supported.', true);
+        } else if (size && Math.round(y * 15) + size.height > layout.sections[index].heightTwips) {
+          choose('Select');
+          notify('Keep both ends of the diagonal in the same section.', true);
+        } else place(index, x, y, size);
+      });
       node.addEventListener('click', event => {
         if (tool === 'Select' || event.button !== 0) return;
         event.preventDefault(); event.stopPropagation();

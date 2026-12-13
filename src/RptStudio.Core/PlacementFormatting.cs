@@ -156,7 +156,7 @@ public sealed partial class ReportDocument
         };
     }
 
-    private ReportDocument ApplyPlacementProperties(FormatTarget target, IReadOnlyList<PropertyEdit> edits)
+    private ReportDocument ApplyPlacementProperties(FormatTarget target, IReadOnlyList<PropertyEdit> edits, bool allowDiagonalLines)
     {
         var (part, layout) = WritableScope(target.Scope);
         var control = part.Controls.ElementAtOrDefault(target.Index) ?? throw new ArgumentException("Select a control in this report.");
@@ -168,7 +168,7 @@ public sealed partial class ReportDocument
         var chartText = new Dictionary<string, string>();
         bool? onDemand = null, suppressBlank = null;
         int? scaleWidth = null, scaleHeight = null;
-        var changes = new DesignChanges();
+        var changes = new DesignChanges { AllowDiagonalLines = allowDiagonalLines };
         var bounds = obj.Bounds;
         var drawing = obj.DrawingStyle;
         var grid = obj.CrossTab?.Options;
@@ -181,6 +181,8 @@ public sealed partial class ReportDocument
             if (property.Choices != null && !property.Choices.Any(c => c.Value == value) ||
                 property.Input == "boolean" && value is not ("true" or "false"))
                 throw new ArgumentException("Choose a valid " + property.Label.ToLowerInvariant() + ".");
+            if (allowDiagonalLines && obj.Kind == "Line" && edit.Key is "Width" or "Height" && value.StartsWith('-'))
+                throw new ArgumentException(NativeShapeGeometry.DownwardOnly);
             int Integer() => int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var n)
                 ? n : throw new ArgumentException("Enter a nonnegative whole number for " + property.Label + ".");
             switch (edit.Key)

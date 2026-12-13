@@ -5,6 +5,15 @@
 .report-tools button[aria-pressed=true] { color: var(--vscode-inputOption-activeForeground, var(--vscode-foreground)); background: var(--vscode-inputOption-activeBackground); border-color: var(--vscode-focusBorder); }
 .report-tools select { max-width: 100%; color: var(--vscode-dropdown-foreground); background: var(--vscode-dropdown-background); }
 .report-tools input { width: 12em; max-width: 100%; color: var(--vscode-input-foreground); background: var(--vscode-input-background); }
+.compatibility-mode { margin-inline-start: auto; }
+.diagonal-guide { position: absolute; pointer-events: none; z-index: 3; border-top: 2px solid #284ea9; transform-origin: left; }
+.extended-features { margin-top: 5px; font-size: .92rem; }
+.extended-features summary { width: fit-content; color: var(--vscode-badge-foreground, #71400d); background: var(--vscode-badge-background, #fff2d9); padding: 3px 8px; border-radius: 4px; cursor: pointer; font-weight: 600; }
+.extended-features summary:hover { text-decoration: underline; }
+.extended-features ul { max-height: 20vh; overflow: auto; padding: 0; margin: 4px 0 0; list-style: none; }
+.extended-features button { max-width: 100%; padding: 4px; border: 0; background: transparent; text-align: start; overflow-wrap: anywhere; color: var(--vscode-textLink-foreground, #234d99); text-decoration: underline; }
+.extended-features button:hover { color: var(--vscode-textLink-activeForeground, #234d99); background: var(--vscode-toolbar-hoverBackground, #e9eef5); }
+.extended-features :focus-visible { outline: 2px solid var(--vscode-focusBorder, #284ea9); outline-offset: -2px; }
 .group-form label { display: inline-flex; align-items: center; gap: 4px; }
 .group-form { gap: 8px; }
 .group-form button { color: var(--vscode-button-secondaryForeground, ButtonText); background: var(--vscode-button-secondaryBackground, ButtonFace); }
