@@ -184,6 +184,31 @@ public class SqlServerReportTests
     }
 
     [Fact]
+    public void JsonReaderReplacesPreviousRowsWhenAViewReturnsNoPhysicalRows()
+    {
+        using var result = new DataTable();
+        result.Columns.Add("Part", typeof(char[]));
+        using var reader = result.CreateDataReader();
+        using var previous = JsonDocument.Parse("""{"tables":{"Entries":[{"Code":"Old"}]},"reportDate":"2026-10-04"}""");
+        using var data = SqlServerReportSource.PreviewData(SqlServerReportSource.ReadJson(reader), Ledger, previous.RootElement);
+        Assert.Equal("[]", data.RootElement.GetProperty("tables").GetProperty("Entries").GetRawText());
+        Assert.Equal("2026-10-04", data.RootElement.GetProperty("reportDate").GetString());
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("[")]
+    public void JsonReaderDoesNotTreatAnIncompletePhysicalRowAsAnEmptyView(string fragment)
+    {
+        using var result = new DataTable();
+        result.Columns.Add("Part", typeof(char[]));
+        result.Rows.Add((object)fragment.ToCharArray());
+        using var reader = result.CreateDataReader();
+        Assert.Throws<InvalidDataException>(() =>
+            SqlServerReportSource.PreviewData(SqlServerReportSource.ReadJson(reader), Ledger, default));
+    }
+
+    [Fact]
     public void JsonReaderReassemblesPhysicalRowsWithoutSplittingUnicodeOrDroppingBoundaryCharacters()
     {
         using var table = new DataTable();

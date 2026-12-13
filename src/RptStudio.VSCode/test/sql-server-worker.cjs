@@ -69,8 +69,15 @@ async function exercise(folder) {
   const view = await create('Posted entries','SequenceNo');
   const entries = await view.print();
   assert.deepEqual(JSON.parse(entries.refreshedData).tables['Posted entries'].map(r => r.SequenceNo),[10,30]);
+  console.log('Read both posted entries from the filtered view.');
   const empty = await create('Zero entries','Label');
-  assert.deepEqual(JSON.parse((await empty.print()).refreshedData).tables['Zero entries'],[]);
+  const cleared = await empty.print();
+  assert.equal(cleared.refreshMessage,'Loaded 0 rows from SQL Server.');
+  const fresh = JSON.parse(cleared.refreshedData);
+  assert.deepEqual(fresh.tables['Zero entries'],[]);
+  assert.equal(fresh.rows,undefined);
+  assert.equal(fresh.reportDate,'2026-10-10');
+  console.log('Replaced the old data with zero rows and kept the report date.');
   const many = await create('Too many','Digit');
   await assert.rejects(many.print(),/10,000 rows/);
   console.log('Verified a filtered view, a zero-row view and a refused 10,001-row refresh.');

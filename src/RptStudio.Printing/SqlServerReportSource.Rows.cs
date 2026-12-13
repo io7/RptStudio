@@ -88,7 +88,9 @@ public static partial class SqlServerReportSource
         var text = new StringBuilder();
         char[] buffer = new char[4096];
         if (reader.FieldCount != 1) throw Changed();
-        while (reader.Read())
+        // FOR JSON can return no physical rows for an empty result. Only this case means [].
+        if (!reader.Read()) return "[]";
+        do
         {
             long offset = 0;
             while (true)
@@ -99,7 +101,7 @@ public static partial class SqlServerReportSource
                 text.Append(buffer, 0, (int)count);
                 offset += count;
             }
-        }
+        } while (reader.Read());
         return text.ToString();
     }
 
