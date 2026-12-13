@@ -15,15 +15,24 @@ async function testInvoiceAging({page, openFile, closeFile, saveFile}, workspace
   await format.getByRole('tab',{name:'Common',exact:true}).waitFor();
   assert.deepEqual(await format.getByRole('tab').allTextContents(),['Common','Border','Hyperlink']);
   await format.getByRole('button',{name:'Cancel',exact:true}).click();
-  async function openExpert() {
+  async function openExpert(style = true) {
     await grid().focus();
     await grid().press('Shift+F10');
     await view.getByRole('menuitem',{name:'Cross-Tab Expert…',exact:true}).click();
     await expert().getByRole('tab',{name:'Cross-Tab',exact:true}).waitFor();
     assert.ok((await expert().textContent()).includes('@AgingBucket'));
-    await expert().getByRole('tab',{name:'Customize Style',exact:true}).click();
+    if (style) await expert().getByRole('tab',{name:'Customize Style',exact:true}).click();
   }
   await openExpert();
+  await expert().getByRole('tab',{name:'Cross-Tab',exact:true}).click();
+  const calculation = () => expert().getByLabel('Summary of invoice.amount_gross',{exact:true});
+  assert.equal(await calculation().inputValue(),'Sum');
+  await calculation().selectOption({label:'Nth largest'});
+  await expert().getByLabel('Rank',{exact:true}).fill('2');
+  await calculation().selectOption({label:'Percentile'});
+  assert.equal(await expert().getByLabel('Rank',{exact:true}).isVisible(),false);
+  assert.equal(await expert().getByLabel('Percentile (0–100)',{exact:true}).inputValue(),'50');
+  await expert().getByRole('tab',{name:'Customize Style',exact:true}).click();
   await expert().getByLabel('Suppress row grand totals',{exact:true}).check();
   await expert().getByRole('button',{name:'Cancel',exact:true}).click();
   await openExpert();
@@ -92,8 +101,25 @@ async function testInvoiceAging({page, openFile, closeFile, saveFile}, workspace
   await until(async()=>(await fs.stat(output)).size > 1000, 'Aging PDF was not exported');
   assert.equal((await run('print-page',await fs.readFile(output),1)).text,text);
   await dialog.getByRole('button',{name:'Return to design'}).press('Enter');
+  await dialog.waitFor({state:'hidden'});
+  await openExpert(false);
+  assert.equal(await calculation().inputValue(),'Sum');
+  await calculation().selectOption({label:'Nth largest'});
+  await expert().getByLabel('Rank',{exact:true}).fill('2');
+  await calculation().selectOption({label:'Minimum'});
+  await expert().getByRole('button',{name:'OK',exact:true}).click();
+  await expert().waitFor({state:'hidden'});
+  await saveFile(aging);
   await closeFile(aging);
-  console.log('The reopened invoice grid and exported PDF matched all six rows of amounts and distinct invoice counts.');
+  view = await openFile(aging);
+  await selectGrid();
+  await openExpert(false);
+  assert.equal(await calculation().inputValue(),'Minimum');
+  assert.equal(await expert().getByLabel('Rank',{exact:true}).isVisible(),false);
+  await expert().getByRole('button',{name:'Cancel',exact:true}).click();
+  assert.deepEqual((await gridRows('Minimum of invoice.amount_gross')).at(-1),['Total','-2.25','1,234.50','-2.25']);
+  await closeFile(aging);
+  console.log('The reopened invoice grid and exported PDF matched all six rows. A new minimum survived save and reopen.');
 }
 
 module.exports = {testInvoiceAging};
