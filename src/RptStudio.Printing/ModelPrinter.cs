@@ -154,7 +154,11 @@ internal static class ModelPrinter
         // Data comes from SetData; a dataset given none renders empty.
         string mainRdl;
         Dictionary<string, string> subreportRdls;
-        var runningTotals = overrides.Data == null ? null : PrintRunningTotals.Plan(printModel, layout);
+        var names = PrintRunningTotalNames.Choose(printModel);
+        var runningTotals = overrides.Data == null ? null : PrintRunningTotals.Plan(printModel, layout, names);
+        PrintRunningTotalNames.Bind(printModel, names);
+        foreach (var child in PrintData.Descendants(printModel).Select(s => s.Report).OfType<ReportDefinition>().Distinct())
+            PrintRunningTotalNames.Bind(child, PrintRunningTotalNames.Choose(child));
         using (var footers = new PrintReportFooterBreaks(printModel, definition => scopes?.GetValueOrDefault(definition).Layout))
         {
             using (var fields = new PrintFormulaPlacements())
