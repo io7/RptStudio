@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Data;
 using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Objects;
 using Majorsilence.Crystal.Parser;
 using RptStudio.Core;
 using SkiaSharp;
@@ -80,7 +81,18 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         var errors = calculate ? PrintRecordFormulas.Apply(parsed.Report, layout, overrides, originals!, printClock, scripts, civilText) : [];
         if (pictures.Values.Any(fields => fields.Count > 0)) DatabasePictures.Apply(parsed.Report, layout, overrides);
         foreach (var (definition, scope) in PrintData.Scopes(parsed.Report, layout, overrides))
+        {
             PrintPlainCaptions.MeasureUniformParagraphRuns(definition, scope.Layout);
+            if (scope.Layout.Pictures.Count == 0) continue;
+            foreach (var picture in definition.Sections.SelectMany(s => s.Objects).OfType<ImageObject>())
+            {
+                if (picture.Source != ImageSourceKind.Embedded) continue;
+                string key = picture.EmbeddingIndex.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                if (scope.Layout.Pictures.GetValueOrDefault(key)?.TransparentPng is not { } png) continue;
+                picture.ImageData = png;
+                picture.MimeType = "image/png";
+            }
+        }
         var formatPlan = hasFormatRules ? PrintConditionalFormats.Apply(parsed.Report, layout, overrides, originals, printClock, reading) : null;
         foreach (var (site, text) in civilText) (formatPlan ??= new()).Target(site).LiteralText = text;
         foreach (var (site, expression) in errors) (formatPlan ??= new()).MarkRecordErrorExpression(site, expression);

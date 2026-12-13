@@ -80,9 +80,7 @@ internal static class ObjectPropertySheet
         }
         if (obj.PictureId != null && layout.Pictures.TryGetValue(obj.PictureId, out var image))
         {
-            string? url = image.DataUrl;
-            int separator = url?.IndexOf(';') ?? -1;
-            Add("ImageType", tab, "Stored preview", separator > 5 && url!.StartsWith("data:", StringComparison.Ordinal) ? url[5..separator] : "Unavailable");
+            Add("ImageType", tab, "Stored preview", image.StoredMimeType ?? "Unavailable");
             if (image.Size is { } size)
             {
                 Add("PixelWidth", tab, "Image width (px)", Number(size.Width));
