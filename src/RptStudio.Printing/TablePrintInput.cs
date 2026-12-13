@@ -4,49 +4,116 @@ using System.Text.Json;
 
 namespace RptStudio.Printing;
 
-/// <summary>
-/// Prints an existing native report from one in-memory <see cref="DataTable"/>
-/// using the flat JSON row semantics of <see cref="PrintedReport.RenderAsync"/>.
-/// </summary>
-public static class DataTableReport
+// Both public entry points validate the complete schema before writing any cell.
+// A single table is a flat row array. Only a DataSet carries names for saved table links.
+internal static class TablePrintInput
 {
     internal const long MaxCells = PrintData.MaxCells;
     internal const int MaxJsonBytes = PrintData.MaxJsonBytes;
 
     private static readonly DateOnly TimeOnlyBaseDate = new(1899, 12, 30);
 
-    /// <summary>
-    /// Renders <paramref name="template"/> from a single flat <see cref="DataTable"/>.
-    /// Rows in <see cref="DataRowState.Unchanged"/>, <see cref="DataRowState.Added"/> and
-    /// <see cref="DataRowState.Modified"/> states are printed in table order using their current values;
-    /// <see cref="DataRowState.Deleted"/> rows are skipped. Neither <paramref name="template"/>
-    /// nor <paramref name="rows"/> is mutated.
-    /// </summary>
-    public static async Task<PrintedReport> RenderAsync(byte[] template, DataTable rows)
-    {
-        ArgumentNullException.ThrowIfNull(template);
-        ArgumentNullException.ThrowIfNull(rows);
-        using var data = ToJson(rows);
-        return await PrintedReport.RenderAsync(template, data.RootElement);
-    }
-
-    internal static JsonDocument ToJson(DataTable rows)
+    internal static JsonDocument FromTable(DataTable rows)
     {
         ArgumentNullException.ThrowIfNull(rows);
 
         long remainingCells = MaxCells;
         string[] columns = ValidateTable(rows, ref remainingCells, nameof(rows));
+        return Encode(nameof(rows), writer => WriteTable(writer, rows, columns, nameof(rows)));
+    }
+
+    internal static JsonDocument FromDataSet(DataSet data)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+
+        int tableCount = data.Tables.Count;
+        var tableNames = new string[tableCount];
+        var tableColumns = new string[tableCount][];
+        var seenTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        long remainingCells = MaxCells;
+        for (int i = 0; i < tableCount; i++)
+        {
+            DataTable table = data.Tables[i];
+            string name = table.TableName;
+            if (string.IsNullOrWhiteSpace(name))
+                throw new ArgumentException($"Table at index {i} needs a non-empty name.", nameof(data));
+            if (!IsValidUtf16(name))
+                throw new ArgumentException($"Table at index {i} has an invalid UTF-16 name.", nameof(data));
+            if (!seenTables.Add(name))
+                throw new ArgumentException($"Duplicate table name '{name}'. Table names must be distinct without regard to letter case or namespace.", nameof(data));
+            tableNames[i] = name;
+            tableColumns[i] = ValidateTable(table, ref remainingCells, nameof(data), name);
+        }
+
+        ValidateColumnNames(tableNames, tableColumns, nameof(data));
+
+        return Encode(nameof(data), writer =>
+        {
+            writer.WriteStartObject();
+            writer.WriteStartObject("tables");
+            CheckJsonSize(writer, nameof(data));
+
+            for (int i = 0; i < tableCount; i++)
+            {
+                string name = tableNames[i];
+                CheckJsonRoom(writer, name.Length, nameof(data));
+                writer.WritePropertyName(name);
+                CheckJsonSize(writer, nameof(data));
+                WriteTable(writer, data.Tables[i], tableColumns[i], nameof(data), name);
+            }
+
+            writer.WriteEndObject();
+            writer.WriteEndObject();
+        });
+    }
+
+    // Wait for all aliases, including names of tables that follow the current one.
+    private static void ValidateColumnNames(string[] tableNames, string[][] tableColumns, string paramName)
+    {
+        for (int i = 0; i < tableNames.Length; i++)
+        {
+            foreach (string columnName in tableColumns[i])
+            {
+                if (FindTableQualifiedPrefix(columnName, tableNames) is not { } matchedAlias) continue;
+
+                string bare = columnName[(matchedAlias.Length + 1)..];
+                string guidance = string.IsNullOrWhiteSpace(bare)
+                    ? "Supply bare column names inside each DataTable without a table-alias prefix."
+                    : $"Supply bare column names inside each DataTable (for example '{bare}') without a table-alias prefix.";
+                throw new ArgumentException(
+                    $"Column '{columnName}' in table '{tableNames[i]}' is qualified with table alias '{matchedAlias}'. {guidance}",
+                    paramName);
+            }
+        }
+    }
+
+    private static string? FindTableQualifiedPrefix(string columnName, string[] tableNames)
+    {
+        string? best = null;
+        foreach (string alias in tableNames)
+        {
+            if (columnName.Length > alias.Length + 1 &&
+                columnName[alias.Length] == '.' &&
+                columnName.StartsWith(alias, StringComparison.OrdinalIgnoreCase) &&
+                (best is null || alias.Length > best.Length))
+            {
+                best = alias;
+            }
+        }
+        return best;
+    }
+
+    private static JsonDocument Encode(string paramName, Action<Utf8JsonWriter> write)
+    {
         using var buffer = new MemoryStream();
         using var writer = new Utf8JsonWriter(buffer);
-        WriteTable(writer, rows, columns, nameof(rows));
+        write(writer);
         writer.Flush();
-        if (buffer.Length > MaxJsonBytes)
-            throw new ArgumentException("Choose fewer rows or smaller values. Print preview data is limited to 8 MiB.", nameof(rows));
-
+        CheckJsonSize(writer, paramName);
         return JsonDocument.Parse(buffer.GetBuffer().AsMemory(0, (int)buffer.Length));
     }
 
-    internal static string[] ValidateTable(DataTable rows, ref long remainingCells, string paramName, string? tableName = null)
+    private static string[] ValidateTable(DataTable rows, ref long remainingCells, string paramName, string? tableName = null)
     {
         int columnCount = rows.Columns.Count;
         var columns = new string[columnCount];
@@ -87,7 +154,7 @@ public static class DataTableReport
         return columns;
     }
 
-    internal static void WriteTable(Utf8JsonWriter writer, DataTable rows, string[] columns, string paramName, string? tableName = null)
+    private static void WriteTable(Utf8JsonWriter writer, DataTable rows, string[] columns, string paramName, string? tableName = null)
     {
         int columnCount = columns.Length;
         long activeRows = 0;
@@ -122,13 +189,10 @@ public static class DataTableReport
         CheckJsonSize(writer, paramName);
     }
 
-    internal static void CheckJsonSize(Utf8JsonWriter writer, string paramName)
-    {
-        if (writer.BytesCommitted + writer.BytesPending > MaxJsonBytes)
-            throw new ArgumentException("Choose fewer rows or smaller values. Print preview data is limited to 8 MiB.", paramName);
-    }
+    private static void CheckJsonSize(Utf8JsonWriter writer, string paramName) =>
+        CheckJsonRoom(writer, 0, paramName);
 
-    internal static void CheckJsonRoom(Utf8JsonWriter writer, int incomingChars, string paramName)
+    private static void CheckJsonRoom(Utf8JsonWriter writer, int incomingChars, string paramName)
     {
         if (incomingChars > MaxJsonBytes - (writer.BytesCommitted + writer.BytesPending))
             throw new ArgumentException("Choose fewer rows or smaller values. Print preview data is limited to 8 MiB.", paramName);
@@ -246,7 +310,7 @@ public static class DataTableReport
             ? dt.ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture)
             : dt.ToString("yyyy-MM-dd'T'HH:mm:ss.FFFFFFF", CultureInfo.InvariantCulture);
 
-    internal static bool IsValidUtf16(string text)
+    private static bool IsValidUtf16(string text)
     {
         for (int i = 0; i < text.Length; i++)
         {

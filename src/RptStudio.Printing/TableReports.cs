@@ -1,0 +1,48 @@
+using System.Data;
+
+namespace RptStudio.Printing;
+
+/// <summary>
+/// Prints an existing native report from one in-memory <see cref="DataTable"/>
+/// using the flat JSON row semantics of <see cref="PrintedReport.RenderAsync"/>.
+/// </summary>
+public static class DataTableReport
+{
+    /// <summary>
+    /// Renders <paramref name="template"/> from a single flat <see cref="DataTable"/>.
+    /// Rows in <see cref="DataRowState.Unchanged"/>, <see cref="DataRowState.Added"/> and
+    /// <see cref="DataRowState.Modified"/> states are printed in table order using their current values;
+    /// <see cref="DataRowState.Deleted"/> rows are skipped. Neither <paramref name="template"/>
+    /// nor <paramref name="rows"/> is mutated.
+    /// </summary>
+    public static async Task<PrintedReport> RenderAsync(byte[] template, DataTable rows)
+    {
+        ArgumentNullException.ThrowIfNull(template);
+        using var data = TablePrintInput.FromTable(rows);
+        return await PrintedReport.RenderAsync(template, data.RootElement);
+    }
+}
+
+/// <summary>
+/// Prints an existing native report from the named tables in an in-memory <see cref="DataSet"/>
+/// using the report's saved table links and the <c>"tables"</c> JSON path of
+/// <see cref="PrintedReport.RenderAsync"/>.
+/// </summary>
+public static class DataSetReport
+{
+    /// <summary>
+    /// Renders <paramref name="template"/> from the named <see cref="DataTable"/> instances in
+    /// <paramref name="data"/>, joined by the report's saved table links rather than
+    /// <see cref="DataSet.Relations"/>. Active rows (<see cref="DataRowState.Unchanged"/>,
+    /// <see cref="DataRowState.Added"/> and <see cref="DataRowState.Modified"/>) are printed in
+    /// table order using their current (or pending proposed) values;
+    /// <see cref="DataRowState.Deleted"/> rows are skipped. Neither <paramref name="template"/>
+    /// nor <paramref name="data"/> is mutated.
+    /// </summary>
+    public static async Task<PrintedReport> RenderAsync(byte[] template, DataSet data)
+    {
+        ArgumentNullException.ThrowIfNull(template);
+        using var payload = TablePrintInput.FromDataSet(data);
+        return await PrintedReport.RenderAsync(template, payload.RootElement);
+    }
+}
