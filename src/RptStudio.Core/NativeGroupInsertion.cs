@@ -18,7 +18,7 @@ internal sealed class NativeGroupInsertion
     private int Census { get; init; }
     private int FormulaEnd { get; init; }
     private int SummaryEnd { get; init; }
-    private int ManagerEnd { get; init; }
+    private int GroupNameEnd { get; init; }
     private int DetailStart { get; init; }
     private int FormulaSlot { get; init; }
     private int SummarySlot { get; init; }
@@ -32,7 +32,8 @@ internal sealed class NativeGroupInsertion
     internal string[] DateFields => Bindings.Values.Where(f => f.IsDate).Select(f => f.Source).Order(StringComparer.OrdinalIgnoreCase).ToArray();
     internal required string[] SumFields { get; init; }
 
-    internal static NativeGroupInsertion? Read(ReportDefinitionPart part, ReportDefinition report, Section[] display)
+    internal static NativeGroupInsertion? Read(ReportDefinitionPart part, ReportDefinition report, Section[] display,
+        IReadOnlyList<NativeRunningTotal> runningTotals)
     {
         var records = part.Records;
         int level = report.Groups.Count;
@@ -56,11 +57,15 @@ internal sealed class NativeGroupInsertion
         int manager = records.FindIndex(r => r.Tag == 111);
         var header = records[manager];
         if (!FullFrame(part, header) || !NativeDatabaseFields.Nested(header.Data, 110, out var census) || census.Length != 20 ||
-            census.AsSpan(12).ContainsAnyExcept((byte)0) || Word(census, 10) != level) return null;
+            Word(census, 10) != level || census.AsSpan(16).ContainsAnyExcept((byte)0)) return null;
+        // Append only at the innermost level. Existing group numbers and formula slots do
+        // not move. Reject a dangling condition before the new group could give it a meaning.
+        int parameters = Word(census, 12), totals = Word(census, 14);
+        if (totals != runningTotals.Count || runningTotals.Any(t => t.Evaluate.Group > level || t.Reset.Group > level)) return null;
         int database = Word(census, 2), formulas = Word(census, 4), specials = Word(census, 6), sums = Word(census, 8);
         if (formulas == ushort.MaxValue || sums == ushort.MaxValue || database == 0) return null;
         int formulaStart = manager + 1 + database, formulaEnd = formulaStart + formulas, specialEnd = formulaEnd + specials;
-        int sumEnd = specialEnd + sums, end = sumEnd + level;
+        int sumEnd = specialEnd + sums, groupEnd = sumEnd + level, parameterEnd = groupEnd + parameters, end = parameterEnd + totals;
         int detailStart = records.FindIndex(r => r.Tag == 134);
         if (end >= detailStart || records[end].Tag != 112 || records.FindIndex(r => r.Tag == 135) <= detailStart ||
             !records.Skip(manager + 1).Take(database).All(r => r.Tag == 115) ||
@@ -68,6 +73,10 @@ internal sealed class NativeGroupInsertion
             !records.Skip(formulaEnd).Take(specials).All(r => r.Tag == 120) ||
             !records.Skip(specialEnd).Take(sums).All(r => r.Tag == 127) ||
             !records.Skip(sumEnd).Take(level).All(r => r.Tag == 121) ||
+            !records.Skip(groupEnd).Take(parameters).All(r => part.Payload[r.StreamOffset] == 0xf8 && NativeParameterRecord.Read(r) != null) ||
+            !records.Skip(parameterEnd).Take(totals).All(r => r.Tag == 128 && FullFrame(part, r)) ||
+            records.Count(r => r.Tag == 122) != parameters ||
+            records.Count(r => r.Tag == 128) != totals ||
             records.Count(r => r.Tag == 127) != sums || records.Count(r => r.Tag == 121) != level) return null;
 
         // Use the layout's display order, which differs from physical order for page/report
@@ -121,7 +130,7 @@ internal sealed class NativeGroupInsertion
             Bindings = bindings,
             SumFields = known.Where(f => f.NativeType!.Type is 4 or 6).Select(f => f.Source).ToArray(),
             AreaCount = setup.StreamOffset + 8 + countAt, Census = header.StreamOffset + 16, FormulaEnd = records[formulaEnd].StreamOffset,
-            SummaryEnd = records[sumEnd].StreamOffset, ManagerEnd = records[end].StreamOffset, Level = level,
+            SummaryEnd = records[sumEnd].StreamOffset, GroupNameEnd = records[groupEnd].StreamOffset, Level = level,
             FormulaSlot = formulas, SummarySlot = sums, DetailStart = records[detailStart].StreamOffset,
             ShapeTargets = targets
         };
@@ -249,9 +258,11 @@ internal sealed class NativeGroupInsertion
         result.Write(NativeGroupRecords.OrderFormula(field, Level));
         result.Write(bytes.AsSpan(FormulaEnd, SummaryEnd - FormulaEnd));
         if (sum != null) result.Write(NativeGroupRecords.Summary(sum, Level, GroupSummaryFunction.Sum));
-        result.Write(bytes.AsSpan(SummaryEnd, ManagerEnd - SummaryEnd));
+        result.Write(bytes.AsSpan(SummaryEnd, GroupNameEnd - SummaryEnd));
         result.Write(NativeGroupRecords.NameField(field, Level));
-        result.Write(bytes.AsSpan(ManagerEnd, DetailStart - ManagerEnd));
+        // The parameter and running-total pools follow group names. Copy them intact,
+        // including the references to the separate prompt manager.
+        result.Write(bytes.AsSpan(GroupNameEnd, DetailStart - GroupNameEnd));
         NativeGroupRecords.WriteBands(result, layout, field, sum, Level, FormulaSlot, SummarySlot, direction, (byte)interval);
         result.Write(bytes.AsSpan(DetailStart));
         if (result.Length > ContentsCodec.MaxPayloadSize) throw new InvalidDataException("The new group exceeds the report design size limit.");

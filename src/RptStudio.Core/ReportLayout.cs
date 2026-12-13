@@ -496,7 +496,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                     .FirstOrDefault(entry => entry.Spec.Key == "SectionSuppress")?.Property.Value == "false" };
             return band;
         }).ToArray();
-        part.GroupInsertion = NativeGroupInsertion.Read(part, report, sections);
+        part.GroupInsertion = NativeGroupInsertion.Read(part, report, sections, nativeTotals);
         part.SummaryPool = report.Groups.Count > 0 ? NativeGroupSummary.Read(part) : null;
         var page = report.Page;
         var nativeFormulas = StoredFormula.Read(part.Records).ToArray();
