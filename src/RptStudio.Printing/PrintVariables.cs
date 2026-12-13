@@ -22,7 +22,7 @@ internal sealed class PrintVariables
         internal string[] Dependencies { get; set; } = [];
         // Every named formula this script evaluates at its print position, callees first, and its direct calls.
         // Check then also holds their variables, identifiers and inputs. Own is the check of the caller's text alone.
-        internal Helper[] Helpers { get; init; } = [];
+        internal PrintFormulaCalls.Helper[] Helpers { get; init; } = [];
         internal string[] Callees { get; init; } = [];
         internal FormulaEngine.Check? OwnCheck { get; init; }
         internal FormulaEngine.Check Own => OwnCheck ?? Check;
@@ -30,9 +30,6 @@ internal sealed class PrintVariables
         internal string? CallError { get; init; }
         internal bool EmbeddedValue => Condition?.Property == PrintTextElements.PrintedValue;
     }
-    // A named formula called for its value. SP40 evaluates it once in each section and record, even
-    // when the branch that references it is skipped. It can also have a placement in another band.
-    private sealed record Helper(string Name, ReportFormula Source, FormulaEngine.Check Check, string[] Callees);
     private sealed record HelperScript(int Script, string[] Callees, bool CanRedisplay);
     private sealed record Calls(HelperScript[] Helpers, string[] Callees);
     private sealed record VariableKey(string? Report, string Name);
@@ -86,18 +83,6 @@ internal sealed class PrintVariables
     private static IEnumerable<VariableKey> Variables(Formula formula, bool assignedOnly = false) => formula.Check.Variables
         .Where(v => !assignedOnly || v.Assigned).Select(v => new VariableKey(v.Scope == 0 ? null : formula.Scope.Stem, v.Name.ToUpperInvariant()));
 
-    // The formulas a script names for their value, in source order. Previous, Next, GroupName,
-    // EvaluateAfter and summaries use a formula in another way.
-    private static IEnumerable<string> Plain(FormulaEngine.Check check)
-    {
-        var ordered = check.References.Where(r => r.After).Select(r => r.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return check.References.Where(r => r.Name.StartsWith('@') && !r.After && r.Summary == null && !ordered.Contains(r.Name))
-            .GroupBy(r => r.Name, StringComparer.OrdinalIgnoreCase)
-            .Where(g => g.Count() > check.Adjacent.Count(a => a.Name.Equals(g.Key, StringComparison.OrdinalIgnoreCase)) +
-                check.Groups.Count(a => a.Name.Equals(g.Key, StringComparison.OrdinalIgnoreCase)))
-            .Select(g => g.Key[1..]);
-    }
-
     internal static bool UsesPage(FormulaEngine.Check check) =>
         check.Identifiers.Any(id => id is "pagenumber" or "totalpagecount" or "pagenofm");
 
@@ -122,7 +107,7 @@ internal sealed class PrintVariables
         source.Contains("global", StringComparison.OrdinalIgnoreCase) || source.Contains("shared", StringComparison.OrdinalIgnoreCase) ||
         source.Contains("evaluateafter", StringComparison.OrdinalIgnoreCase) || source.Contains("beforereadingrecords", StringComparison.OrdinalIgnoreCase) || MayUseSelectionText(source);
 
-    private static HashSet<string> PlacedSources(ReportDefinition report) => report.Sections.SelectMany(s => s.Objects)
+    internal static HashSet<string> PlacedSources(ReportDefinition report) => report.Sections.SelectMany(s => s.Objects)
         .Select(ValueSource).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
 
     // A field can also use print state through the named formulas its text references, directly or through another one.
@@ -140,7 +125,7 @@ internal sealed class PrintVariables
             foreach (var (name, formula) in layout.Formulas)
             {
                 if (!text.Contains("{@" + name + "}", StringComparison.OrdinalIgnoreCase) || !named.Add(name) ||
-                    placed.Contains("@" + name) && !ExplicitPrintFormula(formula) ||
+                    placed.Contains("@" + name) && !PrintFormulaCalls.ExplicitPrintFormula(formula) ||
                     formula.Text.Contains("whilereadingrecords", StringComparison.OrdinalIgnoreCase) ||
                     formula.Text.Contains("beforereadingrecords", StringComparison.OrdinalIgnoreCase)) continue;
                 if (MayUsePrintState(formula.Text)) return true;
@@ -149,47 +134,6 @@ internal sealed class PrintVariables
         return false;
     }
 
-    // A placed formula explicitly assigned to the print pass can also be evaluated from another band.
-    // Other placed formulas keep their existing read-time or ordered-value bindings.
-    private static bool ExplicitPrintFormula(ReportFormula source) => source.Text.Contains("whileprintingrecords", StringComparison.OrdinalIgnoreCase);
-
-    // The field's own check with the variables and identifiers of the named formulas it calls, as print preview
-    // runs them inside the field. A call that print preview cannot run leaves the own check and the field's former route.
-    internal static FormulaEngine.Check WithCalledFormulas(ReportDefinition report, ReportLayout layout, FormulaEngine.Check own, ReadTimeFormulas? reading)
-    {
-        var placed = PlacedSources(report);
-        bool ReadColumn(string name) => reading?.Columns.ContainsKey("@" + name) == true;
-        bool Callable(string name) => !ReadColumn(name) && layout.Formulas.TryGetValue(name, out var f) && (!placed.Contains("@" + name) || ExplicitPrintFormula(f));
-        var closure = new List<FormulaEngine.Check>();
-        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var names = Plain(own).Where(Callable).ToArray();
-        while ((names = names.Where(visited.Add).ToArray()).Length > 0)
-        {
-            var checks = FormulaEngine.CheckFormulas(names.Select(name => layout.Formulas[name]).ToArray(), functions: layout.Functions);
-            if (checks.Any(check => UnsupportedCall(check) != null || Plain(check).Any(name => !ReadColumn(name) && !Callable(name)))) return own;
-            closure.AddRange(checks);
-            names = checks.SelectMany(Plain).Where(Callable).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        }
-        return closure.Count == 0 ? own : own with
-        {
-            Identifiers = own.Identifiers.Union(closure.SelectMany(check => check.Identifiers)).ToArray(),
-            Calls = own.Calls.Union(closure.SelectMany(check => check.Calls)).ToArray(),
-            Variables = own.Variables.Concat(closure.SelectMany(check => check.Variables)).Distinct().ToArray()
-        };
-    }
-
-    // These shapes need an evaluation phase or a value that the caller's print event does not have.
-    private static string? UnsupportedCall(FormulaEngine.Check check)
-    {
-        if (check.Error != null) return $"{check.Error}";
-        if (check.Identifiers.Any(id => id is "beforereadingrecords" or "whilereadingrecords"))
-            return "a formula that a field calls at print time cannot use BeforeReadingRecords or WhileReadingRecords.";
-        if (check.Adjacent.Count != 0 || check.Groups.Count != 0)
-            return "print preview cannot give Previous, Next or GroupName values to a formula that a field calls.";
-        if (check.References.Any(r => r.After || r.Summary != null))
-            return "print preview cannot give EvaluateAfter or summary values to a formula that a field calls.";
-        return null;
-    }
     private sealed record Input(string Name, string Expression, string Type, string? EmptyRecord = null, object? Constant = null);
     private const string Marker = "RptVariable";
     private sealed record DateInput(string date);
@@ -389,14 +333,11 @@ internal sealed class PrintVariables
             bool hasOrder = scope.Layout.Formulas.Values.Any(f => f.Text.Contains("evaluateafter", StringComparison.OrdinalIgnoreCase) ||
                 f.Text.Contains("beforereadingrecords", StringComparison.OrdinalIgnoreCase)) ||
                 sites.SelectMany(s => s.Rules).Any(rule => rule.Check.References.Any(r => r.After));
-            // A reference to a named print formula evaluates it in the calling band. A read-time
-            // column or a drilldown tab caption keeps its own pass.
-            bool Callable(string name) => scope.Layout.Formulas.TryGetValue(name, out var f) && (!fields.Contains("@" + name) || ExplicitPrintFormula(f)) &&
-                ReadPass(scope)?.Columns.ContainsKey("@" + name) != true &&
-                (scope.Stem != "Report" || drilldowns?.TabFields.Any(t => t.Field.TrimStart('@').Equals(name, StringComparison.OrdinalIgnoreCase)) != true);
+            var formulaCalls = new PrintFormulaCalls(scope.Layout, fields, ReadPass(scope)?.Columns,
+                scope.Stem == "Report" ? drilldowns?.TabFields : null);
             // A field is also a candidate when it names a called formula that may use print state, directly or through
             // the formulas that one names. Bare {@HiddenUpdate} and {@Bridge} -> {@HiddenUpdate} both write in SP40.
-            var callable = scope.Layout.Formulas.Where(f => Callable(f.Key)).ToArray();
+            var callable = scope.Layout.Formulas.Where(f => formulaCalls.CanCall(f.Key)).ToArray();
             var stateful = callable.Where(f => MayUsePrintState(f.Value.Text)).Select(f => f.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
             while (callable.FirstOrDefault(f => !stateful.Contains(f.Key) && NamesStateful(f.Value.Text)).Key is { } more) stateful.Add(more);
             bool NamesStateful(string text) => stateful.Any(name => text.Contains("{@" + name + "}", StringComparison.OrdinalIgnoreCase));
@@ -419,7 +360,7 @@ internal sealed class PrintVariables
                         kept.Add((obj.Name + "." + property, source));
             }
             var keptChecks = FormulaEngine.CheckFormulas(kept.Select(rule => rule.Source).ToArray(), functions: scope.Layout.Functions);
-            var called = CalledFormulas(scope, Callable, checks.Concat(tabChecks).Concat(sites.SelectMany(s => s.Rules).Select(r => r.Check)).Concat(keptChecks));
+            var called = formulaCalls.ForPrinting(checks.Concat(tabChecks).Concat(sites.SelectMany(s => s.Rules).Select(r => r.Check)).Concat(keptChecks));
             for (int i = 0; i < kept.Count; i++)
                 if (Calling(new(scope, kept[i].Name, kept[i].Source, keptChecks[i]), called) is { Callees: [var callee, ..] } caller)
                     keptCallers.Add(caller with { CallError = caller.CallError ??
@@ -456,82 +397,24 @@ internal sealed class PrintVariables
             }
         }
 
-        // Gather the named value dependencies of print scripts and the names those dependencies reference.
-        Dictionary<string, Helper> CalledFormulas(Scope scope, Func<string, bool> callable, IEnumerable<FormulaEngine.Check> callers)
-        {
-            var helpers = new Dictionary<string, Helper>(StringComparer.OrdinalIgnoreCase);
-            var names = callers.SelectMany(Plain).Where(callable).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-            while (names.Length > 0)
-            {
-                var sources = names.Select(name => scope.Layout.Formulas[name]).ToArray();
-                var checks = FormulaEngine.CheckFormulas(sources, functions: scope.Layout.Functions);
-                for (int i = 0; i < names.Length; i++)
-                    helpers.Add(names[i], new(names[i], sources[i], checks[i], Plain(checks[i]).Where(callable).Distinct(StringComparer.OrdinalIgnoreCase).ToArray()));
-                names = helpers.Values.SelectMany(h => h.Callees).Where(name => !helpers.ContainsKey(name)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-            }
-            return helpers;
-        }
-
         // The caller takes the variables, identifiers, functions and inputs of every formula it calls, so it joins
         // their print order and binds their database fields. The calls themselves become earlier print events.
-        Formula Calling(Formula caller, Dictionary<string, Helper> called)
+        Formula Calling(Formula caller, PrintFormulaCalls.Plan called)
         {
-            var own = caller.Check;
-            var callees = Plain(own).Where(called.ContainsKey).ToArray();
-            if (callees.Length == 0) return caller;
-            var closure = new List<Helper>();
-            var visiting = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            string? error = caller.Condition is { Property: not ("Suppress" or PrintTextElements.PrintedValue) } || caller.Tab != null ? $"a format formula or drilldown caption cannot call @{callees[0]} in print preview." :
-                BeforeRecords(caller) ? $"a BeforeReadingRecords formula cannot call @{callees[0]} in print preview." : null;
-            // Visit every callee, also after a failure. A caller that print preview cannot run still takes all the
-            // variables it would change, so the formulas that share them leave print preview with it.
-            foreach (string name in callees)
-            {
-                string? visitError = Visit(called[name]);
-                error ??= visitError;
-            }
-            bool IsCall(FormulaEngine.Reference r) => r.Name.StartsWith('@') && !r.After && r.Summary == null &&
-                closure.Any(helper => helper.Name.Equals(r.Name[1..], StringComparison.OrdinalIgnoreCase));
+            if (called.Resolve(caller.Check) is not { } calls) return caller;
+            string? error = calls.Error;
+            if (caller.Condition is { Property: not ("Suppress" or PrintTextElements.PrintedValue) } || caller.Tab != null)
+                error = $"a format formula or drilldown caption cannot call @{calls.Direct[0]} in print preview.";
+            else if (BeforeRecords(caller))
+                error = $"a BeforeReadingRecords formula cannot call @{calls.Direct[0]} in print preview.";
             return caller with
             {
-                Check = own with
-                {
-                    // A called formula's EvaluateAfter is reported below. It does not order the caller.
-                    References = own.References.Concat(closure.SelectMany(h => h.Check.References.Where(r => !r.After))).Where(r => !IsCall(r)).ToArray(),
-                    Identifiers = own.Identifiers.Union(closure.SelectMany(h => h.Check.Identifiers)).ToArray(),
-                    Calls = own.Calls.Union(closure.SelectMany(h => h.Check.Calls)).ToArray(),
-                    Variables = own.Variables.Concat(closure.SelectMany(h => h.Check.Variables)).Distinct().ToArray()
-                },
-                Helpers = closure.ToArray(),
-                Callees = callees,
-                OwnCheck = own,
+                Check = calls.Check,
+                Helpers = calls.Ordered,
+                Callees = calls.Direct,
+                OwnCheck = caller.Check,
                 CallError = error == null ? null : $"@{caller.Name}: {error}"
             };
-
-            // Callees first, then in the order the text names them.
-            string? Visit(Helper helper)
-            {
-                if (closure.Contains(helper)) return null;
-                if (!visiting.Add(helper.Name)) return $"@{helper.Name} refers to itself through another formula.";
-                string? failure = Unsupported(helper);
-                foreach (string name in helper.Callees)
-                {
-                    string? inner = Visit(called[name]);
-                    failure ??= inner;
-                }
-                visiting.Remove(helper.Name);
-                closure.Add(helper);
-                return failure;
-            }
-
-            string? Unsupported(Helper helper)
-            {
-                var check = helper.Check;
-                if (UnsupportedCall(check) is { } reason) return $"@{helper.Name}: {reason}";
-                if (Plain(check).FirstOrDefault(name => !called.ContainsKey(name) && ReadPass(caller.Scope)?.Columns.ContainsKey("@" + name) != true) is { } other)
-                    return $"@{helper.Name} refers to @{other}, which the report prints or reads separately. A placed formula must use WhilePrintingRecords to run at the caller's print position.";
-                return null;
-            }
         }
     }
 
@@ -833,7 +716,7 @@ internal sealed class PrintVariables
             }
             var first = ordered[0];
             // One script per called formula and report scope. Each print position gives it its own event.
-            HelperScript CallScript(Helper helper)
+            HelperScript CallScript(PrintFormulaCalls.Helper helper)
             {
                 if (!helperScripts.TryGetValue((scope, helper.Name.ToUpperInvariant()), out int script))
                 {
