@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using OpenMcdf;
+using SkiaSharp;
 
 namespace RptStudio.Core;
 
@@ -8,6 +9,43 @@ public sealed record PictureResource(string? DataUrl, bool IsOle)
     internal (int Width, int Height, int DpiX, int DpiY)? Size { get; init; }
 
     internal bool IsStaticBitmap => Size.HasValue;
+    internal byte[]? TransparentPng { get; private init; }
+    internal string? StoredMimeType { get; private init; }
+    internal int BudgetLength { get; private init; }
+
+    // Some static DIBs carry straight alpha in the fourth byte. BMP decoders
+    // can discard it. Use a lossless preview for both the designer and print.
+    // The original bitmap, its dimensions and its native scale stay intact.
+    internal static byte[]? TransparentBitmapPreview(byte[] bytes)
+    {
+        if (bytes.Length < 54 || !bytes.AsSpan(0, 2).SequenceEqual("BM"u8)) return null;
+        int Int(int at) => BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(at));
+        int Short(int at) => BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(at));
+        if (Int(14) != 40 || Short(26) != 1 || Short(28) != 32 || Int(30) != 0) return null;
+        int offset = Int(10), width = Int(18), rows = Int(22);
+        if (offset < 54 || offset > bytes.Length || width < 1 || rows is 0 or int.MinValue) return null;
+        int height = Math.Abs(rows);
+        if ((long)width * height > (bytes.Length - offset) / 4) return null;
+        int stride = width * 4;
+        var source = bytes.AsSpan(offset, height * stride);
+        bool visible = false, translucent = false;
+        for (int i = 3; i < source.Length && !(visible && translucent); i += 4)
+        {
+            visible |= source[i] != 0;
+            translucent |= source[i] != 255;
+        }
+        // All zeros are common reserved bytes in an opaque bitmap.
+        if (!visible || !translucent) return null;
+        using var bitmap = new SKBitmap(width, height, SKColorType.Bgra8888, SKAlphaType.Unpremul);
+        var pixels = bitmap.GetPixelSpan();
+        for (int y = 0; y < height; y++)
+        {
+            int from = rows < 0 ? y : height - y - 1;
+            source.Slice(from * stride, stride).CopyTo(pixels.Slice(y * bitmap.RowBytes, stride));
+        }
+        using var png = bitmap.Encode(SKEncodedImageFormat.Png, 100);
+        return png?.ToArray();
+    }
 
     private static (int, int, int, int)? BitmapSize(byte[] bytes)
     {
@@ -54,7 +92,16 @@ public sealed record PictureResource(string? DataUrl, bool IsOle)
             var bytes = new byte[(int)contents.Length];
             signature.CopyTo(bytes);
             contents.ReadExactly(bytes.AsSpan(8));
-            return new($"data:{mime};base64,{Convert.ToBase64String(bytes)}", isOle) { Size = isOle ? null : BitmapSize(bytes) };
+            var size = isOle ? null : BitmapSize(bytes);
+            var png = size.HasValue ? TransparentBitmapPreview(bytes) : null;
+            // A smaller preview must not lower the original picture budget.
+            string prefix = $"data:{mime};base64,";
+            var url = (png == null ? prefix : "data:image/png;base64,") + Convert.ToBase64String(png ?? bytes);
+            return new(url, isOle)
+            {
+                Size = size, TransparentPng = png, StoredMimeType = mime,
+                BudgetLength = Math.Max(url.Length, prefix.Length + (bytes.Length + 2) / 3 * 4)
+            };
         }
     }
 }

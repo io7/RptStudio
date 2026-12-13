@@ -137,7 +137,7 @@ internal sealed class ReportDefinitionPart
             {
                 if (pictureBudget <= 0) throw new InvalidDataException("The combined embedded pictures exceed 32 MiB.");
                 var resource = PictureResource.Read(storage, Math.Min(maxInput, pictureBudget));
-                pictureBudget -= resource.DataUrl?.Length ?? 0;
+                pictureBudget -= resource.BudgetLength;
                 if (pictureBudget < 0) throw new InvalidDataException("The combined embedded pictures exceed 32 MiB.");
                 part.Pictures.Add(index, resource);
             }
