@@ -50,6 +50,24 @@ public static class DataSetReport
             tableColumns[i] = DataTableReport.ValidateTable(table, ref remainingCells, nameof(data), name);
         }
 
+        for (int i = 0; i < tableCount; i++)
+        {
+            string tableName = tableNames[i];
+            foreach (string columnName in tableColumns[i])
+            {
+                if (FindTableQualifiedPrefix(columnName, tableNames) is { } matchedAlias)
+                {
+                    string bare = columnName[(matchedAlias.Length + 1)..];
+                    string guidance = string.IsNullOrWhiteSpace(bare)
+                        ? "Supply bare column names inside each DataTable without a table-alias prefix."
+                        : $"Supply bare column names inside each DataTable (for example '{bare}') without a table-alias prefix.";
+                    throw new ArgumentException(
+                        $"Column '{columnName}' in table '{tableName}' is qualified with table alias '{matchedAlias}'. {guidance}",
+                        nameof(data));
+                }
+            }
+        }
+
         using var buffer = new MemoryStream();
         using var writer = new Utf8JsonWriter(buffer);
         writer.WriteStartObject();
@@ -72,5 +90,21 @@ public static class DataSetReport
             throw new ArgumentException("Choose fewer rows or smaller values. Print preview data is limited to 8 MiB.", nameof(data));
 
         return JsonDocument.Parse(buffer.GetBuffer().AsMemory(0, (int)buffer.Length));
+    }
+
+    private static string? FindTableQualifiedPrefix(string columnName, string[] tableNames)
+    {
+        string? best = null;
+        foreach (string alias in tableNames)
+        {
+            if (columnName.Length > alias.Length + 1 &&
+                columnName[alias.Length] == '.' &&
+                columnName.StartsWith(alias, StringComparison.OrdinalIgnoreCase) &&
+                (best is null || alias.Length > best.Length))
+            {
+                best = alias;
+            }
+        }
+        return best;
     }
 }

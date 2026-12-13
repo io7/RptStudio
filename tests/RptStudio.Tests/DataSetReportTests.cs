@@ -1008,4 +1008,154 @@ public sealed class DataSetReportTests
         using var fromSet = DataSetReport.ToJson(ds);
         Assert.Equal(fromTable.RootElement.GetRawText(), fromSet.RootElement.GetProperty("tables").GetProperty("Entry").GetRawText());
     }
+
+    [Fact, InvariantCulture]
+    public async Task RejectsTableQualifiedColumnNamesWhileAllowingUnrelatedLiteralDots()
+    {
+        byte[] catalogTemplate = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "ProductCatalog.rpt"));
+        byte[] catalogSnapshot = (byte[])catalogTemplate.Clone();
+        byte[] outerTemplate = CreateTwoTableReport(TableJoinType.LeftOuter, withGroupAndTotals: false);
+
+        // 1. Observed silent-loss case: non-link "product.name" in "product" (with caller state preservation).
+        using (var ds = BuildProductCatalogDataSet())
+        {
+            var product = ds.Tables["product"]!;
+            product.Columns["name"]!.ColumnName = "product.name";
+            var supplier = ds.Tables["supplier"]!;
+            var rel = ds.Relations.Add("ProdSupp", supplier.Columns["supplier_id"]!, product.Columns["supplier_id"]!, createConstraints: false);
+            product.AcceptChanges();
+            var first = product.Rows[0];
+            first["sku"] = "DESK-EDITED";
+            first.RowError = "keep-err";
+            first.BeginEdit();
+            first["sku"] = "DESK-PROPOSED";
+
+            var err = await Assert.ThrowsAsync<ArgumentException>(() => DataSetReport.RenderAsync(catalogTemplate, ds));
+            Assert.Contains("product", err.Message, StringComparison.Ordinal);
+            Assert.Contains("product.name", err.Message, StringComparison.Ordinal);
+            Assert.Contains("bare", err.Message, StringComparison.OrdinalIgnoreCase);
+
+            // Caller state and template bytes remain untouched on failure.
+            Assert.Equal(catalogSnapshot, catalogTemplate);
+            Assert.Equal("product.name", product.Columns[1].ColumnName);
+            Assert.Same(rel, Assert.Single(ds.Relations.Cast<DataRelation>()));
+            Assert.Equal(DataRowState.Modified, first.RowState);
+            Assert.True(first.HasVersion(DataRowVersion.Proposed));
+            Assert.Equal("DESK-A", first["sku", DataRowVersion.Original]);
+            Assert.Equal("DESK-EDITED", first["sku", DataRowVersion.Current]);
+            Assert.Equal("DESK-PROPOSED", first["sku", DataRowVersion.Proposed]);
+            Assert.Equal("keep-err", first.RowError);
+            first.CancelEdit();
+        }
+
+        // 2. Alias from another supplied table ("supplier.name" inside "product", and "Lines.Name" inside "Buyers").
+        using (var ds = BuildProductCatalogDataSet())
+        {
+            ds.Tables["product"]!.Columns["name"]!.ColumnName = "supplier.name";
+            var err = await Assert.ThrowsAsync<ArgumentException>(() => DataSetReport.RenderAsync(catalogTemplate, ds));
+            Assert.Contains("product", err.Message, StringComparison.Ordinal);
+            Assert.Contains("supplier.name", err.Message, StringComparison.Ordinal);
+            Assert.Contains("supplier", err.Message, StringComparison.Ordinal);
+            Assert.Contains("bare", err.Message, StringComparison.OrdinalIgnoreCase);
+        }
+        using (var ds = new DataSet())
+        {
+            var b = ds.Tables.Add("Buyers");
+            b.Columns.Add("BuyerId", typeof(int));
+            b.Columns.Add("Lines.Name", typeof(string));
+            b.Rows.Add(1, "Spoofed");
+            var l = ds.Tables.Add("Lines");
+            l.Columns.Add("BuyerId", typeof(int));
+            var err = await Assert.ThrowsAsync<ArgumentException>(() => DataSetReport.RenderAsync(outerTemplate, ds));
+            Assert.Contains("Buyers", err.Message, StringComparison.Ordinal);
+            Assert.Contains("Lines.Name", err.Message, StringComparison.Ordinal);
+            Assert.Contains("bare", err.Message, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // 3. Duplicate with the bare column ("name" and "product.name" both present in "product").
+        using (var ds = BuildProductCatalogDataSet())
+        {
+            var product = ds.Tables["product"]!;
+            product.Columns.Add("product.name", typeof(string));
+            product.Rows[0]["product.name"] = "Duplicate";
+            var err = await Assert.ThrowsAsync<ArgumentException>(() => DataSetReport.RenderAsync(catalogTemplate, ds));
+            Assert.Contains("product", err.Message, StringComparison.Ordinal);
+            Assert.Contains("product.name", err.Message, StringComparison.Ordinal);
+            Assert.Contains("bare", err.Message, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // 4. Case variants ("PRODUCT.Name" and "SUPPLIER.name").
+        foreach (string variant in new[] { "PRODUCT.Name", "SUPPLIER.name" })
+        {
+            using var ds = BuildProductCatalogDataSet();
+            ds.Tables["product"]!.Columns["name"]!.ColumnName = variant;
+            var err = await Assert.ThrowsAsync<ArgumentException>(() => DataSetReport.RenderAsync(catalogTemplate, ds));
+            Assert.Contains("product", err.Message, StringComparison.Ordinal);
+            Assert.Contains(variant, err.Message, StringComparison.Ordinal);
+            Assert.Contains("bare", err.Message, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // 5. Zero-row table with qualified column name (both own alias and another table's alias).
+        foreach (string qualified in new[] { "Buyers.Name", "Lines.Name" })
+        {
+            using var ds = new DataSet();
+            var b = ds.Tables.Add("Buyers");
+            b.Columns.Add(qualified, typeof(string));
+            ds.Tables.Add("Lines");
+            var err = await Assert.ThrowsAsync<ArgumentException>(() => DataSetReport.RenderAsync(outerTemplate, ds));
+            Assert.Contains("Buyers", err.Message, StringComparison.Ordinal);
+            Assert.Contains(qualified, err.Message, StringComparison.Ordinal);
+            Assert.Contains("bare", err.Message, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // 6. Qualified link column ("product.supplier_id") still rejected.
+        using (var ds = BuildProductCatalogDataSet())
+        {
+            ds.Tables["product"]!.Columns["supplier_id"]!.ColumnName = "product.supplier_id";
+            var err = await Assert.ThrowsAsync<ArgumentException>(() => DataSetReport.RenderAsync(catalogTemplate, ds));
+            Assert.Contains("product.supplier_id", err.Message, StringComparison.Ordinal);
+            Assert.Contains("supplier_id", err.Message, StringComparison.Ordinal);
+        }
+
+        // 7. Table alias containing a dot ("dbo.Orders") rejects "dbo.Orders.Total" (and case variant)
+        //    but does NOT reject unrelated literal dotted column "v1.total" or "dbo.total".
+        using (var dottedAlias = new DataSet())
+        {
+            var orders = dottedAlias.Tables.Add("dbo.Orders");
+            orders.Columns.Add("DBO.ORDERS.Total", typeof(decimal));
+            var err = Assert.Throws<ArgumentException>(() => DataSetReport.ToJson(dottedAlias));
+            Assert.Contains("dbo.Orders", err.Message, StringComparison.Ordinal);
+            Assert.Contains("DBO.ORDERS.Total", err.Message, StringComparison.Ordinal);
+            Assert.Contains("bare", err.Message, StringComparison.OrdinalIgnoreCase);
+        }
+        using (var dottedAliasOther = new DataSet())
+        {
+            dottedAliasOther.Tables.Add("dbo.Orders");
+            var lines = dottedAliasOther.Tables.Add("Lines");
+            lines.Columns.Add("dbo.Orders.Total", typeof(decimal));
+            var err = Assert.Throws<ArgumentException>(() => DataSetReport.ToJson(dottedAliasOther));
+            Assert.Contains("Lines", err.Message, StringComparison.Ordinal);
+            Assert.Contains("dbo.Orders.Total", err.Message, StringComparison.Ordinal);
+        }
+
+        // 8. Control: unrelated literal column names containing dots remain accepted in ToJson and RenderAsync.
+        using (var literalDot = BuildProductCatalogDataSet())
+        {
+            var product = literalDot.Tables["product"]!;
+            product.Columns.Add("v1.0", typeof(string));
+            product.Columns.Add("price.usd", typeof(decimal));
+            product.Rows[0]["v1.0"] = "revA";
+            product.Rows[0]["price.usd"] = 180m;
+
+            using var json = DataSetReport.ToJson(literalDot);
+            Assert.Equal("revA", json.RootElement.GetProperty("tables").GetProperty("product")[0].GetProperty("v1.0").GetString());
+            Assert.Equal(180m, json.RootElement.GetProperty("tables").GetProperty("product")[0].GetProperty("price.usd").GetDecimal());
+
+            var rendered = await DataSetReport.RenderAsync(catalogTemplate, literalDot);
+            Assert.Empty(rendered.Warnings);
+            string text = PrintedReport.ReadPage(rendered.Pdf, 1).Text;
+            Assert.Contains("Fir Desk", text);
+            Assert.Contains("Linen Chair", text);
+        }
+    }
 }
