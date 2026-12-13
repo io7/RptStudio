@@ -2,35 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Runtime.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 
 namespace RptStudio.VisualStudio;
-
-[DataContract]
-internal sealed class SqlServerDatabase
-{
-    [DataMember] public string Server { get; set; } = "";
-    [DataMember] public string Database { get; set; } = "";
-}
-
-[DataContract]
-internal sealed class SqlServerSelection
-{
-    [DataMember] public SqlServerDatabase Connection { get; set; } = new();
-    [DataMember] public DatabaseTable Table { get; set; } = new();
-    [DataMember] public string? OrderBy { get; set; }
-}
-
-[DataContract]
-internal sealed class SqlServerCreation
-{
-    [DataMember] public SqlServerSelection Selection { get; set; } = new();
-    [DataMember] public string Target { get; set; } = "";
-}
 
 internal sealed partial class TemplateView
 {

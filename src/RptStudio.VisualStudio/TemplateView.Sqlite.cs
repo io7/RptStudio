@@ -1,48 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Runtime.Serialization;
 using System.Windows;
 using System.Windows.Controls;
 
 namespace RptStudio.VisualStudio;
-
-[DataContract]
-internal sealed class SqliteSchema
-{
-    [DataMember] public DatabaseTable[] Tables { get; set; } = [];
-    [DataMember] public int Skipped { get; set; }
-}
-
-[DataContract]
-internal sealed class DatabaseTable
-{
-    [DataMember] public string Name { get; set; } = "";
-    [DataMember] public DatabaseColumn[] Columns { get; set; } = [];
-    [DataMember] public int Skipped { get; set; }
-    [DataMember] public int Id { get; set; }
-    [DataMember] public string? Schema { get; set; }
-    [DataMember] public bool IsView { get; set; }
-    public string Label => Schema == null ? Name : Schema + "." + Name + (IsView ? "  ·  View" : "  ·  Table");
-}
-
-[DataContract]
-internal sealed class DatabaseColumn
-{
-    [DataMember] public string Name { get; set; } = "";
-    [DataMember] public string Type { get; set; } = "";
-    [DataMember(EmitDefaultValue = false)] public string? SqlType { get; set; }
-    public string Label => Name + "  ·  " + (SqlType == null ? Type : SqlType + " → " + Type);
-}
-
-[DataContract]
-internal sealed class SqliteCreation
-{
-    [DataMember] public string Database { get; set; } = "";
-    [DataMember] public string Table { get; set; } = "";
-    [DataMember] public DatabaseColumn[] Columns { get; set; } = [];
-    [DataMember] public string Target { get; set; } = "";
-}
 
 internal sealed partial class TemplateView
 {

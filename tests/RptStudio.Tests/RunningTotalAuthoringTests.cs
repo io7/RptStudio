@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Runtime.Serialization.Json;
 using System.Text;
 using System.Text.Json;
 using Majorsilence.Crystal.Parser.Chunks;
@@ -110,8 +109,7 @@ public sealed class RunningTotalAuthoringTests
     public void VisualStudioReadsAvailableOperationsAndSavesZeroPercentile()
     {
         var doc = Ledger();
-        using var input = new MemoryStream(JsonSerializer.SerializeToUtf8Bytes(doc.Layout.RunningTotalOptions));
-        var options = (TemplateRunningTotalOptions)new DataContractJsonSerializer(typeof(TemplateRunningTotalOptions)).ReadObject(input)!;
+        var options = EngineJson.Deserialize<TemplateRunningTotalOptions>(JsonSerializer.SerializeToUtf8Bytes(doc.Layout.RunningTotalOptions));
         Assert.Equal(19, options.Functions.Length);
         Assert.True(options.Sources.Single(s => s.Source == "Entry.Units").Numeric);
         Assert.False(options.Sources.Single(s => s.Source == "Entry.Item").Numeric);
@@ -122,10 +120,8 @@ public sealed class RunningTotalAuthoringTests
             Name = "Branch floor", Field = "Entry.Units", Function = "Percentile", Parameter = 0,
             Evaluate = new() { Field = "Entry.Item" }, Reset = new() { Group = 1 }
         };
-        using var stream = new MemoryStream();
-        new DataContractJsonSerializer(typeof(TemplateNewRunningTotal)).WriteObject(stream, total);
         string command = $$"""
-            { "Revision":"{{doc.Layout.Revision}}", "InsertRunningTotal":{{Encoding.UTF8.GetString(stream.ToArray())}} }
+            { "Revision":"{{doc.Layout.Revision}}", "InsertRunningTotal":{{Encoding.UTF8.GetString(EngineJson.Serialize(total))}} }
             """;
         var edit = JsonSerializer.Deserialize<NativeEdit>(command, NativeEdit.JsonOptions(true))!;
         var saved = ReportDocument.Open(edit.Apply(doc)).Layout.RunningTotalDefinitions.Last();
