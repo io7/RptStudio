@@ -35,13 +35,29 @@ internal static class ContentsCodec
         return Inflate(compressed, ref budget);
     }
 
+    private static ReadOnlySpan<byte> QueryKey => [0x2a,0xbc,0xdf,0x1f,0xd6,0xf8,0xac,0x6c,0x0a,0x50,0x0c,0x65,0x20,0x47,0xba,0xdc];
+
     internal static byte[] DecodeQuerySession(byte[] stream, ref int budget)
     {
         if (stream.Length <= 38 || !stream.AsSpan().StartsWith("QENG"u8))
             throw new InvalidDataException("Unsupported saved database schema.");
         // QESession has its own key, and its IV is stored directly after the 22-byte header.
-        ReadOnlySpan<byte> key = [0x2a,0xbc,0xdf,0x1f,0xd6,0xf8,0xac,0x6c,0x0a,0x50,0x0c,0x65,0x20,0x47,0xba,0xdc];
-        return Inflate(Transform(stream.AsSpan(38), key, stream.AsSpan(22, 16).ToArray(), encrypt: false), ref budget);
+        return Inflate(Transform(stream.AsSpan(38), QueryKey, stream.AsSpan(22, 16).ToArray(), encrypt: false), ref budget);
+    }
+
+    internal static byte[] EncodeQuerySession(byte[] payload, byte[] original)
+    {
+        if (original.Length < 38 || !original.AsSpan().StartsWith("QENG"u8))
+            throw new InvalidDataException("The blank report has no saved database schema.");
+        var header = original.AsSpan(0, 38).ToArray();
+        BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(14), payload.Length);
+        RandomNumberGenerator.Fill(header.AsSpan(22));
+        using var compressed = new MemoryStream();
+        using (var deflater = new ZLibStream(compressed, CompressionLevel.Optimal, leaveOpen: true))
+            deflater.Write(payload);
+        var body = Transform(compressed.GetBuffer().AsSpan(0, (int)compressed.Length), QueryKey,
+            header.AsSpan(22).ToArray(), encrypt: true);
+        return [.. header, .. body];
     }
 
     private static byte[] Inflate(byte[] compressed, ref int budget)

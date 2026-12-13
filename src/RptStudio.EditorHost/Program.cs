@@ -6,9 +6,9 @@ using RptStudio.Printing;
 
 var jsonOptions = args is [_, "--web"] ? JsonSerializerOptions.Web : JsonSerializerOptions.Default;
 if (args.Length == 0 || args.Length > 2 || (args.Length == 2 && args[1] != "--web") ||
-    args[0] is not ("inspect" or "new-report" or "save" or "save-design" or "insert-control" or "edit-v1" or "save-clocks" or "preview-clocks" or "new-subreport-clock" or "inspect-format" or "check-object-format" or "check-suppress" or "check-format" or "check-script" or "preview-grid" or "preview-row" or "print-report" or "print-subreport" or "print-with-ranges" or "print-sqlite" or "print-saved" or "print-page" or "commit-file"))
+    args[0] is not ("inspect" or "new-report" or "sqlite-schema" or "new-sqlite-report" or "save" or "save-design" or "insert-control" or "edit-v1" or "save-clocks" or "preview-clocks" or "new-subreport-clock" or "inspect-format" or "check-object-format" or "check-suppress" or "check-format" or "check-script" or "preview-grid" or "preview-row" or "print-report" or "print-subreport" or "print-with-ranges" or "print-sqlite" or "print-saved" or "print-page" or "commit-file"))
 {
-    Console.Error.WriteLine("Unknown editor command or protocol version. Expected inspect, new-report, save, save-design, insert-control, edit-v1, save-clocks, preview-clocks, new-subreport-clock, inspect-format, check-object-format, check-suppress, check-format, check-script, preview-grid, preview-row, print-report, print-subreport, print-with-ranges, print-sqlite, print-saved, print-page or commit-file.");
+    Console.Error.WriteLine("Unknown editor command or protocol version. Expected inspect, new-report, sqlite-schema, new-sqlite-report, save, save-design, insert-control, edit-v1, save-clocks, preview-clocks, new-subreport-clock, inspect-format, check-object-format, check-suppress, check-format, check-script, preview-grid, preview-row, print-report, print-subreport, print-with-ranges, print-sqlite, print-saved, print-page or commit-file.");
     return 2;
 }
 
@@ -34,12 +34,21 @@ try
             newChildren = JsonSerializer.Deserialize<NewSubreportClock[]>(origins, jsonOptions);
     }
 
-    if (args[0] == "new-report")
+    if (args[0] == "sqlite-schema")
     {
-        string target = Read<string>();
+        JsonSerializer.Serialize(output, SqliteReportSource.Inspect(Read<string>()), jsonOptions);
+        return 0;
+    }
+
+    if (args[0] is "new-report" or "new-sqlite-report")
+    {
+        var request = args[0] == "new-sqlite-report" ? ReadWrite<SqliteCreation>() : null;
+        string target = request == null ? Read<string>() : request.Target;
         if (!Path.IsPathFullyQualified(target) || !string.Equals(Path.GetExtension(target), ".rpt", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("Choose a full path ending in .rpt for the new report.");
-        EditorFile.Write(target, ReportDocument.CreateBlank(), null, createNew: true);
+        byte[] created = request == null ? ReportDocument.CreateBlank()
+            : SqliteReportSource.Create(request.Database, request.Table, request.Columns);
+        EditorFile.Write(target, created, null, createNew: true);
         JsonSerializer.Serialize(output, true);
         return 0;
     }
@@ -182,6 +191,7 @@ catch (Exception ex) when (ex is not OutOfMemoryException)
     return 1;
 }
 
+internal sealed record SqliteCreation(string Target, string Database, string Table, SqliteReportColumn[] Columns);
 internal sealed record GridRequest(string Id, string Data, int? Measure = 0);
 internal sealed record NewClockRequest(string Scope, bool Created);
 internal sealed record SuppressCheckRequest(string Id, string Formula);

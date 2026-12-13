@@ -633,6 +633,7 @@ EndGlobal
     Test-ReportFields "$root/tests/fixtures/meridian/CustomerStatement.rpt" "$root/tests/fixtures/meridian/StatementFields.json"
     . "$PSScriptRoot/Test-BlankReport.ps1"
     Test-BlankReport
+    Test-NewSqliteReport "$root/tests/fixtures/meridian/PreviewCustomers.sqlite"
     Test-BlankSubreport "$root/src/RptStudio.Core/BlankReport.rpt"
     . "$PSScriptRoot/Test-SqlitePreview.ps1"
     Test-SqlitePreview "$root/tests/fixtures/meridian/GroupDrawings.rpt" "$root/tests/fixtures/meridian/PreviewCustomers.sqlite"

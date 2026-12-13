@@ -13,14 +13,18 @@ internal static class SqlitePreviewData
     private const int MaxBytes = 8 * 1024 * 1024;
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
 
-    internal static JsonDocument Read(string path, ReportDefinition report, JsonElement previous,
-        IReadOnlyDictionary<ReportDefinition, HashSet<string>>? pictures = null)
+    internal static SqliteConnection LocalDatabase(string path)
     {
-        if (!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\", StringComparison.Ordinal) || !File.Exists(path))
+        if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path) ||
+            path is ['/' or '\\', '/' or '\\', ..] || !File.Exists(path))
             throw new ArgumentException("Choose an existing local SQLite database.");
-        using var connection = new SqliteConnection(new SqliteConnectionStringBuilder {
+        return new SqliteConnection(new SqliteConnectionStringBuilder {
             DataSource = path, Mode = SqliteOpenMode.ReadOnly, Cache = SqliteCacheMode.Private, Pooling = false,
             DefaultTimeout = 5 }.ToString());
+    }
+
+    internal static void OpenReadOnly(SqliteConnection connection)
+    {
         connection.Open();
         SQLitePCL.raw.sqlite3_limit(connection.Handle, SQLitePCL.raw.SQLITE_LIMIT_LENGTH, MaxBytes);
         using (var configure = connection.CreateCommand())
@@ -28,6 +32,13 @@ internal static class SqlitePreviewData
             configure.CommandText = "PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;";
             configure.ExecuteNonQuery();
         }
+    }
+
+    internal static JsonDocument Read(string path, ReportDefinition report, JsonElement previous,
+        IReadOnlyDictionary<ReportDefinition, HashSet<string>>? pictures = null)
+    {
+        using var connection = LocalDatabase(path);
+        OpenReadOnly(connection);
         using var transaction = connection.BeginTransaction(deferred: true);
         using var buffer = new MemoryStream();
         using var json = new Utf8JsonWriter(buffer);

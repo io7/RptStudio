@@ -11,12 +11,21 @@
           <LocCanonicalName>.RptStudio.NewReport</LocCanonicalName>
         </Strings>
       </Button>
+      <Button guid="RptStudioCommands" id="NewReportFromSqlite" priority="0x0820" type="Button">
+        <Parent guid="guidSHLMainMenu" id="IDG_VS_FILE_NEW_CASCADE" />
+        <Strings>
+          <ButtonText>RptStudio Report from SQLite…</ButtonText>
+          <CanonicalName>.RptStudio.NewReportFromSqlite</CanonicalName>
+          <LocCanonicalName>.RptStudio.NewReportFromSqlite</LocCanonicalName>
+        </Strings>
+      </Button>
     </Buttons>
   </Commands>
   <Symbols>
     <GuidSymbol name="RptStudioPackage" value="{42B390AC-042D-4560-AD66-DBEA853084B7}" />
     <GuidSymbol name="RptStudioCommands" value="{64C181C2-0A31-4845-9EB6-410694D9C55B}">
       <IDSymbol name="NewReport" value="0x0100" />
+      <IDSymbol name="NewReportFromSqlite" value="0x0101" />
     </GuidSymbol>
   </Symbols>
 </CommandTable>
