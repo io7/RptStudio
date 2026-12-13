@@ -89,9 +89,15 @@ async function withWorkbench(input, check, fixtures = []) {
         await page.keyboard.press((process.platform==='darwin'?'Meta':'Control')+'+o');
         const picker = page.locator('.quick-input-widget:visible');
         const input = picker.getByRole('textbox',{name:/Open File/i});
-        await until(async()=>path.isAbsolute(await input.inputValue()),'The Open File dialog did not load its directory');
-        await input.fill(file);
-        await picker.getByText(name,{exact:true}).first().click();
+        // The workbench can finish loading its directory after the first fill.
+        // Confirm the full path before accepting it. Long lists render only a few rows.
+        await until(async () => {
+          const value = await input.inputValue();
+          if (value === file) return true;
+          if (path.isAbsolute(value)) await input.fill(file);
+          return false;
+        }, 'The Open File dialog did not keep the path for ' + name);
+        await input.press('Enter');
         await picker.waitFor({state:'hidden'});
       }
       await page.getByRole('tab',{name,exact:true,selected:true}).waitFor();
