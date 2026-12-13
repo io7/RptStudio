@@ -107,12 +107,16 @@ internal sealed partial class PrintSubreportEdges(PageLayout paper)
     {
         if (!Active) return report.RunRenderPdf(output, pages);
         var ink = new PrintPdf.SubreportInk(paper);
+        var split = new SplitFrames(ink);
+        int number = 0;
         foreach (Page page in pages)
         {
+            number++;
             var groups = page.Cast<PageItem>().Where(items.ContainsKey).GroupBy(x => items[x].Child);
             foreach (var group in groups)
             {
                 var frames = group.OfType<PageRectangle>().Where(f => items[f].Part == Part.Frame).ToArray();
+                var rooms = new HashSet<PageRectangle>();
                 foreach (var item in group)
                 {
                     var part = items[item].Part;
@@ -135,7 +139,7 @@ internal sealed partial class PrintSubreportEdges(PageLayout paper)
                         // Text and rectangle coordinates can differ by a fraction of a twip.
                         var box = frames.FirstOrDefault(f => f.H > text.H && Math.Abs(text.X - f.X) < 0.05f &&
                             Math.Abs(text.Y + text.H - f.Y - f.H) < 0.05f);
-                        if (box != null && text.H == 2 && HasSingleBlackBorder(box.SI)) ink.Borders.Add(box);
+                        if (box != null && text.H == 2) rooms.Add(box);
                         continue;
                     }
                     // Repeated placements have the same token. Resolve them on each final
@@ -145,20 +149,25 @@ internal sealed partial class PrintSubreportEdges(PageLayout paper)
                     if (frame != null && text.X + text.W > frame.X + frame.W + 0.001f)
                         ink.Clips.Add(text, frame.X + frame.W);
                 }
+                foreach (var frame in frames)
+                {
+                    if (rooms.Contains(frame) && HasSingleBlackBorder(frame.SI)) ink.Borders[frame] = Whole;
+                    else split.Visit(group.Key, number, frame, rooms.Contains(frame));
+                }
             }
         }
         return ink.Empty ? report.RunRenderPdf(output, pages) : PrintPdf.WriteSubreportEdges(report, output, pages, ink);
     }
 
-    // Only complete single black frames have a measured reference. A split frame
-    // has an open side. Leave it, colored borders and other patterns to the writer.
-    private static bool HasSingleBlackBorder(StyleInfo style)
-    {
-        static bool Single(BorderStyleEnum line, float width, System.Drawing.Color color) =>
-            line == BorderStyleEnum.Solid && width == 1 && color.ToArgb() == System.Drawing.Color.Black.ToArgb();
-        return Single(style.BStyleTop, style.BWidthTop, style.BColorTop)
-            && Single(style.BStyleLeft, style.BWidthLeft, style.BColorLeft)
-            && Single(style.BStyleRight, style.BWidthRight, style.BColorRight)
-            && Single(style.BStyleBottom, style.BWidthBottom, style.BColorBottom);
-    }
+    // Only single black frames have a measured reference. A frame split across
+    // pages has open sides and is resolved as a chain. Leave colored borders and
+    // other patterns to the writer.
+    private static bool HasSingleBlackBorder(StyleInfo style) =>
+        Single(style.BStyleTop, style.BWidthTop, style.BColorTop)
+        && Single(style.BStyleLeft, style.BWidthLeft, style.BColorLeft)
+        && Single(style.BStyleRight, style.BWidthRight, style.BColorRight)
+        && Single(style.BStyleBottom, style.BWidthBottom, style.BColorBottom);
+
+    private static bool Single(BorderStyleEnum line, float width, System.Drawing.Color color) =>
+        line == BorderStyleEnum.Solid && width == 1 && color.ToArgb() == System.Drawing.Color.Black.ToArgb();
 }

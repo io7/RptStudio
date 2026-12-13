@@ -28,7 +28,8 @@ internal static class PrintPdf
         internal PageLayout Paper { get; } = paper;
         internal float SheetWidth { get; } = paper.WidthTwips / 20f;
         internal Dictionary<PageItem, float> Clips { get; } = [];
-        internal HashSet<PageItem> Borders { get; } = [];
+        // Where each frame's stroke runs, from the top and from the foot of its item.
+        internal Dictionary<PageItem, (float Top, float Bottom)> Borders { get; } = [];
         internal HashSet<PageItem> OnNextSheet { get; } = [];
         internal bool Empty => Clips.Count == 0 && Borders.Count == 0 && OnNextSheet.Count == 0;
     }
@@ -105,10 +106,10 @@ internal static class PrintPdf
             foreach (PageItem item in source)
             {
                 if (ink.OnNextSheet.Contains(item)) continue;
-                if (ink.Borders.Contains(item))
+                if (ink.Borders.TryGetValue(item, out var stroke))
                 {
                     // Keep the original item for any background and link. Crystal draws the
-                    // stroke 1.5 pt beyond the content. The last 2 pt in H are border room.
+                    // stroke 1.5 pt beyond the content, which can end above border room.
                     var original = item.SI;
                     var style = (StyleInfo)original.Clone();
                     style.BStyleTop = style.BStyleLeft = style.BStyleRight = style.BStyleBottom = BorderStyleEnum.None;
@@ -121,8 +122,8 @@ internal static class PrintPdf
                     try
                     {
                         ClipToMargins(canvas);
-                        canvas.DrawRectangle(item.X - 1.5f, item.Y - 1.5f, item.W + 3, item.H + 1,
-                            ShapeStyle.Stroked(PdfColor.Black, 1));
+                        canvas.DrawRectangle(item.X - 1.5f, item.Y + stroke.Top, item.W + 3,
+                            item.H + stroke.Bottom - stroke.Top, ShapeStyle.Stroked(PdfColor.Black, 1));
                     }
                     finally { canvas.RestoreState(); }
                     continue;
