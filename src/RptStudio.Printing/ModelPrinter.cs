@@ -34,8 +34,9 @@ internal static class ModelPrinter
             var patterns = new PrintLinePatterns();
             var clock = printClock ?? PrintClock.Read();
             using var matrixFormats = new PrintCrossTabFormats(clock, overrides);
+            var sheets = new PrintCrossTabSheets(report.Page);
             string? childError = null;
-            var (loaded, drawings, variables, drilldowns, reload, runningTotals) = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames, formats, clock, layout, reading, flow, visibleRecords, decorations, continuation, edges, patterns, compilation, message => childError ??= message);
+            var (loaded, drawings, variables, drilldowns, reload, runningTotals) = await LoadAsync(report, overrides, directory.FullName, warnings, rangeNames, formats, clock, layout, reading, flow, visibleRecords, decorations, continuation, edges, patterns, sheets, compilation, message => childError ??= message);
             using var output = new MemoryStreamGen();
             IReadOnlyList<SubreportLink> links = [];
             for (int pass = 0; ; pass++)
@@ -45,7 +46,7 @@ internal static class ModelPrinter
                 using var lineLimits = formats?.HasLineLimits == true || flow.NeedsMeasurement && variables != null ? new PrintLineLimits(result) : null;
                 // RunRender lays out and writes the pages in one call, in the current culture, so it is only
                 // used where the PDF writer works in that culture (PdfCulture).
-                if (PdfCulture.CurrentWritesPdf && drawings is null && variables is null && drilldowns is null && runningTotals?.HasPageFooters != true && fontSizes?.HasJustifiedFields != true && formats?.HasRecordErrors != true && formats?.HasDynamicGeometry != true && !decorations.HasCaptions && !continuation.Active && !edges.Active)
+                if (PdfCulture.CurrentWritesPdf && drawings is null && variables is null && drilldowns is null && runningTotals?.HasPageFooters != true && fontSizes?.HasJustifiedFields != true && formats?.HasRecordErrors != true && formats?.HasDynamicGeometry != true && !decorations.HasCaptions && !continuation.Active && !edges.Active && !sheets.Active)
                     await result.RunRender(output, OutputPresentationType.PDF);
                 else
                 {
@@ -72,6 +73,7 @@ internal static class ModelPrinter
                     }
                     if (shadows != null)
                         foreach (var (page, item) in shadows) PrintConditionalFormats.Plan.InsertDropShadow(page, item);
+                    sheets.Split(pages);
                     links = drilldowns?.Read(pages, clock.StartedAt) ?? [];
                     if (decorations.HasCaptions) await decorations.Apply(result, pages);
                     await PdfCulture.Write(() => edges.Render(result, output, pages));
@@ -126,7 +128,7 @@ internal static class ModelPrinter
     }
 
     private static async Task<(Report, GroupDrawingPrint?, PrintVariables?, PrintDrilldowns?, Func<Task<Report>>?, PrintRunningTotals?)> LoadAsync(ReportDefinition report, RuntimeOverrides overrides, string tempDir,
-        List<string> warnings, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats, PrintClock printClock, ReportLayout? layout, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading, PrintObjectFlow flow, PrintVisibleRecords visibleRecords, PrintCaptionDecorations decorations, PrintSubreportContinuation continuation, PrintSubreportEdges edges, PrintLinePatterns patterns, SubreportCompilation compilation, Action<string> recordError)
+        List<string> warnings, IReadOnlySet<string> rangeNames, PrintConditionalFormats.Plan? formats, PrintClock printClock, ReportLayout? layout, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading, PrintObjectFlow flow, PrintVisibleRecords visibleRecords, PrintCaptionDecorations decorations, PrintSubreportContinuation continuation, PrintSubreportEdges edges, PrintLinePatterns patterns, PrintCrossTabSheets sheets, SubreportCompilation compilation, Action<string> recordError)
     {
         warnings.AddRange(RenderPrep.ApplyBakeTimeOverrides(report, overrides));
         // Interval predicates already have typed bounds. The upstream coercer handles scalars.
@@ -177,6 +179,7 @@ internal static class ModelPrinter
                 edges.RetainSideColumns(printModel, layout, subreportRdls);
             }
             ApplyLayout(printModel, ref mainRdl, subreportRdls, definition => scopes?.GetValueOrDefault(definition).Layout, formats, decorations, footers);
+            mainRdl = sheets.Mark(mainRdl);
             // A marked blank footer already has its own row. Count unmarked blanks
             // while the conversion markers still distinguish the two.
             SubreportCompanions.ApplyFooterRoom(printModel, subreportRdls, layout);
