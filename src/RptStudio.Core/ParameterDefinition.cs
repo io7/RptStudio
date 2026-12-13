@@ -29,7 +29,7 @@ public sealed record ParameterDefinition
     public string? MaxValue { get; init; }
     public string ShowOnPanel { get; init; } = "None";
 
-    public static IReadOnlyList<string> Types { get; } = ["String", "Number", "Currency", "Boolean", "Date", "Time", "DateTime"];
+    public static IReadOnlyList<string> Types { get; } = ParameterTypeRules.Types;
     public static IReadOnlyList<string> ValueKinds { get; } = ["Discrete", "Range", "DiscreteAndRange"];
     public static IReadOnlyList<string> PanelOptions { get; } = ["None", "Editable", "ReadOnly"];
     internal const int MaxNameLength = 255;
@@ -47,15 +47,16 @@ public sealed record ParameterDefinition
     {
         string name = Name ?? "";
         ValidateName(name);
-        if (Type is null || !Types.Contains(Type)) throw new ArgumentException("Choose a parameter type: String, Number, Currency, Boolean, Date, Time or DateTime.");
+        if (!ParameterTypeRules.IsKnownType(Type)) throw new ArgumentException("Choose a parameter type: String, Number, Currency, Boolean, Date, Time or DateTime.");
         if (ValueKind is null || !ValueKinds.Contains(ValueKind)) throw new ArgumentException("Choose discrete values, range values, or discrete and range values.");
         if (ShowOnPanel is null || !PanelOptions.Contains(ShowOnPanel)) throw new ArgumentException("Choose how the parameter shows on the viewer panel.");
         if (ValueKind == "DiscreteAndRange" && !AllowMultipleValues)
             throw new ArgumentException("Discrete and range values need Allow multiple values.");
-        if (Type == "Boolean" && ValueKind != "Discrete") throw new ArgumentException("A Boolean parameter takes discrete values only.");
+        if (!ParameterTypeRules.AllowsRange(Type) && ValueKind != "Discrete") throw new ArgumentException("A Boolean parameter takes discrete values only.");
         CheckText(PromptText ?? "", "prompt text");
         string mask = EditMask ?? "";
-        if (Type != "String" && (mask.Length > 0 || MinLength.HasValue || MaxLength.HasValue))
+        if ((!ParameterTypeRules.AllowsEditMask(Type) && mask.Length > 0) ||
+            (!ParameterTypeRules.AllowsLengthLimits(Type) && (MinLength.HasValue || MaxLength.HasValue)))
             throw new ArgumentException("Only a String parameter has an edit mask or length limits.");
         CheckText(mask, "edit mask");
         if (mask.Length > 0 && (MinLength.HasValue || MaxLength.HasValue))
@@ -63,7 +64,7 @@ public sealed record ParameterDefinition
         if (MinLength.HasValue != MaxLength.HasValue) throw new ArgumentException("Enter both a minimum and a maximum length, or neither.");
         if (MinLength is < 0 || MaxLength is < 0 || MinLength > MaxLength)
             throw new ArgumentException("The minimum length must be zero or more and not above the maximum length.");
-        if (Type is "String" or "Boolean" && (MinValue != null || MaxValue != null))
+        if (!ParameterTypeRules.AllowsValueBounds(Type) && (MinValue != null || MaxValue != null))
             throw new ArgumentException("Minimum and maximum values apply to Number, Currency, Date, Time and DateTime parameters.");
         if ((MinValue == null) != (MaxValue == null)) throw new ArgumentException("Enter both a minimum and a maximum value, or neither.");
         string? min = MinValue == null ? null : Canonical(MinValue, "minimum value");
@@ -96,7 +97,7 @@ public sealed record ParameterDefinition
         {
             if (low != null && (Compare(value, low) < 0 || Compare(value, high!) > 0))
                 throw new ArgumentException($"The {what} {Show(value)} is outside the minimum and maximum values.");
-            if (MinLength is int shortest && MaxLength is int longest && Type == "String" &&
+            if (MinLength is int shortest && MaxLength is int longest && ParameterTypeRules.AllowsLengthLimits(Type) &&
                 (value.Length < shortest || value.Length > longest))
                 throw new ArgumentException($"The {what} {Show(value)} must have {shortest} to {longest} characters.");
         }

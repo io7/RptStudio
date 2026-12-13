@@ -16,6 +16,7 @@
   <ItemGroup>
     <Compile Include="../Shared/NumberFormatSample.cs" Link="NumberFormatSample.cs" />
     <Compile Include="../Shared/NumberStyleRules.cs" Link="NumberStyleRules.cs" />
+    <Compile Include="../Shared/ParameterTypeRules.cs" Link="ParameterTypeRules.cs" />
     <Compile Include="../Shared/EditorFile.cs" Link="EditorFile.cs" />
     <Reference Include="PresentationCore" />
     <Reference Include="PresentationFramework" />
