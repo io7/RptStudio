@@ -16,6 +16,7 @@
     <None Include="../fixtures/parameters/*.rpt" LinkBase="parameters" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/HeaderDetailSections.rpt" Link="HeaderDetailSections.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/LegacyFields.rpt" Link="LegacyFields.rpt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../fixtures/Legacy85Layout.rpt" Link="Legacy85Layout.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/PictureMark.png" Link="PictureMark.png" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/OlapGrid.rpt" Link="OlapGrid.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/ComponentGallery.rpt" Link="ComponentGallery.rpt" CopyToOutputDirectory="PreserveNewest" />
@@ -93,5 +94,7 @@
     <None Include="../fixtures/meridian/SummaryCustomers.json" Link="SummaryCustomers.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../artifacts/test-inputs/SavedOrders.rpt" Condition="Exists('../../artifacts/test-inputs/SavedOrders.rpt')" Link="SavedOrders.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../artifacts/test-inputs/SavedChildLines.rpt" Condition="Exists('../../artifacts/test-inputs/SavedChildLines.rpt')" Link="SavedChildLines.rpt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../artifacts/test-inputs/legacy85/*.rpt" Link="legacy85/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../fixtures/legacy85/*.json" Link="legacy85/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

@@ -301,6 +301,7 @@ internal sealed partial class TemplateView : UserControl
                 AutomationProperties.SetAutomationId(declaration, "RptStudioClass" + name);
                 tree.Items.Add(declaration);
             }
+            if (archive.Layout is { } legacyLayout) ShowLegacyLayout(legacyLayout);
             if (archive.Fields is { } fields) ShowLegacyFields(fields);
             Select(null);
             description.Text = "The outline lists the control classes declared in this archive.";

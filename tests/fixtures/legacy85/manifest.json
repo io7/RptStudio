@@ -1,0 +1,143 @@
+{
+  "revision": "ab135038ebd68b7e98f53fbb8e934ac4212881e7",
+  "reports": [
+    {
+      "id": "GR01",
+      "source": "GraficoFaturamento/GR01_Grafico faturamento por dia.rpt",
+      "sha256": "74e101ce309733f7f18060c5d0a9d7a0b08f0bb6294a7a2a6edaec130573463b",
+      "bytes": 41984
+    },
+    {
+      "id": "GR02",
+      "source": "GraficoFaturamento/GR02_Grafico faturamento por mes.rpt",
+      "sha256": "0f2f2d42fb2e2d714b6dd7a2d84fbda060f53b0f0de658c244b140db5f09afe2",
+      "bytes": 41984
+    },
+    {
+      "id": "GR03",
+      "source": "GraficoFaturamento/GR03_Grafico faturamento por vendedor.rpt",
+      "sha256": "85a3532df5e7fc0e9e410689a3944c132ef779633b70687a082e162894abdb80",
+      "bytes": 41472
+    },
+    {
+      "id": "IN01",
+      "source": "Inventario/IN01_Produtos por Inventario.rpt",
+      "sha256": "e480c10d85892525eeec84d18d8806b0f8cd969a0ad21f29a4f9e6bcc909637f",
+      "bytes": 30720
+    },
+    {
+      "id": "NF01",
+      "source": "NotaFiscal/NF01_Notas Fiscais Emitidas.rpt",
+      "sha256": "f4247fc679d5a0ea7bde13a6583346e4e285925694c57a3782dbe9fefe5fa46d",
+      "bytes": 38912
+    },
+    {
+      "id": "NF02",
+      "source": "NotaFiscal/NF02_Notas Fiscais Emitidas Produtos.rpt",
+      "sha256": "8ac009134b622ff851489646bfe34d93096431d1d29d7737bd0a0248e82db0aa",
+      "bytes": 44544
+    },
+    {
+      "id": "NF03",
+      "source": "NotaFiscal/NF03_Notas Fiscais Cancelas e Devolvidas.rpt",
+      "sha256": "33e1b74dabb5c54f240fbdc658640bdfd752dabd36f6c8c1c74e3e0d43af045b",
+      "bytes": 36352
+    },
+    {
+      "id": "NF04",
+      "source": "NotaFiscal/NF04_Mapa de Notas Fiscais Emitidas Não Cenceladas.rpt",
+      "sha256": "b5839f93fac34b61026cd3f2eb53a1383741d7ce130ba482fd6a2b02d245a9ba",
+      "bytes": 38912
+    },
+    {
+      "id": "OR07",
+      "source": "Orcamento/OR07_Orcamento por periodo.rpt",
+      "sha256": "745a9022a918cc91ae7f3b010497176fe2b99d3fa9d409924edc7d91bb27d3b8",
+      "bytes": 42496
+    },
+    {
+      "id": "OR08",
+      "source": "Orcamento/OR08_Orcamento por vendedor analitico.rpt",
+      "sha256": "19112e0ff534e4bfeb737160ac53acfcab8192b13f7a1e2692df9824bc3b7d31",
+      "bytes": 41472
+    },
+    {
+      "id": "OR09",
+      "source": "Orcamento/OR09_Orcamento por vendedor sintetico.rpt",
+      "sha256": "d827fc1ea32414e63400a492f109703cfedb7ab8035418958b9a7911f915088b",
+      "bytes": 33280
+    },
+    {
+      "id": "OC01",
+      "source": "OrdemServico/Cancelado/OC01_Ordem de servico canceladas.rpt",
+      "sha256": "b3a9b3743d8782f9b1242c2e21e50c211967dd1db0b6395acc5c89f4576d692b",
+      "bytes": 40960
+    },
+    {
+      "id": "OE01",
+      "source": "OrdemServico/Emitido/OE01_Ordem de servico por emissao.rpt",
+      "sha256": "5f343d9e70e82d348ca822975fc4ee365c0790c56e3c4d0b5aa203d213b6a1b4",
+      "bytes": 40960
+    },
+    {
+      "id": "OE02",
+      "source": "OrdemServico/Emitido/OE02_Ordem de servico analitico por tecnico por situacao por .rpt",
+      "sha256": "9ec51128b467e8953b71c2ff900eae455715d355f5b18fe6ac8b2d27fbaa2cdf",
+      "bytes": 58880
+    },
+    {
+      "id": "OE03",
+      "source": "OrdemServico/Emitido/OE03_Ordem de servico sintetico por tecnico por situacao por .rpt",
+      "sha256": "fd8a23f488c519ec0a263c33409e5f052975159b5a3f568c098198863c247f33",
+      "bytes": 57856
+    },
+    {
+      "id": "OE04",
+      "source": "OrdemServico/Emitido/OE04_Ordem de servico analitico por situacao por emissao.rpt",
+      "sha256": "6c15181aa3138f18ce34dbfd8c6f1c09145b567c0de91b286964374dee8738a9",
+      "bytes": 54272
+    },
+    {
+      "id": "OE05",
+      "source": "OrdemServico/Emitido/OE05_Ordem de servico sintetica por situacao por emissao.rpt",
+      "sha256": "9bb29d03539cd2b16ad0a3e9ec102e6b95bbd544851715e180dbf19161ce4ace",
+      "bytes": 53248
+    },
+    {
+      "id": "OE06",
+      "source": "OrdemServico/Emitido/OE06_Ordem de servico analitico por tecnico por emissao.rpt",
+      "sha256": "36e689000b793554704a97b064f88ff15b2a52eac7fca10ffbe04947f056ba77",
+      "bytes": 53760
+    },
+    {
+      "id": "OE07",
+      "source": "OrdemServico/Emitido/OE07_Ordem de servico sintetico por tecnico por emissao.rpt",
+      "sha256": "8f58f41d5851be52f03fd2603c932c91a883d3507dd8c19c09238fae259a0023",
+      "bytes": 53248
+    },
+    {
+      "id": "PE07",
+      "source": "Pedido/PE07_Pedidos por periodo.rpt",
+      "sha256": "6b386fcaa73094c921adceeaaf908715529e6841c8cfaa0de7ea56d5ffb0a243",
+      "bytes": 43008
+    },
+    {
+      "id": "PE08",
+      "source": "Pedido/PE08_Pedidos por vendedor analitico.rpt",
+      "sha256": "f07079ce4bd340a0c7dbac40b14278f80e2d3a6d158e590b7763e9f774e03af8",
+      "bytes": 41472
+    },
+    {
+      "id": "PE09",
+      "source": "Pedido/PE09_Pedidos por vendedor sintetico.rpt",
+      "sha256": "b2d5c439c2aaf2d51ca16f3075c4755bb91167c345449da0e9d4dc6bd08aa1f4",
+      "bytes": 33280
+    },
+    {
+      "id": "PR01",
+      "source": "Produto/PR01_Produtos por classificacao.rpt",
+      "sha256": "c6d0f6d5b7dc215977f306d1603a62df72fb05282b4c9d78c9e990fa981b34aa",
+      "bytes": 31744
+    }
+  ]
+}

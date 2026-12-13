@@ -842,6 +842,8 @@ function sizeSheet() {
   const style = getComputedStyle(scroll);
   const available = scroll.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
   const zoom = byId("zoom").value;
+  // Reflow the read-only archive sheet before reducing text below its normal size.
+  if (layout.legacyArchive) sheet.style.width = (zoom === "fit" ? clamp(Math.floor(available), 240, 460) : 460) + "px";
   const scale = zoom === "fit" ? Math.min(1, available / sheet.offsetWidth) : Number(zoom);
   sheet.style.transform = "scale(" + scale + ")";
   sizer.style.width = Math.ceil(sheet.offsetWidth * scale) + "px";
@@ -856,12 +858,19 @@ function renderReport() {
   endTextEdit("drop", false);
   const tree = byId("tree"), sheet = byId("sheet"), picker = byId("object-picker");
   tree.replaceChildren(); sheet.replaceChildren(); picker.replaceChildren();
+  sheet.classList.toggle("archive-sheet", !!layout.legacyArchive);
   canvasItems.clear(); outlineItems.clear(); sectionsByObject.clear(); formatTargets.clear(); parameterItems.clear();
   objectList.length = 0;
   authoring?.reset(layout, byId("scope").value, preview);
   if (layout.legacyArchive) {
-    sheet.style.width = "460px";
     sheet.append(element("h3", "Legacy Crystal report"), element("p", "This pre-Unicode archive opens for inspection. Saving a copy preserves its original format."));
+    const summary = layout.legacyArchive.layout;
+    if (summary) {
+      const count = (n, label) => n + " " + label + (n === 1 ? "" : "s");
+      const text = summary.problem || [count(summary.areas, "area"), count(summary.sections, "section"),
+        count(summary.objects, "object")].join(" · ");
+      sheet.append(element("p", text, "archive-layout"));
+    }
     for (const name of layout.legacyArchive.declaredControls) {
       const declaration = {name, kind:"Declared control class"};
       const entry = element("button", name);

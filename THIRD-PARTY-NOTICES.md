@@ -114,3 +114,31 @@ The 26 parameter-authoring reports in `tests/fixtures/parameters` derive from th
 The invented ledger reports in `tests/fixtures/ledger` start from `src/RptStudio.Core/BlankReport.rpt` (above) and an invented `Entry` table; they use no Meridian file. For `Ledger.rpt`, Crystal Reports added the table, a group, a record sort, formulas and running totals; io7's test tools then wrote the N and P that Crystal Reports does not save, and RptStudio placed the totals with its own writer. For `LedgerFlat.rpt`, Crystal Reports added the table and one running total that no section shows. The SHA-256 values: `Ledger.rpt` `a4c11d126f6b963715c00d4b30386466395b6170ddfc90b08862c28c49ab724b` and `LedgerFlat.rpt` `e581899bc6870c2280a03b1116f82bc70e1da3d579138d9a9cd31574f30f586f`. RptStudio supplies the invented rows in `LedgerRows.json` and `LedgerRowsReversed.json`. Each `.sap.txt` file holds the text Crystal Reports printed for `Ledger.rpt`, or for a variant that RptStudio's writer made from it, with those rows.
 
 The invented report `tests/fixtures/SpanningLines.rpt` starts from `src/RptStudio.Core/BlankReport.rpt` (above) and uses no Meridian file. RptStudio added one line to the report header and stored its end in the Details section; its generator is in `tests/RptStudio.Tests/SpanningDrawingRecordTests.cs`. SHA-256 `28d2bf3a73f942a7eb2fd4aea551845da07fb44afef71c502e16849d7cadb2bf`.
+
+The editor sample [Legacy85Layout.rpt](tests/fixtures/Legacy85Layout.rpt) is an invented order list. [LegacyArchiveWriter](tests/RptStudio.Tests/Legacy85/LegacyArchiveWriter.cs) creates it from scratch with one customer group. It contains no records from the public test collection.
+
+## Crystal Reports 8.5 test collection
+
+The layout tests use 23 reports from [RelatoriosCrystalReports02](https://github.com/jorgerodriguesdev/RelatoriosCrystalReports02/tree/ab135038ebd68b7e98f53fbb8e934ac4212881e7) or its [mirror](https://github.com/bravesoftdz/RelatoriosCrystalReports02/tree/ab135038ebd68b7e98f53fbb8e934ac4212881e7). The [manifest](tests/fixtures/legacy85/manifest.json) lists the source paths and SHA-256 hashes. The repository includes derived test facts. The test setup downloads the reports separately.
+
+MIT License
+
+Copyright (c) 2019 DódeDev
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
