@@ -3,8 +3,6 @@ using System.Globalization;
 using System.Linq;
 using System.Windows;
 using System.Windows.Automation;
-using System.Windows.Automation.Peers;
-using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Input;
 
@@ -14,42 +12,6 @@ internal sealed partial class TemplateView
 {
     private static readonly object DatabaseFieldsTag = new();
     private TreeViewItem? pressedDatabaseField;
-
-    private sealed class DatabaseFieldNode : TreeViewItem
-    {
-        private readonly TemplateView view;
-        private readonly string source;
-
-        public DatabaseFieldNode(TemplateView view, DatabaseFieldOutline.FieldEntry entry)
-        {
-            this.view = view;
-            source = entry.Source;
-            Header = entry.DisplayName;
-            Tag = entry;
-            ToolTip = entry.Source;
-            AutomationProperties.SetAutomationId(this, DatabaseFieldOutline.FieldAutomationId(entry.Source));
-            AutomationProperties.SetHelpText(this, "Click or press Enter to arm " + entry.Source + " for placement.");
-        }
-
-        protected override AutomationPeer OnCreateAutomationPeer() => new Peer(this);
-
-        private sealed class Peer : TreeViewItemAutomationPeer, IInvokeProvider
-        {
-            private readonly DatabaseFieldNode node;
-
-            public Peer(DatabaseFieldNode owner) : base(owner) => node = owner;
-
-            public override object GetPattern(PatternInterface patternInterface) =>
-                patternInterface == PatternInterface.Invoke ? this : base.GetPattern(patternInterface);
-
-            public void Invoke()
-            {
-                if (!node.IsEnabled) throw new ElementNotEnabledException();
-                node.IsSelected = true;
-                node.view.ChooseDatabaseField(node.source);
-            }
-        }
-    }
 
     private bool CanShowDatabaseFieldsOutline(TemplateLayout layout) =>
         DatabaseFieldOutline.CanShow(
@@ -142,13 +104,15 @@ internal sealed partial class TemplateView
         return root;
     }
 
-    private DatabaseFieldNode CreateDatabaseFieldLeaf(DatabaseFieldOutline.FieldEntry entry)
+    private TreeViewItem CreateDatabaseFieldLeaf(DatabaseFieldOutline.FieldEntry entry)
     {
-        var leaf = new DatabaseFieldNode(this, entry);
+        var leaf = new TreeViewItem { Header = entry.DisplayName, Tag = entry, ToolTip = entry.Source };
+        AutomationProperties.SetAutomationId(leaf, DatabaseFieldOutline.FieldAutomationId(entry.Source));
+        AutomationProperties.SetHelpText(leaf, "Click or press Enter to choose " + entry.Source + ", then select a section.");
         leaf.Selected += (_, e) =>
         {
             if (!ReferenceEquals(e.OriginalSource, leaf)) return;
-            description.Text = entry.Source + "\nDatabase field · Click or press Enter to place in a section.";
+            description.Text = entry.Source + "\nClick or press Enter, then select a section.";
         };
         leaf.PreviewMouseLeftButtonDown += (_, _) => pressedDatabaseField = leaf;
         leaf.MouseLeave += (_, _) =>

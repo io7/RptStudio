@@ -29,6 +29,15 @@ function Test-DatabaseFieldOutline([string]$statementTemplate, [string]$blankTem
         if (!$control) { throw 'No native window contains the focused Visual Studio control.' }
         [RptCanvasMouse]::Key([IntPtr]$control.Current.NativeWindowHandle, $process.Id, $key)
     }
+    # The installed WPF tree exposes SelectionItem on a field. Enter activates the selected field.
+    function Choose-OutlineField($field) {
+        Scroll-ControlIntoView $field
+        $selection = $field.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern)
+        $selection.Select()
+        $field.SetFocus()
+        Wait-For { $selection.Current.IsSelected -and $field.Current.HasKeyboardFocus } 'selected database field with keyboard focus' | Out-Null
+        Send-OutlineKey 0x0D $field
+    }
     function Expand-OutlineBranch([string]$id) {
         $node = Editor-Control $id
         Scroll-ControlIntoView $node
@@ -94,8 +103,7 @@ function Test-DatabaseFieldOutline([string]$statementTemplate, [string]$blankTem
     # Single activation of a different same-suffix leaf (province.name), placement, Undo/Redo and save.
     Expand-OutlineBranch 'RptStudioDatabaseTable_province'
     $provinceName = Editor-Control 'RptStudioDatabaseField_province.name'
-    Scroll-ControlIntoView $provinceName
-    $provinceName.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Choose-OutlineField $provinceName
     Wait-For { (Tool-Selected 'RptStudioToolField') -and (Has-FieldPickerSource 'province.name') } 'armed province.name' | Out-Null
     if (!$ide.ActiveDocument.Saved) { throw 'Arming province.name dirtied the report before placement.' }
     Invoke-EditorButton ("RptStudioBand" + $mainBand)
@@ -111,8 +119,7 @@ function Test-DatabaseFieldOutline([string]$statementTemplate, [string]$blankTem
     Expand-OutlineBranch 'RptStudioDatabaseFields'
     Expand-OutlineBranch 'RptStudioDatabaseTable_customer'
     $customerAgain = Editor-Control 'RptStudioDatabaseField_customer.name'
-    Scroll-ControlIntoView $customerAgain
-    $customerAgain.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Choose-OutlineField $customerAgain
     Wait-For { (Tool-Selected 'RptStudioToolField') -and (Has-FieldPickerSource 'customer.name') } 'armed customer.name before subreport switch' | Out-Null
     Select-GroupChoice 'RptStudioDocuments' 'OpenInvoicesSub'
     Wait-For {
@@ -126,8 +133,7 @@ function Test-DatabaseFieldOutline([string]$statementTemplate, [string]$blankTem
     }
     Expand-OutlineBranch 'RptStudioDatabaseTable_payment_status'
     $statusName = Editor-Control 'RptStudioDatabaseField_payment_status.name'
-    Scroll-ControlIntoView $statusName
-    $statusName.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Choose-OutlineField $statusName
     Wait-For { (Tool-Selected 'RptStudioToolField') -and (Has-FieldPickerSource 'payment_status.name') } 'armed subreport payment_status.name' | Out-Null
     if (!$ide.ActiveDocument.Saved) { throw 'Arming a subreport database field dirtied the report.' }
     Invoke-EditorButton ("RptStudioBand" + $subBand)
