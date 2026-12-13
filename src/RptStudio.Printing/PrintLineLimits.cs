@@ -14,8 +14,7 @@ internal sealed class PrintLineLimits : IDisposable
 {
     private const string RdlType = "RptStudio.Printing.PrintLineLimits";
     private delegate string[] MeasureText(PageText text, Graphics graphics, out float[] widths, out bool[] broken);
-    private static readonly Type Renderer = typeof(Report).Assembly.GetType("Majorsilence.Reporting.Rdl.RenderPdf_Raw", true)!;
-    private static readonly MethodInfo Measure = Renderer.BaseType!.GetMethod("MeasureString", BindingFlags.NonPublic | BindingFlags.Instance,
+    private static readonly MethodInfo Measure = PrintPdf.Renderer.BaseType!.GetMethod("MeasureString", BindingFlags.NonPublic | BindingFlags.Instance,
         [typeof(PageText), typeof(Graphics), typeof(float[]).MakeByRefType(), typeof(bool[]).MakeByRefType()])!;
 
     // Embedded placements instantiate their own RDL Report but share the parent's print job.
@@ -34,7 +33,7 @@ internal sealed class PrintLineLimits : IDisposable
         previous = Active.Value;
         graphics = Graphics.FromImage(bitmap);
         // Use the pinned PDF renderer's own word, glyph and font-fallback measurements.
-        renderer = (IDisposable)Activator.CreateInstance(Renderer, report, output, null, null)!;
+        renderer = PrintPdf.Create(report, output);
         measure = Measure.CreateDelegate<MeasureText>(renderer);
         Active.Value = this;
     }
