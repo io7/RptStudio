@@ -14,13 +14,14 @@ using Microsoft.Win32;
 namespace RptStudio.VisualStudio;
 
 internal delegate Task<PrintSnapshot> RenderPreview(string data, Dictionary<string, PrintInterval[]> ranges,
-    string? sqlitePath, bool useSavedRows, CancellationToken token);
+    string? sqlitePath, bool useSavedRows, SqlServerSelection? sqlServer, CancellationToken token);
 
 internal sealed partial class PrintPreviewView : DockPanel
 {
     private readonly RenderPreview render;
+    private readonly TemplateLayout layout;
     private readonly string reportPath;
-    private readonly Button previous, next, save, back, apply, load, saved, sqlite, cancel;
+    private readonly Button previous, next, save, back, apply, load, saved, sqlite, server, cancel;
     private readonly TextBox input = new() { Text = "[]", AcceptsReturn = true, MinLines = 2, MaxLines = 5,
         MaxLength = 8 * 1024 * 1024, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     private readonly TextBlock position = new() { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6) };
@@ -38,9 +39,10 @@ internal sealed partial class PrintPreviewView : DockPanel
     private bool busy;
     private CancellationTokenSource? refresh;
 
-    public PrintPreviewView(RenderPreview render, string reportPath, Action close)
+    public PrintPreviewView(RenderPreview render, TemplateLayout layout, string reportPath, Action close)
     {
         this.render = render;
+        this.layout = layout;
         this.reportPath = reportPath;
         Margin = new Thickness(8);
         var bar = new WrapPanel();
@@ -59,6 +61,7 @@ internal sealed partial class PrintPreviewView : DockPanel
         apply = AddButton(actions, "Apply data", "RptStudioPrintApply", () => _ = RenderAsync());
         saved = AddButton(actions, "Use saved rows", "RptStudioPrintSavedRows", () => _ = RenderAsync(useSavedRows: true));
         sqlite = AddButton(actions, "Refresh from SQLite…", "RptStudioPrintSqlite", ChooseSqlite);
+        server = AddButton(actions, "Refresh from SQL Server…", "RptStudioPrintSqlServer", () => _ = RenderAsync(fromServer: true));
         cancel = AddButton(actions, "Cancel refresh", "RptStudioPrintCancel", CancelRefresh);
         cancel.Visibility = Visibility.Collapsed;
         data.Children.Add(actions);
@@ -101,18 +104,20 @@ internal sealed partial class PrintPreviewView : DockPanel
     public void Open() { back.Focus(); _ = RenderAsync(); }
     public void Close() { revision++; refresh?.Cancel(); pdf = null; }
 
-    private async Task RenderAsync(string? sqlitePath = null, bool useSavedRows = false)
+    private async Task RenderAsync(string? sqlitePath = null, bool useSavedRows = false, bool fromServer = false)
     {
         int version = ++revision;
         refresh?.Cancel();
         using var operation = new CancellationTokenSource();
         refresh = operation;
         if (page == 0) position.Text = "Preparing preview…";
-        cancel.Visibility = sqlitePath != null || useSavedRows ? Visibility.Visible : Visibility.Collapsed;
+        cancel.Visibility = fromServer || sqlitePath != null || useSavedRows ? Visibility.Visible : Visibility.Collapsed;
         SetBusy(true);
         try
         {
-            var result = await render(input.Text, EditedRanges(), sqlitePath, useSavedRows, operation.Token);
+            var source = fromServer ? TemplateView.ChooseSqlServer(layout, operation.Token) : null;
+            if (fromServer && source == null) { CancelRefresh(); return; }
+            var result = await render(input.Text, EditedRanges(), sqlitePath, useSavedRows, source, operation.Token);
             if (version != revision) return;
             byte[] candidate = Convert.FromBase64String(result.Pdf);
             var first = await EngineClient.PrintPageAsync(candidate, 1, operation.Token);
@@ -124,7 +129,7 @@ internal sealed partial class PrintPreviewView : DockPanel
             tables.Text = result.TableGuide;
             tablePanel.Visibility = tables.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             message.Text = string.Join("\n", result.Warnings);
-            if (result.SavedRowsMessage is string loaded)
+            if ((result.RefreshMessage ?? result.SavedRowsMessage) is string loaded)
                 message.Text = (loaded + "\n" + message.Text).TrimEnd();
         }
         catch (Exception ex)
@@ -204,7 +209,7 @@ internal sealed partial class PrintPreviewView : DockPanel
         previous.IsEnabled = !busy && page > 1;
         next.IsEnabled = !busy && page < pages;
         save.IsEnabled = !busy && page > 0;
-        apply.IsEnabled = load.IsEnabled = sqlite.IsEnabled = saved.IsEnabled = !busy;
+        apply.IsEnabled = load.IsEnabled = server.IsEnabled = sqlite.IsEnabled = saved.IsEnabled = !busy;
         input.IsReadOnly = cancel.Visibility == Visibility.Visible;
     }
 

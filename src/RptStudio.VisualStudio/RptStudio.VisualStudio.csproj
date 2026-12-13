@@ -32,6 +32,7 @@
   <ItemGroup Condition="'$(BuildVsix)' == 'true'">
     <VSCTCompile Include="Commands.vsct" ResourceName="Menus.ctmenu" />
     <Content Include="$(EnginePayload)\RptStudio.EditorHost.exe" Link="Engine\RptStudio.EditorHost.exe" IncludeInVSIX="true" />
+    <Content Include="$(EnginePayload)\ODBC-NOTICES.txt" Link="Engine\ODBC-NOTICES.txt" IncludeInVSIX="true" />
     <Content Include="$(EnginePayload)\LICENSE.txt" Link="LICENSE.txt" IncludeInVSIX="true" />
     <Content Include="../../THIRD-PARTY-NOTICES.md" Link="THIRD-PARTY-NOTICES.md" IncludeInVSIX="true" />
     <Content Include="../RptStudio.Formulas/THIRD-PARTY-LICENSES.txt" Link="Engine\THIRD-PARTY-LICENSES.txt" IncludeInVSIX="true" />

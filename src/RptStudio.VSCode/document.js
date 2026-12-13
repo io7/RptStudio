@@ -401,13 +401,20 @@ class Report {
       return Buffer.concat([Buffer.from('RPS2'), checksum, lengths, origins, previous, bytes]);
     });
   }
-  print(rawJson, ranges = {}, sqlitePath, token, useSavedRows = false, capture) {
+  print(rawJson, ranges = {}, sqlitePath, token, useSavedRows = false, capture, sqlServer) {
     return this.serial(async () => {
       const bytes = await this.previewBytes(token);
       capture?.(bytes);
-      if (!sqlitePath && !useSavedRows && Object.keys(ranges).length === 0) return run('print-report', bytes, Buffer.from(rawJson, 'utf8'), token);
+      if (!sqlServer && !sqlitePath && !useSavedRows && Object.keys(ranges).length === 0) return run('print-report', bytes, Buffer.from(rawJson, 'utf8'), token);
       const edits = JSON.stringify(ranges);
       if (Buffer.byteLength(edits) > 250*1024) throw new Error('Choose fewer range values.');
+      if (sqlServer) {
+        // Validate a single JSON value before framing it beside host-only connection data.
+        // Keep the original text so signed 64-bit account numbers survive unchanged.
+        try { JSON.parse(rawJson); } catch { throw new Error('Enter valid JSON preview data.'); }
+        const request = Buffer.from('{"selection":'+JSON.stringify(sqlServer)+',"ranges":'+edits+',"data":'+rawJson+'}');
+        return run('print-sqlserver', bytes, request, token);
+      }
       const source = sqlitePath ? '"path":'+JSON.stringify(sqlitePath)+',' : '';
       const request = Buffer.from('{'+source+'"ranges":'+edits+',"data":'+rawJson+'}', 'utf8');
       const command = useSavedRows ? 'print-saved' : sqlitePath ? 'print-sqlite' : 'print-with-ranges';

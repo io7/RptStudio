@@ -4,6 +4,10 @@ Open a local `.rpt` file in **RptStudio Report Designer**. The editor starts in 
 
 Use **Reopen Editor With… → RptStudio Report Designer** to select it explicitly. Install the .NET 10 runtime on the machine running the extension host and make `dotnet` available on its PATH.
 
+For SQL Server 2016 or later, install the 64-bit Microsoft ODBC Driver 18 for SQL Server. In a trusted local window, run **RptStudio: New Report from SQL Server…**. Enter a trusted server and database. The editor uses your current account. Choose one table or view and up to 256 fields. Save to an unused `.rpt` file and place fields in **Details**.
+
+Use **Print preview → Preview data → Refresh from SQL Server…** to connect again. Choose the matching source and an ascending sort field. Use a unique key for running totals. Check the row count before exporting. The editor stops a refresh above 10,000 rows, two million cells or 8 MiB. The design stores the name and field definitions. The connection, credentials and rows stay out of the file.
+
 Choose **Text**, **Line**, **Box** or **Field** and click a report section to place it. For a field, choose its source before placing it. Database fields use table-qualified names. You can also focus a section and press Enter. Drag a control to move it. To open the Format Editor for a field, right-click the field and choose **Format Object**. Select a control to change its caption, compatible database field, position or size. Use **Open subreport** to edit an embedded design. Select a cross-tab to inspect its cells, edit totals and preview local JSON rows. For a grid with multiple measures, choose one under **Preview summaries** or select **All summaries**. **File → Save**, **Save As**, **Undo** and **Redo** operate on the binary template. The designer runs locally.
 
 To draw a diagonal, choose **Extended** on the report toolbar. Choose **Diagonal** and drag from top left to bottom right in one section. VS Code saves the mode in your user settings. Both modes keep existing diagonals. Open **Extended features** to find them. SAP’s designer may straighten these lines when you edit the report there.

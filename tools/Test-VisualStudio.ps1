@@ -320,6 +320,10 @@ EndGlobal
     . "$PSScriptRoot/Test-ImportSubreport.ps1"
     Test-ImportSubreport "$root/src/RptStudio.Core/BlankReport.rpt" "$root/samples/ReportCustomer.rpt"
     . "$PSScriptRoot/Test-Canvas.ps1"
+    if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
+        . "$PSScriptRoot/Test-SqlServer.ps1"
+        Test-SqlServer
+    }
     Test-SubreportFormat (Join-Path $temp 'Embedded customers.rpt') 'Subreport1' 'Customer list.rpt'
     . "$PSScriptRoot/Test-SectionExpert.ps1"
     Test-SectionExpert "$root/samples/ReportCustomer.rpt"

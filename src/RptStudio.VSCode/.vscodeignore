@@ -7,5 +7,6 @@
 !document.js
 !engine.js
 !print-preview.js
+!sql-server.js
 !media/**
 !engine/**/*.{dll,so,dylib,json,txt}

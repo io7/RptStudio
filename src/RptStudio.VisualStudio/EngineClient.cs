@@ -21,6 +21,12 @@ internal static class EngineClient
     public static Task CreateSqliteReportAsync(SqliteCreation request) =>
         RunAsync(Array.Empty<byte>(), "new-sqlite-report", Serialize(request));
 
+    public static async Task<DatabaseTable[]> InspectSqlServerAsync(SqlServerDatabase connection, CancellationToken token) =>
+        Deserialize<DatabaseTable[]>(await RunAsync(Array.Empty<byte>(), "sqlserver-schema", Serialize(connection), token).ConfigureAwait(false));
+
+    public static Task CreateSqlServerReportAsync(SqlServerSelection selection, string target) =>
+        RunAsync(Array.Empty<byte>(), "new-sqlserver-report", Serialize(new SqlServerCreation { Selection = selection, Target = target }));
+
     public static async Task<TemplateLayout> InspectAsync(byte[] report) =>
         Deserialize<TemplateLayout>(await RunAsync(report, "inspect", null).ConfigureAwait(false));
 
@@ -77,18 +83,23 @@ internal static class EngineClient
         Deserialize<string>(await RunAsync(report, "check-format", Serialize(new SuppressCheckRequest { Id = id, Formula = formula })).ConfigureAwait(false));
 
     public static async Task<PrintSnapshot> PrintAsync(byte[] report, string data, Dictionary<string, PrintInterval[]> ranges,
-        string? sqlitePath, bool useSavedRows, CancellationToken token)
+        string? sqlitePath, bool useSavedRows, SqlServerSelection? sqlServer, CancellationToken token)
     {
         byte[] json = Encoding.UTF8.GetBytes(data);
         if (json.Length > 8 * 1024 * 1024) throw new ArgumentException("Choose up to 8 MiB of preview data.");
-        if (sqlitePath == null && !useSavedRows && ranges.Count == 0) return Deserialize<PrintSnapshot>(await RunAsync(report, "print-report", json, token).ConfigureAwait(false));
+        if (sqlServer == null && sqlitePath == null && !useSavedRows && ranges.Count == 0) return Deserialize<PrintSnapshot>(await RunAsync(report, "print-report", json, token).ConfigureAwait(false));
         using var request = new MemoryStream();
         void Write(byte[] part) => request.Write(part, 0, part.Length);
         Write(Encoding.UTF8.GetBytes("{\"ranges\":"));
         var edits = Serialize(ranges);
         if (edits.Length > 250 * 1024) throw new ArgumentException("Choose fewer range values.");
         Write(edits);
-        if (sqlitePath != null)
+        if (sqlServer != null)
+        {
+            Write(Encoding.UTF8.GetBytes(",\"selection\":"));
+            Write(Serialize(sqlServer));
+        }
+        else if (sqlitePath != null)
         {
             Write(Encoding.UTF8.GetBytes(",\"path\":"));
             Write(Serialize(sqlitePath));
@@ -96,7 +107,7 @@ internal static class EngineClient
         Write(Encoding.UTF8.GetBytes(",\"data\":"));
         Write(json);
         request.WriteByte((byte)'}');
-        string command = useSavedRows ? "print-saved" : sqlitePath == null ? "print-with-ranges" : "print-sqlite";
+        string command = sqlServer != null ? "print-sqlserver" : useSavedRows ? "print-saved" : sqlitePath == null ? "print-with-ranges" : "print-sqlite";
         return Deserialize<PrintSnapshot>(await RunAsync(report, command, request.ToArray(), token).ConfigureAwait(false));
     }
 
@@ -787,6 +798,7 @@ internal sealed class PrintSnapshot
     internal byte[] Source { get; set; } = Array.Empty<byte>();
     [DataMember] public PrintSubreportLink[] Links { get; set; } = Array.Empty<PrintSubreportLink>();
     [DataMember] public string? RefreshedData { get; set; }
+    [DataMember] public string? RefreshMessage { get; set; }
     [DataMember] public string? SavedRowsMessage { get; set; }
     [DataMember] public string Pdf { get; set; } = "";
     [DataMember] public string TableGuide { get; set; } = "";

@@ -10,6 +10,36 @@ async function assertOnlyClockChanged(file, original) {
 }
 const heading = layout => layout.sections.flatMap(s => s.objects).find(o => o.name === 'Text1');
 
+test('SQL Server commands reject connection options and do not accept a report-supplied endpoint', async t => {
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(),'rptstudio-sqlserver-'));
+  t.after(() => fs.rm(folder,{recursive:true,force:true}));
+  const target = path.join(folder,'Entries.rpt');
+  const database = 'Sample Books', server = 'invalid;UID=NeverConnect';
+  const connection = {server,database};
+  const table = {id:42, schema:'Sales', name:'Entries', isView:false, columns:[{name:'Code',type:'Text',sqlType:'nvarchar'}],skipped:0};
+  const selection = {connection, table, orderBy:'Code'};
+  for (const request of [connection,{Server:server,Database:database}]) {
+    await assert.rejects(run('sqlserver-schema',Buffer.alloc(0),request),/Enter a SQL Server name/);
+  }
+  await assert.rejects(run('sqlserver-schema',Buffer.alloc(0),{...connection,password:'NeverSend'}),/mapped|unknown/i);
+  await assert.rejects(run('new-sqlserver-report',Buffer.alloc(0),{target,selection}),/Enter a SQL Server name/);
+  await assert.rejects(run('new-sqlserver-report',Buffer.alloc(0),{target:'relative.rpt',selection}),/full path/);
+  assert.deepEqual(await fs.readdir(folder),[]);
+  const doc = await Report.open({fsPath:sample});
+  await assert.rejects(doc.print('[],"selection":{}',{},null,null,false,null,selection),/valid JSON/);
+  const report = await fs.readFile(sample);
+  await assert.rejects(run('print-sqlserver',report,Buffer.from('{"selection":{},"ranges":{},"data":[],"Selection":{}}')),/duplicate/i);
+  await assert.rejects(run('print-sqlserver',report,{selection,ranges:{},data:{server}}),/matches every field|single table/);
+  assert.deepEqual(report,await fs.readFile(sample));
+});
+
+test('both platforms have the SQL Server provider implementation available to the packaged worker', async () => {
+  for (const rid of ['unix','win']) {
+    await fs.access(path.join(__dirname,'../engine/runtimes',rid,'lib/net10.0/System.Data.Odbc.dll'));
+  }
+  await fs.access(path.join(__dirname,'../engine/ODBC-NOTICES.txt'));
+});
+
 test('new SQLite reports use only checked fields and protect existing documents', async t => {
   const folder = await fs.mkdtemp(path.join(os.tmpdir(),'rptstudio-source-'));
   t.after(() => fs.rm(folder,{recursive:true,force:true}));

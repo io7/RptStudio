@@ -2,6 +2,7 @@
 const vscode = require('vscode');
 const path = require('node:path');
 const {run} = require('./engine');
+const {chooseSqlServer} = require('./sql-server');
 const {writeReport} = require('./document');
 
 function printPreview(doc) {
@@ -18,7 +19,7 @@ function printPreview(doc) {
       if (action === 'close') { root = active = undefined; tabs.clear(); }
       return;
     }
-    if (action === 'render' || action === 'sqlite' || action === 'saved') {
+    if (action === 'render' || action === 'sqlite' || action === 'sqlserver' || action === 'saved') {
       if (doc.layout.legacyArchive) throw new Error('Print preview is unavailable for this legacy archive.');
       const data = typeof value === 'string' ? value : value?.data;
       const ranges = typeof value === 'string' ? {} : value?.ranges;
@@ -28,7 +29,11 @@ function printPreview(doc) {
       const source = new vscode.CancellationTokenSource();
       refreshing = source;
       try {
-        let sqlitePath, report;
+        let sqlitePath, report, sqlServer;
+        if (action === 'sqlserver') {
+          sqlServer = await chooseSqlServer(doc.layout,source.token);
+          if (!sqlServer || current !== revision) return;
+        }
         if (action === 'sqlite') {
           const chosen = await vscode.window.showOpenDialog({canSelectMany:false, filters:{'SQLite databases':['sqlite','sqlite3','db']},
             defaultUri:vscode.Uri.file(path.dirname(doc.uri.fsPath)), title:'Refresh from SQLite'});
@@ -36,7 +41,7 @@ function printPreview(doc) {
           if (chosen[0].scheme !== 'file') throw new Error('Choose a local SQLite database.');
           sqlitePath = chosen[0].fsPath;
         }
-        const result = await doc.print(data,ranges,sqlitePath,source.token,action === 'saved', bytes => { report = bytes; });
+        const result = await doc.print(data,ranges,sqlitePath,source.token,action === 'saved', bytes => { report = bytes; },sqlServer);
         if (current !== revision) return;
         const pdf = Buffer.from(result.pdf, 'base64');
         const first = await run('print-page', pdf, 1, source.token);
@@ -45,7 +50,7 @@ function printPreview(doc) {
           data:result.refreshedData ?? data,saved:action === 'saved',warnings:result.warnings};
         tabs.clear(); tabs.set(root.id,root);
         return {...visiblePage(root,first), warnings:result.warnings, tableGuide:result.tableGuide, ranges:result.ranges,
-          refreshedData:result.refreshedData, savedRowCount:result.savedRowCount, savedRowsMessage:result.savedRowsMessage};
+          refreshedData:result.refreshedData, savedRowCount:result.savedRowCount, savedRowsMessage:result.refreshMessage ?? result.savedRowsMessage};
       } finally {
         if (refreshing === source) refreshing = undefined;
         source.dispose();

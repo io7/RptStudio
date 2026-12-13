@@ -5,6 +5,9 @@
     <EmbeddedResource Include="../RptStudio.SavedRows/reader.wasm" LogicalName="RptStudio.SavedRows.wasm" />
     <PackageReference Include="Majorsilence.Crystal.RptEngine" Version="0.5.0" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.15" />
+    <PackageReference Include="System.Data.Odbc" Version="10.0.16" GeneratePathProperty="true" />
+    <None Include="$(PkgSystem_Data_Odbc)/THIRD-PARTY-NOTICES.TXT" Link="ODBC-NOTICES.txt"
+          CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
     <PackageReference Include="PdfPig.Rendering.Skia" Version="0.1.16.8" />
   </ItemGroup>
 </Project>

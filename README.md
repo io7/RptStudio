@@ -12,6 +12,8 @@ To start a report, choose **RptStudio: New Blank Report** in the Command Palette
 
 To start with a table, run **RptStudio: New Report from SQLite…**. Choose a local database, a table and the fields you need. Save the design under a new `.rpt` filename. The editor opens five empty sections. Select **Field**, choose a source and click **Details** to place it.
 
+For SQL Server, run **RptStudio: New Report from SQL Server…** in a trusted local window. See [SQL Server setup and refresh](#use-a-sql-server-table-or-view).
+
 Open a local `.rpt` file or select **Reopen Editor With… → RptStudio Report Designer**. The extension uses the same designer as the browser and runs the report engine locally over standard input and output. Save, Save As, undo, redo, revert and unsaved-document recovery use VS Code’s document commands. The controls toolbar places text, lines, boxes and database fields in writable sections. Drag a control to move it, or right-click to open its properties.
 
 To build the VS Code package from source, run `npm ci` and `npm run package` in `src/RptStudio.VSCode`.
@@ -31,6 +33,8 @@ The outline, page and text field are native WPF controls in the document tab. A 
 Choose **File → New → RptStudio Report…** to create the same blank design in Visual Studio. Both editors create the fixed-key Unicode format with schema-7 section records. The blank report opens directly in SAP Crystal Reports for Visual Studio. If SAP reports an unknown database connector on a blank template created with RptStudio 0.3.79 or earlier, open it in RptStudio, make a design edit and save.
 
 For a new report with database fields, choose **File → New → RptStudio Report from SQLite…**. Choose the database and table, select the fields, then choose **Next** and enter an unused `.rpt` filename.
+
+For SQL Server, choose **File → New → RptStudio Report from SQL Server…**.
 
 To build the installer on Windows, run `./tools/Build-Vsix.ps1` with the .NET 10 SDK and Visual Studio MSBuild installed. The script writes `artifacts/RptStudio.vsix`.
 
@@ -59,6 +63,24 @@ Open http://127.0.0.1:5188 in your browser. The editor opens the included custom
 Use **Open report…** to try your own file. **Layout preview** hides the design guides. Database fields appear as placeholders.
 
 Select an **OLAP grid** in the outline to inspect its row and column levels, filter dimensions, selected members and data cell definitions. You can edit nearby headings and save the native report. Print preview explains when a report needs cube values that RptStudio cannot display.
+
+## Use a SQL Server table or view
+
+Use SQL Server 2016 or later. Install the 64-bit Microsoft ODBC Driver 18 for SQL Server on the editor machine. The editor can also use Driver 17 when 18 is absent. Use an account with read access to the source. The editor uses your current Windows identity or Kerberos credentials. Network connections require encryption and a trusted server certificate. Enter only a server you trust.
+
+On Windows, enter `(localdb)\MSSQLLocalDB` or the name of your own LocalDB instance after `(localdb)\`. LocalDB uses a local pipe without TLS. Other names, including `localhost`, still require a trusted certificate.
+
+1. In either desktop editor, choose the SQL Server command under **New**. Enter a server name, `server\instance` or `server,port`, then the database name.
+2. Choose one table or view. Select 1 to 256 fields and save under a new `.rpt` filename.
+3. Select **Field**, choose a source and click **Details**. Save the design.
+4. Open **Print preview → Preview data → Refresh from SQL Server…**. Enter the connection again. Choose a matching table or view and a field to sort in ascending order. Use a unique key for running totals. Rows with the same key can change places.
+5. Check the row count and the order before you choose **Save PDF…**. Cancel or a failed refresh keeps the previous preview available.
+
+The design stores the table or view name and field definitions. The server, database, schema name, credentials and rows stay out of the report. Opening a design makes no connection. Each refresh checks the selected source against the saved fields. You can also supply matching JSON. The preview data box and exported PDF can contain the values you read.
+
+The picker supports text, GUIDs, integers, floating point numbers, money and decimals with up to 28 digits of precision. If a floating point value would lose precision in the print engine, the refresh stops. You can return that field as text from a view. The picker maps bit values to 0 or 1 and dates and times to ISO text. It omits unsupported fields, including binary data. Use a view to rename fields that contain periods or braces, filter a large table or combine several tables.
+
+A refresh accepts up to 10,000 rows, two million cells and 8 MiB of preview data. A larger result stops the refresh. The picker accepts up to 32,768 visible catalog columns. RptStudio issues read-only queries. It does not run SQL from a report, prompt for a password or follow a saved connection. Joins in the designer, stored procedures, SQL Server subreports and SQL login prompts are outside this workflow. Opening these offline designs in SAP Crystal Reports still needs testing.
 
 ## Print preview and PDF export
 

@@ -38,7 +38,7 @@ SkiaSharp.NativeAssets.Win32/3.119.4  |  MIT  |  © Microsoft Corporation. All r
 Microsoft.Win32.SystemEvents/9.0.0  |  MIT  |  © Microsoft Corporation. All rights reserved.  |  https://github.com/dotnet/runtime
 System.CodeDom/9.0.5  |  MIT  |  © Microsoft Corporation. All rights reserved.  |  https://github.com/dotnet/runtime
 System.Configuration.ConfigurationManager/8.0.0  |  MIT  |  © Microsoft Corporation. All rights reserved.  |  https://github.com/dotnet/runtime
-System.Data.Odbc/8.0.0  |  MIT  |  © Microsoft Corporation. All rights reserved.  |  https://github.com/dotnet/runtime
+System.Data.Odbc/10.0.16  |  MIT  |  © Microsoft Corporation. All rights reserved.  |  https://github.com/dotnet/runtime
 System.Data.OleDb/8.0.0  |  MIT  |  © Microsoft Corporation. All rights reserved.  |  https://github.com/dotnet/runtime
 System.Diagnostics.EventLog/8.0.0  |  MIT  |  © Microsoft Corporation. All rights reserved.  |  https://github.com/dotnet/runtime
 System.Diagnostics.PerformanceCounter/8.0.0  |  MIT  |  © Microsoft Corporation. All rights reserved.  |  https://github.com/dotnet/runtime
@@ -2904,7 +2904,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 System.CodeDom/9.0.5 LICENSE.TXT  https://www.nuget.org/packages/System.CodeDom/9.0.5
 System.Configuration.ConfigurationManager/8.0.0 LICENSE.TXT  https://www.nuget.org/packages/System.Configuration.ConfigurationManager/8.0.0
-System.Data.Odbc/8.0.0 LICENSE.TXT  https://www.nuget.org/packages/System.Data.Odbc/8.0.0
+System.Data.Odbc/10.0.16 MIT  https://www.nuget.org/packages/System.Data.Odbc/10.0.16
 System.Data.OleDb/8.0.0 LICENSE.TXT  https://www.nuget.org/packages/System.Data.OleDb/8.0.0
 System.Diagnostics.EventLog/8.0.0 LICENSE.TXT  https://www.nuget.org/packages/System.Diagnostics.EventLog/8.0.0
 System.Diagnostics.PerformanceCounter/8.0.0 LICENSE.TXT  https://www.nuget.org/packages/System.Diagnostics.PerformanceCounter/8.0.0
@@ -4343,7 +4343,6 @@ SOFTWARE.
 ======================================================================
 
 System.Configuration.ConfigurationManager/8.0.0 THIRD-PARTY-NOTICES.TXT  https://www.nuget.org/packages/System.Configuration.ConfigurationManager/8.0.0
-System.Data.Odbc/8.0.0 THIRD-PARTY-NOTICES.TXT  https://www.nuget.org/packages/System.Data.Odbc/8.0.0
 System.Data.OleDb/8.0.0 THIRD-PARTY-NOTICES.TXT  https://www.nuget.org/packages/System.Data.OleDb/8.0.0
 System.Diagnostics.EventLog/8.0.0 THIRD-PARTY-NOTICES.TXT  https://www.nuget.org/packages/System.Diagnostics.EventLog/8.0.0
 System.Diagnostics.PerformanceCounter/8.0.0 THIRD-PARTY-NOTICES.TXT  https://www.nuget.org/packages/System.Diagnostics.PerformanceCounter/8.0.0

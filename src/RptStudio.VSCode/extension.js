@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const {randomBytes} = require('node:crypto');
 const {Report} = require('./document');
 const {printPreview} = require('./print-preview');
+const {newReportFromSqlServer} = require('./sql-server');
 const {run, MAX_FILE, MAX_CLOCKS} = require('./engine');
 const viewType = 'rptstudio.design';
 // The undo label of a Parameter Fields command, such as "Rename parameter field".
@@ -60,6 +61,7 @@ async function newReportFromSqlite() {
 function activate(context) {
   const events = new vscode.EventEmitter();
   context.subscriptions.push(vscode.commands.registerCommand('rptstudio.newReportFromSqlite', newReportFromSqlite));
+  context.subscriptions.push(vscode.commands.registerCommand('rptstudio.newReportFromSqlServer', () => newReportFromSqlServer()));
   context.subscriptions.push(vscode.commands.registerCommand('rptstudio.newReport', async () => {
     const folder = vscode.workspace.workspaceFolders?.find(f => f.uri.scheme === 'file');
     const target = await vscode.window.showSaveDialog({
