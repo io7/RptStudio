@@ -116,10 +116,15 @@ async function testDatabaseFields({page, openFile, closeFile, saveFile, history}
   const placedMainName = await view.locator('#properties h3').textContent();
   assert.equal(await picker.isVisible(), false, 'Field picker remained open after placement');
 
+  const placedField = view.locator('#sheet').getByRole('button', {name: 'Select ' + placedMainName, exact: true});
+  await placedField.waitFor({state: 'visible'});
   await history('Undo');
-  await until(async () => !await isDirty(), 'Undo did not return the report to clean after removing the placed field');
+  // The tab can show a clean file while the editor is still applying Undo.
+  await until(async () => !await isDirty() && await placedField.count() === 0,
+    'Undo did not remove the field and return the report to clean');
   await history('Redo');
-  await until(async () => await isDirty() && await view.locator('#properties h3').textContent() === placedMainName,
+  await until(async () => await isDirty() && await placedField.isVisible() &&
+    await view.locator('#properties h3').textContent() === placedMainName,
     'Redo did not restore the placed province.name field');
 
   // Subreport scope: switch to OpenInvoicesSub, verify only its tables appear, no stale selection, arm and place payment_status.name.
