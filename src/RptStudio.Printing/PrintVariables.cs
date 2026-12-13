@@ -229,12 +229,38 @@ internal sealed class PrintVariables
     private IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading;
     private readonly Dictionary<int, (ReadTimeFormulas Plan, int ScriptOffset)> readingScopes = [];
     private IReadOnlyDictionary<string, object?>? rangeParameters;
+    private string? pageLabel;
 
     internal bool Evaluates(string stem, string name) => evaluatedFields.Contains((stem, name.TrimStart('@').ToUpperInvariant()));
 
     internal static PrintVariables? Mark(ReportDefinition report, ReportLayout? layout, ref string main,
         Dictionary<string, string>? children, PrintConditionalFormats.Plan? formats, List<string> warnings, IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading, PrintDrilldowns? drilldowns,
         IReadOnlyDictionary<string, object?>? rangeParameters = null)
+    {
+        var plan = MarkScripts(report, layout, ref main, children, formats, warnings, reading, drilldowns, rangeParameters);
+        // The engine evaluates body text while laying out rows. TotalPages is
+        // still 1 there, even in a report footer. Page bands already have the
+        // final count. Mark only the converter's native Page N of M expression.
+        if (!main.Contains("Globals!TotalPages", StringComparison.Ordinal)) return plan;
+        var doc = XDocument.Parse(main, LoadOptions.PreserveWhitespace);
+        var ns = doc.Root!.Name.Namespace;
+        var body = doc.Root.Element(ns + "Body");
+        if (body == null) return plan;
+        const string native = "=\"Page \" & Globals!PageNumber & \" of \" & Globals!TotalPages";
+        var labels = body.Descendants(ns + "Textbox").Where(t =>
+            t.Element(ns + "Value")?.Value == native && t.Element(ns + "Bookmark") == null).ToArray();
+        if (labels.Length == 0) return plan;
+        plan ??= new PrintVariables();
+        plan.pageLabel = "RptStudioPageLabel" + Guid.NewGuid().ToString("N");
+        foreach (var label in labels) label.SetElementValue(ns + "Bookmark", plan.pageLabel);
+        main = doc.ToString(SaveOptions.DisableFormatting);
+        return plan;
+    }
+
+    private static PrintVariables? MarkScripts(ReportDefinition report, ReportLayout? layout, ref string main,
+        Dictionary<string, string>? children, PrintConditionalFormats.Plan? formats, List<string> warnings,
+        IReadOnlyDictionary<ReportLayout, ReadTimeFormulas>? reading, PrintDrilldowns? drilldowns,
+        IReadOnlyDictionary<string, object?>? rangeParameters)
     {
         if (layout == null) return null;
         var candidates = new List<Formula>();
@@ -262,6 +288,8 @@ internal sealed class PrintVariables
         bool UsesPrintRange(Formula f) => f.Scope.Stem == "Report" && rangeParameters != null &&
             f.Check.Identifiers.Contains("whileprintingrecords") &&
             f.Check.References.Any(r => r.Name.StartsWith('?') && rangeParameters.ContainsKey(r.Name[1..]));
+        // Summaries and running totals have their own evaluation passes.
+        static bool WithoutTotals(Formula f) => f.Check.References.All(r => r.Summary == null && !r.Name.StartsWith('#'));
         var displayedSources = candidates.Where(f => f.Condition?.UsesPrintedField == true)
             .Select(f => (f.Scope, f.Condition!.Field![1..].ToUpperInvariant())).ToHashSet();
         var duplicateSources = candidates.Where(f => f.Condition is { Property: "SuppressDuplicate", Field: { } field } && field.StartsWith('@'))
@@ -272,8 +300,9 @@ internal sealed class PrintVariables
             f.Condition == null && f.Check.Identifiers.Contains("whileprintingrecords") && duplicateSources.Contains((f.Scope, f.Name.ToUpperInvariant())) || f.Dependencies.Length > 0 || BeforeRecords(f) || NeedsBoundSelection(f) || UsesPrintRange(f) ||
             f.Condition != null && ReadPass(f.Scope)?.ReadsStoredValue(f.Check, f.Condition.Field) == true ||
             f.Tab != null && (f.Check.Variables.Count > 0 || UsesPage(f.Check) || UsesRecord(f.Check)) ||
-            UsesRecord(f.Check) && f.Check.References.All(r => r.Summary == null && !r.Name.StartsWith('#')) ||
+            UsesRecord(f.Check) && WithoutTotals(f) ||
             f.Scope.Stem == "Report" && UsesPage(f.Check) && (f.Condition != null ||
+                f.Check.Identifiers.Any(id => id is "pagenofm" or "totalpagecount") && WithoutTotals(f) ||
                 f.Check.Identifiers.Any(id => id is "whileprintingrecords" or "for" or "while" or "do") ||
                 f.Check.Calls.Any(f.Scope.Layout.Functions.ContainsKey)) ||
             f.Check.References.Any(r => r.After && ReadPass(f.Scope)?.Columns.ContainsKey(r.Name) == true)).ToArray();
@@ -1117,6 +1146,21 @@ internal sealed class PrintVariables
 
     internal void Apply(Pages pages, PrintClock clock, List<string> warnings, PrintObjectFlow flow, PrintLineLimits? metrics, bool measuring = false)
     {
+        var pageNumbers = pageLabel != null || scripts.Any(s => s.NeedsPage) ? NumberPages(pages) : [];
+        if (pageLabel != null)
+        {
+            for (int n = 0; n < pages.Count; n++)
+            {
+                var label = pageNumbers[n];
+                foreach (var text in pages[n].OfType<PageText>().Where(t => t.Bookmark == pageLabel))
+                {
+                    text.Bookmark = null!;
+                    if (!string.IsNullOrEmpty(text.Text))
+                        text.Text = $"Page {label.Number} of {label.Count}";
+                }
+            }
+            if (scripts.Count == 0) return;
+        }
         var occurrences = new List<Occurrence>();
         var firstSections = new Dictionary<int, (int Row, int Band)>();
         var sections = new List<SectionMark>();
@@ -1186,7 +1230,6 @@ internal sealed class PrintVariables
                 }
             }
             if (occurrences.Count == 0) return;
-            var pageNumbers = scripts.Any(s => s.NeedsPage) ? NumberPages(pages) : [];
             var events = new List<FormulaEngine.PrintEvent>();
             var cellsToFormat = new List<(Occurrence Printed, int[] Results)>();
             var lastValues = new Dictionary<(int Scope, int Instance, string Name), int>();
