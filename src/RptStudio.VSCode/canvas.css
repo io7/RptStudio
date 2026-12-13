@@ -49,3 +49,16 @@ dialog.print-preview[open] { display: flex; flex-direction: column; gap: 6px; bo
 .range-row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: baseline; }
 .range-row input { color: var(--vscode-input-foreground, FieldText); background: var(--vscode-input-background, Field); }
 .range-row input[type=text] { width: 9em; }
+
+.vscode-editor #outline-toggle { display: none; }
+@media (max-width: 980px) {
+  .vscode-editor .workspace { grid-template-rows: auto minmax(0, 1fr); }
+  .vscode-editor .outline { display: block; grid-column: 1 / -1; padding: 0; border: 0; border-bottom: 1px solid var(--border); }
+  .vscode-editor .outline h2 { display: none; }
+  .vscode-editor #outline-toggle { display: flex; align-items: center; gap: 9px; padding: 8px 16px; font-weight: 600; }
+  .vscode-editor #outline-toggle:focus-visible { outline-offset: -2px; }
+  .vscode-editor #outline-toggle::before { content: ""; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1px 1px 0; transform: rotate(-45deg); }
+  .vscode-editor #outline-toggle[aria-expanded=true]::before { transform: rotate(45deg) translate(-1px, -1px); }
+  .vscode-editor #outline-toggle[aria-expanded=false] + #tree { display: none; }
+  .vscode-editor #tree { max-height: min(38dvh, 21rem); padding: 0 16px; overflow: auto; }
+}

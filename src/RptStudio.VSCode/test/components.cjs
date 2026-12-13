@@ -40,6 +40,7 @@ const {testTextElements} = require('./text-elements.cjs');
 const {testDeleteControls} = require('./delete-controls.cjs');
 const {testParameterFields} = require('./parameter-fields.cjs');
 const {testRunningTotal} = require('./running-totals.cjs');
+const {testDatabaseFields} = require('./database-fields.cjs');
 
 const fixtures = ['PlacedPrompts.rpt','MultiValuePrompts.json','StringRangeCustomers.rpt','StringRangeCustomers.json','RangeCustomers.rpt','RangeCustomers.json','PrintPreview.json','LinkedProducts.json',
   'LinkedSubreport.rpt','LinkedSubreport.json','SubreportNames.rpt','LinkSources.rpt','MixedTextFields.rpt',
@@ -91,6 +92,7 @@ async function exercise(session) {
   await testWideShape(session,path.join(workspace,'WideShape.rpt'));
   await testInsertGroup(session,workspace);
   await testScripts(session,workspace);
+  await testDatabaseFields(session,workspace);
   await testReportFields(session,workspace);
   await testParameterFields(session,sample);
   await testRunningTotal(session,path.join(workspace,'Ledger.rpt'));

@@ -127,7 +127,7 @@ function extendedFeatures(docs, isDiagonal, showScope) {
 }
 
 function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, deleteControl, properties, editText, editFormula, editSubreport, subreportLinks, formatCaption, navigateMenu, reportMenu,
-  notify, isDiagonal, docs, showScope, requestMode}) {
+  notify, isDiagonal, docs, showScope, requestMode, onFieldToolChange}) {
   const tools = document.createElement('div');
   tools.className = 'report-tools';
   tools.setAttribute('role', 'group');
@@ -191,6 +191,11 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
     drawing?.guide.remove();
     drawing = undefined;
   }
+  function syncFieldTool() {
+    const selectedOption = picker.selectedOptions[0];
+    const source = tool === 'Field' && selectedOption && !selectedOption.dataset.kind ? selectedOption.value : null;
+    onFieldToolChange?.(source);
+  }
   function choose(kind) {
     cancelDrawing();
     tool = kind;
@@ -199,7 +204,9 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
     subreportSource.hidden = kind !== 'Subreport';
     nameLabel.hidden = kind !== 'Subreport' || subreportSource.value !== 'blank';
     scroll.classList.toggle('placing-control', kind !== 'Select');
+    syncFieldTool();
   }
+  picker.addEventListener('change', syncFieldTool);
   for (const kind of ['Select','Text','Line','Diagonal','Box','Field','Picture','Subreport']) {
     const button = document.createElement('button');
     button.type = 'button';
@@ -351,6 +358,19 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
     },
     context: bindProperties,
     fragments(item, parts) { fragments.set(item, parts); },
+    databaseFields() {
+      if (previewMode || tools.hidden || buttons.get('Field').disabled || !layout?.sections?.some(s => s.canInsert)) return [];
+      return [...picker.options].filter(o => !o.dataset.kind).map(o => o.value);
+    },
+    selectDatabaseField(source) {
+      if (previewMode || tools.hidden || buttons.get('Field').disabled || !layout?.sections?.some(s => s.canInsert)) return false;
+      const option = [...picker.options].find(o => !o.dataset.kind && o.value === source);
+      if (!option) return false;
+      option.selected = true;
+      choose('Field');
+      picker.focus();
+      return true;
+    },
     selectRunningTotal(source) {
       if (previewMode || tools.hidden || buttons.get('Field').disabled) return false;
       const option = [...picker.options].find(o => o.dataset.kind === 'Running total' && o.value === source);
@@ -363,14 +383,14 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
     reset(current, id, preview) {
       endDrag(); hideMenu();
       showFeatures();
-      if (layout && scope === id && (current.subreports?.length ?? 0) > (layout.subreports?.length ?? 0)) subreportName.value = '';
-      if (layout !== current || scope !== id) selectedBand = 0;
+      const sameScope = layout != null && scope === id;
+      if (sameScope && (current.subreports?.length ?? 0) > (layout.subreports?.length ?? 0)) subreportName.value = '';
+      if (layout !== current || !sameScope) selectedBand = 0;
       layout = current; scope = id; previewMode = preview;
-      tools.hidden = preview || (!layout.sections.some(s => s.canInsert) && !layout.groupFields?.length);
+      const canInsert = layout.sections.some(s => s.canInsert);
+      tools.hidden = preview || (!canInsert && !layout.groupFields?.length);
       resetGroupForm(current, id, preview);
-      choose('Select');
-      const fields = layout.databaseFields ?? [];
-      const previous = picker.selectedOptions[0];
+      const previous = sameScope ? picker.selectedOptions[0] : undefined;
       picker.replaceChildren();
       const categories = new Map();
       function addOption(kind, source) {
@@ -386,11 +406,13 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
         categories.get(label).append(option);
         if (previous?.value === source && previous.dataset.kind === kind) option.selected = true;
       }
+      const fields = layout.databaseFields ?? [];
       for (const source of fields) addOption(undefined, source);
       for (const field of layout.reportFields ?? []) addOption(field.kind, field.source);
-      buttons.get('Subreport').disabled = Boolean(id) || !layout.sections.some(s => s.canInsert);
+      buttons.get('Subreport').disabled = Boolean(id) || !canInsert;
       buttons.get('Subreport').title = id ? 'Crystal subreports cannot contain another subreport' : 'Create a blank subreport or import a local Crystal report';
-      buttons.get('Field').disabled = !picker.options.length;
+      buttons.get('Field').disabled = !canInsert || !picker.options.length;
+      choose('Select');
     },
     band(node, index, heading) {
       heading.addEventListener('focus', () => { selectedBand = index; });
@@ -473,4 +495,4 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
   };
 }
 
-if (typeof module !== 'undefined') module.exports = {movedBounds, captureControl};
+if (typeof module !== 'undefined') module.exports = {movedBounds, captureControl, createAuthoringCanvas};
