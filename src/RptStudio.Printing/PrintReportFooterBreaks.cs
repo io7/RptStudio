@@ -207,12 +207,24 @@ internal sealed class PrintReportFooterBreaks : IDisposable
         XNamespace ns = table.Name.Namespace;
         if (!int.TryParse(table.Element(ns + "Custom")?.Element(ns + "FooterRowsAtBottomOfPage")?.Value,
                 NumberStyles.None, CultureInfo.InvariantCulture, out int count) || count <= 0 ||
-            table.Element(ns + "TableGroups")?.Elements(ns + "TableGroup").ToArray() is not [var group] ||
-            group.Element(ns + "Grouping") is not { } rule ||
-            rule.Elements().Any(e => e.Name.LocalName is "PageBreakAtStart" or "PageBreakAtEnd" or "PageBreakCondition") ||
             table.Element(ns + "DataSetName")?.Value is not { } source ||
             table.Document?.Descendants(ns + "DataSet").FirstOrDefault(d => (string?)d.Attribute("Name") == source)?
                 .Element(ns + "Fields") is not { } fields) return null;
+
+        // Without a group, break once after the whole detail list. This keeps the
+        // parent's data-bound page footer on each page of the growing child.
+        if (table.Element(ns + "TableGroups") == null && footer.Objects.Any(o => o is SubreportObject) &&
+            table.Element(ns + "Details") is { } details && details.Element(ns + "Grouping") == null)
+        {
+            var all = new XElement(ns + "Grouping", new XAttribute("Name", name()),
+                new XElement(ns + "GroupExpressions", new XElement(ns + "GroupExpression", "=1")),
+                new XElement(ns + "PageBreakAtEnd", true));
+            details.AddBeforeSelf(new XElement(ns + "TableGroups", new XElement(ns + "TableGroup", all)));
+            return source;
+        }
+        if (table.Element(ns + "TableGroups")?.Elements(ns + "TableGroup").ToArray() is not [var group] ||
+            group.Element(ns + "Grouping") is not { } rule ||
+            rule.Elements().Any(e => e.Name.LocalName is "PageBreakAtStart" or "PageBreakAtEnd" or "PageBreakCondition")) return null;
 
         // Grouping conditions cannot use aggregates directly. The calculated field
         // is read on the last record of each group, in print order.

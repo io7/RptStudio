@@ -91,9 +91,13 @@ internal static class PrintSectionPageBreaks
             .Select(group => group.Last()).Where(footer => (footer.NewPageAfter || footer.NewPageAfterFormula != null) &&
                 report.Sections.Any(s => s.Type == SectionType.GroupHeader && s.GroupLevel == footer.GroupLevel && s.NewPageBeforeFormula != null)).ToArray();
         bool main = reportScope == "Report";
+        bool splitGroups = !main && report.Groups.Count == 1 &&
+            report.Sections.Where(s => s.Type == SectionType.GroupHeader).ToArray() is
+                [{ NewPageBefore: true, NewPageBeforeFormula: null, NewPageAfter: false, NewPageAfterFormula: null }] &&
+            !report.Sections.Any(s => s.Type == SectionType.GroupFooter && (s.NewPageAfter || s.NewPageAfterFormula != null));
         string? endBreak = main ? ReportEndBreak(report, bands) : null;
         var startsPageTwo = main ? StartsAfterReportHeader(report, bands) : null;
-        if (!detailBreaks && pageLimit == 0 && dualGroups.Length == 0 && !footers.Affects(report) && endBreak == null && startsPageTwo == null) return rdl;
+        if (!splitGroups && !detailBreaks && pageLimit == 0 && dualGroups.Length == 0 && !footers.Affects(report) && endBreak == null && startsPageTwo == null) return rdl;
 
         var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         XNamespace ns = doc.Root!.Name.Namespace;
@@ -112,6 +116,23 @@ internal static class PrintSectionPageBreaks
         }
 
         bool changed = false;
+        // A child can pass an end-of-group break on to its parent, even after
+        // the last group. Apply New Page Before on the first row of each later
+        // group. A grouping condition cannot contain RowNumber directly.
+        if (splitGroups && table.Element(ns + "TableGroups")?.Elements(ns + "TableGroup").ToArray() is [var level] &&
+            level.Element(ns + "Grouping") is { } childRule && (bool?)childRule.Element(ns + "PageBreakAtEnd") == true &&
+            childRule.Element(ns + "PageBreakAtStart") == null && childRule.Element(ns + "PageBreakCondition") == null &&
+            table.Element(ns + "DataSetName") is { } childSet &&
+            doc.Descendants(ns + "DataSet").FirstOrDefault(d => (string?)d.Attribute("Name") == childSet.Value)?
+                .Element(ns + "Fields") is { } childFields)
+        {
+            string next = NewName();
+            childFields.Add(new XElement(ns + "Field", new XAttribute("Name", next),
+                new XElement(ns + "Value", "=RowNumber(Nothing) > 1")));
+            childRule.Element(ns + "PageBreakAtEnd")!.ReplaceWith(new XElement(ns + "PageBreakAtStart", true),
+                new XElement(ns + "PageBreakCondition", $"=Fields!{next}.Value"));
+            changed = true;
+        }
         var groupEnds = new Dictionary<int, string>();
         // A grouping has one condition for both directions. Leave the header's condition
         // on its first record and test the footer's own condition on its final row.
