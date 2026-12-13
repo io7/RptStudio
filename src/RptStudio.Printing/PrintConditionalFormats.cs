@@ -529,6 +529,10 @@ internal static class PrintConditionalFormats
         PrintClock printClock, Plan plan, Action<long> reserve, bool mainReport, ReadTimeFormulas? reading)
     {
         var childReading = mainReport ? null : reading;
+        PrintFormulaCalls? formulaCalls = null;
+        FormulaEngine.Check IncludingCalls(FormulaEngine.Check check) =>
+            (formulaCalls ??= new(layout, PrintVariables.PlacedSources(report), reading?.Columns)).ForFormatting(check);
+
         var rules = new List<FormulaEngine.Rule>();
         var placedRules = new List<(ReportObject Obj, FormatRule Rule, string Key)>();
         var elementTargets = new List<PrintTextElements.ElementStyle>();
@@ -553,7 +557,7 @@ internal static class PrintConditionalFormats
         var printedValues = new Dictionary<string, FormulaEngine.Check>(StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < namedFields.Length; i++)
         {
-            var check = PrintVariables.WithCalledFormulas(report, layout, namedChecks[i], reading);
+            var check = IncludingCalls(namedChecks[i]);
             if (check.Error != null || check.Identifiers.Any(id => id is "whilereadingrecords" or "beforereadingrecords") ||
                 check.References.Any(r => r.Summary != null) || !mainReport && PrintVariables.UsesPage(check)) continue;
             if (check.Variables.Count > 0 || check.Identifiers.Contains("whileprintingrecords") || PrintVariables.UsesRecord(check) || PrintVariables.UsesPage(check))
@@ -723,7 +727,7 @@ internal static class PrintConditionalFormats
         // A field that only names an unplaced writer, as bare {@HiddenUpdate} does, writes through that call. SP40
         // runs it also when the field is hidden, so its Suppress rule waits for the print event too.
         var fieldChecks = FormulaEngine.CheckFormulas(calculated.Select(name => layout.Formulas[name]).ToArray(), functions: layout.Functions)
-            .Select(check => PrintVariables.WithCalledFormulas(report, layout, check, reading)).ToArray();
+            .Select(IncludingCalls).ToArray();
         var printedFieldRules = calculated.Where((_, i) => !fieldChecks[i].Identifiers.Contains("whilereadingrecords") &&
             (fieldChecks[i].Variables.Count > 0 || fieldChecks[i].Identifiers.Contains("whileprintingrecords") ||
              fieldChecks[i].Identifiers.Contains("beforereadingrecords") || PrintVariables.UsesRecord(fieldChecks[i]) || mainReport && PrintVariables.UsesPage(fieldChecks[i])))
@@ -750,7 +754,7 @@ internal static class PrintConditionalFormats
         for (int i = 0; i < possible.Length; i++)
         {
             var check = possible[i].Rule.Property == "Suppress" && checks[i].References.Any(r => r.Name.StartsWith('@'))
-                ? PrintVariables.WithCalledFormulas(report, layout, checks[i], reading) : checks[i];
+                ? IncludingCalls(checks[i]) : checks[i];
             if (possible[i].Rule.Property != "SuppressDuplicate" && !FormatPrintedNumber(possible[i].Obj, possible[i].Rule) && !FormatPrintedBoolean(possible[i].Obj, possible[i].Rule) && !FormatPrintedTemporal(possible[i].Obj, possible[i].Rule) && !printedFieldRules.Contains(possible[i].Key) && check.Variables.Count == 0 &&
                 !check.References.Any(r => r.After) && !PrintVariables.UsesRecord(check) && !(mainReport && PrintVariables.UsesPage(check)) &&
                 childReading?.ReadsStoredValue(check, byKey[possible[i].Key].Current) != true) continue;
