@@ -12,7 +12,12 @@ function Test-SqlServer {
         $hostBox.SetValue($server)
         $dbBox.SetValue('tempdb')
         InvokeFormat 'RptStudioSqlServerOK'
-        Wait-For { !(FindFormatControl 'RptStudioSqlServerServer') } 'SQL Server catalog to load' 45 | Out-Null
+        $result = Wait-For {
+            if (!(FindFormatControl 'RptStudioSqlServerServer')) { return 'Loaded' }
+            $status = FindFormatControl 'RptStudioSqlServerStatus'
+            if ($status -and $status.Current.Name -cmatch 'ODBC [A-Z0-9]{5} \(-?[0-9]+\)') { return $Matches[0] }
+        } 'SQL Server catalog to load' 45
+        if ($result -ne 'Loaded') { throw "SQL Server catalog failed. $result" }
     }
 
     $folder = New-Item -Type Directory -Path (Join-Path $temp 'SQL preview')

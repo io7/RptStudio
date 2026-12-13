@@ -51,6 +51,28 @@ public class SqlServerReportTests
         Assert.Throws<ArgumentException>(() => SqlServerReportSource.ConnectionString(new(server, database)));
 
     [Fact]
+    public void FailedConnectionDistinguishesDriverCodesWithoutDisclosingDriverText()
+    {
+        var message = SqlServerReportSource.ReadError(false, [
+            ("08001", -1), ("08001", -1), ("server=example", 42), ("01000\n", 1234), (null, 9), ("28000", 18456)
+        ]);
+        Assert.StartsWith("Cannot connect to SQL Server.", message);
+        Assert.EndsWith("ODBC 08001 (-1), 28000 (18456).", message);
+        Assert.DoesNotContain("example", message);
+        Assert.DoesNotContain("1234", message);
+    }
+
+    [Fact]
+    public void ReadErrorsIdentifyTheOperationAndLimitTheDisplayedCodes()
+    {
+        var message = SqlServerReportSource.ReadError(true, [("42000", 229), ("42S02", 208), ("S0002", 3), ("S0003", 4)]);
+        Assert.StartsWith("Cannot read from SQL Server.", message);
+        Assert.EndsWith("ODBC 42000 (229), 42S02 (208), S0002 (3).", message);
+        Assert.DoesNotContain("ODBC", SqlServerReportSource.ReadError(true, []));
+        Assert.Contains("took too long", SqlServerReportSource.ReadError(true, [("HYT01", 0)]));
+    }
+
+    [Fact]
     public void CatalogSeparatesSchemasFiltersUnsupportedColumnsAndRejectsAmbiguousNames()
     {
         using var data = new DataTable();

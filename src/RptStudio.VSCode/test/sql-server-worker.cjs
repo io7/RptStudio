@@ -12,6 +12,7 @@ function fixtureServer() {
 
 async function exercise(folder) {
   const connection = {server:fixtureServer(), database:'tempdb'};
+  console.log('Reading the private LocalDB catalog through the packaged worker.');
   const tables = await run('sqlserver-schema',Buffer.alloc(0),connection);
   const table = tables.find(t => t.schema === 'dbo' && t.name === 'Entries');
   assert.equal(table.isView,false);
@@ -34,11 +35,13 @@ async function exercise(folder) {
     const print = change => doc.print('{"rows":[{"Old":123}],"reportDate":"2026-10-10"}',{},null,null,false,null,{...selection,...change});
     return {doc,target,selection,print};
   }
+  console.log('Found seven supported columns and one skipped binary column. Creating the report.');
   const {doc,target,print} = await create('Entries','SequenceNo');
   await doc.insert({scope:'', section:2, kind:'Field', name:'Code', binding:'Entries.Label',
     bounds:{left:30, top:0, width:3200, height:240}},doc.epoch);
   await doc.save({fsPath:target},true);
   const design = await fs.readFile(target);
+  console.log('Refreshing the saved report through the packaged worker.');
   const result = await print();
   assert.equal(result.refreshMessage,'Loaded 3 rows from SQL Server.');
   assert.match(result.refreshedData,/"ReferenceNo":9223372036854775807/);

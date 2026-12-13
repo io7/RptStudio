@@ -60,6 +60,7 @@ public static partial class SqlServerReportSource
     private static T WithConnection<T>(SqlServerDatabase source, Func<OdbcConnection, T> read)
     {
         const string driver = "Install the 64-bit Microsoft ODBC Driver 18 for SQL Server and its ODBC driver manager.";
+        bool connected = false;
         try
         {
             using var connection = new OdbcConnection(ConnectionString(source)) { ConnectionTimeout = 12 };
@@ -70,15 +71,15 @@ public static partial class SqlServerReportSource
                 connection.ConnectionString = ConnectionString(source, 17);
                 connection.Open();
             }
+            connected = true;
             return read(connection);
         }
         catch (OdbcException ex)
         {
-            // A diagnostic from the driver can contain the connection, query or a value from a row.
-            throw new InvalidDataException(MissingDriver(ex) ? driver :
-                ex.Errors.Cast<OdbcError>().Any(e => e.SQLState is "HYT00" or "HYT01")
-                ? "SQL Server took too long. Check the server or choose a smaller source."
-                : "Cannot read from SQL Server. Check the server, database, trusted certificate and read access for your current account.");
+            if (MissingDriver(ex)) throw new InvalidDataException(driver);
+            // Driver messages can include a connection, query or row. Share only standard codes.
+            throw new InvalidDataException(ReadError(connected, ex.Errors.Cast<OdbcError>()
+                .Select(e => (e.SQLState, e.NativeError))));
         }
         catch (Exception ex) when (ex is DllNotFoundException or PlatformNotSupportedException or TypeInitializationException)
         {
@@ -87,6 +88,18 @@ public static partial class SqlServerReportSource
 
         static bool MissingDriver(OdbcException ex) => ex.Errors.Cast<OdbcError>()
             .Any(e => e.SQLState is "IM002" or "IM003" || e.SQLState == "01000" && e.Message.Contains("Can't open lib", StringComparison.OrdinalIgnoreCase));
+    }
+
+    internal static string ReadError(bool connected, IEnumerable<(string? State, int Number)> errors)
+    {
+        var codes = errors.Where(e => e.State != null && Regex.IsMatch(e.State, @"\A[A-Z0-9]{5}\z")).Distinct().ToArray();
+        string message = codes.Any(e => e.State is "HYT00" or "HYT01")
+            ? "SQL Server took too long. Check the server or choose a smaller source."
+            : connected ? "Cannot read from SQL Server. Check your account's read access and the selected fields."
+            : "Cannot connect to SQL Server. Check the server, database, trusted certificate and your account.";
+        if (codes.Length == 0) return message;
+        return message + " ODBC " + string.Join(", ", codes.Take(3).Select(e =>
+            FormattableString.Invariant($"{e.State} ({e.Number})"))) + ".";
     }
 
     private static SqlServerObject[] Catalog(OdbcConnection connection)
