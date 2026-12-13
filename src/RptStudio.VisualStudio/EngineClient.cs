@@ -4,10 +4,10 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.Serialization;
-using System.Runtime.Serialization.Json;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using static RptStudio.VisualStudio.EngineJson;
 
 namespace RptStudio.VisualStudio;
 
@@ -85,61 +85,18 @@ internal static class EngineClient
     public static async Task<PrintSnapshot> PrintAsync(byte[] report, string data, Dictionary<string, PrintInterval[]> ranges,
         string? sqlitePath, bool useSavedRows, SqlServerSelection? sqlServer, CancellationToken token)
     {
-        byte[] json = Encoding.UTF8.GetBytes(data);
-        if (json.Length > 8 * 1024 * 1024) throw new ArgumentException("Choose up to 8 MiB of preview data.");
-        if (sqlServer == null && sqlitePath == null && !useSavedRows && ranges.Count == 0) return Deserialize<PrintSnapshot>(await RunAsync(report, "print-report", json, token).ConfigureAwait(false));
-        using var request = new MemoryStream();
-        void Write(byte[] part) => request.Write(part, 0, part.Length);
-        Write(Encoding.UTF8.GetBytes("{\"ranges\":"));
-        var edits = Serialize(ranges);
-        if (edits.Length > 250 * 1024) throw new ArgumentException("Choose fewer range values.");
-        Write(edits);
-        if (sqlServer != null)
-        {
-            Write(Encoding.UTF8.GetBytes(",\"selection\":"));
-            Write(Serialize(sqlServer));
-        }
-        else if (sqlitePath != null)
-        {
-            Write(Encoding.UTF8.GetBytes(",\"path\":"));
-            Write(Serialize(sqlitePath));
-        }
-        Write(Encoding.UTF8.GetBytes(",\"data\":"));
-        Write(json);
-        request.WriteByte((byte)'}');
-        string command = sqlServer != null ? "print-sqlserver" : useSavedRows ? "print-saved" : sqlitePath == null ? "print-with-ranges" : "print-sqlite";
-        return Deserialize<PrintSnapshot>(await RunAsync(report, command, request.ToArray(), token).ConfigureAwait(false));
+        var request = PrintRequest.ForReport(data, ranges, sqlitePath, useSavedRows, sqlServer);
+        return Deserialize<PrintSnapshot>(await RunAsync(report, request.Command, request.Payload, token).ConfigureAwait(false));
     }
 
     public static async Task<PrintSnapshot> PrintSubreportAsync(byte[] report, string data, PrintSubreportTarget[] path, bool saved, CancellationToken token)
     {
-        var json = Encoding.UTF8.GetBytes(data);
-        var route = Serialize(path);
-        if (json.Length > 8 * 1024 * 1024 || route.Length > 250 * 1024) throw new ArgumentException("The subreport preview data exceeds the supported size.");
-        using var request = new MemoryStream();
-        void Write(byte[] part) => request.Write(part, 0, part.Length);
-        Write(Encoding.UTF8.GetBytes("{\"Path\":")); Write(route);
-        Write(Encoding.UTF8.GetBytes(saved ? ",\"SavedSelection\":true,\"Data\":" : ",\"Data\":")); Write(json); request.WriteByte((byte)'}');
-        return Deserialize<PrintSnapshot>(await RunAsync(report, "print-subreport", request.ToArray(), token).ConfigureAwait(false));
+        var request = PrintRequest.ForSubreport(data, path, saved);
+        return Deserialize<PrintSnapshot>(await RunAsync(report, request.Command, request.Payload, token).ConfigureAwait(false));
     }
 
     public static async Task<PrintPage> PrintPageAsync(byte[] pdf, int page, CancellationToken token = default) =>
         Deserialize<PrintPage>(await RunAsync(pdf, "print-page", Serialize(page), token).ConfigureAwait(false));
-
-    private static byte[] Serialize<T>(T data)
-    {
-        using var json = new MemoryStream();
-        var settings = new DataContractJsonSerializerSettings { UseSimpleDictionaryFormat = true };
-        new DataContractJsonSerializer(typeof(T), settings).WriteObject(json, data);
-        return json.ToArray();
-    }
-
-    private static T Deserialize<T>(byte[] data)
-    {
-        using var json = new MemoryStream(data);
-        var settings = new DataContractJsonSerializerSettings { UseSimpleDictionaryFormat = true };
-        return (T)new DataContractJsonSerializer(typeof(T), settings).ReadObject(json);
-    }
 
     private static async Task<byte[]> RunAsync(byte[] report, string command, byte[]? request, CancellationToken token = default,
         byte[]? clockOrigins = null)
@@ -791,67 +748,4 @@ internal sealed class TemplateBinding
 {
     [DataMember] public string Source { get; set; } = "";
     [DataMember] public string Type { get; set; } = "";
-}
-
-
-[DataContract]
-internal sealed class PrintSnapshot
-{
-    internal byte[] Source { get; set; } = Array.Empty<byte>();
-    [DataMember] public PrintSubreportLink[] Links { get; set; } = Array.Empty<PrintSubreportLink>();
-    [DataMember] public string? RefreshedData { get; set; }
-    [DataMember] public string? RefreshMessage { get; set; }
-    [DataMember] public string? SavedRowsMessage { get; set; }
-    [DataMember] public string Pdf { get; set; } = "";
-    [DataMember] public string TableGuide { get; set; } = "";
-    [DataMember] public string[] Warnings { get; set; } = Array.Empty<string>();
-    [DataMember] public PrintRangePrompt[] Ranges { get; set; } = Array.Empty<PrintRangePrompt>();
-}
-
-[DataContract]
-internal sealed class PrintSubreportLink
-{
-    [DataMember] public int Page { get; set; }
-    [DataMember] public double X { get; set; }
-    [DataMember] public double Y { get; set; }
-    [DataMember] public double Width { get; set; }
-    [DataMember] public double Height { get; set; }
-    [DataMember] public string Caption { get; set; } = "";
-    [DataMember] public PrintSubreportTarget Target { get; set; } = new();
-}
-
-[DataContract]
-internal sealed class PrintSubreportTarget
-{
-    [DataMember] public int Section { get; set; }
-    [DataMember] public int Placement { get; set; }
-    [DataMember(EmitDefaultValue = false)] public long? StartedAtUnixSeconds { get; set; }
-    [DataMember] public Dictionary<string, string?> Parameters { get; set; } = new();
-}
-
-[DataContract]
-internal sealed class PrintRangePrompt
-{
-    [DataMember] public string Name { get; set; } = "";
-    [DataMember] public string Prompt { get; set; } = "";
-    [DataMember] public string Type { get; set; } = "";
-    [DataMember] public PrintInterval[] Values { get; set; } = Array.Empty<PrintInterval>();
-}
-
-[DataContract]
-internal sealed class PrintInterval
-{
-    [DataMember] public string? Lower { get; set; }
-    [DataMember] public string? Upper { get; set; }
-    [DataMember] public bool IncludeLower { get; set; }
-    [DataMember] public bool IncludeUpper { get; set; }
-}
-
-[DataContract]
-internal sealed class PrintPage
-{
-    [DataMember] public int Number { get; set; }
-    [DataMember] public int Count { get; set; }
-    [DataMember] public string Image { get; set; } = "";
-    [DataMember] public string Text { get; set; } = "";
 }

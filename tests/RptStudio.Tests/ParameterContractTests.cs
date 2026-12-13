@@ -1,4 +1,3 @@
-using System.Runtime.Serialization.Json;
 using System.Text;
 using System.Text.Json;
 using RptStudio.Core;
@@ -12,18 +11,9 @@ namespace RptStudio.Tests;
 // members), and the PascalCase layout of "inspect" must fill its parameter list.
 public sealed class ParameterContractTests
 {
-    private static string Write<T>(T value)
-    {
-        using var stream = new MemoryStream();
-        new DataContractJsonSerializer(typeof(T)).WriteObject(stream, value);
-        return Encoding.UTF8.GetString(stream.ToArray());
-    }
+    private static string Write<T>(T value) => Encoding.UTF8.GetString(EngineJson.Serialize(value));
 
-    private static T Read<T>(string json)
-    {
-        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(json));
-        return (T)new DataContractJsonSerializer(typeof(T)).ReadObject(stream)!;
-    }
+    private static T Read<T>(string json) => EngineJson.Deserialize<T>(Encoding.UTF8.GetBytes(json));
 
     private static byte[] Apply(byte[] file, TemplateParameterChange change)
     {
