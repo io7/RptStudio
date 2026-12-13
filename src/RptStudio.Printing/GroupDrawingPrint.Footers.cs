@@ -24,9 +24,8 @@ namespace RptStudio.Printing;
 // Suppress Blank, underlay or page break, and a page footer that no page condition hides.
 // A report footer that holds objects, or one whose group footer carries a group drawing's
 // mark, keeps the drawings at their local size; so does any print of more than one page.
-// SP40 was not measured for those, nor for a report without a group or without records.
-// Where the report has no group, a drawing to the page footer still ends there; that SP40
-// does so too is an inference from the same rule.
+// The measured reports have one group and rows. Keep the local size when a selection
+// could remove the last group, when there are no rows or when the grouping differs.
 internal sealed partial class GroupDrawingPrint
 {
     private readonly string footerPrefix = Guid.NewGuid().ToString("N");
@@ -37,11 +36,14 @@ internal sealed partial class GroupDrawingPrint
 
     private sealed record FooterSpan(bool PageFooter, int Offset);
 
-    internal static GroupDrawingPrint? Mark(ReportDefinition report, ref string rdl, Dictionary<string, string>? subreportRdls = null,
+    internal static GroupDrawingPrint? Mark(ReportDefinition report, ref string rdl, bool hasRows,
+        Dictionary<string, string>? subreportRdls = null,
         IReadOnlyDictionary<string, List<PrintConditionalFormats.ConditionalCell>>? formatCells = null, string? hideFooter = null)
     {
         var plan = MarkGroups(report, ref rdl, subreportRdls, formatCells, hideFooter);
-        if (FooterCandidates(report, hideFooter) is not { Count: > 0 } candidates) return plan;
+        if (!hasRows || report.Groups.Count != 1 || !string.IsNullOrWhiteSpace(report.RecordSelectionFormula)
+            || !string.IsNullOrWhiteSpace(report.GroupSelectionFormula)
+            || FooterCandidates(report, hideFooter) is not { Count: > 0 } candidates) return plan;
         var formatted = formatCells?.GetValueOrDefault("Report")?.Select(c => c.Name).ToHashSet(StringComparer.Ordinal) ?? [];
         var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         var footers = plan ?? new GroupDrawingPrint();

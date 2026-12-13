@@ -110,7 +110,9 @@ public sealed class FooterDrawingPrintTests
     [InlineData("page footer suppressed", false, true)]
     [InlineData("page footer hidden on page 1", false, true)]
     [InlineData("three pages", true, true)]
-    [InlineData("no records", true, false)]
+    [InlineData("no records", true, true)]
+    [InlineData("record selection", true, true)]
+    [InlineData("group selection", true, true)]
     public async Task AFooterThatDoesNotPrintBelowTheDrawingKeepsItLocal(string variant, bool reportFooterLocal, bool pageFooterLocal)
     {
         var report = Design(d => [d.Line(Red, d.ReportHeader, 4800, d.ReportFooter), d.Line(Blue, d.ReportHeader, 5400, d.PageFooter),
@@ -118,6 +120,8 @@ public sealed class FooterDrawingPrintTests
         Section Footer(SectionType type) => report.Sections.Single(s => s.Type == type);
         switch (variant)
         {
+            case "record selection": report.RecordSelectionFormula = "False"; break;
+            case "group selection": report.GroupSelectionFormula = "False"; break;
             case "report footer suppressed": Replace(report, Footer(SectionType.ReportFooter), s => Copy(s, suppress: true)); break;
             case "report footer suppressed by a formula":
                 Replace(report, Footer(SectionType.ReportFooter), s => Copy(s, suppressFormula: "{customer.credit_limit} > 0")); break;
@@ -143,6 +147,32 @@ public sealed class FooterDrawingPrintTests
             Assert.All(new[] { Red, Blue, Green }.SelectMany(rgb => Paths(page, rgb)), line => Assert.True(line.Height <= 7.1));
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    public async Task APageFooterLineKeepsItsLocalSizeOutsideTheMeasuredGrouping(int groups)
+    {
+        // These controls preserve the previous print for layouts without an SP40 reference.
+        var report = Design(d => [d.Line(Blue, d.ReportHeader, 5400, d.PageFooter)]);
+        if (groups == 0)
+        {
+            report.Groups.Clear();
+            report.Sections.RemoveAll(s => s.Type is SectionType.GroupHeader or SectionType.GroupFooter);
+        }
+        else
+        {
+            report.Groups.Add(new GroupDefinition { Level = 1, TableName = "customer", FieldName = "credit_limit" });
+            report.Sections.Insert(report.Sections.FindIndex(s => s.Type == SectionType.Details),
+                new Section { Type = SectionType.GroupHeader, GroupLevel = 1, HeightTwips = 200 });
+            report.Sections.Insert(report.Sections.FindIndex(s => s.Type == SectionType.GroupFooter),
+                new Section { Type = SectionType.GroupFooter, GroupLevel = 1, HeightTwips = 200 });
+        }
+        var data = PrintData.Read(CustomerGroups(3), report);
+        using var pdf = PdfDocument.Open((await ModelPrinter.RenderAsync(report, data, new HashSet<string>())).Pdf);
+        Assert.Equal(1, pdf.NumberOfPages);
+        AssertLines(pdf.GetPage(1), Blue, 306, (37.1, 44.1));
+    }
+
     [Fact]
     public void AReportWithoutFooterDrawingsKeepsItsConvertedReport()
     {
@@ -150,7 +180,7 @@ public sealed class FooterDrawingPrintTests
         var report = RptParser.Parse(input).Report!;
         var (rdl, _) = RdlCulture.Convert(() => RenderPrep.ConvertWithSubreports(report, omitConnections: true, keyedDescriptions: true, rowSentinel: true));
         string converted = rdl;
-        Assert.Null(GroupDrawingPrint.Mark(report, ref rdl));
+        Assert.Null(GroupDrawingPrint.Mark(report, ref rdl, hasRows: true));
         Assert.Equal(converted, rdl);
     }
 
