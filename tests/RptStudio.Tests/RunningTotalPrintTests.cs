@@ -115,7 +115,7 @@ public sealed class RunningTotalPrintTests
     {
         double[] limits = [300, 500, 500, 500, 500, 650, 750, 800, 950, 1200, 1200, 1200, 1800, 2200, 2500, 4000];
         var values = (count == 16 ? limits : limits.Where((_, i) => i != 13)).Select(v => (object)v).ToList();
-        Assert.Equal(expected, PrintRunningTotals.Percentile(values, p));
+        Assert.Equal(expected, RunningTotalAccumulator.Percentile(values, p));
     }
 
     // Numbers that arrive as JSON strings give the runtime's totals of the same numbers, as plain
