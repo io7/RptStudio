@@ -506,6 +506,8 @@ EndGlobal
     Test-GroupDrawings "$root/tests/fixtures/meridian/GroupDrawings.rpt" "$root/tests/fixtures/meridian/CustomerGroups.json"
     . "$PSScriptRoot/Test-EmbeddedGroupDrawings.ps1"
     Test-EmbeddedGroupDrawings "$root/tests/fixtures/meridian/EmbeddedGroupDrawings.rpt" "$root/tests/fixtures/meridian/EmbeddedGroupDrawings.json"
+    . "$PSScriptRoot/Test-BoundsHistory.ps1"
+    Test-BoundsHistory "$root/tests/fixtures/meridian/EmbeddedGroupDrawings.rpt"
     . "$PSScriptRoot/Test-SuppressionFormulas.ps1"
     Test-SuppressionFormulas "$root/tests/fixtures/meridian/SuppressionDialects.rpt" "$root/tests/fixtures/meridian/SuppressionDialects.json"
     . "$PSScriptRoot/Test-ConditionalFormats.ps1"
