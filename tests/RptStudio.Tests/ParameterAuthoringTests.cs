@@ -212,10 +212,11 @@ public sealed partial class ParameterAuthoringTests
         Assert.Equal("One\rTwo\nThree", Only(edited).Definition.PromptText);
     }
 
-    // Opening a report reads every parameter's PromptManager entry. Parsing the slots again for each parameter made that
-    // quadratic (R-004 review B5: 3 s at 200 parameters); each slot is now parsed once. The 120 parameters are made by RptStudio.
+    // Parsing the prompt XML for every parameter made opening a report quadratic. The
+    // synchronous open allocates a tree for each parse. Measure that work on this thread
+    // so other tests and the machine's scheduling do not affect the comparison.
     [Fact]
-    public void OpenIsLinearInTheNumberOfParameters()
+    public void OpeningAReportDoesNotAllocatePromptTreesForEveryParameter()
     {
         byte[] file = Load("none"), quarter = file;
         for (int n = 0; n < 120; n++)
@@ -226,20 +227,18 @@ public sealed partial class ParameterAuthoringTests
             }));
             if (n == 29) quarter = file;
         }
-        static double Open(byte[] bytes, int count)
+        static long Open(byte[] bytes, int count)
         {
-            double best = double.MaxValue;
-            for (int i = 0; i < 5; i++)
-            {
-                var watch = System.Diagnostics.Stopwatch.StartNew();
-                Assert.Equal(count, ReportDocument.Open(bytes).Layout.ParameterDefinitions!.Count(p => p.CanEdit));
-                best = Math.Min(best, watch.Elapsed.TotalMilliseconds);
-            }
-            return best;
+            long start = GC.GetAllocatedBytesForCurrentThread();
+            int editable = ReportDocument.Open(bytes).Layout.ParameterDefinitions!.Count(p => p.CanEdit);
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - start;
+            Assert.Equal(count, editable);
+            return allocated;
         }
-        double small = Open(quarter, 30), large = Open(file, 120);
-        // Four times the parameters: about 3 times the time with one parse per slot, about 15 times with a parse per parameter.
-        Assert.True(large < 7 * small, $"Opening 120 parameters took {large:F1} ms, 30 took {small:F1} ms.");
+
+        long small = Open(quarter, 30), large = Open(file, 120);
+        // Allow for fixed overhead and growth of the native file as we quadruple the number of parameters.
+        Assert.True(large < 7 * small, $"Opening 120 parameters allocated {large} bytes, 30 allocated {small}.");
     }
 
     // A damaged PromptManager directory entry (R-004 review RS-2: evidence/review-138-ee95b91/verify-RS2/rs2-summary.tsv) must not stop
