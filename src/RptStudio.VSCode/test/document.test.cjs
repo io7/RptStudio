@@ -150,6 +150,20 @@ test('a cross-tab calculation survives rejection, undo, redo, save and reopen', 
   assert.equal(grid(reopened).crossTab.measures[1].function,'DistinctCount');
 });
 
+test('record sorts list each scope\'s design keys in priority order and cannot be edited', async () => {
+  const meridian = name => fs.readFile(path.resolve(__dirname, '../../../tests/fixtures/meridian', name));
+  const aging = await meridian('InvoiceAgingRecordSort.rpt');
+  assert.deepEqual((await run('inspect',aging)).recordSorts, {keys:[{kind:'Database',field:'invoice.amount_net',direction:'Descending'}],unreadable:0});
+  assert.deepEqual(await run('save-design',aging,{}), aging);
+  await assert.rejects(run('save-design',aging,{recordSorts:{}}));
+  const statement = await run('inspect',await meridian('CustomerStatement.rpt'));
+  assert.equal(statement.recordSorts, undefined);
+  assert.deepEqual(statement.subreports.find(s => s.name === 'OpenInvoicesSub').layout.recordSorts.keys,
+    [{kind:'Database',field:'invoice.due_date',direction:'Ascending'}]);
+  const formula = await run('inspect',await meridian('RecordFormulaConsumers.rpt'));
+  assert.deepEqual(formula.recordSorts.keys, [{kind:'Group',field:'@GroupDigit',direction:'Ascending'},{kind:'Formula',field:'@SortDigit',direction:'Ascending'}]);
+  assert.equal((await run('inspect',await meridian('TransitTime.rpt'))).recordSorts, undefined);
+});
 test('native writes reject unknown edit properties without producing a saved report', async () => {
   const bytes = await fs.readFile(sample);
   const id = heading(await run('inspect',bytes)).id;

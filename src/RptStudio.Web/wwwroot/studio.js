@@ -1106,6 +1106,7 @@ function renderReport() {
   if (databaseFields.length) tree.append(databaseFieldOutline(databaseFields));
   if (layout.parameterDefinitions) tree.append(parameterOutline(layout.parameterDefinitions));
   if (layout.runningTotalOptions || layout.runningTotals?.length) tree.append(runningTotalOutline());
+  if (layout.recordSorts) tree.append(recordSortOutline(layout.recordSorts));
   // Draw a clipped portion in each section so the rule never paints over a section title.
   for (const {item, obj, box, first, rowFill} of spanning) {
     const last = obj.stroke.endSection, top = starts[first] + box.top / 15;
@@ -1198,6 +1199,31 @@ function runningTotalOutline() {
     }
     group.append(item);
   }
+  return group;
+}
+
+// Read only: the sort keys this scope's design defines, groups first by level, then record sorts in stored order.
+const sortKinds = {Group:"Group", Summary:"Group, summary sort", Database:"Record sort, database field", Formula:"Record sort, formula", Record:"Record sort"};
+function recordSortOutline({keys, unreadable}) {
+  const group = element("details", undefined, "record-sort-outline"), heading = element("summary", "Sort Order");
+  heading.append(element("span", String(keys.length)));
+  group.append(heading);
+  group.open = true;
+  const note = element("p", "As defined in the design. Rows saved with the report can be in another order.", "record-sort-note");
+  note.id = "record-sort-note";
+  const list = element("ol", undefined, "record-sort-list");
+  list.tabIndex = 0;
+  list.setAttribute("aria-label", "Sort keys in priority order");
+  list.setAttribute("aria-describedby", note.id);
+  for (const {kind, field, direction} of keys) {
+    const text = [field, sortKinds[kind] ?? kind, direction ?? "direction not recognized"].join(" · ");
+    const item = element("li", text);
+    item.title = text;
+    list.append(item);
+  }
+  group.append(note);
+  if (keys.length) group.append(list);
+  if (unreadable) group.append(element("p", `${unreadable} stored sort ${unreadable === 1 ? "entry is" : "entries are"} not listed: RptStudio cannot read ${unreadable === 1 ? "it" : "them"}.`, "record-sort-note"));
   return group;
 }
 

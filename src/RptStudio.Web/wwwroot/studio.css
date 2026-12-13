@@ -47,6 +47,9 @@ h2 { margin: 0; font-size: .95rem; font-weight: 680; letter-spacing: -.015em; co
 .outline summary span { float: right; font-variant-numeric: tabular-nums; color: var(--muted); font-size: .8rem; }
 .outline button, .outline .running-total-label { display: block; text-align: left; width: 100%; background: transparent; border: 0; padding: 5px 4px 5px 17px; font-size: .86rem; font-weight: 450; color: #44526a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .outline :is(button, .running-total-label):last-child { margin-bottom: 7px; }
+.outline .record-sort-list { margin: 0 0 7px; padding: 0 4px 0 2.1rem; font-size: .86rem; font-weight: 450; color: #44526a; }
+.outline .record-sort-list li { padding: 3px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.outline .record-sort-note { margin: 0 0 5px; padding: 0 4px 0 17px; font-size: .78rem; color: var(--muted); }
 .outline [aria-current=true], .bandname.selected { background: #e8efff; color: #244a9e; font-weight: 600; }
 .canvas-panel { background: #e5eaf1; min-width: 0; }
 .canvas-toolbar { display: flex; align-items: center; justify-content: space-between; background: #f6f8fb; padding: 10px 20px; border-bottom: 1px solid var(--border); gap: 8px; }
@@ -155,7 +158,7 @@ dialog th, dialog td { border: 1px solid #bbc6d6; padding: .3rem .65rem; }
 .vscode-editor .modes button[aria-pressed=true], .vscode-editor .modes button:hover:enabled {
   background: var(--vscode-toolbar-hoverBackground, #e9eef5); color: var(--ink); border-color: var(--border);
 }
-.vscode-editor .outline :is(summary, button, .running-total-label), .vscode-editor .mobile-picker,
+.vscode-editor .outline :is(summary, button, .running-total-label, .record-sort-list), .vscode-editor .mobile-picker,
 .vscode-editor #properties :is(label, legend, summary, dd) { color: var(--ink); }
 .vscode-editor .outline details, .vscode-editor .inspector fieldset { border-color: var(--border); }
 .vscode-editor .outline button:hover:enabled { background: var(--vscode-list-hoverBackground, #e9eef5); }

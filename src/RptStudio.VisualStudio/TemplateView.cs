@@ -375,6 +375,7 @@ internal sealed partial class TemplateView : UserControl
         AddDatabaseFieldsOutline(layout);
         AddParameterOutline(layout);
         AddRunningTotalOutline(layout);
+        AddRecordSortOutline(layout);
         if (previousGroupNode != null)
         {
             previousGroupNode.IsSelected = true;
