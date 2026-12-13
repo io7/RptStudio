@@ -31,19 +31,21 @@ internal static class NativeGroupRecords
     private static byte[] Value(string name, byte type, int width, int bytes) =>
         Frame(113, [..String(name), type, ..UInt16(width), ..String(""), ..Int32(bytes)]);
 
-    internal static byte[] OrderFormula(NativeGroupField field, int level)
+    internal static byte[] OrderFormula(NativeGroupField field, int level) => OrderFormula(field, OrderName(level));
+
+    internal static byte[] OrderFormula(NativeGroupField field, string name)
     {
         // Crystal records one field dependency in its generated order formula. Both possible
         // results are 2 for an ordinary group: the direction itself is in the group condition.
         string formula = $"if IsNull ({{{field.Source}}})\r\nthen 2\r\nelse 2";
-        var body = Frame(118, [..Value(OrderName(level), 6, 8, 8), ..UInt16(1), ..Reference(field.Source, field.Pool, field.Slot),
+        var body = Frame(118, [..Value(name, 6, 8, 8), ..UInt16(1), ..Reference(field.Source, field.Pool, field.Slot),
             ..String(formula), 5, 0, ..UInt16(1), ..new byte[16]]);
         return Frame(119, [..body, ..Int32(0)]);
     }
 
-    internal static byte[] NameField(NativeGroupField field, int level)
+    internal static byte[] NameField(NativeGroupField field, int level, byte kind = 0)
     {
-        return Frame(121, [..Value("", 11, field.NameWidth, field.NameBytes), 0, ..UInt16(level), 0, 0, 0, 1, 0]);
+        return Frame(121, [..Value("", 11, field.NameWidth, field.NameBytes), kind, ..UInt16(level), 0, 0, 0, 1, 0]);
     }
 
     internal static byte[] Summary(NativeDatabaseFields.Field measure, int level, GroupSummaryFunction function)

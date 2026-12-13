@@ -5,20 +5,28 @@ public sealed partial class ReportDocument
     private byte[] SetCrossTabProperties(ObjectFormatChange change)
     {
         var sheet = InspectFormat(change.Target);
-        var style = change.Properties.Where(p => !p.Key.StartsWith("Summary", StringComparison.Ordinal)).ToArray();
+        static bool Definition(PropertyEdit p) => p.Key == NativeCrossTabColumn.Key || p.Key.StartsWith("Summary", StringComparison.Ordinal);
+        var style = change.Properties.Where(p => !Definition(p)).ToArray();
         var settings = CrossTabExpert.Translate(change with { Properties = style }, sheet);
         if (style.Length == change.Properties.Count) return SetObjectFormat(settings);
 
         var values = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var edit in change.Properties.Where(p => p.Key.StartsWith("Summary", StringComparison.Ordinal)))
+        foreach (var edit in change.Properties.Where(Definition))
         {
             if (edit.ChangesFormula || edit.Value == null || !values.TryAdd(edit.Key, edit.Value) ||
                 !sheet.Properties.Any(p => p.Key == edit.Key && p.Input is "number" or "choice"))
-                throw new ArgumentException("Choose each available cross-tab calculation setting once.");
+                throw new ArgumentException("Choose each available cross-tab setting once.");
         }
         var (part, layout) = WritableScope(change.Target.Scope);
         var edits = new SortedDictionary<int, (int Size, byte[] Data)>();
-        foreach (var item in NativeCrossTabEdit.Read(part, layout, change.Target.Index, out _))
+        var summaries = NativeCrossTabEdit.Read(part, layout, change.Target.Index, out var grid);
+        if (values.Remove(NativeCrossTabColumn.Key, out string? field))
+        {
+            var column = NativeCrossTabColumn.Read(part, change.Target.Index, grid)
+                ?? throw new ArgumentException("This cross-tab column cannot be changed.");
+            column.Change(field, edits);
+        }
+        foreach (var item in summaries)
             item.Change(values, edits);
 
         if (edits.Count == 0) return style.Length == 0 ? original : SetObjectFormat(settings);
@@ -34,7 +42,7 @@ public sealed partial class ReportDocument
         byte[] payload = output.ToArray();
         TextRecord.ValidateFrames(payload);
         byte[] bytes = WriteContents(part, ContentsCodec.Encode(payload, part.Envelope));
-        // The new captions can change the offsets of the style records. Reopen
+        // The new field names and captions can change the offsets of the style records. Reopen
         // the in-memory copy before applying the rest of this one dialog edit.
         return style.Length == 0 ? bytes : Open(bytes).SetObjectFormat(settings);
     }
