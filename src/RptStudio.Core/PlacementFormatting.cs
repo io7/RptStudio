@@ -20,7 +20,9 @@ public sealed partial class ReportDocument
             var sheet = InspectFormat(target with { CrossTabExpert = false, FormatDialog = false });
             var (owner, scope) = WritableScope(target.Scope);
             var edits = NativeCrossTabEdit.Read(owner, scope, target.Index, out var grid);
-            return CrossTabExpert.Describe(sheet, edits, grid, NativeCrossTabColumn.Read(owner, target.Index, grid));
+            return CrossTabExpert.Describe(sheet, edits, grid,
+                NativeCrossTabColumn.Read(owner, target.Index, grid),
+                NativeCrossTabRow.Read(owner, target.Index, grid));
         }
         if (target.ChartExpert)
         {
