@@ -141,7 +141,11 @@ internal static class ModelPrinter
         compilation.Placements = SubreportCompilation.PlacementsOf(printModel);
         var scopes = layout == null ? null : PrintData.Scopes(printModel, layout, overrides);
         if (scopes != null)
-            foreach (var (definition, scope) in scopes) PrintCrossTabFormats.Bind(definition, scope.Layout, scope.Tables);
+            foreach (var (definition, scope) in scopes)
+            {
+                PrintCrossTabFormats.Bind(definition, scope.Layout, scope.Tables);
+                PrintNumberSpacing.Apply(definition, scope.Layout);
+            }
         PrintParameters.RewriteSubreportOptionalParameters(printModel, overrides, rangeNames);
         PrintSubreportParameters.BindFormulaSources(printModel);
         var subreportData = companions?.Bind(overrides, warnings) ?? RenderPrep.SubreportDataByCompanion(report, overrides, warnings);
