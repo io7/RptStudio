@@ -57,7 +57,7 @@ function formatCaption(obj) {
 
 const authoring = editorHost?.createCanvas({
   formatCaption, navigateMenu, editFormula:openWorkshop, editSubreport, subreportLinks:openSubreportLinks,
-  boundsOf, select, reportMenu, notify, isDiagonal, docs, showScope,
+  boundsOf, select, reportMenu, notify, isDiagonal, docs, showScope, objectLabel,
   move(obj, bounds) {
     if (Object.keys(bounds).every(k => bounds[k] === obj.bounds[k])) boxes.delete(obj.id);
     else boxes.set(obj.id, bounds);

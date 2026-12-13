@@ -766,6 +766,60 @@ test('an oversized shape can be dragged by its origin within native endpoint lim
   assert.equal(movedBounds(original,original,{x:32766,y:300},true,700,40,16,0).left,1);
 });
 
+test('Align with Object calculates in twips, rounds a half twip up and refuses results off the page', () => {
+  const {alignBounds} = require('../canvas');
+  const target = {left:300, top:40, width:1000, height:240}, reference = {left:1440, top:900, width:2001, height:200};
+  const align = (edge, ref = reference, t = target, page = 12000) => alignBounds(t, ref, edge, page);
+  assert.deepEqual(align('left').bounds, {...target, left:1440});
+  assert.deepEqual(align('right').bounds, {...target, left:2441});
+  assert.deepEqual(align('center').bounds, {...target, left:1941}, '1940.5 twips rounds up');
+  assert.equal(align('center', reference, {...target, width:1001}).bounds.left, 1940);
+  assert.deepEqual(align('width').bounds, {...target, width:2001});
+  // The page edge is allowed; one twip past it, or past the native origin limit, is refused.
+  assert.equal(align('left', {...reference, left:11000}).bounds.left, 11000);
+  assert.match(align('left', {...reference, left:11001}).error, /right edge of the page/);
+  assert.match(align('width', reference, {...target, left:10000}).error, /right edge of the page/);
+  assert.match(align('left', {...reference, left:32768, width:1}, target, 70000).error, /right edge of the page/);
+  // A negative result is refused, also when it is only half a twip below zero.
+  assert.match(align('right', {...reference, left:0, width:500}).error, /left of the page/);
+  assert.match(align('center', {...reference, left:0, width:500}, {...target, width:501}).error, /left of the page/);
+  assert.equal(align('center', {...reference, left:0, width:500}, {...target, width:500}).bounds.left, 0);
+  for (const bad of [{...reference, width:0}, {...reference, height:0}, {...reference, left:-1}, {...reference, left:1.5}, null])
+    assert.match(align('left', bad).error, /real size/);
+  assert.match(align('left', reference, {...target, width:0}).error, /real size/);
+  assert.match(align('top').error, /Choose how/);
+  assert.match(align('left', reference, target, NaN).error, /page width/);
+  assert.deepEqual(target, {left:300, top:40, width:1000, height:240});
+});
+
+test('an alignment is one bounds edit that keeps pending edits and survives undo, redo, save and reopen', async t => {
+  const {alignBounds} = require('../canvas');
+  const {doc, uri} = await fixture(t);
+  const movable = o => ['Text','Field heading','Field'].includes(o.kind) && o.canSetBounds && !o.endpoint && o.bounds.width > 0 && o.bounds.height > 0;
+  const home = doc.layout.sections.find(s => s.objects.some(o => movable(o) && o.kind !== 'Field'));
+  const target = home.objects.find(o => movable(o) && o.kind !== 'Field');
+  const reference = doc.layout.sections.filter(s => s !== home).flatMap(s => s.objects).find(o => movable(o) && o.kind === 'Field');
+  const twips = ({left, top, width, height}) => ({left, top, width, height});
+  // A pending caption on the target and a pending drag of the reference stay; the pending
+  // reference position, not the saved one, is the one the target lines up with.
+  doc.change([{group:'labels', id:target.id, value:'Aligned heading'}], doc.epoch);
+  const dragged = {...twips(reference.bounds), left:reference.bounds.left + (reference.bounds.left >= 15 ? -15 : 15)};
+  doc.change([{group:'bounds', id:reference.id, value:dragged}], doc.epoch);
+  const {bounds} = alignBounds(target.bounds, dragged, 'left', doc.layout.widthTwips);
+  assert.deepEqual(bounds, {...twips(target.bounds), left:dragged.left});
+  const align = doc.change([{group:'bounds', id:target.id, value:bounds}], doc.epoch);
+  await align.undo();
+  assert.equal(doc.edits.bounds[target.id], undefined);
+  assert.equal(doc.edits.labels[target.id], 'Aligned heading');
+  assert.deepEqual(doc.edits.bounds[reference.id], dragged);
+  await align.redo();
+  await doc.save(uri, true);
+  const saved = (await Report.open(uri)).layout.sections.flatMap(s => s.objects);
+  assert.deepEqual(twips(saved.find(o => o.name === target.name).bounds), bounds);
+  assert.equal(saved.find(o => o.name === target.name).text, 'Aligned heading');
+  assert.deepEqual(twips(saved.find(o => o.name === reference.name).bounds), dragged);
+});
+
 test('an edit made while a native insertion runs survives a rejected placement', async t => {
   const {doc} = await fixture(t);
   const pending = doc.insert(insertion('Box','InsertRace'),doc.epoch);

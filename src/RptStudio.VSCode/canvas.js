@@ -32,6 +32,31 @@ function captureControl(event, item, band, start) {
     height:band.offsetHeight, moved:false};
 }
 
+const ALIGN_EDGES = [['left', 'Left edges'], ['right', 'Right edges'], ['center', 'Horizontal centers'], ['width', 'Same width']];
+
+// Align with Object… changes only the left edge or the width, in native twips, so the zoom
+// cannot change the result. It refuses a result off the page instead of clamping it: a
+// clamped object would look aligned without being aligned.
+function alignBounds(target, reference, edge, pageWidth) {
+  const sized = b => b != null && [b.left, b.top, b.width, b.height].every(Number.isSafeInteger)
+    && b.left >= 0 && b.top >= 0 && b.width > 0 && b.height > 0;
+  if (!sized(target) || !sized(reference)) return {error:'Only text and field objects with a real size can be aligned.'};
+  if (!Number.isSafeInteger(pageWidth) || pageWidth <= 0) return {error:'The page width of this report is unknown, so nothing was aligned.'};
+  let left = target.left, width = target.width;
+  if (edge === 'left') left = reference.left;
+  else if (edge === 'right') left = reference.left + reference.width - target.width;
+  else if (edge === 'center') {
+    // Twice the exact left edge. An odd value is a half twip, which rounds up.
+    const twice = 2 * reference.left + reference.width - target.width;
+    left = twice < 0 ? -1 : Math.floor((twice + 1) / 2);
+  } else if (edge === 'width') width = reference.width;
+  else return {error:'Choose how to align the object.'};
+  if (left < 0) return {error:'The object would start left of the page. Choose another alignment, or move the reference object first.'};
+  if (left > 32767 || left + width > pageWidth)
+    return {error:'The object would pass the right edge of the page. Choose another alignment, or make the object narrower first.'};
+  return {bounds:{left, top:target.top, width, height:target.height}};
+}
+
 function createGroupForm(toolbar, scroll, openForm, submit) {
   const open = document.createElement('button');
   open.type = 'button'; open.textContent = 'Insert group…';
@@ -127,7 +152,7 @@ function extendedFeatures(docs, isDiagonal, showScope) {
 }
 
 function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, deleteControl, properties, editText, editFormula, editSubreport, subreportLinks, formatCaption, navigateMenu, reportMenu,
-  notify, isDiagonal, docs, showScope, requestMode, onFieldToolChange}) {
+  notify, isDiagonal, docs, showScope, requestMode, onFieldToolChange, objectLabel = obj => obj.name || obj.kind}) {
   const tools = document.createElement('div');
   tools.className = 'report-tools';
   tools.setAttribute('role', 'group');
@@ -178,12 +203,17 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
   deleteButton.type = 'button';
   deleteButton.textContent = 'Delete';
   deleteButton.setAttribute('role', 'menuitem');
-  menu.append(formulaButton, textButton, subreportButton, propertyButton, expertButton, linksButton, deleteButton);
+  const alignButton = document.createElement('button');
+  alignButton.type = 'button';
+  alignButton.textContent = 'Align with Object…';
+  alignButton.setAttribute('role', 'menuitem');
+  menu.append(formulaButton, textButton, subreportButton, propertyButton, expertButton, linksButton, alignButton, deleteButton);
   const refreshReportMenu = reportMenu(menu, () => context?.node, hideMenu);
   menu.onkeydown = navigateMenu;
   document.body.append(menu);
   const buttons = new Map();
   const fragments = new WeakMap();
+  const items = new Map();
   let layout, scope, tool, context, drag, selectedBand = 0;
 
   let drawing;
@@ -259,6 +289,7 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
     formulaButton.hidden = previewMode || obj?.formulaOrdinal == null;
     textButton.hidden = previewMode || !obj?.editable || !['Text','Field heading'].includes(obj.kind);
     deleteButton.hidden = previewMode || !obj?.canDelete || !deleteControl;
+    alignButton.hidden = !alignable(obj) || !alignmentChoices(obj).length;
     refreshReportMenu();
     menu.hidden = false;
     const bounds = node.getBoundingClientRect();
@@ -313,6 +344,122 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
     hideMenu();
     if (obj?.canDelete && deleteControl) deleteControl(obj);
   };
+  alignButton.onclick = () => {
+    const opener = context;
+    hideMenu();
+    if (opener?.obj && alignable(opener.obj)) showAlign(opener.obj, opener.node);
+  };
+
+  // The first slice aligns movable text and fields with a real size in the open scope only.
+  // Drawings, pictures, grids, cross-tabs and subreport objects keep their own move rules.
+  function alignable(obj) {
+    if (previewMode || tools.hidden || layout?.legacyArchive || !['Text', 'Field heading', 'Field'].includes(obj?.kind)) return false;
+    if (!obj.canSetBounds || obj.endpoint || !layout.sections.some(s => s.objects.includes(obj))) return false;
+    const b = boundsOf(obj);
+    return b.width > 0 && b.height > 0;
+  }
+  // References are named by section and visible text. Two that read alike get their object
+  // name, then a number in canvas order.
+  function alignmentChoices(target) {
+    const choices = layout.sections.flatMap(section => section.objects
+      .filter(obj => obj !== target && alignable(obj))
+      .map(obj => ({obj, section, label:section.name + ' · ' + objectLabel(obj)})));
+    const repeated = () => {
+      const counts = new Map();
+      for (const {label} of choices) counts.set(label, (counts.get(label) ?? 0) + 1);
+      return counts;
+    };
+    let counts = repeated();
+    for (const choice of choices)
+      if (counts.get(choice.label) > 1 && choice.obj.name && !choice.label.endsWith('(' + choice.obj.name + ')')) choice.label += ' (' + choice.obj.name + ')';
+    counts = repeated();
+    const seen = new Map();
+    for (const choice of choices) {
+      if (counts.get(choice.label) < 2) continue;
+      const number = (seen.get(choice.label) ?? 0) + 1;
+      seen.set(choice.label, number);
+      choice.label += ' #' + number;
+    }
+    return choices;
+  }
+  // Default to the object in another section that overlaps the target the most: that is
+  // usually the column it belongs to.
+  function defaultReference(target, choices) {
+    const t = boundsOf(target), home = layout.sections.find(s => s.objects.includes(target));
+    let best = 0, score = [-1, -Infinity];
+    choices.forEach((choice, index) => {
+      const r = boundsOf(choice.obj);
+      const next = [choice.section === home ? 0 : 1, Math.min(t.left + t.width, r.left + r.width) - Math.max(t.left, r.left)];
+      if (next[0] > score[0] || (next[0] === score[0] && next[1] > score[1])) { best = index; score = next; }
+    });
+    return best;
+  }
+  function showAlign(target, opener) {
+    const choices = alignmentChoices(target);
+    if (!choices.length) return;
+    const opened = {layout, scope};
+    const part = (tag, className, text) => {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      if (text != null) node.textContent = text;
+      return node;
+    };
+    const dialog = part('dialog', 'format-dialog parameter-modal align-dialog');
+    const heading = part('h2', undefined, 'Align with Object');
+    heading.id = 'align-dialog-title';
+    dialog.setAttribute('aria-labelledby', heading.id);
+    const header = part('header');
+    header.append(heading);
+    const form = part('form', 'parameter-form'), body = part('div', 'parameter-body');
+    const intro = part('p', 'parameter-detail', 'Lines up ' + objectLabel(target) + ' with another object. Only its left edge or width changes.');
+    const reference = part('select'), edge = part('select');
+    choices.forEach((choice, index) => reference.add(new Option(choice.label, String(index))));
+    reference.selectedIndex = defaultReference(target, choices);
+    for (const [value, text] of ALIGN_EDGES) edge.add(new Option(text, value));
+    const referenceLabel = part('label'), edgeLabel = part('label');
+    referenceLabel.append(part('span', undefined, 'Reference object'), reference);
+    edgeLabel.append(part('span', undefined, 'Align'), edge);
+    body.append(intro, referenceLabel, edgeLabel);
+    const status = part('span', 'parameter-status');
+    status.setAttribute('role', 'alert');
+    const apply = part('button', 'primary', 'Apply'), cancel = part('button', undefined, 'Cancel');
+    apply.type = 'submit';
+    cancel.type = 'button';
+    cancel.onclick = () => dialog.close();
+    const footer = part('footer');
+    footer.append(status, apply, cancel);
+    form.append(body, footer);
+    dialog.append(header, form);
+    form.addEventListener('input', () => { status.textContent = ''; });
+    form.onsubmit = event => {
+      event.preventDefault();
+      const ref = choices[reference.selectedIndex]?.obj;
+      // Recheck the scope, the objects and editability: the report may have changed meanwhile.
+      if (layout !== opened.layout || scope !== opened.scope || !alignable(target) || !alignable(ref)) {
+        status.textContent = 'The report changed. Cancel, then open Align with Object again.';
+        return;
+      }
+      const current = boundsOf(target);
+      const result = alignBounds(current, boundsOf(ref), edge.value, layout.widthTwips);
+      if (result.error) { status.textContent = result.error; return; }
+      if (['left', 'top', 'width', 'height'].every(key => result.bounds[key] === current[key])) {
+        status.textContent = 'Already aligned. Nothing was changed.';
+        return;
+      }
+      // The same call as the end of a drag: one pending bounds edit and one undo step.
+      move(target, result.bounds);
+      dialog.close();
+    };
+    dialog.onclose = () => {
+      dialog.remove();
+      // Apply re-renders the canvas, so the opener is gone; Cancel and Escape go back to it.
+      const node = opener?.isConnected ? opener : items.get(target);
+      if (node?.isConnected) node.focus({preventScroll:true});
+    };
+    document.body.append(dialog);
+    dialog.showModal();
+    reference.focus();
+  }
   document.addEventListener('pointerdown', event => { if (!menu.contains(event.target)) hideMenu(); }, true);
   menu.addEventListener('focusout', event => { if (!menu.contains(event.relatedTarget)) hideMenu(); });
   document.addEventListener('keydown', event => {
@@ -381,7 +528,7 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
       return true;
     },
     reset(current, id, preview) {
-      endDrag(); hideMenu();
+      endDrag(); hideMenu(); items.clear();
       showFeatures();
       const sameScope = layout != null && scope === id;
       if (sameScope && (current.subreports?.length ?? 0) > (layout.subreports?.length ?? 0)) subreportName.value = '';
@@ -466,6 +613,7 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
       });
     },
     object(item, outline, obj, band, index) {
+      items.set(obj, item);
       if (tools.hidden) return;
       if (!obj.canSetBounds) return;
       item.addEventListener('pointerdown', event => {
@@ -495,4 +643,4 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
   };
 }
 
-if (typeof module !== 'undefined') module.exports = {movedBounds, captureControl, createAuthoringCanvas};
+if (typeof module !== 'undefined') module.exports = {movedBounds, captureControl, createAuthoringCanvas, alignBounds};
