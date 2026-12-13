@@ -3,8 +3,14 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const {createHash, randomUUID} = require('node:crypto');
 const {run, MAX_FILE, MAX_CLOCKS} = require('./engine');
-const groups = ['labels', 'bindings', 'bounds', 'grids', 'fonts', 'drawingStyles', 'groupOrders', 'groupIntervals', 'suppressFormulas', 'formatFormulas'];
-const empty = () => Object.fromEntries(groups.map(g => [g, Object.create(null)]));
+const {
+  groups,
+  emptyEdits: empty,
+  layoutInScope,
+  planEditGesture,
+  planStepApplication,
+  isGestureUnchanged
+} = require('./document-edits');
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 async function readReport(file) {
   const handle = await fs.open(file, 'r');
@@ -48,16 +54,6 @@ async function writeReport(target, bytes, expected, token) {
     // Once the commit starts, wait for its outcome even if the editor cancels.
     await run('commit-file', Buffer.alloc(0), {destination:target, stagingId, expectedHash:expected});
   } finally { await fs.rm(temp, {force: true}); }
-}
-function layoutInScope(layout, scope) {
-  if (!scope) return layout;
-  const children = [...layout.subreports];
-  while (children.length) {
-    const child = children.pop();
-    if (child.id === scope) return child.layout;
-    children.push(...child.layout.subreports);
-  }
-  throw new Error('The selected report could not be found.');
 }
 function groupsInScope(layout, scope) { return layoutInScope(layout, scope).groups ?? []; }
 class Report {
@@ -138,63 +134,38 @@ class Report {
     if (epoch !== this.epoch || !Array.isArray(patches) || !patches.length) return;
     if (this.pendingHistory) throw new Error('Undo or redo is in progress. Try the edit again.');
     const changes = this.edits;
-    let acceptedDiagonal = false;
-    const updates = [];
-    for (const patch of patches) {
-      if (!patch || !groups.includes(patch.group)) throw new Error('Unknown report edit target.');
-      const targets = {groupOrders:this.editableGroups, groupIntervals:this.calendarGroups, formatFormulas:this.formatRuleIds}[patch.group] ?? this.ids;
-      if (!targets.has(patch.id)) throw new Error('Unknown report edit target.');
-      const value = patch.value ?? null;
-      if (value !== null && ((['labels','bindings','suppressFormulas','formatFormulas'].includes(patch.group) && typeof value !== 'string') ||
-          (patch.group === 'groupOrders' && !['Ascending','Descending'].includes(value)) ||
-          (patch.group === 'groupIntervals' && !this.calendarGroups.get(patch.id).includes(value)) ||
-          (['grids','bounds','fonts','drawingStyles'].includes(patch.group) && (typeof value !== 'object' || Array.isArray(value))))) throw new Error('Invalid report edit.');
-      const previous = this.edits[patch.group][patch.id] ?? null;
-      if (JSON.stringify(value) === JSON.stringify(previous)) continue;
-      if (patch.group === 'bounds' && value?.width && value.height) {
-        const layout = layoutInScope(this.layout, patch.id.slice(0, patch.id.lastIndexOf(':')));
-        const obj = layout.sections.flatMap(s => s.objects).find(o => o.id === patch.id);
-        const sameSize = b => value.width === b?.width && value.height === b?.height;
-        if (obj?.kind === 'Line' && !sameSize(obj.bounds) && !sameSize(previous)) {
-          if (!extended) throw new Error('Only vertical or horizontal lines are supported. Give the line a width of 0 or a height of 0.');
-          acceptedDiagonal = true;
-        }
-      }
-      updates.push({group:patch.group, id:patch.id, before:previous, after:value});
-    }
-    if (!updates.length) return;
+    const open = this.gesture;
+    const activeGesture = open && open.edits === changes && open.version === this.editVersion ? open : null;
+    const plan = planEditGesture(this, patches, {gesture, extended, openGesture: activeGesture});
+    if (!plan) return;
     // A pending resize can still be saved, moved or redone after a mode change. The check
     // above uses the current setting on each new resize, even within this batch.
-    if (acceptedDiagonal) changes.allowDiagonalLines = true;
-    const open = this.gesture;
-    if (typeof gesture === 'string' && open?.id === gesture && open.edits === changes && open.version === this.editVersion) {
-      for (const update of updates) {
-        const key = JSON.stringify([update.group, update.id]);
-        if (open.steps.has(key)) open.steps.get(key).after = update.after; else open.steps.set(key, update);
-      }
+    if (plan.acceptedDiagonal) changes.allowDiagonalLines = true;
+    if (plan.mode === 'join') {
+      open.steps = plan.steps;
       open.apply('after');
       open.version = this.editVersion;
       return;
     }
-    const steps = new Map(updates.map(update => [JSON.stringify([update.group, update.id]), update]));
+    const record = {steps: plan.steps};
     const apply = side => {
       if (changes !== this.edits) return false;
-      let changed = false;
-      for (const step of steps.values()) {
-        const {group, id} = step, value = step[side];
-        if (JSON.stringify(value) === JSON.stringify(this.edits[group][id] ?? null)) continue;
+      const mutations = planStepApplication(this.edits, record.steps, side);
+      if (!mutations.length) return false;
+      for (const {group, id, value} of mutations) {
         if (value === null) delete this.edits[group][id]; else this.edits[group][id] = value;
-        changed = true;
       }
-      if (changed) this.editVersion++;
-      return changed;
+      this.editVersion++;
+      return true;
     };
     const entry = {
       undo: () => { this.gesture = undefined; return apply('before'); },
       redo: () => { this.gesture = undefined; return apply('after'); }
     };
     apply('after');
-    if (typeof gesture === 'string') this.gesture = {id:gesture, entry, steps, apply, edits:changes, version:this.editVersion};
+    if (plan.openGestureId !== undefined) {
+      this.gesture = Object.assign(record, {id: plan.openGestureId, entry, apply, edits: changes, version: this.editVersion});
+    }
     return entry;
   }
   // Ends an Edit Text Object session. unchanged tells that its undo step ends where it started
@@ -203,8 +174,7 @@ class Report {
     const open = this.gesture;
     if (typeof gesture !== 'string' || open?.id !== gesture) return;
     this.gesture = undefined;
-    const unchanged = [...open.steps.values()].every(step => JSON.stringify(step.before) === JSON.stringify(step.after));
-    return {entry:open.entry, unchanged};
+    return {entry: open.entry, unchanged: isGestureUnchanged(open.steps)};
   }
   insert(control, epoch, token) {
     return this.structuralEdit({insert:control}, epoch, token);

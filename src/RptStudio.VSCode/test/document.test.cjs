@@ -1194,3 +1194,306 @@ test('Section Expert inspect-format separates read-only inherited area paging fr
     properties:[{key:'AreaNewPageBefore', value:'false'}]
   }));
 });
+
+function syntheticReport() {
+  const layout = {
+    sections: [{
+      id: 's:0',
+      formatRules: [{id: 's:0#SectionBackColor'}],
+      objects: [
+        {id: ':1', kind: 'Text', bounds: {left: 100, top: 40, width: 800, height: 200}, formatRules: [{id: ':1#FontColor'}]},
+        {id: ':2', kind: 'Field', bounds: {left: 100, top: 260, width: 900, height: 200}},
+        {id: ':3', kind: 'Line', bounds: {left: 120, top: 60, width: 600, height: 0}},
+        {id: ':4', kind: 'Line', bounds: {left: 120, top: 100, width: 500, height: 150}},
+        {id: ':5', kind: 'Box', bounds: {left: 200, top: 120, width: 400, height: 220}}
+      ]
+    }],
+    groups: [
+      {id: ':g0', canEditOrder: true, canEditInterval: true},
+      {id: ':g1', canEditOrder: true, canEditInterval: false}
+    ],
+    groupDateIntervals: ['Daily', 'Monthly', 'Quarterly'],
+    subreports: [{
+      id: '/1',
+      layout: {
+        sections: [{
+          id: '/1:s0',
+          objects: [
+            {id: '/1:10', kind: 'Line', bounds: {left: 60, top: 30, width: 300, height: 0}}
+          ]
+        }],
+        groups: [],
+        subreports: []
+      }
+    }]
+  };
+  return new Report({fsPath: '/synthetic/report.rpt'}, '/synthetic/report.rpt', Buffer.alloc(0), layout, '', Buffer.alloc(0), []);
+}
+
+test('pure edit gesture planning coalesces repeated updates, handles no-ops and preserves rejection order', () => {
+  const {
+    planEditUpdates,
+    coalesceGestureSteps,
+    planEditGesture,
+    planStepApplication,
+    isGestureUnchanged
+  } = require('../document-edits');
+  const doc = syntheticReport();
+
+  // Empty, non-array, and matching-value patches are pure no-ops.
+  assert.equal(planEditGesture(doc, []), null);
+  assert.equal(planEditGesture(doc, null), null);
+  assert.equal(planEditGesture(doc, [{group: 'labels', id: ':1', value: null}]), null);
+  assert.equal(planEditGesture(doc, [{group: 'labels', id: ':1', value: undefined}]), null);
+
+  // Repeated updates to the same target in one batch coalesce to the latest value without mutating state.
+  const first = planEditGesture(doc, [
+    {group: 'labels', id: ':1', value: 'Draft 1'},
+    {group: 'labels', id: ':1', value: 'Draft 2'}
+  ], {gesture: 'g1'});
+  assert.equal(first.mode, 'create');
+  assert.equal(first.openGestureId, 'g1');
+  assert.equal(first.acceptedDiagonal, false);
+  assert.deepEqual([...first.steps.values()], [{group: 'labels', id: ':1', before: null, after: 'Draft 2'}]);
+  assert.equal(doc.edits.labels[':1'], undefined);
+
+  // Coalescing into an open gesture keeps the original before value and leaves the previous step map intact.
+  doc.edits.labels[':1'] = 'Draft 2';
+  const joined = planEditGesture(doc, [
+    {group: 'labels', id: ':1', value: 'Draft 3'},
+    {group: 'bindings', id: ':2', value: 'invoice.code'}
+  ], {gesture: 'g1', openGesture: {id: 'g1', steps: first.steps}});
+  assert.equal(joined.mode, 'join');
+  assert.deepEqual([...joined.steps.values()], [
+    {group: 'labels', id: ':1', before: null, after: 'Draft 3'},
+    {group: 'bindings', id: ':2', before: null, after: 'invoice.code'}
+  ]);
+  assert.deepEqual([...first.steps.values()], [{group: 'labels', id: ':1', before: null, after: 'Draft 2'}]);
+  assert.equal(isGestureUnchanged(joined.steps), false);
+
+  // A different gesture id or an unnamed edit starts a fresh plan rather than joining.
+  const separate = planEditGesture(doc, [{group: 'labels', id: ':1', value: 'Other'}], {
+    gesture: 'g2', openGesture: {id: 'g1', steps: joined.steps}
+  });
+  assert.equal(separate.mode, 'create');
+  assert.equal(separate.openGestureId, 'g2');
+  const unnamed = planEditGesture(doc, [{group: 'labels', id: ':1', value: 'Other'}], {
+    openGesture: {id: 'g1', steps: joined.steps}
+  });
+  assert.equal(unnamed.mode, 'create');
+  assert.equal(unnamed.openGestureId, undefined);
+
+  // Returning every coalesced target to its initial value marks the gesture unchanged.
+  const reverted = coalesceGestureSteps(joined.steps, [
+    {group: 'labels', id: ':1', before: 'Draft 3', after: null},
+    {group: 'bindings', id: ':2', before: 'invoice.code', after: null}
+  ]);
+  assert.equal(isGestureUnchanged(reverted), true);
+  assert.deepEqual(planStepApplication(doc.edits, joined.steps, 'after'), [
+    {group: 'labels', id: ':1', value: 'Draft 3'},
+    {group: 'bindings', id: ':2', value: 'invoice.code'}
+  ]);
+  assert.deepEqual(planStepApplication(doc.edits, joined.steps, 'before'), [
+    {group: 'labels', id: ':1', value: null}
+  ]);
+
+  // Rejection order: unknown group -> unknown target -> invalid value -> diagonal refusal.
+  assert.throws(() => planEditUpdates(doc, [null]), /Unknown report edit target/);
+  assert.throws(() => planEditUpdates(doc, [{group: '__proto__', id: ':1', value: 42}]), /Unknown report edit target/);
+  assert.throws(() => planEditUpdates(doc, [{group: 'groupIntervals', id: ':g1', value: 'Hourly'}]), /Unknown report edit target/);
+  assert.throws(() => planEditUpdates(doc, [{group: 'formatFormulas', id: ':1', value: 42}]), /Unknown report edit target/);
+  assert.throws(() => planEditUpdates(doc, [{group: 'bounds', id: ':3', value: [1, 2]}]), /Invalid report edit/);
+  assert.throws(() => planEditUpdates(doc, [{group: 'groupOrders', id: ':g0', value: 'Specified'}]), /Invalid report edit/);
+  assert.throws(() => planEditUpdates(doc, [{group: 'groupIntervals', id: ':g0', value: 'Hourly'}]), /Invalid report edit/);
+  assert.throws(() => planEditUpdates(doc, [{group: 'labels', id: ':1', value: 99}]), /Invalid report edit/);
+  assert.throws(() => planEditUpdates(doc, [
+    {group: 'labels', id: ':1', value: 'Draft 2'},
+    {group: 'bounds', id: ':3', value: {left: 120, top: 60, width: 600, height: 140}}
+  ], false), /Only vertical or horizontal/);
+  assert.equal(doc.edits.labels[':1'], 'Draft 2');
+  assert.equal(doc.edits.bounds[':3'], undefined);
+});
+
+test('multi-update gestures coalesce into one Undo/Redo step and preserve null removal and no-ops', () => {
+  const doc = syntheticReport();
+  const epoch = doc.epoch;
+
+  const step = doc.change([{group: 'labels', id: ':1', value: 'Alpha'}], epoch, 'g-multi');
+  assert.ok(step);
+  assert.equal(doc.editVersion, 1);
+
+  // Repeated updates to :1 and a second target :2 join the same undo step.
+  assert.equal(doc.change([
+    {group: 'labels', id: ':1', value: 'Alpha Beta'},
+    {group: 'bindings', id: ':2', value: 'order.code'},
+    {group: 'labels', id: ':1', value: 'Final Title'}
+  ], epoch, 'g-multi'), undefined);
+  assert.equal(doc.editVersion, 2);
+  assert.equal(doc.edits.labels[':1'], 'Final Title');
+  assert.equal(doc.edits.bindings[':2'], 'order.code');
+
+  // A no-op inside the gesture does not bump editVersion or break joining.
+  assert.equal(doc.change([{group: 'labels', id: ':1', value: 'Final Title'}], epoch, 'g-multi'), undefined);
+  assert.equal(doc.editVersion, 2);
+
+  // Null removal inside the gesture deletes the key while another target joins the same step.
+  assert.equal(doc.change([
+    {group: 'bindings', id: ':2', value: null},
+    {group: 'groupOrders', id: ':g0', value: 'Descending'},
+    {group: 'formatFormulas', id: 's:0#SectionBackColor', value: 'crWhite'}
+  ], epoch, 'g-multi'), undefined);
+  assert.equal(doc.editVersion, 3);
+  assert.equal(Object.hasOwn(doc.edits.bindings, ':2'), false);
+  assert.equal(doc.edits.groupOrders[':g0'], 'Descending');
+  assert.equal(doc.edits.formatFormulas['s:0#SectionBackColor'], 'crWhite');
+
+  assert.deepEqual(doc.endGesture('g-multi'), {entry: step, unchanged: false});
+  assert.equal(doc.endGesture('g-multi'), undefined);
+
+  // One Undo reverts every coalesced edit; repeating Undo is a no-op.
+  assert.equal(step.undo(), true);
+  assert.equal(doc.editVersion, 4);
+  assert.equal(Object.hasOwn(doc.edits.labels, ':1'), false);
+  assert.equal(Object.hasOwn(doc.edits.bindings, ':2'), false);
+  assert.equal(Object.hasOwn(doc.edits.groupOrders, ':g0'), false);
+  assert.equal(Object.hasOwn(doc.edits.formatFormulas, 's:0#SectionBackColor'), false);
+  assert.equal(step.undo(), false);
+  assert.equal(doc.editVersion, 4);
+
+  // One Redo restores the final coalesced values; repeating Redo is a no-op.
+  assert.equal(step.redo(), true);
+  assert.equal(doc.editVersion, 5);
+  assert.equal(doc.edits.labels[':1'], 'Final Title');
+  assert.equal(Object.hasOwn(doc.edits.bindings, ':2'), false);
+  assert.equal(doc.edits.groupOrders[':g0'], 'Descending');
+  assert.equal(doc.edits.formatFormulas['s:0#SectionBackColor'], 'crWhite');
+  assert.equal(step.redo(), false);
+  assert.equal(doc.editVersion, 5);
+
+  // Standalone null removal (including undefined normalized to null) removes the key and supports Undo/Redo.
+  const removal = doc.change([{group: 'labels', id: ':1', value: undefined}], epoch);
+  assert.ok(removal);
+  assert.equal(Object.hasOwn(doc.edits.labels, ':1'), false);
+  assert.equal(removal.undo(), true);
+  assert.equal(doc.edits.labels[':1'], 'Final Title');
+  assert.equal(removal.redo(), true);
+  assert.equal(Object.hasOwn(doc.edits.labels, ':1'), false);
+
+  // A multi-update gesture edited back to its starting state ends unchanged and its Undo/Redo are no-ops.
+  const roundTrip = doc.change([
+    {group: 'labels', id: ':1', value: 'Temporary'},
+    {group: 'groupOrders', id: ':g0', value: 'Ascending'}
+  ], epoch, 'g-roundtrip');
+  assert.ok(roundTrip);
+  assert.equal(doc.change([
+    {group: 'labels', id: ':1', value: null},
+    {group: 'groupOrders', id: ':g0', value: 'Descending'}
+  ], epoch, 'g-roundtrip'), undefined);
+  assert.deepEqual(doc.endGesture('g-roundtrip'), {entry: roundTrip, unchanged: true});
+  const stableVersion = doc.editVersion;
+  assert.equal(roundTrip.undo(), false);
+  assert.equal(roundTrip.redo(), false);
+  assert.equal(doc.editVersion, stableVersion);
+  assert.equal(Object.hasOwn(doc.edits.labels, ':1'), false);
+  assert.equal(doc.edits.groupOrders[':g0'], 'Descending');
+});
+
+test('document change preserves epoch refusal, pending-history rejection order, atomic failure and stale undo', () => {
+  const doc = syntheticReport();
+  const epoch = doc.epoch;
+
+  // Stale epoch and empty/non-array patches return undefined before pendingHistory or patch validation.
+  doc.pendingHistory = 1;
+  assert.equal(doc.change([{group: 'bad', id: 'missing', value: 1}], epoch - 1), undefined);
+  assert.equal(doc.change([], epoch), undefined);
+  assert.equal(doc.change(null, epoch), undefined);
+  assert.throws(() => doc.change([{group: 'bad', id: 'missing', value: 1}], epoch), /Undo or redo is in progress/);
+  doc.pendingHistory = 0;
+
+  // A failing patch later in a batch leaves edits, version and the open gesture intact.
+  const openStep = doc.change([{group: 'labels', id: ':1', value: 'Start'}], epoch, 'g-keep');
+  assert.ok(openStep);
+  const versionBeforeFail = doc.editVersion;
+  assert.throws(() => doc.change([
+    {group: 'bindings', id: ':2', value: 'customer.id'},
+    {group: 'groupOrders', id: ':g0', value: 'Invalid'}
+  ], epoch, 'g-keep'), /Invalid report edit/);
+  assert.equal(doc.edits.bindings[':2'], undefined);
+  assert.equal(doc.editVersion, versionBeforeFail);
+  assert.equal(doc.change([{group: 'labels', id: ':1', value: 'Continued'}], epoch, 'g-keep'), undefined);
+  assert.deepEqual(doc.endGesture('g-keep'), {entry: openStep, unchanged: false});
+
+  // Resetting replaces edits and bumps epoch, making earlier undo/redo stale until that snapshot is restored.
+  const beforeReset = doc.snapshot();
+  doc.reset(Buffer.alloc(0), doc.layout);
+  const versionAfterReset = doc.editVersion;
+  assert.notEqual(doc.epoch, epoch);
+  assert.equal(doc.change([{group: 'labels', id: ':1', value: 'Stale epoch'}], epoch), undefined);
+  assert.equal(openStep.undo(), false);
+  assert.equal(openStep.redo(), false);
+  assert.equal(doc.editVersion, versionAfterReset);
+  assert.equal(doc.edits.labels[':1'], undefined);
+
+  // Restoring the previous snapshot reactivates undo for that edits bag even at a newer epoch.
+  doc.restore(beforeReset);
+  assert.equal(doc.edits.labels[':1'], 'Continued');
+  assert.equal(openStep.undo(), true);
+  assert.equal(Object.hasOwn(doc.edits.labels, ':1'), false);
+});
+
+test('diagonal line bounds obey mode switches across main report, subreport and stored diagonals', () => {
+  const doc = syntheticReport();
+  const diagonal = {left: 120, top: 60, width: 600, height: 140};
+
+  // SAP mode refuses a new diagonal resize; a rejected extended batch must not leak allowDiagonalLines.
+  assert.throws(() => doc.change([{group: 'bounds', id: ':3', value: diagonal}], doc.epoch, undefined, false),
+    /Only vertical or horizontal/);
+  assert.equal(doc.edits.allowDiagonalLines, undefined);
+  assert.throws(() => doc.change([
+    {group: 'bounds', id: ':3', value: diagonal},
+    {group: 'labels', id: ':missing', value: 'Bad'}
+  ], doc.epoch, undefined, true), /Unknown report edit target/);
+  assert.equal(doc.edits.allowDiagonalLines, undefined);
+
+  // Extended mode accepts the diagonal and marks allowDiagonalLines on edits.
+  const created = doc.change([{group: 'bounds', id: ':3', value: diagonal}], doc.epoch, undefined, true);
+  assert.ok(created);
+  assert.equal(doc.edits.allowDiagonalLines, true);
+
+  // Switching back to SAP mode allows no-op and moves keeping the pending size, but refuses new resizes.
+  assert.equal(doc.change([{group: 'bounds', id: ':3', value: {...diagonal}}], doc.epoch, undefined, false), undefined);
+  const moved = doc.change([{group: 'bounds', id: ':3', value: {...diagonal, top: 90}}], doc.epoch, undefined, false);
+  assert.ok(moved);
+  assert.throws(() => doc.change([{group: 'bounds', id: ':3', value: {...diagonal, height: 180}}], doc.epoch, undefined, false),
+    /Only vertical or horizontal/);
+
+  // After undoing back to straight, SAP mode refuses a fresh diagonal even though allowDiagonalLines stayed true.
+  assert.equal(moved.undo(), true);
+  assert.equal(created.undo(), true);
+  assert.equal(doc.edits.allowDiagonalLines, true);
+  assert.throws(() => doc.change([{group: 'bounds', id: ':3', value: diagonal}], doc.epoch, undefined, false),
+    /Only vertical or horizontal/);
+  // Redo of the accepted diagonal still works after switching to SAP mode.
+  assert.equal(created.redo(), true);
+  assert.deepEqual(doc.edits.bounds[':3'], diagonal);
+
+  // On a fresh report, moving a stored diagonal or resizing a box in SAP mode does not set allowDiagonalLines.
+  const fresh = syntheticReport();
+  const storedMove = fresh.change([{group: 'bounds', id: ':4', value: {left: 160, top: 100, width: 500, height: 150}}], fresh.epoch, undefined, false);
+  assert.ok(storedMove);
+  assert.equal(fresh.edits.allowDiagonalLines, undefined);
+  assert.throws(() => fresh.change([{group: 'bounds', id: ':4', value: {left: 160, top: 100, width: 500, height: 180}}], fresh.epoch, undefined, false),
+    /Only vertical or horizontal/);
+  assert.ok(fresh.change([{group: 'bounds', id: ':4', value: {left: 160, top: 100, width: 500, height: 0}}], fresh.epoch, undefined, false));
+  assert.ok(fresh.change([{group: 'bounds', id: ':4', value: {left: 180, top: 100, width: 500, height: 150}}], fresh.epoch, undefined, false));
+  assert.ok(fresh.change([{group: 'bounds', id: ':5', value: {left: 200, top: 120, width: 450, height: 260}}], fresh.epoch, undefined, false));
+  assert.equal(fresh.edits.allowDiagonalLines, undefined);
+
+  // Subreport lines resolve their scope for diagonal checks too.
+  const subDiagonal = {left: 60, top: 30, width: 300, height: 90};
+  assert.throws(() => fresh.change([{group: 'bounds', id: '/1:10', value: subDiagonal}], fresh.epoch, undefined, false),
+    /Only vertical or horizontal/);
+  assert.ok(fresh.change([{group: 'bounds', id: '/1:10', value: subDiagonal}], fresh.epoch, undefined, true));
+  assert.equal(fresh.edits.allowDiagonalLines, true);
+  assert.ok(fresh.change([{group: 'bounds', id: '/1:10', value: {...subDiagonal, left: 75}}], fresh.epoch, undefined, false));
+});
