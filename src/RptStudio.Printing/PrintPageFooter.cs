@@ -39,7 +39,7 @@ internal static class PrintPageFooter
             !source.Contains("TotalPageCount", StringComparison.OrdinalIgnoreCase)) return null;
         var check = FormulaEngine.CheckFormulas([new(source)])[0];
         const int boolean = 3; // rpt-formula ResultKind.Boolean
-        if (check.Error != null || check.ResultKind != boolean || !PrintVariables.UsesPage(check) || check.References.Count != 0 ||
+        if (check.Error != null || check.ResultKind != boolean || !FormulaDependencies.UsesPage(check) || check.References.Count != 0 ||
             check.Variables.Count != 0 || check.Calls.Count != 0 ||
             check.Identifiers.Any(id => id is not ("pagenumber" or "totalpagecount" or "whileprintingrecords"
                 or "mod" or "and" or "or" or "not"))) return null;

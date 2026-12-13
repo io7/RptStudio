@@ -246,7 +246,7 @@ internal sealed partial class PrintRunningTotals
                 foreach (var check in PrintGroupSelection.Dependencies(formula, layout.Formulas, layout.Functions))
                 {
                     if (check.Error != null) problem = check.Error;
-                    else if (check.Variables.Count > 0 || check.Identifiers.Any(id => id is "whileprintingrecords" or "pagenumber" or "totalpagecount" or "pagenofm"))
+                    else if (check.Variables.Count > 0 || check.Identifiers.Any(FormulaDependencies.RequiresPrintPass))
                         problem = "a value that is set while the report prints";
                     else if (check.References.Any(r => r.Name.StartsWith('#') || r.Summary != null))
                         problem = "another running total or a summary";

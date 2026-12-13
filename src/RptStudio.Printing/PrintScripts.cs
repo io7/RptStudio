@@ -31,7 +31,7 @@ internal static partial class PrintScripts
     }
 
     private static bool RecordIndependent(FormulaEngine.Check check, ReportLayout layout) =>
-        check.Error == null && check.Variables.Count == 0 && !PrintVariables.UsesRecord(check) && !PrintVariables.UsesPage(check) &&
+        check.Error == null && check.Variables.Count == 0 && !FormulaDependencies.UsesRecord(check) && !FormulaDependencies.UsesPage(check) &&
         !check.Identifiers.Any(t => t is "currentfieldvalue" or "whilereadingrecords" or "whileprintingrecords") &&
         check.References.All(r => r.Name.StartsWith('@') && layout.Formulas.ContainsKey(r.Name[1..]) && !r.After && r.Summary == null);
 
@@ -74,8 +74,8 @@ internal static partial class PrintScripts
             bool checkScripts = scope.Functions.Count != 0 || scope.Inputs?.Prompts.Values.Any(p => p.NeedsInterpreter) == true || fields.Any(f => ConvertsNulls(f) || f.ResultType == "Currency") ||
                 sources.Any(text => InterpreterToken().Matches(text).Any(m => m.Groups[1].Success));
             bool checkCurrencyText = scope.Inputs?.Types.Values.Contains(2) == true && sources.Any(text => text.Contains('&'));
-            bool NeedsPrintContext(FormulaEngine.Check check) => check.Variables.Count != 0 || PrintVariables.UsesRecord(check) ||
-                PrintVariables.UsesPage(check) || check.Identifiers.Any(t => t is "whileprintingrecords" or "whilereadingrecords" or "beforereadingrecords") ||
+            bool NeedsPrintContext(FormulaEngine.Check check) => check.Variables.Count != 0 || FormulaDependencies.UsesRecord(check) ||
+                FormulaDependencies.UsesPage(check) || check.Identifiers.Any(t => t is "whileprintingrecords" or "whilereadingrecords" or "beforereadingrecords") ||
                 check.References.Any(r => r.After || r.Summary != null || r.Name.StartsWith('#'));
             bool NeedsChildParameter(FormulaEngine.Check check) => definition != report && check.References.Any(r => r.Name.StartsWith('?'));
 
@@ -84,7 +84,7 @@ internal static partial class PrintScripts
                 // Check the individual expression when only a subscript or typed concatenation enabled parsing.
                 if (!checkScripts) return check.ArrayOperation || check.NumericText;
                 if (check.References.Any(r => r.Name.StartsWith('?') && scope.Inputs?.Prompts.GetValueOrDefault(r.Name[1..])?.NeedsInterpreter == true)) return true;
-                if (PrintVariables.UsesSelectionText(check) || UsesReportClock(check) ||
+                if (FormulaDependencies.UsesSelectionText(check) || UsesReportClock(check) ||
                     check.Identifiers.Any(t => t is "for" or "while" or "do" or "select") || check.Calls.Any(scope.Functions.ContainsKey)) return true;
                 return currencyResult || check.Calls.Contains("ccur") || check.Identifiers.Any(t => t is "currency" or "currencyvar") ||
                     check.References.Any(r => r.Name.StartsWith('@') ? scope.Formulas.GetValueOrDefault(r.Name[1..])?.ResultKind == 2
@@ -201,10 +201,10 @@ internal static partial class PrintScripts
             fields = fields.Where(field =>
             {
                 var formula = layout.Formulas[field.Name];
-                bool selection = PrintVariables.MayUseSelectionText(formula.Text);
+                bool selection = FormulaDependencies.MayUseSelectionText(formula.Text);
                 if (!selection && !hasClock) return false;
                 var checks = PrintGroupSelection.Dependencies(formula, layout.Formulas, layout.Functions).ToArray();
-                return (checks.Any(UsesReportClock) || selection && checks.Any(PrintVariables.UsesSelectionText)) &&
+                return (checks.Any(UsesReportClock) || selection && checks.Any(FormulaDependencies.UsesSelectionText)) &&
                     checks.All(check => RecordIndependent(check, layout));
             }).ToArray();
         }

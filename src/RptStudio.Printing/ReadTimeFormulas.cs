@@ -63,7 +63,7 @@ internal sealed class ReadTimeFormulas
     private static bool HasGlobalArray(FormulaEngine.Check check) => check.Variables.Any(v => v.Scope == 1 && v.Kind is >= 0x0f and <= 0x15);
 
     private static bool NeedsPrint(FormulaEngine.Check check) =>
-        check.Variables.Any(v => v.Scope == 0) || PrintVariables.UsesPage(check) || PrintVariables.UsesRecord(check) ||
+        check.Variables.Any(v => v.Scope == 0) || FormulaDependencies.UsesPage(check) || FormulaDependencies.UsesRecord(check) ||
         check.Identifiers.Any(id => id is "whileprintingrecords" or "currentfieldvalue") ||
         check.References.Any(r => r.Summary != null || r.After || r.Name.StartsWith('#'));
 
@@ -232,7 +232,8 @@ internal sealed class ReadTimeFormulas
             if (complete.Contains(field)) return;
             if (!pending.Add(field) || pending.Count > 128) throw new ArgumentException($"Circular or excessively nested record formula @{field.Name}.");
             if (field.Check.Error is { } error) throw new ArgumentException($"@{field.Name}: {error}");
-            if (PrintVariables.UsesRecord(field.Check) || field.Check.Identifiers.Any(id => id is "whileprintingrecords" or "pagenumber" or "totalpagecount" or "pagenofm" or "currentfieldvalue") ||
+            if (FormulaDependencies.UsesRecord(field.Check) ||
+                field.Check.Identifiers.Any(id => id == "currentfieldvalue" || FormulaDependencies.RequiresPrintPass(id)) ||
                 field.Check.References.Any(r => r.Summary != null || r.Name.StartsWith('#')))
                 throw new ArgumentException($"@{field.Name} needs a value that is available only when the report prints.");
             if (before && (field.Reading || field.Check.References.Any(r => !r.Name.StartsWith('@') && !r.Name.StartsWith('?'))))
