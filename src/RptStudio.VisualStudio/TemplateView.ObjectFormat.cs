@@ -529,8 +529,8 @@ internal sealed partial class TemplateView
         return input ?? formulaButton;
     }
 
-    private const string NumberSystemStyleId = "system";
-    private const string NumberCustomStyleId = "custom";
+    private const string NumberSystemStyleId = NumberStyleRules.SystemId;
+    private const string NumberCustomStyleId = NumberStyleRules.CustomId;
     private const string NumberCustomStyleLabel = "Custom Style";
     private const string NumberFormulaWarningTitle = "Warning!";
     private const string NumberFormulaWarningMessage = "A new format without formulas was selected.  This will delete your previous formulas.";
@@ -652,25 +652,11 @@ internal sealed partial class TemplateView
             }
             else if (presetById.TryGetValue(chosen, out var preset))
             {
+                foreach (var (key, value) in NumberStyleRules.PresetValues(preset.SystemDefaults,
+                    preset.Negative, preset.Thousands, preset.DecimalPlaces, preset.Rounding))
+                    StageValue(key, value);
                 if (preset.SystemDefaults)
-                {
-                    StageValue("SystemDefaults", "true");
                     foreach (var p in customProperties) drafts[p.Key].Value = null;
-                }
-                else
-                {
-                    StageValue("SystemDefaults", "false");
-                    StageValue("Negative", preset.Negative);
-                    StageValue("Thousands", preset.Thousands);
-                    StageValue("DecimalPlaces", preset.DecimalPlaces);
-                    StageValue("Rounding", preset.Rounding);
-                    StageValue("Zero", "false");
-                    StageValue("LeadingZero", "true");
-                    StageValue("ThousandsSymbol", ",");
-                    StageValue("DecimalSymbol", ".");
-                    StageValue("DisplayReverseSign", "false");
-                    StageValue("ZeroValueString", "<Default Format>");
-                }
             }
             currentStyle = chosen;
             status.Text = "";
@@ -770,47 +756,19 @@ internal sealed partial class TemplateView
     private static string ClassifyNumberStyle(TemplateNumberStylePreset[] presets, TemplateProperty? systemDefaults,
         TemplateProperty[] customProperties, Dictionary<string, TemplatePropertyEdit> drafts)
     {
-        if (customProperties.Any(p => p.ResultType != null && !string.IsNullOrWhiteSpace(drafts[p.Key].Formula ?? p.Formula)))
-            return NumberCustomStyleId;
-        string? Effective(TemplateProperty? p) => p == null ? null : drafts[p.Key].Value ?? (p.Mixed ? null : p.Value);
-        if (systemDefaults != null)
-        {
-            string? sys = Effective(systemDefaults);
-            if (sys == null) return "";
-            if (sys == "true") return NumberSystemStyleId;
-        }
+        // Only formulas with a result type count here, and an unset SystemDefaults is indeterminate (Core differs on both).
+        bool anyFormula = customProperties.Any(p => p.ResultType != null && !string.IsNullOrWhiteSpace(drafts[p.Key].Formula ?? p.Formula));
+        string? Effective(TemplateProperty p) => drafts[p.Key].Value ?? (p.Mixed ? null : p.Value);
+        string? sys = systemDefaults == null ? null : Effective(systemDefaults);
         var byKey = customProperties.ToDictionary(p => p.Key);
-        string? Read(string key, out bool mixed)
+        (string? Value, bool Mixed) Read(string key)
         {
-            mixed = false;
-            if (!byKey.TryGetValue(key, out var prop)) return null;
-            string? val = Effective(prop);
-            if (val == null && prop.Mixed) mixed = true;
-            return val;
+            if (!byKey.TryGetValue(key, out var prop)) return (null, false);
+            string? value = Effective(prop);
+            return (value, value == null && prop.Mixed);
         }
-        string? zero = Read("Zero", out bool m0);
-        string? negative = Read("Negative", out bool m1);
-        string? thousands = Read("Thousands", out bool m2);
-        string? leadingZero = Read("LeadingZero", out bool m3);
-        string? decimals = Read("DecimalPlaces", out bool m4);
-        string? rounding = Read("Rounding", out bool m5);
-        string? thousandsSymbol = Read("ThousandsSymbol", out bool m6);
-        string? decimalSymbol = Read("DecimalSymbol", out bool m7);
-        string? reverseSign = Read("DisplayReverseSign", out bool m8);
-        string? zeroValueString = Read("ZeroValueString", out bool m9);
-        if (m0 || m1 || m2 || m3 || m4 || m5 || m6 || m7 || m8 || m9) return "";
-        if (zero is not (null or "false") || leadingZero is not (null or "true") ||
-            thousandsSymbol is not (null or ",") || decimalSymbol is not (null or ".") ||
-            reverseSign is not (null or "false") || zeroValueString is not (null or "<Default Format>"))
-            return NumberCustomStyleId;
-        foreach (var preset in presets)
-        {
-            if (preset.SystemDefaults) continue;
-            if (preset.Negative == negative && preset.Thousands == thousands &&
-                preset.DecimalPlaces == decimals && preset.Rounding == rounding)
-                return preset.Id;
-        }
-        return NumberCustomStyleId;
+        return NumberStyleRules.Classify(anyFormula, sys, systemDefaults != null && sys == null, Read,
+            presets.Select(p => (p.Id, p.SystemDefaults, p.Negative, p.Thousands, p.DecimalPlaces, p.Rounding)));
     }
 
     private static string FormatNumberSummary(string currentStyle, Dictionary<string, TemplateNumberStylePreset> presetById, string[] activeFormulaLabels)
@@ -851,7 +809,7 @@ internal sealed partial class TemplateView
         if (useSystemDefaults)
         {
             if (m8 || m9) return "Multiple values";
-            return NumberFormatSample.Format(false, "1", true, true, 2, 9, ",", ".", currencySymbolType ?? "0", currencySymbol ?? "", "1");
+            return NumberStyleRules.SystemSample(currencySymbolType ?? "0", currencySymbol ?? "");
         }
         string? currencyPosition = currencySymbolType is "1" or "2" ? Effective("CurrencyPosition", out m10) : "0";
         string? zero = Effective("Zero", out bool m0);
@@ -865,8 +823,8 @@ internal sealed partial class TemplateView
         string? reverseSign = Effective("DisplayReverseSign", out bool m11);
         string? zeroValueString = Effective("ZeroValueString", out bool m12);
         if (m0 || m1 || m2 || m3 || m4 || m5 || m6 || m7 || m8 || m9 || m10 || m11 || m12) return "Multiple values";
-        int decimals = int.TryParse(decStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out int d) ? d : 2;
-        int rounding = int.TryParse(rndStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out int r) ? r : 11 - decimals;
+        int decimals = int.TryParse(decStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out int d) ? d : NumberStyleRules.DefaultDecimals;
+        int rounding = int.TryParse(rndStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out int r) ? r : NumberStyleRules.DefaultRounding(decimals);
         return NumberFormatSample.Format(zero == "true", negative ?? "1", thousands != "false", leadingZero != "false",
             decimals, rounding, thousandsSymbol ?? ",", decimalSymbol ?? ".", currencySymbolType ?? "0", currencySymbol ?? "", currencyPosition ?? "0",
             reverseSign == "true", zeroValueString);

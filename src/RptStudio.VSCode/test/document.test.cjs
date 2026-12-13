@@ -10,6 +10,43 @@ async function assertOnlyClockChanged(file, original) {
 }
 const heading = layout => layout.sections.flatMap(s => s.objects).find(o => o.name === 'Text1');
 
+test('Number tab recognizes the worker presets, drafts, formulas and mixed values', async () => {
+  const bytes = await fs.readFile(path.resolve(__dirname,'../../../tests/fixtures/meridian/BasicSyntax.rpt'));
+  const field = (await run('inspect',bytes)).sections.flatMap(s => s.objects).find(o => o.name === 'DetCreditLimit');
+  const {numberStyles, properties} = await run('inspect-format',bytes,{scope:'',index:field.formatIndex,formatDialog:true});
+  const rules = path.resolve(__dirname, '../../RptStudio.Web/wwwroot/format-editor.js');
+  const {classifyNumberStyle, numberStyleValues} = await import(require('node:url').pathToFileURL(rules).href);
+  const props = properties.filter(p => p.tab === 'Number');
+  function style(values, mixed = [], drafts = {}) {
+    const items = props.map(p => ({...p, value:values[p.key] ?? null, mixed:mixed.includes(p.key)}));
+    return classifyNumberStyle(numberStyles, items.find(p => p.key === 'SystemDefaults'),
+      items.filter(p => p.key !== 'SystemDefaults'), new Map(Object.entries(drafts)));
+  }
+  assert.equal(numberStyles.length, 13);
+  for (const preset of numberStyles) assert.equal(style(numberStyleValues(preset)), preset.id);
+  const system = numberStyleValues(numberStyles.find(p => p.systemDefaults));
+  const grouped = numberStyleValues(numberStyles.find(p => p.id === 'minus-grouped-2'));
+  assert.deepEqual(system, {SystemDefaults:'true'});
+  assert.deepEqual(grouped, {
+    SystemDefaults:'false', Negative:'1', Thousands:'true', DecimalPlaces:'2', Rounding:'9',
+    Zero:'false', LeadingZero:'true', ThousandsSymbol:',', DecimalSymbol:'.',
+    DisplayReverseSign:'false', ZeroValueString:'<Default Format>'
+  });
+  assert.equal(style({SystemDefaults:'false', Negative:'1', Thousands:'false', DecimalPlaces:'4', Rounding:'7'}), 'minus-plain-4');
+  assert.equal(style({SystemDefaults:'false'}), 'custom');
+  for (const change of [{DecimalPlaces:'3'}, {Rounding:'12'}, {ThousandsSymbol:' '}, {ZeroValueString:'NIL'}])
+    assert.equal(style({...grouped,...change}), 'custom');
+  assert.equal(style(grouped, ['DecimalPlaces','Rounding'], {DecimalPlaces:{value:'4'},Rounding:{value:'7'}}), 'minus-grouped-4');
+  for (const key of ['SystemDefaults','Rounding','ZeroValueString']) assert.equal(style(grouped, [key]), '');
+  assert.equal(style(system, ['DecimalPlaces','Rounding']), 'system');
+  assert.equal(style(grouped, ['CurrencySymbolType']), 'minus-grouped-2');
+  for (const values of [system,grouped]) assert.equal(style(values, [], {Rounding:{formula:'7'}}), 'custom');
+
+  // Both editors treat an unset system flag as indeterminate and ignore formulas without a result type.
+  assert.equal(style({...grouped,SystemDefaults:null}), '');
+  assert.equal(style(grouped, [], {ZeroValueString:{formula:'"NIL"'}}), 'minus-grouped-2');
+});
+
 test('SQL Server commands reject connection options and do not accept a report-supplied endpoint', async t => {
   const folder = await fs.mkdtemp(path.join(os.tmpdir(),'rptstudio-sqlserver-'));
   t.after(() => fs.rm(folder,{recursive:true,force:true}));
