@@ -241,7 +241,7 @@ For a formula-based cross-tab, supply the fields the saved formula reads. To rep
 
 For a cross-tab grouped by day, supply dates as `YYYY-MM-DD`. The grid and printed report sort date fields in calendar order. By default, the labels use the computer’s short date format. Text fields still sort as text.
 
-In **Print preview**, a wide cross-tab in the main report continues on the next PDF page. Use **Next page** to see the remaining columns and the row totals. Each continuation keeps the headings and values together. Read the row names on the first sheet. When the grid also continues down the page, each set of rows starts on a new sheet.
+In **Print preview**, a wide cross-tab in the main report or a growing subreport continues on the next PDF page. Use **Next page** to see the remaining columns and the row totals. Each continuation keeps the headings and values together. Read the row names on the first sheet. When the grid also continues down the page, each set of rows starts on a new sheet.
 
 Plain text labels support multiple paragraphs, blank lines and tabs. The caption editor accepts up to 2,048 UTF-16 code units. A label with an embedded field or several styled runs in one paragraph opens for inspection. The file limit is 16 MiB, with up to 32 MiB of expanded design per stream and 64 MiB across the document. Database execution, chart plotting, map geography, cross-row evaluation and print pagination are outside the template preview's current scope.
 

@@ -180,6 +180,10 @@ internal static class ModelPrinter
             }
             ApplyLayout(printModel, ref mainRdl, subreportRdls, definition => scopes?.GetValueOrDefault(definition).Layout, formats, decorations, footers);
             mainRdl = sheets.Mark(mainRdl);
+            // Child matrices share the final parent pages. Tag their cells before
+            // the parent runs so the split uses the child's actual page position.
+            foreach (string name in subreportRdls.Keys.ToList())
+                subreportRdls[name] = sheets.Mark(subreportRdls[name]);
             // A marked blank footer already has its own row. Count unmarked blanks
             // while the conversion markers still distinguish the two.
             SubreportCompanions.ApplyFooterRoom(printModel, subreportRdls, layout);
