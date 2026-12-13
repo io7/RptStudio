@@ -24,7 +24,8 @@ public sealed class PictureTransparencyTests
         Near(new SKColor(31, 58, 95), At(44, 71));
         // The same blue at opacity 21/255, on white, below the first two invoices.
         Near(new SKColor(237, 239, 242), At(223, 591));
-        Near(SKColors.White, At(195, 522));
+        // The lower left corner is transparent. The upper corner overlaps an invoice date.
+        Near(SKColors.White, At(201, 719));
     }
 
     [Fact]
