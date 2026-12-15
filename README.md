@@ -4,6 +4,8 @@ RptStudio opens Crystal Reports `.rpt` templates in Visual Studio, Visual Studio
 
 For a source build, clone with `git clone --recurse-submodules https://github.com/io7/RptStudio.git`. In an existing checkout, run `git submodule update --init vendor/majorsilence.crystal` to get the pinned report parser. Both extension installers bundle the compiled parser.
 
+Install the exact .NET SDK version in [global.json](global.json) before you build from source. Run `dotnet --version` in the repository root to check it.
+
 ## Edit in Visual Studio Code
 
 Install the .NET 10 runtime on the machine running VS Code's extension host. Download the **RptStudio-VSCode** artifact from the **VS Code editor** workflow, unzip it and run **Extensions: Install from VSIX…** on `rptstudio-vscode.vsix`.
