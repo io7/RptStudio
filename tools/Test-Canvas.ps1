@@ -456,7 +456,13 @@ public static class RptCanvasMouse {
         function Align-Status { (FormatControl 'RptStudioAlignStatus').Current.Name }
         function Wait-Closed([string]$what) {
             Wait-For { !(FindFormatControl 'RptStudioAlignObject') } $what | Out-Null
-            Wait-For { (Editor-Control $nodeId).Current.HasKeyboardFocus } "keyboard focus back on the heading after $what" | Out-Null
+            Wait-For {
+                if ((Editor-Control $nodeId).Current.HasKeyboardFocus) { return $true }
+                # Name the element that has the focus instead, for the failure message.
+                $focused = [Windows.Automation.AutomationElement]::FocusedElement
+                if (!$focused) { throw 'No element has keyboard focus.' }
+                throw "Keyboard focus is on $($focused.Current.ControlType.ProgrammaticName) '$($focused.Current.Name)' ($($focused.Current.AutomationId))."
+            } "keyboard focus back on the heading after $what" | Out-Null
         }
 
         Open-Report $file -Designer
