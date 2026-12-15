@@ -10,8 +10,7 @@ using Xunit;
 
 namespace RptStudio.Tests;
 
-// A group header of two sections, its group not repeated: drawings that start in the second
-// section and end in the detail or the group footer.
+// Drawings that cross nonrepeating group header sections or group levels.
 public sealed class SplitGroupHeaderDrawingPrintTests
 {
     private const int Red = 0xFF0000, Blue = 0x0000FF, Green = 0x00C000, Orange = 0xFF8000, Purple = 0x8000FF, Brown = 0x804000, Teal = 0x008080;
@@ -19,6 +18,89 @@ public sealed class SplitGroupHeaderDrawingPrintTests
     private const double BodyTop = 82.1, Header1 = 15, Row = 12, Footer = 15;
 
     private static byte[] Fixture(string name) => File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, name));
+
+    [Fact]
+    public async Task DrawingsBetweenNestedGroupsUseTheFirstInnerHeaderAndFooter()
+    {
+        // SP40, SapNested: one account in the first tier, two in the second. The second
+        // account has its own red guide but no new blue guide or orange frame.
+        var report = NestedDesign();
+        var data = Rows(("Key", 1), ("Strategic", 2));
+        using var pdf = await Print(report, data);
+        var page = Assert.Single(pdf.GetPages());
+        Assert.Equal([(99.1, 130.6), (166.1, 197.6), (203.1, 234.6)], Ink(page, Red, 276));
+        Assert.Equal([(84.1, 130.6), (151.1, 197.6)], Ink(page, Green, 306));
+        Assert.Equal([(99.1, 143.1), (166.1, 247.1)], Ink(page, Blue, 336));
+        AssertBox(page, Orange, 366, 390, (99.1, 143.1), (166.1, 247.1));
+        foreach (var header in report.Sections.Where(s => s.Type == SectionType.GroupHeader))
+            header.Objects.RemoveAll(o => o is ShapeObject);
+        await AssertSameText(page, report, data);
+    }
+
+    [Fact]
+    public async Task CrossLevelEndFollowsTheStoredOffsetAndThePrintedRows()
+    {
+        var report = NestedDesign();
+        foreach (var shape in report.Sections.SelectMany(s => s.Objects).OfType<ShapeObject>().Where(s => s.EndSection != null))
+            shape.EndBottomTwips = 100;
+        // Three inner groups of 37 points each. The first inner footer starts at 121.6
+        // and the outer footer starts at 208.1. Each endpoint lies five points below it.
+        using var pdf = await Print(report, Rows(("Key", 3)));
+        var page = Assert.Single(pdf.GetPages());
+        Assert.Equal([(84.1, 126.6)], Ink(page, Green, 306));
+        Assert.Equal([(99.1, 213.1)], Ink(page, Blue, 336));
+        AssertBox(page, Orange, 366, 390, (99.1, 213.1));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CrossLevelDrawingsStayLocalWithASelectionOrAcrossPages(bool split)
+    {
+        var report = NestedDesign();
+        if (!split) report.RecordSelectionFormula = "True";
+        int count = split ? 24 : 2;
+        using var pdf = await Print(report, Rows(("Key", count)));
+        Assert.Equal(split ? 2 : 1, pdf.NumberOfPages);
+        Assert.Equal([(84.1, 91.1)], Ink(pdf.GetPage(1), Green, 306));
+        var blue = pdf.GetPages().SelectMany(p => Paths(p, Blue)).ToArray();
+        Assert.Equal(count, blue.Length);
+        Assert.All(blue, p => Assert.True(Near(p.Height, 7)));
+        var orange = pdf.GetPages().SelectMany(p => Paths(p, Orange)).ToArray();
+        Assert.Equal(count * 4, orange.Length);
+        Assert.All(orange, p => Assert.True(Near(p.Height, 7) || Near(p.Height, 0)));
+    }
+
+    private static ReportDefinition NestedDesign()
+    {
+        using var input = new MemoryStream(Fixture("GroupDrawings.rpt"));
+        var report = RptParser.Parse(input).Report!;
+        var outer = report.Sections.Single(s => s.Type == SectionType.GroupHeader);
+        var footer = report.Sections.Single(s => s.Type == SectionType.GroupFooter);
+        var guide = outer.Objects.OfType<LineObject>().Single(o => o.EndSection != null);
+        var frame = outer.Objects.OfType<BoxObject>().Single(o => o.EndSection != null);
+        outer.Objects.Remove(guide);
+        outer.Objects.Remove(frame);
+        report.Groups.Add(new GroupDefinition { Level = 1, TableName = "customer", FieldName = "account_code" });
+        var inner = new Section { Type = SectionType.GroupHeader, GroupLevel = 1, HeightTwips = 250 };
+        var innerFooter = new Section { Type = SectionType.GroupFooter, GroupLevel = 1, HeightTwips = 250 };
+        report.Sections.Insert(report.Sections.IndexOf(outer) + 1, inner);
+        report.Sections.Insert(report.Sections.IndexOf(footer), innerFooter);
+        LineObject Line(int rgb, int left, Section end) => new()
+        {
+            Name = $"Line{rgb:X6}", Bounds = new(left, 40, 0, 140), Format = guide.Format with { BorderColor = $"#{rgb:X6}" },
+            EndSection = end, EndBottomTwips = 180,
+        };
+        outer.Objects.Add(Line(Green, 5400, innerFooter));
+        inner.Objects.Add(Line(Red, 4800, innerFooter));
+        inner.Objects.Add(Line(Blue, 6000, footer));
+        inner.Objects.Add(new BoxObject
+        {
+            Name = "OuterFrame", Bounds = new(6600, 40, 480, 140), Format = frame.Format with { BorderColor = "#FF8000" },
+            EndSection = footer, EndBottomTwips = 180,
+        });
+        return report;
+    }
 
     [Fact]
     public async Task DrawingsFromTheSecondHeaderSectionEndInTheirDetailAndFooterAsSp40PrintsThem()
