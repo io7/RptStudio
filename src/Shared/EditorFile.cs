@@ -19,9 +19,7 @@ internal static class EditorFile
     {
         string full = Path.GetFullPath(path);
         if (Environment.OSVersion.Platform != PlatformID.Win32NT) return full;
-        const uint directoryAccess = 0x02000000; // FILE_FLAG_BACKUP_SEMANTICS permits opening directories.
-        using var handle = CreateFile(full, 0, FileShare.ReadWrite | FileShare.Delete, IntPtr.Zero,
-            FileMode.Open, directoryAccess, IntPtr.Zero);
+        using var handle = OpenForResolution(full);
         if (handle.IsInvalid)
         {
             int error = Marshal.GetLastWin32Error();
@@ -49,6 +47,13 @@ internal static class EditorFile
         if (result.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) return @"\\" + result.Substring(8);
         return result.StartsWith(@"\\?\", StringComparison.Ordinal) && result.Length > 5 && result[5] == ':'
             ? result.Substring(4) : result;
+    }
+
+    internal static SafeFileHandle OpenForResolution(string full)
+    {
+        const uint directoryAccess = 0x02000000; // FILE_FLAG_BACKUP_SEMANTICS permits opening directories.
+        return CreateFile(full, 0, FileShare.ReadWrite | FileShare.Delete, IntPtr.Zero,
+            FileMode.Open, directoryAccess, IntPtr.Zero);
     }
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -166,7 +171,7 @@ internal static class EditorFile
     }
 
     internal static void ReplaceCurrent(string staged, string destination, byte[]? expectedHash,
-        Action<string, string> replace, bool retrySharing = true)
+        Action<string, string> replace, bool retrySharing = true, Func<string, FileAttributes>? getAttributes = null)
     {
         using var sha = SHA256.Create();
         for (int attempt = 0; ; attempt++)
@@ -181,13 +186,32 @@ internal static class EditorFile
             }
             // Windows can briefly deny replacement while another handle is closing.
             // Reopen and check the destination revision on every attempt under the same mutex.
-            catch (Exception error) when (retrySharing && attempt < 3 && (error is IOException or UnauthorizedAccessException)
-                && (error.HResult & 0xffff) is 5 or 32 or 33 && File.Exists(staged) && File.Exists(destination)
-                && !File.Exists(Path.ChangeExtension(staged, ".bak")))
+            catch (Exception error) when (retrySharing && (error is IOException or UnauthorizedAccessException)
+                && (error.HResult & 0xffff) is 5 or 32 or 33)
             {
+                getAttributes ??= File.GetAttributes;
+                var source = State(staged, getAttributes);
+                var target = State(destination, getAttributes);
+                var backup = State(Path.ChangeExtension(staged, ".bak"), getAttributes);
+                // File.Exists also returns false on access denial. Only retry when we
+                // know there is no backup and neither input is known to be missing.
+                if (attempt >= 3 || source == FileState.Missing || target == FileState.Missing || backup != FileState.Missing)
+                    throw new IOException($"Could not save the report (Win32 {error.HResult & 0xffff}, " +
+                        $"staged={source}, destination={target}, backup={backup}).", error);
                 Thread.Sleep(25 << attempt);
             }
         }
+    }
+
+    private enum FileState { Missing, Present, Unknown }
+
+    private static FileState State(string path, Func<string, FileAttributes> getAttributes)
+    {
+        try { getAttributes(path); return FileState.Present; }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        { return FileState.Missing; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        { return FileState.Unknown; }
     }
 
     // ReplaceFileW can move the old file before reporting an error. A named backup
