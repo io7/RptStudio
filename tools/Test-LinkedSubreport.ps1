@@ -124,6 +124,7 @@ function Test-LinkedSubreport([string]$template, [string]$dataFile, [switch]$Col
     Assert-LinkSource $byName $name
     Set-LinkField $byName $city
     Wait-For { !$ide.ActiveDocument.Saved } 'changed native link' | Out-Null
+    Wait-OutlineFocus 'keyboard focus back on the subreport after Subreport Links OK'
     Assert-LinkSource $byName $city
     (Editor-Control 'RptStudioToolSelect').SetFocus()
     Wait-For { $ide.Commands.Item('Edit.Undo').IsAvailable } 'link undo' | Out-Null

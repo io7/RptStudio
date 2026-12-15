@@ -231,6 +231,22 @@ EndGlobal
             return $null
         } $id
     }
+    # After a dialog closes, keyboard focus is back in the outline: on the node $id, or else on the
+    # selected report object. A timeout names the element that has the focus instead.
+    function Wait-OutlineFocus([string]$description, [string]$id) {
+        Wait-For {
+            $focused = [Windows.Automation.AutomationElement]::FocusedElement
+            if (!$focused) { throw 'No element has keyboard focus.' }
+            $current = $focused.Current
+            if ($id) {
+                if ($current.AutomationId -ceq $id) { return $true }
+            } elseif ($current.ControlType -eq [Windows.Automation.ControlType]::TreeItem -and $current.AutomationId -clike 'RptStudioObject*' -and
+                $focused.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected) {
+                return $true
+            }
+            throw "Keyboard focus is on $($current.ControlType.ProgrammaticName) '$($current.Name)' ($($current.AutomationId))."
+        } $description | Out-Null
+    }
     function Set-EditorValue([string]$id, [string]$value) {
         (Editor-Control $id).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($value)
     }

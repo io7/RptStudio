@@ -127,7 +127,7 @@ internal sealed partial class TemplateView
         if (root == null) return;
         var node = root.Items.OfType<TreeViewItem>().FirstOrDefault(n => n.Tag is TemplateParameterInfo p && p.Definition.Name == name) ?? root;
         node.IsSelected = true;
-        node.Focus();
+        FocusAfterDialog(node);
         node.BringIntoView();
     }
 
