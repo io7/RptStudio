@@ -116,6 +116,126 @@ public sealed class EditorFileTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData("missing stage", 1, "staged=Missing, destination=Present, backup=Missing")]
+    [InlineData("missing destination", 1, "staged=Present, destination=Missing, backup=Missing")]
+    [InlineData("backup exists", 1, "staged=Present, destination=Present, backup=Present")]
+    [InlineData("persistent denial", 4, "staged=Present, destination=Present, backup=Missing")]
+    public void ReplacementDenialReportsFileStatesWhenRetryIsUnsafeOrExhausted(
+        string condition, int expectedAttempts, string states)
+    {
+        string path = PathFor("Layout.rpt"), staged = PathFor("edited.tmp");
+        File.WriteAllText(path, "original");
+        File.WriteAllText(staged, "new edit");
+        var denial = new UnauthorizedAccessException();
+        int attempts = 0;
+        var error = Assert.Throws<IOException>(() => EditorFile.ReplaceCurrent(staged, path, null, (from, to) =>
+        {
+            attempts++;
+            if (condition == "missing stage") File.Move(from, PathFor("moved.tmp"));
+            if (condition == "missing destination") File.Move(to, PathFor("moved.rpt"));
+            if (condition == "backup exists") File.WriteAllText(Path.ChangeExtension(from, ".bak"), "recovery");
+            throw denial;
+        }));
+
+        Assert.Equal(expectedAttempts, attempts);
+        Assert.Same(denial, error.InnerException);
+        Assert.Contains("Win32 5", error.Message);
+        Assert.Contains(states, error.Message);
+        Assert.Equal("original", File.ReadAllText(condition == "missing destination" ? PathFor("moved.rpt") : path));
+    }
+
+    [Theory]
+    [InlineData("Layout.rpt")]
+    [InlineData("edited.tmp")]
+    public void UnreadableFileAttributesDoNotRuleOutARetry(string temporarilyUnreadable)
+    {
+        string path = PathFor("Layout.rpt"), staged = PathFor("edited.tmp");
+        File.WriteAllText(path, "original");
+        File.WriteAllText(staged, "new edit");
+        int attempts = 0, denied = 0;
+        FileAttributes Probe(string file)
+        {
+            if (file != PathFor(temporarilyUnreadable)) return File.GetAttributes(file);
+            denied++;
+            throw new UnauthorizedAccessException();
+        }
+        EditorFile.ReplaceCurrent(staged, path, null, (from, to) =>
+        {
+            if (++attempts == 1) throw new UnauthorizedAccessException();
+            EditorFile.ReplaceWithBackup(from, to, File.Replace);
+        }, getAttributes: Probe);
+        Assert.Equal(1, denied);
+        Assert.Equal(2, attempts);
+        Assert.Equal("new edit", File.ReadAllText(path));
+    }
+
+    [Fact]
+    public void AnUnqueryableBackupBlocksRetry()
+    {
+        string path = PathFor("Layout.rpt"), staged = PathFor("edited.tmp"), backup = PathFor("edited.bak");
+        File.WriteAllText(path, "original");
+        File.WriteAllText(staged, "new edit");
+        File.WriteAllText(backup, "recovery");
+        int attempts = 0;
+        var error = Assert.Throws<IOException>(() => EditorFile.ReplaceCurrent(staged, path, null, (_, _) =>
+        {
+            attempts++;
+            throw new UnauthorizedAccessException();
+        }, getAttributes: file => file == backup ? throw new UnauthorizedAccessException() : File.GetAttributes(file)));
+        Assert.Equal(1, attempts);
+        Assert.Contains("backup=Unknown", error.Message);
+        Assert.Equal("recovery", File.ReadAllText(backup));
+    }
+
+    private sealed class WindowsFactAttribute : FactAttribute
+    {
+        public WindowsFactAttribute()
+        {
+            if (!OperatingSystem.IsWindows()) Skip = "Requires Windows file sharing and replacement semantics.";
+        }
+    }
+
+    [WindowsFact]
+    public void APathResolutionHandleAllowsWindowsReplacement()
+    {
+        string path = PathFor("Layout.rpt"), staged = PathFor("edited.tmp");
+        File.WriteAllText(path, "original");
+        File.WriteAllText(staged, "new edit");
+        using var handle = EditorFile.OpenForResolution(path);
+        Assert.False(handle.IsInvalid);
+        EditorFile.ReplaceWithBackup(staged, path, File.Replace);
+        Assert.Equal("new edit", File.ReadAllText(path));
+    }
+
+    [WindowsFact]
+    public void AReadHandleBlockingDeletionOfTheStageReportsAnIoFailure()
+    {
+        string path = PathFor("Layout.rpt"), staged = PathFor("edited.tmp");
+        File.WriteAllText(path, "original");
+        File.WriteAllText(staged, "new edit");
+        using var reader = File.Open(staged, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        var error = Assert.Throws<IOException>(() => EditorFile.ReplaceCurrent(staged, path, null,
+            (from, to) => EditorFile.ReplaceWithBackup(from, to, File.Replace)));
+        int code = (error.InnerException ?? error).HResult & 0xffff;
+        Assert.Contains(code, new[] { 5, 32, 1176 });
+        Assert.Equal("original", File.ReadAllText(path));
+        Assert.Equal("new edit", File.ReadAllText(staged));
+    }
+
+    [WindowsFact]
+    public void ADeletePendingDestinationReportsAnIoFailureAndPreservesTheStage()
+    {
+        string path = PathFor("Layout.rpt"), staged = PathFor("edited.tmp");
+        File.WriteAllText(path, "original");
+        File.WriteAllText(staged, "new edit");
+        using var reader = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        File.Delete(path);
+        Assert.ThrowsAny<IOException>(() => EditorFile.ReplaceCurrent(staged, path, null,
+            (from, to) => EditorFile.ReplaceWithBackup(from, to, File.Replace)));
+        Assert.Equal("new edit", File.ReadAllText(staged));
+    }
+
     [Fact]
     public void LateReplacementFailureRestoresThePreviousFileAndKeepsTheEditAvailable()
     {
