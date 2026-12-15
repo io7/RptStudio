@@ -272,14 +272,14 @@ internal sealed partial class TemplateView
     private void SetBounds(TemplateObject obj, TemplateBounds bounds)
     {
         if (readOnly || !obj.CanSetBounds || bounds.SameAs(Bounds(obj))) return;
-        if (obj.Endpoint?.At(obj.Bounds, bounds) is { } end && (end.X < 0 || end.X > end.MaxX || end.Y < 0 || end.Y > end.MaxY))
-        {
-            ShowError($"The shape endpoint must stay between 0 and {end.MaxX:N0} twips horizontally and 0 and {end.MaxY:N0} twips vertically.");
-            return;
-        }
         if (DrawingRefusal(obj, bounds) is { } refusal)
         {
             ShowError(refusal);
+            return;
+        }
+        if (obj.Endpoint?.Validate(obj, bounds) is { } endpointError)
+        {
+            ShowError(endpointError);
             return;
         }
         if (obj.Kind == "Line" && !obj.VerticalBoundsReadOnly &&
