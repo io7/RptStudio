@@ -15,6 +15,7 @@
     <Compile Include="../../src/RptStudio.VisualStudio/CanvasAlignment.cs" Link="CanvasAlignment.cs" />
     <Compile Include="../../src/RptStudio.VisualStudio/ShapeEndpointRules.cs" Link="ShapeEndpointRules.cs" />
     <Compile Include="../../src/RptStudio.VisualStudio/DatabaseFieldOutline.cs" Link="DatabaseFieldOutline.cs" />
+    <Compile Include="../../src/RptStudio.VisualStudio/EngineClient.cs" Link="EngineClient.cs" />
     <Compile Include="../../src/RptStudio.VisualStudio/EngineJson.cs" Link="EngineJson.cs" />
     <Compile Include="../../src/RptStudio.VisualStudio/EngineTransport.cs" Link="EngineTransport.cs" />
     <Compile Include="../../src/RptStudio.VisualStudio/PrintRequest.cs" Link="PrintRequest.cs" />
@@ -22,6 +23,7 @@
     <Compile Include="../../src/RptStudio.VisualStudio/TemplatePrintContracts.cs" Link="TemplatePrintContracts.cs" />
     <Compile Include="../../src/RptStudio.VisualStudio/TemplateParameterContracts.cs" Link="TemplateParameterContracts.cs" />
     <Compile Include="../../src/RptStudio.VisualStudio/TemplateSummaryContracts.cs" Link="TemplateSummaryContracts.cs" />
+    <Compile Include="../../src/RptStudio.VisualStudio/TemplateViewContracts.cs" Link="TemplateViewContracts.cs" />
     <None Include="../fixtures/parameters/*.rpt" LinkBase="parameters" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/HeaderDetailSections.rpt" Link="HeaderDetailSections.rpt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/LegacyFields.rpt" Link="LegacyFields.rpt" CopyToOutputDirectory="PreserveNewest" />
