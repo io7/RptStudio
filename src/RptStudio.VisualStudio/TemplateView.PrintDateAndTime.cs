@@ -1,20 +1,11 @@
 using System;
 using System.Globalization;
-using System.Runtime.Serialization;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 
 namespace RptStudio.VisualStudio;
-
-[DataContract]
-internal sealed class TemplatePrintDateAndTime
-{
-    [DataMember] public bool Current { get; set; }
-    [DataMember(EmitDefaultValue = false)] public string? Date { get; set; }
-    [DataMember(EmitDefaultValue = false)] public string? Time { get; set; }
-}
 
 internal sealed partial class TemplateView
 {

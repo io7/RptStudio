@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Runtime.Serialization;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -55,20 +54,4 @@ internal sealed partial class TemplateView
             return note;
         }
     }
-}
-
-[DataContract]
-internal sealed class TemplateRecordSortList
-{
-    [DataMember] public TemplateRecordSort[] Keys { get; set; } = Array.Empty<TemplateRecordSort>();
-    [DataMember] public int Unreadable { get; set; }
-}
-
-[DataContract]
-internal sealed class TemplateRecordSort
-{
-    [DataMember] public string Kind { get; set; } = "";
-    [DataMember] public string Field { get; set; } = "";
-    [DataMember] public string? Direction { get; set; }
-    [DataMember] public string? RankedBy { get; set; }
 }
