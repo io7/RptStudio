@@ -748,4 +748,14 @@ internal sealed partial class TemplateView : UserControl
     }
 
     public void ShowError(string message) { description.Text = message; toolsToggle.IsChecked = true; }
+
+    // Give keyboard focus back to an outline node after a modal dialog. A dialog that changed the
+    // report rebuilt the outline while it was open, and WPF adds the new nodes to the visual tree only
+    // in its next layout pass. That pass has not run when ShowDialog returns, and a node outside the
+    // visual tree cannot take keyboard focus, so lay the outline out first.
+    private void FocusAfterDialog(TreeViewItem node)
+    {
+        tree.UpdateLayout();
+        node.Focus();
+    }
 }

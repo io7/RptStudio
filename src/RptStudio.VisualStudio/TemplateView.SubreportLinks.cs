@@ -200,8 +200,9 @@ internal sealed partial class TemplateView
         window.Content = shell;
         window.ContentRendered += (_, _) => available.Focus();
         window.ShowDialog();
-        if (selected != null && visuals.TryGetValue(selected, out var visual)) visual.Node.Focus();
-        else originalNode?.Focus();
+        // OK rebuilt the outline, so the node to focus is the selected one.
+        if (selected != null && visuals.TryGetValue(selected, out var visual)) FocusAfterDialog(visual.Node);
+        else if ((tree.SelectedItem as TreeViewItem ?? originalNode) is { } node) FocusAfterDialog(node);
     }
 
     private static string LinkSourceTable(string source)

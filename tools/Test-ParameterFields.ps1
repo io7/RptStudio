@@ -40,6 +40,7 @@ function Test-ParameterFields([string]$source) {
     InvokeFormat 'RptStudioParameterDialogOK'
     Wait-For { !(FindFormatControl 'RptStudioParameterDialog') -and !$ide.ActiveDocument.Saved } 'the created parameter' | Out-Null
     Editor-Control 'RptStudioParameterRegion' | Out-Null
+    Wait-OutlineFocus 'keyboard focus on the created parameter' 'RptStudioParameterRegion'
 
     Open-ContextMenu 'RptStudioParameterRegion'
     Invoke-MenuCommand 'RptStudioRenameParameter'
@@ -47,6 +48,7 @@ function Test-ParameterFields([string]$source) {
     InvokeFormat 'RptStudioRenameParameterDialogOK'
     Wait-Closed 'RptStudioRenameParameterDialog' 'the renamed parameter'
     Editor-Control 'RptStudioParameterSales region' | Out-Null
+    Wait-OutlineFocus 'keyboard focus on the renamed parameter' 'RptStudioParameterSales region'
     Invoke-DesignerHistory 'Edit.Undo' 'RptStudioParameterFields'
     Editor-Control 'RptStudioParameterRegion' | Out-Null
     Invoke-DesignerHistory 'Edit.Redo' 'RptStudioParameterFields'

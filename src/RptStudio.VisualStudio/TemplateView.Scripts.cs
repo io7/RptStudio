@@ -88,7 +88,7 @@ internal sealed partial class TemplateView
                 {
                     var entry = visuals[obj];
                     entry.Node.IsSelected = true;
-                    if (fromOutline) entry.Node.Focus();
+                    if (fromOutline) FocusAfterDialog(entry.Node);
                     else paper.Focus();
                     return;
                 }

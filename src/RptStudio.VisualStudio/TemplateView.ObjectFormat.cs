@@ -308,8 +308,9 @@ internal sealed partial class TemplateView
             }
             ok.Click += (_, _) => _ = ApplyAsync();
             dialog.ShowDialog();
-            if (selected != null && visuals.TryGetValue(selected, out var visual)) visual.Node.Focus();
-            else originalNode?.Focus();
+            // OK rebuilt the outline, so the section or group node to focus is the selected one.
+            if (selected != null && visuals.TryGetValue(selected, out var visual)) FocusAfterDialog(visual.Node);
+            else if ((tree.SelectedItem as TreeViewItem ?? originalNode) is { } node) FocusAfterDialog(node);
         }
         catch (Exception ex) { ShowError(ex.Message); }
         finally { openingFormat = false; }

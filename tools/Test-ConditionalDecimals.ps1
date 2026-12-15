@@ -162,6 +162,7 @@ function Test-ConditionalDecimals([string]$source) {
     if ((Selected-Style) -cne 'Custom Style') { throw 'Conditional formula must select 14th Custom Style entry.' }
     InvokeFormat 'RptStudioFormatOK'
     Wait-For { !(FindFormatControl 'RptStudioFormatEditor') -and !$ide.ActiveDocument.Saved } 'accepted decimal formula' | Out-Null
+    Wait-OutlineFocus 'keyboard focus back on the field after Format Object OK'
     SaveCanvas
     Close-Report $file
     Open-Report $file -Designer
