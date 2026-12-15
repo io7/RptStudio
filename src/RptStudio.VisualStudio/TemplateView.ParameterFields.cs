@@ -567,7 +567,9 @@ internal sealed partial class TemplateView
         }
         void FocusList()
         {
-            if (list.SelectedItem is ListBoxItem selected) { selected.Focus(); list.ScrollIntoView(selected); }
+            // Refresh replaced the items, often just after a nested dialog closed. A new item joins the
+            // visual tree only in the next layout pass and cannot take keyboard focus before it.
+            if (list.SelectedItem is ListBoxItem selected) { list.UpdateLayout(); selected.Focus(); list.ScrollIntoView(selected); }
             else if (create.IsEnabled) create.Focus();
             else close.Focus();
         }
