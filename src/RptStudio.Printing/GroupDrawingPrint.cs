@@ -57,7 +57,7 @@ internal sealed partial class GroupDrawingPrint
     private bool pageFooterPrints = true;
     private bool conditionalFooter;
 
-    private enum SpanKind { HeaderToFooter, HeaderToDetail, DetailToFooter }
+    private enum SpanKind { HeaderToFooter, HeaderToDetail, DetailToFooter, HeaderToInnerFooter, InnerHeaderToFooter }
     private sealed record DrawingSpan(SpanKind Kind, int Offset, int EndHeight, bool OnePageOnly,
         int DiagonalWidthTwips, float StartShiftPoints, bool PrintAsPoint);
     private sealed class ScopePlan(bool embedded, int frame, int level, bool samePage)
@@ -206,6 +206,18 @@ internal sealed partial class GroupDrawingPrint
             // A split header keeps the drawings of its first section at their local size.
             var starts = split ? headers.Skip(1).Select((s, i) => (Section: s, Row: i + 1)).ToArray() : [(header, 0)];
             foreach (var (from, headerRow) in starts) Collect(from, footer, SpanKind.HeaderToFooter, headerRow);
+            // With two nonrepeating levels SP40 prints one cross-level drawing per
+            // outer group. Only the first inner header or footer participates.
+            if (level == 0 && clipWidth == 0 && report.Groups.Count == 2 && !report.Groups.Any(g => g.RepeatGroupHeader)
+                && string.IsNullOrWhiteSpace(report.RecordSelectionFormula) && string.IsNullOrWhiteSpace(report.GroupSelectionFormula)
+                && bands.Count == 5 && headers.Length == 1 && bands.Count(s => s.Type == SectionType.Details) == 1
+                && bands.Where(s => s.Type == SectionType.GroupHeader && s.GroupLevel == 1).ToArray() is [var innerHeader]
+                && bands.Where(s => s.Type == SectionType.GroupFooter && s.GroupLevel == 1).ToArray() is [{ Objects.Count: 0 } innerFooter]
+                && bands.All(s => !s.RepeatGroupHeader && !s.NewPageBefore && !s.Suppress && s.SuppressFormula == null && s.HeightTwips > 0))
+            {
+                Collect(header, innerFooter, SpanKind.HeaderToInnerFooter, 0);
+                Collect(innerHeader, footer, SpanKind.InnerHeaderToFooter, 0);
+            }
             if (detail != null && !footer.Suppress)
             {
                 foreach (var (from, headerRow) in starts) Collect(from, detail, SpanKind.HeaderToDetail, headerRow);
@@ -228,7 +240,8 @@ internal sealed partial class GroupDrawingPrint
                         continue;
                     if (kind != SpanKind.HeaderToFooter && (shape.ExtendToBottomOfSection || NativeShapeModel.EndsAtItsTopInSap(shape)
                         || shape.SuppressOverride == true || shape.SuppressFormula != null || shape.Bounds.Height == 0
-                        || kind == SpanKind.DetailToFooter && shape is not LineObject)) continue;
+                        || kind is SpanKind.DetailToFooter or SpanKind.HeaderToInnerFooter && shape is not LineObject
+                        || kind == SpanKind.InnerHeaderToFooter && shape is BoxObject && shape.Format?.DropShadow == true)) continue;
                     // From a later header section, only an upright line or a box without a
                     // shadow that prints unconditionally to its stored offset.
                     if (startRow > 0 && (shape.ExtendToBottomOfSection || shape.SuppressOverride == true || shape.SuppressFormula != null
@@ -309,8 +322,16 @@ internal sealed partial class GroupDrawingPrint
             var detailMark = level.Detail != null && level.Candidates.Any(c => c.Kind == SpanKind.HeaderToDetail)
                 ? EndpointBand(details, ns, level.Detail.HeightTwips, formatted, out wrapDetail) : null;
             if (detailMark?.Element(ns + "ToolTip") != null) detailMark = null;
+            // A second empty cell in the inner footer can carry the outer group key.
+            // Leave its first cell for drawings entirely within the inner group.
+            XElement? innerMark = null;
+            if (level.Candidates.Any(c => c.Kind == SpanKind.HeaderToInnerFooter)
+                && Only(tableGroups[1].Element(ns + "Footer")?.Element(ns + "TableRows")?.Elements(ns + "TableRow")) is { } innerRow)
+                innerMark = RowMark(innerRow, ns, formatted, spareCell: true);
             var sources = Sources(startBand, ns);
             var detailSources = Sources(PositionedBand(details, ns), ns);
+            var innerSources = level.Candidates.Any(c => c.Kind == SpanKind.InnerHeaderToFooter)
+                ? Sources(PositionedBand(tableGroups[1].Element(ns + "Header"), ns), ns) : null;
 
             int scopeId = scopes.Count;
             var scope = new ScopePlan(embedded, marked.Count > 0 ? marked[0] : scopeId, level.Index,
@@ -320,11 +341,18 @@ internal sealed partial class GroupDrawingPrint
             foreach (var (shape, kind, startRow) in level.Candidates)
             {
                 if (kind == SpanKind.HeaderToDetail && detailMark == null) continue;
+                if (kind == SpanKind.HeaderToInnerFooter && innerMark == null) continue;
                 // SP40 samples cover a single nonrepeating group and a footer printed
                 // as one band or one cell. Keep the local size in other layouts.
                 bool endsAtItsTop = NativeShapeModel.EndsAtItsTopInSap(shape);
                 if (endsAtItsTop && (!level.MainLayout || footerOfCells || shape.ExtendToBottomOfSection)) continue;
-                var source = Only((kind == SpanKind.DetailToFooter ? detailSources : rowSources?[startRow] ?? sources)[Placement(shape, clipWidth)]);
+                var bandSources = kind switch
+                {
+                    SpanKind.DetailToFooter => detailSources,
+                    SpanKind.InnerHeaderToFooter => innerSources!,
+                    _ => rowSources?[startRow] ?? sources,
+                };
+                var source = Only(bandSources[Placement(shape, clipWidth)]);
                 if (source == null || source.Element(ns + "ToolTip") != null || source.Element(ns + "ZIndex") != null)
                     continue;
                 XElement[] shadow = [];
@@ -374,6 +402,8 @@ internal sealed partial class GroupDrawingPrint
 
             if (scope.Spans.Any(s => s.Kind == SpanKind.HeaderToDetail))
                 Tag(detailMark!, "T", scopeId, rowParam, key);
+            if (scope.Spans.Any(s => s.Kind == SpanKind.HeaderToInnerFooter))
+                Tag(innerMark!, "T", scopeId, rowParam, key);
             Tag(endBand, "F", scopeId, rowParam, key);
             // A styleless band or an empty cell that no conditional format addresses. Its
             // temporary layer enables the page engine to reorder a successfully extended shape
@@ -633,13 +663,13 @@ internal sealed partial class GroupDrawingPrint
     // its section's colour; the tag changes neither. A cell that a conditional format addresses
     // is never chosen: the pass for print-time formulas refuses a placement that carries a tag,
     // and would then print none of the report's print-time values. Null when the row has none.
-    private static XElement? RowMark(XElement row, XNamespace ns, HashSet<string> formatted, bool singleHeader = false)
+    private static XElement? RowMark(XElement row, XNamespace ns, HashSet<string> formatted, bool singleHeader = false, bool spareCell = false)
     {
         var items = row.Element(ns + "TableCells")?.Elements(ns + "TableCell")
             .Select(cell => Only(cell.Element(ns + "ReportItems")?.Elements())).ToArray() ?? [];
         if (items is [{ } band] && band.Name == ns + "Rectangle" && band.Element(ns + "ReportItems") != null
             && (band.Element(ns + "Top") == null || Twips(band, "Top") == 0))
-            return band.Element(ns + "ToolTip") == null ? band : null;
+            return !spareCell && band.Element(ns + "ToolTip") == null ? band : null;
         if (Unsized(row))
         {
             // OuterGridRepeatCanGrow: an empty neighbour keeps the design height.
@@ -654,11 +684,11 @@ internal sealed partial class GroupDrawingPrint
                 !string.Equals(text.Element(ns + "CanGrow")?.Value, "true", StringComparison.OrdinalIgnoreCase)) return null;
             return cell;
         }
-        return items.FirstOrDefault(item => item is not null && item.Name == ns + "Textbox"
+        return items.Where(item => item is not null && item.Name == ns + "Textbox"
             && string.IsNullOrEmpty(item.Element(ns + "Value")?.Value)
             && !formatted.Contains((string?)item.Attribute("Name") ?? "")
             && !item.Elements().Any(e => e.Name.LocalName is "Top" or "Height" or "ToolTip" or "Bookmark" or "Action"
-                or "Visibility" or "ZIndex"));
+                or "Visibility" or "ZIndex")).Skip(spareCell ? 1 : 0).FirstOrDefault();
     }
 
     // A row with a cell that can grow or holds a subreport or table: its printed height is not
@@ -688,7 +718,7 @@ internal sealed partial class GroupDrawingPrint
 
     private readonly record struct ScopeRow(int Frame, int ParentRow);
     private readonly record struct GroupKey(int ScopeId, int ParentRow, string Key);
-    private const int FooterAnchor = -1, DetailAnchor = -2;
+    private const int FooterAnchor = -1, FirstRowAnchor = -2;
     private sealed record Anchor(Page Page, int PageIndex, PageItem Item, int Shape);
     // A repeated header printed on a page: its group level, or -1 for a header row of a
     // subreport's table, and the value of its group.
@@ -769,7 +799,7 @@ internal sealed partial class GroupDrawingPrint
                     continue;
                 }
 
-                int shape = role.SequenceEqual("T") ? DetailAnchor : FooterAnchor, level = -1;
+                int shape = role.SequenceEqual("T") ? FirstRowAnchor : FooterAnchor, level = -1;
                 bool header = role[0] is 'R' or 'H';
                 if (role[0] == 'R')
                 {
@@ -838,7 +868,7 @@ internal sealed partial class GroupDrawingPrint
             var footer = scope.EndAtLastDetail ? ends.MaxBy(a => (a.PageIndex, a.Item.Y)) :
                 ends.Take(2).ToArray() is [var single] ? single : null;
             if (footer?.Item is not (PageRectangle or PageText)) continue;
-            var firstDetail = group.Where(a => a.Shape == DetailAnchor).MinBy(a => (a.PageIndex, a.Item.Y));
+            var firstRow = group.Where(a => a.Shape == FirstRowAnchor).MinBy(a => (a.PageIndex, a.Item.Y));
 
             // The placement frame on a page: the parent row's subreport piece printed there.
             PageRectangle? FrameOn(int pageIndex) =>
@@ -878,7 +908,7 @@ internal sealed partial class GroupDrawingPrint
                         guide.Y2 = guide.Y;
                     continue;
                 }
-                var end = span.Kind == SpanKind.HeaderToDetail ? firstDetail : footer;
+                var end = span.Kind is SpanKind.HeaderToDetail or SpanKind.HeaderToInnerFooter ? firstRow : footer;
                 if (end == null || end.PageIndex != footer.PageIndex) continue;
                 float offset = span.Offset / 20f;
                 if (span.Offset == span.EndHeight && Math.Abs(offset - end.Item.H) <= rdlUnit)
@@ -908,13 +938,16 @@ internal sealed partial class GroupDrawingPrint
                     foreach (var strip in strips) Extended(pages[pageIndex], strip);
                 }
 
-                // VDetGF is one line from the first detail, even when several records
-                // print. Keep every original stroke unless the entire span resolves.
-                if (span.Kind == SpanKind.DetailToFooter)
+                // A drawing from a detail or an inner header starts only once. Keep
+                // every original stroke unless the entire span resolves on one page.
+                if (span.Kind is SpanKind.DetailToFooter or SpanKind.InnerHeaderToFooter)
                 {
                     if (bottom <= start.Item.Y || starts.Any(a => a.PageIndex != footer.PageIndex ||
-                        a.Item is not PageLine l || l.X != l.X2 || l.X != start.Item.X || l.Y >= footer.Item.Y)) continue;
-                    ((PageLine)start.Item).Y2 = bottom;
+                        a.Item.X != start.Item.X || a.Item.Y >= footer.Item.Y || a.Item.GetType() != start.Item.GetType() ||
+                        a.Item is PageLine l && l.X != l.X2)) continue;
+                    if (start.Item is PageLine guide) guide.Y2 = bottom;
+                    else if (start.Item is PageRectangle && span.Kind == SpanKind.InnerHeaderToFooter) start.Item.H = bottom - start.Item.Y;
+                    else continue;
                     Extended(start.Page, start.Item);
                     foreach (var copy in starts.Skip(1)) PrintedCellFormat.RemoveObject(copy.Page, copy.Item);
                     continue;
