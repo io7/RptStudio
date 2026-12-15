@@ -317,10 +317,14 @@ internal sealed class TemplateEndpoint
     [DataMember] public int? MaxX { get; set; }
     [DataMember] public int? MaxY { get; set; }
 
-    public (long X, long Y, int MaxX, int MaxY) At(TemplateBounds original, TemplateBounds current) =>
-        ((long)X + current.Left - original.Left + (ReversedWidth ? -1 : 1) * (current.Width - original.Width),
-         (long)Y + current.Top - original.Top + (ReversedHeight ? -1 : 1) * (current.Height - original.Height),
-         MaxX ?? short.MaxValue, MaxY ?? short.MaxValue);
+    public (long X, long Y, int MaxX, int MaxY) At(TemplateObject obj, TemplateBounds current) =>
+        ShapeEndpointRules.At(obj.Kind, obj.VerticalBoundsReadOnly,
+            (obj.Bounds.Left, obj.Bounds.Top, obj.Bounds.Width, obj.Bounds.Height),
+            (current.Left, current.Top, current.Width, current.Height),
+            X, Y, ReversedWidth, MaxX, MaxY);
+
+    public string? Validate(TemplateObject obj, TemplateBounds current) =>
+        ShapeEndpointRules.Validate(At(obj, current));
 }
 
 [DataContract]

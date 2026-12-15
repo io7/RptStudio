@@ -427,7 +427,7 @@ internal sealed partial class TemplateView
     }
 
     private CanvasMove CreateMove(TemplateObject obj, TemplateBounds bounds) => new(bounds.Left, bounds.Top, bounds.Width,
-        bounds.Height, paper.Width, ((Canvas)visuals[obj].Frame.Parent).Height, obj.VerticalBoundsReadOnly, obj.Endpoint?.At(obj.Bounds, bounds));
+        bounds.Height, paper.Width, ((Canvas)visuals[obj].Frame.Parent).Height, obj.VerticalBoundsReadOnly, obj.Endpoint?.At(obj, bounds));
 
     private void CommitMove(TemplateObject obj, TemplateBounds bounds, CanvasMove move) =>
         SetBounds(obj, new TemplateBounds { Left = move.Left, Top = move.Top, Width = bounds.Width, Height = bounds.Height });

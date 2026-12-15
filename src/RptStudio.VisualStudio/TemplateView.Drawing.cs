@@ -81,7 +81,13 @@ internal sealed partial class TemplateView
             endSection.Items.Add(item);
         }
         endSection.SelectedIndex = (obj.Stroke!.EndSection ?? first) - first;
-        endOffset.Text = obj.Endpoint!.At(obj.Bounds, Bounds(obj)).Y.ToString(CultureInfo.CurrentCulture);
+        endOffset.Text = CurrentEndY(obj).ToString(CultureInfo.CurrentCulture);
+    }
+
+    private long CurrentEndY(TemplateObject obj)
+    {
+        var bounds = Bounds(obj);
+        return bounds.SameAs(obj.Bounds) ? obj.Endpoint!.Y : obj.Endpoint!.At(obj, bounds).Y;
     }
 
     private void ApplyDestination()
@@ -94,7 +100,7 @@ internal sealed partial class TemplateView
             return;
         }
         int first = Array.FindIndex(current.Sections, section => section.Objects.Contains(obj));
-        if (target == (obj.Stroke!.EndSection ?? first) && bottom == obj.Endpoint!.At(obj.Bounds, Bounds(obj)).Y) return;
+        if (target == (obj.Stroke!.EndSection ?? first) && bottom == CurrentEndY(obj)) return;
         setDestination(new TemplateDestination { Id = obj.Id, Section = target, BottomTwips = bottom });
     }
 
