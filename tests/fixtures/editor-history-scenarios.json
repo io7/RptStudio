@@ -1,0 +1,125 @@
+{
+  "fixture": "samples/ReportCustomer.rpt",
+  "divergenceFixture": "tests/fixtures/ComponentGallery.rpt",
+  "gestures": [
+    {
+      "id": "insert",
+      "action": "insertControl",
+      "section": 0,
+      "kind": "Box",
+      "name": "HistoryBox",
+      "bounds": { "left": 120, "top": 60, "width": 720, "height": 360 },
+      "expectedSteps": 1
+    },
+    {
+      "id": "move",
+      "action": "setBounds",
+      "target": "HistoryBox",
+      "bounds": { "left": 240, "top": 90, "width": 720, "height": 360 },
+      "expectedSteps": 1
+    },
+    {
+      "id": "move-noop",
+      "action": "setBounds",
+      "target": "HistoryBox",
+      "bounds": { "left": 240, "top": 90, "width": 720, "height": 360 },
+      "expectedSteps": 0
+    },
+    {
+      "id": "resize",
+      "action": "setBounds",
+      "target": "HistoryBox",
+      "bounds": { "left": 240, "top": 90, "width": 960, "height": 420 },
+      "expectedSteps": 1
+    },
+    {
+      "id": "drawing-style",
+      "action": "setDrawingStyle",
+      "target": "HistoryBox",
+      "widthTwips": 40,
+      "expectedSteps": 1
+    },
+    {
+      "id": "caption-cancel",
+      "action": "captionSession",
+      "target": "Text1",
+      "inputs": ["Draft caption"],
+      "cancel": true,
+      "expectedSteps": 0
+    },
+    {
+      "id": "caption-commit",
+      "action": "captionSession",
+      "target": "Text1",
+      "inputs": ["Part 1", "Part 1 and 2"],
+      "cancel": false,
+      "expectedSteps": 1
+    },
+    {
+      "id": "format-change",
+      "action": "setObjectFormat",
+      "target": "Text1",
+      "properties": [{ "key": "CanGrow", "value": "true" }],
+      "expectedSteps": 1
+    },
+    {
+      "id": "delete",
+      "action": "deleteControl",
+      "target": "HistoryBox",
+      "expectedSteps": 1
+    }
+  ],
+  "expectedTotalSteps": 7,
+  "divergences": [
+    {
+      "id": "sidebar-font",
+      "vscode": "1 undo step (edits.fonts)",
+      "visualStudio": "clears history",
+      "visualStudioFile": "src/RptStudio.VisualStudio/TemplateView.Font.cs",
+      "marker": "ClearGroupHistory();"
+    },
+    {
+      "id": "sidebar-binding",
+      "vscode": "1 undo step (edits.bindings)",
+      "visualStudio": "clears history",
+      "visualStudioFile": "src/RptStudio.VisualStudio/TemplateView.Inspector.cs",
+      "marker": "ClearGroupHistory();"
+    },
+    {
+      "id": "sidebar-grid",
+      "vscode": "1 undo step (edits.grids)",
+      "visualStudio": "clears history",
+      "visualStudioFile": "src/RptStudio.VisualStudio/TemplateView.Inspector.cs",
+      "marker": "ClearGroupHistory();"
+    },
+    {
+      "id": "sidebar-suppress-formula",
+      "vscode": "1 undo step (edits.suppressFormulas)",
+      "visualStudio": "clears history",
+      "visualStudioFile": "src/RptStudio.VisualStudio/TemplateView.Suppress.cs",
+      "marker": "ClearGroupHistory();"
+    },
+    {
+      "id": "sidebar-format-formula",
+      "vscode": "1 undo step (edits.formatFormulas)",
+      "visualStudio": "clears history",
+      "visualStudioFile": "src/RptStudio.VisualStudio/TemplateView.FormatRules.cs",
+      "marker": "ClearGroupHistory();"
+    },
+    {
+      "id": "diagonal-line-resize",
+      "vscode": "1 undo step via pending bounds with allowDiagonalLines",
+      "visualStudio": "1 undo step via structural setObjectFormat",
+      "visualStudioFile": "src/RptStudio.VisualStudio/TemplateView.Inspector.cs",
+      "marker": "setObjectFormat(new TemplateObjectFormat"
+    },
+    {
+      "id": "standalone-web-cap",
+      "vscode": "unbounded workbench custom-editor undo stack",
+      "visualStudio": "unbounded EditorHistory stack",
+      "web": "caps undoSteps at 12 entries",
+      "webFile": "src/RptStudio.Web/wwwroot/studio-history.js",
+      "marker": "undoSteps.length > 12"
+    }
+  ]
+}
