@@ -51,6 +51,7 @@
     checkObjectFormat(format) { return insert({type:'checkObjectFormat', format}); },
     setPrintDateAndTime(setting, selection) { return insert({type:'setPrintDateAndTime', setting, selection}); },
     insertRunningTotal(total, selection) { return insert({type:'insertRunningTotal', total, selection}); },
+    setRunningTotal(change, selection) { return insert({type:'setRunningTotal', change, selection}); },
     setParameter(change, selection) { return insert({type:'setParameter', change, selection}); },
     setObjectFormat(format) { return insert({type:'setObjectFormat', format}); },
     setScript(script) { return insert({type:'setScript', script}); },

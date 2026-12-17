@@ -324,6 +324,51 @@ test('a running total has its own undo step, can be placed and survives save and
   assert.equal(placed(reopened).detail, 'Running 0th percentile of {Entry.Amount} · Evaluate every record · Reset on change of group 1');
 });
 
+test('running totals can be edited, renamed and deleted with undo, and reject in-use deletion', async t => {
+  const ledger = path.resolve(__dirname, '../../../tests/fixtures/ledger/Ledger.rpt');
+  const {doc, uri} = await fixture(t, ledger);
+  await doc.insertRunningTotal({scope:'', name:'Branch total', field:'Entry.Amount', function:'Sum', reset:{group:1}}, {}, doc.epoch);
+  const section = doc.layout.sections.findIndex(s => s.name === 'Details');
+  await doc.insert({scope:'', section, kind:'Field', name:'NewTotal', binding:'#Branch total',
+    bindingKind:'Running total', bounds:{left:30,top:480,width:1400,height:240}}, doc.epoch);
+
+  // Edit with undo/redo
+  const editStep = await doc.setRunningTotal({scope:'', action:'Edit', name:'Branch total',
+    definition:{scope:'', name:'Branch total', field:'Entry.Price', function:'Average', reset:{group:1}}}, {scope:''}, doc.epoch);
+  assert.equal(doc.layout.runningTotals.at(-1).function, 'Average');
+  await editStep.undo();
+  assert.equal(doc.layout.runningTotals.at(-1).function, 'Sum');
+  await editStep.redo();
+  assert.equal(doc.layout.runningTotals.at(-1).function, 'Average');
+
+  // Rename with undo/redo rewrites placement
+  const renameStep = await doc.setRunningTotal({scope:'', action:'Rename', name:'Branch total', newName:'Renamed total'}, {scope:''}, doc.epoch);
+  assert.equal(doc.layout.runningTotals.at(-1).name, 'Renamed total');
+  assert.equal(doc.layout.sections[section].objects.find(o => o.name === 'NewTotal').binding, '#Renamed total');
+  await renameStep.undo();
+  assert.equal(doc.layout.runningTotals.at(-1).name, 'Branch total');
+  await renameStep.redo();
+  assert.equal(doc.layout.runningTotals.at(-1).name, 'Renamed total');
+
+  // In-use refusal when a conditional formatting formula references the running total
+  const amount = doc.layout.sections[section].objects.find(o => o.binding === 'Entry.Amount' && o.formatIndex != null);
+  const fmtStep = await doc.setObjectFormat({target:{scope:'', index:amount.formatIndex},
+    properties:[{key:'FontColor', formula:'If {#Renamed total} > 0 Then crRed Else crBlack', syntax:'Crystal'}]}, doc.epoch);
+  await assert.rejects(doc.setRunningTotal({scope:'', action:'Delete', name:'Renamed total'}, {scope:''}, doc.epoch), /Field is in use\./);
+  await fmtStep.undo();
+
+  // Delete removes placement and definition with undo/redo, and survives save/reopen
+  const deleteStep = await doc.setRunningTotal({scope:'', action:'Delete', name:'Renamed total'}, {scope:''}, doc.epoch);
+  assert.equal(doc.layout.runningTotals.some(x => x.name === 'Renamed total'), false);
+  assert.equal(doc.layout.sections[section].objects.find(o => o.name === 'NewTotal'), undefined);
+  await deleteStep.undo();
+  assert.equal(doc.layout.runningTotals.some(x => x.name === 'Renamed total'), true);
+  await deleteStep.redo();
+  await doc.save(uri, true);
+  const reopened = await Report.open(uri);
+  assert.equal(reopened.layout.runningTotals.some(x => x.name === 'Renamed total'), false);
+});
+
 test('parameter fields are created, edited, renamed and deleted with undo, and survive save and reopen', async t => {
   const {doc, uri} = await fixture(t);
   const definitions = layout => layout.parameterDefinitions.map(p => p.definition);

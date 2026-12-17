@@ -1,7 +1,7 @@
 import {showFormatEditor} from "./format-editor.js";
 import {attachReportMenu, showPrintDateAndTime} from "./print-date-and-time.js";
 import {showSubreportLinks} from "./subreport-links.js";
-import {showParameterFields, showNewRunningTotal} from "./parameter-fields.js";
+import {showParameterFields, showNewRunningTotal, showRunningTotalFields} from "./parameter-fields.js";
 import {createFormulaComponents} from "./formula-components.js";
 import {drawingRefusal} from "./drawing-rules.js";
 import {groupDatabaseFields} from "./database-fields.js";
@@ -29,7 +29,8 @@ const state = {
   busy: false,
   preview: false,
   captionField: undefined,
-  refreshParameterFields: undefined
+  refreshParameterFields: undefined,
+  refreshRunningTotalFields: undefined
 };
 
 const bindings = new Map(), labels = new Map(), boxes = new Map(), grids = new Map(), fonts = new Map(), groupOrders = new Map(), groupIntervals = new Map(), recordSortOrders = new Map(), suppressFormulas = new Map(), formatFormulas = new Map(), docs = new Map();
@@ -49,6 +50,7 @@ const canvasItems = new Map();
 const outlineItems = new Map();
 // Outline entries of the parameter fields by name; "" is the Parameter Fields heading.
 const parameterItems = new Map();
+const runningTotalItems = new Map();
 const databaseFieldItems = new Map();
 const sectionsByObject = new Map();
 const formatTargets = new Map();
@@ -182,8 +184,8 @@ const authoring = editorHost?.createCanvas({
 });
 
 const outlineBuilders = createOutlineBuilders({
-  state, element, authoring, databaseFieldItems, parameterItems, recordSortOrders,
-  groupDatabaseFields, openRunningTotal, openParameterFields, updateActions
+  state, element, authoring, databaseFieldItems, parameterItems, runningTotalItems, recordSortOrders,
+  groupDatabaseFields, openRunningTotal, openRunningTotalFields, openParameterFields, updateActions
 });
 
 const renderer = createReportRenderer({
@@ -297,7 +299,9 @@ function reportMenu(menu, selectedOpener, close) {
     {label:"Parameter Fields…", available:() => !state.preview && !!state.layout?.parameterDefinitions,
       open:() => { const opener = selectedOpener(); close(); openParameterFields(opener); }},
     {label:"New Running Total…", available:() => !state.preview && !!state.layout?.runningTotalOptions,
-      open:() => { const opener = selectedOpener(); close(); openRunningTotal(opener); }}
+      open:() => { const opener = selectedOpener(); close(); openRunningTotal(opener); }},
+    {label:"Running Total Fields…", available:() => !state.preview && !!(state.layout?.runningTotalOptions || state.layout?.runningTotalEntries?.length),
+      open:() => { const opener = selectedOpener(); close(); openRunningTotalFields(opener); }}
   ];
   return attachReportMenu(menu, commands);
 }
@@ -366,6 +370,37 @@ function openRunningTotal(opener) {
       (button?.offsetWidth ? button : byId("object-picker"))?.focus({preventScroll:true});
     }
   });
+}
+
+function openRunningTotalFields(opener, selectName) {
+  if (state.busy || state.preview || !(state.layout?.runningTotalOptions || state.layout?.runningTotalEntries?.length)) return;
+  const scope = byId("scope").value;
+  const page = () => docs.get(scope);
+  state.refreshRunningTotalFields = showRunningTotalFields({
+    title: "Running Total Fields",
+    read: () => ({revision:docs.get("")?.revision, entries:page()?.runningTotalEntries ?? [], options:page()?.runningTotalOptions ?? null, groups:page()?.groups ?? []}),
+    save: (change, revision) => setRunningTotal({scope, ...change}, revision),
+    create: (definition, revision) => setRunningTotal({scope, action:"Create", definition:{scope, ...definition}}, revision),
+    restoreFocus: chosen => {
+      state.refreshRunningTotalFields = undefined;
+      const node = opener?.isConnected ? opener : runningTotalItems.get(chosen) ?? runningTotalItems.get("");
+      (node?.offsetWidth ? node : byId("object-picker"))?.focus({preventScroll:true});
+    }
+  }, selectName);
+}
+
+async function setRunningTotal(change, revision) {
+  const current = () => {
+    if (docs.get("")?.revision !== revision || byId("scope").value !== change.scope || !docs.has(change.scope))
+      throw new Error("The report changed. Close the dialog and try again.");
+  };
+  current();
+  const placed = docs.get(change.scope)?.runningTotalEntries?.find(r => r.name === change.name)?.placedCount ?? 0;
+  const keep = change.action !== "Delete" || !placed;
+  const id = keep ? state.selected?.id : undefined, target = keep ? formatTargets.get(state.selected) : undefined;
+  const payload = change.action === "Edit" && change.definition ? {...change, definition:{scope:change.scope, ...change.definition}} : change;
+  if (editorHost) await editorHost.setRunningTotal(payload, {scope:change.scope, id, ...target});
+  else await saveStructuralEdit({setRunningTotal:payload}, change.scope, id, target, current);
 }
 
 // Field Explorer > Parameter Fields of the report or subreport on show.
@@ -474,6 +509,7 @@ function setDocument(input, model, selectId, scope = "", changes = {}, selectNam
   document.title = state.file.name + " · RptStudio";
   showScope(docs.has(scope) ? scope : "", selectId, selectName, pictureIndex, textElement);
   state.refreshParameterFields?.();
+  state.refreshRunningTotalFields?.();
 }
 
 function showScope(id, selectId, selectName, pictureIndex, textElement) {

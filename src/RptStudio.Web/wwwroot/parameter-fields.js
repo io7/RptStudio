@@ -345,39 +345,49 @@ function describeParameter(entry) {
 // The report engine supplies the supported operations and validates the final definition.
 // Use the same field dialog as Parameter Fields so errors stay beside the values entered.
 export function showNewRunningTotal({options, groups, save, restoreFocus, canPlace}) {
-  const modal = parameterModal("Create Running Total", "running-total-dialog", restoreFocus);
-  modal.ok.textContent = "Create";
+  return showRunningTotalDialog({options, groups, entry: null, save, restoreFocus, canPlace});
+}
+
+function showRunningTotalDialog({options, groups, entry, save, restoreFocus, canPlace}) {
+  const editing = !!entry;
+  const modal = parameterModal(editing ? "Edit Running Total" : "Create Running Total", "running-total-dialog", restoreFocus);
+  modal.ok.textContent = editing ? "Save" : "Create";
   const name = parameterNode("input");
   name.required = true;
   name.maxLength = 255;
   name.autocomplete = "off";
+  if (editing) { name.value = entry.name; name.readOnly = true; }
   const field = parameterNode("select"), operation = parameterNode("select"), second = parameterNode("select");
   for (const source of options.sources) {
     field.add(new Option(source.source, source.source));
     if (source.numeric) second.add(new Option(source.source, source.source));
   }
-  field.value = options.sources.find(s => s.numeric)?.source ?? options.sources[0].source;
+  field.value = editing ? entry.field : (options.sources.find(s => s.numeric)?.source ?? options.sources[0].source);
   const parameter = parameterNode("input");
   parameter.type = "number";
   parameter.step = "1";
   const extra = parameterNode("label"), caption = parameterNode("span");
   extra.append(caption);
 
-  function condition(initial) {
+  function condition(initial, initialWhen) {
     const select = parameterNode("select"), values = [undefined];
     select.add(new Option(initial));
+    let selectedIndex = 0;
     for (const [index, group] of groups.entries()) {
       select.add(new Option("On change of group " + (index + 1) + " · " + group.field));
+      if (initialWhen?.group === index + 1) selectedIndex = values.length;
       values.push({group:index + 1});
     }
     for (const {source} of options.sources) {
       select.add(new Option("On change of " + source));
+      if (initialWhen?.field && initialWhen.field.toLowerCase() === source.toLowerCase()) selectedIndex = values.length;
       values.push({field:source});
     }
+    select.selectedIndex = selectedIndex;
     return {select, read:() => values[select.selectedIndex]};
   }
 
-  const evaluate = condition("For each record"), reset = condition("Never");
+  const evaluate = condition("For each record", entry?.evaluate), reset = condition("Never", entry?.reset);
   function updateArgument() {
     const kind = options.functions.find(f => f.name === operation.value)?.argument;
     const number = kind === "Percentile" || kind === "Rank";
@@ -400,7 +410,7 @@ export function showNewRunningTotal({options, groups, save, restoreFocus, canPla
 
   function updateOperations() {
     const previous = operation.value;
-    const numeric = options.sources[field.selectedIndex].numeric;
+    const numeric = options.sources[field.selectedIndex]?.numeric ?? false;
     operation.replaceChildren();
     for (const f of options.functions) {
       if (numeric || !f.numericOnly) operation.add(new Option(f.label, f.name, false, f.name === previous));
@@ -411,18 +421,141 @@ export function showNewRunningTotal({options, groups, save, restoreFocus, canPla
   field.onchange = updateOperations;
   operation.onchange = updateArgument;
   updateOperations();
+  if (editing) {
+    if ([...operation.options].some(o => o.value === entry.function)) operation.value = entry.function;
+    updateArgument();
+    if (entry.parameter != null && !parameter.disabled) parameter.value = String(entry.parameter);
+    if (entry.secondaryField && !second.disabled) second.value = entry.secondaryField;
+  }
   modal.body.append(parameterLabel("Running total name", name), parameterLabel("Field to summarize", field),
     parameterLabel("Type of summary", operation), extra, parameterLabel("Evaluate", evaluate.select),
     parameterLabel("Reset", reset.select));
-  if (canPlace) modal.body.append(parameterNode("p", "After you create the total, click a report section to place it.", "parameter-detail"));
+  if (!editing && canPlace) modal.body.append(parameterNode("p", "After you create the total, click a report section to place it.", "parameter-detail"));
   modal.form.onsubmit = event => {
     event.preventDefault();
     modal.run(() => save({name:name.value.trim(), field:field.value, function:operation.value,
       parameter:parameter.disabled ? undefined : parameter.valueAsNumber,
       secondaryField:second.disabled ? undefined : second.value,
-      evaluate:evaluate.read(), reset:reset.read()}));
+      evaluate:evaluate.read(), reset:reset.read()}), editing ? field : name);
   };
-  modal.open(name);
+  modal.open(editing ? field : name);
+}
+
+function showRunningTotalRename(entry, save, restoreFocus) {
+  const oldName = entry.name;
+  const modal = parameterModal("Rename Running Total", "parameter-rename", restoreFocus);
+  const input = parameterNode("input");
+  input.maxLength = 255;
+  input.autocomplete = "off";
+  input.spellcheck = false;
+  input.value = oldName;
+  modal.body.append(parameterLabel("Name", input));
+  if (entry.uses?.length) modal.body.append(parameterNode("p", "The formulas, formatting formulas and placed fields that use this running total keep using it under the new name.", "parameter-note"));
+  modal.form.onsubmit = event => {
+    event.preventDefault();
+    const next = input.value.trim();
+    if (next === oldName) { modal.dialog.close(); return; }
+    modal.run(() => save({action: "Rename", name: oldName, newName: next}), input);
+  };
+  modal.open(input);
+  input.select();
+}
+
+function showRunningTotalDelete(entry, save, restoreFocus) {
+  const name = entry.name, placed = entry.placedCount ?? 0;
+  const modal = parameterModal("Delete Running Total", "parameter-confirm", restoreFocus);
+  modal.body.append(parameterNode("p", "Delete the running total " + name + "?", "parameter-note"));
+  if (placed) modal.body.append(parameterNode("p", placed === 1 ? "Its field on the report is deleted with it."
+    : "Its " + placed + " fields on the report are deleted with it.", "parameter-note"));
+  modal.ok.textContent = "Delete";
+  modal.form.onsubmit = event => {
+    event.preventDefault();
+    modal.run(() => save({action: "Delete", name}));
+  };
+  modal.open(modal.ok);
+}
+
+function describeRunningTotal(entry, options) {
+  const label = options?.functions.find(f => f.name === entry.function)?.label ?? entry.function;
+  const lines = [label + " · " + entry.field];
+  lines.push(entry.uses?.length ? "Used by: " + entry.uses.join(", ") + "." : "Not used in the report.");
+  if (entry.readOnlyReason) lines.push(entry.readOnlyReason);
+  if (entry.restriction) lines.push(entry.restriction);
+  return lines.join("\n");
+}
+
+export function showRunningTotalFields({title, read, save, create, restoreFocus}, selectName) {
+  let state, chosen = selectName;
+  const modal = parameterModal(title, "parameter-fields", () => restoreFocus(chosen));
+  modal.ok.textContent = "Close";
+  modal.cancel.remove();
+  modal.form.onsubmit = event => { event.preventDefault(); modal.dialog.close(); };
+  const list = parameterNode("select", undefined, "parameter-list");
+  list.size = 8;
+  list.setAttribute("aria-label", "Running total fields");
+  const detail = parameterNode("p", undefined, "parameter-detail");
+  detail.id = modal.dialog.getAttribute("aria-labelledby") + "-detail";
+  detail.setAttribute("aria-live", "polite");
+  list.setAttribute("aria-describedby", detail.id);
+  const commands = parameterNode("div", undefined, "parameter-commands");
+  const entry = () => state.entries[list.selectedIndex];
+  const target = () => list.options.length ? list : createButton;
+  const reopen = () => target().focus();
+  function command(next) {
+    const revision = state.revision;
+    return change => save(change, revision).then(() => refresh(change.newName ?? change.definition?.name ?? next));
+  }
+  const createButton = parameterButton("New…", () => showRunningTotalDialog({
+    options: state.options, groups: state.groups, entry: null,
+    save: definition => {
+      const revision = state.revision;
+      return create(definition, revision).then(() => refresh(definition.name));
+    },
+    restoreFocus: reopen, canPlace: false
+  }));
+  const edit = parameterButton("Edit…", () => showRunningTotalDialog({
+    options: state.options, groups: state.groups, entry: entry(),
+    save: definition => command()({action: "Edit", name: entry().name, definition}),
+    restoreFocus: reopen, canPlace: false
+  }));
+  const rename = parameterButton("Rename…", () => showRunningTotalRename(entry(), command(), reopen));
+  const remove = parameterButton("Delete", () => {
+    const index = list.selectedIndex, next = state.entries[index + 1] ?? state.entries[index - 1];
+    showRunningTotalDelete(entry(), command(next?.name), reopen);
+  });
+  commands.append(createButton, edit, rename, remove);
+  modal.body.append(list, commands, detail);
+
+  function refresh(name) {
+    state = read();
+    list.replaceChildren(...state.entries.map(item => {
+      const label = state.options?.functions.find(f => f.name === item.function)?.label ?? item.function;
+      return new Option("#" + item.name + " · " + label, item.name);
+    }));
+    const index = state.entries.findIndex(item => item.name === name);
+    list.selectedIndex = index >= 0 ? index : Math.min(Math.max(list.selectedIndex, 0), list.options.length - 1);
+    update();
+  }
+  function update() {
+    const selected = entry();
+    chosen = selected?.name;
+    createButton.disabled = !state.options;
+    edit.disabled = !selected?.canEdit || !state.options;
+    rename.disabled = !selected?.canRename;
+    remove.disabled = !selected?.canDelete;
+    if (selected) detail.textContent = describeRunningTotal(selected, state.options);
+    else detail.textContent = state.options ? "The report has no running total fields." : "Running totals cannot be edited in this scope.";
+  }
+  list.onchange = update;
+  list.ondblclick = () => { if (!edit.disabled) edit.click(); };
+  list.onkeydown = event => {
+    if (event.key === "Enter" && !edit.disabled) { event.preventDefault(); edit.click(); }
+    else if (event.key === "Delete" && !remove.disabled) { event.preventDefault(); remove.click(); }
+    else if (event.key === "F2" && !rename.disabled) { event.preventDefault(); rename.click(); }
+  };
+  refresh(selectName);
+  modal.open(target());
+  return () => refresh(chosen);
 }
 
 // The Parameter Fields list of one report or subreport. read() returns the current

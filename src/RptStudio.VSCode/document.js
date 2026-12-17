@@ -211,6 +211,9 @@ class Report {
   insertRunningTotal(total, selection, epoch, token) {
     return this.structuralEdit({insertRunningTotal:total}, epoch, token, total.scope, {...selection, scope:total.scope});
   }
+  setRunningTotal(change, selection, epoch, token) {
+    return this.structuralEdit({setRunningTotal:change}, epoch, token, change.scope, {...selection, scope:change.scope});
+  }
   // A Parameter Fields command (Create, Edit, Rename or Delete) in change.scope. The selection is
   // the object selected in that scope, which stays selected when the command keeps it.
   setParameter(change, selection, epoch, token) {

@@ -322,4 +322,136 @@ public sealed class RunningTotalAuthoringTests
         });
         Assert.Null(Field(damaged).RecoveredRunningTotal);
     }
+
+    [Fact]
+    public void EditRunningTotalUpdatesDefinitionPreservesSlotAndNoOpIsByteIdentical()
+    {
+        var baseFile = Ledger().InsertRunningTotal(new("", "CustomTotal", "Entry.Amount", "Sum", Reset: new(Group: 1)));
+        var doc = ReportDocument.Open(baseFile);
+        var entry = doc.Layout.RunningTotalEntries!.Single(e => e.Name == "CustomTotal");
+        Assert.True(entry.CanEdit);
+        Assert.True(entry.CanRename);
+        Assert.True(entry.CanDelete);
+        Assert.Equal(new RunningTotalWhen(Group: 1), entry.Reset);
+
+        // No-op edit returns byte-identical report.
+        var unchanged = doc.SetRunningTotal(new("", "Edit", "CustomTotal",
+            new NewRunningTotal("", "CustomTotal", "Entry.Amount", "Sum", Reset: new(Group: 1))));
+        Assert.Equal(baseFile, unchanged);
+
+        // Edit operation, field, evaluate and reset in place.
+        var editedBytes = doc.SetRunningTotal(new("", "Edit", "CustomTotal",
+            new NewRunningTotal("", "CustomTotal", "Entry.Price", "Average", Evaluate: new(Field: "Entry.Item"), Reset: null)));
+        var editedDoc = ReportDocument.Open(editedBytes);
+        var updated = editedDoc.Layout.RunningTotals.Single(t => t.Name == "CustomTotal");
+        Assert.Equal("Average", updated.Function);
+        Assert.Equal("Entry.Price", updated.Field);
+        Assert.Equal("OnChangeOfField", updated.EvaluateOn);
+        Assert.Equal("None", updated.ResetOn);
+        Assert.Equal(doc.Layout.RunningTotals.Count, editedDoc.Layout.RunningTotals.Count);
+
+        // Name mismatch in Edit is rejected with clear guidance.
+        Assert.Throws<ArgumentException>(() => doc.SetRunningTotal(new("", "Edit", "CustomTotal",
+            new NewRunningTotal("", "OtherName", "Entry.Price", "Average"))));
+    }
+
+    [Fact]
+    public async Task RenameRunningTotalRewritesPlacementsAndFormulasAndPreservesPrint()
+    {
+        var original = Load("ledger/Ledger");
+        var doc = ReportDocument.Open(original);
+        var branch = doc.Layout.RunningTotalEntries!.Single(e => e.Name == "BranchSum");
+        Assert.True(branch.CanRename);
+        Assert.Equal(2, branch.PlacedCount);
+
+        // No-op rename is byte-identical.
+        Assert.Equal(original, doc.SetRunningTotal(new("", "Rename", "BranchSum", NewName: "BranchSum")));
+
+        // Add a conditional formatting rule referencing {#BranchSum} on a placed field, then rename.
+        var amountField = doc.Layout.Sections.SelectMany(s => s.Objects).First(o => o.Binding == "Entry.Amount" && o.FormatIndex != null);
+        var withCond = doc.SetObjectFormat(new(new("", amountField.FormatIndex!.Value), [
+            new("FontColor", Formula: "If {#BranchSum} > 1000 Then crRed Else crBlack", Syntax: "Crystal")
+        ]));
+        var withCondDoc = ReportDocument.Open(withCond);
+        var usedEntry = withCondDoc.Layout.RunningTotalEntries!.Single(e => e.Name == "BranchSum");
+        Assert.True(usedEntry.CanRename);
+        Assert.False(usedEntry.CanDelete);
+        var deleteErr = Assert.Throws<ArgumentException>(() => withCondDoc.SetRunningTotal(new("", "Delete", "BranchSum")));
+        Assert.StartsWith("Field is in use.", deleteErr.Message);
+
+        // Rename updates tag 128, both placed controls, and the conditional formatting formula.
+        var renamed = withCondDoc.SetRunningTotal(new("", "Rename", "BranchSum", NewName: "DeptTotal"));
+        var reopened = ReportDocument.Open(renamed);
+        Assert.DoesNotContain(reopened.Layout.RunningTotals, t => t.Name == "BranchSum");
+        Assert.Contains(reopened.Layout.RunningTotals, t => t.Name == "DeptTotal");
+        Assert.Equal(2, reopened.Layout.Sections.SelectMany(s => s.Objects).Count(o => o.Binding == "#DeptTotal"));
+        var updatedRule = reopened.Layout.Sections.SelectMany(s => s.Objects)
+            .First(o => o.Name == amountField.Name).FormatRules!.Single(r => r.Property == "FontColor");
+        Assert.Contains("{#DeptTotal}", updatedRule.Formula);
+        Assert.DoesNotContain("{#BranchSum}", updatedRule.Formula);
+
+        // Printed output matches the archived SAP ledger print identically.
+        var folder = Path.Combine(AppContext.BaseDirectory, "ledger");
+        var previous = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("en-US");
+            var data = JsonSerializer.Deserialize<JsonElement>(File.ReadAllBytes(Path.Combine(folder, "LedgerRows.json")));
+            var printed = await PrintedReport.RenderAsync(renamed, data);
+            Assert.Empty(printed.Warnings);
+            Assert.Equal(File.ReadAllLines(Path.Combine(folder, "Ledger__LedgerRows.sap.txt")), RunningTotalPrintTests.Lines(printed.Pdf));
+        }
+        finally { CultureInfo.CurrentCulture = previous; }
+    }
+
+    [Fact]
+    public async Task DeleteRunningTotalRemovesPlacementsRenumbersLaterSlotsAndRejectsInUse()
+    {
+        // Create two totals so deleting the first must renumber the second total's placed field.
+        var step1 = Ledger().InsertRunningTotal(new("", "FirstTemp", "Entry.Amount", "Sum"));
+        var step2 = ReportDocument.Open(step1).InsertRunningTotal(new("", "SecondKeep", "Entry.Amount", "Sum", Reset: new(Group: 1)));
+        var doc2 = ReportDocument.Open(step2);
+        int detailSection = doc2.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        var placedBoth = ReportDocument.Open(doc2.InsertControl(new("", detailSection, "Field", "KeepPlacement", new(0, 480, 1700, 240))
+            { BindingKind = "Running total", Binding = "#SecondKeep" }));
+        var placedFirst = placedBoth.InsertControl(new("", detailSection, "Field", "TempPlacement", new(1800, 480, 1700, 240))
+            { BindingKind = "Running total", Binding = "#FirstTemp" });
+
+        // Deleting FirstTemp removes TempPlacement and renumbers SecondKeep's slot cleanly.
+        var deleted = ReportDocument.Open(placedFirst).SetRunningTotal(new("", "Delete", "FirstTemp"));
+        var after = ReportDocument.Open(deleted);
+        Assert.DoesNotContain(after.Layout.RunningTotals, t => t.Name == "FirstTemp");
+        Assert.Contains(after.Layout.RunningTotals, t => t.Name == "SecondKeep");
+        Assert.DoesNotContain(after.Layout.Sections.SelectMany(s => s.Objects), o => o.Name == "TempPlacement");
+        Assert.Contains(after.Layout.Sections.SelectMany(s => s.Objects), o => o.Name == "KeepPlacement" && o.Binding == "#SecondKeep");
+        Assert.Equal(deleted, after.SaveDesign(new()));
+
+        // Verify the report with renumbered SecondKeep still prints cleanly without warnings.
+        var folder = Path.Combine(AppContext.BaseDirectory, "ledger");
+        var data = JsonSerializer.Deserialize<JsonElement>(File.ReadAllBytes(Path.Combine(folder, "LedgerRows.json")));
+        var printed = await PrintedReport.RenderAsync(deleted, data);
+        Assert.Empty(printed.Warnings);
+
+        // Verify Visual Studio TemplateRunningTotalChange contract deserializes cleanly through NativeEdit.
+        var vsChange = new TemplateRunningTotalChange { Scope = "", Action = "Delete", Name = "SecondKeep" };
+        var vsWrite = new TemplateWrite { Revision = after.Layout.Revision!, SetRunningTotal = vsChange };
+        var edit = JsonSerializer.Deserialize<NativeEdit>(EngineJson.Serialize(vsWrite), NativeEdit.JsonOptions(true))!;
+        var afterSecondDelete = ReportDocument.Open(edit.Apply(after));
+        Assert.DoesNotContain(afterSecondDelete.Layout.RunningTotals, t => t.Name == "SecondKeep");
+    }
+
+    [Fact]
+    public void DeleteRunningTotalWithFormulaConditionRetiresItsConditionFormula()
+    {
+        // RtReset-placed has running totals with kind-3 formula reset conditions.
+        var doc = ReportDocument.Open(Load("runningtotals/RtReset-placed"));
+        var formulaRt = doc.Layout.RunningTotalDefinitions.First(t => t.Reset.Kind == 3);
+        var entry = doc.Layout.RunningTotalEntries!.Single(e => e.Name == formulaRt.Name);
+        Assert.False(entry.CanEdit);
+        Assert.True(entry.CanDelete);
+        var deleted = doc.SetRunningTotal(new("", "Delete", formulaRt.Name));
+        var reopened = ReportDocument.Open(deleted);
+        Assert.DoesNotContain(reopened.Layout.RunningTotals, t => t.Name == formulaRt.Name);
+        Assert.Equal(doc.Layout.RunningTotals.Count - 1, reopened.Layout.RunningTotals.Count);
+    }
 }

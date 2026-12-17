@@ -39,7 +39,7 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
         ThreadHelper.ThrowIfNotOnUIThread();
         this.site = site;
         Content = surface = new TemplateView(QueryEdit, NotifyDirty, PreviewGridAsync, PreviewRowAsync, CheckSuppressAsync, CheckFormatAsync,
-            InsertControl, InsertGroup, InsertGroupSummary, DeleteControl, SetDrawingDestination, SetSubreportLinks, SetPictureBinding, s => EngineClient.CheckScriptAsync(Working, s), SetScript, InspectFormatAsync, CheckObjectFormatAsync, SetObjectFormat, SetPrintDateAndTime, SetParameter, InsertRunningTotal, PrintAsync, () => moniker);
+            InsertControl, InsertGroup, InsertGroupSummary, DeleteControl, SetDrawingDestination, SetSubreportLinks, SetPictureBinding, s => EngineClient.CheckScriptAsync(Working, s), SetScript, InspectFormatAsync, CheckObjectFormatAsync, SetObjectFormat, SetPrintDateAndTime, SetParameter, InsertRunningTotal, SetRunningTotal, PrintAsync, () => moniker);
         surface.BindCompatibility(site);
         surface.HistoryStepped += SettleHistoryStep;
     }
@@ -360,6 +360,20 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
         int? placement = surface.FormatTargetForSelection() is { Index: >= 0 } target ? target.Index : null;
         bool changed = ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, runningTotal: total),
             surface.Selection.Control, selectGroup: surface.Selection.Group, formatIndex: placement, focusOutline: false,
+            reportError: message => error = message);
+        return changed ? null : error ?? "The report could not be changed. Check write access and try again.";
+    }
+
+    private string? SetRunningTotal(TemplateRunningTotalChange change)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        int placed = TemplateSubreport.All(surface.RootLayout).FirstOrDefault(d => d.Id == change.Scope)?.Layout.RunningTotalEntries?
+            .FirstOrDefault(r => r.Name == change.Name)?.PlacedCount ?? 0;
+        bool keep = change.Action != "Delete" || placed == 0;
+        int? placement = keep && surface.FormatTargetForSelection() is { Index: >= 0 } target ? target.Index : null;
+        string? error = null;
+        bool changed = ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, runningTotalChange: change),
+            keep ? surface.Selection.Control : null, selectGroup: surface.Selection.Group, formatIndex: placement, focusOutline: false,
             reportError: message => error = message);
         return changed ? null : error ?? "The report could not be changed. Check write access and try again.";
     }
