@@ -205,6 +205,25 @@ internal sealed partial class PrintSubreportEdges(PageLayout paper)
         return ink.Empty ? report.RunRenderPdf(output, pages) : PrintPdf.WriteSubreportEdges(report, output, pages, ink);
     }
 
+    internal bool HasWholeBlackFrameAt(Page page, float firstY)
+    {
+        if (!Active) return false;
+        foreach (var group in page.Cast<PageItem>().Where(items.ContainsKey).GroupBy(x => items[x].Child))
+        {
+            var frames = group.OfType<PageRectangle>()
+                .Where(f => items[f].Part == Part.Frame && HasSingleBlackBorder(f.SI) && f.Y >= firstY - 0.5f && f.Y <= firstY + 25f)
+                .ToArray();
+            if (frames.Length == 0) continue;
+            foreach (var text in group.OfType<PageText>().Where(t => items[t].Part == Part.Room && t.W > 0 && t.H == 2))
+            {
+                if (frames.Any(f => f.H > text.H && Math.Abs(text.X - f.X) < 0.05f &&
+                    Math.Abs(text.Y + text.H - f.Y - f.H) < 0.05f))
+                    return true;
+            }
+        }
+        return false;
+    }
+
     // Only single black frames have a measured reference. A frame split across
     // pages has open sides and is resolved as a chain. Leave colored borders and
     // other patterns to the writer.

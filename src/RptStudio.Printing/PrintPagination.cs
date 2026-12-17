@@ -21,6 +21,7 @@ internal sealed class PrintPagination(PageLayout paper, PrintClock clock, List<s
     internal PrintSubreportEdges Edges { get; } = new(paper);
     internal PrintLinePatterns Patterns { get; } = new();
     internal PrintCrossTabSheets Sheets { get; } = new(paper);
+    internal PrintPageBreakOffsets PageBreaks { get; } = new(paper);
 
     public void Dispose()
     {
@@ -76,7 +77,7 @@ internal sealed class PrintPagination(PageLayout paper, PrintClock clock, List<s
         PdfCulture.CurrentWritesPdf && plan.Drawings is null && plan.Variables is null && plan.Drilldowns is null &&
         plan.RunningTotals?.HasPageFooters != true && fontSizes?.HasJustifiedFields != true &&
         formats?.HasRecordErrors != true && formats?.HasDynamicGeometry != true &&
-        !Decorations.HasCaptions && !Continuation.Active && !Edges.Active && !Sheets.Active;
+        !Decorations.HasCaptions && !Continuation.Active && !Edges.Active && !Sheets.Active && !PageBreaks.Active;
 
     internal async Task<IReadOnlyList<SubreportLink>> RenderAsync(Plan plan, MemoryStreamGen output,
         PrintConditionalFormats.Plan? formats, PrintFontSize? fontSizes)
@@ -113,6 +114,7 @@ internal sealed class PrintPagination(PageLayout paper, PrintClock clock, List<s
             formats?.CheckRecordErrors(pages);
             var shadows = formats?.ApplyGeometry(pages);
             if (fontSizes?.HasJustifiedFields == true) fontSizes.Justify(pages);
+            PageBreaks.Apply(pages, Edges);
             plan.Drawings?.Extend(pages);
             plan.Variables?.Apply(pages, clock, warnings, Flow, lineLimits, edges: Edges);
             plan.RunningTotals?.ApplyPages(pages);
