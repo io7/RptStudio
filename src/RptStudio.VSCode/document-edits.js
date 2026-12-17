@@ -9,6 +9,7 @@ const groups = [
   'drawingStyles',
   'groupOrders',
   'groupIntervals',
+  'recordSortOrders',
   'suppressFormulas',
   'formatFormulas'
 ];
@@ -34,6 +35,7 @@ function layoutInScope(layout, scope) {
 function targetSetForGroup(state, group) {
   if (group === 'groupOrders') return state.editableGroups;
   if (group === 'groupIntervals') return state.calendarGroups;
+  if (group === 'recordSortOrders') return state.editableRecordSorts;
   if (group === 'formatFormulas') return state.formatRuleIds;
   return state.ids;
 }
@@ -41,7 +43,7 @@ function targetSetForGroup(state, group) {
 function isValidPatchValue(state, group, id, value) {
   if (value === null) return true;
   if (stringGroups.has(group)) return typeof value === 'string';
-  if (group === 'groupOrders') return value === 'Ascending' || value === 'Descending';
+  if (group === 'groupOrders' || group === 'recordSortOrders') return value === 'Ascending' || value === 'Descending';
   if (group === 'groupIntervals') return state.calendarGroups.get(id).includes(value);
   if (objectGroups.has(group)) return typeof value === 'object' && !Array.isArray(value);
   return false;

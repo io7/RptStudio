@@ -32,10 +32,10 @@ const state = {
   refreshParameterFields: undefined
 };
 
-const bindings = new Map(), labels = new Map(), boxes = new Map(), grids = new Map(), fonts = new Map(), groupOrders = new Map(), groupIntervals = new Map(), suppressFormulas = new Map(), formatFormulas = new Map(), docs = new Map();
+const bindings = new Map(), labels = new Map(), boxes = new Map(), grids = new Map(), fonts = new Map(), groupOrders = new Map(), groupIntervals = new Map(), recordSortOrders = new Map(), suppressFormulas = new Map(), formatFormulas = new Map(), docs = new Map();
 const drawingStyles = new Map();
 const previewSummaries = new WeakMap();
-const editMaps = {bindings, labels, bounds:boxes, grids, fonts, drawingStyles, groupOrders, groupIntervals, suppressFormulas, formatFormulas};
+const editMaps = {bindings, labels, bounds:boxes, grids, fonts, drawingStyles, groupOrders, groupIntervals, recordSortOrders, suppressFormulas, formatFormulas};
 const editCount = () => Object.values(editMaps).reduce((total, map) => total + map.size, 0);
 const design = () => Object.fromEntries(Object.entries(editMaps).map(([key, map]) => [key, Object.fromEntries(map)]));
 const boundsOf = obj => boxes.get(obj.id) ?? obj.bounds;
@@ -182,8 +182,8 @@ const authoring = editorHost?.createCanvas({
 });
 
 const outlineBuilders = createOutlineBuilders({
-  state, element, authoring, databaseFieldItems, parameterItems,
-  groupDatabaseFields, openRunningTotal, openParameterFields
+  state, element, authoring, databaseFieldItems, parameterItems, recordSortOrders,
+  groupDatabaseFields, openRunningTotal, openParameterFields, updateActions
 });
 
 const renderer = createReportRenderer({

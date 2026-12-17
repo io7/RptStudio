@@ -38,6 +38,7 @@ internal sealed partial class TemplateView
         AutomationProperties.SetAutomationId(formatObjectButton, "RptStudioFormatObject");
         inspector.Children.Add(formatObjectButton);
         BuildGroupInspector(inspector);
+        BuildRecordSortInspector(inspector);
         BuildSuppressInspector(inspector);
         BuildFormatRulesInspector(inspector);
         BuildFontSelector(inspector);

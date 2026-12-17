@@ -535,6 +535,7 @@ internal sealed class TemplateChanges
     [DataMember] public Dictionary<string, TemplateFont> Fonts { get; } = new(StringComparer.Ordinal);
     [DataMember] public Dictionary<string, string> GroupIntervals { get; } = new(StringComparer.Ordinal);
     [DataMember] public Dictionary<string, string> GroupOrders { get; } = new(StringComparer.Ordinal);
+    [DataMember] public Dictionary<string, string> RecordSortOrders { get; } = new(StringComparer.Ordinal);
     [DataMember] public Dictionary<string, string> SuppressFormulas { get; } = new(StringComparer.Ordinal);
     [DataMember] public Dictionary<string, string> FormatFormulas { get; } = new(StringComparer.Ordinal);
     // Each edit replaces its value. Keep independent dictionaries when restoring a history entry.
@@ -549,11 +550,12 @@ internal sealed class TemplateChanges
         foreach (var item in Fonts) copy.Fonts.Add(item.Key, item.Value);
         foreach (var item in GroupIntervals) copy.GroupIntervals.Add(item.Key, item.Value);
         foreach (var item in GroupOrders) copy.GroupOrders.Add(item.Key, item.Value);
+        foreach (var item in RecordSortOrders) copy.RecordSortOrders.Add(item.Key, item.Value);
         foreach (var item in SuppressFormulas) copy.SuppressFormulas.Add(item.Key, item.Value);
         foreach (var item in FormatFormulas) copy.FormatFormulas.Add(item.Key, item.Value);
         return copy;
     }
-    public int Count => Bindings.Count + Labels.Count + Bounds.Count + Grids.Count + DrawingStyles.Count + Fonts.Count + GroupOrders.Count + GroupIntervals.Count + SuppressFormulas.Count + FormatFormulas.Count;
+    public int Count => Bindings.Count + Labels.Count + Bounds.Count + Grids.Count + DrawingStyles.Count + Fonts.Count + GroupOrders.Count + GroupIntervals.Count + RecordSortOrders.Count + SuppressFormulas.Count + FormatFormulas.Count;
 }
 
 [DataContract]

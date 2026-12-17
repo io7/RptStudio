@@ -127,9 +127,10 @@ internal sealed partial class TemplateView : UserControl
         {
             var tag = (e.NewValue as TreeViewItem)?.Tag;
             var grp = tag as TemplateGroup;
+            var sort = tag as TemplateRecordSort;
             TemplateSection? sec = tag is int idx && idx >= 0 && idx < current.Sections.Length ? current.Sections[idx]
                 : grp != null && grp.HeaderSection >= 0 && grp.HeaderSection < current.Sections.Length ? current.Sections[grp.HeaderSection] : null;
-            Select(tag is TemplateTextElement run ? run.Owner : tag as TemplateObject, grp, sec);
+            Select(tag is TemplateTextElement run ? run.Owner : tag as TemplateObject, grp, sec, sort);
         };
         outline.Children.Add(tree);
         grid.Children.Add(outline);
@@ -597,7 +598,7 @@ internal sealed partial class TemplateView : UserControl
         (obj.Kind == "Text" || obj.Kind == "Field heading" || obj.Name.Length == 0) && !string.IsNullOrWhiteSpace(value) ? value :
         obj.Name.Length > 0 ? obj.Name : obj.Kind;
 
-    private void Select(TemplateObject? obj, TemplateGroup? group = null, TemplateSection? section = null)
+    private void Select(TemplateObject? obj, TemplateGroup? group = null, TemplateSection? section = null, TemplateRecordSort? recordSort = null)
     {
         bool sameObject = obj != null && ReferenceEquals(obj, selected);
         // Another selection ends the sidebar caption change, even while the label keeps the focus.
@@ -610,6 +611,7 @@ internal sealed partial class TemplateView : UserControl
         selected = obj;
         selectedGroup = group;
         selectedSection = section;
+        selectedRecordSort = recordSort;
         updating = true;
         label.IsReadOnly = obj == null || !obj.Editable || readOnly;
         label.AcceptsReturn = obj?.CanEditParagraphs == true;
@@ -634,6 +636,7 @@ internal sealed partial class TemplateView : UserControl
             description.Text += "\nSuppress when" + (obj!.SuppressSyntax != null ? " (" + obj.SuppressSyntax + ")" : "") + ": " + activeSuppress;
         UpdateInspector(obj);
         ShowGroup(group);
+        ShowRecordSort(recordSort);
         ShowFormatRules(obj, section);
         foreach (var rule in ActiveFormatRules(obj, section))
             description.Text += "\n" + rule.Label + " (" + rule.Syntax + "): " + ActiveFormatFormula(rule);

@@ -90,6 +90,7 @@ public sealed record NativeEdit(string Revision, DesignChanges? Changes = null, 
             DrawingStyles = source.DrawingStyles.Where(p => p.Key != id).ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal),
             GroupOrders = new Dictionary<string, string>(source.GroupOrders, StringComparer.Ordinal),
             GroupIntervals = new Dictionary<string, string>(source.GroupIntervals, StringComparer.Ordinal),
+            RecordSortOrders = new Dictionary<string, string>(source.RecordSortOrders, StringComparer.Ordinal),
             Fonts = source.Fonts.Where(p => p.Key != id).ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal),
             SuppressFormulas = source.SuppressFormulas.Where(p => p.Key != id).ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal),
             FormatFormulas = source.FormatFormulas.Where(p => !p.Key.StartsWith(rulePrefix, StringComparison.Ordinal)).ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal)

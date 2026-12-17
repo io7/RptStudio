@@ -1,8 +1,8 @@
 // Auxiliary outline builders for Field Explorer sections: Database Fields, Running Totals,
 // Sort Order and Parameter Fields.
 export function createOutlineBuilders({
-  state, element, authoring, databaseFieldItems, parameterItems,
-  groupDatabaseFields, openRunningTotal, openParameterFields
+  state, element, authoring, databaseFieldItems, parameterItems, recordSortOrders,
+  groupDatabaseFields, openRunningTotal, openParameterFields, updateActions
 }) {
   const sortKinds = {Group:"Group", Summary:"Summary", Database:"Database field", Formula:"Formula", Record:"Record sort"};
 
@@ -70,7 +70,7 @@ export function createOutlineBuilders({
     return group;
   }
 
-  // Read only: the sort keys this scope's design defines, groups first by level, then record sorts in stored order.
+  // The sort keys this scope's design defines, groups first by level, then record sorts in stored order.
   function recordSortOutline({keys, unreadable}) {
     const group = element("details", undefined, "record-sort-outline"), heading = element("summary", "Sort Order");
     heading.append(element("span", String(keys.length)));
@@ -82,10 +82,28 @@ export function createOutlineBuilders({
     list.tabIndex = 0;
     list.setAttribute("aria-label", "Sort keys in priority order");
     list.setAttribute("aria-describedby", note.id);
-    for (const {kind, field, direction, rankedBy} of keys) {
+    for (const {id, kind, field, direction, rankedBy, canEditDirection} of keys) {
       const item = element("li");
-      const order = [direction ?? "Unknown direction", sortKinds[kind] ?? kind].join(" · ");
-      item.append(element("strong", field), element("div", order));
+      const activeDirection = (id && recordSortOrders.get(id)) ?? direction;
+      const order = [activeDirection ?? "Unknown direction", sortKinds[kind] ?? kind].join(" · ");
+      const orderLine = element("div", order);
+      item.append(element("strong", field), orderLine);
+      if (canEditDirection && id) {
+        const select = element("select", undefined, "record-sort-direction");
+        select.setAttribute("aria-label", "Sort direction for " + field);
+        select.disabled = state.preview;
+        for (const choice of ["Ascending", "Descending"]) select.add(new Option(choice, choice, false, choice === activeDirection));
+        select.onchange = () => {
+          const choice = select.value;
+          if (choice === direction) recordSortOrders.delete(id);
+          else recordSortOrders.set(id, choice);
+          const updated = [choice, sortKinds[kind] ?? kind].join(" · ");
+          orderLine.textContent = updated;
+          item.title = [field, updated, rankedBy].filter(Boolean).join(" · ");
+          updateActions();
+        };
+        item.append(select);
+      }
       if (rankedBy) item.append(element("div", "Ranked by " + rankedBy));
       item.title = [field, order, rankedBy].filter(Boolean).join(" · ");
       list.append(item);

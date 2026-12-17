@@ -187,19 +187,42 @@ test('a cross-tab calculation survives rejection, undo, redo, save and reopen', 
   assert.equal(grid(reopened).crossTab.measures[1].function,'DistinctCount');
 });
 
-test('record sorts list each scope\'s design keys in priority order and cannot be edited', async () => {
+test('record sorts list each scope\'s design keys in priority order and toggle database sort directions with undo', async t => {
   const meridian = name => fs.readFile(path.resolve(__dirname, '../../../tests/fixtures/meridian', name));
   const aging = await meridian('InvoiceAgingRecordSort.rpt');
-  assert.deepEqual((await run('inspect',aging)).recordSorts, {keys:[{kind:'Database',field:'invoice.amount_net',direction:'Descending'}],unreadable:0});
+  assert.deepEqual((await run('inspect',aging)).recordSorts, {keys:[{kind:'Database',field:'invoice.amount_net',direction:'Descending',id:':s0',canEditDirection:true}],unreadable:0});
   assert.deepEqual(await run('save-design',aging,{}), aging);
   await assert.rejects(run('save-design',aging,{recordSorts:{}}));
   const statement = await run('inspect',await meridian('CustomerStatement.rpt'));
   assert.equal(statement.recordSorts, undefined);
-  assert.deepEqual(statement.subreports.find(s => s.name === 'OpenInvoicesSub').layout.recordSorts.keys,
-    [{kind:'Database',field:'invoice.due_date',direction:'Ascending'}]);
+  const openInvoices = statement.subreports.find(s => s.name === 'OpenInvoicesSub');
+  assert.deepEqual(openInvoices.layout.recordSorts.keys,
+    [{kind:'Database',field:'invoice.due_date',direction:'Ascending',id:openInvoices.id + ':s0',canEditDirection:true}]);
   const formula = await run('inspect',await meridian('RecordFormulaConsumers.rpt'));
   assert.deepEqual(formula.recordSorts.keys, [{kind:'Group',field:'@GroupDigit',direction:'Ascending'},{kind:'Formula',field:'@SortDigit',direction:'Ascending'}]);
   assert.equal((await run('inspect',await meridian('TransitTime.rpt'))).recordSorts, undefined);
+
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'rptstudio-sort-'));
+  t.after(() => fs.rm(dir, {recursive:true, force:true}));
+  const uri = {fsPath:path.join(dir, 'Aging.rpt')};
+  await fs.writeFile(uri.fsPath, aging);
+  const doc = await Report.open(uri);
+  assert.throws(() => doc.change([{group:'recordSortOrders', id:':s0', value:'Specified'}], doc.epoch), /Invalid report edit/);
+  assert.throws(() => doc.change([{group:'recordSortOrders', id:':s9', value:'Ascending'}], doc.epoch), /Unknown report edit target/);
+  const step = doc.change([{group:'recordSortOrders', id:':s0', value:'Ascending'}], doc.epoch);
+  assert.equal(doc.edits.recordSortOrders[':s0'], 'Ascending');
+  step.undo();
+  assert.equal(doc.edits.recordSortOrders[':s0'], undefined);
+  await doc.save(uri, false);
+  assert.deepEqual(await fs.readFile(uri.fsPath), aging);
+  step.redo();
+  assert.equal(doc.edits.recordSortOrders[':s0'], 'Ascending');
+  await doc.save(uri, false);
+  const reopened = await Report.open(uri);
+  assert.equal(reopened.layout.recordSorts.keys[0].direction, 'Ascending');
+  reopened.change([{group:'recordSortOrders', id:':s0', value:'Descending'}], reopened.epoch);
+  await reopened.save(uri, false);
+  assert.equal((await Report.open(uri)).layout.recordSorts.keys[0].direction, 'Descending');
 });
 test('native writes reject unknown edit properties without producing a saved report', async () => {
   const bytes = await fs.readFile(sample);
@@ -1165,7 +1188,7 @@ test('pending diagonal edits survive an opt-out and undo without enabling new re
 test('the editors refuse the drawing sizes the engine refuses, with the engine messages', async () => {
   const rules = path.resolve(__dirname, '../../RptStudio.Web/wwwroot/drawing-rules.js');
   const {drawingRefusal} = await import(require('node:url').pathToFileURL(rules).href);
-  const groups = ['labels', 'bindings', 'bounds', 'grids', 'fonts', 'drawingStyles', 'groupOrders', 'groupIntervals', 'suppressFormulas', 'formatFormulas'];
+  const groups = ['labels', 'bindings', 'bounds', 'grids', 'fonts', 'drawingStyles', 'groupOrders', 'groupIntervals', 'recordSortOrders', 'suppressFormulas', 'formatFormulas'];
   const edit = (bytes, revision, id, bounds) => run('edit-v1', bytes, {revision,
     changes:{...Object.fromEntries(groups.map(g => [g, {}])), bounds:{[id]:bounds}}});
   const fixture = await fs.readFile(path.resolve(__dirname, '../../../tests/fixtures/meridian/GroupDrawings.rpt'));

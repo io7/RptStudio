@@ -16,6 +16,7 @@ public sealed class DesignChanges
     public Dictionary<string, CrossTabOptions> Grids { get; init; } = new(StringComparer.Ordinal);
     public Dictionary<string, string> GroupIntervals { get; init; } = new(StringComparer.Ordinal);
     public Dictionary<string, string> GroupOrders { get; init; } = new(StringComparer.Ordinal);
+    public Dictionary<string, string> RecordSortOrders { get; init; } = new(StringComparer.Ordinal);
     public Dictionary<string, DrawingStyle> DrawingStyles { get; init; } = new(StringComparer.Ordinal);
     public Dictionary<string, ReportFont> Fonts { get; init; } = new(StringComparer.Ordinal);
     /// <summary>Replacement text for an object's stored Suppress condition, in its stored dialect.</summary>
@@ -35,6 +36,7 @@ public sealed partial class ReportDocument
     private readonly ReportDefinitionPart? rootPart;
     private readonly Dictionary<string, LayoutObject> controls;
     private readonly Dictionary<string, LayoutGroup> groups;
+    private readonly Dictionary<string, LayoutRecordSort> recordSorts;
     public ReportLayout Layout { get; }
 
     /// <summary>Create an empty fixed-key schema-7 report with five writable sections.</summary>
@@ -54,6 +56,7 @@ public sealed partial class ReportDocument
         Layout = layout with { Revision = Convert.ToHexString(SHA256.HashData(bytes)), WriteVersion = NativeEdit.Version };
         var scopes = Layouts(Layout).ToArray();
         groups = scopes.SelectMany(l => l.Groups).ToDictionary(g => g.Id, StringComparer.Ordinal);
+        recordSorts = scopes.SelectMany(l => l.RecordSorts?.Keys ?? []).Where(k => k.Id != null).ToDictionary(k => k.Id!, StringComparer.Ordinal);
         controls = scopes.SelectMany(l => l.Sections).SelectMany(s => s.Objects).Where(o => o.Id.Length > 0).ToDictionary(o => o.Id, StringComparer.Ordinal);
     }
 
@@ -451,7 +454,7 @@ public sealed partial class ReportDocument
     public byte[] SaveDesign(DesignChanges changes)
     {
         ArgumentNullException.ThrowIfNull(changes);
-        if (changes.Bindings is null || changes.Labels is null || changes.Bounds is null || changes.Grids is null || changes.Fonts is null || changes.DrawingStyles is null || changes.GroupOrders is null || changes.GroupIntervals is null || changes.SuppressFormulas is null || changes.FormatFormulas is null) throw new ArgumentException("Missing edit collection.");
+        if (changes.Bindings is null || changes.Labels is null || changes.Bounds is null || changes.Grids is null || changes.Fonts is null || changes.DrawingStyles is null || changes.GroupOrders is null || changes.GroupIntervals is null || changes.RecordSortOrders is null || changes.SuppressFormulas is null || changes.FormatFormulas is null) throw new ArgumentException("Missing edit collection.");
         var edits = new DesignChanges();
         foreach (var (id, text) in changes.Labels)
         {
@@ -516,6 +519,13 @@ public sealed partial class ReportDocument
             if (!NativeGroupRecords.CalendarIntervals.Contains(interval)) throw new ArgumentException("Choose a supported calendar interval.");
             if (interval != group.Interval) edits.GroupIntervals.Add(id, interval);
         }
+        foreach (var (id, direction) in changes.RecordSortOrders)
+        {
+            if (!recordSorts.TryGetValue(id, out var sort) || !sort.CanEditDirection)
+                throw new ArgumentException("Choose a database record sort with an editable direction.");
+            if (direction is not ("Ascending" or "Descending")) throw new ArgumentException("Choose ascending or descending sort direction.");
+            if (direction != sort.Direction) edits.RecordSortOrders.Add(id, direction);
+        }
         foreach (var (id, font) in changes.Fonts)
         {
             if (font is null || !controls.TryGetValue(id, out var obj) || obj.Font == null) throw new ArgumentException("Choose a control with a uniform native font.");
@@ -559,7 +569,7 @@ public sealed partial class ReportDocument
                 edits.FormatFormulas[id] = text;
             }
         }
-        if (edits.Bindings.Count == 0 && edits.Labels.Count == 0 && edits.Bounds.Count == 0 && edits.Grids.Count == 0 && edits.Fonts.Count == 0 && edits.DrawingStyles.Count == 0 && edits.GroupOrders.Count == 0 && edits.GroupIntervals.Count == 0 && edits.SuppressFormulas.Count == 0 && edits.FormatFormulas.Count == 0) return (byte[])original.Clone();
+        if (edits.Bindings.Count == 0 && edits.Labels.Count == 0 && edits.Bounds.Count == 0 && edits.Grids.Count == 0 && edits.Fonts.Count == 0 && edits.DrawingStyles.Count == 0 && edits.GroupOrders.Count == 0 && edits.GroupIntervals.Count == 0 && edits.RecordSortOrders.Count == 0 && edits.SuppressFormulas.Count == 0 && edits.FormatFormulas.Count == 0) return (byte[])original.Clone();
         if (rootPart == null) throw new ArgumentException("This report's legacy archive is read-only.");
         return WriteCopy(root => rootPart.StoreChanges(root, edits));
     }

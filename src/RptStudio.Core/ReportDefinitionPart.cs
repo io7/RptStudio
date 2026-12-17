@@ -25,6 +25,8 @@ internal sealed class ReportDefinitionPart
     public Dictionary<string, (int Level, int FooterSection)> SummaryTargets { get; } = [];
     public Dictionary<string, NativeGroupOrder> GroupOrders { get; } = [];
     public Dictionary<string, int> GroupIntervals { get; } = [];
+    public Dictionary<string, int> RecordSortOrders { get; } = [];
+    public bool HasSavedRecords { get; init; }
     internal bool HasSubreportRepair { get; private init; }
     public Dictionary<int, ReportDefinitionPart> Children { get; } = [];
     public Dictionary<int, PictureResource> Pictures { get; } = [];
@@ -125,7 +127,8 @@ internal sealed class ReportDefinitionPart
         var databaseFields = NativeDatabaseFields.Read(payload, chunks, controls, schema);
         var formulas = NativeFormula.Read(payload, chunks);
         var (sectionFormats, areaPaging) = NativeConditions.SectionFormats(chunks);
-        var part = new ReportDefinitionPart { Scope = scope, Envelope = encoded, Payload = payload, PromptManager = prompts, HasSubreportRepair = subreports != null,
+        bool hasSavedRecords = source.EnumerateEntries().Any(e => e.Name.StartsWith("SavedRecordsStream", StringComparison.Ordinal));
+        var part = new ReportDefinitionPart { Scope = scope, Envelope = encoded, Payload = payload, PromptManager = prompts, HasSavedRecords = hasSavedRecords, HasSubreportRepair = subreports != null,
             Records = chunks, Controls = controls, OlapGrids = olap, DatabaseFields = databaseFields,
             DatabaseTypes = FormulaNulls.DatabaseTypes(schema, databaseFields), WritableSections = NativeSection.Read(payload, chunks),
             CustomFunctions = NativeFormula.Read(payload, chunks, 335), Formulas = formulas, conditionUses = NativeConditions.CountUses(chunks),
@@ -185,12 +188,14 @@ internal sealed class ReportDefinitionPart
         IReadOnlyDictionary<ControlRecord, string> labels, IReadOnlyDictionary<ControlRecord, CrossTabOptions> grids, Dictionary<ControlRecord, string> bindings,
         Dictionary<ControlRecord, ReportFont> fonts, Dictionary<NativeGroupOrder, string> orders, IReadOnlyDictionary<int, byte> intervals,
         Dictionary<NativeFormula, (string Text, IReadOnlyList<FormulaDependency> Dependencies)>? conditions = null,
-        Dictionary<ControlRecord, DrawingStyle>? drawingStyles = null)
+        Dictionary<ControlRecord, DrawingStyle>? drawingStyles = null, IReadOnlyDictionary<int, byte>? recordSortOrders = null)
     {
         byte[] bytes = (byte[])Payload.Clone();
         foreach (var (control, style) in drawingStyles ?? []) control.Drawing!.Write(bytes, style);
         foreach (var (group, order) in orders) group.Write(bytes, order);
         foreach (var (offset, interval) in intervals) bytes[offset] = (byte)(229 ^ interval);
+        if (recordSortOrders != null)
+            foreach (var (offset, direction) in recordSortOrders) bytes[offset] = (byte)(41 ^ direction);
         var replacements = new SortedDictionary<int, (int End, Action<Stream> Write)>();
         foreach (var (control, box) in bounds)
         {
@@ -269,13 +274,15 @@ internal sealed class ReportDefinitionPart
         var orders = GroupOrders.Where(p => edits.GroupOrders.ContainsKey(p.Key)).ToDictionary(p => p.Value, p => edits.GroupOrders[p.Key]);
         var intervals = GroupIntervals.Where(p => edits.GroupIntervals.ContainsKey(p.Key)).ToDictionary(p => p.Value,
             p => checked((byte)NativeGroupRecords.CalendarIntervals.IndexOf(edits.GroupIntervals[p.Key])));
+        var recordSortOrders = RecordSortOrders.Where(p => edits.RecordSortOrders.ContainsKey(p.Key)).ToDictionary(p => p.Value,
+            p => (byte)(edits.RecordSortOrders[p.Key] == "Descending" ? 1 : 0));
         var conditions = Conditions.Where(p => edits.SuppressFormulas.ContainsKey(p.Key.Id))
             .ToDictionary(p => p.Value, p => (edits.SuppressFormulas[p.Key.Id], edits.ConditionDependencies[p.Key.Id]));
         foreach (var rule in AllFormatRules().Where(r => edits.FormatFormulas.ContainsKey(r.Id)))
             conditions[rule.Formula] = (edits.FormatFormulas[rule.Id], edits.FormatDependencies[rule.Id]);
-        if (bindings.Count > 0 || moves.Count > 0 || texts.Count > 0 || grids.Count > 0 || fonts.Count > 0 || drawingStyles.Count > 0 || orders.Count > 0 || intervals.Count > 0 || conditions.Count > 0)
+        if (bindings.Count > 0 || moves.Count > 0 || texts.Count > 0 || grids.Count > 0 || fonts.Count > 0 || drawingStyles.Count > 0 || orders.Count > 0 || intervals.Count > 0 || recordSortOrders.Count > 0 || conditions.Count > 0)
         {
-            var bytes = EncodeChanges(moves, texts, grids, bindings, fonts, orders, intervals, conditions, drawingStyles);
+            var bytes = EncodeChanges(moves, texts, grids, bindings, fonts, orders, intervals, conditions, drawingStyles, recordSortOrders);
             using var target = storage.OpenStream("Contents");
             target.SetLength(bytes.Length);
             target.Position = 0;
