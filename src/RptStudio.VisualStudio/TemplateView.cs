@@ -83,6 +83,8 @@ internal sealed partial class TemplateView : UserControl
         SetResourceReference(BackgroundProperty, EnvironmentColors.ToolWindowBackgroundBrushKey);
         SetResourceReference(ForegroundProperty, EnvironmentColors.ToolWindowTextBrushKey);
         TextElement.SetForeground(paper, Brushes.Black);
+        AutomationProperties.SetName(paper, "Report canvas");
+        AutomationProperties.SetAutomationId(paper, "RptStudioCanvasPaper");
 
         var grid = designSurface;
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(205), MinWidth = 100 });

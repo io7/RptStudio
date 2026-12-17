@@ -391,7 +391,39 @@ internal sealed partial class TemplateView
                 DeleteSelectedControl();
                 e.Handled = true;
             }
+            else if (insertKind == null && drag == null && drawingLine == null && textEdit == null &&
+                paper.IsKeyboardFocused && !readOnly && !showingPreview && selected is { CanSetBounds: true } movable &&
+                (Keyboard.Modifiers & (ModifierKeys.Control | ModifierKeys.Alt | ModifierKeys.Windows)) == ModifierKeys.None &&
+                TryNudgeDirection(e.Key, out int dx, out int dy))
+            {
+                NudgeSelectedControl(movable, dx, dy, (Keyboard.Modifiers & ModifierKeys.Shift) != 0);
+                e.Handled = true;
+            }
         };
+    }
+
+    private static bool TryNudgeDirection(Key key, out int dx, out int dy)
+    {
+        (dx, dy) = key switch
+        {
+            Key.Left => (-1, 0),
+            Key.Right => (1, 0),
+            Key.Up => (0, -1),
+            Key.Down => (0, 1),
+            _ => (0, 0)
+        };
+        return dx != 0 || dy != 0;
+    }
+
+    private void NudgeSelectedControl(TemplateObject obj, int dx, int dy, bool large)
+    {
+        if (!visuals.ContainsKey(obj)) return;
+        var bounds = Bounds(obj);
+        var move = CreateMove(obj, bounds);
+        move.Nudge(dx, dy, large);
+        if (move.Left == bounds.Left && move.Top == bounds.Top) return;
+        CommitMove(obj, bounds, move);
+        paper.Focus();
     }
 
     private void DeleteSelectedControl()

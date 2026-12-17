@@ -58,6 +58,37 @@ public sealed class CanvasAuthoringTests
     }
 
     [Fact]
+    public void ArrowKeyNudgesShareDragClampingShiftStepsAndHorizontalOnlyLimits()
+    {
+        CanvasMove Nudge(int dx, int dy, bool large = false, bool horizontalOnly = false,
+            (long X, long Y, int MaxX, int MaxY)? endpoint = null)
+        {
+            var move = new CanvasMove(75, 150, 90, 30, 40, 20, horizontalOnly, endpoint);
+            move.Nudge(dx, dy, large);
+            return move;
+        }
+
+        Assert.Equal((90, 150), (Nudge(1, 0).Left, Nudge(1, 0).Top));
+        Assert.Equal((60, 150), (Nudge(-1, 0).Left, Nudge(-1, 0).Top));
+        Assert.Equal((75, 165), (Nudge(0, 1).Left, Nudge(0, 1).Top));
+        Assert.Equal((75, 135), (Nudge(0, -1).Left, Nudge(0, -1).Top));
+        Assert.Equal((225, 150), (Nudge(1, 0, large: true).Left, Nudge(1, 0, large: true).Top));
+        Assert.Equal((75, 270), (Nudge(0, 1, large: true).Left, Nudge(0, 1, large: true).Top));
+        Assert.Equal((0, 150), (Nudge(-1, 0, large: true).Left, Nudge(-1, 0, large: true).Top));
+        Assert.Equal((75, 0), (Nudge(0, -1, large: true).Left, Nudge(0, -1, large: true).Top));
+
+        // Spanning shape ignores vertical nudges while moving horizontally.
+        Assert.Equal((75, 150), (Nudge(0, 1, horizontalOnly: true).Left, Nudge(0, 1, horizontalOnly: true).Top));
+        Assert.Equal((75, 150), (Nudge(0, -1, large: true, horizontalOnly: true).Left, Nudge(0, -1, large: true, horizontalOnly: true).Top));
+        Assert.Equal((90, 150), (Nudge(1, 0, horizontalOnly: true).Left, Nudge(1, 0, horizontalOnly: true).Top));
+
+        // Endpoint limits clamp arrow moves just like drags.
+        var endpoint = (5L, (long)(short.MaxValue - 5), (int)short.MaxValue, (int)short.MaxValue);
+        Assert.Equal((70, 150), (Nudge(-1, 0, large: true, endpoint: endpoint).Left, Nudge(-1, 0, large: true, endpoint: endpoint).Top));
+        Assert.Equal((75, 155), (Nudge(0, 1, large: true, endpoint: endpoint).Left, Nudge(0, 1, large: true, endpoint: endpoint).Top));
+    }
+
+    [Fact]
     public void EndpointClampStaysValidAtTheWideCoordinateLimit()
     {
         var drag = new CanvasMove(75, 30, 180, 30, 2000, 2000, false, (int.MaxValue - 5, 10, int.MaxValue, int.MaxValue));

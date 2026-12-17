@@ -21,6 +21,21 @@ function movedBounds(original, start, endpoint, horizontalOnly, width, height, d
     width:start.width, height:start.height};
 }
 
+const NUDGE_STEP_PX = 1, NUDGE_LARGE_STEP_PX = 10;
+
+// Arrow-key nudges share the same twip conversion, page/band clamping and endpoint limits as pointer drags.
+function nudgeBounds(original, start, endpoint, horizontalOnly, width, height, key, large = false) {
+  const step = large ? NUDGE_LARGE_STEP_PX : NUDGE_STEP_PX;
+  const delta = {
+    ArrowLeft: [-step, 0],
+    ArrowRight: [step, 0],
+    ArrowUp: [0, -step],
+    ArrowDown: [0, step]
+  }[key];
+  if (!delta) return null;
+  return movedBounds(original, start, endpoint, horizontalOnly, width, height, delta[0], delta[1]);
+}
+
 function captureControl(event, item, band, start) {
   // Let the canvas own this gesture. Moving focus through the inspector during a drag
   // can scroll a narrow webview out from under the pointer and release its capture.
@@ -639,8 +654,20 @@ function createAuthoringCanvas({boundsOf, select, move, insert, insertGroup, del
         if (next && (next.left !== start.left || next.top !== start.top)) move(obj, next);
       };
       item.onlostpointercapture = item.onpointercancel = event => { if (drag?.pointer === event.pointerId) endDrag(); };
+      item.addEventListener('keydown', event => {
+        if (previewMode || tools.hidden || tool !== 'Select' || drag || drawing || !menu.hidden) return;
+        if (event.ctrlKey || event.altKey || event.metaKey || event.target !== item) return;
+        const start = boundsOf(obj);
+        const next = nudgeBounds(obj.bounds, start, obj.endpoint, obj.verticalBoundsReadOnly,
+          band.offsetWidth, band.offsetHeight, event.key, event.shiftKey);
+        if (!next) return;
+        event.preventDefault();
+        if (next.left === start.left && next.top === start.top) return;
+        move(obj, next);
+        canvasItem(obj)?.focus({preventScroll:true});
+      });
     }
   };
 }
 
-if (typeof module !== 'undefined') module.exports = {movedBounds, captureControl, createAuthoringCanvas, alignBounds};
+if (typeof module !== 'undefined') module.exports = {movedBounds, nudgeBounds, captureControl, createAuthoringCanvas, alignBounds};
