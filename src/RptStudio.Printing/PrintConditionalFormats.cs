@@ -38,9 +38,7 @@ internal static class PrintConditionalFormats
     {
         internal PrintTextElements.ElementStyle? TextElement { get; init; }
         internal bool DuplicateDefault { get; init; }
-        internal LayoutObject? NumberField { get; init; }
-        internal LayoutObject? BooleanField { get; init; }
-        internal LayoutObject? TemporalField { get; init; }
+        internal PrintDisplayTarget? DisplayFormat { get; init; }
         internal bool GrowDefault { get; init; }
         internal bool KeepTogether { get; init; }
         internal bool UsesPrintedField { get; init; }
@@ -220,8 +218,7 @@ internal static class PrintConditionalFormats
 
         internal bool TryGetNumericFormatTarget(ReportObject obj, out FormatTarget target) =>
             StyleTokens.TryGetValue(obj.Format.ForeColor ?? "", out target!) &&
-            target.Conditions.Any(c => FormatProperties.IsNumericFormatProperty(c.Property) ||
-                c.Property == "BooleanOutput" || FormatProperties.IsTemporalFormatProperty(c.Property));
+            target.Conditions.Any(c => PrintDisplayFormats.IsFormatProperty(c.Property));
 
         internal void MarkPrintConditions()
         {
@@ -486,9 +483,7 @@ internal static class PrintConditionalFormats
 
     private static bool HasObjectFormatting(LayoutObject obj) => PrintTextElements.NeedsFormatting(obj) || obj.AppliedFormatRules.Any() ||
         obj.StoredSuppression != null || obj.LinkFormat?.External == true || obj.SuppressIfDuplicated ||
-        obj.NumberDisplay is { HasDynamicFormulas: true } or { NeedsStaticOverride: true } ||
-        obj.BooleanDisplay is { NeedsFormatting: true } ||
-        obj.TemporalDisplay is { NeedsFormatting: true };
+        PrintDisplayFormats.NeedsFormatting(obj);
 
     private static IEnumerable<string> EmbeddedFormulas(LayoutObject obj) =>
         obj.TextElements?.Select(PrintTextElements.NamedField).OfType<string>() ?? [];
@@ -531,15 +526,13 @@ internal static class PrintConditionalFormats
         var childReading = mainReport ? null : reading;
         PrintFormulaCalls? formulaCalls = null;
         FormulaEngine.Check IncludingCalls(FormulaEngine.Check check) =>
-            (formulaCalls ??= new(layout, PrintVariables.PlacedSources(report), reading?.Columns)).ForFormatting(check);
+            (formulaCalls ??= new(layout, PrintFormulaCalls.PlacedSources(report), reading?.Columns)).ForFormatting(check);
 
         var rules = new List<FormulaEngine.Rule>();
         var placedRules = new List<(ReportObject Obj, FormatRule Rule, string Key)>();
         var elementTargets = new List<PrintTextElements.ElementStyle>();
         var elementRules = new Dictionary<string, PrintTextElements.ElementStyle>();
-        var numberFields = new Dictionary<ReportObject, LayoutObject>();
-        var booleanFields = new Dictionary<ReportObject, LayoutObject>();
-        var temporalFields = new Dictionary<ReportObject, LayoutObject>();
+        var displayFields = new Dictionary<ReportObject, PrintDisplayTarget>();
         var keepTogether = new Dictionary<ReportObject, bool>();
         var groupInputs = new Dictionary<string, PrintGroupSelection.PrintedInputs>();
         var sectionTargets = new List<(int FileIndex, Section Section, FormatRule Rule, string Key)>();
@@ -552,7 +545,7 @@ internal static class PrintConditionalFormats
         // Read-time formulas retain the converter's normal typed dataset column.
         var namedFields = layout.Sections.SelectMany(s => s.Objects).SelectMany(EmbeddedFormulas).Distinct(StringComparer.OrdinalIgnoreCase)
             .Where(name => reading?.Columns.ContainsKey("@" + name) != true && layout.Formulas.TryGetValue(name, out var source) &&
-                PossibleEmbeddedValue(source) && PrintVariables.MayUsePrintState(report, layout, source.Text)).ToArray();
+                PossibleEmbeddedValue(source) && PrintFormulaCalls.MayUsePrintState(report, layout, source.Text)).ToArray();
         var namedChecks = FormulaEngine.CheckFormulas(namedFields.Select(name => layout.Formulas[name]).ToArray(), functions: layout.Functions);
         var printedValues = new Dictionary<string, FormulaEngine.Check>(StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < namedFields.Length; i++)
@@ -600,9 +593,8 @@ internal static class PrintConditionalFormats
                 var modelObj = matches[0];
                 if (section.Type == SectionType.Details && modelObj is FieldObject && modelObj.Format.DropShadow)
                     staticDetailsShadows.Add(modelObj);
-                if (layoutObj.NumberDisplay != null) numberFields.Add(modelObj, layoutObj);
-                if (layoutObj.BooleanDisplay != null) booleanFields.Add(modelObj, layoutObj);
-                if (layoutObj.TemporalDisplay is { NeedsFormatting: true }) temporalFields.Add(modelObj, layoutObj);
+                if (PrintDisplayFormats.TargetFor(layoutObj) is { } displayTarget)
+                    displayFields.Add(modelObj, displayTarget);
                 if (modelObj is TextObject && (PrintTextElements.NeedsFormatting(layoutObj) || EmbeddedFormulas(layoutObj).Any(printedValues.ContainsKey)))
                 {
                     foreach (var style in plan.TextElements.Add(layout, layoutObj))
@@ -649,70 +641,23 @@ internal static class PrintConditionalFormats
                 {
                     if (rule.Property == "ToolTip" || rule.Property == "Hyperlink" && !plan.Links.ContainsKey(modelObj)) continue;
                     if (rule.Property == "SuppressDuplicate" && !duplicateField ||
-                        FormatProperties.IsNumericFormatProperty(rule.Property) && layoutObj.NumberDisplay == null ||
-                        rule.Property == "BooleanOutput" && layoutObj.BooleanDisplay == null ||
-                        FormatProperties.IsTemporalFormatProperty(rule.Property) && layoutObj.TemporalDisplay == null) continue;
+                        !PrintDisplayFormats.SupportsProperty(layoutObj, rule.Property)) continue;
                     string key = "obj_" + rules.Count.ToString(CultureInfo.InvariantCulture);
                     if (staticDuplicate && rule.Property == "SuppressDuplicate") staticRules.Add(key);
                     rules.Add(new(key, rule.Expression, layoutObj.Binding));
                     placedRules.Add((modelObj, rule, key));
                     ruleSites.Add(key, (section, modelObj.Name, rule));
                 }
-                if (layoutObj.NumberDisplay is { } numDisplay && (numDisplay.HasDynamicFormulas || numDisplay.NeedsStaticOverride))
+                foreach (var extra in PrintDisplayFormats.ExtraRules(layoutObj))
                 {
-                    string? AddNumberRule(string property, string label, ReportFormula? formula)
-                    {
-                        if (formula == null || !presentProps.Add(property)) return null;
-                        var numRule = new FormatRule("", property, label, formula.Text, formula.Basic ? "Basic" : "Crystal")
-                            { DefaultValuesForNulls = formula.DefaultValuesForNulls };
-                        string numKey = "obj_" + rules.Count.ToString(CultureInfo.InvariantCulture);
-                        rules.Add(new(numKey, formula, layoutObj.Binding));
-                        placedRules.Add((modelObj, numRule, numKey));
-                        ruleSites.Add(numKey, (section, modelObj.Name, numRule));
-                        return numKey;
-                    }
-                    if (numDisplay.Currency is { } currency)
-                    {
-                        AddNumberRule("CurrencySymbol", "Currency symbol", currency.SymbolFormula);
-                        AddNumberRule("CurrencySymbolType", "Currency symbol type", currency.SymbolTypeFormula);
-                        AddNumberRule("CurrencyPosition", "Currency symbol position", currency.SymbolPositionFormula);
-                    }
-                    foreach (var ext in numDisplay.ExtendedFormulas)
-                        AddNumberRule(ext.Property, ext.Label, ext.Formula);
-                    // The stored settings print through a DefaultAttribute rule, which the print pass applies itself.
-                    if (numDisplay.NeedsStaticOverride &&
-                        AddNumberRule("DisplayReverseSign", "Reverse sign for display", new ReportFormula("DefaultAttribute")) is { } staticKey)
-                        staticRules.Add(staticKey);
-                }
-                if (layoutObj.BooleanDisplay is { NeedsFormatting: true } boolDisplay && presentProps.Add("BooleanOutput"))
-                {
-                    var boolFormula = boolDisplay.OutputFormatFormula ?? new ReportFormula("DefaultAttribute");
-                    var boolRule = new FormatRule("", "BooleanOutput", "Display", boolFormula.Text, boolFormula.Basic ? "Basic" : "Crystal")
-                        { DefaultValuesForNulls = boolFormula.DefaultValuesForNulls };
-                    string boolKey = "obj_" + rules.Count.ToString(CultureInfo.InvariantCulture);
-                    if (!boolDisplay.HasFormula) staticRules.Add(boolKey);
-                    rules.Add(new(boolKey, boolFormula, layoutObj.Binding));
-                    placedRules.Add((modelObj, boolRule, boolKey));
-                    ruleSites.Add(boolKey, (section, modelObj.Name, boolRule));
-                }
-                if (layoutObj.TemporalDisplay is { NeedsFormatting: true } tempDisplay)
-                {
-                    void AddTemporalRule(string property, string label, ReportFormula formula)
-                    {
-                        if (!presentProps.Add(property)) return;
-                        var tempRule = new FormatRule("", property, label, formula.Text, formula.Basic ? "Basic" : "Crystal")
-                            { DefaultValuesForNulls = formula.DefaultValuesForNulls };
-                        string tempKey = "obj_" + rules.Count.ToString(CultureInfo.InvariantCulture);
-                        if (!tempDisplay.HasFormulas) staticRules.Add(tempKey);
-                        rules.Add(new(tempKey, formula, layoutObj.Binding));
-                        placedRules.Add((modelObj, tempRule, tempKey));
-                        ruleSites.Add(tempKey, (section, modelObj.Name, tempRule));
-                    }
-                    foreach (var tf in tempDisplay.Formulas)
-                        AddTemporalRule(tf.Property, tf.Label, tf.Formula);
-                    if (!tempDisplay.HasFormulas)
-                        AddTemporalRule(tempDisplay.HasStaticWindowsLong ? "DateWindowsDefault" : "TimeBase",
-                            tempDisplay.HasStaticWindowsLong ? "Windows default" : "Clock", new ReportFormula("DefaultAttribute"));
+                    if (!presentProps.Add(extra.Property)) continue;
+                    var extraRule = new FormatRule("", extra.Property, extra.Label, extra.Formula.Text, extra.Formula.Basic ? "Basic" : "Crystal")
+                        { DefaultValuesForNulls = extra.Formula.DefaultValuesForNulls };
+                    string extraKey = "obj_" + rules.Count.ToString(CultureInfo.InvariantCulture);
+                    if (extra.Static) staticRules.Add(extraKey);
+                    rules.Add(new(extraKey, extra.Formula, layoutObj.Binding));
+                    placedRules.Add((modelObj, extraRule, extraKey));
+                    ruleSites.Add(extraKey, (section, modelObj.Name, extraRule));
                 }
             }
         }
@@ -720,8 +665,8 @@ internal static class PrintConditionalFormats
         // A database-row pass cannot see the child instances or the preceding printed fields.
         var byKey = rules.ToDictionary(r => r.Id);
         var fieldRules = placedRules.Where(t => t.Obj is FieldObject && byKey[t.Key].Current is { Length: > 1 } field && field[0] == '@' &&
-            (t.Rule.Property is "DisplayString" or "Suppress" or "BooleanOutput" || FormatProperties.IsNumericFormatProperty(t.Rule.Property) || FormatProperties.IsTemporalFormatProperty(t.Rule.Property) || t.Rule.Formula.Contains("currentfieldvalue", StringComparison.OrdinalIgnoreCase)) &&
-            layout.Formulas.TryGetValue(field[1..], out var source) && PrintVariables.MayUsePrintState(report, layout, source.Text))
+            (t.Rule.Property is "DisplayString" or "Suppress" || PrintDisplayFormats.IsFormatProperty(t.Rule.Property) || t.Rule.Formula.Contains("currentfieldvalue", StringComparison.OrdinalIgnoreCase)) &&
+            layout.Formulas.TryGetValue(field[1..], out var source) && PrintFormulaCalls.MayUsePrintState(report, layout, source.Text))
             .ToLookup(t => byKey[t.Key].Current![1..], StringComparer.OrdinalIgnoreCase);
         var calculated = fieldRules.Select(group => group.Key).ToArray();
         // A field that only names an unplaced writer, as bare {@HiddenUpdate} does, writes through that call. SP40
@@ -734,20 +679,14 @@ internal static class PrintConditionalFormats
             .SelectMany(name => fieldRules[name].Select(t => t.Key)).ToHashSet();
         printedFieldRules.UnionWith(elementRules.Where(pair => pair.Value.PrintedName != null &&
             byKey[pair.Key].Formula.Text.Contains("currentfieldvalue", StringComparison.OrdinalIgnoreCase)).Select(pair => pair.Key));
-        bool FormatPrintedNumber(ReportObject obj, FormatRule rule) =>
-            (rule.Property == "DisplayString" || FormatProperties.IsNumericFormatProperty(rule.Property)) && numberFields.ContainsKey(obj);
-        bool FormatPrintedBoolean(ReportObject obj, FormatRule rule) =>
-            (rule.Property == "DisplayString" || rule.Property == "BooleanOutput") && booleanFields.ContainsKey(obj);
-        bool FormatPrintedTemporal(ReportObject obj, FormatRule rule) =>
-            (rule.Property == "DisplayString" || FormatProperties.IsTemporalFormatProperty(rule.Property)) && temporalFields.ContainsKey(obj);
-        var numericFormatFields = placedRules.Where(t =>
-            FormatProperties.IsNumericFormatProperty(t.Rule.Property) && numberFields.ContainsKey(t.Obj) ||
-            t.Rule.Property == "BooleanOutput" && booleanFields.ContainsKey(t.Obj) ||
-            FormatProperties.IsTemporalFormatProperty(t.Rule.Property) && temporalFields.ContainsKey(t.Obj))
+        PrintDisplayTarget? MatchDisplayFormat(ReportObject obj, FormatRule rule) =>
+            PrintDisplayFormats.MatchRule(displayFields.GetValueOrDefault(obj), rule.Property);
+        var displayFormatFields = placedRules.Where(t =>
+            PrintDisplayFormats.IsFormatProperty(t.Rule.Property) && MatchDisplayFormat(t.Obj, t.Rule) != null)
             .Select(t => t.Obj).ToHashSet();
         var possible = placedRules.Where(t => (t.Obj is FieldObject or TextObject ||
-            t.Obj is ImageObject && t.Rule.Property is "Suppress" or "Hyperlink") && (t.Rule.Property == "SuppressDuplicate" || FormatPrintedNumber(t.Obj, t.Rule) || FormatPrintedBoolean(t.Obj, t.Rule) || FormatPrintedTemporal(t.Obj, t.Rule) ||
-            printedFieldRules.Contains(t.Key) || childReading != null || (t.Rule.Property == "Suppress" ? PrintVariables.MayUsePrintState(report, layout, t.Rule.Formula) : FormulaDependencies.MayUsePrintState(t.Rule.Formula)))).ToArray();
+            t.Obj is ImageObject && t.Rule.Property is "Suppress" or "Hyperlink") && (t.Rule.Property == "SuppressDuplicate" || MatchDisplayFormat(t.Obj, t.Rule) != null ||
+            printedFieldRules.Contains(t.Key) || childReading != null || (t.Rule.Property == "Suppress" ? PrintFormulaCalls.MayUsePrintState(report, layout, t.Rule.Formula) : FormulaDependencies.MayUsePrintState(t.Rule.Formula)))).ToArray();
         var checks = FormulaEngine.CheckFormulas(possible.Select(t => byKey[t.Key].Formula).ToArray(), functions: layout.Functions);
         var initialDropShadow = possible.Select(t => t.Obj).Distinct().ToDictionary(o => o, o => o.Format.DropShadow);
         var deferred = new HashSet<string>();
@@ -755,7 +694,8 @@ internal static class PrintConditionalFormats
         {
             var check = possible[i].Rule.Property == "Suppress" && checks[i].References.Any(r => r.Name.StartsWith('@'))
                 ? IncludingCalls(checks[i]) : checks[i];
-            if (possible[i].Rule.Property != "SuppressDuplicate" && !FormatPrintedNumber(possible[i].Obj, possible[i].Rule) && !FormatPrintedBoolean(possible[i].Obj, possible[i].Rule) && !FormatPrintedTemporal(possible[i].Obj, possible[i].Rule) && !printedFieldRules.Contains(possible[i].Key) && check.Variables.Count == 0 &&
+            var displayFormat = MatchDisplayFormat(possible[i].Obj, possible[i].Rule);
+            if (possible[i].Rule.Property != "SuppressDuplicate" && displayFormat == null && !printedFieldRules.Contains(possible[i].Key) && check.Variables.Count == 0 &&
                 !check.References.Any(r => r.After) && !FormulaDependencies.UsesRecord(check) && !(mainReport && FormulaDependencies.UsesPage(check)) &&
                 childReading?.ReadsStoredValue(check, byKey[possible[i].Key].Current) != true) continue;
             var (obj, rule, key) = possible[i];
@@ -763,7 +703,7 @@ internal static class PrintConditionalFormats
             var element = elementRules.GetValueOrDefault(key);
             if (element != null) element.AtPrint = true;
             plan.AddPrintCondition(layout, obj, new(rule.Property, script.Formula, checks[i], script.Current, report.Sections.FindIndex(section => section.Objects.Contains(obj)), obj, plan.Links.GetValueOrDefault(obj)?.Format)
-                { TextElement = element, NumberField = FormatPrintedNumber(obj, rule) ? numberFields[obj] : null, BooleanField = FormatPrintedBoolean(obj, rule) ? booleanFields[obj] : null, TemporalField = FormatPrintedTemporal(obj, rule) ? temporalFields[obj] : null, GrowDefault = obj.Format.CanGrow, DuplicateDefault = obj.Format.SuppressIfDuplicated, DropShadowDefault = initialDropShadow[obj], UsesPrintedField = printedFieldRules.Contains(key), KeepTogether = keepTogether.GetValueOrDefault(obj), Static = staticRules.Contains(key) });
+                { TextElement = element, DisplayFormat = displayFormat, GrowDefault = obj.Format.CanGrow, DuplicateDefault = obj.Format.SuppressIfDuplicated, DropShadowDefault = initialDropShadow[obj], UsesPrintedField = printedFieldRules.Contains(key), KeepTogether = keepTogether.GetValueOrDefault(obj), Static = staticRules.Contains(key) });
             if (rule.Property == "SuppressDuplicate") obj.Format = obj.Format with { SuppressIfDuplicated = false };
             deferred.Add(key);
         }
@@ -1066,7 +1006,7 @@ internal static class PrintConditionalFormats
                     case "CanGrow": obj.Format = obj.Format with { CanGrow = true }; columns["CanGrow"] = primary; break;
                     case "KeepTogether": columns["KeepTogether"] = primary; break;
                     case "Suppress":
-                        if (numericFormatFields.Contains(obj))
+                        if (displayFormatFields.Contains(obj))
                         {
                             // Crystal evaluates numeric formatting hooks before applying the object's Suppress.
                             obj.SuppressOverride = null; obj.SuppressFormula = null;

@@ -187,19 +187,42 @@ test('a cross-tab calculation survives rejection, undo, redo, save and reopen', 
   assert.equal(grid(reopened).crossTab.measures[1].function,'DistinctCount');
 });
 
-test('record sorts list each scope\'s design keys in priority order and cannot be edited', async () => {
+test('record sorts list each scope\'s design keys in priority order and toggle database sort directions with undo', async t => {
   const meridian = name => fs.readFile(path.resolve(__dirname, '../../../tests/fixtures/meridian', name));
   const aging = await meridian('InvoiceAgingRecordSort.rpt');
-  assert.deepEqual((await run('inspect',aging)).recordSorts, {keys:[{kind:'Database',field:'invoice.amount_net',direction:'Descending'}],unreadable:0});
+  assert.deepEqual((await run('inspect',aging)).recordSorts, {keys:[{kind:'Database',field:'invoice.amount_net',direction:'Descending',id:':s0',canEditDirection:true}],unreadable:0});
   assert.deepEqual(await run('save-design',aging,{}), aging);
   await assert.rejects(run('save-design',aging,{recordSorts:{}}));
   const statement = await run('inspect',await meridian('CustomerStatement.rpt'));
   assert.equal(statement.recordSorts, undefined);
-  assert.deepEqual(statement.subreports.find(s => s.name === 'OpenInvoicesSub').layout.recordSorts.keys,
-    [{kind:'Database',field:'invoice.due_date',direction:'Ascending'}]);
+  const openInvoices = statement.subreports.find(s => s.name === 'OpenInvoicesSub');
+  assert.deepEqual(openInvoices.layout.recordSorts.keys,
+    [{kind:'Database',field:'invoice.due_date',direction:'Ascending',id:openInvoices.id + ':s0',canEditDirection:true}]);
   const formula = await run('inspect',await meridian('RecordFormulaConsumers.rpt'));
   assert.deepEqual(formula.recordSorts.keys, [{kind:'Group',field:'@GroupDigit',direction:'Ascending'},{kind:'Formula',field:'@SortDigit',direction:'Ascending'}]);
   assert.equal((await run('inspect',await meridian('TransitTime.rpt'))).recordSorts, undefined);
+
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'rptstudio-sort-'));
+  t.after(() => fs.rm(dir, {recursive:true, force:true}));
+  const uri = {fsPath:path.join(dir, 'Aging.rpt')};
+  await fs.writeFile(uri.fsPath, aging);
+  const doc = await Report.open(uri);
+  assert.throws(() => doc.change([{group:'recordSortOrders', id:':s0', value:'Specified'}], doc.epoch), /Invalid report edit/);
+  assert.throws(() => doc.change([{group:'recordSortOrders', id:':s9', value:'Ascending'}], doc.epoch), /Unknown report edit target/);
+  const step = doc.change([{group:'recordSortOrders', id:':s0', value:'Ascending'}], doc.epoch);
+  assert.equal(doc.edits.recordSortOrders[':s0'], 'Ascending');
+  step.undo();
+  assert.equal(doc.edits.recordSortOrders[':s0'], undefined);
+  await doc.save(uri, false);
+  assert.deepEqual(await fs.readFile(uri.fsPath), aging);
+  step.redo();
+  assert.equal(doc.edits.recordSortOrders[':s0'], 'Ascending');
+  await doc.save(uri, false);
+  const reopened = await Report.open(uri);
+  assert.equal(reopened.layout.recordSorts.keys[0].direction, 'Ascending');
+  reopened.change([{group:'recordSortOrders', id:':s0', value:'Descending'}], reopened.epoch);
+  await reopened.save(uri, false);
+  assert.equal((await Report.open(uri)).layout.recordSorts.keys[0].direction, 'Descending');
 });
 test('native writes reject unknown edit properties without producing a saved report', async () => {
   const bytes = await fs.readFile(sample);
@@ -299,6 +322,56 @@ test('a running total has its own undo step, can be placed and survives save and
   const reopened = await Report.open(uri);
   assert.deepEqual(reopened.layout.runningTotals.at(-1), created);
   assert.equal(placed(reopened).detail, 'Running 0th percentile of {Entry.Amount} · Evaluate every record · Reset on change of group 1');
+});
+
+test('running totals can be edited, renamed and deleted with undo, and reject in-use deletion', async t => {
+  const ledger = path.resolve(__dirname, '../../../tests/fixtures/ledger/Ledger.rpt');
+  const {doc, uri} = await fixture(t, ledger);
+  await doc.insertRunningTotal({scope:'', name:'Branch total', field:'Entry.Amount', function:'Sum', reset:{group:1}}, {}, doc.epoch);
+  const section = doc.layout.sections.findIndex(s => s.name === 'Details');
+  await doc.insert({scope:'', section, kind:'Field', name:'NewTotal', binding:'#Branch total',
+    bindingKind:'Running total', bounds:{left:30,top:480,width:1400,height:240}}, doc.epoch);
+
+  // Edit with undo/redo
+  const editStep = await doc.setRunningTotal({scope:'', action:'Edit', name:'Branch total',
+    definition:{scope:'', name:'Branch total', field:'Entry.Price', function:'Average', reset:{group:1}}}, {scope:''}, doc.epoch);
+  assert.equal(doc.layout.runningTotals.at(-1).function, 'Average');
+  await editStep.undo();
+  assert.equal(doc.layout.runningTotals.at(-1).function, 'Sum');
+  await editStep.redo();
+  assert.equal(doc.layout.runningTotals.at(-1).function, 'Average');
+
+  // No-op edit returns undefined instead of recording an empty undo step
+  const noopEdit = await doc.setRunningTotal({scope:'', action:'Edit', name:'Branch total',
+    definition:{scope:'', name:'Branch total', field:'Entry.Price', function:'Average', reset:{group:1}}}, {scope:''}, doc.epoch);
+  assert.equal(noopEdit, undefined);
+
+  // Rename with undo/redo rewrites placement
+  const renameStep = await doc.setRunningTotal({scope:'', action:'Rename', name:'Branch total', newName:'Renamed total'}, {scope:''}, doc.epoch);
+  assert.equal(doc.layout.runningTotals.at(-1).name, 'Renamed total');
+  assert.equal(doc.layout.sections[section].objects.find(o => o.name === 'NewTotal').binding, '#Renamed total');
+  await renameStep.undo();
+  assert.equal(doc.layout.runningTotals.at(-1).name, 'Branch total');
+  await renameStep.redo();
+  assert.equal(doc.layout.runningTotals.at(-1).name, 'Renamed total');
+
+  // In-use refusal when a conditional formatting formula references the running total
+  const amount = doc.layout.sections[section].objects.find(o => o.binding === 'Entry.Amount' && o.formatIndex != null);
+  const fmtStep = await doc.setObjectFormat({target:{scope:'', index:amount.formatIndex},
+    properties:[{key:'FontColor', formula:'If {#Renamed total} > 0 Then crRed Else crBlack', syntax:'Crystal'}]}, doc.epoch);
+  await assert.rejects(doc.setRunningTotal({scope:'', action:'Delete', name:'Renamed total'}, {scope:''}, doc.epoch), /Field is in use\./);
+  await fmtStep.undo();
+
+  // Delete removes placement and definition with undo/redo, and survives save/reopen
+  const deleteStep = await doc.setRunningTotal({scope:'', action:'Delete', name:'Renamed total'}, {scope:''}, doc.epoch);
+  assert.equal(doc.layout.runningTotals.some(x => x.name === 'Renamed total'), false);
+  assert.equal(doc.layout.sections[section].objects.find(o => o.name === 'NewTotal'), undefined);
+  await deleteStep.undo();
+  assert.equal(doc.layout.runningTotals.some(x => x.name === 'Renamed total'), true);
+  await deleteStep.redo();
+  await doc.save(uri, true);
+  const reopened = await Report.open(uri);
+  assert.equal(reopened.layout.runningTotals.some(x => x.name === 'Renamed total'), false);
 });
 
 test('parameter fields are created, edited, renamed and deleted with undo, and survive save and reopen', async t => {
@@ -1165,7 +1238,7 @@ test('pending diagonal edits survive an opt-out and undo without enabling new re
 test('the editors refuse the drawing sizes the engine refuses, with the engine messages', async () => {
   const rules = path.resolve(__dirname, '../../RptStudio.Web/wwwroot/drawing-rules.js');
   const {drawingRefusal} = await import(require('node:url').pathToFileURL(rules).href);
-  const groups = ['labels', 'bindings', 'bounds', 'grids', 'fonts', 'drawingStyles', 'groupOrders', 'groupIntervals', 'suppressFormulas', 'formatFormulas'];
+  const groups = ['labels', 'bindings', 'bounds', 'grids', 'fonts', 'drawingStyles', 'groupOrders', 'groupIntervals', 'recordSortOrders', 'suppressFormulas', 'formatFormulas'];
   const edit = (bytes, revision, id, bounds) => run('edit-v1', bytes, {revision,
     changes:{...Object.fromEntries(groups.map(g => [g, {}])), bounds:{[id]:bounds}}});
   const fixture = await fs.readFile(path.resolve(__dirname, '../../../tests/fixtures/meridian/GroupDrawings.rpt'));

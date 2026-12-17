@@ -164,6 +164,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
     public IReadOnlyList<LayoutRunningTotal> RunningTotals { get; init; } = [];
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public RunningTotalOptions? RunningTotalOptions { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<LayoutRunningTotalEntry>? RunningTotalEntries { get; init; }
     internal IReadOnlyList<NativeRunningTotal> RunningTotalDefinitions { get; init; } = [];
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? GroupSelectionFormula { get; init; }
@@ -485,6 +487,14 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             scripts.FirstOrDefault(s => s.Kind == "Group selection" && !string.IsNullOrWhiteSpace(s.Text))?.Text;
         var parameterAuthoring = linkedParameterIds == null ? default : ParameterAuthoring(part, linkedParameterIds, report);
         var groups = NativeGroupOrder.Describe(report, part, sections, bands);
+        var runningTotalOptions = linkedParameterIds == null ? null : RunningTotalOptions.For(part, nativeTotals, describedTotals);
+        LayoutRunningTotalEntry[]? runningTotalEntries = null;
+        if (linkedParameterIds != null && (runningTotalOptions != null || describedTotals.Length > 0))
+        {
+            var scopedControls = bands.SelectMany(s => s.Objects).Where(o => o.Id.Length > 0).ToDictionary(o => o.Id, StringComparer.Ordinal);
+            var rtAuthoring = NativeRunningTotalAuthoring.Read(part, null, runningTotalOptions, nativeTotals, describedTotals, groups);
+            if (rtAuthoring.Problem == null) runningTotalEntries = rtAuthoring.DescribeEntries(scopedControls);
+        }
         return new(page.WidthTwips - page.LeftMarginTwips - page.RightMarginTwips, bands) { Subreports = children.Values.ToArray(),
             ParameterDefinitions = parameterAuthoring.Definitions, CanCreateParameter = linkedParameterIds != null && parameterAuthoring.Reason == null,
             ParameterReadOnlyReason = parameterAuthoring.Reason,
@@ -498,7 +508,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             Parameters = report.Fields.OfType<ParameterField>()
                 .Select(p => new LayoutParameter(p.Name, p.DataType, p.DefaultValue, string.IsNullOrEmpty(p.PromptText) ? null : p.PromptText)).ToArray(),
             RunningTotals = describedTotals,
-            RunningTotalOptions = linkedParameterIds == null ? null : RunningTotalOptions.For(part, nativeTotals, describedTotals),
+            RunningTotalOptions = runningTotalOptions,
+            RunningTotalEntries = runningTotalEntries,
             RunningTotalDefinitions = nativeTotals,
             GroupSelectionFormula = groupSelection,
             Selections = new(recordSelection, groupSelection ?? ""),

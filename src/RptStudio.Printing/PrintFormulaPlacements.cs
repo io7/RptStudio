@@ -22,9 +22,9 @@ internal sealed class PrintFormulaPlacements : IDisposable
         // Carry the native Keep Object Together setting to the measurable growing fields.
         // A header field that only names an unplaced writer, as bare {@HiddenUpdate} does, is such a formula too.
         if (positions.Any(p => report.Sections[p.Section].Type == SectionType.PageHeader &&
-                layout.Formulas.TryGetValue(p.Field.FieldName[1..], out var script) && PrintVariables.MayUsePrintState(report, layout, script.Text)) ||
+                layout.Formulas.TryGetValue(p.Field.FieldName[1..], out var script) && PrintFormulaCalls.MayUsePrintState(report, layout, script.Text)) ||
             layout.Sections.Where(s => s.FileIndex >= 0 && s.FileIndex < report.Sections.Count && report.Sections[s.FileIndex].Type == SectionType.PageHeader)
-                .SelectMany(s => s.Objects).Any(o => o.StoredSuppression is { } rule && PrintVariables.MayUsePrintState(report, layout, rule.Text)))
+                .SelectMany(s => s.Objects).Any(o => o.StoredSuppression is { } rule && PrintFormulaCalls.MayUsePrintState(report, layout, rule.Text)))
         {
             foreach (var band in layout.Sections.Where(s => s.FileIndex >= 0 && s.FileIndex < report.Sections.Count &&
                          report.Sections[s.FileIndex].Type == SectionType.Details))
@@ -42,7 +42,7 @@ internal sealed class PrintFormulaPlacements : IDisposable
         {
             // A growing textbox can wrap its binding in a multiline expression. Keep its native placement identity.
             if (!group.Skip(1).Any() && !group.Any(p => p.Field.SuppressOverride == true || p.Field.Format.CanGrow && layoutPlan?.UsesObjectFlow(p.Field) == true) ||
-                !layout.Formulas.TryGetValue(group.Key, out var source) || !mayBeReferenced && !PrintVariables.MayUsePrintState(report, layout, source.Text)) continue;
+                !layout.Formulas.TryGetValue(group.Key, out var source) || !mayBeReferenced && !PrintFormulaCalls.MayUsePrintState(report, layout, source.Text)) continue;
             formats ??= new();
             var detailBands = new HashSet<int>();
             foreach (var (field, section, index) in group)

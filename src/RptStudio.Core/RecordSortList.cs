@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json.Serialization;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Parser.Chunks;
@@ -10,6 +11,10 @@ namespace RptStudio.Core;
 public sealed record LayoutRecordSort(string Kind, string Field, string? Direction)
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Id { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CanEditDirection { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? RankedBy { get; init; }
 }
 
@@ -20,18 +25,32 @@ public sealed record RecordSortList(IReadOnlyList<LayoutRecordSort> Keys, int Un
 {
     private const byte SortTag = 41;
 
+    private readonly record struct StoredSort(string Name, byte Kind, byte Direction, int Schema, int DirectionOffset, bool Braced);
+
     /// <summary>Null when the scope defines no record sort, summary sort or unreadable sort entry.
     /// Reads the parsed sorts; the stored entries only confirm each saved direction.</summary>
     internal static RecordSortList? Describe(ReportDefinition report, ReportDefinitionPart part, IReadOnlyList<LayoutGroup> groups)
     {
-        var stored = new List<(string Name, byte Kind, byte Direction)>();
+        var stored = new List<StoredSort>();
+        var unqualifiedDatabaseColumns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         int unreadable = 0;
-        foreach (var record in part.Records)
+        for (int i = 0; i < part.Records.Count; i++)
         {
+            var record = part.Records[i];
             if (record.Tag != SortTag) continue;
             string? name = record.ReadMutf8String(0, out int used);
-            if (string.IsNullOrEmpty(name) || used + 4 > record.Data.Length || record.Data[used] > 2) unreadable++;
-            else stored.Add((name, record.Data[used], record.Data[used + 3]));
+            if (string.IsNullOrEmpty(name) || used + 4 > record.Data.Length || record.Data[used] > 2)
+            {
+                unreadable++;
+                continue;
+            }
+            int end = i + 1 == part.Records.Count ? part.Payload.Length : part.Records[i + 1].StreamOffset;
+            int start = end - record.Data.Length;
+            byte kind = record.Data[used];
+            bool braced = name.StartsWith('{') && name.EndsWith('}');
+            string unbraced = braced ? name[1..^1] : name;
+            if (kind == 0 && !unbraced.Contains('.')) unqualifiedDatabaseColumns.Add(unbraced);
+            stored.Add(new(name, kind, record.Data[used + 3], record.Schema, start + used + 3, braced));
         }
         // A summary belongs to the next ranked group by level. The parser can discard a
         // malformed summary or an extra one. Never shift its name or direction onto another group.
@@ -40,6 +59,13 @@ public sealed record RecordSortList(IReadOnlyList<LayoutRecordSort> Keys, int Un
         bool paired = summaries.Length == rankedGroups;
         if (!paired) unreadable += summaries.Length;
         if (report.SortFields.Count == 0 && rankedGroups == 0 && unreadable == 0) return null;
+
+        var groupFields = report.Groups
+            .Select(g => g.TableName.Length == 0 ? g.FieldName : g.TableName + "." + g.FieldName)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var tag41NameCounts = stored
+            .GroupBy(NormalizedName, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
 
         var keys = new List<LayoutRecordSort>();
         // Report.Groups and the described groups share one order: by level.
@@ -65,7 +91,7 @@ public sealed record RecordSortList(IReadOnlyList<LayoutRecordSort> Keys, int Un
         }
 
         // Match each parsed record sort to the next stored database or formula sort with its name.
-        int next = 0;
+        int next = 0, sortOrdinal = 0;
         foreach (var sort in report.SortFields)
         {
             string field = sort.TableName.Length > 0 ? sort.TableName + "." + sort.FieldName : sort.FieldName;
@@ -75,18 +101,42 @@ public sealed record RecordSortList(IReadOnlyList<LayoutRecordSort> Keys, int Un
             if (match < 0)
             {
                 keys.Add(new("Record", field, null));
+                sortOrdinal++;
                 continue;
             }
             next = match + 1;
             var entry = stored[match];
-            keys.Add(new(entry.Kind == 0 ? "Database" : "Formula", field, entry.Direction switch
+            string? direction = entry.Direction switch
             {
                 0 => "Ascending", 1 => "Descending", _ => null
-            }));
+            };
+            bool ambiguousColumn = sort.TableName.Length > 0 && unqualifiedDatabaseColumns.Contains(sort.FieldName);
+            bool writable = !part.HasSavedRecords && unreadable == 0 && entry.Schema == 0x701 && entry.Kind == 0 &&
+                !entry.Braced && entry.Name.Contains('.') && !entry.Name.StartsWith('@') && direction != null &&
+                !groupFields.Contains(field) && !ambiguousColumn &&
+                tag41NameCounts.GetValueOrDefault(NormalizedName(entry)) == 1;
+            string? id = null;
+            if (writable)
+            {
+                id = part.Scope + ":s" + sortOrdinal.ToString(CultureInfo.InvariantCulture);
+                part.RecordSortOrders.Add(id, entry.DirectionOffset);
+            }
+            keys.Add(new(entry.Kind == 0 ? "Database" : "Formula", field, direction)
+            {
+                Id = id,
+                CanEditDirection = writable
+            });
+            sortOrdinal++;
         }
         return new(keys, unreadable);
     }
 
-    private static string StoredName((string Name, byte Kind, byte Direction) entry) =>
+    private static string StoredName(StoredSort entry) =>
         entry.Kind == 1 && !entry.Name.StartsWith('@') ? "@" + entry.Name : entry.Name;
+
+    private static string NormalizedName(StoredSort entry)
+    {
+        string text = entry.Braced ? entry.Name[1..^1].Trim() : entry.Name;
+        return entry.Kind == 1 && !text.StartsWith('@') ? "@" + text : text;
+    }
 }

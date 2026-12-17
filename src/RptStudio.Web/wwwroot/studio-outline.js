@@ -1,8 +1,8 @@
 // Auxiliary outline builders for Field Explorer sections: Database Fields, Running Totals,
 // Sort Order and Parameter Fields.
 export function createOutlineBuilders({
-  state, element, authoring, databaseFieldItems, parameterItems,
-  groupDatabaseFields, openRunningTotal, openParameterFields
+  state, element, authoring, databaseFieldItems, parameterItems, runningTotalItems, recordSortOrders,
+  groupDatabaseFields, openRunningTotal, openRunningTotalFields, openParameterFields, updateActions
 }) {
   const sortKinds = {Group:"Group", Summary:"Summary", Database:"Database field", Formula:"Formula", Record:"Record sort"};
 
@@ -40,11 +40,13 @@ export function createOutlineBuilders({
   }
 
   function runningTotalOutline() {
+    runningTotalItems.clear();
     const layout = state.layout;
     const group = element("details"), heading = element("summary", "Running Total Fields");
     heading.append(element("span", String(layout.runningTotals.length)));
     group.append(heading);
     group.open = true;
+    runningTotalItems.set("", heading);
     if (layout.runningTotalOptions) {
       const create = element("button", "New running total…", "running-total-new");
       create.type = "button";
@@ -53,24 +55,40 @@ export function createOutlineBuilders({
       create.onclick = () => openRunningTotal(create);
       group.append(create);
     }
+    if (layout.runningTotalEntries?.length) {
+      const manage = element("button", "Edit, rename or delete…", "running-total-new");
+      manage.type = "button";
+      manage.setAttribute("aria-haspopup", "dialog");
+      manage.disabled = state.preview;
+      manage.onclick = () => openRunningTotalFields(manage);
+      group.append(manage);
+    }
     const placeable = new Set(authoring && !state.preview && layout.sections.some(s => s.canInsert)
       ? layout.reportFields.filter(f => f.kind === "Running total").map(f => f.source) : []);
+    const editable = new Set((layout.runningTotalEntries ?? []).map(e => e.name));
     for (const {name, field, function:kind} of layout.runningTotals) {
-      const source = "#" + name, canPlace = placeable.has(source);
-      const item = canPlace ? element("button", source) : element("span", source, "running-total-label");
+      const source = "#" + name, canPlace = placeable.has(source), canManage = editable.has(name);
+      const item = canPlace || canManage ? element("button", source) : element("span", source, "running-total-label");
       const label = layout.runningTotalOptions?.functions.find(f => f.name === kind)?.label ?? kind;
       item.title = source + " · " + label + " · " + field;
       if (canPlace) {
         item.title += " · Select to place in a section";
         item.type = "button";
         item.onclick = () => authoring.selectRunningTotal(source);
+      } else if (canManage) {
+        item.title += " · Edit, rename or delete";
+        item.type = "button";
+        item.setAttribute("aria-haspopup", "dialog");
+        item.disabled = state.preview;
+        item.onclick = () => openRunningTotalFields(item, name);
       }
+      runningTotalItems.set(name, item);
       group.append(item);
     }
     return group;
   }
 
-  // Read only: the sort keys this scope's design defines, groups first by level, then record sorts in stored order.
+  // The sort keys this scope's design defines, groups first by level, then record sorts in stored order.
   function recordSortOutline({keys, unreadable}) {
     const group = element("details", undefined, "record-sort-outline"), heading = element("summary", "Sort Order");
     heading.append(element("span", String(keys.length)));
@@ -82,10 +100,28 @@ export function createOutlineBuilders({
     list.tabIndex = 0;
     list.setAttribute("aria-label", "Sort keys in priority order");
     list.setAttribute("aria-describedby", note.id);
-    for (const {kind, field, direction, rankedBy} of keys) {
+    for (const {id, kind, field, direction, rankedBy, canEditDirection} of keys) {
       const item = element("li");
-      const order = [direction ?? "Unknown direction", sortKinds[kind] ?? kind].join(" · ");
-      item.append(element("strong", field), element("div", order));
+      const activeDirection = (id && recordSortOrders.get(id)) ?? direction;
+      const order = [activeDirection ?? "Unknown direction", sortKinds[kind] ?? kind].join(" · ");
+      const orderLine = element("div", order);
+      item.append(element("strong", field), orderLine);
+      if (canEditDirection && id) {
+        const select = element("select", undefined, "record-sort-direction");
+        select.setAttribute("aria-label", "Sort direction for " + field);
+        select.disabled = state.preview;
+        for (const choice of ["Ascending", "Descending"]) select.add(new Option(choice, choice, false, choice === activeDirection));
+        select.onchange = () => {
+          const choice = select.value;
+          if (choice === direction) recordSortOrders.delete(id);
+          else recordSortOrders.set(id, choice);
+          const updated = [choice, sortKinds[kind] ?? kind].join(" · ");
+          orderLine.textContent = updated;
+          item.title = [field, updated, rankedBy].filter(Boolean).join(" · ");
+          updateActions();
+        };
+        item.append(select);
+      }
       if (rankedBy) item.append(element("div", "Ranked by " + rankedBy));
       item.title = [field, order, rankedBy].filter(Boolean).join(" · ");
       list.append(item);

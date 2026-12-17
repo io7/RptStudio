@@ -39,7 +39,7 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
         ThreadHelper.ThrowIfNotOnUIThread();
         this.site = site;
         Content = surface = new TemplateView(QueryEdit, NotifyDirty, PreviewGridAsync, PreviewRowAsync, CheckSuppressAsync, CheckFormatAsync,
-            InsertControl, InsertGroup, InsertGroupSummary, DeleteControl, SetDrawingDestination, SetSubreportLinks, SetPictureBinding, s => EngineClient.CheckScriptAsync(Working, s), SetScript, InspectFormatAsync, CheckObjectFormatAsync, SetObjectFormat, SetPrintDateAndTime, SetParameter, InsertRunningTotal, PrintAsync, () => moniker);
+            InsertControl, InsertGroup, InsertGroupSummary, DeleteControl, SetDrawingDestination, SetSubreportLinks, SetPictureBinding, s => EngineClient.CheckScriptAsync(Working, s), SetScript, InspectFormatAsync, CheckObjectFormatAsync, SetObjectFormat, SetPrintDateAndTime, SetParameter, InsertRunningTotal, SetRunningTotal, PrintAsync, () => moniker);
         surface.BindCompatibility(site);
         surface.HistoryStepped += SettleHistoryStep;
     }
@@ -364,8 +364,22 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
         return changed ? null : error ?? "The report could not be changed. Check write access and try again.";
     }
 
+    private string? SetRunningTotal(TemplateRunningTotalChange change)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        int placed = TemplateSubreport.All(surface.RootLayout).FirstOrDefault(d => d.Id == change.Scope)?.Layout.RunningTotalEntries?
+            .FirstOrDefault(r => r.Name == change.Name)?.PlacedCount ?? 0;
+        bool keep = change.Action != "Delete" || placed == 0;
+        int? placement = keep && surface.FormatTargetForSelection() is { Index: >= 0 } target ? target.Index : null;
+        string? error = null;
+        bool changed = ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, runningTotalChange: change),
+            keep ? surface.Selection.Control : null, selectGroup: surface.Selection.Group, formatIndex: placement, focusOutline: false,
+            reportError: message => error = message, skipIfUnchanged: true);
+        return changed ? null : error ?? "The report could not be changed. Check write access and try again.";
+    }
+
     private bool ChangeControl(Func<byte[], TemplateChanges, Task<byte[]>> change, string? selectId, string? selectGroup = null, int? pictureIndex = null, int? formatIndex = null, bool focusOutline = true,
-        Action<string>? reportError = null)
+        Action<string>? reportError = null, bool skipIfUnchanged = false)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
         // The change is applied on top of the pending edits, so an open caption edit goes in first.
@@ -376,12 +390,16 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
             var before = Working;
             var beforeLayout = surface.RootLayout;
             var pending = surface.Changes();
+            bool hadPending = surface.IsDirty;
             var beforeSelection = surface.Selection;
             var edited = ThreadHelper.JoinableTaskFactory.Run(async () =>
             {
                 var bytes = await change(before, pending).ConfigureAwait(false);
-                return (bytes, layout: await EngineClient.InspectAsync(bytes).ConfigureAwait(false));
+                if (skipIfUnchanged && !hadPending && bytes.SequenceEqual(before))
+                    return (bytes, layout: (TemplateLayout?)null);
+                return (bytes, layout: (TemplateLayout?)await EngineClient.InspectAsync(bytes).ConfigureAwait(false));
             });
+            if (edited.layout == null) return;
             if (pictureIndex.HasValue)
                 selectId = TemplateSubreport.All(edited.layout).Single(d => d.Id == beforeSelection.Scope).Layout.Sections
                     .SelectMany(s => s.Objects).Single(o => o.DatabasePictureIndex == pictureIndex).Id;

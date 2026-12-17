@@ -7,7 +7,7 @@ namespace RptStudio.Core;
 /// <summary>When a running total adds a record or starts over. Kind 0 is every record
 /// (evaluate) or never (reset), 1 a change of <see cref="Field"/>, 2 a change of group
 /// <see cref="Group"/> (1 is the outermost) and 3 a condition formula.</summary>
-internal sealed record RunningTotalTrigger(int Kind, string? Field = null, int Group = 0, ReportFormula? Formula = null);
+internal sealed record RunningTotalTrigger(int Kind, string? Field = null, int Group = 0, ReportFormula? Formula = null, int FormulaSlot = -1);
 
 /// <summary>
 /// A running total as its tag-128 record stores it. The operation is Crystal's summary
@@ -87,7 +87,7 @@ internal static class NativeRunningTotals
                 var record = formulas[reference.Slot];
                 var formula = part.Formulas.FirstOrDefault(f => f?.Wrapper.StreamOffset == record.StreamOffset)?.Expression
                     ?? StoredFormula.Read([record]).FirstOrDefault()?.Formula;
-                return formula == null ? null : new(3, Formula: formula);
+                return formula == null ? null : new(3, Formula: formula, FormulaSlot: reference.Slot);
             default: return null;
         }
     }

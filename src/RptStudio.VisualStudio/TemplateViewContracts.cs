@@ -111,5 +111,7 @@ internal sealed class TemplateRecordSort
     [DataMember] public string Kind { get; set; } = "";
     [DataMember] public string Field { get; set; } = "";
     [DataMember] public string? Direction { get; set; }
+    [DataMember] public string? Id { get; set; }
+    [DataMember] public bool CanEditDirection { get; set; }
     [DataMember] public string? RankedBy { get; set; }
 }

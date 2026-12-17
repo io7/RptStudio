@@ -46,3 +46,32 @@ internal sealed class TemplateNewRunningTotal
     [DataMember(EmitDefaultValue = false)] public TemplateRunningTotalWhen? Evaluate { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplateRunningTotalWhen? Reset { get; set; }
 }
+
+[DataContract]
+internal sealed class TemplateRunningTotalEntry
+{
+    [DataMember] public string Name { get; set; } = "";
+    [DataMember] public string Function { get; set; } = "";
+    [DataMember] public string Field { get; set; } = "";
+    [DataMember] public bool CanEdit { get; set; }
+    [DataMember] public bool CanRename { get; set; }
+    [DataMember] public bool CanDelete { get; set; }
+    [DataMember] public int? Parameter { get; set; }
+    [DataMember] public string? SecondaryField { get; set; }
+    [DataMember] public TemplateRunningTotalWhen? Evaluate { get; set; }
+    [DataMember] public TemplateRunningTotalWhen? Reset { get; set; }
+    [DataMember] public string? ReadOnlyReason { get; set; }
+    [DataMember] public string? Restriction { get; set; }
+    [DataMember] public string[]? Uses { get; set; }
+    [DataMember] public int PlacedCount { get; set; }
+}
+
+[DataContract]
+internal sealed class TemplateRunningTotalChange
+{
+    [DataMember] public string Scope { get; set; } = "";
+    [DataMember] public string Action { get; set; } = "";
+    [DataMember(EmitDefaultValue = false)] public string? Name { get; set; }
+    [DataMember(EmitDefaultValue = false)] public TemplateNewRunningTotal? Definition { get; set; }
+    [DataMember(EmitDefaultValue = false)] public string? NewName { get; set; }
+}

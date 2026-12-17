@@ -94,7 +94,7 @@ class Report {
     return new Report(uri, sourcePath, bytes, await run('inspect', bytes, undefined, token), expected, committed, newClocks);
   }
   reset(bytes, layout, newClocks = []) {
-    const ids = new Set(), editableGroups = new Set(), calendarGroups = new Map(), formatRuleIds = new Set();
+    const ids = new Set(), editableGroups = new Set(), calendarGroups = new Map(), editableRecordSorts = new Set(), formatRuleIds = new Set();
     const collect = doc => {
       for (const section of doc.sections) {
         for (const rule of section.formatRules ?? []) formatRuleIds.add(rule.id);
@@ -107,10 +107,13 @@ class Report {
         if (group.canEditOrder) editableGroups.add(group.id);
         if (group.canEditInterval) calendarGroups.set(group.id, doc.groupDateIntervals);
       }
+      for (const key of doc.recordSorts?.keys ?? []) {
+        if (key.canEditDirection && key.id) editableRecordSorts.add(key.id);
+      }
       for (const sub of doc.subreports) collect(sub.layout);
     };
     collect(layout);
-    this.restore({bytes, layout, edits:empty(), ids, editableGroups, calendarGroups, formatRuleIds, newClocks});
+    this.restore({bytes, layout, edits:empty(), ids, editableGroups, calendarGroups, editableRecordSorts, formatRuleIds, newClocks});
   }
   restore(state) {
     Object.assign(this, state);
@@ -118,7 +121,7 @@ class Report {
     this.epoch++;
   }
   snapshot() {
-    return {bytes:this.bytes, layout:this.layout, edits:this.edits, ids:this.ids, editableGroups:this.editableGroups, calendarGroups:this.calendarGroups, formatRuleIds:this.formatRuleIds, newClocks:this.newClocks};
+    return {bytes:this.bytes, layout:this.layout, edits:this.edits, ids:this.ids, editableGroups:this.editableGroups, calendarGroups:this.calendarGroups, editableRecordSorts:this.editableRecordSorts, formatRuleIds:this.formatRuleIds, newClocks:this.newClocks};
   }
   serial(operation) {
     const result = this.queue.then(operation);
@@ -208,6 +211,9 @@ class Report {
   insertRunningTotal(total, selection, epoch, token) {
     return this.structuralEdit({insertRunningTotal:total}, epoch, token, total.scope, {...selection, scope:total.scope});
   }
+  setRunningTotal(change, selection, epoch, token) {
+    return this.structuralEdit({setRunningTotal:change}, epoch, token, change.scope, {...selection, scope:change.scope});
+  }
   // A Parameter Fields command (Create, Edit, Rename or Delete) in change.scope. The selection is
   // the object selected in that scope, which stays selected when the command keeps it.
   setParameter(change, selection, epoch, token) {
@@ -242,6 +248,8 @@ class Report {
       }
       if (epoch !== this.epoch || version !== this.editVersion)
         throw new Error('The report changed during placement. Your current edits have been kept.');
+      if (operation.setRunningTotal && !groups.some(g => Object.keys(this.edits[g]).length) && bytes.equals(this.bytes))
+        return undefined;
       let selection, undoSelection;
       if (operation.insertGroup) {
         const {scope} = operation.insertGroup;

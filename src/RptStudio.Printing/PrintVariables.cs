@@ -70,12 +70,7 @@ internal sealed class PrintVariables
     // record number and page, and whether a page break follows it.
     private sealed record SectionMark(int Scope, int Instance, int Order, int Row, int Page, bool BreakAfter);
 
-    private static string? ValueSource(ReportObject obj) => obj switch
-    {
-        FieldObject field => field.FieldName,
-        SubreportObject { OnDemand: true } sub => sub.OnDemandCaptionFormula,
-        _ => null
-    };
+    private static string? ValueSource(ReportObject obj) => PrintFormulaCalls.ValueSource(obj);
 
     // On an empty report no record exists to carry the value of an implicit constant to its heading.
     private static bool BeforeRecords(Formula f) => f.Condition == null && (f.Check.Identifiers.Contains("beforereadingrecords") ||
@@ -87,39 +82,8 @@ internal sealed class PrintVariables
     private static bool NeedsBoundSelection(Formula formula) => FormulaDependencies.UsesSelectionText(formula.Check) &&
         (formula.Tab != null || FormulaDependencies.UsesPage(formula.Check) || formula.Scope.Stem != "Report" && formula.Check.References.Any(r => r.Name.StartsWith('?')));
 
-    internal static HashSet<string> PlacedSources(ReportDefinition report) => report.Sections.SelectMany(s => s.Objects)
-        .Select(ValueSource).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-    // A field can also use print state through the named formulas its text references, directly or through another one.
-    // SP40 runs bare {@HiddenUpdate} and {@Bridge} -> {@HiddenUpdate} at the field's print position. A read-time
-    // formula keeps its own pass, so it does not make the field a print formula.
-    internal static bool MayUsePrintState(ReportDefinition report, ReportLayout layout, string source)
-    {
-        if (FormulaDependencies.MayUsePrintState(source)) return true;
-        if (!source.Contains("{@", StringComparison.Ordinal)) return false;
-        var placed = PlacedSources(report);
-        var named = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var pending = new Queue<string>();
-        pending.Enqueue(source);
-        while (pending.TryDequeue(out var text))
-            foreach (var (name, formula) in layout.Formulas)
-            {
-                if (!text.Contains("{@" + name + "}", StringComparison.OrdinalIgnoreCase) || !named.Add(name) ||
-                    placed.Contains("@" + name) && !PrintFormulaCalls.ExplicitPrintFormula(formula) ||
-                    formula.Text.Contains("whilereadingrecords", StringComparison.OrdinalIgnoreCase) ||
-                    formula.Text.Contains("beforereadingrecords", StringComparison.OrdinalIgnoreCase)) continue;
-                if (FormulaDependencies.MayUsePrintState(formula.Text)) return true;
-                pending.Enqueue(formula.Text);
-            }
-        return false;
-    }
-
     private sealed record Input(string Name, string Expression, string Type, string? EmptyRecord = null, object? Constant = null);
     private const string Marker = "RptVariable";
-    private sealed record DateInput(string date);
-    private const string PlacedNumber = "\u0002PlacedNumber";
-    private const string PlacedBoolean = "\u0002PlacedBoolean";
-    private const string PlacedTemporal = "\u0002PlacedTemporal";
     private const string SuppressedCell = "\u0002SuppressedCell";
     private readonly string prefix = Marker + Guid.NewGuid().ToString("N") + "|";
     internal static bool IsMarked(string? tooltip) => tooltip?.StartsWith("=\"" + Marker, StringComparison.Ordinal) == true;
@@ -138,9 +102,7 @@ internal sealed class PrintVariables
     private static readonly JsonElement DefaultAttribute = JsonDocument.Parse("{\"default\":true}").RootElement.Clone();
     private readonly Dictionary<int, ObjectLinkFormat> hyperlinkScripts = [];
     private readonly Dictionary<int, bool> dropShadowDefaults = [];
-    private readonly Dictionary<int, LayoutObject> numberFormats = [];
-    private readonly Dictionary<int, LayoutObject> booleanFormats = [];
-    private readonly Dictionary<int, LayoutObject> temporalFormats = [];
+    private readonly Dictionary<int, PrintDisplayTarget> displayFormats = [];
     private readonly Dictionary<int, PrintTextElements.ElementStyle> textElements = [];
     private readonly HashSet<(int Scope, string Name)> embeddedNames = [];
     private readonly Dictionary<(int Scope, string Name), int> helperScripts = [];
@@ -224,7 +186,7 @@ internal sealed class PrintVariables
         var duplicateSources = candidates.Where(f => f.Condition is { Property: "SuppressDuplicate", Field: { } field } && field.StartsWith('@'))
             .Select(f => (f.Scope, f.Condition!.Field![1..].ToUpperInvariant())).ToHashSet();
         var ordered = candidates.Where(f => UsesPrintClock(f.Check, f.Source, f.Scope.Layout) ||
-            f.Condition?.Property == "SuppressDuplicate" || f.Condition?.NumberField != null || f.Condition?.BooleanField != null || f.Condition?.TemporalField != null || f.EmbeddedValue || f.Condition?.UsesPrintedField == true ||
+            f.Condition?.Property == "SuppressDuplicate" || f.Condition?.DisplayFormat != null || f.EmbeddedValue || f.Condition?.UsesPrintedField == true ||
             f.Condition == null && displayedSources.Contains((f.Scope, f.Name.ToUpperInvariant())) ||
             f.Condition == null && f.Check.Identifiers.Contains("whileprintingrecords") && duplicateSources.Contains((f.Scope, f.Name.ToUpperInvariant())) || f.Dependencies.Length > 0 || BeforeRecords(f) || NeedsBoundSelection(f) || UsesPrintRange(f) ||
             f.Condition != null && ReadPass(f.Scope)?.ReadsStoredValue(f.Check, f.Condition.Field) == true ||
@@ -354,17 +316,10 @@ internal sealed class PrintVariables
                     string owner = rule.TextElement is { } element ? FormattableString.Invariant($"{site.Name}[{element.Element.Index}]") : site.Name;
                     string name = rule.Property == PrintTextElements.PrintedValue ? rule.TextElement!.PrintedName! : owner + "." + rule.Property;
                     var candidate = Calling(new(scope, name, rule.Source, rule.Check, site, rule), called);
-                    if (candidate.CallError == null && (FormatProperties.IsNumericFormatProperty(rule.Property) ||
-                        rule.Property == "BooleanOutput" || FormatProperties.IsTemporalFormatProperty(rule.Property) ||
-                        rule.Property == "DisplayString" && (rule.NumberField != null || rule.BooleanField != null || rule.TemporalField != null)))
+                    if (candidate.CallError == null && PrintDisplayFormats.IsDisplayRule(rule.Property, rule.DisplayFormat))
                     {
-                        string? unsupported = candidate.Check.Error
-                            ?? (candidate.Check.References.Any(r => r.Summary != null) || candidate.Check.Identifiers.Contains("whilereadingrecords")
-                                ? "this script needs a record or summary evaluation phase before printing."
-                                : candidate.Check.Identifiers.Contains("beforereadingrecords")
-                                    ? "BeforeReadingRecords needs a named formula field."
-                                    : null);
-                        if (unsupported != null) candidate = candidate with { CallError = $"@{name}: {unsupported}" };
+                        if (PrintDisplayFormats.UnsupportedPhase(candidate.Check, isCondition: true) is { } unsupported)
+                            candidate = candidate with { CallError = $"@{name}: {unsupported}" };
                     }
                     candidates.Add(candidate);
                 }
@@ -429,17 +384,12 @@ internal sealed class PrintVariables
 
     // Two formulas that share a variable, an evaluation order or a printed value give one print result together.
     private static bool Linked(Formula a, Formula b) => Variables(a).Intersect(Variables(b)).Any() ||
-        a.Scope == b.Scope && (Uses(a, b) || Uses(b, a) || SameNumberFormat(a, b) || SameTemporalFormat(a, b));
+        a.Scope == b.Scope && (Uses(a, b) || Uses(b, a) || SameDisplayFormat(a, b));
 
-    private static bool SameNumberFormat(Formula a, Formula b) =>
+    private static bool SameDisplayFormat(Formula a, Formula b) =>
         a.Cell != null && ReferenceEquals(a.Cell, b.Cell) &&
-        a.Condition != null && FormatProperties.IsNumericFormatProperty(a.Condition.Property) &&
-        b.Condition != null && FormatProperties.IsNumericFormatProperty(b.Condition.Property);
-
-    private static bool SameTemporalFormat(Formula a, Formula b) =>
-        a.Cell != null && ReferenceEquals(a.Cell, b.Cell) &&
-        a.Condition != null && FormatProperties.IsTemporalFormatProperty(a.Condition.Property) &&
-        b.Condition != null && FormatProperties.IsTemporalFormatProperty(b.Condition.Property);
+        a.Condition != null && b.Condition != null &&
+        PrintDisplayFormats.SameFamily(a.Condition.Property, b.Condition.Property);
 
     private static bool Uses(Formula user, Formula target) => (target.Condition == null || target.EmbeddedValue) && target.Tab == null &&
         (user.Dependencies.Contains(target.Name, StringComparer.OrdinalIgnoreCase) ||
@@ -524,8 +474,8 @@ internal sealed class PrintVariables
             var positions = matches.ToArray();
             if (positions is [var growing] && ApplyGrowingFormat(formula, growing)) continue;
             if (positions.Length == 0 || !independent && !repeated && positions.Length != 1 ||
-                positions.Any(cell => cell.Element(ns + "ToolTip") != null || !independent && formula.Condition?.TextElement == null && formula.Condition?.Property != "SuppressDuplicate" && formula.Condition?.NumberField == null && formula.Condition?.BooleanField == null && formula.Condition?.TemporalField == null &&
-                    !(formula.Condition?.Property == "Suppress" && formula.Cell?.Rules.Any(r => FormatProperties.IsNumericFormatProperty(r.Property)) == true) &&
+                positions.Any(cell => cell.Element(ns + "ToolTip") != null || !independent && formula.Condition?.TextElement == null && formula.Condition?.Property != "SuppressDuplicate" && formula.Condition?.DisplayFormat == null &&
+                    !(formula.Condition?.Property == "Suppress" && formula.Cell?.Rules.Any(r => PrintDisplayFormats.PropertyKind(r.Property) == PrintDisplayKind.Number) == true) &&
                     cell.Element(ns + "CanGrow")?.Value == "true" && !PrintObjectFlow.Measures(cell)))
                 throw new NotSupportedException($"@{name}: print preview needs one fixed-size field or text object at this placement.");
             foreach (var cell in positions)
@@ -610,46 +560,24 @@ internal sealed class PrintVariables
             var ids = new List<int>();
             foreach (var formula in ordered)
             {
-                if (formula.Check.Error != null) throw new NotSupportedException($"@{formula.Name}: {formula.Check.Error}");
-                if (formula.Check.References.Any(r => r.Summary != null) || formula.Check.Identifiers.Contains("whilereadingrecords"))
-                    throw new NotSupportedException($"@{formula.Name}: this script needs a record or summary evaluation phase before printing.");
-                if (formula.Condition != null && formula.Check.Identifiers.Contains("beforereadingrecords"))
-                    throw new NotSupportedException($"@{formula.Name}: BeforeReadingRecords needs a named formula field.");
+                if (PrintDisplayFormats.UnsupportedPhase(formula.Check, formula.Condition != null) is { } phaseError)
+                    throw new NotSupportedException($"@{formula.Name}: {phaseError}");
                 bool before = BeforeRecords(formula);
                 if (before && (formula.Check.Groups.Count != 0 || formula.Check.References.Any(r => !r.Name.StartsWith('?') && !r.Name.StartsWith('@')) ||
                     formula.Check.Identifiers.Any(id => id == "currentfieldvalue" || FormulaDependencies.IsRecordIdentifier(id) ||
                         FormulaDependencies.RequiresPrintPass(id))))
                     throw new NotSupportedException($"@{formula.Name}: BeforeReadingRecords needs a value available before the first record.");
                 string? current = formula.Check.Identifiers.Contains("currentfieldvalue", StringComparer.OrdinalIgnoreCase) ? formula.Condition?.Field : null;
-                if (formula.Condition?.NumberField is { } numberField)
+                if (formula.Condition?.DisplayFormat is { } displayTarget)
                 {
-                    if (FormatProperties.IsNumericFormatProperty(formula.Condition.Property))
-                        numberFormats.Add(scripts.Count, numberField);
+                    if (PrintDisplayFormats.IsFormatProperty(formula.Condition.Property))
+                        displayFormats.Add(scripts.Count, displayTarget);
                     if (ordered[0].Condition != null && formula.Cell?.OriginalValue is { Length: > 1 } expression && expression[0] == '=')
                     {
                         // This is the value at this physical placement. A grouped summary can differ from its detail field.
-                        bindings.TryAdd(PlacedNumber, new(PlacedNumber, expression[1..], "Decimal"));
-                        if (current != null) current = PlacedNumber;
-                    }
-                }
-                if (formula.Condition?.BooleanField is { } booleanField)
-                {
-                    if (formula.Condition.Property == "BooleanOutput")
-                        booleanFormats.Add(scripts.Count, booleanField);
-                    if (ordered[0].Condition != null && formula.Cell?.OriginalValue is { Length: > 1 } expression && expression[0] == '=')
-                    {
-                        bindings.TryAdd(PlacedBoolean, new(PlacedBoolean, expression[1..], "Boolean"));
-                        if (current != null) current = PlacedBoolean;
-                    }
-                }
-                if (formula.Condition?.TemporalField is { } temporalField)
-                {
-                    if (FormatProperties.IsTemporalFormatProperty(formula.Condition.Property))
-                        temporalFormats.Add(scripts.Count, temporalField);
-                    if (ordered[0].Condition != null && formula.Cell?.OriginalValue is { Length: > 1 } expression && expression[0] == '=')
-                    {
-                        bindings.TryAdd(PlacedTemporal, new(PlacedTemporal, expression[1..], "DateTime"));
-                        if (current != null) current = PlacedTemporal;
+                        var (key, rdlType) = PrintDisplayFormats.PlacedValueBinding(displayTarget.Kind);
+                        bindings.TryAdd(key, new(key, expression[1..], rdlType));
+                        if (current != null) current = key;
                     }
                 }
                 if (formula.Check.Identifiers.Contains("groupnumber") && !bindings.ContainsKey(PrintGroupNumbers.Input))
@@ -728,8 +656,8 @@ internal sealed class PrintVariables
             // a later instance's record finds the call of the first instance's record with the same number.
             bool calledField = ordered.Any(f => f.EmbeddedValue) || first.Condition == null && first.Tab == null && calledNames.Contains(first.Name);
             // One symbol per page starts again in each subreport instance (SAP SP40), so the field reads its instance.
-            bool oneSymbolPerPage = ordered.Any(f => f.Condition is { NumberField: { } number } rule &&
-                (rule.Property == "OneCurrencySymbolPerPage" || number.NumberDisplay?.OneSymbolPerPage == true));
+            bool oneSymbolPerPage = ordered.Any(f => f.Condition is { } rule &&
+                PrintDisplayFormats.UsesOneSymbolPerPage(rule.DisplayFormat, rule.Property));
             bool childInstance = first.Scope.Stem != "Report" && (oneSymbolPerPage || duplicate != null || readingScopes.ContainsKey(scope) || orderedScope || early.Length > 0 ||
                 calls.Count > 0 || calledField || ordered.Any(f => f.Check.Variables.Any(v => v.Scope == 1)));
             bool repeatedValue = repeatedCells.TryGetValue((string?)cell.Attribute("Name") ?? "", out var repeatedField) &&
@@ -790,7 +718,7 @@ internal sealed class PrintVariables
             // its input on an existing detail cell with the same expression.
             if (first.Scope.Stem == "Report" && definition.Groups.Count == 0 && definition.DetailColumns == null &&
                 definition.Sections.ElementAtOrDefault(band)?.Type == SectionType.PageFooter &&
-                inputs is [{ Name: PlacedNumber }] && !hasRowNumber && ordered.All(f => f.Condition?.Static == true) &&
+                inputs is [{ Name: PrintDisplayFormats.PlacedNumber }] && !hasRowNumber && ordered.All(f => f.Condition?.Static == true) &&
                 sectionRows is [var detailRow] && detailRow.Element(ns + "Visibility") == null &&
                 cellSite?.OriginalValue is { } source && source.StartsWith("=Fields!", StringComparison.Ordinal) &&
                 detailRow.Descendants(ns + "Textbox").FirstOrDefault(t => t.Element(ns + "Value")?.Value == source &&
@@ -886,7 +814,7 @@ internal sealed class PrintVariables
         {
             if (box.Name != ns + "Textbox" || formula.Condition is not { } rule ||
                 formula.Check is not { Error: null, RecordLayout: { } layout }) return false;
-            if (rule.Property == "Suppress" && formula.Cell?.Rules.Any(r => FormatProperties.IsNumericFormatProperty(r.Property) || r.Property == "BooleanOutput" || FormatProperties.IsTemporalFormatProperty(r.Property)) == true) return false;
+            if (rule.Property == "Suppress" && formula.Cell?.Rules.Any(r => PrintDisplayFormats.IsFormatProperty(r.Property)) == true) return false;
             if (box.Element(ns + "CanGrow")?.Value != "true") return rule.Property == "KeepTogether";
             if (!(rule.Property is "Suppress" or "CanGrow" or "KeepTogether" && layout.Numbers == null ||
                 rule.Property == "FontSize" && layout.Numbers is [>= 1 and <= 255, >= 1 and <= 255])) return false;
@@ -1092,7 +1020,7 @@ internal sealed class PrintVariables
                     if (!tag.IsEmpty) throw new FormatException("The renderer returned unexpected print formula inputs.");
                     // A null input leaves the formatter with no replacement text.
                     // Clear any amount the renderer took from the next page.
-                    if (detail != null && values[PlacedNumber] == null && cell is PageText footer)
+                    if (detail != null && values[PrintDisplayFormats.PlacedNumber] == null && cell is PageText footer)
                         footer.Text = "";
                     occurrences.Add(new(cell, id, instance, n, row, recordCount, values, breakAfter,
                         printedDetails && site.SymbolBeforeDetailsOnly));
@@ -1317,38 +1245,11 @@ internal sealed class PrintVariables
                         {
                             if (repeated) format.SuppressDuplicate(Result(indices[i]), site.DuplicateRule!.DuplicateDefault);
                         }
-                        else if (numberFormats.TryGetValue(id, out var numberField))
+                        else if (displayFormats.TryGetValue(id, out var displayTarget))
                         {
-                            decimal? amount = scripts[site.Scripts[0]].Property == null
-                                ? Result(indices[0]) is { ValueKind: JsonValueKind.Number } raw && raw.TryGetDecimal(out decimal value) ? value : null
-                                : printed.Values.GetValueOrDefault(PlacedNumber) as decimal?;
-                            format.SetNumericFormat(numberField, script.Property!, Result(indices[i]), amount);
-                        }
-                        else if (booleanFormats.TryGetValue(id, out var booleanField))
-                        {
-                            bool? flag = scripts[site.Scripts[0]].Property == null
-                                ? Result(indices[0]).ValueKind is JsonValueKind.True or JsonValueKind.False ? Result(indices[0]).GetBoolean() : null
-                                : printed.Values.GetValueOrDefault(PlacedBoolean) as bool?;
-                            format.SetBooleanFormat(booleanField, Result(indices[i]), flag);
-                        }
-                        else if (temporalFormats.TryGetValue(id, out var temporalField))
-                        {
-                            DateTime? dt = null;
-                            if (scripts[site.Scripts[0]].Property == null)
-                            {
-                                var raw = Result(indices[0]);
-                                if (raw.ValueKind == JsonValueKind.Object && raw.TryGetProperty("iso", out var iso) && iso.ValueKind == JsonValueKind.String &&
-                                    TemporalDisplay.TryParseTemporal(iso.GetString(), out var parsed))
-                                    dt = parsed;
-                                else if (raw.ValueKind == JsonValueKind.String && TemporalDisplay.TryParseTemporal(raw.GetString(), out var parsedStr))
-                                    dt = parsedStr;
-                            }
-                            else if (printed.Values.GetValueOrDefault(PlacedTemporal) is DateInput di &&
-                                TemporalDisplay.TryParseTemporal(di.date, out var parsedInput))
-                            {
-                                dt = parsedInput;
-                            }
-                            format.SetTemporalFormat(temporalField, script.Property!, Result(indices[i]), dt);
+                            bool fromFormula = scripts[site.Scripts[0]].Property == null;
+                            PrintDisplayFormats.Apply(displayTarget, script.Property!, format, Result(indices[i]),
+                                fromFormula, fromFormula ? Result(indices[0]) : default, printed.Values);
                         }
                         else if (textElements.TryGetValue(id, out var element)) format.SetElement(element, script.Property, Result(indices[i]));
                         else if (script.Property != null) format.Set(script.Property, Result(indices[i]), hyperlinkScripts.GetValueOrDefault(id), dropShadowDefaults.GetValueOrDefault(id));
@@ -1612,7 +1513,7 @@ internal sealed class PrintVariables
             double.Parse(value, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.CurrentCulture),
         "Decimal" => decimal.Parse(value, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.CurrentCulture),
         "Boolean" => value == "1" ? true : value == "0" ? false : bool.Parse(value),
-        "DateTime" => new DateInput(value.Replace('T', ' ')),
+        "DateTime" => new PrintDisplayFormats.DateInput(value.Replace('T', ' ')),
         "String" => value,
         _ => throw new FormatException($"Unsupported print formula input type {type}.")
     };

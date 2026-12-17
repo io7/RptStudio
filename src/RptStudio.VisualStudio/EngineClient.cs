@@ -38,7 +38,7 @@ internal static class EngineClient
     public static Task<byte[]> SaveAsync(byte[] report, TemplateChanges edits, TemplateInsertion? insert = null, TemplateNewGroup? insertGroup = null,
         string? deleteControl = null, TemplateDestination? destination = null, TemplateGroupSummary? summary = null,
         TemplateSubreportLinkChange? subreportLink = null, TemplatePictureBinding? pictureBinding = null, TemplateScript? script = null, TemplateObjectFormat? format = null, TemplateSubreportLinkChange[]? subreportLinks = null, TemplatePrintDateAndTime? printDateAndTime = null,
-        TemplateParameterChange? parameter = null, TemplateNewRunningTotal? runningTotal = null)
+        TemplateParameterChange? parameter = null, TemplateNewRunningTotal? runningTotal = null, TemplateRunningTotalChange? runningTotalChange = null)
     {
         if (edits.WriteVersion != 1 || edits.Revision is not { Length: > 0 } revision)
             throw new InvalidOperationException("The report engine and editor use different save protocols. Reopen the report with matching versions.");
@@ -47,7 +47,7 @@ internal static class EngineClient
             Revision = revision,
             Changes = edits.Count == 0 && (insert != null || insertGroup != null || deleteControl != null || destination != null ||
                 summary != null || subreportLink != null || subreportLinks != null || pictureBinding != null || script != null || format != null || printDateAndTime != null ||
-                parameter != null || runningTotal != null) ? null : edits,
+                parameter != null || runningTotal != null || runningTotalChange != null) ? null : edits,
             Insert = insert,
             InsertGroup = insertGroup,
             DeleteControl = deleteControl,
@@ -59,6 +59,7 @@ internal static class EngineClient
             SetPrintDateAndTime = printDateAndTime,
             SetParameter = parameter,
             InsertRunningTotal = runningTotal,
+            SetRunningTotal = runningTotalChange,
             InsertSummary = summary
         };
         return RunAsync(report, "edit-v1", Serialize(request));
@@ -108,6 +109,7 @@ internal sealed class TemplateLayout
     [DataMember] public TemplateParameterInfo[]? ParameterDefinitions { get; set; }
     [DataMember] public bool CanCreateParameter { get; set; }
     [DataMember] public TemplateRunningTotalOptions? RunningTotalOptions { get; set; }
+    [DataMember] public TemplateRunningTotalEntry[]? RunningTotalEntries { get; set; }
     [DataMember] public string? ParameterReadOnlyReason { get; set; }
     [DataMember] public TemplateComponentGroup[]? FormulaVocabulary { get; set; }
     [DataMember] public TemplateComponentGroup[]? FormulaReferences { get; set; }
@@ -535,6 +537,7 @@ internal sealed class TemplateChanges
     [DataMember] public Dictionary<string, TemplateFont> Fonts { get; } = new(StringComparer.Ordinal);
     [DataMember] public Dictionary<string, string> GroupIntervals { get; } = new(StringComparer.Ordinal);
     [DataMember] public Dictionary<string, string> GroupOrders { get; } = new(StringComparer.Ordinal);
+    [DataMember] public Dictionary<string, string> RecordSortOrders { get; } = new(StringComparer.Ordinal);
     [DataMember] public Dictionary<string, string> SuppressFormulas { get; } = new(StringComparer.Ordinal);
     [DataMember] public Dictionary<string, string> FormatFormulas { get; } = new(StringComparer.Ordinal);
     // Each edit replaces its value. Keep independent dictionaries when restoring a history entry.
@@ -549,11 +552,12 @@ internal sealed class TemplateChanges
         foreach (var item in Fonts) copy.Fonts.Add(item.Key, item.Value);
         foreach (var item in GroupIntervals) copy.GroupIntervals.Add(item.Key, item.Value);
         foreach (var item in GroupOrders) copy.GroupOrders.Add(item.Key, item.Value);
+        foreach (var item in RecordSortOrders) copy.RecordSortOrders.Add(item.Key, item.Value);
         foreach (var item in SuppressFormulas) copy.SuppressFormulas.Add(item.Key, item.Value);
         foreach (var item in FormatFormulas) copy.FormatFormulas.Add(item.Key, item.Value);
         return copy;
     }
-    public int Count => Bindings.Count + Labels.Count + Bounds.Count + Grids.Count + DrawingStyles.Count + Fonts.Count + GroupOrders.Count + GroupIntervals.Count + SuppressFormulas.Count + FormatFormulas.Count;
+    public int Count => Bindings.Count + Labels.Count + Bounds.Count + Grids.Count + DrawingStyles.Count + Fonts.Count + GroupOrders.Count + GroupIntervals.Count + RecordSortOrders.Count + SuppressFormulas.Count + FormatFormulas.Count;
 }
 
 [DataContract]
@@ -572,6 +576,7 @@ internal sealed class TemplateWrite
     [DataMember(EmitDefaultValue = false)] public TemplatePrintDateAndTime? SetPrintDateAndTime { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplateParameterChange? SetParameter { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplateNewRunningTotal? InsertRunningTotal { get; set; }
+    [DataMember(EmitDefaultValue = false)] public TemplateRunningTotalChange? SetRunningTotal { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplateScript? SetScript { get; set; }
     [DataMember(EmitDefaultValue = false)] public TemplatePictureBinding? SetDatabasePictureField { get; set; }
 }

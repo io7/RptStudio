@@ -62,22 +62,30 @@ public sealed record RunningTotalOptions(IReadOnlyList<SummarySource> Sources, I
         return sources.Length == 0 ? null : new(sources, All);
     }
 
-    internal byte[] Append(ReportDefinitionPart part, ReportLayout layout, NewRunningTotal request)
+    internal static string ValidateName(ReportLayout layout, string? rawName, string? ignoreName = null)
     {
-        string name = request.Name?.Trim() ?? "";
+        string name = rawName?.Trim() ?? "";
         if (name.Length is 0 or > 255 || name.StartsWith('#') || name.IndexOfAny(['{', '}']) >= 0 ||
             !TextRecord.IsSupported(name) || name.Any(char.IsControl))
             throw new ArgumentException("Enter a running total name of 1 to 255 characters without a leading #, braces or control characters.");
-        if (layout.RunningTotals.Any(t => t.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
+        if (layout.RunningTotals.Any(t => !t.Name.Equals(ignoreName, StringComparison.OrdinalIgnoreCase) &&
+            t.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
             throw new ArgumentException($"A running total named {name} already exists.");
         // The renderer puts totals, formulas and columns in one dataset. Two names can
         // share a print field even though they identify different native definitions.
         string key = PrintName(name);
-        var conflict = layout.RunningTotals.Select(t => t.Name).Concat(layout.Formulas.Keys)
+        var conflict = layout.RunningTotals.Where(t => !t.Name.Equals(ignoreName, StringComparison.OrdinalIgnoreCase)).Select(t => t.Name)
+            .Concat(layout.Formulas.Keys)
             .Concat(layout.DatabaseFields.Select(f => f[(f.LastIndexOf('.') + 1)..]))
             .FirstOrDefault(value => PrintName(value).Equals(key, StringComparison.OrdinalIgnoreCase));
         if (conflict != null)
             throw new ArgumentException($"The report already uses {conflict} as a print field. Choose a different running total name.");
+        return name;
+    }
+
+    internal byte[] Encode(ReportDefinitionPart part, ReportLayout layout, NewRunningTotal request, bool skipNameCheck, out StorageType resultType)
+    {
+        string name = skipNameCheck ? request.Name.Trim() : ValidateName(layout, request.Name);
         var source = Sources.SingleOrDefault(s => s.Source == request.Field);
         var function = Functions.SingleOrDefault(f => f.Name == request.Function);
         if (source == null || function == null || function.NumericOnly && !source.Numeric)
@@ -106,9 +114,9 @@ public sealed record RunningTotalOptions(IReadOnlyList<SummarySource> Sources, I
         }
         else if (request.SecondaryField != null) throw new ArgumentException("This running total uses one field.");
         var summary = new NativeSummaryDefinition(name, function.Operation, request.Parameter ?? 0, first, second);
-        byte[] definition = summary.Encode(ResultType(function.Operation, field.NativeType!));
-        byte[] frame = Frame(128, [..definition, ..Trigger(request.Reset), ..Trigger(request.Evaluate), 0, 0]);
-        return NativeFieldPool.Locate(part.Payload, part.Records)!.Append(NativeFieldPool.RunningTotal, frame);
+        resultType = ResultType(function.Operation, field.NativeType!);
+        byte[] definition = summary.Encode(resultType);
+        return Frame(128, [..definition, ..Trigger(request.Reset), ..Trigger(request.Evaluate), 0, 0]);
 
         byte[] Trigger(RunningTotalWhen? when)
         {
@@ -120,6 +128,12 @@ public sealed record RunningTotalOptions(IReadOnlyList<SummarySource> Sources, I
                 return [2, ..UInt16(group)];
             throw new ArgumentException("Choose one field or group from this report for each change condition.");
         }
+    }
+
+    internal byte[] Append(ReportDefinitionPart part, ReportLayout layout, NewRunningTotal request)
+    {
+        byte[] frame = Encode(part, layout, request, skipNameCheck: false, out _);
+        return NativeFieldPool.Locate(part.Payload, part.Records)!.Append(NativeFieldPool.RunningTotal, frame);
     }
 
     // Match the converter's dataset identifier without introducing a dependency on the printing project.
@@ -150,5 +164,53 @@ public sealed partial class ReportDocument
         var options = layout.RunningTotalOptions ??
             throw new ArgumentException("Choose a writable main report with declared database fields and supported running totals.");
         return WriteContents(part, ContentsCodec.Encode(options.Append(part, layout, request), part.Envelope));
+    }
+
+    /// <summary>Create, edit, rename or delete a running total field. An edit that changes nothing returns the original bytes.</summary>
+    public byte[] SetRunningTotal(RunningTotalChange change)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+        var (part, layout) = WritableScope(change.Scope);
+        var authoring = NativeRunningTotalAuthoring.Read(part, layout, layout.RunningTotalOptions,
+            layout.RunningTotalDefinitions, layout.RunningTotals, layout.Groups);
+        switch (change.Action)
+        {
+            case "Create":
+                return InsertRunningTotal((change.Definition ?? throw new ArgumentException("Enter the running total definition.")) with { Scope = change.Scope });
+            case "Edit":
+                return authoring.Edit(change.Name ?? "", change.Definition ?? throw new ArgumentException("Enter the running total definition.")) is { } edited
+                    ? WriteContents(part, ContentsCodec.Encode(edited, part.Envelope)) : (byte[])original.Clone();
+            case "Rename":
+                return authoring.Rename(change.Name ?? "", change.NewName ?? "") is { } renamed
+                    ? WriteContents(part, ContentsCodec.Encode(renamed, part.Envelope)) : (byte[])original.Clone();
+            case "Delete":
+                return DeleteRunningTotal(part, layout, authoring, change);
+            default:
+                throw new ArgumentException("Choose Create, Edit, Rename or Delete for the running total field.");
+        }
+    }
+
+    // Placed fields of an otherwise unused running total are deleted with it, matching parameters. Any formula/link use refuses with "Field is in use."
+    private byte[] DeleteRunningTotal(ReportDefinitionPart part, ReportLayout layout, NativeRunningTotalAuthoring authoring, RunningTotalChange change)
+    {
+        string name = change.Name ?? "";
+        if (authoring.Problem != null) throw new ArgumentException(authoring.Problem);
+        if (!authoring.Items.Any(i => i.Native.Name.Equals(name, StringComparison.Ordinal)))
+            throw new ArgumentException("Choose a running total field of this report.");
+        var others = authoring.Uses(name).Where(u => !u.Placement).Select(u => u.Text).Distinct().ToArray();
+        if (others.Length > 0) throw new ArgumentException("Field is in use. Used by: " + string.Join(", ", others) + ".");
+        var placed = part.Controls.Where(c => ("#" + name).Equals(c.Reference, StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (placed.Length == 0) return WriteContents(part, ContentsCodec.Encode(authoring.Delete(name), part.Envelope));
+        if (placed.Any(c => !controls.TryGetValue(c.Id, out var obj) || !obj.CanDelete))
+            throw new ArgumentException("RptStudio cannot delete a placed field of this running total. Delete it in SAP Crystal Reports first.");
+        var current = this;
+        foreach (var control in placed.OrderByDescending(c => c.Start))
+            current = Open(current.DeleteControl(control.Id));
+        var (remaining, remainingLayout) = current.WritableScope(change.Scope);
+        var hooks = NativeConditions.CountUses(placed.SelectMany(c => c.FormatRecords(part.Records)).ToList());
+        var kept = NativeConditions.CountUses(remaining.Records);
+        var updated = NativeRunningTotalAuthoring.Read(remaining, remainingLayout, remainingLayout.RunningTotalOptions,
+            remainingLayout.RunningTotalDefinitions, remainingLayout.RunningTotals, remainingLayout.Groups);
+        return current.WriteContents(remaining, ContentsCodec.Encode(updated.Delete(name, hooks.Keys.Except(kept.Keys)), remaining.Envelope));
     }
 }
