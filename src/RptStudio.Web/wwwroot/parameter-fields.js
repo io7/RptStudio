@@ -505,19 +505,23 @@ export function showRunningTotalFields({title, read, save, create, restoreFocus}
     const revision = state.revision;
     return change => save(change, revision).then(() => refresh(change.newName ?? change.definition?.name ?? next));
   }
-  const createButton = parameterButton("New…", () => showRunningTotalDialog({
-    options: state.options, groups: state.groups, entry: null,
-    save: definition => {
-      const revision = state.revision;
-      return create(definition, revision).then(() => refresh(definition.name));
-    },
-    restoreFocus: reopen, canPlace: false
-  }));
-  const edit = parameterButton("Edit…", () => showRunningTotalDialog({
-    options: state.options, groups: state.groups, entry: entry(),
-    save: definition => command()({action: "Edit", name: entry().name, definition}),
-    restoreFocus: reopen, canPlace: false
-  }));
+  const createButton = parameterButton("New…", () => {
+    const revision = state.revision;
+    showRunningTotalDialog({
+      options: state.options, groups: state.groups, entry: null,
+      save: definition => create(definition, revision).then(() => refresh(definition.name)),
+      restoreFocus: reopen, canPlace: false
+    });
+  });
+  const edit = parameterButton("Edit…", () => {
+    const selected = entry();
+    const run = command();
+    showRunningTotalDialog({
+      options: state.options, groups: state.groups, entry: selected,
+      save: definition => run({action: "Edit", name: selected.name, definition}),
+      restoreFocus: reopen, canPlace: false
+    });
+  });
   const rename = parameterButton("Rename…", () => showRunningTotalRename(entry(), command(), reopen));
   const remove = parameterButton("Delete", () => {
     const index = list.selectedIndex, next = state.entries[index + 1] ?? state.entries[index - 1];

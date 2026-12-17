@@ -266,13 +266,7 @@ internal sealed class NativeRunningTotalAuthoring
         return definition[4 + length];
     }
 
-    private static int ResultCategory(byte? type) => type switch
-    {
-        <= 7 => 1,
-        8 => 2,
-        9 or 10 or 15 => 3,
-        _ => 4
-    };
+    private static int ResultCategory(byte? type) => type is byte code ? ReportScripts.ResultKind(code) : 0;
 
     internal byte[]? Rename(string name, string newName)
     {
@@ -295,7 +289,8 @@ internal sealed class NativeRunningTotalAuthoring
         {
             bool mentions = FormulaReferences.Mentions(formula.Text, formula.Basic, oldReference);
             string text = mentions ? FormulaReferences.Rename(formula.Text, formula.Basic, oldReference, newReference) : formula.Text;
-            if (mentions) FormulaReferences.Check(formula, text, oldReference, newReference);
+            if (mentions && (!oldReference.Equals(newReference, StringComparison.OrdinalIgnoreCase) || text != formula.Text))
+                FormulaReferences.Check(formula, text, oldReference, newReference);
             var dependencies = formula.Dependencies.Select(d => d.Name.Equals(oldReference, StringComparison.OrdinalIgnoreCase)
                 ? new FormulaDependency(newReference, [.. NativeParameterRecord.String(newReference), .. d.Entry.AsSpan(4 + BinaryPrimitives.ReadInt32BigEndian(d.Entry))])
                 : d).ToArray();

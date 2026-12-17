@@ -248,6 +248,8 @@ class Report {
       }
       if (epoch !== this.epoch || version !== this.editVersion)
         throw new Error('The report changed during placement. Your current edits have been kept.');
+      if (operation.setRunningTotal && !groups.some(g => Object.keys(this.edits[g]).length) && bytes.equals(this.bytes))
+        return undefined;
       let selection, undoSelection;
       if (operation.insertGroup) {
         const {scope} = operation.insertGroup;

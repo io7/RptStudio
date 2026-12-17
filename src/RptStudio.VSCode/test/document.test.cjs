@@ -341,6 +341,11 @@ test('running totals can be edited, renamed and deleted with undo, and reject in
   await editStep.redo();
   assert.equal(doc.layout.runningTotals.at(-1).function, 'Average');
 
+  // No-op edit returns undefined instead of recording an empty undo step
+  const noopEdit = await doc.setRunningTotal({scope:'', action:'Edit', name:'Branch total',
+    definition:{scope:'', name:'Branch total', field:'Entry.Price', function:'Average', reset:{group:1}}}, {scope:''}, doc.epoch);
+  assert.equal(noopEdit, undefined);
+
   // Rename with undo/redo rewrites placement
   const renameStep = await doc.setRunningTotal({scope:'', action:'Rename', name:'Branch total', newName:'Renamed total'}, {scope:''}, doc.epoch);
   assert.equal(doc.layout.runningTotals.at(-1).name, 'Renamed total');

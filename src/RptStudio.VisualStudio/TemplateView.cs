@@ -750,7 +750,7 @@ internal sealed partial class TemplateView : UserControl
         readOnly = false;
         UpdateToolbar(current);
         SyncDatabaseFieldsOutline(current);
-        Select(selected, selectedGroup, selectedSection);
+        Select(selected, selectedGroup, selectedSection, selectedRecordSort);
     }
 
     public void ShowError(string message) { description.Text = message; toolsToggle.IsChecked = true; }

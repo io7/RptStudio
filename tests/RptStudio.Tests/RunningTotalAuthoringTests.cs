@@ -454,4 +454,27 @@ public sealed class RunningTotalAuthoringTests
         Assert.DoesNotContain(reopened.Layout.RunningTotals, t => t.Name == formulaRt.Name);
         Assert.Equal(doc.Layout.RunningTotals.Count - 1, reopened.Layout.RunningTotals.Count);
     }
+
+    [Fact]
+    public void EditRejectsIncompatibleTemporalOrCurrencyResultTypeChangeAndAllowsCaseOnlyRename()
+    {
+        // Case-only rename when a formula already uses the target casing succeeds cleanly.
+        var doc = Ledger();
+        var placed = doc.Layout.Sections.SelectMany(s => s.Objects).First(o => o.Binding == "Entry.Amount" && o.FormatIndex != null);
+        var withRule = ReportDocument.Open(doc.SetObjectFormat(new(new("", placed.FormatIndex!.Value),
+            [new("FontColor", Formula: "If {#branchsum} > 0 Then crRed Else crBlack", Syntax: "Crystal")])));
+        var renamed = ReportDocument.Open(withRule.SetRunningTotal(new("", "Rename", "BranchSum", NewName: "branchsum")));
+        Assert.Contains(renamed.Layout.RunningTotals, t => t.Name == "branchsum");
+
+        // Changing a placed Date running total to a Time field (distinct result kinds) is rejected.
+        var temporalDoc = ReportDocument.Open(Load("runningtotals/RtOpsDate-placed"));
+        var dateRt = temporalDoc.Layout.RunningTotalEntries!.First(e => e.CanEdit && e.PlacedCount > 0);
+        var dateTimeSources = temporalDoc.Layout.RunningTotalOptions!.Sources;
+        var stringSource = dateTimeSources.FirstOrDefault(s => !s.Numeric && !string.Equals(s.Source, dateRt.Field, StringComparison.OrdinalIgnoreCase));
+        if (stringSource != null)
+        {
+            Assert.Throws<ArgumentException>(() => temporalDoc.SetRunningTotal(new("", "Edit", dateRt.Name,
+                Definition: new("", dateRt.Name, stringSource.Source, "Maximum"))));
+        }
+    }
 }

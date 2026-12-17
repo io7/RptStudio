@@ -213,11 +213,15 @@ public sealed class RecordSortListTests
         Assert.All(dupDoc.Layout.RecordSorts!.Keys, k => Assert.False(k.CanEditDirection));
         Assert.Throws<ArgumentException>(() => dupDoc.SaveDesign(new() { RecordSortOrders = { [":s0"] = "Ascending" } }));
 
-        // Ambiguous unqualified column makes the qualified sort read-only.
+        // Ambiguous unqualified column (bare or braced) makes the qualified sort read-only.
         var ambiguous = ReplaceContents(Fixture("InvoiceAgingRecordSort.rpt"), "", stored =>
             ContentsCodec.Encode([..ContentsCodec.Decode(stored), ..SortFrame(0, "amount_net", 0)], stored));
         var ambDoc = ReportDocument.Open(ambiguous);
         Assert.All(ambDoc.Layout.RecordSorts!.Keys, k => Assert.False(k.CanEditDirection));
+        var bracedAmbiguous = ReplaceContents(Fixture("InvoiceAgingRecordSort.rpt"), "", stored =>
+            ContentsCodec.Encode([..ContentsCodec.Decode(stored), ..SortFrame(0, "{amount_net}", 0)], stored));
+        var bracedAmbDoc = ReportDocument.Open(bracedAmbiguous);
+        Assert.All(bracedAmbDoc.Layout.RecordSorts!.Keys, k => Assert.False(k.CanEditDirection));
 
         // Braced database sort is read-only.
         var braced = ReplaceContents(Fixture("InvoiceAgingRecordSort.rpt"), "", stored =>

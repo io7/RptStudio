@@ -48,7 +48,8 @@ public sealed record RecordSortList(IReadOnlyList<LayoutRecordSort> Keys, int Un
             int start = end - record.Data.Length;
             byte kind = record.Data[used];
             bool braced = name.StartsWith('{') && name.EndsWith('}');
-            if (kind == 0 && !braced && !name.Contains('.')) unqualifiedDatabaseColumns.Add(name);
+            string unbraced = braced ? name[1..^1] : name;
+            if (kind == 0 && !unbraced.Contains('.')) unqualifiedDatabaseColumns.Add(unbraced);
             stored.Add(new(name, kind, record.Data[used + 3], record.Schema, start + used + 3, braced));
         }
         // A summary belongs to the next ranked group by level. The parser can discard a

@@ -475,7 +475,7 @@ internal sealed class PrintVariables
             if (positions is [var growing] && ApplyGrowingFormat(formula, growing)) continue;
             if (positions.Length == 0 || !independent && !repeated && positions.Length != 1 ||
                 positions.Any(cell => cell.Element(ns + "ToolTip") != null || !independent && formula.Condition?.TextElement == null && formula.Condition?.Property != "SuppressDuplicate" && formula.Condition?.DisplayFormat == null &&
-                    !(formula.Condition?.Property == "Suppress" && formula.Cell?.Rules.Any(r => PrintDisplayFormats.IsFormatProperty(r.Property)) == true) &&
+                    !(formula.Condition?.Property == "Suppress" && formula.Cell?.Rules.Any(r => PrintDisplayFormats.PropertyKind(r.Property) == PrintDisplayKind.Number) == true) &&
                     cell.Element(ns + "CanGrow")?.Value == "true" && !PrintObjectFlow.Measures(cell)))
                 throw new NotSupportedException($"@{name}: print preview needs one fixed-size field or text object at this placement.");
             foreach (var cell in positions)
