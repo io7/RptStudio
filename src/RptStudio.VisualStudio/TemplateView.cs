@@ -20,7 +20,7 @@ internal sealed partial class TemplateView : UserControl
     private static readonly Dictionary<string, FontFamily> InstalledFonts = Fonts.SystemFontFamilies
         .GroupBy(font => font.Source, StringComparer.OrdinalIgnoreCase).ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
     private readonly TreeView tree = new();
-    private readonly StackPanel paper = new() { Background = Brushes.White, Margin = new Thickness(18), MinHeight = 350, Focusable = true };
+    private readonly CanvasPaper paper = new() { Background = Brushes.White, Margin = new Thickness(18), MinHeight = 350, Focusable = true };
     private readonly TextBox label = new() { MaxLength = 2048, Padding = new Thickness(6, 3, 6, 3) };
     private readonly TextBlock description = new() { FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap };
     private readonly Dictionary<TemplateObject, (TreeViewItem Node, Border Frame, TextBlock Text)> visuals = new();
@@ -83,6 +83,8 @@ internal sealed partial class TemplateView : UserControl
         SetResourceReference(BackgroundProperty, EnvironmentColors.ToolWindowBackgroundBrushKey);
         SetResourceReference(ForegroundProperty, EnvironmentColors.ToolWindowTextBrushKey);
         TextElement.SetForeground(paper, Brushes.Black);
+        AutomationProperties.SetName(paper, "Report canvas");
+        AutomationProperties.SetAutomationId(paper, "RptStudioCanvasPaper");
 
         var grid = designSurface;
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(205), MinWidth = 100 });

@@ -803,6 +803,46 @@ test('an oversized shape can be dragged by its origin within native endpoint lim
   assert.equal(movedBounds(original,original,{x:32766,y:300},true,700,40,16,0).left,1);
 });
 
+test('arrow-key nudges share drag clamping, shift steps, horizontal-only limits and undo/redo', async t => {
+  const {nudgeBounds} = require('../canvas');
+  const start = {left:75, top:150, width:90, height:30};
+  const nudge = (key, large = false, end = null, fixed = false, cur = start) =>
+    nudgeBounds(start, cur, end, fixed, 40, 20, key, large);
+  assert.equal(nudge('Enter'), null);
+  assert.deepEqual(nudge('ArrowRight'), {...start, left:90, top:150});
+  assert.deepEqual(nudge('ArrowLeft'), {...start, left:60, top:150});
+  assert.deepEqual(nudge('ArrowDown'), {...start, left:75, top:165});
+  assert.deepEqual(nudge('ArrowUp'), {...start, left:75, top:135});
+  assert.deepEqual(nudge('ArrowRight', true), {...start, left:225, top:150});
+  assert.deepEqual(nudge('ArrowDown', true), {...start, left:75, top:270});
+  assert.deepEqual(nudge('ArrowLeft', true), {...start, left:0, top:150});
+  assert.deepEqual(nudge('ArrowUp', true), {...start, left:75, top:0});
+  // Spanning shape ignores vertical nudges while still moving horizontally.
+  assert.deepEqual(nudge('ArrowDown', false, null, true), start);
+  assert.deepEqual(nudge('ArrowUp', true, null, true), start);
+  assert.deepEqual(nudge('ArrowRight', false, null, true), {...start, left:90, top:150});
+  // Endpoint limits clamp arrow moves just like drags.
+  assert.deepEqual(nudge('ArrowLeft', true, {x:5, y:32762}), {...start, left:70, top:150});
+  assert.deepEqual(nudge('ArrowDown', true, {x:5, y:32762}), {...start, left:75, top:155});
+
+  const {doc, uri} = await fixture(t);
+  const target = heading(doc.layout);
+  const section = doc.layout.sections.find(s => s.objects.includes(target));
+  const next = nudgeBounds(target.bounds, target.bounds, target.endpoint, target.verticalBoundsReadOnly,
+    doc.layout.widthTwips / 15, section.heightTwips / 15, 'ArrowRight', false);
+  assert.equal(next.left, target.bounds.left + 15);
+  const step = doc.change([{group:'bounds', id:target.id, value:next}], doc.epoch);
+  assert.ok(step, 'Arrow move should record one undo step');
+  assert.equal(step.undo(), true);
+  assert.equal(doc.edits.bounds[target.id], undefined);
+  assert.equal(step.redo(), true);
+  assert.deepEqual(doc.edits.bounds[target.id], next);
+  await doc.save(uri, true);
+  const reopened = heading((await Report.open(uri)).layout);
+  assert.deepEqual({left:reopened.bounds.left, top:reopened.bounds.top, width:reopened.bounds.width, height:reopened.bounds.height},
+    {left:next.left, top:next.top, width:next.width, height:next.height});
+});
+
 test('Align with Object calculates in twips, rounds a half twip up and refuses results off the page', () => {
   const {alignBounds} = require('../canvas');
   const target = {left:300, top:40, width:1000, height:240}, reference = {left:1440, top:900, width:2001, height:200};

@@ -31,6 +31,7 @@ internal sealed partial class TemplateView
     internal void StepGroupEdit(bool redo)
     {
         if (!CanStepGroupEdit(redo)) return;
+        bool hadFocus = IsKeyboardFocusWithin;
         CommitTextEdit();
         if (!CanStepGroupEdit(redo)) return;
 
@@ -38,6 +39,7 @@ internal sealed partial class TemplateView
         {
             case HistoryStep.Applied:
                 HistoryStepped?.Invoke();
+                if (hadFocus) FocusOutline();
                 break;
             case HistoryStep.MissingTarget:
                 captionSession = null;

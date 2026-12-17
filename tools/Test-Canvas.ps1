@@ -753,6 +753,116 @@ public static class RptCanvasMouse {
         Wait-For { -not (FindFormatControl 'RptStudioFormatEditor') } 'return from the saved text format' | Out-Null
         Write-Host 'Installed Visual Studio edited the text in place from a clean report (dirty at once, Escape and edit-back clean, save and close while editing), saved its Suppress condition and literal size, and reopened the two-line limit.'
     }
+    # Shared keyboard and history acceptance flow: insert a Box, verify outline focus, move with
+    # arrow keys to the section bounds (checking no-op clamping and canvas focus), delete with the
+    # keyboard, then step through Undo and Redo without manually refocusing between steps, save
+    # and reopen.
+    function Test-KeyboardAndHistory([string]$file) {
+        Copy-Item -LiteralPath $path -Destination $file
+        Open-Report $file -Designer
+        $initial = Read-Report $file
+        $section = $initial.Sections[0]
+        $n = 1
+        while (@($initial.Sections.Objects.Name) -contains ('Box' + $n)) { $n++ }
+        $boxName = 'Box' + $n
+        function Selected-Text { (Editor-Control 'RptStudioSelection').Current.Name }
+        function Focused-Summary {
+            $focused = [Windows.Automation.AutomationElement]::FocusedElement
+            if (!$focused) { return 'none' }
+            "$($focused.Current.ControlType.ProgrammaticName) '$($focused.Current.Name)' ($($focused.Current.AutomationId))"
+        }
+        function Wait-OutlineFocus([string]$expectedId, [string]$what) {
+            Wait-For {
+                $focused = [Windows.Automation.AutomationElement]::FocusedElement
+                if (!$focused) { throw 'No element has keyboard focus.' }
+                if ($expectedId) {
+                    if ($focused.Current.AutomationId -ceq $expectedId) { return $true }
+                } elseif ($focused.Current.ControlType -eq [Windows.Automation.ControlType]::TreeItem -and
+                    $focused.Current.AutomationId -like 'RptStudio*') {
+                    return $true
+                }
+                throw "Keyboard focus is on $(Focused-Summary)."
+            } "outline keyboard focus after $what" | Out-Null
+        }
+
+        # 1. Insert a Box and confirm keyboard focus lands on its new outline node.
+        (Editor-Control 'RptStudioToolBox').GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        (Editor-Control 'RptStudioBand0').GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Wait-For { (Selected-Text) -like ($boxName + ' *') -and !$ide.ActiveDocument.Saved } "inserted $boxName" | Out-Null
+        $boxStartLeft = Coordinate 'Left'
+        $boxStartTop = Coordinate 'Top'
+        $boxWidth = Coordinate 'Width'
+        $boxHeight = Coordinate 'Height'
+        Wait-OutlineFocus '' "inserting $boxName"
+        $insertedNodeId = [Windows.Automation.AutomationElement]::FocusedElement.Current.AutomationId
+        if ($insertedNodeId -notlike 'RptStudioObject*') {
+            throw "Expected outline object focus after insert, got '$insertedNodeId'."
+        }
+
+        # 2. Focus the canvas paper and nudge with ArrowRight (15 twips) and ArrowDown (15 twips),
+        # then position near the right edge and clamp with ArrowRight.
+        $paper = Editor-Control 'RptStudioCanvasPaper'
+        $paper.SetFocus()
+        Wait-For { $paper.Current.HasKeyboardFocus } 'keyboard focus on the report canvas' | Out-Null
+        PressKey 0x27 $paper # ArrowRight
+        Wait-For { (Coordinate 'Left') -eq ($boxStartLeft + 15) -and (Coordinate 'Top') -eq $boxStartTop } 'ArrowRight moved 15 twips' | Out-Null
+        Wait-For { (Editor-Control 'RptStudioCanvasPaper').Current.HasKeyboardFocus } 'canvas kept focus after ArrowRight' | Out-Null
+        PressKey 0x28 (Editor-Control 'RptStudioCanvasPaper') # ArrowDown
+        Wait-For { (Coordinate 'Top') -eq ($boxStartTop + 15) } 'ArrowDown moved 15 twips' | Out-Null
+        $afterStepLeft = Coordinate 'Left'
+        $afterStepTop = Coordinate 'Top'
+        # Jump close to the right edge through Apply bounds, then nudge to the exact page edge with ArrowRight.
+        $pageLimit = [int][Math]::Min([double]32767, [Math]::Floor([Math]::Min(4800.0, [Math]::Max(240.0, $initial.WidthTwips / 15.0)) * 15.0) - $boxWidth)
+        $nearEdge = [Math]::Max($afterStepLeft, $pageLimit - 10)
+        Set-EditorValue 'RptStudioPositionLeft' ([string]$nearEdge)
+        Invoke-EditorButton 'RptStudioApplyBounds'
+        Wait-For { (Coordinate 'Left') -eq $nearEdge } 'positioned Box near the right edge' | Out-Null
+        $paper = Editor-Control 'RptStudioCanvasPaper'
+        $paper.SetFocus()
+        Wait-For { $paper.Current.HasKeyboardFocus } 'canvas focus before edge nudge' | Out-Null
+        PressKey 0x27 $paper # ArrowRight clamps at pageLimit
+        Wait-For { (Coordinate 'Left') -eq $pageLimit } "ArrowRight clamped at $pageLimit" | Out-Null
+        # One more ArrowRight at the page edge is a no-op and adds no Undo step.
+        PressKey 0x27 (Editor-Control 'RptStudioCanvasPaper')
+        Start-Sleep -Milliseconds 150
+        if ((Coordinate 'Left') -ne $pageLimit) { throw 'ArrowRight past the page edge changed Left.' }
+
+        # 3. Delete with keyboard while canvas has focus and verify outline focus after Delete.
+        PressKey 0x2E (Editor-Control 'RptStudioCanvasPaper') # Delete
+        Wait-For { (Selected-Text) -notlike ($boxName + ' *') -and !$ide.ActiveDocument.Saved } "keyboard Delete removed $boxName" | Out-Null
+        Wait-OutlineFocus '' "deleting $boxName"
+
+        # 4. Undo Delete, Undo edge nudge, Redo edge nudge, Redo Delete without manual refocus.
+        $ide.ExecuteCommand('Edit.Undo')
+        Wait-For { (Selected-Text) -like ($boxName + ' *') -and (Coordinate 'Left') -eq $pageLimit -and (Coordinate 'Top') -eq $afterStepTop } 'Undo restored Box at page edge' | Out-Null
+        Wait-OutlineFocus '' 'structural Undo of Delete'
+        $restoredNodeId = [Windows.Automation.AutomationElement]::FocusedElement.Current.AutomationId
+        $ide.ExecuteCommand('Edit.Undo')
+        Wait-For { (Selected-Text) -like ($boxName + ' *') -and (Coordinate 'Left') -eq $nearEdge } 'Undo stepped back the edge nudge' | Out-Null
+        Wait-OutlineFocus $restoredNodeId 'non-structural Undo of arrow nudge'
+        $ide.ExecuteCommand('Edit.Redo')
+        Wait-For { (Selected-Text) -like ($boxName + ' *') -and (Coordinate 'Left') -eq $pageLimit } 'Redo restored the edge nudge' | Out-Null
+        Wait-OutlineFocus $restoredNodeId 'non-structural Redo of arrow nudge'
+        $ide.ExecuteCommand('Edit.Redo')
+        Wait-For { (Selected-Text) -notlike ($boxName + ' *') } 'Redo deleted Box again' | Out-Null
+        Wait-OutlineFocus '' 'structural Redo of Delete'
+
+        # 5. Undo Delete once, save, close and reopen at the clamped bounds.
+        $ide.ExecuteCommand('Edit.Undo')
+        Wait-For { (Selected-Text) -like ($boxName + ' *') -and (Coordinate 'Left') -eq $pageLimit } 'Undo restored Box for save' | Out-Null
+        Wait-OutlineFocus '' 'Undo before save'
+        SaveCanvas
+        Close-Report $file
+        Open-Report $file -Designer
+        $reopened = (Read-Report $file).Sections[0].Objects | Where-Object Name -ceq $boxName
+        if (!$reopened -or $reopened.Bounds.Left -ne $pageLimit -or $reopened.Bounds.Top -ne $afterStepTop -or
+            $reopened.Bounds.Width -ne $boxWidth -or $reopened.Bounds.Height -ne $boxHeight) {
+            throw "Reopened $boxName bounds did not match ($pageLimit, $afterStepTop, $boxWidth, $boxHeight)."
+        }
+        if (!$ide.ActiveDocument.Saved) { throw 'Reopened report is dirty.' }
+        Close-Report $file
+        Write-Host "Verified keyboard and history flow on ${boxName}: insert focus, ArrowRight/ArrowDown nudges, edge clamp, Delete focus, structural and bounds Undo/Redo focus, save and reopen at Left=$pageLimit Top=$afterStepTop."
+    }
     Close-Report $path
     Open-Report $path -Designer
     $section = (Read-Report $path).Sections[$bandIndex]
@@ -763,6 +873,7 @@ public static class RptCanvasMouse {
     Write-Host "Inserted text, line and box, edited the caption in place and reopened the moved text at $movedLeft twips."
     Test-CaptionHistory (Join-Path (Split-Path $path) 'Caption staging.rpt')
     Test-AlignWithObject (Join-Path (Split-Path $path) 'Align staging.rpt')
+    Test-KeyboardAndHistory (Join-Path (Split-Path $path) 'Keyboard history staging.rpt')
 }
 
 function Select-FieldSource([string]$source) {

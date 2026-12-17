@@ -5,7 +5,7 @@ namespace RptStudio.VisualStudio;
 // Pointer distances are WPF device-independent pixels. Native report positions are twips.
 internal sealed class CanvasMove
 {
-    internal const double TwipsPerDip = 15;
+    internal const double TwipsPerDip = 15, NudgeDip = 1, LargeNudgeDip = 10;
     private readonly int left, top, minLeft, minTop, maxLeft, maxTop;
     private readonly bool horizontalOnly;
 
@@ -45,6 +45,12 @@ internal sealed class CanvasMove
         Started = true;
         Left = MoveAxis(left, dx, minLeft, maxLeft);
         Top = MoveAxis(top, dy, minTop, maxTop);
+    }
+
+    public void Nudge(int horizontal, int vertical, bool large = false)
+    {
+        double step = large ? LargeNudgeDip : NudgeDip;
+        Track(horizontal * step, vertical * step, 0, 0);
     }
 
     private static int MoveAxis(int origin, double delta, int minimum, int maximum) =>
