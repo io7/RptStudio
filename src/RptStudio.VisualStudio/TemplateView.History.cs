@@ -38,6 +38,7 @@ internal sealed partial class TemplateView
         {
             case HistoryStep.Applied:
                 HistoryStepped?.Invoke();
+                FocusOutline();
                 break;
             case HistoryStep.MissingTarget:
                 captionSession = null;

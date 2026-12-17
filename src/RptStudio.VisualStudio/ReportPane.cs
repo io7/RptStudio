@@ -305,10 +305,12 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
         return await EngineClient.CheckObjectFormatAsync(await PreviewBytesAsync().ConfigureAwait(false), change).ConfigureAwait(false);
     }
 
+    // Format Object focuses the outline after its modal dialog closes, and diagonal SetBounds
+    // keeps focus on the control that initiated the move/resize.
     private bool SetObjectFormat(TemplateObjectFormat format)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
-        return SetObjectFormat(format, true);
+        return SetObjectFormat(format, false);
     }
 
     private bool SetObjectFormat(TemplateObjectFormat format, bool focusOutline)

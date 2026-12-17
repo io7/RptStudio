@@ -109,6 +109,8 @@ internal sealed partial class TemplateView
 
     internal void FocusOutline()
     {
-        if (tree.SelectedItem is TreeViewItem node) { node.Focus(); node.BringIntoView(); }
+        if (tree.SelectedItem is not TreeViewItem node) return;
+        FocusAfterDialog(node);
+        node.BringIntoView();
     }
 }
