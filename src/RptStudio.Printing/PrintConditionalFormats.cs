@@ -83,7 +83,8 @@ internal static class PrintConditionalFormats
         [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_items")]
         private static extern ref List<Majorsilence.Reporting.Rdl.PageItem> PageItems(Majorsilence.Reporting.Rdl.Page page);
 
-        internal static void InsertDropShadow(Majorsilence.Reporting.Rdl.Page page, Majorsilence.Reporting.Rdl.PageItem item)
+        internal static void InsertDropShadow(Majorsilence.Reporting.Rdl.Page page, Majorsilence.Reporting.Rdl.PageItem item,
+            PrintSubreportEdges? edges = null)
         {
             const float shadowOffset = 62f / 20f;
             if (item.W <= 0 || item.H <= 0) return;
@@ -113,6 +114,7 @@ internal static class PrintConditionalFormats
             };
             items.Insert(idx, right);
             items.Insert(idx, bottom);
+            edges?.CopyMark(item, bottom, right);
         }
 
         internal List<(Majorsilence.Reporting.Rdl.Page Page, Majorsilence.Reporting.Rdl.PageItem Item)>? ApplyGeometry(Majorsilence.Reporting.Rdl.Pages pages)

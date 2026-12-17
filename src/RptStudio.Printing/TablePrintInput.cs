@@ -55,13 +55,31 @@ internal static class TablePrintInput
         }
 
         long remainingJsonBytes = MaxJsonBytes;
+        ChargeJsonBytes(2, ref remainingJsonBytes, nameof(data)); // {}
+        bool hasSubreports = childSchemas is { Count: > 0 };
+        if (hasSubreports)
+        {
+            ChargeJsonBytes(14, ref remainingJsonBytes, nameof(subreports)); // "subreports":{}
+            if (mainSchema.TableNames.Length > 0)
+                ChargeJsonBytes(12, ref remainingJsonBytes, nameof(data)); // "tables":{},
+        }
+        else
+        {
+            ChargeJsonBytes(11, ref remainingJsonBytes, nameof(data)); // "tables":{}
+        }
+
         var main = EncodeValidatedDataSet(data, mainSchema, ref remainingJsonBytes, nameof(data));
         List<(string Key, EncodedTable[] Tables)>? childSets = null;
-        if (childSchemas is { Count: > 0 })
+        if (hasSubreports)
         {
-            childSets = new(childSchemas.Count);
-            foreach (var (key, childData, schema) in childSchemas)
+            childSets = new(childSchemas!.Count);
+            for (int i = 0; i < childSchemas.Count; i++)
+            {
+                var (key, childData, schema) = childSchemas[i];
+                long entryOverhead = (i > 0 ? 1 : 0) + JsonStringBytes(key) + 1 + 13; // ,"key":{"tables":{}}
+                ChargeJsonBytes(entryOverhead, ref remainingJsonBytes, nameof(subreports));
                 childSets.Add((key, EncodeValidatedDataSet(childData, schema, ref remainingJsonBytes, nameof(subreports))));
+            }
         }
         return new PreparedDataSet(main, childSets);
     }
@@ -82,41 +100,77 @@ internal static class TablePrintInput
 
         internal JsonDocument EncodeFor(ReportDefinition report)
         {
-            var children = PrintData.ScopedSubreports(report)
-                .DistinctBy(c => c.Scope, StringComparer.Ordinal)
-                .ToArray();
+            var children = PrintData.ScopedSubreports(report).ToArray();
             var assigned = new HashSet<SubreportObject>();
             var explicitEntries = new List<(string Key, EncodedTable[] Tables)>();
             if (subreportSets is { Count: > 0 })
             {
                 foreach (var (key, tables) in subreportSets)
                 {
-                    var matches = children.Where(c => PrintData.Matches(c.Placement, c.Scope, key))
-                        .Select(c => c.Placement).ToArray();
+                    var matches = children.Where(c => PrintData.Matches(c.Placement, c.Scope, key)).ToArray();
                     if (matches.Length == 0)
                         throw new ArgumentException($"No subreport is named '{key}'.", "subreports");
-                    if (matches.Any(c => !assigned.Add(c)))
+                    var scopes = matches.Select(m => m.Scope).Distinct(StringComparer.Ordinal).ToArray();
+                    if (scopes.Length > 1)
+                        throw new ArgumentException($"Subreport key '{key}' matches multiple subreports. Use a structural scope such as '{scopes[0]}' or '{scopes[1]}'.", "subreports");
+                    if (matches.Any(c => !assigned.Add(c.Placement)))
                         throw new ArgumentException($"Duplicate data for subreport '{key}'.", "subreports");
                     explicitEntries.Add((key, tables));
                 }
             }
 
-            var remainingChildren = children
-                .Where(c => !assigned.Contains(c.Placement) && PrintData.TableAliases(c.Placement.Report!).Length > 0)
-                .ToArray();
+            var routedTargets = new List<(string Key, HashSet<string> Aliases)>();
+            foreach (var scopeGroup in children.GroupBy(c => c.Scope, StringComparer.Ordinal))
+            {
+                var activeUnassigned = scopeGroup
+                    .Where(c => !assigned.Contains(c.Placement) && !c.Placement.OnDemand &&
+                        c.Placement.SuppressOverride != true && PrintData.TableAliases(c.Placement.Report!).Length > 0)
+                    .ToArray();
+                if (activeUnassigned.Length == 0) continue;
 
-            if (explicitEntries.Count == 0 && remainingChildren.Length == 0)
+                var aliases = new HashSet<string>(PrintData.TableAliases(activeUnassigned[0].Placement.Report!), StringComparer.OrdinalIgnoreCase);
+                if (!scopeGroup.Any(c => assigned.Contains(c.Placement)))
+                {
+                    foreach (var item in scopeGroup) assigned.Add(item.Placement);
+                    routedTargets.Add((scopeGroup.Key, aliases));
+                    continue;
+                }
+
+                // Another placement sharing this embedded scope has an explicit override.
+                // Route remaining placements by their distinct placement names so PrintData.Read does not collide on the scope key.
+                foreach (var item in activeUnassigned)
+                {
+                    if (assigned.Contains(item.Placement)) continue;
+                    string candidate = item.Placement.SubreportName;
+                    var candidateMatches = string.IsNullOrWhiteSpace(candidate) ? [] :
+                        children.Where(c => PrintData.Matches(c.Placement, c.Scope, candidate)).ToArray();
+                    if (candidateMatches.Length == 0 ||
+                        !candidateMatches.Any(c => c.Placement == item.Placement) ||
+                        candidateMatches.Any(c => c.Scope != scopeGroup.Key || assigned.Contains(c.Placement)))
+                    {
+                        throw new ArgumentException(
+                            $"Subreport '{scopeGroup.Key}' has sibling placements that cannot be routed separately. Pass an explicit override for each placement or for '{scopeGroup.Key}'.",
+                            "subreports");
+                    }
+                    foreach (var matched in candidateMatches) assigned.Add(matched.Placement);
+                    routedTargets.Add((candidate, aliases));
+                }
+            }
+
+            if (explicitEntries.Count == 0 && routedTargets.Count == 0)
                 return EncodeFlatTables();
 
             var mainAliases = PrintData.TableAliases(report);
             var mainSet = new HashSet<string>(mainAliases, StringComparer.OrdinalIgnoreCase);
-            var childAliasSets = remainingChildren
-                .Select(c => (c.Scope, Aliases: new HashSet<string>(PrintData.TableAliases(c.Placement.Report!), StringComparer.OrdinalIgnoreCase)))
-                .ToArray();
+            var allChildAliases = children
+                .Select(c => c.Placement.Report!)
+                .Distinct()
+                .SelectMany(PrintData.TableAliases)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
             foreach (var table in mainTables)
             {
-                bool matched = mainSet.Contains(table.Name) || childAliasSets.Any(c => c.Aliases.Contains(table.Name));
+                bool matched = mainSet.Contains(table.Name) || allChildAliases.Contains(table.Name);
                 if (!matched)
                     throw new ArgumentException($"No saved table has the alias '{table.Name}'.", "data");
             }
@@ -128,13 +182,13 @@ internal static class TablePrintInput
             foreach (var (_, tables) in explicitEntries)
                 foreach (var t in tables)
                     ChargeCells(t.ActiveCells, ref remainingCells, "subreports");
-            var routedChildren = new List<(string Scope, EncodedTable[] Tables)>(childAliasSets.Length);
-            foreach (var (scope, aliases) in childAliasSets)
+            var routedChildren = new List<(string Key, EncodedTable[] Tables)>(routedTargets.Count);
+            foreach (var (key, aliases) in routedTargets)
             {
                 var matched = mainTables.Where(t => aliases.Contains(t.Name)).ToArray();
                 foreach (var t in matched)
                     ChargeCells(t.ActiveCells, ref remainingCells, "data");
-                routedChildren.Add((scope, matched));
+                routedChildren.Add((key, matched));
             }
 
             return Encode("data", writer =>
@@ -154,10 +208,10 @@ internal static class TablePrintInput
                     writer.WriteEndObject();
                     CheckJsonSize(writer, "subreports");
                 }
-                foreach (var (scope, tables) in routedChildren)
+                foreach (var (key, tables) in routedChildren)
                 {
-                    CheckJsonRoom(writer, scope.Length, "data");
-                    writer.WritePropertyName(scope);
+                    CheckJsonRoom(writer, key.Length, "data");
+                    writer.WritePropertyName(key);
                     writer.WriteStartObject();
                     WriteEncodedTablesObject(writer, tables, "data");
                     writer.WriteEndObject();
@@ -174,6 +228,16 @@ internal static class TablePrintInput
         if (cells > remainingCells)
             throw new ArgumentException("Choose fewer rows or columns. Print preview can contain up to two million cells.", paramName);
         remainingCells -= cells;
+    }
+
+    private static long JsonStringBytes(string value) =>
+        JsonEncodedText.Encode(value).EncodedUtf8Bytes.Length + 2L;
+
+    private static void ChargeJsonBytes(long bytes, ref long remainingJsonBytes, string paramName)
+    {
+        if (bytes > remainingJsonBytes)
+            throw new ArgumentException("Choose fewer rows or smaller values. Print preview data is limited to 8 MiB.", paramName);
+        remainingJsonBytes -= bytes;
     }
 
     private static void WriteEncodedTablesObject(Utf8JsonWriter writer, EncodedTable[] tables, string paramName)
@@ -225,13 +289,13 @@ internal static class TablePrintInput
         var encoded = new EncodedTable[tableCount];
         for (int i = 0; i < tableCount; i++)
         {
+            long propOverhead = (i > 0 ? 1 : 0) + JsonStringBytes(schema.TableNames[i]) + 1; // ,"Name":
+            ChargeJsonBytes(propOverhead, ref remainingJsonBytes, paramName);
             using var buffer = new MemoryStream();
             using var writer = new Utf8JsonWriter(buffer);
             WriteTable(writer, data.Tables[i], schema.TableColumns[i], paramName, schema.TableNames[i]);
             writer.Flush();
-            if (buffer.Length > remainingJsonBytes)
-                throw new ArgumentException("Choose fewer rows or smaller values. Print preview data is limited to 8 MiB.", paramName);
-            remainingJsonBytes -= buffer.Length;
+            ChargeJsonBytes(buffer.Length, ref remainingJsonBytes, paramName);
             encoded[i] = new EncodedTable(schema.TableNames[i], buffer.ToArray(), schema.TableCells[i]);
         }
         return encoded;

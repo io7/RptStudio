@@ -114,7 +114,7 @@ internal sealed class PrintPagination(PageLayout paper, PrintClock clock, List<s
             var shadows = formats?.ApplyGeometry(pages);
             if (fontSizes?.HasJustifiedFields == true) fontSizes.Justify(pages);
             plan.Drawings?.Extend(pages);
-            plan.Variables?.Apply(pages, clock, warnings, Flow, lineLimits);
+            plan.Variables?.Apply(pages, clock, warnings, Flow, lineLimits, edges: Edges);
             plan.RunningTotals?.ApplyPages(pages);
             // Suppress If Duplicated starts over on a new page. A newly visible field can
             // move the next page break, so use the final page assignments to settle the layout.
@@ -124,10 +124,10 @@ internal sealed class PrintPagination(PageLayout paper, PrintClock clock, List<s
                 warnings.Add("Conditional object visibility did not settle after eight pagination passes.");
             }
             if (shadows != null)
-                foreach (var (page, item) in shadows) PrintConditionalFormats.Plan.InsertDropShadow(page, item);
+                foreach (var (page, item) in shadows) PrintConditionalFormats.Plan.InsertDropShadow(page, item, Edges);
             Sheets.Split(pages);
             var links = plan.Drilldowns?.Read(pages, clock.StartedAt) ?? [];
-            if (Decorations.HasCaptions) await Decorations.Apply(result, pages);
+            if (Decorations.HasCaptions) await Decorations.Apply(result, pages, Edges);
             await PdfCulture.Write(() => Edges.Render(result, output, pages));
             return links;
         }

@@ -156,7 +156,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             SubreportCompanions.ApplyFooterRoom(printModel, subreportRdls, layout);
         }
         mainRdl = PrintFixedSubreports.Apply(printModel, layout, mainRdl, subreportRdls,
-            definition => scopes?.GetValueOrDefault(definition).Layout);
+            definition => scopes?.GetValueOrDefault(definition).Layout, pagination.Edges);
         SubreportCompanions.ApplyBlankSuppression(printModel, subreportRdls);
         var keptChildren = new HashSet<string>(StringComparer.Ordinal);
         foreach (var (placement, child, design) in PrintReportFooterBreaks.Placements(printModel, scopes?.GetValueOrDefault(printModel).Layout))

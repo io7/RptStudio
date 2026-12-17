@@ -942,7 +942,7 @@ internal sealed class PrintVariables
         return result;
     }
 
-    internal void Apply(Pages pages, PrintClock clock, List<string> warnings, PrintObjectFlow flow, PrintLineLimits? metrics, bool measuring = false)
+    internal void Apply(Pages pages, PrintClock clock, List<string> warnings, PrintObjectFlow flow, PrintLineLimits? metrics, bool measuring = false, PrintSubreportEdges? edges = null)
     {
         var pageNumbers = pageLabel != null || scripts.Any(s => s.NeedsPage) ? NumberPages(pages) : [];
         if (pageLabel != null)
@@ -1266,7 +1266,7 @@ internal sealed class PrintVariables
                         }
                     }
                     format.FinishNumber(laterOnPage);
-                    changes.Add(() => format.Apply(flow, metrics, measuring));
+                    changes.Add(() => format.Apply(flow, metrics, measuring, edges));
                 }
             }
             foreach (var change in changes) change();

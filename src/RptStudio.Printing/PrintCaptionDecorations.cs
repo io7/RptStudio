@@ -38,7 +38,7 @@ internal sealed class PrintCaptionDecorations
         return doc.ToString(SaveOptions.DisableFormatting);
     }
 
-    internal async Task Apply(Report report, Pages pages)
+    internal async Task Apply(Report report, Pages pages, PrintSubreportEdges? edges = null)
     {
         // The RDL text style has a single decoration. A caption with both marks keeps its
         // underline and takes only the strike vectors from the same PDF renderer and layout.
@@ -76,7 +76,7 @@ internal sealed class PrintCaptionDecorations
                 strokes.AddPage(page);
                 owners.Add(ink);
             }
-            if (owners.Count > 0) await AddStrokes(report, strokes, owners);
+            if (owners.Count > 0) await AddStrokes(report, strokes, owners, edges);
         }
     }
 
@@ -106,7 +106,7 @@ internal sealed class PrintCaptionDecorations
         page.AddObject(copy);
     }
 
-    private static async Task AddStrokes(Report report, Pages strokes, List<List<Ink>> owners)
+    private static async Task AddStrokes(Report report, Pages strokes, List<List<Ink>> owners, PrintSubreportEdges? edges)
     {
         using var buffer = new MemoryStreamGen();
         await PdfCulture.Write(() => report.RunRenderPdf(buffer, strokes));
@@ -135,6 +135,8 @@ internal sealed class PrintCaptionDecorations
             {
                 var items = Items(box.Page);
                 items.InsertRange(items.IndexOf(box) + 1, after);
+                if (edges != null)
+                    foreach (var line in after) edges.CopyMark(box, line);
             }
         }
     }

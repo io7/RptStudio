@@ -141,4 +141,100 @@ public sealed class SubreportDataAndOutputBatchTests
                     $"Unexpected visible ink past 486 pt subreport frame at ({x}, {y}): {px}");
             }
     }
+
+    [Fact]
+    public async Task ClippedSubreportDropShadowDoesNotLeakPastFrameEdge()
+    {
+        byte[] basic = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var childDoc = ReportDocument.Open(basic);
+        var rightField = childDoc.Layout.Sections
+            .Single(s => s.Name == "Details")
+            .Objects.OrderByDescending(o => o.Bounds.Left)
+            .First();
+        byte[] shadowedChild = childDoc.SetObjectFormat(new(new("", rightField.FormatIndex!.Value), [new("DropShadow", Value: "true")]));
+
+        var main = ReportDocument.Open(basic);
+        int footer = main.Layout.Sections.ToList().FindIndex(s => s.Name == "Report footer");
+        byte[] template = main.InsertControl(new("", footer, "Subreport", "SubShadow", new(0, 0, 9000, 2380))
+        {
+            Report = shadowedChild,
+            ReportName = "SubShadow"
+        });
+
+        using var ds = new DataSet("Cust");
+        var t = ds.Tables.Add("customer");
+        t.Columns.Add("name", typeof(string));
+        t.Columns.Add("account_code", typeof(string));
+        t.Columns.Add("tier", typeof(string));
+        t.Columns.Add("credit_limit", typeof(decimal));
+        t.Rows.Add("Row1", "C1", "A", 11m);
+        t.Rows.Add("Row2", "C2", "A", 22m);
+
+        var printed = await DataSetReport.RenderAsync(template, ds);
+        Assert.Empty(printed.Warnings);
+
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        var page = Assert.Single(pdf.GetPages());
+        using var raster = SKBitmap.Decode(PrintedReport.ReadPage(printed.Pdf, 1).Image);
+        double scale = raster.Width / page.Width;
+        int xStart = (int)Math.Ceiling(487 * scale);
+        int xEnd = Math.Min(raster.Width, (int)Math.Floor(560 * scale));
+        int yStart = (int)Math.Ceiling(136 * scale);
+        int yEnd = Math.Min(raster.Height, (int)Math.Floor(235 * scale));
+        for (int y = yStart; y < yEnd; y++)
+            for (int x = xStart; x < xEnd; x++)
+            {
+                var px = raster.GetPixel(x, y);
+                Assert.True(px.Red > 240 && px.Green > 240 && px.Blue > 240,
+                    $"Drop shadow leaked past 486 pt subreport frame at ({x}, {y}): {px}");
+            }
+    }
+
+    [Fact]
+    public async Task MainReportWideColouredBarIsNotClippedWhenReportHasSubreport()
+    {
+        byte[] basic = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var doc = ReportDocument.Open(basic);
+        int footer = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Report footer");
+        byte[] withSub = doc.InsertControl(new("", footer, "Subreport", "SubBar", new(0, 400, 4000, 800))
+        {
+            Report = basic,
+            ReportName = "SubBar"
+        });
+        var doc2 = ReportDocument.Open(withSub);
+        int header = doc2.Layout.Sections.ToList().FindIndex(s => s.Name == "Page header");
+        // Wide empty filled banner (0..10400 twips = 520 pt) extending well past the 4000-twip subreport.
+        byte[] withBar = doc2.InsertControl(new("", header, "Text", "WideBanner", new(0, 0, 10400, 260)) { Text = "" });
+        var doc3 = ReportDocument.Open(withBar);
+        var banner = doc3.Layout.Sections[header].Objects.Single(o => o.Name == "WideBanner");
+        byte[] template = doc3.SetObjectFormat(new(new("", banner.FormatIndex!.Value), [new("BackColor", Value: "#0000CC")]));
+
+        using var ds = new DataSet("Cust");
+        var t = ds.Tables.Add("customer");
+        t.Columns.Add("name", typeof(string));
+        t.Columns.Add("account_code", typeof(string));
+        t.Columns.Add("tier", typeof(string));
+        t.Columns.Add("credit_limit", typeof(decimal));
+        t.Rows.Add("Row1", "C1", "A", 11m);
+
+        var printed = await DataSetReport.RenderAsync(template, ds);
+        Assert.Empty(printed.Warnings);
+
+        using var pdf = PdfDocument.Open(printed.Pdf);
+        var page = Assert.Single(pdf.GetPages());
+        using var raster = SKBitmap.Decode(PrintedReport.ReadPage(printed.Pdf, 1).Image);
+        double scale = raster.Width / page.Width;
+        int bluePixels = 0;
+        int xStart = (int)Math.Ceiling(500 * scale);
+        int xEnd = Math.Min(raster.Width, (int)Math.Floor(545 * scale));
+        int yStart = (int)Math.Ceiling(36 * scale);
+        int yEnd = Math.Min(raster.Height, (int)Math.Floor(100 * scale));
+        for (int y = yStart; y < yEnd; y++)
+            for (int x = xStart; x < xEnd; x++)
+            {
+                var px = raster.GetPixel(x, y);
+                if (px.Blue > 150 && px.Red < 60 && px.Green < 60) bluePixels++;
+            }
+        Assert.True(bluePixels > 50, $"Expected main report wide coloured bar to remain unclipped past x=500 pt, found {bluePixels} blue pixels.");
+    }
 }
