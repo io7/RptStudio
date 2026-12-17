@@ -225,28 +225,32 @@ public sealed class OneCurrencySymbolPerPageTests
     [InlineData("v_ghfml_secsup", "ghnpbf,hide", "R1: $100.50 100.50 | R2: 200.25 200.25 || R4: 400.00 400.00 || R5: $500.00 500.00 | R6: 600.00 600.00")]
     [InlineData("ghsup_npa_hide_first_b", "ghsup,gfnpa,hide", "R1: $100.50 100.50 | R2: 200.25 200.25 || R4: 400.00 400.00 || R5: $500.00 500.00")]
     [InlineData("ghsup_npb_hide_first_b", "ghsup,ghnpb,hide", "R1: $100.50 100.50 | R2: 200.25 200.25 || R4: 400.00 400.00 || R5: $500.00 500.00")]
+    [InlineData("lb_ghsup_gffml", "ghsup,gfnpaf,hide", "R1: $100.50 100.50 | R2: 200.25 200.25 || R4: 400.00 400.00 || R5: $500.00 500.00 | R6: 600.00 600.00")]
+    [InlineData("lb_ghsup_ghfml", "ghsup,ghnpbf,hide", "R1: $100.50 100.50 | R2: 200.25 200.25 || R4: 400.00 400.00 || R5: $500.00 500.00 | R6: 600.00 600.00")]
+    [InlineData("lc_ghsup_npa_hide_all_a", "ghsup,gfnpa,hidetier", "R3: $300.75 300.75 | R4: 400.00 400.00 || R5: $500.00 500.00")]
+    [InlineData("ghsup_hide_all_a_nobreak", "ghsup,hidetier", "R3: 300.75 300.75 | R4: 400.00 400.00 | R5: 500.00 500.00")]
+    [InlineData("gx_ghgfsup_npa_hide_first_b", "ghsup,gfsup,gfnpa,hide", "R1: $100.50 100.50 | R2: 200.25 200.25 || R4: 400.00 400.00 || R5: $500.00 500.00")]
+    [InlineData("gx_ghgfsup_npb_hide_first_b", "ghsup,gfsup,ghnpb,hide", "R1: $100.50 100.50 | R2: 200.25 200.25 || R4: 400.00 400.00 || R5: $500.00 500.00")]
     public async Task AHiddenRecordUsesUpTheSymbolOfThePageOfTheSectionBeforeIt(string sapCase, string design, string sapRows)
     {
-        var printed = await PrintGrouped(design, sapCase.StartsWith("v_", StringComparison.Ordinal) ? 6 : 5);
+        var printed = await PrintGrouped(design, sapCase.StartsWith("v_", StringComparison.Ordinal) || sapCase.StartsWith("lb_", StringComparison.Ordinal) ? 6 : 5);
         Assert.Empty(printed.Warnings);
         Assert.Equal(sapRows, RowsOnPrintedPages(printed.Pdf));
         using var pdf = UglyToad.PdfPig.PdfDocument.Open(printed.Pdf);
         Assert.Equal(sapRows.Count(c => c == '$'), pdf.GetPages().Sum(page => page.Letters.Count(l => l.Value == "$")));
     }
 
-    // Documented limit: with the group header and the group footer both suppressed, the group's unconditional page
-    // break (a stored New Page After on the footer, or a stored New Page Before on the header) is not seen, so the hidden
-    // first record of group B counts on page 1. This pins RptStudio's output, not SAP's output: R-007. Licensed SAP SP40
-    // (the a751a4c review's probes ghsup_gfsup_gfnpa_hide_first_b and ghsup_gfsup_ghnpb_hide_first_b) prints
-    // "R4: 400.00" without the symbol on R4's page.
+    // Stored SP40 probes (review-135-a751a4c/sap-parity/limits): with both group header and group footer suppressed,
+    // an unconditional group page break still places the hidden first record of group B on page 2, so R4 prints
+    // without the currency symbol ("R4: 400.00").
     [Theory]
     [InlineData("ghsup,gfsup,gfnpa,hide")]
     [InlineData("ghsup,gfsup,ghnpb,hide")]
-    public async Task BothGroupBandsSuppressedKeepTheHiddenRecordOnTheEarlierPage(string design)
+    public async Task BothGroupBandsSuppressedCarryTheHiddenRecordAcrossTheGroupBreak(string design)
     {
         var printed = await PrintGrouped(design, 6);
         Assert.Empty(printed.Warnings);
-        Assert.Equal("R1: $100.50 100.50 | R2: 200.25 200.25 || R4: $400.00 400.00 || R5: $500.00 500.00 | R6: 600.00 600.00",
+        Assert.Equal("R1: $100.50 100.50 | R2: 200.25 200.25 || R4: 400.00 400.00 || R5: $500.00 500.00 | R6: 600.00 600.00",
             RowsOnPrintedPages(printed.Pdf));
     }
 

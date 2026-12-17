@@ -64,7 +64,7 @@ internal sealed class PrintVariables
         internal bool LateDisplay { get; init; }
     }
     private sealed record Occurrence(PageItem Item, int Placement, int Instance, int Page, int Row, int RecordCount, Dictionary<string, object?> Values,
-        bool BreakAfter = false, bool SymbolUsedByDetails = false);
+        bool BreakAfter = false, bool SymbolUsedByDetails = false, int GroupBreakStartRow = 0);
     // A printed row of a group header, Details or group footer section: its report scope and subreport instance, its place
     // among the table's rows in print order (group headers outermost first, Details, group footers innermost first), its
     // record number and page, and whether a page break follows it.
@@ -680,6 +680,7 @@ internal sealed class PrintVariables
                 (bandSection.SuppressFormula != null || first.Scope.Layout.Sections.Any(s => s.FileIndex == band &&
                     s.StoredFormatRules?.Any(r => r.Property == "SectionSuppress") == true));
             string? breakAfter = hiddenRecords ? BreakAfterRecord(cell, ns) : null;
+            string? groupBreakStart = hiddenRecords ? BreakBeforeGroupRow(cell, ns) : null;
             var mainBand = scope == mainScope ? definition.Sections.ElementAtOrDefault(band)?.Type : null;
             bool hasRowNumber = orderedScope || needsRecord || sectionRow >= 0 || headerReaders.Contains(cell) || calls.Count > 0 || calledField || nativeOrder >= 0 ||
                 hiddenRecords;
@@ -749,7 +750,11 @@ internal sealed class PrintVariables
                     else if (headerReaders.Contains(cell)) row = $"IIf(CountRows(\"DataSet1\") = 0, 1, {row})";
                     expression += $" & CStr({row}) & \"|\"";
                 }
-                if (hiddenRecords) expression += empty || breakAfter == null ? " & \"0|\"" : $" & IIf({breakAfter}, \"1|\", \"0|\")";
+                if (hiddenRecords)
+                {
+                    expression += empty || breakAfter == null ? " & \"0|\"" : $" & IIf({breakAfter}, \"1|\", \"0|\")";
+                    expression += empty || groupBreakStart == null ? " & \"0|\"" : $" & CStr({groupBreakStart}) & \"|\"";
+                }
                 if (needsRecord) expression += empty ? " & \"0|\"" : " & CStr(CountRows(\"DataSet1\")) & \"|\"";
                 foreach (var input in inputs)
                 {
@@ -794,20 +799,34 @@ internal sealed class PrintVariables
             // last row of a group footer is followed by its group's page break when the break has no condition.
             var footerGrouping = row.Parent?.Parent is { } footer && footer.Name == ns + "Footer" && !row.ElementsAfterSelf(ns + "TableRow").Any()
                 ? footer.Parent?.Element(ns + "Grouping") : null;
-            string breaks = (string?)row.Element(ns + "Height") == "0pt" && row.Descendants(ns + "Rectangle").Elements(ns + "PageBreakAtEnd").Any(IsTrue) ||
-                footerGrouping?.Element(ns + "PageBreakAtEnd") is { } atEnd && IsTrue(atEnd) && footerGrouping.Element(ns + "PageBreakCondition") == null ? "1" : "0";
+            string breakExpr = (string?)row.Element(ns + "Height") == "0pt" && row.Descendants(ns + "Rectangle").Elements(ns + "PageBreakAtEnd").Any(IsTrue)
+                ? "\"1\""
+                : footerGrouping?.Element(ns + "PageBreakAtEnd") is { } atEnd && IsTrue(atEnd)
+                    ? BreakConditionExpr(footerGrouping.Element(ns + "PageBreakCondition")?.Value)
+                    : "\"0\"";
             string mark = $"{prefix}band|{scope.ToString(CultureInfo.InvariantCulture)}|{i.ToString(CultureInfo.InvariantCulture)}|";
-            string tag = $"=\"{mark}\" & {markInstance} & \"|\" & CStr(RowNumber(Nothing)) & \"|{breaks}|\"";
-            foreach (var item in row.Descendants().Where(e => e.Name == ns + "Textbox" || e.Name == ns + "Rectangle" ||
-                         e.Name == ns + "Line" || e.Name == ns + "Image").ToArray())
+            string tagExpr = $"\"{mark}\" & {markInstance} & \"|\" & CStr(RowNumber(Nothing)) & \"|\" & {breakExpr} & \"|\"";
+            string tag = "=" + tagExpr;
+            var rowItems = row.Descendants().Where(e => e.Name == ns + "Textbox" || e.Name == ns + "Rectangle" ||
+                         e.Name == ns + "Line" || e.Name == ns + "Image")
+                .Where(item => item.Ancestors(ns + "TableRow").First() == row && (string?)item.Attribute("Name") != null)
+                .ToArray();
+            bool taggedAny = false;
+            foreach (var item in rowItems)
             {
-                if (item.Ancestors(ns + "TableRow").First() != row || (string?)item.Attribute("Name") is not { } name) continue;
-                if (item.Element(ns + "ToolTip") == null) item.Add(new XElement(ns + "ToolTip", tag));
+                string name = (string)item.Attribute("Name")!;
+                if (item.Element(ns + "ToolTip") == null)
+                {
+                    item.Add(new XElement(ns + "ToolTip", tag));
+                    taggedAny = true;
+                }
                 // On an empty dataset the converter prints its copied group and detail rows once.
                 foreach (var empty in emptyItems[name + "_NoRows"])
                     if (empty.Element(ns + "ToolTip") == null)
                         empty.Add(new XElement(ns + "ToolTip", mark + "0|1|0|"));
             }
+            if (!taggedAny && rowItems.Length > 0)
+                PrintItemMarks.Append(rowItems[0], tagExpr);
         }
 
         bool ApplyGrowingFormat(Formula formula, XElement box)
@@ -968,24 +987,29 @@ internal sealed class PrintVariables
             {
                 Dictionary<int, string>? lastDetails = null;
                 bool printedDetails = false;
-                var cells = pages[n].Cast<PageItem>().Where(p => p.Tooltip?.StartsWith(prefix, StringComparison.Ordinal) == true)
+                var cells = pages[n].Cast<PageItem>().Where(p => p.Tooltip?.Contains(prefix, StringComparison.Ordinal) == true)
                     .OrderBy(p => p.Y).ThenBy(p => p.X).ThenBy(p => p.ItemNumber);
                 foreach (var cell in cells)
                 {
-                    var tag = cell.Tooltip.AsSpan(prefix.Length);
-                    if (tag.StartsWith("band|", StringComparison.Ordinal))
+                    string tip = cell.Tooltip;
+                    int bandAt = tip.IndexOf(prefix + "band|", StringComparison.Ordinal);
+                    if (bandAt >= 0)
                     {
-                        tag = tag[5..];
-                        int markScope = ReadNumber(ref tag, "report of a section", 0);
-                        int band = ReadNumber(ref tag, "group or Details section", 0);
-                        int markInstance = ReadNumber(ref tag, "subreport instance of a section", 0);
-                        int record = ReadNumber(ref tag, "record number", 0);
-                        bool breaks = ReadNumber(ref tag, "page break after a section", 0) == 1;
+                        var bandTag = tip.AsSpan(bandAt + prefix.Length + 5);
+                        int markScope = ReadNumber(ref bandTag, "report of a section", 0);
+                        int band = ReadNumber(ref bandTag, "group or Details section", 0);
+                        int markInstance = ReadNumber(ref bandTag, "subreport instance of a section", 0);
+                        int record = ReadNumber(ref bandTag, "record number", 0);
+                        bool breaks = ReadNumber(ref bandTag, "page break after a section", 0) == 1;
                         if (markScope == headerScope && band < headerBands) firstSections.TryAdd(n, (record, band));
                         if (markScope == mainScope && mainDetailRows.Contains(band)) printedDetails = true;
                         sections.Add(new(markScope, markInstance, band, record, n, breaks));
-                        continue;
+                        tip = tip[..bandAt];
+                        cell.Tooltip = tip;
+                        if (!tip.StartsWith(prefix, StringComparison.Ordinal)) continue;
                     }
+                    if (!tip.StartsWith(prefix, StringComparison.Ordinal)) continue;
+                    var tag = tip.AsSpan(prefix.Length);
                     bool lastDetail = tag.StartsWith("last|", StringComparison.Ordinal);
                     if (lastDetail) tag = tag[5..];
                     int separator = tag.IndexOf('|');
@@ -1005,6 +1029,7 @@ internal sealed class PrintVariables
                     int instance = site.ChildInstance ? ReadNumber(ref tag, "subreport instance", 1) : 0;
                     int row = site.HasRowNumber ? ReadNumber(ref tag, "record number", 0) : 0;
                     bool breakAfter = site.HiddenRecords && ReadNumber(ref tag, "page break after the record", 0) == 1;
+                    int groupBreakStart = site.HiddenRecords ? ReadNumber(ref tag, "group break start record", 0) : 0;
                     if (site.SectionRow >= 0) firstSections.TryAdd(n, (row, site.SectionRow));
                     int recordCount = site.NeedsRecord ? ReadNumber(ref tag, "record count", 0) : 0;
                     foreach (var input in site.Inputs)
@@ -1023,7 +1048,7 @@ internal sealed class PrintVariables
                     if (detail != null && values[PrintDisplayFormats.PlacedNumber] == null && cell is PageText footer)
                         footer.Text = "";
                     occurrences.Add(new(cell, id, instance, n, row, recordCount, values, breakAfter,
-                        printedDetails && site.SymbolBeforeDetailsOnly));
+                        printedDetails && site.SymbolBeforeDetailsOnly, groupBreakStart));
                     printedDetails |= site.MainDetail;
                 }
             }
@@ -1280,7 +1305,11 @@ internal sealed class PrintVariables
             // Tooltip strings can contain report data. Always discard these internal markers.
             for (int i = 0; i < pages.Count; i++)
                 foreach (PageItem item in pages[i])
-                    if (item.Tooltip?.StartsWith(prefix, StringComparison.Ordinal) == true) item.Tooltip = "";
+                {
+                    if (item.Tooltip is not { } tip) continue;
+                    int at = tip.IndexOf(prefix, StringComparison.Ordinal);
+                    if (at >= 0) item.Tooltip = at == 0 ? "" : tip[..at];
+                }
         }
     }
 
@@ -1326,7 +1355,65 @@ internal sealed class PrintVariables
         }
         if (grouping?.Element(ns + "PageBreakAtStart") is { } atStart && IsTrue(atStart) && grouping.Element(ns + "PageBreakCondition") == null)
             conditions.Add("True");
+        // When a group's footer is absent or unconditionally hidden, a break at the end of that group
+        // fires after its last Details record.
+        var groups = cell.Ancestors(ns + "Table").FirstOrDefault()?.Element(ns + "TableGroups")?.Elements(ns + "TableGroup");
+        foreach (var group in groups ?? [])
+        {
+            var footerRows = group.Element(ns + "Footer")?.Element(ns + "TableRows")?.Elements(ns + "TableRow").ToArray() ?? [];
+            if (footerRows.Any(r => !IsAlwaysHidden(r, ns))) continue;
+            var groupGrouping = group.Element(ns + "Grouping");
+            if (groupGrouping?.Element(ns + "PageBreakAtEnd") is not { } groupEnd || !IsTrue(groupEnd)) continue;
+            if ((string?)groupGrouping.Attribute("Name") is not { Length: > 0 } groupName) continue;
+            string lastInGroup = $"RowNumber(\"{groupName}\") = CountRows(\"{groupName}\")";
+            string? cond = groupGrouping.Element(ns + "PageBreakCondition")?.Value.Trim();
+            if (string.IsNullOrEmpty(cond)) conditions.Add(lastInGroup);
+            else if (cond.StartsWith('=')) conditions.Add($"({lastInGroup}) AndAlso ({cond[1..]})");
+            else if (!string.Equals(cond, "false", StringComparison.OrdinalIgnoreCase)) conditions.Add(lastInGroup);
+        }
         return conditions.Count == 0 ? null : string.Join(" OrElse ", conditions.Select(c => "(" + c + ")"));
+    }
+
+    private static bool IsAlwaysHidden(XElement row, XNamespace ns) =>
+        string.Equals(row.Element(ns + "Visibility")?.Element(ns + "Hidden")?.Value.Trim(), "true", StringComparison.OrdinalIgnoreCase);
+
+    private static string? BreakBeforeGroupRow(XElement cell, XNamespace ns)
+    {
+        // When a group's Grouping has PageBreakAtStart and its header is absent or unconditionally hidden,
+        // record the 1-based start row of the outermost group whose break fired before this row.
+        string? expr = null;
+        var groups = cell.Ancestors(ns + "Table").FirstOrDefault()?.Element(ns + "TableGroups")?.Elements(ns + "TableGroup");
+        foreach (var group in groups ?? [])
+        {
+            var headerRows = group.Element(ns + "Header")?.Element(ns + "TableRows")?.Elements(ns + "TableRow").ToArray() ?? [];
+            if (headerRows.Any(r => !IsAlwaysHidden(r, ns))) continue;
+            var groupGrouping = group.Element(ns + "Grouping");
+            if (groupGrouping?.Element(ns + "PageBreakAtStart") is not { } groupStart || !IsTrue(groupStart)) continue;
+            if ((string?)groupGrouping.Attribute("Name") is not { Length: > 0 } groupName) continue;
+            string startRow = $"(RowNumber(Nothing) - RowNumber(\"{groupName}\") + 1)";
+            string? cond = groupGrouping.Element(ns + "PageBreakCondition")?.Value.Trim();
+            string groupExpr;
+            if (string.IsNullOrEmpty(cond)) groupExpr = startRow;
+            else if (cond.StartsWith('='))
+            {
+                string eval = cond[1..].Trim();
+                if (eval.StartsWith("Fields!CrystalNewPageGroup", StringComparison.Ordinal))
+                    eval = $"First({eval}, \"{groupName}\")";
+                groupExpr = $"IIf({eval}, {startRow}, 0)";
+            }
+            else if (!string.Equals(cond, "false", StringComparison.OrdinalIgnoreCase)) groupExpr = startRow;
+            else continue;
+            expr = expr == null ? groupExpr : $"IIf({expr} > 0, {expr}, {groupExpr})";
+        }
+        return expr;
+    }
+
+    private static string BreakConditionExpr(string? raw)
+    {
+        string? cond = raw?.Trim();
+        if (string.IsNullOrEmpty(cond)) return "\"1\"";
+        if (cond.StartsWith('=')) return $"IIf({cond[1..]}, \"1\", \"0\")";
+        return string.Equals(cond, "false", StringComparison.OrdinalIgnoreCase) ? "\"0\"" : "\"1\"";
     }
 
     private static bool IsTrue(XElement element) => string.Equals(element.Value.Trim(), "true", StringComparison.OrdinalIgnoreCase);
@@ -1356,7 +1443,22 @@ internal sealed class PrintVariables
                     while (last + 1 < sections.Count && (sections[last + 1].Row < row || sections[last + 1].Row == row && sections[last + 1].Order < site.SectionOrder))
                         last++;
                     var before = last < 0 ? null : sections[last];
-                    int page = before == null ? printed[i].Page : before.BreakAfter ? before.Page + 1 : before.Page;
+                    int page;
+                    if (before == null)
+                    {
+                        if (last + 1 < sections.Count && sections[last + 1].Row < printed[i].Row)
+                            page = sections[last + 1].Page;
+                        else if (printed[i].GroupBreakStartRow > 0 && row < printed[i].GroupBreakStartRow && printed[i].Page > 0)
+                            page = printed[i].Page - 1;
+                        else
+                            page = printed[i].Page;
+                    }
+                    else if (before.BreakAfter)
+                        page = before.Page + 1;
+                    else if (printed[i].GroupBreakStartRow > 0 && row >= printed[i].GroupBreakStartRow && before.Page < printed[i].Page)
+                        page = printed[i].Page;
+                    else
+                        page = before.Page;
                     // On the page of the record printed before it, the symbol is already used up.
                     if (i == 0 || page != printed[i - 1].Page) used.Add((run.Key.Placement, run.Key.Instance, page));
                 }
