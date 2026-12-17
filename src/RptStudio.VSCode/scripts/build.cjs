@@ -9,23 +9,33 @@ fs.mkdirSync(path.join(root, 'artifacts'), {recursive: true});
 for (const name of ['index.html', 'studio.js', 'studio.css']) {
   fs.copyFileSync(path.join(root, 'src/RptStudio.Web/wwwroot', name), path.join(media, name));
 }
-// Bundle the shared dialog into the nonce-authorized webview module.
+// Bundle the shared web modules into the nonce-authorized webview module.
 const bundle = path.join(media, 'studio.js');
+const wwwroot = path.join(root, 'src/RptStudio.Web/wwwroot');
 const componentImport = 'import {createFormulaComponents} from "./formula-components.js";';
-const components = fs.readFileSync(path.join(root, 'src/RptStudio.Web/wwwroot/formula-components.js'), 'utf8');
-const printDateAndTime = fs.readFileSync(path.join(root, 'src/RptStudio.Web/wwwroot/print-date-and-time.js'), 'utf8');
-const subreportLinks = fs.readFileSync(path.join(root, 'src/RptStudio.Web/wwwroot/subreport-links.js'), 'utf8');
-const parameterFields = fs.readFileSync(path.join(root, 'src/RptStudio.Web/wwwroot/parameter-fields.js'), 'utf8');
-const formatEditor = fs.readFileSync(path.join(root, 'src/RptStudio.Web/wwwroot/format-editor.js'), 'utf8');
-const drawingRules = fs.readFileSync(path.join(root, 'src/RptStudio.Web/wwwroot/drawing-rules.js'), 'utf8');
-const databaseFields = fs.readFileSync(path.join(root, 'src/RptStudio.Web/wwwroot/database-fields.js'), 'utf8');
-fs.writeFileSync(bundle, fs.readFileSync(bundle, 'utf8').replace(componentImport, () => components)
-  .replace('import {attachReportMenu, showPrintDateAndTime} from "./print-date-and-time.js";', () => printDateAndTime)
-  .replace('import {showSubreportLinks} from "./subreport-links.js";', () => subreportLinks)
-  .replace('import {drawingRefusal} from "./drawing-rules.js";', () => drawingRules)
-  .replace('import {groupDatabaseFields} from "./database-fields.js";', () => databaseFields)
-  .replace('import {showParameterFields, showNewRunningTotal} from "./parameter-fields.js";', () => parameterFields)
-  .replace('import {showFormatEditor} from "./format-editor.js";', () => formatEditor.replace(componentImport, '')));
+const readWebModule = name => fs.readFileSync(path.join(wwwroot, name), 'utf8');
+const bundledImports = [
+  [componentImport, () => readWebModule('formula-components.js')],
+  ['import {attachReportMenu, showPrintDateAndTime} from "./print-date-and-time.js";', () => readWebModule('print-date-and-time.js')],
+  ['import {showSubreportLinks} from "./subreport-links.js";', () => readWebModule('subreport-links.js')],
+  ['import {drawingRefusal} from "./drawing-rules.js";', () => readWebModule('drawing-rules.js')],
+  ['import {groupDatabaseFields} from "./database-fields.js";', () => readWebModule('database-fields.js')],
+  ['import {showParameterFields, showNewRunningTotal} from "./parameter-fields.js";', () => readWebModule('parameter-fields.js')],
+  ['import {showFormatEditor} from "./format-editor.js";', () => readWebModule('format-editor.js').replace(componentImport, '')],
+  ['import {createWebHistory} from "./studio-history.js";', () => readWebModule('studio-history.js')],
+  ['import {createTextEditor} from "./studio-text-edit.js";', () => readWebModule('studio-text-edit.js')],
+  ['import {createFormulaWorkshop} from "./studio-workshop.js";', () => readWebModule('studio-workshop.js')],
+  ['import {createOutlineBuilders} from "./studio-outline.js";', () => readWebModule('studio-outline.js')],
+  ['import {createReportRenderer} from "./studio-render.js";', () => readWebModule('studio-render.js')],
+  ['import {createInspector} from "./studio-inspector.js";', () => readWebModule('studio-inspector.js')]
+];
+let studioSource = fs.readFileSync(bundle, 'utf8');
+for (const [statement, load] of bundledImports) {
+  if (!studioSource.includes(statement)) throw new Error('Expected studio.js import not found: ' + statement);
+  studioSource = studioSource.replace(statement, load);
+}
+if (/^\s*import\s+/m.test(studioSource)) throw new Error('Unbundled import remains in media/studio.js.');
+fs.writeFileSync(bundle, studioSource);
 fs.writeFileSync(path.join(media, 'host.js'), ['canvas.js', 'print-ranges.js', 'print-view.js', 'webview.js'].map(name => fs.readFileSync(path.join(dir, name), 'utf8')).join('\n'));
 fs.appendFileSync(path.join(media, 'studio.css'), '\n' + fs.readFileSync(path.join(dir, 'canvas.css'), 'utf8'));
 for (const name of ['LICENSE', 'THIRD-PARTY-NOTICES.md']) fs.copyFileSync(path.join(root, name), path.join(dir, name));
