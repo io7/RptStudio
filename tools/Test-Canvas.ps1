@@ -861,7 +861,7 @@ public static class RptCanvasMouse {
         }
         if (!$ide.ActiveDocument.Saved) { throw 'Reopened report is dirty.' }
         Close-Report $file
-        Write-Host "Verified keyboard and history flow on $boxName: insert focus, ArrowRight/ArrowDown nudges, edge clamp, Delete focus, structural and bounds Undo/Redo focus, save and reopen at Left=$pageLimit Top=$afterStepTop."
+        Write-Host "Verified keyboard and history flow on ${boxName}: insert focus, ArrowRight/ArrowDown nudges, edge clamp, Delete focus, structural and bounds Undo/Redo focus, save and reopen at Left=$pageLimit Top=$afterStepTop."
     }
     Close-Report $path
     Open-Report $path -Designer

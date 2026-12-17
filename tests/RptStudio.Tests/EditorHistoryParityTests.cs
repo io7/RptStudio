@@ -15,7 +15,7 @@ public sealed class EditorHistoryParityTests
     private sealed record GestureSpec(
         string Id, string Action, int? Section, string? Kind, string? Name, string? Target,
         BoundsSpec? Bounds, int? WidthTwips, string[]? Inputs, bool Cancel, PropertySpec[]? Properties, int ExpectedSteps);
-    private sealed record DivergenceSpec(string Id, string Vscode, string VisualStudio, string? VisualStudioFile, string? WebFile, string Marker);
+    private sealed record DivergenceSpec(string Id, string Vscode, string VisualStudio, string? VisualStudioFile, int? VisualStudioClearCalls, string? WebFile, string Marker);
     private sealed record ScenarioFile(string Fixture, GestureSpec[] Gestures, int ExpectedTotalSteps, DivergenceSpec[] Divergences);
 
     private static readonly JsonSerializerOptions Json = new() { PropertyNameCaseInsensitive = true };
@@ -267,22 +267,34 @@ public sealed class EditorHistoryParityTests
             Assert.Contains(divergence.Marker, source);
         }
 
-        // Guard against undocumented ClearGroupHistory sites appearing in Visual Studio.
+        // Guard against undocumented ClearGroupHistory call sites appearing in Visual Studio.
         var vsDir = Path.Combine(repoRoot, "src", "RptStudio.VisualStudio");
-        var actualClearFiles = Directory.GetFiles(vsDir, "*.cs")
-            .Where(path => File.ReadAllText(path).Contains("ClearGroupHistory();", StringComparison.Ordinal))
-            .Select(path => Path.GetRelativePath(repoRoot, path).Replace('\\', '/'))
-            .Where(rel => rel != "src/RptStudio.VisualStudio/TemplateView.cs") // Load/reload resets history intentionally.
-            .OrderBy(rel => rel, StringComparer.Ordinal)
+        var actualClearCalls = Directory.GetFiles(vsDir, "*.cs")
+            .Select(path => (
+                File: Path.GetRelativePath(repoRoot, path).Replace('\\', '/'),
+                Count: CountOccurrences(File.ReadAllText(path), "ClearGroupHistory();")))
+            .Where(entry => entry.Count > 0 && entry.File != "src/RptStudio.VisualStudio/TemplateView.cs")
+            .OrderBy(entry => entry.File, StringComparer.Ordinal)
             .ToArray();
 
-        var documentedClearFiles = scenarios.Divergences
+        var documentedClearCalls = scenarios.Divergences
             .Where(d => d.VisualStudio == "clears history")
-            .Select(d => d.VisualStudioFile!)
-            .Distinct(StringComparer.Ordinal)
-            .OrderBy(rel => rel, StringComparer.Ordinal)
+            .GroupBy(d => d.VisualStudioFile!, StringComparer.Ordinal)
+            .Select(group => (File: group.Key, Count: group.Sum(d => d.VisualStudioClearCalls ?? 1)))
+            .OrderBy(entry => entry.File, StringComparer.Ordinal)
             .ToArray();
 
-        Assert.Equal(documentedClearFiles, actualClearFiles);
+        Assert.Equal(documentedClearCalls, actualClearCalls);
+    }
+
+    private static int CountOccurrences(string text, string value)
+    {
+        int count = 0, index = 0;
+        while ((index = text.IndexOf(value, index, StringComparison.Ordinal)) >= 0)
+        {
+            count++;
+            index += value.Length;
+        }
+        return count;
     }
 }

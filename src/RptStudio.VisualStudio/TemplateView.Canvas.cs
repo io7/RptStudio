@@ -44,6 +44,18 @@ internal sealed partial class TemplateView
     private bool showingPreview;
     private (TemplateObject Object, TemplateBounds Bounds, CanvasMove Move, Point Start, TranslateTransform Transform)? drag;
 
+    // Expose the focusable canvas surface to UI Automation and screen readers.
+    private sealed class CanvasPaper : StackPanel
+    {
+        protected override AutomationPeer OnCreateAutomationPeer() => new PaperPeer(this);
+
+        private sealed class PaperPeer(CanvasPaper owner) : FrameworkElementAutomationPeer(owner)
+        {
+            protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.Pane;
+            protected override string GetClassNameCore() => "StackPanel";
+        }
+    }
+
     // Allow placement tools to wrap and stay keyboard-accessible in a narrow document window.
     private sealed class PlacementToolbar : WrapPanel
     {
@@ -396,7 +408,8 @@ internal sealed partial class TemplateView
                 (Keyboard.Modifiers & (ModifierKeys.Control | ModifierKeys.Alt | ModifierKeys.Windows)) == ModifierKeys.None &&
                 TryNudgeDirection(e.Key, out int dx, out int dy))
             {
-                NudgeSelectedControl(movable, dx, dy, (Keyboard.Modifiers & ModifierKeys.Shift) != 0);
+                if (!e.IsRepeat || movable.Kind != "Line" || !movable.IsDiagonal)
+                    NudgeSelectedControl(movable, dx, dy, (Keyboard.Modifiers & ModifierKeys.Shift) != 0);
                 e.Handled = true;
             }
         };

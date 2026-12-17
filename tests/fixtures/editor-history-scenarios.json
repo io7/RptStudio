@@ -97,6 +97,7 @@
       "vscode": "1 undo step (edits.suppressFormulas)",
       "visualStudio": "clears history",
       "visualStudioFile": "src/RptStudio.VisualStudio/TemplateView.Suppress.cs",
+      "visualStudioClearCalls": 2,
       "marker": "ClearGroupHistory();"
     },
     {
@@ -104,12 +105,13 @@
       "vscode": "1 undo step (edits.formatFormulas)",
       "visualStudio": "clears history",
       "visualStudioFile": "src/RptStudio.VisualStudio/TemplateView.FormatRules.cs",
+      "visualStudioClearCalls": 2,
       "marker": "ClearGroupHistory();"
     },
     {
       "id": "diagonal-line-resize",
       "vscode": "1 undo step via pending bounds with allowDiagonalLines",
-      "visualStudio": "1 undo step via structural setObjectFormat",
+      "visualStudio": "1 undo step via structural setObjectFormat for diagonal line move or resize",
       "visualStudioFile": "src/RptStudio.VisualStudio/TemplateView.Inspector.cs",
       "marker": "setObjectFormat(new TemplateObjectFormat"
     },
