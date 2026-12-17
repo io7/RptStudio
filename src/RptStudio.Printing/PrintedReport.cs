@@ -43,7 +43,8 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         RenderCoreAsync(template, data, null, rangeEdits, sqlitePath, useSavedRows, applySavedSelection);
 
     internal static async Task<PrintedReport> RenderCoreAsync(byte[] template, JsonElement data, PrintClock? parentClock,
-        JsonElement rangeEdits = default, string? sqlitePath = null, bool useSavedRows = false, bool applySavedSelection = false)
+        JsonElement rangeEdits = default, string? sqlitePath = null, bool useSavedRows = false, bool applySavedSelection = false,
+        TablePrintInput.PreparedDataSet? preparedDataSet = null)
     {
         using var input = new MemoryStream(template, writable: false);
         var parsed = RptParser.Parse(input);
@@ -61,6 +62,8 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         using var refreshed = useSavedRows ? SavedPreviewData.Read(template, parsed.Report, layout, data, out childCounts)
             : sqlitePath == null ? null : SqlitePreviewData.Read(sqlitePath, parsed.Report, data, pictures);
         if (refreshed != null) data = refreshed.RootElement;
+        using var dataSetPayload = preparedDataSet?.EncodeFor(parsed.Report);
+        if (dataSetPayload != null) data = dataSetPayload.RootElement;
         NativeShapeModel.ApplyForPrint(parsed, template);
         bool hasFormatRules = PrintConditionalFormats.HasRules(layout, parsed.Report);
         bool calculate = scripts.Count != 0 || PrintRecordFormulas.HasFormulas(parsed.Report);

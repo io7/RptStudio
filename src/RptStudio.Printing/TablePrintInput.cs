@@ -1,6 +1,8 @@
 using System.Data;
 using System.Globalization;
 using System.Text.Json;
+using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Objects;
 
 namespace RptStudio.Printing;
 
@@ -24,47 +26,215 @@ internal static class TablePrintInput
 
     internal static JsonDocument FromDataSet(DataSet data)
     {
-        ArgumentNullException.ThrowIfNull(data);
+        var prepared = PrepareDataSet(data);
+        return prepared.EncodeFlatTables();
+    }
 
+    internal static PreparedDataSet PrepareDataSet(DataSet data, IReadOnlyDictionary<string, DataSet>? subreports = null)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        long remainingCells = MaxCells;
+        var mainSchema = ValidateDataSetSchema(data, ref remainingCells, nameof(data));
+        List<(string Key, DataSet Data, ValidatedDataSet Schema)>? childSchemas = null;
+        if (subreports is { Count: > 0 })
+        {
+            childSchemas = new(subreports.Count);
+            var seenKeys = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var entry in subreports)
+            {
+                if (string.IsNullOrWhiteSpace(entry.Key))
+                    throw new ArgumentException("Subreport data key cannot be empty.", nameof(subreports));
+                if (!IsValidUtf16(entry.Key))
+                    throw new ArgumentException($"Subreport key '{entry.Key}' has an invalid UTF-16 name.", nameof(subreports));
+                if (!seenKeys.Add(entry.Key))
+                    throw new ArgumentException($"Duplicate data for subreport '{entry.Key}'.", nameof(subreports));
+                if (entry.Value is null)
+                    throw new ArgumentException($"DataSet for subreport '{entry.Key}' cannot be null.", nameof(subreports));
+                childSchemas.Add((entry.Key, entry.Value, ValidateDataSetSchema(entry.Value, ref remainingCells, nameof(subreports))));
+            }
+        }
+
+        long remainingJsonBytes = MaxJsonBytes;
+        var main = EncodeValidatedDataSet(data, mainSchema, ref remainingJsonBytes, nameof(data));
+        List<(string Key, EncodedTable[] Tables)>? childSets = null;
+        if (childSchemas is { Count: > 0 })
+        {
+            childSets = new(childSchemas.Count);
+            foreach (var (key, childData, schema) in childSchemas)
+                childSets.Add((key, EncodeValidatedDataSet(childData, schema, ref remainingJsonBytes, nameof(subreports))));
+        }
+        return new PreparedDataSet(main, childSets);
+    }
+
+    private sealed record ValidatedDataSet(string[] TableNames, string[][] TableColumns, long[] TableCells);
+
+    internal sealed record EncodedTable(string Name, byte[] Json, long ActiveCells);
+
+    internal sealed class PreparedDataSet(EncodedTable[] mainTables, List<(string Key, EncodedTable[] Tables)>? subreportSets)
+    {
+        internal JsonDocument EncodeFlatTables() =>
+            Encode("data", writer =>
+            {
+                writer.WriteStartObject();
+                WriteEncodedTablesObject(writer, mainTables, "data");
+                writer.WriteEndObject();
+            });
+
+        internal JsonDocument EncodeFor(ReportDefinition report)
+        {
+            var children = PrintData.ScopedSubreports(report)
+                .DistinctBy(c => c.Scope, StringComparer.Ordinal)
+                .ToArray();
+            var assigned = new HashSet<SubreportObject>();
+            var explicitEntries = new List<(string Key, EncodedTable[] Tables)>();
+            if (subreportSets is { Count: > 0 })
+            {
+                foreach (var (key, tables) in subreportSets)
+                {
+                    var matches = children.Where(c => PrintData.Matches(c.Placement, c.Scope, key))
+                        .Select(c => c.Placement).ToArray();
+                    if (matches.Length == 0)
+                        throw new ArgumentException($"No subreport is named '{key}'.", "subreports");
+                    if (matches.Any(c => !assigned.Add(c)))
+                        throw new ArgumentException($"Duplicate data for subreport '{key}'.", "subreports");
+                    explicitEntries.Add((key, tables));
+                }
+            }
+
+            var remainingChildren = children
+                .Where(c => !assigned.Contains(c.Placement) && PrintData.TableAliases(c.Placement.Report!).Length > 0)
+                .ToArray();
+
+            if (explicitEntries.Count == 0 && remainingChildren.Length == 0)
+                return EncodeFlatTables();
+
+            var mainAliases = PrintData.TableAliases(report);
+            var mainSet = new HashSet<string>(mainAliases, StringComparer.OrdinalIgnoreCase);
+            var childAliasSets = remainingChildren
+                .Select(c => (c.Scope, Aliases: new HashSet<string>(PrintData.TableAliases(c.Placement.Report!), StringComparer.OrdinalIgnoreCase)))
+                .ToArray();
+
+            foreach (var table in mainTables)
+            {
+                bool matched = mainSet.Contains(table.Name) || childAliasSets.Any(c => c.Aliases.Contains(table.Name));
+                if (!matched)
+                    throw new ArgumentException($"No saved table has the alias '{table.Name}'.", "data");
+            }
+
+            long remainingCells = MaxCells;
+            var mainMatched = mainTables.Where(t => mainSet.Contains(t.Name)).ToArray();
+            foreach (var t in mainMatched)
+                ChargeCells(t.ActiveCells, ref remainingCells, "data");
+            foreach (var (_, tables) in explicitEntries)
+                foreach (var t in tables)
+                    ChargeCells(t.ActiveCells, ref remainingCells, "subreports");
+            var routedChildren = new List<(string Scope, EncodedTable[] Tables)>(childAliasSets.Length);
+            foreach (var (scope, aliases) in childAliasSets)
+            {
+                var matched = mainTables.Where(t => aliases.Contains(t.Name)).ToArray();
+                foreach (var t in matched)
+                    ChargeCells(t.ActiveCells, ref remainingCells, "data");
+                routedChildren.Add((scope, matched));
+            }
+
+            return Encode("data", writer =>
+            {
+                writer.WriteStartObject();
+                if (mainAliases.Length > 0 || mainMatched.Length > 0)
+                    WriteEncodedTablesObject(writer, mainMatched, "data");
+
+                writer.WriteStartObject("subreports");
+                CheckJsonSize(writer, "data");
+                foreach (var (key, tables) in explicitEntries)
+                {
+                    CheckJsonRoom(writer, key.Length, "subreports");
+                    writer.WritePropertyName(key);
+                    writer.WriteStartObject();
+                    WriteEncodedTablesObject(writer, tables, "subreports");
+                    writer.WriteEndObject();
+                    CheckJsonSize(writer, "subreports");
+                }
+                foreach (var (scope, tables) in routedChildren)
+                {
+                    CheckJsonRoom(writer, scope.Length, "data");
+                    writer.WritePropertyName(scope);
+                    writer.WriteStartObject();
+                    WriteEncodedTablesObject(writer, tables, "data");
+                    writer.WriteEndObject();
+                    CheckJsonSize(writer, "data");
+                }
+                writer.WriteEndObject();
+                writer.WriteEndObject();
+            });
+        }
+    }
+
+    private static void ChargeCells(long cells, ref long remainingCells, string paramName)
+    {
+        if (cells > remainingCells)
+            throw new ArgumentException("Choose fewer rows or columns. Print preview can contain up to two million cells.", paramName);
+        remainingCells -= cells;
+    }
+
+    private static void WriteEncodedTablesObject(Utf8JsonWriter writer, EncodedTable[] tables, string paramName)
+    {
+        writer.WriteStartObject("tables");
+        CheckJsonSize(writer, paramName);
+        foreach (var table in tables)
+        {
+            CheckJsonRoom(writer, table.Name.Length, paramName);
+            writer.WritePropertyName(table.Name);
+            CheckJsonRoom(writer, table.Json.Length, paramName);
+            writer.WriteRawValue(table.Json, skipInputValidation: true);
+            CheckJsonSize(writer, paramName);
+        }
+        writer.WriteEndObject();
+        CheckJsonSize(writer, paramName);
+    }
+
+    private static ValidatedDataSet ValidateDataSetSchema(DataSet data, ref long remainingCells, string paramName)
+    {
         int tableCount = data.Tables.Count;
         var tableNames = new string[tableCount];
         var tableColumns = new string[tableCount][];
+        var tableCells = new long[tableCount];
         var seenTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        long remainingCells = MaxCells;
         for (int i = 0; i < tableCount; i++)
         {
             DataTable table = data.Tables[i];
             string name = table.TableName;
             if (string.IsNullOrWhiteSpace(name))
-                throw new ArgumentException($"Table at index {i} needs a non-empty name.", nameof(data));
+                throw new ArgumentException($"Table at index {i} needs a non-empty name.", paramName);
             if (!IsValidUtf16(name))
-                throw new ArgumentException($"Table at index {i} has an invalid UTF-16 name.", nameof(data));
+                throw new ArgumentException($"Table at index {i} has an invalid UTF-16 name.", paramName);
             if (!seenTables.Add(name))
-                throw new ArgumentException($"Duplicate table name '{name}'. Table names must be distinct without regard to letter case or namespace.", nameof(data));
+                throw new ArgumentException($"Duplicate table name '{name}'. Table names must be distinct without regard to letter case or namespace.", paramName);
             tableNames[i] = name;
-            tableColumns[i] = ValidateTable(table, ref remainingCells, nameof(data), name);
+            long before = remainingCells;
+            tableColumns[i] = ValidateTable(table, ref remainingCells, paramName, name);
+            tableCells[i] = before - remainingCells;
         }
 
-        ValidateColumnNames(tableNames, tableColumns, nameof(data));
+        ValidateColumnNames(tableNames, tableColumns, paramName);
+        return new ValidatedDataSet(tableNames, tableColumns, tableCells);
+    }
 
-        return Encode(nameof(data), writer =>
+    private static EncodedTable[] EncodeValidatedDataSet(DataSet data, ValidatedDataSet schema, ref long remainingJsonBytes, string paramName)
+    {
+        int tableCount = schema.TableNames.Length;
+        var encoded = new EncodedTable[tableCount];
+        for (int i = 0; i < tableCount; i++)
         {
-            writer.WriteStartObject();
-            writer.WriteStartObject("tables");
-            CheckJsonSize(writer, nameof(data));
-
-            for (int i = 0; i < tableCount; i++)
-            {
-                string name = tableNames[i];
-                CheckJsonRoom(writer, name.Length, nameof(data));
-                writer.WritePropertyName(name);
-                CheckJsonSize(writer, nameof(data));
-                WriteTable(writer, data.Tables[i], tableColumns[i], nameof(data), name);
-            }
-
-            writer.WriteEndObject();
-            writer.WriteEndObject();
-        });
+            using var buffer = new MemoryStream();
+            using var writer = new Utf8JsonWriter(buffer);
+            WriteTable(writer, data.Tables[i], schema.TableColumns[i], paramName, schema.TableNames[i]);
+            writer.Flush();
+            if (buffer.Length > remainingJsonBytes)
+                throw new ArgumentException("Choose fewer rows or smaller values. Print preview data is limited to 8 MiB.", paramName);
+            remainingJsonBytes -= buffer.Length;
+            encoded[i] = new EncodedTable(schema.TableNames[i], buffer.ToArray(), schema.TableCells[i]);
+        }
+        return encoded;
     }
 
     // Wait for all aliases, including names of tables that follow the current one.

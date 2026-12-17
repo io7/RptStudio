@@ -1,8 +1,8 @@
 # Print a native report from an in-memory `DataSet`
 
-Use `DataSetReport.RenderAsync(byte[] template, DataSet data)` in `RptStudio.Printing` to render an existing native `.rpt` template from the named tables in one in-memory `System.Data.DataSet`.
+Use `DataSetReport.RenderAsync(byte[] template, DataSet data)` in `RptStudio.Printing` to render an existing native `.rpt` template (including reports with data-bound subreports) from the named tables in one in-memory `System.Data.DataSet`.
 
-This entry point feeds the report's saved table links through the `"tables"` JSON path of `PrintedReport.RenderAsync`. It stays separate from `DataTableReport.RenderAsync(byte[] template, DataTable rows)`, which supplies one flat pre-joined table.
+This entry point feeds the report's saved table links through the `"tables"` and `"subreports"` JSON paths of `PrintedReport.RenderAsync`. It stays separate from `DataTableReport.RenderAsync(byte[] template, DataTable rows)`, which supplies one flat pre-joined table.
 
 ## Usage example
 
@@ -60,8 +60,25 @@ dotnet run --project docs/examples/PrintFromDataSet
 - **Bare column names per table:** Supply each table's own bare column names (for example `name` and `supplier_id`), not table-qualified names (`product.name` or `supplier.name`). `DataSetReport.RenderAsync` rejects any column prefixed with a supplied table alias followed by `.` (case-insensitively, including another table's alias or an alias containing dots) with `ArgumentException`, even on zero-row tables, while unrelated literal column names containing dots remain allowed. During the join, RptStudio qualifies every table's columns by its saved alias so shared names such as `name` stay separate across tables.
 - **Row order, states and immutability:** Rows are read in `DataTable.Rows` order. `Unchanged`, `Added` and `Modified` rows use their current values (or pending proposed values while `BeginEdit()` is open); `Deleted` rows are skipped. Neither `template` nor `data` is mutated.
 
+## Subreports from one `DataSet` (and per-subreport overrides)
+
+A compiling subreport example lives at [examples/PrintSubreportFromDataSet/Program.cs](examples/PrintSubreportFromDataSet/Program.cs).
+
+- **One `DataSet` across main and subreports:** When the template contains data-bound subreports, `DataSetReport.RenderAsync(template, data)` routes each `DataTable` in `data.Tables` to the main report and to every subreport whose saved table aliases match that `TableName` (case-insensitively).
+  - If the main report reads `customer` and a subreport reads `invoice`, put both `customer` and `invoice` in the same `DataSet`.
+  - If the main report and a subreport both read `customer` (for example a grouped summary whose linked child filters `customer` by account code), put `customer` in the `DataSet` once; both scopes receive it and the report's saved subreport links filter the child rows.
+  - Every table in `data.Tables` must match a saved alias on the main report or at least one data-bound subreport; unknown extra tables throw `ArgumentException`.
+  - Every table a subreport reads must be supplied (use an empty zero-row `DataTable` for an empty table); missing subreport tables throw `ArgumentException` instead of falling back to saved rows in the `.rpt`.
+- **Distinct rows for a shared alias:** When a subreport shares a table alias with the main report or another subreport and needs different rows, pass an explicit per-subreport map to `DataSetReport.RenderAsync(template, data, subreports)` keyed by subreport name or structural scope (for example `"/1"` or `"OrderLines"`). Any subreport not listed in `subreports` still routes from `data`.
+
+Build and run the subreport example from the repository root:
+
+```sh
+dotnet run --project docs/examples/PrintSubreportFromDataSet
+```
+
 ## Supported types and limits
 
 - **Column types:** Uses the exact same supported CLR column types and culture-invariant serialization rules as [`DataTableReport.RenderAsync`](print-from-datatable.md) (`string`, `bool`, `byte`, `sbyte`, `short`, `ushort`, `int`, `uint`, `long`, `ulong`, `decimal`, `double`, `float`, `DateTime`, `DateOnly`, `TimeOnly`, plus `DBNull`/`null`). Unsupported types and provider objects (such as `object`, `Guid`, `DateTimeOffset`, `TimeSpan`, `byte[]`, `char`, `SqlString`, `SqlDecimal`, or custom `IFormattable` types) throw `ArgumentException` without calling `ToString()` or any formatter.
-- **Single cumulative budget:** All supplied input tables, any placeholder columns `PrintData.Joined` adds for absent declared columns, and the joined output table (including qualified columns and unambiguous bare aliases) share one combined 2,000,000-cell budget. Serialization also enforces one combined 2,000,000 active cell limit across `data.Tables` and one 8 MiB UTF-8 JSON limit including `"tables"`, table names, column names, and container overhead. Templates remain capped at 16 MiB and PDFs at 32 MiB.
-- **Narrow scope:** `DataSetReport.RenderAsync` supplies main-report named tables only. Database connections, SQL execution, explicit parameters, subreport datasets, and custom print clock overrides are out of scope; use `PrintedReport.RenderAsync` when those are needed.
+- **Single cumulative budget:** All supplied input tables (across the main report and every subreport), any placeholder columns `PrintData.Joined` adds for absent declared columns, and the joined output tables (including qualified columns and unambiguous bare aliases) share one combined 2,000,000-cell budget. Serialization also enforces one combined 2,000,000 active cell limit across all emitted scopes and one 8 MiB UTF-8 JSON limit including `"tables"`, `"subreports"`, table names, column names, and container overhead. Templates remain capped at 16 MiB and PDFs at 32 MiB.
+- **Narrow scope:** `DataSetReport.RenderAsync` supplies named tables for the main report and its subreports. Database connections, SQL execution, explicit parameters, and custom print clock overrides are out of scope; use `PrintedReport.RenderAsync` when those are needed.
