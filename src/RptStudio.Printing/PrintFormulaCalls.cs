@@ -1,3 +1,5 @@
+using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Model.Objects;
 using RptStudio.Core;
 
 namespace RptStudio.Printing;
@@ -27,6 +29,40 @@ internal sealed class PrintFormulaCalls(ReportLayout layout, IReadOnlySet<string
     // A placed formula explicitly assigned to the print pass can also be evaluated from another band.
     // Other placed formulas keep their existing read-time or ordered-value bindings.
     internal static bool ExplicitPrintFormula(ReportFormula source) => source.Text.Contains("whileprintingrecords", StringComparison.OrdinalIgnoreCase);
+
+    internal static string? ValueSource(ReportObject obj) => obj switch
+    {
+        FieldObject field => field.FieldName,
+        SubreportObject { OnDemand: true } sub => sub.OnDemandCaptionFormula,
+        _ => null
+    };
+
+    internal static HashSet<string> PlacedSources(ReportDefinition report) => report.Sections.SelectMany(s => s.Objects)
+        .Select(ValueSource).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    // A field can also use print state through the named formulas its text references, directly or through another one.
+    // SP40 runs bare {@HiddenUpdate} and {@Bridge} -> {@HiddenUpdate} at the field's print position. A read-time
+    // formula keeps its own pass, so it does not make the field a print formula.
+    internal static bool MayUsePrintState(ReportDefinition report, ReportLayout layout, string source)
+    {
+        if (FormulaDependencies.MayUsePrintState(source)) return true;
+        if (!source.Contains("{@", StringComparison.Ordinal)) return false;
+        var placed = PlacedSources(report);
+        var named = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var pending = new Queue<string>();
+        pending.Enqueue(source);
+        while (pending.TryDequeue(out var text))
+            foreach (var (name, formula) in layout.Formulas)
+            {
+                if (!text.Contains("{@" + name + "}", StringComparison.OrdinalIgnoreCase) || !named.Add(name) ||
+                    placed.Contains("@" + name) && !ExplicitPrintFormula(formula) ||
+                    formula.Text.Contains("whilereadingrecords", StringComparison.OrdinalIgnoreCase) ||
+                    formula.Text.Contains("beforereadingrecords", StringComparison.OrdinalIgnoreCase)) continue;
+                if (FormulaDependencies.MayUsePrintState(formula.Text)) return true;
+                pending.Enqueue(formula.Text);
+            }
+        return false;
+    }
 
     private bool ReadColumn(string name) => columns?.ContainsKey("@" + name) == true;
 

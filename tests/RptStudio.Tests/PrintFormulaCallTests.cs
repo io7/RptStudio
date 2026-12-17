@@ -23,7 +23,7 @@ public sealed class PrintFormulaCallTests
     private static FormulaEngine.Check Analyze(ReportLayout layout, FormulaEngine.Check own, params ReportObject[] fields)
     {
         var report = new ReportDefinition { Sections = [new Section { Objects = [..fields] }] };
-        return new PrintFormulaCalls(layout, PrintVariables.PlacedSources(report), null).ForFormatting(own);
+        return new PrintFormulaCalls(layout, PrintFormulaCalls.PlacedSources(report), null).ForFormatting(own);
     }
 
     [Fact]
