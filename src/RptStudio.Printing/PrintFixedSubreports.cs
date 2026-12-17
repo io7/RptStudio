@@ -39,7 +39,9 @@ internal static class PrintFixedSubreports
                     {
                         placeholder.SetElementValue(ns + "Top", FormattableString.Invariant($"{strip.Top / 20m}pt"));
                         placeholder.SetElementValue(ns + "Height", FormattableString.Invariant($"{strip.Height / 20m}pt"));
-                        int width = Math.Min(strip.Width, placement.Bounds.Width);
+                        long stripEnd = (long)report.Page.LeftMarginTwips + placement.Bounds.Left + strip.Width;
+                        int width = placement.Links.Count == 0 && report.Page.WidthTwips > 0 && stripEnd <= report.Page.WidthTwips
+                            ? strip.Width : Math.Min(strip.Width, placement.Bounds.Width);
                         placeholder.SetElementValue(ns + "Width", FormattableString.Invariant($"{width / 20m}pt"));
                         placeholder.Add(new XElement(ns + "Style", new XElement(ns + "BackgroundColor", strip.Color)));
                     }

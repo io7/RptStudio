@@ -33,14 +33,15 @@ internal sealed partial class PrintSubreportEdges(PageLayout paper)
         {
             if (placements.Key is not { } name || !children.TryGetValue(name, out var rdl)) continue;
             bool sidePage = sideChildren.Contains(name);
+            bool fullContent = sidePage || clippedChildren.Contains(name);
             var frames = placements.Select(x => x.Parent?.Parent).OfType<XElement>()
-                .Where(x => x.Name == ns + "Rectangle" && (sidePage || x.Element(ns + "ToolTip") == null)
+                .Where(x => x.Name == ns + "Rectangle" && (fullContent || x.Element(ns + "ToolTip") == null)
                     && PrintLineLimits.FrameWidth(x) > 0)
                 .ToArray();
             if (frames.Length == 0) continue;
             var child = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
             double width = frames.Min(PrintLineLimits.FrameWidth);
-            var rightAligned = linked.Contains(name) || sidePage ? [] : child.Descendants(ns + "Table")
+            var rightAligned = linked.Contains(name) || fullContent ? [] : child.Descendants(ns + "Table")
                 .SelectMany(table =>
                 {
                     bool wider = PrintLineLimits.FrameWidth(table) > width + 0.001;
@@ -60,13 +61,13 @@ internal sealed partial class PrintSubreportEdges(PageLayout paper)
                     ((string?)t.Attribute("Name"))?.EndsWith("_Room", StringComparison.Ordinal) == true &&
                     t.Ancestors(ns + "Footer").Any())
                 .ToArray();
-            if (rightAligned.Length == 0 && rooms.Length == 0 && !sidePage) continue;
+            if (rightAligned.Length == 0 && rooms.Length == 0 && !fullContent) continue;
 
             // Each child has its own tokens. Keep a previously tagged bottom
             // spacer out of the content so it cannot generate a second sheet.
             Tag(frames, Part.Frame);
             Tag(rooms, Part.Room);
-            if (sidePage)
+            if (fullContent)
                 Tag(child.Descendants().Where(x => x.Name == ns + "Textbox" || x.Name == ns + "Rectangle")
                     .Except(rooms), Part.Content);
             else
@@ -83,6 +84,30 @@ internal sealed partial class PrintSubreportEdges(PageLayout paper)
                 }
             }
             children[name] = child.ToString(SaveOptions.DisableFormatting);
+        }
+        // Clip fixed-height header-strip placeholders whose background extends past the subreport frame.
+        int stripIndex = 0;
+        foreach (var frame in parent.Descendants(ns + "Rectangle").Where(r => PrintLineLimits.FrameWidth(r) > 0))
+        {
+            double frameWidth = PrintLineLimits.FrameWidth(frame);
+            var strips = frame.Element(ns + "ReportItems")?.Elements(ns + "Textbox")
+                .Where(t => t.Element(ns + "Style")?.Element(ns + "BackgroundColor") != null &&
+                    t.Element(ns + "Value")?.Value == "" &&
+                    PrintLineLimits.FrameWidth(t) > frameWidth + 0.001).ToArray() ?? [];
+            if (strips.Length == 0) continue;
+            string stripKey = "Strip" + (++stripIndex).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            void TagStrip(IEnumerable<XElement> boxes, Part part)
+            {
+                var token = prefix + marks.Count;
+                marks.Add(token, (stripKey, part));
+                foreach (var box in boxes)
+                {
+                    if (box.Element(ns + "ToolTip") == null) box.SetElementValue(ns + "ToolTip", token);
+                    else PrintItemMarks.Append(box, $"\"{token}\"");
+                }
+            }
+            TagStrip([frame], Part.Frame);
+            TagStrip(strips, Part.Content);
         }
         if (Active) main = parent.ToString(SaveOptions.DisableFormatting);
     }
@@ -122,14 +147,14 @@ internal sealed partial class PrintSubreportEdges(PageLayout paper)
                     var part = items[item].Part;
                     if (part == Part.Content)
                     {
-                        if (item is PageText t && item.X >= ink.SheetWidth - 0.01f)
+                        if (sideChildren.Contains(group.Key) && item is PageText t && item.X >= ink.SheetWidth - 0.01f)
                         {
                             if (item.W > 0 && !string.IsNullOrWhiteSpace(t.Text)) ink.OnNextSheet.Add(item);
                             continue;
                         }
                         var parent = frames.FirstOrDefault(f => item.Y >= f.Y - 0.01f && item.Y < f.Y + f.H &&
                             item.X >= f.X - 0.01f);
-                        if (parent != null && item.X + item.W > parent.X + parent.W)
+                        if (parent != null && item.X + item.W > parent.X + parent.W + 0.001f)
                             ink.Clips.Add(item, parent.X + parent.W);
                         continue;
                     }
