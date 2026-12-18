@@ -333,7 +333,7 @@ internal sealed partial class TemplateView : UserControl
             foreach (var obj in section.Objects)
             {
                 var box = Bounds(obj);
-                height = Math.Max(height, box.Top + (obj.Stroke?.EndSection > i ? 0d : box.Height));
+                height = Math.Max(height, box.Top + (obj.Stroke?.EndSection > i || obj.Stroke?.EndsAtTop == true ? 0d : box.Height));
             }
             string? bandColor = row?.Sections[i].Background ?? section.BackColor;
             bands[i] = new SectionCanvas(this) { ContextMenu = objectMenu, ClipToBounds = true, Background = ColorBrush(bandColor) ?? Brushes.Transparent, Tag = i,
@@ -495,7 +495,7 @@ internal sealed partial class TemplateView : UserControl
         var frame = new ControlFrame(this, obj)
         {
             Child = text, Background = Brushes.Transparent, BorderBrush = Brushes.SlateGray, ClipToBounds = true,
-            Width = Math.Max(1, box.Width / 15d), Height = Math.Max(1, box.Height / 15d),
+            Width = Math.Max(1, box.Width / 15d), Height = obj.Stroke?.EndsAtTop == true ? 1 : Math.Max(1, box.Height / 15d),
             BorderThickness = Outline(obj), ToolTip = FormatValue("ToolTip") ?? FormatValue("Hyperlink") ?? obj.Name, RenderTransform = new TranslateTransform()
         };
         if (obj.PictureId != null && current.Pictures.TryGetValue(obj.PictureId, out var picture) && picture.DataUrl is string url)
@@ -557,9 +557,9 @@ internal sealed partial class TemplateView : UserControl
         edits.DrawingStyles.TryGetValue(obj.Id, out var style);
         int pattern = style?.Pattern ?? stroke.Style;
         string? fill = rowFill ?? (style == null ? obj.Background : style.Fill);
-        int last = stroke.EndSection is int e && e > first && e < bands.Length ? e : first;
+        int last = !stroke.EndsAtTop && stroke.EndSection is int e && e > first && e < bands.Length ? e : first;
         double top = starts[first] + box.Top / 15d, width = box.Width / 15d;
-        double height = last == first ? box.Height / 15d : Math.Max(0, starts[last] + stroke.EndBottom / 15d - top);
+        double height = stroke.EndsAtTop ? 0 : last == first ? box.Height / 15d : Math.Max(0, starts[last] + stroke.EndBottom / 15d - top);
         var brush = ColorBrush(style?.Color ?? stroke.Color) ?? Brushes.Black;
         double thickness = Diagonal(obj) && pattern is 3 or 4 ? .65 : Math.Max(.65, (style?.WidthTwips ?? stroke.Twips) / 15d);
         double pen = pattern == 2 ? thickness / 3 : thickness;

@@ -1277,6 +1277,86 @@ test('the editors refuse the drawing sizes the engine refuses, with the engine m
   assert.equal(drawingRefusal(diagonal, {left:1500, top:40, width:800, height:100}), straight + 'Give the line a width of 0 or a height of 0.');
 });
 
+test('historical horizontal lines with a later end section render flat at their stored top without spanning fragments', async () => {
+  const bytes = await fs.readFile(path.resolve(__dirname, '../../../tests/fixtures/SpanningLines.rpt'));
+  const layout = await run('inspect', bytes);
+  const hSpan = layout.sections[0].objects.find(o => o.name === 'HSpan');
+  assert.equal(hSpan.stroke.endSection, 2);
+  assert.equal(hSpan.stroke.endsAtTop, true);
+  assert.equal(hSpan.stroke.rising, false);
+
+  const renderUrl = require('node:url').pathToFileURL(path.resolve(__dirname, '../../RptStudio.Web/wwwroot/studio-render.js')).href;
+  const {createReportRenderer} = await import(renderUrl);
+  function makeEl(tag, text) {
+    const el = {
+      tagName: tag.toUpperCase(), textContent: text ?? '', style: {}, dataset: {}, attributes: new Map(), children: [],
+      classList: {
+        items: new Set(),
+        add(...names) { for (const n of names) for (const part of String(n).split(/\s+/).filter(Boolean)) this.items.add(part); },
+        toggle(name, force) { if (force) this.items.add(name); else this.items.delete(name); },
+        contains(name) { return this.items.has(name); }
+      },
+      setAttribute(k, v) { this.attributes.set(k, String(v)); },
+      getAttribute(k) { return this.attributes.get(k); },
+      removeAttribute(k) { this.attributes.delete(k); },
+      append(...nodes) { this.children.push(...nodes); },
+      prepend(...nodes) { this.children.unshift(...nodes); },
+      replaceChildren(...nodes) { this.children = [...nodes]; },
+      cloneNode() { return makeEl(tag); }
+    };
+    return el;
+  }
+  const byIdMap = {
+    scroll: Object.assign(makeEl('div'), {clientWidth: 800}),
+    sheet: Object.assign(makeEl('div'), {offsetWidth: 600, offsetHeight: 400}),
+    sizer: makeEl('div'),
+    zoom: Object.assign(makeEl('select'), {value: '1'}),
+    tree: makeEl('div'),
+    'object-picker': makeEl('select')
+  };
+  const savedGlobals = {document: global.document, getComputedStyle: global.getComputedStyle, ResizeObserver: global.ResizeObserver, Option: global.Option};
+  global.document = {createElement: t => makeEl(t), createElementNS: (_ns, t) => makeEl(t)};
+  global.getComputedStyle = () => ({paddingLeft: '0', paddingRight: '0'});
+  global.ResizeObserver = class { observe() {} };
+  global.Option = class { constructor(text, value) { this.text = text; this.value = value; } };
+  try {
+    const withHeight = structuredClone(layout);
+    withHeight.sections[0].objects[0].bounds.height = 160;
+    const canvasItems = new Map();
+    const renderer = createReportRenderer({
+      state: {layout: withHeight, preview: false, previewRow: null},
+      byId: id => byIdMap[id],
+      element: (tag, text, cls) => { const el = makeEl(tag, text); if (cls) el.classList.add(cls); return el; },
+      clamp: (v, lo, hi) => Math.min(hi, Math.max(lo, v)),
+      authoring: null, fonts: new Map(), grids: new Map(), drawingStyles: new Map(),
+      canvasItems, outlineItems: new Map(), sectionsByObject: new Map(), formatTargets: new Map(),
+      parameterItems: new Map(), databaseFieldItems: new Map(), objectList: [],
+      boundsOf: o => o.bounds, isDiagonal: o => !!o.isDiagonal,
+      currentText: o => o.text || '', outlineText: o => o.name, objectLabel: o => o.name,
+      singleLine: () => false, select: () => {}, bindPropertyMenu: () => {}, textElementMenu: () => {},
+      endTextEdit: () => {},
+      outlineBuilders: {
+        databaseFieldOutline: () => makeEl('div'),
+        parameterOutline: () => makeEl('div'),
+        runningTotalOutline: () => makeEl('div'),
+        recordSortOutline: () => makeEl('div')
+      }
+    });
+    renderer.renderReport();
+    const item = canvasItems.get(withHeight.sections[0].objects[0]);
+    assert.equal(item.style.top, (120 / 15) + 'px');
+    assert.equal(item.style.height, '1px');
+    const svg = item.children.find(c => c.tagName === 'SVG');
+    assert.ok(svg, 'Expected inline SVG on the historical horizontal line');
+    const line = svg.children.find(c => c.tagName === 'LINE' && c.getAttribute('stroke') !== 'transparent');
+    assert.deepEqual([line.getAttribute('x1'), line.getAttribute('x2'), line.getAttribute('y1'), line.getAttribute('y2')], ['0', '100%', '0', '0']);
+    const fragments = byIdMap.sheet.children.flatMap(b => b.children).filter(c => c.classList.contains('shape-fragment'));
+    assert.equal(fragments.length, 0);
+  } finally {
+    Object.assign(global, savedGlobals);
+  }
+});
+
 function twips({left, top, width, height}) {
   return {left, top, width, height};
 }

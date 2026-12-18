@@ -34,7 +34,7 @@ export function createReportRenderer({
       shape.setAttribute("width","100%"); shape.setAttribute("height","100%"); shape.setAttribute("fill", fill || "none");
     } else {
       shape.setAttribute("x1","0"); shape.setAttribute("x2", b.width ? "100%" : "0");
-      const rising = stroke.rising && !isDiagonal(obj);
+      const rising = stroke.rising && !stroke.endsAtTop && !isDiagonal(obj);
       shape.setAttribute("y1", rising ? "100%" : "0"); shape.setAttribute("y2", !rising && b.height ? "100%" : "0");
     }
     const hairline = isDiagonal(obj) && (pattern === 3 || pattern === 4);
@@ -198,7 +198,7 @@ export function createReportRenderer({
       }
       const height = Math.max(section.heightTwips, ...section.objects.map(obj => {
         const bounds = boundsOf(obj);
-        return bounds.top + (obj.stroke?.endSection > sectionIndex ? 0 : bounds.height);
+        return bounds.top + (obj.stroke?.endSection > sectionIndex || obj.stroke?.endsAtTop ? 0 : bounds.height);
       }));
       const bandHeight = state.preview && hidden ? 0 : clamp(height / 15, state.preview ? 0 : 12, 6000);
       band.style.height = bandHeight + "px";
@@ -232,7 +232,7 @@ export function createReportRenderer({
         if (singleLine(obj)) item.classList.add("single-line");
         Object.assign(item.style, {
           left: b.left / 15 + "px", top: b.top / 15 + "px",
-          width: Math.max(1, b.width / 15) + "px", height: Math.max(1, b.height / 15) + "px",
+          width: Math.max(1, b.width / 15) + "px", height: (obj.stroke?.endsAtTop ? 1 : Math.max(1, b.height / 15)) + "px",
           fontFamily: obj.fontName || "Arial, sans-serif", fontSize: clamp(obj.fontSize || 10, 1, 400) + "pt",
           fontWeight: obj.bold ? "bold" : "normal", fontStyle: obj.italic ? "italic" : "normal",
           textDecoration: obj.underline ? "underline" : "none", textAlign: obj.alignment.toLowerCase()
@@ -270,9 +270,9 @@ export function createReportRenderer({
           item.classList.toggle("grid-cell", !!(grids.get(obj.gridId) ?? host?.crossTab?.options)?.showGrid);
           entry.classList.add("cell-entry");
         }
-        if (show && (!state.preview || !hidden) && obj.stroke?.endSection > sectionIndex && obj.stroke.endSection < layout.sections.length)
+        if (show && (!state.preview || !hidden) && !obj.stroke?.endsAtTop && obj.stroke?.endSection > sectionIndex && obj.stroke.endSection < layout.sections.length)
           spanning.push({item, obj, box:b, first:sectionIndex, rowFill:value?.background});
-        else if (obj.stroke) paintShape(item, obj, b, value?.background);
+        else if (obj.stroke) paintShape(item, obj, obj.stroke.endsAtTop ? {...b, height:0} : b, value?.background);
         if (obj.pictureId != null && layout.pictures[obj.pictureId]?.dataUrl) {
           const picture = element("img");
           picture.alt = obj.name || "Embedded picture";

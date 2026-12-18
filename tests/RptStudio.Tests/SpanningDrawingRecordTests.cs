@@ -349,13 +349,51 @@ public sealed class SpanningDrawingRecordTests
         Assert.Equal((0x0001, "00000100", 2880, 0, 4320, 240), Saved(sample, "HSpan"));
         var doc = ReportDocument.Open(sample);
         var line = Named(doc, "HSpan");
-        Assert.Equal((new ObjectBounds(1440, 120, 2880, 0), 2, true, true),
-            (line.Bounds, line.Stroke!.EndSection, line.VerticalBoundsReadOnly, line.CanSetBounds));
+        Assert.Equal((new ObjectBounds(1440, 120, 2880, 0), 2, true, true, true, false),
+            (line.Bounds, line.Stroke!.EndSection, line.Stroke.EndsAtTop, line.VerticalBoundsReadOnly, line.CanSetBounds, line.Stroke.Rising));
+        Assert.Equal(sample, doc.SaveDesign(new()));
         // The engine messages that Test-DrawingStyles.ps1 expects from the Visual Studio inspector.
         Assert.Equal(HorizontalEnd, Assert.Throws<ArgumentException>(() =>
             doc.SaveDesign(new() { Bounds = { [line.Id] = line.Bounds with { Width = 3000 } } })).Message);
         Assert.Equal("Give the drawing a nonzero width or height.", Assert.Throws<ArgumentException>(() =>
             doc.SaveDesign(new() { Bounds = { [line.Id] = line.Bounds with { Width = 0 } } })).Message);
+    }
+
+    [Fact]
+    public void HistoricalHorizontalLinesExposeEndsAtTopAndStayByteIdenticalOnOpenAndSave()
+    {
+        byte[] groupDrawings = Fixture("GroupDrawings.rpt");
+        var groupDoc = ReportDocument.Open(groupDrawings);
+        Assert.Equal(groupDrawings, groupDoc.SaveDesign(new()));
+        var guide = Named(groupDoc, "GroupGuide");
+        var frame = Named(groupDoc, "GroupFrame");
+        Assert.True(guide.Stroke!.EndsAtTop);
+        Assert.False(guide.Stroke.Rising);
+        Assert.False(frame.Stroke!.EndsAtTop);
+
+        // Moving a historical word-1 vertical guide normalizes it to word 0, clearing EndsAtTop.
+        byte[] movedGuide = groupDoc.SaveDesign(new() { Bounds = { [guide.Id] = guide.Bounds with { Left = 780 } } });
+        Assert.False(Named(ReportDocument.Open(movedGuide), "GroupGuide").Stroke!.EndsAtTop);
+
+        // A historical word-1 horizontal line with nonzero stored height still exposes EndsAtTop
+        // and clears it once its end returns to its own section.
+        byte[] withHeight = SetTail(
+            groupDoc.InsertControl(new("", 2, "Line", "HMain", new(4900, 40, 1000, 0))),
+            "HMain", 4, 5900, 180, -160, word: 1);
+        var hDoc = ReportDocument.Open(withHeight);
+        Assert.Equal(withHeight, hDoc.SaveDesign(new()));
+        var hMain = Named(hDoc, "HMain");
+        Assert.True(hMain.Stroke!.EndsAtTop);
+        Assert.False(hMain.Stroke.Rising);
+
+        byte[] returned = hDoc.SetDrawingDestination(new(hMain.Id, 2, 40));
+        var back = Named(ReportDocument.Open(returned), "HMain");
+        Assert.False(back.Stroke!.EndsAtTop);
+        Assert.Null(back.Stroke.EndSection);
+
+        // A word-0 cross-section diagonal keeps EndsAtTop false.
+        byte[] diagonal = SetTail(withHeight, "HMain", 4, 4900, 180, 160, word: 0);
+        Assert.False(Named(ReportDocument.Open(diagonal), "HMain").Stroke!.EndsAtTop);
     }
 
     [Fact]
