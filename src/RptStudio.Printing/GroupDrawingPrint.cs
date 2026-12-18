@@ -370,8 +370,10 @@ internal sealed partial class GroupDrawingPrint
                 int diagonal = NativeShapeModel.IsDiagonalInSap(shape) ? shape.Bounds.Width : 0;
                 bool point = endsAtItsTop && !embedded && shape.Bounds.Height > 0 && NativeShapeModel.IsHorizontalPoint(shape);
                 matched.Add((source, new(kind, lastDetail || shape.ExtendToBottomOfSection ? height : shape.EndBottomTwips, height,
-                    // A split header's drawings are measured only where the group is on one page.
-                    endsAtItsTop || kind != SpanKind.HeaderToFooter || diagonal > 0 || split, diagonal, (float)StartShiftTwips(shape) / 20, point), shadow));
+                    // A split header's drawings and diagonals outside a single nonrepeating main group
+                    // are measured only where the group is on one page. Single-group main diagonals
+                    // continue across pages as measured in m3-modes head-m3__long (SP40).
+                    endsAtItsTop || kind != SpanKind.HeaderToFooter || (diagonal > 0 && !level.MainLayout) || split, diagonal, (float)StartShiftTwips(shape) / 20, point), shadow));
             }
             if (matched.Count == 0) continue;
             if (wrap)
@@ -977,7 +979,9 @@ internal sealed partial class GroupDrawingPrint
 
                 if (scope.SamePage || span.OnePageOnly || start.PageIndex >= footer.PageIndex || starts[^1].PageIndex > footer.PageIndex
                     || starts.Select(a => a.PageIndex).Distinct().Count() != starts.Length
-                    || start.Item is not (PageRectangle or PageLine) || start.Item is PageLine { } upright && upright.X != upright.X2)
+                    || (span.DiagonalWidthTwips > 0
+                        ? starts.Any(a => a.Item is not PageLine)
+                        : start.Item is not (PageRectangle or PageLine) || start.Item is PageLine { } upright && upright.X != upright.X2))
                     continue;
                 var pieces = new List<(int PageIndex, PageItem? Item, float Top, float Bottom)>();
                 for (int n = start.PageIndex; n <= footer.PageIndex; n++)
@@ -987,13 +991,13 @@ internal sealed partial class GroupDrawingPrint
                     if (scope.Embedded)
                     {
                         if (FrameOn(n) is not { } box) break;
-                        top = anchor?.Item.Y ?? Math.Max(box.Y, HeadersAbove(n));
+                        top = anchor is not null ? anchor.Item.Y - span.StartShiftPoints : Math.Max(box.Y, HeadersAbove(n));
                         pieceBottom = n == footer.PageIndex ? bottom : box.Y + box.H;
                         if (!Inside(start.Item, box, top, pieceBottom)) break;
                     }
                     else
                     {
-                        if (anchor is not null) top = anchor.Item.Y;
+                        if (anchor is not null) top = anchor.Item.Y - span.StartShiftPoints;
                         else if (bodyTops.TryGetValue(n, out float bodyTop)) top = Math.Max(bodyTop, HeadersAbove(n));
                         else if (fixedBodyTop is { } fixedTop) top = Math.Max(fixedTop, HeadersAbove(n));
                         else break;
@@ -1013,6 +1017,7 @@ internal sealed partial class GroupDrawingPrint
                     var item = existing ?? AddPiece(page, start.Item);
                     if (item is PageLine line)
                     {
+                        if (span.DiagonalWidthTwips > 0) line.X2 = line.X + span.DiagonalWidthTwips / 20f;
                         line.Y = top;
                         line.Y2 = pieceBottom;
                     }

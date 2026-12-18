@@ -464,18 +464,32 @@ public sealed class SpanningDrawingRecordTests
         Assert.Equal(new[] { (281.0, 331.0, 84.6, 84.6), (281.0, 331.0, 126.6, 126.6) }, await BlackStrokes(bytes, 281));
     }
 
-    [Fact]
-    public async Task AnUnmeasuredDiagonalAcrossPagesKeepsTheLocalStroke()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(200)]
+    public async Task AWordZeroDiagonalContinuesAcrossPagesFromStartToGroupFooter(int storedHeight)
     {
+        // SP40 m3-modes head-m3__long (evidence/review-141-676fdb5/native-format-vs-sap/sap/m3-modes/head-m3__long.pdf):
+        // a cross-section word-0 diagonal in a single nonrepeating group runs from (L, GH+T) to (L+|W|, bodyBottom)
+        // on its start page, from (L, bodyTop) to (L+|W|, bodyBottom) on middle pages, and from (L, bodyTop) to
+        // (L+|W|, GF+EndBottom) on its final page, with no 0.5 pt stroke shift.
         var inserted = ReportDocument.Open(Fixture("GroupDrawings.rpt")).InsertControl(new("", 2, "Line", "Across", new(3400, 100, 100, 0)));
-        var template = SetTail(inserted, "Across", 4, 3400, 100, 0, word: 0);
+        var template = SetTail(inserted, "Across", 4, 3400, 100, storedHeight, word: 0);
         using var input = JsonDocument.Parse(Fixture("CustomerGroups.json"));
         var data = JsonSerializer.SerializeToElement(new { rows = Enumerable.Repeat(input.RootElement.GetProperty("rows")[0], 130) });
         using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(template, data)).Pdf);
-        Assert.True(pdf.NumberOfPages > 1);
-        var local = Assert.Single(pdf.GetPages().SelectMany(page => Paths(page, 0)), p => Math.Abs(p.Left - 206) <= .1);
-        Assert.Equal(5, local.Width, 2);
-        Assert.Equal(0, local.Height, 2);
+        Assert.Equal(3, pdf.NumberOfPages);
+        var strokes = pdf.GetPages().Select(page =>
+        {
+            var stroke = Assert.Single(Paths(page, 0), p => Math.Abs(p.Left - 206) <= .1);
+            return (Math.Round(stroke.Left, 2), Math.Round(stroke.Right, 2),
+                Math.Round(page.Height - stroke.Top, 1), Math.Round(page.Height - stroke.Bottom, 1));
+        }).ToArray();
+        // Start page: y = 87.1 (GH top 82.1 + 5 pt) to bodyBottom 775.0; middle: 52.1..775.0; last: 52.1..GF+5 pt.
+        Assert.Equal((206.0, 211.0, 87.1, 775.0), strokes[0]);
+        Assert.Equal((206.0, 211.0, 52.1, 775.0), strokes[1]);
+        Assert.Equal((206.0, 211.0, 52.1), (strokes[2].Item1, strokes[2].Item2, strokes[2].Item3));
+        Assert.True(strokes[2].Item4 > 52.1 && strokes[2].Item4 < 775.0);
     }
 
     [Fact]
