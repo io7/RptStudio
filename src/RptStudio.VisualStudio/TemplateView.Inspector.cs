@@ -204,7 +204,7 @@ internal sealed partial class TemplateView
         label.Visibility = caption.Visibility = obj?.Editable == true ? Visibility.Visible : Visibility.Collapsed;
         openLinks.Visibility = openSubreport.Visibility = obj?.SubreportId != null ? Visibility.Visible : Visibility.Collapsed;
         geometry.Visibility = obj?.CanSetBounds == true ? Visibility.Visible : Visibility.Collapsed;
-        geometry.IsEnabled = !readOnly;
+        geometry.IsEnabled = !readOnly && !showingPreview;
         gridOptions.Visibility = obj?.CrossTab != null ? Visibility.Visible : Visibility.Collapsed;
         var grid = obj?.CrossTab;
         bool choiceAvailable = grid?.Measures.Length > 1;
@@ -252,7 +252,7 @@ internal sealed partial class TemplateView
     private void ApplyBounds()
     {
         var obj = selected;
-        if (obj == null || !obj.CanSetBounds || readOnly) return;
+        if (obj == null || !obj.CanSetBounds || readOnly || showingPreview) return;
         if (Extended && obj.Kind == "Line" && coordinates.Skip(2).Any(c => c.Text.TrimStart().StartsWith("-", StringComparison.Ordinal)))
         {
             ShowError(DownwardOnly);
@@ -272,7 +272,7 @@ internal sealed partial class TemplateView
 
     private void SetBounds(TemplateObject obj, TemplateBounds bounds)
     {
-        if (readOnly || !obj.CanSetBounds || bounds.SameAs(Bounds(obj))) return;
+        if (readOnly || showingPreview || !obj.CanSetBounds || bounds.SameAs(Bounds(obj))) return;
         if (DrawingRefusal(obj, bounds) is { } refusal)
         {
             ShowError(refusal);
@@ -297,8 +297,6 @@ internal sealed partial class TemplateView
             });
             return;
         }
-        // A sample-row preview takes no edits, as a style change does not.
-        if (showingPreview) return;
         var before = Bounds(obj);
         string scope = Selection.Scope, id = obj.Id;
         int? placement = obj.FormatIndex;
