@@ -10,9 +10,9 @@ namespace RptStudio.Tests;
 
 public sealed class FormulaNullTreatmentTests
 {
-    private static byte[] Sample(bool convertDatabase = false)
+    private static byte[] Sample(bool convertDatabase = false, string template = "BasicSyntax.rpt")
     {
-        var bytes = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var bytes = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, template));
         return NativeReportFixture.ReplaceContents(bytes, "", contents =>
         {
             var raw = ContentsCodec.Decode(contents);
@@ -23,6 +23,69 @@ public sealed class FormulaNullTreatmentTests
             raw[dataStart + 4] ^= (byte)(options.Data[4] ^ (convertDatabase ? 1 : 0));
             return ContentsCodec.Encode(raw, contents);
         });
+    }
+
+    // The AccSub print has no parent names. Its three source rows do not
+    // supply the numeric key tested by {customer.customer_id} <= 10.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NumericSelectionDistinguishesAMissingKeyFromARealZero(bool defaults)
+    {
+        var file = Sample(defaults, "EmbeddedSingleCounter.rpt");
+        using var input = JsonDocument.Parse("""
+            {"rows":[
+              {"customer.name":"Absent"},
+              {"customer.name":"Explicit","customer.customer_id":null},
+              {"customer.name":"Zero","customer.customer_id":0},
+              {"customer.name":"Boundary","customer.customer_id":10},
+              {"customer.name":"Above","customer.customer_id":11}
+            ],"subreports":{"/1":[]}}
+            """);
+        var print = await PrintedReport.RenderAsync(file, input.RootElement);
+        Assert.Empty(print.Warnings);
+        var text = PrintedReport.ReadPage(print.Pdf, 1).Text;
+        Assert.Contains("Zero", text);
+        Assert.Contains("Boundary", text);
+        Assert.DoesNotContain("Above", text);
+        Assert.Equal(defaults, text.Contains("Absent", StringComparison.Ordinal));
+        Assert.Equal(defaults, text.Contains("Explicit", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("< 1", true, false)]
+    [InlineData("> -1", true, true)]
+    [InlineData(">= 0", true, true)]
+    [InlineData("= 0", true, false)]
+    [InlineData("<> 1", true, false)]
+    [InlineData("<= 0.5", true, false)]
+    public async Task DirectNumericComparisonsExcludeNulls(string comparison, bool zero, bool one)
+    {
+        var doc = ReportDocument.Open(Sample(false, "EmbeddedSingleCounter.rpt"));
+        var slot = doc.Layout.Scripts.Single(s => s.Kind == "Record selection");
+        var file = doc.SetScript(new("", slot.Name, "Crystal", "Boolean", "{customer.customer_id} " + comparison)
+            { Ordinal = slot.Ordinal, Kind = slot.Kind });
+        using var input = JsonDocument.Parse("""
+            {"rows":[{"customer.name":"NullKey","customer.customer_id":null},{"customer.name":"RealZero","customer.customer_id":0},
+                {"customer.name":"RealOne","customer.customer_id":1}],"subreports":{"/1":[]}}
+            """);
+        var print = await PrintedReport.RenderAsync(file, input.RootElement);
+        Assert.Empty(print.Warnings);
+        var text = PrintedReport.ReadPage(print.Pdf, 1).Text;
+        Assert.DoesNotContain("NullKey", text);
+        Assert.Equal(zero, text.Contains("RealZero", StringComparison.Ordinal));
+        Assert.Equal(one, text.Contains("RealOne", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task MissingNumericKeysLeaveTheSameEmptyBandAsFilteredRows()
+    {
+        var file = Sample(false, "EmbeddedSingleCounter.rpt");
+        using var missing = JsonDocument.Parse("""{"rows":[{"customer.name":"Missing"}],"subreports":{"/1":[]}}""");
+        using var above = JsonDocument.Parse("""{"rows":[{"customer.name":"Above","customer.customer_id":11}],"subreports":{"/1":[]}}""");
+        var control = await PrintedReport.RenderAsync(file, above.RootElement);
+        var print = await PrintedReport.RenderAsync(file, missing.RootElement);
+        Assert.Equal(PrintedReport.ReadPage(control.Pdf, 1).Text, PrintedReport.ReadPage(print.Pdf, 1).Text);
     }
 
     [Fact]

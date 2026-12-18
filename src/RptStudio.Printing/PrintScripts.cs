@@ -15,6 +15,23 @@ internal static partial class PrintScripts
     [GeneratedRegex(@"\b" + ClockFunction + @"\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ClockToken();
 
+    // A direct numeric comparison in the RDL filter can coerce a database
+    // null to zero. SP40 AccSub selects no rows for a missing key <= 10.
+    // Guard only a complete, single comparison against a numeric literal.
+    [GeneratedRegex(@"\A\s*\{([^{}]+)\}\s*(?:<=|>=|<>|=|<|>)\s*[+-]?[0-9]+(?:\.[0-9]+)?\s*\z", RegexOptions.CultureInvariant)]
+    private static partial Regex NumericComparison();
+
+    internal static string? RecordSelection(ReportLayout layout)
+    {
+        string? selection = layout.Selections.Record;
+        if (selection == null || layout.Inputs?.Nulls is not { ConvertDatabase: false } nulls) return selection;
+        var match = NumericComparison().Match(selection);
+        if (!match.Success) return selection;
+        string field = match.Groups[1].Value;
+        return nulls.Fields.GetValueOrDefault(field.ToLowerInvariant()) is 1 or 2
+            ? $"Not IsNull({{{field}}}) And ({selection})" : selection;
+    }
+
     // The evaluator supplies both the print's clock and the owning document's saved clock.
     // A condition can reach either one through named formulas and custom functions.
     internal static bool UsesReportClock(ReportFormula source, ReportLayout layout, bool independentOnly = false)
@@ -49,7 +66,7 @@ internal static partial class PrintScripts
         {
             if (!visited.Add(definition)) return;
             PrintChartFields.Apply(definition, scope);
-            definition.RecordSelectionFormula = scope.Selections.Record;
+            definition.RecordSelectionFormula = RecordSelection(scope);
             definition.GroupSelectionFormula = scope.Selections.Group;
             var savedFilter = scope.Scripts.FirstOrDefault(s => s.Kind == "Saved data selection")?.Text;
             if (savedRows && !string.IsNullOrWhiteSpace(savedFilter))
