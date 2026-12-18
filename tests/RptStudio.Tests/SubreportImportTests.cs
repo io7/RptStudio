@@ -401,11 +401,13 @@ public sealed class SubreportImportTests
         var inserted = ReportDocument.Open(ReportDocument.CreateBlank()).InsertControl(Placement(Customers));
         var records = TslvReader.ReadAll(NativeReportFixture.Payload(inserted));
         var format = records.SkipWhile(r => r.Tag != 163).TakeWhile(r => r.Tag != 164).Single(r => r.Tag == 253);
-        // Bytes 0..44 of the 66-byte 252 block that SAP writes for the subreport it inserts
-        // (evidence/R-003/sap/subreport.rpt). Bytes 8..9 hold Can Grow, on. SAP adds a 21-byte
-        // fit-setting trailer (1, "Fit to box") that RptStudio does not write.
+        // Full 66-byte 252 block that SAP writes for the subreport it inserts
+        // (evidence/R-003/sap/subreport.rpt): byte 2 is Horizontal_Alignment = 1 (Left),
+        // bytes 8..9 hold Can Grow = 1, and bytes 45..65 hold the Display Method trailer
+        // (version 1, mode 1, "Fit to box").
         byte[] crystal = [0, 1, 1, 6, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0,
-            0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0, 0, 0];
+            0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 1, 0, 0, 0, 1, 0, 0, 0, 11, (byte)'F', (byte)'i', (byte)'t', (byte)' ', (byte)'t', (byte)'o', (byte)' ', (byte)'b', (byte)'o', (byte)'x', 0];
         Assert.Equal(crystal, format.ParseChildren().Single(r => r.Tag == 252).Data);
         // After its 252 block, SAP's 253 record holds 14 empty condition-hook slots of 8 bytes each
         // (evidence/R-003/sap/subreport.rpt, decoded in review-139-5264b2a/verify-L2/sap-r003-253-dump.txt).

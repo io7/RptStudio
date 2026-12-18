@@ -147,22 +147,39 @@ internal static class NativeControlWriter
     private static readonly TslvRecord BlankHeader = Blank[0].ParseChildren()[0];
     private static readonly PlainCaption BlankCaption = PlainCaption.Read(BlankBytes, Blank, 0, Blank.Count - 1, "", 1)!;
     private static readonly byte[] FieldFormat = Resource("FieldFormat");
+    private static readonly byte[] FieldFormatTail = TailAfterFormat(FieldFormat);
     internal static readonly byte[] SubreportFont = TslvReader.ReadAll(FieldFormat)
         .Where(r => r.Tag is 257 or 8 or 258).SelectMany(r => Frame(r.Tag, r.Data)).ToArray();
-    private static readonly byte[] SubreportFormat = GrowingFormat(Blank.Single(r => r.Tag == 253));
+    private static readonly TslvRecord DefaultFormatRecord = ObjectFormatRecord(alignment: 0, canGrow: false);
+    private static readonly byte[] DefaultFormat = Frame(253, DefaultFormatRecord.Data);
+    private static readonly byte[] SubreportFormat = Frame(253, ObjectFormatRecord(alignment: 1, canGrow: true).Data);
 
-    // Crystal inserts a subreport with Can Grow on, so the placement takes the child's printed height.
-    // A placement that cannot grow shows only the top of the child, as tall as the placement:
-    // a child that opens with a blank report header then prints nothing.
-    private static byte[] GrowingFormat(TslvRecord template)
+    // Crystal's tag-253 common format wrapper holds an inner 66-byte tag-252 record and 14 empty
+    // conditional-formula hook slots. Byte 2 is Horizontal_Alignment (0 = Default for lines, boxes,
+    // text, fields and pictures; 1 = Left for subreport placements, with Can Grow on at byte 9).
+    // Modern Crystal appends a 21-byte Display Method trailer (version 1, mode 1, "Fit to box")
+    // to every newly authored object.
+    private static TslvRecord ObjectFormatRecord(byte alignment, bool canGrow)
     {
-        var block = FormatProperties.Block.Read(template, 0, 8 + template.Data.Length)
-            ?? throw new InvalidOperationException("The object format template has no native format block.");
-        int canGrow = FormatProperties.Specs.Single(s => s.Key == "CanGrow").Field;
-        return block.SetValue(block.Cells[canGrow], "1");
+        var template = Blank.Single(r => r.Tag == 253);
+        var properties = template.ParseChildren().Single(r => r.Tag == 252);
+        byte[] payload = [..properties.Data, 0, 1, 0, 0, 0, 1, ..String("Fit to box")];
+        payload[2] = alignment;
+        payload[9] = (byte)(canGrow ? 1 : 0);
+        byte[] data = [..Frame(252, payload), ..template.Data.AsSpan(8 + properties.Data.Length)];
+        return TslvReader.ReadAll(Frame(253, data)).Single();
     }
 
-    internal static TslvRecord PictureFormatTemplate(int tag) => Blank.Single(r => r.Tag == tag);
+    private static byte[] TailAfterFormat(byte[] template)
+    {
+        var records = TslvReader.ReadAll(template);
+        if (records.Count < 2 || records[0].Tag != 253)
+            throw new InvalidOperationException("The field format template must open with record 253.");
+        return template.AsSpan(records[1].StreamOffset).ToArray();
+    }
+
+    internal static TslvRecord PictureFormatTemplate(int tag) =>
+        tag == 253 ? DefaultFormatRecord : Blank.Single(r => r.Tag == tag);
 
     private static byte[] Resource(string name)
     {
@@ -191,8 +208,9 @@ internal static class NativeControlWriter
             BinaryPrimitives.WriteUInt16BigEndian(tail.AsSpan(8), checked((ushort)lines.Length));
             result.Write(Frame(165, [..common, ..tail]));
             result.Write(placement);
-            int format = Blank[2].StreamOffset;
-            result.Write(BlankBytes, format, BlankCaption.Start - format);
+            result.Write(DefaultFormat);
+            int afterFormat = Blank[3].StreamOffset;
+            result.Write(BlankBytes, afterFormat, BlankCaption.Start - afterFormat);
             BlankCaption.Write(result, BlankBytes, lines);
             result.Write(BlankBytes.AsSpan(BlankCaption.End));
         }
@@ -201,7 +219,8 @@ internal static class NativeControlWriter
             byte[] slot = UInt16(field.Slot);
             result.Write(Frame(159, [..common, ..String(field.Source), fieldKind, ..slot, 0, 0, 0, 0, 0, 0, ..slot, fieldKind]));
             result.Write(placement);
-            result.Write(FieldFormat);
+            result.Write(DefaultFormat);
+            result.Write(FieldFormatTail);
             result.Write(Frame(160, []));
         }
         else
@@ -213,7 +232,7 @@ internal static class NativeControlWriter
             var drawing = Frame(169, [..common, ..UInt16(control.Section), ..NativeShapeGeometry.Coordinate(right), ..NativeShapeGeometry.Coordinate(b.Top + b.Height), 0, 0]);
             result.Write(Frame(tag, [..drawing, ..UInt16(NativeShapeGeometry.Kind(tag == 172, leftEdge))]));
             result.Write(placement);
-            result.Write(Frame(253, Blank.Single(r => r.Tag == 253).Data));
+            result.Write(DefaultFormat);
             var border = Blank.Single(r => r.Tag == 237);
             var edges = border.ParseChildren()[0];
             edges.Data[leftEdge ? 0 : 2] = 1;
@@ -259,11 +278,10 @@ internal static class NativeControlWriter
     internal static byte[] Picture(NewControl control, NativePicture picture, int ordinal)
     {
         var (header, position) = Geometry(control);
-        var format = Blank.Single(r => r.Tag == 253);
         var border = Blank.Single(r => r.Tag == 237);
         // Schema-7 static picture, its display scale in thousandths, then the OLE storage reference.
         return [..Frame(175, [..Frame(174, [..header, ..new byte[4]]), ..new byte[4]]), ..position,
-            ..Frame(format.Tag, format.Data), ..Frame(border.Tag, border.Data),
+            ..DefaultFormat, ..Frame(border.Tag, border.Data),
             ..Frame(9, [..new byte[8], ..Int32(NativePicture.Scale(control.Bounds.Width, picture.Width)),
                 ..Int32(NativePicture.Scale(control.Bounds.Height, picture.Height)), ..new byte[16]]),
             ..Frame(189, [..Int32(ordinal), 0, 0, 0, 0, 0, 1, 0, 0]), ..Frame(176, [])];
@@ -275,7 +293,7 @@ internal static class NativeControlWriter
         int natural = NativeDatabasePicture.InitialSize;
         return [..Frame(177, [..Frame(174, [..header, ..new byte[4]]), ..String(field.Source), 0, ..UInt16(field.Slot),
                 ..UInt16(natural), ..UInt16(natural), ..Int32(cache), ..UInt16(1), ..Int32(cache)]), ..position,
-            ..Frame(253, Blank.Single(r => r.Tag == 253).Data), ..Frame(237, Blank.Single(r => r.Tag == 237).Data),
+            ..DefaultFormat, ..Frame(237, Blank.Single(r => r.Tag == 237).Data),
             ..Frame(9, [..new byte[8], ..Int32(NativePicture.Scale(control.Bounds.Width, natural, 1440)),
                 ..Int32(NativePicture.Scale(control.Bounds.Height, natural, 1440)), ..new byte[16]]), ..Frame(178, [])];
     }
