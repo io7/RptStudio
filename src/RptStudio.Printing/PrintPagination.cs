@@ -67,6 +67,7 @@ internal sealed class PrintPagination(PageLayout paper, PrintClock clock, List<s
         using (var pages = await initial.BuildPages())
         {
             Continuation.Complete(pages);
+            PageBreaks.ReadMarks(pages);
             plan.RunningTotals?.ReadMarks(pages);
             plan.Variables?.Apply(pages, clock, warnings, Flow, metrics, measuring: true);
             Flow.Measure(pages, metrics);
@@ -108,8 +109,10 @@ internal sealed class PrintPagination(PageLayout paper, PrintClock clock, List<s
             // so a copied page footer total gets its own page's value. Read the temporary
             // tooltip marks in reverse order before applying variable formats.
             Continuation.Complete(pages);
+            PageBreaks.ReadMarks(pages);
             Edges.ReadMarks(pages);
             plan.RunningTotals?.ReadMarks(pages);
+            plan.Variables?.ReadBandMarks(pages);
             Flow.BindPieces(pages);
             formats?.CheckRecordErrors(pages);
             var shadows = formats?.ApplyGeometry(pages);
