@@ -104,11 +104,14 @@ public sealed class GroupDrawingPageBreakTests
         }
     }
 
-    [Fact]
-    public async Task AStaticallySuppressedPageFooterFreesItsRoomEvenWithObjects()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("// Hide the draft")]
+    [InlineData("  // PageNumber = 1\r\n \t// Display notes only  ")]
+    public async Task AStaticallySuppressedPageFooterFreesItsRoomEvenWithObjects(string? formula)
     {
         // SP40 PFContentSuppressed fits two more rows on each full page.
-        var report = WithPageFooter(true, null, content: true);
+        var report = WithPageFooter(true, formula, content: true);
         using var pdf = await Render(report, Rows(("Key", 130), ("Strategic", 3)));
         Assert.Equal(3, pdf.NumberOfPages);
         AssertPieces(pdf.GetPage(1), (84.1, 793.1));
@@ -116,6 +119,16 @@ public sealed class GroupDrawingPageBreakTests
         AssertPieces(pdf.GetPage(3), (52.1, 181.1), (189.1, 247.1));
         Assert.Contains(pdf.GetPage(1).GetWords(), w => w.Text == "K058");
         Assert.Contains(pdf.GetPage(2).GetWords(), w => w.Text == "K059");
+    }
+
+    [Fact]
+    public void AConditionAfterACommentDoesNotReleaseTheHiddenFooterBand()
+    {
+        var report = WithPageFooter(true, "// An actual condition follows\r{customer.credit_limit} > 0", content: true);
+        const string original = "<Report><PageFooter><ReportItems><Rectangle><Visibility><Hidden>true</Hidden></Visibility></Rectangle></ReportItems></PageFooter></Report>";
+        string rdl = original;
+        PrintPageFooter.Apply(report, ref rdl);
+        Assert.Equal(original, rdl);
     }
 
     [Fact]
