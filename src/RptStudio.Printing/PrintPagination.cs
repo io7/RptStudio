@@ -135,6 +135,7 @@ internal sealed class PrintPagination(PageLayout paper, PrintClock clock, List<s
                 foreach (var (page, item) in shadows) PrintConditionalFormats.Plan.InsertDropShadow(page, item, Edges, PaintOrder);
             Sheets.Split(pages);
             PaintOrder.Apply(pages, Edges);
+            PrintDrawingStrokes.Apply(pages, PaintOrder, Edges);
             var links = plan.Drilldowns?.Read(pages, clock.StartedAt) ?? [];
             if (Decorations.HasCaptions) await Decorations.Apply(result, pages, Edges);
             await PdfCulture.Write(() => Edges.Render(result, output, pages));

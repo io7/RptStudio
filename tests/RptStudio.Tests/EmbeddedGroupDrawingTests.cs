@@ -143,10 +143,10 @@ public sealed class EmbeddedGroupDrawingTests
         Assert.Equal(4, guides.Count(g => Near(g.Height, 46)));
         Assert.Equal(2, guides.Count(g => Near(g.Height, 3)));
 
-        // Left placement: page margin 36pt + placement 0pt + guide 39pt = 75pt.
-        // Right placement: page margin 36pt + placement 253pt + guide 39pt = 328pt.
-        Assert.Equal(5, guides.Count(g => Near(g.Left, 75)));
-        Assert.Equal(5, guides.Count(g => Near(g.Left, 328)));
+        // Left placement: page margin 36pt + placement 0pt + guide 39pt + 0.5pt stroke = 75.5pt.
+        // Right placement: page margin 36pt + placement 253pt + guide 39pt + 0.5pt stroke = 328.5pt.
+        Assert.Equal(5, guides.Count(g => Near(g.Left, 75.5)));
+        Assert.Equal(5, guides.Count(g => Near(g.Left, 328.5)));
         AssertFramesMatchGuides(page, guides, offsetFromGuide: 18, frameWidth: 24);
     }
 
@@ -201,7 +201,7 @@ public sealed class EmbeddedGroupDrawingTests
         using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(report, rows.RootElement)).Pdf);
         var page = Assert.Single(pdf.GetPages());
         (double Top, double Bottom)[] pieces = [(146.1, 180.1), (188.1, 234.1), (334.1, 368.1), (376.1, 422.1), (522.1, 525.1)];
-        foreach (double x in new[] { 72.0, 322.0 })
+        foreach (double x in new[] { 72.5, 322.5 })
         {
             var guides = VerticalPaths(page, Guide).Where(g => Near(g.Left, x))
                 .Select(g => (Top: page.Height - g.Top, Bottom: page.Height - g.Bottom)).OrderBy(g => g.Top).ToArray();
@@ -316,13 +316,13 @@ public sealed class EmbeddedGroupDrawingTests
         // InvTwoSplit): row 2 starts 30pt lower, and so does row 3's Right placement on page 4.
         string[] pieces =
         [
-            "72:84.1-118.1 72:126.1-172.1 72:257.1-291.1 72:299.1-345.1 342:84.1-118.1 342:126.1-172.1 342:257.1-291.1 342:299.1-345.1",
-            "72:84.1-706.1 72:714.1-799.1",
-            "72:52.1-796.1",
-            "72:52.1-445.1 342:530.1-795.1",
-            "342:52.1-409.1 342:417.1-802.1",
-            "342:52.1-796.1",
-            "342:52.1-145.1",
+            "72.5:84.1-118.1 72.5:126.1-172.1 72.5:257.1-291.1 72.5:299.1-345.1 342.5:84.1-118.1 342.5:126.1-172.1 342.5:257.1-291.1 342.5:299.1-345.1",
+            "72.5:84.1-706.1 72.5:714.1-799.1",
+            "72.5:52.1-796.1",
+            "72.5:52.1-445.1 342.5:530.1-795.1",
+            "342.5:52.1-409.1 342.5:417.1-802.1",
+            "342.5:52.1-796.1",
+            "342.5:52.1-145.1",
         ];
         foreach (var page in actual.GetPages())
         {
@@ -350,10 +350,10 @@ public sealed class EmbeddedGroupDrawingTests
             var guides = VerticalPaths(page, Guide);
             Assert.Equal(4, guides.Length);
             Assert.All(guides, g => Assert.True(Near(g.Height, 46)));
-            // All 8 frames (4 x 34pt for Key, 4 x 46pt for Strategic) still extend.
+            // All 8 frames (4 x 34pt for Key, 4 x 46pt for Strategic) still extend, stroked 0.5pt inside top and bottom.
             var frameSides = VerticalPaths(page, FrameColor);
-            Assert.Equal(8, frameSides.Count(s => Near(s.Height, 34)));
-            Assert.Equal(8, frameSides.Count(s => Near(s.Height, 46)));
+            Assert.Equal(8, frameSides.Count(s => Near(s.Height, 33)));
+            Assert.Equal(8, frameSides.Count(s => Near(s.Height, 45)));
         }
 
         // 2. Suppress the Right placement when parent account_code = "B".
@@ -506,8 +506,8 @@ public sealed class EmbeddedGroupDrawingTests
         AssertNoAnnotations(pdf);
 
         var guides = VerticalPaths(page, Guide);
-        // Main report has 2 outer groups (at x=72pt, much taller because each parent detail row holds the child).
-        var mainGuides = guides.Where(g => Near(g.Left, 72)).ToArray();
+        // Main report has 2 outer groups (at x=72.5pt, much taller because each parent detail row holds the child).
+        var mainGuides = guides.Where(g => Near(g.Left, 72.5)).ToArray();
         Assert.Equal(2, mainGuides.Length);
         Assert.All(mainGuides, g => Assert.True(g.Height > 100, $"Expected extended main guide, observed {g.Height:F2}pt."));
 
@@ -554,9 +554,9 @@ public sealed class EmbeddedGroupDrawingTests
         // child's header rows (35.1 + 17pt); the inner groups end and start on their own.
         Assert.Equal(new[]
         {
-            "72:84.1-794.6 | 288:99.1-718.6 288:724.1-794.6 | 90:84.1-794.6 114:84.1-794.6 | 306:99.1-718.6 306:724.1-794.6 330:99.1-718.6 330:724.1-794.6",
-            "72:52.1-797.1 | 288:52.1-601.1 288:606.6-797.1 | 90:52.1-797.1 114:52.1-797.1 | 306:52.1-601.1 306:606.6-797.1 330:52.1-601.1 330:606.6-797.1",
-            "72:52.1-253.6 72:261.6-344.6 | 288:52.1-241.1 288:276.6-332.1 | 90:52.1-253.6 90:261.6-344.6 114:52.1-253.6 114:261.6-344.6 | 306:52.1-241.1 306:276.6-332.1 330:52.1-241.1 330:276.6-332.1",
+            "72.5:84.1-794.6 | 288.5:99.1-718.6 288.5:724.1-794.6 | 90.5:84.6-794.1 113.5:84.6-794.1 | 306.5:99.6-718.1 306.5:724.6-794.1 329.5:99.6-718.1 329.5:724.6-794.1",
+            "72.5:52.1-797.1 | 288.5:52.1-601.1 288.5:606.6-797.1 | 90.5:52.6-796.6 113.5:52.6-796.6 | 306.5:52.6-600.6 306.5:607.1-796.6 329.5:52.6-600.6 329.5:607.1-796.6",
+            "72.5:52.1-253.6 72.5:261.6-344.6 | 288.5:52.1-241.1 288.5:276.6-332.1 | 90.5:52.6-253.1 90.5:262.1-344.1 113.5:52.6-253.1 113.5:262.1-344.1 | 306.5:52.6-240.6 306.5:277.1-331.6 329.5:52.6-240.6 329.5:277.1-331.6",
         }, pdf.GetPages().Select(p => string.Join(" | ", new[] { Guide, 0xE00000, FrameColor, 0x606060 }.Select(rgb => Pieces(p, rgb)))).ToArray());
     }
 
@@ -732,10 +732,12 @@ public sealed class EmbeddedGroupDrawingTests
         var edges = Paths(page, FrameColor);
         foreach (var g in guides)
         {
-            double top = page.Height - g.Top;
-            double bottom = page.Height - g.Bottom;
+            // Both the 1pt guide and the 1pt frame's left edge are shifted +0.5pt right of bounds;
+            // the frame's right, top and bottom edges are inset 0.5pt inside bounds.
+            double top = page.Height - g.Top + 0.5;
+            double bottom = page.Height - g.Bottom - 0.5;
             double left = g.Left + offsetFromGuide;
-            double right = left + frameWidth;
+            double right = left + frameWidth - 1.0;
             foreach (double x in new[] { left, right })
                 Assert.Contains(edges, p => Near(p.Left, x) && Near(p.Right, x)
                     && Near(page.Height - p.Top, top) && Near(page.Height - p.Bottom, bottom));

@@ -267,25 +267,28 @@ public sealed class FooterDrawingPrintTests
         return JsonSerializer.SerializeToElement(new { rows = Enumerable.Range(0, count).Select(i => rows[i % rows.Length]).ToArray() });
     }
 
-    // The upright lines of one colour on a page, top to bottom, are exactly these pieces at x.
+    // The upright 1pt lines of one colour on a page, top to bottom, are stroked 0.5pt right of x.
     private static void AssertLines(Page page, int rgb, double x, params (double Top, double Bottom)[] pieces)
     {
+        double strokeX = x + 0.5;
         var lines = Paths(page, rgb).OrderByDescending(p => p.Top).ToArray();
         Assert.Equal(pieces.Length, lines.Length);
         foreach (var (line, piece) in lines.Zip(pieces))
-            Assert.True(Near(line.Left, x) && Near(line.Right, x) && Near(page.Height - line.Top, piece.Top)
+            Assert.True(Near(line.Left, strokeX) && Near(line.Right, strokeX) && Near(page.Height - line.Top, piece.Top)
                 && Near(page.Height - line.Bottom, piece.Bottom),
-                $"Page {page.Number}: #{rgb:X6} line at x {line.Left}, {page.Height - line.Top}-{page.Height - line.Bottom} instead of {piece}.");
+                $"Page {page.Number}: #{rgb:X6} line at x {line.Left}, {page.Height - line.Top}-{page.Height - line.Bottom} instead of x {strokeX}, {piece}.");
     }
 
     private static void AssertBox(Page page, int rgb, double left, double right, double top, double bottom)
     {
+        const double inset = 0.5;
+        double sl = left + inset, sr = right - inset, st = top + inset, sb = bottom - inset;
         var edges = Paths(page, rgb);
-        foreach (double x in new[] { left, right })
+        foreach (double x in new[] { sl, sr })
             Assert.Contains(edges, p => Near(p.Left, x) && Near(p.Right, x)
-                && Near(page.Height - p.Top, top) && Near(page.Height - p.Bottom, bottom));
-        foreach (double y in new[] { top, bottom })
-            Assert.Contains(edges, p => Near(p.Left, left) && Near(p.Right, right)
+                && Near(page.Height - p.Top, st) && Near(page.Height - p.Bottom, sb));
+        foreach (double y in new[] { st, sb })
+            Assert.Contains(edges, p => Near(p.Left, sl) && Near(p.Right, sr)
                 && Near(page.Height - p.Top, y) && Near(page.Height - p.Bottom, y));
     }
 

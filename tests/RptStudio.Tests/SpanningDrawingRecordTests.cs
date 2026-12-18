@@ -737,7 +737,7 @@ public sealed class SpanningDrawingRecordTests
         var page = Assert.Single(pdf.GetPages());
         var guides = Paths(page, Guide).Select(p => (Math.Round(page.Height - p.Top, 1), Math.Round(page.Height - p.Bottom, 1))).Order().ToArray();
         Assert.Equal(new[] { (84.1, firstEnd), (126.1, secondEnd) }, guides);
-        Assert.All(Paths(page, Guide), p => Assert.True(Math.Abs(p.Left - 72) <= .1 && Math.Abs(p.Right - 72) <= .1));
+        Assert.All(Paths(page, Guide), p => Assert.True(Math.Abs(p.Left - 72.5) <= .1 && Math.Abs(p.Right - 72.5) <= .1));
     }
 
     [Theory]

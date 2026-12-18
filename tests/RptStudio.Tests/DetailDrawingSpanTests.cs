@@ -55,14 +55,14 @@ public sealed class DetailDrawingSpanTests
         return PdfDocument.Open((await PrintedReport.RenderAsync(bytes, JsonSerializer.SerializeToElement(rows))).Pdf);
     }
 
-    private static (double Top, double Bottom)[] Lines(Page page, int left) => page.Paths
+    private static (double Top, double Bottom)[] Lines(Page page, int left, double shift = 0.5) => page.Paths
         .Where(p => p.IsStroked).Select(p => p.GetBoundingRectangle()!.Value)
-        .Where(b => Math.Abs(b.Left - (12 + left / 20d)) < .1 && Math.Abs(b.Width) < .1)
-        .Select(b => (Math.Round(page.Height - b.Top, 1), Math.Round(page.Height - b.Bottom, 1))).Order().ToArray();
+        .Where(b => Math.Abs(b.Left - (12 + left / 20d + shift)) < .1 && Math.Abs(b.Width) < .1)
+        .Select(b => (Math.Round(page.Height - b.Top, 2), Math.Round(page.Height - b.Bottom, 2))).Order().ToArray();
 
     // R-019 sap/SapAuthored/sap-shapes.txt, measured relative to VLocal's first top
-    // (84.1pt). The blank report has a different margin. The box paths retain the
-    // current outline instead of SP40's half-point inset.
+    // (84.1pt). The blank report has a different margin. 1pt lines are stroked 0.5pt right
+    // of bounds and 1pt boxes 0.5pt inside bounds, matching SP40.
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -78,8 +78,9 @@ public sealed class DetailDrawingSpanTests
         double y = local[0].Top;
         Assert.Equal(new[] { (y, y + 8), (y + 42, y + 50) }, local);
         Assert.Equal(new[] { (y, y + 34), (y + 42, y + 88) }, Lines(page, 5400));
-        Assert.Equal(new[] { (y, y + 23), (y + 42, y + 65) }, Lines(page, 6600));
-        if (box) Assert.Equal(Lines(page, 6600), Lines(page, 7080));
+        double inset = box ? 0.5 : 0;
+        Assert.Equal(new[] { (y + inset, y + 23 - inset), (y + 42 + inset, y + 65 - inset) }, Lines(page, 6600));
+        if (box) Assert.Equal(Lines(page, 6600), Lines(page, 7080, shift: -0.5));
     }
 
     [Fact]
@@ -91,8 +92,8 @@ public sealed class DetailDrawingSpanTests
         using var pdf = await Print(bytes);
         var page = Assert.Single(pdf.GetPages());
         double y = Lines(page, 4200).First().Top;
-        // No SP40 measurement for a box in this direction. Keep the local edges.
-        Assert.Equal(new[] { (y + 14, y + 22), (y + 56, y + 64), (y + 68, y + 76) }, Lines(page, 7200));
+        // No SP40 measurement for a box in this direction. Keep the local edges (inset 0.5pt).
+        Assert.Equal(new[] { (y + 14.5, y + 21.5), (y + 56.5, y + 63.5), (y + 68.5, y + 75.5) }, Lines(page, 7200));
         // VDetGF in sap/SapAuthored/sap-shapes.txt starts at 98.1 and 140.1
         // and ends at 118.1 and 172.1. The two-row group has one stroke.
         Assert.Equal(new[] { (y + 14, y + 34), (y + 56, y + 88) }, Lines(page, 6600));

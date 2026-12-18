@@ -18,9 +18,10 @@ namespace RptStudio.Tests;
 // test says otherwise; each test names the SAP case or probe it was measured from. The
 // fixtures were saved by SAP: a line and five boxes run from 40 twips into the group header
 // to 180 twips into the group footer. The boxes close at a page break or not, statically or
-// by formula; SAP closes every piece anyway. SAP strokes a line 0.5pt right of the bounds
-// RptStudio strokes on and a box 0.5pt inside them, as on a single page, so the values below
-// are the bounds.
+// by formula; SAP closes every piece anyway. SAP strokes a 1pt line 0.5pt right of its
+// bounds and a 1pt box 0.5pt inside them, as on a single page; the piece bounds passed to
+// AssertLine and AssertBox are the object bounds, and those helpers verify the exact SP40
+// stroke coordinates.
 public sealed class GroupDrawingPageBreakTests
 {
     private const int Guide = 0xC000A0, InnerGuide = 0xE00000, InnerFrame = 0x606060;
@@ -1122,25 +1123,28 @@ public sealed class GroupDrawingPageBreakTests
 
     private static void AssertLine(Page page, int rgb, double x, params (double Top, double Bottom)[] pieces)
     {
+        double strokeX = x + 0.5;
         var lines = Sides(page, rgb).OrderBy(l => l.Top).ToArray();
         Assert.Equal(pieces.Length, lines.Length);
         foreach (var (line, piece) in lines.Zip(pieces))
-            Assert.True(Near(line.Left, x) && Near(line.Right, x) && Near(line.Top, piece.Top) && Near(line.Bottom, piece.Bottom),
-                $"Page {page.Number}: line {line} instead of x {x}, {piece}.");
+            Assert.True(Near(line.Left, strokeX) && Near(line.Right, strokeX) && Near(line.Top, piece.Top) && Near(line.Bottom, piece.Bottom),
+                $"Page {page.Number}: line {line} instead of x {strokeX}, {piece}.");
     }
 
-    // Every piece is a closed box: two sides and both edges.
+    // Every piece is a closed box stroked 0.5pt inside its bounds: two sides and both edges.
     private static void AssertBox(Page page, int rgb, double left, params (double Top, double Bottom)[] pieces)
     {
-        const double width = 24;
+        const double width = 24, inset = 0.5;
         var sides = Sides(page, rgb);
         Assert.Equal(pieces.Length * 4, sides.Length);
+        double strokeLeft = left + inset, strokeRight = left + width - inset;
         foreach (var (top, bottom) in pieces)
         {
-            foreach (double x in new[] { left, left + width })
-                Assert.Contains(sides, s => Near(s.Left, x) && Near(s.Right, x) && Near(s.Top, top) && Near(s.Bottom, bottom));
-            foreach (double y in new[] { top, bottom })
-                Assert.Contains(sides, s => Near(s.Left, left) && Near(s.Right, left + width) && Near(s.Top, y) && Near(s.Bottom, y));
+            double strokeTop = top + inset, strokeBottom = bottom - inset;
+            foreach (double x in new[] { strokeLeft, strokeRight })
+                Assert.Contains(sides, s => Near(s.Left, x) && Near(s.Right, x) && Near(s.Top, strokeTop) && Near(s.Bottom, strokeBottom));
+            foreach (double y in new[] { strokeTop, strokeBottom })
+                Assert.Contains(sides, s => Near(s.Left, strokeLeft) && Near(s.Right, strokeRight) && Near(s.Top, y) && Near(s.Bottom, y));
         }
     }
 
