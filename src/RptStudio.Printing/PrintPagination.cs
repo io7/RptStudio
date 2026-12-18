@@ -22,6 +22,7 @@ internal sealed class PrintPagination(PageLayout paper, PrintClock clock, List<s
     internal PrintLinePatterns Patterns { get; } = new();
     internal PrintCrossTabSheets Sheets { get; } = new(paper);
     internal PrintPageBreakOffsets PageBreaks { get; } = new(paper);
+    internal PrintPaintOrder PaintOrder { get; } = new();
 
     public void Dispose()
     {
@@ -67,6 +68,7 @@ internal sealed class PrintPagination(PageLayout paper, PrintClock clock, List<s
         using (var pages = await initial.BuildPages())
         {
             Continuation.Complete(pages);
+            PaintOrder.ReadMarks(pages);
             PageBreaks.ReadMarks(pages);
             plan.RunningTotals?.ReadMarks(pages);
             plan.Variables?.Apply(pages, clock, warnings, Flow, metrics, measuring: true);
@@ -78,7 +80,7 @@ internal sealed class PrintPagination(PageLayout paper, PrintClock clock, List<s
         PdfCulture.CurrentWritesPdf && plan.Drawings is null && plan.Variables is null && plan.Drilldowns is null &&
         plan.RunningTotals?.HasPageFooters != true && fontSizes?.HasJustifiedFields != true &&
         formats?.HasRecordErrors != true && formats?.HasDynamicGeometry != true &&
-        !Decorations.HasCaptions && !Continuation.Active && !Edges.Active && !Sheets.Active && !PageBreaks.Active;
+        !Decorations.HasCaptions && !Continuation.Active && !Edges.Active && !Sheets.Active && !PageBreaks.Active && !PaintOrder.Active;
 
     internal async Task<IReadOnlyList<SubreportLink>> RenderAsync(Plan plan, MemoryStreamGen output,
         PrintConditionalFormats.Plan? formats, PrintFontSize? fontSizes)
@@ -109,6 +111,7 @@ internal sealed class PrintPagination(PageLayout paper, PrintClock clock, List<s
             // so a copied page footer total gets its own page's value. Read the temporary
             // tooltip marks in reverse order before applying variable formats.
             Continuation.Complete(pages);
+            PaintOrder.ReadMarks(pages);
             PageBreaks.ReadMarks(pages);
             Edges.ReadMarks(pages);
             plan.RunningTotals?.ReadMarks(pages);
@@ -118,8 +121,8 @@ internal sealed class PrintPagination(PageLayout paper, PrintClock clock, List<s
             var shadows = formats?.ApplyGeometry(pages);
             if (fontSizes?.HasJustifiedFields == true) fontSizes.Justify(pages);
             PageBreaks.Apply(pages, Edges);
-            plan.Drawings?.Extend(pages);
-            plan.Variables?.Apply(pages, clock, warnings, Flow, lineLimits, edges: Edges);
+            plan.Drawings?.Extend(pages, PaintOrder);
+            plan.Variables?.Apply(pages, clock, warnings, Flow, lineLimits, edges: Edges, paintOrder: PaintOrder);
             plan.RunningTotals?.ApplyPages(pages);
             // Suppress If Duplicated starts over on a new page. A newly visible field can
             // move the next page break, so use the final page assignments to settle the layout.
@@ -129,8 +132,9 @@ internal sealed class PrintPagination(PageLayout paper, PrintClock clock, List<s
                 warnings.Add("Conditional object visibility did not settle after eight pagination passes.");
             }
             if (shadows != null)
-                foreach (var (page, item) in shadows) PrintConditionalFormats.Plan.InsertDropShadow(page, item, Edges);
+                foreach (var (page, item) in shadows) PrintConditionalFormats.Plan.InsertDropShadow(page, item, Edges, PaintOrder);
             Sheets.Split(pages);
+            PaintOrder.Apply(pages, Edges);
             var links = plan.Drilldowns?.Read(pages, clock.StartedAt) ?? [];
             if (Decorations.HasCaptions) await Decorations.Apply(result, pages, Edges);
             await PdfCulture.Write(() => Edges.Render(result, output, pages));

@@ -247,6 +247,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
         foreach (var name in printed.Keys.ToList()) printed[name] = PrintTimeFunctions.Rewrite(printed[name]);
         pagination.Edges.Mark(printModel, ref printRdl, printed);
         pagination.PageBreaks.Mark(printModel, ref printRdl);
+        pagination.PaintOrder.Mark(printModel, ref printRdl, printed);
 
         return new(Load, drawings, variables, drilldowns, runningTotals);
 

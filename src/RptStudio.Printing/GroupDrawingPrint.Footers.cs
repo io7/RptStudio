@@ -225,45 +225,6 @@ internal sealed partial class GroupDrawingPrint
         }
 
         foreach (var page in sorted)
-        {
-            PaintOverFills(page, extended);
             page.SortPageItems();
-        }
-    }
-
-    // SP40 paints a line over the fills it crosses, a box under the fills that follow it, and
-    // every word over both: in SapFooters and SapReportSpan the report header's lines run over
-    // the page header's band, the band covers the report header's box, and the text prints over
-    // all of them. The report header prints before the page header, so a line moves after the
-    // last fill it crosses, and the text it crosses that would then be under it moves after it,
-    // keeping its order.
-    private static void PaintOverFills(Page page, HashSet<PageItem> drawings)
-    {
-        var order = page.Cast<PageItem>().OrderBy(p => p.ZIndex).ThenBy(p => p.ItemNumber).ToList();
-        bool moved = false;
-        foreach (var drawing in order.Where(drawings.Contains).ToArray())
-        {
-            float right = drawing is PageLine line ? line.X2 : drawing.X + drawing.W;
-            float bottom = drawing is PageLine upright ? upright.Y2 : drawing.Y + drawing.H;
-            bool Crosses(PageItem p) => p != drawing && p.ZIndex == drawing.ZIndex
-                && p.X <= right && p.X + p.W >= drawing.X && p.Y <= bottom && p.Y + p.H >= drawing.Y;
-            int at = order.IndexOf(drawing);
-            int fill = drawing is PageLine ? order.FindLastIndex(p => p is PageRectangle { SI: { } style } && !drawings.Contains(p)
-                && !style.BackgroundColor.IsEmpty && style.BackgroundColor.A > 0 && Crosses(p)) : -1;
-            if (fill > at)
-            {
-                order.RemoveAt(at);
-                order.Insert(fill, drawing);
-                at = fill;
-                moved = true;
-            }
-            var under = order.Take(at).Where(p => p is PageText && Crosses(p)).ToList();
-            if (under.Count == 0) continue;
-            order.RemoveAll(under.Contains);
-            order.InsertRange(order.IndexOf(drawing) + 1, under);
-            moved = true;
-        }
-        if (!moved) return;
-        for (int i = 0; i < order.Count; i++) order[i].ItemNumber = i;
     }
 }
