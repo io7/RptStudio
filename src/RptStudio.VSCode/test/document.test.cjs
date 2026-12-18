@@ -200,6 +200,10 @@ test('cross-tab preview selects a summary or all summaries after pending grid ch
   await change.undo();
   assert.deepEqual((await report.preview(grid.id,data,'preview-grid',1)).rows.at(-1),['Total','1','1','2']);
   assert.deepEqual((await report.preview(grid.id,data)).rows.at(-1),['Total','-2.25','1,234.50','1,232.25']);
+  const exact = data + ' '.repeat(1024*1024 - Buffer.byteLength(data));
+  assert.deepEqual((await report.preview(grid.id,exact)).rows.at(-1),['Total','-2.25','1,234.50','1,232.25']);
+  await assert.rejects(report.preview(grid.id,exact+' '), /1 MiB/);
+  await assert.rejects(report.preview(grid.id,'["'+'ø'.repeat(512*1024)+'"]'), /1 MiB/);
   await assert.rejects(report.preview(grid.id,data,'preview-grid',5), /available cross-tab measure/);
   assert.deepEqual(report.bytes,original);
 });

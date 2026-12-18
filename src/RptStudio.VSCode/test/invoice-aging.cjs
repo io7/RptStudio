@@ -57,7 +57,13 @@ async function testInvoiceAging({page, openFile, closeFile, saveFile, history}, 
     else assert.equal(await choice.inputValue(), '0');
     await view.getByRole('button',{name:'Preview with JSON data…'}).click();
     const picker = page.locator('.quick-input-widget:visible input').first();
-    await picker.fill(path.join(workspace,'AgingInvoices.json'));
+    const file = path.join(workspace,'AgingInvoices.json');
+    if (!summary) {
+      const data = await fs.readFile(file);
+      const full = path.join(workspace,'Full grid.json');
+      await fs.writeFile(full,Buffer.concat([data,Buffer.alloc(1024*1024-data.length,32)]));
+      await picker.fill(full);
+    } else await picker.fill(file);
     await picker.press('Enter');
     const grid = view.getByRole('dialog').getByRole('table');
     await grid.waitFor();

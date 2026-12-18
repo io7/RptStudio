@@ -39,8 +39,8 @@ export function createInspector({
     choose.onchange = () => operation(async () => {
       const input = choose.files[0]; if (!input) return;
       choose.value = "";
-      if (input.size > 256 * 1024) throw new Error("Choose a JSON file of 256 KiB or less.");
-      const data = await (await post("/api/preview-grid", state.file, design(), {id:obj.id,data:await input.text(),measure:choice()})).json();
+      if (input.size > 1024 * 1024) throw new Error("Choose a JSON file of 1 MiB or less.");
+      const data = await (await post("/api/preview-grid", state.file, design(), {id:obj.id,data:input,measure:choice()})).json();
       showGrid(data);
     });
     function showGrid(data) {

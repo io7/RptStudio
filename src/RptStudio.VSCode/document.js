@@ -437,6 +437,8 @@ class Report {
     return run('check-format', this.bytes, {id, formula});
   }
   async preview(id, data, command = 'preview-grid', measure = 0) {
+    if (command === 'preview-grid' && Buffer.byteLength(data) > 1024*1024)
+      throw new Error('Choose a JSON file of 1 MiB or less.');
     return this.serial(async () => {
       let formatIndex;
       if (command === 'preview-grid') {

@@ -603,7 +603,7 @@ byId("row-preview").onclick = () => {
       if (data.length > 256 * 1024 || new Blob([data]).size > 256 * 1024)
         throw new Error("Use a preview row of 256 KiB or less.");
       const result = editorHost ? await editorHost.row(scope,data)
-        : await (await post("/api/preview-row", state.file, design(), {id:scope,data})).json();
+        : await (await post("/api/preview-row", state.file, design(), {id:scope,data:new Blob([data])})).json();
       // Cancel and Escape dismiss this request even if the same report is still open.
       if (!dialog.open) return;
       if (state.layout === active) {
