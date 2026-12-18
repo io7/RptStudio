@@ -9,7 +9,7 @@ namespace RptStudio.Printing;
 
 // Keep a row's style independent of every other placement that uses the same RDL style.
 // Commit the prepared changes only after every formula in the print job has succeeded.
-internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
+internal sealed class PrintedCellFormat(PageItem cell, bool suppressed, float? emptyFillHeight)
 {
     private StyleInfo? style;
     private bool suppress = suppressed;
@@ -290,6 +290,8 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
         if (hasObjectBackColor) paintOrder?.ClearSectionFill(cell);
         if (!measuring)
         {
+            if (emptyFillHeight is float height && cell is PageText)
+                cell.H = Math.Min(cell.H, height);
             if (deltaX is int dx and not 0)
             {
                 float shift = dx / 20f;

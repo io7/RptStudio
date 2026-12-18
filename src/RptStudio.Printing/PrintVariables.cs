@@ -1319,7 +1319,7 @@ internal sealed class PrintVariables
                     !occurrenceOnPage.Add((printed.Placement, printed.Instance, printed.Page)));
                 foreach (var cell in flow.Pieces(printed.Item))
                 {
-                    var format = new PrintedCellFormat(cell, hidden);
+                    var format = new PrintedCellFormat(cell, hidden, site.EmptyFillHeight);
                     for (int i = 0; i < site.Scripts.Length; i++)
                     {
                         int id = site.Scripts[i];
@@ -1352,12 +1352,7 @@ internal sealed class PrintVariables
                         }
                     }
                     format.FinishNumber(laterOnPage);
-                    changes.Add(() =>
-                    {
-                        format.Apply(flow, metrics, measuring, edges, paintOrder);
-                        if (!measuring && site.EmptyFillHeight is float height && cell is PageText)
-                            cell.H = Math.Min(cell.H, height);
-                    });
+                    changes.Add(() => format.Apply(flow, metrics, measuring, edges, paintOrder));
                 }
             }
             foreach (var change in changes) change();
