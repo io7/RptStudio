@@ -582,6 +582,38 @@ test('Save As to another spelling of the original path checks its revision', asy
   await assert.rejects(doc.save(alias, false), /changed on disk/);
   assert.equal(await fs.readFile(uri.fsPath, 'utf8'), 'Changed outside the editor');
 });
+test('Save As tracks the saved undo position through an alias but leaves a copy independent', async t => {
+  const {uri} = await fixture(t);
+  const dir = path.dirname(uri.fsPath);
+  const link = path.join(dir, 'linked');
+  const physical = path.join(dir, 'physical');
+  await fs.mkdir(physical);
+  await fs.symlink(physical, link, 'junction');
+  const source = {fsPath:path.join(physical, 'invoice.rpt')};
+  await fs.copyFile(sample, source.fsPath);
+  const doc = await Report.open({fsPath:path.join(link, 'invoice.rpt')});
+  const caption = heading(doc.layout).id;
+  const edit = value => {
+    doc.newest = doc.change([{group:'labels', id:caption, value}], doc.epoch);
+    doc.inlineDirty = true;
+  };
+  edit('Replacement');
+  doc.fromBackup = true;
+  await doc.saveLatest(source, false, undefined, () => {});
+  assert.equal(doc.savedNewest, doc.newest);
+  assert.equal(doc.inlineDirty, false);
+  assert.equal(doc.fromBackup, false);
+  assert.equal(heading((await Report.open(source)).layout).text, 'Replacement');
+
+  const saved = doc.savedNewest;
+  edit('Copy');
+  await doc.saveLatest(uri, false, undefined, () => {});
+  assert.equal(doc.savedNewest, saved);
+  assert.equal(doc.inlineDirty, true);
+  assert.equal(heading((await Report.open(uri)).layout).text, 'Copy');
+  assert.equal(heading((await Report.open(source)).layout).text, 'Replacement');
+});
+
 test('Save As through a directory link protects a changed or deleted original', async t => {
   const {uri} = await fixture(t);
   const parent = path.dirname(uri.fsPath);

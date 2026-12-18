@@ -324,11 +324,15 @@ class Report {
     // VS Code cancels an earlier save when another starts for the same document. Undo must
     // let this write and any retry finish before it can request a clean working copy.
     this.savesInProgress++;
+    let wroteSource = sameFile;
     try {
       for (let attempt = 0; attempt < 3; attempt++) {
         finishGesture();
-        if (!await this.save(target, sameFile, token)) {
-          if (sameFile) { this.savedNewest = this.newest; this.inlineDirty = false; this.fromBackup = false; }
+        const {changed, replacesSource} = await this.writeSnapshot(target, sameFile, token);
+        if (replacesSource) wroteSource = true;
+        if (!changed) {
+          if (replacesSource) { this.savedNewest = this.newest; this.inlineDirty = false; this.fromBackup = false; }
+          else if (wroteSource) this.savedNewest = Symbol('unconfirmed save');
           return;
         }
       }
@@ -336,13 +340,17 @@ class Report {
     } catch (error) {
       // A cancelled or failed retry may already have changed the file. The next explicit
       // save or revert establishes a known saved history position again.
-      if (sameFile) this.savedNewest = Symbol('unconfirmed save');
+      if (wroteSource) this.savedNewest = Symbol('unconfirmed save');
       throw error;
     } finally { this.savesInProgress--; }
   }
   // Resolves true when an edit arrived while the report was written. The file then lacks it,
   // so the caller writes again before the workbench marks the document saved.
-  save(destination, sameFile, token) {
+  async save(destination, sameFile, token) {
+    return (await this.writeSnapshot(destination, sameFile, token)).changed;
+  }
+  // The path used for revision checks also determines which history position was saved.
+  writeSnapshot(destination, sameFile, token) {
     // Text typed after a save starts a new undo step, so the workbench sees it as unsaved.
     this.gesture = undefined;
     return this.serial(async () => {
@@ -356,7 +364,7 @@ class Report {
       if (replacesSource) {
         this.expected = hash(file); this.savedDesign = bytes; this.committed = file; this.savedNewClocks = this.newClocks;
       }
-      return edits !== this.edits || version !== this.editVersion;
+      return {changed:edits !== this.edits || version !== this.editVersion, replacesSource};
     });
   }
   revert(token) {
