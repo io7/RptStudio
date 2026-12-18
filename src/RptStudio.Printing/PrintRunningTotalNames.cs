@@ -75,6 +75,15 @@ internal static class PrintRunningTotalNames
             {
                 var obj = band.Objects[i];
                 if (obj.SuppressFormula != null) obj.SuppressFormula = Rename(obj.SuppressFormula);
+                // A format can depend on a total even when the placed value is a database field.
+                var format = obj.Format;
+                if (format.CurrencySymbolFormula != null || format.CurrencySymbolTypeFormula != null || format.DateOrderFormula != null)
+                    obj.Format = format with
+                    {
+                        CurrencySymbolFormula = Hook(format.CurrencySymbolFormula),
+                        CurrencySymbolTypeFormula = Hook(format.CurrencySymbolTypeFormula),
+                        DateOrderFormula = Hook(format.DateOrderFormula)
+                    };
                 if (obj is SubreportObject sub)
                     foreach (string parameter in sub.Links.Keys.ToArray()) sub.Links[parameter] = Reference(sub.Links[parameter]);
                 if (obj is TextObject text) band.Objects[i] = Caption(text, aliases);
