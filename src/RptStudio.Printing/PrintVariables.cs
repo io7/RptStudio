@@ -712,7 +712,11 @@ internal sealed class PrintVariables
             // A blank-suppressed subreport has no copy of its embedded placements. Only
             // a rewritten text object can show (and therefore evaluate) its empty-pass values.
             var embeddedValue = ordered.FirstOrDefault(f => f.EmbeddedValue)?.Condition?.TextElement;
-            bool emptySection = embeddedValue != null || (needsRecord || sectionRow >= 0 || headerReaders.Contains(cell)) &&
+            // A pure Shared reader in the main detail still has a value
+            // when no parent rows survive selection (SP40 AccSub).
+            bool sharedRead = mainBand == SectionType.Details && definition.Groups.Count == 0 && repeatedValue && ordered.All(Pure) &&
+                first.Check.Variables.Any(v => v.Scope == 0);
+            bool emptySection = embeddedValue != null || (needsRecord || sectionRow >= 0 || headerReaders.Contains(cell) || sharedRead) &&
                 inputs.All(input => input.Name.StartsWith('?') || input.EmptyRecord != null);
             cell.Add(new XElement(ns + "ToolTip", Tag(false)));
             // On overflow the table may evaluate the page footer with the row

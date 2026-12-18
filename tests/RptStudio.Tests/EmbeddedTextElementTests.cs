@@ -208,6 +208,48 @@ public sealed class EmbeddedTextElementTests
         else Assert.Empty(printed);
     }
 
+    // SP40 AccSub prints one empty Details band with the shared read below
+    // the absent child. The linked frame does not grow or draw a border.
+    [Theory, InvariantCulture]
+    [InlineData("[]")]
+    [InlineData("[{\"customer.name\":\"NoKey\"}]")]
+    [InlineData("[{\"customer.customer_id\":11,\"customer.name\":\"Excluded\"}]")]
+    public async Task NoSelectedParentPrintsItsSharedValueWithoutRunningTheLinkedChild(string rows)
+    {
+        var file = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "EmbeddedSingleCounter.rpt"));
+        using var data = JsonDocument.Parse("{\"rows\":" + rows + ",\"subreports\":{\"/1\":[]}}");
+        var print = await PrintedReport.RenderAsync(file, data.RootElement);
+        Assert.Empty(print.Warnings);
+        using var pdf = PdfDocument.Open(print.Pdf);
+        var page = Assert.Single(pdf.GetPages());
+        var words = page.GetWords().ToArray();
+        Assert.DoesNotContain(words, w => w.Text is "NoKey" or "Excluded");
+        Assert.Single(words, w => w.Text == "1.00" && w.BoundingBox.Left is > 92 and < 100);
+        Assert.Single(words, w => w.Text == "0.00" && w.BoundingBox.Left is > 420 and < 430);
+        Assert.Single(words, w => w.Text == "0.00" && w.BoundingBox.Left > 530);
+        var caption = Assert.Single(words, w => w.Text == "Grand");
+        Assert.InRange(page.Height - caption.Letters[0].StartBaseLine.Y, 186, 188);
+        Assert.DoesNotContain(page.Paths, p => p.IsStroked && p.GetBoundingRectangle() is { } box &&
+            box.Left is > 270 and < 280 && box.Height > 10);
+    }
+
+    [Fact]
+    public async Task ARealZeroParentKeyStillPrintsItsLinkedRow()
+    {
+        var file = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "EmbeddedSingleCounter.rpt"));
+        using var data = JsonDocument.Parse("""
+            {"rows":[{"customer.customer_id":0,"customer.name":"RealZero"}],
+             "subreports":{"/1":[{"invoice.customer_id":0,"invoice.invoice_id":742,"invoice.amount_gross":198},
+                                 {"invoice.customer_id":1,"invoice.invoice_id":953,"invoice.amount_gross":345}]}}
+            """);
+        var print = await PrintedReport.RenderAsync(file, data.RootElement);
+        Assert.Empty(print.Warnings);
+        var text = PrintedReport.ReadPage(print.Pdf, 1).Text;
+        Assert.Contains("RealZero", text);
+        Assert.Contains("742", text);
+        Assert.DoesNotContain("953", text);
+    }
+
     [Fact]
     public void NativeFontScopeDistinguishesTheTwoOccurrencesAndTheAdjacentWords()
     {

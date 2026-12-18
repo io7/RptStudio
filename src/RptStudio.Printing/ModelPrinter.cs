@@ -166,6 +166,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             // while the conversion markers still distinguish the two.
             SubreportCompanions.ApplyFooterRoom(printModel, subreportRdls, layout);
         }
+        mainRdl = PrintSubreportParameters.SkipMissingParentLinks(printModel, layout, mainRdl);
         mainRdl = PrintFixedSubreports.Apply(printModel, layout, mainRdl, subreportRdls,
             definition => scopes?.GetValueOrDefault(definition).Layout, pagination.Edges);
         SubreportCompanions.ApplyBlankSuppression(printModel, subreportRdls);
