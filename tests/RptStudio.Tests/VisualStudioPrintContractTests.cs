@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using RptStudio.Core;
+using RptStudio.EditorHost;
 using RptStudio.Printing;
 using Xunit;
 using Host = RptStudio.VisualStudio;
@@ -9,6 +10,42 @@ namespace RptStudio.Tests;
 
 public sealed class VisualStudioPrintContractTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PrintRepliesKeepRefreshTextInTheExpectedJsonDialect(bool web)
+    {
+        const string rows = """{"tables":{"Demo":[{"Label":"Øst + vest / <demo> & \"quoted\""}]}}""";
+        using var output = new MemoryStream();
+        var protocol = new EditorProtocol(Stream.Null, output, web ? JsonSerializerOptions.Web : JsonSerializerOptions.Default);
+        protocol.Json(new PrintedReport([1, 2, 3], []) { RefreshedData = rows });
+        if (web)
+        {
+            using var response = JsonDocument.Parse(output.ToArray());
+            Assert.Equal(rows, response.RootElement.GetProperty("refreshedData").GetString());
+            Assert.Equal("AQID", response.RootElement.GetProperty("pdf").GetString());
+        }
+        else
+        {
+            var response = Host.EngineJson.Deserialize<Host.PrintSnapshot>(output.ToArray());
+            Assert.Equal(rows, response.RefreshedData);
+            Assert.Equal("AQID", response.Pdf);
+        }
+    }
+
+    [Fact]
+    public void RefreshFitsTheWorkerPipeWhenTheSourceContainsManyPlusSigns()
+    {
+        // SQL refresh preserves the original JSON. A plus is one input byte but
+        // the default HTML-safe JSON encoder writes a six-byte escape for it.
+        const int mib = 1024 * 1024;
+        string rows = "{\"tables\":{\"Demo\":[{\"Label\":\"" + new string('+', 5 * mib) + "\"}]}}";
+        using var output = new MemoryStream(72 * mib);
+        var protocol = new EditorProtocol(Stream.Null, output, JsonSerializerOptions.Default);
+        protocol.Json(new PrintedReport(new byte[31 * mib], []) { RefreshedData = rows });
+        Assert.InRange(output.Length, 41L * mib, 64L * mib);
+    }
+
     private const string Data = """{"parameters":{"City":"Ås"},"rows":[{"amount":150.0300}]}""";
 
     [Fact]
