@@ -21,6 +21,7 @@ internal sealed class PrintPagination(PageLayout paper, PrintClock clock, List<s
     internal PrintSubreportEdges Edges { get; } = new(paper);
     internal PrintLinePatterns Patterns { get; } = new();
     internal PrintCrossTabSheets Sheets { get; } = new(paper);
+    internal PrintPageBreakOffsets PageBreaks { get; } = new(paper);
 
     public void Dispose()
     {
@@ -66,6 +67,7 @@ internal sealed class PrintPagination(PageLayout paper, PrintClock clock, List<s
         using (var pages = await initial.BuildPages())
         {
             Continuation.Complete(pages);
+            PageBreaks.ReadMarks(pages);
             plan.RunningTotals?.ReadMarks(pages);
             plan.Variables?.Apply(pages, clock, warnings, Flow, metrics, measuring: true);
             Flow.Measure(pages, metrics);
@@ -76,7 +78,7 @@ internal sealed class PrintPagination(PageLayout paper, PrintClock clock, List<s
         PdfCulture.CurrentWritesPdf && plan.Drawings is null && plan.Variables is null && plan.Drilldowns is null &&
         plan.RunningTotals?.HasPageFooters != true && fontSizes?.HasJustifiedFields != true &&
         formats?.HasRecordErrors != true && formats?.HasDynamicGeometry != true &&
-        !Decorations.HasCaptions && !Continuation.Active && !Edges.Active && !Sheets.Active;
+        !Decorations.HasCaptions && !Continuation.Active && !Edges.Active && !Sheets.Active && !PageBreaks.Active;
 
     internal async Task<IReadOnlyList<SubreportLink>> RenderAsync(Plan plan, MemoryStreamGen output,
         PrintConditionalFormats.Plan? formats, PrintFontSize? fontSizes)
@@ -107,12 +109,15 @@ internal sealed class PrintPagination(PageLayout paper, PrintClock clock, List<s
             // so a copied page footer total gets its own page's value. Read the temporary
             // tooltip marks in reverse order before applying variable formats.
             Continuation.Complete(pages);
+            PageBreaks.ReadMarks(pages);
             Edges.ReadMarks(pages);
             plan.RunningTotals?.ReadMarks(pages);
+            plan.Variables?.ReadBandMarks(pages);
             Flow.BindPieces(pages);
             formats?.CheckRecordErrors(pages);
             var shadows = formats?.ApplyGeometry(pages);
             if (fontSizes?.HasJustifiedFields == true) fontSizes.Justify(pages);
+            PageBreaks.Apply(pages, Edges);
             plan.Drawings?.Extend(pages);
             plan.Variables?.Apply(pages, clock, warnings, Flow, lineLimits, edges: Edges);
             plan.RunningTotals?.ApplyPages(pages);

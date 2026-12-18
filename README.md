@@ -226,12 +226,7 @@ With **One symbol per page**, the first value of each field on a page uses the s
 
 In the main report, a group header, group footer or report footer omits the symbol if a Details row has already printed on the page. A subtotal at the top of a new page can show the symbol. A page header or page footer keeps its own first symbol. RptStudio reads the saved option for a sum of a numeric database field in a group footer and for a running sum of such a field in Details. Other totals and conditional number formats on totals still have limited support.
 
-A record hidden by the Suppress formula of its Details section also uses the symbol. It normally counts on the page of the previous printed section. It counts on the next page after **New Page After** or **New Page Before** on Details, or after an unconditional group page break. Four limits apply.
-
-- RptStudio can identify the previous section only through an object with no print-time formula or tooltip.
-- A conditional break after a group footer or before the next group header counts only through the next printed group header.
-- If no earlier section printed, the record counts on the page of the next printed record.
-- If both the group footer and the next group header are suppressed, RptStudio can miss an unconditional break between them. A hidden first record then counts on the earlier page.
+A record hidden by the Suppress formula of its Details section also uses the symbol. It normally counts on the page of the previous printed section, and counts on the next page after **New Page After** or **New Page Before** on Details or after a group page break (including conditional group breaks and breaks whose group header or footer is suppressed). When no earlier section printed, it counts on the page before a separating group break, or otherwise on the page of the next printed record.
 
 On Boolean fields, **Format Object → Boolean** supports literal and conditional **Display** formatting (`crTrueOrFalse`, `crTOrF`, `crYesOrNo`, `crYOrN`, `crOneOrZero`). On Date, Time and DateTime fields, **Format Object → Date**, **Time** and **Date and time** support Crystal and Basic conditional formatting across date order, year/month/day/day-of-week, Windows default, separators, 12/24-hour clock, hour/minute/second, AM/PM text and position, and date/time order and separator. Click **OK** in Custom Style and the Format Editor to apply the change.
 
