@@ -38,8 +38,10 @@ public static partial class SqlServerReportSource
         if (layout.LegacyArchive != null || layout.HasOlapGrid || layout.Subreports.Count != 0)
             throw new InvalidDataException("SQL Server preview supports a single table or view without subreports.");
         using var root = RootStorage.Open(new MemoryStream(template, writable: false));
-        int budget = ReportDocument.MaxFileSize;
-        var columns = SavedDatabaseSchema.Read(root, budget, ref budget);
+        // Match opening the report. The stored stream fits in the template, while
+        // the expanded schema has its own budget.
+        int budget = ContentsCodec.MaxPayloadSize;
+        var columns = SavedDatabaseSchema.Read(root, template.Length, ref budget);
         var expected = table.Columns.Select(c => table.Name + "." + c.Name).ToHashSet(StringComparer.Ordinal);
         if (columns.Count != table.Columns.Length || expected.Count != table.Columns.Length ||
             !expected.SetEquals(layout.DatabaseFields) || !expected.SetEquals(columns.Select(c => c.Source)))
