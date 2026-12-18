@@ -12,6 +12,17 @@ namespace RptStudio.Tests;
 public sealed class PrintPreviewTests
 {
     [Fact]
+    public async Task OversizedReportIsRejectedBeforeParsingItsContents()
+    {
+        var bytes = new byte[ReportDocument.MaxFileSize + 1];
+        var main = await Assert.ThrowsAsync<InvalidDataException>(() => PrintedReport.RenderAsync(bytes, default));
+        Assert.Contains("16 MiB", main.Message);
+        var child = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            SubreportPreview.RenderAsync(bytes, default, [new(0, 0, new())]));
+        Assert.Equal(main.Message, child.Message);
+    }
+
+    [Fact]
     public async Task PrintedSnapshotPaginatesChildRowsAndKeepsTheNativeParentEdit()
     {
         byte[] original = ControlTests.Fixture();

@@ -32,6 +32,7 @@ public static class SubreportPreview
             using var output = new MemoryStream();
             using (var root = RootStorage.Create(output, OpenMcdf.Version.V3, StorageModeFlags.LeaveOpen))
                 NativeSubreport.CopyStorage(source.OpenStorage(FormattableString.Invariant($"Subdocument {sub.SubdocumentIndex}")), root);
+            ReportDocument.CheckFileSize(output.Length);
             template = output.ToArray();
         }
         return await PrintedReport.RenderCoreAsync(template, data, clock, applySavedSelection: savedSelection);

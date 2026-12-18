@@ -47,6 +47,7 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
         TablePrintInput.PreparedDataSet? preparedDataSet = null)
     {
         using var input = new MemoryStream(template, writable: false);
+        ReportDocument.CheckFileSize(input.Length);
         var parsed = RptParser.Parse(input);
         if (!parsed.Success || parsed.Report == null) throw new InvalidDataException("This template cannot be printed.");
         var layout = PlacedReportClocks.ForPrinting(ReportDocument.OpenForPrint(template), parsed.Report);

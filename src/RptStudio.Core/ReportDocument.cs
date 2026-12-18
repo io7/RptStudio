@@ -98,9 +98,14 @@ public sealed partial class ReportDocument
 
     public static ReportDocument Open(ReadOnlySpan<byte> file) => Open(file, readDefinitions: true);
 
+    internal static void CheckFileSize(long length)
+    {
+        if (length > MaxFileSize) throw new InvalidDataException("Choose a report of 16 MiB or less.");
+    }
+
     private static ReportDocument Open(ReadOnlySpan<byte> file, bool readDefinitions)
     {
-        if (file.Length > MaxFileSize) throw new InvalidDataException("Choose a report of 16 MiB or less.");
+        CheckFileSize(file.Length);
         if (!file.StartsWith(new byte[] { 0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1 }))
             throw new InvalidDataException("Choose a binary Crystal Reports .rpt file.");
         byte[] bytes = file.ToArray();
