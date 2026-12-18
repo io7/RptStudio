@@ -35,6 +35,26 @@ public sealed class DrawingStrokeOffsetTests
     }
 
     [Fact]
+    public async Task WideBoxFillsBothPageHeadersAndHasNoBorderAtTheirJoin()
+    {
+        var report = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "WideShape.rpt"));
+        using var data = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "CustomerGroups.json")));
+        var result = await PrintedReport.RenderAsync(report, data.RootElement);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        var page = pdf.GetPage(1);
+        // The stored 340 and 300 twip parts meet at 82.1 pt. Only the two outside
+        // horizontal edges carry a stroke, each centered half a point inside the fill.
+        var fills = Filled(page, 0x5F3A1F).Select(r => Box(page, r)).OrderBy(r => r.Top).ToArray();
+        Assert.Collection(fills,
+            r => Assert.Equal((36.0, 2536.0, 65.1, 82.1), r),
+            r => Assert.Equal((36.0, 2536.0, 82.1, 97.1), r));
+        var edges = Stroked(page, 0x000000).Where(r => r.Width > 2000).Select(r => Box(page, r)).OrderBy(r => r.Top);
+        Assert.Collection(edges,
+            r => Assert.Equal((36.5, 2535.5, 65.6, 65.6), r),
+            r => Assert.Equal((36.5, 2535.5, 96.6, 96.6), r));
+    }
+
+    [Fact]
     public async Task UprightLinesAndBoxesOffsetByHalfTheirPrintedWidthWhileFillsShadowsAndHairlinesStayOnBounds()
     {
         // SP40 R-006 / R-064 / R-070:

@@ -119,8 +119,9 @@ async function testWideShape(session, file, initialLeft = 0) {
   const printed=await run('print-page',await fs.readFile(pdf),1);
   assert.equal(printed.count,1);
   assert.equal(printed.text,await dialog.locator('.print-text pre').textContent());
-  // The fixture is A4. A box covering 340 + 300 twips paints a 32pt-high column.
-  const inkHeight = await view.evaluate(async encoded => {
+  // The two header parts span 340 + 300 twips. The 1 pt top and bottom strokes
+  // paint inside those bounds, leaving 30 pt of brown in the 32 pt box.
+  const heights = await view.evaluate(async encoded => {
     const image=await createImageBitmap(new Blob([Uint8Array.from(atob(encoded),c=>c.charCodeAt(0))],{type:'image/png'}));
     const ctx=new OffscreenCanvas(image.width,image.height).getContext('2d');
     ctx.drawImage(image,0,0);
@@ -129,9 +130,19 @@ async function testWideShape(session, file, initialLeft = 0) {
     for(let y=0;y<image.height;y++)if(data[y*4]===95 && data[y*4+1]===58 && data[y*4+2]===31) {
       min=Math.min(y,min);max=Math.max(y,max);
     }
-    return (max-min+1)*841/image.height;
+    const pt = 841/image.height;
+    const brown = (max-min+1)*pt;
+    const border = y => data[y*4]<48 && data[y*4+1]<48 && data[y*4+2]<48;
+    let top=min, bottom=max;
+    while(top>0 && border(top-1)) top--;
+    while(bottom+1<image.height && border(bottom+1)) bottom++;
+    image.close();
+    return {brown,top:(min-top)*pt,bottom:(bottom-max)*pt,box:(bottom-top+1)*pt};
   },printed.image);
-  assert.ok(Math.abs(inkHeight-32)<1.5,'The exported wide box measured '+inkHeight+' pt instead of 32 pt');
+  assert.ok(Math.abs(heights.brown-30)<1,'Expected 30 pt of brown between the borders, got '+heights.brown);
+  for (const edge of ['top','bottom'])
+    assert.ok(Math.abs(heights[edge]-1)<0.6,'Expected a 1 pt '+edge+' border, got '+heights[edge]);
+  assert.ok(Math.abs(heights.box-32)<1,'The exported wide box measured '+heights.box+' pt instead of 32 pt');
   await dialog.getByRole('button',{name:'Return to design'}).press('Enter');
   await closeFile(file);
   console.log('Installed VS Code dragged a wide drawing across two page headers, verified both canvas fragments, and exported its 32-point span.');
