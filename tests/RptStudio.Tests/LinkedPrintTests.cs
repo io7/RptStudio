@@ -102,6 +102,45 @@ public sealed class LinkedPrintTests
     }
 
     [Fact]
+    public void UnlinkedNamedTablesShareOneBudgetAcrossParentAndChild()
+    {
+        static ReportDefinition Metrics() => new() { DataSources = [new() { Tables = [new() { Name = "Metrics" }] }] };
+        var report = Metrics();
+        report.Sections.Add(new Section { Objects = [new SubreportObject { SubreportName = "Child", Report = Metrics() }] });
+        var row = Enumerable.Range(0, 1000).ToDictionary(i => "Value" + i, i => i);
+        object Scope(int count) => new { Metrics = Enumerable.Repeat(new Dictionary<string, int>(), count - 1).Prepend(row) };
+        JsonElement Input(int count) => JsonSerializer.SerializeToElement(new
+        {
+            tables = Scope(1000), subreports = new { Child = new { tables = Scope(count) } }
+        });
+        var data = PrintData.Read(Input(1000), report);
+        Assert.Equal(0L, PrintData.AvailableCells(data));
+        Assert.Equal(999m, data.SubreportData["Child"].Rows[0]["Value999"]);
+        Assert.Equal(DBNull.Value, data.Data!.Rows[999]["Value999"]);
+        var error = Assert.Throws<ArgumentException>(() => PrintData.Read(Input(1001), report));
+        Assert.Contains("two million cells", error.Message);
+    }
+
+    [Fact]
+    public void SingleTablePreservesDottedColumnsAndStillAppliesLinksWithinTheTable()
+    {
+        var report = new ReportDefinition
+        {
+            DataSources = [new() { Tables = [new() { Name = "Items" }] }]
+        };
+        var dotted = Json("""{"tables":{"Items":[{"Id":3,"Items.Id":8}]}}""");
+        var row = PrintData.Read(dotted, report).Data!.Rows[0];
+        Assert.Equal(3m, row["Items.Id"]);
+        Assert.Equal(8m, row["Items.Items.Id"]);
+
+        report.TableLinks.Add(new() { SourceTable = "Items", TargetTable = "Items",
+            SourceColumn = "Id", TargetColumn = "Parent", JoinType = TableJoinType.Inner });
+        var linked = Json("""{"tables":{"Items":[{"Id":1,"Parent":1},{"Id":2,"Parent":1}]}}""");
+        var matches = PrintData.Read(linked, report).Data!;
+        Assert.Equal(1m, Assert.Single(matches.Rows.Cast<DataRow>())["Items.Id"]);
+    }
+
+    [Fact]
     public void JoinBudgetCountsRealMatchesAndUnambiguousBareAliases()
     {
         var tables = new Dictionary<string, DataTable>(StringComparer.OrdinalIgnoreCase);

@@ -17,6 +17,25 @@ public class SqlServerReportTests
 
     private static SqlServerSelection Pick(SqlServerObject? source = null) => new(Source, source ?? Ledger, "Code");
 
+    [Fact]
+    public void WideSingleTablePreviewUsesTheSameCellBudgetAsFlatRows()
+    {
+        var columns = Enumerable.Range(0, 256)
+            .Select(i => new SqlServerColumn($"{(char)('a' + i / 10)}{i % 10}", "Integer", "int")).ToArray();
+        var source = new SqlServerObject(22, "dbo", "Metrics", false, columns, 0);
+        var choice = new SqlServerSelection(Source, source, "a0");
+        var template = SqlServerReportSource.Create(choice, [source]);
+        var report = Majorsilence.Crystal.Parser.RptParser.Parse(new MemoryStream(template)).Report!;
+        var row = "{" + string.Join(',', columns.Select(c => $"\"{c.Name}\":1")) + "}";
+        const int count = 2605;
+        using var preview = SqlServerReportSource.PreviewData(
+            "[" + string.Join(',', Enumerable.Repeat(row, count)) + "]", source, default);
+        var data = PrintData.Read(preview.RootElement, report);
+        Assert.Equal(count, data.Data!.Rows.Count);
+        Assert.Equal(1m, data.Data.Rows[count - 1]["z5"]);
+        Assert.Equal(PrintData.MaxCells - (long)count * columns.Length, PrintData.AvailableCells(data));
+    }
+
     [Theory]
     [InlineData("example.invalid,1433")]
     [InlineData(@"EXAMPLE\EXPRESS")]

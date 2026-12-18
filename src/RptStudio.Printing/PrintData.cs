@@ -220,6 +220,13 @@ internal static class PrintData
         var required = aliases.Where(alias => report.ReadsTable(alias) || SuppliesPicture(alias)).ToArray();
         foreach (var name in required)
             if (!tables.ContainsKey(name)) throw new ArgumentException($"Supply rows for table '{name}'. Use [] for an empty table.");
+        // With one source and no links, flat rows already give every field an unambiguous
+        // binding. Reuse the charged cells instead of allocating two aliases for each one.
+        // A dotted column can itself look like a qualified name, so keep its original mapping.
+        if (aliases.Length == 1 && required.Length == 1 && report.TableLinks.Count == 0 &&
+            tables[required[0]].Columns.Cast<DataColumn>().All(c => !c.ColumnName.Contains('.')))
+            return tables[required[0]];
+
         foreach (var key in report.TableLinks.SelectMany(l => new[] { (Table: l.SourceTable, Column: l.SourceColumn), (Table: l.TargetTable, Column: l.TargetColumn) }).Distinct())
             if (tables.TryGetValue(key.Table, out var table) && table.Rows.Count > 0 && !table.Columns.Contains(key.Column))
                 throw new ArgumentException($"Table '{key.Table}' needs its link column '{key.Column}'.");
