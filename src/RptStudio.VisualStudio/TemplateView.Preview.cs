@@ -9,7 +9,7 @@ namespace RptStudio.VisualStudio;
 internal sealed partial class TemplateView
 {
     private readonly Func<string, string, Task<TemplateRow>> previewRow;
-    private readonly TextBox rowInput = new() { Text = "{}", MaxLength = 256 * 1024, AcceptsReturn = true,
+    private readonly TextBox rowInput = new() { Text = "{}", AcceptsReturn = true,
         MinLines = 2, MaxLines = 5, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     private readonly TextBlock rowMessage = new() { MaxHeight = 70, TextWrapping = TextWrapping.Wrap };
     private int rowPreviewRevision;

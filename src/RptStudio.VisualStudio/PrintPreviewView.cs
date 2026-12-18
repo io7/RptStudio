@@ -23,7 +23,7 @@ internal sealed partial class PrintPreviewView : DockPanel
     private readonly string reportPath;
     private readonly Button previous, next, save, back, apply, load, saved, sqlite, server, cancel;
     private readonly TextBox input = new() { Text = "[]", AcceptsReturn = true, MinLines = 2, MaxLines = 5,
-        MaxLength = 8 * 1024 * 1024, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     private readonly TextBlock position = new() { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6) };
     private readonly TextBlock message = new() { TextWrapping = TextWrapping.Wrap };
     private readonly Image image = new() { Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly };
