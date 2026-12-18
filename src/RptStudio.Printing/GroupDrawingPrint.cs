@@ -83,7 +83,7 @@ internal sealed partial class GroupDrawingPrint
     // which main extends group drawings.
     // Row: the header section, by its row in the group header, that a candidate starts in.
     private sealed record Level(int Index, Section Footer, Section? Detail, List<(ShapeObject Shape, SpanKind Kind, int Row)> Candidates,
-        bool MainLayout, int HeaderRows, bool CountedChild);
+        bool MainLayout, int HeaderRows, bool CountedChild, int ChildFooter = -1);
 
     // formatCells: the cells a conditional format addresses, per report scope ("Report" or a
     // subreport's RDL name), as PrintConditionalFormats lists them. None of them is tagged.
@@ -237,6 +237,19 @@ internal sealed partial class GroupDrawingPrint
                 if (!split && !countedChild) Collect(detail, footer, SpanKind.DetailToFooter, 0);
             }
             if (candidates.Count > 0) levels.Add(new(level, footer, detail, candidates, mainLayout, headers.Length, countedChild));
+            if (countedChild)
+            {
+                // Each report footer occurs once per parent row. Give it its
+                // own scope so it cannot end a line in another placement.
+                var ends = report.Sections.Where(s => s.Type == SectionType.ReportFooter).ToArray();
+                if (PrintReportFooterBreaks.HasFooterRules(report, ends))
+                    for (int i = 0; i < ends.Length; i++)
+                    {
+                        candidates = [];
+                        Collect(header, ends[i], SpanKind.HeaderToFooter, 0);
+                        if (candidates.Count > 0) levels.Add(new(level, ends[i], detail, candidates, mainLayout, headers.Length, true, i));
+                    }
+            }
 
             void Collect(Section from, Section to, SpanKind kind, int startRow)
             {
@@ -247,7 +260,7 @@ internal sealed partial class GroupDrawingPrint
                 {
                     if (countedChild && (shape.ExtendToBottomOfSection || shape.SuppressOverride == true || shape.SuppressFormula != null
                         || shape.Bounds.Height == 0 || NativeShapeModel.EndsAtItsTopInSap(shape)
-                        || shape is BoxObject && (to == detail || shape.Format?.DropShadow == true))) continue;
+                        || shape is BoxObject && (to != footer || shape.Format?.DropShadow == true))) continue;
                     if (footer.Suppress && (NativeShapeModel.IsDiagonalInSap(shape) || NativeShapeModel.EndsAtItsTopInSap(shape))) continue;
                     // A word-1 point needs the source row and a real group, but
                     // no position from its named destination. Collect it once
@@ -332,7 +345,7 @@ internal sealed partial class GroupDrawingPrint
         foreach (var level in levels)
         {
             if (level.Index >= keys.Count) continue;
-            string key = string.Join(" & \"|\" & ", keys.Take(level.Index + 1));
+            string key = level.ChildFooter >= 0 ? "\"\"" : string.Join(" & \"|\" & ", keys.Take(level.Index + 1));
             var tableGroup = tableGroups[level.Index];
             var repeated = repeatBands[level.Index];
             // Split: a nonrepeating header of several sections, one table row for each.
@@ -347,7 +360,10 @@ internal sealed partial class GroupDrawingPrint
             var details = tableGroup.Parent?.Parent?.Element(ns + "Details");
             bool lastDetail = level.Footer.Suppress;
             int endHeight = lastDetail ? level.Detail!.HeightTwips : level.Footer.HeightTwips;
-            var endBand = EndpointBand(lastDetail ? details : tableGroup.Element(ns + "Footer"), ns, endHeight, formatted, out bool wrap);
+            bool wrap = false;
+            var endBand = level.ChildFooter >= 0
+                ? ChildFooterBand(tableGroup, ns, level.ChildFooter, endHeight)
+                : EndpointBand(lastDetail ? details : tableGroup.Element(ns + "Footer"), ns, endHeight, formatted, out wrap);
             if (endBand == null || endBand.Element(ns + "ToolTip") != null ||
                 endBand.Element(ns + "ZIndex") != null ||
                 (endBand.Name == ns + "Rectangle" && endBand.Element(ns + "Style") != null) ||
@@ -620,6 +636,17 @@ internal sealed partial class GroupDrawingPrint
     // Grid cells, split bands and different converter layouts retain their native fallback.
     private static XElement? PositionedBand(XElement? band, XNamespace ns) =>
         PositionedRow(Only(band?.Element(ns + "TableRows")?.Elements(ns + "TableRow")), ns);
+
+    private static XElement? ChildFooterBand(XElement tableGroup, XNamespace ns, int index, int height)
+    {
+        // The same table footer also holds the empty-data fallback rows.
+        // Match only the two positioned rows with their own horizontal rule.
+        var rows = tableGroup.Parent?.Parent?.Element(ns + "Footer")?.Element(ns + "TableRows")?
+            .Elements(ns + "TableRow").Where(row => PositionedRow(row, ns)?.Element(ns + "ReportItems")?
+                .Elements(ns + "Line").ToArray() is [var line] && Twips(line, "Height") == 0 && Twips(line, "Width") > 0
+                && ((string?)line.Attribute("Name"))?.EndsWith("_NoRows", StringComparison.Ordinal) != true).ToArray();
+        return rows?.Length == 2 && Twips(rows[index], "Height") == height ? PositionedRow(rows[index], ns) : null;
+    }
 
     private static XElement? PositionedRow(XElement? row, XNamespace ns)
     {
