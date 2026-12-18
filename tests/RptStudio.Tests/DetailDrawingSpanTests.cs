@@ -99,6 +99,25 @@ public sealed class DetailDrawingSpanTests
         Assert.Equal(new[] { (y + 14, y + 34), (y + 56, y + 88) }, Lines(page, 6600));
     }
 
+    // SP40 StudioMain and LegacyRestyledAtHead draw each word-1 guide once per
+    // printed source row, including the second detail of the same group. The
+    // guide in S4-main-x20 names the page footer but still stays in the header.
+    [Theory]
+    [InlineData(2, 3, 200)]
+    [InlineData(3, 4, 180)]
+    [InlineData(2, 6, 500)]
+    public async Task HorizontalGuideWithEqualEndsPrintsOnePointPerSourceRow(int start, int end, int bottom)
+    {
+        var bytes = Draw(Orchard(), "Local", 4200, 2, 2, 200);
+        bytes = Draw(bytes, "Guide", 6600, start, start, 0);
+        bytes = SpanningDrawingRecordTests.SetTail(bytes, "Guide", end, 6600, bottom, word: 1);
+        using var pdf = await Print(bytes);
+        var page = Assert.Single(pdf.GetPages());
+        double y = Lines(page, 4200).First().Top;
+        var offsets = start == 2 ? new[] { 0, 42 } : new[] { 14, 56, 68 };
+        Assert.Equal(offsets.Select(d => (y + d, y + d)), Lines(page, 6600));
+    }
+
     [Fact]
     public void ZeroSizeSpanHasAnEditorEndpointAndSavesUnchanged()
     {

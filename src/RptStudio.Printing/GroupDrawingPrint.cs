@@ -45,7 +45,8 @@ namespace RptStudio.Printing;
 // Other headers and footers of several sections keep their drawings at their local size. A word-1
 // line can name a footer even though SP40 prints it horizontally. In a main
 // report with one nonrepeating group, equal endpoints give a point in its
-// header. Embedded reports retain the previous single-page behavior.
+// header or on each printed detail row. Embedded reports retain the
+// previous single-page behavior.
 internal sealed partial class GroupDrawingPrint
 {
     private readonly string prefix = Guid.NewGuid().ToString("N");
@@ -57,9 +58,13 @@ internal sealed partial class GroupDrawingPrint
     private bool pageFooterPrints = true;
     private bool conditionalFooter;
 
-    private enum SpanKind { HeaderToFooter, HeaderToDetail, DetailToFooter, HeaderToInnerFooter, InnerHeaderToFooter }
+    private enum SpanKind
+    {
+        HeaderToFooter, HeaderToDetail, DetailToFooter, HeaderToInnerFooter, InnerHeaderToFooter,
+        HeaderPoint, DetailPoint
+    }
     private sealed record DrawingSpan(SpanKind Kind, int Offset, int EndHeight, bool OnePageOnly,
-        int DiagonalWidthTwips, float StartShiftPoints, bool PrintAsPoint);
+        int DiagonalWidthTwips, float StartShiftPoints);
     private sealed class ScopePlan(bool embedded, int frame, int level, bool samePage)
     {
         internal bool Embedded { get; } = embedded;
@@ -233,6 +238,25 @@ internal sealed partial class GroupDrawingPrint
                 foreach (var shape in shapes.Where(g => g.Count() == 1).Select(g => g.First()))
                 {
                     if (footer.Suppress && (NativeShapeModel.IsDiagonalInSap(shape) || NativeShapeModel.EndsAtItsTopInSap(shape))) continue;
+                    // A word-1 point needs the source row and a real group, but
+                    // no position from its named destination. Collect it once
+                    // on the pass over each source for the group footer.
+                    if (!split && detail != null && to == footer && shape is LineObject { Bounds.Width: 0, Bounds.Height: > 0 }
+                        && NativeShapeModel.IsHorizontalPoint(shape) && !shape.ExtendToBottomOfSection
+                        && shape.SuppressOverride != true && shape.SuppressFormula == null
+                        && shape.EndSection is { } end && shape.EndBottomTwips >= 0 && shape.EndBottomTwips <= end.HeightTwips)
+                    {
+                        if (from == header && (end == detail || end.Type == SectionType.PageFooter))
+                        {
+                            candidates.Add((shape, SpanKind.HeaderPoint, startRow));
+                            continue;
+                        }
+                        if (from == detail && end == footer)
+                        {
+                            candidates.Add((shape, SpanKind.DetailPoint, startRow));
+                            continue;
+                        }
+                    }
                     if (shape.EndSection != to || shape.EndBottomTwips < 0 || shape.EndBottomTwips > to.HeightTwips ||
                         !(shape is LineObject && (shape.Bounds.Width == 0 ||
                             kind == SpanKind.HeaderToFooter && clipWidth == 0 && NativeShapeModel.IsDiagonalInSap(shape))
@@ -340,6 +364,7 @@ internal sealed partial class GroupDrawingPrint
             var matched = new List<(XElement Source, DrawingSpan Span, XElement[] Shadow)>();
             foreach (var (shape, kind, startRow) in level.Candidates)
             {
+                if (embedded && kind is SpanKind.HeaderPoint or SpanKind.DetailPoint) continue;
                 if (kind == SpanKind.HeaderToDetail && detailMark == null) continue;
                 if (kind == SpanKind.HeaderToInnerFooter && innerMark == null) continue;
                 // SP40 samples cover a single nonrepeating group and a footer printed
@@ -348,7 +373,7 @@ internal sealed partial class GroupDrawingPrint
                 if (endsAtItsTop && (!level.MainLayout || footerOfCells || shape.ExtendToBottomOfSection)) continue;
                 var bandSources = kind switch
                 {
-                    SpanKind.DetailToFooter => detailSources,
+                    SpanKind.DetailToFooter or SpanKind.DetailPoint => detailSources,
                     SpanKind.InnerHeaderToFooter => innerSources!,
                     _ => rowSources?[startRow] ?? sources,
                 };
@@ -368,12 +393,13 @@ internal sealed partial class GroupDrawingPrint
                 // Both that case and Extend to Bottom of Section use the entire end band.
                 int height = lastDetail ? endHeight : shape.EndSection!.HeightTwips;
                 int diagonal = NativeShapeModel.IsDiagonalInSap(shape) ? shape.Bounds.Width : 0;
-                bool point = endsAtItsTop && !embedded && shape.Bounds.Height > 0 && NativeShapeModel.IsHorizontalPoint(shape);
-                matched.Add((source, new(kind, lastDetail || shape.ExtendToBottomOfSection ? height : shape.EndBottomTwips, height,
+                var printedKind = kind == SpanKind.HeaderToFooter && endsAtItsTop && !embedded && shape.Bounds.Height > 0
+                    && NativeShapeModel.IsHorizontalPoint(shape) ? SpanKind.HeaderPoint : kind;
+                matched.Add((source, new(printedKind, lastDetail || shape.ExtendToBottomOfSection ? height : shape.EndBottomTwips, height,
                     // A split header's drawings and diagonals outside a single nonrepeating main group
                     // are measured only where the group is on one page. Single-group main diagonals
                     // continue across pages as measured in m3-modes head-m3__long (SP40).
-                    endsAtItsTop || kind != SpanKind.HeaderToFooter || (diagonal > 0 && !level.MainLayout) || split, diagonal, (float)StartShiftTwips(shape) / 20, point), shadow));
+                    endsAtItsTop || kind != SpanKind.HeaderToFooter || (diagonal > 0 && !level.MainLayout) || split, diagonal, (float)StartShiftTwips(shape) / 20), shadow));
             }
             if (matched.Count == 0) continue;
             if (wrap)
@@ -902,12 +928,13 @@ internal sealed partial class GroupDrawingPrint
                 var starts = matching.OrderBy(a => a.PageIndex).ThenBy(a => a.Item.Y).ToArray();
                 var start = starts[0];
                 var span = scope.Spans[start.Shape];
-                if (span.PrintAsPoint)
+                if (span.Kind is SpanKind.HeaderPoint or SpanKind.DetailPoint)
                 {
                     // Only collapse a guide once its group has a real footer. The
                     // empty-data fallback above has no group to resolve.
-                    if (starts.Length == 1 && start.Item is PageLine guide && guide.X == guide.X2)
-                        guide.Y2 = guide.Y;
+                    if (span.Kind == SpanKind.DetailPoint || starts.Length == 1)
+                        foreach (var anchor in starts)
+                            if (anchor.Item is PageLine guide && guide.X == guide.X2) guide.Y2 = guide.Y;
                     continue;
                 }
                 var end = span.Kind is SpanKind.HeaderToDetail or SpanKind.HeaderToInnerFooter ? firstRow : footer;
