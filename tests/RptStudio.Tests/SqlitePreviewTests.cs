@@ -112,6 +112,17 @@ public sealed class SqlitePreviewTests : IDisposable
     }
 
     [Fact]
+    public async Task OversizedSqliteValuesReportThePreviewLimitBeforeRendering()
+    {
+        Change($"UPDATE customer SET name=hex(zeroblob({PrintData.MaxJsonBytes / 2 + 1})) WHERE rowid=(SELECT min(rowid) FROM customer)");
+        using var empty = JsonDocument.Parse("{}");
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            PrintedReport.RenderAsync(Fixture("GroupDrawings.rpt"), empty.RootElement, sqlitePath: Database));
+        Assert.Contains("8 MiB", error.Message);
+        Assert.Equal(SQLitePCL.raw.SQLITE_TOOBIG, Assert.IsType<SqliteException>(error.InnerException).SqliteErrorCode);
+    }
+
+    [Fact]
     public async Task MissingDatabaseIncompatibleTableAndViewsCannotProduceAPartialSnapshot()
     {
         byte[] report = Fixture("GroupDrawings.rpt");
