@@ -1423,6 +1423,45 @@ function syntheticReport() {
   return new Report({fsPath: '/synthetic/report.rpt'}, '/synthetic/report.rpt', Buffer.alloc(0), layout, '', Buffer.alloc(0), []);
 }
 
+test('a batch that restores a pending edit creates no history and preserves the open gesture', () => {
+  const doc = syntheticReport();
+  const label = value => ({group:'labels', id:':1', value});
+  assert.equal(doc.change([label('Draft'), label(null)], doc.epoch), undefined);
+  assert.equal(doc.editVersion, 0);
+  const first = doc.change([label('Title')], doc.epoch, 'typing');
+  assert.equal(doc.change([label('New'), label('Title')], doc.epoch), undefined);
+  assert.equal(doc.editVersion, 1);
+  assert.equal(doc.edits.labels[':1'], 'Title');
+  assert.deepEqual(doc.endGesture('typing'), {entry:first, unchanged:false});
+});
+
+test('only final line sizes can allow diagonals on the document', () => {
+  const doc = syntheticReport();
+  const bounds = (height, id = ':3') => ({group:'bounds', id,
+    value:height === null ? null : {left:0, top:0, width:600, height}});
+  assert.equal(doc.change([bounds(140), bounds(null)], doc.epoch, undefined, true), undefined);
+  assert.equal(doc.edits.allowDiagonalLines, undefined);
+  const straight = doc.change([bounds(140), bounds(0)], doc.epoch, undefined, true);
+  assert.equal(doc.edits.allowDiagonalLines, undefined);
+  assert.equal(doc.edits.bounds[':3'].height, 0);
+  assert.equal(straight.undo(), true);
+  assert.equal(straight.redo(), true);
+  assert.throws(() => doc.change([bounds(170), bounds(0)], doc.epoch), /Only vertical or horizontal/);
+  doc.change([bounds(90), bounds(30, '/1:10'), bounds(0)], doc.epoch, undefined, true);
+  assert.equal(doc.edits.allowDiagonalLines, true);
+  assert.equal(doc.edits.bounds['/1:10'].height, 30);
+});
+
+test('a standalone change ends an open gesture without joining its undo step', () => {
+  const doc = syntheticReport();
+  const caption = doc.change([{group:'labels', id:':1', value:'New'}], doc.epoch, 'caption');
+  const change = doc.change([{group:'bindings', id:':2', value:'items.code'}], doc.epoch);
+  assert.equal(doc.endGesture('caption'), undefined);
+  assert.equal(change.undo(), true);
+  assert.equal(doc.edits.labels[':1'], 'New');
+  assert.equal(caption.undo(), true);
+});
+
 test('pure edit gesture planning coalesces repeated updates, handles no-ops and preserves rejection order', () => {
   const {
     planEditUpdates,

@@ -166,6 +166,7 @@ class Report {
       redo: () => { this.gesture = undefined; return apply('after'); }
     };
     apply('after');
+    this.gesture = undefined;
     if (plan.openGestureId !== undefined) {
       this.gesture = Object.assign(record, {id: plan.openGestureId, entry, apply, edits: changes, version: this.editVersion});
     }
