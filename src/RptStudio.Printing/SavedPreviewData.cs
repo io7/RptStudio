@@ -117,7 +117,7 @@ internal static class SavedPreviewData
         return file.ToArray();
     }
 
-    private static JsonDocument ReadRows(byte[] report, ref ulong fuel, ref int budget)
+    internal static JsonDocument ReadRows(byte[] report, ref ulong fuel, ref int budget)
     {
         try
         {
@@ -136,14 +136,21 @@ internal static class SavedPreviewData
             long result = instance.GetFunction<long>("saved_rows")!();
             fuel = store.Fuel;
             int length = (int)result;
-            if (length < 0 || length > budget) throw new InvalidDataException("The saved rows exceed the 8 MiB preview limit.");
-            budget -= length;
-            var rows = JsonDocument.Parse(memory.GetSpan(result >>> 32, length).ToArray());
-            if (rows.RootElement.ValueKind == JsonValueKind.Array) return rows;
-            using (rows)
+            const string tooLarge = "The saved rows exceed the 8 MiB preview limit.";
+            if (length < 0 || length > PrintData.MaxJsonBytes) throw new InvalidDataException(tooLarge);
+            var payload = memory.GetSpan(result >>> 32, length);
+            // The reader returns compact JSON. Only a row array spends the shared data
+            // budget. A diagnostic object must still reach the caller after a large child.
+            if (payload.StartsWith("{"u8))
             {
-                throw new InvalidDataException(rows.RootElement.GetProperty("error").GetString());
+                using var diagnostic = JsonDocument.Parse(payload.ToArray());
+                throw new InvalidDataException(diagnostic.RootElement.GetProperty("error").GetString());
             }
+            if (length > budget) throw new InvalidDataException(tooLarge);
+            if (!payload.StartsWith("["u8)) throw new InvalidDataException("The saved row reader returned an invalid response.");
+            var rows = JsonDocument.Parse(payload.ToArray());
+            budget -= length;
+            return rows;
         }
         catch (WasmtimeException ex) { throw new InvalidDataException("The saved data exceeded the offline reader's execution limits.", ex); }
     }

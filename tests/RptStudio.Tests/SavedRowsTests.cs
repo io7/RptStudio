@@ -11,6 +11,36 @@ public sealed class SavedRowsTests
     private static byte[] Report(string name) => File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, name));
 
     [Fact]
+    public void SavedRowReaderPreservesItsDiagnosticWhenChildRowsUsedTheBudget()
+    {
+        int remaining = 1;
+        ulong fuel = 500_000_000;
+        var blank = ReportDocument.CreateBlank();
+        var error = Assert.Throws<InvalidDataException>(() => SavedPreviewData.ReadRows(blank, ref fuel, ref remaining));
+        Assert.Contains("no saved rows", error.Message);
+        Assert.Equal(1, remaining);
+    }
+
+    [SavedOrdersTest(child: true)]
+    public void OnlySuccessfulSavedRowArraysConsumeTheSharedByteBudget()
+    {
+        var child = Report("SavedChildLines.rpt");
+        int budget = PrintData.MaxJsonBytes;
+        ulong fuel = 500_000_000;
+        using var rows = SavedPreviewData.ReadRows(child, ref fuel, ref budget);
+        int bytes = System.Text.Encoding.UTF8.GetByteCount(rows.RootElement.GetRawText());
+        Assert.Equal(PrintData.MaxJsonBytes - bytes, budget);
+        budget = bytes - 1;
+        var error = Assert.Throws<InvalidDataException>(() => SavedPreviewData.ReadRows(child, ref fuel, ref budget));
+        Assert.Contains("8 MiB", error.Message);
+        Assert.Equal(bytes - 1, budget);
+        budget = bytes;
+        using var exact = SavedPreviewData.ReadRows(child, ref fuel, ref budget);
+        Assert.Equal(0, budget);
+        Assert.Equal(rows.RootElement.GetRawText(), exact.RootElement.GetRawText());
+    }
+
+    [Fact]
     public async Task ReportWithoutRowsAndUnreadableCacheHaveDifferentOutcomes()
     {
         using var data = JsonDocument.Parse("[]");
