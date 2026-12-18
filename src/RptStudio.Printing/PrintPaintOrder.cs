@@ -1,5 +1,6 @@
 using System.Drawing;
 using System.Runtime.CompilerServices;
+using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Majorsilence.Crystal.Converter;
 using Majorsilence.Crystal.Model;
@@ -14,7 +15,7 @@ namespace RptStudio.Printing;
 // 3. Lines (LineObject).
 // 4. Text/fields (with each object's own BackColor, borders and decorations), images and subreport frames.
 // Within each layer, ZIndex (such as Underlay = -1) and original order are preserved.
-internal sealed class PrintPaintOrder
+internal sealed partial class PrintPaintOrder
 {
     internal enum Role
     {
@@ -27,6 +28,12 @@ internal sealed class PrintPaintOrder
     private readonly Dictionary<string, Role> marks = [];
     private readonly Dictionary<PageItem, Role> roles = [];
     internal bool Active { get; private set; }
+
+    [GeneratedRegex(@"^Backdrop_(?:ReportHeader|PageHeader|GroupHeader|Details|GroupFooter|ReportFooter|PageFooter)_\d+$", RegexOptions.CultureInvariant)]
+    private static partial Regex GeneratedBackdropName();
+
+    [GeneratedRegex(@"^shadow_\d+$", RegexOptions.CultureInvariant)]
+    private static partial Regex GeneratedShadowName();
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_items")]
     private static extern ref List<PageItem> PageItems(Page page);
@@ -57,11 +64,7 @@ internal sealed class PrintPaintOrder
         if (subreportRdls is { Count: > 0 })
         {
             var byName = new Dictionary<string, ReportDefinition>(StringComparer.Ordinal);
-            foreach (var sub in report.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>())
-            {
-                if (sub.Report == null) continue;
-                byName.TryAdd(RdlConverter.SubreportRdlName("Report_", sub.SubreportName), sub.Report);
-            }
+            CollectSubreports(report, byName, []);
             foreach (var name in subreportRdls.Keys.ToList())
             {
                 if (!byName.TryGetValue(name, out var subReport)) continue;
@@ -73,6 +76,28 @@ internal sealed class PrintPaintOrder
                 }
             }
         }
+    }
+
+    private static void CollectSubreports(ReportDefinition current, Dictionary<string, ReportDefinition> byName,
+        HashSet<ReportDefinition> visited)
+    {
+        if (!visited.Add(current)) return;
+        foreach (var sub in current.Sections.SelectMany(s => s.Objects).OfType<SubreportObject>())
+        {
+            if (sub.Report == null) continue;
+            byName.TryAdd(RdlConverter.SubreportRdlName("Report_", sub.SubreportName), sub.Report);
+            CollectSubreports(sub.Report, byName, visited);
+        }
+    }
+
+    private static string SanitizeRdlName(string name)
+    {
+        if (string.IsNullOrEmpty(name)) return "";
+        Span<char> chars = stackalloc char[name.Length];
+        for (int i = 0; i < name.Length; i++)
+            chars[i] = char.IsLetterOrDigit(name[i]) || name[i] == '_' ? name[i] : '_';
+        string sanitized = new(chars);
+        return char.IsDigit(sanitized[0]) ? "_" + sanitized : sanitized;
     }
 
     private bool MarkDocument(ReportDefinition report, ref string rdl)
@@ -103,18 +128,37 @@ internal sealed class PrintPaintOrder
             tagged = true;
         }
 
-        static bool IsLeafBox(XElement rect, XNamespace ns)
+        var authoredBoxNames = report.Sections.SelectMany(s => s.Objects)
+            .OfType<BoxObject>()
+            .Select(b => SanitizeRdlName(b.Name))
+            .Where(n => n.Length > 0)
+            .ToHashSet(StringComparer.Ordinal);
+
+        bool IsGeneratedBackdrop(XElement rect)
         {
             if (rect.Name != ns + "Rectangle" || rect.Element(ns + "ReportItems") != null) return false;
             string name = (string?)rect.Attribute("Name") ?? "";
-            return !name.StartsWith("Backdrop_", StringComparison.Ordinal) &&
-                   !name.StartsWith("Band_", StringComparison.Ordinal) &&
-                   !name.StartsWith("shadow_", StringComparison.Ordinal);
+            if (authoredBoxNames.Contains(name) || !GeneratedBackdropName().IsMatch(name)) return false;
+            var style = rect.Element(ns + "Style");
+            return style?.Element(ns + "BackgroundColor") != null && style.Element(ns + "BorderStyle") == null;
         }
+
+        bool IsGeneratedShadow(XElement rect)
+        {
+            if (rect.Name != ns + "Rectangle" || rect.Element(ns + "ReportItems") != null) return false;
+            string name = (string?)rect.Attribute("Name") ?? "";
+            if (authoredBoxNames.Contains(name) || !GeneratedShadowName().IsMatch(name)) return false;
+            var style = rect.Element(ns + "Style");
+            return style?.Element(ns + "BorderStyle") == null &&
+                   string.Equals(style?.Element(ns + "BackgroundColor")?.Value, "#000000", StringComparison.OrdinalIgnoreCase);
+        }
+
+        bool IsLeafBox(XElement rect) =>
+            rect.Name == ns + "Rectangle" && rect.Element(ns + "ReportItems") == null &&
+            !IsGeneratedBackdrop(rect) && !IsGeneratedShadow(rect);
 
         foreach (var rect in doc.Descendants(ns + "Rectangle").ToArray())
         {
-            string name = (string?)rect.Attribute("Name") ?? "";
             var reportItems = rect.Element(ns + "ReportItems");
             bool hasBg = rect.Element(ns + "Style")?.Element(ns + "BackgroundColor") != null;
             if (reportItems != null)
@@ -123,20 +167,19 @@ internal sealed class PrintPaintOrder
                     Tag(rect, Role.SectionFill);
                 continue;
             }
-            if (name.StartsWith("Backdrop_", StringComparison.Ordinal))
+            if (IsGeneratedBackdrop(rect))
             {
-                if (hasBg) Tag(rect, Role.SectionFill);
+                Tag(rect, Role.SectionFill);
                 continue;
             }
-            if (name.StartsWith("shadow_", StringComparison.Ordinal))
+            if (IsGeneratedShadow(rect))
             {
-                var next = rect.ElementsAfterSelf()
-                    .FirstOrDefault(e => !(((string?)e.Attribute("Name"))?.StartsWith("shadow_", StringComparison.Ordinal) == true));
-                if (next != null && IsLeafBox(next, ns))
+                var next = rect.ElementsAfterSelf().FirstOrDefault(e => !IsGeneratedShadow(e));
+                if (next != null && IsLeafBox(next))
                     Tag(rect, Role.BoxShadow);
                 continue;
             }
-            if (IsLeafBox(rect, ns))
+            if (IsLeafBox(rect))
                 Tag(rect, Role.Box);
         }
 
@@ -147,10 +190,33 @@ internal sealed class PrintPaintOrder
             .Where(c => !string.IsNullOrEmpty(c))
             .ToHashSet(StringComparer.OrdinalIgnoreCase)!;
         bool hasSectionBackFormula = report.Sections.Any(s => !string.IsNullOrEmpty(s.BackColorFormula));
-        var objectOwnColors = report.Sections.SelectMany(s => s.Objects)
-            .Select(o => o.Format?.BackColor)
-            .Where(c => !string.IsNullOrEmpty(c) && !sectionBackColors.Contains(c!))
-            .ToHashSet(StringComparer.OrdinalIgnoreCase)!;
+        var explicitColoredObjects = report.Sections.SelectMany(s => s.Objects)
+            .Where(o => o is TextObject or FieldObject && !string.IsNullOrEmpty(o.Format?.BackColor))
+            .ToArray();
+
+        bool MatchesExplicitObjectColor(XElement textbox, string bg)
+        {
+            if (explicitColoredObjects.Length == 0) return false;
+            string value = textbox.Element(ns + "Value")?.Value ?? "";
+            if (value.Length == 0) return false;
+            foreach (var obj in explicitColoredObjects)
+            {
+                if (!string.Equals(obj.Format!.BackColor, bg, StringComparison.OrdinalIgnoreCase)) continue;
+                if (obj is TextObject text &&
+                    (string.Equals(value, text.Text, StringComparison.Ordinal) ||
+                     value.StartsWith('=') && value.Contains(text.Text, StringComparison.Ordinal)))
+                    return true;
+                if (obj is FieldObject field && value.StartsWith('='))
+                {
+                    string leaf = field.FieldName.Contains('.') ? field.FieldName[(field.FieldName.LastIndexOf('.') + 1)..] : field.FieldName;
+                    if (!string.IsNullOrEmpty(leaf) &&
+                        (value.Contains("Fields!" + leaf, StringComparison.OrdinalIgnoreCase) ||
+                         value.Contains(SanitizeRdlName(leaf), StringComparison.OrdinalIgnoreCase)))
+                        return true;
+                }
+            }
+            return false;
+        }
 
         if (sectionBackColors.Count > 0 || hasSectionBackFormula)
         {
@@ -160,8 +226,10 @@ internal sealed class PrintPaintOrder
                 if (cells is not { Length: > 0 }) continue;
                 var directItems = cells
                     .Select(c => c.Element(ns + "ReportItems")?.Elements().FirstOrDefault())
+                    .Where(item => item != null)
+                    .Select(item => item!)
                     .ToArray();
-                if (directItems.Any(item => item == null)) continue;
+                if (directItems.Length == 0) continue;
 
                 // Empty coloured band: single cell holding an empty unbordered Textbox with BackgroundColor.
                 if (directItems is [{ } single] && single.Name == ns + "Textbox" &&
@@ -174,22 +242,48 @@ internal sealed class PrintPaintOrder
                     continue;
                 }
 
-                // Grid row: every cell carries a BackgroundColor (either on a framed Rectangle or plain Textbox).
-                var rowColors = directItems
-                    .Select(item => item!.Element(ns + "Style")?.Element(ns + "BackgroundColor")?.Value)
+                // Grid row: ignore non-text/non-rectangle cells (Image, Chart, Subreport) that do not
+                // carry _bandBackColor, and require every remaining cell to have a BackgroundColor.
+                var bgCells = directItems.Where(item => item.Name == ns + "Textbox" || item.Name == ns + "Rectangle").ToArray();
+                if (bgCells.Length == 0) continue;
+                var rowColors = bgCells
+                    .Select(item => item.Element(ns + "Style")?.Element(ns + "BackgroundColor")?.Value)
                     .ToArray();
                 if (rowColors.Any(string.IsNullOrEmpty)) continue;
 
-                for (int i = 0; i < directItems.Length; i++)
+                // Determine this row's section color: framed cells always hold _bandBackColor; otherwise
+                // pick the color shared across plain cells that belongs to a section background.
+                string? rowSectionBg = null;
+                for (int i = 0; i < bgCells.Length; i++)
                 {
-                    var item = directItems[i]!;
+                    if (bgCells[i].Name == ns + "Rectangle" && bgCells[i].Element(ns + "ReportItems") != null)
+                    {
+                        rowSectionBg = rowColors[i];
+                        break;
+                    }
+                }
+                if (rowSectionBg == null)
+                {
+                    var candidates = rowColors
+                        .Where(bg => bg != null && (sectionBackColors.Contains(bg) || (hasSectionBackFormula && bg.StartsWith('='))))
+                        .GroupBy(bg => bg!, StringComparer.OrdinalIgnoreCase)
+                        .OrderByDescending(g => g.Count())
+                        .ToArray();
+                    if (candidates.Length == 0) continue;
+                    if (bgCells.Length > 1 && candidates[0].Count() == 1 &&
+                        candidates.Length == 1 && rowColors.Any(c => !string.Equals(c, candidates[0].Key, StringComparison.OrdinalIgnoreCase)))
+                        continue;
+                    rowSectionBg = candidates[0].Key;
+                }
+
+                for (int i = 0; i < bgCells.Length; i++)
+                {
+                    var item = bgCells[i];
                     if (item.Name != ns + "Textbox") continue;
                     string bg = rowColors[i]!;
-                    if (objectOwnColors.Contains(bg)) continue;
-                    bool matchesSection = sectionBackColors.Contains(bg) ||
-                        (hasSectionBackFormula && bg.StartsWith('=') &&
-                         (directItems.Length == 1 || rowColors.Count(c => string.Equals(c, bg, StringComparison.OrdinalIgnoreCase)) > 1));
-                    if (matchesSection) Tag(item, Role.SectionFill);
+                    if (!string.Equals(bg, rowSectionBg, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (MatchesExplicitObjectColor(item, bg)) continue;
+                    Tag(item, Role.SectionFill);
                 }
             }
         }

@@ -131,6 +131,68 @@ public sealed class PaintOrderPrintTests
             $"Expected sectionFill({sectionFill}) < box({box}) < line({line}) < fieldFill({fieldFill}).");
     }
 
+    [Fact]
+    public async Task AuthoredBoxNamedLikeGeneratedInfrastructureStillPaintsInLayer2WithHalfWidthInset()
+    {
+        var report = Parse(ReportDocument.CreateBlank());
+        var header = report.Sections.Single(s => s.Type == SectionType.ReportHeader);
+        SetSectionBackColor(report, header, "#E0E0E0", heightTwips: 1000);
+        header = report.Sections.Single(s => s.Type == SectionType.ReportHeader);
+        header.Objects.Add(new LineObject
+        {
+            Name = "Rule",
+            Bounds = new(400, 200, 2000, 0),
+            Format = new ObjectFormat { BorderColor = "#FF0000", BorderWidthTwips = 20, BorderTop = 1 }
+        });
+        header.Objects.Add(new BoxObject
+        {
+            Name = "Band_Panel",
+            Bounds = new(500, 100, 1800, 500),
+            Format = new ObjectFormat { BorderColor = "#0000FF", BackColor = "#FFFF00", BorderWidthTwips = 20, BorderLeft = 1, BorderRight = 1, BorderTop = 1, BorderBottom = 1 }
+        });
+
+        var data = JsonSerializer.SerializeToElement(new { rows = Array.Empty<object>() });
+        var result = await ModelPrinter.RenderAsync(report, PrintData.Read(data, report), new HashSet<string>());
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        var page = Assert.Single(pdf.GetPages());
+        var paths = page.Paths.ToList();
+        int sectionFill = paths.FindIndex(x => x.IsFilled && Is(x.FillColor, SectionGrey));
+        int box = paths.FindLastIndex(x => x.IsStroked && Is(x.StrokeColor, BlueBox));
+        int line = paths.FindIndex(x => x.IsStroked && Is(x.StrokeColor, RedLine));
+        Assert.True(sectionFill >= 0 && box > sectionFill && line > box,
+            $"Expected Band_Panel box({box}) between sectionFill({sectionFill}) and line({line}).");
+        // Verify Band_Panel also got the 0.5pt inset (left = 12 + 25 + 0.5 = 37.5).
+        var blueEdges = paths.Where(x => x.IsStroked && Is(x.StrokeColor, BlueBox))
+            .Select(x => x.GetBoundingRectangle()!.Value).ToArray();
+        Assert.Contains(blueEdges, r => Math.Abs(r.Left - 37.5) < 0.1 && Math.Abs(r.Right - 37.5) < 0.1);
+    }
+
+    [Fact]
+    public async Task ObjectOwnBackColorMatchingSectionColorStaysInTextLayerOverDrawings()
+    {
+        var report = Parse(Fixture("GroupDrawings.rpt"));
+        var details = report.Sections.Single(s => s.Type == SectionType.Details);
+        SetSectionBackColor(report, details, "#E0E0E0");
+        details = report.Sections.Single(s => s.Type == SectionType.Details);
+        var nameField = details.Objects.OfType<FieldObject>().First();
+        nameField.Format = nameField.Format with { BackColor = "#E0E0E0" };
+
+        using var input = JsonDocument.Parse(Fixture("CustomerGroups.json"));
+        var data = JsonSerializer.SerializeToElement(new { rows = input.RootElement.GetProperty("rows") });
+        var result = await ModelPrinter.RenderAsync(report, PrintData.Read(data, report), new HashSet<string>());
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        var page = Assert.Single(pdf.GetPages());
+        var paths = page.Paths.ToList();
+        int firstLine = paths.FindIndex(x => x.IsStroked && Is(x.StrokeColor, Guide));
+        int lastGrey = paths.FindLastIndex(x => x.IsFilled && Is(x.FillColor, SectionGrey));
+        int firstGrey = paths.FindIndex(x => x.IsFilled && Is(x.FillColor, SectionGrey));
+        // Neighboring inherited cells still move to Layer 1 (< firstLine), while the explicitly coloured field stays in Layer 4 (> firstLine).
+        Assert.True(firstGrey >= 0 && firstGrey < firstLine, $"Inherited section fills should paint before line ({firstGrey} vs {firstLine}).");
+        Assert.True(lastGrey > firstLine, $"Explicit object BackColor matching section color should stay after line ({lastGrey} vs {firstLine}).");
+    }
+
     private static bool Is(IColor? color, int rgb) => color != null && color.ToRGBValues() is var (r, g, b) &&
         Math.Abs(r * 255 - (rgb >> 16)) < 2 && Math.Abs(g * 255 - ((rgb >> 8) & 255)) < 2 && Math.Abs(b * 255 - (rgb & 255)) < 2;
 }
