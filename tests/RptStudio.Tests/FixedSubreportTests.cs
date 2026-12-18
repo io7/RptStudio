@@ -39,7 +39,7 @@ public sealed class FixedSubreportTests
         });
     }
 
-    private static async Task<PdfDocument> Render(byte[] file, int count)
+    private static async Task<PrintedReport> RenderPrinted(byte[] file, int count)
     {
         static Dictionary<string, object> Row(string name) => new()
         {
@@ -53,8 +53,11 @@ public sealed class FixedSubreportTests
         });
         var printed = await PrintedReport.RenderAsync(file, data);
         Assert.Empty(printed.Warnings);
-        return PdfDocument.Open(printed.Pdf);
+        return printed;
     }
+
+    private static async Task<PdfDocument> Render(byte[] file, int count) =>
+        PdfDocument.Open((await RenderPrinted(file, count)).Pdf);
 
     private static async Task<string[]> Words(byte[] file, int count)
     {
@@ -110,7 +113,8 @@ public sealed class FixedSubreportTests
     [InlineData(false, 900, 0)]
     public async Task FixedChildShowsTheBackgroundOnlyUpToItsFirstUnprintedLine(bool split, int height, int ink)
     {
-        using var pdf = await Render(Report("Report footer", height, split: split), 6);
+        var rendered = await RenderPrinted(Report("Report footer", height, split: split), 6);
+        using var pdf = PdfDocument.Open(rendered.Pdf);
         var page = Assert.Single(pdf.GetPages());
         Assert.DoesNotContain(page.GetWords(), w => w.Text == "S1");
         Assert.Equal(ink == 15 ? 2 : 1, page.GetWords().Count(w => w.Text == "Customer"));
@@ -127,9 +131,21 @@ public sealed class FixedSubreportTests
         Assert.InRange(green * 255, 57, 59);
         Assert.InRange(blue * 255, 30, 32);
         Assert.InRange(rect.Left, 35.9, 36.1);
-        Assert.InRange(rect.Right, 485.9, 486.1);
+        Assert.InRange(rect.Right, 559.2, 559.5);
         Assert.InRange(page.Height - rect.Top, 136, 136.2);
         Assert.InRange(rect.Height, ink - 0.1, ink + 0.1);
+        // The full child background box stays in the PDF path like SP40, while PDF clipping stops visible ink at the 486 pt frame edge.
+        using var raster = SkiaSharp.SKBitmap.Decode(PrintedReport.ReadPage(rendered.Pdf, 1).Image);
+        double scale = raster.Width / page.Width;
+        int y = (int)Math.Round(137.5 * scale);
+        var inside = raster.GetPixel((int)Math.Round(480 * scale), y);
+        Assert.InRange(inside.Red, 90, 105);
+        for (int x = (int)Math.Ceiling(487 * scale); x < Math.Min(raster.Width, (int)Math.Floor(559 * scale)); x++)
+        {
+            var outside = raster.GetPixel(x, y);
+            Assert.True(outside.Red > 245 && outside.Green > 245 && outside.Blue > 245,
+                $"Expected clipped white pixel past 486 pt at x={x}, got {outside}");
+        }
     }
 
     [Fact]

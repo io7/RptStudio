@@ -14,8 +14,18 @@ internal sealed partial class PrintSubreportEdges(PageLayout paper)
     private enum Part { Frame, RightAligned, Room, Content }
     private readonly string prefix = "RptStudioChildEdge" + Guid.NewGuid().ToString("N");
     private readonly Dictionary<string, (string Child, Part Part)> marks = [];
-    private readonly Dictionary<PageItem, (string Child, Part Part)> items = [];
+    private readonly Dictionary<PageItem, (string Child, Part Part, PageItem? Owner)> items = [];
+    private readonly HashSet<string> stripPlaceholders = new(StringComparer.Ordinal);
     internal bool Active => marks.Count != 0;
+
+    internal void RecordStripPlaceholder(string name) => stripPlaceholders.Add(name);
+
+    internal void CopyMark(PageItem source, params PageItem[] derived)
+    {
+        if (!items.TryGetValue(source, out var mark)) return;
+        var owner = mark.Owner ?? source;
+        foreach (var item in derived) items[item] = (mark.Child, mark.Part, owner);
+    }
 
     internal void Mark(ReportDefinition report, ref string main, Dictionary<string, string> children)
     {
@@ -33,14 +43,15 @@ internal sealed partial class PrintSubreportEdges(PageLayout paper)
         {
             if (placements.Key is not { } name || !children.TryGetValue(name, out var rdl)) continue;
             bool sidePage = sideChildren.Contains(name);
+            bool fullContent = sidePage || clippedChildren.Contains(name);
             var frames = placements.Select(x => x.Parent?.Parent).OfType<XElement>()
-                .Where(x => x.Name == ns + "Rectangle" && (sidePage || x.Element(ns + "ToolTip") == null)
+                .Where(x => x.Name == ns + "Rectangle" && (fullContent || x.Element(ns + "ToolTip") == null)
                     && PrintLineLimits.FrameWidth(x) > 0)
                 .ToArray();
             if (frames.Length == 0) continue;
             var child = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
             double width = frames.Min(PrintLineLimits.FrameWidth);
-            var rightAligned = linked.Contains(name) || sidePage ? [] : child.Descendants(ns + "Table")
+            var rightAligned = linked.Contains(name) || fullContent ? [] : child.Descendants(ns + "Table")
                 .SelectMany(table =>
                 {
                     bool wider = PrintLineLimits.FrameWidth(table) > width + 0.001;
@@ -60,13 +71,13 @@ internal sealed partial class PrintSubreportEdges(PageLayout paper)
                     ((string?)t.Attribute("Name"))?.EndsWith("_Room", StringComparison.Ordinal) == true &&
                     t.Ancestors(ns + "Footer").Any())
                 .ToArray();
-            if (rightAligned.Length == 0 && rooms.Length == 0 && !sidePage) continue;
+            if (rightAligned.Length == 0 && rooms.Length == 0 && !fullContent) continue;
 
             // Each child has its own tokens. Keep a previously tagged bottom
             // spacer out of the content so it cannot generate a second sheet.
             Tag(frames, Part.Frame);
             Tag(rooms, Part.Room);
-            if (sidePage)
+            if (fullContent)
                 Tag(child.Descendants().Where(x => x.Name == ns + "Textbox" || x.Name == ns + "Rectangle")
                     .Except(rooms), Part.Content);
             else
@@ -84,6 +95,32 @@ internal sealed partial class PrintSubreportEdges(PageLayout paper)
             }
             children[name] = child.ToString(SaveOptions.DisableFormatting);
         }
+        // Clip only the fixed-height header-strip placeholders created by PrintFixedSubreports.
+        if (stripPlaceholders.Count > 0)
+        {
+            int stripIndex = 0;
+            foreach (var frame in parent.Descendants(ns + "Rectangle").Where(r => PrintLineLimits.FrameWidth(r) > 0))
+            {
+                double frameWidth = PrintLineLimits.FrameWidth(frame);
+                var strips = frame.Element(ns + "ReportItems")?.Elements(ns + "Textbox")
+                    .Where(t => (string?)t.Attribute("Name") is { } stripName && stripPlaceholders.Contains(stripName) &&
+                        PrintLineLimits.FrameWidth(t) > frameWidth + 0.001).ToArray() ?? [];
+                if (strips.Length == 0) continue;
+                string stripKey = "Strip" + (++stripIndex).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                void TagStrip(IEnumerable<XElement> boxes, Part part)
+                {
+                    var token = prefix + marks.Count;
+                    marks.Add(token, (stripKey, part));
+                    foreach (var box in boxes)
+                    {
+                        if (box.Element(ns + "ToolTip") == null) box.SetElementValue(ns + "ToolTip", token);
+                        else PrintItemMarks.Append(box, $"\"{token}\"");
+                    }
+                }
+                TagStrip([frame], Part.Frame);
+                TagStrip(strips, Part.Content);
+            }
+        }
         if (Active) main = parent.ToString(SaveOptions.DisableFormatting);
     }
 
@@ -98,7 +135,7 @@ internal sealed partial class PrintSubreportEdges(PageLayout paper)
             {
                 if (item.Tooltip is not { } tip || tip.IndexOf(prefix, StringComparison.Ordinal) is not (>= 0 and var at)
                     || !marks.TryGetValue(tip[at..], out var mark)) continue;
-                items[item] = mark;
+                items[item] = (mark.Child, mark.Part, null);
                 item.Tooltip = at == 0 ? null! : tip[..at];
             }
     }
@@ -119,35 +156,44 @@ internal sealed partial class PrintSubreportEdges(PageLayout paper)
                 var rooms = new HashSet<PageRectangle>();
                 foreach (var item in group)
                 {
-                    var part = items[item].Part;
+                    var mark = items[item];
+                    var part = mark.Part;
+                    var anchor = mark.Owner ?? item;
                     if (part == Part.Content)
                     {
-                        if (item is PageText t && item.X >= ink.SheetWidth - 0.01f)
+                        if (sideChildren.Contains(group.Key) && anchor is PageText t && anchor.X >= ink.SheetWidth - 0.01f)
                         {
-                            if (item.W > 0 && !string.IsNullOrWhiteSpace(t.Text)) ink.OnNextSheet.Add(item);
+                            if (item == anchor && item.W > 0 && !string.IsNullOrWhiteSpace(t.Text)) ink.OnNextSheet.Add(item);
+                            else if (item != anchor) ink.Clips.Add(item, 0);
                             continue;
                         }
-                        var parent = frames.FirstOrDefault(f => item.Y >= f.Y - 0.01f && item.Y < f.Y + f.H &&
-                            item.X >= f.X - 0.01f);
-                        if (parent != null && item.X + item.W > parent.X + parent.W)
+                        float anchorLeft = anchor is PageLine al ? MathF.Min(al.X, al.X2) : anchor.X;
+                        var parent = frames
+                            .Where(f => anchor.Y >= f.Y - 0.01f && anchor.Y < f.Y + f.H && anchorLeft >= f.X - 0.01f)
+                            .OrderByDescending(f => f.X)
+                            .FirstOrDefault();
+                        float rightEdge = item is PageLine line ? MathF.Max(line.X, line.X2) : item.X + item.W;
+                        if (parent != null && rightEdge > parent.X + parent.W + 0.001f)
                             ink.Clips.Add(item, parent.X + parent.W);
                         continue;
                     }
-                    if (item is not PageText text || text.W <= 0) continue;
                     if (part == Part.Room)
                     {
+                        if (item is not PageText roomText || roomText.W <= 0) continue;
                         // Text and rectangle coordinates can differ by a fraction of a twip.
-                        var box = frames.FirstOrDefault(f => f.H > text.H && Math.Abs(text.X - f.X) < 0.05f &&
-                            Math.Abs(text.Y + text.H - f.Y - f.H) < 0.05f);
-                        if (box != null && text.H == 2) rooms.Add(box);
+                        var box = frames.FirstOrDefault(f => f.H > roomText.H && Math.Abs(roomText.X - f.X) < 0.05f &&
+                            Math.Abs(roomText.Y + roomText.H - f.Y - f.H) < 0.05f);
+                        if (box != null && roomText.H == 2) rooms.Add(box);
                         continue;
                     }
+                    if (anchor is not PageText text || text.W <= 0) continue;
                     // Repeated placements have the same token. Resolve them on each final
                     // page, after conditional geometry and all page-break decisions.
                     var frame = frames.FirstOrDefault(f => text.Y >= f.Y && text.Y < f.Y + f.H &&
                         text.X >= f.X && text.X < f.X + f.W);
-                    if (frame != null && text.X + text.W > frame.X + frame.W + 0.001f)
-                        ink.Clips.Add(text, frame.X + frame.W);
+                    float itemRight = item is PageLine rightLine ? MathF.Max(rightLine.X, rightLine.X2) : item.X + item.W;
+                    if (frame != null && itemRight > frame.X + frame.W + 0.001f)
+                        ink.Clips.Add(item, frame.X + frame.W);
                 }
                 foreach (var frame in frames)
                 {

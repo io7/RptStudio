@@ -266,7 +266,7 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
     private static Color ToColor(string value) => value == "transparent" ? Color.Transparent :
         Color.FromArgb(255, Color.FromArgb(int.Parse(value.AsSpan(1), NumberStyles.HexNumber, CultureInfo.InvariantCulture)));
 
-    internal void Apply(PrintObjectFlow flow, PrintLineLimits? metrics, bool measuring)
+    internal void Apply(PrintObjectFlow flow, PrintLineLimits? metrics, bool measuring, PrintSubreportEdges? edges = null)
     {
         if (measuring) flow.RecordLayout(cell, grow, keep, suppress);
         else
@@ -299,7 +299,7 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
                 if (cell is PageLine ln) ln.X2 = Math.Max(ln.X + 0.5f, ln.X2 + delta);
                 else cell.W = Math.Max(0.5f, cell.W + delta);
             }
-            if (dropShadow == true) PrintConditionalFormats.Plan.InsertDropShadow(cell.Page, cell);
+            if (dropShadow == true) PrintConditionalFormats.Plan.InsertDropShadow(cell.Page, cell, edges);
         }
         if (!measuring && cell is PageText changed && text != null && metrics != null) flow.FitText(changed, metrics);
     }

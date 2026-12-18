@@ -12,7 +12,8 @@ namespace RptStudio.Printing;
 internal static class PrintFixedSubreports
 {
     internal static string Apply(ReportDefinition report, ReportLayout? layout, string rdl,
-        Dictionary<string, string> children, Func<ReportDefinition, ReportLayout?> scopeFor)
+        Dictionary<string, string> children, Func<ReportDefinition, ReportLayout?> scopeFor,
+        PrintSubreportEdges? edges = null)
     {
         if (layout == null || children.Count == 0) return rdl;
         XDocument? parent = null;
@@ -39,9 +40,13 @@ internal static class PrintFixedSubreports
                     {
                         placeholder.SetElementValue(ns + "Top", FormattableString.Invariant($"{strip.Top / 20m}pt"));
                         placeholder.SetElementValue(ns + "Height", FormattableString.Invariant($"{strip.Height / 20m}pt"));
-                        int width = Math.Min(strip.Width, placement.Bounds.Width);
+                        long stripEnd = (long)report.Page.LeftMarginTwips + placement.Bounds.Left + strip.Width;
+                        int width = placement.Links.Count == 0 && report.Page.WidthTwips > 0 && stripEnd <= report.Page.WidthTwips
+                            ? strip.Width : Math.Min(strip.Width, placement.Bounds.Width);
                         placeholder.SetElementValue(ns + "Width", FormattableString.Invariant($"{width / 20m}pt"));
                         placeholder.Add(new XElement(ns + "Style", new XElement(ns + "BackgroundColor", strip.Color)));
+                        if (width > placement.Bounds.Width && (string?)placeholder.Attribute("Name") is { Length: > 0 } stripName)
+                            edges?.RecordStripPlaceholder(stripName);
                     }
                     sub.ReplaceWith(placeholder);
                 }

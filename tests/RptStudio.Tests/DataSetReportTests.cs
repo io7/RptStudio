@@ -1158,4 +1158,401 @@ public sealed class DataSetReportTests
             Assert.Contains("Linen Chair", text);
         }
     }
+
+    [Fact]
+    public async Task PrintsGroupedSubreportFromOneDataSetMatchingJson()
+    {
+        byte[] template = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "GroupDrawingsSubreport.rpt"));
+        byte[] snapshot = [.. template];
+
+        using var ds = new DataSet("GroupedCustomers");
+        var customer = ds.Tables.Add("customer");
+        customer.Columns.Add("account_code", typeof(string));
+        customer.Columns.Add("name", typeof(string));
+        customer.Columns.Add("country", typeof(string));
+        customer.Columns.Add("tier", typeof(string));
+        customer.Columns.Add("credit_limit", typeof(decimal));
+        customer.Rows.Add("A01", "Alpha Supply", "Norway", "Key", 100.00m);
+        customer.Rows.Add("B02", "Birch Trading", "Norway", "Standard", 50.00m);
+        customer.Rows.Add("C03", "Cedar Works", "Sweden", "Key", -25.00m);
+
+        var fromDataSet = await DataSetReport.RenderAsync(template, ds);
+        Assert.Empty(fromDataSet.Warnings);
+        Assert.Equal(snapshot, template);
+
+        using var jsonDoc = JsonDocument.Parse("""
+        {
+          "tables": {
+            "customer": [
+              {"account_code":"A01","name":"Alpha Supply","country":"Norway","tier":"Key","credit_limit":100.00},
+              {"account_code":"B02","name":"Birch Trading","country":"Norway","tier":"Standard","credit_limit":50.00},
+              {"account_code":"C03","name":"Cedar Works","country":"Sweden","tier":"Key","credit_limit":-25.00}
+            ]
+          },
+          "subreports": {
+            "/1": {
+              "tables": {
+                "customer": [
+                  {"account_code":"A01","name":"Alpha Supply","country":"Norway","tier":"Key","credit_limit":100.00},
+                  {"account_code":"B02","name":"Birch Trading","country":"Norway","tier":"Standard","credit_limit":50.00},
+                  {"account_code":"C03","name":"Cedar Works","country":"Sweden","tier":"Key","credit_limit":-25.00}
+                ]
+              }
+            }
+          }
+        }
+        """);
+        var fromJson = await PrintedReport.RenderAsync(template, jsonDoc.RootElement);
+        Assert.Empty(fromJson.Warnings);
+
+        var dsPage = PrintedReport.ReadPage(fromDataSet.Pdf, 1);
+        var jsonPage = PrintedReport.ReadPage(fromJson.Pdf, 1);
+        Assert.Equal(jsonPage.Count, dsPage.Count);
+        Assert.Equal(jsonPage.Text, dsPage.Text);
+        Assert.Contains("Alpha Supply", dsPage.Text);
+        Assert.Contains("100.00", dsPage.Text);
+        Assert.Contains("50.00", dsPage.Text);
+        Assert.Contains("-25.00", dsPage.Text);
+    }
+
+    [Fact]
+    public async Task PrintsDistinctParentAndSubreportTablesFromOneDataSetAndRejectsMissingOrExtraTables()
+    {
+        var childDoc = ReportDocument.Open(ReportDocument.CreateFromTable("ChildItem", [
+            new("ItemId", TableColumnType.Integer),
+            new("Description", TableColumnType.Text),
+            new("Amount", TableColumnType.Decimal)
+        ]));
+        int childDetails = childDoc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        childDoc = ReportDocument.Open(childDoc.InsertControl(new("", childDetails, "Field", "ItemDesc", new(0, 0, 2600, 240))
+            { Binding = "ChildItem.Description" }));
+        byte[] childTemplate = childDoc.InsertControl(new("", childDetails, "Field", "ItemAmt", new(2700, 0, 1400, 240))
+            { Binding = "ChildItem.Amount" });
+
+        var parentDoc = ReportDocument.Open(ReportDocument.CreateFromTable("ParentAcct", [
+            new("AcctId", TableColumnType.Integer),
+            new("AcctName", TableColumnType.Text)
+        ]));
+        int parentDetails = parentDoc.Layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        parentDoc = ReportDocument.Open(parentDoc.InsertControl(new("", parentDetails, "Field", "AcctLabel", new(0, 0, 3000, 240))
+            { Binding = "ParentAcct.AcctName" }));
+        int footer = parentDoc.Layout.Sections.ToList().FindIndex(s => s.Name == "Report footer");
+        byte[] combined = parentDoc.InsertControl(new("", footer, "Subreport", "ChildDetails", new(0, 0, 6000, 1200))
+        {
+            Report = childTemplate
+        });
+
+        using var ds = new DataSet("ParentAndChild");
+        var parents = ds.Tables.Add("ParentAcct");
+        parents.Columns.Add("AcctId", typeof(int));
+        parents.Columns.Add("AcctName", typeof(string));
+        parents.Rows.Add(1, "Nordic Timber");
+
+        var items = ds.Tables.Add("ChildItem");
+        items.Columns.Add("ItemId", typeof(int));
+        items.Columns.Add("Description", typeof(string));
+        items.Columns.Add("Amount", typeof(decimal));
+        items.Rows.Add(10, "Pine Beam", 425.50m);
+        items.Rows.Add(11, "Oak Plank", 190.25m);
+
+        var fromDataSet = await DataSetReport.RenderAsync(combined, ds);
+        Assert.Empty(fromDataSet.Warnings);
+        string text = PrintedReport.ReadPage(fromDataSet.Pdf, 1).Text;
+        Assert.Contains("Nordic Timber", text);
+        Assert.Contains("Pine Beam", text);
+        Assert.Contains("Oak Plank", text);
+
+        // Equivalent JSON produces identical page count and text.
+        using var jsonDoc = JsonDocument.Parse("""
+        {
+          "tables": { "ParentAcct": [{"AcctId":1,"AcctName":"Nordic Timber"}] },
+          "subreports": {
+            "ChildDetails": {
+              "tables": {
+                "ChildItem": [
+                  {"ItemId":10,"Description":"Pine Beam","Amount":425.50},
+                  {"ItemId":11,"Description":"Oak Plank","Amount":190.25}
+                ]
+              }
+            }
+          }
+        }
+        """);
+        var fromJson = await PrintedReport.RenderAsync(combined, jsonDoc.RootElement);
+        Assert.Equal(PrintedReport.ReadPage(fromJson.Pdf, 1).Text, text);
+
+        // Missing child table is rejected (no silent fallback to saved rows).
+        using var missingChild = new DataSet();
+        missingChild.Tables.Add(parents.Copy());
+        var missingErr = await Assert.ThrowsAsync<ArgumentException>(() => DataSetReport.RenderAsync(combined, missingChild));
+        Assert.Contains("ChildItem", missingErr.Message, StringComparison.Ordinal);
+
+        // Unknown extra table is rejected.
+        using var extraTable = ds.Copy();
+        extraTable.Tables.Add("StrayTable").Columns.Add("Id", typeof(int));
+        var extraErr = await Assert.ThrowsAsync<ArgumentException>(() => DataSetReport.RenderAsync(combined, extraTable));
+        Assert.Contains("StrayTable", extraErr.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task PrintsExplicitSubreportDataSetOverridesAndEnforcesCombinedBudgets()
+    {
+        byte[] template = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "LinkedSubreport.rpt"));
+        using var fixtureJson = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "LinkedSubreport.json")));
+
+        using var mainDs = new DataSet("Main");
+        var mainCust = mainDs.Tables.Add("CReport_Models_Customer");
+        mainCust.Columns.Add("CustomerID", typeof(int));
+        mainCust.Columns.Add("CustomerName", typeof(string));
+        mainCust.Columns.Add("CustomerCity", typeof(string));
+        mainCust.Columns.Add("CustomerBalance", typeof(decimal));
+        mainCust.Rows.Add(1, "ParentA", "CityA", 10m);
+        mainCust.Rows.Add(2, "ParentB", "CityB", 20m);
+
+        using var childDs = new DataSet("OrderLines");
+        var childCust = childDs.Tables.Add("CReport_Models_Customer");
+        childCust.Columns.Add("CustomerID", typeof(int));
+        childCust.Columns.Add("CustomerName", typeof(string));
+        childCust.Columns.Add("CustomerCity", typeof(string));
+        childCust.Columns.Add("CustomerBalance", typeof(decimal));
+        childCust.Rows.Add(11, "LineOne", "ParentA", 1m);
+        childCust.Rows.Add(12, "LineTwo", "ParentA", 2m);
+        childCust.Rows.Add(13, "LineAlt", "CityA", 3m);
+        childCust.Rows.Add(14, "Orphan", "Absent", 4m);
+
+        var fromDataSet = await DataSetReport.RenderAsync(template, mainDs, new Dictionary<string, DataSet> { ["OrderLines"] = childDs });
+        var fromJson = await PrintedReport.RenderAsync(template, fixtureJson.RootElement);
+        Assert.Empty(fromDataSet.Warnings);
+        Assert.Equal(PrintedReport.ReadPage(fromJson.Pdf, 1).Text, PrintedReport.ReadPage(fromDataSet.Pdf, 1).Text);
+
+        // Unknown subreport key throws ArgumentException.
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            DataSetReport.RenderAsync(template, mainDs, new Dictionary<string, DataSet> { ["NoSuchChild"] = childDs }));
+
+        // Invalid subreport DataSet throws ArgumentException before parsing an invalid template.
+        using var badChild = new DataSet();
+        badChild.Tables.Add("Bad").Columns.Add("Obj", typeof(object));
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            DataSetReport.RenderAsync("not-an-rpt"u8.ToArray(), mainDs, new Dictionary<string, DataSet> { ["OrderLines"] = badChild }));
+
+        // Combined 8 MiB JSON limit across main and subreport is enforced.
+        using var bigMain = new DataSet();
+        var bm = bigMain.Tables.Add("CReport_Models_Customer");
+        bm.Columns.Add("CustomerName", typeof(string));
+        bm.Rows.Add(new string('A', 4_500_000));
+        using var bigChild = new DataSet();
+        var bc = bigChild.Tables.Add("CReport_Models_Customer");
+        bc.Columns.Add("CustomerName", typeof(string));
+        bc.Rows.Add(new string('B', 4_500_000));
+        var sizeErr = await Assert.ThrowsAsync<ArgumentException>(() =>
+            DataSetReport.RenderAsync(template, bigMain, new Dictionary<string, DataSet> { ["OrderLines"] = bigChild }));
+        Assert.Contains("8 MiB", sizeErr.Message, StringComparison.Ordinal);
+
+        // Combined 2,000,000-cell limit across main and subreport is enforced.
+        using var wideMain = new DataSet();
+        var wm = wideMain.Tables.Add("CReport_Models_Customer");
+        wm.Columns.Add("CustomerName", typeof(string));
+        for (int i = 0; i < 1_100_000; i++) wm.Rows.Add("x");
+        using var wideChild = new DataSet();
+        var wc = wideChild.Tables.Add("CReport_Models_Customer");
+        wc.Columns.Add("CustomerName", typeof(string));
+        for (int i = 0; i < 1_000_000; i++) wc.Rows.Add("y");
+        var cellErr = await Assert.ThrowsAsync<ArgumentException>(() =>
+            DataSetReport.RenderAsync(template, wideMain, new Dictionary<string, DataSet> { ["OrderLines"] = wideChild }));
+        Assert.Contains("two million cells", cellErr.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task SiblingPlacementsSharingScopeSupportIndividualOverridesAndDefaultRouting()
+    {
+        static DataSet MakeCustomerDataSet(string label, params (int Id, string Name, string City, decimal Balance)[] rows)
+        {
+            var ds = new DataSet(label);
+            var t = ds.Tables.Add("CReport_Models_Customer");
+            t.Columns.Add("CustomerID", typeof(int));
+            t.Columns.Add("CustomerName", typeof(string));
+            t.Columns.Add("CustomerCity", typeof(string));
+            t.Columns.Add("CustomerBalance", typeof(decimal));
+            foreach (var r in rows) t.Rows.Add(r.Id, r.Name, r.City, r.Balance);
+            return ds;
+        }
+
+        byte[] linked = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "LinkedSubreport.rpt"));
+        byte[] named = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "SubreportNames.rpt"));
+
+        using var mainDs = MakeCustomerDataSet("Main",
+            (1, "ParentA", "CityA", 10m),
+            (2, "ParentB", "CityB", 20m));
+        using var byNameDs = MakeCustomerDataSet("ByName",
+            (11, "NameOnlyRow", "ParentA", 1m));
+        using var byCityDs = MakeCustomerDataSet("ByCity",
+            (12, "CityOnlyRow", "CityA", 2m));
+
+        // Distinct overrides for sibling placements sharing scope /7.
+        var bothDistinct = await DataSetReport.RenderAsync(linked, mainDs, new Dictionary<string, DataSet>
+        {
+            ["ByName"] = byNameDs,
+            ["ByCity"] = byCityDs
+        });
+        Assert.Empty(bothDistinct.Warnings);
+        string bothText = PrintedReport.ReadPage(bothDistinct.Pdf, 1).Text;
+        Assert.Contains("NameOnlyRow", bothText);
+        Assert.Contains("CityOnlyRow", bothText);
+
+        // Overriding only one sibling still routes the other sibling from the default DataSet.
+        using var mainWithCityMatch = MakeCustomerDataSet("MainPlus",
+            (1, "ParentA", "CityA", 10m),
+            (3, "DefaultCityRow", "CityA", 30m));
+        var partial = await DataSetReport.RenderAsync(linked, mainWithCityMatch, new Dictionary<string, DataSet>
+        {
+            ["ByName"] = byNameDs
+        });
+        Assert.Empty(partial.Warnings);
+        string partialText = PrintedReport.ReadPage(partial.Pdf, 1).Text;
+        Assert.Contains("NameOnlyRow", partialText);
+        Assert.Contains("DefaultCityRow", partialText);
+
+        // Second placement of shared scope /7 in SubreportNames.rpt ("By_Map") can be overridden by name.
+        using var namedOverrideDs = MakeCustomerDataSet("ByMap",
+            (77, "MapOverride", "CityA", 9m));
+        var secondNamed = await DataSetReport.RenderAsync(named, mainWithCityMatch, new Dictionary<string, DataSet>
+        {
+            ["By_Map"] = namedOverrideDs
+        });
+        Assert.Empty(secondNamed.Warnings);
+        string namedText = PrintedReport.ReadPage(secondNamed.Pdf, 1).Text;
+        Assert.Contains("77", namedText);
+        Assert.Contains("ParentA", namedText);
+    }
+
+    [Fact]
+    public async Task AmbiguousOverrideKeyAcrossDistinctSubreportScopesIsRejected()
+    {
+        byte[] basic = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        var doc = ReportDocument.Open(basic);
+        int footer = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Report footer");
+        byte[] withFirst = doc.InsertControl(new("", footer, "Subreport", "TotalsOne", new(0, 0, 4000, 600))
+        {
+            Report = basic,
+            ReportName = "Totals"
+        });
+        var doc2 = ReportDocument.Open(withFirst);
+        int footer2 = doc2.Layout.Sections.ToList().FindIndex(s => s.Name == "Report footer");
+        byte[] template = doc2.InsertControl(new("", footer2, "Subreport", "TotalsTwo", new(4200, 0, 4000, 600))
+        {
+            Report = basic,
+            ReportName = "Totals"
+        });
+
+        static DataSet MakeCust(string name)
+        {
+            var ds = new DataSet();
+            var t = ds.Tables.Add("customer");
+            t.Columns.Add("name", typeof(string));
+            t.Columns.Add("account_code", typeof(string));
+            t.Columns.Add("tier", typeof(string));
+            t.Columns.Add("credit_limit", typeof(decimal));
+            t.Rows.Add(name, "A1", "T", 10m);
+            return ds;
+        }
+
+        using var mainDs = MakeCust("MainCust");
+        using var childOne = MakeCust("ChildOne");
+        using var childTwo = MakeCust("ChildTwo");
+
+        var err = await Assert.ThrowsAsync<ArgumentException>(() =>
+            DataSetReport.RenderAsync(template, mainDs, new Dictionary<string, DataSet> { ["Totals"] = childOne }));
+        Assert.Contains("multiple subreports", err.Message, StringComparison.OrdinalIgnoreCase);
+
+        var scoped = await DataSetReport.RenderAsync(template, mainDs, new Dictionary<string, DataSet>
+        {
+            ["/1"] = childOne,
+            ["/2"] = childTwo
+        });
+        Assert.Empty(scoped.Warnings);
+        string text = PrintedReport.ReadPage(scoped.Pdf, 1).Text;
+        Assert.Contains("ChildOne", text);
+        Assert.Contains("ChildTwo", text);
+    }
+
+    [Fact]
+    public async Task ExplicitOverrideAllowsDefaultDataSetToKeepOverriddenChildTableAlias()
+    {
+        byte[] basic = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        byte[] catalog = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "ProductCatalog.rpt"));
+        var doc = ReportDocument.Open(basic);
+        int footer = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Report footer");
+        byte[] template = doc.InsertControl(new("", footer, "Subreport", "CatalogChild", new(0, 0, 10400, 2400))
+        {
+            Report = catalog,
+            ReportName = "CatalogChild"
+        });
+
+        using var mainDs = new DataSet("Combined");
+        var customer = mainDs.Tables.Add("customer");
+        customer.Columns.Add("name", typeof(string));
+        customer.Columns.Add("account_code", typeof(string));
+        customer.Columns.Add("tier", typeof(string));
+        customer.Columns.Add("credit_limit", typeof(decimal));
+        customer.Rows.Add("MainCust", "A1", "T", 10m);
+
+        // Keep a saved alias belonging only to the overridden child inside mainDs.
+        var defaultProduct = mainDs.Tables.Add("product");
+        defaultProduct.Columns.Add("product_id", typeof(int));
+        defaultProduct.Columns.Add("name", typeof(string));
+        defaultProduct.Rows.Add(99, "DEFAULT-PROD");
+
+        using var overrideDs = BuildProductCatalogDataSet();
+        overrideDs.Tables["product"]!.Rows[0]["name"] = "OVERRIDE-PROD";
+
+        // Keeping the child's saved alias ('product') in mainDs must not throw when CatalogChild is explicitly overridden.
+        var rendered = await DataSetReport.RenderAsync(template, mainDs, new Dictionary<string, DataSet> { ["CatalogChild"] = overrideDs });
+        Assert.Empty(rendered.Warnings);
+        string text = string.Join("\n", PdfLines(rendered.Pdf));
+        Assert.Contains("OVERRIDE-PROD", text);
+        Assert.DoesNotContain("DEFAULT-PROD", text);
+    }
+
+    [Fact]
+    public async Task JsonEnvelopeLimitRefusesOversizedDataSetBeforeParsingTemplate()
+    {
+        using var ds = new DataSet();
+        var t = ds.Tables.Add("Buyers");
+        t.Columns.Add("A", typeof(string));
+        // The table array alone fits under 8 MiB, while {"tables":{"Buyers":[{"A":"..."}]}} exceeds 8 MiB.
+        t.Rows.Add(new string('x', TablePrintInput.MaxJsonBytes - 20));
+
+        var ex = await Assert.ThrowsAsync<ArgumentException>(() =>
+            DataSetReport.RenderAsync("not-an-rpt"u8.ToArray(), ds));
+        Assert.Contains("8 MiB", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task OnDemandSubreportDoesNotRequireTablesInDefaultDataSet()
+    {
+        byte[] basic = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));
+        byte[] catalog = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "ProductCatalog.rpt"));
+        var doc = ReportDocument.Open(basic);
+        int footer = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Report footer");
+        byte[] withSub = doc.InsertControl(new("", footer, "Subreport", "LazyCatalog", new(0, 0, 6000, 600))
+        {
+            Report = catalog,
+            ReportName = "LazyCatalog"
+        });
+        var doc2 = ReportDocument.Open(withSub);
+        var subObj = doc2.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "LazyCatalog");
+        byte[] template = doc2.SetObjectFormat(new(new("", subObj.FormatIndex!.Value), [new("OnDemand", "true")]));
+
+        using var mainDs = new DataSet("MainOnly");
+        var customer = mainDs.Tables.Add("customer");
+        customer.Columns.Add("name", typeof(string));
+        customer.Columns.Add("account_code", typeof(string));
+        customer.Columns.Add("tier", typeof(string));
+        customer.Columns.Add("credit_limit", typeof(decimal));
+        customer.Rows.Add("MainCust", "A1", "T", 10m);
+
+        var rendered = await DataSetReport.RenderAsync(template, mainDs);
+        Assert.Empty(rendered.Warnings);
+        Assert.Contains("MainCust", PrintedReport.ReadPage(rendered.Pdf, 1).Text);
+    }
 }
