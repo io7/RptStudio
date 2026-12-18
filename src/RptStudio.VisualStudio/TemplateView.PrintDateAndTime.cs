@@ -98,6 +98,6 @@ internal sealed partial class TemplateView
         };
         window.Content = body;
         window.ContentRendered += (_, _) => { if (readOnly) ok.Focus(); else (setting.Current ? today : other).Focus(); };
-        window.ShowDialog();
+        if (window.ShowDialog() == true) FocusOutline();
     }
 }

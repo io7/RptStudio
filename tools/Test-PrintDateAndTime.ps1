@@ -37,6 +37,7 @@ function Test-PrintDateAndTime([string]$source) {
     (FormatControl 'RptStudioPrintTime').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('23:59:58')
     InvokeFormat 'RptStudioPrintDateOK'
     Wait-For { !(FindFormatControl 'RptStudioPrintDateAndTime') -and !$ide.ActiveDocument.Saved } 'accepted the fixed print clock' | Out-Null
+    Wait-OutlineFocus 'keyboard focus back on the heading after changing the print clock' $nodeId
     Invoke-DesignerHistory 'Edit.Undo' $nodeId
     Wait-For { $ide.ActiveDocument.Saved } 'undo restored original print date' | Out-Null
     Open-ClockDialog
@@ -60,6 +61,7 @@ function Test-PrintDateAndTime([string]$source) {
     }
     InvokeFormat 'RptStudioPrintDateOK'
     Wait-For { !(FindFormatControl 'RptStudioPrintDateAndTime') -and $ide.ActiveDocument.Saved } 'accepting an unchanged calendar date kept the file clean' | Out-Null
+    Wait-OutlineFocus 'keyboard focus back on the heading after accepting the saved clock' $nodeId
     Open-ClockDialog
     $picker = FormatControl 'RptStudioPrintDate'
     $edits = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Edit)
