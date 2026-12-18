@@ -774,8 +774,10 @@ public sealed class GroupDrawingPageBreakTests
         Assert.Equal(["1.00", "2.00"], Counters(page));
     }
 
-    [Fact]
-    public async Task AnEmptyFooterCellWithAPrintTimeColourKeepsThePrintTimeValues()
+    [Theory]
+    [InlineData(240)]
+    [InlineData(200)]
+    public async Task AnEmptyFooterCellWithAPrintTimeColourKeepsThePrintTimeValues(int height)
     {
         // SP40 case SpanFooterShadeCounter-groupnumber__three (review of a8a7a1f,
         // print-regression/synth/sap): GroupDrawingsSpan.rpt with GroupSum1 replaced by an empty
@@ -783,13 +785,13 @@ public sealed class GroupDrawingPageBreakTests
         // "if GroupNumber mod 2 = 0 then crSilver else crYellow" sets, and the counter of
         // PVCount under the second, printed with Span3's rows. SAP prints 1.00 and 2.00 in the
         // footers on page 3, fills the empty object yellow (x 36, y 220.1) and then silver
-        // (y 286.1), and draws Span3's pieces. Not SAP's output: RptStudio fills the 15pt cell
-        // where SAP fills the 12pt object, and starts the counter at the left of its column
-        // where SAP ends it at the right, as main prints them.
+        // (y 286.1), and draws Span3's pieces. The measured object is 240 twips high
+        // in a 300-twip row. The shorter object checks that the height follows the design.
+        // The counter alignment still differs. SP40 right-aligns the value.
         var doc = ReportDocument.Open(Fixture("GroupDrawingsSpan.rpt"));
         int footer = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Group footer 0");
         byte[] bytes = doc.DeleteControl(doc.Layout.Sections[footer].Objects.Single(o => o.Name == "GroupSum1").Id);
-        bytes = Shade(bytes, "", footer, new(0, 0, 1800, 240), "if GroupNumber mod 2 = 0 then crSilver else crYellow");
+        bytes = Shade(bytes, "", footer, new(0, 0, 1800, height), "if GroupNumber mod 2 = 0 then crSilver else crYellow");
         bytes = Counter(bytes, "", footer, new(1800, 0, 1000, 240));
         var printed = await PrintedReport.RenderAsync(bytes, Rows(("Key", 130), ("Strategic", 3)));
         Assert.DoesNotContain(printed.Warnings, w => w.StartsWith("Print variables", StringComparison.Ordinal));
@@ -801,6 +803,7 @@ public sealed class GroupDrawingPageBreakTests
         Assert.Equal(["1.00", "2.00"], Counters(pdf.GetPage(3)));
         Assert.Empty(Counters(pdf.GetPage(1)).Concat(Counters(pdf.GetPage(2))));
         Assert.Equal(["yellow at 36, 220.1", "silver at 36, 286.1"], Shades(pdf.GetPage(3)));
+        AssertShadeSize(pdf.GetPage(3), 90, height / 20d);
         Assert.Empty(Shades(pdf.GetPage(1)).Concat(Shades(pdf.GetPage(2))));
     }
 
@@ -839,8 +842,8 @@ public sealed class GroupDrawingPageBreakTests
         // object under the second column, whose colour a WhilePrintingRecords formula
         // alternates, and the counter of PVCount under the third. SAP repeats the header on
         // pages 2 and 3: it prints 1.00, 2.00, 3.00 and 4.00 in the copies, fills them yellow,
-        // silver, yellow and silver, and draws OuterGridRepeat's inner pieces. Not SAP's output:
-        // the fill and counter positions, as in the footer case above.
+        // silver, yellow and silver, and draws OuterGridRepeat's inner pieces.
+        // The counter alignment still differs, as in the footer case above.
         var doc = ReportDocument.Open(Fixture("GroupDrawingsNestedRepeatOuter.rpt"));
         int outer = doc.Layout.Sections.ToList().FindIndex(s => s.Name.StartsWith("Group header", StringComparison.Ordinal));
         byte[] bytes = WithoutShapes(Fixture("GroupDrawingsNestedRepeatOuter.rpt"), outer);
@@ -862,6 +865,7 @@ public sealed class GroupDrawingPageBreakTests
             AssertBox(page, InnerFrame, 306, inner[page.Number - 1]);
             Assert.Equal(counters[page.Number - 1], Counters(page));
             Assert.Equal(shades[page.Number - 1], Shades(page));
+            AssertShadeSize(page, 50, 12);
         }
     }
 
@@ -1340,6 +1344,15 @@ public sealed class GroupDrawingPageBreakTests
     private static string[] Shades(Page page) =>
         Fills(page, Yellow).Select(f => (Name: "yellow", f.Left, f.Top)).Concat(Fills(page, Silver).Select(f => (Name: "silver", f.Left, f.Top)))
             .OrderBy(f => f.Top).Select(f => FormattableString.Invariant($"{f.Name} at {f.Left:0.#}, {f.Top:0.0}")).ToArray();
+
+    private static void AssertShadeSize(Page page, double width, double height)
+    {
+        foreach (var fill in Fills(page, Yellow).Concat(Fills(page, Silver)))
+        {
+            Assert.Equal(width, fill.Right - fill.Left, 2);
+            Assert.Equal(height, fill.Bottom - fill.Top, 2);
+        }
+    }
 
     // The report and rows of each layout of the no-length guide test, with the guide's kind word set to 1.
     private static (byte[] Report, JsonElement Rows) NoLengthGuide(string layout) => layout switch
