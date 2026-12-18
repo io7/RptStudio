@@ -236,9 +236,9 @@ internal sealed partial class TemplateView : UserControl
         ClosePrintPreview();
         printButton.IsEnabled = layout.LegacyArchive == null;
         readOnly = isReadOnly;
+        updating = true;
         if (!preserveSelection) rowInput.Text = "{}";
         edits = pending?.Copy() ?? new() { Revision = layout.Revision, WriteVersion = layout.WriteVersion };
-        updating = true;
         documents.Items.Clear();
         foreach (var document in TemplateSubreport.All(layout)) documents.Items.Add(document);
         var active = documents.Items.Cast<TemplateSubreport>().FirstOrDefault(d => d.Id == previous.Scope) ?? (TemplateSubreport)documents.Items[0];
@@ -267,6 +267,8 @@ internal sealed partial class TemplateView : UserControl
 
     private void Render(TemplateLayout layout, TemplateObject? keep = null, TemplateRow? row = null, string? keepGroup = null, string? keepSection = null)
     {
+        // Returning to the same scope after a switch must not revive an earlier calculation.
+        if (row == null) rowPreviewRevision++;
         // The frames are rebuilt and an object can get a new identity. Close an open caption edit
         // without applying it again; its text is already in the pending edits that ShowLayout kept or replaced.
         EndTextEdit(TextEditEnd.Drop, false);

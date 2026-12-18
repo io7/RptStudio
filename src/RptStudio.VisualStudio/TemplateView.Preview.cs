@@ -12,6 +12,7 @@ internal sealed partial class TemplateView
     private readonly TextBox rowInput = new() { Text = "{}", MaxLength = 256 * 1024, AcceptsReturn = true,
         MinLines = 2, MaxLines = 5, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     private readonly TextBlock rowMessage = new() { MaxHeight = 70, TextWrapping = TextWrapping.Wrap };
+    private int rowPreviewRevision;
 
     private Expander BuildRowPreview()
     {
@@ -27,24 +28,30 @@ internal sealed partial class TemplateView
         expander.Content = panel;
         AutomationProperties.SetAutomationId(expander, "RptStudioRowPreview");
         AutomationProperties.SetAutomationId(run, "RptStudioCalculateRow");
-        int revision = 0;
+        rowInput.TextChanged += (_, _) =>
+        {
+            rowPreviewRevision++;
+            rowMessage.Text = "";
+            if (showingPreview && !updating) Render(current, selected);
+        };
         async Task CalculateAsync()
         {
-            int request = ++revision;
+            int request = ++rowPreviewRevision;
             var document = (TemplateSubreport)documents.SelectedItem;
+            bool IsCurrent() => request == rowPreviewRevision && ReferenceEquals(documents.SelectedItem, document);
             run.IsEnabled = false;
             try
             {
                 var result = await previewRow(document.Id, rowInput.Text);
-                if (request != revision || !ReferenceEquals(documents.SelectedItem, document)) return;
+                if (!IsCurrent()) return;
                 Render(current, selected, result);
                 rowMessage.Text = result.Diagnostics.Length == 0 ? "Row preview" : string.Join("\n", result.Diagnostics);
             }
-            catch (Exception ex) { if (request == revision) rowMessage.Text = ex.Message; }
+            catch (Exception ex) { if (IsCurrent()) rowMessage.Text = ex.Message; }
             finally { run.IsEnabled = true; }
         }
         run.Click += (_, _) => _ = CalculateAsync();
-        expander.Collapsed += (_, _) => { revision++; Render(current, selected); };
+        expander.Collapsed += (_, _) => Render(current, selected);
         design.Click += (_, _) => expander.IsExpanded = false;
         buttons.Children.Add(run); buttons.Children.Add(design); panel.Children.Add(buttons);
         UseDesignerTextColor(rowMessage);

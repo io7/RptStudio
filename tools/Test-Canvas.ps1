@@ -550,6 +550,13 @@ public static class RptCanvasMouse {
         if (Find-ThreadControl 'RptStudioAlignWithObject') { throw 'Row preview offers Align with Object.' }
         PressKey 0x1B ([Windows.Automation.AutomationElement]::FocusedElement)
         Wait-For { !(Find-ThreadControl 'RptStudioObjectFormat') } 'the closed context menu' | Out-Null
+        Set-EditorValue 'RptStudioRowInput' '{"RecordNumber":2}'
+        Wait-For {
+            (Editor-Control $nodeId).Current.ItemStatus -notlike '*row preview*' -and
+                (Editor-Control 'RptStudioApplyBounds').Current.IsEnabled
+        } 'changing the input cleared the earlier row and restored design controls' | Out-Null
+        Invoke-EditorButton 'RptStudioCalculateRow'
+        Wait-For { (Editor-Control $nodeId).Current.ItemStatus -like '*row preview*' } 'recalculated the edited row' | Out-Null
         $preview.Collapse()
         foreach ($controlId in $boundsControls) {
             Wait-For { (Editor-Control $controlId).Current.IsEnabled } "enabled $controlId back in design" | Out-Null
