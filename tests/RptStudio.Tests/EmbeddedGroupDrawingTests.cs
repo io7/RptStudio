@@ -87,6 +87,44 @@ public sealed class EmbeddedGroupDrawingTests
     private const string BatchParameter = ControlTests.BatchParameter;
     private static byte[] Fixture(string name) => File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, name));
 
+    // In SP40 SapGroupedSub each linked placement has one matching row.
+    // Its first detail begins 13 pt below the guide's top, the footer 25 pt below.
+    [Theory]
+    [InlineData("Line", 4, 180, 34)]
+    [InlineData("Box", 4, 180, 34)]
+    [InlineData("Line", 3, 200, 23)]
+    // No measured box from a linked header to Details. Keep its local height.
+    [InlineData("Box", 3, 200, 8)]
+    public async Task LinkedHeaderDrawingsInEachCountedChild(string kind, int end, int bottom, int span)
+    {
+        var doc = ReportDocument.Open(Fixture("LinkedCountedChild.rpt"));
+        doc = ReportDocument.Open(doc.InsertControl(new("/1", 2, kind, "Marker", new(6600, 40, kind == "Box" ? 480 : 0, 140))));
+        var shape = doc.Layout.Subreports.Single().Layout.Sections[2].Objects.Single(o => o.Name == "Marker");
+        var report = doc.SetDrawingDestination(new(shape.Id, end, bottom));
+        using var input = JsonDocument.Parse(Fixture("CustomerGroups.json"));
+        var rows = input.RootElement.GetProperty("rows");
+        var data = JsonSerializer.SerializeToElement(new
+        {
+            rows,
+            subreports = new Dictionary<string, JsonElement> { ["/1"] = rows }
+        });
+        var print = await PrintedReport.RenderAsync(report, data);
+        Assert.Empty(print.Warnings);
+        using var pdf = PdfDocument.Open(print.Pdf);
+        AssertNoAnnotations(pdf);
+        var page = Assert.Single(pdf.GetPages());
+        var sides = VerticalPaths(page, 0).Where(p => Math.Abs(p.Left - 366) < 1).OrderByDescending(p => p.Top).ToArray();
+        Assert.Equal(3, sides.Length);
+        for (int i = 0; i < sides.Length; i++)
+        {
+            // A one-point box may be inset half a point on both sides.
+            double y = 150.1 + 179 * i;
+            double inset = kind == "Box" ? .5 : 0;
+            Assert.InRange(page.Height - sides[i].Top, y - .1, y + inset + .1);
+            Assert.InRange(page.Height - sides[i].Bottom, y + span - inset - .1, y + span + .1);
+        }
+    }
+
     [Fact]
     public async Task NativeFixtureEditsSharedChildAndPrintsExtendedDrawingsInBothUnequalPlacements()
     {

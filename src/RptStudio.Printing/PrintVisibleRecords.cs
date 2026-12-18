@@ -233,6 +233,14 @@ internal sealed class PrintVisibleRecords : IDisposable
     }
 
     private const string RdlType = "RptStudio.Printing.PrintVisibleRecords";
+
+    // The break inserted ahead of a single physical row has no drawing coordinates.
+    internal static XElement? CountedBandRow(XElement? band, XNamespace ns) =>
+        band?.Element(ns + "TableRows")?.Elements(ns + "TableRow").ToArray() is [var probe, var row]
+        && (string?)probe.Element(ns + "Height") == "0pt"
+        && probe.Element(ns + "Visibility")?.Element(ns + "Hidden")?.Value.StartsWith("=Not (" + RdlType + ".BreakBefore(", StringComparison.Ordinal) == true
+            ? row : null;
+
     static PrintVisibleRecords() => RdlEngineConfig.RegisterType(RdlType, typeof(PrintVisibleRecords));
     internal PrintVisibleRecords() { previous = Active.Value; Active.Value = this; }
     public void Dispose() => Active.Value = previous;
