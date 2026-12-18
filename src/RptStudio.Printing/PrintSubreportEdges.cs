@@ -30,12 +30,12 @@ internal sealed partial class PrintSubreportEdges(PageLayout paper)
     internal void Mark(ReportDefinition report, ref string main, Dictionary<string, string> children)
     {
         if (children.Count == 0) return;
-        // Only unlinked amounts have a verified clip. Linked placements may still
-        // have the same outer border, as on the repeated invoice subreport.
+        // In SapGroupedSub and SapSubFooters the grouped child already retains
+        // its design width. SP40 clips the header and the right-aligned amounts
+        // at each linked detail frame. Do not reflow the child to make them fit.
         var linked = PrintReportFooterBreaks.Placements(report, null)
             .Where(p => p.Placement.Links.Count != 0)
-            .Select(p => RdlConverter.SubreportRdlName("Report_", p.Placement.SubreportName))
-            .ToHashSet(StringComparer.Ordinal);
+            .ToLookup(p => RdlConverter.SubreportRdlName("Report_", p.Placement.SubreportName), StringComparer.Ordinal);
         var parent = XDocument.Parse(main, LoadOptions.PreserveWhitespace);
         XNamespace ns = parent.Root!.Name.Namespace;
         foreach (var placements in parent.Descendants(ns + "Subreport")
@@ -43,7 +43,12 @@ internal sealed partial class PrintSubreportEdges(PageLayout paper)
         {
             if (placements.Key is not { } name || !children.TryGetValue(name, out var rdl)) continue;
             bool sidePage = sideChildren.Contains(name);
-            bool fullContent = sidePage || clippedChildren.Contains(name);
+            bool linkedGroup = linked[name].ToArray() is [var link]
+                && link.Placement.Links.Count == 1 && link.Child.Groups.Count == 1
+                && report.Sections.Any(s => s.Type == SectionType.Details && s.Objects.Contains(link.Placement))
+                && link.Child.Sections.SelectMany(s => s.Objects)
+                    .Any(o => (long)o.Bounds.Left + o.Bounds.Width > link.Placement.Bounds.Width);
+            bool fullContent = sidePage || clippedChildren.Contains(name) || linkedGroup;
             var frames = placements.Select(x => x.Parent?.Parent).OfType<XElement>()
                 .Where(x => x.Name == ns + "Rectangle" && (fullContent || x.Element(ns + "ToolTip") == null)
                     && PrintLineLimits.FrameWidth(x) > 0)
