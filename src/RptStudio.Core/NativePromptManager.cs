@@ -94,7 +94,7 @@ internal sealed class NativePromptManager
     {
         private readonly string? stored = loaded?.Text;
         private XmlSpans? parsed = loaded;
-        private ILookup<string, XmlSpans.Node>? ids;
+        private ILookup<string?, XmlSpans.Node>? ids;
 
         internal string Text { get; private set; } = loaded?.Text ?? RootStart + RootEnd;
         internal bool Changed => Text != stored;
@@ -103,7 +103,8 @@ internal sealed class NativePromptManager
         internal IEnumerable<XmlSpans.Node> Find(string id)
         {
             var doc = Xml;
-            ids ??= doc.Root.All("MetaObject").ToLookup(m => doc.Value(m.Child("ID")) ?? "\0");
+            // A missing ID must stay distinct from every stored or requested string.
+            ids ??= doc.Root.All("MetaObject").ToLookup(m => doc.Value(m.Child("ID")));
             return ids[id];
         }
 
