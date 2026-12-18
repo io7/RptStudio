@@ -242,16 +242,6 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
                 var activeRules = new List<FormulaEngine.Rule>(2);
                 if (rule.Decimals != null) activeRules.Add(rule.Decimals);
                 if (rule.Rounding != null) activeRules.Add(rule.Rounding);
-                var inputs = new JsonElement[rawValues.Count];
-                for (int i = 0; i < rawValues.Count; i++)
-                {
-                    var input = new Dictionary<string, JsonElement>(baseInput, StringComparer.OrdinalIgnoreCase)
-                    {
-                        ["RptStudioMatrixValue"] = JsonSerializer.SerializeToElement(rawValues[i])
-                    };
-                    var serialized = JsonSerializer.SerializeToElement(input);
-                    inputs[i] = layout.Inputs?.Bind(serialized) ?? serialized;
-                }
                 if (rule.Currency?.SymbolFormula is { } symbolFormula)
                     activeRules.Add(new("CurrencySymbol", symbolFormula, "RptStudioMatrixValue"));
                 if (rule.Currency?.SymbolTypeFormula is { } typeFormula)
@@ -260,13 +250,8 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
                     activeRules.Add(new("CurrencyPosition", posFormula, "RptStudioMatrixValue"));
                 foreach (var ext in rule.Number.ExtendedFormulas)
                     activeRules.Add(new(ext.Property, ext.Formula, "RptStudioMatrixValue"));
-                var results = activeRules.Count == 0
-                    ? null
-                    : FormulaEngine.EvaluateRows(inputs, layout.Formulas, activeRules, printClock, false,
-                        declaredParameters, layout.Functions, selections: layout.Selections, inputs: layout.Inputs);
-                for (int i = 0; i < rawValues.Count; i++)
+                foreach (var (value, rowResult) in EvaluateCells(rawValues, activeRules))
                 {
-                    var rowResult = results != null ? results[i] : new Dictionary<string, FormulaEngine.Answer>();
                     var overrides = new NumberFormatOverrides();
                     bool invalid = false;
                     if (rowResult.TryGetValue("CurrencySymbol", out var symAnswer))
@@ -341,9 +326,53 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
                         catch (ArgumentException) { invalid = true; }
                     }
                     // Crystal leaves this intersection empty when its conditional precision, rounding, or enum is invalid.
-                    evaluatedNumbers[(level, rawValues[i])] = invalid ? "" :
+                    evaluatedNumbers[(level, value)] = invalid ? "" :
                         overrides.HasAnyValue || rule.Currency is { HasFormulas: true } || rule.Number.HasExtendedFormulas || rule.Number.NeedsStaticOverride
-                            ? rule.Number.Format(rawValues[i], overrides, rule.Pattern, rule.Language, rule.Currency) : null;
+                            ? rule.Number.Format(value, overrides, rule.Pattern, rule.Language, rule.Currency) : null;
+                }
+            }
+
+            IEnumerable<(decimal Value, Dictionary<string, FormulaEngine.Answer> Answers)> EvaluateCells(
+                List<decimal> values, List<FormulaEngine.Rule> rules)
+            {
+                if (rules.Count == 0)
+                {
+                    var empty = new Dictionary<string, FormulaEngine.Answer>();
+                    foreach (var value in values) yield return (value, empty);
+                    yield break;
+                }
+
+                JsonElement Input(decimal value)
+                {
+                    baseInput["RptStudioMatrixValue"] = JsonSerializer.SerializeToElement(value);
+                    var serialized = JsonSerializer.SerializeToElement(baseInput);
+                    return layout.Inputs?.Bind(serialized) ?? serialized;
+                }
+
+                // Each cell reads the same boundary row and its own aggregate. Size the window
+                // before copying a wide row and shrink it if formulas or results hit a limit.
+                var first = Input(values[0]);
+                int window = values.Count == 1 ? 1 :
+                    Math.Clamp(FormulaEngine.MaxRequestBytes / JsonSerializer.SerializeToUtf8Bytes(first).Length, 1, 64);
+                for (int start = 0; start < values.Count;)
+                {
+                    int count = Math.Min(window, values.Count - start);
+                    var inputs = new JsonElement[count];
+                    for (int i = 0; i < count; i++)
+                        inputs[i] = start + i == 0 ? first : Input(values[start + i]);
+                    Dictionary<string, FormulaEngine.Answer>[] results;
+                    try
+                    {
+                        results = FormulaEngine.EvaluateRows(inputs, layout.Formulas, rules, printClock, false,
+                            declaredParameters, layout.Functions, selections: layout.Selections, inputs: layout.Inputs);
+                    }
+                    catch (Exception ex) when (count > 1 && FormulaEngine.ReachedLimit(ex))
+                    {
+                        window = count / 2;
+                        continue;
+                    }
+                    for (int i = 0; i < count; i++) yield return (values[start + i], results[i]);
+                    start += count;
                 }
             }
         }

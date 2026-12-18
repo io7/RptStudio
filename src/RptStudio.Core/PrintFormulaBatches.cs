@@ -126,7 +126,7 @@ internal static partial class FormulaEngine
                 printSelections = scopes.Select(s => s.Selections), events = batch, culture = FormulaCulture.Current,
                 printState, saveValues
             }, JsonSerializerOptions.Web);
-            if (request.Length > 4 * 1024 * 1024) throw AtLimit(new ArgumentException("The print formulas and their inputs exceed 4 MiB."));
+            if (request.Length > MaxRequestBytes) throw AtLimit(new ArgumentException("The print formulas and their inputs exceed 4 MiB."));
             PrintRequestSent.Value?.Invoke(scripts, batch);
             var response = Call(request, root => root.Deserialize<PrintResponse>(JsonSerializerOptions.Web)!);
             if (response.Results.Length != batch.Count || saveValues != null && response.State == null)

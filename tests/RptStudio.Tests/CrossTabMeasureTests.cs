@@ -174,6 +174,47 @@ public sealed class CrossTabMeasureTests
     }
 
     [Fact]
+    public void ConditionalCellFormatsKeepTheirValuesAcrossLargeBoundaryRowBatches()
+    {
+        var doc = ReportDocument.Open(Invoice);
+        var formatted = ReportDocument.Open(doc.SetObjectFormat(new(new("", 14) { FormatDialog = true },
+            [new("DecimalPlaces", Formula: "If CurrentFieldValue < 65 Then 1 Else 3")])));
+        // The complete input fits in a cross-tab preview. Copying the boundary row for even 64
+        // different cell values in one formula request would exceed the engine's 4 MiB limit.
+        string memo = new('x', 72 * 1024);
+        var rows = JsonSerializer.Serialize(Enumerable.Range(1, 135).Select(n => new Dictionary<string, object>
+        {
+            ["@AgingBucket"] = "Bucket " + n.ToString("D3", CultureInfo.InvariantCulture),
+            ["name"] = "West", ["amount_gross"] = n + 0.25m, ["invoice_id"] = n,
+            ["memo"] = n is 1 or 135 ? memo : ""
+        }));
+        Assert.True(rows.Length < 256 * 1024);
+        var preview = formatted.PreviewCrossTab(GridId(formatted), rows, 0);
+        Assert.Equal(136, preview.Rows.Count);
+        for (int i = 0; i < 135; i++)
+        {
+            string number = (i + 1).ToString(CultureInfo.InvariantCulture);
+            Assert.Equal(number + (i < 64 ? ".3" : ".250"), preview.Rows[i][1]);
+            Assert.Equal(number + ".25", preview.Rows[i][2]);
+        }
+    }
+
+    [Fact]
+    public void ACellThatCannotFitByItselfStillReportsTheFormulaLimit()
+    {
+        var doc = ReportDocument.Open(Invoice);
+        var formatted = ReportDocument.Open(doc.SetObjectFormat(new(new("", 14) { FormatDialog = true },
+            [new("DecimalPlaces", Formula: "If CurrentFieldValue < 65 Then 1 Else 3")])));
+        string rows = JsonSerializer.Serialize(new[] { new Dictionary<string, object>
+        {
+            ["@AgingBucket"] = "Late", ["name"] = "West", ["amount_gross"] = 3m,
+            ["invoice_id"] = 1, ["memo"] = new string('x', 4 * 1024 * 1024)
+        } });
+        var error = Assert.Throws<ArgumentException>(() => formatted.PreviewCrossTab(GridId(formatted), rows, 0));
+        Assert.Contains("4 MiB", error.Message);
+    }
+
+    [Fact]
     public async Task ConditionalDecimalPlacesOnOrdinaryCellUsesUnroundedValueRoundingAndLeavesNeighbors()
     {
         // Cell 14 is the ordinary detail intersection (1,1); cell 10 is the row total (1,0).
