@@ -18,10 +18,23 @@ internal static class PrintBlankSections
         foreach (var header in report.Sections.Where(s => s.Type == SectionType.PageHeader && s.Underlay &&
             s.Objects.Count == 0 && s.HeightTwips > 0 && (!s.Suppress || s.SuppressFormula != null)))
         {
-            // Clear underlays occupy no vertical space. A painted empty underlay uses
-            // the converter's positioned rectangle to draw behind the following band.
-            if (header.BackColor == null && header.BackColorFormula == null) header.HeightTwips = 0;
-            else header.Objects.Add(new TextObject { Bounds = new(0, 0, 1, 1) });
+            // The table row beneath the following sections is zero points tall.
+            // Its rectangle inherits that height. Give the positioned object inside
+            // it the actual band dimensions so the background can still print.
+            if (header.BackColor == null && header.BackColorFormula == null)
+            {
+                header.HeightTwips = 0;
+                continue;
+            }
+            var page = report.Page;
+            long width = (long)page.WidthTwips - page.LeftMarginTwips - page.RightMarginTwips;
+            header.Objects.Add(header.BackColorFormula == null && width is > 0 and <= int.MaxValue
+                ? new TextObject
+                {
+                    Bounds = new(0, 0, (int)width, header.HeightTwips),
+                    Format = new ObjectFormat { BackColor = header.BackColor }
+                }
+                : new TextObject { Bounds = new(0, 0, 1, 1) });
         }
         var bands = new List<Band>();
         Visit(report, "Report", root, null, true);

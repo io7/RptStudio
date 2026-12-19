@@ -1,6 +1,7 @@
 using System.Text.Json;
 using RptStudio.Core;
 using RptStudio.Printing;
+using SkiaSharp;
 using UglyToad.PdfPig;
 using Xunit;
 
@@ -50,6 +51,54 @@ public sealed class BlankPageHeaderPrintTests
             var result = await PrintedReport.RenderAsync(bytes, input);
             Assert.Empty(result.Warnings);
             return PdfDocument.Open(result.Pdf);
+        }
+    }
+
+    [Fact]
+    public async Task AnEmptyHeaderPaintsItsUnderlayBehindTheFirstRowOnEachPage()
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
+        int Section(string name) => doc.Layout.Sections.ToList().FindIndex(s => s.Name == name);
+        int header = Section("Page header");
+        while (doc.Layout.Sections[header].Objects.LastOrDefault() is { } item)
+            doc = ReportDocument.Open(doc.DeleteControl(item.Id));
+        doc = ReportDocument.Open(doc.InsertControl(new("", Section("Report header"), "Text", "Title", new(0, 0, 1800, 220), "Title")));
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(new("", Section: header),
+            [new("Underlay", "true"), new("SectionBackColor", "#EFFAF0")])));
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(new("", Section: Section("Details")),
+            [new("NewPageAfter", Formula: "Not OnLastRecord", Syntax: "Crystal")])));
+        var input = JsonSerializer.SerializeToElement(new { rows = new[] { "A", "B", "C" }
+            .Select(id => new Dictionary<string, object> { ["customer.name"] = "Line" + id }) });
+        var result = await PrintedReport.RenderAsync(doc.SaveDesign(new()), input);
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        Assert.Equal(3, pdf.NumberOfPages);
+        foreach (var page in pdf.GetPages())
+        {
+            var fill = Assert.Single(page.Paths, p => p.IsFilled && p.FillColor?.ToRGBValues() is { } c &&
+                Math.Abs(c.r * 255 - 239) < 1 && Math.Abs(c.g * 255 - 250) < 1 && Math.Abs(c.b * 255 - 240) < 1);
+            var bounds = fill.GetBoundingRectangle()!.Value;
+            Assert.Equal(36, bounds.Left, .1);
+            Assert.Equal(558.95, bounds.Right, .1);
+            Assert.Equal(page.Number == 1 ? 65.1 : 35.1, page.Height - bounds.Top, .1);
+            Assert.Equal(17, bounds.Height, .1);
+            var name = page.GetWords().Single(w => w.Text == "Line" + (char)('A' + page.Number - 1));
+            Assert.InRange(name.BoundingBox.Bottom, bounds.Bottom, bounds.Top);
+
+            // Geometry alone cannot distinguish a background from a rectangle
+            // drawn over the text.
+            using var raster = SKBitmap.Decode(PrintedReport.ReadPage(result.Pdf, page.Number).Image);
+            double scale = raster.Height / page.Height;
+            var word = name.BoundingBox;
+            int ink = 0, green = 0;
+            for (int y = (int)((page.Height - word.Top) * scale); y < (page.Height - word.Bottom) * scale; y++)
+                for (int x = (int)(word.Left * scale); x < word.Right * scale; x++)
+                {
+                    var pixel = raster.GetPixel(x, y);
+                    if (pixel.Red < 96 && pixel.Green < 96 && pixel.Blue < 96) ink++;
+                    if (pixel.Red == 239 && pixel.Green == 250 && pixel.Blue == 240) green++;
+                }
+            Assert.True(ink > 8 && green > 8, $"Expected visible {name.Text} on green paper.");
         }
     }
 
