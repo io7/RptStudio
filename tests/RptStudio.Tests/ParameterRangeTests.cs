@@ -117,16 +117,50 @@ public sealed partial class ControlTests
     }
 
     [Theory]
+    [InlineData("""{"lower":1.0000000000000000000000000001}""", "Right")]
+    [InlineData("""{"upper":1.0000000000000000000000000001,"includeUpper":false}""", "Left,Exact")]
+    [InlineData("""{"lower":1,"includeLower":false}""", "Right")]
+    [InlineData("""{"upper":1,"includeUpper":false}""", "Left")]
+    [InlineData("""[{"lower":0,"upper":0.9999999999999999999999999999},{"lower":1.0000000000000000000000000001}]""", "Left,Right")]
+    public async Task DecimalRangeFilterDistinguishesValuesOnEitherSideOfOne(string range, string matches)
+    {
+        var rows = JsonSerializer.Deserialize<JsonElement>("""
+            [{"CustomerID":0.9999999999999999999999999999,"CustomerName":"Left"},
+             {"CustomerID":1,"CustomerName":"Exact"},
+             {"CustomerID":1.0000000000000000000000000001,"CustomerName":"Right"}]
+            """);
+        var edits = JsonSerializer.Deserialize<JsonElement>("""{"Customer interval":""" + range + "}");
+        var result = await PrintedReport.RenderAsync(CreateRangeSample(), rows, edits);
+        string page = PrintedReport.ReadPage(result.Pdf, 1).Text;
+        Assert.Equal(matches.Split(','), new[] { "Left", "Exact", "Right" }.Where(name => page.Contains(name)));
+    }
+
+    [Theory]
+    [InlineData("-1.0000000000000000000000000001", "-1")]
+    [InlineData("9007199254740993", "9007199254740992")]
+    [InlineData("79228162514264337593543950335", "79228162514264337593543950334")]
+    public async Task APointRangeSelectsOnlyTheExactDecimal(string bound, string neighbor)
+    {
+        var rows = JsonSerializer.Deserialize<JsonElement>($$"""
+            [{"CustomerID":{{bound}},"CustomerName":"ExactRow"},{"CustomerID":{{neighbor}},"CustomerName":"NeighborRow"}]
+            """);
+        var result = await PrintedReport.RenderAsync(CreateRangeSample(bound, bound, upperKind: "Inclusive"), rows);
+        string page = PrintedReport.ReadPage(result.Pdf, 1).Text;
+        Assert.Contains("ExactRow", page);
+        Assert.DoesNotContain("NeighborRow", page);
+    }
+
+    [Theory]
     [InlineData("Currency", "-0.00001", "-0.00001")]
     [InlineData("Decimal", "+001.2300E-6", "0.00000123")]
     [InlineData("Decimal", "0.000000000000000000000000000100", "0.0000000000000000000000000001")]
     [InlineData("Decimal", "79228162514264337593543950335", "79228162514264337593543950335")]
-    public void RangeLiteralsAndFormulaValuesUseTheSameDecimal(string type, string lower, string expected)
+    public void RangePromptsAndFormulaValuesUseTheSameDecimal(string type, string lower, string expected)
     {
         var field = new ParameterField { Name = "Size", DataType = type };
         var interval = ParameterInterval.FromJson(field, JsonSerializer.SerializeToElement(new { lower }), true);
         var value = JsonSerializer.SerializeToElement(interval.FormulaValue(field)).GetProperty("lower");
-        Assert.Equal(expected, ParameterInterval.Literal(field, interval.Lower!));
+        Assert.Equal(expected, interval.Lower);
         Assert.Equal(decimal.Parse(expected, System.Globalization.CultureInfo.InvariantCulture),
             (type == "Currency" ? value.GetProperty("currency") : value).GetDecimal());
     }

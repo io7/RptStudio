@@ -156,8 +156,25 @@ public sealed record ParameterInterval(string? Lower, string? Upper, bool Includ
         "String" => "\"" + value.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"",
         "Date" => "Date(" + value.Replace('-', ',') + ")",
         "DateTime" => "DateTime(" + value.Replace('-', ',').Replace('T', ',').Replace(':', ',') + ")",
-        _ => value
+        _ => DecimalLiteral(value)
     };
+
+    // A plain formula literal can pass through Double and round a bound onto
+    // an adjacent row. The converter maps CCur to a decimal conversion. Supply
+    // integer digits only so parsing never depends on the local decimal separator.
+    private static string DecimalLiteral(string value)
+    {
+        if (value.Length <= 15) return value;
+        int point = value.IndexOf('.');
+        string digits = value.Replace(".", "", StringComparison.Ordinal).TrimStart('-');
+        string number = $"CCur(\"{digits}\")";
+        if (point >= 0)
+        {
+            string scale = "1" + new string('0', value.Length - point - 1);
+            number = $"({number} / CCur(\"{scale}\"))";
+        }
+        return value[0] == '-' ? $"(CCur(\"0\") - {number})" : number;
+    }
 }
 
 public sealed record RangePrompt(string Name, string Prompt, string Type, IReadOnlyList<ParameterInterval> Values);
