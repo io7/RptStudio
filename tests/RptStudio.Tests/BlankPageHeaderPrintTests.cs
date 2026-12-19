@@ -1,6 +1,7 @@
 using System.Text.Json;
 using RptStudio.Core;
 using RptStudio.Printing;
+using SkiaSharp;
 using UglyToad.PdfPig;
 using Xunit;
 
@@ -54,6 +55,54 @@ public sealed class BlankPageHeaderPrintTests
     }
 
     [Fact]
+    public async Task AnEmptyHeaderPaintsItsUnderlayBehindTheFirstRowOnEachPage()
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
+        int Section(string name) => doc.Layout.Sections.ToList().FindIndex(s => s.Name == name);
+        int header = Section("Page header");
+        while (doc.Layout.Sections[header].Objects.LastOrDefault() is { } item)
+            doc = ReportDocument.Open(doc.DeleteControl(item.Id));
+        doc = ReportDocument.Open(doc.InsertControl(new("", Section("Report header"), "Text", "Title", new(0, 0, 1800, 220), "Title")));
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(new("", Section: header),
+            [new("Underlay", "true"), new("SectionBackColor", "#EFFAF0")])));
+        doc = ReportDocument.Open(doc.SetObjectFormat(new(new("", Section: Section("Details")),
+            [new("NewPageAfter", Formula: "Not OnLastRecord", Syntax: "Crystal")])));
+        var input = JsonSerializer.SerializeToElement(new { rows = new[] { "A", "B", "C" }
+            .Select(id => new Dictionary<string, object> { ["customer.name"] = "Line" + id }) });
+        var result = await PrintedReport.RenderAsync(doc.SaveDesign(new()), input);
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        Assert.Equal(3, pdf.NumberOfPages);
+        foreach (var page in pdf.GetPages())
+        {
+            var fill = Assert.Single(page.Paths, p => p.IsFilled && p.FillColor?.ToRGBValues() is { } c &&
+                Math.Abs(c.r * 255 - 239) < 1 && Math.Abs(c.g * 255 - 250) < 1 && Math.Abs(c.b * 255 - 240) < 1);
+            var bounds = fill.GetBoundingRectangle()!.Value;
+            Assert.Equal(36, bounds.Left, .1);
+            Assert.Equal(558.95, bounds.Right, .1);
+            Assert.Equal(page.Number == 1 ? 65.1 : 35.1, page.Height - bounds.Top, .1);
+            Assert.Equal(17, bounds.Height, .1);
+            var name = page.GetWords().Single(w => w.Text == "Line" + (char)('A' + page.Number - 1));
+            Assert.InRange(name.BoundingBox.Bottom, bounds.Bottom, bounds.Top);
+
+            // Geometry alone cannot distinguish a background from a rectangle
+            // drawn over the text.
+            using var raster = SKBitmap.Decode(PrintedReport.ReadPage(result.Pdf, page.Number).Image);
+            double scale = raster.Height / page.Height;
+            var word = name.BoundingBox;
+            int ink = 0, green = 0;
+            for (int y = (int)((page.Height - word.Top) * scale); y < (page.Height - word.Bottom) * scale; y++)
+                for (int x = (int)(word.Left * scale); x < word.Right * scale; x++)
+                {
+                    var pixel = raster.GetPixel(x, y);
+                    if (pixel.Red < 96 && pixel.Green < 96 && pixel.Blue < 96) ink++;
+                    if (pixel.Red == 239 && pixel.Green == 250 && pixel.Blue == 240) green++;
+                }
+            Assert.True(ink > 8 && green > 8, $"Expected visible {name.Text} on green paper.");
+        }
+    }
+
+    [Fact]
     public async Task AnEmptyPageHeaderPreservesTheExistingBlankPagesWithNoRecords()
     {
         var source = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "ScriptRunningTotal.rpt"));
@@ -67,27 +116,48 @@ public sealed class BlankPageHeaderPrintTests
     }
 
     [Theory]
-    [InlineData(0)]
-    [InlineData(1450)]
-    public async Task TablelessReportKeepsItsTitleAboveTheHeaderAndReservesTheHeaderOnTheFooterPage(int top)
+    [InlineData(0, false)]
+    [InlineData(1450, false)]
+    [InlineData(20, true)]
+    [InlineData(1450, true)]
+    public async Task TablelessReportKeepsItsTitleAboveTheHeaderAndReservesTheHeaderOnTheFooterPage(int top, bool caption)
     {
         var doc = ReportDocument.Open(ReportDocument.CreateBlank());
         int Section(string name) => doc.Layout.Sections.ToList().FindIndex(s => s.Name == name);
         foreach (var (band, text) in new[] { ("Report header", "ReportStart"), ("Details", "LineA"), ("Report footer", "FooterAnchor") })
             doc = ReportDocument.Open(doc.InsertControl(new("", Section(band), "Text", text, new(100, 0, 1800, 200), text)));
         int header = Section("Page header");
-        if (top > 0)
+        if (caption)
+            doc = ReportDocument.Open(doc.InsertControl(new("", header, "Text", "RptStudioPageHeading1", new(100, top, 1800, 200), "Heading")));
+        else if (top > 0)
         {
             doc = ReportDocument.Open(doc.InsertControl(new("", header, "Text", "Spacer", new(0, top, 100, 200), "Spacer")));
             doc = ReportDocument.Open(doc.DeleteControl(doc.Layout.Sections[header].Objects.Single().Id));
         }
         doc = ReportDocument.Open(doc.SetObjectFormat(new(new("", Section: Section("Report footer")), [new("NewPageBefore", "true")])));
         var input = JsonSerializer.SerializeToElement(new { });
-        using var visible = PdfDocument.Open((await PrintedReport.RenderAsync(doc.SaveDesign(new()), input)).Pdf);
+        var printed = await PrintedReport.RenderAsync(doc.SaveDesign(new()), input);
+        Assert.Empty(printed.Warnings);
+        using var visible = PdfDocument.Open(printed.Pdf);
         var suppressed = doc.SetObjectFormat(new(new("", Section: header), [new("SectionSuppress", "true")]));
         using var hidden = PdfDocument.Open((await PrintedReport.RenderAsync(suppressed, input)).Pdf);
         Assert.Equal(2, visible.NumberOfPages);
         Assert.Equal(2, hidden.NumberOfPages);
+        if (caption)
+        {
+            double first = Baseline(visible, 1, "Heading");
+            double second = Baseline(visible, 2, "Heading");
+            Assert.Equal(doc.Layout.Sections[Section("Report header")].HeightTwips / 20d, second - first, 2);
+            Assert.True(Baseline(visible, 1, "ReportStart") > first);
+            Assert.True(first > Baseline(visible, 1, "LineA"));
+            Assert.True(second > Baseline(visible, 2, "FooterAnchor"));
+            Assert.All(hidden.GetPages(), page => Assert.DoesNotContain(page.GetWords(), w => w.Text == "Heading"));
+            var clear = ReportDocument.Open(doc.DeleteControl(doc.Layout.Sections[header].Objects.Single().Id));
+            var off = clear.SetObjectFormat(new(new("", Section: header), [new("SectionSuppress", "true")]));
+            using var empty = PdfDocument.Open((await PrintedReport.RenderAsync(off, input)).Pdf);
+            Assert.Equal(Baseline(empty, 1, "ReportStart"), Baseline(visible, 1, "ReportStart"), 2);
+            Assert.Equal(Baseline(empty, 1, "ReportStart"), Baseline(hidden, 1, "ReportStart"), 2);
+        }
         double Baseline(PdfDocument pdf, int page, string text) =>
             pdf.GetPage(page).GetWords().Single(w => w.Text == text).Letters[0].StartBaseLine.Y;
         double height = doc.Layout.Sections[header].HeightTwips / 20d;

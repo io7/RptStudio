@@ -5,15 +5,23 @@ const {run} = require('../engine');
 const {until} = require('./desktop.cjs');
 
 async function testCarrierGroups(session,workspace) {
+  const monthFirst = new Date(2004,0,22).toLocaleDateString() === '1/22/2004';
+  // Formula group names use the worker's decimal separator. The amounts
+  // below each group use the report's own two-place format.
+  const decimal = (1.5).toLocaleString() === '1,5' ? ',' : '\\.';
   await checkGroup(session,workspace,{
     name:'Targets by carrier', field:'@TargetPct', data:'FormulaScorecards.json',
-    first:/Apex Freight.*?\b94\.0+\s.*?31\.00\s+85\.0+\s.*?20\.00\s+Avg.*?Claims:\s*51\.00/s,
-    second:/Beacon Line\s+85\.0+\s.*?18\.00\s+Avg.*?Claims:\s*18\.00/s
+    first:new RegExp('Apex Freight.*?\\b94'+decimal+'0+\\s.*?31\\.00\\s+85'+decimal+'0+\\s.*?20\\.00\\s+Avg.*?Claims:\\s*51\\.00','s'),
+    second:new RegExp('Beacon Line\\s+85'+decimal+'0+\\s.*?18\\.00\\s+Avg.*?Claims:\\s*18\\.00','s')
   });
   await checkGroup(session,workspace,{
     name:'Months by carrier', field:'carrier_scorecard.period_month', interval:'Monthly', data:'DateScorecards.json',
-    first:/Apex Freight.*?2026-01\s+.*?20\.00\s+2025-01\s+.*?31\.00\s+Avg.*?Claims:\s*51\.00/s,
-    second:/Beacon Line\s+2025-01\s+.*?18\.00\s+Avg.*?Claims:\s*18\.00/s
+    first:monthFirst
+      ? /Apex Freight.*?\b1\/2026\s+.*?20\.00\s+1\/2025\s+.*?31\.00\s+Avg.*?Claims:\s*51\.00/s
+      : /Apex Freight.*?2026-01\s+.*?20\.00\s+2025-01\s+.*?31\.00\s+Avg.*?Claims:\s*51\.00/s,
+    second:monthFirst
+      ? /Beacon Line\s+1\/2025\s+.*?18\.00\s+Avg.*?Claims:\s*18\.00/s
+      : /Beacon Line\s+2025-01\s+.*?18\.00\s+Avg.*?Claims:\s*18\.00/s
   });
 }
 

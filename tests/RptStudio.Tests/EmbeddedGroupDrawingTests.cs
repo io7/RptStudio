@@ -87,6 +87,117 @@ public sealed class EmbeddedGroupDrawingTests
     private const string BatchParameter = ControlTests.BatchParameter;
     private static byte[] Fixture(string name) => File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, name));
 
+    // In SP40 SapGroupedSub each linked placement has one matching row.
+    // Its first detail begins 13 pt below the guide's top, the footer 25 pt below.
+    [Theory]
+    [InlineData("Line", 4, 180, 34)]
+    [InlineData("Box", 4, 180, 34)]
+    [InlineData("Line", 3, 200, 23)]
+    // No measured box from a linked header to Details. Keep its local height.
+    [InlineData("Box", 3, 200, 8)]
+    public async Task LinkedHeaderDrawingsInEachCountedChild(string kind, int end, int bottom, int span)
+    {
+        var doc = ReportDocument.Open(Fixture("LinkedCountedChild.rpt"));
+        doc = ReportDocument.Open(doc.InsertControl(new("/1", 2, kind, "Marker", new(6600, 40, kind == "Box" ? 480 : 0, 140))));
+        var shape = doc.Layout.Subreports.Single().Layout.Sections[2].Objects.Single(o => o.Name == "Marker");
+        var report = doc.SetDrawingDestination(new(shape.Id, end, bottom));
+        using var input = JsonDocument.Parse(Fixture("CustomerGroups.json"));
+        var rows = input.RootElement.GetProperty("rows");
+        var data = JsonSerializer.SerializeToElement(new
+        {
+            rows,
+            subreports = new Dictionary<string, JsonElement> { ["/1"] = rows }
+        });
+        var print = await PrintedReport.RenderAsync(report, data);
+        Assert.Empty(print.Warnings);
+        using var pdf = PdfDocument.Open(print.Pdf);
+        AssertNoAnnotations(pdf);
+        var page = Assert.Single(pdf.GetPages());
+        var sides = VerticalPaths(page, 0).Where(p => Math.Abs(p.Left - 366) < 1).OrderByDescending(p => p.Top).ToArray();
+        Assert.Equal(3, sides.Length);
+        for (int i = 0; i < sides.Length; i++)
+        {
+            // A one-point box may be inset half a point on both sides.
+            double y = 150.1 + 179 * i;
+            double inset = kind == "Box" ? .5 : 0;
+            Assert.InRange(page.Height - sides[i].Top, y - .1, y + inset + .1);
+            Assert.InRange(page.Height - sides[i].Bottom, y + span - inset - .1, y + span + .1);
+        }
+    }
+
+    private static byte[] LinkedFooterRules()
+    {
+        var file = Fixture("LinkedCountedChild.rpt");
+        foreach (var (index, left) in new[] { (5, 1000), (6, 3000) })
+        {
+            var doc = ReportDocument.Open(file);
+            doc = ReportDocument.Open(doc.InsertControl(new("/1", index, "Line", "Rule" + index, new(left, 100, 1000, 0))));
+            var name = "Through" + index;
+            doc = ReportDocument.Open(doc.InsertControl(new("/1", 2, "Line", name, new(index * 1000, 40, 0, 60))));
+            var line = doc.Layout.Subreports.Single().Layout.Sections[2].Objects.Single(o => o.Name == name);
+            file = doc.SetDrawingDestination(new(line.Id, index, 100));
+        }
+        return file;
+    }
+
+    // The report footer and former page footer in SP40 SapSubFooters each
+    // have a horizontal rule at 5 pt. The group guides reach that offset
+    // independently in all three invocations of the linked child.
+    [Fact]
+    public async Task LinkedGroupLinesMeetTheRuleInEachChildFooter()
+    {
+        var file = LinkedFooterRules();
+        using var input = JsonDocument.Parse(Fixture("CustomerGroups.json"));
+        var rows = input.RootElement.GetProperty("rows");
+        var print = await PrintedReport.RenderAsync(file, JsonSerializer.SerializeToElement(new
+        {
+            rows, subreports = new Dictionary<string, JsonElement> { ["/1"] = rows }
+        }));
+        Assert.Empty(print.Warnings);
+        using var pdf = PdfDocument.Open(print.Pdf);
+        AssertNoAnnotations(pdf);
+        var page = Assert.Single(pdf.GetPages());
+        Assert.Equal(3, page.GetWords().Count(w => w.Text == "FooterAnchor"));
+        var paths = Paths(page, 0);
+        foreach (var (left, guide, y) in new[] { (86, 286, 191.1), (186, 336, 221.1) })
+        {
+            var strokes = paths.Where(p => Math.Abs(p.Left - left) < 1 && Near(p.Width, 50)).OrderByDescending(p => p.Top).ToArray();
+            var lines = VerticalPaths(page, 0).Where(p => Math.Abs(p.Left - guide) < 1).OrderByDescending(p => p.Top).ToArray();
+            Assert.Equal(3, strokes.Length);
+            Assert.Equal(3, lines.Length);
+            for (int i = 0; i < lines.Length; i++)
+            {
+                Assert.InRange(page.Height - strokes[i].Top, y + i * 179 - .1, y + i * 179 + .6);
+                Assert.Equal(150.1 + i * 179, page.Height - lines[i].Top, 1);
+                Assert.Equal(y + i * 179, page.Height - lines[i].Bottom, 1);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task MultipleGroupStartsInOneChildKeepTheirLocalHeight()
+    {
+        // There is no measured destination when two groups share one child footer.
+        static Dictionary<string, string> Lot(string tier) => new()
+        {
+            ["customer.account_code"] = "A01", ["customer.name"] = "Sample", ["customer.tier"] = tier
+        };
+        var print = await PrintedReport.RenderAsync(LinkedFooterRules(), JsonSerializer.SerializeToElement(new
+        {
+            rows = new[] { Lot("Parent") },
+            subreports = new Dictionary<string, object> { ["/1"] = new[] { Lot("First"), Lot("Second") } }
+        }));
+        using var pdf = PdfDocument.Open(print.Pdf);
+        AssertNoAnnotations(pdf);
+        var page = Assert.Single(pdf.GetPages());
+        foreach (int x in new[] { 286, 336 })
+        {
+            var guides = VerticalPaths(page, 0).Where(p => Math.Abs(p.Left - x) < 1).ToArray();
+            Assert.Equal(2, guides.Length);
+            Assert.All(guides, g => Assert.Equal(3, g.Height, 1));
+        }
+    }
+
     [Fact]
     public async Task NativeFixtureEditsSharedChildAndPrintsExtendedDrawingsInBothUnequalPlacements()
     {

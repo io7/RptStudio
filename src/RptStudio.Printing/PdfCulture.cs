@@ -11,10 +11,6 @@ namespace RptStudio.Printing;
 /// </summary>
 internal static class PdfCulture
 {
-    /// <summary>Whether the engine writes a readable PDF in the current culture, so a report can
-    /// lay out and write its pages in one call.</summary>
-    internal static bool CurrentWritesPdf => CultureInfo.CurrentCulture.NumberFormat.NegativeSign == "-";
-
     /// <summary>Runs a write of laid-out pages in the invariant culture, then restores the caller's.</summary>
     internal static async Task Write(Func<Task> write)
     {

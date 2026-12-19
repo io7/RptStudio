@@ -14,7 +14,7 @@ namespace RptStudio.Tests;
 public sealed partial class ModificationFormulaTests
 {
     // Native clocks are local to the Contents stream of each report.
-    private static byte[] WithClock(byte[] report, string storage, int day, int seconds) =>
+    internal static byte[] WithClock(byte[] report, string storage, int day, int seconds) =>
         NativeReportFixture.ReplaceContents(report, storage, envelope =>
         {
             var payload = ContentsCodec.Decode(envelope);

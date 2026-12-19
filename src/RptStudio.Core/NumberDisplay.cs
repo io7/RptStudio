@@ -81,6 +81,20 @@ internal sealed record NumberDisplay(int Decimals, int? SystemDecimals, int Roun
     internal bool HasStaticOneSymbolPerPage => OneSymbolPerPage &&
         (Template is { Symbol: not 0 } || Currency is { SymbolTypeFormula: not null });
     internal bool NeedsStaticOverride => HasStaticReverseSign || HasStaticZeroAdjustment || HasStaticOneSymbolPerPage;
+    internal bool NeedsPrintOverride => NeedsStaticOverride ||
+        ReserveRoom && !SystemDefaults && !HasDynamicFormulas &&
+        Template is { Symbol: 1, SymbolPosition: 0, Negative: 1, Currency.Length: > 0 };
+
+    // The measured case is a scalar with the symbol outside a leading minus.
+    internal string? FixedPrefix(NumberFormatOverrides overrides)
+    {
+        if (!ReserveRoom || SystemDefaults || Template is not { } template ||
+            (overrides.CurrencySymbolType ?? template.Symbol) != 1 ||
+            (overrides.Negative ?? template.Negative) != 1 ||
+            (overrides.CurrencyPosition ?? template.SymbolPosition) != 0) return null;
+        return (overrides.CurrencySymbol ?? template.Currency).Replace("\"", "", StringComparison.Ordinal);
+    }
+
     internal bool HasDynamicFormulas => Currency is { HasFormulas: true } || HasExtendedFormulas;
     internal int DefaultDecimals => SystemDecimals ?? Decimals;
 

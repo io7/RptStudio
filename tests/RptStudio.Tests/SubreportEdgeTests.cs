@@ -81,27 +81,52 @@ public sealed class SubreportEdgeTests
         Assert.Equal(expected.Order(), values.Order());
     }
 
-    // These two layouts have no matching reference print. Keep their established
-    // behavior until the linked amount and left-aligned caption can be verified.
+    // SP40 SapGroupedSub and SapSubFooters both start from LinkedCountedChild.
+    // The PDF contains all the amounts, but each child clips at x=526 pt.
     [Fact]
-    public async Task AnAmountInALinkedChildKeepsItsExistingInk()
+    public async Task LinkedGroupClipsTheChildAmountInEveryFrameAndKeepsParentInk()
     {
         var file = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "LinkedCountedChild.rpt"));
-        static Dictionary<string, object> Row(string name, int amount) => new()
+        static Dictionary<string, object> Row(string name, string link, int amount) => new()
         {
             ["customer.name"] = name, ["customer.tier"] = "A",
-            ["customer.account_code"] = "LinkA", ["customer.credit_limit"] = amount
+            ["customer.account_code"] = link, ["customer.credit_limit"] = amount
         };
         var data = JsonSerializer.SerializeToElement(new
         {
-            rows = new[] { Row("Main", 1) },
-            subreports = new Dictionary<string, object> { ["/1"] = new[] { Row("Child", 100) } }
+            rows = new[] { Row("First", "A01", 1), Row("Second", "B02", 2) },
+            subreports = new Dictionary<string, object> { ["/1"] = new[] { Row("South", "B02", 200), Row("North", "A01", 100) } }
         });
         var printed = await PrintedReport.RenderAsync(file, data);
         Assert.Empty(printed.Warnings);
-        AssertVisible(printed, "100.00", 530, 560);
+        using var document = PdfDocument.Open(printed.Pdf);
+        var page = Assert.Single(document.GetPages());
+        using var raster = SKBitmap.Decode(PrintedReport.ReadPage(printed.Pdf, 1).Image);
+        var amounts = page.GetWords().Where(w => w.BoundingBox.Left > 530 && w.Text.Replace(',', '.').EndsWith(".00", StringComparison.Ordinal))
+            .OrderByDescending(w => w.BoundingBox.Top).ToArray();
+        Assert.Equal(new[] { "1.00", "100.00", "2.00", "200.00" }, amounts.Select(w => w.Text.Replace(',', '.')));
+        Assert.Equal(new[] { true, false, true, false }, amounts.Select(word =>
+            HasInk(raster, raster.Width / page.Width, page.Height, word.BoundingBox, 530, 560)));
     }
 
+    // The unequal, side-by-side placements have no measured clipping rule.
+    // On main the wider placement's amounts end at 276 pt, beyond its frame at 266.
+    [Fact]
+    public async Task TwoPlacementsSharingOneGroupedChildKeepTheWiderAmountsVisible()
+    {
+        var file = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "EmbeddedGroupDrawings.rpt"));
+        using var data = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "EmbeddedGroupDrawings.json")));
+        var print = await PrintedReport.RenderAsync(file, data.RootElement);
+        using var pdf = PdfDocument.Open(print.Pdf);
+        var page = Assert.Single(pdf.GetPages());
+        var amounts = page.GetWords().Where(w => w.BoundingBox.Right is > 275 and < 277
+            && w.Text.Replace(',', '.') is "50.00" or "100.00" or "-25.00").ToArray();
+        Assert.Equal(6, amounts.Length);
+        using var raster = SKBitmap.Decode(PrintedReport.ReadPage(print.Pdf, 1).Image);
+        Assert.All(amounts, w => Assert.True(HasInk(raster, raster.Width / page.Width, page.Height, w.BoundingBox, 267, 276)));
+    }
+
+    // This left-aligned gallery caption still has no matching reference print.
     [Fact]
     public async Task ANarrowGalleryCaptionKeepsItsExistingInk()
     {

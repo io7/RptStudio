@@ -56,7 +56,7 @@ internal sealed class PrintPagination(PageLayout paper, PrintClock clock, List<s
                 if (!changed) { unsettled = false; break; }
                 unsettled = true;
             }
-            if (unsettled) warnings.Add("Keep Group Together did not settle after 64 pagination passes under the visible-record limit.");
+            if (unsettled) warnings.Add("Keep Group Together did not settle after 64 pagination passes.");
         }
         return initial;
     }
@@ -76,8 +76,8 @@ internal sealed class PrintPagination(PageLayout paper, PrintClock clock, List<s
         }
     }
 
-    private bool CanRenderDirectly(Plan plan, PrintConditionalFormats.Plan? formats, PrintFontSize? fontSizes) =>
-        PdfCulture.CurrentWritesPdf && plan.Drawings is null && plan.Variables is null && plan.Drilldowns is null &&
+    private bool CanSkipPageEdits(Plan plan, PrintConditionalFormats.Plan? formats, PrintFontSize? fontSizes) =>
+        plan.Drawings is null && plan.Variables is null && plan.Drilldowns is null &&
         plan.RunningTotals?.HasPageFooters != true && fontSizes?.HasJustifiedFields != true &&
         formats?.HasRecordErrors != true && formats?.HasDynamicGeometry != true &&
         !Decorations.HasCaptions && !Continuation.Active && !Edges.Active && !Sheets.Active && !PageBreaks.Active && !PaintOrder.Active;
@@ -99,14 +99,14 @@ internal sealed class PrintPagination(PageLayout paper, PrintClock clock, List<s
             VisibleRecords.Reset();
             using var lineLimits = formats?.HasLineLimits == true || Flow.NeedsMeasurement && plan.Variables != null
                 ? new PrintLineLimits(result) : null;
-            // RunRender paginates and writes the PDF in the current culture in one call.
-            if (CanRenderDirectly(plan, formats, fontSizes))
+            // Even sheets with no custom objects need the printable area when painted.
+            using var pages = await result.BuildPages();
+            if (CanSkipPageEdits(plan, formats, fontSizes))
             {
-                await result.RunRender(output, OutputPresentationType.PDF);
+                await PdfCulture.Write(() => Edges.Render(result, output, pages));
                 return [];
             }
 
-            using var pages = await result.BuildPages();
             // First the continuation: its copies of the parent's page header and footer keep the running totals' marks,
             // so a copied page footer total gets its own page's value. Read the temporary
             // tooltip marks in reverse order before applying variable formats.

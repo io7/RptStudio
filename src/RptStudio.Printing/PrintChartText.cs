@@ -105,6 +105,6 @@ internal static class PrintChartText
         return changed ? doc.ToString(SaveOptions.DisableFormatting) : rdl;
     }
 
-    private static string Literal(string text) => text.StartsWith('=') ? "=\"" + text.Replace("\"", "\"\"") + "\"" : text;
+    internal static string Literal(string text) => text.StartsWith('=') ? "=\"" + text.Replace("\"", "\"\"") + "\"" : text;
     private static string Points(double value) => value.ToString("0.###", CultureInfo.InvariantCulture) + "pt";
 }

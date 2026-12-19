@@ -241,7 +241,7 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             {
                 bool hasRule = item.StoredFormatRules?.Any(rule => FormatProperties.IsNumericFormatProperty(rule.Property)) == true;
                 var nd = NumberDisplay.Read(part.Records, control, fieldType, part.Formulas, format, reserveRoom: control.GridId == null);
-                if (nd != null && (hasRule || nd.HasDynamicFormulas || nd.NeedsStaticOverride))
+                if (nd != null && (hasRule || nd.HasDynamicFormulas || nd.NeedsPrintOverride))
                     return item with { NumberDisplay = nd, NumberPattern = format.FormatString, NumberLanguage = report.Language };
             }
             if (fieldType == 8 && BooleanDisplay.Read(part.Records, control, fieldType, part.Formulas) is { NeedsFormatting: true } bd)

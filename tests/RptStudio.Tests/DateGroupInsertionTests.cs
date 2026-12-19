@@ -46,13 +46,22 @@ public sealed class DateGroupInsertionTests
         Assert.Equal(StreamBytes(source, name: "QESession"), StreamBytes(reversed, name: "QESession"));
     }
 
-    [Fact]
+    [Fact, Culture("nb-NO")]
     public async Task MonthlySubtotalsSeparateTheSameMonthInDifferentYearsAndApplyInsideEachCarrier()
     {
         var saved = ReportDocument.Open(Sample("CarrierScorecard.rpt")).InsertGroup(Monthly);
         var text = await PageText(saved, JsonSerializer.Deserialize<JsonElement>(Sample("DateScorecards.json")));
         Assert.Matches(@"(?s)Apex Freight.*?2026-01\s+.*?20\.00\s+2025-01\s+.*?31\.00\s+Avg.*?Claims:\s*51\.00", text);
         Assert.Matches(@"(?s)Beacon Line\s+2025-01\s+.*?18\.00\s+Avg.*?Claims:\s*18\.00", text);
+    }
+
+    [Fact, Culture("en-US")]
+    public async Task MonthFirstCaptionsKeepTotalsAndSortByPeriod()
+    {
+        var saved = ReportDocument.Open(Sample("CarrierScorecard.rpt")).InsertGroup(Monthly);
+        var text = await PageText(saved, JsonSerializer.Deserialize<JsonElement>(Sample("DateScorecards.json")));
+        Assert.Matches(@"(?s)Apex Freight.*?\b1/2026\s+.*?20\.00\s+1/2025\s+.*?31\.00\s+Avg.*?Claims:\s*51\.00", text);
+        Assert.Matches(@"(?s)Beacon Line\s+1/2025\s+.*?18\.00\s+Avg.*?Claims:\s*18\.00", text);
     }
 
     // The expected subtotal follows the machine's culture, but a field object prints its number in the

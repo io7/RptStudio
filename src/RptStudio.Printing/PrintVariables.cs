@@ -39,6 +39,7 @@ internal sealed class PrintVariables
         internal bool AfterDetailValues { get; init; }
         internal bool RepeatedValue { get; init; }
         internal bool Suppressed { get; init; }
+        internal float? EmptyFillHeight { get; init; }
         internal PrintConditionalFormats.PrintCondition? DuplicateRule { get; init; }
         // SAP evaluates main-report page header readers after the page's first group header or Details section.
         internal bool HeaderReader { get; set; }
@@ -69,6 +70,19 @@ internal sealed class PrintVariables
     // among the table's rows in print order (group headers outermost first, Details, group footers innermost first), its
     // record number and page, and whether a page break follows it.
     private sealed record SectionMark(int Scope, int Instance, int Order, int Row, int Page, bool BreakAfter);
+
+    // An unframed table textbox inherits the full row height. A fixed empty text
+    // object in a group band paints only its own height, including on a repeat.
+    // Keep the row for pagination and leave positioned boxes and band fills alone.
+    private static float? EmptyFillHeight(XElement cell, Section? band, Formula[] formulas)
+    {
+        if (band is not { Type: SectionType.GroupHeader or SectionType.GroupFooter, BackColor: null, BackColorFormula: null } ||
+            cell.Parent?.Parent?.Name.LocalName != "TableCell" || formulas.Length != 1) return null;
+        if (formulas[0].Condition is not { Property: "BackColor", Object: TextObject { Text.Length: 0 } text } ||
+            text.Bounds is not { Top: 0, Height: > 0 } || text.Format is not { CanGrow: false, DropShadow: false,
+                BorderLeft: 0, BorderRight: 0, BorderTop: 0, BorderBottom: 0 }) return null;
+        return text.Bounds.Height / 20f;
+    }
 
     private static string? ValueSource(ReportObject obj) => PrintFormulaCalls.ValueSource(obj);
 
@@ -688,6 +702,7 @@ internal sealed class PrintVariables
             placements.Add(new(ids.ToArray(), inputs, childInstance, orderedScope, needsRecord, section, after)
             {
                 Band = band,
+                EmptyFillHeight = mainBand.HasValue ? EmptyFillHeight(cell, definition.Sections[band], ordered) : null,
                 HiddenRecords = hiddenRecords,
                 MainDetail = mainBand == SectionType.Details,
                 SymbolBeforeDetailsOnly = oneSymbolPerPage && mainBand is SectionType.GroupHeader or SectionType.GroupFooter or SectionType.ReportFooter,
@@ -1304,7 +1319,7 @@ internal sealed class PrintVariables
                     !occurrenceOnPage.Add((printed.Placement, printed.Instance, printed.Page)));
                 foreach (var cell in flow.Pieces(printed.Item))
                 {
-                    var format = new PrintedCellFormat(cell, hidden);
+                    var format = new PrintedCellFormat(cell, hidden, site.EmptyFillHeight);
                     for (int i = 0; i < site.Scripts.Length; i++)
                     {
                         int id = site.Scripts[i];

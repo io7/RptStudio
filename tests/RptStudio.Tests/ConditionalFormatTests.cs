@@ -200,7 +200,8 @@ public sealed class ConditionalFormatTests
     private static async Task<(bool FontMatches, bool BackMatches)> CheckCarrierOnPdf(byte[] file, string carrierWord, int expectedFontRgb, int expectedBackRgb)
     {
         var pdf = await PrintedReport.RenderAsync(file, JsonDocument.Parse(ScorecardData).RootElement);
-        using var pages = PdfDocument.Open(pdf.Pdf);
+        // A hidden band still has drawing commands and extractable text. Check its visible fill.
+        using var pages = PdfDocument.Open(pdf.Pdf, new ParsingOptions { ClipPaths = true });
         foreach (var page in pages.GetPages())
         {
             var word = page.GetWords().FirstOrDefault(w => w.Text == carrierWord);

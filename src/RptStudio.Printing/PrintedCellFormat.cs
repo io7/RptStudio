@@ -9,7 +9,7 @@ namespace RptStudio.Printing;
 
 // Keep a row's style independent of every other placement that uses the same RDL style.
 // Commit the prepared changes only after every formula in the print job has succeeded.
-internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
+internal sealed class PrintedCellFormat(PageItem cell, bool suppressed, float? emptyFillHeight)
 {
     private StyleInfo? style;
     private bool suppress = suppressed;
@@ -190,7 +190,7 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
             var display = numberField.NumberDisplay!;
             if (laterOnPage && (oneSymbolPerPageOverride ?? display.OneSymbolPerPage))
                 numberOverrides.CurrencySymbolType = 0;
-            if (numberOverrides.HasAnyValue || hasDynamicNumberRule || display.NeedsStaticOverride ||
+            if (numberOverrides.HasAnyValue || hasDynamicNumberRule || display.NeedsPrintOverride ||
                 display.DefaultRoundPlaces < display.DefaultDecimals)
                 numberText = display.Format(number, numberOverrides, numberField.NumberPattern, numberField.NumberLanguage);
         }
@@ -290,6 +290,8 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
         if (hasObjectBackColor) paintOrder?.ClearSectionFill(cell);
         if (!measuring)
         {
+            if (emptyFillHeight is float height && cell is PageText)
+                cell.H = Math.Min(cell.H, height);
             if (deltaX is int dx and not 0)
             {
                 float shift = dx / 20f;
@@ -304,6 +306,9 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
             }
             if (dropShadow == true) PrintConditionalFormats.Plan.InsertDropShadow(cell.Page, cell, edges, paintOrder);
         }
+        if (displayString == null && numberText is { Length: > 0 } amount && cell is PageText numeric &&
+            numberField?.NumberDisplay?.FixedPrefix(numberOverrides) is { Length: > 0 } prefix)
+            numeric.Text = PrintNumberSpacing.PadFixed(numeric, amount, prefix);
         if (!measuring && cell is PageText changed && text != null && metrics != null) flow.FitText(changed, metrics);
     }
 

@@ -46,7 +46,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             var links = await pagination.RenderAsync(plan, output, originalFormats, fontSizes);
             if (childError != null) throw new ArgumentException(childError);
             matrixFormats.ThrowIfError();
-            byte[] bytes = FinishPdf((MemoryStream)output.GetStream(), pagination.Patterns.Active, PrintedReport.MaxPdfSize);
+            byte[] bytes = FinishPdf((MemoryStream)output.GetStream(), pagination.Patterns.Active || pagination.Sheets.HasHairlines, PrintedReport.MaxPdfSize);
             return new(bytes, warnings.Concat(missingData).Distinct().ToList()) { Links = links };
         }
         // A subreport the engine could not compile fails only where it prints: a hidden one, or one
@@ -77,13 +77,14 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             var updated = PrintPlainCaptions.ApplySingleLineIndents(definition, layout, PrintGroupFooterFields.Rewrite(definition, layout, rdl));
             updated = PrintGroupStatistics.Rewrite(updated);
             if (formats != null) updated = formats.TextElements.Rewrite(definition, layout, updated);
+            updated = PrintGroupNames.MonthlyCaptions(definition, updated);
             updated = PrintCrossTabFormats.Rewrite(definition, layout, updated);
             updated = PrintSectionPageBreaks.Rewrite(definition, PrintRunningTotals.Apply(definition, updated), footers, scope, layout);
             updated = PrintChartText.Apply(layout, updated);
             return decorations.Mark(layout, formats?.ApplyImageLinks(layout, updated) ?? updated);
         }
 
-        main = PrintBlankSections.RepeatEmptyPageHeader(report, Rewrite(report, main, "Report"));
+        main = PrintBlankSections.RepeatPageHeader(report, Rewrite(report, main, "Report"));
         Visit(report, "Report");
         void Visit(ReportDefinition parent, string scope)
         {
@@ -245,6 +246,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                 rows = await runningTotals.ApplyAsync(report, mainRdl, rows, parms, overrides.Parameters, printClock, warnings);
                 printRdl = runningTotals.Rewrite(printRdl);
             }
+            printRdl = PrintChartPalette.Apply(printModel, printRdl, rows);
         }
 
         if (pagination.Patterns.NeedsRewrite)

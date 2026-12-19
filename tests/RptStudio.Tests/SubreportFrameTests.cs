@@ -13,6 +13,58 @@ public sealed class SubreportFrameTests
 {
     private static byte[] Read(string name) => File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, name));
 
+    // Both archived five-page prints leave two points for a single black border
+    // under the page header when the kept child breaks before its own footer.
+    [Theory]
+    [InlineData(true, 0, true)]
+    [InlineData(false, 17, true)]
+    [InlineData(false, 17, false)]
+    public async Task KeptChildWithAFooterBreakReservesTopRoomOnBothSheets(bool hideHeader, double header, bool black)
+    {
+        var design = ReportDocument.Open(Read("SharedInvoices.rpt"));
+        int pageHeader = design.Layout.Sections.ToList().FindIndex(s => s.Name == "Page header");
+        while (design.Layout.Sections[pageHeader].Objects.LastOrDefault() is { } item)
+            design = ReportDocument.Open(design.DeleteControl(item.Id));
+        if (hideHeader)
+            design = ReportDocument.Open(design.SetObjectFormat(new(new("", Section: pageHeader), [new("SectionSuppress", "true")])));
+        if (!black)
+        {
+            // Keep the writer's placement for unmeasured border styles.
+            var child = design.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Kind == "Subreport");
+            design = ReportDocument.Open(design.SetObjectFormat(new(new("", child.FormatIndex!.Value),
+                [new("BorderColor", "#C04000")])));
+        }
+        foreach (var (section, name) in new[] { (0, "ChildStart"), (3, "ChildEnd") })
+            design = ReportDocument.Open(design.InsertControl(new("/1", section, "Text", name, new(0, 0, 2000, 220), name)));
+        var bytes = design.SetObjectFormat(new(new("/1", Section: 3),
+            [new("NewPageBefore", Formula: "True", Syntax: "Crystal")]));
+        using var input = JsonDocument.Parse(Read("SharedInvoices.json"));
+        var printed = await PrintedReport.RenderAsync(bytes, input.RootElement);
+        Assert.Empty(printed.Warnings);
+        using var doc = PdfDocument.Open(printed.Pdf);
+        Assert.Equal(5, doc.NumberOfPages);
+        foreach (var (number, label, bottom) in new[]
+            { (2, "ChildStart", 120.6), (3, "ChildEnd", 98.6), (4, "ChildStart", 109.6), (5, "ChildEnd", 98.6) })
+        {
+            var page = doc.GetPage(number);
+            var caption = page.GetWords().Single(w => w.Text == label);
+            double y = page.Height - caption.Letters[0].StartBaseLine.Y;
+            if (!black)
+            {
+                Assert.InRange(y - header, 44.7, 45.0);
+                continue;
+            }
+            Assert.InRange(y - header, 46.7, 47.0);
+            AssertFrame(page, Assert.Single(Frames(page)), 274.5, 560.85, header + 35.6, header + bottom);
+            if (number == 3) continue;
+            string neighbour = number switch { 2 => "Alder", 4 => "Birch", _ => "Grand" };
+            var parent = page.GetWords().Single(w => w.Text == neighbour);
+            double expected = number == 5 ? 115.1 : 47.1;
+            // Allow the ascent difference when Tahoma is substituted.
+            Assert.InRange(page.Height - parent.Letters[0].StartBaseLine.Y - header, expected - 0.9, expected + 0.2);
+        }
+    }
+
     // The stored R-018 SharedStore print uses 24 copies of the first row.
     // The first page has four grown placements. The next starts a new group of rows.
     [Fact]

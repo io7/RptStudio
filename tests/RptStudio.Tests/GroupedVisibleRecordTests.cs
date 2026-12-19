@@ -156,6 +156,59 @@ public sealed class GroupedVisibleRecordTests
         Assert.Equal(expected, await Pages(limit, tiers, variant));
     }
 
+    // A stored New Page Before belongs to the group opening. SP40 leaves the title on
+    // page one and prints the report footer with the final group, even with a row limit.
+    [Theory]
+    [InlineData(0, "ABBBBCCCCC", "Title|Customer LineA|Customer LineB LineC LineD LineE|Customer LineF LineG LineH LineI LineJ FinalBand")]
+    [InlineData(3, "ABBBBCCCCC", "Title|Customer LineA|Customer LineB LineC LineD|Customer LineE|Customer LineF LineG LineH|Customer LineI LineJ FinalBand")]
+    [InlineData(3, "A", "Title|Customer LineA FinalBand")]
+    [InlineData(3, "", "Title Customer FinalBand")]
+    public async Task GroupBreakBeforeSeparatesTheTitleFromTheFirstRecord(short limit, string tiers, string expected)
+    {
+        var doc = TitledGroup();
+        int group = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Group header 0");
+        var report = doc.SetObjectFormat(new(new("", Section: group), [new("NewPageBefore", "true")]));
+        var rows = tiers.Select((t, i) => new Dictionary<string, object>
+            { ["customer.name"] = "Line" + (char)('A' + i), ["customer.tier"] = "Tier" + t });
+        var result = await PrintedReport.RenderAsync(SetPaging(report, limit, null), JsonSerializer.SerializeToElement(new { rows }));
+        Assert.Empty(result.Warnings);
+        Assert.Equal(expected, PageWords(result.Pdf, "Title|Customer|Line[A-Z]|FinalBand"));
+    }
+
+    private static ReportDocument TitledGroup()
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
+        doc = ReportDocument.Open(doc.InsertGroup(new("", "customer.tier", "Ascending")));
+        doc = Label(Label(doc, "Report header", "Title"), "Report footer", "FinalBand");
+        return Label(Label(doc, "Group header 0", "GroupHead"), "Group footer 0", "GroupEnd");
+    }
+
+    // The no-data pass prints the group once. The stored break on its footer still
+    // starts the next page, with a page header, before the report footer.
+    [Theory]
+    [InlineData(false, false, "Title Customer GroupHead GroupEnd FinalBand")]
+    [InlineData(true, false, "Title Customer GroupHead GroupEnd|Customer FinalBand")]
+    [InlineData(true, true, "Title Customer GroupHead GroupEnd|Customer FinalBand")]
+    public async Task EmptyGroupStillHonorsItsFooterBreak(bool after, bool before, string expected)
+    {
+        var doc = TitledGroup();
+        int Section(string name) => doc.Layout.Sections.ToList().FindIndex(s => s.Name == name);
+        if (after)
+            doc = ReportDocument.Open(doc.SetObjectFormat(new(new("", Section: Section("Group footer 0")), [new("NewPageAfter", "true")])));
+        if (before)
+            doc = ReportDocument.Open(doc.SetObjectFormat(new(new("", Section: Section("Report footer")), [new("NewPageBefore", "true")])));
+        var result = await PrintedReport.RenderAsync(SetPaging(doc.SaveDesign(new()), 2, null), JsonSerializer.SerializeToElement(new { rows = Array.Empty<object>() }));
+        Assert.Empty(result.Warnings);
+        Assert.Equal(expected, PageWords(result.Pdf, "Title|Customer|GroupHead|GroupEnd|FinalBand"));
+    }
+
+    private static string PageWords(byte[] pdf, string pattern)
+    {
+        var first = PrintedReport.ReadPage(pdf, 1);
+        return string.Join("|", Enumerable.Range(1, first.Count).Select(i => string.Join(" ",
+            Regex.Matches((i == 1 ? first : PrintedReport.ReadPage(pdf, i)).Text, pattern).Select(m => m.Value))));
+    }
+
     [Theory]
     [InlineData(false, null, null, null)]
     [InlineData(true, null, null, "MainA|ReportStart LineA LineB|LineC LineD|LineE LineF FooterAnchor MainB|ReportStart LineA LineB|LineC LineD|LineE LineF FooterAnchor")]
@@ -265,6 +318,62 @@ public sealed class GroupedVisibleRecordTests
 
     private static string GrowingText(string label, int extraLines) =>
         extraLines <= 0 ? label : label + string.Concat(Enumerable.Range(1, extraLines).Select(i => $"\nBody{i:D2}"));
+
+    [Theory]
+    [InlineData(5, 20, "GroupHead LineA LineB LineC LineD LineE|GroupHead LineF LineG GroupEnd GroupHead LineH LineI LineJ GroupEnd|FinalBand")]
+    [InlineData(5, 22, "GroupHead LineA LineB LineC LineD LineE|GroupHead LineF LineG GroupEnd|GroupHead LineH LineI LineJ GroupEnd|FinalBand")]
+    [InlineData(5, 24, "GroupHead LineA LineB LineC LineD LineE|GroupHead LineF LineG GroupEnd|GroupHead LineH LineI|GroupHead LineJ GroupEnd FinalBand")]
+    [InlineData(0, 24, "GroupHead LineA LineB LineC LineD LineE LineF LineG GroupEnd GroupHead LineH LineI|GroupHead LineJ GroupEnd FinalBand")]
+    // Control for a shorter group which fits on an empty page.
+    [InlineData(0, 20, "GroupHead LineA LineB LineC LineD LineE LineF LineG GroupEnd|GroupHead LineH LineI LineJ GroupEnd FinalBand")]
+    public async Task GroupHeadingRepeatsForContinuedRowsButNotAfterTheGroupEnds(short limit, int lines, string expected) =>
+        Assert.Equal(expected, await GrowingAccounts(limit, lines));
+
+    [Fact]
+    public async Task AnOversizedGroupDoesNotDisableKeepTogetherForTheNextGroup()
+    {
+        Assert.Equal("GroupHead LineA LineB LineC LineD LineE LineF LineG GroupEnd GroupHead LineH LineI|" +
+            "GroupHead LineJ GroupEnd|GroupHead LineK LineL LineM GroupEnd FinalBand", await GrowingAccounts(0, 24, 20));
+    }
+
+    private static async Task<string> GrowingAccounts(short limit, int lines, int? following = null)
+    {
+        var doc = TitledGroup();
+        int account = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "DetAccount").FormatIndex!.Value;
+        var report = doc.SetObjectFormat(new(new("", account), [new("CanGrow", "true")]));
+        var rows = Enumerable.Range(0, following == null ? 10 : 13).Select(i => new Dictionary<string, object>
+        {
+            ["customer.name"] = "Line" + (char)('A' + i),
+            ["customer.account_code"] = i < 7 ? "x" : string.Join("\r\n", Enumerable.Repeat("x", i < 10 ? lines : following!.Value)),
+            ["customer.tier"] = i < 7 ? "TierA" : i < 10 ? "TierB" : "TierC",
+            ["customer.credit_limit"] = 1
+        });
+        var result = await PrintedReport.RenderAsync(SetPaging(report, limit, 0, 0), JsonSerializer.SerializeToElement(new { rows }));
+        Assert.Empty(result.Warnings);
+        return PageWords(result.Pdf, "GroupHead|GroupEnd|Line[A-Z]|FinalBand");
+    }
+
+    [Fact]
+    public async Task OuterFooterCanContinueWithoutReopeningItsLastInnerGroup()
+    {
+        var doc = ReportDocument.Open(TitledGroup().InsertGroup(new("", "customer.account_code", "Ascending")));
+        doc = Label(Label(doc, "Group header 1", "InnerHead"), "Group footer 1", "InnerEnd");
+        doc = Label(doc, "Details", "HeightWitness", 3880);
+        var rows = Enumerable.Range(0, 9).Select(i => new Dictionary<string, object>
+        {
+            ["customer.name"] = "Line" + (char)('A' + i),
+            ["customer.account_code"] = "Sub" + (char)('A' + i / 2 % 2),
+            ["customer.tier"] = "Tier" + (char)('A' + i / 3),
+            ["customer.credit_limit"] = 1
+        });
+        var report = SetPaging(doc.SaveDesign(new()), 40, 1);
+        var result = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(new { rows }));
+        Assert.Empty(result.Warnings);
+        Assert.Equal("GroupHead InnerHead LineA LineB InnerEnd InnerHead LineC InnerEnd|" +
+            "GroupEnd GroupHead InnerHead LineE LineF InnerEnd InnerHead LineD InnerEnd GroupEnd GroupHead|" +
+            "InnerHead LineI InnerEnd InnerHead LineG LineH InnerEnd GroupEnd FinalBand",
+            PageWords(result.Pdf, "GroupHead|GroupEnd|InnerHead|InnerEnd|Line[A-Z]|FinalBand"));
+    }
 
     [Theory]
     [InlineData(20, "GroupHead LineA LineB LineC LineD LineE|GroupHead LineF LineG GroupEnd|GroupHead LineH LineI LineJ GroupEnd")]

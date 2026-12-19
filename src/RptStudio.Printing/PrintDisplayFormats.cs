@@ -31,7 +31,7 @@ internal static class PrintDisplayFormats
     internal static bool IsFormatProperty(string property) => PropertyKind(property) != null;
 
     internal static bool NeedsFormatting(LayoutObject obj) =>
-        obj.NumberDisplay is { HasDynamicFormulas: true } or { NeedsStaticOverride: true } ||
+        obj.NumberDisplay is { HasDynamicFormulas: true } or { NeedsPrintOverride: true } ||
         obj.BooleanDisplay is { NeedsFormatting: true } ||
         obj.TemporalDisplay is { NeedsFormatting: true };
 
@@ -66,7 +66,7 @@ internal static class PrintDisplayFormats
 
     internal static IEnumerable<ExtraRule> ExtraRules(LayoutObject obj)
     {
-        if (obj.NumberDisplay is { } numDisplay && (numDisplay.HasDynamicFormulas || numDisplay.NeedsStaticOverride))
+        if (obj.NumberDisplay is { } numDisplay && (numDisplay.HasDynamicFormulas || numDisplay.NeedsPrintOverride))
         {
             if (numDisplay.Currency is { } currency)
             {
@@ -80,7 +80,7 @@ internal static class PrintDisplayFormats
             foreach (var ext in numDisplay.ExtendedFormulas)
                 yield return new(ext.Property, ext.Label, ext.Formula, false);
             // The stored settings print through a DefaultAttribute rule, which the print pass applies itself.
-            if (numDisplay.NeedsStaticOverride)
+            if (numDisplay.NeedsPrintOverride)
                 yield return new("DisplayReverseSign", "Reverse sign for display", new ReportFormula("DefaultAttribute"), true);
         }
         if (obj.BooleanDisplay is { NeedsFormatting: true } boolDisplay)

@@ -1,12 +1,18 @@
 function Test-CarrierGroup([string]$template, [string]$dataFile, [string]$field, [string]$interval) {
     if ($interval) {
         $name = 'Months by carrier'
-        $firstCarrier = '(?s)Apex Freight.*?2026-01\s+.*?20\.00\s+2025-01\s+.*?31\.00\s+Avg.*?Claims:\s*51\.00'
-        $secondCarrier = '(?s)Beacon Line\s+2025-01\s+.*?18\.00\s+Avg.*?Claims:\s*18\.00'
+        if ([Globalization.CultureInfo]::CurrentCulture.DateTimeFormat.ShortDatePattern -ceq 'M/d/yyyy') {
+            $firstCarrier = '(?s)Apex Freight.*?\b1/2026\s+.*?20\.00\s+1/2025\s+.*?31\.00\s+Avg.*?Claims:\s*51\.00'
+            $secondCarrier = '(?s)Beacon Line\s+1/2025\s+.*?18\.00\s+Avg.*?Claims:\s*18\.00'
+        } else {
+            $firstCarrier = '(?s)Apex Freight.*?2026-01\s+.*?20\.00\s+2025-01\s+.*?31\.00\s+Avg.*?Claims:\s*51\.00'
+            $secondCarrier = '(?s)Beacon Line\s+2025-01\s+.*?18\.00\s+Avg.*?Claims:\s*18\.00'
+        }
     } else {
         $name = 'Targets by carrier'
-        $firstCarrier = '(?s)Apex Freight.*?\b94\.0+\s.*?31\.00\s+85\.0+\s.*?20\.00\s+Avg.*?Claims:\s*51\.00'
-        $secondCarrier = '(?s)Beacon Line\s+85\.0+\s.*?18\.00\s+Avg.*?Claims:\s*18\.00'
+        $decimal = [regex]::Escape([Globalization.CultureInfo]::CurrentCulture.NumberFormat.NumberDecimalSeparator)
+        $firstCarrier = '(?s)Apex Freight.*?\b94{0}0+\s.*?31\.00\s+85{0}0+\s.*?20\.00\s+Avg.*?Claims:\s*51\.00' -f $decimal
+        $secondCarrier = '(?s)Beacon Line\s+85{0}0+\s.*?18\.00\s+Avg.*?Claims:\s*18\.00' -f $decimal
     }
     $file = Join-Path $temp ($name + '.rpt')
     Copy-Item $template $file

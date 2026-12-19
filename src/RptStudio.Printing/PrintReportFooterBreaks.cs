@@ -24,13 +24,13 @@ internal sealed class PrintReportFooterBreaks : IDisposable
     {
         recordPages.Add(report);
         var visited = new HashSet<ReportDefinition>();
-        void Visit(ReportDefinition definition, bool canExtend)
+        void Visit(ReportDefinition definition, bool canExtend, bool linked = false)
         {
             if (!visited.Add(definition)) return;
             var layout = layoutFor(definition);
             var footers = definition.Sections.Where(s => s.Type == SectionType.ReportFooter).ToArray();
             bool breaks = footers.Any(s => s.NewPageBefore || s.NewPageBeforeFormula != null);
-            if (breaks || definition != report && HasFormerPageFooterText(definition, layout, footers))
+            if (breaks || definition != report && HasFormerPageFooterContent(definition, layout, footers, linked))
             {
                 // The converter joins plain captions and drops blank footers. A field reference
                 // routes each section through its positioned table row, in its original order.
@@ -52,7 +52,7 @@ internal sealed class PrintReportFooterBreaks : IDisposable
                 }
                 if (breaks) splittingReports.Add(definition);
             }
-            foreach (var (_, child, design) in Placements(definition, layout))
+            foreach (var (placement, child, design) in Placements(definition, layout))
             {
                 bool childCanExtend = canExtend && design?.SubreportFormat?.CanGrow == true;
                 if (childCanExtend &&
@@ -63,7 +63,7 @@ internal sealed class PrintReportFooterBreaks : IDisposable
                     recordPages.Add(child);
                     splittingReports.Add(child);
                 }
-                Visit(child, childCanExtend);
+                Visit(child, childCanExtend, placement.Links.Count == 1);
                 if (splittingReports.Contains(child)) splittingReports.Add(definition);
             }
         }
@@ -73,7 +73,7 @@ internal sealed class PrintReportFooterBreaks : IDisposable
     // A child's former page footer is its second report footer. The converter takes
     // plain text from the first one only. Give both their own rows in the child's
     // detail table, even when the first is empty, without splitting the parent.
-    private static bool HasFormerPageFooterText(ReportDefinition child, ReportLayout? layout, Section[] footers)
+    private static bool HasFormerPageFooterContent(ReportDefinition child, ReportLayout? layout, Section[] footers, bool linked)
     {
         if (footers.Length != 2 || footers[1].Objects.Count == 0) return false;
         // A suppression formula deferred to print time has already left the model.
@@ -82,11 +82,22 @@ internal sealed class PrintReportFooterBreaks : IDisposable
             (s.Suppressed || s.SuppressFormula != null || s.StoredFormatRules?.Any(r => r.Property == "SectionSuppress") == true ||
              s.Objects.Any(o => o.Suppressed || o.SuppressFormula != null || o.StoredSuppression != null))) == true) return false;
         return footers.All(s => s.HeightTwips > 0 && !s.Suppress && s.SuppressFormula == null && !s.SuppressBlank &&
-                !s.Underlay && !s.PrintAtBottomOfPage && s.Objects.All(o =>
-                    o is TextObject { SuppressOverride: not true, SuppressFormula: null } t && !t.Text.Contains('{'))) &&
+                !s.Underlay && !s.PrintAtBottomOfPage) &&
+            (footers.All(s => s.Objects.All(PlainCaption)) || linked && HasFooterRules(child, footers)) &&
             child.Fields.OfType<DatabaseField>().Any() &&
             child.Sections.Any(s => s.Type == SectionType.Details && s.Objects.Count > 0);
     }
+
+    private static bool PlainCaption(ReportObject o) =>
+        o is TextObject { SuppressOverride: not true, SuppressFormula: null } t && !t.Text.Contains('{');
+
+    // SP40 SapSubFooters prints one fixed horizontal line in each child footer.
+    internal static bool HasFooterRules(ReportDefinition child, Section[] footers) =>
+        footers.Length == 2 && child.Groups.Count == 1 && PrintVisibleRecords.GroupedLimit(child, PrintSectionPageBreaks.DetailBands(child)) > 0
+        && footers.All(s => s.Objects.Where(o => !PlainCaption(o)).ToArray() is
+            [LineObject { EndSection: null, Bounds.Width: > 0, Bounds.Height: 0, SuppressOverride: not true,
+                SuppressFormula: null, ExtendToBottomOfSection: false } line]
+            && !NativeShapeModel.HasNoStrokeInSap(line));
 
     internal bool CountsRecords(ReportDefinition report) => recordPages.Contains(report);
     internal bool Affects(ReportDefinition report) => splittingReports.Contains(report) || bands.ContainsKey(report);

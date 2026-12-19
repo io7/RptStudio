@@ -17,7 +17,8 @@ internal static class PrintPageFooter
         if (report.Sections.Where(s => s.Type == SectionType.PageFooter).ToArray() is not [var footer] ||
             footer.HeightTwips <= 0) return null;
         var source = footer.SuppressFormula;
-        if (string.IsNullOrWhiteSpace(source))
+        // A comment on a checked Suppress box does not turn it into a page condition.
+        if (string.IsNullOrWhiteSpace(source) || NativeFormula.IsCommentsOnly(source.ReplaceLineEndings("\n"), basic: false))
         {
             if (!footer.Suppress || footer.Objects.Count == 0) return null;
             // Leave table-bound fields and objects with their own visibility rules alone.

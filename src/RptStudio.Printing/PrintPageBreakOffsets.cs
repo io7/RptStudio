@@ -6,12 +6,14 @@ using Majorsilence.Reporting.Rdl;
 
 namespace RptStudio.Printing;
 
-// Crystal shifts continuation-page body origins in two measured page-break cases:
+// Crystal shifts continuation-page body origins in these measured page-break cases:
 // 1. RM-8129 (R-153/R-156, Growing): a KeepTogether Details row that grew via CanGrow and
 //    overflowed whole onto a new page prints without its measured 20-twip (1 pt) top object offset.
 // 2. RM-8130 (R-134, SharedStore): a whole single-black-bordered subreport frame in Details whose
 //    design height fit at the foot of the previous page while its grown height overflowed whole
 //    onto the next page shifts down by the 2 pt border room together with the rest of that page.
+// 3. A kept linked child with an explicit break before its report footer reserves the same
+//    2 pt when its opening and closing pieces both start on fresh sheets.
 internal sealed class PrintPageBreakOffsets(PageLayout paper)
 {
     private readonly string prefix = "RptStudioPageBreak" + Guid.NewGuid().ToString("N");
@@ -22,12 +24,13 @@ internal sealed class PrintPageBreakOffsets(PageLayout paper)
     private float detailDesignHeight;
     private float growingLift;
     private bool borderedDetailSubreport;
+    private float splitFooterHeight;
 
     internal bool Active => growingLift > 0 || borderedDetailSubreport;
 
     internal void Mark(ReportDefinition report, ref string mainRdl)
     {
-        bodyTop = bodyBottom = detailDesignHeight = growingLift = 0;
+        bodyTop = bodyBottom = detailDesignHeight = growingLift = splitFooterHeight = 0;
         borderedDetailSubreport = false;
         growItems.Clear();
         detailFrames.Clear();
@@ -108,6 +111,15 @@ internal sealed class PrintPageBreakOffsets(PageLayout paper)
             if (subFrames.Length > 0)
             {
                 borderedDetailSubreport = true;
+                if (subFrames is [var only] &&
+                    only.Ancestors(ns + "Rectangle").Any(r => r.Element(ns + "KeepTogether")?.Value == "true") &&
+                    detail.Objects.OfType<SubreportObject>().ToArray() is [{ Bounds.Top: 0, Links.Count: > 0, Report: { } child }])
+                {
+                    var footers = child.Sections.Where(s => s.Type == SectionType.ReportFooter).ToArray();
+                    if (footers.Length > 0 && (footers[0].NewPageBefore || footers[0].NewPageBeforeFormula != null) &&
+                        footers.All(s => !s.Suppress && s.SuppressFormula == null && !s.SuppressBlank))
+                        splitFooterHeight = footers.Sum(s => s.HeightTwips / 20f) + 2f;
+                }
                 string tagExpr = $"\"{prefix}S|\" & CStr(RowNumber(Nothing)) & \"|\"";
                 foreach (var frame in subFrames)
                 {
@@ -158,6 +170,11 @@ internal sealed class PrintPageBreakOffsets(PageLayout paper)
         var shifts = new float[pages.Count];
         var bodies = new PageItem[pages.Count][];
         for (int p = 0; p < pages.Count; p++) bodies[p] = BodyItems(pages[p]);
+        List<PageRectangle>? continued = null;
+
+        PageRectangle? AtTop(PageItem[] body) =>
+            body.OfType<PageRectangle>().Where(detailFrames.ContainsKey).Take(2).ToArray() is [var frame] &&
+            Math.Abs(frame.Y - bodyTop) < 0.05f && body.Max(Bottom) + 2f <= bodyBottom + 0.05f ? frame : null;
 
         for (int p = 1; p < pages.Count; p++)
         {
@@ -169,6 +186,20 @@ internal sealed class PrintPageBreakOffsets(PageLayout paper)
             if (MathF.Abs(firstY - bodyTop) > 2.0f) continue;
 
             float prevBottom = prevBody.Max(Bottom);
+
+            // A kept linked child that splits before its own footer leaves 2 pt of
+            // border room on both sheets. Identify a two-piece frame by its printed
+            // row and actual footer height. Leave natural multi-page splits alone.
+            if (splitFooterHeight > 0 && p + 1 < pages.Count &&
+                AtTop(currBody) is { } opening && AtTop(bodies[p + 1]) is { } closing &&
+                detailFrames[opening] == detailFrames[closing] && Math.Abs(closing.H - splitFooterHeight) < 0.05f &&
+                edges.IsSplitPair(pages[p + 1], opening, closing))
+            {
+                shifts[p] = shifts[p + 1] = 2f;
+                (continued ??= []).Add(closing);
+                p++;
+                continue;
+            }
 
             if (borderedDetailSubreport)
             {
@@ -215,6 +246,14 @@ internal sealed class PrintPageBreakOffsets(PageLayout paper)
         {
             if (shifts[p] == 0) continue;
             foreach (var item in bodies[p]) Shift(item, shifts[p]);
+        }
+        // The continuation already draws its top stroke inside the page. Keep
+        // that edge in place while its content and bottom stroke move down.
+        if (continued == null) return;
+        foreach (var frame in continued)
+        {
+            frame.Y -= 2f;
+            frame.H += 2f;
         }
     }
 

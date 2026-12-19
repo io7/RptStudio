@@ -30,12 +30,15 @@ internal sealed partial class PrintSubreportEdges(PageLayout paper)
     internal void Mark(ReportDefinition report, ref string main, Dictionary<string, string> children)
     {
         if (children.Count == 0) return;
-        // Only unlinked amounts have a verified clip. Linked placements may still
-        // have the same outer border, as on the repeated invoice subreport.
-        var linked = PrintReportFooterBreaks.Placements(report, null)
-            .Where(p => p.Placement.Links.Count != 0)
-            .Select(p => RdlConverter.SubreportRdlName("Report_", p.Placement.SubreportName))
-            .ToHashSet(StringComparer.Ordinal);
+        // In SapGroupedSub and SapSubFooters the grouped child already retains
+        // its design width. SP40 clips the header and the right-aligned amounts
+        // at each linked detail frame. Do not reflow the child to make them fit.
+        // Repeated placements get separate RDL aliases, even when both refer
+        // to the same native child. There is no clipping measurement for them.
+        var childrenByIndex = PrintReportFooterBreaks.Placements(report, null)
+            .ToLookup(p => p.Placement.SubdocumentIndex);
+        var linked = childrenByIndex.SelectMany(g => g).Where(p => p.Placement.Links.Count != 0)
+            .ToLookup(p => RdlConverter.SubreportRdlName("Report_", p.Placement.SubreportName), StringComparer.Ordinal);
         var parent = XDocument.Parse(main, LoadOptions.PreserveWhitespace);
         XNamespace ns = parent.Root!.Name.Namespace;
         foreach (var placements in parent.Descendants(ns + "Subreport")
@@ -43,7 +46,15 @@ internal sealed partial class PrintSubreportEdges(PageLayout paper)
         {
             if (placements.Key is not { } name || !children.TryGetValue(name, out var rdl)) continue;
             bool sidePage = sideChildren.Contains(name);
-            bool fullContent = sidePage || clippedChildren.Contains(name);
+            bool linkedGroup = linked[name].ToArray() is [var link]
+                && link.Placement.Links.Count == 1 && link.Child.Groups.Count == 1
+                && childrenByIndex[link.Placement.SubdocumentIndex].Count() == 1
+                && link.Child.Sections.Any(s => s.Type == SectionType.GroupHeader && s.RepeatGroupHeader)
+                && PrintVisibleRecords.GroupedLimit(link.Child, link.Child.Sections.Where(s => s.Type == SectionType.Details).ToArray()) > 0
+                && report.Sections.Any(s => s.Type == SectionType.Details && s.Objects.Contains(link.Placement))
+                && link.Child.Sections.SelectMany(s => s.Objects)
+                    .Any(o => (long)o.Bounds.Left + o.Bounds.Width > link.Placement.Bounds.Width);
+            bool fullContent = sidePage || clippedChildren.Contains(name) || linkedGroup;
             var frames = placements.Select(x => x.Parent?.Parent).OfType<XElement>()
                 .Where(x => x.Name == ns + "Rectangle" && (fullContent || x.Element(ns + "ToolTip") == null)
                     && PrintLineLimits.FrameWidth(x) > 0)
@@ -142,8 +153,8 @@ internal sealed partial class PrintSubreportEdges(PageLayout paper)
 
     internal Task Render(Report report, MemoryStreamGen output, Pages pages)
     {
-        if (!Active) return report.RunRenderPdf(output, pages);
         var ink = new PrintPdf.SubreportInk(paper);
+        if (!Active) return PrintPdf.WritePages(report, output, pages, ink);
         var split = new SplitFrames(ink);
         int number = 0;
         foreach (Page page in pages)
@@ -202,12 +213,22 @@ internal sealed partial class PrintSubreportEdges(PageLayout paper)
                 }
             }
         }
-        return ink.Empty ? report.RunRenderPdf(output, pages) : PrintPdf.WriteSubreportEdges(report, output, pages, ink);
+        return PrintPdf.WritePages(report, output, pages, ink);
     }
 
-    internal bool IsWholeBlackFrame(Page page, PageRectangle frame)
+    internal bool IsWholeBlackFrame(Page page, PageRectangle frame) =>
+        HasSingleBlackBorder(frame.SI) && HasBorderRoom(page, frame);
+
+    internal bool IsSplitPair(Page page, PageRectangle first, PageRectangle last) =>
+        items.TryGetValue(first, out var start) && start.Part == Part.Frame &&
+        items.TryGetValue(last, out var end) && start.Child == end.Child &&
+        Math.Abs(first.X - last.X) < 0.01f && Math.Abs(first.W - last.W) < 0.01f &&
+        HasSingleBlackBorder(first.SI, openBottom: true) && HasSingleBlackBorder(last.SI, openTop: true) &&
+        HasBorderRoom(page, last);
+
+    private bool HasBorderRoom(Page page, PageRectangle frame)
     {
-        if (!Active || !items.TryGetValue(frame, out var mark) || mark.Part != Part.Frame || !HasSingleBlackBorder(frame.SI))
+        if (!Active || !items.TryGetValue(frame, out var mark) || mark.Part != Part.Frame)
             return false;
         foreach (PageItem item in page)
         {
@@ -223,11 +244,11 @@ internal sealed partial class PrintSubreportEdges(PageLayout paper)
     // Only single black frames have a measured reference. A frame split across
     // pages has open sides and is resolved as a chain. Leave colored borders and
     // other patterns to the writer.
-    private static bool HasSingleBlackBorder(StyleInfo style) =>
-        Single(style.BStyleTop, style.BWidthTop, style.BColorTop)
+    private static bool HasSingleBlackBorder(StyleInfo style, bool openTop = false, bool openBottom = false) =>
+        (openTop ? style.BStyleTop == BorderStyleEnum.None : Single(style.BStyleTop, style.BWidthTop, style.BColorTop))
         && Single(style.BStyleLeft, style.BWidthLeft, style.BColorLeft)
         && Single(style.BStyleRight, style.BWidthRight, style.BColorRight)
-        && Single(style.BStyleBottom, style.BWidthBottom, style.BColorBottom);
+        && (openBottom ? style.BStyleBottom == BorderStyleEnum.None : Single(style.BStyleBottom, style.BWidthBottom, style.BColorBottom));
 
     private static bool Single(BorderStyleEnum line, float width, System.Drawing.Color color) =>
         line == BorderStyleEnum.Solid && width == 1 && color.ToArgb() == System.Drawing.Color.Black.ToArgb();

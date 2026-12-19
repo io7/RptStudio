@@ -86,6 +86,9 @@ public sealed class SubreportCrossTabPrintTests
             var names = words.Where(w => w.Text.StartsWith('R') && w.Text.Length == 3 && char.IsDigit(w.Text[1]))
                 .OrderBy(w => w.BoundingBox.Left).Select(w => w.Text).ToArray();
             headers.AddRange(names);
+            var boundaries = page.Paths.Where(p => p.IsStroked).ToArray();
+            Assert.NotEmpty(boundaries);
+            Assert.All(boundaries, p => Assert.Equal(0, p.LineWidth));
             foreach (string name in names)
             {
                 var n = int.Parse(name.AsSpan(1), CultureInfo.InvariantCulture);

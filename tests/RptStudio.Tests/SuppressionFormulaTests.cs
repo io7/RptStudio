@@ -166,10 +166,10 @@ public sealed class SuppressionFormulaTests
         {
             var anchor = words.Single(w => w.Text == sku);
             bool hazard = words.Any(w => w.Text == "HAZ" && Math.Abs(w.BoundingBox.Bottom - anchor.BoundingBox.Bottom) < 2);
-            // The band is an unfilled box around the detail row: look for its horizontal edges.
+            // The alternating band is a row-sized fill. The page clip encloses every row without painting one.
             var row = anchor.BoundingBox;
-            bool band = page.Paths.Select(p => p.GetBoundingRectangle()).OfType<UglyToad.PdfPig.Core.PdfRectangle>()
-                .Any(r => r.Width > 400 && r.Bottom <= row.Bottom + 1 && r.Top >= row.Top - 1);
+            bool band = page.Paths.Any(p => p.IsFilled && p.GetBoundingRectangle() is { Width: > 400, Height: > 10 and < 16 } r &&
+                r.Bottom <= row.Bottom + 1 && r.Top >= row.Top - 1);
             result[sku] = (hazard, band);
         }
         return result;

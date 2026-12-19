@@ -1,5 +1,8 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using OpenMcdf;
 using RptStudio.Core;
+using RptStudio.Printing;
 using Xunit;
 
 namespace RptStudio.Tests;
@@ -95,6 +98,96 @@ public sealed partial class ControlTests
         Assert.Equal(chart.Chart with { Title = changes.Labels[chart.Id] }, saved.Chart);
         Assert.Equal(changes.Bounds[chart.Id], saved.Bounds);
         Assert.Equal(bytes, report.SaveDesign(new()));
+    }
+
+    [Theory]
+    [InlineData("Text")]
+    [InlineData("Line")]
+    [InlineData("Box")]
+    [InlineData("Field")]
+    public void InsertAfterMapKeepsTheNewControlAndExistingGraphicsInOrder(string kind)
+    {
+        var report = ReportDocument.Open(CreateGallery());
+        var header = report.Layout.Sections[0];
+        string? binding = kind == "Field" ? report.Layout.DatabaseFields.First() : null;
+        var bytes = report.InsertControl(new("", 0, kind, "Legend", new(100, 4700, 1100, kind == "Line" ? 0 : 240),
+            kind == "Text" ? "Key" : null) { Binding = binding });
+        var reopened = ReportDocument.Open(bytes);
+        var items = reopened.Layout.Sections[0].Objects;
+        var item = Assert.Single(items, o => o.Name == "Legend");
+        Assert.Equal(kind, item.Kind);
+        Assert.Equal(binding, item.Binding);
+        Assert.Equal(4700, item.Bounds.Top);
+        Assert.Equal(header.Objects.Select(o => (o.Name, o.Kind, o.Bounds, o.Text)),
+            items.Take(items.Count - 1).Select(o => (o.Name, o.Kind, o.Bounds, o.Text)));
+        Assert.Equal(bytes, reopened.SaveDesign(new()));
+        var cleared = ReportDocument.Open(reopened.DeleteControl(item.Id));
+        Assert.Equal(header.Objects.Select(o => (o.Name, o.Kind)), cleared.Layout.Sections[0].Objects.Select(o => (o.Name, o.Kind)));
+    }
+
+    [Fact]
+    public void AnEmbeddedGalleryKeepsControlsAddedAfterTheMap()
+    {
+        var original = ReportDocument.Open(CreateGallery());
+        var inner = Assert.Single(All(original.Layout), o => o.Kind == "Subreport");
+        var source = original.DeleteControl(inner.Id);
+        var parent = ReportDocument.Open(ReportDocument.CreateBlank());
+        var report = ReportDocument.Open(parent.InsertControl(new("", 0, "Subreport", "ChartBook", new(0, 0, 9000, 5500))
+            { Report = source, ReportName = "Gallery" }));
+        var child = Assert.Single(report.Layout.Subreports);
+        int section = child.Layout.Sections.ToList().FindIndex(s => s.Objects.Any(o => o.Kind == "Map"));
+        var copy = report.InsertControl(new(child.Id, section, "Text", "MapKey", new(0, 4700, 1100, 240), "Legend"));
+        var updated = ReportDocument.Open(copy);
+        var controls = Assert.Single(updated.Layout.Subreports).Layout.Sections[section].Objects;
+        Assert.Equal("Legend", Assert.Single(controls, o => o.Name == "MapKey").Text);
+        Assert.Single(controls, o => o.Kind == "Map");
+        Assert.DoesNotContain(All(updated.Layout), o => o.Name == "MapKey");
+    }
+
+    [Fact]
+    public async Task ThePrintedHeaderUsesTheReopenedCaptionAfterAMap()
+    {
+        var report = ReportDocument.Open(CreateGallery());
+        byte[] file = report.InsertControl(new("", 0, "Text", "Legend", new(100, 4700, 2100, 280), "LegendAfterMap"));
+        var printed = await PrintedReport.RenderAsync(file, JsonSerializer.Deserialize<JsonElement>("""[{"CustomerID":1}]"""));
+        Assert.Contains("LegendAfterMap", PrintedReport.ReadPage(printed.Pdf, 1).Text);
+    }
+
+    [Theory]
+    [InlineData(false, false, 75)]
+    [InlineData(true, false, 75)]
+    [InlineData(false, true, 75)]
+    [InlineData(true, true, 1)]
+    public async Task AReportHeaderStaysOnTheFirstPageWhenItsChildContinues(bool photo, bool field, int count)
+    {
+        var bytes = CreateGallery();
+        var sample = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "PrintPreview.json"));
+        var input = JsonNode.Parse(sample)!;
+        var rows = input["subreports"]!["Subreport1"]!.AsArray();
+        while (rows.Count > count) rows.RemoveAt(rows.Count - 1);
+        if (photo)
+            input["rows"]![0]!["Customer.Photo"] = Convert.ToBase64String(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "PictureMark.png")));
+        if (field)
+        {
+            var doc = ReportDocument.Open(bytes);
+            bytes = doc.InsertControl(new("", 0, "Field", "MainNumber", new(4500, 4700, 1200, 240))
+                { Binding = doc.Layout.DatabaseFields.Single(s => s.EndsWith(".CustomerID", StringComparison.Ordinal)) });
+        }
+        var printed = await PrintedReport.RenderAsync(bytes, JsonSerializer.SerializeToElement(input));
+        using var pdf = UglyToad.PdfPig.PdfDocument.Open(printed.Pdf);
+        Assert.Equal(count == 1 ? 1 : 3, pdf.NumberOfPages);
+        var pages = Enumerable.Range(1, pdf.NumberOfPages).Select(i => PrintedReport.ReadPage(printed.Pdf, i).Text).ToArray();
+        Assert.Contains("Customers List", pages[0]);
+        Assert.Equal(photo ? 3 : 2, pdf.GetPage(1).GetImages().Count());
+        Assert.All(pages.Skip(1), page => Assert.DoesNotContain("Customers List", page));
+        Assert.Contains("$1,001", pages[0]);
+        if (count > 1) Assert.Contains("$1,075", pages[^1]);
+        Assert.Equal(count, pages.Sum(page => page.Count(c => c == '$')));
+        Assert.Contains("Main dispatch", pages[^1]);
+        var city = Assert.Single(pdf.GetPage(pdf.NumberOfPages).GetWords(), word => word.Text == "Mainville");
+        // The engine may emit text commands outside the visible page.
+        Assert.InRange(city.BoundingBox.Bottom, 0, (double)pdf.GetPage(pdf.NumberOfPages).Height);
+        Assert.InRange(city.BoundingBox.Top, 0, (double)pdf.GetPage(pdf.NumberOfPages).Height);
     }
 
     [Theory]

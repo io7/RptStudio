@@ -18,10 +18,23 @@ internal static class PrintBlankSections
         foreach (var header in report.Sections.Where(s => s.Type == SectionType.PageHeader && s.Underlay &&
             s.Objects.Count == 0 && s.HeightTwips > 0 && (!s.Suppress || s.SuppressFormula != null)))
         {
-            // Clear underlays occupy no vertical space. A painted empty underlay uses
-            // the converter's positioned rectangle to draw behind the following band.
-            if (header.BackColor == null && header.BackColorFormula == null) header.HeightTwips = 0;
-            else header.Objects.Add(new TextObject { Bounds = new(0, 0, 1, 1) });
+            // The table row beneath the following sections is zero points tall.
+            // Its rectangle inherits that height. Give the positioned object inside
+            // it the actual band dimensions so the background can still print.
+            if (header.BackColor == null && header.BackColorFormula == null)
+            {
+                header.HeightTwips = 0;
+                continue;
+            }
+            var page = report.Page;
+            long width = (long)page.WidthTwips - page.LeftMarginTwips - page.RightMarginTwips;
+            header.Objects.Add(header.BackColorFormula == null && width is > 0 and <= int.MaxValue
+                ? new TextObject
+                {
+                    Bounds = new(0, 0, (int)width, header.HeightTwips),
+                    Format = new ObjectFormat { BackColor = header.BackColor }
+                }
+                : new TextObject { Bounds = new(0, 0, 1, 1) });
         }
         var bands = new List<Band>();
         Visit(report, "Report", root, null, true);
@@ -72,16 +85,48 @@ internal static class PrintBlankSections
         }
     }
 
-    internal static string RepeatEmptyPageHeader(ReportDefinition report, string rdl)
+    internal static string RepeatPageHeader(ReportDefinition report, string rdl)
     {
-        var headers = report.Sections.Where(s => s.Type == SectionType.PageHeader && (!s.Suppress || s.SuppressFormula != null)).ToArray();
-        if (headers.Any(s => s.Objects.Count != 0 || s.SuppressFormula != null || s.BackColorFormula != null || s.BackColor != null)) return rdl;
+        var all = report.Sections.Where(s => s.Type == SectionType.PageHeader).ToArray();
+        var headers = all.Where(s => !s.Suppress || s.SuppressFormula != null).ToArray();
+        if (headers.Any(s => s.SuppressFormula != null || s.BackColorFormula != null || s.BackColor != null)) return rdl;
+        bool captions = all is [{ Underlay: false, SuppressBlank: false, SuppressFormula: null, Objects.Count: > 0 } section] &&
+            !report.Fields.OfType<DatabaseField>().Any() && section.Objects.All(o =>
+                o is TextObject { SuppressFormula: null, SuppressOverride: not true } caption && !caption.Text.Contains('{'));
+        if (!captions && headers.Any(s => s.Objects.Count != 0)) return rdl;
         double points = headers.Where(s => !s.Underlay).Sum(s => (double)s.HeightTwips) / 20d;
-        if (points <= 0) return rdl;
+        if (points <= 0 && !captions) return rdl;
         var xml = XElement.Parse(rdl);
         XNamespace ns = xml.Name.Namespace;
-        if (xml.Element(ns + "PageHeader") != null || xml.Element(ns + "Body")?.Element(ns + "ReportItems") is not { } items) return rdl;
-        // The converter leaves the empty page header's height in the first-page body
+        if (xml.Element(ns + "PageHeader") is { } existing)
+        {
+            // A statically suppressed heading has no body copy. The converter
+            // still emitted a page band, which reserves space above the title.
+            if (!captions || headers.Length != 0) return rdl;
+            existing.Remove();
+            return xml.ToString(SaveOptions.DisableFormatting);
+        }
+        if (points <= 0 || xml.Element(ns + "Body")?.Element(ns + "ReportItems") is not { } items) return rdl;
+        var header = new XElement(ns + "PageHeader", new XElement(ns + "Height", FormattableString.Invariant($"{points:0.###}pt")));
+        if (captions)
+        {
+            // Without a data table the converter puts the page heading in the
+            // body below the report title. Keep it there on the first page.
+            var bands = items.Elements(ns + "Rectangle").Where(r =>
+                ((string?)r.Attribute("Name"))?.StartsWith("Band_PageHeader_", StringComparison.Ordinal) == true);
+            if (bands.ToArray() is not [var band] || band.Element(ns + "ReportItems") is not { } content) return rdl;
+            var copy = new XElement(content);
+            var names = xml.Descendants().Attributes("Name").Select(a => a.Value).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            int id = 0;
+            foreach (var name in copy.Descendants().Attributes("Name"))
+            {
+                string next;
+                do { next = "RptStudioPageHeading" + ++id; } while (!names.Add(next));
+                name.Value = next;
+            }
+            header.Add(new XElement(ns + "PrintOnFirstPage", false), new XElement(ns + "PrintOnLastPage", true), copy);
+        }
+        // The converter leaves the page header's height in the first-page body
         // positions, below the report header. Reserve it on every page and compensate
         // those first-page positions without changing the report's data regions.
         foreach (var item in items.Elements())
@@ -91,7 +136,7 @@ internal static class PrintBlankSections
                 System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var y)) return rdl;
             item.SetElementValue(ns + "Top", FormattableString.Invariant($"{y - points:0.###}pt"));
         }
-        xml.Add(new XElement(ns + "PageHeader", new XElement(ns + "Height", FormattableString.Invariant($"{points:0.###}pt"))));
+        xml.Add(header);
         return xml.ToString(SaveOptions.DisableFormatting);
     }
 
