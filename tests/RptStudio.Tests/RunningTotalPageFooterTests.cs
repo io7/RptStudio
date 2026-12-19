@@ -374,4 +374,388 @@ public sealed class RunningTotalPageFooterTests
             CultureInfo.CurrentCulture = previous;
         }
     }
+
+    private static (ReportDefinition Report, ReportLayout Layout) MakeCustomPageFooterReport(
+        Action<ReportDefinition, Dictionary<string, ReportFormula>, List<LayoutObject>> configure,
+        int pageFooterHeightTwips = 900)
+    {
+        var (report, baseLayout) = MakePageFooterReport(includeText: false, includeFormula: false);
+        var pageFooter = report.Sections.Single(s => s.Type == SectionType.PageFooter);
+        pageFooter.Objects.Clear();
+        pageFooter.HeightTwips = pageFooterHeightTwips;
+
+        var formulas = new Dictionary<string, ReportFormula>(StringComparer.OrdinalIgnoreCase);
+        var pfLayoutObjects = new List<LayoutObject>();
+        configure(report, formulas, pfLayoutObjects);
+
+        int pfIdx = report.Sections.FindIndex(s => s.Type == SectionType.PageFooter);
+        var updatedSections = baseLayout.Sections.Select(s => s.FileIndex == pfIdx
+            ? s with { Objects = pfLayoutObjects.ToArray() }
+            : s).ToArray();
+        var layout = baseLayout with
+        {
+            Sections = updatedSections,
+            Formulas = formulas
+        };
+        return (report, layout);
+    }
+
+    private static async Task<(string[] Lines, IReadOnlyList<string> Warnings)> PrintPipelineAsync(
+        ReportDefinition report, ReportLayout layout, JsonObject data, string cultureName = "en-US")
+    {
+        var previous = CultureInfo.CurrentCulture;
+        var previousUi = CultureInfo.CurrentUICulture;
+        var culture = CultureInfo.GetCultureInfo(cultureName);
+        CultureInfo.CurrentCulture = culture;
+        CultureInfo.CurrentUICulture = culture;
+        try
+        {
+            var json = JsonSerializer.SerializeToElement(data);
+            var originals = new Dictionary<System.Data.DataRow, JsonElement>();
+            var overrides = PrintData.Read(json, report, originals);
+            var clock = PrintClock.Read(json);
+            var scripts = PrintScripts.Configure(report, layout, false);
+            var civil = new Dictionary<FieldObject, string>();
+            if (scripts.Count > 0 || PrintRecordFormulas.HasFormulas(report))
+                PrintRecordFormulas.Apply(report, layout, overrides, originals, clock, scripts, civil);
+            var formats = PrintConditionalFormats.HasRules(layout, report)
+                ? PrintConditionalFormats.Apply(report, layout, overrides, originals, clock)
+                : null;
+            foreach (var (site, text) in civil) (formats ??= new()).Target(site).LiteralText = text;
+            PrintLineLimits.Mark(report, ref formats);
+            var printed = await ModelPrinter.RenderAsync(report, overrides, new HashSet<string>(), formats: formats, printClock: clock, layout: layout);
+            return (RunningTotalPrintTests.Lines(printed.Pdf), printed.Warnings);
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previous;
+            CultureInfo.CurrentUICulture = previousUi;
+        }
+    }
+
+    private static string[] NonDetailLines(string[] lines, string pagePrefix) =>
+        lines.Where(l => l.StartsWith(pagePrefix, StringComparison.Ordinal) &&
+            !l.Contains(" Alpha ", StringComparison.Ordinal) &&
+            !l.Contains(" Beta ", StringComparison.Ordinal)).ToArray();
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WrappedPageFooterRunningTotalPreservesPerLineRenderingWithoutDuplication(bool canGrow)
+    {
+        var rows = MakeRows(70);
+        var (report, layout) = MakeCustomPageFooterReport((r, _, _) =>
+        {
+            var pf = r.Sections.Single(s => s.Type == SectionType.PageFooter);
+            pf.Objects.Add(new TextObject
+            {
+                Name = "PfWrap",
+                Bounds = new ObjectBounds(0, 0, 1400, canGrow ? 240 : 720),
+                Text = "Total on this page is {#QtySum} over {#QtyCnt} rows",
+                Format = new ObjectFormat { FontName = "Arial", FontSize = 9, CanGrow = canGrow }
+            });
+        });
+
+        var (lines, warnings) = await PrintPipelineAsync(report, layout, ToJson(rows));
+        Assert.Empty(warnings);
+
+        var (_, page1Sum, page1Cnt) = Page1Expectation(lines, rows);
+        string[] p1Footer = NonDetailLines(lines, "1 ");
+        Assert.Equal(3, p1Footer.Length);
+        Assert.Equal(new[]
+        {
+            "1 Total on this",
+            $"1 page is {page1Sum.ToString("0", CultureInfo.InvariantCulture)}",
+            $"1 over {page1Cnt} rows"
+        }, p1Footer);
+
+        double totalSum = rows.Sum(r => r.Qty ?? 0);
+        string lastPage = lines.Select(l => l.Split(' ')[0]).Last();
+        string[] lastFooter = NonDetailLines(lines, lastPage + " ");
+        Assert.Equal(3, lastFooter.Length);
+        Assert.Equal(new[]
+        {
+            $"{lastPage} Total on this",
+            $"{lastPage} page is {totalSum.ToString("0", CultureInfo.InvariantCulture)}",
+            $"{lastPage} over {rows.Length} rows"
+        }, lastFooter);
+    }
+
+    [Fact]
+    public async Task WrappedPageFooterRunningTotalWithMaxLinesAndMultilineHtmlRendersExactLines()
+    {
+        var rows = MakeRows(70);
+
+        // 1. CanGrow + MaxLines = 2 invokes PrintLineLimits.Limit inside the running-total probe.
+        var (capReport, capLayout) = MakeCustomPageFooterReport((r, _, _) =>
+        {
+            var pf = r.Sections.Single(s => s.Type == SectionType.PageFooter);
+            pf.Objects.Add(new TextObject
+            {
+                Name = "PfMaxLines",
+                Bounds = new ObjectBounds(0, 0, 1400, 240),
+                Text = "Line one {#QtySum} line two {#QtyCnt} line three extra tail words",
+                Format = new ObjectFormat { FontName = "Arial", FontSize = 9, CanGrow = true, MaxLines = 2 }
+            });
+        });
+        var (capLines, capWarnings) = await PrintPipelineAsync(capReport, capLayout, ToJson(rows));
+        Assert.Empty(capWarnings);
+        var (_, capSum, capCnt) = Page1Expectation(capLines, rows);
+        string[] capFooter = NonDetailLines(capLines, "1 ");
+        Assert.Equal(2, capFooter.Length);
+        Assert.Contains(capSum.ToString("0", CultureInfo.InvariantCulture), capFooter[0]);
+        Assert.Contains(capCnt.ToString(CultureInfo.InvariantCulture), capFooter[1]);
+        Assert.DoesNotContain(capFooter, l => l.Contains("tail", StringComparison.Ordinal));
+
+        var (_, emptyCapWarnings) = await PrintPipelineAsync(capReport, capLayout, ToJson([]));
+        Assert.Empty(emptyCapWarnings);
+
+        // 2. Wrapped multiline styled HTML TextObject (<Format>html</Format>) preserves per-line rendering.
+        var (htmlReport, htmlLayout) = MakeCustomPageFooterReport((r, _, _) =>
+        {
+            var pf = r.Sections.Single(s => s.Type == SectionType.PageFooter);
+            pf.Objects.Add(new TextObject
+            {
+                Name = "PfHtmlWrap",
+                Bounds = new ObjectBounds(0, 0, 1400, 800),
+                Text = "BoldTotal on page: {#QtySum}\nItalicCnt: {#QtyCnt}",
+                Format = new ObjectFormat { FontName = "Arial", FontSize = 9, CanGrow = false },
+                Runs =
+                [
+                    new TextRun("BoldTotal on page: ", "Arial", 9, true, false, false),
+                    new TextRun("{#QtySum}\n", "Arial", 9, false, true, false),
+                    new TextRun("ItalicCnt: {#QtyCnt}", "Arial", 9, false, true, true)
+                ]
+            });
+        });
+        var (htmlLines, htmlWarnings) = await PrintPipelineAsync(htmlReport, htmlLayout, ToJson(rows));
+        Assert.Empty(htmlWarnings);
+        var (_, htmlSum, htmlCnt) = Page1Expectation(htmlLines, rows);
+        string[] htmlFooter = NonDetailLines(htmlLines, "1 ");
+        Assert.Equal(new[]
+        {
+            "1 BoldTotal on",
+            $"1 page: {htmlSum.ToString("0", CultureInfo.InvariantCulture)}",
+            $"1 ItalicCnt: {htmlCnt}"
+        }, htmlFooter);
+    }
+
+    [Fact]
+    public async Task PageFooterPrintTimeFunctionsAndFixedClockWorkWithRunningTotals()
+    {
+        var rows = MakeRows(70);
+        var data = ToJson(rows);
+        data["reportDate"] = "2026-03-14";
+        data["reportTime"] = "09:26:53";
+
+        // 1. Crystal Time() and Basic TimeSerial() combined with running totals in the full pipeline.
+        var (timeReport, timeLayout) = MakeCustomPageFooterReport((r, formulas, _) =>
+        {
+            r.Fields.Add(new FormulaField { Name = "PfTime", FormulaText = "ToText(Time(10, 30, 0)) & \" | \" & ToText({#QtySum}, 2)" });
+            formulas["PfTime"] = new("ToText(Time(10, 30, 0)) & \" | \" & ToText({#QtySum}, 2)");
+            r.Fields.Add(new FormulaField { Name = "PfTimeBasic", Syntax = FormulaSyntax.Basic, FormulaText = "Formula = ToText(TimeSerial(10, 30, 0)) & \" | \" & ToText({#QtyCnt}, 0)" });
+            formulas["PfTimeBasic"] = new("Formula = ToText(TimeSerial(10, 30, 0)) & \" | \" & ToText({#QtyCnt}, 0)", Basic: true);
+            var pf = r.Sections.Single(s => s.Type == SectionType.PageFooter);
+            pf.Objects.Add(new FieldObject { Name = "PfTimeFld", FieldName = "@PfTime", Bounds = new ObjectBounds(0, 0, 3500, 240), Format = new ObjectFormat { FontName = "Arial", FontSize = 9 } });
+            pf.Objects.Add(new FieldObject { Name = "PfTimeBasicFld", FieldName = "@PfTimeBasic", Bounds = new ObjectBounds(3600, 0, 3500, 240), Format = new ObjectFormat { FontName = "Arial", FontSize = 9 } });
+        });
+        var (timeLines, timeWarnings) = await PrintPipelineAsync(timeReport, timeLayout, data);
+        Assert.Empty(timeWarnings);
+        var (_, page1Sum, page1Cnt) = Page1Expectation(timeLines, rows);
+        string p1Time = Assert.Single(NonDetailLines(timeLines, "1 "));
+        Assert.DoesNotContain("Function Time is not known", p1Time, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains($"10:30:00 AM | {page1Sum.ToString("#,##0.00", CultureInfo.InvariantCulture)}", p1Time);
+        Assert.Contains($"10:30:00 AM | {page1Cnt}", p1Time);
+
+        // 2. Direct PrintRunningTotals.RewriteAsync on un-rewritten RDL still rewrites Time() inside its probe.
+        var previous = CultureInfo.CurrentCulture;
+        CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("en-US");
+        try
+        {
+            var directData = PrintData.Read(JsonSerializer.SerializeToElement(ToJson(MakeRows(5))), timeReport);
+            var clock = PrintClock.Read();
+            var (rawRdl, _) = RdlCulture.Convert(() => RenderPrep.ConvertWithSubreports(timeReport, omitConnections: true, keyedDescriptions: true, rowSentinel: true));
+            Assert.Contains("Time(", rawRdl, StringComparison.Ordinal);
+            var plan = Assert.IsType<PrintRunningTotals>(PrintRunningTotals.Plan(timeReport, timeLayout));
+            var prepared = await PrintGroupSelection.PrepareRowsAsync(timeReport, rawRdl, TableJoiner.QualifyColumns(timeReport, directData.Data!), null, directData.Parameters, clock, timeLayout, null);
+            var directWarnings = new List<string>();
+            prepared = await plan.ApplyAsync(timeReport, rawRdl, prepared, null, directData.Parameters, clock, directWarnings);
+            Assert.Empty(directWarnings);
+            string marked = await plan.RewriteAsync(rawRdl);
+            string prefix = Assert.Single(Regex.Matches(marked, @"RptStudioRunningTotal[0-9a-f]{32}\|").Select(m => m.Value).Distinct());
+
+            var pages = new Majorsilence.Reporting.Rdl.Pages(null!);
+            var p1 = new Majorsilence.Reporting.Rdl.Page(1);
+            p1.AddObject(new Majorsilence.Reporting.Rdl.PageText("") { Tooltip = prefix + "r|2" });
+            var pt1 = new Majorsilence.Reporting.Rdl.PageText("") { Tooltip = prefix + "e|0" };
+            p1.AddObject(pt1);
+            pages.AddPage(p1);
+            var p2 = new Majorsilence.Reporting.Rdl.Page(2);
+            p2.AddObject(new Majorsilence.Reporting.Rdl.PageText("") { Tooltip = prefix + "r|5" });
+            var pt2 = new Majorsilence.Reporting.Rdl.PageText("") { Tooltip = prefix + "e|0" };
+            p2.AddObject(pt2);
+            pages.AddPage(p2);
+            plan.ReadMarks(pages);
+            plan.ApplyPages(pages);
+            Assert.DoesNotContain("not known", pt1.Text, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("10:30:00", pt1.Text);
+            Assert.Contains("30.00", pt1.Text);
+            Assert.Contains("150.00", pt2.Text);
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previous;
+        }
+
+        // 3. TextObject combining WhilePrintingRecords fixed-clock PrintDate with {#QtySum} keeps both.
+        var (clockReport, clockLayout) = MakeCustomPageFooterReport((r, formulas, pfLay) =>
+        {
+            r.Fields.Add(new FormulaField { Name = "WprDate", FormulaText = "WhilePrintingRecords; ToText(PrintDate, \"yyyy-MM-dd\")" });
+            formulas["WprDate"] = new("WhilePrintingRecords; ToText(PrintDate, \"yyyy-MM-dd\")");
+            var pf = r.Sections.Single(s => s.Type == SectionType.PageFooter);
+            var txt = new TextObject { Name = "PfWprDateTxt", Bounds = new ObjectBounds(0, 0, 5000, 240), Text = "D={@WprDate}|S={#QtySum}", Format = new ObjectFormat { FontName = "Arial", FontSize = 9 } };
+            pf.Objects.Add(txt);
+            pfLay.Add(new LayoutObject("PfWprDateTxt", "Text", txt.Text, true, txt.Bounds, "Arial", 9, false, false, false, null, null, "Left")
+            {
+                TextElements =
+                [
+                    new LayoutTextElement(0, 0, "D=", false, new ReportFont("Arial", 9, false, false, false, false), "#000000"),
+                    new LayoutTextElement(1, 0, "{@WprDate}", true, new ReportFont("Arial", 9, false, false, false, false), "#000000"),
+                    new LayoutTextElement(2, 0, "|S=", false, new ReportFont("Arial", 9, false, false, false, false), "#000000"),
+                    new LayoutTextElement(3, 0, "{#QtySum}", true, new ReportFont("Arial", 9, false, false, false, false), "#000000")
+                ]
+            });
+        });
+        var (clockLines, clockWarnings) = await PrintPipelineAsync(clockReport, clockLayout, data);
+        Assert.Empty(clockWarnings);
+        var (_, clockP1Sum, _) = Page1Expectation(clockLines, rows);
+        string p1Clock = Assert.Single(NonDetailLines(clockLines, "1 "));
+        Assert.Equal($"1 D=2026-03-14|S={clockP1Sum.ToString("0", CultureInfo.InvariantCulture)}", p1Clock);
+        string lastPage = clockLines.Select(l => l.Split(' ')[0]).Last();
+        string lastClock = Assert.Single(NonDetailLines(clockLines, lastPage + " "));
+        Assert.Equal($"{lastPage} D=2026-03-14|S={rows.Sum(r => r.Qty ?? 0).ToString("0", CultureInfo.InvariantCulture)}", lastClock);
+    }
+
+    [Fact]
+    public async Task PageFooterSharedAndWhilePrintingVariablesAreNotClobberedByRunningTotals()
+    {
+        var rows = MakeRows(70);
+        var data = ToJson(rows);
+
+        static void AddDetailAccumulator(ReportDefinition r, Dictionary<string, ReportFormula> formulas)
+        {
+            r.Fields.Add(new FormulaField { Name = "DetAcc", FormulaText = "WhilePrintingRecords; Shared NumberVar acc; acc := acc + 1; acc" });
+            formulas["DetAcc"] = new("WhilePrintingRecords; Shared NumberVar acc; acc := acc + 1; acc");
+            var det = r.Sections.Single(s => s.Type == SectionType.Details);
+            det.Objects.Add(new FieldObject { Name = "DetAccFld", FieldName = "@DetAcc", Bounds = new ObjectBounds(4600, 0, 800, 240), Format = new ObjectFormat { FontName = "Arial", FontSize = 9, FormatString = "0" } });
+        }
+
+        // 1. Embedded Shared variable formula alongside running total in one TextObject keeps both at page end.
+        var (combRep, combLay) = MakeCustomPageFooterReport((r, formulas, pfLay) =>
+        {
+            AddDetailAccumulator(r, formulas);
+            r.Fields.Add(new FormulaField { Name = "ShowAcc", FormulaText = "WhilePrintingRecords; Shared NumberVar acc; ToText(acc, 0)" });
+            formulas["ShowAcc"] = new("WhilePrintingRecords; Shared NumberVar acc; ToText(acc, 0)");
+            var pf = r.Sections.Single(s => s.Type == SectionType.PageFooter);
+            var txt = new TextObject { Name = "PfCombTxt", Bounds = new ObjectBounds(0, 0, 5000, 240), Text = "ACC={@ShowAcc}|SUM={#QtySum}", Format = new ObjectFormat { FontName = "Arial", FontSize = 9 } };
+            pf.Objects.Add(txt);
+            pfLay.Add(new LayoutObject("PfCombTxt", "Text", txt.Text, true, txt.Bounds, "Arial", 9, false, false, false, null, null, "Left")
+            {
+                TextElements =
+                [
+                    new LayoutTextElement(0, 0, "ACC=", false, new ReportFont("Arial", 9, false, false, false, false), "#000000"),
+                    new LayoutTextElement(1, 0, "{@ShowAcc}", true, new ReportFont("Arial", 9, false, false, false, false), "#000000"),
+                    new LayoutTextElement(2, 0, "|SUM=", false, new ReportFont("Arial", 9, false, false, false, false), "#000000"),
+                    new LayoutTextElement(3, 0, "{#QtySum}", true, new ReportFont("Arial", 9, false, false, false, false), "#000000")
+                ]
+            });
+        });
+        var (combLines, combWarnings) = await PrintPipelineAsync(combRep, combLay, data);
+        Assert.Empty(combWarnings);
+        var (_, combP1Sum, combP1Cnt) = Page1Expectation(combLines, rows);
+        Assert.Equal($"1 ACC={combP1Cnt}|SUM={combP1Sum.ToString("0", CultureInfo.InvariantCulture)}", Assert.Single(NonDetailLines(combLines, "1 ")));
+        string combLast = combLines.Select(l => l.Split(' ')[0]).Last();
+        Assert.Equal($"{combLast} ACC={rows.Length}|SUM={rows.Sum(r => r.Qty ?? 0).ToString("0", CultureInfo.InvariantCulture)}", Assert.Single(NonDetailLines(combLines, combLast + " ")));
+
+        var (_, emptyCombWarnings) = await PrintPipelineAsync(combRep, combLay, ToJson([]));
+        Assert.Empty(emptyCombWarnings);
+
+        // 2. DisplayString and CurrencySymbol rules reading Shared/WhilePrintingRecords variables on running-total boxes are preserved.
+        var (rulesRep, rulesLay) = MakeCustomPageFooterReport((r, formulas, pfLay) =>
+        {
+            AddDetailAccumulator(r, formulas);
+            r.Fields.Add(new FormulaField { Name = "PfDouble", FormulaText = "{#QtySum} * 2" });
+            formulas["PfDouble"] = new("{#QtySum} * 2");
+            var pf = r.Sections.Single(s => s.Type == SectionType.PageFooter);
+
+            var bareDisp = new FieldObject { Name = "PfBareDisp", FieldName = "#QtySum", Bounds = new ObjectBounds(0, 0, 1800, 240), Format = new ObjectFormat { FontName = "Arial", FontSize = 9, FormatString = "#,##0.00" } };
+            pf.Objects.Add(bareDisp);
+            pfLay.Add(new LayoutObject("PfBareDisp", "Field", "", false, bareDisp.Bounds, "Arial", 9, false, false, false, null, null, "Left")
+            {
+                Binding = "#QtySum",
+                StoredFormatRules = [new FormatRule("", "DisplayString", "Display string", "WhilePrintingRecords; Shared NumberVar acc; \"BARE=\" & ToText(acc, 0)", "Crystal")]
+            });
+
+            var dblDisp = new FieldObject { Name = "PfDblDisp", FieldName = "@PfDouble", Bounds = new ObjectBounds(1900, 0, 1800, 240), Format = new ObjectFormat { FontName = "Arial", FontSize = 9, FormatString = "#,##0.00" } };
+            pf.Objects.Add(dblDisp);
+            pfLay.Add(new LayoutObject("PfDblDisp", "Field", "", false, dblDisp.Bounds, "Arial", 9, false, false, false, null, null, "Left")
+            {
+                Binding = "@PfDouble",
+                StoredFormatRules = [new FormatRule("", "DisplayString", "Display string", "WhilePrintingRecords; Local NumberVar p := PageNumber; \"PG=\" & ToText(p, 0)", "Crystal")]
+            });
+
+            var decFld = new FieldObject { Name = "PfDec", FieldName = "@PfDouble", Bounds = new ObjectBounds(3800, 0, 2400, 240), Format = new ObjectFormat { FontName = "Arial", FontSize = 9, FormatString = "#,##0.00" } };
+            pf.Objects.Add(decFld);
+            pfLay.Add(new LayoutObject("PfDec", "Field", "", false, decFld.Bounds, "Arial", 9, false, false, false, null, null, "Left")
+            {
+                Binding = "@PfDouble",
+                NumberDisplay = new NumberDisplay(2, null, 3),
+                NumberPattern = "#,##0.00",
+                StoredFormatRules =
+                [
+                    new FormatRule("", "DecimalPlaces", "Decimal places", "WhilePrintingRecords; Shared NumberVar acc; If acc > 60 Then 0 Else 3", "Crystal")
+                ]
+            });
+
+            var supFld = new FieldObject { Name = "PfSup", FieldName = "@PfDouble", Bounds = new ObjectBounds(6300, 0, 1400, 240), Format = new ObjectFormat { FontName = "Arial", FontSize = 9, FormatString = "\"SUP:\"#,##0.00" } };
+            pf.Objects.Add(supFld);
+            pfLay.Add(new LayoutObject("PfSup", "Field", "", false, supFld.Bounds, "Arial", 9, false, false, false, null, null, "Left")
+            {
+                Binding = "@PfDouble",
+                StoredSuppression = new ReportFormula("WhilePrintingRecords; Shared NumberVar acc; acc < 60")
+            });
+
+            var plainRt = new FieldObject { Name = "PfPlain", FieldName = "@PfDouble", Bounds = new ObjectBounds(7800, 0, 1800, 240), Format = new ObjectFormat { FontName = "Arial", FontSize = 9, FormatString = "#,##0.00" } };
+            pf.Objects.Add(plainRt);
+        });
+        var (rulesLines, rulesWarnings) = await PrintPipelineAsync(rulesRep, rulesLay, data);
+        Assert.Empty(rulesWarnings);
+        var (_, rulesP1Sum, rulesP1Cnt) = Page1Expectation(rulesLines, rows);
+        string rulesP1Footer = Assert.Single(NonDetailLines(rulesLines, "1 "));
+        Assert.Contains($"BARE={rulesP1Cnt}", rulesP1Footer);
+        Assert.Contains("PG=1", rulesP1Footer);
+        Assert.Contains(".000", rulesP1Footer);
+        Assert.DoesNotContain("SUP:", rulesP1Footer);
+        Assert.Contains((rulesP1Sum * 2).ToString("#,##0.00", CultureInfo.InvariantCulture), rulesP1Footer);
+        string rulesLast = rulesLines.Select(l => l.Split(' ')[0]).Last();
+        string rulesLastFooter = Assert.Single(NonDetailLines(rulesLines, rulesLast + " "));
+        double doubledTotal = rows.Sum(r => r.Qty ?? 0) * 2;
+        Assert.Contains($"BARE={rows.Length}", rulesLastFooter);
+        Assert.Contains($"PG={rulesLast}", rulesLastFooter);
+        Assert.Contains($" {doubledTotal.ToString("#,##0", CultureInfo.InvariantCulture)} ", " " + rulesLastFooter + " ");
+        Assert.Contains("SUP:" + doubledTotal.ToString("#,##0.00", CultureInfo.InvariantCulture), rulesLastFooter);
+        Assert.Contains(doubledTotal.ToString("#,##0.00", CultureInfo.InvariantCulture), rulesLastFooter);
+
+        // 3. Direct single-formula combination of Shared variable and {#QtySum} still preserves its honest PrintVariables warning.
+        var (warnRep, warnLay) = MakeCustomPageFooterReport((r, formulas, _) =>
+        {
+            AddDetailAccumulator(r, formulas);
+            r.Fields.Add(new FormulaField { Name = "PfSharedDirect", FormulaText = "WhilePrintingRecords; Shared NumberVar acc; \"ACC=\" & ToText(acc, 0) & \"|SUM=\" & ToText({#QtySum}, 0)" });
+            formulas["PfSharedDirect"] = new("WhilePrintingRecords; Shared NumberVar acc; \"ACC=\" & ToText(acc, 0) & \"|SUM=\" & ToText({#QtySum}, 0)");
+            var pf = r.Sections.Single(s => s.Type == SectionType.PageFooter);
+            pf.Objects.Add(new FieldObject { Name = "PfSharedDirectFld", FieldName = "@PfSharedDirect", Bounds = new ObjectBounds(0, 0, 5000, 240), Format = new ObjectFormat { FontName = "Arial", FontSize = 9 } });
+        });
+        var (_, directWarnings) = await PrintPipelineAsync(warnRep, warnLay, data);
+        Assert.Contains("Print variables: Cannot resolve #QtySum to one database field in this report.", directWarnings);
+    }
 }

@@ -236,6 +236,12 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
                 if (!warnings.Contains(warning)) warnings.Add(warning);
             }
 
+        // The formats, drawings and variables above transpile formulas of their own.
+        // Rewrite Crystal's Time functions before running-total page-footer probes compile printRdl.
+        printRdl = PrintTimeFunctions.Rewrite(printRdl);
+        var printed = printSubreports ?? subreportRdls;
+        foreach (var name in printed.Keys.ToList()) printed[name] = PrintTimeFunctions.Rewrite(printed[name]);
+
         DataTable? rows = null;
         if (rootData != null)
         {
@@ -252,13 +258,8 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
         if (pagination.Patterns.NeedsRewrite)
         {
             printRdl = pagination.Patterns.Rewrite(printRdl);
-            var children = printSubreports ?? subreportRdls;
-            foreach (var name in children.Keys.ToList()) children[name] = pagination.Patterns.Rewrite(children[name]);
+            foreach (var name in printed.Keys.ToList()) printed[name] = pagination.Patterns.Rewrite(printed[name]);
         }
-        // The formats, drawings and variables above transpile formulas of their own.
-        printRdl = PrintTimeFunctions.Rewrite(printRdl);
-        var printed = printSubreports ?? subreportRdls;
-        foreach (var name in printed.Keys.ToList()) printed[name] = PrintTimeFunctions.Rewrite(printed[name]);
         pagination.Edges.Mark(printModel, ref printRdl, printed);
         pagination.PageBreaks.Mark(printModel, ref printRdl);
         pagination.PaintOrder.Mark(printModel, ref printRdl, printed);

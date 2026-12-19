@@ -666,14 +666,14 @@ internal sealed partial class PrintRunningTotals
             var style = box.Element(ns + "Style");
             var formatEl = style?.Element(ns + "Format");
             string format = formatEl?.Value.Trim() ?? "";
-            if (byValue.TryGetValue(value, out var total) && !format.StartsWith('='))
+            if (byValue.TryGetValue(value, out var total) && !format.StartsWith('=') &&
+                !string.Equals(format, "html", StringComparison.OrdinalIgnoreCase))
             {
                 PrintItemMarks.Append(box, $"\"{prefix}p|{pageFooterTotals.Count.ToString(CultureInfo.InvariantCulture)}\"");
                 pageFooterTotals.Add(total);
                 continue;
             }
             if (pending == null || dependent == null || unsupported == null) continue;
-            if (string.Equals((string?)style?.Element(ns + "MarkupType"), "HTML", StringComparison.OrdinalIgnoreCase)) continue;
             var valueRefs = FieldReference().Matches(value).Select(m => m.Groups[1].Value).ToArray();
             var formatRefs = format.StartsWith('=') ? FieldReference().Matches(format).Select(m => m.Groups[1].Value).ToArray() : [];
             if (!valueRefs.Any(dependent.Contains) && !formatRefs.Any(dependent.Contains)) continue;
@@ -753,7 +753,8 @@ internal sealed partial class PrintRunningTotals
         var cells = pending.Select((item, idx) =>
         {
             var style = new XElement(ns + "Style");
-            if (item.Format != null) style.Add(new XElement(item.Format));
+            if (item.Format != null && !string.Equals(item.Format.Value.Trim(), "html", StringComparison.OrdinalIgnoreCase))
+                style.Add(new XElement(item.Format));
             if (item.Language != null) style.Add(new XElement(item.Language));
             return new XElement(ns + "TableCell",
                 new XElement(ns + "ReportItems",
@@ -785,7 +786,10 @@ internal sealed partial class PrintRunningTotals
                             new XElement(ns + "TableCells", cells)))))))));
 
         var evaluated = pending.Select(_ => Enumerable.Repeat("", printOrder.Length + 1).ToArray()).ToArray();
-        using var parsed = await new RDLParser(probe.ToString()) { SkipDatabaseSchemaValidation = true }.Parse();
+        string probeRdl = PrintTimeFunctions.Rewrite(probe.ToString());
+        using var parsed = await new RDLParser(probeRdl) { SkipDatabaseSchemaValidation = true }.Parse();
+        bool needsLineLimits = pending.Any(item => item.Value.Contains("PrintLineLimits.Limit", StringComparison.Ordinal));
+        using var lineLimits = needsLineLimits ? new PrintLineLimits(parsed) : null;
         await parsed.DataSets["DataSet1"].SetData(probeData);
         await parsed.RunGetData(boundParameters ?? new Hashtable());
         using var pages = await parsed.BuildPages();
@@ -859,6 +863,7 @@ internal sealed partial class PrintRunningTotals
                 ? expression.Values.Length - 1
                 : page < last.Length ? Math.Clamp(last[page], 0, expression.Values.Length - 1) : 0;
             text.Text = expression.Values[index];
+            if (text is PageTextHtml html) html.Reset();
         }
     }
 
