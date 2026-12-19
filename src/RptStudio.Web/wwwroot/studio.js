@@ -581,18 +581,25 @@ byId("row-preview").onclick = () => {
   cancel.onclick = () => dialog.close();
   apply.onclick = async () => {
     const scope = byId("scope").value, active = state.layout;
-    apply.disabled = true;
+    apply.disabled = input.readOnly = true;
+    error.textContent = "";
     try {
       const data = input.value;
       const result = editorHost ? await editorHost.row(scope,data)
         : await (await post("/api/preview-row", state.file, design(), {id:scope,data})).json();
+      // Cancel and Escape dismiss this request even if the same report is still open.
+      if (!dialog.open) return;
       if (state.layout === active) {
         byId("row-preview").dataset.row = data;
         state.rowPreview = result; setMode(true);
         notify(result.diagnostics.join("\n"), result.diagnostics.length > 0);
       }
       dialog.close();
-    } catch (e) { error.textContent = e.message; } finally { apply.disabled = false; }
+    } catch (e) {
+      if (dialog.open) error.textContent = e.message;
+    } finally {
+      apply.disabled = input.readOnly = false;
+    }
   };
   dialog.append(heading, hint, label, error, apply, cancel);
   dialog.onclose = () => dialog.remove();

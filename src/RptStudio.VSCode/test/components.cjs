@@ -208,6 +208,7 @@ async function exercise(session) {
   await testInvoiceAging(session, workspace);
   const basic = path.join(workspace,'BasicSyntax.rpt');
   view = await openFile(basic);
+  await require('./row-cancellation.cjs').testRowCancellation(view);
   await view.locator('#row-preview').click();
   await view.getByLabel('JSON row').fill('{"customer.tier":"Strategic","customer.credit_limit":90000}');
   await view.getByRole('button', {name:'Calculate row'}).click();
