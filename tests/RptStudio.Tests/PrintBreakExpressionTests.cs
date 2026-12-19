@@ -6,6 +6,43 @@ namespace RptStudio.Tests;
 
 public sealed class PrintBreakExpressionTests
 {
+    [Fact]
+    public void AConditionalBreakFallsBackToTheNextUnconditionalStart()
+    {
+        var table = XElement.Parse("""
+            <Table>
+              <TableGroups>
+                <TableGroup><Grouping Name="Outer"><PageBreakAtEnd>true</PageBreakAtEnd></Grouping></TableGroup>
+                <TableGroup><Grouping Name="Middle"><PageBreakAtStart>true</PageBreakAtStart></Grouping></TableGroup>
+                <TableGroup><Grouping Name="Inner"><PageBreakAtStart>true</PageBreakAtStart></Grouping></TableGroup>
+              </TableGroups>
+              <Details><TableCell /></Details>
+            </Table>
+            """);
+        const string outer = "(RowNumber(Nothing) - RowNumber(\"Outer\") + 1)";
+        const string middle = "(RowNumber(Nothing) - RowNumber(\"Middle\") + 1)";
+        Assert.Equal($"IIf({outer} > 1, {outer}, {middle})",
+            PrintBreakExpressions.BeforeGroupRow(table.Descendants("TableCell").Single(), XNamespace.None));
+    }
+
+    [Fact]
+    public void MoreBreakLevelsDoNotDuplicateTheOuterCondition()
+    {
+        var cell = new XElement("TableCell");
+        var groups = new XElement("TableGroups");
+        _ = new XElement("Table", groups, new XElement("Details", cell));
+        for (int level = 1; level <= 8; level++)
+        {
+            groups.Add(new XElement("TableGroup",
+                new XElement("Grouping", new XAttribute("Name", $"Level{level}"),
+                    new XElement("PageBreakAtStart", true),
+                    new XElement("PageBreakCondition", $"=Fields!Split{level}.Value"))));
+        }
+        var expression = PrintBreakExpressions.BeforeGroupRow(cell, XNamespace.None)!;
+        for (int level = 1; level <= 8; level++)
+            Assert.Equal(1, expression.Split($"Fields!Split{level}.Value", StringSplitOptions.None).Length - 1);
+    }
+
     [Theory]
     [InlineData("false", "(True)")]
     [InlineData(" TRUE ", null)]

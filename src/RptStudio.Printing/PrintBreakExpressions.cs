@@ -1,3 +1,4 @@
+using System.Text;
 using System.Xml.Linq;
 
 namespace RptStudio.Printing;
@@ -73,7 +74,10 @@ internal static class PrintBreakExpressions
         // Record the 1-based start row of the outermost group whose break fired before this group started:
         // either PageBreakAtStart (evaluated in the group's first-record context) or an unconditional PageBreakAtEnd
         // (which separates consecutive groups even if both adjacent records across the boundary are hidden).
-        string? expr = null;
+        // A group's first record is always positive. Use the next level as the false arm of
+        // each test so a nested group never has to repeat the entire outer expression.
+        var expression = new StringBuilder();
+        int depth = 0;
         var groups = cell.Ancestors(ns + "Table").FirstOrDefault()?.Element(ns + "TableGroups")?.Elements(ns + "TableGroup");
         foreach (var group in groups ?? [])
         {
@@ -83,29 +87,27 @@ internal static class PrintBreakExpressions
             bool atEnd = groupGrouping.Element(ns + "PageBreakAtEnd") is { } e && IsTrue(e);
             string? cond = groupGrouping.Element(ns + "PageBreakCondition")?.Value.Trim();
             string startRow = $"(RowNumber(Nothing) - RowNumber(\"{groupName}\") + 1)";
-            string? groupExpr = null;
+            string condition;
             if (atStart)
             {
-                if (string.IsNullOrEmpty(cond)) groupExpr = startRow;
-                else if (cond.StartsWith('='))
-                {
-                    string eval = System.Text.RegularExpressions.Regex.Replace(
-                        cond[1..].Trim(),
-                        @"\bFields!([A-Za-z0-9_]+)\.Value\b",
-                        $"First(Fields!$1.Value, \"{groupName}\")");
-                    groupExpr = $"IIf({eval}, {startRow}, 0)";
-                }
-                else if (!string.Equals(cond, "false", StringComparison.OrdinalIgnoreCase)) groupExpr = startRow;
+                if (string.Equals(cond, "false", StringComparison.OrdinalIgnoreCase)) continue;
+                if (cond?.StartsWith('=') != true)
+                    return expression.Append(startRow).Append(')', depth).ToString();
+                condition = System.Text.RegularExpressions.Regex.Replace(
+                    cond[1..].Trim(),
+                    @"\bFields!([A-Za-z0-9_]+)\.Value\b",
+                    $"First(Fields!$1.Value, \"{groupName}\")");
             }
             else if (atEnd && (string.IsNullOrEmpty(cond) || (!cond.StartsWith('=') && !string.Equals(cond, "false", StringComparison.OrdinalIgnoreCase))))
             {
                 // Unconditional PageBreakAtEnd fires before every group after the first.
-                groupExpr = $"IIf({startRow} > 1, {startRow}, 0)";
+                condition = $"{startRow} > 1";
             }
-            if (groupExpr == null) continue;
-            expr = expr == null ? groupExpr : $"IIf({expr} > 0, {expr}, {groupExpr})";
+            else continue;
+            expression.Append("IIf(").Append(condition).Append(", ").Append(startRow).Append(", ");
+            depth++;
         }
-        return expr;
+        return depth == 0 ? null : expression.Append('0').Append(')', depth).ToString();
     }
 
     private static string BreakConditionExpr(string? raw)
