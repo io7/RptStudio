@@ -244,7 +244,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             if (runningTotals != null)
             {
                 rows = await runningTotals.ApplyAsync(report, mainRdl, rows, parms, overrides.Parameters, printClock, warnings);
-                printRdl = runningTotals.Rewrite(printRdl);
+                printRdl = await runningTotals.RewriteAsync(printRdl);
             }
             printRdl = PrintChartPalette.Apply(printModel, printRdl, rows);
         }

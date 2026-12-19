@@ -62,15 +62,21 @@ internal sealed partial class PrintRunningTotals
     private readonly List<Total> pageFooterTotals = [];
     // From the latest built pages: the highest record each page prints, and each page footer
     // total's text with its total.
+    private sealed record FooterExpression(string[] Values);
+    private readonly List<FooterExpression> pageFooterExpressions = [];
     private int[] lastRecords = [];
     private readonly List<(int Page, PageText Text, Total Total)> pageFooterTexts = [];
+    private readonly List<(int Page, PageText Text, FooterExpression Expression)> pageFooterExpressionTexts = [];
+    private DataTable? resultRows;
+    private int[] printOrder = [];
+    private IDictionary? boundParameters;
     private readonly string prefix = "RptStudioRunningTotal" + Guid.NewGuid().ToString("N") + "|";
 
     private PrintRunningTotals(ReportLayout layout, List<Total> totals, List<(string, string, string)> skipped, bool ignoreCase) =>
         (this.layout, this.totals, this.skipped, comparer) = (layout, totals, skipped, new ValueComparer(ignoreCase));
 
     /// <summary>Whether a page footer prints a running total that the page pass sets.</summary>
-    internal bool HasPageFooters => pageFooterTotals.Count > 0;
+    internal bool HasPageFooters => pageFooterTotals.Count > 0 || pageFooterExpressions.Count > 0;
 
     /// <summary>The running totals of the report's stored definitions, with each placement's format
     /// set for the type its operation prints, and the totals this pass cannot compute, for their
@@ -226,6 +232,9 @@ internal sealed partial class PrintRunningTotals
         IReadOnlyDictionary<string, object?> parameters, PrintClock clock, List<string> warnings)
     {
         computed.Clear();
+        resultRows = null;
+        printOrder = [];
+        boundParameters = null;
         if (data.Rows.Count == 0) return data;
         var source = XDocument.Parse(rdl);
         var shown = Shown(source);
@@ -318,6 +327,9 @@ internal sealed partial class PrintRunningTotals
         }
         recordColumn = NewColumn(typeof(int));
         for (int i = 0; i < order.Length; ++i) result.Rows[order[i]][recordColumn] = i + 1;
+        resultRows = result;
+        printOrder = order;
+        boundParameters = bound;
         return result;
     }
 
@@ -561,12 +573,41 @@ internal sealed partial class PrintRunningTotals
     internal string Rewrite(string rdl)
     {
         pageFooterTotals.Clear();
+        pageFooterExpressions.Clear();
         if (computed.Count == 0) return rdl;
         var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         XNamespace ns = doc.Root!.Name.Namespace;
         var fields = doc.Root.Element(ns + "DataSets")?.Elements(ns + "DataSet")
             .FirstOrDefault(d => (string?)d.Attribute("Name") == "DataSet1")?.Element(ns + "Fields");
         if (fields == null) return rdl;
+        RewriteFields(doc, ns, fields);
+        MarkPageFooters(doc, ns, fields, null);
+        return doc.ToString(SaveOptions.DisableFormatting);
+    }
+
+    /// <summary>Points each computed total's dataset field at its column, marks page footer
+    /// totals, and pre-evaluates page footer expressions (text objects, formulas and dynamic
+    /// formats) that read a computed total at each printed record.</summary>
+    internal async Task<string> RewriteAsync(string rdl)
+    {
+        pageFooterTotals.Clear();
+        pageFooterExpressions.Clear();
+        if (computed.Count == 0) return rdl;
+        var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
+        XNamespace ns = doc.Root!.Name.Namespace;
+        var fields = doc.Root.Element(ns + "DataSets")?.Elements(ns + "DataSet")
+            .FirstOrDefault(d => (string?)d.Attribute("Name") == "DataSet1")?.Element(ns + "Fields");
+        if (fields == null) return rdl;
+        RewriteFields(doc, ns, fields);
+        var pending = new List<(string Value, XElement? Format, XElement? Language)>();
+        MarkPageFooters(doc, ns, fields, pending);
+        if (pending.Count > 0)
+            await EvaluatePageFooterExpressionsAsync(doc, ns, pending);
+        return doc.ToString(SaveOptions.DisableFormatting);
+    }
+
+    private void RewriteFields(XDocument doc, XNamespace ns, XElement fields)
+    {
         foreach (var total in computed)
         {
             var field = fields.Elements(ns + "Field").FirstOrDefault(f => (string?)f.Attribute("Name") == total.Field);
@@ -576,8 +617,6 @@ internal sealed partial class PrintRunningTotals
             fields.Add(new XElement(ns + "Field", new XAttribute("Name", total.Column),
                 new XElement(ns + "DataField", total.Column), new XElement(ns + "TypeName", TypeName(total.Result))));
         }
-        MarkPageFooters(doc, ns, fields);
-        return doc.ToString(SaveOptions.DisableFormatting);
     }
 
     // Crystal prints a page footer after the page's last record, and a running total there
@@ -588,7 +627,8 @@ internal sealed partial class PrintRunningTotals
     // record, a group footer its last), so the page pass can read each page's last record.
     // The marks ride at the end of the item's tooltip, after any text another pass set there,
     // and ReadMarks removes them before any other pass reads a built page's tooltips.
-    private void MarkPageFooters(XDocument doc, XNamespace ns, XElement fields)
+    private void MarkPageFooters(XDocument doc, XNamespace ns, XElement fields,
+        List<(string Value, XElement? Format, XElement? Language)>? pending)
     {
         var table = doc.Descendants(ns + "Table").FirstOrDefault(t => (string?)t.Attribute("Name") == "Table1");
         if (recordColumn == null || table == null ||
@@ -597,13 +637,53 @@ internal sealed partial class PrintRunningTotals
         var footerRows = table.Element(ns + "Footer")?.Element(ns + "TableRows")?.Elements(ns + "TableRow").ToArray() ?? [];
         if (count <= 0 || count > footerRows.Length) return;
         var byValue = computed.ToDictionary(t => "=Fields!" + t.Field + ".Value", StringComparer.Ordinal);
+        HashSet<string>? dependent = null;
+        HashSet<string>? unsupported = null;
+        if (pending != null)
+        {
+            var calcExpressions = fields.Elements(ns + "Field")
+                .Where(f => f.Element(ns + "Value") != null && f.Attribute("Name") != null)
+                .ToDictionary(f => f.Attribute("Name")!.Value, f => f.Element(ns + "Value")!.Value, StringComparer.OrdinalIgnoreCase);
+            dependent = computed.Select(t => t.Field).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            unsupported = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (name, expr) in calcExpressions)
+                if (UsesUnsupportedProbeExpression(expr)) unsupported.Add(name);
+            bool grew;
+            do
+            {
+                grew = false;
+                foreach (var (name, expr) in calcExpressions)
+                {
+                    var refs = FieldReference().Matches(expr).Select(m => m.Groups[1].Value);
+                    if (refs.Any(unsupported.Contains) && unsupported.Add(name)) grew = true;
+                    if (refs.Any(dependent.Contains) && dependent.Add(name)) grew = true;
+                }
+            } while (grew);
+        }
         foreach (var box in footerRows[^count..].SelectMany(row => row.Descendants(ns + "Textbox")))
         {
-            if (!byValue.TryGetValue(((string?)box.Element(ns + "Value"))?.Trim() ?? "", out var total)) continue;
-            PrintItemMarks.Append(box, $"\"{prefix}p|{pageFooterTotals.Count.ToString(CultureInfo.InvariantCulture)}\"");
-            pageFooterTotals.Add(total);
+            string value = ((string?)box.Element(ns + "Value"))?.Trim() ?? "";
+            var style = box.Element(ns + "Style");
+            var formatEl = style?.Element(ns + "Format");
+            string format = formatEl?.Value.Trim() ?? "";
+            if (byValue.TryGetValue(value, out var total) && !format.StartsWith('='))
+            {
+                PrintItemMarks.Append(box, $"\"{prefix}p|{pageFooterTotals.Count.ToString(CultureInfo.InvariantCulture)}\"");
+                pageFooterTotals.Add(total);
+                continue;
+            }
+            if (pending == null || dependent == null || unsupported == null) continue;
+            if (string.Equals((string?)style?.Element(ns + "MarkupType"), "HTML", StringComparison.OrdinalIgnoreCase)) continue;
+            var valueRefs = FieldReference().Matches(value).Select(m => m.Groups[1].Value).ToArray();
+            var formatRefs = format.StartsWith('=') ? FieldReference().Matches(format).Select(m => m.Groups[1].Value).ToArray() : [];
+            if (!valueRefs.Any(dependent.Contains) && !formatRefs.Any(dependent.Contains)) continue;
+            if (UsesUnsupportedProbeExpression(value) || format.StartsWith('=') && UsesUnsupportedProbeExpression(format) ||
+                valueRefs.Any(unsupported.Contains) || formatRefs.Any(unsupported.Contains))
+                continue;
+            PrintItemMarks.Append(box, $"\"{prefix}e|{pending.Count.ToString(CultureInfo.InvariantCulture)}\"");
+            pending.Add((value, formatEl, style?.Element(ns + "Language")));
         }
-        if (pageFooterTotals.Count == 0) return;
+        if (pageFooterTotals.Count == 0 && (pending == null || pending.Count == 0)) return;
         fields.Add(new XElement(ns + "Field", new XAttribute("Name", recordColumn),
             new XElement(ns + "DataField", recordColumn), new XElement(ns + "TypeName", "Int32")));
         string tag = $"\"{prefix}r|\" & CStr(Fields!{recordColumn}.Value)";
@@ -620,6 +700,112 @@ internal sealed partial class PrintRunningTotals
             PrintItemMarks.Append(item, tag);
     }
 
+    private static bool UsesUnsupportedProbeExpression(string expression) =>
+        expression.Contains("Globals!", StringComparison.OrdinalIgnoreCase) ||
+        ProbeAggregateCall().IsMatch(expression);
+
+    [GeneratedRegex(@"\b(?:RunningValue|Sum|Count|CountDistinct|Avg|Min|Max|StDev|StDevP|Var|VarP|First|Last|Previous|Next|RowNumber|Aggregate)\s*\(", RegexOptions.IgnoreCase)]
+    private static partial Regex ProbeAggregateCall();
+
+    // Evaluates page-footer textboxes whose value or format expression depends on a computed
+    // running total for the initial (before-any-record) state and after every printed record,
+    // using the report's own dataset definitions, parameters and culture.
+    private async Task EvaluatePageFooterExpressionsAsync(XDocument doc, XNamespace ns,
+        List<(string Value, XElement? Format, XElement? Language)> pending)
+    {
+        if (resultRows == null || printOrder.Length == 0)
+        {
+            foreach (var _ in pending) pageFooterExpressions.Add(new([""]));
+            return;
+        }
+        var dataSet = doc.Root!.Element(ns + "DataSets")?.Elements(ns + "DataSet")
+            .FirstOrDefault(d => (string?)d.Attribute("Name") == "DataSet1");
+        if (dataSet == null)
+        {
+            foreach (var _ in pending) pageFooterExpressions.Add(new(new string[printOrder.Length + 1]));
+            return;
+        }
+        var probeSet = new XElement(dataSet);
+        probeSet.Element(ns + "Filters")?.Remove();
+        string rowIdField = "RptStudioFooterRow";
+        var fieldNames = probeSet.Descendants(ns + "Field").Attributes("Name").Select(a => a.Value).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        while (fieldNames.Contains(rowIdField) || resultRows.Columns.Contains(rowIdField)) rowIdField += "_";
+        probeSet.Element(ns + "Fields")?.Add(new XElement(ns + "Field", new XAttribute("Name", rowIdField),
+            new XElement(ns + "DataField", rowIdField), new XElement(ns + "TypeName", "Int32")));
+
+        var probeData = resultRows.Clone();
+        var idCol = probeData.Columns.Add(rowIdField, typeof(int));
+        // Row 0 represents the state before any record prints.
+        var initial = probeData.NewRow();
+        initial[idCol] = 0;
+        foreach (var total in computed)
+            initial[total.Column] = Accumulator(total, comparer).Result() ?? DBNull.Value;
+        probeData.Rows.Add(initial);
+        for (int i = 0; i < printOrder.Length; i++)
+        {
+            var copy = probeData.NewRow();
+            var src = resultRows.Rows[printOrder[i]];
+            for (int c = 0; c < resultRows.Columns.Count; c++) copy[c] = src[c];
+            copy[idCol] = i + 1;
+            probeData.Rows.Add(copy);
+        }
+
+        var cells = pending.Select((item, idx) =>
+        {
+            var style = new XElement(ns + "Style");
+            if (item.Format != null) style.Add(new XElement(item.Format));
+            if (item.Language != null) style.Add(new XElement(item.Language));
+            return new XElement(ns + "TableCell",
+                new XElement(ns + "ReportItems",
+                    new XElement(ns + "Textbox",
+                        new XAttribute("Name", $"Expr{idx}"),
+                        new XElement(ns + "Value", item.Value),
+                        new XElement(ns + "Tooltip", $"=CStr(Fields!{rowIdField}.Value) & \"|{idx.ToString(CultureInfo.InvariantCulture)}\""),
+                        new XElement(ns + "CanGrow", "true"),
+                        new XElement(ns + "Custom", new XElement(ns + "NoWrap", "true")),
+                        style)));
+        });
+        int probeWidth = pending.Count * 20;
+        var probe = new XDocument(new XElement(ns + "Report",
+            new XElement(ns + "PageHeight", "200in"),
+            new XElement(ns + "PageWidth", Math.Max(200, probeWidth + 1).ToString(CultureInfo.InvariantCulture) + "in"),
+            new XElement(ns + "Width", probeWidth.ToString(CultureInfo.InvariantCulture) + "in"),
+            doc.Root.Element(ns + "DataSources"),
+            new XElement(ns + "DataSets", probeSet),
+            doc.Root.Element(ns + "ReportParameters"),
+            new XElement(ns + "Body",
+                new XElement(ns + "Height", "1in"),
+                new XElement(ns + "ReportItems",
+                    new XElement(ns + "Table", new XAttribute("Name", "Probe"),
+                        new XElement(ns + "DataSetName", "DataSet1"),
+                        new XElement(ns + "TableColumns", pending.Select(_ =>
+                            new XElement(ns + "TableColumn", new XElement(ns + "Width", "20in")))),
+                        new XElement(ns + "Details", new XElement(ns + "TableRows", new XElement(ns + "TableRow",
+                            new XElement(ns + "Height", "0.2in"),
+                            new XElement(ns + "TableCells", cells)))))))));
+
+        var evaluated = pending.Select(_ => Enumerable.Repeat("", printOrder.Length + 1).ToArray()).ToArray();
+        using var parsed = await new RDLParser(probe.ToString()) { SkipDatabaseSchemaValidation = true }.Parse();
+        await parsed.DataSets["DataSet1"].SetData(probeData);
+        await parsed.RunGetData(boundParameters ?? new Hashtable());
+        using var pages = await parsed.BuildPages();
+        for (int p = 0; p < pages.Count; p++)
+            foreach (PageItem item in pages[p])
+            {
+                if (item is not PageText pt || pt.Tooltip is not { } tip) continue;
+                int bar = tip.IndexOf('|');
+                if (bar <= 0 ||
+                    !int.TryParse(tip.AsSpan(0, bar), NumberStyles.None, CultureInfo.InvariantCulture, out int rowIdx) ||
+                    !int.TryParse(tip.AsSpan(bar + 1), NumberStyles.None, CultureInfo.InvariantCulture, out int exprIdx) ||
+                    (uint)exprIdx >= (uint)evaluated.Length || (uint)rowIdx >= (uint)evaluated[exprIdx].Length)
+                    continue;
+                evaluated[exprIdx][rowIdx] = evaluated[exprIdx][rowIdx].Length == 0
+                    ? pt.Text
+                    : evaluated[exprIdx][rowIdx] + "\n" + pt.Text;
+            }
+        foreach (var values in evaluated) pageFooterExpressions.Add(new(values));
+    }
+
     /// <summary>Reads and removes this pass's marks from the tooltips of built pages: the
     /// highest record each page prints and the page footer totals. Run it before any other pass
     /// reads the pages' tooltips.</summary>
@@ -627,7 +813,8 @@ internal sealed partial class PrintRunningTotals
     {
         lastRecords = new int[pages.Count];
         pageFooterTexts.Clear();
-        if (pageFooterTotals.Count == 0) return;
+        pageFooterExpressionTexts.Clear();
+        if (pageFooterTotals.Count == 0 && pageFooterExpressions.Count == 0) return;
         for (int n = 0; n < pages.Count; n++)
             foreach (PageItem item in pages[n])
             {
@@ -638,6 +825,8 @@ internal sealed partial class PrintRunningTotals
                 if (Number(tag, "r|") is int record) lastRecords[n] = Math.Max(lastRecords[n], record);
                 else if (item is PageText text && Number(tag, "p|") is int index && index < pageFooterTotals.Count)
                     pageFooterTexts.Add((n, text, pageFooterTotals[index]));
+                else if (item is PageText exprText && Number(tag, "e|") is int exprIndex && exprIndex < pageFooterExpressions.Count)
+                    pageFooterExpressionTexts.Add((n, exprText, pageFooterExpressions[exprIndex]));
             }
 
         static int? Number(ReadOnlySpan<char> tag, string kind) =>
@@ -651,7 +840,7 @@ internal sealed partial class PrintRunningTotals
     /// included, so then the last page shows the total's final value.</summary>
     internal void ApplyPages(Pages pages)
     {
-        if (pageFooterTexts.Count == 0) return;
+        if (pageFooterTexts.Count == 0 && pageFooterExpressionTexts.Count == 0) return;
         var last = new int[lastRecords.Length];
         for (int n = 0; n < last.Length; n++) last[n] = Math.Max(lastRecords[n], n > 0 ? last[n - 1] : 0);
         bool closing = layout.Sections.Any(s => (s.Name.StartsWith("Group footer", StringComparison.Ordinal) ||
@@ -663,6 +852,13 @@ internal sealed partial class PrintRunningTotals
             else if (page < last.Length && last[page] > 0) value = total.Values.ElementAtOrDefault(last[page] - 1);
             else value = Accumulator(total, comparer).Result();
             text.Text = Display(value, text);
+        }
+        foreach (var (page, text, expression) in pageFooterExpressionTexts)
+        {
+            int index = closing && page == pages.Count - 1 && expression.Values.Length > 1
+                ? expression.Values.Length - 1
+                : page < last.Length ? Math.Clamp(last[page], 0, expression.Values.Length - 1) : 0;
+            text.Text = expression.Values[index];
         }
     }
 
