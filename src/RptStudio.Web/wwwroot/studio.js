@@ -332,8 +332,20 @@ function openPrintDateAndTime(opener, close) {
   });
 }
 
-// The web editor applies one structural edit with the pending edits, opens the result and keeps
-// the selection: by its format index, which the edit keeps, or else by its ID.
+// A new paragraph can move a later object's records and give its old ID to
+// another control. Follow the placement in its own report across the save.
+function savedSelection(model, scope, id, target) {
+  if (target?.index == null && target?.section == null) return id;
+  let page = model;
+  for (const step of scope.split("/").filter(Boolean))
+    page = page?.subreports.find(child => child.id.split("/").at(-1) === step)?.layout;
+  if (target.section != null) {
+    const section = page?.sections[target.section];
+    return target.placement == null ? section?.id : section?.objects[target.placement]?.id;
+  }
+  return page?.sections.flatMap(s => s.objects).find(obj => obj.formatIndex === target.index)?.id;
+}
+
 async function saveStructuralEdit(mutation, scope, id, target, current) {
   if (state.busy) throw new Error("Wait for the current change to finish.");
   await operation(async () => {
@@ -342,13 +354,7 @@ async function saveStructuralEdit(mutation, scope, id, target, current) {
     const model = await read(edited);
     current();
     if (model.revision === docs.get("")?.revision && !editCount()) return;
-    let selectedId = id;
-    if (target?.index != null) {
-      let page = model;
-      for (const step of scope.split("/").filter(Boolean)) page = page?.subreports.find(child => child.id.split("/").at(-1) === step)?.layout;
-      selectedId = page?.sections.flatMap(s => s.objects).find(obj => obj.formatIndex === target.index)?.id ?? id;
-    }
-    setDocument(edited, model, selectedId, scope);
+    setDocument(edited, model, savedSelection(model, scope, id, target), scope);
   }, error => { throw error; });
 }
 
@@ -556,7 +562,9 @@ byId("save").onclick = () => operation(async () => {
   download.remove();
   setTimeout(() => URL.revokeObjectURL(url), 60000);
   webHistory.markSaved(verified.revision);
-  setDocument(saved, verified, state.selected?.id, byId("scope").value);
+  const scope = byId("scope").value;
+  const id = savedSelection(verified, scope, state.selected?.id, formatTargets.get(state.selected));
+  setDocument(saved, verified, id, scope);
   notify("Downloaded " + saved.name + ". The edited copy is open.");
 });
 
