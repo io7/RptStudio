@@ -6,10 +6,13 @@ const {until} = require('./desktop.cjs');
 
 async function testCarrierGroups(session,workspace) {
   const monthFirst = new Date(2004,0,22).toLocaleDateString() === '1/22/2004';
+  // Formula group names use the worker's decimal separator. The amounts
+  // below each group use the report's own two-place format.
+  const decimal = (1.5).toLocaleString() === '1,5' ? ',' : '\\.';
   await checkGroup(session,workspace,{
     name:'Targets by carrier', field:'@TargetPct', data:'FormulaScorecards.json',
-    first:/Apex Freight.*?\b94\.0+\s.*?31\.00\s+85\.0+\s.*?20\.00\s+Avg.*?Claims:\s*51\.00/s,
-    second:/Beacon Line\s+85\.0+\s.*?18\.00\s+Avg.*?Claims:\s*18\.00/s
+    first:new RegExp('Apex Freight.*?\\b94'+decimal+'0+\\s.*?31\\.00\\s+85'+decimal+'0+\\s.*?20\\.00\\s+Avg.*?Claims:\\s*51\\.00','s'),
+    second:new RegExp('Beacon Line\\s+85'+decimal+'0+\\s.*?18\\.00\\s+Avg.*?Claims:\\s*18\\.00','s')
   });
   await checkGroup(session,workspace,{
     name:'Months by carrier', field:'carrier_scorecard.period_month', interval:'Monthly', data:'DateScorecards.json',

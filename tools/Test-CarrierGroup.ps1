@@ -10,8 +10,9 @@ function Test-CarrierGroup([string]$template, [string]$dataFile, [string]$field,
         }
     } else {
         $name = 'Targets by carrier'
-        $firstCarrier = '(?s)Apex Freight.*?\b94\.0+\s.*?31\.00\s+85\.0+\s.*?20\.00\s+Avg.*?Claims:\s*51\.00'
-        $secondCarrier = '(?s)Beacon Line\s+85\.0+\s.*?18\.00\s+Avg.*?Claims:\s*18\.00'
+        $decimal = [regex]::Escape([Globalization.CultureInfo]::CurrentCulture.NumberFormat.NumberDecimalSeparator)
+        $firstCarrier = '(?s)Apex Freight.*?\b94{0}0+\s.*?31\.00\s+85{0}0+\s.*?20\.00\s+Avg.*?Claims:\s*51\.00' -f $decimal
+        $secondCarrier = '(?s)Beacon Line\s+85{0}0+\s.*?18\.00\s+Avg.*?Claims:\s*18\.00' -f $decimal
     }
     $file = Join-Path $temp ($name + '.rpt')
     Copy-Item $template $file
