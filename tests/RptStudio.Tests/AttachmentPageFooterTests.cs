@@ -51,6 +51,32 @@ public sealed class AttachmentPageFooterTests
     }
 
     [Theory]
+    [InlineData("CBA")]
+    [InlineData("CACBBA")]
+    [InlineData("BBB")]
+    public async Task ChildBreaksFollowPrintedGroupsEvenWhenInputOrderDiffers(string input)
+    {
+        var report = Design(true, true, grouped: true);
+        var data = JsonSerializer.SerializeToElement(new
+        {
+            rows = new[] { new { Code = "Ash" } },
+            subreports = new { Parcels = input.Select(code => new { Code = "Carton" + code }) }
+        });
+        var pages = await Print(report, data);
+        Assert.Contains("CoverAsh", pages[0]);
+        Assert.DoesNotContain("Carton", pages[0]);
+        Assert.All(pages.Skip(1), page => Assert.Contains("AppendixAsh", page));
+        // The inserted group adds a heading with the same code as the details.
+        var groups = input.GroupBy(code => code).OrderBy(group => group.Key).ToArray();
+        Assert.Equal(groups.Length + 1, pages.Length);
+        for (int i = 0; i < groups.Length; i++)
+        {
+            var codes = Regex.Matches(pages[i + 1], "Carton([ABC])").Select(m => m.Groups[1].Value);
+            Assert.Equal(Enumerable.Repeat(groups[i].Key.ToString(), groups[i].Count() + 1), codes);
+        }
+    }
+
+    [Theory]
     [InlineData(1)]
     [InlineData(3)]
     public async Task NewPageBeforeAChildGroupDoesNotAddAPageAfterTheLastGroup(int count)
