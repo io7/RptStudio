@@ -345,6 +345,31 @@ public sealed class CrossTabMeasureTests
     }
 
     [Fact]
+    public void RowSuppliedListPromptSatisfiesCalculatedGroupingKeyAndOverridesSavedDefaultInFormat()
+    {
+        var listDef = new ParameterDefinition { Name = "Areas", Type = "String", AllowMultipleValues = true, Optional = false };
+        byte[] withList = ReportDocument.Open(Invoice).SetParameter(new("", "Create", Definition: listDef));
+        var withListDoc = ReportDocument.Open(withList);
+        int bucketOrdinal = withListDoc.Layout.Scripts.Single(s => s.Name == "AgingBucket").Ordinal;
+        byte[] withGroupFormula = withListDoc.SetScript(new("", "AgingBucket", "Crystal", "String",
+            "If {region.name} In {?Areas} Then \"Local\" Else \"Other\"") { Ordinal = bucketOrdinal });
+        var docList = ReportDocument.Open(withGroupFormula);
+        var listRows = """[{"due_date":"2025-11-01","name":"East","amount_gross":17.25,"invoice_id":1,"?Areas":["East"]}]""";
+        var listPreview = docList.PreviewCrossTab(GridId(docList), listRows);
+        Assert.Equal(new[] { "Local", "17.25", "17.25" }, listPreview.Rows[0]);
+
+        var savedDef = new ParameterDefinition { Name = "Area", Type = "String", DefaultValue = "West" };
+        byte[] withSaved = ReportDocument.Open(Invoice).SetParameter(new("", "Create", Definition: savedDef));
+        const string decimalRule = """If {?Area} = "East" Then 3 Else 1""";
+        byte[] formatted = ReportDocument.Open(withSaved).SetObjectFormat(new(new("", 10) { FormatDialog = true },
+            [new("DecimalPlaces", Formula: decimalRule)]));
+        var docSaved = ReportDocument.Open(formatted);
+        var overrideRows = """[{"@AgingBucket":"Current","name":"East","amount_gross":17.25,"invoice_id":1,"?Area":"East"}]""";
+        var overridePreview = docSaved.PreviewCrossTab(GridId(docSaved), overrideRows);
+        Assert.Equal(new[] { "Current", "17.25", "17.250" }, overridePreview.Rows[0]);
+    }
+
+    [Fact]
     public async Task ConditionalDecimalPlacesCanReadEnclosingBandFieldsAndSkipUnselectedIntersections()
     {
         // Row total (10) is 150 while detail cells (8) are 50 and 100; an out-of-range branch

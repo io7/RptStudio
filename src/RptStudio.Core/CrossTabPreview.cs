@@ -48,22 +48,24 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
         var data = doc.RootElement;
         if (data.ValueKind == JsonValueKind.Object && data.TryGetProperty("input", out var input)) data = input;
         var printClock = PrintClock.Read(data, layout?.FixedPrintClock);
-        Dictionary<string, JsonElement>? parameters = null;
+        Dictionary<string, JsonElement>? explicitParameters = null;
         if (layout != null && data.ValueKind == JsonValueKind.Object && data.TryGetProperty("parameters", out var suppliedParameters))
         {
             if (suppliedParameters.ValueKind != JsonValueKind.Object)
                 throw new ArgumentException("Supply preview parameters as a JSON object.");
-            parameters = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+            explicitParameters = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
             foreach (var parameter in suppliedParameters.EnumerateObject())
             {
                 string name = parameter.Name.TrimStart('?');
                 if (!layout.Parameters.Any(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
                     throw new ArgumentException($"Unknown preview parameter '{name}'.");
                 layout.Inputs?.Prompts.GetValueOrDefault(name)?.CheckSingleShape(parameter.Value);
-                if (!parameters.TryAdd("?" + name, parameter.Value))
+                if (!explicitParameters.TryAdd("?" + name, parameter.Value))
                     throw new ArgumentException($"Duplicate preview parameter '{name}'.");
             }
         }
+        Dictionary<string, JsonElement>? parameters = explicitParameters == null
+            ? null : new Dictionary<string, JsonElement>(explicitParameters, StringComparer.OrdinalIgnoreCase);
         if (saved is { Count: > 0 })
         {
             parameters ??= new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
@@ -80,11 +82,26 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
         if (layout != null && formulaFields.Length > 0)
         {
             // A precomputed grouping key needs no prompt. For a calculated key,
-            // use the same missing-answer diagnostic as row preview and print.
-            var calculated = formulaFields.Where(field => data.EnumerateArray().Any(row =>
-                row.ValueKind == JsonValueKind.Object && !row.TryGetProperty(field, out _)));
-            NativeParameterPrompt.RequireAnswers(layout, parameters?.Keys.AsEnumerable() ?? [],
-                calculated.Select(field => new ReportFormula("{" + field + "}")));
+            // use the same missing-answer diagnostic as row preview and print,
+            // accepting prompt answers supplied either globally or on each row.
+            var globalKeys = parameters?.Keys.ToArray() ?? [];
+            var checkedSignatures = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var row in data.EnumerateArray())
+            {
+                if (row.ValueKind != JsonValueKind.Object) continue;
+                var missing = formulaFields.Where(field => !row.TryGetProperty(field, out _)).ToArray();
+                if (missing.Length == 0) continue;
+                var rowPromptKeys = row.EnumerateObject()
+                    .Select(p => p.Name)
+                    .Where(name => name.StartsWith('?'))
+                    .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+                string signature = string.Join('\0', missing) + "\n" + string.Join('\0', rowPromptKeys);
+                if (!checkedSignatures.Add(signature)) continue;
+                NativeParameterPrompt.RequireAnswers(layout,
+                    rowPromptKeys.Length == 0 ? globalKeys : globalKeys.Concat(rowPromptKeys),
+                    missing.Select(field => new ReportFormula("{" + field + "}")));
+            }
         }
         bool lastBoundary = gridSection?.Name.EndsWith("footer", StringComparison.OrdinalIgnoreCase) == true;
         JsonElement boundaryRow = default;
@@ -126,7 +143,7 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
 
         if (layout != null)
             foreach (var measure in measures)
-                measure.EvaluateDecimals(ys, xs, layout, printClock, boundaryRow, parameters);
+                measure.EvaluateDecimals(ys, xs, layout, printClock, boundaryRow, explicitParameters, saved);
 
         var result = new List<string[]>();
         foreach (var row in ys)
@@ -237,7 +254,8 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
         }
 
         public void EvaluateDecimals(List<(int? Index, string Label)> ys, List<(int? Index, string Label)> xs,
-            ReportLayout layout, PrintClock printClock, JsonElement boundaryRow, Dictionary<string, JsonElement>? parameters)
+            ReportLayout layout, PrintClock printClock, JsonElement boundaryRow,
+            Dictionary<string, JsonElement>? explicitParameters, IReadOnlyDictionary<string, JsonElement>? savedParameters)
         {
             if (numberRules.Count == 0) return;
             var pending = new Dictionary<(int RowLevel, int ColumnLevel), List<decimal>>();
@@ -253,11 +271,14 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
             if (pending.Count == 0) return;
             var declaredParameters = layout.Parameters.Select(p => p.Name).ToArray();
             var baseInput = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+            if (savedParameters != null)
+                foreach (var (name, value) in savedParameters)
+                    baseInput[name] = value;
             if (boundaryRow.ValueKind == JsonValueKind.Object)
                 foreach (var property in boundaryRow.EnumerateObject())
                     baseInput[property.Name] = property.Value;
-            if (parameters != null)
-                foreach (var (name, value) in parameters)
+            if (explicitParameters != null)
+                foreach (var (name, value) in explicitParameters)
                     baseInput[name] = value;
             foreach (var (level, rawValues) in pending)
             {
