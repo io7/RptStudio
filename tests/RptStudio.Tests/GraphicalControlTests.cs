@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using OpenMcdf;
 using RptStudio.Core;
 using RptStudio.Printing;
@@ -150,6 +151,43 @@ public sealed partial class ControlTests
         byte[] file = report.InsertControl(new("", 0, "Text", "Legend", new(100, 4700, 2100, 280), "LegendAfterMap"));
         var printed = await PrintedReport.RenderAsync(file, JsonSerializer.Deserialize<JsonElement>("""[{"CustomerID":1}]"""));
         Assert.Contains("LegendAfterMap", PrintedReport.ReadPage(printed.Pdf, 1).Text);
+    }
+
+    [Theory]
+    [InlineData(false, false, 75)]
+    [InlineData(true, false, 75)]
+    [InlineData(false, true, 75)]
+    [InlineData(true, true, 1)]
+    public async Task AReportHeaderStaysOnTheFirstPageWhenItsChildContinues(bool photo, bool field, int count)
+    {
+        var bytes = CreateGallery();
+        var sample = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "PrintPreview.json"));
+        var input = JsonNode.Parse(sample)!;
+        var rows = input["subreports"]!["Subreport1"]!.AsArray();
+        while (rows.Count > count) rows.RemoveAt(rows.Count - 1);
+        if (photo)
+            input["rows"]![0]!["Customer.Photo"] = Convert.ToBase64String(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "PictureMark.png")));
+        if (field)
+        {
+            var doc = ReportDocument.Open(bytes);
+            bytes = doc.InsertControl(new("", 0, "Field", "MainNumber", new(4500, 4700, 1200, 240))
+                { Binding = doc.Layout.DatabaseFields.Single(s => s.EndsWith(".CustomerID", StringComparison.Ordinal)) });
+        }
+        var printed = await PrintedReport.RenderAsync(bytes, JsonSerializer.SerializeToElement(input));
+        using var pdf = UglyToad.PdfPig.PdfDocument.Open(printed.Pdf);
+        Assert.Equal(count == 1 ? 1 : 3, pdf.NumberOfPages);
+        var pages = Enumerable.Range(1, pdf.NumberOfPages).Select(i => PrintedReport.ReadPage(printed.Pdf, i).Text).ToArray();
+        Assert.Contains("Customers List", pages[0]);
+        Assert.Equal(photo ? 3 : 2, pdf.GetPage(1).GetImages().Count());
+        Assert.All(pages.Skip(1), page => Assert.DoesNotContain("Customers List", page));
+        Assert.Contains("$1,001", pages[0]);
+        if (count > 1) Assert.Contains("$1,075", pages[^1]);
+        Assert.Equal(count, pages.Sum(page => page.Count(c => c == '$')));
+        Assert.Contains("Main dispatch", pages[^1]);
+        var city = Assert.Single(pdf.GetPage(pdf.NumberOfPages).GetWords(), word => word.Text == "Mainville");
+        // The engine may emit text commands outside the visible page.
+        Assert.InRange(city.BoundingBox.Bottom, 0, (double)pdf.GetPage(pdf.NumberOfPages).Height);
+        Assert.InRange(city.BoundingBox.Top, 0, (double)pdf.GetPage(pdf.NumberOfPages).Height);
     }
 
     [Theory]

@@ -91,24 +91,67 @@ internal sealed partial class PrintSubreportContinuation : IDisposable
         internal string? ChildTopMargin;
         internal Band? Header, Footer;
         internal readonly HashSet<string> Subreports = new(StringComparer.Ordinal);
+        internal readonly HashSet<string> ReportHeaderChildren = new(StringComparer.Ordinal);
         internal readonly HashSet<int> PageTexts = [], RecordTexts = [];
     }
 
     private enum Kind { Page, Record }
+
+    // A report header that reads fields gets a separate table. Drawing the
+    // subreport can leave the engine on another page before it visits the
+    // title. Start the fixed items together at the original band origin.
+    private IEnumerable<XElement> AnchorReportHeaders(XElement body, XNamespace ns)
+    {
+        int index = 0;
+        foreach (var table in body.Elements(ns + "Table"))
+        {
+            if (table.Attribute("Name")?.Value.StartsWith("TableReportHeader", StringComparison.Ordinal) != true ||
+                table.Element(ns + "Width") is not { } width || table.Element(ns + "Height") != null ||
+                table.Element(ns + "Header")?.Element(ns + "TableRows")?.Elements(ns + "TableRow").ToArray() is not [var row] ||
+                row.Element(ns + "Height") is not { } height || !Points(height.Value, out double extent) ||
+                Cells(row, ns).FirstOrDefault()?.Element(ns + "Rectangle")?.Element(ns + "ReportItems") is not { } band ||
+                band.Descendants(ns + "Subreport").Count() != 1) continue;
+
+            var items = band.Elements().Where(item => !item.DescendantsAndSelf(ns + "Subreport").Any()).ToArray();
+            if (items.Length == 0 || items.Any(item => !Drawn.Contains(item.Name.LocalName) ||
+                item.Descendants(ns + "CanGrow").Any(grow => grow.Value == "true"))) continue;
+
+            // The next table's Top includes the header, even when a graphic
+            // extends below its stored height. Account for that space once.
+            table.SetElementValue(ns + "Height", FormattableString.Invariant($"{Bottom(band, ns, extent):0.####}pt"));
+            foreach (var item in items) item.Remove();
+            band.AddFirst(new XElement(ns + "Rectangle",
+                new XAttribute("Name", prefix + "Header" + (++index).ToString(CultureInfo.InvariantCulture)),
+                new XElement(ns + "Top", "0pt"), new XElement(ns + "Left", "0pt"),
+                new XElement(width), new XElement(height), new XElement(ns + "ReportItems", items)));
+            yield return row;
+        }
+    }
+
+    private static double Bottom(XElement items, XNamespace ns, double bottom)
+    {
+        foreach (var item in items.Elements())
+            if (Points(item.Element(ns + "Top")?.Value ?? "0pt", out double top) && Points(item.Element(ns + "Height")?.Value ?? "0pt", out double height))
+                bottom = Math.Max(bottom, top + height);
+        return bottom;
+    }
 
     internal string Rewrite(string rdl)
     {
         plan = null;
         var xml = XElement.Parse(rdl);
         XNamespace ns = xml.Name.Namespace;
-        var table = xml.Element(ns + "Body")?.Element(ns + "ReportItems")?.Elements(ns + "Table")
+        if (xml.Element(ns + "Body")?.Element(ns + "ReportItems") is not { } body) return rdl;
+        var headers = AnchorReportHeaders(body, ns).ToArray();
+        var table = body.Elements(ns + "Table")
             .FirstOrDefault(t => BodyRows(t, ns).Any(r => r.Descendants(ns + "Subreport").Any()));
-        if (table == null) return rdl;
+        if (table == null && headers.Length == 0) return rdl;
 
         var next = new Plan();
         var frames = new List<XElement>();
         int hooks = 0;
-        foreach (var row in BodyRows(table, ns).Where(r => r.Descendants(ns + "Subreport").Any()))
+        var bodyRows = table == null ? [] : BodyRows(table, ns).Where(r => r.Descendants(ns + "Subreport").Any());
+        foreach (var row in headers.Concat(bodyRows))
         {
             if (row.Descendants(ns + "Subreport").All(s => Splitting.Contains(s.Element(ns + "ReportName")?.Value ?? "")))
                 foreach (var keep in Cells(row, ns).Elements(ns + "Rectangle").Elements(ns + "KeepTogether").ToList()) keep.Remove();
@@ -117,9 +160,7 @@ internal sealed partial class PrintSubreportContinuation : IDisposable
             {
                 // A point below everything else in the band: the engine runs it after the subreport,
                 // and places it below the item that ended last, on the page that item ended on.
-                foreach (var item in inside.Elements())
-                    if (Points(item.Element(ns + "Top")?.Value ?? "0pt", out double top) && Points(item.Element(ns + "Height")?.Value ?? "0pt", out double height))
-                        bottom = Math.Max(bottom, top + height);
+                bottom = Bottom(inside, ns, bottom);
                 inside.Add(new XElement(ns + "Textbox", new XAttribute("Name", prefix + "E" + (hooks++).ToString(CultureInfo.InvariantCulture)),
                     new XElement(ns + "Top", FormattableString.Invariant($"{bottom + 1:0.####}pt")), new XElement(ns + "Left", "0pt"),
                     new XElement(ns + "Width", "0.01pt"), new XElement(ns + "Height", "0pt"), new XElement(ns + "Value", ""),
@@ -127,13 +168,26 @@ internal sealed partial class PrintSubreportContinuation : IDisposable
             }
             foreach (var subreport in row.Descendants(ns + "Subreport"))
             {
-                if ((string?)subreport.Attribute("Name") is { } name) next.Subreports.Add(name);
+                // Report headers precede the page headings. Track the child
+                // for the end-of-row hook without reserving a repeated band.
+                bool reportHeader = headers.Contains(row);
+                if ((string?)subreport.Attribute("Name") is { } name)
+                {
+                    next.Subreports.Add(name);
+                    if (reportHeader) next.ReportHeaderChildren.Add(name);
+                }
+                if (reportHeader) continue;
                 // The rectangle around a subreport prints on every page the subreport runs over.
                 if (subreport.Ancestors(ns + "Rectangle").FirstOrDefault() is { } frame && frame.Ancestors().Contains(row) && !frames.Contains(frame))
                     frames.Add(frame);
             }
         }
 
+        if (table == null)
+        {
+            plan = next;
+            return xml.ToString(SaveOptions.DisableFormatting);
+        }
         var pageHeader = xml.Element(ns + "PageHeader");
         bool pageOracles = pageHeader?.Element(ns + "ReportItems")?.HasElements != true ||
             pageHeader.Element(ns + "PrintOnFirstPage")?.Value == "true" && pageHeader.Element(ns + "PrintOnLastPage")?.Value == "true";
@@ -329,7 +383,7 @@ internal sealed partial class PrintSubreportContinuation : IDisposable
             if (owner != main && (reserved == null || owner != reserved) || ItemName.GetValue(placement)?.ToString() is not { } name ||
                 !current.Subreports.Contains(name))
                 return;
-            if (current.ChildTopMargin is { } margin && owner == main)
+            if (current.ChildTopMargin is { } margin && owner == main && !current.ReportHeaderChildren.Contains(name))
             {
                 if (reserved == null)
                 {
