@@ -65,6 +65,7 @@ internal static class PrintConditionalFormats
             internal bool? NeighborKeep { get; set; }
             internal string? Hyperlink { get; set; }
             internal string? LiteralText { get; set; }
+            internal bool PopulationStatistic { get; set; }
             internal string? RecordErrorExpression { get; set; }
             internal bool RecordErrorSuppressed { get; set; }
             internal bool Suppressed { get; set; }
@@ -263,6 +264,15 @@ internal static class PrintConditionalFormats
 
         internal string NextToken() => SentinelPrefix + (StyleTokens.Count + 1).ToString(CultureInfo.InvariantCulture) + "__";
         internal Dictionary<string, FormatTarget> StyleTokens { get; } = new(StringComparer.Ordinal);
+
+        internal bool IsPopulationStatistic(string? color)
+        {
+            if (string.IsNullOrEmpty(color) || !color.Contains(SentinelPrefix, StringComparison.Ordinal)) return false;
+            foreach (var (token, target) in StyleTokens)
+                if (target.PopulationStatistic && color.Contains(token, StringComparison.Ordinal))
+                    return true;
+            return false;
+        }
 
         internal void RewriteRdl(ref string mainRdl, Dictionary<string, string>? subreportRdls)
         {

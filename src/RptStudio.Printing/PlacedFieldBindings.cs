@@ -42,13 +42,15 @@ internal static class PlacedFieldBindings
                 }
                 if (objects[i] is not FieldObject field || !shared.Contains(field.FieldName)) continue;
                 var placements = band.Objects.Where(o => o.Kind == "Field" && o.Name == field.Name && o.Bounds == field.Bounds);
-                var sources = field.SummaryFunction == null ? placements.Select(o => o.Binding)
-                    : placements.Where(o => o.PlacedSummary?.ModelIndex == i).Select(o => o.PlacedSummary?.Source);
+                bool isSummary = field.SummaryFunction != null || placements.Any(o => o.PlacedSummary?.ModelIndex == i);
+                var sources = isSummary
+                    ? placements.Where(o => o.PlacedSummary?.ModelIndex == i).Select(o => o.PlacedSummary?.Source)
+                    : placements.Select(o => o.Binding);
                 var matches = sources.OfType<string>().Distinct(Names).ToArray();
                 if (matches.Length != 1) continue;
                 string source = matches[0], suffix = "." + field.FieldName;
                 if (!source.EndsWith(suffix, StringComparison.OrdinalIgnoreCase) || source.Length <= suffix.Length) continue;
-                if (field.SummaryFunction != null && source.IndexOfAny(['{', '}', '\r', '\n']) >= 0) continue;
+                if (isSummary && source.IndexOfAny(['{', '}', '\r', '\n']) >= 0) continue;
                 string alias = source[..^suffix.Length];
                 var definitions = report.Fields.OfType<DatabaseField>().Where(f => Names.Equals(f.ColumnName, field.FieldName)).ToList();
                 if (definitions.Count > 0 && Names.Equals(definitions[0].TableName, alias)) continue;

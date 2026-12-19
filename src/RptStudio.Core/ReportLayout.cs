@@ -48,6 +48,7 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     public string? BindingType { get; init; }
     public string? Binding { get; init; }
     internal (string Source, int ModelIndex)? PlacedSummary { get; init; }
+    internal byte? SummaryOperation { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? DatabasePictureIndex { get; init; }
     public string? SubreportId { get; init; }
@@ -315,6 +316,14 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 if (function == AggregateFunction.Sum && report.Sections[sectionIndex].Type == SectionType.GroupFooter &&
                     summary.StartsWith(sumPrefix, StringComparison.OrdinalIgnoreCase))
                     display = SumSymbol(display, control, obj.Format, part.DatabaseFields.FindDeclared(summary[sumPrefix.Length..])?.NativeType?.Type);
+            }
+            else if (obj is FieldObject { SummaryFunction: null } &&
+                control is { SummarySlot: int populationSlot, Reference: { } populationSummary } &&
+                part.ReportFields.SummaryOperation(populationSlot) is byte populationOperation and (7 or 8))
+            {
+                display = display with { Detail = populationSummary, SummaryOperation = populationOperation };
+                if (part.ReportFields.SummarySource(populationSlot) is { } qualified)
+                    display = display with { PlacedSummary = (qualified, modelIndex) };
             }
             // The general parser splits a dotted reference at the first period and skips
             // non-ASCII names. A native pool-9 placement still identifies the complete name.
