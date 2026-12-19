@@ -367,7 +367,7 @@ public sealed class RunningTotalPageFooterTests
             plan.ApplyPages(pages);
             // Rows 1..5 have Qty = 10, 20, 30, 40, 50 -> after 2 rows: sum=30, cnt=2, double=60.00; after 5 rows: sum=150, cnt=5, double=300.00.
             Assert.Equal(new[] { "PF:|0", "PF:30|2", "PF:30|2", "PF:150|5" }, captions.Select(t => t.Text));
-            Assert.Equal(new[] { "60.00", "60.00", "300.00" }, doubles.Skip(1).Select(t => t.Text));
+            Assert.Equal(new[] { "", "60.00", "60.00", "300.00" }, doubles.Select(t => t.Text));
         }
         finally
         {
@@ -734,7 +734,7 @@ public sealed class RunningTotalPageFooterTests
         string rulesP1Footer = Assert.Single(NonDetailLines(rulesLines, "1 "));
         Assert.Contains($"BARE={rulesP1Cnt}", rulesP1Footer);
         Assert.Contains("PG=1", rulesP1Footer);
-        Assert.Contains(".000", rulesP1Footer);
+        Assert.Contains((rulesP1Sum * 2).ToString("#,##0.000", CultureInfo.InvariantCulture), rulesP1Footer);
         Assert.DoesNotContain("SUP:", rulesP1Footer);
         Assert.Contains((rulesP1Sum * 2).ToString("#,##0.00", CultureInfo.InvariantCulture), rulesP1Footer);
         string rulesLast = rulesLines.Select(l => l.Split(' ')[0]).Last();
@@ -757,5 +757,407 @@ public sealed class RunningTotalPageFooterTests
         });
         var (_, directWarnings) = await PrintPipelineAsync(warnRep, warnLay, data);
         Assert.Contains("Print variables: Cannot resolve #QtySum to one database field in this report.", directWarnings);
+    }
+
+    [Fact]
+    public async Task PageFooterNumericDisplayRulesAndCurrentFieldValueUsePageEndValue()
+    {
+        var rows = MakeRows(70);
+        var data = ToJson(rows);
+
+        static void AddDetailAccumulator(ReportDefinition r, Dictionary<string, ReportFormula> formulas)
+        {
+            r.Fields.Add(new FormulaField { Name = "DetAcc", FormulaText = "WhilePrintingRecords; Shared NumberVar acc; acc := acc + 1; acc" });
+            formulas["DetAcc"] = new("WhilePrintingRecords; Shared NumberVar acc; acc := acc + 1; acc");
+            var det = r.Sections.Single(s => s.Type == SectionType.Details);
+            det.Objects.Add(new FieldObject { Name = "DetAccFld", FieldName = "@DetAcc", Bounds = new ObjectBounds(4600, 0, 800, 240), Format = new ObjectFormat { FontName = "Arial", FontSize = 9, FormatString = "0" } });
+        }
+
+        // First probe page 1's natural last record so thresholds sit strictly between page 1 end and page 2 row 1.
+        var (probeRep, probeLay) = MakeCustomPageFooterReport((r, formulas, _) =>
+        {
+            AddDetailAccumulator(r, formulas);
+            r.Sections.Single(s => s.Type == SectionType.PageFooter).Objects.Add(
+                new FieldObject { Name = "PfProbe", FieldName = "#QtySum", Bounds = new ObjectBounds(0, 0, 1800, 240), Format = new ObjectFormat { FontName = "Arial", FontSize = 9, FormatString = "#,##0.00" } });
+        });
+        var (probeLines, probeWarnings) = await PrintPipelineAsync(probeRep, probeLay, data);
+        Assert.Empty(probeWarnings);
+        var (p1LastId, p1Sum, p1Cnt) = Page1Expectation(probeLines, rows);
+        double nextRowQty = rows.Single(r => r.Id == p1LastId + 1).Qty!.Value;
+        Assert.True(nextRowQty > 0);
+        double bareThreshold = p1Sum + nextRowQty / 2.0;
+        double doubleThreshold = p1Sum * 2.0 + nextRowQty;
+
+        // 1. Variable-driven DecimalPlaces, Rounding, and CurrentFieldValue on both bare #QtySum and formula @PfDouble.
+        var (rep, lay) = MakeCustomPageFooterReport((r, formulas, pfLay) =>
+        {
+            AddDetailAccumulator(r, formulas);
+            r.Fields.Add(new FormulaField { Name = "PfDouble", FormulaText = "{#QtySum} * 2" });
+            formulas["PfDouble"] = new("{#QtySum} * 2");
+            var pf = r.Sections.Single(s => s.Type == SectionType.PageFooter);
+
+            var bareDec = new FieldObject { Name = "PfBareDec", FieldName = "#QtySum", Bounds = new ObjectBounds(0, 0, 2000, 240), Format = new ObjectFormat { FontName = "Arial", FontSize = 9, FormatString = "#,##0.00" } };
+            pf.Objects.Add(bareDec);
+            pfLay.Add(new LayoutObject("PfBareDec", "Field", "", false, bareDec.Bounds, "Arial", 9, false, false, false, null, null, "Left")
+            {
+                Binding = "#QtySum",
+                NumberDisplay = new NumberDisplay(2, null, 3),
+                NumberPattern = "#,##0.00",
+                StoredFormatRules =
+                [
+                    new FormatRule("", "DecimalPlaces", "Decimal places", "WhilePrintingRecords; Shared NumberVar acc; If acc > 60 Then 0 Else 3", "Crystal")
+                ]
+            });
+
+            var dblDec = new FieldObject { Name = "PfDblDec", FieldName = "@PfDouble", Bounds = new ObjectBounds(2100, 0, 2000, 240), Format = new ObjectFormat { FontName = "Arial", FontSize = 9, FormatString = "#,##0.00" } };
+            pf.Objects.Add(dblDec);
+            pfLay.Add(new LayoutObject("PfDblDec", "Field", "", false, dblDec.Bounds, "Arial", 9, false, false, false, null, null, "Left")
+            {
+                Binding = "@PfDouble",
+                NumberDisplay = new NumberDisplay(2, null, 3),
+                NumberPattern = "#,##0.00",
+                StoredFormatRules =
+                [
+                    new FormatRule("", "DecimalPlaces", "Decimal places", "WhilePrintingRecords; Shared NumberVar acc; If acc > 60 Then 0 Else 3", "Crystal")
+                ]
+            });
+
+            var bareCfv = new FieldObject { Name = "PfBareCfv", FieldName = "#QtySum", Bounds = new ObjectBounds(4200, 0, 2000, 240), Format = new ObjectFormat { FontName = "Arial", FontSize = 9, FormatString = "#,##0.00" } };
+            pf.Objects.Add(bareCfv);
+            pfLay.Add(new LayoutObject("PfBareCfv", "Field", "", false, bareCfv.Bounds, "Arial", 9, false, false, false, null, null, "Left")
+            {
+                Binding = "#QtySum",
+                NumberDisplay = new NumberDisplay(2, null, 4),
+                NumberPattern = "#,##0.00",
+                StoredFormatRules =
+                [
+                    new FormatRule("", "DecimalPlaces", "Decimal places", $"If CurrentFieldValue > {bareThreshold.ToString(CultureInfo.InvariantCulture)} Then 1 Else 4", "Crystal")
+                ]
+            });
+
+            var dblCfvDisp = new FieldObject { Name = "PfDblCfvDisp", FieldName = "@PfDouble", Bounds = new ObjectBounds(6300, 0, 2400, 240), Format = new ObjectFormat { FontName = "Arial", FontSize = 9, FormatString = "#,##0.00" } };
+            pf.Objects.Add(dblCfvDisp);
+            pfLay.Add(new LayoutObject("PfDblCfvDisp", "Field", "", false, dblCfvDisp.Bounds, "Arial", 9, false, false, false, null, null, "Left")
+            {
+                Binding = "@PfDouble",
+                NumberDisplay = new NumberDisplay(2, null, 2),
+                NumberPattern = "#,##0.00",
+                StoredFormatRules =
+                [
+                    new FormatRule("", "DisplayString", "Display string", $"WhilePrintingRecords; Shared NumberVar acc; If CurrentFieldValue > {doubleThreshold.ToString(CultureInfo.InvariantCulture)} Then \"HI:\" & ToText(acc, 0) Else \"LO:\" & ToText(acc, 0)", "Crystal")
+                ]
+            });
+        });
+
+        var (lines, warnings) = await PrintPipelineAsync(rep, lay, data);
+        Assert.Empty(warnings);
+        string p1Footer = Assert.Single(NonDetailLines(lines, "1 "));
+        Assert.Contains(p1Sum.ToString("#,##0.000", CultureInfo.InvariantCulture), p1Footer);
+        Assert.Contains((p1Sum * 2).ToString("#,##0.000", CultureInfo.InvariantCulture), p1Footer);
+        Assert.Contains(p1Sum.ToString("#,##0.0000", CultureInfo.InvariantCulture), p1Footer);
+        Assert.Contains($"LO:{p1Cnt}", p1Footer);
+        Assert.DoesNotContain((p1Sum + nextRowQty).ToString("#,##0.000", CultureInfo.InvariantCulture), p1Footer);
+        Assert.DoesNotContain(((p1Sum + nextRowQty) * 2).ToString("#,##0.000", CultureInfo.InvariantCulture), p1Footer);
+        Assert.DoesNotContain($"HI:{p1Cnt}", p1Footer);
+
+        double totalSum = rows.Sum(r => r.Qty ?? 0);
+        string lastPage = lines.Select(l => l.Split(' ')[0]).Last();
+        string lastFooter = Assert.Single(NonDetailLines(lines, lastPage + " "));
+        Assert.Contains(" " + totalSum.ToString("#,##0", CultureInfo.InvariantCulture) + " ", " " + lastFooter + " ");
+        Assert.Contains(" " + (totalSum * 2).ToString("#,##0", CultureInfo.InvariantCulture) + " ", " " + lastFooter + " ");
+        Assert.Contains(totalSum.ToString("#,##0.0", CultureInfo.InvariantCulture), lastFooter);
+        Assert.Contains($"HI:{rows.Length}", lastFooter);
+
+        // 2. Same DecimalPlaces tooltip probe under a comma-decimal culture (nb-NO).
+        var (noLines, noWarnings) = await PrintPipelineAsync(rep, lay, data, "nb-NO");
+        Assert.Empty(noWarnings);
+        var nbNo = CultureInfo.GetCultureInfo("nb-NO");
+        string noP1Footer = Assert.Single(NonDetailLines(noLines, "1 "));
+        static string NormSpaces(string s) => s.Replace('\u00A0', ' ');
+        Assert.Contains(NormSpaces(p1Sum.ToString("#,##0.000", nbNo)), NormSpaces(noP1Footer));
+        Assert.Contains(NormSpaces((p1Sum * 2).ToString("#,##0.000", nbNo)), NormSpaces(noP1Footer));
+        Assert.DoesNotContain(NormSpaces(((p1Sum + nextRowQty) * 2).ToString("#,##0.000", nbNo)), NormSpaces(noP1Footer));
+
+        // 3. Variable-driven Rounding rule: page 1 sum (13,260) rounds to 13,300.00 (-2), whereas
+        // page 2 row 1 (13,780) would round to 13,800.00; last page switches to exact rounding (0).
+        var (roundRep, roundLay) = MakeCustomPageFooterReport((r, formulas, pfLay) =>
+        {
+            AddDetailAccumulator(r, formulas);
+            var pf = r.Sections.Single(s => s.Type == SectionType.PageFooter);
+            var fld = new FieldObject { Name = "PfRound", FieldName = "#QtySum", Bounds = new ObjectBounds(0, 0, 2200, 240), Format = new ObjectFormat { FontName = "Arial", FontSize = 9, FormatString = "#,##0.00" } };
+            pf.Objects.Add(fld);
+            pfLay.Add(new LayoutObject("PfRound", "Field", "", false, fld.Bounds, "Arial", 9, false, false, false, null, null, "Left")
+            {
+                Binding = "#QtySum",
+                NumberDisplay = new NumberDisplay(2, null, 2),
+                NumberPattern = "#,##0.00",
+                StoredFormatRules =
+                [
+                    new FormatRule("", "Rounding", "Rounding", "WhilePrintingRecords; Shared NumberVar acc; If acc > 60 Then 0 Else -2", "Crystal")
+                ]
+            });
+        });
+        var (roundLines, roundWarnings) = await PrintPipelineAsync(roundRep, roundLay, data);
+        Assert.Empty(roundWarnings);
+        decimal expectedP1Rounded = Math.Round((decimal)p1Sum / 100m, 0, MidpointRounding.AwayFromZero) * 100m;
+        decimal wrongP2Rounded = Math.Round((decimal)(p1Sum + nextRowQty) / 100m, 0, MidpointRounding.AwayFromZero) * 100m;
+        Assert.NotEqual(expectedP1Rounded, wrongP2Rounded);
+        string roundP1Footer = Assert.Single(NonDetailLines(roundLines, "1 "));
+        Assert.Contains(expectedP1Rounded.ToString("#,##0.00", CultureInfo.InvariantCulture), roundP1Footer);
+        Assert.DoesNotContain(wrongP2Rounded.ToString("#,##0.00", CultureInfo.InvariantCulture), roundP1Footer);
+        string roundLast = roundLines.Select(l => l.Split(' ')[0]).Last();
+        Assert.Contains(totalSum.ToString("#,##0.00", CultureInfo.InvariantCulture), Assert.Single(NonDetailLines(roundLines, roundLast + " ")));
+
+        // 4. Zero running total at page 1 end with non-zero page 2 row 1: DecimalPlaces rule sees 0.000, not 100.000.
+        var zeroRows = Enumerable.Range(1, 70).Select(i => new Row(i, i <= 35 ? "Alpha" : "Beta", i <= p1LastId ? 0d : 100d)).ToArray();
+        var (zeroRep, zeroLay) = MakeCustomPageFooterReport((r, formulas, pfLay) =>
+        {
+            AddDetailAccumulator(r, formulas);
+            var pf = r.Sections.Single(s => s.Type == SectionType.PageFooter);
+            var fld = new FieldObject { Name = "PfZeroBoundary", FieldName = "#QtySum", Bounds = new ObjectBounds(0, 0, 2200, 240), Format = new ObjectFormat { FontName = "Arial", FontSize = 9, FormatString = "#,##0.00" } };
+            pf.Objects.Add(fld);
+            pfLay.Add(new LayoutObject("PfZeroBoundary", "Field", "", false, fld.Bounds, "Arial", 9, false, false, false, null, null, "Left")
+            {
+                Binding = "#QtySum",
+                NumberDisplay = new NumberDisplay(2, null, 3),
+                NumberPattern = "#,##0.00",
+                StoredFormatRules =
+                [
+                    new FormatRule("", "DecimalPlaces", "Decimal places", "WhilePrintingRecords; Shared NumberVar acc; If acc > 60 Then 0 Else 3", "Crystal")
+                ]
+            });
+        });
+        var (zeroLines, zeroWarnings) = await PrintPipelineAsync(zeroRep, zeroLay, ToJson(zeroRows));
+        Assert.Empty(zeroWarnings);
+        string zeroP1 = Assert.Single(NonDetailLines(zeroLines, "1 "));
+        Assert.Contains("0.000", zeroP1);
+        Assert.DoesNotContain("100.000", zeroP1);
+        string zeroLast = zeroLines.Select(l => l.Split(' ')[0]).Last();
+        double zeroTotal = zeroRows.Sum(r => r.Qty ?? 0);
+        Assert.Contains(zeroTotal.ToString("#,##0", CultureInfo.InvariantCulture), Assert.Single(NonDetailLines(zeroLines, zeroLast + " ")));
+    }
+
+    [Fact]
+    public async Task UnhandledPageFooterProbeExpressionsWarnHonestlyAndMethodCallsAreNotSkipped()
+    {
+        var rows = MakeRows(70);
+        var data = ToJson(rows);
+
+        // 1. Page Number (Globals!PageNumber) combined with {#QtySum} cannot be probed -> honest warning naming #QtySum.
+        var (pageRep, pageLay) = MakeCustomPageFooterReport((r, _, _) =>
+        {
+            r.Sections.Single(s => s.Type == SectionType.PageFooter).Objects.Add(new TextObject
+            {
+                Name = "PfPageNumRt",
+                Bounds = new ObjectBounds(0, 0, 4000, 240),
+                Text = "Page {Page Number}: {#QtySum}",
+                Format = new ObjectFormat { FontName = "Arial", FontSize = 9 }
+            });
+        });
+        var (_, pageWarnings) = await PrintPipelineAsync(pageRep, pageLay, data);
+        Assert.Contains(pageWarnings, w => w.Contains("#QtySum", StringComparison.Ordinal) && w.Contains("page-footer", StringComparison.OrdinalIgnoreCase));
+
+        // 2. Page Number without any running total produces no warning.
+        var (plainPageRep, plainPageLay) = MakeCustomPageFooterReport((r, _, _) =>
+        {
+            r.Sections.Single(s => s.Type == SectionType.PageFooter).Objects.Add(new TextObject
+            {
+                Name = "PfPlainPageNum",
+                Bounds = new ObjectBounds(0, 0, 3000, 240),
+                Text = "Page {Page Number}",
+                Format = new ObjectFormat { FontName = "Arial", FontSize = 9 }
+            });
+        });
+        var (_, plainWarnings) = await PrintPipelineAsync(plainPageRep, plainPageLay, data);
+        Assert.Empty(plainWarnings);
+
+        // 3. Expression mixing a computed running total with a skipped running total warns for both.
+        var (mixRep, mixLay) = MakeCustomPageFooterReport((r, formulas, _) =>
+        {
+            r.Fields.Add(new RunningTotalField
+            {
+                Name = "BadGroupRt", DataType = "Float64", SummarizedFieldName = "Qty", Function = AggregateFunction.Sum,
+                ResetOn = RunningTotalCondition.OnChangeOfGroup, ResetGroup = 2
+            });
+            r.Fields.Add(new FormulaField { Name = "MixPf", FormulaText = "{#QtySum} + {#BadGroupRt}" });
+            formulas["MixPf"] = new("{#QtySum} + {#BadGroupRt}");
+            r.Sections.Single(s => s.Type == SectionType.PageFooter).Objects.Add(new FieldObject
+            {
+                Name = "PfMix", FieldName = "@MixPf", Bounds = new ObjectBounds(0, 0, 3000, 240),
+                Format = new ObjectFormat { FontName = "Arial", FontSize = 9, FormatString = "#,##0.00" }
+            });
+        });
+        mixLay = mixLay with
+        {
+            RunningTotalDefinitions =
+            [
+                .. mixLay.RunningTotalDefinitions,
+                new NativeRunningTotal("BadGroupRt", 0, 0, "Items.Qty", "Items.Qty", new(2, Group: 2), new(0))
+            ]
+        };
+        var (_, mixWarnings) = await PrintPipelineAsync(mixRep, mixLay, data);
+        Assert.Contains(mixWarnings, w => w.Contains("#BadGroupRt", StringComparison.Ordinal));
+        Assert.Contains(mixWarnings, w => w.Contains("#QtySum", StringComparison.Ordinal) && w.Contains("page-footer", StringComparison.OrdinalIgnoreCase));
+
+        // 4. Method call Math.Max(...) must not be falsely matched as the RDL Max(...) aggregate.
+        var (mathRep, mathLay) = MakePageFooterReport(includeText: false, includeFormula: true);
+        var previous = CultureInfo.CurrentCulture;
+        CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("en-US");
+        try
+        {
+            var directData = PrintData.Read(JsonSerializer.SerializeToElement(ToJson(MakeRows(5))), mathRep);
+            var clock = PrintClock.Read();
+            var (rdl, _) = RdlCulture.Convert(() => RenderPrep.ConvertWithSubreports(mathRep, omitConnections: true, keyedDescriptions: true, rowSentinel: true));
+            rdl = rdl.Replace("=Fields!PageDouble.Value", "=System.Math.Max(Fields!QtySum.Value, 1)", StringComparison.Ordinal);
+            var plan = Assert.IsType<PrintRunningTotals>(PrintRunningTotals.Plan(mathRep, mathLay));
+            var prepared = await PrintGroupSelection.PrepareRowsAsync(mathRep, rdl, TableJoiner.QualifyColumns(mathRep, directData.Data!), null, directData.Parameters, clock, mathLay, null);
+            var directWarnings = new List<string>();
+            prepared = await plan.ApplyAsync(mathRep, rdl, prepared, null, directData.Parameters, clock, directWarnings);
+            string marked = await plan.RewriteAsync(rdl, directWarnings);
+            Assert.Empty(directWarnings);
+            Assert.Contains("|e|0", marked, StringComparison.Ordinal);
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previous;
+        }
+    }
+
+    // Unmeasured against SP40 (no SP40 print on disk covers a page footer before any detail record).
+    // Verifies the probe's before-first-record row keeps the first printed record's non-total columns instead of
+    // replacing them with DBNull, while keeping running totals at their initial before-first-record values.
+    [Fact]
+    public async Task PageFooterBeforeFirstRecordKeepsFirstRecordFieldsAndInitialTotals()
+    {
+        var rows = MakeRows(5);
+        var (report, layout) = MakeCustomPageFooterReport((r, _, _) =>
+        {
+            var pf = r.Sections.Single(s => s.Type == SectionType.PageFooter);
+            pf.Objects.Add(new TextObject
+            {
+                Name = "PfGrpAndRt",
+                Bounds = new ObjectBounds(0, 0, 4000, 240),
+                Text = "{Items.Grp}:{#QtySum}|{#QtyCnt}",
+                Format = new ObjectFormat { FontName = "Arial", FontSize = 9 }
+            });
+        });
+
+        var previous = CultureInfo.CurrentCulture;
+        CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("en-US");
+        try
+        {
+            var data = PrintData.Read(JsonSerializer.SerializeToElement(ToJson(rows)), report);
+            var clock = PrintClock.Read();
+            var (rdl, _) = RdlCulture.Convert(() => RenderPrep.ConvertWithSubreports(report, omitConnections: true, keyedDescriptions: true, rowSentinel: true));
+            var plan = Assert.IsType<PrintRunningTotals>(PrintRunningTotals.Plan(report, layout));
+            var prepared = await PrintGroupSelection.PrepareRowsAsync(report, rdl, TableJoiner.QualifyColumns(report, data.Data!), null, data.Parameters, clock, layout, null);
+            var warnings = new List<string>();
+            prepared = await plan.ApplyAsync(report, rdl, prepared, null, data.Parameters, clock, warnings);
+            Assert.Empty(warnings);
+            string marked = await plan.RewriteAsync(rdl, warnings);
+            Assert.Empty(warnings);
+            string prefix = Assert.Single(Regex.Matches(marked, @"RptStudioRunningTotal[0-9a-f]{32}\|").Select(m => m.Value).Distinct());
+
+            var pages = new Majorsilence.Reporting.Rdl.Pages(null!);
+            var texts = new List<Majorsilence.Reporting.Rdl.PageText>();
+            foreach (int[] records in new[] { Array.Empty<int>(), [1, 2], [3, 4, 5] })
+            {
+                var page = new Majorsilence.Reporting.Rdl.Page(pages.Count + 1);
+                foreach (int record in records)
+                    page.AddObject(new Majorsilence.Reporting.Rdl.PageText("") { Tooltip = prefix + "r|" + record.ToString(CultureInfo.InvariantCulture) });
+                var item = new Majorsilence.Reporting.Rdl.PageText("") { Tooltip = prefix + "e|0" };
+                page.AddObject(item);
+                texts.Add(item);
+                pages.AddPage(page);
+            }
+            plan.ReadMarks(pages);
+            plan.ApplyPages(pages);
+            Assert.Equal(new[] { "Alpha:|0", "Alpha:30|2", "Beta:150|5" }, texts.Select(t => t.Text));
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previous;
+        }
+    }
+
+    [Fact]
+    public async Task PageFooterProbeHandlesWideDatasetWithUnusedColumnsAndFormulas()
+    {
+        var (report, layout) = MakePageFooterReport(includeText: true, includeFormula: true);
+        var table = report.DataSources[0].Tables[0];
+        var formulas = new Dictionary<string, ReportFormula>(layout.Formulas, StringComparer.OrdinalIgnoreCase);
+        for (int c = 0; c < 20; c++)
+        {
+            string colName = $"ExtraText{c}";
+            table.Columns.Add(new ColumnDefinition { Name = colName, DataType = "String" });
+            report.Fields.Add(new DatabaseField { Name = colName, TableName = "Items", ColumnName = colName, DataType = "String" });
+        }
+        for (int f = 0; f < 8; f++)
+        {
+            string fname = $"UnusedCalc{f}";
+            string expr = $"{{Items.ExtraText{f}}} & \"-\" & {{Items.ExtraText{f + 1}}}";
+            report.Fields.Add(new FormulaField { Name = fname, FormulaText = expr });
+            formulas[fname] = new(expr);
+        }
+        layout = layout with { Formulas = formulas };
+
+        var tableData = new System.Data.DataTable("Items");
+        tableData.Columns.Add("Items.Id", typeof(int));
+        tableData.Columns.Add("Items.Grp", typeof(string));
+        tableData.Columns.Add("Items.Qty", typeof(double));
+        for (int c = 0; c < 20; c++) tableData.Columns.Add($"Items.ExtraText{c}", typeof(string));
+        string payload = new string('X', 256);
+        for (int i = 1; i <= 2000; i++)
+        {
+            var r = tableData.NewRow();
+            r[0] = i;
+            r[1] = i <= 1000 ? "Alpha" : "Beta";
+            r[2] = (double)(i * 10);
+            for (int c = 0; c < 20; c++) r[3 + c] = payload + i;
+            tableData.Rows.Add(r);
+        }
+
+        var previous = CultureInfo.CurrentCulture;
+        CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("en-US");
+        try
+        {
+            var clock = PrintClock.Read();
+            var (rdl, _) = RdlCulture.Convert(() => RenderPrep.ConvertWithSubreports(report, omitConnections: true, keyedDescriptions: true, rowSentinel: true));
+            var plan = Assert.IsType<PrintRunningTotals>(PrintRunningTotals.Plan(report, layout));
+            var emptyParams = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+            var prepared = await PrintGroupSelection.PrepareRowsAsync(report, rdl, tableData, null, emptyParams, clock, layout, null);
+            var warnings = new List<string>();
+            prepared = await plan.ApplyAsync(report, rdl, prepared, null, emptyParams, clock, warnings);
+            Assert.Empty(warnings);
+
+            string marked = await plan.RewriteAsync(rdl, warnings);
+            Assert.Empty(warnings);
+            string prefix = Assert.Single(Regex.Matches(marked, @"RptStudioRunningTotal[0-9a-f]{32}\|").Select(m => m.Value).Distinct());
+            var pages = new Majorsilence.Reporting.Rdl.Pages(null!);
+            var p1 = new Majorsilence.Reporting.Rdl.Page(1);
+            p1.AddObject(new Majorsilence.Reporting.Rdl.PageText("") { Tooltip = prefix + "r|500" });
+            var cap1 = new Majorsilence.Reporting.Rdl.PageText("") { Tooltip = prefix + "e|0" };
+            var dbl1 = new Majorsilence.Reporting.Rdl.PageText("") { Tooltip = prefix + "e|1" };
+            p1.AddObject(cap1);
+            p1.AddObject(dbl1);
+            pages.AddPage(p1);
+            var p2 = new Majorsilence.Reporting.Rdl.Page(2);
+            p2.AddObject(new Majorsilence.Reporting.Rdl.PageText("") { Tooltip = prefix + "r|2000" });
+            var cap2 = new Majorsilence.Reporting.Rdl.PageText("") { Tooltip = prefix + "e|0" };
+            var dbl2 = new Majorsilence.Reporting.Rdl.PageText("") { Tooltip = prefix + "e|1" };
+            p2.AddObject(cap2);
+            p2.AddObject(dbl2);
+            pages.AddPage(p2);
+            plan.ReadMarks(pages);
+            plan.ApplyPages(pages);
+            Assert.Equal("PF:1252500|500", cap1.Text);
+            Assert.Equal("2,505,000.00", dbl1.Text);
+            Assert.Equal("PF:20010000|2000", cap2.Text);
+            Assert.Equal("40,020,000.00", dbl2.Text);
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previous;
+        }
     }
 }
