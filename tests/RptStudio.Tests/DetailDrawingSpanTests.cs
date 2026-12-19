@@ -122,6 +122,40 @@ public sealed class DetailDrawingSpanTests
         }
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void AZeroSizeLineKeepsItsOwnGroupFooterWhenAnotherGroupIsInserted(int additions)
+    {
+        var bytes = LevelLine();
+        for (int i = 0; i < additions; i++)
+            bytes = ReportDocument.Open(bytes).InsertGroup(new("", "orchard.lot", "Descending"));
+
+        var doc = ReportDocument.Open(bytes);
+        int footer = 4 + 2 * additions;
+        var line = Assert.Single(doc.Layout.Sections[2].Objects, o => o.Name == "Ruler");
+        Assert.Equal("Group footer 0", doc.Layout.Sections[footer].Name);
+        Assert.Equal((footer, 40), (line.Stroke!.EndSection, line.Stroke.EndBottom));
+        Assert.True(line.CanSetBounds);
+        Assert.True(line.VerticalBoundsReadOnly);
+        Assert.Equal(bytes, doc.SaveDesign(new()));
+
+        var changed = doc.SaveDesign(new() { Bounds = { [line.Id] = line.Bounds with { Left = 5100 } } });
+        var moved = Assert.Single(ReportDocument.Open(changed).Layout.Sections[2].Objects, o => o.Name == "Ruler");
+        Assert.Equal(new ObjectBounds(5100, 40, 0, 0), moved.Bounds);
+        Assert.Equal(line.Stroke, moved.Stroke);
+    }
+
+    [Fact]
+    public void AnOuterLineEndingInTheInnerFooterIsNotAnOmittedSameGroupSpan()
+    {
+        var nested = ReportDocument.Open(LevelLine()).InsertGroup(new("", "orchard.lot", "Descending"));
+        var differentGroup = SpanningDrawingRecordTests.SetTail(nested, "Ruler", 5, 4800, 40, height: 0);
+        var doc = ReportDocument.Open(differentGroup);
+        Assert.DoesNotContain(doc.Layout.Sections[2].Objects, o => o.Name == "Ruler");
+        Assert.Equal(differentGroup, doc.SaveDesign(new()));
+    }
+
     [Fact]
     public async Task ZeroSizeSpanPrintsToTheLevelFooterOffset()
     {

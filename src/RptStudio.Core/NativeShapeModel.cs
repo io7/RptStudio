@@ -67,9 +67,8 @@ internal static class NativeShapeModel
             // line ends at the same offset in the footer. Its stored size is
             // zero in both files. Restore it in memory only, without changing
             // the indices or matches of objects the section reader returned.
-            if (!embedded && section.Type == SectionType.GroupHeader && report.Groups is [{ RepeatGroupHeader: false }] &&
-                display.Count(s => s.Type == SectionType.GroupHeader) == 1 && display.Count(s => s.Type == SectionType.GroupFooter) == 1 &&
-                !shapes.Any(s => s.Bounds is { Width: 0, Height: 0 }))
+            if (!embedded && section.Type == SectionType.GroupHeader &&
+                !shapes.Any(s => s.Bounds is { Width: 0, Height: 0 }) && CanRestoreLine(section))
             {
                 foreach (var p in source)
                 {
@@ -108,6 +107,21 @@ internal static class NativeShapeModel
             }
         }
         return result;
+
+        bool CanRestoreLine(Section header)
+        {
+            if (report.Groups.Count == 1)
+                return !report.Groups[0].RepeatGroupHeader && display.Count(s => s.Type == SectionType.GroupHeader) == 1 &&
+                    display.Count(s => s.Type == SectionType.GroupFooter) == 1;
+
+            // Adding a nested group shifts the footer index. The editor still has the
+            // line's original pair of sections. Only the single-group print is measured.
+            int level = header.GroupLevel;
+            return !forPrint && (uint)level < report.Groups.Count && report.Groups[level].Level == level &&
+                !report.Groups[level].RepeatGroupHeader &&
+                display.Count(s => s.Type == SectionType.GroupHeader && s.GroupLevel == level) == 1 &&
+                display.Count(s => s.Type == SectionType.GroupFooter && s.GroupLevel == level) == 1;
+        }
 
         void Bind(ShapeObject shape, Placement placement, Section start)
         {
