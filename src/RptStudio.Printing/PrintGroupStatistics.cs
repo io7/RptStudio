@@ -27,7 +27,8 @@ internal static class PrintGroupStatistics
         foreach (var band in layout.Sections)
         {
             if (band.FileIndex < 0 || band.FileIndex >= report.Sections.Count) continue;
-            var objects = report.Sections[band.FileIndex].Objects;
+            var section = report.Sections[band.FileIndex];
+            var objects = section.Objects;
             for (int i = 0; i < objects.Count; i++)
             {
                 if (objects[i] is SubreportObject { Report: { } child } sub)
@@ -37,6 +38,7 @@ internal static class PrintGroupStatistics
                     if (nested != null) NormalizeSources(child, nested.Layout);
                 }
             }
+            if (!SupportsPopulationSection(section.Type)) continue;
             foreach (var obj in band.Objects)
             {
                 if (obj.SummaryOperation is not (7 or 8) || obj.PlacedSummary is not (string source, _)) continue;
@@ -62,7 +64,7 @@ internal static class PrintGroupStatistics
             {
                 if (band.FileIndex < 0 || band.FileIndex >= report.Sections.Count) continue;
                 var section = report.Sections[band.FileIndex];
-                if (section.Type is not (SectionType.GroupFooter or SectionType.GroupHeader or SectionType.ReportFooter or SectionType.ReportHeader))
+                if (!SupportsPopulationSection(section.Type))
                     continue;
                 foreach (var obj in band.Objects)
                 {
@@ -111,13 +113,27 @@ internal static class PrintGroupStatistics
             if (Statistic.Match(value.Value) is not { Success: true } match ||
                 value.Ancestors(ns + "Matrix").Any()) continue;
             string flag = match.Groups[1].Value == "StDev" ? "True" : "False";
-            bool population = formats?.IsPopulationStatistic(value.Parent?.Element(ns + "Style")?.Element(ns + "Color")?.Value) == true;
+            var style = value.Parent?.Element(ns + "Style");
+            bool population = formats?.IsPopulationStatistic(style?.Element(ns + "Color")?.Value) == true;
             string method = population ? nameof(CalculatePopulation) : nameof(Calculate);
-            value.Value = $"={RdlType}.{method}({flag}, Aggregate({match.Groups[2].Value}))";
+            string oldExpr = match.Value[1..];
+            string newExpr = $"{RdlType}.{method}({flag}, Aggregate({match.Groups[2].Value}))";
+            value.Value = "=" + newExpr;
+            if (style != null)
+            {
+                string pattern = @"\b" + Regex.Escape(oldExpr);
+                foreach (var element in style.Descendants())
+                    if (!element.HasElements && element.Value.StartsWith('=') &&
+                        element.Value.Contains(oldExpr, StringComparison.Ordinal))
+                        element.Value = Regex.Replace(element.Value, pattern, newExpr, RegexOptions.CultureInvariant);
+            }
             changed = true;
         }
         return changed ? doc.ToString(SaveOptions.DisableFormatting) : rdl;
     }
+
+    private static bool SupportsPopulationSection(SectionType type) =>
+        type is SectionType.GroupFooter or SectionType.GroupHeader or SectionType.ReportFooter or SectionType.ReportHeader;
 
     public static object? Calculate(bool deviation, object? values) => Evaluate(deviation, population: false, values);
 
