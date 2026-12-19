@@ -1199,6 +1199,41 @@ test('group summaries preserve selection, pending order and disk bytes across re
   assert.equal(total((await Report.open(uri)).layout).detail, 'Count of customer.name');
 });
 
+for (const action of ['undo','redo']) for (const saveAs of [false,true]) {
+  test(`group summary ${action} during ${saveAs ? 'Save As' : 'Save'} reaches the reopened report`, async t => {
+    const source = path.resolve(__dirname, '../../../tests/fixtures/meridian/GroupDrawings.rpt');
+    const {doc,uri} = await fixture(t,source);
+    const target = saveAs ? {fsPath:path.join(path.dirname(uri.fsPath),'copy.rpt')} : uri;
+    const {id} = doc.layout.groups[0];
+    const order = doc.change([{group:'groupOrders',id,value:'Descending'}],doc.epoch);
+    const summary = await doc.insertSummary({groupId:id,field:'customer.name',function:'Count'},doc.epoch);
+    if (action === 'redo') await summary.undo();
+    doc.newest = action === 'undo' ? summary : order;
+
+    // Trigger history after the first file is published, while the save still owns the queue.
+    const remove = fs.rm.bind(fs);
+    const directory = await fs.realpath(path.dirname(target.fsPath));
+    let history;
+    t.mock.method(fs,'rm',async (file,options) => {
+      await remove(file,options);
+      if (!history && path.relative(directory,path.dirname(file)) === '' && path.basename(file).startsWith('.rptstudio-')) {
+        doc.newest = action === 'undo' ? order : summary;
+        history = summary[action]();
+      }
+    });
+    await doc.saveLatest(target,!saveAs,undefined,() => {});
+    assert.ok(history);
+    await history;
+    const hasSummary = layout => layout.sections.some(s => s.objects.some(o => o.name === 'GroupSummary1'));
+    const reopened = await Report.open(target);
+    assert.equal(hasSummary(doc.layout),action === 'redo');
+    assert.equal(hasSummary(reopened.layout),hasSummary(doc.layout));
+    assert.equal(reopened.layout.groups[0].order,'Descending');
+    if (saveAs) assert.deepEqual(await fs.readFile(uri.fsPath),await fs.readFile(source));
+    else assert.equal(doc.savedNewest,doc.newest);
+  });
+}
+
 test('suppression formulas validate in their stored dialect, support undo/redo and save cleanly', async t => {
   const {doc, uri} = await fixture(t);
   const source = path.resolve(__dirname, '../../../tests/fixtures/meridian/SuppressionDialects.rpt');
