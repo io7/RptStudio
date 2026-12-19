@@ -72,7 +72,8 @@ async function testKeyboardAndHistory({page, history, openFile, closeFile, saveF
 
   await history('Undo');
   await until(async () => await boxItem().count() === 1, 'Undo did not restore ' + boxName);
-  await boxItem().click();
+  assert.equal(await view.locator('#properties h3').textContent(), boxName, 'Undo must select the restored box');
+  await until(() => focused(boxItem()), 'Undo did not put keyboard focus back on ' + boxName);
   await until(async () => await view.locator('#properties h3').textContent() === boxName && await inspector('Left') === pageLimit, 'Restored ' + boxName + ' did not keep edge position');
   await history('Undo');
   await until(async () => await inspector('Left') === nearEdge, 'Second Undo did not step back the edge nudge');
@@ -84,7 +85,7 @@ async function testKeyboardAndHistory({page, history, openFile, closeFile, saveF
   // 5. Undo Delete once, save, close and reopen to verify persisted clamped bounds.
   await history('Undo');
   await until(async () => await boxItem().count() === 1, 'Undo before save did not restore ' + boxName);
-  await boxItem().click();
+  await until(() => focused(boxItem()), 'Repeated Undo did not restore focus to ' + boxName);
   await until(async () => await inspector('Left') === pageLimit, 'Restored ' + boxName + ' before save did not keep edge position');
   await saveFile(file);
   assert.equal(await dirty(), false, 'Saved report should be clean');

@@ -25,6 +25,7 @@ async function testDeleteControls({page, openFile, saveFile, closeFile, history}
   // Undo restores HoursHeading and preserves Text1 pending label; Redo deletes HoursHeading again.
   await history('Undo');
   await until(async () => (await view.locator('#tree').getByTitle('Field heading · HoursHeading', {exact: true}).count()) === 1, 'Undo did not restore HoursHeading');
+  assert.equal(await view.locator('#properties h3').textContent(), 'HoursHeading');
   await history('Redo');
   await until(async () => (await view.locator('#tree').getByTitle('Field heading · HoursHeading', {exact: true}).count()) === 0, 'Redo did not delete HoursHeading');
 

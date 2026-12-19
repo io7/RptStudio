@@ -631,8 +631,11 @@ byId("object-picker").onchange = e => {
 };
 
 if (editorHost) {
-  editorHost.start((name, model, edits, selection) =>
-    setDocument({name}, model, selection?.id ?? state.selected?.id, selection?.scope ?? byId("scope").value, edits, selection?.name, selection?.pictureIndex, selection?.textElement));
+  editorHost.start((name, model, edits, selection) => {
+    setDocument({name}, model, selection?.id ?? state.selected?.id, selection?.scope ?? byId("scope").value, edits, selection?.name, selection?.pictureIndex, selection?.textElement);
+    if (selection?.focusCanvas && !state.busy && byId("scope").value === selection.scope && state.selected?.id === selection.id)
+      canvasItems.get(state.selected)?.focus({preventScroll:true});
+  });
 } else operation(async () => {
   const response = await fetch("/sample.rpt");
   if (!response.ok) throw new Error("The sample is unavailable. Use Open report to choose a file.");

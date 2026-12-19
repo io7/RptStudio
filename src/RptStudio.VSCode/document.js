@@ -260,7 +260,7 @@ class Report {
         selection = {scope, id:added[0].id};
       } else if (operation.deleteControl) {
         selection = {scope:targetScope};
-
+        undoSelection = {scope:targetScope, id:operation.deleteControl, focusCanvas:true};
       } else if (operation.setObjectFormat || focusTarget) {
         const {scope,index,group,section,placement,textElement} = focusTarget ?? operation.setObjectFormat.target;
         const idIn = model => {

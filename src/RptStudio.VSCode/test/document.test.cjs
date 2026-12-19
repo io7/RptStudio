@@ -1242,6 +1242,8 @@ test('deleting a control preserves pending edits on other controls, supports und
 
   await del.undo();
   assert.ok(byName(doc.layout, 'HoursHeading'));
+  assert.equal(del.undoSelection?.id, heading.id);
+  assert.equal(del.undoSelection?.scope, '');
   assert.equal(doc.edits.labels[title.id], 'Kept title');
 
   await del.redo();
@@ -1251,6 +1253,24 @@ test('deleting a control preserves pending edits on other controls, supports und
   const reopened = await Report.open(uri);
   assert.equal(byName(reopened.layout, 'HoursHeading'), undefined);
   assert.equal(byName(reopened.layout, 'Text1').text, 'Kept title');
+});
+
+test('undo after deleting and saving a child control selects it in its original subreport', async t => {
+  const {doc,uri} = await fixture(t, path.resolve(__dirname, '../../../tests/fixtures/ComponentGallery.rpt'));
+  const scope = doc.layout.subreports[0].id;
+  await doc.insert(insertion('Box','ChildBox',scope),doc.epoch);
+  const box = () => doc.layout.subreports.find(sub => sub.id === scope).layout.sections[0].objects.find(o => o.name === 'ChildBox');
+  const id = box().id;
+  const del = await doc.deleteControl(id,scope,doc.epoch);
+  assert.equal(box(),undefined);
+  await doc.save(uri,true);
+  await del.undo();
+  assert.equal(box().id,id);
+  assert.equal(del.undoSelection?.id,id);
+  assert.equal(del.undoSelection?.scope,scope);
+  await del.redo();
+  assert.equal(box(),undefined);
+  assert.deepEqual(del.selection,{scope});
 });
 
 test('Extended accepts only supported diagonals, including when converting a straight line', async () => {
