@@ -1,22 +1,31 @@
 'use strict';
-const vscode = require('vscode');
 const path = require('node:path');
 const {run} = require('./engine');
-const {chooseSqlServer} = require('./sql-server');
 const {writeReport} = require('./document');
 
-function printPreview(doc) {
-  let root, active, refreshing, revision = 0;
+function printPreview(doc, vscode, chooseSqlServer) {
+  let root, active, refreshing, pendingRefresh, revision = 0;
   const tabs = new Map();
-  function visiblePage(tab, page) {
-    return {...page, activeTab:tab.id, tabs:[...tabs.values()].map(t => ({id:t.id,caption:t.caption})),
+  function openMain(tab) {
+    root = active = tab;
+    tabs.clear(); tabs.set(tab.id,tab);
+  }
+  function visiblePage(tab, page, visible = tabs.values()) {
+    return {...page, activeTab:tab.id, tabs:[...visible].map(t => ({id:t.id,caption:t.caption})),
       links:tab.links.flatMap((link,index) => link.page === page.number ? [{...link,target:undefined,index}] : [])};
   }
   return async (action, value) => {
     if (action === 'close' || action === 'cancel') {
       revision++;
+      pendingRefresh = undefined;
       refreshing?.cancel();
       if (action === 'close') { root = active = undefined; tabs.clear(); }
+      return;
+    }
+    if (action === 'accept-refresh') {
+      if (!pendingRefresh || value !== revision) throw new Error('This refresh is no longer available.');
+      openMain(pendingRefresh);
+      pendingRefresh = undefined;
       return;
     }
     if (action === 'render' || action === 'sqlite' || action === 'sqlserver' || action === 'saved') {
@@ -25,6 +34,7 @@ function printPreview(doc) {
       const ranges = typeof value === 'string' ? {} : value?.ranges;
       if (typeof data !== 'string' || Buffer.byteLength(data) > 8*1024*1024) throw new Error('Choose up to 8 MiB of preview data.');
       const current = ++revision;
+      pendingRefresh = undefined;
       refreshing?.cancel();
       const source = new vscode.CancellationTokenSource();
       refreshing = source;
@@ -46,10 +56,13 @@ function printPreview(doc) {
         const pdf = Buffer.from(result.pdf, 'base64');
         const first = await run('print-page', pdf, 1, source.token);
         if (current !== revision) return;
-        root = active = {id:'main',caption:'Main report',path:[],page:1,pdf,report,links:result.links ?? [],
+        const main = {id:'main',caption:'Main report',path:[],page:1,pdf,report,links:result.links ?? [],
           data:result.refreshedData ?? data,saved:action === 'saved',warnings:result.warnings};
-        tabs.clear(); tabs.set(root.id,root);
-        return {...visiblePage(root,first), warnings:result.warnings, tableGuide:result.tableGuide, ranges:result.ranges,
+        // A Cancel click can cross the completed worker reply on its way to the webview.
+        // Keep the displayed tabs and export until that view accepts the refreshed page.
+        if (action === 'render') openMain(main);
+        else pendingRefresh = main;
+        return {...visiblePage(main,first,[main]), refreshId:current, warnings:result.warnings, tableGuide:result.tableGuide, ranges:result.ranges,
           refreshedData:result.refreshedData, savedRowCount:result.savedRowCount, savedRowsMessage:result.refreshMessage ?? result.savedRowsMessage};
       } finally {
         if (refreshing === source) refreshing = undefined;

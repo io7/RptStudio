@@ -47,6 +47,40 @@ test('Number tab recognizes the worker presets, drafts, formulas and mixed value
   assert.equal(style(grouped, [], {ZeroValueString:{formula:'"NIL"'}}), 'minus-grouped-2');
 });
 
+test('a cancelled SQLite reply cannot replace the PDF before the view accepts it', async t => {
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(),'rptstudio-refresh-'));
+  t.after(() => fs.rm(folder,{recursive:true,force:true}));
+  const fixtures = path.resolve(__dirname,'../../../tests/fixtures/meridian');
+  const file = fsPath => ({scheme:'file',fsPath});
+  const doc = await Report.open(file(path.join(fixtures,'GroupDrawings.rpt')));
+  const {printPreview} = require('../print-preview');
+  let output;
+  const preview = printPreview(doc, {
+    CancellationTokenSource:class { cancel() {} dispose() {} },
+    Uri:{file},
+    window:{
+      showOpenDialog:async () => [file(path.join(fixtures,'PreviewCustomers.sqlite'))],
+      showSaveDialog:async () => file(output)
+    }
+  });
+  async function exported(name) {
+    output = path.join(folder,name+'.pdf');
+    await preview('export');
+    return fs.readFile(output);
+  }
+  const shown = await preview('render','[]');
+  const original = await exported('original');
+  const ignored = await preview('sqlite','[]');
+  assert.notEqual(ignored.text,shown.text);
+  await preview('cancel');
+  assert.ok(original.equals(await exported('cancelled')), 'The unseen refresh replaced the exported PDF');
+  const retry = await preview('sqlite','[]');
+  await assert.rejects(preview('accept-refresh',ignored.refreshId),/no longer available/);
+  await preview('accept-refresh',retry.refreshId);
+  assert.equal((await run('print-page',await exported('retry'),1)).text,retry.text);
+  await preview('close');
+});
+
 test('SQL Server commands reject connection options and do not accept a report-supplied endpoint', async t => {
   const folder = await fs.mkdtemp(path.join(os.tmpdir(),'rptstudio-sqlserver-'));
   t.after(() => fs.rm(folder,{recursive:true,force:true}));

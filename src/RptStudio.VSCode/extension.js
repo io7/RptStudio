@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const {randomBytes} = require('node:crypto');
 const {Report} = require('./document');
 const {printPreview} = require('./print-preview');
-const {newReportFromSqlServer} = require('./sql-server');
+const {newReportFromSqlServer, chooseSqlServer} = require('./sql-server');
 const {run, MAX_FILE, MAX_CLOCKS} = require('./engine');
 const viewType = 'rptstudio.design';
 // The undo label of a Parameter Fields command, such as "Rename parameter field".
@@ -146,7 +146,7 @@ function activate(context) {
       const nonce = randomBytes(18).toString('base64');
       const uri = file => web.asWebviewUri(vscode.Uri.joinPath(media, file)).toString();
       const policy = "default-src 'none'; style-src " + web.cspSource + " 'unsafe-inline'; script-src 'nonce-" + nonce + "'; img-src data:;";
-      const print = printPreview(doc);
+      const print = printPreview(doc, vscode, chooseSqlServer);
       const nativeCommands = {
         insert: msg => ['Insert ' + msg.control.kind, insertControl(withMode(msg.control), doc.epoch)],
         insertGroup: msg => ['Insert group', doc.insertGroup(msg.group, doc.epoch)],

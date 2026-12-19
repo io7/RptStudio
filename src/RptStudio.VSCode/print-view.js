@@ -103,6 +103,10 @@ function createPrintPreview(request, closeSnapshot) {
           item('.print-tables div').textContent = result.tableGuide;
           item('.print-tables').hidden = !result.tableGuide;
         }
+        if (loadingRows) {
+          button('cancel').hidden = true;
+          await request('accept-refresh', result.refreshId);
+        }
       } catch (error) {
         if (dialog.open && current === generation) {
           message.textContent = error.message;
