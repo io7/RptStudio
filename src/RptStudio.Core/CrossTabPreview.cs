@@ -273,6 +273,8 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
                     activeRules.Add(new("CurrencyPosition", posFormula, "RptStudioMatrixValue"));
                 foreach (var ext in rule.Number.ExtendedFormulas)
                     activeRules.Add(new(ext.Property, ext.Formula, "RptStudioMatrixValue"));
+                // Only the selected measure and intersections with values need their format prompts.
+                NativeParameterPrompt.RequireAnswers(layout, baseInput.Keys, activeRules.Select(r => r.Formula));
                 foreach (var (value, rowResult) in EvaluateCells(rawValues, activeRules))
                 {
                     var overrides = new NumberFormatOverrides();

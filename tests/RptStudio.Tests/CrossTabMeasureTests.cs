@@ -315,6 +315,36 @@ public sealed class CrossTabMeasureTests
     }
 
     [Fact]
+    public async Task SubtotalFormatReadsItsOwnListPromptWithoutAffectingTheOtherMeasure()
+    {
+        var definition = new ParameterDefinition { Name = "Regions", Type = "String", AllowMultipleValues = true, Optional = true };
+        var withList = ReportDocument.Open(Invoice).SetParameter(new("", "Create", Definition: definition));
+        const string rule = """If HasValue({?Regions}) Then (If {region.name} In {?Regions} Then 3 Else 1) Else 2""";
+        byte[] bytes = ReportDocument.Open(withList).SetObjectFormat(new(new("", 10) { FormatDialog = true },
+            [new("DecimalPlaces", Formula: rule)]));
+        var doc = ReportDocument.Open(bytes);
+        string grid = GridId(doc);
+        var rows = new[] { new { due_date = "2025-11-01", name = "East", amount_gross = 17.25m, invoice_id = 1 } };
+        var missing = JsonSerializer.SerializeToElement(new { reportDate = "2025-10-31", rows });
+        Assert.Equal("1", doc.PreviewCrossTab(grid, missing.GetRawText(), 1).Rows[0][^1]);
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintedReport.RenderAsync(bytes, missing));
+        Assert.Contains("Supply 'Regions'", error.Message);
+        foreach (var (answer, expected) in new (string[]?, string)[] { (["East"], "17.250"), (null, "17.25"), (["West"], "17.3") })
+        {
+            var data = JsonSerializer.SerializeToElement(new { reportDate = "2025-10-31", rows, parameters = new { Regions = answer } });
+            var result = doc.PreviewCrossTab(grid, data.GetRawText());
+            Assert.Equal(new[] { "Current", "17.25", expected }, result.Rows[0]);
+            var printed = await PrintedReport.RenderAsync(bytes, data);
+            Assert.Empty(printed.Warnings);
+            using var pdf = PdfDocument.Open(printed.Pdf);
+            var words = pdf.GetPage(1).GetWords().Select(w => w.Text).ToArray();
+            Assert.Equal(expected == "17.25" ? 4 : 1, words.Count(word => word == expected));
+        }
+        Assert.Equal(error.Message, Assert.Throws<ArgumentException>(() => doc.PreviewCrossTab(grid, missing.GetRawText())).Message);
+        Assert.Equal(error.Message, Assert.Throws<ArgumentException>(() => doc.PreviewCrossTab(grid, missing.GetRawText(), null)).Message);
+    }
+
+    [Fact]
     public async Task ConditionalDecimalPlacesCanReadEnclosingBandFieldsAndSkipUnselectedIntersections()
     {
         // Row total (10) is 150 while detail cells (8) are 50 and 100; an out-of-range branch
