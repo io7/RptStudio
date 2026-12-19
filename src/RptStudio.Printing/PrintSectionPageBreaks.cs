@@ -101,7 +101,13 @@ internal static class PrintSectionPageBreaks
                 [{ NewPageBefore: true, NewPageBeforeFormula: null, NewPageAfter: false, NewPageAfterFormula: null }] &&
             !report.Sections.Any(s => s.Type == SectionType.GroupFooter && (s.NewPageAfter || s.NewPageAfterFormula != null));
         string? endBreak = main ? ReportEndBreak(report, bands) : null;
-        if (!splitGroups && !detailBreaks && pageLimit == 0 && dualGroups.Length == 0 && !footers.Affects(report) && endBreak == null && startsPageTwo == null) return rdl;
+        bool emptyGroupBreak = main && report.Groups.Count == 1 &&
+            report.Sections.Where(s => s.Type == SectionType.GroupFooter).ToArray() is
+                [{ NewPageAfter: true, NewPageAfterFormula: null, Suppress: false, SuppressFormula: null }] &&
+            report.Sections.Where(s => s.Type == SectionType.ReportFooter).ToArray() is
+                [{ Objects.Count: > 0, Suppress: false, SuppressFormula: null, NewPageBefore: false, NewPageBeforeFormula: null }];
+        if (!splitGroups && !detailBreaks && pageLimit == 0 && dualGroups.Length == 0 && !footers.Affects(report) &&
+            endBreak == null && startsPageTwo == null && !emptyGroupBreak) return rdl;
 
         var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
         XNamespace ns = doc.Root!.Name.Namespace;
@@ -168,6 +174,19 @@ internal static class PrintSectionPageBreaks
         var countRow = pageLimit > 0 && rows is { Length: > 0 }
             ? PrintVisibleRecords.Insert(table, rows, bands.Length, reportScope, pageLimit, condition => BreakRow(condition), NewName) : null;
         changed |= countRow != null;
+        if (emptyGroupBreak && dataSet != null)
+        {
+            // Without a record the grouping never runs. The converter prints one copy
+            // of the group and details at the start of the table footer instead.
+            var lastCopy = table.Element(ns + "Footer")?.Element(ns + "TableRows")?.Elements(ns + "TableRow")
+                .LastOrDefault(row => row.Descendants(ns + "Textbox").Any(t =>
+                    ((string?)t.Attribute("Name"))?.EndsWith("_NoRows", StringComparison.Ordinal) == true));
+            if (lastCopy != null)
+            {
+                lastCopy.AddAfterSelf(BreakRow($"CountRows(\"{dataSet}\") = 0"));
+                changed = true;
+            }
+        }
         if (endBreak != null && dataSet != null)
         {
             // The renderer drops a last page that nothing is placed on. A row of no height,

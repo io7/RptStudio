@@ -165,10 +165,7 @@ public sealed class GroupedVisibleRecordTests
     [InlineData(3, "", "Title Customer FinalBand")]
     public async Task GroupBreakBeforeSeparatesTheTitleFromTheFirstRecord(short limit, string tiers, string expected)
     {
-        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
-        doc = ReportDocument.Open(doc.InsertGroup(new("", "customer.tier", "Ascending")));
-        doc = Label(Label(doc, "Report header", "Title"), "Report footer", "FinalBand");
-        doc = Label(Label(doc, "Group header 0", "GroupHead"), "Group footer 0", "GroupEnd");
+        var doc = TitledGroup();
         int group = doc.Layout.Sections.ToList().FindIndex(s => s.Name == "Group header 0");
         var report = doc.SetObjectFormat(new(new("", Section: group), [new("NewPageBefore", "true")]));
         var rows = tiers.Select((t, i) => new Dictionary<string, object>
@@ -176,6 +173,33 @@ public sealed class GroupedVisibleRecordTests
         var result = await PrintedReport.RenderAsync(SetPaging(report, limit, null), JsonSerializer.SerializeToElement(new { rows }));
         Assert.Empty(result.Warnings);
         Assert.Equal(expected, PageWords(result.Pdf, "Title|Customer|Line[A-Z]|FinalBand"));
+    }
+
+    private static ReportDocument TitledGroup()
+    {
+        var doc = ReportDocument.Open(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt")));
+        doc = ReportDocument.Open(doc.InsertGroup(new("", "customer.tier", "Ascending")));
+        doc = Label(Label(doc, "Report header", "Title"), "Report footer", "FinalBand");
+        return Label(Label(doc, "Group header 0", "GroupHead"), "Group footer 0", "GroupEnd");
+    }
+
+    // The no-data pass prints the group once. The stored break on its footer still
+    // starts the next page, with a page header, before the report footer.
+    [Theory]
+    [InlineData(false, false, "Title Customer GroupHead GroupEnd FinalBand")]
+    [InlineData(true, false, "Title Customer GroupHead GroupEnd|Customer FinalBand")]
+    [InlineData(true, true, "Title Customer GroupHead GroupEnd|Customer FinalBand")]
+    public async Task EmptyGroupStillHonorsItsFooterBreak(bool after, bool before, string expected)
+    {
+        var doc = TitledGroup();
+        int Section(string name) => doc.Layout.Sections.ToList().FindIndex(s => s.Name == name);
+        if (after)
+            doc = ReportDocument.Open(doc.SetObjectFormat(new(new("", Section: Section("Group footer 0")), [new("NewPageAfter", "true")])));
+        if (before)
+            doc = ReportDocument.Open(doc.SetObjectFormat(new(new("", Section: Section("Report footer")), [new("NewPageBefore", "true")])));
+        var result = await PrintedReport.RenderAsync(SetPaging(doc.SaveDesign(new()), 2, null), JsonSerializer.SerializeToElement(new { rows = Array.Empty<object>() }));
+        Assert.Empty(result.Warnings);
+        Assert.Equal(expected, PageWords(result.Pdf, "Title|Customer|GroupHead|GroupEnd|FinalBand"));
     }
 
     private static string PageWords(byte[] pdf, string pattern)
