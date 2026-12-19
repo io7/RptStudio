@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using RptStudio.Core;
 using RptStudio.Printing;
 using Xunit;
@@ -126,10 +127,12 @@ public sealed partial class ModificationFormulaTests
             Assert.Equal(scope.Length == 0 ? " 3:04:05AM" : " 2:07:09PM", sites["WhenModified"]);
         }
         var page = await PrintHeading(doc.SaveDesign(new()), sample);
-        Assert.True(page.Split("1:24:36PM").Length >= 3, page);
+        // The two selected customers each print a child heading. Both use the
+        // parent print time and the child's own modification time.
+        Assert.Equal(3, Regex.Matches(page, "1:24:36PM").Count);
         Assert.DoesNotContain("7:42:55PM", page);
-        Assert.Contains("3:04:05AM", page);
-        Assert.Contains("2:07:09PM", page);
+        Assert.Equal(1, Regex.Matches(page, "3:04:05AM").Count);
+        Assert.Equal(2, Regex.Matches(page, "2:07:09PM").Count);
     }
 
     [Fact]
