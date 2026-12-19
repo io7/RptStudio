@@ -25,8 +25,11 @@ function Test-SavedRows([string]$fixture, [switch]$WithSubreport) {
         Wait-For { (Editor-Control 'RptStudioPrintPosition').Current.Name -ceq "Page $number of $total" } "saved page $number" | Out-Null
         $text = (Editor-Control 'RptStudioPrintText').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
         if ($WithSubreport -and $number -eq $total -and $text -cnotmatch '(?s)R1.*R2.*R3') { throw 'Missing saved lines on the last page.' }
-        $months = [regex]::Matches($text, '2024-\d\d')
-        if ($months.Count -ne 1 -or $months[0].Value -cne ('2024-{0:D2}' -f $number)) {
+        $months = [regex]::Matches($text, '\b(?:\d{1,2}/2024|2024-\d\d)\b')
+        $expectedMonth = if ([Globalization.CultureInfo]::CurrentCulture.DateTimeFormat.ShortDatePattern -ceq 'M/d/yyyy') {
+            "$number/2024"
+        } else { '2024-{0:D2}' -f $number }
+        if ($months.Count -ne 1 -or $months[0].Value -cne $expectedMonth) {
             throw "Wrong monthly group on saved-data page $number."
         }
         $pages[$number] = $text

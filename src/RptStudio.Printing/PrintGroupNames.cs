@@ -1,12 +1,38 @@
+using System.Runtime.CompilerServices;
 using System.Xml.Linq;
 using Majorsilence.Crystal.Converter;
 using Majorsilence.Crystal.Model;
+using Majorsilence.Crystal.Parser;
 using RptStudio.Core;
 
 namespace RptStudio.Printing;
 
 internal static class PrintGroupNames
 {
+    [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "GroupNameExpression")]
+    internal static extern string Caption(RdlConverter? _, GroupDefinition group);
+
+    // The printer with a short date of M/d/yyyy prints January as 1/2024.
+    // Change only the native monthly caption. The grouping and sorting keys,
+    // chart labels and GroupName formulas have independent representations.
+    internal static string MonthlyCaptions(ReportDefinition report, string rdl)
+    {
+        if (!report.Groups.Any(g => g.Condition == GroupCondition.Monthly) ||
+            MachineFormats.Current.ShortDatePattern is not ("M/d/yyyy" or "M'/'d'/'yyyy")) return rdl;
+        var captions = report.Groups.Where(g => g.Condition == GroupCondition.Monthly)
+            .Select(g => "=" + Caption(null, g)).ToHashSet(StringComparer.Ordinal);
+        var document = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
+        XNamespace ns = document.Root!.Name.Namespace;
+        bool changed = false;
+        foreach (var value in document.Descendants(ns + "Textbox").Elements(ns + "Value"))
+        {
+            if (!captions.Contains(value.Value)) continue;
+            value.Value = value.Value.Replace("\"yyyy-MM\"", "\"M'/'yyyy\"", StringComparison.Ordinal);
+            changed = true;
+        }
+        return changed ? document.ToString(SaveOptions.DisableFormatting) : rdl;
+    }
+
     // Read the same key the converted table groups on. For dates this is the start of the
     // interval, for a formula group it is the evaluated formula column of this report.
     internal static string Expression(FormulaEngine.GroupField field, IReadOnlyList<GroupDefinition> definitions, XElement table)

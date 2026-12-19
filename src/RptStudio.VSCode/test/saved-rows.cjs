@@ -24,13 +24,14 @@ async function checkSavedPages({page, openFile, closeFile}, workspace, withSubre
     assert.deepEqual(data.subreports['/7'].map(row => row['underlay_probe1.row_label']), ['R1','R2','R3']);
   }
   const total = 6;
+  const monthFirst = new Date(2004,0,22).toLocaleDateString() === '1/22/2004';
   const text = dialog.locator('pre');
   const pages = [];
   for (let number=1; number<=total; number++) {
     if (number>1) await dialog.getByRole('button',{name:'Next page'}).click();
     await until(async () => (await dialog.locator('.print-position').textContent()) === 'Page '+number+' of '+total, 'Missing saved-data page '+number);
     const value = await text.textContent();
-    assert.deepEqual(value.match(/2024-\d\d/g), ['2024-0'+number]);
+    assert.deepEqual(value.match(/\b(?:\d{1,2}\/2024|2024-\d\d)\b/g), [monthFirst ? number+'/2024' : '2024-0'+number]);
     if (withSubreport && number === total) assert.match(value,/R1[\s\S]*R2[\s\S]*R3/);
     pages.push(value);
   }

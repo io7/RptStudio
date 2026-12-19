@@ -58,7 +58,7 @@ public sealed class SavedRowsTests
         Assert.Contains("data-bound subreports", error.Message);
     }
 
-    [SavedOrdersTest(child: true)]
+    [SavedOrdersTest(child: true), InvariantCulture]
     public async Task ParentAndChildReadTheirOwnNativeCachesAndReplayTheSixMonthlyPages()
     {
         var original = ControlTests.CreateSavedSubreport(Report("SavedOrders.rpt"), Report("SavedChildLines.rpt"));
@@ -88,7 +88,7 @@ public sealed class SavedRowsTests
             var page = PrintedReport.ReadPage(result.Pdf, i);
             Assert.Equal(6, page.Count);
             Assert.Equal(page.Text, PrintedReport.ReadPage(replay.Pdf, i).Text);
-            Assert.Contains($"2024-{i:00}", page.Text);
+            Assert.Contains($"{i}/2024", page.Text);
             if (i == 6) Assert.Matches(@"(?s)R1.*R2.*R3", page.Text);
         }
         Assert.Equal(original, ReportDocument.Open(original).SaveCopy(new Dictionary<string,string>()));
@@ -149,7 +149,7 @@ public sealed class SavedRowsTests
         Assert.Contains("/7", error.Message);
     }
 
-    [SavedOrdersTest]
+    [SavedOrdersTest, InvariantCulture]
     public async Task ReopensThirtyNativeSavedRowsOfflineAndStartsEachMonthOnItsOwnPage()
     {
         var original = Report("SavedOrders.rpt");
@@ -168,7 +168,9 @@ public sealed class SavedRowsTests
         {
             var printed = PrintedReport.ReadPage(result.Pdf, page);
             Assert.Equal(6, printed.Count);
-            Assert.Equal($"2024-{page:00}", Assert.Single(Regex.Matches(printed.Text, @"2024-\d\d")).Value);
+            // The saved design uses the machine's numeric month and year in the group name.
+            Assert.Equal($"{page}/2024", Assert.Single(Regex.Matches(printed.Text, @"\b\d{1,2}/2024\b")).Value);
+            Assert.DoesNotContain($"2024-{page:00}", printed.Text);
             Assert.Equal(printed.Text, PrintedReport.ReadPage(replay.Pdf, page).Text);
         }
         Assert.Equal(original, ReportDocument.Open(original).SaveCopy(new Dictionary<string,string>()));

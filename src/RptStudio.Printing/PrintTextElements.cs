@@ -142,7 +142,7 @@ internal sealed class PrintTextElements
         var textObjects = report.Sections.SelectMany(s => s.Objects).OfType<TextObject>().ToLookup(o => RdlConverter.SubreportRdlName("", o.Name));
         var fields = KnownFields(null, report);
         var parameters = ParameterNames(null, report);
-        var groups = report.Groups.Select((g, i) => KeyValuePair.Create($"Group #{i + 1} Name", GroupName(null, g))).ToDictionary(StringComparer.OrdinalIgnoreCase);
+        var groups = report.Groups.Select((g, i) => KeyValuePair.Create($"Group #{i + 1} Name", PrintGroupNames.Caption(null, g))).ToDictionary(StringComparer.OrdinalIgnoreCase);
         var boxes = doc.Descendants(ns + "Textbox").ToLookup(b => (string?)b.Attribute("Name"));
         foreach (var (name, elements) in names)
         {
@@ -230,8 +230,6 @@ internal sealed class PrintTextElements
     private static extern Dictionary<string, string> KnownFields(RdlConverter? _, ReportDefinition report);
     [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "BuildParameterMap")]
     private static extern Dictionary<string, string> ParameterNames(RdlConverter? _, ReportDefinition report);
-    [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "GroupNameExpression")]
-    private static extern string GroupName(RdlConverter? _, GroupDefinition group);
     [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "EmbeddedDateFormats")]
     private static extern Func<string, string?> EmbeddedFormats(RdlConverter? _, TextObject text, ReportDefinition report);
     [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "ResolveTextWithFieldRefs")]

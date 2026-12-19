@@ -77,6 +77,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             var updated = PrintPlainCaptions.ApplySingleLineIndents(definition, layout, PrintGroupFooterFields.Rewrite(definition, layout, rdl));
             updated = PrintGroupStatistics.Rewrite(updated);
             if (formats != null) updated = formats.TextElements.Rewrite(definition, layout, updated);
+            updated = PrintGroupNames.MonthlyCaptions(definition, updated);
             updated = PrintCrossTabFormats.Rewrite(definition, layout, updated);
             updated = PrintSectionPageBreaks.Rewrite(definition, PrintRunningTotals.Apply(definition, updated), footers, scope, layout);
             updated = PrintChartText.Apply(layout, updated);
