@@ -852,9 +852,9 @@ public sealed class RunningTotalPageFooterTests
         var (lines, warnings) = await PrintPipelineAsync(rep, lay, data);
         Assert.Empty(warnings);
         string p1Footer = Assert.Single(NonDetailLines(lines, "1 "));
-        Assert.Contains(p1Sum.ToString("#,##0.000", CultureInfo.InvariantCulture), p1Footer);
-        Assert.Contains((p1Sum * 2).ToString("#,##0.000", CultureInfo.InvariantCulture), p1Footer);
-        Assert.Contains(p1Sum.ToString("#,##0.0000", CultureInfo.InvariantCulture), p1Footer);
+        Assert.Contains(" " + p1Sum.ToString("#,##0.000", CultureInfo.InvariantCulture) + " ", " " + p1Footer + " ");
+        Assert.Contains(" " + (p1Sum * 2).ToString("#,##0.000", CultureInfo.InvariantCulture) + " ", " " + p1Footer + " ");
+        Assert.Contains(" " + p1Sum.ToString("#,##0.0000", CultureInfo.InvariantCulture) + " ", " " + p1Footer + " ");
         Assert.Contains($"MATCH:{p1Cnt}", p1Footer);
         Assert.DoesNotContain((p1Sum + nextRowQty).ToString("#,##0.000", CultureInfo.InvariantCulture), p1Footer);
         Assert.DoesNotContain(((p1Sum + nextRowQty) * 2).ToString("#,##0.000", CultureInfo.InvariantCulture), p1Footer);
@@ -865,7 +865,7 @@ public sealed class RunningTotalPageFooterTests
         string lastFooter = Assert.Single(NonDetailLines(lines, lastPage + " "));
         Assert.Contains(" " + totalSum.ToString("#,##0", CultureInfo.InvariantCulture) + " ", " " + lastFooter + " ");
         Assert.Contains(" " + (totalSum * 2).ToString("#,##0", CultureInfo.InvariantCulture) + " ", " " + lastFooter + " ");
-        Assert.Contains(totalSum.ToString("#,##0.0", CultureInfo.InvariantCulture), lastFooter);
+        Assert.Contains(" " + totalSum.ToString("#,##0.0", CultureInfo.InvariantCulture) + " ", " " + lastFooter + " ");
         Assert.Contains($"OTHER:{rows.Length}", lastFooter);
 
         // 2. Same DecimalPlaces tooltip probe under a comma-decimal culture (nb-NO).
@@ -874,8 +874,10 @@ public sealed class RunningTotalPageFooterTests
         var nbNo = CultureInfo.GetCultureInfo("nb-NO");
         string noP1Footer = Assert.Single(NonDetailLines(noLines, "1 "));
         static string NormSpaces(string s) => s.Replace('\u00A0', ' ');
-        Assert.Contains(NormSpaces(p1Sum.ToString("#,##0.000", nbNo)), NormSpaces(noP1Footer));
-        Assert.Contains(NormSpaces((p1Sum * 2).ToString("#,##0.000", nbNo)), NormSpaces(noP1Footer));
+        Assert.Contains(" " + NormSpaces(p1Sum.ToString("#,##0.000", nbNo)) + " ", " " + NormSpaces(noP1Footer) + " ");
+        Assert.Contains(" " + NormSpaces((p1Sum * 2).ToString("#,##0.000", nbNo)) + " ", " " + NormSpaces(noP1Footer) + " ");
+        Assert.Contains(" " + NormSpaces(p1Sum.ToString("#,##0.0000", nbNo)) + " ", " " + NormSpaces(noP1Footer) + " ");
+        Assert.Contains($"MATCH:{p1Cnt}", noP1Footer);
         Assert.DoesNotContain(NormSpaces(((p1Sum + nextRowQty) * 2).ToString("#,##0.000", nbNo)), NormSpaces(noP1Footer));
 
         // 3. Variable-driven Rounding rule: page 1 sum (13,260) rounds to 13,300.00 (-2), whereas
