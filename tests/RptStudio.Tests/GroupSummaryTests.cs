@@ -59,6 +59,50 @@ public sealed class GroupSummaryTests
     }
 
     [Fact]
+    public async Task SampleVarianceUsesTheNumericSourceAndResetsBetweenGroups()
+    {
+        var original = Sample("GroupDrawings.rpt");
+        var doc = ReportDocument.Open(original);
+        var group = Assert.Single(doc.Layout.Groups);
+        var function = Assert.Single(doc.Layout.SummaryFunctions, f => f.Name == "Variance");
+        Assert.True(function.NumericOnly);
+        Assert.Throws<ArgumentException>(() => doc.InsertGroupSummary(new(group.Id, "customer.name", function.Name)));
+
+        var request = new NewGroupSummary(group.Id, "customer.credit_limit", function.Name);
+        var saved = doc.InsertGroupSummary(request);
+        var reopened = ReportDocument.Open(saved);
+        var placed = reopened.Layout.Sections.Single(s => s.Name == "Group footer 0").Objects.Single(o => o.Name == "GroupSummary1");
+        Assert.Equal("Variance of customer.credit_limit", placed.Detail);
+        Assert.Equal(StreamBytes(original, name: "QESession"), StreamBytes(saved, name: "QESession"));
+        var summaries = Summaries(saved);
+        Assert.Equal(Summaries(original).Length + 1, summaries.Length);
+        Assert.True(NativeDatabaseFields.Nested(summaries[^1].Data, 126, out var value));
+        var definition = Assert.IsType<NativeSummaryDefinition>(NativeSummaryDefinition.Read(value));
+        Assert.Equal(2, definition.Operation);
+        Assert.Equal(request.Field, definition.Summarized.Name);
+        Assert.Equal(new byte[] { 0, 1, 0, 1 }, summaries[^1].Data[^4..]);
+        Assert.Equal(summaries.Select(s => s.Data), Summaries(reopened.InsertGroupSummary(request)).Select(s => s.Data));
+
+        using var rows = JsonDocument.Parse(Sample("SummaryCustomers.json"));
+        var print = await PrintedReport.RenderAsync(saved, rows.RootElement);
+        Assert.Empty(print.Warnings);
+        string page = PrintedReport.ReadPage(print.Pdf, 1).Text;
+        Assert.Matches(@"(?s)North.*?30\.00\s+400\.00\s+South.*?16\.00\s+0\.00\s*$", page);
+    }
+
+    [Fact]
+    public async Task ASingleObservationLeavesSampleVarianceBlank()
+    {
+        var doc = ReportDocument.Open(Sample("GroupDrawings.rpt"));
+        var saved = doc.InsertGroupSummary(new(Assert.Single(doc.Layout.Groups).Id, "customer.credit_limit", "Variance"));
+        using var rows = JsonDocument.Parse(Sample("CustomerGroups.json"));
+        var print = await PrintedReport.RenderAsync(saved, rows.RootElement);
+        Assert.Empty(print.Warnings);
+        Assert.Matches(@"(?s)Key.*?50\.00\s+Strategic.*?75\.00\s+7,812\.50\s*$",
+            PrintedReport.ReadPage(print.Pdf, 1).Text);
+    }
+
+    [Fact]
     public async Task CountAndAverageReopenBelowTheExistingSubtotalAndPrintPerGroup()
     {
         var original = Sample("GroupDrawings.rpt");
