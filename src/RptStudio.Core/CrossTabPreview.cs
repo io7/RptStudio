@@ -13,7 +13,8 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
 
     public static CrossTabPreview BuildAll(CrossTabDefinition grid, string json) => Build(grid, json, null, null);
 
-    internal static CrossTabPreview Build(CrossTabDefinition grid, string json, int? measureIndex, ReportLayout? layout)
+    internal static CrossTabPreview Build(CrossTabDefinition grid, string json, int? measureIndex, ReportLayout? layout,
+        IReadOnlyDictionary<string, JsonElement>? saved = null)
     {
         if (grid.SummaryError != null) throw new ArgumentException(grid.SummaryError);
         if (grid.Measures.Count == 0 || (measureIndex is int index && (uint)index >= grid.Measures.Count))
@@ -48,12 +49,25 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
         if (data.ValueKind == JsonValueKind.Object && data.TryGetProperty("input", out var input)) data = input;
         var printClock = PrintClock.Read(data, layout?.FixedPrintClock);
         Dictionary<string, JsonElement>? parameters = null;
-        if (data.ValueKind == JsonValueKind.Object && data.TryGetProperty("parameters", out var suppliedParameters) &&
-            suppliedParameters.ValueKind == JsonValueKind.Object)
+        if (layout != null && data.ValueKind == JsonValueKind.Object && data.TryGetProperty("parameters", out var suppliedParameters))
         {
+            if (suppliedParameters.ValueKind != JsonValueKind.Object)
+                throw new ArgumentException("Supply preview parameters as a JSON object.");
             parameters = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
             foreach (var parameter in suppliedParameters.EnumerateObject())
-                parameters["?" + parameter.Name.TrimStart('?')] = parameter.Value.Clone();
+            {
+                string name = parameter.Name.TrimStart('?');
+                if (!layout.Parameters.Any(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
+                    throw new ArgumentException($"Unknown preview parameter '{name}'.");
+                layout.Inputs?.Prompts.GetValueOrDefault(name)?.CheckSingleShape(parameter.Value);
+                if (!parameters.TryAdd("?" + name, parameter.Value))
+                    throw new ArgumentException($"Duplicate preview parameter '{name}'.");
+            }
+        }
+        if (saved is { Count: > 0 })
+        {
+            parameters ??= new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+            foreach (var pair in saved) parameters.TryAdd(pair.Key, pair.Value);
         }
         if (data.ValueKind == JsonValueKind.Object && data.TryGetProperty("rows", out var supplied)) data = supplied;
         if (data.ValueKind != JsonValueKind.Array || data.GetArrayLength() > 5000)
@@ -63,9 +77,18 @@ public sealed record CrossTabPreview(IReadOnlyList<string> Headers, IReadOnlyLis
         var columns = new SortedDictionary<Group, int>();
         var formulaFields = grid.Rows.Concat(grid.Columns).Select(a => a.Field).Concat(measures.Select(m => m.Definition.Field))
             .Where(f => f.StartsWith('@')).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (layout != null && formulaFields.Length > 0)
+        {
+            // A precomputed grouping key needs no prompt. For a calculated key,
+            // use the same missing-answer diagnostic as row preview and print.
+            var calculated = formulaFields.Where(field => data.EnumerateArray().Any(row =>
+                row.ValueKind == JsonValueKind.Object && !row.TryGetProperty(field, out _)));
+            NativeParameterPrompt.RequireAnswers(layout, parameters?.Keys.AsEnumerable() ?? [],
+                calculated.Select(field => new ReportFormula("{" + field + "}")));
+        }
         bool lastBoundary = gridSection?.Name.EndsWith("footer", StringComparison.OrdinalIgnoreCase) == true;
         JsonElement boundaryRow = default;
-        foreach (var row in RecordFormulas.Project(data.EnumerateArray(), layout, formulaFields, printClock))
+        foreach (var row in RecordFormulas.Project(data.EnumerateArray(), layout, formulaFields, printClock, promptValues: parameters))
         {
             if (row.ValueKind != JsonValueKind.Object) throw new ArgumentException("Every preview row must be a JSON object.");
             if (lastBoundary || boundaryRow.ValueKind == JsonValueKind.Undefined) boundaryRow = row.Clone();

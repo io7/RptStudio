@@ -3,6 +3,7 @@ using Majorsilence.Crystal.Parser;
 using OpenMcdf;
 using System.Globalization;
 using System.Security.Cryptography;
+using System.Text.Json;
 
 namespace RptStudio.Core;
 
@@ -78,9 +79,11 @@ public sealed partial class ReportDocument
     {
         if (Layout.LegacyArchive != null) throw new ArgumentException("Row preview needs a decoded section layout.");
         var layout = PlacedReportClocks.Project(FindLayout(scope));
-        var saved = layout.Inputs?.Prompts is { Count: > 0 } prompts ? NativeParameterSelection.ReadForRow(original, prompts) : null;
-        return FormulaEngine.Preview(layout, data, saved);
+        return FormulaEngine.Preview(layout, data, SavedAnswers(layout));
     }
+
+    private Dictionary<string, JsonElement>? SavedAnswers(ReportLayout layout) =>
+        layout.Inputs?.Prompts is { Count: > 0 } prompts ? NativeParameterSelection.ReadForRow(original, prompts) : null;
 
     private ReportLayout FindLayout(string scope)
     {
@@ -135,9 +138,13 @@ public sealed partial class ReportDocument
     public CrossTabPreview PreviewCrossTab(string id, string data, int measure = 0) => PreviewCrossTab(id, data, (int?)measure);
 
     /// <summary>A null measure previews all stored summaries in their native arrangement.</summary>
-    public CrossTabPreview PreviewCrossTab(string id, string data, int? measure) =>
-        controls.TryGetValue(id, out var obj) && obj.CrossTab is { } grid
-            ? CrossTabPreview.Build(grid, data, measure, FindLayout(id[..id.LastIndexOf(':')])) : throw new ArgumentException("Choose a cross-tab to preview.");
+    public CrossTabPreview PreviewCrossTab(string id, string data, int? measure)
+    {
+        if (!controls.TryGetValue(id, out var obj) || obj.CrossTab is not { } grid)
+            throw new ArgumentException("Choose a cross-tab to preview.");
+        var layout = FindLayout(id[..id.LastIndexOf(':')]);
+        return CrossTabPreview.Build(grid, data, measure, layout, SavedAnswers(layout));
+    }
 
     private static void ValidateControlName(ReportLayout layout, string name, LayoutObject? selected = null)
     {
