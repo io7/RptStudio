@@ -16,6 +16,7 @@ internal sealed class LegacyArchiveWriter(bool grouped = false, bool secondSourc
     private int next = 1;
 
     internal Dictionary<string, int> Positions { get; } = [];
+    internal ushort FieldId(string name) => checked((ushort)ids[name]);
     private void Mark(string label) => Positions.Add(label, (int)data.Position);
     private void Word(int value) => writer.Write((ushort)value);
     private void Int(int value) => writer.Write(value);

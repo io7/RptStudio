@@ -297,11 +297,16 @@ internal static class LegacyRecords
             throw new InvalidDataException("Group interval or sort direction does not fit in a native byte.");
         byte interval = (byte)group.Order;
         // An ordinary native group repeats its direction. Mismatched bytes leave the order unknown.
-        byte direction = group.Direction == 1 ? (byte)1 : (byte)0;
+        byte direction = group.Direction switch
+        {
+            1 => 1,
+            2 when group.SecondaryDirection == 2 => 2,
+            _ => 0
+        };
         if (group.Direction > 1 || group.Direction != group.SecondaryDirection)
         {
-            string order = direction == 1 ? "descending" : "ascending";
-            string msg = $"Group #{group.Index + 1} has unsupported sort directions ({group.Direction}, {group.SecondaryDirection}). Converted as {order}.";
+            string order = direction switch { 1 => "descending", 2 => "original order", _ => "ascending" };
+            string msg = $"Check group #{group.Index + 1} sort directions ({group.Direction}, {group.SecondaryDirection}). Converted as {order}.";
             if (mode == LegacyConvertMode.Upgrade) losses.Add(new("GroupOrder", msg));
             else notices.Add(new("GroupOrder", msg));
         }
@@ -358,7 +363,7 @@ internal static class LegacyRecords
                 output.Write(fmt253);
                 output.Write(border237);
                 WriteFontTriple(output, obj.Font!, scaleForText: false, name, mode, notices, losses);
-                WriteFieldFormatBlock(output, obj.FieldFormat, fm, notices);
+                WriteFieldFormatBlock(output, obj.FieldFormat, fm, mode, notices, losses);
                 output.Write(Frame(160, []));
                 break;
             }
@@ -400,7 +405,7 @@ internal static class LegacyRecords
                                 0, 0, 0, 0, 0, 0, .. slot, fieldRef.Pool
                             ]));
                             WriteFontTriple(output, elem.Font, scaleForText: true, name, mode, notices, losses);
-                            WriteFieldFormatBlock(output, elem.Format, fm, notices);
+                            WriteFieldFormatBlock(output, elem.Format, fm, mode, notices, losses);
                             output.Write(Frame(197, []));
                         }
                     }
@@ -584,13 +589,21 @@ internal static class LegacyRecords
     }
 
     private static void WriteFieldFormatBlock(Stream output, LegacyFieldFormat? format, LegacyFieldManagerWriter fm,
-        List<LegacyConversionNotice> notices)
+        LegacyConvertMode mode, List<LegacyConversionNotice> notices, List<LegacyConversionLoss> losses)
     {
         byte[] EncodeHook(int id)
         {
             if (id == 0) return NoField;
-            if (fm.FieldsByLegacyId.TryGetValue(id, out var field) && field.Pool == 1 && field.Field.Operation == 6)
-                return field.Encode();
+            if (fm.FieldsByLegacyId.TryGetValue(id, out var field))
+            {
+                if (field.Pool == 1 && field.Field.Operation == 6) return field.Encode();
+                if (mode == LegacyConvertMode.Upgrade)
+                {
+                    if (!losses.Any(l => l.Kind == "UnresolvedFormat"))
+                        losses.Add(new("UnresolvedFormat", "A format reference points to a field that is not a conditional formula."));
+                    return NoField;
+                }
+            }
             // A nonzero word alone does not prove a formatting formula was present.
             if (!notices.Any(n => n.Kind == "UnresolvedFormat"))
                 notices.Add(new("UnresolvedFormat", "Some format settings could not be matched to a conditional formula. Check the converted formatting."));

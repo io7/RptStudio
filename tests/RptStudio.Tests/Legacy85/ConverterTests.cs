@@ -20,6 +20,7 @@ public sealed class ConverterTests
     {
         using var manifest = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(DirectoryName, "manifest.json")));
         int total = 0;
+        var unresolved = new List<string>();
         foreach (var entry in manifest.RootElement.GetProperty("reports").EnumerateArray())
         {
             string id = entry.GetProperty("id").GetString()!;
@@ -34,6 +35,7 @@ public sealed class ConverterTests
             // A position-only match cannot prove which target column the report used.
             var upgrade = LegacyConverter.Convert(original, LegacyConvertMode.Upgrade, FixedStamp);
             int inferredKeys = id == "IN01" ? 2 : 0;
+            if (display.Notices.Any(n => n.Kind == "UnresolvedFormat")) unresolved.Add(id);
             Assert.Equal(inferredKeys, display.Notices.Count(n => n.Kind == "InferredLink"));
             Assert.Equal(inferredKeys, upgrade.Losses.Count(l => l.Kind == "InferredLink"));
             if (PlaceholderReports.Contains(id))
@@ -123,6 +125,7 @@ public sealed class ConverterTests
             total++;
         }
         Assert.Equal(23, total);
+        Assert.Empty(unresolved);
     }
 
     [Fact]
@@ -245,6 +248,7 @@ public sealed class ConverterTests
                 Assert.Equal(margins[i], BinaryPrimitives.ReadInt32BigEndian(r102.Data.AsSpan(3 + i * 4, 4)));
         }
         var synthDoc = ReportDocument.Open(synthConv.Bytes);
+        Assert.Equal(12240 - margins[0] - margins[1], synthDoc.Layout.WidthTwips);
         var titleObj = synthDoc.Layout.Sections.SelectMany(s => s.Objects).First(o => o.Kind == "Text");
         Assert.Equal("#FF0000", titleObj.Color);
 
@@ -276,15 +280,21 @@ public sealed class ConverterTests
         Assert.Contains("byte", error.Message);
     }
 
-    [Fact]
-    public void ConflictingGroupDirectionsCannotUpgradeSilently()
+    [Theory]
+    [InlineData(0, 1, "Ascending", true)]
+    [InlineData(1, 0, "Descending", true)]
+    [InlineData(1, 1, "Descending", false)]
+    [InlineData(2, 2, "OriginalOrder", true)]
+    [InlineData(3, 3, "Ascending", true)]
+    public void PreservesRepresentableGroupOrdersAndReportsUncertainMappings(
+        ushort first, ushort second, string order, bool needsReview)
     {
-        var archive = WithWord("group condition", 4, 1);
+        var archive = WithWord("group condition", 2, first, second);
         var display = LegacyConverter.Convert(archive, LegacyConvertMode.Display, FixedStamp);
-        Assert.Contains(display.Notices, n => n.Kind == "GroupOrder");
+        Assert.Equal(needsReview, display.Notices.Any(n => n.Kind == "GroupOrder"));
         var upgrade = LegacyConverter.Convert(archive, LegacyConvertMode.Upgrade, FixedStamp);
-        Assert.Contains(upgrade.Losses, l => l.Kind == "GroupOrder");
-        Assert.Equal("Ascending", Assert.Single(ReportDocument.Open(upgrade.Bytes).Layout.Groups).Order);
+        Assert.Equal(needsReview, upgrade.Losses.Any(l => l.Kind == "GroupOrder"));
+        Assert.Equal(order, Assert.Single(ReportDocument.Open(upgrade.Bytes).Layout.Groups).Order);
     }
 
     [Theory]
@@ -310,11 +320,24 @@ public sealed class ConverterTests
         Assert.NotEmpty(ReportDocument.Open(display.Bytes).Layout.Sections);
     }
 
-    private static byte[] WithWord(string position, int offset, ushort value)
+    [Fact]
+    public void AFormatReferenceToAnOrdinaryFormulaCannotUpgradeSilently()
     {
         var writer = new LegacyArchiveWriter(grouped: true, groupOrder: true);
+        writer.Contents();
+        var archive = WithWord("number numeric settings", 4, writer.FieldId("total"), writer: writer);
+        var upgrade = LegacyConverter.Convert(archive, LegacyConvertMode.Upgrade, FixedStamp);
+        Assert.Contains(upgrade.Losses, l => l.Kind == "UnresolvedFormat");
+    }
+
+    private static byte[] WithWord(string position, int offset, ushort value,
+        ushort? next = null, LegacyArchiveWriter? writer = null)
+    {
+        writer ??= new LegacyArchiveWriter(grouped: true, groupOrder: true);
         byte[] contents = writer.Contents();
         BinaryPrimitives.WriteUInt16LittleEndian(contents.AsSpan(writer.Positions[position] + offset), value);
+        if (next.HasValue)
+            BinaryPrimitives.WriteUInt16LittleEndian(contents.AsSpan(writer.Positions[position] + offset + 2), next.Value);
         using var file = new MemoryStream();
         using (var storage = RootStorage.Create(file, OpenMcdf.Version.V3, StorageModeFlags.LeaveOpen))
         {
