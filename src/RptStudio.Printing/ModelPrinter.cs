@@ -83,7 +83,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             return decorations.Mark(layout, formats?.ApplyImageLinks(layout, updated) ?? updated);
         }
 
-        main = PrintBlankSections.RepeatEmptyPageHeader(report, Rewrite(report, main, "Report"));
+        main = PrintBlankSections.RepeatPageHeader(report, Rewrite(report, main, "Report"));
         Visit(report, "Report");
         void Visit(ReportDefinition parent, string scope)
         {

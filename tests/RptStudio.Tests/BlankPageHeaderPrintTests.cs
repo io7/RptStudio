@@ -116,27 +116,48 @@ public sealed class BlankPageHeaderPrintTests
     }
 
     [Theory]
-    [InlineData(0)]
-    [InlineData(1450)]
-    public async Task TablelessReportKeepsItsTitleAboveTheHeaderAndReservesTheHeaderOnTheFooterPage(int top)
+    [InlineData(0, false)]
+    [InlineData(1450, false)]
+    [InlineData(20, true)]
+    [InlineData(1450, true)]
+    public async Task TablelessReportKeepsItsTitleAboveTheHeaderAndReservesTheHeaderOnTheFooterPage(int top, bool caption)
     {
         var doc = ReportDocument.Open(ReportDocument.CreateBlank());
         int Section(string name) => doc.Layout.Sections.ToList().FindIndex(s => s.Name == name);
         foreach (var (band, text) in new[] { ("Report header", "ReportStart"), ("Details", "LineA"), ("Report footer", "FooterAnchor") })
             doc = ReportDocument.Open(doc.InsertControl(new("", Section(band), "Text", text, new(100, 0, 1800, 200), text)));
         int header = Section("Page header");
-        if (top > 0)
+        if (caption)
+            doc = ReportDocument.Open(doc.InsertControl(new("", header, "Text", "RptStudioPageHeading1", new(100, top, 1800, 200), "Heading")));
+        else if (top > 0)
         {
             doc = ReportDocument.Open(doc.InsertControl(new("", header, "Text", "Spacer", new(0, top, 100, 200), "Spacer")));
             doc = ReportDocument.Open(doc.DeleteControl(doc.Layout.Sections[header].Objects.Single().Id));
         }
         doc = ReportDocument.Open(doc.SetObjectFormat(new(new("", Section: Section("Report footer")), [new("NewPageBefore", "true")])));
         var input = JsonSerializer.SerializeToElement(new { });
-        using var visible = PdfDocument.Open((await PrintedReport.RenderAsync(doc.SaveDesign(new()), input)).Pdf);
+        var printed = await PrintedReport.RenderAsync(doc.SaveDesign(new()), input);
+        Assert.Empty(printed.Warnings);
+        using var visible = PdfDocument.Open(printed.Pdf);
         var suppressed = doc.SetObjectFormat(new(new("", Section: header), [new("SectionSuppress", "true")]));
         using var hidden = PdfDocument.Open((await PrintedReport.RenderAsync(suppressed, input)).Pdf);
         Assert.Equal(2, visible.NumberOfPages);
         Assert.Equal(2, hidden.NumberOfPages);
+        if (caption)
+        {
+            double first = Baseline(visible, 1, "Heading");
+            double second = Baseline(visible, 2, "Heading");
+            Assert.Equal(doc.Layout.Sections[Section("Report header")].HeightTwips / 20d, second - first, 2);
+            Assert.True(Baseline(visible, 1, "ReportStart") > first);
+            Assert.True(first > Baseline(visible, 1, "LineA"));
+            Assert.True(second > Baseline(visible, 2, "FooterAnchor"));
+            Assert.All(hidden.GetPages(), page => Assert.DoesNotContain(page.GetWords(), w => w.Text == "Heading"));
+            var clear = ReportDocument.Open(doc.DeleteControl(doc.Layout.Sections[header].Objects.Single().Id));
+            var off = clear.SetObjectFormat(new(new("", Section: header), [new("SectionSuppress", "true")]));
+            using var empty = PdfDocument.Open((await PrintedReport.RenderAsync(off, input)).Pdf);
+            Assert.Equal(Baseline(empty, 1, "ReportStart"), Baseline(visible, 1, "ReportStart"), 2);
+            Assert.Equal(Baseline(empty, 1, "ReportStart"), Baseline(hidden, 1, "ReportStart"), 2);
+        }
         double Baseline(PdfDocument pdf, int page, string text) =>
             pdf.GetPage(page).GetWords().Single(w => w.Text == text).Letters[0].StartBaseLine.Y;
         double height = doc.Layout.Sections[header].HeightTwips / 20d;
