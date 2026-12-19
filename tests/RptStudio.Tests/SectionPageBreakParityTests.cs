@@ -10,8 +10,7 @@ namespace RptStudio.Tests;
 // R1..Rn (account codes A1..An), all in tier A or, grouped on tier, in tiers A, A, B, B, C, C. Its report header and
 // report footer are empty and 600 twips tall. The expected text is SAP SP40's PDF of the same design, read as
 // OneCurrencySymbolPerPageTests.PrintedRows reads it: rows by " | ", pages by " || ". The page kinds are E (nothing
-// printed), H (the page header only) and R (rows). The SAP SP40 file of each case is named next to it, under
-// /home/thirdeye/pm-handoffs/rptstudio/evidence/.
+// printed), H (the page header only) and R (rows). Each case names its archived SP40 page break probe.
 public sealed class SectionPageBreakParityTests
 {
     private static readonly byte[] Sample = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BasicSyntax.rpt"));

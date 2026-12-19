@@ -1,5 +1,68 @@
 # Third-party notices
 
+## Desktop editor inventory
+
+The [Visual Studio](https://github.com/io7/RptStudio/actions/runs/50258674885) and [VS Code](https://github.com/io7/RptStudio/actions/runs/50258674305) packages for 0.3.248 share a report engine. The tables list its dependencies. The .NET runtime, ODBC driver and development tools are separate.
+
+### Engine packages
+
+The Windows worker contains a dependency manifest inside its executable. VS Code ships `engine/RptStudio.EditorHost.deps.json`. The extra packages in VS Code provide native libraries for Linux and macOS. The parser builds from the pinned source described below.
+
+| Editor | Version | NuGet packages |
+| --- | --- | --- |
+| Both | 8.3.1.5 | `HarfBuzzSharp`, `HarfBuzzSharp.NativeAssets.Win32` |
+| VS Code | 8.3.1.5 | `HarfBuzzSharp.NativeAssets.Linux`, `HarfBuzzSharp.NativeAssets.macOS` |
+| Both | 1.5.3 | `Irony` |
+| Both | 0.5.0 | `Majorsilence.Crystal.Converter`, `Majorsilence.Crystal.Model`, `Majorsilence.Crystal.RptEngine`, `Majorsilence.Crystal.Runtime` |
+| Both | 26.11.18 | `Majorsilence.Forms`, `Majorsilence.Forms.Drawing.Common` |
+| Both | 27.0.0-alpha.13 | `Majorsilence.Pdf`, `Majorsilence.Pdf.Security`, `Majorsilence.Reporting.DataProviders`, `Majorsilence.Reporting.RdlEngine`, `Majorsilence.Spreadsheet` |
+| Both | 10.0.15 | `Microsoft.Data.Sqlite`, `Microsoft.Data.Sqlite.Core` |
+| Both | 9.0.0 | `Microsoft.Win32.SystemEvents`, `System.Drawing.Common`, `System.Formats.Nrbf` |
+| Both | 3.1.4 | `OpenMcdf` |
+| Both | 0.1.16 | `PdfPig` |
+| Both | 0.1.16.1 | `PdfPig.Filters.Dct.JpegLibrary` |
+| Both | 0.1.16.2 | `PdfPig.Filters.Jbig2.PdfboxJbig2`, `PdfPig.Filters.Jpx.OpenJpeg` |
+| Both | 0.1.16.8 | `PdfPig.Rendering.Skia` |
+| Both | 2.1.13 | `SQLitePCLRaw.bundle_e_sqlite3`, `SQLitePCLRaw.core`, `SQLitePCLRaw.lib.e_sqlite3`, `SQLitePCLRaw.provider.e_sqlite3` |
+| Both | 1.4.2 | `SharpZipLib` |
+| Both | 3.119.4 | `SkiaSharp`, `SkiaSharp.HarfBuzz`, `SkiaSharp.NativeAssets.Win32` |
+| VS Code | 3.119.4 | `SkiaSharp.NativeAssets.Linux`, `SkiaSharp.NativeAssets.macOS` |
+| Both | 9.0.5 | `System.CodeDom` |
+| Both | 8.0.0 | `System.Configuration.ConfigurationManager`, `System.Data.OleDb`, `System.Diagnostics.EventLog`, `System.Diagnostics.PerformanceCounter`, `System.Resources.Extensions`, `System.Security.Cryptography.ProtectedData` |
+| Both | 10.0.16 | `System.Data.Odbc` |
+| Both | 8.0.2 | `System.Security.Cryptography.Pkcs` |
+| Both | 8.0.5 | `System.Security.Cryptography.Xml` |
+| Both | 0.4.167 | `Topten.RichTextKit` |
+| Both | 50.0.1 | `Wasmtime` |
+
+### WebAssembly dependencies
+
+Both editors embed the same formula interpreter and saved-row reader. The table includes dependencies from the normal Cargo trees for `wasm32-unknown-unknown` and `wasm32-wasip1`, including procedural macros used during compilation. The formula interpreter uses a modified copy of `rpt-formula`. The saved-row reader uses upstream code.
+
+| Module | Version | Crates |
+| --- | --- | --- |
+| Saved rows | 2.0.1 | `adler2` |
+| Saved rows | 0.14.0 | `cfb` |
+| Saved rows | 1.0.7 | `fnv` |
+| Both | 1.0.19 | `itoa` |
+| Both | 2.8.3 | `memchr` |
+| Saved rows | 0.9.1 | `miniz_oxide` |
+| Both | 1.0.107 | `proc-macro2` |
+| Both | 1.0.47 | `quote` |
+| Saved rows | 0.4.0 | `rpt-data`, `rpt-model`, `rpt-reader` |
+| Both | 0.4.0 | `rpt-format-value`, `rpt-formula` |
+| Formulas | 1.0.229 | `serde`, `serde_derive` |
+| Both | 1.0.229 | `serde_core` |
+| Both | 1.0.154 | `serde_json` |
+| Both | 3.0.10 | `syn` |
+| Saved rows | 2.0.21 | `thiserror`, `thiserror-impl` |
+| Both | 1.0.27 | `unicode-ident` |
+| Saved rows | 1.29.3 | `uuid` |
+| Saved rows | 1.1.0 | `web-time` |
+| Both | 1.0.23 | `zmij` |
+
+### Credits and license texts
+
 Print preview uses [Majorsilence.Crystal.RptEngine 0.5.0](https://github.com/majorsilence/majorsilence.crystal/tree/v0.5.0), Majorsilence Reporting and [PdfPig.Rendering.Skia](https://github.com/BobLd/PdfPig.Rendering.Skia) for pagination, export and page display. Both editor packages include the [printing dependency licenses and notices](src/RptStudio.Printing/PRINTING-LICENSES.txt) as `Engine/PRINTING-LICENSES.txt`. These include the font notices from Majorsilence.Forms.Drawing.Common.
 
 Static picture import uses SkiaSharp 3.119.4, also included with PDF rendering. Its license is in the printing notices. RptStudio supplies the four-color test image `tests/fixtures/PictureMark.png`.

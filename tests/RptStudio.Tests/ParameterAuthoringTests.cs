@@ -7,7 +7,7 @@ using Xunit;
 
 namespace RptStudio.Tests;
 
-// The fixtures under fixtures/parameters are synthetic reports that SP40 (VM 116) created and saved through RAS (R-004 probes).
+// SP40 created and saved the synthetic fixtures under fixtures/parameters through RAS.
 public sealed partial class ParameterAuthoringTests
 {
     internal static byte[] Load(string name) => File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "parameters", name + ".rpt"));
