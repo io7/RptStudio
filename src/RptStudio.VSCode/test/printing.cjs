@@ -26,6 +26,15 @@ async function testPrinting({page, openFile, closeFile, saveFile}, original, inp
   const preview = view.getByRole('dialog', {name:'Print preview'});
   const position = preview.locator('.print-position');
   await until(async()=>/^Page 1 of \d+$/.test(await position.textContent()), 'The unloaded report did not produce a printable page');
+  // Return and open again in one frame, before the old dialog dispatches its close event.
+  await view.locator('.modes button').filter({hasText:'Print preview'}).evaluate(async launch => {
+    const first = document.querySelector('dialog.print-preview[open]');
+    const closed = new Promise(resolve => first.addEventListener('close', () => resolve(), {once:true}));
+    first.querySelector('[data-action="close"]').click();
+    launch.click();
+    await closed;
+  });
+  await until(async()=>/^Page 1 of \d+$/.test(await position.textContent()), 'The previous dialog discarded the new print preview');
   await preview.getByText('Preview data', {exact:true}).click();
   await preview.getByRole('button',{name:'Open JSON…'}).click();
   const picker = page.locator('.quick-input-widget:visible');

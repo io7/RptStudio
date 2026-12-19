@@ -7,6 +7,10 @@ function createPrintPreview(request, closeSnapshot) {
   launch.disabled = true;
   let open;
   launch.onclick = () => {
+    if (open?.open) return;
+    // A dialog closes synchronously, but dispatches close in a later frame.
+    // Release its snapshot before rendering the next one.
+    if (open) closeSnapshot();
     const dialog = document.createElement('dialog');
     dialog.className = 'print-preview';
     dialog.setAttribute('aria-label', 'Print preview');
@@ -173,8 +177,9 @@ function createPrintPreview(request, closeSnapshot) {
     };
     button('close').onclick = () => dialog.close();
     dialog.onclose = () => {
-      closeSnapshot();
       dialog.remove();
+      if (open !== dialog) return;
+      closeSnapshot();
       open = undefined;
       // The user may already have moved to a control or opened its menu
       // between close() and this event. Keep that selection.
