@@ -26,6 +26,7 @@ internal sealed class PrintVisibleRecords : IDisposable
         private int breakPage, breakRow, breakLevel;
         private bool requested;
         private readonly List<(int Row, int FollowingPage)> openings = [];
+        internal int ClosedFromLevel { get; set; } = int.MaxValue;
         private readonly Dictionary<int, GroupSpan> openGroups = [];
         private readonly List<GroupSpan> finishedGroups = [];
 
@@ -254,11 +255,14 @@ internal sealed class PrintVisibleRecords : IDisposable
             ? first.NewPageAfterRecords : 0;
     }
 
-    private static string Position(string scope)
+    private static string Invocation(string scope)
     {
         string instance = scope == "Report" ? "0" : $"CInt(First(Fields!{RdlConverter.RowSentinelDataSetName}.Value, \"{RdlConverter.RowSentinelDataSetName}\"))";
-        return $"\"{scope.Replace("\"", "\"\"")}\", {instance}, CInt(RowNumber(\"Table1\")), Globals!OverallPageNumber";
+        return $"\"{scope.Replace("\"", "\"\"")}\", {instance}";
     }
+
+    private static string Position(string scope) =>
+        $"{Invocation(scope)}, CInt(RowNumber(\"Table1\")), Globals!OverallPageNumber";
 
     internal static XElement Insert(XElement table, XElement[] rows, int detailBands, string scope, int limit, Func<string, XElement> makeBreak, Func<string> newName)
     {
@@ -294,23 +298,27 @@ internal sealed class PrintVisibleRecords : IDisposable
             headers.AddFirst(row);
             if (hasKeptAncestor && group.Element(ns + "Footer")?.Element(ns + "TableRows") is { } footerRows)
                 foreach (var footerRow in footerRows.Elements(ns + "TableRow"))
-                    AttachPageObserver(footerRow, ns, scope, level);
+                    AttachPageObserver(footerRow, scope, level);
             boundary = $"RowNumber(\"{groupName}\") > 1";
         }
         if (groups.Any(g => g.Attribute(KeptGroup) != null))
             foreach (var detailRow in rows.Take(detailBands))
-                AttachPageObserver(detailRow, ns, scope, -1);
+                AttachPageObserver(detailRow, scope, -1);
         var detailBreak = makeBreak(At(boundary, -1, "-1"));
         rows[0].AddBeforeSelf(detailBreak);
         return detailBreak;
     }
 
-    private static void AttachPageObserver(XElement row, XNamespace ns, string scope, int level)
+    private static void AttachPageObserver(XElement row, string scope, int level)
     {
-        string instance = scope == "Report" ? "0" : $"CInt(First(Fields!{RdlConverter.RowSentinelDataSetName}.Value, \"{RdlConverter.RowSentinelDataSetName}\"))";
-        string observe = FormattableString.Invariant($"{RdlType}.ObservePage(\"{scope.Replace("\"", "\"\"")}\", {instance}, Globals!OverallPageNumber, {level})");
-        var visibility = row.Element(ns + "Visibility");
-        if (visibility == null) row.Add(visibility = new XElement(ns + "Visibility"));
+        AddVisibilityCheck(row, FormattableString.Invariant($"{RdlType}.ObservePage({Invocation(scope)}, Globals!OverallPageNumber, {level})"));
+    }
+
+    private static void AddVisibilityCheck(XElement item, string observe)
+    {
+        var ns = item.Name.Namespace;
+        var visibility = item.Element(ns + "Visibility");
+        if (visibility == null) item.Add(visibility = new XElement(ns + "Visibility"));
         var hidden = (string?)visibility.Element(ns + "Hidden");
         visibility.SetElementValue(ns + "Hidden", hidden is null or "false" ? "=" + observe :
             $"=({hidden.TrimStart('=')}) OrElse {observe}");
@@ -340,6 +348,18 @@ internal sealed class PrintVisibleRecords : IDisposable
             bool repeats = (bool?)header.Element(ns + "RepeatOnNewPage") == true;
             row.Attribute(RepeatingBreak)!.Remove();
             row.Remove();
+            if (repeats && group.Element(ns + "Footer")?.Element(ns + "TableRows")?
+                .Elements(ns + "TableRow").LastOrDefault()?.Element(ns + "TableCells")?
+                .Elements(ns + "TableCell").Elements(ns + "ReportItems").Elements().FirstOrDefault() is { } footerItem)
+            {
+                // The renderer asks every repeating header to print when a later
+                // footer overflows. Observe the printed cell, as the row itself is
+                // measured before any of its details have run.
+                string arguments = FormattableString.Invariant($"{Invocation(scope)}, {level}");
+                AddVisibilityCheck(footerItem, $"{RdlType}.EndGroup({arguments})");
+                foreach (var band in header.Element(ns + "TableRows")!.Elements(ns + "TableRow"))
+                    AddVisibilityCheck(band, $"{RdlType}.GroupEnded({arguments})");
+            }
             if (!repeats && repeatsBelow)
             {
                 orderedScopes.Add(scope);
@@ -350,13 +370,7 @@ internal sealed class PrintVisibleRecords : IDisposable
                 string outside = $"RowNumber(\"{groupName}\") > 1 OrElse {RdlType}.OpenedBelow({Position(scope)}, {level})";
                 header.SetElementValue(ns + "RepeatOnNewPage", true);
                 foreach (var band in header.Element(ns + "TableRows")!.Elements(ns + "TableRow"))
-                {
-                    var visibility = band.Element(ns + "Visibility");
-                    if (visibility == null) band.Add(visibility = new XElement(ns + "Visibility"));
-                    var hidden = (string?)visibility.Element(ns + "Hidden");
-                    visibility.SetElementValue(ns + "Hidden", hidden == null ? "=" + outside :
-                        $"=({hidden.TrimStart('=')}) OrElse ({outside})");
-                }
+                    AddVisibilityCheck(band, $"({outside})");
             }
             repeatsBelow |= repeats;
             header.ReplaceWith(new XElement(ns + "Header", new XElement(ns + "TableRows", row)));
@@ -369,6 +383,16 @@ internal sealed class PrintVisibleRecords : IDisposable
 
     public static bool OpenedBelow(string scope, int instance, int row, int page, int level) =>
         Active.Value?.counters.GetValueOrDefault((scope, instance))?.OpenedBelow(row, page, level) == true;
+
+    public static bool EndGroup(string scope, int instance, int level)
+    {
+        if (Active.Value?.counters.GetValueOrDefault((scope, instance)) is { } counter)
+            counter.ClosedFromLevel = level;
+        return false;
+    }
+
+    public static bool GroupEnded(string scope, int instance, int level) =>
+        Active.Value?.counters.GetValueOrDefault((scope, instance))?.ClosedFromLevel <= level;
 
     public static bool ObservePage(string scope, int instance, int page, int level)
     {
@@ -383,6 +407,9 @@ internal sealed class PrintVisibleRecords : IDisposable
         if (row < 1 || Active.Value is not { } state) return false;
         var key = (scope, instance);
         if (!state.counters.TryGetValue(key, out var counter)) state.counters[key] = counter = new();
+        // A break at an outer opening prints the new inner headings before
+        // their own break rows run. All levels belong to the next record.
+        if (headerLevel >= 0) counter.ClosedFromLevel = int.MaxValue;
         if (state.orderedScopes.Contains(scope)) counter.Enter(row, page, headerLevel);
         if (state.MeasuringNaturalPages)
         {

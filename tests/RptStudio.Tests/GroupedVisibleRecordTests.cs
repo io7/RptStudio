@@ -320,6 +320,49 @@ public sealed class GroupedVisibleRecordTests
         extraLines <= 0 ? label : label + string.Concat(Enumerable.Range(1, extraLines).Select(i => $"\nBody{i:D2}"));
 
     [Theory]
+    [InlineData(20, "GroupHead LineA LineB LineC LineD LineE|GroupHead LineF LineG GroupEnd GroupHead LineH LineI LineJ GroupEnd|FinalBand")]
+    [InlineData(22, "GroupHead LineA LineB LineC LineD LineE|GroupHead LineF LineG GroupEnd|GroupHead LineH LineI LineJ GroupEnd|FinalBand")]
+    [InlineData(24, "GroupHead LineA LineB LineC LineD LineE|GroupHead LineF LineG GroupEnd|GroupHead LineH LineI|GroupHead LineJ GroupEnd FinalBand")]
+    public async Task GroupHeadingRepeatsForContinuedRowsButNotAfterTheGroupEnds(int lines, string expected)
+    {
+        var doc = TitledGroup();
+        int account = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "DetAccount").FormatIndex!.Value;
+        var report = doc.SetObjectFormat(new(new("", account), [new("CanGrow", "true")]));
+        var rows = Enumerable.Range(0, 10).Select(i => new Dictionary<string, object>
+        {
+            ["customer.name"] = "Line" + (char)('A' + i),
+            ["customer.account_code"] = i < 7 ? "x" : string.Join("\r\n", Enumerable.Repeat("x", lines)),
+            ["customer.tier"] = i < 7 ? "TierA" : "TierB",
+            ["customer.credit_limit"] = 1
+        });
+        var result = await PrintedReport.RenderAsync(SetPaging(report, 5, 0, 0), JsonSerializer.SerializeToElement(new { rows }));
+        Assert.Empty(result.Warnings);
+        Assert.Equal(expected, PageWords(result.Pdf, "GroupHead|GroupEnd|Line[A-Z]|FinalBand"));
+    }
+
+    [Fact]
+    public async Task OuterFooterCanContinueWithoutReopeningItsLastInnerGroup()
+    {
+        var doc = ReportDocument.Open(TitledGroup().InsertGroup(new("", "customer.account_code", "Ascending")));
+        doc = Label(Label(doc, "Group header 1", "InnerHead"), "Group footer 1", "InnerEnd");
+        doc = Label(doc, "Details", "HeightWitness", 3880);
+        var rows = Enumerable.Range(0, 9).Select(i => new Dictionary<string, object>
+        {
+            ["customer.name"] = "Line" + (char)('A' + i),
+            ["customer.account_code"] = "Sub" + (char)('A' + i / 2 % 2),
+            ["customer.tier"] = "Tier" + (char)('A' + i / 3),
+            ["customer.credit_limit"] = 1
+        });
+        var report = SetPaging(doc.SaveDesign(new()), 40, 1);
+        var result = await PrintedReport.RenderAsync(report, JsonSerializer.SerializeToElement(new { rows }));
+        Assert.Empty(result.Warnings);
+        Assert.Equal("GroupHead InnerHead LineA LineB InnerEnd InnerHead LineC InnerEnd|" +
+            "GroupEnd GroupHead InnerHead LineE LineF InnerEnd InnerHead LineD InnerEnd GroupEnd GroupHead|" +
+            "InnerHead LineI InnerEnd InnerHead LineG LineH InnerEnd GroupEnd FinalBand",
+            PageWords(result.Pdf, "GroupHead|GroupEnd|InnerHead|InnerEnd|Line[A-Z]|FinalBand"));
+    }
+
+    [Theory]
     [InlineData(20, "GroupHead LineA LineB LineC LineD LineE|GroupHead LineF LineG GroupEnd|GroupHead LineH LineI LineJ GroupEnd")]
     [InlineData(26, "GroupHead LineA LineB LineC LineD LineE|GroupHead LineF LineG GroupEnd|GroupHead LineH LineI|GroupHead LineJ GroupEnd")]
     public async Task MixedHeightKeptGroupMovesOffLaterPageEvenWhenSlotsRemain(int tierBLines, string expected)
