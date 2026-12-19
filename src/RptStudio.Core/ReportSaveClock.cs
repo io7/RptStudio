@@ -9,8 +9,13 @@ public sealed partial class ReportDocument
         var (part, _) = WritableScope(scope);
         if (scope.Length == 0 || NativeSubreportDirectory.Read(part.Records.FirstOrDefault()) is not { } header) return null;
         var clock = localCreationTime.HasValue ? LocalClock(localCreationTime.Value) : header.Modification;
-        return new(scope, header.NewChildDesign(part.Payload), clock.Day, clock.Seconds);
+        return new(scope, header.NewChildDesign(part.Payload, part.PromptManager), clock.Day, clock.Seconds);
     }
+
+    private static bool SamePrompts(ReportDefinitionPart current, ReportDefinitionPart? previous) =>
+        current.PromptManager == null
+            ? previous?.PromptManager == null
+            : previous?.PromptManager != null && current.PromptManager.AsSpan().SequenceEqual(previous.PromptManager);
 
     private static SavedReportClock LocalClock(DateTime local) =>
         new(DateOnly.FromDateTime(local).DayNumber + 1_721_425, (int)local.TimeOfDay.TotalSeconds);
@@ -38,18 +43,18 @@ public sealed partial class ReportDocument
             bool changed = previous?.Children.Count != part.Children.Count;
             foreach (var (slot, child) in part.Children)
                 changed |= Visit(child, previous?.Children.GetValueOrDefault(slot));
-            if (header == null) return changed || previous == null || !part.Payload.AsSpan().SequenceEqual(previous.Payload);
+            if (header == null) return changed || previous == null || !part.Payload.AsSpan().SequenceEqual(previous.Payload) || !SamePrompts(part, previous);
             var wanted = oldHeader?.Modification;
             if (newChildren?.FirstOrDefault(c => c.Scope == part.Scope) is { } origin)
             {
                 // SAP keeps an untouched child at creation/import time. Its first edited save dates it with the parent.
                 changed = true;
                 wanted = new(origin.Day, origin.Seconds);
-                if (now != null && origin.Design != header.NewChildDesign(part.Payload)) wanted = now;
+                if (now != null && origin.Design != header.NewChildDesign(part.Payload, part.PromptManager)) wanted = now;
             }
             else if (now != null && (part == rootPart || oldHeader != null))
             {
-                changed |= oldHeader == null || previous == null || !header.SameDesign(part.Payload, oldHeader, previous.Payload);
+                changed |= oldHeader == null || previous == null || !header.SameDesign(part.Payload, oldHeader, previous.Payload) || !SamePrompts(part, previous);
                 if (changed) wanted = now;
             }
             if (wanted != null && header.Modification != wanted) stamps.Add((part, header, wanted));
