@@ -20,6 +20,9 @@
     <Compile Include="../../src/RptStudio.VisualStudio/EngineTransport.cs" Link="EngineTransport.cs" />
     <Compile Include="../../src/RptStudio.VisualStudio/PrintRequest.cs" Link="PrintRequest.cs" />
     <Compile Include="../../src/RptStudio.VisualStudio/TemplateDatabaseContracts.cs" Link="TemplateDatabaseContracts.cs" />
+    <Compile Include="../../src/RptStudio.VisualStudio/TemplateEditContracts.cs" Link="TemplateEditContracts.cs" />
+    <Compile Include="../../src/RptStudio.VisualStudio/TemplateLayoutContracts.cs" Link="TemplateLayoutContracts.cs" />
+    <Compile Include="../../src/RptStudio.VisualStudio/TemplatePreviewContracts.cs" Link="TemplatePreviewContracts.cs" />
     <Compile Include="../../src/RptStudio.VisualStudio/TemplatePrintContracts.cs" Link="TemplatePrintContracts.cs" />
     <Compile Include="../../src/RptStudio.VisualStudio/TemplateParameterContracts.cs" Link="TemplateParameterContracts.cs" />
     <Compile Include="../../src/RptStudio.VisualStudio/TemplateSummaryContracts.cs" Link="TemplateSummaryContracts.cs" />
