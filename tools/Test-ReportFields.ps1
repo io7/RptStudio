@@ -7,6 +7,19 @@ function Test-ReportFields([string]$template, [string]$dataFile) {
         @('Running total','#RTBalance'), @('Special','Page N of M'))
     $names = @($layout.Sections.Objects.Name)
     Open-Report $file -Designer
+    # Creation should leave the new source ready to place. Check before any command resets focus.
+    Invoke-EditorButton 'RptStudioNewRunningTotal'
+    (FormatControl 'RptStudioRunningTotalName').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('Credit sum')
+    InvokeFormat 'RptStudioRunningTotalOK'
+    Wait-For { !(FindFormatControl 'RptStudioRunningTotal') -and !$ide.ActiveDocument.Saved } 'created the credit sum' | Out-Null
+    Wait-For {
+        $picker = Editor-Control 'RptStudioFieldPicker'
+        $chosen = @($picker.GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection())
+        $picker.Current.HasKeyboardFocus -and $chosen.Count -eq 1 -and
+            $chosen[0].Current.Name -ceq ('Running total ' + [char]0x00b7 + ' #Credit sum')
+    } 'keyboard focus on the new running total in the field picker' | Out-Null
+    Invoke-DesignerHistory 'Edit.Undo' 'RptStudioRunningTotalCredit sum'
+    Wait-For { $ide.ActiveDocument.Saved } 'undo removed the new running total' | Out-Null
     for ($index = 0; $index -lt $sources.Count; $index++) {
         $kind, $source = $sources[$index]
         $number = 1

@@ -22,7 +22,7 @@ async function testScripts(session, workspace) {
   await functions.getByLabel('Script', {exact:true}).selectOption('function');
   assert.equal(await functions.getByLabel('Null treatment', {exact:true}).isVisible(), false);
   assert.equal(await (await componentTree(functions,'Report Fields')).getByRole('treeitem').count(), 0);
-  await functions.getByLabel('Name', {exact:true}).fill('ReviewLabel');
+  await functions.getByLabel('Name', {exact:true}).fill('  ReviewLabel  ');
   const rangeFunctions = await componentTree(functions, 'Functions');
   await rangeFunctions.getByRole('treeitem', {name:'Ranges',exact:true}).press('ArrowRight');
   await rangeFunctions.getByRole('treeitem', {name:'IncludesUpperBound',exact:true}).waitFor();
@@ -73,6 +73,24 @@ async function testScripts(session, workspace) {
   await source.fill(creditSource);
   await dialog.getByRole('button', {name:'Check formula'}).press('Enter');
   await until(async () => (await dialog.locator('output').textContent()) === 'Formula checked.', 'Valid script was not checked');
+  // A new field takes the slot before the selection formulas. Both drafts
+  // must follow their own scripts when the native ordinals change.
+  const scriptList = dialog.getByLabel('Script', {exact:true});
+  const drafts = [['Record selection', '{customer.credit_limit} > 25'], ['Group selection', 'True']];
+  for (const [label, text] of drafts) {
+    await scriptList.selectOption({label});
+    await source.fill(text);
+  }
+  await scriptList.selectOption('new');
+  await dialog.getByRole('button', {name:'Save',exact:true}).press('Enter');
+  await until(async () => (await dialog.locator('output').textContent()).includes('Saved'), 'Save did not keep the field open');
+  assert.equal(await dialog.getByLabel('Name', {exact:true}).inputValue(), 'WorkshopCredit');
+  assert.equal(await source.inputValue(), creditSource);
+  for (const [label, text] of drafts) {
+    await scriptList.selectOption({label});
+    assert.equal(await source.inputValue(), text);
+  }
+  await scriptList.selectOption({label:'@WorkshopCredit'});
   await dialog.getByRole('button', {name:'Save and close'}).press('Enter');
   await dialog.waitFor({state:'hidden'});
   await history('Undo');

@@ -26,6 +26,15 @@ async function testPrinting({page, openFile, closeFile, saveFile}, original, inp
   const preview = view.getByRole('dialog', {name:'Print preview'});
   const position = preview.locator('.print-position');
   await until(async()=>/^Page 1 of \d+$/.test(await position.textContent()), 'The unloaded report did not produce a printable page');
+  // Return and open again in one frame, before the old dialog dispatches its close event.
+  await view.locator('.modes button').filter({hasText:'Print preview'}).evaluate(async launch => {
+    const first = document.querySelector('dialog.print-preview[open]');
+    const closed = new Promise(resolve => first.addEventListener('close', () => resolve(), {once:true}));
+    first.querySelector('[data-action="close"]').click();
+    launch.click();
+    await closed;
+  });
+  await until(async()=>/^Page 1 of \d+$/.test(await position.textContent()), 'The previous dialog discarded the new print preview');
   await preview.getByText('Preview data', {exact:true}).click();
   await preview.getByRole('button',{name:'Open JSON…'}).click();
   const picker = page.locator('.quick-input-widget:visible');
@@ -38,15 +47,20 @@ async function testPrinting({page, openFile, closeFile, saveFile}, original, inp
   assert.ok(count >= 2);
   await until(()=>preview.getByRole('img').evaluate(el=>el.complete && el.naturalWidth>600), 'The actual first page image did not appear');
   const firstImage = await preview.getByRole('img').getAttribute('src');
-  assert.ok(!(await preview.getByRole('button',{name:'Previous page'}).isEnabled()));
+  const previous = preview.getByRole('button',{name:'Previous page'});
+  const next = preview.getByRole('button',{name:'Next page'});
+  const focused = control => control.evaluate(el=>el === el.ownerDocument.activeElement && !el.disabled);
+  assert.ok(!(await previous.isEnabled()));
+  await next.focus();
   for (let p=2;p<=count;p++) {
-    await preview.getByRole('button',{name:'Next page'}).click();
+    await page.keyboard.press('Enter');
     await until(async()=>await position.textContent()==='Page '+p+' of '+count,'Printed page did not change');
+    await until(()=>focused(p===count ? previous : next),'Keyboard focus left the page controls');
   }
   const lastText = await preview.locator('pre').textContent();
   assert.match(lastText,/1,075/); assert.match(lastText,/Mainville/);
   assert.notEqual(await preview.getByRole('img').getAttribute('src'), firstImage);
-  assert.ok(!(await preview.getByRole('button',{name:'Next page'}).isEnabled()));
+  assert.ok(!(await next.isEnabled()));
   const output = path.join(dir,'Verified printout.pdf');
   await preview.getByRole('button',{name:'Save PDF…'}).click();
   const destination = page.locator('.quick-input-widget:visible input').first();
@@ -60,8 +74,9 @@ async function testPrinting({page, openFile, closeFile, saveFile}, original, inp
   assert.match(printed.join('\n'), /Dispatch\s+preview/);
   assert.match(printed[0], /\(\$84\)/);
   assert.match(printed.at(-1), /kr\s*-42/);
-  await preview.getByRole('button',{name:'Previous page'}).click();
+  await previous.press('Enter');
   await until(async()=>await position.textContent()==='Page '+(count-1)+' of '+count,'Previous page did not navigate');
+  await until(()=>focused(count===2 ? next : previous),'Keyboard focus did not follow the previous page');
   await preview.getByRole('button',{name:'Return to design'}).press('Enter');
   assert.deepEqual(await fs.readFile(file),initial);
   assert.equal(await view.getByLabel('Label text').inputValue(),'Dispatch preview');
@@ -142,6 +157,23 @@ async function testRangePrinting({openFile,closeFile,saveFile}, original, input)
   const edited = await panel.locator('.print-text pre').textContent();
   assert.match(edited,/InRange/);
   assert.doesNotMatch(edited,/AtLower|OutsideBefore|OutsideAfter/);
+  // A failed reset must leave the bounds on screen active for the next Apply.
+  const data = panel.getByLabel('JSON preview data');
+  await data.fill('[');
+  await panel.getByRole('button',{name:'Reset parameters'}).click();
+  await until(async()=>await panel.getByRole('button',{name:'Apply data'}).isEnabled() &&
+    !!(await panel.locator('.print-message').textContent()), 'Incomplete JSON did not fail the reset');
+  assert.equal(await lower.inputValue(), '18');
+  assert.equal(await panel.locator('.print-text pre').textContent(), edited);
+  await data.fill((await fs.readFile(input,'utf8')).replace('InRange', 'Retried'));
+  await panel.getByRole('button',{name:'Apply data'}).click();
+  const retried = await until(async()=>{
+    const text = await panel.locator('.print-text pre').textContent();
+    return text.includes('Retried') && text;
+  }, 'Corrected JSON did not reach the preview');
+  assert.match(retried,/AtUpper/);
+  assert.doesNotMatch(retried,/AtLower/);
+  assert.equal(await lower.inputValue(), '18');
   await panel.getByRole('button',{name:'Reset parameters'}).click();
   await until(async()=>await lower.inputValue()==='10' && /AtLower/.test(await panel.locator('.print-text pre').textContent()),'Reset did not restore the native interval');
   await panel.getByRole('button',{name:'Return to design'}).press('Enter');

@@ -22,10 +22,14 @@ function run(command, file, request, token, newClocks) {
       {cwd: __dirname, windowsHide: true, shell: false, stdio: ['pipe', 'pipe', 'pipe']});
     const chunks = [];
     let bytes = 0, error = '', failure;
-    function stop(message) { failure = new Error(message); child.kill(); }
+    function stop(message) {
+      if (failure) return;
+      failure = new Error(message);
+      child.kill();
+    }
     const timer = setTimeout(() => stop('The report engine timed out.'), 60000);
     const cancellation = token?.onCancellationRequested(() => stop('Report operation cancelled.'));
-    child.on('error', err => { failure = new Error(err.code === 'ENOENT' ? 'Install the .NET 10 runtime and make dotnet available on PATH.' : err.message); });
+    child.on('error', err => { failure ??= new Error(err.code === 'ENOENT' ? 'Install the .NET 10 runtime and make dotnet available on PATH.' : err.message); });
     child.stdin.on('error', err => { if (err.code !== 'EPIPE') stop(err.message); });
     child.stdout.on('data', chunk => {
       bytes += chunk.length;

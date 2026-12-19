@@ -225,6 +225,57 @@ public sealed class VisualStudioWorkerBoundaryTests : IDisposable
         Assert.Contains(preview.Sections.SelectMany(s => s.Objects), o => o.Text == "Top tier");
     }
 
+    [Fact]
+    public async Task GridPreviewFollowsTheSelectedPlacementAcrossPendingParagraphEdits()
+    {
+        var original = ReportDocument.Open(Fixture("ComponentGallery.rpt"));
+        var items = original.Layout.Sections.SelectMany(s => s.Objects).ToList();
+        var grid = items.Single(o => o.Name == "Pivot");
+        var caption = items.Single(o => o.Name == "Text1");
+        byte[] edited = original.SaveDesign(new DesignChanges { Labels = { [caption.Id] = "One\nTwo\nThree" } });
+        var after = ReportDocument.Open(edited).Layout.Sections.SelectMany(s => s.Objects).ToList();
+        Assert.NotNull(grid.FormatIndex);
+        Assert.NotEqual(grid.Id, after.Single(o => o.Name == grid.Name).Id);
+        Assert.Null(after.Single(o => o.Id == grid.Id).CrossTab);
+        const string data = """[{"Work.Team":"Red","Work.Date":"2026-09-01","Work.Hours":3},{"Work.Team":"Red","Work.Date":"2026-09-02","Work.Hours":9}]""";
+        var request = new Host.PreviewRequest { Id = grid.Id, FormatIndex = grid.FormatIndex, Data = data, Measure = null };
+        var result = Host.EngineJson.Deserialize<Host.PreviewTable>(await Worker("preview-grid", edited, Host.EngineJson.Serialize(request)));
+        Assert.Equal(new[] { "Total", "12", "12" }, result.Rows[^1]);
+    }
+
+    [Fact]
+    public async Task GridPreviewUsesTheChildPlacementEvenWhenTheParentHasTheSameGridIndex()
+    {
+        byte[] template = Fixture("InvoiceAging.rpt");
+        var report = ReportDocument.Open(ReportDocument.Open(template).InsertControl(
+            new("", 0, "Subreport", "Embedded", new(0, 0, 3000, 720)) { ReportName = "Child", Report = template }));
+        var child = Assert.Single(report.Layout.Subreports);
+        var objects = child.Layout.Sections.SelectMany(s => s.Objects).ToList();
+        var caption = objects.Single(o => o.Name == "Text1");
+        var grid = objects.Single(o => o.Name == "CrossTab1");
+        Assert.Equal(report.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == grid.Name).FormatIndex, grid.FormatIndex);
+        var changes = new DesignChanges
+        {
+            Labels = { [caption.Id] = "One\nTwo" },
+            Grids = { [grid.Id] = grid.CrossTab!.Options with { RowGrandTotals = false } }
+        };
+        byte[] edited = report.SaveDesign(changes);
+        const string data = """[{"@AgingBucket":"Current","name":"East","invoice_id":1,"amount_gross":15}]""";
+        var request = new Host.PreviewRequest { Id = grid.Id, FormatIndex = grid.FormatIndex, Data = data, Measure = 0 };
+        var result = Host.EngineJson.Deserialize<Host.PreviewTable>(await Worker("preview-grid", edited, Host.EngineJson.Serialize(request)));
+        Assert.Equal(new[] { "Total", "15.00" }, result.Rows[^1]);
+
+        // An invalid placement must never fall back to the parent's ID or the old record.
+        request.FormatIndex = -1;
+        var malformed = await RunWorker("preview-grid", report.SaveDesign(new DesignChanges()), Host.EngineJson.Serialize(request));
+        Assert.NotEqual(0, malformed.Exit);
+        Assert.Contains("cross-tab", malformed.Error);
+        request.FormatIndex = grid.FormatIndex;
+        var missing = await RunWorker("preview-grid", template, Host.EngineJson.Serialize(request));
+        Assert.NotEqual(0, missing.Exit);
+        Assert.Contains("cross-tab", missing.Error);
+    }
+
     [Theory]
     [InlineData("new-report")]
     public async Task ANewReportIsCreatedAtThePathVisualStudioSends(string command)

@@ -151,7 +151,7 @@ internal sealed partial class TemplateView
                 if (close) dialog.Close();
                 return;
             }
-            var request = new TemplateScript { Scope = scope, Ordinal = selectedScript?.Ordinal, Name = name.Text,
+            var request = new TemplateScript { Scope = scope, Ordinal = selectedScript?.Ordinal, Name = selectedScript?.Name ?? name.Text.Trim(),
                 Kind = Equals(scripts.SelectedItem, "New custom function") ? "Custom function" : selectedScript?.Kind ?? "Formula field",
                 DefaultValuesForNulls = nullColumn.Visibility == Visibility.Visible ? (bool?)(nulls.SelectedIndex == 1) : null,
                 Syntax = (string)language.SelectedItem, ResultType = (string)result.SelectedItem, Text = source.Text };

@@ -30,7 +30,7 @@ internal sealed partial class TemplateView : UserControl
     private readonly WrapPanel geometry = new(), gridOptions = new();
     private readonly TextBox[] coordinates = new TextBox[4];
     private readonly CheckBox gridLines = new() { Content = "Grid lines" }, rowTotals = new() { Content = "Row totals" }, columnTotals = new() { Content = "Column totals" };
-    private readonly Func<string, string, int?, Task<PreviewTable>> previewGrid;
+    private readonly Func<TemplateObject, string, int?, Task<PreviewTable>> previewGrid;
     private readonly Label caption;
     private readonly ComboBox bindings = new() { MaxWidth = 700, HorizontalAlignment = HorizontalAlignment.Left };
     private TemplateLayout current = new();
@@ -49,7 +49,8 @@ internal sealed partial class TemplateView : UserControl
     public (string Scope, string? Control, string? Group) Selection =>
         ((documents.SelectedItem as TemplateSubreport)?.Id ?? "", selected?.Id ?? (selectedGroup == null ? selectedSection?.Id : null), selectedGroup?.Id);
 
-    public TemplateView(Func<bool> canEdit, Action<bool> dirtyChanged, Func<string, string, int?, Task<PreviewTable>> previewGrid,
+    public TemplateView(Func<bool> canEdit, Action<bool> dirtyChanged, Func<RestoreRevision> captureRevision,
+        Func<TemplateObject, string, int?, Task<PreviewTable>> previewGrid,
         Func<string, string, Task<TemplateRow>> previewRow, Func<string, string, Task<string>> checkSuppress,
         Func<string, string, Task<string>> checkFormat, Action<TemplateInsertion> insertControl, Action<TemplateNewGroup> insertGroup,
         Action<TemplateGroupSummary> insertSummary, Action<string> deleteControl, Action<TemplateDestination> setDestination,
@@ -65,6 +66,7 @@ internal sealed partial class TemplateView : UserControl
         this.checkSuppress = checkSuppress;
         this.checkFormat = checkFormat;
         this.canEdit = canEdit;
+        this.captureRevision = captureRevision;
         this.dirtyChanged = dirtyChanged;
         this.insertControl = insertControl;
         this.insertGroup = insertGroup;
@@ -236,9 +238,9 @@ internal sealed partial class TemplateView : UserControl
         ClosePrintPreview();
         printButton.IsEnabled = layout.LegacyArchive == null;
         readOnly = isReadOnly;
+        updating = true;
         if (!preserveSelection) rowInput.Text = "{}";
         edits = pending?.Copy() ?? new() { Revision = layout.Revision, WriteVersion = layout.WriteVersion };
-        updating = true;
         documents.Items.Clear();
         foreach (var document in TemplateSubreport.All(layout)) documents.Items.Add(document);
         var active = documents.Items.Cast<TemplateSubreport>().FirstOrDefault(d => d.Id == previous.Scope) ?? (TemplateSubreport)documents.Items[0];
@@ -267,6 +269,8 @@ internal sealed partial class TemplateView : UserControl
 
     private void Render(TemplateLayout layout, TemplateObject? keep = null, TemplateRow? row = null, string? keepGroup = null, string? keepSection = null)
     {
+        // Returning to the same scope after a switch must not revive an earlier calculation.
+        if (row == null) rowPreviewRevision++;
         // The frames are rebuilt and an object can get a new identity. Close an open caption edit
         // without applying it again; its text is already in the pending edits that ShowLayout kept or replaced.
         EndTextEdit(TextEditEnd.Drop, false);

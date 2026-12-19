@@ -532,11 +532,16 @@ public static class RptCanvasMouse {
         (Editor-Control $nodeId).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
         Wait-For { (Coordinate 'Left') -eq $centered } 'the reopened aligned heading' | Out-Null
 
-        # Row preview offers no alignment.
+        # Row preview offers no alignment or position edits.
+        $boundsControls = @('RptStudioPositionLeft', 'RptStudioPositionTop', 'RptStudioPositionWidth',
+            'RptStudioPositionHeight', 'RptStudioApplyBounds')
         $preview = (Editor-Control 'RptStudioRowPreview').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
         $preview.Expand()
         Invoke-EditorButton 'RptStudioCalculateRow'
         Wait-For { (Editor-Control $nodeId).Current.ItemStatus -like '*row preview*' } 'the heading in row preview' | Out-Null
+        foreach ($controlId in $boundsControls) {
+            Wait-For { !(Editor-Control $controlId).Current.IsEnabled } "disabled $controlId in row preview" | Out-Null
+        }
         $node = Editor-Control $nodeId
         $node.SetFocus()
         Wait-For { $node.Current.HasKeyboardFocus } 'keyboard focus on the heading in row preview' | Out-Null
@@ -545,7 +550,18 @@ public static class RptCanvasMouse {
         if (Find-ThreadControl 'RptStudioAlignWithObject') { throw 'Row preview offers Align with Object.' }
         PressKey 0x1B ([Windows.Automation.AutomationElement]::FocusedElement)
         Wait-For { !(Find-ThreadControl 'RptStudioObjectFormat') } 'the closed context menu' | Out-Null
+        Set-EditorValue 'RptStudioRowInput' '{"RecordNumber":2}'
+        Wait-For {
+            (Editor-Control $nodeId).Current.ItemStatus -notlike '*row preview*' -and
+                (Editor-Control 'RptStudioApplyBounds').Current.IsEnabled
+        } 'changing the input cleared the earlier row and restored design controls' | Out-Null
+        Invoke-EditorButton 'RptStudioCalculateRow'
+        Wait-For { (Editor-Control $nodeId).Current.ItemStatus -like '*row preview*' } 'recalculated the edited row' | Out-Null
         $preview.Collapse()
+        foreach ($controlId in $boundsControls) {
+            Wait-For { (Editor-Control $controlId).Current.IsEnabled } "enabled $controlId back in design" | Out-Null
+        }
+        if ((Coordinate 'Left') -ne $centered -or !$ide.ActiveDocument.Saved) { throw 'Row preview changed the saved heading.' }
         Close-Report $file
         Write-Host "Aligned ColHead0 with TotalDueAmt at $centered twips by keyboard: Escape, apply, one Undo step, Redo, no-op, same width, save and reopen; row preview hides the command."
     }

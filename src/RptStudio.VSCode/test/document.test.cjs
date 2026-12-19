@@ -47,6 +47,40 @@ test('Number tab recognizes the worker presets, drafts, formulas and mixed value
   assert.equal(style(grouped, [], {ZeroValueString:{formula:'"NIL"'}}), 'minus-grouped-2');
 });
 
+test('a cancelled SQLite reply cannot replace the PDF before the view accepts it', async t => {
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(),'rptstudio-refresh-'));
+  t.after(() => fs.rm(folder,{recursive:true,force:true}));
+  const fixtures = path.resolve(__dirname,'../../../tests/fixtures/meridian');
+  const file = fsPath => ({scheme:'file',fsPath});
+  const doc = await Report.open(file(path.join(fixtures,'GroupDrawings.rpt')));
+  const {printPreview} = require('../print-preview');
+  let output;
+  const preview = printPreview(doc, {
+    CancellationTokenSource:class { cancel() {} dispose() {} },
+    Uri:{file},
+    window:{
+      showOpenDialog:async () => [file(path.join(fixtures,'PreviewCustomers.sqlite'))],
+      showSaveDialog:async () => file(output)
+    }
+  });
+  async function exported(name) {
+    output = path.join(folder,name+'.pdf');
+    await preview('export');
+    return fs.readFile(output);
+  }
+  const shown = await preview('render','[]');
+  const original = await exported('original');
+  const ignored = await preview('sqlite','[]');
+  assert.notEqual(ignored.text,shown.text);
+  await preview('cancel');
+  assert.ok(original.equals(await exported('cancelled')), 'The unseen refresh replaced the exported PDF');
+  const retry = await preview('sqlite','[]');
+  await assert.rejects(preview('accept-refresh',ignored.refreshId),/no longer available/);
+  await preview('accept-refresh',retry.refreshId);
+  assert.equal((await run('print-page',await exported('retry'),1)).text,retry.text);
+  await preview('close');
+});
+
 test('SQL Server commands reject connection options and do not accept a report-supplied endpoint', async t => {
   const folder = await fs.mkdtemp(path.join(os.tmpdir(),'rptstudio-sqlserver-'));
   t.after(() => fs.rm(folder,{recursive:true,force:true}));
@@ -153,6 +187,31 @@ test('cross-tab preview selects a summary or all summaries after pending grid ch
   assert.deepEqual((await report.preview(grid.id,data)).rows.at(-1),['Total','-2.25','1,234.50','1,232.25']);
   await assert.rejects(report.preview(grid.id,data,'preview-grid',5), /available cross-tab measure/);
   assert.deepEqual(report.bytes,original);
+});
+
+test('a cross-tab preview follows its placement after an earlier caption gains paragraphs', async t => {
+  const {doc,uri} = await fixture(t, path.resolve(__dirname, '../../../tests/fixtures/ComponentGallery.rpt'));
+  const items = model => model.layout.sections.flatMap(s => s.objects);
+  const grid = items(doc).find(o => o.name === 'Pivot');
+  const caption = items(doc).find(o => o.name === 'Text1');
+  const data = JSON.stringify([
+    {'Work.Team':'Red','Work.Date':'2026-09-01','Work.Hours':3},
+    {'Work.Team':'Red','Work.Date':'2026-09-02','Work.Hours':9}
+  ]);
+  const expected = await doc.preview(grid.id,data,'preview-grid',null);
+  assert.deepEqual(expected.rows.at(-1),['Total','12','12']);
+  const change = doc.change([{group:'labels',id:caption.id,value:'One\nTwo\nThree'}],doc.epoch);
+  assert.deepEqual(await doc.preview(grid.id,data,'preview-grid',null),expected);
+  assert.ok(change.undo());
+  assert.deepEqual(await doc.preview(grid.id,data),expected);
+  assert.ok(change.redo());
+  await doc.save(uri,true);
+  const reopened = await Report.open(uri);
+  const current = items(reopened).find(o => o.name === grid.name);
+  assert.notEqual(current.id,grid.id);
+  assert.deepEqual(await doc.preview(grid.id,data),expected);
+  assert.deepEqual(await reopened.preview(current.id,data),expected);
+  await assert.rejects(reopened.preview(grid.id,data),/cross-tab/);
 });
 
 test('a cross-tab calculation survives rejection, undo, redo, save and reopen', async t => {
@@ -582,6 +641,38 @@ test('Save As to another spelling of the original path checks its revision', asy
   await assert.rejects(doc.save(alias, false), /changed on disk/);
   assert.equal(await fs.readFile(uri.fsPath, 'utf8'), 'Changed outside the editor');
 });
+test('Save As tracks the saved undo position through an alias but leaves a copy independent', async t => {
+  const {uri} = await fixture(t);
+  const dir = path.dirname(uri.fsPath);
+  const link = path.join(dir, 'linked');
+  const physical = path.join(dir, 'physical');
+  await fs.mkdir(physical);
+  await fs.symlink(physical, link, 'junction');
+  const source = {fsPath:path.join(physical, 'invoice.rpt')};
+  await fs.copyFile(sample, source.fsPath);
+  const doc = await Report.open({fsPath:path.join(link, 'invoice.rpt')});
+  const caption = heading(doc.layout).id;
+  const edit = value => {
+    doc.newest = doc.change([{group:'labels', id:caption, value}], doc.epoch);
+    doc.inlineDirty = true;
+  };
+  edit('Replacement');
+  doc.fromBackup = true;
+  await doc.saveLatest(source, false, undefined, () => {});
+  assert.equal(doc.savedNewest, doc.newest);
+  assert.equal(doc.inlineDirty, false);
+  assert.equal(doc.fromBackup, false);
+  assert.equal(heading((await Report.open(source)).layout).text, 'Replacement');
+
+  const saved = doc.savedNewest;
+  edit('Copy');
+  await doc.saveLatest(uri, false, undefined, () => {});
+  assert.equal(doc.savedNewest, saved);
+  assert.equal(doc.inlineDirty, true);
+  assert.equal(heading((await Report.open(uri)).layout).text, 'Copy');
+  assert.equal(heading((await Report.open(source)).layout).text, 'Replacement');
+});
+
 test('Save As through a directory link protects a changed or deleted original', async t => {
   const {uri} = await fixture(t);
   const parent = path.dirname(uri.fsPath);
@@ -1157,6 +1248,41 @@ test('conditional font and section color rules validate in their stored dialect,
   assert.equal(findRule(reopened.layout, secRule.id).syntax, 'Basic');
 });
 
+test('changing a box endpoint follows the selected box across a pending multiline caption', async t => {
+  const {doc,uri} = await fixture(t, path.resolve(__dirname, '../../../tests/fixtures/ComponentGallery.rpt'));
+  const shape = report => report.layout.sections.flatMap(s => s.objects).find(o => o.name === 'Frame');
+  const original = shape(doc);
+  doc.change([{group:'labels',id:heading(doc.layout).id,value:'Heading\nLine two\nLine three'}],doc.epoch);
+  const change = await doc.setDrawingDestination({id:original.id,section:0,bottomTwips:200},doc.epoch);
+  const current = shape(doc);
+  assert.notEqual(current.id,original.id);
+  assert.equal(current.endpoint.y,200);
+  assert.deepEqual(change.selection,{scope:'',id:current.id});
+  await change.undo();
+  assert.deepEqual(change.undoSelection,{scope:'',id:shape(doc).id});
+  assert.equal(shape(doc).endpoint.y,original.endpoint.y);
+  await change.redo();
+  await doc.save(uri,true);
+  const reopened = await Report.open(uri);
+  assert.equal(shape(reopened).endpoint.y,200);
+  assert.equal(shape(reopened).id,change.selection.id);
+});
+
+test('editing one link follows the placement even when both use the same child and source', async t => {
+  const {doc} = await fixture(t, path.resolve(__dirname, '../../../tests/fixtures/LinkedSubreport.rpt'));
+  const byName = name => doc.layout.sections.flatMap(s => s.objects).find(o => o.name === name);
+  const initial = byName('ByName');
+  const source = byName('ByCity').subreportLinks[0].source;
+  doc.change([{group:'labels',id:heading(doc.layout).id,value:'Heading\nLine two'}],doc.epoch);
+  const change = await doc.setSubreportLink({id:initial.id,parameter:initial.subreportLinks[0].parameter,source},doc.epoch);
+  assert.notEqual(byName('ByName').id,initial.id);
+  assert.deepEqual(change.selection,{scope:'',id:byName('ByName').id});
+  assert.equal(byName('ByName').subreportLinks[0].source,source);
+  await change.undo();
+  assert.deepEqual(change.undoSelection,{scope:'',id:initial.id});
+  assert.equal(byName('ByName').subreportLinks[0].source,initial.subreportLinks[0].source);
+});
+
 test('deleting a control preserves pending edits on other controls, supports undo/redo and saves cleanly', async t => {
   const {doc, uri} = await fixture(t);
   const source = path.resolve(__dirname, '../../../tests/fixtures/ComponentGallery.rpt');
@@ -1176,6 +1302,8 @@ test('deleting a control preserves pending edits on other controls, supports und
 
   await del.undo();
   assert.ok(byName(doc.layout, 'HoursHeading'));
+  assert.equal(del.undoSelection?.id, heading.id);
+  assert.equal(del.undoSelection?.scope, '');
   assert.equal(doc.edits.labels[title.id], 'Kept title');
 
   await del.redo();
@@ -1185,6 +1313,24 @@ test('deleting a control preserves pending edits on other controls, supports und
   const reopened = await Report.open(uri);
   assert.equal(byName(reopened.layout, 'HoursHeading'), undefined);
   assert.equal(byName(reopened.layout, 'Text1').text, 'Kept title');
+});
+
+test('undo after deleting and saving a child control selects it in its original subreport', async t => {
+  const {doc,uri} = await fixture(t, path.resolve(__dirname, '../../../tests/fixtures/ComponentGallery.rpt'));
+  const scope = doc.layout.subreports[0].id;
+  await doc.insert(insertion('Box','ChildBox',scope),doc.epoch);
+  const box = () => doc.layout.subreports.find(sub => sub.id === scope).layout.sections[0].objects.find(o => o.name === 'ChildBox');
+  const id = box().id;
+  const del = await doc.deleteControl(id,scope,doc.epoch);
+  assert.equal(box(),undefined);
+  await doc.save(uri,true);
+  await del.undo();
+  assert.equal(box().id,id);
+  assert.equal(del.undoSelection?.id,id);
+  assert.equal(del.undoSelection?.scope,scope);
+  await del.redo();
+  assert.equal(box(),undefined);
+  assert.deepEqual(del.selection,{scope});
 });
 
 test('Extended accepts only supported diagonals, including when converting a straight line', async () => {
@@ -1422,6 +1568,45 @@ function syntheticReport() {
   };
   return new Report({fsPath: '/synthetic/report.rpt'}, '/synthetic/report.rpt', Buffer.alloc(0), layout, '', Buffer.alloc(0), []);
 }
+
+test('a batch that restores a pending edit creates no history and preserves the open gesture', () => {
+  const doc = syntheticReport();
+  const label = value => ({group:'labels', id:':1', value});
+  assert.equal(doc.change([label('Draft'), label(null)], doc.epoch), undefined);
+  assert.equal(doc.editVersion, 0);
+  const first = doc.change([label('Title')], doc.epoch, 'typing');
+  assert.equal(doc.change([label('New'), label('Title')], doc.epoch), undefined);
+  assert.equal(doc.editVersion, 1);
+  assert.equal(doc.edits.labels[':1'], 'Title');
+  assert.deepEqual(doc.endGesture('typing'), {entry:first, unchanged:false});
+});
+
+test('only final line sizes can allow diagonals on the document', () => {
+  const doc = syntheticReport();
+  const bounds = (height, id = ':3') => ({group:'bounds', id,
+    value:height === null ? null : {left:0, top:0, width:600, height}});
+  assert.equal(doc.change([bounds(140), bounds(null)], doc.epoch, undefined, true), undefined);
+  assert.equal(doc.edits.allowDiagonalLines, undefined);
+  const straight = doc.change([bounds(140), bounds(0)], doc.epoch, undefined, true);
+  assert.equal(doc.edits.allowDiagonalLines, undefined);
+  assert.equal(doc.edits.bounds[':3'].height, 0);
+  assert.equal(straight.undo(), true);
+  assert.equal(straight.redo(), true);
+  assert.throws(() => doc.change([bounds(170), bounds(0)], doc.epoch), /Only vertical or horizontal/);
+  doc.change([bounds(90), bounds(30, '/1:10'), bounds(0)], doc.epoch, undefined, true);
+  assert.equal(doc.edits.allowDiagonalLines, true);
+  assert.equal(doc.edits.bounds['/1:10'].height, 30);
+});
+
+test('a standalone change ends an open gesture without joining its undo step', () => {
+  const doc = syntheticReport();
+  const caption = doc.change([{group:'labels', id:':1', value:'New'}], doc.epoch, 'caption');
+  const change = doc.change([{group:'bindings', id:':2', value:'items.code'}], doc.epoch);
+  assert.equal(doc.endGesture('caption'), undefined);
+  assert.equal(change.undo(), true);
+  assert.equal(doc.edits.labels[':1'], 'New');
+  assert.equal(caption.undo(), true);
+});
 
 test('pure edit gesture planning coalesces repeated updates, handles no-ops and preserves rejection order', () => {
   const {

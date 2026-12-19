@@ -47,11 +47,17 @@ async function testSqlitePreview({page, openFile, closeFile}, workspace) {
     assert.equal(await text.textContent(), complete);
     assert.deepEqual(await exportPdf(dialog,picker,path.join(workspace,'Cancelled SQLite preview.pdf')), beforeCancel);
     writer.exec('ROLLBACK');
+
+    writer.exec("UPDATE customer SET credit_limit=50 WHERE customer_id=3");
+    await refresh();
+    await until(async () => (await text.textContent()).trimEnd().endsWith('150.00'), 'A retry did not print the new rows');
+    const retry = await exportPdf(dialog,picker,path.join(workspace,'Retried refresh.pdf'));
+    assert.equal((await run('print-page',retry,1)).text, await text.textContent());
   } finally { writer.close(); }
   await dialog.getByRole('button',{name:'Return to design'}).press('Enter');
   await closeFile(file);
   assert.deepEqual(await fs.readFile(file), original);
-  console.log('Installed VS Code refreshed a live SQLite subtotal from 75 to 120 and exported the same PDF after cancelling a locked refresh.');
+  console.log('Installed VS Code refreshed a SQLite subtotal from 75 to 120, kept that PDF on cancellation and exported 150 on retry.');
 }
 
 async function testDatabasePictures({page, openFile, closeFile}, workspace) {

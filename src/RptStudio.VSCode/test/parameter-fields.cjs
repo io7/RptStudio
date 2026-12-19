@@ -9,8 +9,8 @@ const {until} = require('./desktop.cjs');
 async function testParameterFields({openFile, saveFile, closeFile, history}, sourceFile) {
   const file = path.join(path.dirname(sourceFile), 'ParameterFields.rpt');
   await fs.copyFile(sourceFile, file);
-  const view = await openFile(file);
-  const fields = view.getByRole('dialog', {name: 'Parameter Fields'});
+  let view = await openFile(file);
+  let fields = view.getByRole('dialog', {name: 'Parameter Fields'});
   // Report > Parameter Fields… on the canvas works in every editor width. The outline is hidden in narrow editors.
   const openFields = async () => {
     await view.locator('#sheet').getByRole('button', {name: 'Select Text1', exact: true}).click({button: 'right'});
@@ -67,6 +67,29 @@ async function testParameterFields({openFile, saveFile, closeFile, history}, sou
   layout = await run('inspect', await fs.readFile(file));
   assert.deepEqual(layout.parameterDefinitions, []);
   await closeFile(file);
+
+  // The native format keeps CR, LF and CRLF distinct. Toggling a checkbox must
+  // preserve the original strings even though the browser displays LF for all three.
+  const lines = path.join(path.dirname(sourceFile), 'ParameterLines.rpt');
+  const definition = {name:'Note', type:'String', promptText:'Next\r\nline\rhere',
+    values:[{value:'N\r\nW', description:'North\rWest'}], defaultValue:'N\r\nW', editMask:'A\nB'};
+  await fs.writeFile(lines, await run('edit-v1', await fs.readFile(file), {revision:layout.revision,
+    setParameter:{scope:'', action:'Create', definition}}));
+  view = await openFile(lines);
+  fields = view.getByRole('dialog', {name: 'Parameter Fields'});
+  await openFields();
+  await fields.getByRole('button', {name:'Edit…'}).click();
+  const dialog = view.getByRole('dialog', {name:'Edit Parameter'});
+  await dialog.getByLabel('Optional Prompt').check();
+  await dialog.getByRole('button', {name:'OK'}).click();
+  await dialog.waitFor({state:'detached'});
+  await closeFields();
+  await saveFile(lines);
+  const [saved] = (await run('inspect', await fs.readFile(lines))).parameterDefinitions;
+  assert.equal(saved.definition.optional, true);
+  for (const [key, expected] of Object.entries(definition)) assert.deepEqual(saved.definition[key], expected, key);
+  await closeFile(lines);
+  console.log('An unrelated parameter edit preserved every stored line ending.');
   console.log('Installed VS Code created, renamed and deleted a parameter field through Report > Parameter Fields…, with undo and redo, and saved each state in the native report.');
 }
 module.exports = {testParameterFields};

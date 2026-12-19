@@ -7,6 +7,10 @@ function createPrintPreview(request, closeSnapshot) {
   launch.disabled = true;
   let open;
   launch.onclick = () => {
+    if (open?.open) return;
+    // A dialog closes synchronously, but dispatches close in a later frame.
+    // Release its snapshot before rendering the next one.
+    if (open) closeSnapshot();
     const dialog = document.createElement('dialog');
     dialog.className = 'print-preview';
     dialog.setAttribute('aria-label', 'Print preview');
@@ -78,6 +82,8 @@ function createPrintPreview(request, closeSnapshot) {
     }
     async function show(action, arg) {
       const current = ++generation;
+      const paging = action === 'page' && (document.activeElement === previous || document.activeElement === next)
+        ? document.activeElement : null;
       const loadingRows = action === 'sqlite' || action === 'sqlserver' || action === 'saved';
       button('cancel').hidden = !loadingRows;
       input.readOnly = loadingRows;
@@ -101,6 +107,11 @@ function createPrintPreview(request, closeSnapshot) {
           item('.print-tables div').textContent = result.tableGuide;
           item('.print-tables').hidden = !result.tableGuide;
         }
+        if (loadingRows) {
+          button('cancel').hidden = true;
+          await request('accept-refresh', result.refreshId);
+        }
+        return true;
       } catch (error) {
         if (dialog.open && current === generation) {
           message.textContent = error.message;
@@ -117,6 +128,13 @@ function createPrintPreview(request, closeSnapshot) {
       } finally {
         if (current === generation) {
           input.readOnly = false; button('cancel').hidden = true; state(false);
+          // Disabling the active button while the worker loads a page can drop focus.
+          // Keep the direction until the edge, unless the user moved to another control.
+          if (paging && dialog.open && document.hasFocus() &&
+              (document.activeElement === document.body || document.activeElement === paging)) {
+            const opposite = paging === next ? previous : next;
+            (paging.disabled ? opposite : paging).focus();
+          }
           if (['drill','tab','close-tab'].includes(action))
             (item('.print-tab-bar:not([hidden]) [aria-selected="true"]') ?? item('.print-subreport-link'))?.focus();
         }
@@ -124,9 +142,11 @@ function createPrintPreview(request, closeSnapshot) {
     }
     async function render(reset = false) {
       const invalid = dialog.querySelector('.range-fields input:invalid');
-      if (reset !== true && invalid) { invalid.reportValidity(); return; }
+      if (!reset && invalid) { invalid.reportValidity(); return; }
       if (!page) position.textContent = 'Preparing preview…';
-      await show('render', {data:input.value, ranges:ranges.edits()});
+      // Keep the displayed edits active if the replacement data fails to render.
+      const rendered = await show('render', {data:input.value, ranges:reset ? {} : ranges.edits()});
+      if (reset && rendered) ranges.reset();
     }
     for (const action of ['sqlite','sqlserver','saved']) button(action).onclick = () => {
       const invalid = dialog.querySelector('.range-fields input:invalid');
@@ -140,13 +160,13 @@ function createPrintPreview(request, closeSnapshot) {
       try { await request('cancel'); message.textContent = 'Refresh cancelled.'; }
       finally { state(false); }
     };
-    button('apply').onclick = button('apply-ranges').onclick = render;
-    button('reset-ranges').onclick = () => { ranges.reset(); return render(true); };
+    button('apply').onclick = button('apply-ranges').onclick = () => render();
+    button('reset-ranges').onclick = () => render(true);
     button('load').onclick = async () => {
       state(true);
       try {
         const data = await request('load');
-        if (dialog.open && typeof data === 'string') { input.value = data; ranges.reset(); await render(true); }
+        if (dialog.open && typeof data === 'string') { input.value = data; await render(true); }
       } catch (error) { if (dialog.open) message.textContent = error.message; }
       finally { state(false); }
     };
@@ -160,8 +180,9 @@ function createPrintPreview(request, closeSnapshot) {
     };
     button('close').onclick = () => dialog.close();
     dialog.onclose = () => {
-      closeSnapshot();
       dialog.remove();
+      if (open !== dialog) return;
+      closeSnapshot();
       open = undefined;
       // The user may already have moved to a control or opened its menu
       // between close() and this event. Keep that selection.

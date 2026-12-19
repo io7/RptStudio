@@ -60,6 +60,31 @@ async function run() {
       assert.match(await fields.locator('.parameter-detail').innerText(), /First/);
       assert.equal(await page.locator('#redo').isEnabled(), true);
     });
+    await scenario('Multiline prompt and list values', async () => {
+      const values = [['Prompt Text', 'Choose\none'], ['Value 1', 'Port\nNorth'],
+        ['Description 1', 'Upper\ndeck'], ['Default Value', 'Port\nNorth'], ['Edit Mask', 'A\nB']];
+      await button(dialog, 'Add value').click();
+      for (const [label, value] of values) await dialog.getByLabel(label, {exact:true}).fill(value);
+      await submit();
+      await edit();
+      for (const [label, value] of values) assert.equal(await dialog.getByLabel(label, {exact:true}).inputValue(), value, label);
+    });
+    await scenario('List row commands follow the displayed order', async () => {
+      const value = index => dialog.getByLabel('Value ' + index, {exact:true});
+      for (const [index, text] of ['North', 'West', 'South'].entries()) {
+        await button(dialog, 'Add value').click();
+        await value(index + 1).fill(text);
+      }
+      await button(dialog, 'Move value 2 up').click();
+      assert.equal(await value(1).inputValue(), 'West');
+      await button(dialog, 'Move value 2 down').click();
+      assert.equal(await value(3).inputValue(), 'North');
+      await button(dialog, 'Remove value 2').click();
+      await submit();
+      await edit();
+      assert.equal(await value(1).inputValue(), 'West');
+      assert.equal(await value(2).inputValue(), 'North');
+    });
     await scenario('Equivalent numeric edit', async () => {
       await dialog.locator('.parameter-head select').selectOption('Number');
       await dialog.getByLabel('Min Value').fill('0');

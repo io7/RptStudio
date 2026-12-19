@@ -98,11 +98,29 @@ function parameterModal(title, className, restoreFocus) {
   };
 }
 
+// Textareas display CR and CRLF as LF. Keep the native spelling until the
+// displayed text changes, including when the row moves in the list.
+const originalLines = new WeakMap();
+function parameterText(value) {
+  const input = parameterNode("textarea");
+  input.value = value ?? "";
+  input.rows = input.value.split("\n", 3).length;
+  if (value && input.value !== value) originalLines.set(input, {display: input.value, value});
+  return input;
+}
+
+function readText(input) {
+  const original = originalLines.get(input);
+  return original?.display === input.value ? original.value : input.value;
+}
+
 // An input for one value of a parameter type, in the invariant text the engine reads:
 // 1.5, true, 2024-01-15, 08:30:00 and 2024-01-15T08:30:00.
 function parameterValueInput(type, value, label, allowEmpty) {
   let input;
-  if (type === "Boolean") {
+  if (type === "String") {
+    input = parameterText(value);
+  } else if (type === "Boolean") {
     input = parameterNode("select");
     input.add(new Option(allowEmpty ? "(none)" : "Choose a value", ""));
     input.add(new Option("True", "true"));
@@ -114,14 +132,14 @@ function parameterValueInput(type, value, label, allowEmpty) {
     if (type === "Number" || type === "Currency") input.inputMode = "decimal";
     input.autocomplete = "off";
   }
-  input.value = value ?? "";
+  if (type !== "String") input.value = value ?? "";
   input.setAttribute("aria-label", label);
   return input;
 }
 
 // Browsers drop zero seconds from time inputs. The engine stores seconds, so add them back.
 function parameterValueText(type, input) {
-  const value = input.value;
+  const value = readText(input);
   if (type === "Time" && /^\d\d:\d\d$/.test(value)) return value + ":00";
   if (type === "DateTime" && /T\d\d:\d\d$/.test(value)) return value + ":00";
   return value;
@@ -160,7 +178,7 @@ function showParameterDefinition(entry, save, restoreFocus) {
   table.append(thead, rows);
   const addValue = parameterButton("Add value", () => {
     addRow("", null);
-    rows.lastElementChild.querySelector("input, select").focus();
+    rows.lastElementChild.cells[0].firstElementChild.focus();
   });
   list.append(table, addValue);
 
@@ -169,8 +187,7 @@ function showParameterDefinition(entry, save, restoreFocus) {
   const panel = parameterNode("select");
   for (const [value, label] of PARAMETER_PANEL) panel.add(new Option(label, value));
   panel.value = original?.showOnPanel ?? "None";
-  const prompt = parameterNode("input");
-  prompt.value = original?.promptText ?? "";
+  const prompt = parameterText(original?.promptText);
   const descriptionOnly = parameterCheck("Prompt With Description Only", original?.descriptionOnly);
   const optional = parameterCheck("Optional Prompt", original?.optional);
   const defaultHost = parameterNode("label", "Default Value", "parameter-wide");
@@ -186,8 +203,7 @@ function showParameterDefinition(entry, save, restoreFocus) {
     input.step = 1;
     input.value = value ?? "";
   }
-  const mask = parameterNode("input");
-  mask.value = original?.editMask ?? "";
+  const mask = parameterText(original?.editMask);
   const stringOptions = [parameterLabel("Min Length", minLength), parameterLabel("Max Length", maxLength), parameterLabel("Edit Mask", mask)];
   const minHost = parameterNode("label", "Min Value"), maxHost = parameterNode("label", "Max Value");
   options.append(parameterLabel("Show on (Viewer) Panel", panel), parameterLabel("Prompt Text", prompt), descriptionOnly.label,
@@ -200,34 +216,42 @@ function showParameterDefinition(entry, save, restoreFocus) {
   function addRow(value, description) {
     const row = parameterNode("tr");
     const valueCell = parameterNode("td"), descriptionCell = parameterNode("td"), commands = parameterNode("td");
-    const text = parameterNode("input");
-    text.value = description ?? "";
+    const text = parameterText(description);
     text.setAttribute("aria-label", "Description");
     valueCell.append(parameterValueInput(type.value, value, "Value", false));
     descriptionCell.append(text);
-    const up = parameterButton("↑", () => { if (row.previousElementSibling) row.previousElementSibling.before(row); up.focus(); }, "parameter-row-command");
-    const down = parameterButton("↓", () => { if (row.nextElementSibling) row.nextElementSibling.after(row); down.focus(); }, "parameter-row-command");
+    const up = parameterButton("↑", () => {
+      row.previousElementSibling?.before(row);
+      labelRows();
+      up.focus();
+    }, "parameter-row-command");
+    const down = parameterButton("↓", () => {
+      row.nextElementSibling?.after(row);
+      labelRows();
+      down.focus();
+    }, "parameter-row-command");
     const remove = parameterButton("×", () => {
       const next = row.nextElementSibling ?? row.previousElementSibling;
       row.remove();
-      (next?.querySelector("input, select") ?? addValue).focus();
       labelRows();
+      (next?.cells[0].firstElementChild ?? addValue).focus();
     }, "parameter-row-command");
     commands.append(up, down, remove);
     row.append(valueCell, descriptionCell, commands);
     rows.append(row);
-    labelRows();
+    labelRow(row, rows.rows.length);
   }
   function labelRows() {
-    for (const [index, row] of [...rows.rows].entries()) {
-      const number = index + 1;
-      row.cells[0].firstElementChild.setAttribute("aria-label", "Value " + number);
-      row.cells[1].firstElementChild.setAttribute("aria-label", "Description " + number);
-      const [up, down, remove] = row.cells[2].children;
-      up.setAttribute("aria-label", "Move value " + number + " up");
-      down.setAttribute("aria-label", "Move value " + number + " down");
-      remove.setAttribute("aria-label", "Remove value " + number);
-    }
+    let number = 0;
+    for (const row of rows.rows) labelRow(row, ++number);
+  }
+  function labelRow(row, number) {
+    row.cells[0].firstElementChild.setAttribute("aria-label", "Value " + number);
+    row.cells[1].firstElementChild.setAttribute("aria-label", "Description " + number);
+    const [up, down, remove] = row.cells[2].children;
+    up.setAttribute("aria-label", "Move value " + number + " up");
+    down.setAttribute("aria-label", "Move value " + number + " down");
+    remove.setAttribute("aria-label", "Remove value " + number);
   }
   function typeChanged() {
     const kind = type.value;
@@ -267,18 +291,18 @@ function showParameterDefinition(entry, save, restoreFocus) {
     if (range.box.checked) valueKind = discrete.box.checked ? "DiscreteAndRange" : "Range";
     const values = [];
     for (const row of rows.rows) {
-      const value = parameterValueText(kind, row.cells[0].firstElementChild), description = row.cells[1].firstElementChild.value;
+      const value = parameterValueText(kind, row.cells[0].firstElementChild), description = readText(row.cells[1].firstElementChild);
       if (value !== "" || description !== "") values.push({value, description: description === "" ? null : description});
     }
     const optionalText = input => input.value === "" ? null : parameterValueText(kind, input);
     const limits = kind !== "String" && kind !== "Boolean";
     return {
-      name: name.value, type: kind, promptText: prompt.value, descriptionOnly: descriptionOnly.box.checked,
+      name: name.value, type: kind, promptText: readText(prompt), descriptionOnly: descriptionOnly.box.checked,
       optional: optional.box.checked, allowCustomValues: custom.box.checked, allowMultipleValues: multiple.box.checked,
       valueKind, values, defaultValue: defaultValue.disabled ? null : optionalText(defaultValue),
       minLength: kind === "String" ? whole(minLength, "minimum length") : null,
       maxLength: kind === "String" ? whole(maxLength, "maximum length") : null,
-      editMask: kind === "String" ? mask.value : "",
+      editMask: kind === "String" ? readText(mask) : "",
       minValue: limits ? optionalText(minValue) : null, maxValue: limits ? optionalText(maxValue) : null,
       showOnPanel: panel.value
     };

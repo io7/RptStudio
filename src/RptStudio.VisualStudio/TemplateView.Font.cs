@@ -68,11 +68,6 @@ internal sealed partial class TemplateView
             Underline = underline.IsChecked == true, Strikeout = strike.IsChecked == true };
         var previous = edits.Fonts.TryGetValue(obj.Id, out var change) ? change : obj.Font;
         if (previous.SameAs(font)) return;
-        bool original = obj.Font.SameAs(font), dirty = IsDirty;
-        if (!dirty && !original && !canEdit()) { Select(obj); return; }
-        ClearGroupHistory();
-        if (original) edits.Fonts.Remove(obj.Id); else edits.Fonts[obj.Id] = font;
-        Render(current, obj);
-        if (dirty != IsDirty) dirtyChanged(IsDirty);
+        EditSidebar(e => e.Fonts, obj.Id, obj.Font.SameAs(font) ? null : font, () => Render(current, obj));
     }
 }

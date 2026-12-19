@@ -466,6 +466,15 @@ EndGlobal
             Invoke-EditorButton 'RptStudioApplyFont'
         }
     }
+    $parentTitle = $initial.Sections.Objects | Where-Object Name -ceq 'Text1'
+    $childTitle = $initial.Subreports[0].Layout.Sections.Objects | Where-Object Name -ceq 'Text1'
+    $placement = $initial.Sections.Objects | Where-Object Name -ceq 'Subreport1'
+    (Editor-Control ('RptStudioObject' + $placement.Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Invoke-EditorButton 'RptStudioOpenSubreport'
+    (Editor-Control ('RptStudioObject' + $childTitle.Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Wait-For { Find-Label $childTitle.Text } 'original embedded title' | Out-Null
+    Set-EditorValue 'RptStudioLabelText' 'Edited inside subreport'
+    Wait-For { Find-Label 'Edited inside subreport' } 'changed embedded title' | Out-Null
     $ide.ExecuteCommand('File.SaveSelectedItems')
     Wait-For { $ide.ActiveDocument.Saved } 'saved component gallery' | Out-Null
     Close-Report $gallery
@@ -476,8 +485,32 @@ EndGlobal
     foreach ($drawing in $drawings) {
         if ($drawing.Text -cne ('Revised ' + $drawing.Name)) { throw "Lost title for $($drawing.Name)." }
     }
-    $font = ($saved.Sections.Objects | Where-Object Name -eq 'Text1').Font
-    if ($font.Family -cne 'Courier New' -or $font.Size -ne 14) { throw 'The saved native font differs.' }
+    $savedParent = $saved.Sections.Objects | Where-Object Name -ceq 'Text1'
+    $savedChild = $saved.Subreports[0].Layout.Sections.Objects | Where-Object Name -ceq 'Text1'
+    if ($savedParent.Font.Family -cne 'Courier New' -or $savedParent.Font.Size -ne 14 -or $savedParent.Text -cne $parentTitle.Text) {
+        throw 'The parent must keep its text and use the edited font.'
+    }
+    if ($savedChild.Text -cne 'Edited inside subreport' -or $savedChild.Font.Family -cne $childTitle.Font.Family -or $savedChild.Font.Size -ne $childTitle.Font.Size) {
+        throw 'The child must keep its font and use the edited text.'
+    }
+    $frame = $saved.Sections.Objects | Where-Object Name -ceq 'Frame'
+    $galleryTitle = $saved.Sections.Objects | Where-Object Name -ceq 'Text1'
+    (Editor-Control ('RptStudioObject' + $galleryTitle.Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Set-EditorValue 'RptStudioLabelText' "Heading`r`nLine two`r`nLine three"
+    Wait-For { !$ide.ActiveDocument.Saved } 'pending multiline caption before moving the frame' | Out-Null
+    (Editor-Control ('RptStudioObject' + $frame.Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Wait-For { (Is-Selected 'Frame') -and (Editor-Control 'RptStudioSelection').Current.Name.Contains('240 twips from the top') } 'selected frame before changing destination' | Out-Null
+    Set-EditorValue 'RptStudioEndOffset' '200'
+    Invoke-EditorButton 'RptStudioApplyDestination'
+    Wait-For { (Is-Selected 'Frame') -and (Editor-Control 'RptStudioSelection').Current.Name.Contains('200 twips from the top') } 'applied drawing destination over pending caption edit' | Out-Null
+    $ide.ExecuteCommand('File.SaveSelectedItems')
+    Wait-For { $ide.ActiveDocument.Saved -and (Is-Selected 'Frame') } 'selection after changing the drawing destination' | Out-Null
+    $newFrame = (Read-Report $gallery).Sections.Objects | Where-Object Name -ceq 'Frame'
+    if ($newFrame.Id -ceq $frame.Id -or $newFrame.Endpoint.Y -ne 200) { throw 'The saved frame did not move with the caption.' }
+    Invoke-DesignerHistory 'Edit.Undo' ('RptStudioObject' + $newFrame.Id)
+    Wait-For { (Is-Selected 'Frame') -and (Editor-Control 'RptStudioSelection').Current.Name.Contains('240 twips from the top') -and !$ide.ActiveDocument.Saved } 'frame selection after Undo' | Out-Null
+    Invoke-DesignerHistory 'Edit.Redo' ('RptStudioObject' + $frame.Id)
+    Wait-For { (Is-Selected 'Frame') -and (Editor-Control 'RptStudioSelection').Current.Name.Contains('200 twips from the top') -and $ide.ActiveDocument.Saved } 'frame selection after Redo' | Out-Null
 
     Close-Report $gallery
     $catalog = Join-Path $temp 'Catalog.rpt'
@@ -585,8 +618,21 @@ EndGlobal
     (Editor-Control ('RptStudioObject' + $crossTab.Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     (Editor-Control 'RptStudioGridLines').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
     Wait-For { !$ide.ActiveDocument.Saved } 'dirty grid' | Out-Null
+    function Test-GridLines([bool]$expected) {
+        $toggle = (Editor-Control 'RptStudioGridLines').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+        return ($toggle.Current.ToggleState -eq [Windows.Automation.ToggleState]::On) -eq $expected
+    }
+    $gridNode = 'RptStudioObject' + $crossTab.Id
+    Invoke-DesignerHistory 'Edit.Undo' $gridNode
+    Wait-For { $ide.ActiveDocument.Saved -and (Test-GridLines $true) } 'undo grid edit to original' | Out-Null
+    Invoke-DesignerHistory 'Edit.Redo' $gridNode
+    Wait-For { !$ide.ActiveDocument.Saved -and (Test-GridLines $false) } 'redo grid edit' | Out-Null
     $ide.ExecuteCommand('File.SaveSelectedItems')
     Wait-For { $ide.ActiveDocument.Saved } 'saved grid' | Out-Null
+    Invoke-DesignerHistory 'Edit.Undo' $gridNode
+    Wait-For { !$ide.ActiveDocument.Saved -and (Test-GridLines $true) } 'undo after saving grid' | Out-Null
+    Invoke-DesignerHistory 'Edit.Redo' $gridNode
+    Wait-For { $ide.ActiveDocument.Saved -and (Test-GridLines $false) } 'redo back to saved grid' | Out-Null
     Close-Report $aging
     Open-Report $aging -Designer
     $crossTab = (Read-Report $aging).Sections.Objects | Where-Object Name -eq 'CrossTab1'
@@ -622,6 +668,17 @@ EndGlobal
     }
     Assert-AgingGrid $combined
     if (!$ide.ActiveDocument.Saved) { throw 'Choosing preview summaries changed the native report' }
+    $agingTitle = (Read-Report $aging).Sections.Objects | Where-Object Name -eq 'Text1'
+    (Editor-Control ('RptStudioObject' + $agingTitle.Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Set-EditorValue 'RptStudioLabelText' "Invoice aging`r`nNew heading`r`nPending text"
+    Wait-For { !$ide.ActiveDocument.Saved } 'pending multiline title above the cross-tab' | Out-Null
+    (Editor-Control ('RptStudioObject' + $crossTab.Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Invoke-EditorButton 'RptStudioShowGridPreview'
+    Set-EditorValue 'RptStudioPreviewRows' (Get-Content "$root/tests/fixtures/meridian/AgingInvoices.json" -Raw)
+    Select-GroupChoice 'RptStudioPreviewMeasures' 'All summaries'
+    Assert-AgingGrid $combined
+    Invoke-DesignerHistory 'Edit.Undo' ('RptStudioObject' + $crossTab.Id)
+    Wait-For { $ide.ActiveDocument.Saved } 'undo the pending title after preview' | Out-Null
     Invoke-EditorButton 'RptStudioPrintPreview'
     Wait-For { (Editor-Control 'RptStudioPrintPosition').Current.Name -match '^Page 1 of' } 'invoice page' | Out-Null
     (Editor-Control 'RptStudioPrintData').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()

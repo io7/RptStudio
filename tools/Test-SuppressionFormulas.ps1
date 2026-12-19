@@ -48,6 +48,15 @@ function Test-SuppressionFormulas([string]$template, [string]$dataFile) {
     Invoke-EditorButton 'RptStudioApplySuppress'
     Wait-For { (Editor-Control 'RptStudioSelection').Current.Name.Contains('Suppress when (Crystal): {product.is_hazardous} = "1"') } 'applied Crystal suppress formula' | Out-Null
     Wait-For { !$ide.ActiveDocument.Saved } 'dirty after Crystal suppress edit' | Out-Null
+    Invoke-EditorButton 'RptStudioRevertSuppress'
+    Wait-For { $ide.ActiveDocument.Saved -and (Editor-Control 'RptStudioSelection').Current.Name.Contains('{product.is_hazardous} <> "1"') } 'revert suppression to saved formula' | Out-Null
+    $hazardNode = 'RptStudioObject' + $hazard.Id
+    Invoke-DesignerHistory 'Edit.Undo' $hazardNode
+    Wait-For { !$ide.ActiveDocument.Saved -and (Editor-Control 'RptStudioSelection').Current.Name.Contains('{product.is_hazardous} = "1"') } 'undo suppression revert' | Out-Null
+    Invoke-DesignerHistory 'Edit.Undo' $hazardNode
+    Wait-For { $ide.ActiveDocument.Saved -and (Editor-Control 'RptStudioSelection').Current.Name.Contains('{product.is_hazardous} <> "1"') } 'undo suppression change' | Out-Null
+    Invoke-DesignerHistory 'Edit.Redo' $hazardNode
+    Wait-For { !$ide.ActiveDocument.Saved -and (Editor-Control 'RptStudioSelection').Current.Name.Contains('{product.is_hazardous} = "1"') } 'redo suppression change' | Out-Null
     Set-EditorValue 'RptStudioSuppressFormula' 'PageNumber > 1'
     Invoke-EditorButton 'RptStudioApplySuppress'
     Wait-For { (Editor-Control 'RptStudioSuppressError').Current.Name -match 'special field pagenumber' } 'Crystal special-field rejection' | Out-Null

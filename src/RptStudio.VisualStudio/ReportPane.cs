@@ -38,7 +38,7 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
     {
         ThreadHelper.ThrowIfNotOnUIThread();
         this.site = site;
-        Content = surface = new TemplateView(QueryEdit, NotifyDirty, PreviewGridAsync, PreviewRowAsync, CheckSuppressAsync, CheckFormatAsync,
+        Content = surface = new TemplateView(QueryEdit, NotifyDirty, CaptureRevision, PreviewGridAsync, PreviewRowAsync, CheckSuppressAsync, CheckFormatAsync,
             InsertControl, InsertGroup, InsertGroupSummary, DeleteControl, SetDrawingDestination, SetSubreportLinks, SetPictureBinding, s => EngineClient.CheckScriptAsync(Working, s), SetScript, InspectFormatAsync, CheckObjectFormatAsync, SetObjectFormat, SetPrintDateAndTime, SetParameter, InsertRunningTotal, SetRunningTotal, PrintAsync, () => moniker);
         surface.BindCompatibility(site);
         surface.HistoryStepped += SettleHistoryStep;
@@ -119,8 +119,8 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
         return EngineClient.ApplySaveClocksAsync(bytes, file, save, clocks);
     }
 
-    private async Task<PreviewTable> PreviewGridAsync(string id, string json, int? measure) =>
-        await EngineClient.PreviewAsync(await PreviewBytesAsync().ConfigureAwait(false), id, json, measure).ConfigureAwait(false);
+    private async Task<PreviewTable> PreviewGridAsync(TemplateObject grid, string json, int? measure) =>
+        await EngineClient.PreviewAsync(await PreviewBytesAsync().ConfigureAwait(false), grid, json, measure).ConfigureAwait(false);
 
     private async Task<TemplateRow> PreviewRowAsync(string scope, string json) =>
         await EngineClient.PreviewRowAsync(await PreviewBytesAsync().ConfigureAwait(false), scope, json).ConfigureAwait(false);
@@ -147,8 +147,12 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
         if (busy || openedReadOnly) return false;
         if (staged != null) return true;
         if (site.GetService(typeof(SVsQueryEditQuerySave)) is not IVsQueryEditQuerySave2 query) return false;
+        // Checkout can reload the designer, replacing its objects and clearing
+        // history. The command that requested checkout belongs to the old view.
+        var pending = surface.Changes();
         int hr = query.QueryEditFiles(0, 1, new[] { moniker }, null, null, out uint decision, out _);
-        return ErrorHandler.Succeeded(hr) && decision == (uint)tagVSQueryEditResult.QER_EditOK;
+        return ErrorHandler.Succeeded(hr) && decision == (uint)tagVSQueryEditResult.QER_EditOK &&
+            ReferenceEquals(pending, surface.Changes());
     }
 
     private void NotifyDirty(bool dirty)
@@ -280,7 +284,9 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
     private void SetDrawingDestination(TemplateDestination destination)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
-        ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, destination: destination), destination.Id);
+        int? placement = surface.FormatTargetForSelection() is { Index: >= 0 } target ? target.Index : null;
+        ChangeControl((bytes, pending) => EngineClient.SaveAsync(bytes, pending, destination: destination),
+            destination.Id, formatIndex: placement);
     }
 
     private bool SetSubreportLinks(TemplateSubreportLinkChange[] links, int? index)
@@ -415,6 +421,15 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
         }, reportError ?? surface.ShowError);
         if (focusOutline && ErrorHandler.Succeeded(result)) surface.FocusOutline();
         return ErrorHandler.Succeeded(result);
+    }
+
+    private RestoreRevision CaptureRevision()
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        var bytes = Working;
+        var layout = surface.RootLayout;
+        var selection = surface.Selection;
+        return pending => RestoreGroupState(bytes, layout, selection, pending);
     }
 
     private bool RestoreGroupState(byte[] bytes, TemplateLayout layout,

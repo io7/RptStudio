@@ -166,6 +166,7 @@ class Report {
       redo: () => { this.gesture = undefined; return apply('after'); }
     };
     apply('after');
+    this.gesture = undefined;
     if (plan.openGestureId !== undefined) {
       this.gesture = Object.assign(record, {id: plan.openGestureId, entry, apply, edits: changes, version: this.editVersion});
     }
@@ -251,6 +252,15 @@ class Report {
       if (operation.setRunningTotal && !groups.some(g => Object.keys(this.edits[g]).length) && bytes.equals(this.bytes))
         return undefined;
       let selection, undoSelection;
+      // Applying a multiline caption can shift a later drawing or subreport's
+      // record ID. Follow the original placement on each side of the edit.
+      const control = operation.setDrawingDestination ?? operation.setSubreportLink;
+      if (control) {
+        const {id} = control;
+        const scope = id.slice(0, id.lastIndexOf(':'));
+        const item = layoutInScope(before.layout,scope).sections.flatMap(s => s.objects).find(o => o.id === id);
+        focusTarget = {scope,id,index:item?.formatIndex};
+      }
       if (operation.insertGroup) {
         const {scope} = operation.insertGroup;
         const oldIds = new Set(groupsInScope(before.layout, scope).map(group => group.id));
@@ -259,7 +269,7 @@ class Report {
         selection = {scope, id:added[0].id};
       } else if (operation.deleteControl) {
         selection = {scope:targetScope};
-
+        undoSelection = {scope:targetScope, id:operation.deleteControl, focusCanvas:true};
       } else if (operation.setObjectFormat || focusTarget) {
         const {scope,index,group,section,placement,textElement} = focusTarget ?? operation.setObjectFormat.target;
         const idIn = model => {
@@ -275,8 +285,8 @@ class Report {
       } else if (operation.setDatabasePictureField) {
         const {scope, pictureIndex} = operation.setDatabasePictureField;
         selection = {scope, pictureIndex};
-      } else if (operation.setDrawingDestination || operation.setSubreportLink || operation.insertSummary) {
-        const id = operation.setDrawingDestination?.id ?? operation.setSubreportLink?.id ?? operation.insertSummary.groupId;
+      } else if (operation.insertSummary) {
+        const id = operation.insertSummary.groupId;
         selection = {scope:id.slice(0, id.lastIndexOf(':')), id};
       } else selection = {scope:operation.insert.scope, name:operation.insert.name};
       this.reset(bytes, layout, newClocks);
@@ -323,11 +333,15 @@ class Report {
     // VS Code cancels an earlier save when another starts for the same document. Undo must
     // let this write and any retry finish before it can request a clean working copy.
     this.savesInProgress++;
+    let wroteSource = sameFile;
     try {
       for (let attempt = 0; attempt < 3; attempt++) {
         finishGesture();
-        if (!await this.save(target, sameFile, token)) {
-          if (sameFile) { this.savedNewest = this.newest; this.inlineDirty = false; this.fromBackup = false; }
+        const {changed, replacesSource} = await this.writeSnapshot(target, sameFile, token);
+        if (replacesSource) wroteSource = true;
+        if (!changed) {
+          if (replacesSource) { this.savedNewest = this.newest; this.inlineDirty = false; this.fromBackup = false; }
+          else if (wroteSource) this.savedNewest = Symbol('unconfirmed save');
           return;
         }
       }
@@ -335,13 +349,17 @@ class Report {
     } catch (error) {
       // A cancelled or failed retry may already have changed the file. The next explicit
       // save or revert establishes a known saved history position again.
-      if (sameFile) this.savedNewest = Symbol('unconfirmed save');
+      if (wroteSource) this.savedNewest = Symbol('unconfirmed save');
       throw error;
     } finally { this.savesInProgress--; }
   }
   // Resolves true when an edit arrived while the report was written. The file then lacks it,
   // so the caller writes again before the workbench marks the document saved.
-  save(destination, sameFile, token) {
+  async save(destination, sameFile, token) {
+    return (await this.writeSnapshot(destination, sameFile, token)).changed;
+  }
+  // The path used for revision checks also determines which history position was saved.
+  writeSnapshot(destination, sameFile, token) {
     // Text typed after a save starts a new undo step, so the workbench sees it as unsaved.
     this.gesture = undefined;
     return this.serial(async () => {
@@ -355,7 +373,7 @@ class Report {
       if (replacesSource) {
         this.expected = hash(file); this.savedDesign = bytes; this.committed = file; this.savedNewClocks = this.newClocks;
       }
-      return edits !== this.edits || version !== this.editVersion;
+      return {changed:edits !== this.edits || version !== this.editVersion, replacesSource};
     });
   }
   revert(token) {
@@ -408,7 +426,16 @@ class Report {
     return run('check-format', this.bytes, {id, formula});
   }
   async preview(id, data, command = 'preview-grid', measure = 0) {
-    return this.serial(async () => run(command, await this.previewBytes(), {id, data, measure}));
+    return this.serial(async () => {
+      let formatIndex;
+      if (command === 'preview-grid') {
+        const layout = layoutInScope(this.layout, id.slice(0, id.lastIndexOf(':')));
+        const grid = layout.sections.flatMap(s => s.objects).find(o => o.id === id && o.crossTab);
+        if (!grid) throw new Error('Choose a cross-tab to preview.');
+        formatIndex = grid.formatIndex;
+      }
+      return run(command, await this.previewBytes(), {id, data, measure, formatIndex});
+    });
   }
   dispose() { this.panel = undefined; }
 }

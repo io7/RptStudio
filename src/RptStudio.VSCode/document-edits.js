@@ -61,8 +61,7 @@ function isNewDiagonalResize(layout, id, value, previous) {
 // Pure: does not mutate state, edits, or patches.
 function planEditUpdates(state, patches, extended = false) {
   if (!Array.isArray(patches) || !patches.length) return null;
-  let acceptedDiagonal = false;
-  const updates = [];
+  const pending = new Map();
   for (const patch of patches) {
     if (!patch || !groups.includes(patch.group)) throw new Error('Unknown report edit target.');
     const targets = targetSetForGroup(state, patch.group);
@@ -70,15 +69,20 @@ function planEditUpdates(state, patches, extended = false) {
     const value = patch.value ?? null;
     if (!isValidPatchValue(state, patch.group, patch.id, value)) throw new Error('Invalid report edit.');
     const previous = state.edits[patch.group][patch.id] ?? null;
-    if (sameValue(value, previous)) continue;
-    if (patch.group === 'bounds' && isNewDiagonalResize(state.layout, patch.id, value, previous)) {
-      if (!extended) throw new Error('Only vertical or horizontal lines are supported. Give the line a width of 0 or a height of 0.');
-      acceptedDiagonal = true;
+    const key = stepKey(patch.group, patch.id);
+    // Validate each patch in order. Only the last value for a target can change
+    // the report or require permission to save a new diagonal.
+    if (sameValue(value, previous)) {
+      pending.delete(key);
+      continue;
     }
-    updates.push({group: patch.group, id: patch.id, before: previous, after: value});
+    const diagonal = patch.group === 'bounds' && isNewDiagonalResize(state.layout, patch.id, value, previous);
+    if (diagonal && !extended) throw new Error('Only vertical or horizontal lines are supported. Give the line a width of 0 or a height of 0.');
+    pending.set(key, {diagonal, update:{group:patch.group, id:patch.id, before:previous, after:value}});
   }
-  if (!updates.length) return null;
-  return {updates, acceptedDiagonal};
+  if (!pending.size) return null;
+  const final = [...pending.values()];
+  return {updates:final.map(p => p.update), acceptedDiagonal:final.some(p => p.diagonal)};
 }
 
 // Coalesces planned updates onto an optional existing gesture step map.

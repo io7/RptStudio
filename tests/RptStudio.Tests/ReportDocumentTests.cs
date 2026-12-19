@@ -28,6 +28,44 @@ public class ReportDocumentTests
         Assert.Equal(original, doc.SaveCopy(new Dictionary<string, string> { ["Text1"] = "Customers List" }));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AParentFontAndChildLabelSurviveEitherSaveOrder(bool parentFirst)
+    {
+        const string childStream = "Subdocument 7/Contents";
+        const string caption = "Delivery lines";
+        var original = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "ComponentGallery.rpt"));
+        var document = ReportDocument.Open(original);
+        var parent = Heading(document.Layout);
+        var child = Heading(Assert.Single(document.Layout.Subreports).Layout);
+        Assert.NotEqual(parent.Id, child.Id);
+        var font = new ReportFont("Courier New", 12.35, true, true, true, true);
+        var changeFont = new DesignChanges { Fonts = { [parent.Id] = font } };
+        var changeLabel = new DesignChanges { Labels = { [child.Id] = caption } };
+        var first = document.SaveDesign(parentFirst ? changeFont : changeLabel);
+        AssertChangedStreams(original, first, parentFirst ? "Contents" : childStream);
+        var second = ReportDocument.Open(first).SaveDesign(parentFirst ? changeLabel : changeFont);
+        AssertChangedStreams(first, second, parentFirst ? childStream : "Contents");
+        var combined = document.SaveDesign(new()
+        {
+            Fonts = { [parent.Id] = font }, Labels = { [child.Id] = caption }
+        });
+        AssertChangedStreams(original, combined, "Contents", childStream);
+        foreach (var bytes in new[] { second, combined })
+        {
+            var reopened = ReportDocument.Open(bytes);
+            var savedParent = Heading(reopened.Layout);
+            var savedChild = Heading(Assert.Single(reopened.Layout.Subreports).Layout);
+            Assert.Equal((parent.Text, font), (savedParent.Text, savedParent.Font));
+            Assert.Equal((caption, child.Font), (savedChild.Text, savedChild.Font));
+            Assert.Equal(bytes, reopened.SaveDesign(new()));
+        }
+
+        static LayoutObject Heading(ReportLayout layout) =>
+            layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "Text1");
+    }
+
     [Fact]
     public void ChangingTwoLabelsKeepsEveryOtherRecordAndStream()
     {
@@ -44,7 +82,7 @@ public class ReportDocumentTests
         }
         Assert.Equal(original, Sample());
         Assert.Equal(original, document.SaveCopy(new Dictionary<string, string>()));
-        AssertOtherStreamsEqual(original, saved);
+        AssertChangedStreams(original, saved, "Contents");
 
         var beforeRecords = RptParser.Parse(new MemoryStream(original)).RawChunks;
         var afterRecords = RptParser.Parse(new MemoryStream(saved)).RawChunks;
@@ -86,12 +124,12 @@ public class ReportDocumentTests
         Assert.True(ContentsLength(original) < 4096 && ContentsLength(bigger) > 4096);
         var reopened = ReportDocument.Open(bigger);
         Assert.All(Objects(reopened).Where(o => o.Editable), o => Assert.Equal(edits[o.Name], o.Text));
-        AssertOtherStreamsEqual(original, bigger);
+        AssertChangedStreams(original, bigger, "Contents");
         var restore = Objects(doc).Where(o => o.Editable).ToDictionary(o => o.Name, o => o.Text);
         byte[] smaller = reopened.SaveCopy(restore);
         Assert.True(ContentsLength(smaller) < 4096);
         Assert.Equal(Objects(doc), Objects(ReportDocument.Open(smaller)));
-        AssertOtherStreamsEqual(original, smaller);
+        AssertChangedStreams(original, smaller, "Contents");
     }
 
     [Theory]
@@ -135,13 +173,13 @@ public class ReportDocumentTests
         return reader.ReadStream("Contents").Length;
     }
 
-    private static void AssertOtherStreamsEqual(byte[] original, byte[] saved)
+    private static void AssertChangedStreams(byte[] original, byte[] saved, params string[] expected)
     {
         using var before = OleReader.Open(new MemoryStream(original));
         using var after = OleReader.Open(new MemoryStream(saved));
         var names = before.EnumerateEntries(recursive: true).Where(e => !e.IsStorage).Select(e => e.Path).Order().ToArray();
         Assert.Equal(names, after.EnumerateEntries(true).Where(e => !e.IsStorage).Select(e => e.Path).Order());
-        foreach (string path in names.Where(path => path != "Contents"))
-            Assert.Equal(before.ReadStreamAt(path), after.ReadStreamAt(path));
+        var changed = names.Where(path => !before.ReadStreamAt(path).SequenceEqual(after.ReadStreamAt(path)));
+        Assert.Equal(expected.Order(), changed);
     }
 }

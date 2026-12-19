@@ -92,7 +92,11 @@ static async Task<IResult> ProcessReport(HttpRequest request, string action)
                 else if (int.TryParse(choice, out int index)) measure = index;
                 else return Results.BadRequest("Choose an available cross-tab measure.");
             }
-            return Results.Ok(ReportDocument.Open(result).PreviewCrossTab(form["id"].ToString(), form["data"].ToString(), measure));
+            string id = form["id"].ToString();
+            int? placement = RptStudio.GridPreviewPlacement.IndexOf(document, id);
+            var effective = ReportDocument.Open(result);
+            string current = RptStudio.GridPreviewPlacement.Resolve(effective, id, placement);
+            return Results.Ok(effective.PreviewCrossTab(current, form["data"].ToString(), measure));
         }
         if (action == "preview-row")
             return Results.Ok(ReportDocument.Open(result).PreviewRow(form["id"].ToString(), form["data"].ToString()));

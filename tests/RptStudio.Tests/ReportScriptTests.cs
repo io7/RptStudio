@@ -12,6 +12,37 @@ public sealed class ReportScriptTests
         new(scope, script.Name, script.Syntax, script.ResultType, source) { Ordinal = script.Ordinal };
 
     [Theory]
+    [InlineData("BasicSyntax.rpt", "BasicHello")]
+    [InlineData("InvoiceAging.rpt", "AgingBucket")]
+    [InlineData("runningtotals/E1C-Number.rpt", "RtStamp")]
+    public void ApplyingTheDisplayedScriptKeepsTheOriginalReport(string file, string name)
+    {
+        var bytes = Sample(file);
+        var doc = ReportDocument.Open(bytes);
+        var script = doc.Layout.Scripts.Single(s => s.Name == name);
+        var change = Edit(script, script.Text);
+        Assert.Equal(bytes, doc.SetScript(change));
+        Assert.Equal(bytes, doc.SetScript(change with { Text = script.Text.ReplaceLineEndings("\r\n"),
+            DefaultValuesForNulls = script.DefaultValuesForNulls }));
+        Assert.Equal(bytes, doc.SetScript(change with { Text = script.Text.ReplaceLineEndings("\n") }));
+        Assert.Throws<ArgumentException>(() => doc.SetScript(change with { Name = "Wrong name" }));
+    }
+
+    [Fact]
+    public void MatchingTextAloneDoesNotDiscardEditsToSyntaxOrNullTreatment()
+    {
+        var doc = ReportDocument.Open(Sample("BasicSyntax.rpt"));
+        var field = doc.Layout.Scripts.Single(s => s.Name == "BasicHello");
+        var change = Edit(field, field.Text);
+        Assert.Throws<ArgumentException>(() => doc.SetScript(change with { Syntax = "Unknown" }));
+        Assert.Throws<ArgumentException>(() => doc.SetScript(change with { ResultType = "Date" }));
+        Assert.NotNull(field.DefaultValuesForNulls);
+        var saved = doc.SetScript(change with { DefaultValuesForNulls = !field.DefaultValuesForNulls });
+        var updated = ReportDocument.Open(saved).Layout.Scripts.Single(s => s.Name == field.Name);
+        Assert.Equal(field with { DefaultValuesForNulls = !field.DefaultValuesForNulls }, updated);
+    }
+
+    [Theory]
     [InlineData("Crystal", "\"REC[\" & RecordSelection & \"] GRP[\" & GroupSelection & \"]\"")]
     [InlineData("Basic", "Formula = \"REC[\" & RecordSelection & \"] GRP[\" & GroupSelection & \"]\"")]
     public async Task SelectionTextIsAvailableInBothRowPreviewAndPrint(string syntax, string source)

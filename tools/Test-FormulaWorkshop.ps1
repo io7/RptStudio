@@ -47,10 +47,12 @@ function Test-FormulaWorkshop([string]$template) {
     $window = FormatControl 'RptStudioWorkshopDialog'
     if (![RptStudioTestAutomation]::HasDisabledOwner($window.Current.NativeWindowHandle)) { throw 'Formula Workshop must disable its owner while open.' }
     Select-WorkshopItem 'RptStudioScriptList' 'New custom function'
-    Set-WorkshopValue 'RptStudioScriptName' 'ReviewLabel'
+    Set-WorkshopValue 'RptStudioScriptName' '  ReviewLabel  '
     Set-WorkshopValue 'RptStudioScriptText' ('Function (StringVar value)' + [Environment]::NewLine + '"First " & value')
     InvokeFormat 'RptStudioScriptSave'
     Wait-For { (FormatControl 'RptStudioScriptStatus').Current.Name.Contains('Saved') } 'saved function without closing' | Out-Null
+    $savedName = (FormatControl 'RptStudioScriptName').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current
+    if (!$savedName.IsReadOnly -or $savedName.Value -cne 'ReviewLabel') { throw 'Save did not select the new custom function.' }
     if ((FormatControl 'RptStudioWorkshopDialog').Current.NativeWindowHandle -ne $window.Current.NativeWindowHandle) { throw 'Save replaced the Workshop window.' }
     if ((Read-Report $file).Scripts | Where-Object Name -ceq 'ReviewLabel') { throw 'Saving a formula wrote the document before File Save.' }
     Set-WorkshopValue 'RptStudioScriptText' ('Function (StringVar value)' + [Environment]::NewLine + '"Workshop " & value')

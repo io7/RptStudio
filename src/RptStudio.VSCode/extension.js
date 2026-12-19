@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const {randomBytes} = require('node:crypto');
 const {Report} = require('./document');
 const {printPreview} = require('./print-preview');
-const {newReportFromSqlServer} = require('./sql-server');
+const {newReportFromSqlServer, chooseSqlServer} = require('./sql-server');
 const {run, MAX_FILE, MAX_CLOCKS} = require('./engine');
 const viewType = 'rptstudio.design';
 // The undo label of a Parameter Fields command, such as "Rename parameter field".
@@ -101,7 +101,7 @@ function activate(context) {
     void vscode.workspace.save(doc.uri).finally(() => {
       if (doc.cleanRequest === request) {
         doc.cleanRequest = undefined;
-        if (doc.editVersion !== request.version) clearUnchangedCaption(doc);
+        if (doc.editVersion !== request.version || doc.epoch !== request.epoch) clearUnchangedCaption(doc);
       }
     }).catch(() => {});
   }
@@ -117,6 +117,7 @@ function activate(context) {
     if (!ended) return;
     if (ended.unchanged) {
       if (clear) clearUnchangedCaption(doc);
+      return true;
     } else {
       const change = ended.entry;
       record(doc, 'Edit text object', change,
@@ -145,7 +146,7 @@ function activate(context) {
       const nonce = randomBytes(18).toString('base64');
       const uri = file => web.asWebviewUri(vscode.Uri.joinPath(media, file)).toString();
       const policy = "default-src 'none'; style-src " + web.cspSource + " 'unsafe-inline'; script-src 'nonce-" + nonce + "'; img-src data:;";
-      const print = printPreview(doc);
+      const print = printPreview(doc, vscode, chooseSqlServer);
       const nativeCommands = {
         insert: msg => ['Insert ' + msg.control.kind, insertControl(withMode(msg.control), doc.epoch)],
         insertGroup: msg => ['Insert group', doc.insertGroup(msg.group, doc.epoch)],
@@ -194,6 +195,7 @@ function activate(context) {
         if (event.affectsConfiguration('rptstudio.compatibilityMode') && doc.ready) void sendMode();
       });
       const onMessage = web.onDidReceiveMessage(async msg => {
+        let interruptedCaption = false;
         try {
           if (msg?.type === 'ready') { doc.ready = true; await show(doc); }
           else if (msg?.type === 'compatibility' && msg.generation === doc.generation) {
@@ -202,7 +204,7 @@ function activate(context) {
             } finally { await sendMode(); }
           } else if (msg?.type === 'edit' && msg.generation === doc.generation) {
             const gesture = typeof msg.gesture === 'string' ? msg.gesture : undefined;
-            if (doc.gesture && doc.gesture.id !== gesture) finishCaption(doc, doc.gesture.id, false);
+            if (doc.gesture && doc.gesture.id !== gesture) interruptedCaption = finishCaption(doc, doc.gesture.id, false);
             const change = doc.change(msg.patches, doc.epoch, gesture, extended());
             if (change && gesture) {
               doc.inlineDirty = true;
@@ -213,7 +215,7 @@ function activate(context) {
             finishCaption(doc, msg.gesture);
           } else if (Object.hasOwn(nativeCommands, msg?.type)) {
             if (msg.generation !== doc.generation) throw new Error('This report view is out of date. Select the control again.');
-            finishCaption(doc, doc.gesture?.id, false);
+            interruptedCaption = finishCaption(doc, doc.gesture?.id, false);
             const [label, pending] = nativeCommands[msg.type](msg);
             const change = await pending;
             if (!change) { await web.postMessage({type:'insertResult',requestId:msg.requestId}); return; }
@@ -267,6 +269,10 @@ function activate(context) {
           if (Object.hasOwn(nativeCommands, msg?.type)) await web.postMessage({type:'insertResult',requestId:msg.requestId,error:err.message});
           else if (msg?.type === 'preview' || msg?.type === 'row' || msg?.type === 'print' || msg?.type === 'checkSuppress' || msg?.type === 'checkFormat' || msg?.type === 'checkScript' || msg?.type === 'inspectFormat' || msg?.type === 'checkObjectFormat') await web.postMessage({type:'previewResult',requestId:msg.requestId,error:err.message});
           else { void vscode.window.showErrorMessage(err.message); await show(doc); }
+        } finally {
+          // Wait for the command to record a real change. A cancellation, rejection
+          // or no-op may have ended the caption without creating a history entry.
+          if (interruptedCaption) clearUnchangedCaption(doc);
         }
       });
       panel.onDidDispose(() => {

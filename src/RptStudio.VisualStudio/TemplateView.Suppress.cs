@@ -60,11 +60,7 @@ internal sealed partial class TemplateView
         suppressError.Text = "";
         suppressFormula.Text = obj.SuppressFormula ?? "";
         if (!edits.SuppressFormulas.ContainsKey(obj.Id)) return;
-        bool wasDirty = IsDirty;
-        ClearGroupHistory();
-        edits.SuppressFormulas.Remove(obj.Id);
-        Select(obj);
-        if (wasDirty != IsDirty) dirtyChanged(IsDirty);
+        EditSidebar(e => e.SuppressFormulas, obj.Id, null, () => Select(obj));
     }
 
     private async Task ApplySuppressAsync()
@@ -72,12 +68,14 @@ internal sealed partial class TemplateView
         if (readOnly || selected?.SuppressSyntax == null) return;
         var obj = selected;
         string candidate = suppressFormula.Text;
+        var pending = edits;
+        bool Current() => ReferenceEquals(pending, edits) && ReferenceEquals(obj, selected) && suppressFormula.Text == candidate;
         applySuppress.IsEnabled = false;
         suppressError.Text = "";
         try
         {
             string normalized = await checkSuppress(obj.Id, candidate);
-            if (!ReferenceEquals(obj, selected)) return;
+            if (!Current()) return;
             string currentFormula = ActiveSuppressFormula(obj) ?? "";
             if (normalized == currentFormula)
             {
@@ -85,16 +83,12 @@ internal sealed partial class TemplateView
                 revertSuppress.IsEnabled = !readOnly && edits.SuppressFormulas.ContainsKey(obj.Id);
                 return;
             }
-            bool original = normalized == obj.SuppressFormula, dirty = IsDirty;
-            if (!dirty && !original && !canEdit()) { Select(obj); return; }
-            ClearGroupHistory();
-            if (original) edits.SuppressFormulas.Remove(obj.Id); else edits.SuppressFormulas[obj.Id] = normalized;
-            Select(obj);
-            if (dirty != IsDirty) dirtyChanged(IsDirty);
+            EditSidebar(e => e.SuppressFormulas, obj.Id, normalized == obj.SuppressFormula ? null : normalized,
+                () => Select(obj));
         }
         catch (Exception ex)
         {
-            if (ReferenceEquals(obj, selected)) suppressError.Text = ex.Message;
+            if (Current()) suppressError.Text = ex.Message;
         }
         finally
         {

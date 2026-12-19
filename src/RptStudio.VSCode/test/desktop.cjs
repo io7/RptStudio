@@ -144,6 +144,23 @@ async function smoke(afterSave, fixtures = []) {
     let view = await editor(path.basename(report));
     const caption = view.getByLabel('Label text');
     assert.equal(await caption.inputValue(),'Customers List');
+    // Simulate an inline editor returning to the saved value just before a command
+    // interrupts it. A failed command must leave neither a dirty tab nor a file write.
+    const before = await fs.stat(report);
+    const original = await Report.open({fsPath:report});
+    const id = original.layout.sections.flatMap(s=>s.objects).find(o=>o.name==='Text1').id;
+    const tabDirty = () => page.getByRole('tab', {name:path.basename(report),exact:true})
+      .evaluate(node => node.classList.contains('dirty'));
+    await caption.evaluate((_,id) => globalThis.rptStudioHost.changed({labels:{[id]:'Temporary'}},'inline'), id);
+    await until(tabDirty, 'Live caption did not mark the report dirty');
+    const rejected = await caption.evaluate(async () => {
+      const host = globalThis.rptStudioHost;
+      host.changed({labels:{}},'inline');
+      try { await host.deleteControl('missing-control',''); return false; } catch { return true; }
+    });
+    assert.equal(rejected,true);
+    await until(async () => !await tabDirty(), 'Rejected command left an unchanged caption dirty', 10000);
+    assert.equal((await fs.stat(report)).mtimeMs, before.mtimeMs);
     await caption.fill('Edited in VS Code');
     await view.locator('#filename').click();
     const mod = process.platform==='darwin'?'Meta':'Control';

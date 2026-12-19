@@ -56,6 +56,15 @@ function Test-ConditionalFormats([string]$template, [string]$dataFile) {
     Invoke-EditorButton 'RptStudioApplyFormat_FontColor'
     Wait-For { (Editor-Control 'RptStudioSelection').Current.Name.Contains('Font color (Crystal): if {@IsUnderperformer} then crBlue else RGB(0, 128, 0)') } 'applied Crystal font-color rule' | Out-Null
     Wait-For { !$ide.ActiveDocument.Saved } 'dirty after Crystal font-color edit' | Out-Null
+    Invoke-EditorButton 'RptStudioRevertFormat_FontColor'
+    Wait-For { $ide.ActiveDocument.Saved -and (Editor-Control 'RptStudioSelection').Current.Name.Contains('crRed else crBlack') } 'revert to saved font color' | Out-Null
+    $carrierNode = 'RptStudioObject' + $carrier.Id
+    Invoke-DesignerHistory 'Edit.Undo' $carrierNode
+    Wait-For { !$ide.ActiveDocument.Saved -and (Editor-Control 'RptStudioSelection').Current.Name.Contains('crBlue else RGB(0, 128, 0)') } 'undo font color revert' | Out-Null
+    Invoke-DesignerHistory 'Edit.Undo' $carrierNode
+    Wait-For { $ide.ActiveDocument.Saved -and (Editor-Control 'RptStudioSelection').Current.Name.Contains('crRed else crBlack') } 'undo font color change' | Out-Null
+    Invoke-DesignerHistory 'Edit.Redo' $carrierNode
+    Wait-For { !$ide.ActiveDocument.Saved -and (Editor-Control 'RptStudioSelection').Current.Name.Contains('crBlue else RGB(0, 128, 0)') } 'redo font color change' | Out-Null
 
     # Basic SectionBackColor rule on Group header 0.
     Select-Node ('RptStudioGroup' + $group.Id)
@@ -84,6 +93,11 @@ function Test-ConditionalFormats([string]$template, [string]$dataFile) {
 
     $ide.ExecuteCommand('File.SaveSelectedItems')
     Wait-For { $ide.ActiveDocument.Saved } 'saved conditional format rules' | Out-Null
+    $groupNode = 'RptStudioGroup' + $group.Id
+    Invoke-DesignerHistory 'Edit.Undo' $groupNode
+    Wait-For { !$ide.ActiveDocument.Saved -and (Editor-Control 'RptStudioSelection').Current.Name.Contains('RGB(255, 220, 220), crWhite') } 'undo saved section background' | Out-Null
+    Invoke-DesignerHistory 'Edit.Redo' $groupNode
+    Wait-For { $ide.ActiveDocument.Saved -and (Editor-Control 'RptStudioSelection').Current.Name.Contains('RGB(220, 235, 255), RGB(255, 250, 200)') } 'redo saved section background' | Out-Null
     Close-Report $file
 
     Open-Report $file -Designer

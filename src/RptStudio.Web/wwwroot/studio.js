@@ -80,12 +80,18 @@ const webHistory = createWebHistory({
   setDocument: (...args) => setDocument(...args)
 });
 
+// A copy replaces the open browser document. Don't take a snapshot while Apply
+// can still change the formulas in that document.
+function updateSave() {
+  byId("save").disabled = !state.file || state.busy || !!byId("properties").querySelector('[aria-busy="true"]');
+}
+
 // gesture names the Edit Text Object session that made the change. The host and the web
 // history put all changes of one session into one undo step.
 function updateActions(gesture) {
   byId("open").disabled = state.busy;
   byId("formula-workshop").disabled = state.busy || !(state.layout?.canCreateScript || state.layout?.scripts?.length);
-  byId("save").disabled = !state.file || state.busy;
+  updateSave();
   byId("workspace").inert = state.busy;
   const changes = editCount() === 1 ? "1 change" : editCount() + " changes";
   if (editorHost && state.layout) editorHost.changed(design(), gesture);
@@ -208,7 +214,7 @@ const inspector = createInspector({
   setDocument: (...args) => setDocument(...args),
   operation,
   renderReport: renderer.renderReport,
-  updateActions, notify,
+  updateActions, updateSave, notify,
   setCaption: textEditor.setCaption,
   editSubreport, openFormat, openSubreportLinks
 });
@@ -326,8 +332,20 @@ function openPrintDateAndTime(opener, close) {
   });
 }
 
-// The web editor applies one structural edit with the pending edits, opens the result and keeps
-// the selection: by its format index, which the edit keeps, or else by its ID.
+// A new paragraph can move a later object's records and give its old ID to
+// another control. Follow the placement in its own report across the save.
+function savedSelection(model, scope, id, target) {
+  if (target?.index == null && target?.section == null) return id;
+  let page = model;
+  for (const step of scope.split("/").filter(Boolean))
+    page = page?.subreports.find(child => child.id.split("/").at(-1) === step)?.layout;
+  if (target.section != null) {
+    const section = page?.sections[target.section];
+    return target.placement == null ? section?.id : section?.objects[target.placement]?.id;
+  }
+  return page?.sections.flatMap(s => s.objects).find(obj => obj.formatIndex === target.index)?.id;
+}
+
 async function saveStructuralEdit(mutation, scope, id, target, current) {
   if (state.busy) throw new Error("Wait for the current change to finish.");
   await operation(async () => {
@@ -336,13 +354,7 @@ async function saveStructuralEdit(mutation, scope, id, target, current) {
     const model = await read(edited);
     current();
     if (model.revision === docs.get("")?.revision && !editCount()) return;
-    let selectedId = id;
-    if (target?.index != null) {
-      let page = model;
-      for (const step of scope.split("/").filter(Boolean)) page = page?.subreports.find(child => child.id.split("/").at(-1) === step)?.layout;
-      selectedId = page?.sections.flatMap(s => s.objects).find(obj => obj.formatIndex === target.index)?.id ?? id;
-    }
-    setDocument(edited, model, selectedId, scope);
+    setDocument(edited, model, savedSelection(model, scope, id, target), scope);
   }, error => { throw error; });
 }
 
@@ -550,7 +562,9 @@ byId("save").onclick = () => operation(async () => {
   download.remove();
   setTimeout(() => URL.revokeObjectURL(url), 60000);
   webHistory.markSaved(verified.revision);
-  setDocument(saved, verified, state.selected?.id, byId("scope").value);
+  const scope = byId("scope").value;
+  const id = savedSelection(verified, scope, state.selected?.id, formatTargets.get(state.selected));
+  setDocument(saved, verified, id, scope);
   notify("Downloaded " + saved.name + ". The edited copy is open.");
 });
 
@@ -581,18 +595,25 @@ byId("row-preview").onclick = () => {
   cancel.onclick = () => dialog.close();
   apply.onclick = async () => {
     const scope = byId("scope").value, active = state.layout;
-    apply.disabled = true;
+    apply.disabled = input.readOnly = true;
+    error.textContent = "";
     try {
       const data = input.value;
       const result = editorHost ? await editorHost.row(scope,data)
         : await (await post("/api/preview-row", state.file, design(), {id:scope,data})).json();
+      // Cancel and Escape dismiss this request even if the same report is still open.
+      if (!dialog.open) return;
       if (state.layout === active) {
         byId("row-preview").dataset.row = data;
         state.rowPreview = result; setMode(true);
         notify(result.diagnostics.join("\n"), result.diagnostics.length > 0);
       }
       dialog.close();
-    } catch (e) { error.textContent = e.message; } finally { apply.disabled = false; }
+    } catch (e) {
+      if (dialog.open) error.textContent = e.message;
+    } finally {
+      apply.disabled = input.readOnly = false;
+    }
   };
   dialog.append(heading, hint, label, error, apply, cancel);
   dialog.onclose = () => dialog.remove();
@@ -618,8 +639,11 @@ byId("object-picker").onchange = e => {
 };
 
 if (editorHost) {
-  editorHost.start((name, model, edits, selection) =>
-    setDocument({name}, model, selection?.id ?? state.selected?.id, selection?.scope ?? byId("scope").value, edits, selection?.name, selection?.pictureIndex, selection?.textElement));
+  editorHost.start((name, model, edits, selection) => {
+    setDocument({name}, model, selection?.id ?? state.selected?.id, selection?.scope ?? byId("scope").value, edits, selection?.name, selection?.pictureIndex, selection?.textElement);
+    if (selection?.focusCanvas && !state.busy && byId("scope").value === selection.scope && state.selected?.id === selection.id)
+      canvasItems.get(state.selected)?.focus({preventScroll:true});
+  });
 } else operation(async () => {
   const response = await fetch("/sample.rpt");
   if (!response.ok) throw new Error("The sample is unavailable. Use Open report to choose a file.");

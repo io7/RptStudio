@@ -69,6 +69,24 @@ public sealed class PromptDocumentTests
     }
 
     [Fact]
+    public void MissingPromptIdCannotBeUsedToRemoveAnUnrelatedDefinition()
+    {
+        var file = ParameterAuthoringTests.Load("none");
+        var records = ParameterAuthoringTests.Records(file);
+        var table = records.Single(r => r.Tag == NativePromptManager.TableTag);
+        string xml = NativePromptManager.RootStart + "<MetaObject><Object/></MetaObject></CRMetaObjects>";
+        byte[] segment = ContentsCodec.EncodeSegment(System.Text.Encoding.UTF8.GetBytes(xml));
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(table.Data.AsSpan(4), segment.Length);
+        var manager = NativePromptManager.Read(ParameterAuthoringTests.Payload(file), records, segment, out var error);
+        Assert.Null(error);
+        Assert.NotNull(manager);
+        Assert.Throws<InvalidDataException>(() => manager.Remove("\0", "unused"));
+        Assert.Null(manager.Find("\0"));
+        Assert.False(manager.Changed);
+        Assert.Equal(segment, manager.Write(out _));
+    }
+
+    [Fact]
     public void DuplicateKeysRemainAmbiguousAfterTheFirstLookup()
     {
         var manager = Open();

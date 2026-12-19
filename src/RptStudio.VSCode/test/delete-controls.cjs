@@ -25,6 +25,7 @@ async function testDeleteControls({page, openFile, saveFile, closeFile, history}
   // Undo restores HoursHeading and preserves Text1 pending label; Redo deletes HoursHeading again.
   await history('Undo');
   await until(async () => (await view.locator('#tree').getByTitle('Field heading · HoursHeading', {exact: true}).count()) === 1, 'Undo did not restore HoursHeading');
+  assert.equal(await view.locator('#properties h3').textContent(), 'HoursHeading');
   await history('Redo');
   await until(async () => (await view.locator('#tree').getByTitle('Field heading · HoursHeading', {exact: true}).count()) === 0, 'Redo did not delete HoursHeading');
 
@@ -49,5 +50,30 @@ async function testDeleteControls({page, openFile, saveFile, closeFile, history}
   await dialog.getByRole('button', {name: 'Return to design'}).press('Enter');
   await closeFile(file);
   console.log('Installed VS Code deleted a native control while preserving pending edits, supported undo/redo, saved, reopened, and printed without the deleted control.');
+
+  const drawing = path.join(path.dirname(sourceFile), 'Drawing destination.rpt');
+  await fs.copyFile(sourceFile, drawing);
+  view = await openFile(drawing);
+  await selectObject('Text','Text1');
+  await view.getByLabel('Label text').fill('Heading\nLine two\nLine three');
+  await selectObject('Box','Frame');
+  const offset = view.getByLabel('End offset (twips)');
+  const original = await offset.inputValue();
+  await offset.fill('200');
+  const previous = await offset.elementHandle();
+  await view.getByRole('button',{name:'Apply drawing destination'}).click();
+  await until(() => previous.evaluate(node => !node.isConnected), 'The box did not update');
+  await previous.dispose();
+  assert.equal(await view.locator('#properties h3').textContent(), 'Frame');
+  assert.equal(await offset.inputValue(), '200');
+  await history('Undo');
+  await until(async () => await offset.inputValue() === original, 'Undo did not select the original frame');
+  await history('Redo');
+  await until(async () => await offset.inputValue() === '200', 'Redo did not select the moved frame');
+  await saveFile(drawing);
+  await closeFile(drawing);
+  const saved = await run('inspect',await fs.readFile(drawing));
+  assert.equal(saved.sections.flatMap(s => s.objects).find(o => o.name === 'Frame').endpoint.y,200);
+  console.log('Installed VS Code kept the same frame selected across a caption edit, changed endpoint, Undo and Redo.');
 }
 module.exports = {testDeleteControls};

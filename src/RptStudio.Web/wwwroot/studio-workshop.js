@@ -15,6 +15,7 @@ export function createFormulaWorkshop({
     if (placement && scripts.get(initial)?.kind !== "Formula field") return;
     const fromOutline = placement && opener === outlineItems.get(placement);
     const drafts = new Map();
+    const draftKey = id => scripts.get(id)?.draftKey ?? id;
     let active, components, submitting = false;
     function populate() {
       const report = docs.get(scope);
@@ -26,9 +27,15 @@ export function createFormulaWorkshop({
         list.add(new Option("New formula field", "new"));
         list.add(new Option("New custom function", "function"));
       }
+      // Adding a field renumbers later scripts, including the selection
+      // formulas. Repeated formatting names keep their order within the scope.
+      const occurrences = new Map();
       for (const script of report.scripts ?? []) {
         const id = String(script.ordinal);
-        scripts.set(id, script);
+        const key = JSON.stringify([script.kind, script.name]);
+        const occurrence = occurrences.get(key) ?? 0;
+        occurrences.set(key, occurrence + 1);
+        scripts.set(id, {...script, draftKey:key + occurrence});
         const title = script.kind === "Formula field" ? "@" + script.name : script.kind === "Custom function" ? script.name + "()" : script.kind === "Formatting" ? script.name + " (" + id + ")" : script.kind;
         list.add(new Option(title, id));
       }
@@ -43,9 +50,9 @@ export function createFormulaWorkshop({
       components.update(syntax.value, script?.kind ?? (active === "function" ? "Custom function" : "Formula field"), name.value);
     }
     function selectScript() {
-      if (active != null) drafts.set(active, values());
+      if (active != null) drafts.set(draftKey(active), values());
       active = list.value;
-      const script = scripts.get(active), draft = drafts.get(active) ?? script;
+      const script = scripts.get(active), draft = drafts.get(draftKey(active)) ?? script;
       name.value = draft?.name ?? "";
       name.readOnly = !!script;
       syntax.value = draft?.syntax ?? "Crystal";
@@ -64,6 +71,7 @@ export function createFormulaWorkshop({
       if (submitting || !form.reportValidity()) return;
       const script = {scope, ...values()};
       if (scripts.has(active)) script.ordinal = Number(active);
+      else script.name = script.name.trim();
       if (active === "function") script.kind = "Custom function";
       submitting = true;
       form.inert = true;
@@ -92,7 +100,7 @@ export function createFormulaWorkshop({
           } else {
             revision = docs.get("").revision;
             const kind = stored?.kind ?? script.kind ?? "Formula field";
-            drafts.delete(active);
+            drafts.delete(draftKey(active));
             active = undefined;
             populate();
             const saved = [...scripts.values()].find(s => script.ordinal != null ? s.ordinal === script.ordinal : s.name === script.name && s.kind === kind);

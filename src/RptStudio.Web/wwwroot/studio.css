@@ -401,6 +401,7 @@ dialog th, dialog td { border: 1px solid #bbc6d6; padding: .3rem .65rem; }
 .parameter-form { display: flex; flex-direction: column; min-height: 0; }
 .parameter-body { display: grid; gap: 12px; padding: 4px 20px 18px; overflow: auto; min-height: 0; }
 .parameter-body label { display: grid; gap: 4px; min-width: 0; color: inherit; }
+.parameter-body textarea { display: block; resize: vertical; }
 .parameter-body .parameter-check { display: flex; align-items: center; gap: 7px; }
 .parameter-body [hidden] { display: none; }
 .parameter-head { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 12px; }
@@ -423,4 +424,9 @@ dialog th, dialog td { border: 1px solid #bbc6d6; padding: .3rem .65rem; }
 .parameter-status:not(:empty) { flex-basis: 100%; overflow-wrap: anywhere; overflow: auto; max-height: 18vh; color: var(--vscode-errorForeground, #a01c27); }
 @media (max-width: 560px) {
   .parameter-head, .parameter-options { grid-template-columns: minmax(0, 1fr); }
+  .parameter-values :is(table, thead, tbody) { display: block; }
+  .parameter-values tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .parameter-values th:last-child { display: none; }
+  .parameter-values td:last-child { grid-column: 1 / -1; width: auto; text-align: end; }
+  .parameter-values tr + tr { margin-top: 6px; border-top: 1px solid var(--dialog-edge); padding-top: 6px; }
 }

@@ -41,6 +41,8 @@ async function testSuppressionFormulas({page, openFile, saveFile, closeFile}, fi
   await select('Text', 'Text9');
   assert.match(await view.locator('.suppress-settings legend').textContent(), /Crystal/);
   assert.equal(await formulaBox().inputValue(), '{product.is_hazardous} <> "1"');
+  await require('./delayed-reply.cjs').testLateFormula(view, view.locator('.suppress-settings'),
+    'checkSuppress', '{product.is_hazardous} = "1"');
   await formulaBox().fill('{product.is_hazardous} =');
   await applyButton().click();
   await until(async () => /Crystal formula is not valid/i.test(await error()), 'Missing Crystal syntax error');

@@ -106,19 +106,19 @@ internal sealed partial class TemplateView
         var root = tree.Items.OfType<TreeViewItem>().FirstOrDefault(n => ReferenceEquals(n.Tag, RunningTotalFieldsTag));
         if (root == null) return;
         var node = name == null ? root : root.Items.OfType<TreeViewItem>()
-            .FirstOrDefault(n => n.Tag is TemplateRunningTotalEntry e && e.Name == name) ?? root;
+            .FirstOrDefault(n => n.IsEnabled && n.Tag is TemplateRunningTotalEntry e && e.Name == name) ?? root;
         node.IsSelected = true;
         FocusAfterDialog(node);
     }
 
-    private void ChooseRunningTotal(string source)
+    private bool ChooseRunningTotal(string source)
     {
-        if (SelectionReadOnly || !fieldTool.IsEnabled) return;
+        if (SelectionReadOnly || !fieldTool.IsEnabled) return false;
         var choice = fieldPicker.Items.OfType<TemplateFieldChoice>().FirstOrDefault(f => f.Kind == "Running total" && f.Source == source);
-        if (choice == null) return;
+        if (choice == null) return false;
         fieldPicker.SelectedItem = choice;
         fieldTool.IsChecked = true;
-        fieldPicker.Focus();
+        return fieldPicker.Focus();
     }
 
     private void CreateRunningTotal() => ShowRunningTotalDialog(null);
@@ -268,7 +268,7 @@ internal sealed partial class TemplateView
         if (window.ShowDialog() == true)
         {
             if (editing) FocusRunningTotal(existing!.Name);
-            else ChooseRunningTotal("#" + name.Text.Trim());
+            else if (!ChooseRunningTotal("#" + name.Text.Trim())) FocusRunningTotal(name.Text.Trim());
         }
     }
 

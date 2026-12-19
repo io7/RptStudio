@@ -4,6 +4,7 @@ using System.Collections.Generic;
 namespace RptStudio.VisualStudio;
 
 internal enum HistoryStep { Unchanged, Applied, MissingTarget }
+internal delegate bool RestoreRevision(TemplateChanges pending);
 
 internal sealed class EditorHistory
 {
@@ -14,6 +15,28 @@ internal sealed class EditorHistory
     {
         undoSteps.Push((undo, redo));
         redoSteps.Clear();
+    }
+
+    // A save can renumber later controls, or remove the last use of a database
+    // field. Replay the change against the layout and bytes it was made on.
+    // Only the pending dictionaries need a snapshot. The pane shares the file.
+    internal void ChangeSidebar<T>(TemplateChanges pending, Func<TemplateChanges, Dictionary<string, T>> values,
+        string id, T? value, RestoreRevision restore) where T : class
+    {
+        void Apply(TemplateChanges changes)
+        {
+            if (value == null) values(changes).Remove(id);
+            else values(changes)[id] = value;
+        }
+
+        var before = pending.Copy();
+        Apply(pending);
+        Record(() => restore(before), () =>
+        {
+            var after = before.Copy();
+            Apply(after);
+            return restore(after);
+        });
     }
 
     internal void Clear()
