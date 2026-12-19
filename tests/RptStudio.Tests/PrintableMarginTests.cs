@@ -28,7 +28,7 @@ public sealed class PrintableMarginTests
         {
             static double Right(UglyToad.PdfPig.Content.Page p)
             {
-                var fill = Assert.Single(p.Paths.Where(x => x.IsFilled && x.GetBoundingRectangle() is { Width: > 500 }));
+                var fill = Assert.Single(p.Paths, x => x.IsFilled && x.GetBoundingRectangle() is { Width: > 500 });
                 var box = fill.GetBoundingRectangle()!.Value;
                 Assert.Equal(36, box.Left, 2);
                 Assert.Equal(15, box.Height, 2);

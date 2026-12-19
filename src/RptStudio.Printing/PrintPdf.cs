@@ -51,8 +51,8 @@ internal static class PrintPdf
         await Renderer.GetMethod("End")!.CreateDelegate<Func<Task>>(writer)();
     }
 
-    // The pinned PDF writer visits each page through IEnumerable. The printable area
-    // clips the whole sheet, with narrower local clips for embedded report content.
+    // The pinned PDF writer visits each page through IEnumerable. Keep the side
+    // margins for all rows, with narrower local clips for embedded report content.
     private sealed class PrintablePage(Page source, int number, float height, IDisposable writer,
         SubreportInk ink, bool side = false)
         : Page(number), IEnumerable
@@ -77,7 +77,15 @@ internal static class PrintPdf
             canvas.SaveState();
             try
             {
-                ClipToMargins(canvas);
+                if (side) ClipToMargins(canvas);
+                else
+                {
+                    // The layout can place a group heading in the bottom margin.
+                    // A vertical cut here would hide it without moving it to the next page.
+                    var paper = ink.Paper;
+                    canvas.ClipRectangle(paper.LeftMarginTwips / 20f, 0,
+                        (paper.WidthTwips - paper.LeftMarginTwips - paper.RightMarginTwips) / 20f, height);
+                }
                 foreach (var item in Items(canvas)) yield return item;
             }
             finally { canvas.RestoreState(); }
@@ -123,6 +131,7 @@ internal static class PrintPdf
                     canvas.SaveState();
                     try
                     {
+                        ClipToMargins(canvas);
                         canvas.DrawRectangle(item.X - 1.5f, item.Y + stroke.Top, item.W + 3,
                             item.H + stroke.Bottom - stroke.Top, ShapeStyle.Stroked(PdfColor.Black, 1));
                     }
