@@ -96,6 +96,54 @@ public sealed partial class ControlTests
     }
 
     [Theory]
+    [InlineData("0.00001", "0.00001")]
+    [InlineData("1e-7", "0.0000001")]
+    [InlineData("1e-28", "0.0000000000000000000000000001")]
+    public async Task SmallDecimalLowerBoundExcludesZeroInNativeAndEditedRanges(string lower, string expected)
+    {
+        var rows = JsonSerializer.Deserialize<JsonElement>("""
+            [{"CustomerID":0,"CustomerName":"ZeroRow"},{"CustomerID":1,"CustomerName":"KeptRow"}]
+            """);
+        var edits = JsonSerializer.Deserialize<JsonElement>("""{"Customer interval":{"lower":""" + lower + ""","upper":2}}""");
+        var stored = await PrintedReport.RenderAsync(CreateRangeSample(lower, "2"), rows);
+        var edited = await PrintedReport.RenderAsync(CreateRangeSample(), rows, edits);
+        foreach (var result in new[] { stored, edited })
+        {
+            Assert.Equal(expected, Assert.Single(Assert.Single(result.Ranges).Values).Lower);
+            string page = PrintedReport.ReadPage(result.Pdf, 1).Text;
+            Assert.Contains("KeptRow", page);
+            Assert.DoesNotContain("ZeroRow", page);
+        }
+    }
+
+    [Theory]
+    [InlineData("Currency", "-0.00001", "-0.00001")]
+    [InlineData("Decimal", "+001.2300E-6", "0.00000123")]
+    [InlineData("Decimal", "0.000000000000000000000000000100", "0.0000000000000000000000000001")]
+    [InlineData("Decimal", "79228162514264337593543950335", "79228162514264337593543950335")]
+    public void RangeLiteralsAndFormulaValuesUseTheSameDecimal(string type, string lower, string expected)
+    {
+        var field = new ParameterField { Name = "Size", DataType = type };
+        var interval = ParameterInterval.FromJson(field, JsonSerializer.SerializeToElement(new { lower }), true);
+        var value = JsonSerializer.SerializeToElement(interval.FormulaValue(field)).GetProperty("lower");
+        Assert.Equal(expected, ParameterInterval.Literal(field, interval.Lower!));
+        Assert.Equal(decimal.Parse(expected, System.Globalization.CultureInfo.InvariantCulture),
+            (type == "Currency" ? value.GetProperty("currency") : value).GetDecimal());
+    }
+
+    [Theory]
+    [InlineData("1e-29")]
+    [InlineData("-1.23456789012345678901234567895")]
+    [InlineData("9.99999999999999999999999999999")]
+    public void RangeBoundsThatWouldRoundToAnotherValueAreRejected(string lower)
+    {
+        var field = new ParameterField { Name = "Size", DataType = "Decimal" };
+        var error = Assert.Throws<ArgumentException>(() =>
+            ParameterInterval.FromJson(field, JsonSerializer.SerializeToElement(new { lower }), true));
+        Assert.Contains("Size", error.Message);
+    }
+
+    [Theory]
     [InlineData("""{"lower":"bad","upper":20}""")]
     [InlineData("""{"lower":22,"upper":20}""")]
     [InlineData("""{"lower":4,"lower":5}""")]

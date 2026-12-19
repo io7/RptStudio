@@ -82,7 +82,17 @@ public sealed record ParameterInterval(string? Lower, string? Upper, bool Includ
         string kind = Kind(field);
         if (kind == "String") return text;
         if (kind == "Number" && decimal.TryParse(text, NumberStyles.Float, culture, out var number))
-            return number.ToString("G29", culture);
+        {
+            // The formula parser needs a plain decimal literal. G29 can emit an
+            // exponent. Keep integer zeroes when removing the fractional padding.
+            string literal = number.ToString(culture);
+            if (literal.Contains('.')) literal = literal.TrimEnd('0').TrimEnd('.');
+            // TryParse can round a boundary, including a nonzero value to zero.
+            // An exact conversion keeps the significant digits of the mantissa.
+            if (SignificantDigits(text) != SignificantDigits(literal))
+                throw new ArgumentException($"The bound '{text}' for '{field.Name}' needs more precision than a decimal can store.");
+            return literal;
+        }
         if (kind == "Date")
         {
             if (native && DateOnly.TryParseExact(text, "'Date('yyyy','MM','dd')'", culture, DateTimeStyles.None, out var date) ||
@@ -96,6 +106,13 @@ public sealed record ParameterInterval(string? Lower, string? Upper, bool Includ
                 return stamp.ToString("yyyy-MM-ddTHH:mm:ss", culture);
         }
         throw new ArgumentException($"Invalid {kind} bound '{text}' for '{field.Name}'.");
+    }
+
+    private static string SignificantDigits(string value)
+    {
+        int exponent = value.IndexOfAny(['e', 'E']);
+        if (exponent >= 0) value = value[..exponent];
+        return value.Trim().TrimStart('+', '-').Replace(".", "", StringComparison.Ordinal).Trim('0');
     }
 
     private ParameterInterval Validate(ParameterField field, bool caseInsensitive)
