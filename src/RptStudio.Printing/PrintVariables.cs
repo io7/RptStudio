@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Xml.Linq;
 using Majorsilence.Crystal.Converter;
@@ -8,6 +7,7 @@ using Majorsilence.Crystal.Model.Fields;
 using Majorsilence.Crystal.Model.Objects;
 using Majorsilence.Reporting.Rdl;
 using RptStudio.Core;
+using static RptStudio.Printing.PrintVariableValues;
 
 namespace RptStudio.Printing;
 
@@ -959,24 +959,6 @@ internal sealed class PrintVariables
         return new(name, "Fields!" + (string?)field.Attribute("Name") + ".Value", field.Element(ns + "TypeName")?.Value ?? "String");
     }
 
-    // The same logical page range drives the renderer's Page N of M fields.
-    // A group footer with Reset Page Number After starts a new range.
-    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "LogicalTotalPages")]
-    private static extern int LogicalTotalPages(Pages pages, Page page);
-
-    private static FormulaEngine.PrintPosition[] NumberPages(Pages pages)
-    {
-        var result = new FormulaEngine.PrintPosition[pages.Count];
-        for (int start = 0; start < pages.Count;)
-        {
-            int count = LogicalTotalPages(pages, pages[start]);
-            if (count < 1 || count > pages.Count - start) throw new FormatException("The print engine returned an invalid page range.");
-            for (int n = 0; n < count; n++) result[start + n] = new(n + 1, count);
-            start += count;
-        }
-        return result;
-    }
-
     // Strip appended band marks before GroupDrawingPrint.Extend so drawing tooltip keys remain exact.
     internal void ReadBandMarks(Pages pages)
     {
@@ -1375,20 +1357,6 @@ internal sealed class PrintVariables
         }
     }
 
-    private static object? DuplicateValue(JsonElement value) => value.ValueKind switch
-    {
-        JsonValueKind.String => value.GetString(),
-        JsonValueKind.Number => value.GetDouble(),
-        JsonValueKind.True or JsonValueKind.False => value.GetBoolean(),
-        JsonValueKind.Null => null,
-        _ => value.GetRawText()
-    };
-
-    private static bool SameDuplicateValue(object? previous, object? current) =>
-        previous is string a && current is string b
-            ? a.AsSpan().TrimEnd().Equals(b.AsSpan().TrimEnd(), StringComparison.OrdinalIgnoreCase)
-            : Equals(previous, current);
-
     // A Details record that a Suppress formula of its section hides prints no field, but in SAP SP40 it still uses up the
     // page's currency symbol, on the page where SAP formats it: the page of the last section printed before it in print
     // order (a group header or footer, or an earlier record), or the next page when the page breaks after that section (a
@@ -1435,15 +1403,6 @@ internal sealed class PrintVariables
                     if (i == 0 || page != printed[i - 1].Page) used.Add((run.Key.Placement, run.Key.Instance, page));
                 }
         }
-    }
-
-    private static int ReadNumber(ref ReadOnlySpan<char> tag, string name, int minimum)
-    {
-        int end = tag.IndexOf('|');
-        if (end < 0 || !int.TryParse(tag[..end], NumberStyles.None, CultureInfo.InvariantCulture, out int number) || number < minimum)
-            throw new FormatException($"The renderer could not identify the {name} at this placement.");
-        tag = tag[(end + 1)..];
-        return number;
     }
 
     // SAP formats a detail field from the values evaluated for that record. Move only pure
@@ -1579,33 +1538,5 @@ internal sealed class PrintVariables
             seen.Add((record.Placement, record.Instance));
             state[index] = 2;
         }
-    }
-
-    private static object Scalar(string value, string type) => type switch
-    {
-        "Byte" or "Int16" or "Int32" or "Int64" or "Integer" or "Single" or "Double" or "Float" =>
-            double.Parse(value, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.CurrentCulture),
-        "Decimal" => decimal.Parse(value, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.CurrentCulture),
-        "Boolean" => value == "1" ? true : value == "0" ? false : bool.Parse(value),
-        "DateTime" => new PrintDisplayFormats.DateInput(value.Replace('T', ' ')),
-        "String" => value,
-        _ => throw new FormatException($"Unsupported print formula input type {type}.")
-    };
-
-    internal static string Format(JsonElement value, string? format, string? language)
-    {
-        var culture = string.IsNullOrWhiteSpace(language) ? CultureInfo.CurrentCulture : CultureInfo.GetCultureInfo(language);
-        return value.ValueKind switch
-        {
-            JsonValueKind.Number => value.GetDouble().ToString(format, culture),
-            JsonValueKind.String => value.GetString()!,
-            JsonValueKind.Object when value.TryGetProperty("iso", out var iso) => string.IsNullOrEmpty(format) ?
-                value.GetProperty("display").GetString()! : DateTime.ParseExact(iso.GetString()!, "yyyy-MM-ddTHH:mm:ss",
-                    CultureInfo.InvariantCulture).ToString(format, culture),
-            JsonValueKind.True => bool.TrueString,
-            JsonValueKind.False => bool.FalseString,
-            JsonValueKind.Null => "",
-            _ => throw new FormatException("The placed print formula must return a scalar value.")
-        };
     }
 }
