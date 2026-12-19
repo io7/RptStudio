@@ -393,10 +393,14 @@ public sealed class SavedRowsTests
         var moved = doc.Layout.Sections.SelectMany(s => s.Objects).First(o => o.CanSetBounds);
         var shifted = moved.Bounds with { Left = moved.Bounds.Left >= 15 ? moved.Bounds.Left - 15 : moved.Bounds.Left + 15 };
         var edited = doc.SaveDesign(new DesignChanges { Bounds = { [moved.Id] = shifted } });
+        edited = ReportDocument.Open(edited).WithModificationClocks(original, new DateTime(2026, 6, 15, 12, 0, 0));
         Assert.Equal(snapshot, original);
         Assert.NotEqual(snapshot, edited);
 
         var reopened = ReportDocument.Open(edited);
+        Assert.Equal(StreamBytes(original, "SavedRecordsStream 19l"), StreamBytes(edited, "SavedRecordsStream 19l"));
+        Assert.Equal(StreamBytes(original, "Subdocument 7", "SavedRecordsStream 4l"),
+            StreamBytes(edited, "Subdocument 7", "SavedRecordsStream 4l"));
         Assert.Equal(shifted, reopened.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Id == moved.Id).Bounds);
         var afterEdit = await PrintedReport.RenderAsync(edited, default, useSavedRows: true);
         Assert.Empty(afterEdit.Warnings);
@@ -453,6 +457,7 @@ public sealed class SavedRowsTests
         var moved = doc.Layout.Sections.SelectMany(s => s.Objects).First(o => o.CanSetBounds);
         var shifted = moved.Bounds with { Left = moved.Bounds.Left >= 15 ? moved.Bounds.Left - 15 : moved.Bounds.Left + 15 };
         var edited = doc.SaveDesign(new DesignChanges { Bounds = { [moved.Id] = shifted } });
+        edited = ReportDocument.Open(edited).WithModificationClocks(original, new DateTime(2026, 6, 15, 12, 0, 0));
         Assert.Equal(snapshot, original);
         Assert.NotEqual(snapshot, edited);
         Assert.Equal(shifted, ReportDocument.Open(edited).Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Id == moved.Id).Bounds);

@@ -98,9 +98,11 @@ public sealed class SaveClockTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void FirstChildSaveKeepsItsOriginUntilItsOwnDesignIsEdited(bool create)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public void FirstChildSaveKeepsItsOriginUntilItsOwnDesignIsEdited(bool create, bool addPrompt)
     {
         var main = ReportDocument.CreateBlank();
         var baseDoc = ReportDocument.Open(main);
@@ -111,6 +113,8 @@ public sealed class SaveClockTests
         };
         var inserted = baseDoc.InsertControl(request);
         Assert.Equal(inserted, baseDoc.InsertControl(request));
+        if (addPrompt)
+            inserted = ReportDocument.Open(inserted).SetParameter(new("/1", "Create", Definition: new() { Name = "Code", Type = "String" }));
         var doc = ReportDocument.Open(inserted);
         var origin = doc.CaptureNewSubreportClock("/1", create ? FirstSave : null)!;
         var initial = create ? new SavedReportClock(2_461_380, 11_918) : Clock(inserted, "Subdocument 1");
