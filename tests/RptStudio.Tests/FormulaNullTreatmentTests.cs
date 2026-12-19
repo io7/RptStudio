@@ -67,6 +67,10 @@ public sealed class FormulaNullTreatmentTests
         var doc = ReportDocument.Open(original);
         var field = doc.Layout.Scripts.Single(f => f.Name == "BasicHello");
         var change = new ScriptChange("", field.Name, field.Syntax, field.ResultType, field.Text) { Ordinal = field.Ordinal, DefaultValuesForNulls = true };
+        var unchanged = change with { DefaultValuesForNulls = false };
+        Assert.Throws<ArgumentException>(() => doc.CheckScript(unchanged));
+        Assert.Equal(original, doc.SetScript(unchanged));
+        Assert.Throws<ArgumentException>(() => doc.SetScript(unchanged with { Text = "Formula = {unavailable.code}" }));
         Assert.Equal("Null treatment checked.", doc.CheckScript(change));
         var saved = doc.SetScript(change);
         var old = NativeReportFixture.Payload(original);

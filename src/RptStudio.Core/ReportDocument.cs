@@ -265,7 +265,15 @@ public sealed partial class ReportDocument
     public byte[] SetScript(ScriptChange change)
     {
         ArgumentNullException.ThrowIfNull(change);
-        var (part, _) = WritableScope(change.Scope);
+        var (part, layout) = WritableScope(change.Scope);
+        // A text control can normalize line endings without editing the formula.
+        // Keep the original body and dependency records, including references
+        // that the editor cannot compile. CheckScript still validates explicitly.
+        if (change.Ordinal is int ordinal && layout.Scripts.FirstOrDefault(s => s.Ordinal == ordinal) is { } stored &&
+            change.Name == stored.Name && change.Syntax == stored.Syntax && change.ResultType == stored.ResultType &&
+            (change.DefaultValuesForNulls == null || change.DefaultValuesForNulls == stored.DefaultValuesForNulls) &&
+            (change.Text == stored.Text || NativeFormula.NormalizeLineBreaks(change.Text) == NativeFormula.NormalizeLineBreaks(stored.Text)))
+            return (byte[])original.Clone();
         return WriteContents(part, ReportScripts.Write(part, change));
     }
 
