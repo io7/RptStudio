@@ -69,6 +69,31 @@ public sealed class ChartTextPrintTests
     }
 
     [SavedOrdersTest, InvariantCulture]
+    public async Task AddingTheModificationDateToTheSameHeaderKeepsTheMonthlyChart()
+    {
+        var data = await PrintedReport.RenderAsync(Orders(), default, useSavedRows: true);
+        var document = ReportDocument.Open(Orders());
+        int header = document.Layout.Sections.ToList().FindIndex(s => s.Objects.Any(o => o.Chart != null));
+        var dated = document.InsertControl(new("", header, "Field", "AsOf", new(0, 0, 2000, 270))
+            { BindingKind = "Special", Binding = "Modification Date" });
+        var edited = ReportDocument.Open(dated).Layout.Sections.Single(s => s.Objects.Any(o => o.Chart != null));
+        Assert.Contains(edited.Objects, o => o.Binding == "Modification Date");
+        int day = new DateOnly(2002, 3, 4).DayNumber + 1_721_425;
+        dated = ModificationFormulaTests.WithClock(dated, "", day, 11_045);
+        using var input = JsonDocument.Parse(data.RefreshedData!);
+        var rows = input.RootElement.GetProperty("rows");
+        var result = await PrintedReport.RenderAsync(dated, JsonSerializer.SerializeToElement(new { rows, reportDate = "2026-07-28" }));
+        using var pdf = PdfDocument.Open(result.Pdf);
+        Assert.Equal(6, pdf.NumberOfPages);
+        var page = pdf.GetPage(1);
+        Assert.Contains("3/4/2002", PrintedReport.ReadPage(result.Pdf, 1).Text);
+        Assert.Empty(page.GetImages());
+        var labels = page.GetWords().Where(w => w.BoundingBox.Left > 100 && w.Text.EndsWith("/2024", StringComparison.Ordinal));
+        Assert.Equal(12, labels.Count());
+        AssertMonthlyColumns(result, 15, 40, 65, 90, 115, 140);
+    }
+
+    [SavedOrdersTest, InvariantCulture]
     public async Task MonthlyPaletteFollowsDistinctPeriodsAcrossYears()
     {
         static Dictionary<string, object> Row(int id, string date) => new()
@@ -115,6 +140,44 @@ public sealed class ChartTextPrintTests
         chart.ColorByCategory = true;
         chart.CategoryConditions[0] = GroupCondition.EachValue;
         Assert.Equal(rdl, Apply());
+    }
+
+    [SavedOrdersTest, InvariantCulture]
+    public void AFilteredGroupedOrRepeatedHeaderIsNotAWholeReportPlot()
+    {
+        var report = RptParser.Parse(new MemoryStream(Orders())).Report!;
+        var (rdl, _) = RdlCulture.Convert(() => RenderPrep.ConvertWithSubreports(report, omitConnections: true,
+            keyedDescriptions: true, rowSentinel: true));
+        var rows = new DataTable();
+        rows.Columns.Add("orders.created_at", typeof(DateTime));
+        rows.Columns.Add("orders.id", typeof(decimal));
+        rows.Rows.Add(new DateTime(2024, 1, 1), 1m);
+        rows.Rows.Add(new DateTime(2024, 2, 1), 2m);
+        var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
+        XNamespace ns = doc.Root!.Name.Namespace;
+        var chart = doc.Descendants(ns + "Chart").Single();
+        var repeat = new XElement(ns + "RepeatOnNewPage", "false");
+        var source = new XElement(chart.Element(ns + "DataSetName")!);
+        var table = new XElement(ns + "Table", new XAttribute("Name", "TableReportHeader"), source,
+            new XElement(ns + "Header", repeat, new XElement(ns + "TableRows", new XElement(ns + "TableRow",
+                new XElement(ns + "TableCells", new XElement(ns + "TableCell", new XElement(ns + "ReportItems", chart)))))),
+            new XElement(ns + "Details"));
+        chart.ReplaceWith(table);
+        string Original() => doc.ToString(SaveOptions.DisableFormatting);
+        string Apply() => PrintChartPalette.Apply(report, Original(), rows);
+        Assert.NotEqual(Original(), Apply());
+        repeat.Value = "true";
+        Assert.Equal(Original(), Apply());
+        repeat.Value = "false";
+        foreach (var unsafeChild in new[] { "TableGroups", "Filters" })
+        {
+            var child = new XElement(ns + unsafeChild);
+            table.Add(child);
+            Assert.Equal(Original(), Apply());
+            child.Remove();
+        }
+        source.Value = "AnotherDataSet";
+        Assert.Equal(Original(), Apply());
     }
 
     [SavedOrdersTest, InvariantCulture]

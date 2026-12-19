@@ -39,6 +39,22 @@ internal static class PrintChartPalette
         return changed ? document.ToString(SaveOptions.DisableFormatting) : rdl;
     }
 
+    // A field beside the plot gives a report header a table of its own.
+    // Its non-repeating header still sees the entire unfiltered dataset.
+    private static bool WholeReport(XElement plot)
+    {
+        XNamespace ns = plot.Name.Namespace;
+        var scopes = plot.Ancestors().Where(a => a.Element(ns + "DataSetName") != null).ToArray();
+        if (scopes.Length == 0) return true;
+        return scopes is [var table] && table.Name == ns + "Table" &&
+            table.Parent?.Parent?.Name == ns + "Body" &&
+            (string?)table.Element(ns + "DataSetName") == (string?)plot.Element(ns + "DataSetName") &&
+            table.Element(ns + "Filters") == null && table.Element(ns + "TableGroups") == null &&
+            table.Element(ns + "Details")?.Element(ns + "Grouping") == null &&
+            plot.Ancestors(ns + "Header").FirstOrDefault() is { } header && header.Parent == table &&
+            (string?)header.Element(ns + "RepeatOnNewPage") == "false";
+    }
+
     private static bool ApplyMonthly(XElement plot, DataTable rows, ChartObject chart, string date, string amount)
     {
         var palette = chart.Palette;
@@ -53,7 +69,7 @@ internal static class PrintChartPalette
         // Changing the series is safe only for a full-report monthly sum with
         // the same unfiltered, chronological level on both axes.
         if ((string?)plot.Element(ns + "Subtype") != "Stacked" || plot.Descendants(ns + "Filters").Any() ||
-            plot.Ancestors().Any(a => a.Element(ns + "DataSetName") != null) ||
+            !WholeReport(plot) ||
             plot.Descendants(ns + "DynamicCategories").ToArray() is not [var categories] || !Monthly(categories) ||
             plot.Descendants(ns + "DynamicSeries").ToArray() is not [var dynamicSeries] || !Monthly(dynamicSeries) ||
             plot.Descendants(ns + "ChartSeries").ToArray() is not [var series] ||
