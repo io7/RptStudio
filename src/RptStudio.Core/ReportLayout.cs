@@ -47,6 +47,7 @@ public sealed record LayoutObject(string Name, string Kind, string Text, bool Ed
     public bool CanDrawDiagonal { get; init; }
     public string? BindingType { get; init; }
     public string? Binding { get; init; }
+    internal (string Source, int ModelIndex)? PlacedSummary { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? DatabasePictureIndex { get; init; }
     public string? SubreportId { get; init; }
@@ -307,6 +308,8 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
             if (obj is FieldObject { SummaryFunction: { } function } && control?.Reference is { } summary)
             {
                 display = display with { Detail = summary };
+                if (control.SummarySlot is int summarySlot && part.ReportFields.SummarySource(summarySlot) is { } qualified)
+                    display = display with { PlacedSummary = (qualified, modelIndex) };
                 // The model drops the table name. Read the full source from the stored reference.
                 const string sumPrefix = "Sum of ";
                 if (function == AggregateFunction.Sum && report.Sections[sectionIndex].Type == SectionType.GroupFooter &&

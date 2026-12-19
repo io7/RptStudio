@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Majorsilence.Crystal.Parser.Chunks;
 using RptStudio.Core;
 using RptStudio.Printing;
@@ -11,6 +12,51 @@ public sealed class GroupSummaryTests
 {
     private static byte[] Sample(string name) => File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, name));
     private static TslvRecord[] Summaries(byte[] bytes) => TslvReader.ReadAll(Payload(bytes)).Where(r => r.Tag == 127).ToArray();
+
+    [Fact]
+    public async Task EachDistinctCountUsesTheTableChosenForThatSummary()
+    {
+        byte[] saved = Sample("ProductCatalog.rpt");
+        var group = ReportDocument.Open(saved).Layout.Groups.Single(g => g.Field == "cat_class.name");
+        foreach (var source in new[] { "product.name", "supplier.name", "cat_class.name" })
+            saved = ReportDocument.Open(saved).InsertGroupSummary(new(group.Id, source, "DistinctCount"));
+        var data = JsonNode.Parse(Sample("LinkedProducts.json"))!;
+        async Task<string> Print()
+        {
+            var result = await PrintedReport.RenderAsync(saved, JsonSerializer.SerializeToElement(data));
+            return PrintedReport.ReadPage(result.Pdf, 1).Text;
+        }
+        // Two products from different suppliers in the same class. An unmatched product drops out.
+        Assert.Matches(@"(?m)^2\r?\n2\r?\n1\r?$", await Print());
+        data["tables"]!["product"]![1]!["supplier_id"] = 20;
+        var page = await Print();
+        Assert.Contains("Linen Chair CHAIR-B Birch Works", page);
+        Assert.Matches(@"(?m)^2\r?\n1\r?\n1\r?$", page);
+    }
+
+    [Fact]
+    public async Task NumericSummariesKeepTheSourceTableAndAggregateAfterReopening()
+    {
+        byte[] saved = Sample("ProductCatalog.rpt");
+        var layout = ReportDocument.Open(saved).Layout;
+        var group = layout.Groups.Single(g => g.Field == "cat_class.name");
+        int details = layout.Sections.ToList().FindIndex(s => s.Name == "Details");
+        // Place each unused column once to register it, then remove the temporary controls.
+        foreach (var table in new[] { "cat_class", "cat_group" })
+        {
+            var doc = ReportDocument.Open(saved);
+            saved = doc.InsertControl(new("", details, "Field", table + "Id", new(0, 500, 1400, 240)) { Binding = table + ".parent_id" });
+            var reopened = ReportDocument.Open(saved);
+            saved = reopened.DeleteControl(reopened.Layout.Sections[details].Objects.Single(o => o.Name == table + "Id").Id);
+        }
+        foreach (var source in new[] { "cat_class.parent_id", "cat_group.parent_id" })
+            foreach (var function in new[] { "Sum", "Average" })
+                saved = ReportDocument.Open(saved).InsertGroupSummary(new(group.Id, source, function));
+        using var data = JsonDocument.Parse(Sample("LinkedProducts.json"));
+        var result = await PrintedReport.RenderAsync(saved, data.RootElement);
+        var page = PrintedReport.ReadPage(result.Pdf, 1);
+        Assert.Matches(@"60\.00\s+30\.00\s+50\.00\s+25\.00", page.Text);
+    }
 
     [Fact]
     public async Task CountAndAverageReopenBelowTheExistingSubtotalAndPrintPerGroup()

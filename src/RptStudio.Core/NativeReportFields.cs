@@ -15,6 +15,8 @@ internal sealed class NativeReportFields
     private readonly Dictionary<string, Entry> fields = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<(byte Pool, int Slot), byte> gridTypes = [];
     private readonly Dictionary<int, NativeCrossTabSummary> gridSummaries = [];
+    private readonly Dictionary<int, string> summarySources = [];
+    internal string? SummarySource(int slot) => summarySources.GetValueOrDefault(slot);
     internal NativeCrossTabSummary? GridSummary((byte Pool, int Slot)? field) =>
         field is { Pool: 2 } key ? gridSummaries.GetValueOrDefault(key.Slot, NativeCrossTabSummary.Missing) : null;
     internal byte? GridType((byte Pool, int Slot)? field) =>
@@ -64,6 +66,20 @@ internal sealed class NativeReportFields
         var totals = report.Fields.OfType<RunningTotalField>().Select(f => f.Name.TrimStart('#')).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var levels = report.Groups.Select(g => g.Level).ToHashSet();
         var candidates = new List<Entry>();
+        // For ordinary summaries the parser keeps only the column name. Resolve
+        // the table through the placement's pool-2 slot and the input's pool-0 slot.
+        var summaries = pools[127].ToArray();
+        if (summaries.Length > 0 && summaries.Length == BinaryPrimitives.ReadUInt16BigEndian(census.AsSpan(8)))
+        {
+            foreach (int slot in part.Controls.Select(c => c.SummarySlot).OfType<int>().Distinct())
+            {
+                if (slot >= summaries.Length || summaries[slot].Schema != 0x700 ||
+                    !NativeDatabaseFields.Nested(summaries[slot].Data, 126, out var body) ||
+                    NativeSummaryDefinition.Read(body)?.Summarized is not { Pool: 0 } input ||
+                    part.DatabaseFields.FindDeclared(input.Name) is not { } field || field.Slot != input.Slot) continue;
+                result.summarySources.Add(slot, field.Source);
+            }
+        }
         if (part.Controls.Any(c => c.GridField.HasValue))
         {
             ReadGridTypes(127, 8, 2, 126); // Summary value
