@@ -307,7 +307,7 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
             return false;
         }
         string input = RecordInput(matrix, section, layout, rowGroups.FirstOrDefault() ?? columnGroups.FirstOrDefault());
-        bool changed = false;
+        bool changed = PositionStackedSummaries(matrix, grid, fields, boxes);
         for (int i = 0; i < boxes.Length; i++)
         {
             var box = boxes[i];
@@ -357,6 +357,56 @@ internal sealed partial class PrintCrossTabFormats : IDisposable
                 (key == "Value" ? box : style).SetElementValue(ns + key, "=" + expression);
                 changed = true;
             }
+        }
+        return changed;
+    }
+
+    // A stacked cell has one pair of margins. The converter divides the full cell
+    // into equal MatrixRows and insets each one. Keep that grid pitch, but put the
+    // later values at their saved offsets from the first field. A shared textbox
+    // can use the offsets only if detail and totals agree.
+    private static bool PositionStackedSummaries(XElement matrix, CrossTabDefinition grid,
+        Dictionary<int, LayoutObject> fields, XElement?[] boxes)
+    {
+        if (boxes.Length < 2 || !grid.HasStoredSummaries) return false;
+        XNamespace ns = matrix.Name.Namespace;
+        var rows = matrix.Element(ns + "MatrixRows")!.Elements(ns + "MatrixRow").ToArray();
+        if (rows.Length != boxes.Length) return false;
+        int[]? offsets = null;
+        foreach (var cell in grid.CellLayouts)
+        {
+            var local = new int[boxes.Length];
+            int end = 0;
+            for (int i = 0; i < boxes.Length; i++)
+            {
+                var (_, index, _) = grid.SummaryCell(cell, i);
+                if (index == null || !fields.TryGetValue(index.Value, out var field)) return false;
+                var bounds = field.Bounds;
+                int top = bounds.Top - cell.Box.Top;
+                if (top < end || bounds.Height <= 0 || bounds.Height > cell.Box.Height - top) return false;
+                if (i == 0 && top != cell.MarginTopTwips) return false;
+                local[i] = top - cell.MarginTopTwips;
+                end = top + bounds.Height;
+            }
+            if (offsets != null && !offsets.SequenceEqual(local)) return false;
+            offsets = local;
+        }
+        if (offsets == null) return false;
+
+        bool changed = false;
+        double rowTop = 0;
+        for (int i = 1; i < rows.Length; i++)
+        {
+            if (!PrintFontSize.Points(rows[i - 1].Element(ns + "Height")?.Value, out double height) || height <= 0) break;
+            rowTop += height;
+            double delta = offsets[i] / 20d - rowTop;
+            if (Math.Abs(delta) < 0.001 || boxes[i]?.Element(ns + "Style") is not { } style) continue;
+            if (!PrintFontSize.Points(style.Element(ns + "PaddingTop")?.Value ?? "0pt", out double top) ||
+                !PrintFontSize.Points(style.Element(ns + "PaddingBottom")?.Value ?? "0pt", out double bottom)) continue;
+            // Move the baseline correction with the value, keeping the same room for text.
+            style.SetElementValue(ns + "PaddingTop", FormattableString.Invariant($"{top + delta:0.##}pt"));
+            style.SetElementValue(ns + "PaddingBottom", FormattableString.Invariant($"{bottom - delta:0.##}pt"));
+            changed = true;
         }
         return changed;
     }

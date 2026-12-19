@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Globalization;
 using System.Text.Json;
 using Majorsilence.Crystal.Model.Objects;
@@ -33,6 +34,51 @@ public sealed class CrossTabMeasureTests
         for (int i = 0; i < expected.Length; i += 2)
             Assert.Contains(expected[i][0] + " " + string.Join(" ", expected[i][2..]) + "\n" + string.Join(" ", expected[i + 1][2..]), printed);
         Assert.Equal(Invoice, report.SaveDesign(new()));
+    }
+
+    [Theory]
+    [InlineData(true, 0)]
+    [InlineData(false, 0)]
+    [InlineData(true, 38)]
+    public async Task StackedCountsFollowTheirSavedPositionsInsideEachCell(bool lines, int gap)
+    {
+        var report = ReportDocument.Open(Invoice);
+        var bytes = report.SaveDesign(new() { Grids = { [GridId(report)] = new(lines, true, true) } });
+        if (gap > 0)
+        {
+            // Move the four count fields down within their cells, leaving each cell's height alone.
+            bytes = NativeReportFixture.ReplaceContents(bytes, "", envelope =>
+            {
+                var payload = ContentsCodec.Decode(envelope);
+                var places = TslvReader.ReadAll(payload).Where(r => r.Tag == 190 && r.ReadInt16BE(2) is 1261 or 1913).ToArray();
+                Assert.Equal(4, places.Length);
+                foreach (var place in places)
+                {
+                    BinaryPrimitives.WriteInt16BigEndian(place.Data.AsSpan(2), (short)(place.ReadInt16BE(2) + gap));
+                    NativeFieldPool.Frame(place.Tag, place.Schema, place.Data).CopyTo(payload, place.StreamOffset);
+                }
+                return ContentsCodec.Encode(payload, envelope);
+            });
+        }
+        using var data = JsonDocument.Parse(Invoices);
+        var result = await PrintedReport.RenderAsync(bytes, data.RootElement);
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        var words = pdf.GetPage(1).GetWords().ToArray();
+        var amounts = words.Where(w => w.Text.Contains('.')).OrderByDescending(w => w.Letters[0].StartBaseLine.Y)
+            .ThenBy(w => w.BoundingBox.Right).ToArray();
+        var counts = words.Where(w => w.Text is "0" or "1" or "2").OrderByDescending(w => w.Letters[0].StartBaseLine.Y)
+            .ThenBy(w => w.BoundingBox.Right).ToArray();
+        Assert.Equal(9, amounts.Length);
+        Assert.Equal(9, counts.Length);
+        // Two 226-twip fields share the margins of a single 652-twip cell.
+        for (int i = 0; i < amounts.Length; i++)
+        {
+            var baseline = amounts[i].Letters[0].StartBaseLine.Y;
+            Assert.Equal((226 + gap) / 20d, baseline - counts[i].Letters[0].StartBaseLine.Y, 2);
+            Assert.InRange(Math.Abs(amounts[i].BoundingBox.Right - counts[i].BoundingBox.Right), 0, 1);
+            if (i >= 3) Assert.Equal(32.60, amounts[i - 3].Letters[0].StartBaseLine.Y - baseline, 2);
+        }
     }
 
     [Theory]

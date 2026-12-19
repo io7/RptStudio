@@ -167,7 +167,7 @@ internal sealed class PrintFontSize : IDisposable
             }
     }
 
-    private static bool Points(string? value, out double points)
+    internal static bool Points(string? value, out double points)
     {
         points = 0;
         return value?.EndsWith("pt", StringComparison.Ordinal) == true &&
