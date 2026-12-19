@@ -50,7 +50,7 @@ public sealed partial class ReportDocument
                 // SAP keeps an untouched child at creation/import time. Its first edited save dates it with the parent.
                 changed = true;
                 wanted = new(origin.Day, origin.Seconds);
-                if (now != null && origin.Design != header.NewChildDesign(part.Payload, part.PromptManager)) wanted = now;
+                if (now != null && !header.MatchesNewChildDesign(origin.Design, part.Payload, part.PromptManager)) wanted = now;
             }
             else if (now != null && (part == rootPart || oldHeader != null))
             {

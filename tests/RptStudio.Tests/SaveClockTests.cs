@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Majorsilence.Crystal.Parser.Chunks;
 using RptStudio.Core;
 using Xunit;
@@ -67,6 +68,33 @@ public sealed class SaveClockTests
         var undo = ReportDocument.Open(FileBytes).WithModificationClocks(next, FirstSave.AddSeconds(30));
         Assert.Equal(new SavedReportClock(2_461_380, 11_948), Clock(undo, "Subdocument 1"));
         Assert.Equal(Clock(undo, "Subdocument 1"), Clock(undo, ""));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void RestoredChildFromEarlierEditorKeepsItsCreationClock(bool addPrompt)
+    {
+        var main = ReportDocument.CreateBlank();
+        var file = ReportDocument.Open(main).InsertControl(new("", 0, "Subreport", "Child", new(0, 0, 3600, 600))
+        {
+            CreateSubreport = true, ReportName = "Recovered child"
+        });
+        if (addPrompt)
+            file = ReportDocument.Open(file).SetParameter(new("/1", "Create", Definition: new() { Name = "Code", Type = "String" }));
+        // Older editor backups omit the eight clock bytes and do not include a prompt stream.
+        var payload = ContentsCodec.Decode(NativeReportFixture.StreamBytes(file, "Subdocument 1"));
+        var header = NativeSubreportDirectory.Read(TslvReader.ReadAll(payload)[0])!;
+        var zero = header.SetModification(payload, new(0, 0));
+        var ones = header.SetModification(payload, new(-1, -1));
+        var design = Convert.ToHexString(SHA256.HashData(payload.Where((_, i) => zero[i] == ones[i]).ToArray()));
+        var origin = new NewSubreportClock("/1", design, 2_461_380, 11_918);
+        var doc = ReportDocument.Open(file);
+        var restored = doc.WithModificationClocks(main, FirstSave.AddSeconds(3), [origin]);
+        Assert.Equal(new SavedReportClock(origin.Day, origin.Seconds), Clock(restored, "Subdocument 1"));
+        var edited = doc.InsertControl(new("/1", 0, "Text", "Caption", new(0, 0, 3600, 240), "New"));
+        var saved = ReportDocument.Open(edited).WithModificationClocks(main, FirstSave.AddSeconds(3), [origin]);
+        Assert.Equal(new SavedReportClock(2_461_380, 11_921), Clock(saved, "Subdocument 1"));
     }
 
     [Theory]

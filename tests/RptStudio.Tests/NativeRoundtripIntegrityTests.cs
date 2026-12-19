@@ -517,8 +517,8 @@ public sealed class NativeRoundtripIntegrityTests
         var linkedDoc = ReportDocument.Open(report);
         var formula = linkedDoc.Layout.Scripts.Single(s => s.Name == "LinkVal");
         var typeChange = new ScriptChange("", formula.Name, "Crystal", "Number", "123") { Ordinal = formula.Ordinal };
-        Assert.Throws<ArgumentException>(() => linkedDoc.CheckScript(typeChange));
-        Assert.Throws<ArgumentException>(() => linkedDoc.SetScript(typeChange));
+        Assert.Contains("subreport link", Assert.Throws<ArgumentException>(() => linkedDoc.CheckScript(typeChange)).Message);
+        Assert.Contains("subreport link", Assert.Throws<ArgumentException>(() => linkedDoc.SetScript(typeChange)).Message);
         Assert.Equal(report, linkedDoc.SaveDesign(new()));
 
         // Same-type body edit succeeds and preserves removable link.
@@ -542,8 +542,10 @@ public sealed class NativeRoundtripIntegrityTests
         var fDoc = ReportDocument.Open(filtered);
         var childFormula = fDoc.Layout.Subreports[0].Layout.Scripts.Single(s => s.Name == "ChildCityExpr");
         var childTypeChange = new ScriptChange("/7", childFormula.Name, "Crystal", "Number", "42") { Ordinal = childFormula.Ordinal };
-        Assert.Throws<ArgumentException>(() => fDoc.CheckScript(childTypeChange));
-        Assert.Throws<ArgumentException>(() => fDoc.SetScript(childTypeChange));
+        Assert.Contains("subreport link", Assert.Throws<ArgumentException>(() => fDoc.CheckScript(childTypeChange)).Message);
+        Assert.Contains("subreport link", Assert.Throws<ArgumentException>(() => fDoc.SetScript(childTypeChange)).Message);
+        var withoutFilter = ReportDocument.Open(sDoc.SetScript(childTypeChange));
+        Assert.Equal("Number", withoutFilter.Layout.Subreports[0].Layout.Scripts.Single(s => s.Name == childFormula.Name).ResultType);
         byte[] childSameType = fDoc.SetScript(new("/7", childFormula.Name, "Crystal", "String", "Trim({CReport_Models_Customer.CustomerCity})") { Ordinal = childFormula.Ordinal });
         AssertReopenAndNoOp(childSameType);
     }
@@ -563,7 +565,9 @@ public sealed class NativeRoundtripIntegrityTests
         Assert.Throws<ArgumentException>(() => doc.InsertControl(new("", 0, "Text", "TitleLbl", new(0, 0, 1000, 200), "x")));
         Assert.Throws<ArgumentException>(() => doc.SaveDesign(new DesignChanges { Bindings = { [detName.Id] = "customer.customer_id" } }));
         Assert.Throws<ArgumentException>(() => doc.SetScript(new("", "BadFormula", "Crystal", "Number", "1 + * 2")));
-        Assert.Throws<ArgumentException>(() => doc.SetScript(new("", "SharedInit", "Crystal", "String", "{@SharedInit}") { Ordinal = 0 }));
+        var init = doc.Layout.Scripts.Single(s => s.Name == "SharedInit");
+        var cycle = new ScriptChange("", init.Name, "Crystal", init.ResultType, "{@SharedInit}") { Ordinal = init.Ordinal };
+        Assert.Contains("Circular formula", Assert.Throws<ArgumentException>(() => doc.SetScript(cycle)).Message);
         Assert.Throws<ArgumentException>(() => doc.SetParameter(new("/1", "Delete", Name: "Pm-customer.customer_id")));
         Assert.Throws<ArgumentException>(() => doc.InsertControl(new("/1", 0, "Subreport", "Nested", new(0, 0, 2000, 300)) { CreateSubreport = true }));
         Assert.Throws<ArgumentException>(() => new NativeEdit(rev,
