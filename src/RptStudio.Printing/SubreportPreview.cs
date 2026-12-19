@@ -13,6 +13,7 @@ public static class SubreportPreview
     public static async Task<PrintedReport> RenderAsync(byte[] template, JsonElement data, IReadOnlyList<SubreportTarget> path, bool savedSelection = false)
     {
         if (path is not { Count: >= 1 and <= 16 }) throw new ArgumentException("Choose a subreport in the printed preview.");
+        PrintData.CheckInputSize(data);
         // A drill-down renders a child storage on its own. Its inherited clock must come
         // from the original main report, including when the user opens a tab later.
         var startedAt = path[0]?.StartedAtUnixSeconds;

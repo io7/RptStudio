@@ -38,9 +38,12 @@ public sealed record PrintedReport(byte[] Pdf, IReadOnlyList<string> Warnings)
     }
     public const int MaxPdfSize = 32 * 1024 * 1024;
 
-    public static Task<PrintedReport> RenderAsync(byte[] template, JsonElement data, JsonElement rangeEdits = default, string? sqlitePath = null,
-        bool useSavedRows = false, bool applySavedSelection = false) =>
-        RenderCoreAsync(template, data, null, rangeEdits, sqlitePath, useSavedRows, applySavedSelection);
+    public static async Task<PrintedReport> RenderAsync(byte[] template, JsonElement data, JsonElement rangeEdits = default, string? sqlitePath = null,
+        bool useSavedRows = false, bool applySavedSelection = false)
+    {
+        PrintData.CheckInputSize(data);
+        return await RenderCoreAsync(template, data, null, rangeEdits, sqlitePath, useSavedRows, applySavedSelection);
+    }
 
     internal static async Task<PrintedReport> RenderCoreAsync(byte[] template, JsonElement data, PrintClock? parentClock,
         JsonElement rangeEdits = default, string? sqlitePath = null, bool useSavedRows = false, bool applySavedSelection = false,

@@ -12,6 +12,33 @@ namespace RptStudio.Tests;
 public sealed class PrintPreviewTests
 {
     [Fact]
+    public async Task DirectPrintAndChildTabsCountTheOriginalUtf8InputOnce()
+    {
+        byte[] blank = ReportDocument.CreateBlank();
+        var parent = ReportDocument.Open(ReportDocument.Open(blank).InsertControl(
+            new("", 0, "Subreport", "Child", new(0, 0, 8800, 900)) { Report = blank, ReportName = "Details.rpt" }));
+        var placement = Assert.Single(parent.Layout.Sections.SelectMany(s => s.Objects), o => o.Kind == "Subreport");
+        var file = parent.SetObjectFormat(new(new("", placement.FormatIndex!.Value), [new("OnDemand", "true")]));
+        var main = await PrintedReport.RenderAsync(file, JsonSerializer.Deserialize<JsonElement>("[{}]"));
+        var target = Assert.Single(main.Links).Target;
+
+        // The two-byte character must not count as one UTF-16 code unit or six re-escaped characters.
+        const string prefix = "{\"rows\":[{}],\"subreports\":{\"Child\":[{\"Memo\":\"";
+        const string suffix = "\"}]}}";
+        var data = prefix + "ø" + new string('x', PrintData.MaxJsonBytes - prefix.Length - suffix.Length - 2) + suffix;
+        using (var exact = JsonDocument.Parse(data))
+        {
+            Assert.NotEmpty((await PrintedReport.RenderAsync(file, exact.RootElement)).Pdf);
+            Assert.NotEmpty((await SubreportPreview.RenderAsync(file, exact.RootElement, [target])).Pdf);
+        }
+        using var large = JsonDocument.Parse(data.Insert(prefix.Length, "x"));
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => PrintedReport.RenderAsync(file, large.RootElement));
+        Assert.Contains("8 MiB", error.Message);
+        var drill = await Assert.ThrowsAsync<ArgumentException>(() => SubreportPreview.RenderAsync(file, large.RootElement, [target]));
+        Assert.Equal(error.Message, drill.Message);
+    }
+
+    [Fact]
     public async Task OversizedReportIsRejectedBeforeParsingItsContents()
     {
         var bytes = new byte[ReportDocument.MaxFileSize + 1];

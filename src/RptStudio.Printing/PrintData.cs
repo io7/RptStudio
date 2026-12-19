@@ -1,5 +1,6 @@
 using System.Data;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Fields;
@@ -16,6 +17,14 @@ internal static class PrintData
     // checks the bounds as it reads. Joined tables also charge cells during expansion.
     internal const int MaxJsonBytes = 8 * 1024 * 1024;
     internal const int MaxCells = 2_000_000;
+
+    // Check the caller's UTF-8 slice once. Projecting a child can re-escape
+    // characters and make an otherwise valid snapshot appear larger.
+    internal static void CheckInputSize(JsonElement data)
+    {
+        if (data.ValueKind != JsonValueKind.Undefined && JsonMarshal.GetRawUtf8Value(data).Length > MaxJsonBytes)
+            throw new ArgumentException("Choose fewer rows or smaller values. Print preview data is limited to 8 MiB.", nameof(data));
+    }
 
     // Only user inputs cross a refresh. The source supplies every row again.
     internal static void WriteRefreshSettings(Utf8JsonWriter writer, JsonElement previous, bool includeSubreportParameters)
