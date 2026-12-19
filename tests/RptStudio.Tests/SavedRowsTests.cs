@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using OpenMcdf;
 using RptStudio.Core;
 using RptStudio.Printing;
 using Xunit;
@@ -176,6 +177,215 @@ public sealed class SavedRowsTests
             Assert.Equal(printed.Text, PrintedReport.ReadPage(replay.Pdf, page).Text);
         }
         Assert.Equal(original, ReportDocument.Open(original).SaveCopy(new Dictionary<string,string>()));
+    }
+
+    [Fact]
+    public async Task EmptyPromptCacheIncompleteCacheAndLegacyArchiveKeepDistinctRefusals()
+    {
+        using var data = JsonDocument.Parse("[]");
+        var promptNoFields = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            PrintedReport.RenderAsync(Report("MixedValuePrompt.rpt"), data.RootElement, useSavedRows: true));
+        var incomplete = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            PrintedReport.RenderAsync(Report("ProductCatalog.rpt"), data.RootElement, useSavedRows: true));
+        var legacy = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            PrintedReport.RenderAsync(LegacyArchiveTests.CreateArchive(), data.RootElement, useSavedRows: true));
+        Assert.Contains("no saved rows", promptNoFields.Message);
+        Assert.Contains("complete saved row set is unavailable", incomplete.Message);
+        Assert.Contains("saved rows could not be read", legacy.Message);
+    }
+
+    [Fact, InvariantCulture]
+    public async Task LinkedInvoiceMultiInstanceChildLossIsRefusedWhileMainCacheDecodesAndSurvivesUnrelatedEdit()
+    {
+        var original = Report("EmbeddedPrintCounter.rpt");
+        var snapshot = (byte[])original.Clone();
+        ulong fuel = 500_000_000;
+        int budget = PrintData.MaxJsonBytes;
+        using var mainRows = SavedPreviewData.ReadRows(original, ref fuel, ref budget);
+        var customers = mainRows.RootElement.EnumerateArray().ToArray();
+        Assert.Equal(2, customers.Length);
+        Assert.Equal([1, 2], customers.Select(r => r.GetProperty("customer.customer_id").GetInt32()));
+        Assert.Equal(["AL-1", "BI-2"], customers.Select(r => r.GetProperty("customer.account_code").GetString()));
+
+        var refused = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            PrintedReport.RenderAsync(original, default, useSavedRows: true));
+        Assert.Contains("data-bound subreports are incomplete", refused.Message);
+        Assert.Contains("InvoiceAccSub (/1)", refused.Message);
+        Assert.Contains("complete saved row set is unavailable", refused.Message);
+
+        Assert.Equal(snapshot, ReportDocument.Open(original).SaveCopy(new Dictionary<string, string>()));
+        var doc = ReportDocument.Open(original);
+        var moved = doc.Layout.Sections.SelectMany(s => s.Objects).First(o => o.CanSetBounds);
+        var shifted = moved.Bounds with { Left = moved.Bounds.Left >= 15 ? moved.Bounds.Left - 15 : moved.Bounds.Left + 15 };
+        var edited = doc.SaveDesign(new DesignChanges { Bounds = { [moved.Id] = shifted } });
+        Assert.Equal(snapshot, original);
+        Assert.NotEqual(snapshot, edited);
+        var reopened = ReportDocument.Open(edited);
+        Assert.Equal(shifted, reopened.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Id == moved.Id).Bounds);
+        Assert.Equal(StreamBytes(original, "SavedRecordsStream 19l"), StreamBytes(edited, "SavedRecordsStream 19l"));
+        Assert.Equal(StreamBytes(original, "Subdocument 1", "SavedRecordsStream 17l"), StreamBytes(edited, "Subdocument 1", "SavedRecordsStream 17l"));
+
+        fuel = 500_000_000;
+        budget = PrintData.MaxJsonBytes;
+        using var mainAfterEdit = SavedPreviewData.ReadRows(edited, ref fuel, ref budget);
+        Assert.Equal(mainRows.RootElement.GetRawText(), mainAfterEdit.RootElement.GetRawText());
+        var refusedAfterEdit = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            PrintedReport.RenderAsync(edited, default, useSavedRows: true));
+        Assert.Contains("InvoiceAccSub (/1)", refusedAfterEdit.Message);
+        Assert.Contains("complete saved row set is unavailable", refusedAfterEdit.Message);
+    }
+
+    [Fact, InvariantCulture]
+    public async Task ExplicitEmptyChildMissingChildAndValidSavedChildStayDistinctOnLinkedInvoice()
+    {
+        var original = Report("EmbeddedPrintCounter.rpt");
+        var doc = ReportDocument.Open(original);
+        var moved = doc.Layout.Sections.SelectMany(s => s.Objects).First(o => o.CanSetBounds);
+        var edited = doc.SaveDesign(new DesignChanges { Bounds = { [moved.Id] = moved.Bounds with { Left = moved.Bounds.Left >= 15 ? moved.Bounds.Left - 15 : moved.Bounds.Left + 15 } } });
+
+        ulong fuel = 500_000_000;
+        int budget = PrintData.MaxJsonBytes;
+        using var mainRows = SavedPreviewData.ReadRows(edited, ref fuel, ref budget);
+        var validChild = new[]
+        {
+            new Dictionary<string, object> { ["invoice.invoice_id"] = 11, ["invoice.customer_id"] = 1, ["invoice.amount_gross"] = 17m },
+            new Dictionary<string, object> { ["invoice.invoice_id"] = 12, ["invoice.customer_id"] = 1, ["invoice.amount_gross"] = 29m },
+            new Dictionary<string, object> { ["invoice.invoice_id"] = 21, ["invoice.customer_id"] = 2, ["invoice.amount_gross"] = 41m },
+        };
+
+        var withChild = await PrintedReport.RenderAsync(edited, JsonSerializer.SerializeToElement(new
+        {
+            rows = mainRows.RootElement,
+            subreports = new Dictionary<string, object> { ["/1"] = validChild }
+        }));
+        var withEmpty = await PrintedReport.RenderAsync(edited, JsonSerializer.SerializeToElement(new
+        {
+            rows = mainRows.RootElement,
+            subreports = new Dictionary<string, object> { ["/1"] = Array.Empty<object>() }
+        }));
+        var withMissing = await PrintedReport.RenderAsync(edited, JsonSerializer.SerializeToElement(new
+        {
+            rows = mainRows.RootElement
+        }));
+
+        Assert.Empty(withChild.Warnings);
+        Assert.Empty(withEmpty.Warnings);
+        var warning = Assert.Single(withMissing.Warnings);
+        Assert.Contains("Subreport1", warning);
+        Assert.Contains("/1", warning);
+        Assert.Contains("[]", warning);
+
+        string childText = AllPageText(withChild.Pdf);
+        string emptyText = AllPageText(withEmpty.Pdf);
+        string missingText = AllPageText(withMissing.Pdf);
+        Assert.Contains("AL-1", childText);
+        Assert.Contains("BI-2", childText);
+        Assert.Matches(@"(?s)11\s+17\.00.*12\s+29\.00.*AL-1.*21\s+41\.00.*BI-2", childText);
+        Assert.Contains("AL-1", emptyText);
+        Assert.Contains("BI-2", emptyText);
+        Assert.DoesNotContain("17.00", emptyText);
+        Assert.DoesNotContain("29.00", emptyText);
+        Assert.DoesNotContain("41.00", emptyText);
+        Assert.Equal(emptyText, missingText);
+    }
+
+    [SavedOrdersTest(child: true), InvariantCulture]
+    public async Task NativeSavedDataDistinguishesMissingChildCacheFromValidChildAndPreservesRowsAfterEdit()
+    {
+        var orders = Report("SavedOrders.rpt");
+        var missingChildReport = ControlTests.CreateSavedSubreport(orders, Report("ReportCustomer.rpt"));
+        var missingError = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            PrintedReport.RenderAsync(missingChildReport, default, useSavedRows: true));
+        Assert.Contains("data-bound subreports are incomplete", missingError.Message);
+        Assert.Contains("(/7)", missingError.Message);
+        Assert.Contains("no saved rows", missingError.Message);
+
+        var original = ControlTests.CreateSavedSubreport(orders, Report("SavedChildLines.rpt"));
+        var snapshot = (byte[])original.Clone();
+        var baseline = await PrintedReport.RenderAsync(original, default, useSavedRows: true);
+        var doc = ReportDocument.Open(original);
+        var moved = doc.Layout.Sections.SelectMany(s => s.Objects).First(o => o.CanSetBounds);
+        var shifted = moved.Bounds with { Left = moved.Bounds.Left >= 15 ? moved.Bounds.Left - 15 : moved.Bounds.Left + 15 };
+        var edited = doc.SaveDesign(new DesignChanges { Bounds = { [moved.Id] = shifted } });
+        Assert.Equal(snapshot, original);
+        Assert.NotEqual(snapshot, edited);
+
+        var reopened = ReportDocument.Open(edited);
+        Assert.Equal(shifted, reopened.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Id == moved.Id).Bounds);
+        var afterEdit = await PrintedReport.RenderAsync(edited, default, useSavedRows: true);
+        Assert.Empty(afterEdit.Warnings);
+        Assert.Equal(30, afterEdit.SavedRowCount);
+        Assert.Equal(new SavedSubreportCounts(1, 3), afterEdit.SavedSubreports);
+        Assert.Equal(baseline.RefreshedData, afterEdit.RefreshedData);
+        for (int page = 1; page <= 6; page++)
+        {
+            var printed = PrintedReport.ReadPage(afterEdit.Pdf, page);
+            Assert.Equal(6, printed.Count);
+            Assert.Contains($"{page}/2024", printed.Text);
+            if (page == 6) Assert.Matches(@"(?s)R1.*R2.*R3", printed.Text);
+        }
+    }
+
+    [Fact, InvariantCulture]
+    public async Task HeaderDetailSectionsReopens121SavedRowsAndPreservesCacheAfterUnrelatedEdit()
+    {
+        var original = Report("HeaderDetailSections.rpt");
+        var snapshot = (byte[])original.Clone();
+        var baseline = await PrintedReport.RenderAsync(original, default, useSavedRows: true);
+        Assert.Empty(baseline.Warnings);
+        Assert.Equal(121, baseline.SavedRowCount);
+        Assert.Null(baseline.SavedSubreports);
+        using var data = JsonDocument.Parse(baseline.RefreshedData!);
+        var rows = data.RootElement.GetProperty("rows").EnumerateArray().ToArray();
+        Assert.Equal(121, rows.Length);
+        Assert.Equal("Row001", rows[0].GetProperty("customer.name").GetString());
+        Assert.Equal(2m, rows[0].GetProperty("customer.credit_limit").GetDecimal());
+        Assert.Equal("Row121", rows[^1].GetProperty("customer.name").GetString());
+        Assert.Equal(122m, rows[^1].GetProperty("customer.credit_limit").GetDecimal());
+        var replay = await PrintedReport.RenderAsync(original, data.RootElement);
+        var first = PrintedReport.ReadPage(baseline.Pdf, 1);
+        Assert.Equal(5, first.Count);
+        Assert.Contains("Head0", first.Text);
+        Assert.Contains("Row001", first.Text);
+        Assert.Contains("Write1", first.Text);
+        var last = PrintedReport.ReadPage(baseline.Pdf, 5);
+        Assert.Contains("Row121", last.Text);
+        Assert.Contains("122.00", last.Text);
+        Assert.Contains("Write121", last.Text);
+        Assert.Contains("Read121", last.Text);
+        for (int p = 1; p <= first.Count; p++)
+            Assert.Equal(PrintedReport.ReadPage(baseline.Pdf, p).Text, PrintedReport.ReadPage(replay.Pdf, p).Text);
+
+        Assert.Equal(snapshot, ReportDocument.Open(original).SaveCopy(new Dictionary<string, string>()));
+        var doc = ReportDocument.Open(original);
+        var moved = doc.Layout.Sections.SelectMany(s => s.Objects).First(o => o.CanSetBounds);
+        var shifted = moved.Bounds with { Left = moved.Bounds.Left >= 15 ? moved.Bounds.Left - 15 : moved.Bounds.Left + 15 };
+        var edited = doc.SaveDesign(new DesignChanges { Bounds = { [moved.Id] = shifted } });
+        Assert.Equal(snapshot, original);
+        Assert.NotEqual(snapshot, edited);
+        Assert.Equal(shifted, ReportDocument.Open(edited).Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Id == moved.Id).Bounds);
+        var afterEdit = await PrintedReport.RenderAsync(edited, default, useSavedRows: true);
+        Assert.Empty(afterEdit.Warnings);
+        Assert.Equal(121, afterEdit.SavedRowCount);
+        Assert.Equal(baseline.RefreshedData, afterEdit.RefreshedData);
+        Assert.Contains("Row121", PrintedReport.ReadPage(afterEdit.Pdf, 5).Text);
+    }
+
+    private static string AllPageText(byte[] pdf)
+    {
+        var first = PrintedReport.ReadPage(pdf, 1);
+        return string.Join("\n", Enumerable.Range(1, first.Count).Select(p => p == 1 ? first.Text : PrintedReport.ReadPage(pdf, p).Text));
+    }
+
+    private static byte[] StreamBytes(byte[] file, params string[] path)
+    {
+        using var root = RootStorage.Open(new MemoryStream(file, writable: false));
+        Storage current = root;
+        for (int i = 0; i < path.Length - 1; i++) current = current.OpenStorage(path[i]);
+        using var stream = current.OpenStream(path[^1]);
+        var bytes = new byte[stream.Length];
+        stream.ReadExactly(bytes);
+        return bytes;
     }
 }
 
