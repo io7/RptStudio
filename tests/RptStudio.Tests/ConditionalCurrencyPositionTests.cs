@@ -85,7 +85,7 @@ public sealed class ConditionalCurrencyPositionTests
         Assert.DoesNotContain("(246.86$)", afterClear);
     }
 
-    // Verified against licensed SAP Crystal Reports SP40 (RPT-SAP-REF) across all four
+    // Verified against licensed SAP Crystal Reports SP40 across all four
     // CrCurrencyPositionFormatEnum values, both numeric literals and Crystal constants,
     // and all three signed negative formats.
     [Theory]

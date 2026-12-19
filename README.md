@@ -2,7 +2,9 @@
 
 RptStudio opens Crystal Reports `.rpt` templates in Visual Studio, Visual Studio Code or a local browser. Edit report layouts and embedded subreports, then save a native `.rpt` file. Its report engine runs on .NET 10 without the SAP runtime.
 
-For a source build, clone with `git clone --recurse-submodules https://github.com/io7/RptStudio.git`. In an existing checkout, run `git submodule update --init vendor/majorsilence.crystal` to get the pinned report parser. Both extension installers bundle the compiled parser.
+See the [compatibility table](ROADMAP.md#compatibility-at-03248) for the workflows each desktop editor supports, the Windows checks still open and the limits of the archived print comparisons.
+
+For a source build, clone with `git clone --branch main --recurse-submodules https://github.com/io7/RptStudio.git`. In an existing checkout, run `git submodule update --init vendor/majorsilence.crystal` to get the pinned report parser. Both extension installers bundle the compiled parser.
 
 Install the exact .NET SDK version in [global.json](global.json) before you build from source. Run `dotnet --version` in the repository root to check it.
 
@@ -144,6 +146,8 @@ Select a running total on the report to see the calculation, the source field an
 To add a running balance in the desktop designer, open [Ledger.rpt](tests/fixtures/ledger/Ledger.rpt). Under **Running Total Fields**, choose **New running total…**. Name it `Branch balance`. Choose `Entry.Amount` and **Sum**. Leave **Evaluate** at **For each record**. Set **Reset** to **On change of group 1 · Entry.Branch**. Choose **Create**, then click in **Details** to the right of the price. In print preview, apply the [ledger rows](tests/fixtures/ledger/LedgerRows.json). The first two East balances are 1,846.96 and 2,915.26. The balance starts over at the first row of each branch.
 
 The picker lists compatible functions for each declared database field in the main report. You can also evaluate or reset when a field changes. In VS Code and the browser, right-click the design and choose **Report → New Running Total…** if the outline is hidden. In the browser, use **Save copy** to keep the definition. Open that copy in a desktop designer to place the field.
+
+To change a total, select it under **Running Total Fields**. Use **Edit** to change its calculation or reset rule. **Rename** updates supported formula references and placed fields. If a formatting formula still uses the total, remove that reference before you delete the total. Changing a record sort can change the balance at a page break even when the group total stays the same.
 
 To author a parameter, use **Parameter Fields** at the end of the outline: **New parameter…** in VS Code and the browser, or right-click it and choose **New…** in Visual Studio. Where the outline is hidden, right-click the design and choose **Report → Parameter Fields…**. The dialog has the fields of SAP's: name, type, a static list of values with descriptions, prompt text, **Prompt With Description Only**, **Optional Prompt**, default value, **Allow custom values**, **Allow multiple values**, discrete and range values, length limits and edit mask for a string, and minimum and maximum values for numbers, dates and times. VS Code and the browser take dates and times in date and time pickers and Boolean values from a True/False list. In Visual Studio, type values as `1.5`, `true`, `2024-01-15`, `08:30:00` or `2024-01-15T08:30:00`. **Edit…**, **Rename…** and **Delete** act on the selected parameter, each as one undo step. Rename updates the formula fields, record and group selection formulas and placed fields that use the parameter. Delete removes its placed fields too, and is not available while a formula or a selection formula uses the parameter. A parameter used by a subreport link or a conditional formatting formula keeps its name, and a parameter that receives a subreport link value is read-only. The engine checks each change against SAP's rules and shows SAP's message in the dialog, for example "The parameter field already exists."
 
@@ -324,4 +328,8 @@ The .NET test suite also renders a saved native report with Majorsilence.Crystal
 
 ## License
 
-RptStudio is available under the [MIT license](LICENSE). The reader, compound-file library and sample report have their own [license notices](THIRD-PARTY-NOTICES.md).
+We publish RptStudio's own code and embedded report content under the [MIT license](LICENSE). The [desktop editor inventory](THIRD-PARTY-NOTICES.md#desktop-editor-inventory) lists the libraries, source revisions and notices for both packages.
+
+When contributing, use original designs or credited MIT material for templates, native records and resources. Keep third-party library code separate. We accept MIT, BSD, Apache 2.0 and MPL 2.0 libraries. Keep the MPL headers and source for any MPL files you change. We exclude GPL, LGPL and AGPL dependencies from the packages.
+
+Generate new test reports from fictional designs with RptStudio. Existing third-party fixtures retain their own licenses. For an external test collection, pin the source revision and verify each download by SHA-256. Commit the expected results and the manifest. Keep the downloaded reports out of the repository.

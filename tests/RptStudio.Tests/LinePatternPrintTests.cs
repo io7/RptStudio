@@ -15,9 +15,8 @@ using Xunit;
 
 namespace RptStudio.Tests;
 
-// R-055. Expected strokes come from the SP40 prints of the R-042 probe on disk, under
-// /home/thirdeye/pm-handoffs/rptstudio/evidence/R-042/probe/ (sap/<case>/sap-input.pdf, also eng-saved.pdf and
-// ras-saved.pdf). There SP40 strokes a dashed line at PDF width 0 with dash [11 5] and a dotted line at width 0
+// In archived SP40 prints of the original and resaved reports, a dashed line
+// has PDF width 0 with dash [11 5] and a dotted line has width 0
 // with [1 3], phase 0, butt caps (J 0), whatever width the line stores: an upright line in sap/S8d and sap/S8e,
 // a diagonal one in sap/V8d, V8e, V8rd (stored width 0), V8ro (0) and check/sap/X-dash60, X-dot60 (60). The
 // upright dashed line is stroked on its left edge: S8d's VLocal, Left 4800 twips, at x 276 = 36 pt margin + 240 pt.
