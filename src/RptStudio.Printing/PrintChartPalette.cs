@@ -33,14 +33,15 @@ internal static class PrintChartPalette
                 chart.CategoryConditions is not [GroupCondition.Monthly] || chart.Palette.Count == 0 ||
                 plots[group.Key].ToArray() is not [var plot]) continue;
 
-            changed |= ApplyMonthly(plot, rows, chart.Palette, RdlConverter.SubreportRdlName("", field),
+            changed |= ApplyMonthly(plot, rows, chart, RdlConverter.SubreportRdlName("", field),
                 RdlConverter.SubreportRdlName("", chart.SeriesField));
         }
         return changed ? document.ToString(SaveOptions.DisableFormatting) : rdl;
     }
 
-    private static bool ApplyMonthly(XElement plot, DataTable rows, List<string> palette, string date, string amount)
+    private static bool ApplyMonthly(XElement plot, DataTable rows, ChartObject chart, string date, string amount)
     {
+        var palette = chart.Palette;
         XNamespace ns = plot.Name.Namespace;
         string start = $"DateSerial(Year(Fields!{date}.Value), Month(Fields!{date}.Value), 1)";
         string label = $"=Format({start}, \"yyyy-MM\")";
@@ -61,24 +62,35 @@ internal static class PrintChartPalette
 
         var sets = plot.Document!.Root!.Element(ns + "DataSets")?.Elements(ns + "DataSet")
             .Where(d => (string?)d.Attribute("Name") == (string?)plot.Element(ns + "DataSetName"));
-        if (sets?.ToArray() is not [var set] || set.Element(ns + "Filters") != null ||
-            set.Element(ns + "Fields")?.Elements(ns + "Field").Where(f => (string?)f.Attribute("Name") == date)
-                .ToArray() is not [var field] || field.Element(ns + "DataField")?.Value is not { } source ||
-            rows.Columns.Cast<DataColumn>().Where(c => c.ColumnName == source).ToArray() is not [var column] ||
-            column.DataType != typeof(DateTime)) return false;
-
-        var months = new SortedSet<string>(StringComparer.Ordinal);
+        if (sets?.ToArray() is not [var set] || set.Element(ns + "Filters") != null) return false;
+        DataColumn? Source(string name) =>
+            set.Element(ns + "Fields")?.Elements(ns + "Field").Where(f => (string?)f.Attribute("Name") == name)
+                .ToArray() is [var field] && field.Element(ns + "DataField")?.Value is { } source &&
+            rows.Columns.Cast<DataColumn>().Where(c => c.ColumnName == source).ToArray() is [var found] ? found : null;
+        if (Source(date) is not { } column || column.DataType != typeof(DateTime)) return false;
+        var value = Source(amount);
+        bool whole = value?.DataType == typeof(decimal);
+        var months = new SortedDictionary<DateTime, decimal>();
         foreach (DataRow row in rows.Rows)
         {
             if (row[column] is not DateTime day) return false;
-            months.Add(day.ToString("yyyy-MM", CultureInfo.InvariantCulture));
+            var month = new DateTime(day.Year, day.Month, 1);
+            months.TryGetValue(month, out decimal total);
+            // Other numeric types, missing values and negative or fractional data
+            // retain the engine's own aggregation, axis scaling and formatting.
+            if (whole && row[value!] is decimal n && n >= 0 && n <= int.MaxValue - total && decimal.Truncate(n) == n)
+                total += n;
+            else whole = false;
+            months[month] = total;
             // Bound the size of the expanded chart, even with a malformed template.
             if (months.Count > palette.Count || months.Count > 32) return false;
         }
 
+        if (whole && PrintMonthlyChart.Replace(plot, chart, months)) return true;
         var members = new XElement(ns + "StaticSeries");
-        foreach (var (month, color) in months.Zip(palette))
+        foreach (var (key, color) in months.Keys.Zip(palette))
         {
+            string month = key.ToString("yyyy-MM", CultureInfo.InvariantCulture);
             members.Add(new XElement(ns + "StaticMember", new XElement(ns + "Label", month)));
             var copy = new XElement(series);
             copy.Descendants(ns + "Value").Single().Value =

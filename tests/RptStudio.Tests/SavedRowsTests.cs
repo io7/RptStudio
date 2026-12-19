@@ -168,8 +168,10 @@ public sealed class SavedRowsTests
         {
             var printed = PrintedReport.ReadPage(result.Pdf, page);
             Assert.Equal(6, printed.Count);
-            // The saved design uses the machine's numeric month and year in the group name.
-            Assert.Equal($"{page}/2024", Assert.Single(Regex.Matches(printed.Text, @"\b\d{1,2}/2024\b")).Value);
+            // The first page carries the legend and category labels before the group heading.
+            string[] dates = Enumerable.Range(1, 6).Select(n => $"{n}/2024").ToArray();
+            string[] expected = page == 1 ? [.. dates, .. dates, dates[0]] : [dates[page - 1]];
+            Assert.Equal(expected, Regex.Matches(printed.Text, @"\b\d{1,2}/2024\b").Select(m => m.Value));
             Assert.DoesNotContain($"2024-{page:00}", printed.Text);
             Assert.Equal(printed.Text, PrintedReport.ReadPage(replay.Pdf, page).Text);
         }
