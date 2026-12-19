@@ -99,9 +99,9 @@ public sealed class DetailDrawingSpanTests
         Assert.Equal(new[] { (y + 14, y + 34), (y + 56, y + 88) }, Lines(page, 6600));
     }
 
-    // SP40 StudioMain and LegacyRestyledAtHead draw each word-1 guide once per
-    // printed source row, including the second detail of the same group. The
-    // guide in S4-main-x20 names the page footer but still stays in the header.
+    // Archived SP40 prints draw each word-1 guide once per printed source row,
+    // including the second detail of the same group. A header guide naming the
+    // page footer still stays in the header.
     [Theory]
     [InlineData(2, 3, 200)]
     [InlineData(3, 4, 180)]
