@@ -9,9 +9,18 @@ namespace RptStudio.Printing;
 // A matrix can grow past the physical page on the right. Lay out and calculate
 // the whole matrix first, then carry complete columns to additional sheets.
 // The ordinary page count and page-scoped calculations are vertical.
-internal sealed class PrintCrossTabSheets(PageLayout paper)
+internal sealed partial class PrintCrossTabSheets(PageLayout paper)
 {
-    private readonly Dictionary<string, int> marks = new(StringComparer.Ordinal);
+    private sealed class Grid(string id, int across)
+    {
+        internal string Header { get; } = id + "H";
+        internal string Label { get; } = id + "L";
+        internal string Value { get; } = id + "V";
+        internal int Across { get; } = across;
+        internal int Depth { get; set; }
+    }
+
+    private readonly Dictionary<string, Grid> marks = new(StringComparer.Ordinal);
     internal bool Active => marks.Count != 0;
 
     internal string Mark(string rdl)
@@ -24,13 +33,25 @@ internal sealed class PrintCrossTabSheets(PageLayout paper)
         {
             // Only the column headings and the values move. The title and
             // row captions stay on the first sheet.
-            var boxes = matrix.Elements().Where(x => x.Name == ns + "MatrixRows" || x.Name == ns + "ColumnGroupings")
-                .Descendants(ns + "Textbox").ToList();
-            if (boxes.Count == 0 || boxes.Any(b => b.Element(ns + "ToolTip") != null)) continue;
+            var headings = matrix.Elements(ns + "ColumnGroupings").Descendants(ns + "Textbox").ToArray();
+            var values = matrix.Elements(ns + "MatrixRows").Descendants(ns + "Textbox").ToArray();
+            if (headings.Length + values.Length == 0 || headings.Concat(values).Any(b => b.Element(ns + "ToolTip") != null)) continue;
             string mark = prefix + marks.Count.ToString(CultureInfo.InvariantCulture);
             int across = matrix.Element(ns + "MatrixColumns")?.Elements(ns + "MatrixColumn").Count() ?? 1;
-            marks.Add(mark, Math.Max(1, across));
-            foreach (var box in boxes) box.Add(new XElement(ns + "ToolTip", mark));
+            var grid = new Grid(mark, Math.Max(1, across));
+            MarkCells(grid.Header, headings);
+            MarkCells(grid.Value, values);
+            if (across == 1 && StackedLabels(matrix, out var labels, out int depth))
+            {
+                grid.Depth = depth;
+                MarkCells(grid.Label, labels);
+            }
+
+            void MarkCells(string key, XElement[] boxes)
+            {
+                marks.Add(key, grid);
+                foreach (var box in boxes) box.Add(new XElement(ns + "ToolTip", key));
+            }
         }
         return Active ? document.ToString(SaveOptions.DisableFormatting) : rdl;
     }
@@ -45,15 +66,24 @@ internal sealed class PrintCrossTabSheets(PageLayout paper)
         {
             var items = Items(page);
             var destinations = new Dictionary<PageItem, int>();
-            foreach (var grid in items.Where(i => i.Tooltip != null && marks.ContainsKey(i.Tooltip)).GroupBy(i => i.Tooltip))
+            var frames = new Dictionary<PageItem, List<PageLine>>();
+            foreach (var grid in items.Where(i => i.Tooltip != null && marks.ContainsKey(i.Tooltip)).GroupBy(i => marks[i.Tooltip]))
             {
+                var moving = grid.Where(c => c.Tooltip != grid.Key.Label);
+                if (moving.Any(c => c.X + c.W > right + 0.05f)) AssignColumns(moving, grid.Key.Across);
+                if (grid.Key.Depth > 1)
+                    foreach (var sheet in grid.GroupBy(item => destinations.GetValueOrDefault(item)))
+                        FrameStacks(grid.Key, sheet, frames);
                 foreach (var item in grid) item.Tooltip = null!;
-                if (grid.All(c => c.X + c.W <= right + 0.05f)) continue;
+            }
+
+            void AssignColumns(IEnumerable<PageItem> moving, int across)
+            {
                 float shift = 0;
                 int sheet = 0;
                 // A single region may span several adjacent measures. The
                 // matrix repeats its static columns once per dynamic group.
-                foreach (var group in grid.GroupBy(c => c.X).OrderBy(g => g.Key).Chunk(marks[grid.Key]))
+                foreach (var group in moving.GroupBy(c => c.X).OrderBy(g => g.Key).Chunk(across))
                 {
                     float x = group[0].Key;
                     float width = group.Max(c => c.Key + c.Max(cell => cell.W)) - x;
@@ -72,17 +102,23 @@ internal sealed class PrintCrossTabSheets(PageLayout paper)
                     }
                 }
             }
-            if (destinations.Count == 0) { output.Add(items); continue; }
+            if (destinations.Count == 0 && frames.Count == 0) { output.Add(items); continue; }
 
             int start = output.Count;
-            int last = destinations.Values.Max();
+            int last = destinations.Values.DefaultIfEmpty().Max();
             for (int i = 0; i <= last; i++) output.Add([]);
-            foreach (var item in items) output[start + destinations.GetValueOrDefault(item)].Add(item);
+            foreach (var item in items)
+            {
+                var target = output[start + destinations.GetValueOrDefault(item)];
+                target.Add(item);
+                if (frames.TryGetValue(item, out var lines)) target.AddRange(lines);
+            }
+            HasHairlines |= frames.Count > 0;
         }
 
         // Retain paint order and position. Adding the objects to a page through
         // AddObject would apply that page's layout offsets a second time.
-        if (output.Count == pages.Count) return;
+        if (!HasHairlines && output.Count == pages.Count) return;
         while (pages.Count < output.Count) pages.AddPage(new Page(pages.Count + 1));
         for (int i = 0; i < output.Count; i++)
         {

@@ -47,6 +47,11 @@ public sealed class WideCrossTabPrintTests
             Assert.All(words, w => Assert.InRange(w.BoundingBox.Right, 0, page.Width));
             Assert.Equal(index == 0, words.Any(w => w.Text == "Current"));
             Assert.Equal(index == 0, words.Any(w => w.Text == "Invoice"));
+            // Each sheet has a heading and two complete stacks (Current and Total).
+            // Only the first has the row captions and their four boundary lines.
+            var strokes = page.Paths.Where(p => p.IsStroked).ToArray();
+            Assert.Equal(2 * (widths[index] + 1) + 4 + (index == 0 ? 4 : 0), strokes.Length);
+            Assert.All(strokes, p => Assert.Equal(0, p.LineWidth));
             // Both measures and the totals keep their logical row even on a sheet
             // that contains only the grand total column.
             var lines = PrintedReport.ReadPage(printed.Pdf, index + 1).Text

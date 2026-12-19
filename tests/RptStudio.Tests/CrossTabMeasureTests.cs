@@ -82,6 +82,65 @@ public sealed class CrossTabMeasureTests
     }
 
     [Theory]
+    [InlineData(true, true, true)]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, true)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, true)]
+    public async Task GridLinesEncloseWholeStacksAndTheirLabels(bool lines, bool rowTotals, bool columnTotals)
+    {
+        var report = ReportDocument.Open(Invoice);
+        var bytes = report.SaveDesign(new() { Grids = { [GridId(report)] = new(lines, rowTotals, columnTotals) } });
+        using var data = JsonDocument.Parse(Invoices);
+        var result = await PrintedReport.RenderAsync(bytes, data.RootElement);
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        var page = Assert.Single(pdf.GetPages());
+        var strokes = page.Paths.Where(p => p.IsStroked).ToArray();
+        if (!lines)
+        {
+            Assert.Empty(strokes);
+            return;
+        }
+        // Separate header, stub and body. No horizontal stroke between the amount and count.
+        int columns = rowTotals ? 3 : 2;
+        int rows = columnTotals ? 3 : 2;
+        Assert.Equal(2 * (rows + 1) + 2 * (columns + 1) + 2, strokes.Length);
+        Assert.All(strokes, p => Assert.Equal(0, p.LineWidth));
+        var rectangles = strokes.Select(p => p.GetBoundingRectangle()!.Value).ToArray();
+        var labels = rectangles.Where(r => Math.Abs(r.Width - 83.9) < 0.1).ToArray();
+        var body = rectangles.Where(r => Math.Abs(r.Width - columns * 57.75) < 0.1).ToArray();
+        Assert.Equal(rows + 1, labels.Length);
+        Assert.Equal(rows + 2, body.Length);
+        var levels = labels.Select(r => r.Top).OrderDescending().ToArray();
+        for (int i = 0; i <= rows; i++)
+        {
+            Assert.Single(body, r => Math.Abs(r.Top - levels[i]) < 0.01);
+            Assert.Equal(32.60 * i, levels[0] - levels[i], 2);
+        }
+        Assert.Equal(columns + 2, rectangles.Count(r => Math.Abs(r.Height - rows * 32.6) < 0.1));
+        Assert.Equal(columns + 1, rectangles.Count(r => Math.Abs(r.Height - 21.75) < 0.1));
+    }
+
+    [Fact]
+    public async Task AStyledSummaryKeepsItsOwnBorderInsideTheStack()
+    {
+        var bytes = ReportDocument.Open(Invoice).SetObjectFormat(new(new("", 14) { FormatDialog = true },
+            [new("BottomLine", "1")]));
+        using var data = JsonDocument.Parse(Invoices);
+        var result = await PrintedReport.RenderAsync(bytes, data.RootElement);
+        Assert.Empty(result.Warnings);
+        using var pdf = PdfDocument.Open(result.Pdf);
+        var page = Assert.Single(pdf.GetPages());
+        var amounts = page.GetWords().Where(w => w.Text == "0.00").ToArray();
+        Assert.Equal(2, amounts.Length);
+        Assert.All(amounts, amount => Assert.Contains(page.Paths, p => p.IsStroked && p.LineWidth == 1 &&
+            p.GetBoundingRectangle() is { } line && line.Width > 0 &&
+            line.Left < amount.BoundingBox.Left && line.Right > amount.BoundingBox.Right &&
+            line.Top < amount.Letters[0].StartBaseLine.Y && line.Top > amount.Letters[0].StartBaseLine.Y - 5));
+    }
+
+    [Theory]
     [InlineData("8", null, 7.15)]
     [InlineData("12", null, 10.75)]
     [InlineData("8", "If CurrentFieldValue > 200 Then 18 Else 6", 16.10)]
@@ -157,6 +216,12 @@ public sealed class CrossTabMeasureTests
             .Where(w => w.Text.Contains('.') && decimal.TryParse(w.Text, NumberStyles.Number, CultureInfo.InvariantCulture, out _))
             .OrderByDescending(w => w.BoundingBox.Bottom).ThenBy(w => w.BoundingBox.Left)).ToArray();
         int[] colors = secondGrid.HasValue ? [firstGrid, secondGrid.Value] : [firstGrid];
+        if (secondGrid.HasValue)
+        {
+            var strokes = pdf.GetPages().SelectMany(p => p.Paths).Where(p => p.IsStroked).ToArray();
+            Assert.Equal(36, strokes.Length);
+            Assert.All(strokes, p => Assert.Equal(0, p.LineWidth));
+        }
         Assert.Equal(9 * colors.Length, amounts.Length);
         for (int i = 0; i < amounts.Length; i++)
         {

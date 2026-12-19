@@ -46,7 +46,7 @@ internal sealed class ModelPrinter(ReportDefinition report, RuntimeOverrides ove
             var links = await pagination.RenderAsync(plan, output, originalFormats, fontSizes);
             if (childError != null) throw new ArgumentException(childError);
             matrixFormats.ThrowIfError();
-            byte[] bytes = FinishPdf((MemoryStream)output.GetStream(), pagination.Patterns.Active, PrintedReport.MaxPdfSize);
+            byte[] bytes = FinishPdf((MemoryStream)output.GetStream(), pagination.Patterns.Active || pagination.Sheets.HasHairlines, PrintedReport.MaxPdfSize);
             return new(bytes, warnings.Concat(missingData).Distinct().ToList()) { Links = links };
         }
         // A subreport the engine could not compile fails only where it prints: a hidden one, or one
