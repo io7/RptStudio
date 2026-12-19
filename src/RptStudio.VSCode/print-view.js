@@ -111,6 +111,7 @@ function createPrintPreview(request, closeSnapshot) {
           button('cancel').hidden = true;
           await request('accept-refresh', result.refreshId);
         }
+        return true;
       } catch (error) {
         if (dialog.open && current === generation) {
           message.textContent = error.message;
@@ -141,9 +142,11 @@ function createPrintPreview(request, closeSnapshot) {
     }
     async function render(reset = false) {
       const invalid = dialog.querySelector('.range-fields input:invalid');
-      if (reset !== true && invalid) { invalid.reportValidity(); return; }
+      if (!reset && invalid) { invalid.reportValidity(); return; }
       if (!page) position.textContent = 'Preparing preview…';
-      await show('render', {data:input.value, ranges:ranges.edits()});
+      // Keep the displayed edits active if the replacement data fails to render.
+      const rendered = await show('render', {data:input.value, ranges:reset ? {} : ranges.edits()});
+      if (reset && rendered) ranges.reset();
     }
     for (const action of ['sqlite','sqlserver','saved']) button(action).onclick = () => {
       const invalid = dialog.querySelector('.range-fields input:invalid');
@@ -157,13 +160,13 @@ function createPrintPreview(request, closeSnapshot) {
       try { await request('cancel'); message.textContent = 'Refresh cancelled.'; }
       finally { state(false); }
     };
-    button('apply').onclick = button('apply-ranges').onclick = render;
-    button('reset-ranges').onclick = () => { ranges.reset(); return render(true); };
+    button('apply').onclick = button('apply-ranges').onclick = () => render();
+    button('reset-ranges').onclick = () => render(true);
     button('load').onclick = async () => {
       state(true);
       try {
         const data = await request('load');
-        if (dialog.open && typeof data === 'string') { input.value = data; ranges.reset(); await render(true); }
+        if (dialog.open && typeof data === 'string') { input.value = data; await render(true); }
       } catch (error) { if (dialog.open) message.textContent = error.message; }
       finally { state(false); }
     };

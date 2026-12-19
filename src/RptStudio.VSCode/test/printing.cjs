@@ -157,6 +157,23 @@ async function testRangePrinting({openFile,closeFile,saveFile}, original, input)
   const edited = await panel.locator('.print-text pre').textContent();
   assert.match(edited,/InRange/);
   assert.doesNotMatch(edited,/AtLower|OutsideBefore|OutsideAfter/);
+  // A failed reset must leave the bounds on screen active for the next Apply.
+  const data = panel.getByLabel('JSON preview data');
+  await data.fill('[');
+  await panel.getByRole('button',{name:'Reset parameters'}).click();
+  await until(async()=>await panel.getByRole('button',{name:'Apply data'}).isEnabled() &&
+    !!(await panel.locator('.print-message').textContent()), 'Incomplete JSON did not fail the reset');
+  assert.equal(await lower.inputValue(), '18');
+  assert.equal(await panel.locator('.print-text pre').textContent(), edited);
+  await data.fill((await fs.readFile(input,'utf8')).replace('InRange', 'Retried'));
+  await panel.getByRole('button',{name:'Apply data'}).click();
+  const retried = await until(async()=>{
+    const text = await panel.locator('.print-text pre').textContent();
+    return text.includes('Retried') && text;
+  }, 'Corrected JSON did not reach the preview');
+  assert.match(retried,/AtUpper/);
+  assert.doesNotMatch(retried,/AtLower/);
+  assert.equal(await lower.inputValue(), '18');
   await panel.getByRole('button',{name:'Reset parameters'}).click();
   await until(async()=>await lower.inputValue()==='10' && /AtLower/.test(await panel.locator('.print-text pre').textContent()),'Reset did not restore the native interval');
   await panel.getByRole('button',{name:'Return to design'}).press('Enter');
