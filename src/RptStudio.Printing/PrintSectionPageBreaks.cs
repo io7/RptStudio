@@ -95,6 +95,12 @@ internal static class PrintSectionPageBreaks
             .Select(group => group.Last()).Where(footer => (footer.NewPageAfter || footer.NewPageAfterFormula != null) &&
                 report.Sections.Any(s => s.Type == SectionType.GroupHeader && s.GroupLevel == footer.GroupLevel && s.NewPageBeforeFormula != null)).ToArray();
         bool main = reportScope == "Report";
+        bool measureGrowth = main && report.DetailColumns == null &&
+            report.Groups is [{ KeepTogether: true, RepeatGroupHeader: true }] &&
+            bands is [{ NewPageAfterRecords: 0, NewPageAfterRecordsFormula: null, SuppressFormula: null } detail] &&
+            detail.Objects.Any(o => o.Format.CanGrow) &&
+            !report.Sections.Any(s => s.Type is (SectionType.Details or SectionType.GroupHeader or SectionType.GroupFooter) &&
+                (s.NewPageBefore || s.NewPageAfter || s.NewPageBeforeFormula != null || s.NewPageAfterFormula != null));
         var startsPageTwo = main ? StartsAfterReportHeader(report, bands) : null;
         bool splitGroups = (!main || startsPageTwo?.Type == SectionType.GroupHeader) && report.Groups.Count == 1 &&
             report.Sections.Where(s => s.Type == SectionType.GroupHeader).ToArray() is
@@ -106,7 +112,7 @@ internal static class PrintSectionPageBreaks
                 [{ NewPageAfter: true, NewPageAfterFormula: null, Suppress: false, SuppressFormula: null }] &&
             report.Sections.Where(s => s.Type == SectionType.ReportFooter).ToArray() is
                 [{ Objects.Count: > 0, Suppress: false, SuppressFormula: null, NewPageBefore: false, NewPageBeforeFormula: null }];
-        if (!splitGroups && !detailBreaks && pageLimit == 0 && dualGroups.Length == 0 && !footers.Affects(report) &&
+        if (!splitGroups && !detailBreaks && !measureGrowth && pageLimit == 0 && dualGroups.Length == 0 && !footers.Affects(report) &&
             endBreak == null && startsPageTwo == null && !emptyGroupBreak) return rdl;
 
         var doc = XDocument.Parse(rdl, LoadOptions.PreserveWhitespace);
@@ -171,7 +177,7 @@ internal static class PrintSectionPageBreaks
             NumberStyles.None, CultureInfo.InvariantCulture, out int bottomRows);
         bool firstDetailStartsPage = dataSet != null && startsPageTwo?.Type == SectionType.Details;
         changed |= footers.Rewrite(report, table, reportScope, layout, BreakRow, NewName, groupEnds, firstDetailStartsPage, out bool placedBelow);
-        var countRow = pageLimit > 0 && rows is { Length: > 0 }
+        var countRow = (pageLimit > 0 || measureGrowth) && rows is { Length: > 0 }
             ? PrintVisibleRecords.Insert(table, rows, bands.Length, reportScope, pageLimit, condition => BreakRow(condition), NewName) : null;
         changed |= countRow != null;
         if (emptyGroupBreak && dataSet != null)

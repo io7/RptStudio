@@ -56,7 +56,7 @@ internal sealed class PrintPagination(PageLayout paper, PrintClock clock, List<s
                 if (!changed) { unsettled = false; break; }
                 unsettled = true;
             }
-            if (unsettled) warnings.Add("Keep Group Together did not settle after 64 pagination passes under the visible-record limit.");
+            if (unsettled) warnings.Add("Keep Group Together did not settle after 64 pagination passes.");
         }
         return initial;
     }

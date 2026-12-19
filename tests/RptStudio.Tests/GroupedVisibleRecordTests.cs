@@ -320,24 +320,37 @@ public sealed class GroupedVisibleRecordTests
         extraLines <= 0 ? label : label + string.Concat(Enumerable.Range(1, extraLines).Select(i => $"\nBody{i:D2}"));
 
     [Theory]
-    [InlineData(20, "GroupHead LineA LineB LineC LineD LineE|GroupHead LineF LineG GroupEnd GroupHead LineH LineI LineJ GroupEnd|FinalBand")]
-    [InlineData(22, "GroupHead LineA LineB LineC LineD LineE|GroupHead LineF LineG GroupEnd|GroupHead LineH LineI LineJ GroupEnd|FinalBand")]
-    [InlineData(24, "GroupHead LineA LineB LineC LineD LineE|GroupHead LineF LineG GroupEnd|GroupHead LineH LineI|GroupHead LineJ GroupEnd FinalBand")]
-    public async Task GroupHeadingRepeatsForContinuedRowsButNotAfterTheGroupEnds(int lines, string expected)
+    [InlineData(5, 20, "GroupHead LineA LineB LineC LineD LineE|GroupHead LineF LineG GroupEnd GroupHead LineH LineI LineJ GroupEnd|FinalBand")]
+    [InlineData(5, 22, "GroupHead LineA LineB LineC LineD LineE|GroupHead LineF LineG GroupEnd|GroupHead LineH LineI LineJ GroupEnd|FinalBand")]
+    [InlineData(5, 24, "GroupHead LineA LineB LineC LineD LineE|GroupHead LineF LineG GroupEnd|GroupHead LineH LineI|GroupHead LineJ GroupEnd FinalBand")]
+    [InlineData(0, 24, "GroupHead LineA LineB LineC LineD LineE LineF LineG GroupEnd GroupHead LineH LineI|GroupHead LineJ GroupEnd FinalBand")]
+    // Control for a shorter group which fits on an empty page.
+    [InlineData(0, 20, "GroupHead LineA LineB LineC LineD LineE LineF LineG GroupEnd|GroupHead LineH LineI LineJ GroupEnd FinalBand")]
+    public async Task GroupHeadingRepeatsForContinuedRowsButNotAfterTheGroupEnds(short limit, int lines, string expected) =>
+        Assert.Equal(expected, await GrowingAccounts(limit, lines));
+
+    [Fact]
+    public async Task AnOversizedGroupDoesNotDisableKeepTogetherForTheNextGroup()
+    {
+        Assert.Equal("GroupHead LineA LineB LineC LineD LineE LineF LineG GroupEnd GroupHead LineH LineI|" +
+            "GroupHead LineJ GroupEnd|GroupHead LineK LineL LineM GroupEnd FinalBand", await GrowingAccounts(0, 24, 20));
+    }
+
+    private static async Task<string> GrowingAccounts(short limit, int lines, int? following = null)
     {
         var doc = TitledGroup();
         int account = doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "DetAccount").FormatIndex!.Value;
         var report = doc.SetObjectFormat(new(new("", account), [new("CanGrow", "true")]));
-        var rows = Enumerable.Range(0, 10).Select(i => new Dictionary<string, object>
+        var rows = Enumerable.Range(0, following == null ? 10 : 13).Select(i => new Dictionary<string, object>
         {
             ["customer.name"] = "Line" + (char)('A' + i),
-            ["customer.account_code"] = i < 7 ? "x" : string.Join("\r\n", Enumerable.Repeat("x", lines)),
-            ["customer.tier"] = i < 7 ? "TierA" : "TierB",
+            ["customer.account_code"] = i < 7 ? "x" : string.Join("\r\n", Enumerable.Repeat("x", i < 10 ? lines : following!.Value)),
+            ["customer.tier"] = i < 7 ? "TierA" : i < 10 ? "TierB" : "TierC",
             ["customer.credit_limit"] = 1
         });
-        var result = await PrintedReport.RenderAsync(SetPaging(report, 5, 0, 0), JsonSerializer.SerializeToElement(new { rows }));
+        var result = await PrintedReport.RenderAsync(SetPaging(report, limit, 0, 0), JsonSerializer.SerializeToElement(new { rows }));
         Assert.Empty(result.Warnings);
-        Assert.Equal(expected, PageWords(result.Pdf, "GroupHead|GroupEnd|Line[A-Z]|FinalBand"));
+        return PageWords(result.Pdf, "GroupHead|GroupEnd|Line[A-Z]|FinalBand");
     }
 
     [Fact]

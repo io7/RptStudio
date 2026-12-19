@@ -55,8 +55,9 @@ internal sealed class PrintVisibleRecords : IDisposable
             // first detail is hidden. Trailing hidden details leave the closing footer in place.
             // The first page fills to its limit. A kept group that would overflow the
             // remaining records on a later page opens a new one before its own header.
-            bool keep = forcePhysicalKeep || (keptRows > 0 && physicalPage > firstPage && beforeRow > 0 && keptRows > limit - beforeRow);
-            bool emit = keep || boundary && beforeRow >= limit && (headerLevel >= 0 || visible);
+            bool exceedsLimit = boundary && beforeRow >= limit && (headerLevel >= 0 || visible);
+            bool keptOverflow = keptRows > 0 && physicalPage > firstPage && beforeRow > 0 && keptRows > limit - beforeRow;
+            bool emit = forcePhysicalKeep || limit > 0 && (keptOverflow || exceedsLimit);
             if (emit)
             {
                 requested = visible;
@@ -156,7 +157,7 @@ internal sealed class PrintVisibleRecords : IDisposable
     private const string RepeatingBreak = "RptStudioRepeatingBreak", KeptGroup = "RptStudioKeptVisibleGroup";
     private readonly HashSet<string> keptScopes = [];
     private readonly HashSet<string> orderedScopes = [];
-    private readonly HashSet<string> numericScopes = [];
+    private readonly HashSet<string> managedKeepScopes = [];
     private readonly HashSet<(string Scope, int Instance, int Level, int Row)> physicalKeepBreaks = [];
     private readonly HashSet<(string Scope, int Instance, int Level, int Row)> rejectedPhysicalKeepBreaks = [];
     private (string Scope, int Instance, int Level, int Row, int PreviousSpan)? pendingPhysicalKeep;
@@ -167,13 +168,29 @@ internal sealed class PrintVisibleRecords : IDisposable
     private bool MeasuringPhysicalKeep { get; set; }
     private int physicalKeepPasses;
     private const int MaxPhysicalKeepPasses = 64;
-    internal bool NeedsPhysicalKeepPass => numericScopes.Count > 0 && physicalKeepPasses < MaxPhysicalKeepPasses;
+    internal bool NeedsPhysicalKeepPass => managedKeepScopes.Count > 0 && physicalKeepPasses < MaxPhysicalKeepPasses;
     internal void BeginNaturalPages() => MeasuringNaturalPages = true;
     internal void EndNaturalPages()
     {
         MeasuringNaturalPages = false;
         foreach (var (key, measure) in measuredRows)
         {
+            if (measure.Limit == 0)
+            {
+                // A kept group that still spans pages after the renderer retried it
+                // cannot fit on one sheet. Let it use the room on the current page.
+                int start = 0, openingPage = 0;
+                for (int index = 0; index < measure.Rows.Count; ++index)
+                {
+                    var observed = measure.Rows[index];
+                    if (observed.OpensGroup) (start, openingPage) = (index + 1, observed.Page);
+                    if (openingPage == 0 || observed.Page <= openingPage) continue;
+                    rejectedPhysicalKeepBreaks.Add((key.Scope, key.Instance, 0, start));
+                    managedKeepScopes.Add(key.Scope);
+                    openingPage = 0;
+                }
+                continue;
+            }
             // The renderer may lay a kept group on one page and retry it on the next.
             // Only the last page observed for each record belongs to the printed group.
             int page = 0, count = 0;
@@ -183,7 +200,7 @@ internal sealed class PrintVisibleRecords : IDisposable
             foreach (var row in measure.Rows)
             {
                 if (page != row.Page) { page = row.Page; count = 0; }
-                if (reachedLimit && (row.Visible || row.OpensGroup)) numericScopes.Add(key.Scope);
+                if (reachedLimit && (row.Visible || row.OpensGroup)) managedKeepScopes.Add(key.Scope);
                 if (row.Visible && ++count >= measure.Limit) reachedLimit = true;
             }
         }
@@ -335,7 +352,7 @@ internal sealed class PrintVisibleRecords : IDisposable
         {
             keptScopes.Add(scope);
             group.Attribute(KeptGroup)!.Remove();
-            if (numericScopes.Contains(scope)) group.Element(ns + "KeepTogether")?.Remove();
+            if (managedKeepScopes.Contains(scope)) group.Element(ns + "KeepTogether")?.Remove();
         }
         var rows = doc.Descendants(ns + "TableRow").Where(row => row.Attribute(RepeatingBreak) != null).ToArray();
         bool repeatsBelow = false;
@@ -422,7 +439,7 @@ internal sealed class PrintVisibleRecords : IDisposable
             }
             return false;
         }
-        if (state.keptScopes.Contains(scope) && !state.numericScopes.Contains(scope)) return false;
+        if (state.keptScopes.Contains(scope) && !state.managedKeepScopes.Contains(scope)) return false;
         bool forceKeep = headerLevel >= 0 && state.physicalKeepBreaks.Contains((scope, instance, headerLevel, row));
         return counter.BreakBefore(row, page, limit, visible, boundary, headerLevel, groupRows, forceKeep, state.MeasuringPhysicalKeep);
     }
