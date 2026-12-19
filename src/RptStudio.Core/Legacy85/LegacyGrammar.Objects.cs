@@ -129,8 +129,9 @@ internal sealed partial class LegacyGrammar
                 bool underline = (styleFlags & 4) != 0;
                 bool strikeout = (styleFlags & 8) != 0;
                 Unknown(3);
-                values.Add(owner, new LegacyFont(face, pitch, twips, underline, input.Int(), italic, strikeout));
-                Unknown(4);
+                int weight = input.Int();
+                uint color = unchecked((uint)input.Int());
+                values.Add(owner, new LegacyFont(face, pitch, twips, underline, weight, italic, strikeout, color));
                 input.Version();
                 Unknown(2);
                 break;

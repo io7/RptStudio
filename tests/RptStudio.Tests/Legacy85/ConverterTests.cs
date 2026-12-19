@@ -188,6 +188,66 @@ public sealed class ConverterTests
     }
 
     [Fact]
+    public void PreservesMonthlyGroupIntervalCustomMarginsFontColorAndPromptGroupUri()
+    {
+        // 1. GR02 has a monthly date group (condition = 4, ascending).
+        byte[] gr02 = File.ReadAllBytes(Path.Combine(DirectoryName, "GR02.rpt"));
+        var gr02Converted = LegacyConverter.Convert(gr02, LegacyConvertMode.Display, FixedStamp);
+        var gr02Doc = ReportDocument.Open(gr02Converted.Bytes);
+        var group = Assert.Single(gr02Doc.Layout.Groups);
+        Assert.Equal("Ascending", group.Order);
+        Assert.Equal("Monthly", group.Interval);
+
+        // 2. PromptGroupRef in PromptManager carries the crobj:// prefix.
+        byte[] in01 = File.ReadAllBytes(Path.Combine(DirectoryName, "IN01.rpt"));
+        var in01Converted = LegacyConverter.Convert(in01, LegacyConvertMode.Display, FixedStamp);
+        using (var ms = new MemoryStream(in01Converted.Bytes, writable: false))
+        using (var root = RootStorage.Open(ms))
+        {
+            byte[] payload = ContentsCodec.Decode(ReadStream(root, "Contents"));
+            var records = TslvReader.ReadAll(payload);
+            byte[] pmBytes = ReadStream(root, "PromptManager");
+            var pm = Assert.IsType<NativePromptManager>(NativePromptManager.Read(payload, records, pmBytes, out string? err));
+            Assert.Null(err);
+            var paramRec = Assert.IsType<NativeParameterRecord>(NativeParameterRecord.Read(records.First(r => r.Tag == 122)));
+            var entry = Assert.IsType<NativePromptManager.Entry>(pm.Find(paramRec.Link));
+            Assert.StartsWith("crobj://{", entry.GroupId, StringComparison.Ordinal);
+        }
+
+        // 3. Custom margins (360 twips) and colored font (Win32 COLORREF 0x000000FF = #FF0000) survive conversion.
+        var writer = new LegacyArchiveWriter(grouped: false);
+        byte[] contents = writer.Contents();
+        // Color u32 lies immediately after weight (twips at +17..21, unk +21..25, flags +25..29, weight +29..33 -> color at +33).
+        int colorOffset = writer.Positions["title font"] + 33;
+        BinaryPrimitives.WriteUInt32LittleEndian(contents.AsSpan(colorOffset), 0x000000ff);
+        using var synthStream = new MemoryStream();
+        using (var storage = RootStorage.Create(synthStream, OpenMcdf.Version.V3, StorageModeFlags.LeaveOpen))
+        {
+            using (var c = storage.CreateStream("Contents")) c.Write(contents);
+            using (var d = storage.CreateStream("Database (TLV)")) d.Write(writer.Database());
+            storage.ModifiedTime = DateTime.FromFileTimeUtc(0);
+        }
+        var synthConv = LegacyConverter.Convert(synthStream.ToArray(), LegacyConvertMode.Upgrade, FixedStamp);
+        Assert.True(synthConv.Lossless);
+        using (var ms = new MemoryStream(synthConv.Bytes, writable: false))
+        using (var root = RootStorage.Open(ms))
+        {
+            byte[] payload = ContentsCodec.Decode(ReadStream(root, "Contents"));
+            var r102 = Assert.Single(TslvReader.ReadAll(payload), r => r.Tag == 102);
+            for (int i = 0; i < 4; i++)
+                Assert.Equal(360, BinaryPrimitives.ReadInt32BigEndian(r102.Data.AsSpan(3 + i * 4, 4)));
+        }
+        var synthDoc = ReportDocument.Open(synthConv.Bytes);
+        var titleObj = synthDoc.Layout.Sections.SelectMany(s => s.Objects).First(o => o.Kind == "Text");
+        Assert.Equal("#FF0000", titleObj.Color);
+
+        // 4. Unrecognized paper code reports a problem rather than silently falling back.
+        Assert.Equal((15840, 24480, null), LegacyRecords.ResolvePageSize([0, 0, 1, 3])); // Tabloid portrait
+        var unknownPaper = LegacyRecords.ResolvePageSize([0, 0, 1, 999]);
+        Assert.NotNull(unknownPaper.Problem);
+    }
+
+    [Fact]
     public void ContentsCodecMintRejectsDegenerateIvs()
     {
         byte[] blank = ReportDocument.CreateBlank();

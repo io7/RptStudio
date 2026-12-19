@@ -27,11 +27,15 @@ internal sealed record LegacyRange(int Owner, int Offset, int Length);
 internal sealed record LegacyGuide(int Id, int Position, int[] Connections);
 internal sealed record LegacyConnection(int Id, int Edge, int Guide);
 internal sealed record LegacySort(int Field, int Order);
-internal sealed record LegacyGroup(int Index, int Field, int Order, int NameField, int Formula, int Condition = 0);
+// In Crystal 8.5 RDGroupAreaPair, Order holds the group condition / calendar interval
+// (0 = daily/every value, 4 = monthly, etc.), while Direction and SecondaryDirection hold
+// the sort order words (0 = Ascending, 1 = Descending, 2 = Original, 3 = Specified).
+internal sealed record LegacyGroup(int Index, int Field, int Order, int NameField, int Formula,
+    int Direction = 0, int SecondaryDirection = 0);
 internal sealed record LegacyVariable(string Name, int Type);
 internal sealed record LegacyField(MfcClass Kind, string Name, int Type, int Width, string Alias,
     string? Source = null, int[]? References = null, int Operation = 0, string? DefaultValue = null,
-    byte[]? FormulaFlags = null);
+    byte[]? FormulaFlags = null, bool HasUnsupportedDefault = false);
 
 internal sealed record LegacyBandFormat(int Kind, int[] Options, uint Background)
 {
@@ -54,7 +58,7 @@ internal sealed record LegacyObjectFormat(bool Suppressed, int Alignment, int Ve
 internal sealed record LegacyBorder(int Left, int Right, int Top, int Bottom, bool Tight,
     bool Shadow, uint Background, int Thickness);
 internal sealed record LegacyFont(string Face, int Pitch, int Twips, bool Underline, int Weight,
-    bool Italic = false, bool Strikeout = false);
+    bool Italic = false, bool Strikeout = false, uint Color = 0);
 internal sealed record LegacyNumericFormat(int[] Words, string ThousandsSeparator, string DecimalSeparator,
     string CurrencySymbol, int EnableWord, int[] FormulaHooks);
 internal sealed record LegacyDateFormat(int[] Words, string FirstSeparator, string SecondSeparator, string Prefix, string Suffix, int[] FormulaHooks);

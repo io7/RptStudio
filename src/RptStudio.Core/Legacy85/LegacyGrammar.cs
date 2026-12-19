@@ -240,8 +240,8 @@ internal sealed partial class LegacyGrammar
                 Unknown(5);
                 input.Expect(type);
                 int valueLength = input.Word();
-                string? defaultValue = ReadPromptDefault(type, valueLength);
-                field = field with { Operation = paramId, DefaultValue = defaultValue };
+                string? defaultValue = ReadPromptDefault(type, valueLength, out bool unsupportedDefault);
+                field = field with { Operation = paramId, DefaultValue = defaultValue, HasUnsupportedDefault = unsupportedDefault };
                 break;
             default:
                 throw Invalid();
@@ -249,30 +249,112 @@ internal sealed partial class LegacyGrammar
         model.Fields.Add(owner, field);
     }
 
-    private string? ReadPromptDefault(int type, int length)
+    private const int JulianDayOffset = 1_721_425;
+
+    private string? ReadPromptDefault(int type, int length, out bool unsupported)
     {
+        unsupported = false;
         if (length == 0) return null;
-        if (type is 6 or 7 && length == 8)
+        int start = input.Offset;
+        byte[] raw = input.Take(length).ToArray();
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        switch (type)
         {
-            double stored = System.Buffers.Binary.BinaryPrimitives.ReadDoubleLittleEndian(input.Take(8));
-            if (!double.IsFinite(stored)) throw Invalid();
-            double value = stored / 100d;
-            for (int digits = 1; digits <= 17; digits++)
+            case 6 or 7 when length == 8:
             {
-                double shown = double.Parse(value.ToString("G" + digits.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                    System.Globalization.CultureInfo.InvariantCulture), System.Globalization.CultureInfo.InvariantCulture);
-                if (shown * 100d == stored) return shown.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+                double stored = System.Buffers.Binary.BinaryPrimitives.ReadDoubleLittleEndian(raw);
+                if (!double.IsFinite(stored))
+                {
+                    model.Unmapped.Add(new(owner, start, length));
+                    unsupported = true;
+                    return null;
+                }
+                double value = stored / 100d;
+                for (int digits = 1; digits <= 17; digits++)
+                {
+                    double shown = double.Parse(value.ToString("G" + digits.ToString(inv), inv), inv);
+                    if (shown * 100d == stored) return shown.ToString("R", inv);
+                }
+                return value.ToString("R", inv);
             }
-            return value.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+            case 8 when length == 2:
+                return System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(raw) != 0 ? "true" : "false";
+            case 9 when length == 4:
+                if (TryDecodeCrystalDay(System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(raw), out string? dateText))
+                    return dateText;
+                break;
+            case 10 when length == 4:
+                if (TryDecodeCrystalSeconds(System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(raw), out string? timeText))
+                    return timeText;
+                break;
+            case 15 when length == 8:
+                if (TryDecodeCrystalDay(System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(raw.AsSpan(0, 4)), out string? dtDate) &&
+                    TryDecodeCrystalSeconds(System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(raw.AsSpan(4, 4)), out string? dtTime))
+                    return dtDate + "T" + dtTime;
+                break;
+            case 11:
+            {
+                if (TryDecodeCString(raw, out string? text))
+                    return text;
+                break;
+            }
         }
-        if (type == 11)
-        {
-            int start = input.Offset;
-            string text = input.CString();
-            Check(input.Offset - start == length);
-            return text;
-        }
-        Unknown(length);
+        model.Unmapped.Add(new(owner, start, length));
+        unsupported = true;
         return null;
+    }
+
+    private bool TryDecodeCString(byte[] raw, out string? text)
+    {
+        text = null;
+        if (raw.Length < 1) return false;
+        int pos = 1;
+        int size = raw[0];
+        if (size == 255)
+        {
+            if (raw.Length < 3) return false;
+            size = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(raw.AsSpan(1, 2));
+            pos = 3;
+            if (size == 0xfffe) return false;
+            if (size == 0xffff)
+            {
+                if (raw.Length < 7) return false;
+                size = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(raw.AsSpan(3, 4));
+                pos = 7;
+            }
+        }
+        if (size < 0 || pos + size != raw.Length) return false;
+        try
+        {
+            text = input.DecodeText(raw.AsSpan(pos, size));
+            return true;
+        }
+        catch (DecoderFallbackException)
+        {
+            return false;
+        }
+    }
+
+    private static bool TryDecodeCrystalDay(int day, out string? text)
+    {
+        int dayNumber = day - JulianDayOffset;
+        if (dayNumber < DateOnly.MinValue.DayNumber || dayNumber > DateOnly.MaxValue.DayNumber)
+        {
+            text = null;
+            return false;
+        }
+        text = DateOnly.FromDayNumber(dayNumber).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+        return true;
+    }
+
+    private static bool TryDecodeCrystalSeconds(int seconds, out string? text)
+    {
+        if (seconds is < 0 or >= 86_400)
+        {
+            text = null;
+            return false;
+        }
+        text = TimeOnly.FromTimeSpan(TimeSpan.FromSeconds(seconds)).ToString("HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+        return true;
     }
 }

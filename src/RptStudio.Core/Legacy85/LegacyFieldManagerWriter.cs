@@ -57,7 +57,10 @@ internal sealed class LegacyFieldManagerWriter
         QuerySessionWriter qe,
         byte[] blankPayload,
         List<TslvRecord> blankRecords,
-        ReadOnlySpan<byte> sourceSha256)
+        ReadOnlySpan<byte> sourceSha256,
+        LegacyConvertMode mode,
+        List<LegacyConversionNotice> notices,
+        List<LegacyConversionLoss> losses)
     {
         if (model.FieldPools.Length != 6)
             throw new InvalidDataException("Expected six field pools in the Crystal 8.5 field manager.");
@@ -97,21 +100,25 @@ internal sealed class LegacyFieldManagerWriter
 
         // 3. Register Pool 2 (Special fields, tag 120 — pool byte is 3!)
         // Preserve 8.5 pool order first, then append any remaining codes 0..17 in ascending order.
+        // Duplicate special-field definitions alias the first slot for that code.
         var blankSpecials = ReadBlankSpecials(blankRecords);
         var specialCodes = new List<byte>(18);
-        var seenSpecial = new HashSet<byte>();
+        var slotByCode = new Dictionary<byte, int>();
         foreach (int id in model.FieldPools[2])
         {
             var field = model.Fields[id];
             byte code = checked((byte)field.Operation);
-            if (!seenSpecial.Add(code)) continue;
-            int slot = specialCodes.Count;
-            specialCodes.Add(code);
+            if (!slotByCode.TryGetValue(code, out int slot))
+            {
+                slot = specialCodes.Count;
+                slotByCode.Add(code, slot);
+                specialCodes.Add(code);
+            }
             byId[id] = new(SpecialFieldName(code), 3, slot, id, field);
         }
         for (byte code = 0; code < 18; code++)
         {
-            if (seenSpecial.Add(code)) specialCodes.Add(code);
+            if (slotByCode.TryAdd(code, specialCodes.Count)) specialCodes.Add(code);
         }
 
         // 4. Register Pool 3 (Summaries, tag 127 — pool byte is 2!)
@@ -134,14 +141,19 @@ internal sealed class LegacyFieldManagerWriter
         }
 
         // 5. Register Pool 4 (GroupName fields, tag 121 — pool byte is 4)
-        // Exclude cross-tab group names (not linked to any LegacyGroup).
+        // Order strictly by group.Index (0..N-1) so pool slot always matches group level.
         var groupNameEntries = new List<(int LegacyId, LegacyField Field, LegacyGroup Group)>();
         foreach (int id in model.FieldPools[4])
         {
             if (!groupNameIds.TryGetValue(id, out var group)) continue;
-            var field = model.Fields[id];
-            int slot = groupNameEntries.Count;
-            groupNameEntries.Add((id, field, group));
+            groupNameEntries.Add((id, model.Fields[id], group));
+        }
+        groupNameEntries.Sort((a, b) => a.Group.Index.CompareTo(b.Group.Index));
+        for (int slot = 0; slot < groupNameEntries.Count; slot++)
+        {
+            var (id, field, group) = groupNameEntries[slot];
+            if (group.Index != slot)
+                throw new InvalidDataException("Crystal 8.5 group name slots must match contiguous group indexes.");
             byId[id] = new(NativeGroupRecords.GroupName(group.Index), 4, slot, id, field);
         }
 
@@ -194,6 +206,12 @@ internal sealed class LegacyFieldManagerWriter
         // Pool 3: Summaries (127)
         foreach (var (_, field, groupLevel, targetId) in summaryEntries)
         {
+            if (field.Operation is 10 or 11 or 12 or 14 or 15 or 16 or 18)
+            {
+                string msg = $"Summary operation {field.Operation} requires a second field or N parameter that Crystal 8.5 conversion does not yet preserve.";
+                if (mode == LegacyConvertMode.Upgrade) losses.Add(new("Summary", msg));
+                else notices.Add(new("Summary", msg));
+            }
             var target = byId[targetId];
             var resultType = StorageTypeForField(field);
             var def = new NativeSummaryDefinition("", checked((byte)field.Operation), 0,
@@ -205,7 +223,6 @@ internal sealed class LegacyFieldManagerWriter
         // Pool 4: GroupNames (121)
         foreach (var (_, field, group) in groupNameEntries)
         {
-            var groupField = byId.GetValueOrDefault(group.Field);
             int nameWidth = field.Width > 0 ? field.Width : 255;
             int nameBytes = nameWidth * 2;
             var header = Frame(113, [.. String(""), 11, .. UInt16(nameWidth), .. String(""), .. Int32(nameBytes)]);
@@ -218,9 +235,15 @@ internal sealed class LegacyFieldManagerWriter
         for (int slot = 0; slot < paramEntries.Count; slot++)
         {
             var (_, field) = paramEntries[slot];
+            if (field.HasUnsupportedDefault)
+            {
+                string msg = $"Parameter '{field.Name}' has a default value format that could not be decoded and was omitted.";
+                if (mode == LegacyConvertMode.Upgrade) losses.Add(new("ParameterDefault", msg));
+                else notices.Add(new("ParameterDefault", msg));
+            }
             string typeName = ParameterTypeName(field.Type);
             string link = "crobj://{" + DeterministicGuid("RptStudio param link", sourceSha256, slot) + "}";
-            string groupId = "{" + DeterministicGuid("RptStudio param group", sourceSha256, slot) + "}";
+            string groupId = "crobj://{" + DeterministicGuid("RptStudio param group", sourceSha256, slot) + "}";
             ParameterListValue[] values = field.DefaultValue != null
                 ? [new ParameterListValue(field.DefaultValue, null)]
                 : [];
@@ -261,7 +284,13 @@ internal sealed class LegacyFieldManagerWriter
         {
             if (!byId.TryGetValue(sort.Field, out var target))
                 throw new InvalidDataException("Sort field references an unknown field.");
-            byte dir = (byte)(sort.Order == 0 ? 0 : 1);
+            if (sort.Order is < 0 or > 1)
+            {
+                string msg = $"Record sort on '{target.Name}' uses unsupported order code {sort.Order}.";
+                if (mode == LegacyConvertMode.Upgrade) losses.Add(new("SortOrder", msg));
+                else notices.Add(new("SortOrder", msg));
+            }
+            byte dir = checked((byte)sort.Order);
             sorts.Write(NativeFieldPool.Frame(41, 0x0701, [.. target.Encode(), dir]));
             sortCount++;
         }

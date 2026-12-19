@@ -52,11 +52,16 @@ internal static class LegacyRecords
         ]);
     }
 
-    internal static byte[] BuildSetup102(TslvRecord blank102, int groupCount, int sortCount)
+    internal static byte[] BuildSetup102(TslvRecord blank102, int[] margins, int groupCount, int sortCount)
     {
         var data = blank102.Data.ToArray();
         if (data.Length != 122)
             throw new InvalidDataException("Unexpected BlankReport tag-102 length.");
+        if (margins.Length == 4)
+        {
+            for (int i = 0; i < 4; i++)
+                BinaryPrimitives.WriteInt32BigEndian(data.AsSpan(3 + i * 4, 4), margins[i]);
+        }
         data[32] = 1;
         BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(37), checked((ushort)sortCount));
         BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(41), checked((ushort)(3 + groupCount)));
@@ -67,12 +72,22 @@ internal static class LegacyRecords
         return Frame(102, data);
     }
 
-    internal static byte[] BuildPageSize398(TslvRecord blank398, int[] printer)
+    internal static byte[] BuildPageSize398(
+        TslvRecord blank398,
+        int[] printer,
+        LegacyConvertMode mode,
+        List<LegacyConversionNotice> notices,
+        List<LegacyConversionLoss> losses)
     {
         var data = blank398.Data.ToArray();
         if (data.Length != 42)
             throw new InvalidDataException("Unexpected BlankReport tag-398 length.");
-        var (width, height) = ResolvePageSize(printer);
+        var (width, height, problem) = ResolvePageSize(printer);
+        if (problem != null)
+        {
+            if (mode == LegacyConvertMode.Upgrade) losses.Add(new("PaperSize", problem));
+            else notices.Add(new("PaperSize", problem));
+        }
         BinaryPrimitives.WriteInt32BigEndian(data.AsSpan(0, 4), width);
         BinaryPrimitives.WriteInt32BigEndian(data.AsSpan(4, 4), height);
         return Frame(398, data);
@@ -85,26 +100,45 @@ internal static class LegacyRecords
     internal static byte[] BuildEmptyGuidelines() =>
         [.. Frame(264, Frame(263, UInt16(0))), .. Frame(265, [])];
 
-    internal static (int Width, int Height) ResolvePageSize(int[] printer)
+    internal static (int Width, int Height, string? Problem) ResolvePageSize(int[] printer)
     {
         // Default: US Letter portrait (8.5 x 11 in = 12240 x 15840 twips).
         int w = 12240, h = 15840;
+        string? problem = null;
         if (printer.Length >= 4)
         {
             int orientation = printer[2]; // 1 = portrait, 2 = landscape
             int paper = printer[3];       // Windows DMPAPER_* code
-            (w, h) = paper switch
+            (int W, int H)? size = paper switch
             {
-                1 => (12240, 15840), // Letter
-                5 => (12240, 20160), // Legal
-                8 => (16838, 23811), // A3
-                9 => (11906, 16838), // A4
-                11 => (8391, 11906), // A5
-                _ => (12240, 15840)
+                0 or 1 => (12240, 15840), // Default / Letter (8.5 x 11 in)
+                3 => (15840, 24480),      // Tabloid (11 x 17 in)
+                4 => (24480, 15840),      // Ledger (17 x 11 in)
+                5 => (12240, 20160),      // Legal (8.5 x 14 in)
+                6 => (7920, 12240),       // Statement (5.5 x 8.5 in)
+                7 => (10440, 15120),      // Executive (7.25 x 10.5 in)
+                8 => (16838, 23811),      // A3 (297 x 420 mm)
+                9 => (11906, 16838),      // A4 (210 x 297 mm)
+                11 => (8391, 11906),      // A5 (148 x 210 mm)
+                12 => (14173, 20013),     // B4 (250 x 353 mm)
+                13 => (10318, 14570),     // B5 (182 x 257 mm)
+                14 => (12240, 18720),     // Folio (8.5 x 13 in)
+                15 => (12189, 15591),     // Quarto (215 x 275 mm)
+                _ => null
             };
+            if (size is { } known)
+            {
+                (w, h) = known;
+            }
+            else
+            {
+                problem = $"Printer paper code {paper} is not recognized; defaulted to US Letter dimensions.";
+            }
             if (orientation == 2) (w, h) = (h, w);
+            else if (orientation is not (0 or 1))
+                problem ??= $"Printer orientation code {orientation} is not recognized; defaulted to portrait.";
         }
-        return (w, h);
+        return (w, h, problem);
     }
 
     internal static byte[] BuildBands(
@@ -165,7 +199,7 @@ internal static class LegacyRecords
             output.Write(owner);
             WriteArea(output, owner, headerArea, headerAreaName, 151);
             WriteArea(output, owner, footerArea, footerAreaName, 153);
-            WriteGroupCondition(output, group, fm);
+            WriteGroupCondition(output, group, fm, mode, notices, losses);
             output.Write(Frame(230, []));
             output.Write(Frame(137, []));
         }
@@ -241,7 +275,13 @@ internal static class LegacyRecords
         }
     }
 
-    private static void WriteGroupCondition(Stream output, LegacyGroup group, LegacyFieldManagerWriter fm)
+    private static void WriteGroupCondition(
+        Stream output,
+        LegacyGroup group,
+        LegacyFieldManagerWriter fm,
+        LegacyConvertMode mode,
+        List<LegacyConversionNotice> notices,
+        List<LegacyConversionLoss> losses)
     {
         if (!fm.FieldsByLegacyId.TryGetValue(group.Field, out var fieldRef))
             throw new InvalidDataException("Group references an unknown field.");
@@ -250,12 +290,19 @@ internal static class LegacyRecords
         if (!fm.FieldsByLegacyId.TryGetValue(group.NameField, out var nameRef))
             throw new InvalidDataException("Group references an unknown group name field.");
 
-        byte direction = (byte)(group.Order == 0 ? 0 : 1);
-        byte interval = (byte)group.Condition;
+        byte interval = checked((byte)group.Order);
+        if (group.Direction is < 0 or > 1 || group.SecondaryDirection is < 0 or > 1)
+        {
+            string msg = $"Group #{group.Index + 1} uses sort direction ({group.Direction}, {group.SecondaryDirection}) beyond ascending/descending.";
+            if (mode == LegacyConvertMode.Upgrade) losses.Add(new("GroupOrder", msg));
+            else notices.Add(new("GroupOrder", msg));
+        }
+        byte dir1 = checked((byte)group.Direction);
+        byte dir2 = checked((byte)group.SecondaryDirection);
 
         byte[] data = [
             .. fieldRef.Encode(),
-            interval, direction, direction,
+            interval, dir1, dir2,
             .. String("Others"), .. UInt16(0), .. UInt16(1), .. String("Others"),
             .. nameRef.Encode(),
             .. orderRef.Encode(),
@@ -281,11 +328,14 @@ internal static class LegacyRecords
         List<LegacyConversionLoss> losses)
     {
         var p = obj.Placement;
+        int endSec = obj.EndSection != 0 && sectionIndexById.TryGetValue(obj.EndSection, out int idx)
+            ? idx : sectionIndex;
+        bool verticalLine = obj.Kind == 3 && p.Width == 0 && (p.Height != 0 || endSec != sectionIndex);
         byte[] header158 = BuildObjectHeader158(p.Width, p.Height, name);
         byte[] pos190 = Frame(190, [.. UInt16(p.Left), .. UInt16(p.Top)]);
         var objFormat = obj.Kind == 2 ? obj.Format with { Grow = obj.DisplayFormat.Grow } : obj.Format;
         byte[] fmt253 = BuildObjectFormat253(objFormat);
-        byte[] border237 = BuildBorder237(obj);
+        byte[] border237 = BuildBorder237(obj, verticalLine);
 
         switch (obj.Kind)
         {
@@ -358,9 +408,6 @@ internal static class LegacyRecords
             {
                 bool isBox = obj.Kind == 4;
                 int tag = isBox ? 172 : 170;
-                int endSec = obj.EndSection != 0 && sectionIndexById.TryGetValue(obj.EndSection, out int idx)
-                    ? idx : sectionIndex;
-                bool verticalLine = !isBox && p.Width == 0 && p.Height != 0;
                 int right = verticalLine ? p.Left : p.Left + p.Width;
                 int bottom = endSec == sectionIndex ? p.Top + p.Height : p.Height;
                 var drawing = Frame(169, [
@@ -445,12 +492,11 @@ internal static class LegacyRecords
         return Frame(253, [.. f252, .. RepeatNoField(14)]);
     }
 
-    private static byte[] BuildBorder237(LegacyObject obj)
+    private static byte[] BuildBorder237(LegacyObject obj, bool verticalLine)
     {
         var b = obj.Border;
         bool isBox = obj.Kind == 4;
         bool isLine = obj.Kind == 3;
-        bool verticalLine = isLine && obj.Placement.Width == 0 && obj.Placement.Height != 0;
 
         byte left = (byte)b.Left;
         byte right = (byte)b.Right;
@@ -516,7 +562,7 @@ internal static class LegacyRecords
         byte family = (byte)(font.Pitch & 0xf0);
         byte pitch = (byte)(font.Pitch & 0x0f);
 
-        byte[] f256 = Frame(256, [0, 0, 0, 0]);
+        byte[] f256 = Frame(256, EncodeColorRef(font.Color));
         output.Write(Frame(257, [.. f256, .. RepeatNoField(6)]));
         output.Write(Frame(8, [
             .. String(font.Face),
@@ -605,10 +651,7 @@ internal static class LegacyRecords
         for (int i = 0; i < 14; i++)
         {
             int hookId = n != null && i < n.FormulaHooks.Length ? n.FormulaHooks[i] : 0;
-            if (hookId != 0 && fm.FieldsByLegacyId.TryGetValue(hookId, out var fref))
-                hooks.Write(fref.Encode());
-            else
-                hooks.Write(NoField);
+            hooks.Write(EncodeFormatHook(hookId, fm));
         }
         return Frame(249, hooks.ToArray());
     }
@@ -638,10 +681,7 @@ internal static class LegacyRecords
         for (int i = 0; i < 15; i++)
         {
             int hookId = d != null && i < d.FormulaHooks.Length ? d.FormulaHooks[i] : 0;
-            if (hookId != 0 && fm.FieldsByLegacyId.TryGetValue(hookId, out var fref))
-                hooks.Write(fref.Encode());
-            else
-                hooks.Write(NoField);
+            hooks.Write(EncodeFormatHook(hookId, fm));
         }
         return Frame(243, hooks.ToArray());
     }
@@ -665,13 +705,16 @@ internal static class LegacyRecords
         for (int i = 0; i < 9; i++)
         {
             int hookId = t != null && i < t.FormulaHooks.Length ? t.FormulaHooks[i] : 0;
-            if (hookId != 0 && fm.FieldsByLegacyId.TryGetValue(hookId, out var fref))
-                hooks.Write(fref.Encode());
-            else
-                hooks.Write(NoField);
+            hooks.Write(EncodeFormatHook(hookId, fm));
         }
         return Frame(247, hooks.ToArray());
     }
+
+    private static byte[] EncodeFormatHook(int hookId, LegacyFieldManagerWriter fm) =>
+        hookId != 0 && fm.FieldsByLegacyId.TryGetValue(hookId, out var fref) &&
+        fref.Pool == 1 && fref.Field.Operation == 6
+            ? fref.Encode()
+            : NoField;
 
     private static byte[] BuildDateTime245(LegacyFieldFormatDetail? d)
     {
@@ -785,7 +828,7 @@ internal static class LegacyRecords
         var target = fm.FieldsByLegacyId[group.Field];
         string baseName = target.Pool == 0 ? ColumnPart(target.Name) : target.Name.TrimStart('@');
         bool isDate = target.Field.Type is 9 or 15;
-        string intervalSuffix = isDate ? CalendarStem(group.Condition) : "";
+        string intervalSuffix = isDate ? CalendarStem(group.Order) : "";
         return "GroupName" + StripNonAlnum(baseName) + intervalSuffix;
     }
 

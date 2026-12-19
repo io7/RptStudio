@@ -96,9 +96,17 @@ internal static class LegacyConverter
 
         // 1. Build QESession and tag-351 connector.
         var qe = QuerySessionWriter.Build(database);
+        foreach (var link in database.Links)
+        {
+            foreach (var key in link.Keys)
+            {
+                if (key.Inferred)
+                    notices.Add(new("InferredLink", $"Link {link.From}.{key.From} -> {link.To}.{key.To} was matched by column position because the target column name differs."));
+            }
+        }
 
         // 2. Build field manager, selection formulas, sorts, variables, and PromptManager.
-        var fm = LegacyFieldManagerWriter.Build(model, qe, blank.ContentsPayload, blank.Records, sourceSha256);
+        var fm = LegacyFieldManagerWriter.Build(model, qe, blank.ContentsPayload, blank.Records, sourceSha256, mode, notices, losses);
 
         // 3. Build areas, sections, and placed objects.
         byte[] bands = LegacyRecords.BuildBands(model, fm, mode, placeholders, notices, losses);
@@ -110,7 +118,7 @@ internal static class LegacyConverter
         DateTime stamp = savedAt ?? DefaultSavedAt;
         using var payloadStream = new MemoryStream();
         payloadStream.Write(LegacyRecords.BuildHeader100(stamp));
-        payloadStream.Write(LegacyRecords.BuildSetup102(blank.Tag102, model.Groups.Count, fm.SortCount));
+        payloadStream.Write(LegacyRecords.BuildSetup102(blank.Tag102, model.Margins, model.Groups.Count, fm.SortCount));
         payloadStream.Write(qe.BuildConnector351(blank.Tag351Tail47));
         payloadStream.Write(blank.Tag1);
         payloadStream.Write(blank.Tag2);
@@ -124,7 +132,7 @@ internal static class LegacyConverter
         payloadStream.Write(LegacyRecords.BuildEmptyGuidelines());
         payloadStream.Write(LegacyRecords.BuildOptions352());
         payloadStream.Write(fm.SavedDataSelectionRecord);
-        payloadStream.Write(LegacyRecords.BuildPageSize398(blank.Tag398, model.Printer));
+        payloadStream.Write(LegacyRecords.BuildPageSize398(blank.Tag398, model.Printer, mode, notices, losses));
         payloadStream.Write(blank.TailBeforeVariables);
         payloadStream.Write(fm.VariableBlock);
         payloadStream.Write(blank.Tag277);
