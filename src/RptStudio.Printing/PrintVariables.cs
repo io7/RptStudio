@@ -680,8 +680,8 @@ internal sealed class PrintVariables
             bool hiddenRecords = oneSymbolPerPage && definition.Sections.ElementAtOrDefault(band) is { Type: SectionType.Details } bandSection &&
                 (bandSection.SuppressFormula != null || first.Scope.Layout.Sections.Any(s => s.FileIndex == band &&
                     s.StoredFormatRules?.Any(r => r.Property == "SectionSuppress") == true));
-            string? breakAfter = hiddenRecords ? BreakAfterRecord(cell, ns) : null;
-            string? groupBreakStart = hiddenRecords ? BreakBeforeGroupRow(cell, ns) : null;
+            string? breakAfter = hiddenRecords ? PrintBreakExpressions.AfterRecord(cell, ns) : null;
+            string? groupBreakStart = hiddenRecords ? PrintBreakExpressions.BeforeGroupRow(cell, ns) : null;
             var mainBand = scope == mainScope ? definition.Sections.ElementAtOrDefault(band)?.Type : null;
             bool hasRowNumber = orderedScope || needsRecord || sectionRow >= 0 || headerReaders.Contains(cell) || calls.Count > 0 || calledField || nativeOrder >= 0 ||
                 hiddenRecords;
@@ -796,16 +796,7 @@ internal sealed class PrintVariables
             if (markDetails && row.Parent?.Parent == detailRows && (string?)row.Element(ns + "Height") != "0pt")
                 mainDetailRows.Add(i);
             else if (!hiddenSections && !headerSections) continue;
-            // A Details row of zero height that holds a page break prints only when the page breaks after the record. The
-            // last visible row of a group footer is followed by its group's page break.
-            var footerGrouping = row.Parent?.Parent is { } footer && footer.Name == ns + "Footer" &&
-                !row.ElementsAfterSelf(ns + "TableRow").Any(r => !IsAlwaysHidden(r, ns))
-                ? footer.Parent?.Element(ns + "Grouping") : null;
-            string breakExpr = (string?)row.Element(ns + "Height") == "0pt" && row.Descendants(ns + "Rectangle").Elements(ns + "PageBreakAtEnd").Any(IsTrue)
-                ? "\"1\""
-                : footerGrouping?.Element(ns + "PageBreakAtEnd") is { } atEnd && IsTrue(atEnd)
-                    ? BreakConditionExpr(footerGrouping.Element(ns + "PageBreakCondition")?.Value)
-                    : "\"0\"";
+            string breakExpr = PrintBreakExpressions.AfterSectionRow(row, ns);
             string mark = $"{prefix}band|{scope.ToString(CultureInfo.InvariantCulture)}|{i.ToString(CultureInfo.InvariantCulture)}|";
             string tagExpr = $"\"{mark}\" & {markInstance} & \"|\" & CStr(RowNumber(Nothing)) & \"|\" & {breakExpr} & \"|\"";
             string tag = "=" + tagExpr;
@@ -1378,104 +1369,6 @@ internal sealed class PrintVariables
         previous is string a && current is string b
             ? a.AsSpan().TrimEnd().Equals(b.AsSpan().TrimEnd(), StringComparison.OrdinalIgnoreCase)
             : Equals(previous, current);
-
-    // The condition under which the page breaks after a Details record, or null when it never does. A stored New Page
-    // After is a page break on the record's Details grouping, which breaks after every record without a condition. A
-    // stored New Page Before is a page break at the start of that grouping: every record but the first starts a page, so
-    // the page also breaks after every record (SAP SP40 dx_detnpb_hide_a2: a hidden R2 uses up the symbol of R3's page).
-    // A New Page After or New Page Before formula is a hidden zero-height row with a page break, shown when the formula
-    // is true; the rows after the record's own row break the page before the next record.
-    private static string? BreakAfterRecord(XElement cell, XNamespace ns)
-    {
-        var conditions = new List<string>();
-        var row = cell.Ancestors(ns + "TableRow").FirstOrDefault();
-        foreach (var next in row?.ElementsAfterSelf(ns + "TableRow") ?? [])
-        {
-            if ((string?)next.Element(ns + "Height") != "0pt" || !next.Elements(ns + "TableCells").Elements(ns + "TableCell")
-                .Elements(ns + "ReportItems").Elements(ns + "Rectangle").Elements(ns + "PageBreakAtEnd").Any(IsTrue)) continue;
-            string hidden = next.Element(ns + "Visibility")?.Element(ns + "Hidden")?.Value.Trim() ?? "";
-            if (hidden.StartsWith('=')) conditions.Add("Not (" + hidden[1..] + ")");
-            else if (!string.Equals(hidden, "true", StringComparison.OrdinalIgnoreCase)) conditions.Add("True");
-        }
-        var grouping = cell.Ancestors(ns + "Details").FirstOrDefault()?.Element(ns + "Grouping");
-        if (grouping?.Element(ns + "PageBreakAtEnd") is { } atEnd && IsTrue(atEnd))
-        {
-            string? condition = grouping.Element(ns + "PageBreakCondition")?.Value.Trim();
-            if (string.IsNullOrEmpty(condition)) conditions.Add("True");
-            else if (condition.StartsWith('=')) conditions.Add(condition[1..]);
-            else if (!string.Equals(condition, "false", StringComparison.OrdinalIgnoreCase)) conditions.Add("True");
-        }
-        if (grouping?.Element(ns + "PageBreakAtStart") is { } atStart && IsTrue(atStart) && grouping.Element(ns + "PageBreakCondition") == null)
-            conditions.Add("True");
-        // A group break at the end of a group fires after its last Details record even when the footer is suppressed
-        // statically or by formula. When a footer prints, its own higher-order section mark takes precedence.
-        var groups = cell.Ancestors(ns + "Table").FirstOrDefault()?.Element(ns + "TableGroups")?.Elements(ns + "TableGroup");
-        foreach (var group in groups ?? [])
-        {
-            var groupGrouping = group.Element(ns + "Grouping");
-            if (groupGrouping?.Element(ns + "PageBreakAtEnd") is not { } groupEnd || !IsTrue(groupEnd)) continue;
-            if ((string?)groupGrouping.Attribute("Name") is not { Length: > 0 } groupName) continue;
-            string lastInGroup = $"RowNumber(\"{groupName}\") = CountRows(\"{groupName}\")";
-            string? cond = groupGrouping.Element(ns + "PageBreakCondition")?.Value.Trim();
-            if (string.IsNullOrEmpty(cond)) conditions.Add(lastInGroup);
-            else if (cond.StartsWith('=')) conditions.Add($"({lastInGroup}) AndAlso ({cond[1..]})");
-            else if (!string.Equals(cond, "false", StringComparison.OrdinalIgnoreCase)) conditions.Add(lastInGroup);
-        }
-        return conditions.Count == 0 ? null : string.Join(" OrElse ", conditions.Select(c => "(" + c + ")"));
-    }
-
-    private static bool IsAlwaysHidden(XElement row, XNamespace ns) =>
-        string.Equals(row.Element(ns + "Visibility")?.Element(ns + "Hidden")?.Value.Trim(), "true", StringComparison.OrdinalIgnoreCase);
-
-    private static string? BreakBeforeGroupRow(XElement cell, XNamespace ns)
-    {
-        // Record the 1-based start row of the outermost group whose break fired before this group started:
-        // either PageBreakAtStart (evaluated in the group's first-record context) or an unconditional PageBreakAtEnd
-        // (which separates consecutive groups even if both adjacent records across the boundary are hidden).
-        string? expr = null;
-        var groups = cell.Ancestors(ns + "Table").FirstOrDefault()?.Element(ns + "TableGroups")?.Elements(ns + "TableGroup");
-        foreach (var group in groups ?? [])
-        {
-            var groupGrouping = group.Element(ns + "Grouping");
-            if ((string?)groupGrouping?.Attribute("Name") is not { Length: > 0 } groupName) continue;
-            bool atStart = groupGrouping.Element(ns + "PageBreakAtStart") is { } s && IsTrue(s);
-            bool atEnd = groupGrouping.Element(ns + "PageBreakAtEnd") is { } e && IsTrue(e);
-            string? cond = groupGrouping.Element(ns + "PageBreakCondition")?.Value.Trim();
-            string startRow = $"(RowNumber(Nothing) - RowNumber(\"{groupName}\") + 1)";
-            string? groupExpr = null;
-            if (atStart)
-            {
-                if (string.IsNullOrEmpty(cond)) groupExpr = startRow;
-                else if (cond.StartsWith('='))
-                {
-                    string eval = System.Text.RegularExpressions.Regex.Replace(
-                        cond[1..].Trim(),
-                        @"\bFields!([A-Za-z0-9_]+)\.Value\b",
-                        $"First(Fields!$1.Value, \"{groupName}\")");
-                    groupExpr = $"IIf({eval}, {startRow}, 0)";
-                }
-                else if (!string.Equals(cond, "false", StringComparison.OrdinalIgnoreCase)) groupExpr = startRow;
-            }
-            else if (atEnd && (string.IsNullOrEmpty(cond) || (!cond.StartsWith('=') && !string.Equals(cond, "false", StringComparison.OrdinalIgnoreCase))))
-            {
-                // Unconditional PageBreakAtEnd fires before every group after the first.
-                groupExpr = $"IIf({startRow} > 1, {startRow}, 0)";
-            }
-            if (groupExpr == null) continue;
-            expr = expr == null ? groupExpr : $"IIf({expr} > 0, {expr}, {groupExpr})";
-        }
-        return expr;
-    }
-
-    private static string BreakConditionExpr(string? raw)
-    {
-        string? cond = raw?.Trim();
-        if (string.IsNullOrEmpty(cond)) return "\"1\"";
-        if (cond.StartsWith('=')) return $"IIf({cond[1..]}, \"1\", \"0\")";
-        return string.Equals(cond, "false", StringComparison.OrdinalIgnoreCase) ? "\"0\"" : "\"1\"";
-    }
-
-    private static bool IsTrue(XElement element) => string.Equals(element.Value.Trim(), "true", StringComparison.OrdinalIgnoreCase);
 
     // A Details record that a Suppress formula of its section hides prints no field, but in SAP SP40 it still uses up the
     // page's currency symbol, on the page where SAP formats it: the page of the last section printed before it in print
