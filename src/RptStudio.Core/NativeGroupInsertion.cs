@@ -245,6 +245,12 @@ internal sealed class NativeGroupInsertion
             throw new ArgumentException("Choose a calendar interval for a date or date-time group.");
         var sum = request.SumField == null ? null : part.DatabaseFields.Resolve(request.SumField);
         var bytes = (byte[])part.Payload.Clone();
+        // Once grouped, the field's record sort can only be changed through
+        // the group order. Conflicting directions would lock both controls.
+        var companion = layout.RecordSorts?.Keys.FirstOrDefault(k =>
+            k.CanEditDirection && k.Field.Equals(field.Source, StringComparison.OrdinalIgnoreCase));
+        if (companion?.Id is { } id)
+            bytes[part.RecordSortOrders[id]] = (byte)(41 ^ direction);
         BinaryPrimitives.WriteUInt16BigEndian(bytes.AsSpan(AreaCount), (ushort)((4 + Level) ^ 0x6666)); // PageSetup (102) XOR mask
         foreach (var (offset, value) in ShapeTargets) BinaryPrimitives.WriteUInt16BigEndian(bytes.AsSpan(offset), value);
         // The nested field-pool header uses both the manager and census XOR masks.

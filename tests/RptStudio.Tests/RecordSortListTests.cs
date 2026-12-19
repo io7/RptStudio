@@ -246,6 +246,106 @@ public sealed class RecordSortListTests
         Assert.All(savedDoc.Layout.RecordSorts!.Keys, k => Assert.False(k.CanEditDirection));
     }
 
+    [Theory]
+    [InlineData("customer.tier", 0, "Descending", "Ascending")]
+    [InlineData("customer.TIER", 1, "Ascending", "Descending")]
+    public void GroupingOnAnEditableSortKeepsTheCombinedOrderEditable(string field, int direction, string order, string reverse)
+    {
+        var source = ReplaceContents(Fixture("BasicSyntax.rpt"), "", stored =>
+            ContentsCodec.Encode([..ContentsCodec.Decode(stored), ..SortFrame(0, "customer.name", 0), ..SortFrame(0, field, direction)], stored));
+        var original = ReportDocument.Open(source);
+        var sort = original.Layout.RecordSorts!.Keys[1];
+        Assert.True(sort.CanEditDirection);
+
+        var request = new NewGroup("", "customer.tier", order);
+        var grouped = original.InsertGroup(request);
+        var reopened = ReportDocument.Open(grouped);
+        var group = Assert.Single(reopened.Layout.Groups);
+        Assert.Equal(order, group.Order);
+        Assert.True(group.CanEditOrder);
+        var prior = original.SaveDesign(new() { RecordSortOrders = { [sort.Id!] = order } });
+        Assert.Equal(Payload(ReportDocument.Open(prior).InsertGroup(request)), Payload(grouped));
+
+        var reversed = reopened.SaveDesign(new() { GroupOrders = { [group.Id] = reverse } });
+        Assert.Equal(Payload(original.InsertGroup(request with { Order = reverse })), Payload(reversed));
+        Assert.Equal(3, Payload(grouped).Zip(Payload(reversed)).Count(p => p.First != p.Second));
+    }
+
+    [Fact]
+    public async Task GroupingTheLedgerOnItsExistingSortCanReverseEveryBranchAfterReopening()
+    {
+        var source = ReportDocument.Open(Fixture("ledger/Ledger.rpt"));
+        var rows = JsonSerializer.Deserialize<JsonElement>(Fixture("ledger/LedgerRows.json"));
+        var entries = rows.GetProperty("rows").EnumerateArray().GroupBy(row => row.GetProperty("Entry.Branch").GetString()!)
+            .OrderBy(g => g.Key, StringComparer.Ordinal).ToArray();
+        var bytes = source.InsertGroup(new("", "Entry.EntryId", "Descending"));
+        var reopened = ReportDocument.Open(bytes);
+        var inner = reopened.Layout.Groups.Last();
+        Assert.True(inner.CanEditOrder);
+        await Verify(bytes, descending: true);
+        await Verify(reopened.SaveDesign(new() { GroupOrders = { [inner.Id] = "Ascending" } }), descending: false);
+
+        async Task Verify(byte[] saved, bool descending)
+        {
+            var result = await PrintedReport.RenderAsync(saved, rows);
+            Assert.Empty(result.Warnings);
+            var expected = entries.SelectMany(g => g.OrderBy(r => (descending ? -1 : 1) * r.GetProperty("Entry.EntryId").GetInt32())
+                .Select(r => r.GetProperty("Entry.EntryId").GetInt32() + " " + g.Key));
+            var printed = RunningTotalPrintTests.Lines(result.Pdf).Select(l => l.Split(' '))
+                .Where(w => w.Length >= 4 && entries.Any(e => w[2] == e.Key))
+                .Select(w => w[1] + " " + w[2]);
+            Assert.Equal(expected, printed);
+        }
+    }
+
+    [Fact]
+    public void GroupingInAnEmbeddedReportUsesItsLocalSortOffset()
+    {
+        var original = ControlTests.Fixture();
+        var child = Assert.Single(ReportDocument.Open(original).Layout.Subreports);
+        string field = child.Layout.GroupFields.Single(f => f.EndsWith(".CustomerCity"));
+        var source = ReplaceContents(original, "Subdocument 7", stored =>
+            ContentsCodec.Encode([..ContentsCodec.Decode(stored), ..SortFrame(0, field, 0)], stored));
+        var doc = ReportDocument.Open(source);
+        var sort = Assert.Single(Assert.Single(doc.Layout.Subreports).Layout.RecordSorts!.Keys);
+        Assert.True(sort.CanEditDirection);
+        var grouped = doc.InsertGroup(new(child.Id, field, "Descending"));
+        var reopened = ReportDocument.Open(grouped);
+        var group = Assert.Single(Assert.Single(reopened.Layout.Subreports).Layout.Groups);
+        Assert.True(group.CanEditOrder);
+        var reversed = reopened.SaveDesign(new() { GroupOrders = { [group.Id] = "Ascending" } });
+        Assert.Equal(StreamBytes(original), StreamBytes(grouped));
+        Assert.Equal(StreamBytes(original), StreamBytes(reversed));
+        Assert.Equal(ContentsCodec.Decode(StreamBytes(doc.InsertGroup(new(child.Id, field, "Ascending")), "Subdocument 7")),
+            ContentsCodec.Decode(StreamBytes(reversed, "Subdocument 7")));
+    }
+
+    [Fact]
+    public void GroupingOnASavedRecordKeyPreservesItsStoredOrder()
+    {
+        var source = Fixture("ProductCatalog.rpt");
+        var doc = ReportDocument.Open(source);
+        var sort = Assert.Single(doc.Layout.RecordSorts!.Keys, k => k.Field == "product.name");
+        Assert.False(sort.CanEditDirection);
+        var grouped = doc.InsertGroup(new("", sort.Field, sort.Direction == "Ascending" ? "Descending" : "Ascending"));
+        Assert.Equal(Sorts(source), Sorts(grouped));
+    }
+
+    private static string[] Sorts(byte[] file) => TslvReader.ReadAll(Payload(file)).Where(r => r.Tag == 41)
+        .Select(r => Convert.ToHexString(r.Data)).ToArray();
+
+    [Fact]
+    public void InsertingAGroupLeavesDuplicateSortsAsStored()
+    {
+        var source = ReplaceContents(Fixture("BasicSyntax.rpt"), "", stored =>
+            ContentsCodec.Encode([..ContentsCodec.Decode(stored), ..SortFrame(0, "customer.tier", 0), ..SortFrame(0, "customer.tier", 0)], stored));
+        var doc = ReportDocument.Open(source);
+        Assert.All(doc.Layout.RecordSorts!.Keys, key => Assert.False(key.CanEditDirection));
+        var bytes = doc.InsertGroup(new("", "customer.tier", "Descending"));
+        Assert.Equal(Sorts(source), Sorts(bytes));
+        Assert.False(Assert.Single(ReportDocument.Open(bytes).Layout.Groups).CanEditOrder);
+    }
+
     // A tag-41 sort record as the existing group order tests build it.
     private static byte[] SortFrame(int kind, string field, int order)
     {
