@@ -497,17 +497,20 @@ EndGlobal
     $galleryTitle = $saved.Sections.Objects | Where-Object Name -ceq 'Text1'
     (Editor-Control ('RptStudioObject' + $galleryTitle.Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     Set-EditorValue 'RptStudioLabelText' "Heading`r`nLine two`r`nLine three"
+    Wait-For { !$ide.ActiveDocument.Saved } 'pending multiline caption before moving the frame' | Out-Null
     (Editor-Control ('RptStudioObject' + $frame.Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Wait-For { (Is-Selected 'Frame') -and (Editor-Control 'RptStudioSelection').Current.Name.Contains('240 twips from the top') } 'selected frame before changing destination' | Out-Null
     Set-EditorValue 'RptStudioEndOffset' '200'
     Invoke-EditorButton 'RptStudioApplyDestination'
+    Wait-For { (Is-Selected 'Frame') -and (Editor-Control 'RptStudioSelection').Current.Name.Contains('200 twips from the top') } 'applied drawing destination over pending caption edit' | Out-Null
     $ide.ExecuteCommand('File.SaveSelectedItems')
     Wait-For { $ide.ActiveDocument.Saved -and (Is-Selected 'Frame') } 'selection after changing the drawing destination' | Out-Null
     $newFrame = (Read-Report $gallery).Sections.Objects | Where-Object Name -ceq 'Frame'
     if ($newFrame.Id -ceq $frame.Id -or $newFrame.Endpoint.Y -ne 200) { throw 'The saved frame did not move with the caption.' }
     Invoke-DesignerHistory 'Edit.Undo' ('RptStudioObject' + $newFrame.Id)
-    Wait-For { (Is-Selected 'Frame') -and !$ide.ActiveDocument.Saved } 'frame selection after Undo' | Out-Null
+    Wait-For { (Is-Selected 'Frame') -and (Editor-Control 'RptStudioSelection').Current.Name.Contains('240 twips from the top') -and !$ide.ActiveDocument.Saved } 'frame selection after Undo' | Out-Null
     Invoke-DesignerHistory 'Edit.Redo' ('RptStudioObject' + $frame.Id)
-    Wait-For { (Is-Selected 'Frame') -and $ide.ActiveDocument.Saved } 'frame selection after Redo' | Out-Null
+    Wait-For { (Is-Selected 'Frame') -and (Editor-Control 'RptStudioSelection').Current.Name.Contains('200 twips from the top') -and $ide.ActiveDocument.Saved } 'frame selection after Redo' | Out-Null
 
     Close-Report $gallery
     $catalog = Join-Path $temp 'Catalog.rpt'
