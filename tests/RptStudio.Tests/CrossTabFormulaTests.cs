@@ -278,6 +278,46 @@ public sealed class CrossTabFormulaTests
     }
 
     [Fact]
+    public async Task SelectedInvoicesKeepTheirPromptAndSuppliedBucketsInBothInputOrders()
+    {
+        var template = WithBucket(new() { Name = "Area", Type = "String" },
+            """If {region.name} = {?Area} Then "Local" Else "Remote" """);
+        var doc = ReportDocument.Open(template);
+        var selection = doc.Layout.Scripts.Single(s => s.Kind == "Record selection");
+        var filtered = doc.SetScript(new("", selection.Name, "Crystal", "Boolean", "{invoice.invoice_id} <= 130")
+            { Kind = selection.Kind, Ordinal = selection.Ordinal });
+        var reopened = ReportDocument.Open(filtered);
+        var grid = reopened.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.CrossTab != null);
+        // Interleave discarded rows on both sides of the projection window.
+        var invoices = Enumerable.Range(1, 130).SelectMany(n => new[] { n + 130, n }).Select(n =>
+        {
+            var row = new Dictionary<string, object>
+            {
+                ["invoice_id"] = n, ["amount_gross"] = n, ["name"] = n % 2 == 1 ? "East" : "West"
+            };
+            if (n is 1 or 64 or 65 or 128 or 129 or 130) row["@AgingBucket"] = "Fixed";
+            return row;
+        }).ToArray();
+        string[][] expected = [
+            ["Fixed", "195.00", "322.00", "517.00"],
+            ["Local", "4,030.00", "0.00", "4,030.00"],
+            ["Remote", "0.00", "3,968.00", "3,968.00"],
+            ["Total", "4,225.00", "4,290.00", "8,515.00"]];
+        var parameters = new { Area = "East" };
+        foreach (var rows in new[] { invoices, invoices.Reverse().ToArray() })
+        {
+            // Grid preview takes selected rows. Printing applies the stored selection itself.
+            string supplied = JsonSerializer.Serialize(new { rows = rows.Where(r => (int)r["invoice_id"] <= 130), parameters });
+            var preview = reopened.PreviewCrossTab(grid.Id, supplied);
+            Assert.Equal(expected, preview.Rows.ToArray());
+            var printed = await PrintedReport.RenderAsync(filtered, JsonSerializer.SerializeToElement(new { rows, parameters }));
+            Assert.Empty(printed.Warnings);
+            var text = Regex.Replace(PrintedReport.ReadPage(printed.Pdf, 1).Text, @"\s+", " ");
+            Assert.All(expected, row => Assert.Contains(string.Join(" ", row), text));
+        }
+    }
+
+    [Fact]
     public void FilteringAnInvoiceDoesNotAssignItsBucketToTheNextRecord()
     {
         using var stream = new MemoryStream(Template);
