@@ -204,7 +204,7 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed, float? e
     {
         elementStyles ??= [];
         if (!elementStyles.TryGetValue(element, out var changes)) elementStyles.Add(element, changes = new());
-        if (property == null) changes.Text = PrintVariables.Format(value, element.ValueFormat, cell.SI.Language);
+        if (property == null) changes.Text = PrintVariableValues.Format(value, element.ValueFormat, cell.SI.Language);
         else changes.Font[property] = new(value, null, value.ValueKind == JsonValueKind.Object && value.TryGetProperty("default", out _));
     }
 

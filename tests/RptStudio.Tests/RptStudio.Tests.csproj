@@ -10,6 +10,7 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" PrivateAssets="all" />
     <ProjectReference Include="../../src/RptStudio.Core/RptStudio.Core.csproj" />
     <ProjectReference Include="../../src/RptStudio.EditorHost/RptStudio.EditorHost.csproj" />
+    <Compile Include="../../src/RptStudio.VisualStudio/CompatibilityModeChannel.cs" Link="CompatibilityModeChannel.cs" />
     <Compile Include="../../src/RptStudio.VisualStudio/EditorHistory.cs" Link="EditorHistory.cs" />
     <Compile Include="../../src/RptStudio.VisualStudio/CanvasMove.cs" Link="CanvasMove.cs" />
     <Compile Include="../../src/RptStudio.VisualStudio/CanvasAlignment.cs" Link="CanvasAlignment.cs" />

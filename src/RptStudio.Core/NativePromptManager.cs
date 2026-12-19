@@ -356,7 +356,7 @@ internal sealed class NativePromptManager
         // A stored default that the dialog cannot show (several values, a range) stays until the default or the type changes.
         if (Defaults(before) != Defaults(after) || before.Type != after.Type)
             edits.Add(Content(doc, parameter.Child("DefaultValues") ?? throw new InvalidDataException("The prompt definition lacks its default values."), Defaults(after)));
-        document.Replace(XmlSpans.Splice(doc.Text, edits));
+        if (edits.Count > 0) document.Replace(XmlSpans.Splice(doc.Text, edits));
 
         // Slots 1 and 3: the PromptGroup and its prompt.
         var oldPrompt = PromptValues(before, entry.Prompt.GetValueOrDefault("Nullable") ?? "false");
@@ -378,7 +378,7 @@ internal sealed class NativePromptManager
                 Set(list.Child("Columns")!.Children[0].Child("ValueType"), before.Type, after.Type);
                 if (Rows(before) != Rows(after)) edits.Add(Content(doc, list.Child("Rows")!, Rows(after)));
             }
-            document.Replace(XmlSpans.Splice(doc.Text, edits));
+            if (edits.Count > 0) document.Replace(XmlSpans.Splice(doc.Text, edits));
         }
     }
 
