@@ -41,10 +41,8 @@ internal static class PrintData
         }
         if (data.ValueKind != JsonValueKind.Object)
             throw new ArgumentException("Use a JSON array of rows, or an object containing rows or tables and optional subreports.");
-        var properties = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var property in data.EnumerateObject())
+        foreach (var property in PreviewProperties(data))
         {
-            if (!properties.Add(property.Name)) throw new ArgumentException($"Duplicate preview property '{property.Name}'.");
             switch (property.Name)
             {
                 case "reportDate":
@@ -60,22 +58,14 @@ internal static class PrintData
                     result.Data = property.Name == "rows" ? Table(property.Value, report, ref remainingCells, sourceRows: sourceRows)
                         : Joined(property.Value, report, ref remainingCells, pictureFields?.GetValueOrDefault(report));
                     break;
-                case "subreports" when property.Value.ValueKind == JsonValueKind.Object:
-                    var children = ScopedSubreports(report).ToArray();
-                    var assigned = new HashSet<SubreportObject>();
-                    foreach (var sub in property.Value.EnumerateObject())
+                case "subreports":
+                    foreach (var (sub, child) in SubreportInputs(property.Value, report))
                     {
-                        var matches = children.Where(c => Matches(c.Placement, c.Scope, sub.Name)).Select(c => c.Placement).ToArray();
-                        if (matches.Length == 0) throw new ArgumentException($"No subreport is named '{sub.Name}'.");
-                        if (matches.Any(c => !assigned.Add(c))) throw new ArgumentException($"Duplicate data for subreport '{sub.Name}'.");
-                        var child = matches[0].Report!;
                         var value = sub.Value;
                         if (value.ValueKind == JsonValueKind.Array)
                             result.SubreportData.Add(sub.Name, Table(value, child, ref remainingCells, sourceRows: sourceRows));
-                        else if (value.ValueKind == JsonValueKind.Object && value.EnumerateObject().Count() == 1 && value.TryGetProperty("tables", out var tables))
-                            result.SubreportData.Add(sub.Name, Joined(tables, child, ref remainingCells, pictureFields?.GetValueOrDefault(child)));
                         else
-                            throw new ArgumentException($"Supply a row array or a tables object for subreport '{sub.Name}'.");
+                            result.SubreportData.Add(sub.Name, Joined(value.GetProperty("tables"), child, ref remainingCells, pictureFields?.GetValueOrDefault(child)));
                     }
                     break;
                 default:
@@ -83,6 +73,37 @@ internal static class PrintData
             }
         }
         return result;
+    }
+
+    internal static IEnumerable<JsonProperty> PreviewProperties(JsonElement data)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var property in data.EnumerateObject())
+        {
+            if (!names.Add(property.Name)) throw new ArgumentException($"Duplicate preview property '{property.Name}'.");
+            yield return property;
+        }
+    }
+
+    // A placement name, report name and numeric scope can all address the same child.
+    // Resolve aliases before projecting rows for either the full report or a preview tab.
+    internal static IEnumerable<(JsonProperty Entry, ReportDefinition Child)> SubreportInputs(JsonElement entries, ReportDefinition report)
+    {
+        if (entries.ValueKind != JsonValueKind.Object)
+            throw new ArgumentException("Supply subreports as an object keyed by placement or report name.");
+        var children = ScopedSubreports(report).ToArray();
+        var assigned = new HashSet<SubreportObject>();
+        foreach (var entry in entries.EnumerateObject())
+        {
+            var matches = children.Where(c => Matches(c.Placement, c.Scope, entry.Name)).Select(c => c.Placement).ToArray();
+            if (matches.Length == 0) throw new ArgumentException($"No subreport is named '{entry.Name}'.");
+            if (matches.Any(c => !assigned.Add(c))) throw new ArgumentException($"Duplicate data for subreport '{entry.Name}'.");
+            var value = entry.Value;
+            if (value.ValueKind != JsonValueKind.Array && !(value.ValueKind == JsonValueKind.Object &&
+                value.EnumerateObject().Count() == 1 && value.TryGetProperty("tables", out _)))
+                throw new ArgumentException($"Supply a row array or a tables object for subreport '{entry.Name}'.");
+            yield return (entry, matches[0].Report!);
+        }
     }
 
     internal static Dictionary<ReportDefinition, (ReportLayout Layout, HashSet<DataTable> Tables)> Scopes(

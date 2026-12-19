@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Majorsilence.Crystal.Model;
 using Majorsilence.Crystal.Model.Fields;
 using Majorsilence.Crystal.Model.Objects;
 using Majorsilence.Crystal.Parser;
@@ -26,7 +27,7 @@ public static class SubreportPreview
             var sub = parsed.Report?.Sections.ElementAtOrDefault(target.Section)?.Objects.OfType<SubreportObject>().ElementAtOrDefault(target.Placement);
             if (sub is not { OnDemand: true, Report: not null } || target.Parameters == null)
                 throw new ArgumentException("The selected on-demand subreport is unavailable. Refresh the main report.");
-            data = ChildData(sub, data, target);
+            data = ChildData(parsed.Report!, sub, data, target);
             file.Position = 0;
             using var source = RootStorage.Open(file, StorageModeFlags.LeaveOpen);
             using var output = new MemoryStream();
@@ -38,7 +39,7 @@ public static class SubreportPreview
         return await PrintedReport.RenderCoreAsync(template, data, clock, applySavedSelection: savedSelection);
     }
 
-    private static JsonElement ChildData(SubreportObject sub, JsonElement input, SubreportTarget target)
+    private static JsonElement ChildData(ReportDefinition parent, SubreportObject sub, JsonElement input, SubreportTarget target)
     {
         string scope = PrintData.ChildScope("", sub);
         var result = new Dictionary<string, object?>();
@@ -51,18 +52,27 @@ public static class SubreportPreview
         }
         if (input.ValueKind == JsonValueKind.Object)
         {
-            Select("subreports", isData: true);
-            Select("subreportParameters", isData: false);
+            foreach (var property in PrintData.PreviewProperties(input))
+            {
+                if (property.Name == "subreports")
+                    Select(property.Name, PrintData.SubreportInputs(property.Value, parent).Select(pair => pair.Entry), isData: true);
+                else if (property.Name == "subreportParameters")
+                {
+                    // Validate names, shapes and parent-link conflicts on this parse of the parent.
+                    // The child is opened from its own storage with only its projected values.
+                    PrintSubreportParameters.Read(parent, property.Value);
+                    Select(property.Name, property.Value.EnumerateObject(), isData: false);
+                }
+            }
         }
         if (!result.ContainsKey("tables") && !result.ContainsKey("rows")) result["rows"] = Array.Empty<object>();
         if (parameters.Count > 0) result["parameters"] = parameters;
         return JsonSerializer.SerializeToElement(result);
 
-        void Select(string category, bool isData)
+        void Select(string category, IEnumerable<JsonProperty> entries, bool isData)
         {
-            if (!input.TryGetProperty(category, out var entries)) return;
             var nested = new Dictionary<string, JsonElement>();
-            foreach (var entry in entries.EnumerateObject())
+            foreach (var entry in entries)
             {
                 if (PrintData.Matches(sub, scope, entry.Name))
                 {
