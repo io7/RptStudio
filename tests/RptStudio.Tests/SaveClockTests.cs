@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using Majorsilence.Crystal.Parser.Chunks;
 using RptStudio.Core;
 using Xunit;
+using static RptStudio.Tests.NativeReportFixture;
 
 namespace RptStudio.Tests;
 
@@ -16,12 +17,6 @@ public sealed class SaveClockTests
         var layout = scope == "" ? doc.Layout : doc.Layout.Subreports.Single(r => r.Id == scope).Layout;
         var field = layout.Scripts.Single(s => s.Name == (scope == "" ? "LblTitle" : "SharedAccumulate"));
         return doc.SetScript(new(scope, field.Name, "Crystal", "String", "\"" + literal + "\"") { Ordinal = field.Ordinal });
-    }
-
-    private static SavedReportClock Clock(byte[] file, string storage)
-    {
-        var payload = ContentsCodec.Decode(NativeReportFixture.StreamBytes(file, storage));
-        return NativeSubreportDirectory.Read(TslvReader.ReadAll(payload)[0])!.Modification;
     }
 
     [Theory]

@@ -394,6 +394,8 @@ public sealed class SavedRowsTests
         var shifted = moved.Bounds with { Left = moved.Bounds.Left >= 15 ? moved.Bounds.Left - 15 : moved.Bounds.Left + 15 };
         var edited = doc.SaveDesign(new DesignChanges { Bounds = { [moved.Id] = shifted } });
         edited = ReportDocument.Open(edited).WithModificationClocks(original, new DateTime(2026, 6, 15, 12, 0, 0));
+        Assert.Equal(new SavedReportClock(2_461_206, 43_200), NativeReportFixture.Clock(edited));
+        Assert.Equal(NativeReportFixture.Clock(original, "Subdocument 7"), NativeReportFixture.Clock(edited, "Subdocument 7"));
         Assert.Equal(snapshot, original);
         Assert.NotEqual(snapshot, edited);
 
@@ -458,6 +460,7 @@ public sealed class SavedRowsTests
         var shifted = moved.Bounds with { Left = moved.Bounds.Left >= 15 ? moved.Bounds.Left - 15 : moved.Bounds.Left + 15 };
         var edited = doc.SaveDesign(new DesignChanges { Bounds = { [moved.Id] = shifted } });
         edited = ReportDocument.Open(edited).WithModificationClocks(original, new DateTime(2026, 6, 15, 12, 0, 0));
+        Assert.Equal(new SavedReportClock(2_461_206, 43_200), NativeReportFixture.Clock(edited));
         Assert.Equal(snapshot, original);
         Assert.NotEqual(snapshot, edited);
         Assert.Equal(shifted, ReportDocument.Open(edited).Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Id == moved.Id).Bounds);
