@@ -51,7 +51,7 @@ public sealed class PrintVariableValuesTests
         Assert.Equal(true, PrintVariableValues.Scalar("true", "Boolean"));
         Assert.Equal("hello", PrintVariableValues.Scalar("hello", "String"));
         var dt = Assert.IsType<PrintDisplayFormats.DateInput>(PrintVariableValues.Scalar("2026-03-14T09:26:53", "DateTime"));
-        Assert.Equal("2026-03-14 09:26:53", dt.Value);
+        Assert.Equal("2026-03-14 09:26:53", dt.date);
         Assert.Throws<FormatException>(() => PrintVariableValues.Scalar("1", "Currency"));
     }
 

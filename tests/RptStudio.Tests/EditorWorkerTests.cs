@@ -187,7 +187,7 @@ public sealed class EditorWorkerTests
     public async Task CheckEditSizeRejectsOversizedNonSubreportEditsAndAcceptsSubreportPayload()
     {
         var report = ReportDocument.CreateBlank();
-        string revision = ReportDocument.Open(report).Layout.Revision;
+        string revision = ReportDocument.Open(report).Layout.Revision!;
         string padding = new string(' ', EditorProtocol.EditLimit + 16);
         string oversizedTextEdit = $"{{\"revision\":\"{revision}\",\"changes\":{{}}{padding}}}";
         var rejected = await Run(Request(oversizedTextEdit, report), "edit-v1", "--web");
