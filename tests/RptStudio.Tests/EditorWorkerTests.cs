@@ -156,4 +156,60 @@ public sealed class EditorWorkerTests
         Assert.Equal("Choose a full path ending in .rpt for the new report.", result.Error);
         Assert.Empty(result.Output);
     }
+
+    [Theory]
+    [InlineData("save-design", new byte[] { 1, 2 })]
+    [InlineData("save-design", new byte[] { 10, 0, 0, 0, (byte)'{', (byte)'}' })]
+    [InlineData("save-clocks", new byte[] { 0, 0, 0, 0, 5, 0, 0, 0, (byte)'[' })]
+    public async Task TruncatedFramesFailWithoutWritingOutput(string command, byte[] truncated)
+    {
+        var result = await Run(truncated, command);
+        Assert.Equal(1, result.Exit);
+        Assert.Empty(result.Output);
+        Assert.NotEmpty(result.Error);
+    }
+
+    [Fact]
+    public async Task OversizedReportAndPdfStreamsAreRejectedWithoutOutput()
+    {
+        var oversizedReport = await Run(new byte[ReportDocument.MaxFileSize + 1], "inspect");
+        Assert.Equal(1, oversizedReport.Exit);
+        Assert.Equal("Choose a report of 16 MiB or less.", oversizedReport.Error);
+        Assert.Empty(oversizedReport.Output);
+
+        var oversizedPdf = await Run([.. Frame("1"u8.ToArray()), .. new byte[RptStudio.Printing.PrintedReport.MaxPdfSize + 1]], "print-page");
+        Assert.Equal(1, oversizedPdf.Exit);
+        Assert.Equal("The printed PDF exceeds 32 MiB.", oversizedPdf.Error);
+        Assert.Empty(oversizedPdf.Output);
+    }
+
+    [Fact]
+    public async Task CheckEditSizeRejectsOversizedNonSubreportEditsAndAcceptsSubreportPayload()
+    {
+        var report = ReportDocument.CreateBlank();
+        string revision = ReportDocument.Open(report).Layout.Revision;
+        string padding = new string(' ', EditorProtocol.EditLimit + 16);
+        string oversizedTextEdit = $"{{\"revision\":\"{revision}\",\"changes\":{{}}{padding}}}";
+        var rejected = await Run(Request(oversizedTextEdit, report), "edit-v1", "--web");
+        Assert.Equal(1, rejected.Exit);
+        Assert.Equal("The edit or the embedded report exceeds the supported size.", rejected.Error);
+        Assert.Empty(rejected.Output);
+
+        var request = new EditorRequest(new byte[EditorProtocol.EditLimit + 100], JsonSerializerOptions.Web);
+        request.CheckEditSize(new NewControl("", 0, "Subreport", "Child", new(0, 0, 100, 100)) { Report = new byte[128] });
+        Assert.Throws<InvalidDataException>(() => request.CheckEditSize(null));
+        Assert.Throws<InvalidDataException>(() => request.CheckEditSize(new NewControl("", 0, "Text", "Label", new(0, 0, 100, 100))));
+    }
+
+    [Theory]
+    [InlineData("new-sqlite-report", "{}")]
+    [InlineData("new-sqlserver-report", "{}")]
+    [InlineData("commit-file", "{}")]
+    public async Task MissingRequiredFieldsOnUnversionedCommandsAreRejected(string command, string json)
+    {
+        var result = await Run(Request(json), command, "--web");
+        Assert.Equal(1, result.Exit);
+        Assert.Empty(result.Output);
+        Assert.NotEmpty(result.Error);
+    }
 }
