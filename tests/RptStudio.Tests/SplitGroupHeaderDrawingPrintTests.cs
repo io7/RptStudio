@@ -68,7 +68,7 @@ public sealed class SplitGroupHeaderDrawingPrintTests
         Assert.All(blue, p => Assert.True(Near(p.Height, 7)));
         var orange = pdf.GetPages().SelectMany(p => Paths(p, Orange)).ToArray();
         Assert.Equal(count * 4, orange.Length);
-        Assert.All(orange, p => Assert.True(Near(p.Height, 7) || Near(p.Height, 0)));
+        Assert.All(orange, p => Assert.True(Near(p.Height, 6) || Near(p.Height, 0)));
     }
 
     private static ReportDefinition NestedDesign()
@@ -282,25 +282,29 @@ public sealed class SplitGroupHeaderDrawingPrintTests
             page.Letters.Select(l => (l.Value, l.StartBaseLine, l.EndBaseLine)));
     }
 
-    // A box printed as four strokes, each piece from top to bottom.
+    // A 1pt box printed as four strokes inset 0.5pt inside its bounds.
     private static void AssertBox(Page page, int rgb, double left, double right, params (double Top, double Bottom)[] pieces)
     {
+        const double inset = 0.5;
+        double sl = left + inset, sr = right - inset;
         var edges = Paths(page, rgb);
         Assert.Equal(4 * pieces.Length, edges.Length);
         foreach (var (top, bottom) in pieces)
         {
-            foreach (double x in new[] { left, right })
-                Assert.Contains(edges, p => Near(p.Left, x) && Near(p.Right, x) && Near(page.Height - p.Top, top) && Near(page.Height - p.Bottom, bottom));
-            foreach (double y in new[] { top, bottom })
-                Assert.Contains(edges, p => Near(p.Left, left) && Near(p.Right, right) && Near(page.Height - p.Top, y) && Near(page.Height - p.Bottom, y));
+            double st = top + inset, sb = bottom - inset;
+            foreach (double x in new[] { sl, sr })
+                Assert.Contains(edges, p => Near(p.Left, x) && Near(p.Right, x) && Near(page.Height - p.Top, st) && Near(page.Height - p.Bottom, sb));
+            foreach (double y in new[] { st, sb })
+                Assert.Contains(edges, p => Near(p.Left, sl) && Near(p.Right, sr) && Near(page.Height - p.Top, y) && Near(page.Height - p.Bottom, y));
         }
     }
 
-    // The ink of the upright strokes of one colour at x, top to bottom, with touching strokes joined.
+    // The ink of the upright 1pt strokes of one colour at x (stroked at x + 0.5), top to bottom, with touching strokes joined.
     private static List<(double Top, double Bottom)> Ink(Page page, int rgb, double x)
     {
+        double strokeX = x + 0.5;
         var joined = new List<(double Top, double Bottom)>();
-        foreach (var p in Paths(page, rgb).Where(p => Near(p.Left, x) && Near(p.Right, x))
+        foreach (var p in Paths(page, rgb).Where(p => Near(p.Left, strokeX) && Near(p.Right, strokeX))
             .Select(p => (Top: Math.Round(page.Height - p.Top, 1), Bottom: Math.Round(page.Height - p.Bottom, 1))).OrderBy(p => p.Top))
         {
             if (joined.Count > 0 && p.Top <= joined[^1].Bottom + .1) joined[^1] = (joined[^1].Top, Math.Max(joined[^1].Bottom, p.Bottom));

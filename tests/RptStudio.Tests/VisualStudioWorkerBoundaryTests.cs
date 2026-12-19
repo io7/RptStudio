@@ -486,4 +486,18 @@ public sealed class VisualStudioWorkerBoundaryTests : IDisposable
         Assert.Equal((11, 4, (long?)1774951200), (drill.Path[1].Section, drill.Path[1].Placement, drill.Path[1].StartedAtUnixSeconds));
         Assert.Equal(new Dictionary<string, string?> { ["Invoice"] = "F-2026-0042" }, drill.Path[1].Parameters);
     }
+
+    [Fact]
+    public async Task InspectCarriesHistoricalHorizontalEndsAtTopToVisualStudio()
+    {
+        var layout = Host.EngineJson.Deserialize<Host.TemplateLayout>(await Worker("inspect", Fixture("SpanningLines.rpt"), null));
+        var hSpan = layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "HSpan");
+        Assert.Equal((2, true, false), (hSpan.Stroke!.EndSection, hSpan.Stroke.EndsAtTop, hSpan.Stroke.Rising));
+
+        var groupLayout = Host.EngineJson.Deserialize<Host.TemplateLayout>(await Worker("inspect", Fixture("GroupDrawings.rpt"), null));
+        var guide = groupLayout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "GroupGuide");
+        var frame = groupLayout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == "GroupFrame");
+        Assert.True(guide.Stroke!.EndsAtTop);
+        Assert.False(frame.Stroke!.EndsAtTop);
+    }
 }

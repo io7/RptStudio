@@ -370,8 +370,10 @@ internal sealed partial class GroupDrawingPrint
                 int diagonal = NativeShapeModel.IsDiagonalInSap(shape) ? shape.Bounds.Width : 0;
                 bool point = endsAtItsTop && !embedded && shape.Bounds.Height > 0 && NativeShapeModel.IsHorizontalPoint(shape);
                 matched.Add((source, new(kind, lastDetail || shape.ExtendToBottomOfSection ? height : shape.EndBottomTwips, height,
-                    // A split header's drawings are measured only where the group is on one page.
-                    endsAtItsTop || kind != SpanKind.HeaderToFooter || diagonal > 0 || split, diagonal, (float)StartShiftTwips(shape) / 20, point), shadow));
+                    // A split header's drawings and diagonals outside a single nonrepeating main group
+                    // are measured only where the group is on one page. Single-group main diagonals
+                    // continue across pages as measured in m3-modes head-m3__long (SP40).
+                    endsAtItsTop || kind != SpanKind.HeaderToFooter || (diagonal > 0 && !level.MainLayout) || split, diagonal, (float)StartShiftTwips(shape) / 20, point), shadow));
             }
             if (matched.Count == 0) continue;
             if (wrap)
@@ -724,7 +726,7 @@ internal sealed partial class GroupDrawingPrint
     // subreport's table, and the value of its group.
     private sealed record HeaderBand(int Level, string Key, float Bottom);
 
-    internal void Extend(Pages pages)
+    internal void Extend(Pages pages, PrintPaintOrder? paintOrder = null)
     {
         var wrappers = new Dictionary<ScopeRow, List<(int PageIndex, PageRectangle Item)>>();
         var groups = new Dictionary<GroupKey, List<Anchor>>();
@@ -927,7 +929,7 @@ internal sealed partial class GroupDrawingPrint
                     var printed = shadow.Where(s => s.PageIndex == pageIndex).Select(s => s.Item).ToList();
                     return printed.Count switch
                     {
-                        0 => [AddPiece(pages[pageIndex], below.Item), AddPiece(pages[pageIndex], right.Item)],
+                        0 => [AddPiece(pages[pageIndex], below.Item, paintOrder), AddPiece(pages[pageIndex], right.Item, paintOrder)],
                         2 => printed,
                         _ => null,
                     };
@@ -977,7 +979,9 @@ internal sealed partial class GroupDrawingPrint
 
                 if (scope.SamePage || span.OnePageOnly || start.PageIndex >= footer.PageIndex || starts[^1].PageIndex > footer.PageIndex
                     || starts.Select(a => a.PageIndex).Distinct().Count() != starts.Length
-                    || start.Item is not (PageRectangle or PageLine) || start.Item is PageLine { } upright && upright.X != upright.X2)
+                    || (span.DiagonalWidthTwips > 0
+                        ? starts.Any(a => a.Item is not PageLine)
+                        : start.Item is not (PageRectangle or PageLine) || start.Item is PageLine { } upright && upright.X != upright.X2))
                     continue;
                 var pieces = new List<(int PageIndex, PageItem? Item, float Top, float Bottom)>();
                 for (int n = start.PageIndex; n <= footer.PageIndex; n++)
@@ -987,13 +991,13 @@ internal sealed partial class GroupDrawingPrint
                     if (scope.Embedded)
                     {
                         if (FrameOn(n) is not { } box) break;
-                        top = anchor?.Item.Y ?? Math.Max(box.Y, HeadersAbove(n));
+                        top = anchor is not null ? anchor.Item.Y - span.StartShiftPoints : Math.Max(box.Y, HeadersAbove(n));
                         pieceBottom = n == footer.PageIndex ? bottom : box.Y + box.H;
                         if (!Inside(start.Item, box, top, pieceBottom)) break;
                     }
                     else
                     {
-                        if (anchor is not null) top = anchor.Item.Y;
+                        if (anchor is not null) top = anchor.Item.Y - span.StartShiftPoints;
                         else if (bodyTops.TryGetValue(n, out float bodyTop)) top = Math.Max(bodyTop, HeadersAbove(n));
                         else if (fixedBodyTop is { } fixedTop) top = Math.Max(fixedTop, HeadersAbove(n));
                         else break;
@@ -1010,9 +1014,10 @@ internal sealed partial class GroupDrawingPrint
                 {
                     var page = pages[n];
                     var strips = start.Item is PageRectangle ? StripsOn(n) : null;
-                    var item = existing ?? AddPiece(page, start.Item);
+                    var item = existing ?? AddPiece(page, start.Item, paintOrder);
                     if (item is PageLine line)
                     {
+                        if (span.DiagonalWidthTwips > 0) line.X2 = line.X + span.DiagonalWidthTwips / 20f;
                         line.Y = top;
                         line.Y2 = pieceBottom;
                     }
@@ -1033,16 +1038,13 @@ internal sealed partial class GroupDrawingPrint
             PrintedCellFormat.RemoveObject(point.Page, point);
 
         foreach (var page in sortedPages.Union(extended.Keys))
-        {
-            if (extended.TryGetValue(page, out var drawings)) PaintBehindText(page, drawings);
             page.SortPageItems();
-        }
         ExtendToFooters(pages);
     }
 
     // A copy of the drawing for a page that holds none of its own. Its passing layer makes
     // the page sort its items, so the copy can move behind the text it overlaps.
-    private static PageItem AddPiece(Page page, PageItem source)
+    private static PageItem AddPiece(Page page, PageItem source, PrintPaintOrder? paintOrder)
     {
         var piece = (PageItem)source.Clone();
         int layer = piece.ZIndex;
@@ -1051,6 +1053,7 @@ internal sealed partial class GroupDrawingPrint
         piece.ZIndex = layer;
         piece.X = source.X;
         if (piece is PageLine line && source is PageLine sourceLine) line.X2 = sourceLine.X2;
+        paintOrder?.CopyMark(source, piece);
         return piece;
     }
 
@@ -1070,36 +1073,5 @@ internal sealed partial class GroupDrawingPrint
         (below.X, below.Y, below.W, below.H) = (box.X + offset, box.Y + box.H, box.W, offset);
         (right.X, right.Y, right.W, right.H) = (box.X + box.W, box.Y + offset, offset, box.H);
         return true;
-    }
-
-    private static void PaintBehindText(Page page, HashSet<PageItem> drawings)
-    {
-        // Preserve the renderer's existing paint order, except where the new extent
-        // overlaps earlier text. Keep page backgrounds beneath the drawings.
-        var original = page.Cast<PageItem>().OrderBy(p => p.ZIndex).ThenBy(p => p.ItemNumber).ToList();
-        var insertBefore = new Dictionary<PageItem, List<PageItem>>();
-        var moved = new HashSet<PageItem>();
-        for (int i = 0; i < original.Count; i++)
-        {
-            var item = original[i];
-            if (!drawings.Contains(item)) continue;
-            float right = item is PageLine line ? line.X2 : item.X + item.W;
-            float bottom = item is PageLine upright ? upright.Y2 : item.Y + item.H;
-            var earlier = original.FindIndex(0, i, p => p is PageText && p.ZIndex == item.ZIndex &&
-                p.X <= right && p.X + p.W >= item.X && p.Y <= bottom && p.Y + p.H >= item.Y);
-            if (earlier < 0) continue;
-            var text = original[earlier];
-            if (!insertBefore.TryGetValue(text, out var before)) insertBefore.Add(text, before = []);
-            before.Add(item);
-            moved.Add(item);
-        }
-        if (moved.Count == 0) return;
-        int index = 0;
-        foreach (var item in original)
-        {
-            if (insertBefore.TryGetValue(item, out var before))
-                foreach (var shape in before) shape.ItemNumber = index++;
-            if (!moved.Contains(item)) item.ItemNumber = index++;
-        }
     }
 }

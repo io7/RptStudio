@@ -174,7 +174,7 @@ public sealed class LinePatternPrintTests
         Assert.All(lines, line => Assert.Equal(0xFF0000, Describe(line).Rgb));
         var solid = Assert.Single(lines, l => l.LineDashPattern is not { Array.Count: > 0 });
         Assert.Equal(1, solid.LineWidth, 3);
-        Assert.Equal(LeftMargin(template) + 300, solid.GetBoundingRectangle()!.Value.Left, 3);
+        Assert.Equal(LeftMargin(template) + 300.5, solid.GetBoundingRectangle()!.Value.Left, 3);
         AssertSp40Stroke(Assert.Single(lines, l => l != solid), [11, 5]);  // sap/S8d/sap-input.pdf
     }
 

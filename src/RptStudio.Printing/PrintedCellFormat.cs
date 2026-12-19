@@ -249,7 +249,7 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
             case "Alignment": format.TextAlign = StyleInfo.GetTextAlign(result, format.TextAlign); break;
             case "VerticalAlignment": format.VerticalAlign = StyleInfo.GetVerticalAlign(result, format.VerticalAlign); break;
             case "FontColor": format.Color = ToColor(result); format.ColorText = result; break;
-            case "BackColor": format.BackgroundColor = ToColor(result); format.BackgroundColorText = result; break;
+            case "BackColor": format.BackgroundColor = ToColor(result); format.BackgroundColorText = result; hasObjectBackColor = true; break;
             case "BorderColor": format.BColorLeft = format.BColorRight = format.BColorTop = format.BColorBottom = ToColor(result); break;
             case "LeftLine": format.BStyleLeft = Enum.Parse<BorderStyleEnum>(result); break;
             case "RightLine": format.BStyleRight = Enum.Parse<BorderStyleEnum>(result); break;
@@ -266,7 +266,9 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
     private static Color ToColor(string value) => value == "transparent" ? Color.Transparent :
         Color.FromArgb(255, Color.FromArgb(int.Parse(value.AsSpan(1), NumberStyles.HexNumber, CultureInfo.InvariantCulture)));
 
-    internal void Apply(PrintObjectFlow flow, PrintLineLimits? metrics, bool measuring, PrintSubreportEdges? edges = null)
+    private bool hasObjectBackColor;
+    internal void Apply(PrintObjectFlow flow, PrintLineLimits? metrics, bool measuring, PrintSubreportEdges? edges = null,
+        PrintPaintOrder? paintOrder = null)
     {
         if (measuring) flow.RecordLayout(cell, grow, keep, suppress);
         else
@@ -285,6 +287,7 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
         if (number && (style ?? cell.SI).TextAlign == TextAlignEnum.General)
             (style ??= (StyleInfo)cell.SI.Clone()).TextAlign = TextAlignEnum.Right;
         if (style != null) ApplyStyle(style);
+        if (hasObjectBackColor) paintOrder?.ClearSectionFill(cell);
         if (!measuring)
         {
             if (deltaX is int dx and not 0)
@@ -299,7 +302,7 @@ internal sealed class PrintedCellFormat(PageItem cell, bool suppressed)
                 if (cell is PageLine ln) ln.X2 = Math.Max(ln.X + 0.5f, ln.X2 + delta);
                 else cell.W = Math.Max(0.5f, cell.W + delta);
             }
-            if (dropShadow == true) PrintConditionalFormats.Plan.InsertDropShadow(cell.Page, cell, edges);
+            if (dropShadow == true) PrintConditionalFormats.Plan.InsertDropShadow(cell.Page, cell, edges, paintOrder);
         }
         if (!measuring && cell is PageText changed && text != null && metrics != null) flow.FitText(changed, metrics);
     }

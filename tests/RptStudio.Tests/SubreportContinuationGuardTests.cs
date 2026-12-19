@@ -89,11 +89,11 @@ public sealed partial class SubreportContinuationPrintTests
 
         using var pdf = await Print(report, 2, 3);
         var page = Assert.Single(pdf.GetPages());
-        // The edges of the two boxes, one in each row's band: their tops and bottoms from the page top.
+        // The edges of the two 1pt boxes (inset 0.5pt inside 297.3..307.3 and 507.3..517.3).
         var edges = page.Paths.Where(p => p.IsStroked).Select(p => Math.Round(page.Height - p.GetBoundingRectangle()!.Value.Bottom, 2))
             .Distinct().Order().ToArray();
         Assert.Equal(4, edges.Length);
-        foreach (var (want, got) in new[] { 297.3, 307.3, 507.3, 517.3 }.Zip(edges))
+        foreach (var (want, got) in new[] { 297.8, 306.8, 507.8, 516.8 }.Zip(edges))
             Assert.True(Math.Abs(want - got) <= 0.3, $"Box edge at {got:0.0} instead of {want:0.0}");
         // Row 2's name; the page footer at the foot of the page names Parent2 as well.
         var parent2 = page.GetWords().Where(w => w.Text == "Parent2").MaxBy(w => w.BoundingBox.Top)!;

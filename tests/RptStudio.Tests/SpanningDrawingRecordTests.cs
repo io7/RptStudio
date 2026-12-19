@@ -349,13 +349,51 @@ public sealed class SpanningDrawingRecordTests
         Assert.Equal((0x0001, "00000100", 2880, 0, 4320, 240), Saved(sample, "HSpan"));
         var doc = ReportDocument.Open(sample);
         var line = Named(doc, "HSpan");
-        Assert.Equal((new ObjectBounds(1440, 120, 2880, 0), 2, true, true),
-            (line.Bounds, line.Stroke!.EndSection, line.VerticalBoundsReadOnly, line.CanSetBounds));
+        Assert.Equal((new ObjectBounds(1440, 120, 2880, 0), 2, true, true, true, false),
+            (line.Bounds, line.Stroke!.EndSection, line.Stroke.EndsAtTop, line.VerticalBoundsReadOnly, line.CanSetBounds, line.Stroke.Rising));
+        Assert.Equal(sample, doc.SaveDesign(new()));
         // The engine messages that Test-DrawingStyles.ps1 expects from the Visual Studio inspector.
         Assert.Equal(HorizontalEnd, Assert.Throws<ArgumentException>(() =>
             doc.SaveDesign(new() { Bounds = { [line.Id] = line.Bounds with { Width = 3000 } } })).Message);
         Assert.Equal("Give the drawing a nonzero width or height.", Assert.Throws<ArgumentException>(() =>
             doc.SaveDesign(new() { Bounds = { [line.Id] = line.Bounds with { Width = 0 } } })).Message);
+    }
+
+    [Fact]
+    public void HistoricalHorizontalLinesExposeEndsAtTopAndStayByteIdenticalOnOpenAndSave()
+    {
+        byte[] groupDrawings = Fixture("GroupDrawings.rpt");
+        var groupDoc = ReportDocument.Open(groupDrawings);
+        Assert.Equal(groupDrawings, groupDoc.SaveDesign(new()));
+        var guide = Named(groupDoc, "GroupGuide");
+        var frame = Named(groupDoc, "GroupFrame");
+        Assert.True(guide.Stroke!.EndsAtTop);
+        Assert.False(guide.Stroke.Rising);
+        Assert.False(frame.Stroke!.EndsAtTop);
+
+        // Moving a historical word-1 vertical guide normalizes it to word 0, clearing EndsAtTop.
+        byte[] movedGuide = groupDoc.SaveDesign(new() { Bounds = { [guide.Id] = guide.Bounds with { Left = 780 } } });
+        Assert.False(Named(ReportDocument.Open(movedGuide), "GroupGuide").Stroke!.EndsAtTop);
+
+        // A historical word-1 horizontal line with nonzero stored height still exposes EndsAtTop
+        // and clears it once its end returns to its own section.
+        byte[] withHeight = SetTail(
+            groupDoc.InsertControl(new("", 2, "Line", "HMain", new(4900, 40, 1000, 0))),
+            "HMain", 4, 5900, 180, -160, word: 1);
+        var hDoc = ReportDocument.Open(withHeight);
+        Assert.Equal(withHeight, hDoc.SaveDesign(new()));
+        var hMain = Named(hDoc, "HMain");
+        Assert.True(hMain.Stroke!.EndsAtTop);
+        Assert.False(hMain.Stroke.Rising);
+
+        byte[] returned = hDoc.SetDrawingDestination(new(hMain.Id, 2, 40));
+        var back = Named(ReportDocument.Open(returned), "HMain");
+        Assert.False(back.Stroke!.EndsAtTop);
+        Assert.Null(back.Stroke.EndSection);
+
+        // A word-0 cross-section diagonal keeps EndsAtTop false.
+        byte[] diagonal = SetTail(withHeight, "HMain", 4, 4900, 180, 160, word: 0);
+        Assert.False(Named(ReportDocument.Open(diagonal), "HMain").Stroke!.EndsAtTop);
     }
 
     [Fact]
@@ -426,18 +464,32 @@ public sealed class SpanningDrawingRecordTests
         Assert.Equal(new[] { (281.0, 331.0, 84.6, 84.6), (281.0, 331.0, 126.6, 126.6) }, await BlackStrokes(bytes, 281));
     }
 
-    [Fact]
-    public async Task AnUnmeasuredDiagonalAcrossPagesKeepsTheLocalStroke()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(200)]
+    public async Task AWordZeroDiagonalContinuesAcrossPagesFromStartToGroupFooter(int storedHeight)
     {
+        // SP40 m3-modes head-m3__long (evidence/review-141-676fdb5/native-format-vs-sap/sap/m3-modes/head-m3__long.pdf):
+        // a cross-section word-0 diagonal in a single nonrepeating group runs from (L, GH+T) to (L+|W|, bodyBottom)
+        // on its start page, from (L, bodyTop) to (L+|W|, bodyBottom) on middle pages, and from (L, bodyTop) to
+        // (L+|W|, GF+EndBottom) on its final page, with no 0.5 pt stroke shift.
         var inserted = ReportDocument.Open(Fixture("GroupDrawings.rpt")).InsertControl(new("", 2, "Line", "Across", new(3400, 100, 100, 0)));
-        var template = SetTail(inserted, "Across", 4, 3400, 100, 0, word: 0);
+        var template = SetTail(inserted, "Across", 4, 3400, 100, storedHeight, word: 0);
         using var input = JsonDocument.Parse(Fixture("CustomerGroups.json"));
         var data = JsonSerializer.SerializeToElement(new { rows = Enumerable.Repeat(input.RootElement.GetProperty("rows")[0], 130) });
         using var pdf = PdfDocument.Open((await PrintedReport.RenderAsync(template, data)).Pdf);
-        Assert.True(pdf.NumberOfPages > 1);
-        var local = Assert.Single(pdf.GetPages().SelectMany(page => Paths(page, 0)), p => Math.Abs(p.Left - 206) <= .1);
-        Assert.Equal(5, local.Width, 2);
-        Assert.Equal(0, local.Height, 2);
+        Assert.Equal(3, pdf.NumberOfPages);
+        var strokes = pdf.GetPages().Select(page =>
+        {
+            var stroke = Assert.Single(Paths(page, 0), p => Math.Abs(p.Left - 206) <= .1);
+            return (Math.Round(stroke.Left, 2), Math.Round(stroke.Right, 2),
+                Math.Round(page.Height - stroke.Top, 1), Math.Round(page.Height - stroke.Bottom, 1));
+        }).ToArray();
+        // Start page: y = 87.1 (GH top 82.1 + 5 pt) to bodyBottom 775.0; middle: 52.1..775.0; last: 52.1..GF+5 pt.
+        Assert.Equal((206.0, 211.0, 87.1, 775.0), strokes[0]);
+        Assert.Equal((206.0, 211.0, 52.1, 775.0), strokes[1]);
+        Assert.Equal((206.0, 211.0, 52.1), (strokes[2].Item1, strokes[2].Item2, strokes[2].Item3));
+        Assert.True(strokes[2].Item4 > 52.1 && strokes[2].Item4 < 775.0);
     }
 
     [Fact]
@@ -685,7 +737,7 @@ public sealed class SpanningDrawingRecordTests
         var page = Assert.Single(pdf.GetPages());
         var guides = Paths(page, Guide).Select(p => (Math.Round(page.Height - p.Top, 1), Math.Round(page.Height - p.Bottom, 1))).Order().ToArray();
         Assert.Equal(new[] { (84.1, firstEnd), (126.1, secondEnd) }, guides);
-        Assert.All(Paths(page, Guide), p => Assert.True(Math.Abs(p.Left - 72) <= .1 && Math.Abs(p.Right - 72) <= .1));
+        Assert.All(Paths(page, Guide), p => Assert.True(Math.Abs(p.Left - 72.5) <= .1 && Math.Abs(p.Right - 72.5) <= .1));
     }
 
     [Theory]

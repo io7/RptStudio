@@ -102,7 +102,7 @@ public sealed record ShapeEndpoint(int X, int Y, bool ReversedWidth, bool Revers
     public int MaxX => int.MaxValue;
     public int MaxY => int.MaxValue;
 }
-public sealed record LayoutStroke(string? Color, int Twips, bool Rising, int? EndSection, int EndBottom, int Style = 1);
+public sealed record LayoutStroke(string? Color, int Twips, bool Rising, int? EndSection, int EndBottom, int Style = 1, bool EndsAtTop = false);
 public sealed record LayoutSection(string Name, int HeightTwips, bool Suppressed, IReadOnlyList<LayoutObject> Objects)
 {
     public string Id { get; init; } = "";
@@ -341,8 +341,12 @@ public sealed record ReportLayout(int WidthTwips, IReadOnlyList<LayoutSection> S
                 int style = new[] {f.BorderLeft, f.BorderRight, f.BorderTop, f.BorderBottom}.Max();
                 bool hasBorder = control is not null && part.Records.FindIndex(control.Start, control.End - control.Start, r => r.Tag == 237) >= 0;
                 bool diagonal = NativeShapeModel.IsDiagonalInSap(shape);
+                // Historical word-1 lines whose tail names a later section print and read in SP40
+                // as horizontal lines at their stored top. Keep the stored tail for inspection and
+                // destination edits while telling both editors to draw them flat at their top.
+                bool endsAtTop = kind == "Line" && tail >= 0 && control?.Shape?.Word == 1;
                 display = display with { Stroke = new(f.BorderColor, f.BorderWidthTwips,
-                    !diagonal && control?.Rising == true, tail < 0 ? null : tail, shape.EndBottomTwips, hasBorder ? style : 1),
+                    !diagonal && !endsAtTop && control?.Rising == true, tail < 0 ? null : tail, shape.EndBottomTwips, hasBorder ? style : 1, endsAtTop),
                     IsDiagonal = diagonal,
                     CanDrawDiagonal = kind == "Line" && canMove && matched.Own && control is
                         { Shape: { Word: 0 or 1, ExtendedEnd: false }, Drawing: not null },

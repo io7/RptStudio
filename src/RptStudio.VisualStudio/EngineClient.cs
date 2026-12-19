@@ -441,6 +441,7 @@ internal sealed class TemplateStroke
     [DataMember] public bool Rising { get; set; }
     [DataMember] public int? EndSection { get; set; }
     [DataMember] public int EndBottom { get; set; }
+    [DataMember] public bool EndsAtTop { get; set; }
 }
 
 [DataContract]
