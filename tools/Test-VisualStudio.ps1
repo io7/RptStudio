@@ -600,8 +600,21 @@ EndGlobal
     (Editor-Control ('RptStudioObject' + $crossTab.Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     (Editor-Control 'RptStudioGridLines').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
     Wait-For { !$ide.ActiveDocument.Saved } 'dirty grid' | Out-Null
+    function Test-GridLines([bool]$expected) {
+        $toggle = (Editor-Control 'RptStudioGridLines').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+        return ($toggle.Current.ToggleState -eq [Windows.Automation.ToggleState]::On) -eq $expected
+    }
+    $gridNode = 'RptStudioObject' + $crossTab.Id
+    Invoke-DesignerHistory 'Edit.Undo' $gridNode
+    Wait-For { $ide.ActiveDocument.Saved -and (Test-GridLines $true) } 'undo grid edit to original' | Out-Null
+    Invoke-DesignerHistory 'Edit.Redo' $gridNode
+    Wait-For { !$ide.ActiveDocument.Saved -and (Test-GridLines $false) } 'redo grid edit' | Out-Null
     $ide.ExecuteCommand('File.SaveSelectedItems')
     Wait-For { $ide.ActiveDocument.Saved } 'saved grid' | Out-Null
+    Invoke-DesignerHistory 'Edit.Undo' $gridNode
+    Wait-For { !$ide.ActiveDocument.Saved -and (Test-GridLines $true) } 'undo after saving grid' | Out-Null
+    Invoke-DesignerHistory 'Edit.Redo' $gridNode
+    Wait-For { $ide.ActiveDocument.Saved -and (Test-GridLines $false) } 'redo back to saved grid' | Out-Null
     Close-Report $aging
     Open-Report $aging -Designer
     $crossTab = (Read-Report $aging).Sections.Objects | Where-Object Name -eq 'CrossTab1'

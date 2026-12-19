@@ -49,7 +49,8 @@ internal sealed partial class TemplateView : UserControl
     public (string Scope, string? Control, string? Group) Selection =>
         ((documents.SelectedItem as TemplateSubreport)?.Id ?? "", selected?.Id ?? (selectedGroup == null ? selectedSection?.Id : null), selectedGroup?.Id);
 
-    public TemplateView(Func<bool> canEdit, Action<bool> dirtyChanged, Func<string, string, int?, Task<PreviewTable>> previewGrid,
+    public TemplateView(Func<bool> canEdit, Action<bool> dirtyChanged, Func<RestoreRevision> captureRevision,
+        Func<string, string, int?, Task<PreviewTable>> previewGrid,
         Func<string, string, Task<TemplateRow>> previewRow, Func<string, string, Task<string>> checkSuppress,
         Func<string, string, Task<string>> checkFormat, Action<TemplateInsertion> insertControl, Action<TemplateNewGroup> insertGroup,
         Action<TemplateGroupSummary> insertSummary, Action<string> deleteControl, Action<TemplateDestination> setDestination,
@@ -65,6 +66,7 @@ internal sealed partial class TemplateView : UserControl
         this.checkSuppress = checkSuppress;
         this.checkFormat = checkFormat;
         this.canEdit = canEdit;
+        this.captureRevision = captureRevision;
         this.dirtyChanged = dirtyChanged;
         this.insertControl = insertControl;
         this.insertGroup = insertGroup;

@@ -16,7 +16,8 @@ public sealed class EditorHistoryParityTests
         string Id, string Action, int? Section, string? Kind, string? Name, string? Target,
         BoundsSpec? Bounds, int? WidthTwips, string[]? Inputs, bool Cancel, PropertySpec[]? Properties, int ExpectedSteps);
     private sealed record DivergenceSpec(string Id, string Vscode, string VisualStudio, string? VisualStudioFile, int? VisualStudioClearCalls, string? WebFile, string Marker);
-    private sealed record ScenarioFile(string Fixture, GestureSpec[] Gestures, int ExpectedTotalSteps, DivergenceSpec[] Divergences);
+    private sealed record ScenarioFile(string Fixture, string SidebarFixture, string FormulaFixture,
+        GestureSpec[] Gestures, int ExpectedTotalSteps, DivergenceSpec[] Divergences);
 
     private static readonly JsonSerializerOptions Json = new() { PropertyNameCaseInsensitive = true };
 
@@ -248,6 +249,101 @@ public sealed class EditorHistoryParityTests
         Assert.Equal(scenarios.ExpectedTotalSteps, redoCount);
         Assert.Null(TryFindObject(layout, "HistoryBox"));
         Assert.Equal("Part 1 and 2", EffectiveCaption(edits, FindObject(layout, "Text1")));
+    }
+
+    [Fact]
+    public async Task SidebarHistoryRestoresTheOriginalBindingAcrossSaveAndKeepsEarlierEdits()
+    {
+        var bytes = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, Path.GetFileName(LoadScenarios().SidebarFixture)));
+        var layout = await InspectAsync(bytes);
+        var caption = FindObject(layout, "Text1");
+        var city = FindObject(layout, "CustomerCity1");
+        var pivot = FindObject(layout, "Pivot");
+        var source = layout.Bindings.First(b => b.Type == city.BindingType && b.Source != city.Binding).Source;
+        var font = caption.Font!;
+        var grid = pivot.CrossTab!.Options;
+        var changes = new Host.TemplateChanges { Revision = layout.Revision, WriteVersion = layout.WriteVersion };
+        var history = new Host.EditorHistory();
+        changes.Labels[caption.Id] = "Pending heading";
+        bool checkout = true;
+        bool Restore(Host.TemplateChanges snapshot)
+        {
+            if (!checkout) return false;
+            changes = snapshot.Copy();
+            return true;
+        }
+        history.ChangeSidebar(changes, e => e.Fonts, caption.Id, new Host.TemplateFont
+        {
+            Family = font.Family, Size = font.Size, Bold = !font.Bold, Italic = font.Italic,
+            Underline = font.Underline, Strikeout = font.Strikeout
+        }, Restore);
+        history.ChangeSidebar(changes, e => e.Bindings, city.Id, source, Restore);
+        history.ChangeSidebar(changes, e => e.Grids, pivot.Id, new Host.GridSettings
+        {
+            ShowGrid = grid.ShowGrid, RowGrandTotals = !grid.RowGrandTotals, ColumnGrandTotals = grid.ColumnGrandTotals
+        }, Restore);
+
+        Task<byte[]> Save() => WriteAsync(bytes, new Host.TemplateWrite { Revision = layout.Revision!, Changes = changes });
+        var saved = await Save();
+        var reopened = await InspectAsync(saved);
+        Assert.Equal(source, FindObject(reopened, city.Name).Binding);
+        Assert.Equal(!font.Bold, FindObject(reopened, caption.Name).Font!.Bold);
+        Assert.Equal(!grid.RowGrandTotals, FindObject(reopened, pivot.Name).CrossTab!.Options.RowGrandTotals);
+        changes = new() { Revision = reopened.Revision, WriteVersion = reopened.WriteVersion };
+        checkout = false;
+        Assert.Equal(Host.HistoryStep.Unchanged, history.Step(false));
+        Assert.Equal(0, changes.Count);
+        checkout = true;
+        Assert.Equal(Host.HistoryStep.Applied, history.Step(false));
+        Assert.Empty(changes.Grids);
+        Assert.Equal(source, changes.Bindings[city.Id]);
+        Assert.Equal(Host.HistoryStep.Applied, history.Step(false));
+        Assert.Empty(changes.Bindings);
+        Assert.Equal(!font.Bold, changes.Fonts[caption.Id].Bold);
+        Assert.Equal(city.Binding, FindObject(await InspectAsync(await Save()), city.Name).Binding);
+        Assert.Equal(Host.HistoryStep.Applied, history.Step(false));
+        Assert.Equal("Pending heading", changes.Labels[caption.Id]);
+        Assert.Equal(1, changes.Count);
+        Assert.Equal(Host.HistoryStep.Unchanged, history.Step(false));
+        for (int i = 0; i < 3; i++) Assert.Equal(Host.HistoryStep.Applied, history.Step(true));
+        Assert.Equal(Host.HistoryStep.Unchanged, history.Step(true));
+        Assert.Equal(saved, await Save());
+    }
+
+    [Fact]
+    public async Task RevertingAnObjectOrSectionFormulaHasItsOwnUndoStep()
+    {
+        var bytes = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, Path.GetFileName(LoadScenarios().FormulaFixture)));
+        var layout = await InspectAsync(bytes);
+        var badge = FindObject(layout, "AlertBadge");
+        var color = Assert.Single(FindObject(layout, "GroupCarrierName").FormatRules!);
+        var background = Assert.Single(layout.Sections.SelectMany(s => s.FormatRules ?? []));
+        var changes = new Host.TemplateChanges { Revision = layout.Revision, WriteVersion = layout.WriteVersion };
+        var history = new Host.EditorHistory();
+        bool Restore(Host.TemplateChanges snapshot) { changes = snapshot.Copy(); return true; }
+        history.ChangeSidebar(changes, e => e.SuppressFormulas, badge.Id, "True", Restore);
+        history.ChangeSidebar(changes, e => e.FormatFormulas, color.Id, "crBlue", Restore);
+        history.ChangeSidebar(changes, e => e.FormatFormulas, background.Id, "crYellow", Restore);
+        history.ChangeSidebar(changes, e => e.FormatFormulas, background.Id, null, Restore);
+        history.ChangeSidebar(changes, e => e.SuppressFormulas, badge.Id, null, Restore);
+        Assert.Equal(1, changes.Count);
+        Assert.Equal(Host.HistoryStep.Applied, history.Step(false));
+        Assert.Equal("True", changes.SuppressFormulas[badge.Id]);
+        Assert.Equal(Host.HistoryStep.Applied, history.Step(false));
+        var reopened = await InspectAsync(await WriteAsync(bytes, new Host.TemplateWrite
+            { Revision = layout.Revision!, Changes = changes }));
+        Assert.Equal("True", FindObject(reopened, badge.Name).SuppressFormula);
+        Assert.Equal("crBlue", Assert.Single(FindObject(reopened, "GroupCarrierName").FormatRules!).Formula);
+        Assert.Equal("crYellow", Assert.Single(reopened.Sections.SelectMany(s => s.FormatRules ?? [])).Formula);
+        foreach (int remaining in new[] { 2, 1, 0 })
+        {
+            Assert.Equal(Host.HistoryStep.Applied, history.Step(false));
+            Assert.Equal(remaining, changes.Count);
+        }
+        Assert.Equal(Host.HistoryStep.Unchanged, history.Step(false));
+        for (int i = 0; i < 5; i++) Assert.Equal(Host.HistoryStep.Applied, history.Step(true));
+        Assert.Equal(1, changes.Count);
+        Assert.Equal("crBlue", changes.FormatFormulas[color.Id]);
     }
 
     [Fact]

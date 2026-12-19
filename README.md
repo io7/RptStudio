@@ -284,6 +284,8 @@ Each save starts from the original file and rewrites only the design streams wit
 
 Both desktop editors check that the document on disk still matches the version they opened. If another editor saves first, use **Save As** to keep your changes in a separate report. If the engine rejects a property, the editor keeps the pending changes so you can correct or undo that edit and save again.
 
+In Visual Studio, each change to a font, field binding or cross-tab grid in the sidebar takes one **Undo**. Applying a suppression or color formula and reverting it are separate steps. When a text box has focus, **Undo** edits its text. Select an object in the outline to undo a report change, even after saving. **Redo** back to the saved version makes the report clean again.
+
 Pre-Unicode MFC archives open for read-only inspection. Both editors list the declared control classes. In supported Crystal Reports 8.5 archives, the report sheet counts areas, sections and placed objects. A cross-tab counts once, including its cells. The sheet lists qualified database fields and their types. Expand a formula to read its stored source. Save As preserves the original bytes. Rendering legacy sections and converting them to a newer format remain open work.
 
 ## Use the .NET library

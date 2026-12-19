@@ -1,6 +1,7 @@
 {
   "fixture": "samples/ReportCustomer.rpt",
-  "divergenceFixture": "tests/fixtures/ComponentGallery.rpt",
+  "sidebarFixture": "tests/fixtures/ComponentGallery.rpt",
+  "formulaFixture": "tests/fixtures/meridian/CarrierScorecard.rpt",
   "gestures": [
     {
       "id": "insert",
@@ -71,43 +72,6 @@
   ],
   "expectedTotalSteps": 7,
   "divergences": [
-    {
-      "id": "sidebar-font",
-      "vscode": "1 undo step (edits.fonts)",
-      "visualStudio": "clears history",
-      "visualStudioFile": "src/RptStudio.VisualStudio/TemplateView.Font.cs",
-      "marker": "ClearGroupHistory();"
-    },
-    {
-      "id": "sidebar-binding",
-      "vscode": "1 undo step (edits.bindings)",
-      "visualStudio": "clears history",
-      "visualStudioFile": "src/RptStudio.VisualStudio/TemplateView.Inspector.cs",
-      "marker": "ClearGroupHistory();"
-    },
-    {
-      "id": "sidebar-grid",
-      "vscode": "1 undo step (edits.grids)",
-      "visualStudio": "clears history",
-      "visualStudioFile": "src/RptStudio.VisualStudio/TemplateView.Inspector.cs",
-      "marker": "ClearGroupHistory();"
-    },
-    {
-      "id": "sidebar-suppress-formula",
-      "vscode": "1 undo step (edits.suppressFormulas)",
-      "visualStudio": "clears history",
-      "visualStudioFile": "src/RptStudio.VisualStudio/TemplateView.Suppress.cs",
-      "visualStudioClearCalls": 2,
-      "marker": "ClearGroupHistory();"
-    },
-    {
-      "id": "sidebar-format-formula",
-      "vscode": "1 undo step (edits.formatFormulas)",
-      "visualStudio": "clears history",
-      "visualStudioFile": "src/RptStudio.VisualStudio/TemplateView.FormatRules.cs",
-      "visualStudioClearCalls": 2,
-      "marker": "ClearGroupHistory();"
-    },
     {
       "id": "diagonal-line-resize",
       "vscode": "1 undo step via pending bounds with allowDiagonalLines",

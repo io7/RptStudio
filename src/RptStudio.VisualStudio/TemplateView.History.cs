@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 
@@ -7,6 +8,18 @@ namespace RptStudio.VisualStudio;
 internal sealed partial class TemplateView
 {
     private readonly EditorHistory history = new();
+    private readonly Func<RestoreRevision> captureRevision;
+
+    private void EditSidebar<T>(Func<TemplateChanges, Dictionary<string, T>> values, string id, T? value,
+        Action refresh) where T : class
+    {
+        bool dirty = IsDirty;
+        if (!dirty && !canEdit()) { Select(selected, selectedGroup, selectedSection); return; }
+        SealCaptionSession();
+        history.ChangeSidebar(edits, values, id, value, captureRevision());
+        refresh();
+        if (dirty != IsDirty) dirtyChanged(IsDirty);
+    }
 
     internal void RecordGroupEdit(Func<bool> undo, Func<bool> redo)
     {

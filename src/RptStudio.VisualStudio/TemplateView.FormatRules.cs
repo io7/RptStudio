@@ -60,11 +60,7 @@ internal sealed partial class TemplateView
                 error.Text = "";
                 input.Text = rule.Formula;
                 if (!edits.FormatFormulas.ContainsKey(rule.Id)) return;
-                bool wasDirty = IsDirty;
-                ClearGroupHistory();
-                edits.FormatFormulas.Remove(rule.Id);
-                Select(obj, selectedGroup, section);
-                if (wasDirty != IsDirty) dirtyChanged(IsDirty);
+                EditSidebar(e => e.FormatFormulas, rule.Id, null, () => Select(obj, selectedGroup, section));
             };
 
             var actions = new WrapPanel();
@@ -83,12 +79,15 @@ internal sealed partial class TemplateView
     {
         if (readOnly) return;
         string candidate = input.Text;
+        var pending = edits;
+        bool Current() => ReferenceEquals(pending, edits) && ReferenceEquals(obj, selected) &&
+            ReferenceEquals(section, selectedSection) && input.IsLoaded && input.Text == candidate;
         apply.IsEnabled = false;
         error.Text = "";
         try
         {
             string normalized = await checkFormat(rule.Id, candidate);
-            if (!ReferenceEquals(obj, selected) || !ReferenceEquals(section, selectedSection)) return;
+            if (!Current()) return;
             string active = ActiveFormatFormula(rule);
             if (normalized == active)
             {
@@ -96,16 +95,12 @@ internal sealed partial class TemplateView
                 revert.IsEnabled = !readOnly && edits.FormatFormulas.ContainsKey(rule.Id);
                 return;
             }
-            bool original = normalized == rule.Formula, dirty = IsDirty;
-            if (!dirty && !original && !canEdit()) { Select(obj, selectedGroup, section); return; }
-            ClearGroupHistory();
-            if (original) edits.FormatFormulas.Remove(rule.Id); else edits.FormatFormulas[rule.Id] = normalized;
-            Select(obj, selectedGroup, section);
-            if (dirty != IsDirty) dirtyChanged(IsDirty);
+            EditSidebar(e => e.FormatFormulas, rule.Id, normalized == rule.Formula ? null : normalized,
+                () => Select(obj, selectedGroup, section));
         }
         catch (Exception ex)
         {
-            if (ReferenceEquals(obj, selected) && ReferenceEquals(section, selectedSection)) error.Text = ex.Message;
+            if (Current()) error.Text = ex.Message;
         }
         finally
         {

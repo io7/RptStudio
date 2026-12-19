@@ -67,12 +67,8 @@ internal sealed partial class TemplateView
             }
             if (obj.BindingType == null) return;
             if (source == (edits.Bindings.TryGetValue(obj.Id, out var value) ? value : obj.Binding)) return;
-            bool dirty = IsDirty;
-            if (!dirty && source != obj.Binding && !canEdit()) { Select(obj); return; }
-            ClearGroupHistory();
-            if (obj.Binding == source) edits.Bindings.Remove(obj.Id); else edits.Bindings[obj.Id] = source;
-            visuals[obj].Text.Text = TextOf(obj);
-            if (dirty != IsDirty) dirtyChanged(IsDirty);
+            EditSidebar(e => e.Bindings, obj.Id, obj.Binding == source ? null : source,
+                () => visuals[obj].Text.Text = TextOf(obj));
         };
         inspector.Children.Add(bindings);
         inspector.Children.Add(openSubreport);
@@ -360,12 +356,7 @@ internal sealed partial class TemplateView
             ColumnGrandTotals = columnTotals.IsChecked == true };
         var previous = edits.Grids.TryGetValue(obj.Id, out var change) ? change : b;
         if (previous.ShowGrid == opt.ShowGrid && previous.RowGrandTotals == opt.RowGrandTotals && previous.ColumnGrandTotals == opt.ColumnGrandTotals) return;
-        bool wasDirty = IsDirty;
         bool original = b.ShowGrid == opt.ShowGrid && b.RowGrandTotals == opt.RowGrandTotals && b.ColumnGrandTotals == opt.ColumnGrandTotals;
-        if (!wasDirty && !original && !canEdit()) { Select(obj); return; }
-        ClearGroupHistory();
-        if (original) edits.Grids.Remove(obj.Id); else edits.Grids[obj.Id] = opt;
-        Render(current, obj);
-        if (IsDirty != wasDirty) dirtyChanged(IsDirty);
+        EditSidebar(e => e.Grids, obj.Id, original ? null : opt, () => Render(current, obj));
     }
 }

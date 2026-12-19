@@ -130,16 +130,18 @@ test('VS Code history counts one step per shared gesture and round-trips undo/re
   }
 });
 
-test('VS Code keeps one undo step for sidebar edits where Visual Studio clears history', async () => {
+test('Both editors keep a step per sidebar change across a save', async () => {
   const scenarios = JSON.parse(await fs.readFile(scenarioPath, 'utf8'));
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'rptstudio-history-div-'));
   try {
-    const file = path.join(dir, path.basename(scenarios.divergenceFixture));
-    await fs.copyFile(path.join(root, scenarios.divergenceFixture), file);
+    const file = path.join(dir, path.basename(scenarios.sidebarFixture));
+    await fs.copyFile(path.join(root, scenarios.sidebarFixture), file);
     const doc = await Report.open({fsPath: file});
     const text1 = findObject(doc.layout, 'Text1');
     const city = findObject(doc.layout, 'CustomerCity1');
     const pivot = findObject(doc.layout, 'Pivot');
+    const caption = doc.change([{group:'labels', id:text1.id, value:'Pending heading'}], doc.epoch);
+    assert.ok(caption);
 
     const fontStep = doc.change([{group: 'fonts', id: text1.id, value: {...text1.font, bold: !text1.font.bold}}], doc.epoch);
     assert.ok(fontStep, 'Font change should produce one undo step in VS Code');
@@ -150,13 +152,51 @@ test('VS Code keeps one undo step for sidebar edits where Visual Studio clears h
     const gridStep = doc.change([{group: 'grids', id: pivot.id, value: {...pivot.crossTab.options, rowGrandTotals: !pivot.crossTab.options.rowGrandTotals}}], doc.epoch);
     assert.ok(gridStep, 'Grid option change should produce one undo step in VS Code');
 
+    await doc.save({fsPath:file}, true);
+    const saved = await fs.readFile(file);
+    const after = await run('inspect',saved);
+    assert.equal(findObject(after,city.name).binding,altBinding.source);
     assert.equal(gridStep.undo(), true);
     assert.equal(bindingStep.undo(), true);
     assert.equal(fontStep.undo(), true);
     assert.deepEqual({...doc.edits.fonts}, {});
     assert.deepEqual({...doc.edits.bindings}, {});
     assert.deepEqual({...doc.edits.grids}, {});
+    assert.equal(doc.edits.labels[text1.id],'Pending heading');
+    const reverted = await run('inspect',await doc.previewBytes());
+    assert.equal(findObject(reverted,city.name).binding,city.binding);
+    for (const change of [fontStep,bindingStep,gridStep]) assert.equal(change.redo(), true);
+    assert.deepEqual(await doc.previewBytes(),saved);
   } finally {
     await fs.rm(dir, {recursive: true, force: true});
   }
+});
+
+test('Both editors undo a revert separately for object and section formulas', async () => {
+  const scenarios = JSON.parse(await fs.readFile(scenarioPath, 'utf8'));
+  const doc = await Report.open({fsPath:path.join(root,scenarios.formulaFixture)});
+  const badge = findObject(doc.layout,'AlertBadge');
+  const color = findObject(doc.layout,'GroupCarrierName').formatRules[0];
+  const background = doc.layout.sections.flatMap(section => section.formatRules || [])[0];
+  const change = (group,id,value) => doc.change([{group,id,value}],doc.epoch);
+  const steps = [
+    change('suppressFormulas',badge.id,'True'),
+    change('formatFormulas',color.id,'crBlue'),
+    change('formatFormulas',background.id,'crYellow'),
+    change('formatFormulas',background.id,null),
+    change('suppressFormulas',badge.id,null)
+  ];
+  assert.deepEqual({...doc.edits.formatFormulas},{[color.id]:'crBlue'});
+  assert.equal(steps[4].undo(),true);
+  assert.equal(steps[3].undo(),true);
+  const reopened = await run('inspect',await doc.previewBytes());
+  assert.equal(findObject(reopened,'AlertBadge').suppressFormula,'True');
+  assert.equal(findObject(reopened,'GroupCarrierName').formatRules[0].formula,'crBlue');
+  assert.equal(reopened.sections.flatMap(section => section.formatRules || [])[0].formula,'crYellow');
+  for (const step of steps.slice(0,3).reverse()) assert.equal(step.undo(),true);
+  assert.deepEqual({...doc.edits.formatFormulas},{});
+  assert.deepEqual({...doc.edits.suppressFormulas},{});
+  for (const step of steps) assert.equal(step.redo(),true);
+  assert.deepEqual({...doc.edits.formatFormulas},{[color.id]:'crBlue'});
+  assert.deepEqual({...doc.edits.suppressFormulas},{});
 });
