@@ -92,7 +92,7 @@ internal static class PrintParameters
                 if (fields.TryGetValue(name, out var field) && !ranges.ContainsKey(field.Name) &&
                     !overrides.Parameters.ContainsKey(field.Name) && string.IsNullOrEmpty(field.DefaultValue))
                     throw new ArgumentException($"Supply '{field.Name}' in preview data to apply this record selection.");
-            });
+            }, recordText: new TextRangeSelection(report, overrides));
         return ranges.Select(pair => new RangePrompt(fields[pair.Key].Name, fields[pair.Key].PromptText,
             ParameterInterval.Kind(fields[pair.Key]), pair.Value)).ToArray();
 
@@ -166,7 +166,7 @@ internal static class PrintParameters
     // surrounding Boolean operators and predicates belonging to other fields keep their meaning.
     internal static string Rewrite(string formula, IReadOnlyDictionary<string, ParameterField> fields,
         IReadOnlyDictionary<string, List<ParameterInterval>> ranges, Action<string>? requireParameter = null,
-        IReadOnlyDictionary<string, ReportFormula>? functions = null)
+        IReadOnlyDictionary<string, ReportFormula>? functions = null, TextRangeSelection? recordText = null)
     {
         if (!ranges.Keys.Any(n => formula.Contains("{?" + n + "}", StringComparison.OrdinalIgnoreCase))) return formula;
         var tree = CrystalExpressions.Parse(formula);
@@ -196,6 +196,12 @@ internal static class PrintParameters
                     if (HasRange(value))
                         throw new ArgumentException("Comparing two print ranges is unsupported.");
                     string matches = "(" + string.Join(" Or ", ranges[param].Select(r => r.Contains(operand, fields[param]))) + ")";
+                    if (recordText != null && fields[param].DataType == "String")
+                    {
+                        while (value.Token == null && value.ChildNodes.Count == 1) value = value.ChildNodes[0];
+                        if (value.Token?.Terminal.Name == CrystalFormulaGrammar.FieldRefTerm)
+                            matches = recordText.Bind(value.Token.Text, fields[param], ranges[param], matches);
+                    }
                     Replace(node, op == "<>" ? "(Not " + matches + ")" : matches);
                     return;
                 }

@@ -123,12 +123,27 @@ public sealed record ParameterInterval(string? Lower, string? Upper, bool Includ
             {
                 "Number" => decimal.Parse(Lower, NumberStyles.Float, CultureInfo.InvariantCulture)
                     .CompareTo(decimal.Parse(Upper, NumberStyles.Float, CultureInfo.InvariantCulture)),
-                "String" => string.Compare(Lower.TrimEnd(' '), Upper.TrimEnd(' '), caseInsensitive, CultureInfo.InvariantCulture),
+                "String" => CompareText(Lower, Upper, caseInsensitive),
                 _ => string.CompareOrdinal(Lower, Upper)
             };
             if (order > 0) throw new ArgumentException($"The lower bound of '{field.Name}' exceeds its upper bound.");
         }
         return this;
+    }
+
+    private static int CompareText(string left, string right, bool ignoreCase) =>
+        string.Compare(left.TrimEnd(' '), right.TrimEnd(' '), ignoreCase, CultureInfo.InvariantCulture);
+
+    internal bool ContainsText(string value, bool ignoreCase)
+    {
+        if (Lower != null)
+        {
+            int lower = CompareText(value, Lower, ignoreCase);
+            if (lower < 0 || lower == 0 && !IncludeLower) return false;
+        }
+        if (Upper == null) return true;
+        int upper = CompareText(value, Upper, ignoreCase);
+        return upper < 0 || upper == 0 && IncludeUpper;
     }
 
     internal object FormulaValue(ParameterField field)

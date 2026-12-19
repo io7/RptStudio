@@ -144,6 +144,27 @@ internal static class PrintData
         }
     }
 
+    internal static DataColumn? FindColumn(DataTable data, string fieldName)
+    {
+        string trimmed = fieldName.TrimStart('@');
+        foreach (DataColumn col in data.Columns)
+            if (string.Equals(col.ColumnName, trimmed, StringComparison.OrdinalIgnoreCase))
+                return col;
+        string underscored = trimmed.Replace('.', '_');
+        foreach (DataColumn col in data.Columns)
+            if (string.Equals(col.ColumnName, underscored, StringComparison.OrdinalIgnoreCase))
+                return col;
+        int dot = trimmed.LastIndexOf('.');
+        if (dot >= 0 && dot + 1 < trimmed.Length)
+        {
+            string shortName = trimmed[(dot + 1)..];
+            foreach (DataColumn col in data.Columns)
+                if (string.Equals(col.ColumnName, shortName, StringComparison.OrdinalIgnoreCase))
+                    return col;
+        }
+        return null;
+    }
+
     internal static long AvailableCells(RuntimeOverrides data) =>
         MaxCells - data.SubreportData.Values.Append(data.Data).OfType<DataTable>().Distinct()
             .Sum(t => (long)t.Rows.Count * Math.Max(1, t.Columns.Count));
