@@ -20,6 +20,84 @@ public sealed class OneCurrencySymbolPerPageTests
     private static FormatTarget Target(ReportDocument doc, string name) => new("",
         doc.Layout.Sections.SelectMany(s => s.Objects).Single(o => o.Name == name).FormatIndex!.Value);
 
+    // SP40's 55 pt DetCreditLimit has room for 13 Tahoma digits. Its PDF puts real
+    // spaces between the fixed symbol and the right-aligned amount, all in one run.
+    [Theory]
+    [InlineData("1", true, "$      100.50", "200.25")]
+    [InlineData("1", false, "$      100.50", "$      200.25")]
+    [InlineData("2", true, "$100.50", "200.25")]
+    public async Task FixedSymbolPadsOnlyTheAmountsThatShowIt(string type, bool once, string first, string second)
+    {
+        var doc = ReportDocument.Open(Sample);
+        var bytes = doc.SetObjectFormat(new(Target(doc, "DetCreditLimit"), [
+            new("SystemDefaults", "false"), new("CurrencySymbolType", type),
+            new("CurrencySymbol", "$"), new("CurrencyPosition", "0"),
+            new("OneCurrencySymbolPerPage", once ? "true" : "false")
+        ]));
+        using var input = JsonDocument.Parse(ThreeRows);
+        var printed = await PrintedReport.RenderAsync(bytes, input.RootElement);
+        Assert.Empty(printed.Warnings);
+        using var pdf = UglyToad.PdfPig.PdfDocument.Open(printed.Pdf);
+        var runs = pdf.GetPage(1).Letters.Where(l => l.StartBaseLine.X is >= 220 and < 275.9)
+            .GroupBy(l => Math.Round(l.StartBaseLine.Y, 1)).OrderByDescending(g => g.Key)
+            .TakeLast(3).Select(g => g.OrderBy(l => l.StartBaseLine.X).ToArray()).ToArray();
+        Assert.Equal(3, runs.Length);
+        Assert.Equal(first, string.Concat(runs[0].Select(l => l.Value)));
+        Assert.Equal(second, string.Concat(runs[1].Select(l => l.Value)));
+        // First digit stays in the same column on the row with no symbol.
+        Assert.InRange(Math.Abs(runs[0][^6].StartBaseLine.X - runs[1][^6].StartBaseLine.X), 0, 0.5);
+    }
+
+    [Theory]
+    [InlineData("$", "$   -1,234.57")]
+    [InlineData("kr ", "kr  -1,234.57")]
+    public async Task FixedSymbolFormulaUsesTheDisplayedDigits(string symbol, string expected)
+    {
+        var doc = ReportDocument.Open(Sample);
+        var bytes = doc.SetObjectFormat(new(Target(doc, "DetCreditLimit"), [
+            new("SystemDefaults", "false"), new("CurrencySymbol", symbol),
+            new("CurrencySymbolType", Value: "2", Formula: "If CurrentFieldValue < 0 Then 1 Else 2", Syntax: "Crystal"),
+            new("CurrencyPosition", "0"),
+            new("DecimalPlaces", Value: "2", Formula: "If CurrentFieldValue < 0 Then 2 Else 0", Syntax: "Crystal")
+        ]));
+        using var input = JsonDocument.Parse(Rows("R", "-1234.567", 2));
+        var printed = await PrintedReport.RenderAsync(bytes, input.RootElement);
+        Assert.Empty(printed.Warnings);
+        using var pdf = UglyToad.PdfPig.PdfDocument.Open(printed.Pdf);
+        string glyphs = string.Concat(pdf.GetPage(1).Letters.Select(l => l.Value));
+        Assert.Contains(expected, glyphs);
+        Assert.Contains(symbol + "200", glyphs);
+    }
+
+    [Fact]
+    public async Task FixedSymbolUsesTheFinalWidthAndLeavesDisplayStringsAlone()
+    {
+        var doc = ReportDocument.Open(Sample);
+        var bytes = doc.SetObjectFormat(new(Target(doc, "DetCreditLimit"), [
+            new("SystemDefaults", "false"), new("CurrencySymbolType", "1"),
+            new("CurrencySymbol", "$"), new("CurrencyPosition", "0"),
+            new("DeltaWidth", Formula: "If RecordNumber = 2 Then -400 Else DefaultAttribute", Syntax: "Crystal")
+        ]));
+        using var input = JsonDocument.Parse(ThreeRows);
+        var printed = await PrintedReport.RenderAsync(bytes, input.RootElement);
+        Assert.Empty(printed.Warnings);
+        using var pdf = UglyToad.PdfPig.PdfDocument.Open(printed.Pdf);
+        string glyphs = string.Concat(pdf.GetPage(1).Letters.Select(l => l.Value));
+        Assert.Contains("$      100.50", glyphs);
+        Assert.Contains("$ 200.25", glyphs);
+        // Display strings take precedence over numeric formatting. DefaultAttribute prints blank.
+        var changed = ReportDocument.Open(bytes);
+        var caption = changed.SetObjectFormat(new(Target(changed, "DetCreditLimit"), [
+            new("DisplayString", Formula: "If CurrentFieldValue > 300 Then \"$limit\" Else DefaultAttribute", Syntax: "Crystal")
+        ]));
+        var replaced = await PrintedReport.RenderAsync(caption, input.RootElement);
+        Assert.Empty(replaced.Warnings);
+        using var captionPdf = UglyToad.PdfPig.PdfDocument.Open(replaced.Pdf);
+        string text = string.Concat(captionPdf.GetPage(1).Letters.Select(l => l.Value));
+        Assert.Contains("$limit", text);
+        Assert.Equal(1, text.Count(c => c == '$'));
+    }
+
     [Fact]
     public async Task StaticAndSystemDefaultsOneCurrencySymbolPerPageMatchSap()
     {
