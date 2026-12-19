@@ -65,6 +65,7 @@ async function exercise(session) {
   // A local run of one editor command: RPTSTUDIO_DESKTOP_SHARD=align.
   if (shard === 'align') return testAlignObjects(session, path.join(workspace, 'CustomerStatement.rpt'));
   if (shard === 'keyboard') return testKeyboardAndHistory(session, sample);
+  if (shard === 'printing') return testPrinting(session, report, path.join(workspace, 'PrintPreview.json'));
   if (shard === 'all' || shard === '1/2') {
     await testTextElements(session, workspace);
     await testLegacyFields(session, workspace);

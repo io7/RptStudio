@@ -78,6 +78,8 @@ function createPrintPreview(request, closeSnapshot) {
     }
     async function show(action, arg) {
       const current = ++generation;
+      const paging = action === 'page' && (document.activeElement === previous || document.activeElement === next)
+        ? document.activeElement : null;
       const loadingRows = action === 'sqlite' || action === 'sqlserver' || action === 'saved';
       button('cancel').hidden = !loadingRows;
       input.readOnly = loadingRows;
@@ -117,6 +119,13 @@ function createPrintPreview(request, closeSnapshot) {
       } finally {
         if (current === generation) {
           input.readOnly = false; button('cancel').hidden = true; state(false);
+          // Disabling the active button while the worker loads a page can drop focus.
+          // Keep the direction until the edge, unless the user moved to another control.
+          if (paging && dialog.open && document.hasFocus() &&
+              (document.activeElement === document.body || document.activeElement === paging)) {
+            const opposite = paging === next ? previous : next;
+            (paging.disabled ? opposite : paging).focus();
+          }
           if (['drill','tab','close-tab'].includes(action))
             (item('.print-tab-bar:not([hidden]) [aria-selected="true"]') ?? item('.print-subreport-link'))?.focus();
         }
