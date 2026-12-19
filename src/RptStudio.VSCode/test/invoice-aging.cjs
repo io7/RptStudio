@@ -3,7 +3,7 @@ const fs = require('node:fs/promises'), path = require('node:path');
 const {run} = require('../engine');
 const {until} = require('./desktop.cjs');
 
-async function testInvoiceAging({page, openFile, closeFile, saveFile}, workspace) {
+async function testInvoiceAging({page, openFile, closeFile, saveFile, history}, workspace) {
   const aging = path.join(workspace, 'InvoiceAging.rpt');
   let view = await openFile(aging);
   await selectGrid();
@@ -79,7 +79,19 @@ async function testInvoiceAging({page, openFile, closeFile, saveFile}, workspace
   for (const [index, [bucket, ...amounts]] of expected.slice(1).entries())
     all.push([bucket, sum, ...amounts], [bucket, count, ...counts[index].slice(1)]);
   assert.deepEqual(await gridRows('All summaries'), all);
-  assert.equal(await page.getByRole('tab',{name:'InvoiceAging.rpt',exact:true}).evaluate(el => el.classList.contains('dirty')), false);
+  const dirty = () => page.getByRole('tab',{name:'InvoiceAging.rpt',exact:true}).evaluate(el => el.classList.contains('dirty'));
+  assert.equal(await dirty(), false);
+  // The added paragraphs shift the grid's native record without moving it.
+  const title = view.locator('#tree').getByTitle('Text · Text1',{exact:true});
+  if (await title.isVisible()) await title.click();
+  else await view.locator('#object-picker').selectOption({label:await title.getAttribute('aria-label')});
+  await view.getByLabel('Label text').fill('Invoice aging\nNew heading\nPending text');
+  await selectGrid();
+  assert.deepEqual(await gridRows('All summaries'), all);
+  assert.equal(await dirty(), true);
+  await history('Undo');
+  await until(async () => !await dirty(), 'Undo did not clear the pending title');
+  await selectGrid();
   assert.deepEqual(await fs.readFile(aging), saved);
   await view.getByRole('button',{name:'Print preview',exact:true}).click();
   const dialog = view.getByRole('dialog',{name:'Print preview'});

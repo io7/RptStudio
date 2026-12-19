@@ -176,7 +176,7 @@ internal sealed partial class TemplateView
         ClearGridResult();
         try
         {
-            var result = await previewGrid(control.Id, data, measure);
+            var result = await previewGrid(control, data, measure);
             if (!IsCurrent()) return;
             var view = new GridView();
             for (int i = 0; i < result.Headers.Length; i++)

@@ -665,6 +665,17 @@ EndGlobal
     }
     Assert-AgingGrid $combined
     if (!$ide.ActiveDocument.Saved) { throw 'Choosing preview summaries changed the native report' }
+    $agingTitle = (Read-Report $aging).Sections.Objects | Where-Object Name -eq 'Text1'
+    (Editor-Control ('RptStudioObject' + $agingTitle.Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Set-EditorValue 'RptStudioLabelText' "Invoice aging`r`nNew heading`r`nPending text"
+    Wait-For { !$ide.ActiveDocument.Saved } 'pending multiline title above the cross-tab' | Out-Null
+    (Editor-Control ('RptStudioObject' + $crossTab.Id)).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Invoke-EditorButton 'RptStudioShowGridPreview'
+    Set-EditorValue 'RptStudioPreviewRows' (Get-Content "$root/tests/fixtures/meridian/AgingInvoices.json" -Raw)
+    Select-GroupChoice 'RptStudioPreviewMeasures' 'All summaries'
+    Assert-AgingGrid $combined
+    Invoke-DesignerHistory 'Edit.Undo' ('RptStudioObject' + $crossTab.Id)
+    Wait-For { $ide.ActiveDocument.Saved } 'undo the pending title after preview' | Out-Null
     Invoke-EditorButton 'RptStudioPrintPreview'
     Wait-For { (Editor-Control 'RptStudioPrintPosition').Current.Name -match '^Page 1 of' } 'invoice page' | Out-Null
     (Editor-Control 'RptStudioPrintData').GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()

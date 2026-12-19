@@ -6,7 +6,7 @@ using RptStudio.Printing;
 internal sealed record SqliteCreation(string Target, string Database, string Table, SqliteReportColumn[] Columns);
 internal sealed record SqlServerCreation(string Target, SqlServerSelection Selection);
 internal sealed record SqlServerPrint(SqlServerSelection Selection, JsonElement Data, JsonElement Ranges);
-internal sealed record GridRequest(string Id, string Data, int? Measure = 0);
+internal sealed record GridRequest(string Id, string Data, int? Measure = 0, int? FormatIndex = null);
 internal sealed record NewClockRequest(string Scope, bool Created);
 internal sealed record SuppressCheckRequest(string Id, string Formula);
 internal sealed record FileCommit(string Destination, Guid StagingId, string? ExpectedHash);

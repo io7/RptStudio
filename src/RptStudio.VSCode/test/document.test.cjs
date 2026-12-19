@@ -189,6 +189,31 @@ test('cross-tab preview selects a summary or all summaries after pending grid ch
   assert.deepEqual(report.bytes,original);
 });
 
+test('a cross-tab preview follows its placement after an earlier caption gains paragraphs', async t => {
+  const {doc,uri} = await fixture(t, path.resolve(__dirname, '../../../tests/fixtures/ComponentGallery.rpt'));
+  const items = model => model.layout.sections.flatMap(s => s.objects);
+  const grid = items(doc).find(o => o.name === 'Pivot');
+  const caption = items(doc).find(o => o.name === 'Text1');
+  const data = JSON.stringify([
+    {'Work.Team':'Red','Work.Date':'2026-09-01','Work.Hours':3},
+    {'Work.Team':'Red','Work.Date':'2026-09-02','Work.Hours':9}
+  ]);
+  const expected = await doc.preview(grid.id,data,'preview-grid',null);
+  assert.deepEqual(expected.rows.at(-1),['Total','12','12']);
+  const change = doc.change([{group:'labels',id:caption.id,value:'One\nTwo\nThree'}],doc.epoch);
+  assert.deepEqual(await doc.preview(grid.id,data,'preview-grid',null),expected);
+  assert.ok(change.undo());
+  assert.deepEqual(await doc.preview(grid.id,data),expected);
+  assert.ok(change.redo());
+  await doc.save(uri,true);
+  const reopened = await Report.open(uri);
+  const current = items(reopened).find(o => o.name === grid.name);
+  assert.notEqual(current.id,grid.id);
+  assert.deepEqual(await doc.preview(grid.id,data),expected);
+  assert.deepEqual(await reopened.preview(current.id,data),expected);
+  await assert.rejects(reopened.preview(grid.id,data),/cross-tab/);
+});
+
 test('a cross-tab calculation survives rejection, undo, redo, save and reopen', async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(),'rptstudio-calculation-'));
   t.after(() => fs.rm(dir,{recursive:true,force:true}));

@@ -7,6 +7,7 @@ namespace RptStudio.VisualStudio;
 [DataContract]
 internal sealed class PreviewRequest
 {
+    [DataMember(EmitDefaultValue = false)] public int? FormatIndex { get; set; }
     [DataMember] public int? Measure { get; set; } = 0;
     [DataMember] public string Id { get; set; } = "";
     [DataMember] public string Data { get; set; } = "";

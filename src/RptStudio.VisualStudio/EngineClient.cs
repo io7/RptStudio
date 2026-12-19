@@ -64,8 +64,9 @@ internal static class EngineClient
         return RunAsync(report, "edit-v1", Serialize(request));
     }
 
-    public static async Task<PreviewTable> PreviewAsync(byte[] report, string id, string json, int? measure) =>
-        Deserialize<PreviewTable>(await RunAsync(report, "preview-grid", Serialize(new PreviewRequest { Id = id, Data = json, Measure = measure })).ConfigureAwait(false));
+    public static async Task<PreviewTable> PreviewAsync(byte[] report, TemplateObject grid, string json, int? measure) =>
+        Deserialize<PreviewTable>(await RunAsync(report, "preview-grid", Serialize(new PreviewRequest
+            { Id = grid.Id, FormatIndex = grid.FormatIndex, Data = json, Measure = measure })).ConfigureAwait(false));
     public static async Task<TemplateRow> PreviewRowAsync(byte[] report, string scope, string json) =>
         Deserialize<TemplateRow>(await RunAsync(report, "preview-row", Serialize(new PreviewRequest { Id = scope, Data = json })).ConfigureAwait(false));
     public static async Task<string> CheckSuppressAsync(byte[] report, string id, string formula) =>

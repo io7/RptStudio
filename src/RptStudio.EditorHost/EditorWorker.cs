@@ -129,7 +129,8 @@ internal static class EditorWorker
     private static CrossTabPreview PreviewGrid(ReportDocument doc, EditorRequest request)
     {
         var grid = request.Read<GridRequest>();
-        return doc.PreviewCrossTab(grid.Id, grid.Data, grid.Measure);
+        string id = GridPreviewPlacement.Resolve(doc, grid.Id, grid.FormatIndex);
+        return doc.PreviewCrossTab(id, grid.Data, grid.Measure);
     }
 
     private static FormulaPreview PreviewRow(ReportDocument doc, EditorRequest request)

@@ -119,8 +119,8 @@ public sealed partial class ReportPane : WindowPane, IVsPersistDocData, IPersist
         return EngineClient.ApplySaveClocksAsync(bytes, file, save, clocks);
     }
 
-    private async Task<PreviewTable> PreviewGridAsync(string id, string json, int? measure) =>
-        await EngineClient.PreviewAsync(await PreviewBytesAsync().ConfigureAwait(false), id, json, measure).ConfigureAwait(false);
+    private async Task<PreviewTable> PreviewGridAsync(TemplateObject grid, string json, int? measure) =>
+        await EngineClient.PreviewAsync(await PreviewBytesAsync().ConfigureAwait(false), grid, json, measure).ConfigureAwait(false);
 
     private async Task<TemplateRow> PreviewRowAsync(string scope, string json) =>
         await EngineClient.PreviewRowAsync(await PreviewBytesAsync().ConfigureAwait(false), scope, json).ConfigureAwait(false);

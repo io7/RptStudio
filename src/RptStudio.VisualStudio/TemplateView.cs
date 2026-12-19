@@ -30,7 +30,7 @@ internal sealed partial class TemplateView : UserControl
     private readonly WrapPanel geometry = new(), gridOptions = new();
     private readonly TextBox[] coordinates = new TextBox[4];
     private readonly CheckBox gridLines = new() { Content = "Grid lines" }, rowTotals = new() { Content = "Row totals" }, columnTotals = new() { Content = "Column totals" };
-    private readonly Func<string, string, int?, Task<PreviewTable>> previewGrid;
+    private readonly Func<TemplateObject, string, int?, Task<PreviewTable>> previewGrid;
     private readonly Label caption;
     private readonly ComboBox bindings = new() { MaxWidth = 700, HorizontalAlignment = HorizontalAlignment.Left };
     private TemplateLayout current = new();
@@ -50,7 +50,7 @@ internal sealed partial class TemplateView : UserControl
         ((documents.SelectedItem as TemplateSubreport)?.Id ?? "", selected?.Id ?? (selectedGroup == null ? selectedSection?.Id : null), selectedGroup?.Id);
 
     public TemplateView(Func<bool> canEdit, Action<bool> dirtyChanged, Func<RestoreRevision> captureRevision,
-        Func<string, string, int?, Task<PreviewTable>> previewGrid,
+        Func<TemplateObject, string, int?, Task<PreviewTable>> previewGrid,
         Func<string, string, Task<TemplateRow>> previewRow, Func<string, string, Task<string>> checkSuppress,
         Func<string, string, Task<string>> checkFormat, Action<TemplateInsertion> insertControl, Action<TemplateNewGroup> insertGroup,
         Action<TemplateGroupSummary> insertSummary, Action<string> deleteControl, Action<TemplateDestination> setDestination,

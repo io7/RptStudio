@@ -426,7 +426,16 @@ class Report {
     return run('check-format', this.bytes, {id, formula});
   }
   async preview(id, data, command = 'preview-grid', measure = 0) {
-    return this.serial(async () => run(command, await this.previewBytes(), {id, data, measure}));
+    return this.serial(async () => {
+      let formatIndex;
+      if (command === 'preview-grid') {
+        const layout = layoutInScope(this.layout, id.slice(0, id.lastIndexOf(':')));
+        const grid = layout.sections.flatMap(s => s.objects).find(o => o.id === id && o.crossTab);
+        if (!grid) throw new Error('Choose a cross-tab to preview.');
+        formatIndex = grid.formatIndex;
+      }
+      return run(command, await this.previewBytes(), {id, data, measure, formatIndex});
+    });
   }
   dispose() { this.panel = undefined; }
 }
